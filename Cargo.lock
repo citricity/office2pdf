@@ -2532,8 +2532,7 @@ dependencies = [
 [[package]]
 name = "office2pdf-umya-spreadsheet"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86a43845ff7fcc646f7b69d1d252203c9eb7403201854661856275f78c990c65"
+source = "git+https://github.com/citricity/umya-spreadsheet?rev=1dbf95ddb0d865530d82e49a26f8533ea201b958#1dbf95ddb0d865530d82e49a26f8533ea201b958"
 dependencies = [
  "aes 0.8.4",
  "ahash",
