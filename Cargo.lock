@@ -2532,7 +2532,7 @@ dependencies = [
 [[package]]
 name = "office2pdf-umya-spreadsheet"
 version = "0.2.0"
-source = "git+https://github.com/citricity/umya-spreadsheet?rev=1dbf95ddb0d865530d82e49a26f8533ea201b958#1dbf95ddb0d865530d82e49a26f8533ea201b958"
+source = "git+https://github.com/citricity/umya-spreadsheet?rev=d3c734e87525096c159c403ab04afb69273933f7#d3c734e87525096c159c403ab04afb69273933f7"
 dependencies = [
  "aes 0.8.4",
  "ahash",

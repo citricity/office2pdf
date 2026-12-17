@@ -26,7 +26,7 @@ debug = "line-tables-only"
 opt-level = 2
 debug = false
 
-# Until office2pdf-umya-spreadsheet releases the prefixed workbook and
-# shared-string fix (issue #2518); replace with a version bump then.
+# Until office2pdf-umya-spreadsheet releases the prefixed and Strict
+# SpreadsheetML fixes (issue #2518); replace with a version bump then.
 [patch.crates-io]
-office2pdf-umya-spreadsheet = { git = "https://github.com/citricity/umya-spreadsheet", rev = "1dbf95ddb0d865530d82e49a26f8533ea201b958" }
+office2pdf-umya-spreadsheet = { git = "https://github.com/citricity/umya-spreadsheet", rev = "d3c734e87525096c159c403ab04afb69273933f7" }
