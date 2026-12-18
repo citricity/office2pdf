@@ -2799,11 +2799,10 @@ fn compute_spill_width(
             blocked = true;
             break;
         }
-        let neighbor_is_empty: bool = sheet
+        let neighbor_is_blank: bool = sheet
             .get_cell((neighbor_col, row_idx))
-            .map(|cell| formatted_cell_value(cell, ctx.number_display, None).is_empty())
-            .unwrap_or(true);
-        if !neighbor_is_empty {
+            .is_none_or(|cell| cell_is_blank_for_spill(cell, ctx.number_display));
+        if !neighbor_is_blank {
             blocked = true;
             break;
         }
@@ -2831,6 +2830,26 @@ fn compute_spill_width(
         return Some(own_width);
     }
     Some(total_width)
+}
+
+/// Whether `cell` is blank, so a neighbour's unwrapped text may paint across it.
+///
+/// Excel lets a line through only a cell that holds no value. One that holds
+/// the empty string — a shared or inline `<t/>`, or a formula whose result is
+/// `""` — prints nothing but still stops the line at its own column edge, as
+/// any other value does.
+fn cell_is_blank_for_spill(cell: &umya_spreadsheet::Cell, number_display: NumberDisplay) -> bool {
+    let value = cell.get_cell_value();
+    if value.is_formula() {
+        return false;
+    }
+    match value.get_raw_value() {
+        umya_spreadsheet::CellRawValue::Empty => true,
+        umya_spreadsheet::CellRawValue::String(_) | umya_spreadsheet::CellRawValue::RichText(_) => {
+            false
+        }
+        _ => formatted_cell_value(cell, number_display, None).is_empty(),
+    }
 }
 
 /// The stored-value fallback when the sheet declares no `defaultRowHeight`.

@@ -28,7 +28,7 @@ const PKG_REL_NS: &str = "http://schemas.openxmlformats.org/package/2006/relatio
 
 /// A one-sheet workbook whose row 1 holds `cells`; style 1 wraps text.
 /// `shared_strings` is the body of `xl/sharedStrings.xml`, if any.
-fn workbook(
+pub(super) fn workbook(
     sheet_head: &str,
     cells: &str,
     sheet_tail: &str,
