@@ -919,6 +919,53 @@ fn indexed_number_format_color_uses_a_custom_workbook_palette() {
     );
 }
 
+/// A workbook's own indexed palette also colours fills and fonts that name an
+/// indexed colour: Excel paints `fgColor indexed="10"` with the workbook's
+/// tenth entry, not the default palette's red (issue #2603).
+#[test]
+fn indexed_fill_and_font_colours_use_a_custom_workbook_palette() {
+    let data = build_xlsx_formatted(|sheet| {
+        sheet.get_cell_mut("A1").set_value("x");
+        let style = sheet.get_cell_mut("A1").get_style_mut();
+        style
+            .get_fill_mut()
+            .get_pattern_fill_mut()
+            .set_pattern_type(umya_spreadsheet::PatternValues::Solid)
+            .get_foreground_color_mut()
+            .set_indexed(10);
+        style.get_font_mut().get_color_mut().set_indexed(12);
+    });
+    let data = rewrite_zip_parts(
+        &data,
+        |name| name == "xl/styles.xml",
+        |xml| {
+            let indexed_colors: String = (0..64)
+                .map(|index| {
+                    let argb = match index {
+                        10 => "FFE8E8E8",
+                        12 => "FF123456",
+                        _ => "FF000000",
+                    };
+                    format!("<rgbColor rgb=\"{argb}\"/>")
+                })
+                .collect();
+            let colors =
+                format!("<colors><indexedColors>{indexed_colors}</indexedColors></colors>");
+            let end = xml
+                .find("</styleSheet>")
+                .expect("styles.xml closes its root element");
+            format!("{}{colors}{}", &xml[..end], &xml[end..])
+        },
+    );
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let rows = &get_sheet_page(&doc, 0).table.rows;
+    assert_eq!(rows[0].cells[0].background, Some(Color::new(232, 232, 232)));
+    assert_eq!(
+        first_run_style(&rows[0].cells[0]).color,
+        Some(Color::new(18, 52, 86))
+    );
+}
+
 /// Only the section Excel selects contributes its colour: the same
 /// `0.00;[Red]0.00` that reddens a negative value leaves a positive one on the
 /// ink a control cell under a colourless `0.00` prints (issue #1776).

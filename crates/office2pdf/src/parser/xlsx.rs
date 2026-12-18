@@ -1528,6 +1528,7 @@ impl XlsxParser {
         let book = umya_spreadsheet::reader::xlsx::read_reader(cursor, true).map_err(|e| {
             crate::parser::parse_err(format!("Failed to parse XLSX (umya-spreadsheet): {e}"))
         })?;
+        let _palette = xlsx_style::WorkbookPaletteGuard::install(extract_indexed_colors(data));
         validate_xlsx_cell_bounds(&book)?;
 
         let metadata = extract_xlsx_metadata(&book);
@@ -2097,6 +2098,7 @@ impl Parser for XlsxParser {
         let book = umya_spreadsheet::reader::xlsx::read_reader(cursor, true).map_err(|e| {
             crate::parser::parse_err(format!("Failed to parse XLSX (umya-spreadsheet): {e}"))
         })?;
+        let _palette = xlsx_style::WorkbookPaletteGuard::install(extract_indexed_colors(data));
         validate_xlsx_cell_bounds(&book)?;
 
         // Extract metadata from umya-spreadsheet properties
