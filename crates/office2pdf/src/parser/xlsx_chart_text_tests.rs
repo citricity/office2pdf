@@ -31,11 +31,12 @@ pub(super) fn chart_space(chart_body: &str) -> String {
 
 /// The workbook holding `chart_xml` as its first sheet's only chart.
 pub(super) fn workbook_with_chart(chart_xml: &str) -> Vec<u8> {
-    build_xlsx_with_drawing(
-        &[("A1", "x")],
-        chart_anchor(),
-        &[("rId1", "chart1.xml", chart_xml)],
-    )
+    workbook_with_chart_over(&[("A1", "x")], chart_xml)
+}
+
+/// The same, over a sheet holding `cells`.
+pub(super) fn workbook_with_chart_over(cells: &[(&str, &str)], chart_xml: &str) -> Vec<u8> {
+    build_xlsx_with_drawing(cells, chart_anchor(), &[("rId1", "chart1.xml", chart_xml)])
 }
 
 /// The Typst source the worksheet holding `chart_xml` renders to.
@@ -197,4 +198,42 @@ fn line_chart_prints_its_data_labels() {
     let labels = r#"<c:dLbls><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>"#;
     let source = rendered_chart(&one_series_line_chart(labels, ""));
     assert!(source.contains("[3.7]") && source.contains("[5.3]"));
+}
+
+/// A column chart whose references carry only `c:f`, no cache (as openpyxl
+/// writes them): Excel reads the cells, and prints their categories and
+/// values.
+#[test]
+fn chart_with_no_cached_values_reads_the_cells() {
+    let xml = chart_space(
+        r#"<c:autoTitleDeleted val="1"/>
+<c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>
+  <c:ser><c:idx val="0"/><c:order val="0"/>
+    <c:tx><c:strRef><c:f>Sheet1!$B$1</c:f></c:strRef></c:tx>
+    <c:dLbls><c:showVal val="1"/></c:dLbls>
+    <c:cat><c:strRef><c:f>'Sheet1'!$A$2:$A$3</c:f></c:strRef></c:cat>
+    <c:val><c:numRef><c:f>Sheet1!$B$2:$B$3</c:f></c:numRef></c:val>
+  </c:ser>
+  <c:axId val="1"/><c:axId val="2"/></c:barChart>
+  <c:catAx><c:axId val="1"/><c:crossAx val="2"/></c:catAx>
+  <c:valAx><c:axId val="2"/><c:crossAx val="1"/></c:valAx>
+</c:plotArea>
+<c:legend><c:legendPos val="r"/></c:legend>"#,
+    );
+    let data = workbook_with_chart_over(
+        &[
+            ("A1", "Region"),
+            ("B1", "Units"),
+            ("A2", "North"),
+            ("B2", "37"),
+            ("A3", "South"),
+            ("B3", "53"),
+        ],
+        &xml,
+    );
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let chart = &get_sheet_page(&doc, 0).charts[0].chart;
+    assert_eq!(chart.categories, vec!["North", "South"]);
+    assert_eq!(chart.series[0].name.as_deref(), Some("Units"));
+    assert_eq!(chart.series[0].values, vec![37.0, 53.0]);
 }

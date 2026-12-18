@@ -8,6 +8,9 @@ use crate::parser::chart_style::parse_chart_with_style;
 use crate::parser::drawingml::ThemeFontScheme;
 use crate::parser::xml_util;
 
+#[path = "xlsx_chart_cache.rs"]
+mod chart_cache;
+
 /// A chart from a worksheet drawing, in raw drawing coordinates.
 pub(super) struct RawChartAnchor {
     /// The anchor's geometry, or `None` for a chart no drawing references —
@@ -22,7 +25,13 @@ pub(super) struct RawChartAnchor {
 /// carries that anchor's geometry, so it can be overlaid on the grid at
 /// absolute worksheet coordinates the way pictures are (issue #982). A chart
 /// no drawing references carries none and is placed after the sheet's rows.
-pub(super) fn extract_charts_with_anchors(data: &[u8]) -> HashMap<String, Vec<RawChartAnchor>> {
+///
+/// A series reference with no cache is filled from `book`'s cells first, as
+/// Excel reads such a chart's data from the cells.
+pub(super) fn extract_charts_with_anchors(
+    data: &[u8],
+    book: &umya_spreadsheet::Spreadsheet,
+) -> HashMap<String, Vec<RawChartAnchor>> {
     let Ok(mut archive) = crate::parser::open_zip(data) else {
         return HashMap::new();
     };
@@ -103,7 +112,10 @@ pub(super) fn extract_charts_with_anchors(data: &[u8]) -> HashMap<String, Vec<Ra
                     continue;
                 };
                 let chart_path = resolve_relative_xl_path(drawing_dir, chart_target);
-                let chart_xml = read_zip_entry_string(&mut archive, &chart_path);
+                let mut chart_xml = read_zip_entry_string(&mut archive, &chart_path);
+                if let Some(filled) = chart_cache::fill_missing_chart_caches(&chart_xml, book) {
+                    chart_xml = filled;
+                }
                 if let Some(mut chart) =
                     parse_chart_with_style(&mut archive, &chart_path, &chart_xml, &scheme)
                 {
