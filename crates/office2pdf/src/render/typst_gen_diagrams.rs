@@ -2456,6 +2456,60 @@ fn data_label_text(
     (!parts.is_empty()).then(|| parts.join(&labels.separator))
 }
 
+/// Draw a line or scatter point's data label beside the point at `(x, y)`.
+///
+/// `<c:dLblPos>` names the side; one the part leaves out is `r`, the right
+/// of the point, which is where Excel puts a line or scatter chart's labels
+/// (an area's sit on the point). A centred label sits on the point itself.
+fn write_point_data_label(
+    out: &mut String,
+    chart: &Chart,
+    series: &crate::ir::ChartSeries,
+    index: usize,
+    (x, y): (f64, f64),
+) {
+    let Some(label) = data_label_text(chart, series, index, 0.0) else {
+        return;
+    };
+    let labels = &series.data_labels;
+    let label_pt: f64 = data_label_text_pt(chart, labels);
+    let line_h: f64 = data_label_line_h(chart, labels);
+    let reach: f64 = series_marker_size_pt(series) / 2.0 + LABEL_OUTSIDE_GAP;
+    let family: &ChartType = series.plot_type.as_ref().unwrap_or(&chart.chart_type);
+    let position: DataLabelPosition = if labels.position_stated {
+        labels.position
+    } else if matches!(family, ChartType::Line | ChartType::Scatter) {
+        DataLabelPosition::Right
+    } else {
+        // An area's label sits on its point.
+        DataLabelPosition::Center
+    };
+    let (dx, dy, align): (f64, f64, &str) = match position {
+        DataLabelPosition::Right => (x + reach, y - line_h / 2.0, "left"),
+        DataLabelPosition::Left => (x - reach - LABEL_OUTSIDE_W, y - line_h / 2.0, "right"),
+        DataLabelPosition::Above | DataLabelPosition::OutsideEnd => {
+            (x - LABEL_OUTSIDE_W / 2.0, y - reach - line_h, "center")
+        }
+        DataLabelPosition::Below | DataLabelPosition::InsideBase => {
+            (x - LABEL_OUTSIDE_W / 2.0, y + reach, "center")
+        }
+        DataLabelPosition::Center | DataLabelPosition::InsideEnd => {
+            (x - LABEL_OUTSIDE_W / 2.0, y - line_h / 2.0, "center")
+        }
+    };
+    let _ = writeln!(
+        out,
+        "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align({align} + horizon)[#text(size: {}pt, fill: {})[{}]]])",
+        format_f64(dx),
+        format_f64(dy),
+        format_f64(LABEL_OUTSIDE_W),
+        format_f64(line_h),
+        format_f64(label_pt),
+        chart_data_label_fill(chart),
+        escape_typst(&label)
+    );
+}
+
 /// Sum of the given series' values in one category — the length of its stacked
 /// bar.
 ///
@@ -5742,7 +5796,13 @@ fn generate_chart_axis(
                     let bar_w: f64 = frac * plot_w;
                     let x: f64 = match position {
                         DataLabelPosition::Center => bar_start,
-                        DataLabelPosition::OutsideEnd => bar_start + bar_w + LABEL_OUTSIDE_GAP,
+                        // The point positions are not a bar's; Excel offers
+                        // none of them for one, so they take the outside end.
+                        DataLabelPosition::OutsideEnd
+                        | DataLabelPosition::Left
+                        | DataLabelPosition::Right
+                        | DataLabelPosition::Above
+                        | DataLabelPosition::Below => bar_start + bar_w + LABEL_OUTSIDE_GAP,
                         DataLabelPosition::InsideEnd => bar_start + bar_w - LABEL_OUTSIDE_W,
                         DataLabelPosition::InsideBase => bar_start,
                     };
@@ -5762,7 +5822,11 @@ fn generate_chart_axis(
                         DataLabelPosition::Center => {
                             (bar_top + bar_bottom) / 2.0 - label_line_h / 2.0
                         }
-                        DataLabelPosition::OutsideEnd => bar_top - label_line_h - LABEL_OUTSIDE_GAP,
+                        DataLabelPosition::OutsideEnd
+                        | DataLabelPosition::Left
+                        | DataLabelPosition::Right
+                        | DataLabelPosition::Above
+                        | DataLabelPosition::Below => bar_top - label_line_h - LABEL_OUTSIDE_GAP,
                         DataLabelPosition::InsideEnd => bar_top,
                         DataLabelPosition::InsideBase => bar_bottom - label_line_h,
                     } - pptx_column_data_label_seat_pt(chart, &s.data_labels);
@@ -6916,6 +6980,12 @@ fn generate_chart_line_plot(
         // Point markers: the symbol the series names, else the shape cycle.
         for (x, y) in paths.iter().flatten() {
             write_series_marker(out, s_index, s, *x, *y, &color, worksheet_markers);
+        }
+        // Data labels, after every marker of the series so none buries one.
+        for index in 0..categories {
+            if let Some(value) = s.value_at_point(index) {
+                write_point_data_label(out, chart, s, index, (point_x(index), point_y(s, value)));
+            }
         }
     }
 

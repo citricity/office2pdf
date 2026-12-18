@@ -869,6 +869,15 @@ pub enum DataLabelPosition {
     InsideEnd,
     /// `inBase` — inside it, against the baseline.
     InsideBase,
+    /// `l` — left of a line or scatter point.
+    Left,
+    /// `r` — right of a line or scatter point, where Excel puts a line
+    /// chart's labels by default.
+    Right,
+    /// `t` — above a line or scatter point.
+    Above,
+    /// `b` — below a line or scatter point.
+    Below,
 }
 
 /// What a chart's data labels print, from `<c:dLbls>`.

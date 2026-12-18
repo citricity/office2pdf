@@ -190,3 +190,11 @@ fn date_axis_labels_fall_back_to_the_cache_format() {
     let source = rendered_chart(&xml).replace("\\-", "-");
     assert!(source.contains("Jan-24") && source.contains("Feb-24"));
 }
+
+/// A line series with `showVal`: Excel prints each point's value beside it.
+#[test]
+fn line_chart_prints_its_data_labels() {
+    let labels = r#"<c:dLbls><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>"#;
+    let source = rendered_chart(&one_series_line_chart(labels, ""));
+    assert!(source.contains("[3.7]") && source.contains("[5.3]"));
+}

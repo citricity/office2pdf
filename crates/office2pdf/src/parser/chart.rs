@@ -1741,15 +1741,19 @@ fn parse_data_labels(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> D
 }
 
 /// `<c:dLblPos val>` as ECMA-376 §21.2.2.49 names the positions. `bestFit`
-/// and the pie-only `t`/`b`/`l`/`r` are not mapped: they describe placements
-/// this renderer does not draw, and guessing one would move a label the file
-/// did not ask to move.
+/// is not mapped: it describes a placement this renderer does not draw, and
+/// guessing one would move a label the file did not ask to move. `t`, `b`,
+/// `l` and `r` place a line or scatter point's label beside the point.
 fn data_label_position_for(value: &str) -> Option<DataLabelPosition> {
     match value {
         "ctr" => Some(DataLabelPosition::Center),
         "outEnd" => Some(DataLabelPosition::OutsideEnd),
         "inEnd" => Some(DataLabelPosition::InsideEnd),
         "inBase" => Some(DataLabelPosition::InsideBase),
+        "l" => Some(DataLabelPosition::Left),
+        "r" => Some(DataLabelPosition::Right),
+        "t" => Some(DataLabelPosition::Above),
+        "b" => Some(DataLabelPosition::Below),
         _ => None,
     }
 }
