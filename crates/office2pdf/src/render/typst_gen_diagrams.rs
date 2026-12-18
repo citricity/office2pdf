@@ -4090,6 +4090,29 @@ const CHART_AREA_TITLE_PT: f64 = 11.0;
 /// that a string is printed and takes a band, not which one (issue #1146).
 const AUTOMATIC_CHART_TITLE: &str = "Chart Title";
 
+/// The chart-area title: the explicit chart title, else the automatic one —
+/// unless the chart declined that with `<c:autoTitleDeleted val="1"/>`
+/// (issue #883).
+///
+/// Office derives the automatic title from a lone series' name where there
+/// is one. Where there is not — several series, or one that names itself
+/// nothing — it still prints the title a `<c:title>` without a `<c:tx>`
+/// asks for, as the placeholder string it writes into a new chart (#1146).
+/// Every plot family prints it, not only the bar family: a one-series line,
+/// radar or pie chart is titled with its series' name too.
+fn chart_area_title(chart: &Chart) -> Option<&str> {
+    chart.title.as_deref().or_else(|| {
+        if chart.auto_title_deleted {
+            return None;
+        }
+        let from_lone_series: Option<&str> = match chart.series.as_slice() {
+            [only] => only.name.as_deref(),
+            _ => None,
+        };
+        from_lone_series.or(chart.has_automatic_title.then_some(AUTOMATIC_CHART_TITLE))
+    })
+}
+
 /// What Office scales the chart's text size by for the chart-area title: the
 /// 18pt `bar-chart.pptx` declares comes back as a 22pt title.
 const CHART_AREA_TITLE_SCALE: f64 = 1.2;
@@ -5378,24 +5401,7 @@ fn generate_chart_axis(
 
     let auto_max_value: f64 = chart_auto_max_value(chart, crate::ir::ChartValueAxisRole::Primary);
 
-    // Chart-area title: the explicit chart title, else the automatic one —
-    // unless the chart declined that with `<c:autoTitleDeleted val="1"/>`
-    // (issue #883).
-    //
-    // Office derives the automatic title from a lone series' name where there
-    // is one. Where there is not — several series, or one that names itself
-    // nothing — it still prints the title a `<c:title>` without a `<c:tx>`
-    // asks for, as the placeholder string it writes into a new chart (#1146).
-    let area_title: Option<&str> = chart.title.as_deref().or_else(|| {
-        if chart.auto_title_deleted {
-            return None;
-        }
-        let from_lone_series: Option<&str> = match series {
-            [only] => only.name.as_deref(),
-            _ => None,
-        };
-        from_lone_series.or(chart.has_automatic_title.then_some(AUTOMATIC_CHART_TITLE))
-    });
+    let area_title: Option<&str> = chart_area_title(chart);
     let title_h: f64 = if area_title.is_some() {
         chart_area_title_h(chart)
     } else {
@@ -6574,7 +6580,8 @@ fn generate_chart_line_plot(
 
     // As in `generate_chart_axis`: the title takes a band from the content,
     // while the full chart-area outline stays around both (issue #1216).
-    let title_h: f64 = if chart.title.is_some() {
+    let area_title: Option<&str> = chart_area_title(chart);
+    let title_h: f64 = if area_title.is_some() {
         chart_area_title_h(chart)
     } else {
         0.0
@@ -6678,7 +6685,7 @@ fn generate_chart_line_plot(
     let wraps_title: bool = write_chart_area_start(
         out,
         chart,
-        chart.title.as_deref(),
+        area_title,
         chart_area,
         (total_w, total_h),
         ChartTitleBand {
@@ -7027,7 +7034,8 @@ fn generate_chart_radar_plot(
     };
     // The title takes its band from the content, while the chart-area outline
     // remains around the original full frame (issue #1216).
-    let title_h: f64 = if chart.title.is_some() {
+    let area_title: Option<&str> = chart_area_title(chart);
+    let title_h: f64 = if area_title.is_some() {
         chart_area_title_h(chart)
     } else {
         0.0
@@ -7056,7 +7064,7 @@ fn generate_chart_radar_plot(
     let wraps_title: bool = write_chart_area_start(
         out,
         chart,
-        chart.title.as_deref(),
+        area_title,
         chart_area,
         (total_w, total_h),
         ChartTitleBand {
@@ -7303,7 +7311,8 @@ fn generate_chart_pie_plot(out: &mut String, chart: &Chart, frame: Option<(f64, 
     };
     // The title takes its band from the content, while the chart-area outline
     // remains around the original full frame (issue #1216).
-    let title_h: f64 = if chart.title.is_some() {
+    let area_title: Option<&str> = chart_area_title(chart);
+    let title_h: f64 = if area_title.is_some() {
         chart_area_title_h(chart)
     } else {
         0.0
@@ -7332,7 +7341,7 @@ fn generate_chart_pie_plot(out: &mut String, chart: &Chart, frame: Option<(f64, 
     let wraps_title: bool = write_chart_area_start(
         out,
         chart,
-        chart.title.as_deref(),
+        area_title,
         chart_area,
         (total_w, total_h),
         ChartTitleBand {

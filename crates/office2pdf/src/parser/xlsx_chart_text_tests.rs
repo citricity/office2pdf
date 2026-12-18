@@ -1,0 +1,100 @@
+//! The words a worksheet chart prints, against what Windows Excel prints for
+//! the same chart part.
+use super::chartex_tests::build_xlsx_with_drawing;
+use super::*;
+
+/// A two-cell anchor (C5:J21) holding a `c:chart` frame for `rId1`.
+pub(super) fn chart_anchor() -> &'static str {
+    r#"<xdr:twoCellAnchor>
+  <xdr:from><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+  <xdr:to><xdr:col>9</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>20</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>
+  <xdr:graphicFrame macro="">
+    <xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="Chart 1"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>
+    <xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm>
+    <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId1"/></a:graphicData></a:graphic>
+  </xdr:graphicFrame>
+  <xdr:clientData/>
+</xdr:twoCellAnchor>"#
+}
+
+/// A `c:chartSpace` around `chart_body` (the children of `c:chart`).
+pub(super) fn chart_space(chart_body: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+              xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+              xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <c:chart>{chart_body}</c:chart>
+</c:chartSpace>"#
+    )
+}
+
+/// The workbook holding `chart_xml` as its first sheet's only chart.
+pub(super) fn workbook_with_chart(chart_xml: &str) -> Vec<u8> {
+    build_xlsx_with_drawing(
+        &[("A1", "x")],
+        chart_anchor(),
+        &[("rId1", "chart1.xml", chart_xml)],
+    )
+}
+
+/// The Typst source the worksheet holding `chart_xml` renders to.
+pub(super) fn rendered_chart(chart_xml: &str) -> String {
+    let (doc, _warnings) = XlsxParser
+        .parse(&workbook_with_chart(chart_xml), &ConvertOptions::default())
+        .unwrap();
+    assert_eq!(
+        get_sheet_page(&doc, 0).charts.len(),
+        1,
+        "the chart should be parsed"
+    );
+    crate::render::typst_gen::generate_typst(&doc)
+        .unwrap()
+        .source
+}
+
+fn one_series_line_chart(series_extra: &str, chart_extra: &str) -> String {
+    chart_space(&format!(
+        r#"{chart_extra}<c:autoTitleDeleted val="0"/>
+<c:plotArea><c:lineChart><c:grouping val="standard"/>
+  <c:ser><c:idx val="0"/><c:order val="0"/>
+    <c:tx><c:strRef><c:f>Sheet1!$B$1</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>Revenue</c:v></c:pt></c:strCache></c:strRef></c:tx>
+    {series_extra}
+    <c:cat><c:strRef><c:f>Sheet1!$A$2:$A$3</c:f><c:strCache><c:ptCount val="2"/><c:pt idx="0"><c:v>North</c:v></c:pt><c:pt idx="1"><c:v>South</c:v></c:pt></c:strCache></c:strRef></c:cat>
+    <c:val><c:numRef><c:f>Sheet1!$B$2:$B$3</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="2"/><c:pt idx="0"><c:v>3.7</c:v></c:pt><c:pt idx="1"><c:v>5.3</c:v></c:pt></c:numCache></c:numRef></c:val>
+  </c:ser>
+  <c:axId val="1"/><c:axId val="2"/></c:lineChart>
+  <c:catAx><c:axId val="1"/><c:crossAx val="2"/></c:catAx>
+  <c:valAx><c:axId val="2"/><c:crossAx val="1"/></c:valAx>
+</c:plotArea>
+<c:legend><c:legendPos val="r"/></c:legend>"#
+    ))
+}
+
+/// Excel titles a one-series line chart that states no title with the
+/// series' name, as it does a one-series column chart.
+#[test]
+fn one_series_line_chart_prints_the_series_name_as_its_title() {
+    let source = rendered_chart(&one_series_line_chart("", ""));
+    assert!(
+        source.matches("Revenue").count() >= 2,
+        "the series name is printed as the title as well as in the legend"
+    );
+}
+
+/// A one-series pie chart is titled the same way.
+#[test]
+fn one_series_pie_chart_prints_the_series_name_as_its_title() {
+    let xml = one_series_line_chart("", "")
+        .replace("<c:lineChart><c:grouping val=\"standard\"/>", "<c:pieChart><c:varyColors val=\"1\"/>")
+        .replace("<c:axId val=\"1\"/><c:axId val=\"2\"/></c:lineChart>", "</c:pieChart>")
+        .replace(
+            "<c:catAx><c:axId val=\"1\"/><c:crossAx val=\"2\"/></c:catAx>\n  <c:valAx><c:axId val=\"2\"/><c:crossAx val=\"1\"/></c:valAx>",
+            "",
+        );
+    let source = rendered_chart(&xml);
+    assert!(
+        source.contains("Revenue"),
+        "the pie is titled with its series' name"
+    );
+}

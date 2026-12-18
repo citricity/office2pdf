@@ -8,7 +8,7 @@ const CHARTEX_URI: &str = "http://schemas.microsoft.com/office/drawing/2014/char
 /// A workbook whose first sheet holds `cells` and a drawing with the given
 /// anchors (the children of `xdr:wsDr`). Each `(rId, target, xml)` in
 /// `parts` is written at `xl/charts/<target>` and related from the drawing.
-fn build_xlsx_with_drawing(
+pub(super) fn build_xlsx_with_drawing(
     cells: &[(&str, &str)],
     anchors: &str,
     parts: &[(&str, &str, &str)],
@@ -69,8 +69,13 @@ fn build_xlsx_with_drawing(
             r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
         );
         for (rid, target, _) in parts {
+            let rel_type = if target.starts_with("chartEx") {
+                "http://schemas.microsoft.com/office/2014/relationships/chartEx"
+            } else {
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart"
+            };
             rels.push_str(&format!(
-                r#"<Relationship Id="{rid}" Type="http://schemas.microsoft.com/office/2014/relationships/chartEx" Target="../charts/{target}"/>"#
+                r#"<Relationship Id="{rid}" Type="{rel_type}" Target="../charts/{target}"/>"#
             ));
         }
         rels.push_str("</Relationships>");

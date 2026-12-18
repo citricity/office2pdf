@@ -13327,6 +13327,9 @@ fn quartered_pie_chart(chart_type: ChartType) -> Chart {
     chart.series.truncate(1);
     chart.series[0].values = vec![25.0, 25.0, 25.0, 25.0];
     chart.series[0].data_labels = DataLabels::default();
+    // These probes measure the plot alone, read relative to the content box;
+    // a lone named series would otherwise title the chart (issue #883).
+    chart.auto_title_deleted = true;
     chart
 }
 
@@ -13664,6 +13667,9 @@ fn probe_line_chart(size_pt: f64) -> Chart {
     chart.value_axis_number_format = None;
     chart.text_font_family = Some("Calibri".to_string());
     chart.text_style.size_pt = Some(size_pt);
+    // The plot is read relative to the content box below any title, so the
+    // probe keeps the one-series automatic title out of it (issue #883).
+    chart.auto_title_deleted = true;
     chart
 }
 
