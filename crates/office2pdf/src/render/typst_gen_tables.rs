@@ -447,13 +447,20 @@ fn generate_table_rows(
                     .skip(col_pos)
                     .take(clamped_colspan as usize)
                     .sum();
+                // A wrapped merge's part wraps at the whole merge's width
+                // (see `write_wrapped_merge_part`).
+                let wrap_width_pt: f64 = match cell.merge_window {
+                    Some(window) if cell.spill_width.is_none() => window.width_pt,
+                    _ => span_width_pt,
+                };
                 ctx.available_measure_pt =
-                    Some(span_width_pt - inset.left - inset.right).filter(|measure| *measure > 0.0);
+                    Some(wrap_width_pt - inset.left - inset.right).filter(|measure| *measure > 0.0);
                 // Excel seats a centred line on the gridline-to-gridline box,
                 // so the box keeps the inset both sides rather than the
                 // measure alone (issue #1600).
                 ctx.sheet_cell_box = ctx.sheet_print_scale().map(|_| SheetCellBox {
-                    width_pt: span_width_pt,
+                    width_pt: wrap_width_pt,
+                    part_width_pt: span_width_pt,
                     inset_left_pt: inset.left,
                     inset_right_pt: inset.right,
                     wraps_text: cell.wraps_text,
@@ -1540,6 +1547,9 @@ fn generate_table_cell(
                 format_f64(height)
             );
         }
+        let merge_part: Option<WrappedMergePart> =
+            wrapped_merge_part(cell, default_cell_padding, ctx);
+        let mut body = String::new();
         match wrapped_overflow_clip(
             cell,
             row_height,
@@ -1550,11 +1560,15 @@ fn generate_table_cell(
         .filter(|_| strut_height_pt.is_none())
         {
             Some(clip) => {
-                let mut body = String::new();
-                generate_sheet_cell_content(&mut body, &cell.content, ctx, seat_shortfall_pt)?;
-                clip.write(out, &body);
+                let mut clipped = String::new();
+                generate_sheet_cell_content(&mut clipped, &cell.content, ctx, seat_shortfall_pt)?;
+                clip.write(&mut body, &clipped);
             }
-            None => generate_sheet_cell_content(out, &cell.content, ctx, seat_shortfall_pt)?,
+            None => generate_sheet_cell_content(&mut body, &cell.content, ctx, seat_shortfall_pt)?,
+        }
+        match merge_part {
+            Some(part) => part.write(out, &body),
+            None => out.push_str(&body),
         }
         if strut_height_pt.is_some() {
             out.push_str("])");
@@ -1569,6 +1583,59 @@ fn generate_table_cell(
     ctx.cell_sheet_seat = enclosing_cell_sheet_seat;
     out.push_str("],\n");
     Ok(())
+}
+
+/// One page-column's part of a wrapped merge that crosses a page-column
+/// boundary (see `slice_table_columns`).
+///
+/// Excel wraps the merge's text at the whole merge's width and prints, on
+/// each page-column, the part of every line that falls between that part's
+/// gridlines. The body is laid out at the merge's measure, moved back by the
+/// width of the merge before this part, and clipped at the part's gridlines.
+struct WrappedMergePart {
+    /// The merge's width less its insets: where the text wraps.
+    measure_pt: f64,
+    /// This part's width, gridline to gridline.
+    part_width_pt: f64,
+    /// The width of the merge before this part.
+    offset_pt: f64,
+    /// The left inset, which puts the content box inside the left gridline.
+    inset_left_pt: f64,
+}
+
+fn wrapped_merge_part(
+    cell: &TableCell,
+    default_cell_padding: Insets,
+    ctx: &GenCtx,
+) -> Option<WrappedMergePart> {
+    if cell.spill_width.is_some() {
+        return None;
+    }
+    let window: crate::ir::SheetMergeWindow = cell.merge_window?;
+    let part_width_pt: f64 = ctx.sheet_cell_box.as_ref()?.part_width_pt;
+    let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
+    Some(WrappedMergePart {
+        measure_pt: (window.width_pt - inset.left - inset.right).max(0.0),
+        part_width_pt,
+        offset_pt: window.offset_pt,
+        inset_left_pt: inset.left,
+    })
+}
+
+impl WrappedMergePart {
+    /// Write `body` laid out across the whole merge and cut to this part.
+    /// `align(left, ..)` keeps a centred cell from centring the over-wide
+    /// box in the part; the text's own alignment applies inside the merge.
+    fn write(&self, out: &mut String, body: &str) {
+        let _ = write!(
+            out,
+            "#align(left)[#move(dx: {}pt)[#box(width: {}pt, clip: true)[#move(dx: {}pt)[#box(width: {}pt)[{body}]]]]]",
+            format_geometry(-self.inset_left_pt),
+            format_f64(self.part_width_pt),
+            format_geometry(self.inset_left_pt - self.offset_pt),
+            format_f64(self.measure_pt),
+        );
+    }
 }
 
 /// The clip Excel puts on a wrapped sheet cell in a row of fixed height.

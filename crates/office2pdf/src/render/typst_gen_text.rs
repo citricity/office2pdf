@@ -7661,7 +7661,11 @@ pub(super) fn sheet_number_format_reserved_width_pt(
 /// flag.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct SheetCellBox {
+    /// The box the cell's text is laid out in: the columns it spans, or the
+    /// whole merge for one part of a wrapped merge split across page-columns.
     pub(super) width_pt: f64,
+    /// The columns the cell spans on this page, gridline to gridline.
+    pub(super) part_width_pt: f64,
     pub(super) inset_left_pt: f64,
     pub(super) inset_right_pt: f64,
     pub(super) wraps_text: bool,

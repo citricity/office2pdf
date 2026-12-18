@@ -919,8 +919,9 @@ fn cell_carries_text(cell: &TableCell) -> bool {
 /// [`SheetMergeWindow`]. A LibreOffice render of
 /// `tests/fixtures/xlsx/merged_row_overflows_page_column.xlsx` redraws the
 /// merge's line on the following page-column at a negative x so its tail
-/// lands there (#631). A wrapped merge keeps its text in its first part,
-/// rewrapped there, and its continuation is blank.
+/// lands there (#631). A wrapped merge is wrapped at the whole merge's width
+/// and each part prints the share of its lines that falls there, the same
+/// way.
 fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSlice {
     let column_count: usize = table.column_widths.len();
     // Tracks rows still covered by a row-spanning cell, per column.
@@ -986,10 +987,18 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
                         offset_pt: table.column_widths[cell_start..overlap_start].iter().sum(),
                         width_pt: table.column_widths[cell_start..cell_end].iter().sum(),
                     });
+                } else if straddles && span > 1 && cell.wraps_text {
+                    // A wrapped merge crossing a page-column boundary: Excel
+                    // wraps the text at the whole merge's width and prints on
+                    // each page-column the part of every line that falls
+                    // there, so each part keeps the text and its window.
+                    sliced.merge_window = Some(SheetMergeWindow {
+                        offset_pt: table.column_widths[cell_start..overlap_start].iter().sum(),
+                        width_pt: table.column_widths[cell_start..cell_end].iter().sum(),
+                    });
                 } else if cell_start < start {
                     // Continuation of a merge that began on an earlier page
-                    // and prints no line of its own past the boundary: a
-                    // wrapped merge rewraps inside its first part.
+                    // and prints nothing of its own past the boundary.
                     sliced.content = Vec::new();
                     sliced.spill_width = None;
                 } else if let Some(spill) = sliced.spill_width {
