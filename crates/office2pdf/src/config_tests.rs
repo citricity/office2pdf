@@ -378,3 +378,10 @@ fn test_skip_options_default_off() {
     assert!(!options.skip_empty_pages);
     assert!(!options.skip_empty_columns);
 }
+
+#[test]
+fn test_hidden_rows_and_columns_are_left_out_by_default() {
+    let options = ConvertOptions::default();
+    assert!(!options.include_hidden_rows);
+    assert!(!options.include_hidden_columns);
+}

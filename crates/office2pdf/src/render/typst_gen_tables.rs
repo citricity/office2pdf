@@ -2285,19 +2285,25 @@ pub(super) fn resolve_boundary_painted_borders(
         };
         for placement in &placements {
             let column_tracks = placement.first_col..placement.first_col + placement.col_span;
-            // A cell of zero width (a collapsed column, issue #2524) prints
-            // no gridline: its top and bottom have no length, and its sides
-            // lie on its neighbours' boundaries, which they rule. Seeding it
-            // stacked one stroke per row at the seam.
+            let row_tracks = placement.row_index..placement.row_index + placement.row_span;
+            // A cell of zero width or zero height (a hidden column or row,
+            // issue #2527, or a column collapsed by `skip_empty_columns`,
+            // issue #2524) prints no gridline: two of its sides have no
+            // length, and the other two lie on its neighbours' boundaries,
+            // which they rule. Seeding it stacked a second stroke there.
             if column_tracks.clone().all(|col| {
                 table
                     .column_widths
                     .get(col)
                     .is_some_and(|width| *width <= 0.0)
+            }) || row_tracks.clone().all(|row| {
+                table
+                    .rows
+                    .get(row)
+                    .is_some_and(|row| row.height == Some(0.0))
             }) {
                 continue;
             }
-            let row_tracks = placement.row_index..placement.row_index + placement.row_span;
             let mut seeded: CellBorder = painted[placement.row_index][placement.cell_index]
                 .take()
                 .unwrap_or_default();
