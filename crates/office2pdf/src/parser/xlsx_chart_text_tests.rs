@@ -272,3 +272,20 @@ fn per_point_data_labels_override_the_series_labels() {
         "not the generated label in the custom one's place"
     );
 }
+
+/// A line chart whose axes carry titles: Excel prints both, as it does on a
+/// column chart.
+#[test]
+fn line_chart_prints_its_axis_titles() {
+    let xml = one_series_line_chart("", "")
+        .replace(
+            r#"<c:catAx><c:axId val="1"/>"#,
+            r#"<c:catAx><c:axId val="1"/><c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>Region</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>"#,
+        )
+        .replace(
+            r#"<c:valAx><c:axId val="2"/>"#,
+            r#"<c:valAx><c:axId val="2"/><c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>Units</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>"#,
+        );
+    let source = rendered_chart(&xml);
+    assert!(source.contains("[Region]") && source.contains("[Units]"));
+}

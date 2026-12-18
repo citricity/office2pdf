@@ -6731,7 +6731,12 @@ fn generate_chart_line_plot(
                 .and_then(|(axis, scale)| powerpoint_line_secondary_gutter(chart, axis, scale))
         })
         .flatten();
-    let left_gutter: f64 = value_gutter.map_or(VALUE_GAP + GAP, PowerPointValueGutter::total);
+    // An axis title takes a band beside its axis' labels, as in the axis
+    // plot (issue #552): the value axis' down the left, the category (or X)
+    // axis' along the bottom.
+    let (title_left, title_bottom): (f64, f64) = axis_title_gutters(chart);
+    let left_gutter: f64 =
+        value_gutter.map_or(VALUE_GAP + GAP, PowerPointValueGutter::total) + title_left;
     let right_gutter: f64 = if secondary_axis_drawn {
         secondary_gutter.map_or(VALUE_GAP + GAP, PowerPointValueGutter::total)
     } else {
@@ -6741,6 +6746,7 @@ fn generate_chart_line_plot(
     // inside the chart frame.
     let (value_label_x, value_label_w): (f64, f64) =
         value_gutter.map_or((0.0, VALUE_GAP), |gutter| (gutter.label_x, gutter.label_w));
+    let value_label_x: f64 = value_label_x + title_left;
 
     // A framed chart fills its `<p:graphicFrame>`; a flowed one keeps the
     // intrinsic plot size (issue #548). Keep the automatic rectangle so the
@@ -6755,7 +6761,7 @@ fn generate_chart_line_plot(
     let (automatic_plot_w, automatic_plot_h) = match frame {
         Some((frame_w, frame_h)) => (
             (frame_w - left_gutter - right_gutter - legend.left - legend.right).max(MIN_PLOT_PT),
-            (frame_h - category_band - legend.top - legend.bottom).max(MIN_PLOT_PT),
+            (frame_h - category_band - title_bottom - legend.top - legend.bottom).max(MIN_PLOT_PT),
         ),
         None => (PLOT_W, PLOT_H),
     };
@@ -6789,7 +6795,7 @@ fn generate_chart_line_plot(
         Some(extent) => extent,
         None => (
             legend.left + left_gutter + PLOT_W + right_gutter + legend.right,
-            legend.top + PLOT_H + category_band + legend.bottom,
+            legend.top + PLOT_H + category_band + title_bottom + legend.bottom,
         ),
     };
     let wraps_title: bool = write_chart_area_start(
@@ -7021,6 +7027,30 @@ fn generate_chart_line_plot(
         }
     }
 
+    // Axis titles, in the bands reserved for them above.
+    if let Some(title) = chart.value_axis_title.as_deref() {
+        let _ = writeln!(
+            out,
+            "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align(center + horizon)[#rotate(-90deg, reflow: false)[#text(size: 9pt, weight: \"bold\")[{}]]]])",
+            format_f64(legend.left),
+            format_f64(plot_y),
+            format_f64(AXIS_TITLE_H),
+            format_f64(plot_h),
+            escape_typst(title)
+        );
+    }
+    if let Some(title) = chart.category_axis_title.as_deref() {
+        let _ = writeln!(
+            out,
+            "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align(center + horizon)[#text(size: 9pt, weight: \"bold\")[{}]]])",
+            format_f64(plot_x),
+            format_f64(automatic_plot_y + automatic_plot_h + category_band),
+            format_f64(plot_w),
+            format_f64(AXIS_TITLE_H),
+            escape_typst(title)
+        );
+    }
+
     // Legend on the edge `<c:legendPos>` asks for — none when the chart
     // declares no `<c:legend>` (issue #762). Bounded rather than returned
     // early: the markup's closing delimiter is written after this loop.
@@ -7052,7 +7082,7 @@ fn generate_chart_line_plot(
                 plot_x - left_gutter,
                 plot_y,
                 left_gutter + plot_w + right_gutter,
-                plot_h + category_band,
+                plot_h + category_band + title_bottom,
             ),
             LegendEntryLayout {
                 row_h: LINE_LEGEND_ROW_H,
