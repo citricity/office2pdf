@@ -248,6 +248,98 @@ pub(super) fn collect_drawing_reachable_chart_paths(data: &[u8]) -> HashSet<Stri
     positioned
 }
 
+/// Read a worksheet drawing part for its pictures, text boxes and shapes.
+///
+/// An Office 2016 chartEx chart (waterfall, funnel, histogram, pareto,
+/// box-and-whisker, treemap, sunburst, region map) is written as an
+/// `mc:AlternateContent` whose `mc:Choice` holds the chart frame and whose
+/// `mc:Fallback` holds a text box saying the chart isn't available in this
+/// version of Excel. Excel prints the chart, never that text box, so the
+/// Fallback is dropped here; the chart itself is read from the Choice.
+fn read_drawing_part(archive: &mut zip::ZipArchive<Cursor<&[u8]>>, path: &str) -> String {
+    drop_chartex_fallbacks(read_zip_entry_string(archive, path))
+}
+
+/// Remove the `mc:Fallback` of each `mc:AlternateContent` whose `mc:Choice`
+/// holds a chartEx graphic frame. Other alternate content is left alone.
+pub(super) fn drop_chartex_fallbacks(xml: String) -> String {
+    use quick_xml::events::Event;
+    if !xml.contains("chartex") || !xml.contains("AlternateContent") {
+        return xml;
+    }
+    #[derive(Default)]
+    struct Scope {
+        in_choice: bool,
+        choice_is_chartex: bool,
+        fallback_start: Option<usize>,
+    }
+    let mut reader = quick_xml::Reader::from_str(&xml);
+    let mut scopes: Vec<Scope> = Vec::new();
+    let mut removed: Vec<(usize, usize)> = Vec::new();
+    loop {
+        let start = reader.buffer_position() as usize;
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
+                b"AlternateContent" => scopes.push(Scope::default()),
+                b"Choice" => {
+                    if let Some(scope) = scopes.last_mut() {
+                        scope.in_choice = true;
+                    }
+                }
+                b"Fallback" => {
+                    if let Some(scope) = scopes.last_mut()
+                        && scope.choice_is_chartex
+                        && scope.fallback_start.is_none()
+                    {
+                        scope.fallback_start = Some(start);
+                    }
+                }
+                b"graphicData" => {
+                    if xml_util::get_attr_str(e, b"uri").is_some_and(|uri| uri.contains("chartex"))
+                        && let Some(scope) = scopes.last_mut()
+                        && scope.in_choice
+                    {
+                        scope.choice_is_chartex = true;
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::End(ref e)) => match e.local_name().as_ref() {
+                b"AlternateContent" => {
+                    scopes.pop();
+                }
+                b"Choice" => {
+                    if let Some(scope) = scopes.last_mut() {
+                        scope.in_choice = false;
+                    }
+                }
+                b"Fallback" => {
+                    if let Some(scope) = scopes.last_mut()
+                        && let Some(fallback_start) = scope.fallback_start.take()
+                    {
+                        removed.push((fallback_start, reader.buffer_position() as usize));
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) => break,
+            Err(_) => return xml,
+            _ => {}
+        }
+    }
+    if removed.is_empty() {
+        return xml;
+    }
+    let mut kept = String::with_capacity(xml.len());
+    let mut from = 0usize;
+    for (start, end) in removed {
+        kept.push_str(&xml[from..start]);
+        from = end;
+    }
+    kept.push_str(&xml[from..]);
+    kept
+}
+
 /// Read a ZIP entry as a string. Returns empty string if not found.
 pub(super) fn read_zip_entry_string(
     archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
@@ -656,7 +748,7 @@ pub(super) fn extract_images_with_anchors(
 
         for drawing_target in &sheet_drawing_targets(&sheet_xml, &sheet_rels_xml) {
             let drawing_path = resolve_relative_xl_path(&sheet_dir, drawing_target);
-            let drawing_xml = read_zip_entry_string(&mut archive, &drawing_path);
+            let drawing_xml = read_drawing_part(&mut archive, &drawing_path);
             if drawing_xml.is_empty() {
                 continue;
             }
@@ -1025,7 +1117,7 @@ pub(super) fn extract_text_boxes_with_anchors(
 
         for drawing_target in &sheet_drawing_targets(&sheet_xml, &sheet_rels_xml) {
             let drawing_path = resolve_relative_xl_path(&sheet_dir, drawing_target);
-            let drawing_xml = read_zip_entry_string(&mut archive, &drawing_path);
+            let drawing_xml = read_drawing_part(&mut archive, &drawing_path);
             if drawing_xml.is_empty() {
                 continue;
             }
@@ -1535,7 +1627,7 @@ pub(super) fn extract_line_shapes_with_anchors(data: &[u8]) -> HashMap<String, V
 
         for drawing_target in &sheet_drawing_targets(&sheet_xml, &sheet_rels_xml) {
             let drawing_path = resolve_relative_xl_path(&sheet_dir, drawing_target);
-            let drawing_xml = read_zip_entry_string(&mut archive, &drawing_path);
+            let drawing_xml = read_drawing_part(&mut archive, &drawing_path);
             if drawing_xml.is_empty() {
                 continue;
             }

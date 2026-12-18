@@ -1710,6 +1710,9 @@ mod cell_inset_tests;
 #[path = "xlsx_chart_tests.rs"]
 mod chart_tests;
 
+#[path = "xlsx_chartex_tests.rs"]
+mod chartex_tests;
+
 #[path = "xlsx_streaming_tests.rs"]
 mod streaming_tests;
 
