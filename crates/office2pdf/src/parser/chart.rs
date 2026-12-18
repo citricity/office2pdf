@@ -443,6 +443,8 @@ pub(super) fn parse_chart_xml_with_defaults(
         }
     }
 
+    let value_axis_number_format: Option<String> =
+        resolved_value_axis_number_format(grouping, &value_axis);
     Some(Chart {
         chart_type,
         hole_size_percent,
@@ -507,14 +509,14 @@ pub(super) fn parse_chart_xml_with_defaults(
         category_axis_text_style: category_axis.text_style,
         value_axis_text_style: value_axis.text_style,
         category_axis_number_format: category_axis.number_format.or(category_cache_format),
-        value_axis_number_format: value_axis.number_format,
+        value_axis_number_format,
         secondary_value_axis: secondary_value_axis.map(|axis| ChartSecondaryValueAxis {
             side: match axis.position.as_deref() {
                 Some("l") => ValueAxisSide::Left,
                 _ => ValueAxisSide::Right,
             },
             deleted: axis.deleted,
-            number_format: axis.number_format,
+            number_format: resolved_value_axis_number_format(grouping, &axis),
             major_unit: axis.major_unit,
             min: axis.min,
             max: axis.max,
@@ -963,6 +965,10 @@ struct Axis {
     text_style: ChartTextStyle,
     /// `<c:numFmt formatCode>` — how this axis prints its tick labels.
     number_format: Option<String>,
+    /// The `<c:numFmt formatCode>`, `General` included, when the element
+    /// states `sourceLinked="0"`: a format of the axis' own rather than the
+    /// one its data carries.
+    unlinked_number_format: Option<String>,
     /// What `<c:spPr>` says about the axis' own line.
     line: ChartLine,
     /// Presence and stroke of `<c:majorGridlines>`. `None` means absent;
@@ -974,6 +980,26 @@ struct Axis {
     min: Option<f64>,
     /// `<c:scaling><c:max>` — the value this axis ends at.
     max: Option<f64>,
+}
+
+/// The number format a value axis prints its tick labels in.
+///
+/// A 100% stacked chart's axis runs over shares of each stack, not over the
+/// data, so Excel ignores the data's format there: unless the axis states a
+/// format of its own (`sourceLinked="0"`), it prints `0%`, whatever format the
+/// data or the axis' linked `<c:numFmt>` carries (`0.0%` included). Measured
+/// on Excel for Microsoft 365 on Windows: a linked `General`, `0%` or `0.0%`
+/// and an absent `<c:numFmt>` all print `0%` to `100%`; an unlinked `0.00`
+/// prints `0.00` to `1.00`.
+fn resolved_value_axis_number_format(grouping: ChartGrouping, axis: &Axis) -> Option<String> {
+    if !matches!(grouping, ChartGrouping::PercentStacked) {
+        return axis.number_format.clone();
+    }
+    Some(
+        axis.unlinked_number_format
+            .clone()
+            .unwrap_or_else(|| "0%".to_string()),
+    )
 }
 
 /// The `formatCode` a `<c:numFmt>` states, when it states one that is not
@@ -1097,6 +1123,11 @@ fn parse_axis(reader: &mut Reader<&[u8]>, end_tag: &[u8], scheme: &SchemeColors<
                 if e.local_name().as_ref() == b"numFmt" =>
             {
                 axis.number_format = explicit_format_code(e);
+                axis.unlinked_number_format = xml_util::get_attr_str(e, b"sourceLinked")
+                    .filter(|linked| matches!(linked.as_str(), "0" | "false"))
+                    .and_then(|_| xml_util::get_attr_str(e, b"formatCode"))
+                    .map(|code| code.trim().to_string())
+                    .filter(|code| !code.is_empty());
             }
             Ok(Event::End(ref e)) if e.local_name().as_ref() == end_tag => break,
             Ok(Event::Eof) | Err(_) => break,

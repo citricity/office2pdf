@@ -290,6 +290,35 @@ fn test_grouping_percent_stacked_is_read() {
     assert_eq!(chart.grouping, ChartGrouping::PercentStacked);
 }
 
+/// A 100% stacked chart's value axis prints `0%` unless it states a format
+/// of its own; a clustered chart keeps its linked axis format.
+#[test]
+fn test_percent_stacked_value_axis_prints_percent_unless_unlinked() {
+    let axis_format = |grouping: &str, num_fmt: &str| -> Option<String> {
+        let xml = bar_chart_xml(&format!(
+            r#"<c:barDir val="col"/><c:grouping val="{grouping}"/>"#
+        ))
+        .replace(
+            "</c:barChart>",
+            &format!(
+                r#"</c:barChart><c:valAx><c:axId val="2"/>{num_fmt}<c:crossAx val="1"/></c:valAx>"#
+            ),
+        );
+        parse_chart_xml(&xml, &SchemeColors::empty())
+            .unwrap()
+            .value_axis_number_format
+    };
+    let linked = r#"<c:numFmt formatCode="0.0%" sourceLinked="1"/>"#;
+    let unlinked = r#"<c:numFmt formatCode="0.00" sourceLinked="0"/>"#;
+    assert_eq!(axis_format("percentStacked", linked).as_deref(), Some("0%"));
+    assert_eq!(axis_format("percentStacked", "").as_deref(), Some("0%"));
+    assert_eq!(
+        axis_format("percentStacked", unlinked).as_deref(),
+        Some("0.00")
+    );
+    assert_eq!(axis_format("clustered", linked).as_deref(), Some("0.0%"));
+}
+
 #[test]
 fn test_grouping_clustered_is_read() {
     let xml = bar_chart_xml(r#"<c:barDir val="col"/><c:grouping val="clustered"/>"#);

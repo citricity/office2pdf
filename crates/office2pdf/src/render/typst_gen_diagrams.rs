@@ -1002,6 +1002,18 @@ pub(super) fn chart_value_label_formatted(value: f64, number_format: Option<&str
     }
 }
 
+/// A value-axis tick label. A 100% stacked chart's axis is laid out over
+/// 0..100, the shares of each stack, while its number format reads a share as
+/// a fraction (`0%` prints 1 as `100%`), so its ticks are formatted as
+/// fractions: 0% to 100%, as Excel prints them. Such an axis stating no
+/// format prints `0%`, as the chart parser resolves it.
+fn value_axis_tick_label(chart: &Chart, tick: f64, number_format: Option<&str>) -> String {
+    if matches!(chart.grouping, ChartGrouping::PercentStacked) {
+        return chart_value_label_formatted(tick / 100.0, number_format.or(Some("0%")));
+    }
+    chart_value_label_formatted(tick, number_format)
+}
+
 /// Format only the axis label: the original category still identifies data
 /// labels, legends, and plotted slots. Empty number-format sections suppress
 /// ink without deleting the axis or changing its layout band (#1267).
@@ -1766,7 +1778,7 @@ fn write_secondary_value_axis(
             format_f64(label_box_h),
             format_f64(text_pt),
             text_attrs,
-            escape_typst(&chart_value_label_formatted(*tick, number_format))
+            escape_typst(&value_axis_tick_label(chart, *tick, number_format))
         );
     }
     let Some(stroke) = chart_chrome_stroke(axis.line) else {
@@ -3138,7 +3150,7 @@ fn chart_value_axis_labels(chart: &Chart) -> Vec<String> {
     chart_value_scale(chart, auto_axis)
         .ticks()
         .into_iter()
-        .map(|tick| chart_value_label_formatted(tick, number_format))
+        .map(|tick| value_axis_tick_label(chart, tick, number_format))
         .collect()
 }
 
@@ -5882,7 +5894,8 @@ fn generate_chart_axis(
                     format_f64(plot_y + plot_h + horizontal_value_label_gap(chart)),
                     format_f64(chart_axis_text_pt(chart, chart.value_axis_text_style)),
                     chart_value_text_attrs(chart),
-                    escape_typst(&chart_value_label_formatted(
+                    escape_typst(&value_axis_tick_label(
+                        chart,
                         *tick,
                         chart_value_number_format(chart)
                     ))
@@ -5921,7 +5934,8 @@ fn generate_chart_axis(
                     ))),
                     format_f64(chart_axis_text_pt(chart, chart.value_axis_text_style)),
                     chart_value_text_attrs(chart),
-                    escape_typst(&chart_value_label_formatted(
+                    escape_typst(&value_axis_tick_label(
+                        chart,
                         *tick,
                         chart_value_number_format(chart)
                     ))
@@ -6874,7 +6888,7 @@ fn powerpoint_line_secondary_gutter(
             chart_text_advance_em(
                 family,
                 bold,
-                &chart_value_label_formatted(tick, number_format),
+                &value_axis_tick_label(chart, tick, number_format),
             )
         })
         .fold(0.0_f64, f64::max);
@@ -7149,7 +7163,8 @@ fn generate_chart_line_plot(
                 ))),
                 format_f64(chart_axis_text_pt(chart, chart.value_axis_text_style)),
                 chart_value_text_attrs(chart),
-                escape_typst(&chart_value_label_formatted(
+                escape_typst(&value_axis_tick_label(
+                    chart,
                     *tick,
                     chart_value_number_format(chart)
                 ))

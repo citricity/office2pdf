@@ -1234,13 +1234,15 @@ fn a_stacked_column_draws_one_bar_per_category() {
 fn a_percent_stacked_column_normalises_every_stack() {
     // XLSX totals 6 against DOCX's 9, but both fill the plot completely.
     let source = chart_source(stacked_support_chart(ChartGrouping::PercentStacked));
-    let ticks = emitted_axis_ticks(&source);
+    // Its ticks print as percentages, 0% to 100%, as Excel prints them.
+    let ticks: Vec<f64> = emitted_axis_ticks(&source.replace("%]", "]"));
 
     let axis_max: f64 = ticks.iter().copied().fold(0.0, f64::max);
     assert!(
         (axis_max - 100.0).abs() < f64::EPSILON,
-        "a percent-stacked axis runs to 100, got {axis_max} from {ticks:?}"
+        "a percent-stacked axis runs to 100%, got {axis_max} from {ticks:?}"
     );
+    assert!(source.contains("[100%]"), "the top tick prints 100%");
 }
 
 // ----- Legend position (issue #546) -----
