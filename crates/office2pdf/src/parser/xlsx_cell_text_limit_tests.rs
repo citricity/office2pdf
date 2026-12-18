@@ -303,3 +303,45 @@ fn test_only_the_printed_head_widens_the_inferred_range() {
         "rich {rich_cut} columns, plain {cut}"
     );
 }
+
+/// A rich-text shared string of `(bold, text)` runs in Verdana 11.
+fn verdana_rich_string(runs: &[(bool, String)]) -> String {
+    let runs: String = runs
+        .iter()
+        .map(|(bold, text)| {
+            let bold: &str = if *bold { "<b/>" } else { "" };
+            format!(r#"<r><rPr>{bold}<sz val="11"/><rFont val="Verdana"/></rPr><t xml:space="preserve">{text}</t></r>"#)
+        })
+        .collect();
+    format!("<si>{runs}</si>")
+}
+
+#[test]
+fn test_a_bold_run_reaches_as_far_as_its_bold_glyphs() {
+    // Verdana's bold `a` is about 11% wider than its regular one. Excel on
+    // Windows prints 600 bold and 400 regular `a`s on 15 Letter pages and
+    // 1,000 regular ones on 14; pricing the bold run on the regular face
+    // printed both on 14.
+    let regular = workbook(
+        "",
+        &shared_a1(0),
+        "",
+        Some(&verdana_rich_string(&[(false, "a".repeat(1000))])),
+    );
+    let bold = workbook(
+        "",
+        &shared_a1(0),
+        "",
+        Some(&verdana_rich_string(&[
+            (true, "a".repeat(600)),
+            (false, "a".repeat(400)),
+        ])),
+    );
+    let regular_columns: usize = printed_columns(&regular, false);
+    let bold_columns: usize = printed_columns(&bold, false);
+    // 600 × 11pt × the bold face's extra advance is several default columns.
+    assert!(
+        bold_columns >= regular_columns + 3,
+        "bold {bold_columns} columns, regular {regular_columns}"
+    );
+}

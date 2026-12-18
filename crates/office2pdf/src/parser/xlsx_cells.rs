@@ -1470,12 +1470,10 @@ pub(super) fn reference_digit_advance_em(family: &str, bold: bool) -> Option<f64
 /// weight: the reference table first, then the live face, then Excel's
 /// default Normal font.
 ///
-/// Shared by the column metric and the single-line width estimate, but not
-/// necessarily at the same `bold`: [`estimate_line_width_pt`] always passes
-/// `false`, since a single-line width estimate does not model bold's effect
-/// on digit advance, while the per-cell inset callers below pass the cell's
-/// real weight. Both callers still resolve the same family through the same
-/// lookup order.
+/// Shared by the column metric and the single-line width estimate, each at
+/// its own `bold`: the estimate passes its run's weight, and the per-cell
+/// inset callers below the cell's. Both resolve the same family through the
+/// same lookup order.
 pub(super) fn digit_advance_em(family: &str, bold: bool) -> f64 {
     reference_digit_advance_em(family, bold)
         .or_else(|| crate::render::pdf::max_digit_advance_em(family, bold))
@@ -2551,6 +2549,34 @@ pub(super) fn cell_line_width_pt(
     let normal_font = ctx.normal_font.as_ref();
     let style: TextStyle = extract_cell_text_style(cell, normal_font, theme);
     let cuts: bool = cuts_cell_text(Some(cell), ctx.print_full_cell_text);
+    let runs: Vec<Run> = cell_printed_runs(
+        cell,
+        &cell.get_cell_value().get_value(),
+        &style,
+        theme,
+        normal_font,
+        cuts,
+    );
+    let whole: f64 = widest_logical_line_pt(&runs);
+    if whole <= 0.0 {
+        return None;
+    }
+    let padding: Insets = styled_cell_padding(&style, normal_font);
+    Some(whole + padding.left + padding.right + ctx.cell_indent_pt(col, row))
+}
+
+/// The runs `cell` prints, for measuring its line before the sheet is laid
+/// out: one per rich-text run in that run's own font (bold, family and size),
+/// else `text`, the cell's displayed value, in the cell's `style`. `cuts`
+/// keeps only the head Excel prints of each run (issue #2578).
+fn cell_printed_runs(
+    cell: &umya_spreadsheet::Cell,
+    text: &str,
+    style: &TextStyle,
+    theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
+    normal_font: Option<&NormalFont>,
+    cuts: bool,
+) -> Vec<Run> {
     let printed = |text: &str| -> String {
         if cuts {
             unwrapped_run_printed_text(text).to_string()
@@ -2558,36 +2584,30 @@ pub(super) fn cell_line_width_pt(
             text.to_string()
         }
     };
-    let runs: Vec<Run> = match cell.get_cell_value().get_raw_value().get_rich_text() {
+    let run = |text: String, style: TextStyle| Run {
+        text,
+        style,
+        href: None,
+        footnote: None,
+        inline_box: None,
+    };
+    match cell.get_cell_value().get_raw_value().get_rich_text() {
         Some(rich_text) => rich_text
             .get_rich_text_elements()
             .iter()
             .filter(|element| !element.get_text().is_empty())
-            .map(|element| Run {
-                text: printed(element.get_text()),
-                style: element
-                    .get_run_properties()
-                    .map(|font| apply_rich_run_font(&style, font, theme, normal_font))
-                    .unwrap_or_else(|| style.clone()),
-                href: None,
-                footnote: None,
-                inline_box: None,
+            .map(|element| {
+                run(
+                    printed(element.get_text()),
+                    element
+                        .get_run_properties()
+                        .map(|font| apply_rich_run_font(style, font, theme, normal_font))
+                        .unwrap_or_else(|| style.clone()),
+                )
             })
             .collect(),
-        None => vec![Run {
-            text: printed(&cell.get_cell_value().get_value()),
-            style: style.clone(),
-            href: None,
-            footnote: None,
-            inline_box: None,
-        }],
-    };
-    let whole: f64 = widest_logical_line_pt(&runs);
-    if whole <= 0.0 {
-        return None;
+        None => vec![run(printed(text), style.clone())],
     }
-    let padding: Insets = styled_cell_padding(&style, normal_font);
-    Some(whole + padding.left + padding.right + ctx.cell_indent_pt(col, row))
 }
 
 /// The width of the widest line of `runs`, in points. A line runs from one
@@ -2598,13 +2618,11 @@ fn widest_logical_line_pt(runs: &[Run]) -> f64 {
     let mut widest: f64 = 0.0;
     let mut line: f64 = 0.0;
     for run in runs {
-        let family: Option<&str> = run.style.font_family.as_deref();
-        let size_pt: f64 = run.style.font_size.unwrap_or(11.0);
         let mut pieces = run.text.split('\n').peekable();
         while let Some(piece) = pieces.next() {
             let ends_line: bool = pieces.peek().is_some();
             let piece: &str = if ends_line { piece.trim_end() } else { piece };
-            line += estimate_line_width_pt(piece, family, size_pt);
+            line += estimate_run_text_width_pt(piece, &run.style);
             if ends_line {
                 widest = widest.max(line);
                 line = 0.0;
@@ -2615,17 +2633,21 @@ fn widest_logical_line_pt(runs: &[Run]) -> f64 {
 }
 
 /// Single-line text width estimate in points, summed over the runs' own
-/// families and sizes.
+/// families, sizes and weights.
 fn estimate_text_width_pt(runs: &[Run]) -> f64 {
     runs.iter()
-        .map(|run| {
-            estimate_line_width_pt(
-                &run.text,
-                run.style.font_family.as_deref(),
-                run.style.font_size.unwrap_or(11.0),
-            )
-        })
+        .map(|run| estimate_run_text_width_pt(&run.text, &run.style))
         .sum()
+}
+
+/// [`estimate_styled_line_width_pt`] for `text` set in `style`.
+fn estimate_run_text_width_pt(text: &str, style: &TextStyle) -> f64 {
+    estimate_styled_line_width_pt(
+        text,
+        style.font_family.as_deref(),
+        style.font_size.unwrap_or(11.0),
+        style.bold.unwrap_or(false),
+    )
 }
 
 /// The single-run form of [`estimate_text_width_pt`], for callers that have a
@@ -2640,18 +2662,30 @@ fn estimate_text_width_pt(runs: &[Run]) -> f64 {
 /// nothing. A cell naming no family uses Excel's default Normal font, the same
 /// last resort [`column_unit_pt`] takes.
 pub(super) fn estimate_line_width_pt(text: &str, family: Option<&str>, font_size: f64) -> f64 {
+    estimate_styled_line_width_pt(text, family, font_size, false)
+}
+
+/// [`estimate_line_width_pt`] at a weight: a bold run is priced on the bold
+/// face, whose glyphs are wider in most families. Pricing it on the regular
+/// face left a long bold line's reach short, so Excel printed page-columns
+/// past the ones office2pdf printed.
+fn estimate_styled_line_width_pt(
+    text: &str,
+    family: Option<&str>,
+    font_size: f64,
+    bold: bool,
+) -> f64 {
     let resolved_family: &str = family.unwrap_or("Calibri");
-    if let Some(advances_em) = crate::render::pdf::glyph_advances_em(resolved_family, false, text) {
+    if let Some(advances_em) = crate::render::pdf::glyph_advances_em(resolved_family, bold, text) {
         return advances_em
             .into_iter()
             .map(|advance_em| advance_em * font_size)
             .sum();
     }
 
-    // A single-line width estimate, not the cell inset: bold's effect on
-    // digit advance (issue #1623) is not modelled here.
+    // A single-line width estimate, not the cell inset.
     let digit_advance_em: f64 = family.map_or(CALIBRI_DIGIT_ADVANCE_EM, |family| {
-        digit_advance_em(family, false)
+        digit_advance_em(family, bold)
     });
     text.chars()
         .map(|c| match c {
@@ -4886,18 +4920,18 @@ fn spill_reach_max_col(
         if has_wrap_text {
             continue;
         }
-        // Only the head Excel prints of each run reaches across (issue #2578).
-        let text: String = if print_full_cell_text {
-            text
-        } else if let Some(rich_text) = cell.get_cell_value().get_raw_value().get_rich_text() {
-            rich_text
-                .get_rich_text_elements()
-                .iter()
-                .map(|element| unwrapped_run_printed_text(element.get_text()))
-                .collect()
-        } else {
-            unwrapped_run_printed_text(&text).to_string()
-        };
+        // Only the head Excel prints of each run reaches across (issue #2578),
+        // each run in its own font.
+        let style: TextStyle = extract_cell_text_style(cell, normal_font, theme);
+        let runs: Vec<Run> = cell_printed_runs(
+            cell,
+            &text,
+            &style,
+            theme,
+            normal_font,
+            !print_full_cell_text,
+        );
+        let text: String = runs.iter().map(|run| run.text.as_str()).collect();
         if text.is_empty() || text.contains('\n') {
             continue;
         }
@@ -4924,12 +4958,7 @@ fn spill_reach_max_col(
             continue;
         }
 
-        let style: TextStyle = extract_cell_text_style(cell, normal_font, theme);
-        let estimate: f64 = estimate_line_width_pt(
-            &text,
-            style.font_family.as_deref(),
-            style.font_size.unwrap_or(11.0),
-        );
+        let estimate: f64 = estimate_text_width_pt(&runs);
         let own_width: f64 = column_width_pt(col);
         let cell_padding: Insets = styled_cell_padding(&style, normal_font);
         let horizontal_inset: f64 = cell_padding.left + cell_padding.right;
