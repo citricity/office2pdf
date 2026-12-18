@@ -473,9 +473,11 @@ fn cell_carries_ink(cell: &TableCell) -> bool {
 /// This trims only the last page-column's own blank tail. Without a print
 /// area or drawings, rows below the sheet's last inked row are already
 /// outside the printed range, whatever prints (`inferred_printed_max_row`,
-/// issue #2475). Printed gridlines and headings paint every row of the range,
-/// and no probe has measured whether Excel still ends a page-column's tail
-/// early then, so such a sheet keeps the rest of its rows here. A last
+/// issue #2475). Printed gridlines and headings paint every row of the range
+/// but do not count: on a Windows Excel export of a sheet printing both, a
+/// row-42 line spilling onto a third page-column prints that page-column on
+/// its first page-row alone, where the second page-column prints on every
+/// page-row, exactly as without them. A last
 /// page-column that carries a chart continuation and no inked cell keeps its
 /// rows too: the chart is ink and the tile prints, and so does one carrying
 /// a picture, text box or shape.
@@ -486,9 +488,6 @@ fn end_sequence_at_last_inked_row(pages: &mut Vec<SheetPage>, last_inked_row_cou
     let Some(last) = pages.last_mut() else {
         return;
     };
-    if last.table.prints_gridlines || last.table.prints_headings {
-        return;
-    }
     if last_inked_row_count == 0 {
         // A drawing continued onto this page-column paints there even
         // though no cell does, so the tile still prints (issue #1598).

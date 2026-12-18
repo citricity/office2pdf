@@ -1910,11 +1910,12 @@ fn test_a_page_column_before_the_last_keeps_its_trailing_rows() {
     );
 }
 
-/// Printed gridlines and headings paint every row of the range, and no probe
-/// has measured whether Excel still ends the sequence early then; the
-/// page-column keeps its rows.
+/// Printed gridlines and headings paint every row of the range, but Excel
+/// still ends the last page-column at its last inked row: a Windows Excel
+/// export printing both puts a spilled line's third page-column on its first
+/// page-row alone, as it does without them.
 #[test]
-fn test_printed_gridlines_keep_the_trailing_strip_rows() {
+fn test_printed_gridlines_still_end_the_trailing_strip_at_its_last_inked_row() {
     for (label, gridlines, headings) in [("gridlines", true, false), ("headings", false, true)] {
         let mut page = make_page(
             vec![150.0, 150.0, 150.0, 150.0],
@@ -1936,8 +1937,8 @@ fn test_printed_gridlines_keep_the_trailing_strip_rows() {
         assert_eq!(pages.len(), 2);
         assert_eq!(
             pages[1].table.rows.len(),
-            2,
-            "printed {label} keep the trailing strip row"
+            1,
+            "printed {label} do not keep the trailing strip's blank row"
         );
     }
 }
