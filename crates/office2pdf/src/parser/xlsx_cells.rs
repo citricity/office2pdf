@@ -4512,15 +4512,19 @@ pub(super) fn build_rows_for_range(
                 )
             });
 
-            row_wraps_past_one_line |= cell_wraps_past_one_line(
-                ctx,
-                col_idx,
-                row_idx,
-                col_span,
-                &runs,
-                umya_cell,
-                cell_padding,
-            );
+            // Excel's row autofit passes over merged cells: a merge's wrapped
+            // text keeps whatever rows it covers and is cut at their edge.
+            let is_merged: bool = col_span > 1 || row_span > 1;
+            row_wraps_past_one_line |= !is_merged
+                && cell_wraps_past_one_line(
+                    ctx,
+                    col_idx,
+                    row_idx,
+                    col_span,
+                    &runs,
+                    umya_cell,
+                    cell_padding,
+                );
 
             let content = if runs.is_empty() {
                 Vec::new()

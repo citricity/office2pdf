@@ -2924,6 +2924,37 @@ fn test_a_merged_wrapped_cell_takes_no_wrap_point() {
     assert_eq!(get_sheet_page(&doc, 0).table.rows[0].height, Some(14.0));
 }
 
+/// Excel's row autofit passes over merged cells, so a merge whose wrapped
+/// text needs several lines does not size its rows to that text: a Windows
+/// Excel export of a sheet with a four-line label merged down two rows prints
+/// both rows at their own track, the label cut at the merge's edge. Sizing the
+/// row by the merge's content made those rows taller than Excel's and pushed
+/// later rows onto extra pages.
+#[test]
+fn test_a_merged_cell_needing_several_lines_leaves_its_rows_on_their_track() {
+    for merge in ["A1:B1", "A1:A2"] {
+        let mut book = umya_spreadsheet::new_file();
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        let cell = sheet.get_cell_mut("A1");
+        cell.set_value("A label long enough to wrap onto four or more lines in its merge");
+        cell.get_style_mut().get_alignment_mut().set_wrap_text(true);
+        sheet.get_cell_mut("C1").set_value("short");
+        sheet.get_cell_mut("C2").set_value("short");
+        sheet.add_merge_cells(merge);
+        let mut cursor = Cursor::new(Vec::new());
+        umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+        let (doc, _warnings) = XlsxParser
+            .parse(&cursor.into_inner(), &ConvertOptions::default())
+            .unwrap();
+        let rows = &get_sheet_page(&doc, 0).table.rows;
+        assert!(
+            rows[0].height.is_some(),
+            "{merge}: the merge's text does not size row 1"
+        );
+        assert_eq!(rows[0].height, rows[1].height, "{merge}");
+    }
+}
+
 /// A `customHeight` track is the user's, not Excel's recompute: the payroll
 /// mock's row 9 carries `ht=15 customHeight="true"` and prints 14.00pt.
 #[test]
