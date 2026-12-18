@@ -1,0 +1,850 @@
+//! Office 2016 "chartEx" charts (`cx:chartSpace`): waterfall, funnel,
+//! histogram and pareto.
+//!
+//! The chart parser knows only `c:chartSpace`. Each chartEx layout supported
+//! here is a picture the classic families can draw, so the part is rewritten
+//! as the equivalent `c:chartSpace` and handed to that parser:
+//!
+//! - a waterfall is a stacked column chart: an unpainted base under each bar,
+//!   and one series each for the increases, decreases and totals, labelled
+//!   with the point's own signed value;
+//! - a funnel is a stacked bar chart, centred by an unpainted base, with the
+//!   first category on top and no value axis;
+//! - a histogram is a column chart of the counts in each bin;
+//! - a pareto is a column chart sorted largest first, with the cumulative
+//!   percentage as a line on a 0-100% secondary axis.
+//!
+//! The data comes from the part's own `cx:lvl` cache where it has one, and
+//! otherwise from the cells its `cx:f` formulas name: Excel 2016 writes no
+//! cache at all. Box-and-whisker, treemap, sunburst and region-map charts are
+//! not translated, and print nothing.
+
+use std::fmt::Write as _;
+
+use super::chart_cache::{ReferencedCell, referenced_cells};
+
+/// A parsed XML element: local name, attributes, own text, children.
+#[derive(Default, Debug)]
+struct Node {
+    name: String,
+    attrs: Vec<(String, String)>,
+    text: String,
+    children: Vec<Node>,
+}
+
+impl Node {
+    fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+    fn child(&self, name: &str) -> Option<&Node> {
+        self.children.iter().find(|child| child.name == name)
+    }
+    fn children_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Node> + 'a {
+        self.children.iter().filter(move |child| child.name == name)
+    }
+    fn path(&self, names: &[&str]) -> Option<&Node> {
+        names.iter().try_fold(self, |node, name| node.child(name))
+    }
+    /// Every text below this node, in document order.
+    fn deep_text(&self) -> String {
+        let mut text = self.text.clone();
+        for child in &self.children {
+            text.push_str(&child.deep_text());
+        }
+        text
+    }
+}
+
+fn parse_tree(xml: &str) -> Option<Node> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut stack: Vec<Node> = vec![Node::default()];
+    let open = |e: &quick_xml::events::BytesStart<'_>| Node {
+        name: String::from_utf8_lossy(e.local_name().as_ref()).into_owned(),
+        attrs: e
+            .attributes()
+            .flatten()
+            .map(|attr| {
+                (
+                    String::from_utf8_lossy(attr.key.local_name().as_ref()).into_owned(),
+                    attr.normalized_value(crate::parser::xml_util::OOXML_XML_VERSION)
+                        .map(|value| value.into_owned())
+                        .unwrap_or_default(),
+                )
+            })
+            .collect(),
+        ..Node::default()
+    };
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => {
+                // The region map's geography cache is a large binary blob
+                // nothing here reads.
+                if e.local_name().as_ref() == b"geoCache" {
+                    let name = e.name().as_ref().to_vec();
+                    reader.read_to_end(quick_xml::name::QName(&name)).ok()?;
+                    continue;
+                }
+                stack.push(open(e));
+            }
+            Ok(Event::Empty(ref e)) => {
+                let node = open(e);
+                stack.last_mut()?.children.push(node);
+            }
+            Ok(Event::Text(ref t)) => {
+                if let Ok(text) = t.xml_content(crate::parser::xml_util::OOXML_XML_VERSION) {
+                    stack.last_mut()?.text.push_str(&text);
+                }
+            }
+            Ok(Event::GeneralRef(ref reference)) => {
+                if let Some(text) = crate::parser::xml_util::decode_general_ref(reference) {
+                    stack.last_mut()?.text.push_str(&text);
+                }
+            }
+            Ok(Event::End(_)) => {
+                let node = stack.pop()?;
+                stack.last_mut()?.children.push(node);
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => return None,
+            _ => {}
+        }
+    }
+    let mut root = stack.pop()?;
+    root.children.pop()
+}
+
+/// One dimension of a `cx:data`: each point's value as written, and as it
+/// prints.
+#[derive(Default)]
+struct Dimension {
+    points: Vec<Option<(String, String)>>,
+}
+
+impl Dimension {
+    fn number(&self, index: usize) -> Option<f64> {
+        self.points
+            .get(index)?
+            .as_ref()?
+            .0
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+    }
+    fn printed(&self, index: usize) -> Option<&str> {
+        self.points
+            .get(index)?
+            .as_ref()
+            .map(|(_, shown)| shown.as_str())
+    }
+}
+
+/// Read a `cx:strDim`/`cx:numDim`: its leaf `cx:lvl` cache, else the cells
+/// its `cx:f` names.
+fn read_dimension(dim: &Node, book: &umya_spreadsheet::Spreadsheet) -> Dimension {
+    if let Some(level) = dim.child("lvl") {
+        let count: usize = level
+            .attr("ptCount")
+            .and_then(|count| count.parse().ok())
+            .unwrap_or(0);
+        let mut points: Vec<Option<(String, String)>> = vec![None; count];
+        for (position, point) in level.children_named("pt").enumerate() {
+            let index: usize = point
+                .attr("idx")
+                .and_then(|idx| idx.parse().ok())
+                .unwrap_or(position);
+            if index >= points.len() {
+                points.resize(index + 1, None);
+            }
+            let text = point.deep_text();
+            points[index] = Some((text.clone(), general_text(&text)));
+        }
+        return Dimension { points };
+    }
+    let Some(formula) = dim.child("f").map(|f| f.text.trim().to_string()) else {
+        return Dimension::default();
+    };
+    let cells: Vec<Option<ReferencedCell>> =
+        referenced_cells(book, &resolve_name(book, &formula)).unwrap_or_default();
+    Dimension {
+        points: cells
+            .into_iter()
+            .map(|cell| cell.map(|cell| (cell.raw, cell.formatted)))
+            .collect(),
+    }
+}
+
+/// `formula` with a defined name replaced by the range it stands for.
+///
+/// Excel points every `cx:f` at a hidden `_xlchart.v1.N` workbook name rather
+/// than at the cells themselves.
+fn resolve_name(book: &umya_spreadsheet::Spreadsheet, formula: &str) -> String {
+    let formula = formula.trim();
+    if formula.contains('!') {
+        return formula.to_string();
+    }
+    book.get_defined_names()
+        .iter()
+        .chain(
+            book.get_sheet_collection()
+                .iter()
+                .flat_map(|sheet| sheet.get_defined_names()),
+        )
+        .find(|name| name.get_name().eq_ignore_ascii_case(formula))
+        .map_or_else(|| formula.to_string(), |name| name.get_address())
+}
+
+/// A cached number as Excel's General format prints it.
+fn general_text(raw: &str) -> String {
+    raw.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+        .map_or_else(|| raw.to_string(), general)
+}
+
+/// `value` in Excel's General format: no trailing zeros, at most ten
+/// significant decimals.
+fn general(value: f64) -> String {
+    let rounded: f64 = (value * 1e10).round() / 1e10;
+    let mut text = format!("{rounded}");
+    if text == "-0" {
+        text = "0".to_string();
+    }
+    text
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// A `cx:tx` (or a title's) text: its `cx:v`, else its rich text, else the
+/// cell its `cx:f` names.
+fn text_of(tx: &Node, book: &umya_spreadsheet::Spreadsheet) -> Option<String> {
+    if let Some(value) = tx.path(&["txData", "v"]) {
+        return Some(value.text.clone());
+    }
+    if let Some(formula) = tx.path(&["txData", "f"]) {
+        let cells = referenced_cells(book, &resolve_name(book, &formula.text))?;
+        return cells
+            .into_iter()
+            .flatten()
+            .next()
+            .map(|cell| cell.formatted);
+    }
+    tx.child("rich").map(|rich| {
+        rich.children_named("p")
+            .map(Node::deep_text)
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
+}
+
+/// A `cx:title` as a `c:title`: its own text, else the "placeholder" Office
+/// prints for a title with none.
+fn title_xml(
+    title: Option<&Node>,
+    placeholder: &str,
+    book: &umya_spreadsheet::Spreadsheet,
+) -> String {
+    let Some(title) = title else {
+        return String::new();
+    };
+    let text: String = title
+        .child("tx")
+        .and_then(|tx| text_of(tx, book))
+        .unwrap_or_else(|| placeholder.to_string());
+    format!(
+        r#"<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>{}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>"#,
+        escape(&text)
+    )
+}
+
+/// One plotted series of the rewritten chart.
+struct Series {
+    name: String,
+    /// `(value, label)` per category; `None` leaves the point out.
+    points: Vec<Option<(f64, Option<String>)>>,
+    fill: Option<&'static str>,
+    hidden: bool,
+}
+
+fn series_xml(
+    index: usize,
+    series: &Series,
+    categories: &[String],
+    label_position: &str,
+) -> String {
+    let mut out = String::new();
+    let _ = write!(
+        out,
+        r#"<c:ser><c:idx val="{index}"/><c:order val="{index}"/><c:tx><c:v>{}</c:v></c:tx>"#,
+        escape(&series.name)
+    );
+    if series.hidden {
+        out.push_str(r#"<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>"#);
+    } else if let Some(fill) = series.fill {
+        let _ = write!(
+            out,
+            r#"<c:spPr><a:solidFill><a:schemeClr val="{fill}"/></a:solidFill></c:spPr>"#
+        );
+    }
+    let labelled: Vec<(usize, &String)> = series
+        .points
+        .iter()
+        .enumerate()
+        .filter_map(|(i, point)| {
+            point
+                .as_ref()
+                .and_then(|(_, label)| label.as_ref())
+                .map(|l| (i, l))
+        })
+        .collect();
+    if !series.hidden && !labelled.is_empty() {
+        out.push_str("<c:dLbls>");
+        for (i, label) in labelled {
+            let _ = write!(
+                out,
+                r#"<c:dLbl><c:idx val="{i}"/><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>{}</a:t></a:r></a:p></c:rich></c:tx><c:dLblPos val="{label_position}"/><c:showVal val="1"/></c:dLbl>"#,
+                escape(label)
+            );
+        }
+        out.push_str(r#"<c:showVal val="0"/></c:dLbls>"#);
+    }
+    let _ = write!(
+        out,
+        r#"<c:cat><c:strLit><c:ptCount val="{}"/>"#,
+        categories.len()
+    );
+    for (i, category) in categories.iter().enumerate() {
+        let _ = write!(
+            out,
+            r#"<c:pt idx="{i}"><c:v>{}</c:v></c:pt>"#,
+            escape(category)
+        );
+    }
+    let _ = write!(
+        out,
+        r#"</c:strLit></c:cat><c:val><c:numLit><c:ptCount val="{}"/>"#,
+        categories.len()
+    );
+    for (i, point) in series.points.iter().enumerate() {
+        if let Some((value, _)) = point {
+            let _ = write!(out, r#"<c:pt idx="{i}"><c:v>{value}</c:v></c:pt>"#);
+        }
+    }
+    out.push_str("</c:numLit></c:val></c:ser>");
+    out
+}
+
+/// Settings read off the chartEx axes.
+struct Axes {
+    category_title: String,
+    value_title: String,
+    gap_width_percent: Option<u32>,
+    gridlines: bool,
+    category_deleted: bool,
+    value_deleted: bool,
+}
+
+fn read_axes(plot_area: &Node, book: &umya_spreadsheet::Spreadsheet) -> Axes {
+    let mut axes = Axes {
+        category_title: String::new(),
+        value_title: String::new(),
+        gap_width_percent: None,
+        gridlines: false,
+        category_deleted: true,
+        value_deleted: true,
+    };
+    for axis in plot_area.children_named("axis") {
+        let hidden = axis.attr("hidden").is_some_and(|v| v == "1" || v == "true");
+        let shown = !hidden && axis.child("tickLabels").is_some();
+        let title = title_xml(axis.child("title"), "Axis Title", book);
+        if let Some(scaling) = axis.child("catScaling") {
+            axes.category_title = title;
+            axes.category_deleted = !shown;
+            axes.gap_width_percent = scaling
+                .attr("gapWidth")
+                .and_then(|gap| gap.parse::<f64>().ok())
+                .map(|gap| (gap * 100.0).round().clamp(0.0, 500.0) as u32);
+        } else if axis.child("valScaling").is_some() && axis.child("units").is_none() {
+            // The first value axis is the primary; a pareto's percentage
+            // axis is written separately.
+            if axes.value_deleted {
+                axes.value_title = title;
+                axes.value_deleted = !shown;
+                axes.gridlines = axis.child("majorGridlines").is_some();
+            }
+        }
+    }
+    axes
+}
+
+/// The `c:chartSpace` a chartEx part draws as, or `None` for a layout this
+/// does not translate.
+pub(super) fn chartex_as_chart_xml(
+    xml: &str,
+    book: &umya_spreadsheet::Spreadsheet,
+) -> Option<String> {
+    let root = parse_tree(xml)?;
+    if root.name != "chartSpace" {
+        return None;
+    }
+    let chart = root.child("chart")?;
+    let plot_area = chart.child("plotArea")?;
+    let region = plot_area.child("plotAreaRegion")?;
+    let all_series: Vec<&Node> = region.children_named("series").collect();
+    let main = *all_series.first()?;
+    let layout: &str = main.attr("layoutId")?;
+    let has_pareto_line = all_series
+        .iter()
+        .any(|series| series.attr("layoutId") == Some("paretoLine"));
+
+    let data_id: &str = main
+        .child("dataId")
+        .and_then(|id| id.attr("val"))
+        .unwrap_or("0");
+    let data = root
+        .child("chartData")?
+        .children_named("data")
+        .find(|data| data.attr("id").unwrap_or("0") == data_id)?;
+    let values: Dimension = data
+        .children
+        .iter()
+        .find(|dim| dim.name == "numDim" && matches!(dim.attr("type"), Some("val") | Some("size")))
+        .map(|dim| read_dimension(dim, book))
+        .unwrap_or_default();
+    let categories_dim: Option<Dimension> = data
+        .children
+        .iter()
+        .find(|dim| dim.name == "strDim" && dim.attr("type") == Some("cat"))
+        .map(|dim| read_dimension(dim, book));
+    let count: usize = values.points.len();
+    let categories: Vec<String> = (0..count)
+        .map(|i| {
+            categories_dim
+                .as_ref()
+                .and_then(|dim| dim.printed(i).map(str::to_string))
+                .unwrap_or_else(|| (i + 1).to_string())
+        })
+        .collect();
+    let series_name: String = main
+        .child("tx")
+        .and_then(|tx| text_of(tx, book))
+        .unwrap_or_default();
+
+    let labels = main.child("dataLabels");
+    let shows_value: bool = labels
+        .and_then(|labels| labels.child("visibility"))
+        .map_or(labels.is_some(), |visibility| {
+            visibility.attr("value") != Some("0")
+        });
+    let shows_category: bool = labels
+        .and_then(|labels| labels.child("visibility"))
+        .is_some_and(|visibility| visibility.attr("categoryName") == Some("1"));
+    let hidden_labels: Vec<usize> = labels
+        .map(|labels| {
+            labels
+                .children_named("dataLabelHidden")
+                .filter_map(|hidden| hidden.attr("idx")?.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let label_for = |index: usize, printed: String| -> Option<String> {
+        if labels.is_none() || hidden_labels.contains(&index) {
+            return None;
+        }
+        let mut parts: Vec<String> = Vec::new();
+        if shows_category {
+            parts.push(categories[index].clone());
+        }
+        if shows_value {
+            parts.push(printed);
+        }
+        (!parts.is_empty()).then(|| parts.join(", "))
+    };
+    let printed_value = |index: usize| -> String {
+        values
+            .printed(index)
+            .map(str::to_string)
+            .unwrap_or_else(|| general(values.number(index).unwrap_or(0.0)))
+    };
+
+    let axes: Axes = read_axes(plot_area, book);
+    let title: String = title_xml(chart.child("title"), "Chart Title", book);
+    let legend: String = chart
+        .child("legend")
+        .map(|legend| {
+            let position = match legend.attr("pos") {
+                Some("t") => "t",
+                Some("b") => "b",
+                Some("l") => "l",
+                _ => "r",
+            };
+            // A waterfall's unpainted base (series 0) has no legend entry.
+            let base_entry = if layout == "waterfall" {
+                r#"<c:legendEntry><c:idx val="0"/><c:delete val="1"/></c:legendEntry>"#
+            } else {
+                ""
+            };
+            format!(
+                r#"<c:legend><c:legendPos val="{position}"/>{base_entry}<c:overlay val="0"/></c:legend>"#
+            )
+        })
+        .unwrap_or_default();
+
+    let (bar_dir, grouping, series, categories, overlap, value_axis_deleted) = match layout {
+        "waterfall" => {
+            let subtotals: Vec<usize> = main
+                .path(&["layoutPr", "subtotals"])
+                .map(|subtotals| {
+                    subtotals
+                        .children_named("idx")
+                        .filter_map(|idx| idx.attr("val")?.parse().ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut base = Series {
+                name: String::new(),
+                points: vec![None; count],
+                fill: None,
+                hidden: true,
+            };
+            let mut rises = Series {
+                name: "Increase".to_string(),
+                points: vec![None; count],
+                fill: Some("accent1"),
+                hidden: false,
+            };
+            let mut falls = Series {
+                name: "Decrease".to_string(),
+                points: vec![None; count],
+                fill: Some("accent2"),
+                hidden: false,
+            };
+            let mut totals = Series {
+                name: "Total".to_string(),
+                points: vec![None; count],
+                fill: Some("accent3"),
+                hidden: false,
+            };
+            let mut running: f64 = 0.0;
+            for index in 0..count {
+                let Some(value) = values.number(index) else {
+                    continue;
+                };
+                let label = label_for(index, printed_value(index));
+                if subtotals.contains(&index) {
+                    running = value;
+                    totals.points[index] = Some((value, label));
+                    continue;
+                }
+                let (low, high) = if value >= 0.0 {
+                    (running, running + value)
+                } else {
+                    (running + value, running)
+                };
+                base.points[index] = Some((low, None));
+                let target = if value >= 0.0 { &mut rises } else { &mut falls };
+                target.points[index] = Some((high - low, label));
+                running += value;
+            }
+            (
+                "col",
+                "stacked",
+                vec![base, rises, falls, totals],
+                categories,
+                true,
+                axes.value_deleted,
+            )
+        }
+        "funnel" => {
+            let largest: f64 = (0..count)
+                .filter_map(|i| values.number(i))
+                .fold(0.0, f64::max);
+            // A bar chart runs its categories bottom-up; a funnel's first
+            // category is on top.
+            let order: Vec<usize> = (0..count).rev().collect();
+            let base = Series {
+                name: String::new(),
+                points: order
+                    .iter()
+                    .map(|&i| values.number(i).map(|v| ((largest - v.abs()) / 2.0, None)))
+                    .collect(),
+                fill: None,
+                hidden: true,
+            };
+            let bars = Series {
+                name: series_name.clone(),
+                points: order
+                    .iter()
+                    .map(|&i| {
+                        values
+                            .number(i)
+                            .map(|v| (v.abs(), label_for(i, printed_value(i))))
+                    })
+                    .collect(),
+                fill: Some("accent1"),
+                hidden: false,
+            };
+            let categories: Vec<String> = order.iter().map(|&i| categories[i].clone()).collect();
+            ("bar", "stacked", vec![base, bars], categories, true, true)
+        }
+        "clusteredColumn" => {
+            let numbers: Vec<f64> = (0..count).filter_map(|i| values.number(i)).collect();
+            let binning = main.path(&["layoutPr", "binning"]);
+            let aggregation = main.path(&["layoutPr", "aggregation"]).is_some();
+            let (mut categories, mut heights): (Vec<String>, Vec<f64>) =
+                if let Some(binning) = binning {
+                    bins(&numbers, binning)
+                } else if aggregation || has_pareto_line {
+                    // Sum by category, in first-seen order.
+                    let mut names: Vec<String> = Vec::new();
+                    let mut sums: Vec<f64> = Vec::new();
+                    for (index, category) in categories.iter().enumerate() {
+                        let Some(value) = values.number(index) else {
+                            continue;
+                        };
+                        match names.iter().position(|name| name == category) {
+                            Some(at) => sums[at] += value,
+                            None => {
+                                names.push(category.clone());
+                                sums.push(value);
+                            }
+                        }
+                    }
+                    (names, sums)
+                } else {
+                    (
+                        categories.clone(),
+                        (0..count)
+                            .map(|i| values.number(i).unwrap_or(f64::NAN))
+                            .collect(),
+                    )
+                };
+            if has_pareto_line {
+                let mut order: Vec<usize> = (0..heights.len()).collect();
+                order.sort_by(|a, b| heights[*b].total_cmp(&heights[*a]));
+                categories = order.iter().map(|&i| categories[i].clone()).collect();
+                heights = order.iter().map(|&i| heights[i]).collect();
+            }
+            let labelled = labels.is_some() && shows_value;
+            let bars = Series {
+                name: series_name.clone(),
+                points: heights
+                    .iter()
+                    .map(|h| h.is_finite().then(|| (*h, labelled.then(|| general(*h)))))
+                    .collect(),
+                fill: Some("accent1"),
+                hidden: false,
+            };
+            (
+                "col",
+                "clustered",
+                vec![bars],
+                categories,
+                false,
+                axes.value_deleted,
+            )
+        }
+        _ => return None,
+    };
+
+    let mut out = String::new();
+    out.push_str(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><c:chart>"#,
+    );
+    out.push_str(&title);
+    let _ = write!(
+        out,
+        r#"<c:autoTitleDeleted val="{}"/><c:plotArea><c:barChart><c:barDir val="{bar_dir}"/><c:grouping val="{grouping}"/><c:varyColors val="0"/>"#,
+        if title.is_empty() { 1 } else { 0 }
+    );
+    let label_position = if grouping == "stacked" && bar_dir == "bar" {
+        "ctr"
+    } else {
+        "outEnd"
+    };
+    for (index, entry) in series.iter().enumerate() {
+        out.push_str(&series_xml(
+            index,
+            entry,
+            &categories,
+            if grouping == "stacked" && bar_dir == "col" {
+                "inEnd"
+            } else {
+                label_position
+            },
+        ));
+    }
+    let _ = write!(
+        out,
+        r#"<c:gapWidth val="{}"/>{}<c:axId val="1"/><c:axId val="2"/></c:barChart>"#,
+        axes.gap_width_percent
+            .unwrap_or(if layout == "funnel" { 6 } else { 50 }),
+        if overlap {
+            r#"<c:overlap val="100"/>"#
+        } else {
+            ""
+        }
+    );
+    if has_pareto_line && layout == "clusteredColumn" {
+        // The cumulative share, largest category first, on its own 0-100% axis.
+        let heights: Vec<f64> = series[0]
+            .points
+            .iter()
+            .map(|p| p.as_ref().map_or(0.0, |(v, _)| *v))
+            .collect();
+        let total: f64 = heights.iter().sum();
+        let mut running = 0.0;
+        let line = Series {
+            name: String::new(),
+            points: heights
+                .iter()
+                .map(|h| {
+                    running += h;
+                    Some((if total > 0.0 { running / total } else { 0.0 }, None))
+                })
+                .collect(),
+            fill: Some("accent2"),
+            hidden: false,
+        };
+        out.push_str(r#"<c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>"#);
+        out.push_str(&series_xml(series.len(), &line, &categories, "r").replace(
+            r#"<c:spPr><a:solidFill><a:schemeClr val="accent2"/></a:solidFill></c:spPr>"#,
+            r#"<c:spPr><a:ln w="28575"><a:solidFill><a:schemeClr val="accent2"/></a:solidFill></a:ln></c:spPr><c:marker><c:symbol val="none"/></c:marker>"#,
+        ));
+        out.push_str(r#"<c:axId val="3"/><c:axId val="4"/></c:lineChart>"#);
+    }
+    let _ = write!(
+        out,
+        r#"<c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="{}"/><c:axPos val="{}"/>{}<c:majorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="2"/></c:catAx>"#,
+        u8::from(axes.category_deleted),
+        if bar_dir == "bar" { "l" } else { "b" },
+        axes.category_title,
+    );
+    let _ = write!(
+        out,
+        r#"<c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="{}"/><c:axPos val="{}"/>{}{}<c:majorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="1"/></c:valAx>"#,
+        u8::from(value_axis_deleted),
+        if bar_dir == "bar" { "b" } else { "l" },
+        if axes.gridlines && !value_axis_deleted {
+            "<c:majorGridlines/>"
+        } else {
+            ""
+        },
+        axes.value_title,
+    );
+    if has_pareto_line && layout == "clusteredColumn" {
+        out.push_str(r#"<c:catAx><c:axId val="3"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="1"/><c:axPos val="b"/><c:crossAx val="4"/></c:catAx><c:valAx><c:axId val="4"/><c:scaling><c:orientation val="minMax"/><c:max val="1"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="r"/><c:numFmt formatCode="0%" sourceLinked="0"/><c:majorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="3"/><c:crosses val="max"/><c:majorUnit val="0.1"/></c:valAx>"#);
+    }
+    out.push_str("</c:plotArea>");
+    out.push_str(&legend);
+    out.push_str(r#"<c:plotVisOnly val="1"/></c:chart></c:chartSpace>"#);
+    Some(out)
+}
+
+/// A histogram's bins over `numbers`, as Excel labels and counts them.
+///
+/// `cx:binning` states a bin width (`cx:binSize`) or count (`cx:binCount`),
+/// else the width comes from Scott's normal reference rule,
+/// `3.5 σ / n^(1/3)`. Bins start at the smallest value; with
+/// `intervalClosed="r"` each bin is `(a, b]` and the first `[a, b]`.
+/// `underflow`/`overflow` gather everything at or below, or above, a cut-off
+/// into one bin labelled `≤a` or `>b`.
+fn bins(numbers: &[f64], binning: &Node) -> (Vec<String>, Vec<f64>) {
+    if numbers.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let closed_right: bool = binning.attr("intervalClosed") != Some("l");
+    let parse = |name: &str| binning.attr(name).and_then(|v| v.parse::<f64>().ok());
+    let underflow: Option<f64> = parse("underflow");
+    let overflow: Option<f64> = parse("overflow");
+    let min: f64 = numbers.iter().copied().fold(f64::INFINITY, f64::min);
+    let max: f64 = numbers.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let low: f64 = underflow.unwrap_or(min);
+    let high: f64 = overflow.unwrap_or(max);
+    let span: f64 = (high - low).max(0.0);
+    let child_value = |name: &str| {
+        binning
+            .child(name)
+            .and_then(|node| node.attr("val"))
+            .and_then(|v| v.parse::<f64>().ok())
+    };
+    let width: f64 = if let Some(size) = child_value("binSize").filter(|s| *s > 0.0) {
+        size
+    } else if let Some(count) = child_value("binCount").filter(|c| *c >= 1.0) {
+        if span > 0.0 {
+            span / count.floor()
+        } else {
+            1.0
+        }
+    } else {
+        let n = numbers.len() as f64;
+        let mean = numbers.iter().sum::<f64>() / n;
+        let variance = if n > 1.0 {
+            numbers.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1.0)
+        } else {
+            0.0
+        };
+        // Excel shows the automatic width rounded to two significant
+        // figures, and bins by that rounded width.
+        let scott = round_significant(3.5 * variance.sqrt() / n.cbrt(), 2);
+        if scott > 0.0 { scott } else { 1.0 }
+    };
+    let bin_count: usize = if span > 0.0 {
+        ((span / width) - 1e-9).ceil().max(1.0) as usize
+    } else {
+        1
+    }
+    .min(1000);
+    let mut labels: Vec<String> = Vec::new();
+    let mut counts: Vec<f64> = Vec::new();
+    if let Some(cut) = underflow {
+        labels.push(format!("≤ {}", general(cut)));
+        counts.push(numbers.iter().filter(|x| **x <= cut).count() as f64);
+    }
+    for bin in 0..bin_count {
+        let a = low + bin as f64 * width;
+        let b = a + width;
+        let first = bin == 0 && underflow.is_none();
+        let last = bin + 1 == bin_count && overflow.is_none();
+        let inside = |x: f64| {
+            if underflow.is_some_and(|cut| x <= cut) || overflow.is_some_and(|cut| x > cut) {
+                return false;
+            }
+            if closed_right {
+                (x > a || (first && x >= a)) && (x <= b || last)
+            } else {
+                (x >= a) && (x < b || (last && x <= b))
+            }
+        };
+        let (open, close) = if closed_right {
+            (if first { '[' } else { '(' }, ']')
+        } else {
+            ('[', if last { ']' } else { ')' })
+        };
+        labels.push(format!("{open}{}, {}{close}", general(a), general(b)));
+        counts.push(numbers.iter().filter(|x| inside(**x)).count() as f64);
+    }
+    if let Some(cut) = overflow {
+        labels.push(format!("> {}", general(cut)));
+        counts.push(numbers.iter().filter(|x| **x > cut).count() as f64);
+    }
+    (labels, counts)
+}
+
+fn round_significant(value: f64, digits: i32) -> f64 {
+    if value == 0.0 || !value.is_finite() {
+        return value;
+    }
+    let scale: f64 = 10f64.powi(digits - 1 - value.abs().log10().floor() as i32);
+    (value * scale).round() / scale
+}

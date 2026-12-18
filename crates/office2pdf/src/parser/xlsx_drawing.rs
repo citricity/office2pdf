@@ -10,6 +10,8 @@ use crate::parser::xml_util;
 
 #[path = "xlsx_chart_cache.rs"]
 mod chart_cache;
+#[path = "xlsx_chartex.rs"]
+mod chartex;
 
 /// A chart from a worksheet drawing, in raw drawing coordinates.
 pub(super) struct RawChartAnchor {
@@ -115,6 +117,14 @@ pub(super) fn extract_charts_with_anchors(
                 let mut chart_xml = read_zip_entry_string(&mut archive, &chart_path);
                 if let Some(filled) = chart_cache::fill_missing_chart_caches(&chart_xml, book) {
                     chart_xml = filled;
+                }
+                // A chartEx part (waterfall, funnel, histogram, pareto) is
+                // read as the classic chart it draws as.
+                if chart_xml.contains("schemas.microsoft.com/office/drawing/2014/chartex") {
+                    match chartex::chartex_as_chart_xml(&chart_xml, book) {
+                        Some(translated) => chart_xml = translated,
+                        None => continue,
+                    }
                 }
                 if let Some(mut chart) =
                     parse_chart_with_style(&mut archive, &chart_path, &chart_xml, &scheme)

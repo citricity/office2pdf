@@ -73,16 +73,16 @@ fn element_text(body: &str, name: &str) -> Option<String> {
 
 /// One referenced cell: its value as stored, as printed, and the number
 /// format it prints through.
-struct ReferencedCell {
-    raw: String,
-    formatted: String,
-    format_code: Option<String>,
+pub(super) struct ReferencedCell {
+    pub(super) raw: String,
+    pub(super) formatted: String,
+    pub(super) format_code: Option<String>,
 }
 
 /// The cells a `Sheet!$A$1:$A$5` formula names, in order, or `None` when the
 /// formula is anything else (a union, a defined name, a 2-D block, another
 /// workbook) or names a sheet the book does not have.
-fn referenced_cells(
+pub(super) fn referenced_cells(
     book: &umya_spreadsheet::Spreadsheet,
     formula: &str,
 ) -> Option<Vec<Option<ReferencedCell>>> {

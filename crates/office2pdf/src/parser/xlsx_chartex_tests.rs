@@ -162,3 +162,278 @@ fn text_box_outside_chartex_alternate_content_is_kept() {
     let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
     assert!(sheet_text_box_text(get_sheet_page(&doc, 0)).contains("plainbox"));
 }
+
+// ---------------------------------------------------------------------------
+// chartEx charts drawn as the classic chart they look like.
+// ---------------------------------------------------------------------------
+
+const CX_NS: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex""#;
+
+const CX_AXES: &str = r#"<cx:axis id="0"><cx:catScaling gapWidth="0.5"/><cx:tickLabels/></cx:axis><cx:axis id="1"><cx:valScaling/><cx:majorGridlines/><cx:tickLabels/></cx:axis>"#;
+
+/// A `cx:chartSpace` with one `cx:data` block, the plot area's series and
+/// axes, and an optional legend.
+fn chartex_space(data: &str, title: &str, series: &str, axes: &str, legend: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cx:chartSpace {CX_NS}><cx:chartData><cx:data id="0">{data}</cx:data></cx:chartData><cx:chart><cx:title pos="t" align="ctr" overlay="0"><cx:tx><cx:txData><cx:v>{title}</cx:v></cx:txData></cx:tx></cx:title><cx:plotArea><cx:plotAreaRegion>{series}</cx:plotAreaRegion>{axes}</cx:plotArea>{legend}</cx:chart></cx:chartSpace>"#
+    )
+}
+
+/// The parsed workbook holding `cells`, `chartex_xml` as its one chartEx
+/// part, and `names` as workbook-level defined names.
+fn chartex_doc(cells: &[(&str, &str)], chartex_xml: &str, names: &[(&str, &str)]) -> Document {
+    let mut data = build_xlsx_with_drawing(
+        cells,
+        &chartex_anchor_with_fallback("rId1", "fallbackplaceholder"),
+        &[("rId1", "chartEx1.xml", chartex_xml)],
+    );
+    if !names.is_empty() {
+        data = with_defined_names(&data, names);
+    }
+    XlsxParser
+        .parse(&data, &ConvertOptions::default())
+        .unwrap()
+        .0
+}
+
+/// `data` with `names` added to `xl/workbook.xml` as hidden defined names,
+/// the way Excel names every chartEx formula `_xlchart.v1.N`.
+fn with_defined_names(data: &[u8], names: &[(&str, &str)]) -> Vec<u8> {
+    use std::io::Write;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data)).unwrap();
+    let mut out = Vec::new();
+    {
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(&mut out));
+        let options = zip::write::SimpleFileOptions::default();
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i).unwrap();
+            let name = entry.name().expect("entry name").into_owned();
+            writer.start_file(&name, options).unwrap();
+            if name == "xl/workbook.xml" {
+                let mut xml = String::new();
+                std::io::Read::read_to_string(&mut entry, &mut xml).unwrap();
+                let defined: String = names
+                    .iter()
+                    .map(|(name, range)| {
+                        format!(r#"<definedName name="{name}" hidden="1">{range}</definedName>"#)
+                    })
+                    .collect();
+                let xml = xml.replace(
+                    "</sheets>",
+                    &format!("</sheets><definedNames>{defined}</definedNames>"),
+                );
+                writer.write_all(xml.as_bytes()).unwrap();
+            } else {
+                std::io::copy(&mut entry, &mut writer).unwrap();
+            }
+        }
+        writer.finish().unwrap();
+    }
+    out
+}
+
+fn only_chart(doc: &Document) -> &Chart {
+    let page = get_sheet_page(doc, 0);
+    assert_eq!(page.charts.len(), 1, "the chartEx chart should be parsed");
+    &page.charts[0].chart
+}
+
+/// Rendered Typst source with Typst's `\-` escape undone.
+fn rendered(doc: &Document) -> String {
+    crate::render::typst_gen::generate_typst(doc)
+        .unwrap()
+        .source
+        .replace("\\-", "-")
+}
+
+const WATERFALL_CELLS: &[(&str, &str)] = &[
+    ("A1", "Item"),
+    ("B1", "Amount"),
+    ("A2", "Start"),
+    ("A3", "Up"),
+    ("A4", "Down"),
+    ("A5", "End"),
+    ("B2", "100"),
+    ("B3", "45"),
+    ("B4", "-20"),
+    ("B5", "125"),
+];
+
+fn waterfall_series(subtotals: &str) -> String {
+    format!(
+        r#"<cx:series layoutId="waterfall" uniqueId="{{00000000-0000-0000-0000-000000000001}}"><cx:dataLabels pos="outEnd"><cx:visibility seriesName="0" categoryName="0" value="1"/></cx:dataLabels><cx:dataId val="0"/><cx:layoutPr><cx:subtotals>{subtotals}</cx:subtotals></cx:layoutPr></cx:series>"#
+    )
+}
+
+/// Excel draws a waterfall's rises, falls and totals as floating columns
+/// labelled with each point's own value, under a legend of "Increase",
+/// "Decrease" and "Total". It used to print nothing at all.
+#[test]
+fn waterfall_chartex_is_drawn_as_floating_columns() {
+    let xml = chartex_space(
+        r#"<cx:strDim type="cat"><cx:f>_xlchart.v1.0</cx:f></cx:strDim><cx:numDim type="val"><cx:f>_xlchart.v1.1</cx:f></cx:numDim>"#,
+        "Bridge",
+        &waterfall_series(r#"<cx:idx val="0"/><cx:idx val="3"/>"#),
+        CX_AXES,
+        r#"<cx:legend pos="t" align="ctr" overlay="0"/>"#,
+    );
+    let doc = chartex_doc(
+        WATERFALL_CELLS,
+        &xml,
+        &[
+            ("_xlchart.v1.0", "Sheet1!$A$2:$A$5"),
+            ("_xlchart.v1.1", "Sheet1!$B$2:$B$5"),
+        ],
+    );
+    let chart = only_chart(&doc);
+    assert_eq!(chart.chart_type, ChartType::Column);
+    assert_eq!(chart.grouping, ChartGrouping::Stacked);
+    assert_eq!(chart.categories, ["Start", "Up", "Down", "End"]);
+    // The unpainted base each floating bar stands on; the totals have none.
+    assert_eq!(chart.series[0].values[1..3], [100.0, 125.0]);
+    assert!(chart.series[0].values[0].is_nan() && chart.series[0].values[3].is_nan());
+    assert!(chart.series[0].legend_hidden);
+    let source = rendered(&doc);
+    for word in [
+        "Bridge", "Increase", "Decrease", "Total", "-20", "45", "125",
+    ] {
+        assert!(source.contains(word), "{word} should print");
+    }
+    assert!(!source.contains("Series1"), "the base has no legend entry");
+}
+
+/// A funnel prints each stage's name beside a centred bar, the first stage
+/// on top, with no value axis.
+#[test]
+fn funnel_chartex_is_drawn_as_centred_bars() {
+    let xml = chartex_space(
+        r#"<cx:strDim type="cat"><cx:f>Sheet1!$A$2:$A$4</cx:f></cx:strDim><cx:numDim type="val"><cx:f>Sheet1!$B$2:$B$4</cx:f></cx:numDim>"#,
+        "Pipeline",
+        r#"<cx:series layoutId="funnel" uniqueId="{00000000-0000-0000-0000-000000000002}"><cx:dataLabels pos="ctr"><cx:visibility seriesName="0" categoryName="0" value="1"/></cx:dataLabels><cx:dataId val="0"/></cx:series>"#,
+        r#"<cx:axis id="0"><cx:catScaling gapWidth="0.06"/><cx:tickLabels/></cx:axis>"#,
+        "",
+    );
+    let doc = chartex_doc(
+        &[
+            ("A2", "Leads"),
+            ("A3", "Calls"),
+            ("A4", "Wins"),
+            ("B2", "500"),
+            ("B3", "300"),
+            ("B4", "40"),
+        ],
+        &xml,
+        &[],
+    );
+    let chart = only_chart(&doc);
+    assert_eq!(chart.chart_type, ChartType::Bar);
+    // A bar chart runs bottom-up, so the first stage comes last.
+    assert_eq!(chart.categories, ["Wins", "Calls", "Leads"]);
+    assert_eq!(chart.series[0].values, [230.0, 100.0, 0.0]);
+    assert_eq!(chart.series[1].values, [40.0, 300.0, 500.0]);
+    let source = rendered(&doc);
+    for word in ["Pipeline", "Leads", "500", "40"] {
+        assert!(source.contains(word), "{word} should print");
+    }
+}
+
+const HISTOGRAM_VALUES: [&str; 15] = [
+    "3", "7", "8", "12", "13", "13", "15", "18", "21", "22", "25", "31", "34", "40", "41",
+];
+
+fn histogram_doc(binning: &str) -> Document {
+    let cells: Vec<(String, &str)> = HISTOGRAM_VALUES
+        .iter()
+        .enumerate()
+        .map(|(i, value)| (format!("A{}", i + 2), *value))
+        .collect();
+    let cells: Vec<(&str, &str)> = cells.iter().map(|(at, v)| (at.as_str(), *v)).collect();
+    let xml = chartex_space(
+        r#"<cx:numDim type="val"><cx:f>Sheet1!$A$2:$A$16</cx:f></cx:numDim>"#,
+        "Scores",
+        &format!(
+            r#"<cx:series layoutId="clusteredColumn" uniqueId="{{00000000-0000-0000-0000-000000000003}}"><cx:dataId val="0"/><cx:layoutPr>{binning}</cx:layoutPr></cx:series>"#
+        ),
+        CX_AXES,
+        "",
+    );
+    chartex_doc(&cells, &xml, &[])
+}
+
+/// With no stated bins, Excel picks the width by Scott's rule (rounded,
+/// here 17) from the smallest value, closed on the right.
+#[test]
+fn histogram_chartex_counts_its_automatic_bins() {
+    let doc = histogram_doc(r#"<cx:binning intervalClosed="r"/>"#);
+    let chart = only_chart(&doc);
+    assert_eq!(chart.categories, ["[3, 20]", "(20, 37]", "(37, 54]"]);
+    assert_eq!(chart.series[0].values, [8.0, 5.0, 2.0]);
+}
+
+/// A stated bin width, with underflow and overflow bins.
+#[test]
+fn histogram_chartex_honours_its_bin_width_and_overflow_bins() {
+    let doc = histogram_doc(
+        r#"<cx:binning intervalClosed="r" underflow="10" overflow="30"><cx:binSize val="5"/></cx:binning>"#,
+    );
+    let chart = only_chart(&doc);
+    assert_eq!(
+        chart.categories,
+        [
+            "≤ 10", "(10, 15]", "(15, 20]", "(20, 25]", "(25, 30]", "> 30"
+        ]
+    );
+    assert_eq!(chart.series[0].values, [3.0, 4.0, 1.0, 3.0, 0.0, 4.0]);
+}
+
+/// A pareto sums each category, sorts the columns largest first, and lays
+/// the cumulative share over them on a 0-100% axis.
+#[test]
+fn pareto_chartex_sorts_its_columns_and_adds_the_cumulative_line() {
+    let xml = chartex_space(
+        r#"<cx:strDim type="cat"><cx:f>Sheet1!$A$2:$A$6</cx:f></cx:strDim><cx:numDim type="val"><cx:f>Sheet1!$B$2:$B$6</cx:f></cx:numDim>"#,
+        "Causes",
+        r#"<cx:series layoutId="clusteredColumn" uniqueId="{00000000-0000-0000-0000-000000000004}"><cx:dataId val="0"/><cx:layoutPr><cx:aggregation/></cx:layoutPr><cx:axisId val="1"/></cx:series><cx:series layoutId="paretoLine" ownerIdx="0" uniqueId="{00000000-0000-0000-0000-000000000005}"><cx:axisId val="2"/></cx:series>"#,
+        r#"<cx:axis id="0"><cx:catScaling gapWidth="0"/><cx:tickLabels/></cx:axis><cx:axis id="1"><cx:valScaling/><cx:tickLabels/></cx:axis><cx:axis id="2"><cx:valScaling max="1" min="0"/><cx:units unit="percentage"/><cx:tickLabels/></cx:axis>"#,
+        "",
+    );
+    let doc = chartex_doc(
+        &[
+            ("A2", "Q"),
+            ("A3", "R"),
+            ("A4", "S"),
+            ("A5", "Q"),
+            ("A6", "R"),
+            ("B2", "2"),
+            ("B3", "1"),
+            ("B4", "5"),
+            ("B5", "4"),
+            ("B6", "3"),
+        ],
+        &xml,
+        &[],
+    );
+    let chart = only_chart(&doc);
+    assert_eq!(chart.categories, ["Q", "S", "R"]);
+    assert_eq!(chart.series[0].values, [6.0, 5.0, 4.0]);
+    assert_eq!(chart.series[1].values, [0.4, 11.0 / 15.0, 1.0]);
+    let axis = chart.secondary_value_axis.as_ref().expect("a 0-100% axis");
+    assert_eq!(axis.number_format.as_deref(), Some("0%"));
+    assert!(rendered(&doc).contains("100%"));
+}
+
+/// A layout this does not draw (a treemap) prints nothing, as before.
+#[test]
+fn unsupported_chartex_layout_prints_nothing() {
+    let xml = chartex_space(
+        r#"<cx:numDim type="size"><cx:f>Sheet1!$B$2:$B$3</cx:f></cx:numDim>"#,
+        "Tree",
+        r#"<cx:series layoutId="treemap"><cx:dataId val="0"/></cx:series>"#,
+        "",
+        "",
+    );
+    let doc = chartex_doc(&[("B2", "1"), ("B3", "2")], &xml, &[]);
+    let page = get_sheet_page(&doc, 0);
+    assert!(page.charts.is_empty());
+    assert!(!sheet_text_box_text(page).contains("fallbackplaceholder"));
+}
