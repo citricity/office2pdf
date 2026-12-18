@@ -414,13 +414,18 @@ fn numeric_overflow_replacement(
     {
         return None;
     }
-    let section = selected_number_format_section(format_code, value)?;
-    let mut measured = formatted.to_string();
-    measured.push_str(&number_format_skip_width_glyphs(section));
     let usable_width_pt =
         (cell_width_pt - cell_padding.left - cell_padding.right - indent_pt).max(0.0);
-    if excel_numeric_text_width_pt(&measured, style, normal_font) <= usable_width_pt {
-        return None;
+    // A formatter that already gave up (a date serial past 9999-12-31, say)
+    // returns a "#" fill, which Excel widens to the cell like any overflow.
+    let already_filled = formatted.chars().all(|ch| ch == '#');
+    if !already_filled {
+        let section = selected_number_format_section(format_code, value)?;
+        let mut measured = formatted.to_string();
+        measured.push_str(&number_format_skip_width_glyphs(section));
+        if excel_numeric_text_width_pt(&measured, style, normal_font) <= usable_width_pt {
+            return None;
+        }
     }
 
     // Native Excel fills the same usable box with whole hash advances: the
@@ -4715,6 +4720,23 @@ mod number_format_tests {
             ),
             None,
         );
+    }
+
+    /// A date serial past 9999-12-31 comes back from the formatter as a "#"
+    /// fill; Excel fills the whole usable width with it (issue #2536).
+    #[test]
+    fn an_out_of_range_date_fill_is_widened_to_the_cell() {
+        let style = issue_1263_style();
+        let padding = issue_1263_padding();
+        let narrow = numeric_overflow_replacement(
+            "########", 3e6, "m/d/yy", &style, None, 40.0, padding, 0.0,
+        );
+        assert_eq!(narrow, Some("#####".to_string()));
+        let wide = numeric_overflow_replacement(
+            "########", 3e6, "m/d/yy", &style, None, 120.0, padding, 0.0,
+        )
+        .expect("a fill in a wide cell is still a fill");
+        assert!(wide.len() > 8, "{wide}");
     }
 
     #[test]
