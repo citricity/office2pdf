@@ -607,6 +607,7 @@ fn preview_image(
         data,
         format,
         turn: Default::default(),
+        icon_pt: None,
     })
 }
 

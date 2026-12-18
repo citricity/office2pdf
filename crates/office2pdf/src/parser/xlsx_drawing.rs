@@ -722,7 +722,14 @@ pub(super) struct RawImageAnchor {
     pub(super) format: crate::ir::ImageFormat,
     /// The picture's `a:xfrm` rotation and flips.
     pub(super) turn: PictureTurn,
+    /// Print the picture as a square icon this many points wide at the
+    /// centre of its anchor box, as Excel prints an Office add-in frame.
+    pub(super) icon_pt: Option<f64>,
 }
+
+/// The side of the icon Windows Excel prints at the centre of an Office
+/// add-in (web extension) frame, in points, in place of the add-in.
+pub(super) const WEB_EXTENSION_ICON_PT: f64 = 11.52;
 
 /// A picture's `a:xfrm` rotation (degrees clockwise, about its centre) and
 /// flips. Excel draws the picture turned inside its anchor box.
@@ -858,6 +865,7 @@ pub(super) fn extract_images_with_anchors(
                         data,
                         format,
                         turn: blip.turn,
+                        icon_pt: blip.web_extension.then_some(WEB_EXTENSION_ICON_PT),
                     });
             }
         }
@@ -941,6 +949,9 @@ pub(super) struct PictureBlip {
     pub(super) color_change: Option<crate::parser::drawingml::ImageColorChange>,
     /// The picture's `a:xfrm` rotation and flips.
     pub(super) turn: PictureTurn,
+    /// The picture is the `mc:Fallback` of an Office add-in (web extension)
+    /// frame, which Excel prints as a small icon.
+    pub(super) web_extension: bool,
 }
 
 /// Relationship id in an `<a:blip>`'s `r:embed`, if it carries one.
@@ -1026,6 +1037,7 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
     let mut clr_to: Option<(crate::ir::Color, u8)> = None;
     let mut color_change: Option<crate::parser::drawingml::ImageColorChange> = None;
     let mut turn = PictureTurn::default();
+    let mut web_extension = false;
 
     loop {
         match reader.read_event() {
@@ -1040,6 +1052,7 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     blip_alpha = None;
                     color_change = None;
                     turn = PictureTurn::default();
+                    web_extension = false;
                 }
                 b"from" if in_anchor => corner_target = Some(true),
                 b"to" if in_anchor => {
@@ -1085,6 +1098,16 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                 b"clrChange" if in_blip && ext_lst_depth == 0 => {
                     clr_from = None;
                     clr_to = None;
+                }
+                // An Office add-in frame (`mc:Choice Requires="we"`): Excel
+                // prints its own small add-in icon at the frame's centre, not
+                // the `mc:Fallback` picture over the whole frame.
+                b"graphicData" if in_anchor => {
+                    if xml_util::get_attr_str(e, b"uri")
+                        .is_some_and(|uri| uri.contains("/webextensions/"))
+                    {
+                        web_extension = true;
+                    }
                 }
                 b"clrFrom" if in_blip && ext_lst_depth == 0 => clr_slot = Some(true),
                 b"clrTo" if in_blip && ext_lst_depth == 0 => clr_slot = Some(false),
@@ -1172,6 +1195,7 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                                 alpha: blip_alpha.take(),
                                 color_change: color_change.take(),
                                 turn,
+                                web_extension,
                             },
                         ));
                     }

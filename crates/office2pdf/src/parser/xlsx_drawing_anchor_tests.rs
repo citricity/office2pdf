@@ -629,3 +629,40 @@ fn printed_columns_reach_a_turned_pictures_corners() {
         "the turned corners reach past F ({turned_cols} columns)"
     );
 }
+
+// ----- Office add-in frames (round 3) -----
+
+/// An Office add-in frame: an `mc:Choice Requires="we"` graphic frame with
+/// a picture in its `mc:Fallback`.
+fn add_in_frame(from: (u32, u32), to: (u32, u32)) -> String {
+    format!(
+        r#"<xdr:twoCellAnchor>{}{}<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:we="http://schemas.microsoft.com/office/webextensions/webextension/2010/11" Requires="we"><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="WebExtension 1"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/webextensions/webextension/2010/11"><we:webextensionref r:id="rId9"/></a:graphicData></a:graphic></xdr:graphicFrame></mc:Choice><mc:Fallback><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="WebExtension 1"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic></mc:Fallback></mc:AlternateContent><xdr:clientData/></xdr:twoCellAnchor>"#,
+        from_cell(from.0, from.1),
+        to_cell(to.0, to.1),
+    )
+}
+
+/// Windows Excel prints an Office add-in frame as an 11.52pt icon at the
+/// frame's centre, whatever the frame's size, not its fallback picture
+/// stretched over the frame. The frame still reaches its cells.
+#[test]
+fn an_add_in_frame_prints_a_small_icon_at_its_centre() {
+    let frame = with_drawing(
+        &workbook(three_row_sheet),
+        &two_cell_picture((1, 10), (9, 40)),
+    );
+    let add_in = with_drawing(&workbook(three_row_sheet), &add_in_frame((1, 10), (9, 40)));
+    let frame_image = sheet_pages(&parse(&frame))[0].images[0].clone();
+    let image = sheet_pages(&parse(&add_in))[0].images[0].clone();
+    assert!(close(image.image.width.unwrap(), 11.52));
+    assert!(close(image.image.height.unwrap(), 11.52));
+    let frame_centre_x = frame_image.x_offset_pt + frame_image.image.width.unwrap() / 2.0;
+    let frame_centre_y = frame_image.y_offset_pt + frame_image.image.height.unwrap() / 2.0;
+    assert!(close(image.x_offset_pt + 5.76, frame_centre_x));
+    assert!(close(image.y_offset_pt + 5.76, frame_centre_y));
+    assert_eq!(
+        printed_column_widths(&parse(&with_gridlines(&add_in))).len(),
+        printed_column_widths(&parse(&with_gridlines(&frame))).len(),
+        "the frame's columns print as a picture's would"
+    );
+}

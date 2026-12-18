@@ -2691,6 +2691,7 @@ fn overrun_sweep_picture_width_pt(
             data: Vec::new(),
             format: crate::ir::ImageFormat::Png,
             turn: Default::default(),
+            icon_pt: None,
         },
         sheet,
         &ctx,

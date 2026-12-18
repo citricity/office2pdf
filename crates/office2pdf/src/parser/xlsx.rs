@@ -1103,6 +1103,12 @@ fn anchored_image(
     // anchored by its turned box: Excel lays the picture out with the
     // anchor's width and height swapped about the anchor's centre, then
     // turns it.
+    // An Office add-in frame prints as a small icon at its centre.
+    if let Some(icon_pt) = anchor.icon_pt {
+        x_offset_pt += (width - icon_pt) / 2.0;
+        y_offset_pt += (height - icon_pt) / 2.0;
+        (width, height) = (icon_pt, icon_pt);
+    }
     let turn = anchor.turn;
     if turn.swaps_anchor_box() {
         x_offset_pt += (width - height) / 2.0;
@@ -1238,6 +1244,7 @@ fn anchored_text_box(
             data: Vec::new(),
             format: crate::ir::ImageFormat::Png,
             turn: Default::default(),
+            icon_pt: None,
         },
         sheet,
         ctx,
@@ -1312,6 +1319,7 @@ fn anchored_line_shape(
             data: Vec::new(),
             format: crate::ir::ImageFormat::Png,
             turn: Default::default(),
+            icon_pt: None,
         },
         sheet,
         ctx,
@@ -1426,6 +1434,7 @@ fn anchored_chart(
             data: Vec::new(),
             format: crate::ir::ImageFormat::Png,
             turn: Default::default(),
+            icon_pt: None,
         },
         sheet,
         ctx,
