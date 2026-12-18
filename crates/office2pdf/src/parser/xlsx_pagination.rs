@@ -176,8 +176,16 @@ pub(super) fn split_sheet_page_by_width(
         }
     }
 
-    let title_table: Option<Table> =
-        title_columns.map(|(start, end)| slice_table_columns(&page.table, start, end).table);
+    // A row sized by its content is sized by the whole row, not by each
+    // page-column's part of it: Excel gives it one height across the sheet.
+    let body_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
+    let row_floors: Vec<Option<f64>> = shared_auto_row_heights(&page.table, body_height_pt);
+
+    let title_table: Option<Table> = title_columns.map(|(start, end)| {
+        let mut table = slice_table_columns(&page.table, start, end).table;
+        apply_row_floors(&mut table, &row_floors);
+        table
+    });
 
     let mut result: Vec<SheetPage> = Vec::with_capacity(groups.len());
     let mut last_group_inked_row_count: usize = 0;
@@ -186,6 +194,7 @@ pub(super) fn split_sheet_page_by_width(
             mut table,
             inked_row_count,
         } = slice_table_columns(&page.table, start, end);
+        apply_row_floors(&mut table, &row_floors);
         last_group_inked_row_count = inked_row_count;
         // Excel repeats title columns on pages that no longer show them.
         let mut repeated_title_width_pt: f64 = 0.0;
@@ -222,6 +231,40 @@ pub(super) fn split_sheet_page_by_width(
         pages: result,
         clipped_page_columns,
         max_page_columns,
+    }
+}
+
+/// The height each auto-sized row (one with no fixed `height`) needs for the
+/// content of the whole row, for every page-column to print it at.
+///
+/// Each page-column's table is laid out on its own, so a row sized by its
+/// content took the height of that page-column's part of the row only: a
+/// page-column without the row's tall wrapped cell packed it at one line, and
+/// the same row stood at a different height on every page-column. Excel gives
+/// the row one height across the sheet. `None` keeps a row as it was: a fixed
+/// row, a row whose height cannot be estimated, and one needing more than a
+/// page body (a floor cannot split across pages).
+fn shared_auto_row_heights(table: &Table, body_height_pt: f64) -> Vec<Option<f64>> {
+    table
+        .rows
+        .iter()
+        .map(|row| {
+            if row.height.is_some() {
+                return None;
+            }
+            crate::render::typst_gen::estimated_sheet_row_height_pt(table, row)
+                .filter(|height_pt| *height_pt > 0.0 && *height_pt < body_height_pt)
+        })
+        .collect()
+}
+
+/// Give each row of one page-column's table its shared height as a floor:
+/// its own content still grows it past that.
+fn apply_row_floors(table: &mut Table, row_floors: &[Option<f64>]) {
+    for (row, floor) in table.rows.iter_mut().zip(row_floors) {
+        if let Some(floor) = floor {
+            row.minimum_height = Some(row.minimum_height.map_or(*floor, |own| own.max(*floor)));
+        }
     }
 }
 
@@ -718,7 +761,7 @@ fn prepend_title_columns(title_table: &Table, group_table: Table) -> Table {
             cells.extend(group_row.cells);
             TableRow {
                 cant_split: false,
-                minimum_height: None,
+                minimum_height: group_row.minimum_height,
                 cells,
                 height: group_row.height,
             }

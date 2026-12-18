@@ -4114,6 +4114,25 @@ fn hf_paragraph_line_count(paragraph: &crate::ir::HeaderFooterParagraph, width_p
     runs_line_count(&hf_paragraph_metric_runs(paragraph), available_pt)
 }
 
+/// The height an auto-sized worksheet row needs for its content, estimated
+/// from its cells' wrapped lines at the widths of the whole sheet, or `None`
+/// where a cell's face does not resolve or a cell spans rows.
+///
+/// Column pagination gives the row this height on every page-column, so a
+/// row prints as tall on the page-column without its wrapped cell as on the
+/// one with it, as Excel prints it.
+pub(crate) fn estimated_sheet_row_height_pt(table: &Table, row: &TableRow) -> Option<f64> {
+    let one_row = Table {
+        rows: vec![row.clone()],
+        column_widths: table.column_widths.clone(),
+        default_cell_padding: table.default_cell_padding,
+        seats_bottom_aligned_text_on_descender: table.seats_bottom_aligned_text_on_descender,
+        default_vertical_align: table.default_vertical_align,
+        ..Table::default()
+    };
+    tables::word_story_table_height_pt(&one_row, None)
+}
+
 /// How many lines a paragraph's runs take in `available_pt`.
 ///
 /// Its words are laid greedily on the faces' own advances, as a line breaker

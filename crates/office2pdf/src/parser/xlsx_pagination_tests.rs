@@ -2750,3 +2750,73 @@ fn a_sheet_that_fits_the_cap_does_not_warn() {
     split.into_pages(&mut warnings);
     assert!(warnings.is_empty());
 }
+
+/// A cell set in a face whose metrics resolve, so auto row heights can be
+/// estimated.
+fn calibri_cell(text: &str) -> TableCell {
+    let mut cell = cell(text);
+    if let Some(Block::Paragraph(paragraph)) = cell.content.first_mut() {
+        for run in &mut paragraph.runs {
+            run.style.font_family = Some("Calibri".to_string());
+            run.style.font_size = Some(11.0);
+        }
+    }
+    cell.wraps_text = true;
+    cell
+}
+
+#[test]
+fn test_auto_row_takes_one_height_on_every_page_column() {
+    // Columns 0-1 print on page 1, columns 2-3 on page 2. The row has no
+    // fixed height and only column 2 holds text that wraps over many lines.
+    // Excel gives the row that height on both page-columns; each
+    // page-column's table used to size the row from its own cells, so page 1
+    // packed it at one line and the rows no longer lined up.
+    let long_text: String = (1..=60).map(|n| format!("word{n} ")).collect();
+    let page = make_page(
+        vec![150.0, 150.0, 150.0, 150.0],
+        vec![
+            TableRow {
+                cant_split: false,
+                minimum_height: None,
+                cells: vec![
+                    calibri_cell("A"),
+                    calibri_cell("B"),
+                    calibri_cell(&long_text),
+                    calibri_cell("D"),
+                ],
+                height: None,
+            },
+            TableRow {
+                cant_split: false,
+                minimum_height: None,
+                cells: vec![
+                    calibri_cell("A2"),
+                    calibri_cell("B2"),
+                    calibri_cell("C2"),
+                    calibri_cell("D2"),
+                ],
+                height: Some(15.0),
+            },
+        ],
+    );
+    let pages = split_sheet_page_by_width(
+        page,
+        None,
+        SheetFit::default(),
+        true,
+        Some(crate::config::DEFAULT_MAX_PAGE_COLUMNS),
+    )
+    .pages;
+    assert_eq!(pages.len(), 2);
+    let first = pages[0].table.rows[0].minimum_height.expect("page 1 floor");
+    let second = pages[1].table.rows[0].minimum_height.expect("page 2 floor");
+    assert_eq!(first, second, "one height on both page-columns");
+    assert!(
+        first > 5.0 * 11.0,
+        "the floor carries the wrapped cell's lines, got {first}pt"
+    );
+    // A fixed row keeps its height and takes no floor.
+    assert_eq!(pages[0].table.rows[1].minimum_height, None);
+    assert_eq!(pages[1].table.rows[1].height, Some(15.0));
+}
