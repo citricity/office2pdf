@@ -44,12 +44,35 @@ const DEFAULT_SIZE_PT: f64 = 11.0;
 /// inset is paper space, not sheet space.
 const GRID_INSET_PT: f64 = 0.54;
 
-/// The room Windows Excel keeps past the grid's far edges: the 4 device units
-/// its outer frame line sits outside the first gridline. Columns totalling
-/// 4246 of a 4260-unit printable width stay on the page and 4253 move to the
-/// next, so the reserve beyond the columns is 7-14 units; the inset and frame
-/// together (8.5) fall in it, and the row probes paginate the same way.
-const GRID_FRAME_PT: f64 = 0.48;
+/// The room Windows Excel keeps past the grid's far edges, beyond the grid
+/// inset at the near ones: 3 device units. On A4 (4961 x 7016 units) at 0.7in
+/// side margins, columns totalling 4113 units stay on the page and 4114 move
+/// to the next; at 1in top and bottom margins, rows totalling 5808 units stay
+/// and 5809 move. Both leave the inset and this room 7-8 units together (the
+/// Letter probe's 4246 and 4253 of 4260 agree), so 4.5 + 3 sits inside both
+/// bounds (issue #2609).
+const GRID_FRAME_PT: f64 = 0.36;
+
+/// The page box Windows Excel prints ISO A paper on, for the worksheet
+/// `paperSize` `code`: the paper's millimetre size rounded to whole device
+/// units of the 600-dpi grid. Its A4 exports are 595.32 x 841.92pt (4961 x
+/// 7016 units), A3 841.92 x 1190.52pt and A6 297.6 x 419.52pt, where Excel
+/// for Mac prints on whole points (595 x 842pt for A4, issue #1730). The
+/// 0.32pt of A4 width decides whether a sheet's last column fits. `None` for
+/// paper this does not cover, which keeps the shared box.
+pub(super) fn iso_paper_box(code: u32) -> Option<crate::ir::PageSize> {
+    let (width_mm, height_mm): (f64, f64) = match code {
+        8 => (297.0, 420.0),      // A3
+        9 | 10 => (210.0, 297.0), // A4 / A4 Small
+        11 => (148.0, 210.0),     // A5
+        _ => return None,
+    };
+    let device_pt = |mm: f64| (mm / 25.4 * 600.0).round() / DEVICE_UNITS_PER_PT;
+    Some(crate::ir::PageSize {
+        width: device_pt(width_mm),
+        height: device_pt(height_mm),
+    })
+}
 
 /// The margins a sheet prints its grid inside on Windows: the stated
 /// margins, not floored to whole points as Excel for Mac lays them out, with

@@ -41,6 +41,23 @@ fn workbook_with_formats(
     num_fmts: &str,
     extra_xfs: &str,
 ) -> Vec<u8> {
+    workbook_on_paper(
+        family, size_pt, sheet_head, sheet_data, scale, num_fmts, extra_xfs, 1,
+    )
+}
+
+/// [`workbook_with_formats`] on the paper `paper_size` codes.
+#[allow(clippy::too_many_arguments)]
+fn workbook_on_paper(
+    family: &str,
+    size_pt: f64,
+    sheet_head: &str,
+    sheet_data: &str,
+    scale: Option<u32>,
+    num_fmts: &str,
+    extra_xfs: &str,
+    paper_size: u32,
+) -> Vec<u8> {
     let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>"#;
     let root_rels = format!(
@@ -62,7 +79,7 @@ fn workbook_with_formats(
     );
     let scale_attr: String = scale.map_or(String::new(), |scale| format!(r#" scale="{scale}""#));
     let sheet = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="{MAIN_NS}" xmlns:r="{REL_NS}">{sheet_head}<sheetData>{sheet_data}</sheetData><printOptions gridLines="1"/><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><pageSetup paperSize="1" orientation="portrait"{scale_attr}/></worksheet>"#
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="{MAIN_NS}" xmlns:r="{REL_NS}">{sheet_head}<sheetData>{sheet_data}</sheetData><printOptions gridLines="1"/><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><pageSetup paperSize="{paper_size}" orientation="portrait"{scale_attr}/></worksheet>"#
     );
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, body) in [
@@ -500,8 +517,8 @@ fn windows_grid_sits_inside_the_stated_margins() {
     for (edge, actual, windows) in [
         ("left", margins.left, 50.94),
         ("top", margins.top, 54.54),
-        ("right", margins.right, 50.88),
-        ("bottom", margins.bottom, 54.48),
+        ("right", margins.right, 50.76),
+        ("bottom", margins.bottom, 54.36),
     ] {
         assert!(
             (actual - windows).abs() < 1e-9,
@@ -542,6 +559,175 @@ fn windows_column_fit_counts_the_grid_inset_and_frame() {
             page_1_columns,
             "tenth column {last_width} characters wide"
         );
+    }
+}
+
+/// Windows Excel prints ISO A paper on its printer's 600-dpi device-unit
+/// box: its A4 exports are 595.32 x 841.92pt (4961 x 7016 units), A3
+/// 841.92 x 1190.52pt and A6 297.6 x 419.52pt, where Excel for Mac rounds to
+/// whole points (595 x 842pt for A4, issue #1730).
+#[test]
+fn windows_iso_paper_prints_on_the_device_unit_box() {
+    for (code, windows, mac) in [
+        (8, (841.92, 1190.52), (842.0, 1191.0)),
+        (9, (595.32, 841.92), (595.0, 842.0)),
+        (11, (419.52, 595.32), (420.0, 595.0)),
+    ] {
+        let data = workbook_on_paper(
+            "Calibri",
+            11.0,
+            r#"<sheetFormatPr defaultRowHeight="15"/>"#,
+            &format!(r#"<row r="1">{}</row>"#, inline_cell("A1")),
+            None,
+            "",
+            "",
+            code,
+        );
+        for (layout, (width, height)) in [(Layout::Windows, windows), (Layout::Mac, mac)] {
+            let size = sheet_pages(&data, layout)[0].size;
+            assert!(
+                (size.width - width).abs() < 1e-9 && (size.height - height).abs() < 1e-9,
+                "paperSize {code} under {layout:?}: {}x{}, expected {width}x{height}",
+                size.width,
+                size.height
+            );
+        }
+    }
+}
+
+/// Nine 64px Calibri 11 columns and a 36px tenth total 4112 device units.
+/// On Windows Excel's A4 box at 0.7in margins that leaves room for the grid
+/// inset and frame (4121 - 8.5 units), so all ten print on page 1; on the
+/// whole-point 595pt box (4118.3 units) the tenth would move to a second page.
+#[test]
+fn windows_a4_column_fit_uses_the_device_unit_page_width() {
+    let mut cols: String = (1..=9)
+        .map(|col| format!(r#"<col min="{col}" max="{col}" width="9.07421875" customWidth="1"/>"#))
+        .collect();
+    cols += r#"<col min="10" max="10" width="5.140625" customWidth="1"/>"#;
+    let data = workbook_on_paper(
+        "Calibri",
+        11.0,
+        &format!(r#"<sheetFormatPr defaultRowHeight="15"/><cols>{cols}</cols>"#),
+        &format!(
+            r#"<row r="1">{}{}</row>"#,
+            inline_cell("A1"),
+            inline_cell("J1")
+        ),
+        None,
+        "",
+        "",
+        9,
+    );
+    let pages = sheet_pages(&data, Layout::Windows);
+    assert_eq!(
+        pages.len(),
+        1,
+        "all ten columns fit Windows Excel's A4 page"
+    );
+    assert_eq!(pages[0].table.column_widths.len(), 10);
+}
+
+/// Ten Calibri 11 columns of the given pixel widths on A4 at 0.7in side
+/// margins: Windows Excel keeps all ten on page 1 when they total 4113
+/// device units and moves the tenth to page 2 at 4114 (4121 printable).
+#[test]
+fn windows_a4_column_fit_matches_windows_excel() {
+    for (widths, page_1_columns) in [
+        (
+            [
+                6.21875, 11.21875, 6.359375, 6.21875, 12.359375, 8.359375, 6.21875, 7.21875,
+                10.9296875, 11.7890625,
+            ],
+            10,
+        ),
+        (
+            [
+                11.9296875,
+                6.359375,
+                8.21875,
+                12.64453125,
+                8.359375,
+                6.9296875,
+                10.21875,
+                4.21875,
+                5.21875,
+                12.7890625,
+            ],
+            9,
+        ),
+    ] {
+        let cols: String = widths
+            .iter()
+            .enumerate()
+            .map(|(index, width)| {
+                let col = index + 1;
+                format!(r#"<col min="{col}" max="{col}" width="{width}" customWidth="1"/>"#)
+            })
+            .collect();
+        let data = workbook_on_paper(
+            "Calibri",
+            11.0,
+            &format!(r#"<sheetFormatPr defaultRowHeight="15"/><cols>{cols}</cols>"#),
+            &format!(
+                r#"<row r="1">{}{}</row>"#,
+                inline_cell("A1"),
+                inline_cell("J1")
+            ),
+            None,
+            "",
+            "",
+            9,
+        );
+        let pages = sheet_pages(&data, Layout::Windows);
+        assert_eq!(
+            pages[0].table.column_widths.len(),
+            page_1_columns,
+            "columns {widths:?}"
+        );
+    }
+}
+
+/// Fifty 15pt Calibri 11 rows (121 device units each) and a last row of
+/// `last_units` on A4 at 0.75in top and bottom margins (6116 printable
+/// units): by the probes' 7-8 unit reserve, 6108 units fit one page and 6109
+/// need two.
+#[test]
+fn windows_a4_row_fit_keeps_the_measured_reserve() {
+    for (last_units, pages) in [(58.0, 1), (59.0, 2)] {
+        let last_ht: f64 = (last_units + 0.5) * 15.0 / 121.0;
+        let mut rows: String = (1..=50)
+            .map(|row| {
+                format!(
+                    r#"<row r="{row}" ht="15" customHeight="1">{}</row>"#,
+                    inline_cell(&format!("A{row}"))
+                )
+            })
+            .collect();
+        rows += &format!(
+            r#"<row r="51" ht="{last_ht:.4}" customHeight="1">{}</row>"#,
+            inline_cell("A51")
+        );
+        let data = workbook_on_paper(
+            "Calibri",
+            11.0,
+            r#"<sheetFormatPr defaultRowHeight="15"/>"#,
+            &rows,
+            None,
+            "",
+            "",
+            9,
+        );
+        let options = ConvertOptions {
+            layout: Layout::Windows,
+            ..Default::default()
+        };
+        let count = crate::convert_bytes(&data, crate::config::Format::Xlsx, &options)
+            .expect("converts")
+            .metrics
+            .expect("metrics")
+            .page_count;
+        assert_eq!(count, pages, "last row {last_units} units");
     }
 }
 

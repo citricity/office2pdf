@@ -426,6 +426,17 @@ fn sheet_header_footer_variants(
 /// seated every bottom- or right-anchored mark, the footer included, up to
 /// 0.45pt off (issue #1730). The JIS B rows have no native export to confirm
 /// the same rounding and keep their exact sizes.
+/// [`worksheet_paper_size`] as `layout` prints it: Windows Excel puts ISO A
+/// paper on its device-unit box ([`windows_metrics::iso_paper_box`]).
+fn layout_paper_size(code: u32, layout: crate::config::Layout) -> PageSize {
+    if layout == crate::config::Layout::Windows
+        && let Some(size) = windows_metrics::iso_paper_box(code)
+    {
+        return size;
+    }
+    worksheet_paper_size(code)
+}
+
 fn worksheet_paper_size(code: u32) -> PageSize {
     let (width, height) = match code {
         0 => (612.0, 792.0),      // `paperSize` omitted — schema default
@@ -651,11 +662,12 @@ fn blank_application_page(options: &ConvertOptions) -> Option<SheetPage> {
 
 /// Excel's application paper, which a sheet with no print state prints on:
 /// the caller's `default_paper_size`, else A4 as on the reference machine
-/// (issue #1382). Named papers use the same whole-point boxes as a declared
-/// `paperSize` (issue #1730).
+/// (issue #1382). Named papers use the same boxes as a declared `paperSize`:
+/// whole points (issue #1730), or Windows Excel's device-unit box for ISO A
+/// paper under `--layout windows`.
 fn application_paper(options: &ConvertOptions) -> PageSize {
     match &options.default_paper_size {
-        None | Some(PaperSize::A4) => worksheet_paper_size(9),
+        None | Some(PaperSize::A4) => layout_paper_size(9, options.layout),
         Some(PaperSize::Letter) => worksheet_paper_size(1),
         Some(PaperSize::Legal) => worksheet_paper_size(5),
         Some(PaperSize::Custom { width, height }) => PageSize {
@@ -669,8 +681,8 @@ fn application_paper(options: &ConvertOptions) -> PageSize {
 /// Excel's A4/Letter mapping moves it there (`SheetPage::paper_map`).
 ///
 /// A sheet with no paper state follows Excel's application paper, A4 on the
-/// reference machine (issue #1382), which Excel prints on the same whole-point
-/// box as a declared A4.
+/// reference machine (issue #1382), which Excel prints on the same box as a
+/// declared A4.
 ///
 /// With `map_paper_size` and a Letter application paper, Excel's "Scale
 /// content for A4 or 8.5 x 11" paper sizes" moves a sheet declaring A4
@@ -701,7 +713,7 @@ fn sheet_paper(
     let size: PageSize = if paper_size_code == 0 && uses_application_paper {
         application_paper(options)
     } else {
-        worksheet_paper_size(paper_size_code)
+        layout_paper_size(paper_size_code, options.layout)
     };
     let orient = |size: PageSize| -> PageSize {
         if matches!(
@@ -725,11 +737,18 @@ fn sheet_paper(
         return (letter, None);
     }
     let a4: PageSize = orient(size);
+    // The mapping's constants were fitted against the whole-point A4 box,
+    // so the scale is worked out from it whichever box the page uses.
+    let fitted_a4: PageSize = orient(worksheet_paper_size(paper_size_code));
     let margins: Margins = sheet_stated_margins(sheet, declared_margins);
-    let scale: f64 = if a4.width > a4.height {
-        mapped_scale(a4.width, letter.width, margins.left + margins.right)
+    let scale: f64 = if fitted_a4.width > fitted_a4.height {
+        mapped_scale(fitted_a4.width, letter.width, margins.left + margins.right)
     } else {
-        mapped_scale(a4.height, letter.height, margins.top + margins.bottom)
+        mapped_scale(
+            fitted_a4.height,
+            letter.height,
+            margins.top + margins.bottom,
+        )
     };
     (
         a4,
