@@ -437,3 +437,27 @@ fn unsupported_chartex_layout_prints_nothing() {
     assert!(page.charts.is_empty());
     assert!(!sheet_text_box_text(page).contains("fallbackplaceholder"));
 }
+
+/// A funnel as Excel writes one whose title was typed into the chart (the
+/// text in `cx:title/cx:txPr`, no `cx:tx`), with its own fill and outline,
+/// and a category axis number format.
+#[test]
+fn funnel_chartex_keeps_its_typed_title_fill_and_category_format() {
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cx:chartSpace {CX_NS}><cx:chartData><cx:data id="0"><cx:numDim type="val"><cx:f>Sheet1!$A$1:$A$3</cx:f></cx:numDim></cx:data></cx:chartData><cx:chart><cx:title pos="t" align="ctr" overlay="0"><cx:txPr><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Typed heading</a:t></a:r></a:p></cx:txPr></cx:title><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="funnel"><cx:spPr><a:solidFill><a:srgbClr val="C55A11"/></a:solidFill><a:ln w="12600"><a:solidFill><a:srgbClr val="00B050"/></a:solidFill></a:ln></cx:spPr><cx:dataLabels><cx:visibility seriesName="0" categoryName="0" value="1"/></cx:dataLabels><cx:dataId val="0"/></cx:series></cx:plotAreaRegion><cx:axis id="0"><cx:catScaling gapWidth="0.06"/><cx:tickLabels/><cx:numFmt formatCode="0.00E+00" sourceLinked="0"/></cx:axis></cx:plotArea></cx:chart></cx:chartSpace>"#
+    );
+    let doc = chartex_doc(&[("A1", "9"), ("A2", "6"), ("A3", "2")], &xml, &[]);
+    let chart = only_chart(&doc);
+    assert_eq!(chart.title.as_deref(), Some("Typed heading"));
+    assert_eq!(
+        chart.series[1].fill,
+        Some(crate::ir::Color::new(0xC5, 0x5A, 0x11))
+    );
+    assert_eq!(
+        chart.category_axis_number_format.as_deref(),
+        Some("0.00E+00")
+    );
+    let source = rendered(&doc);
+    assert!(source.contains("1.00E+00"), "{source}");
+    assert!(!source.contains("Chart Title"));
+}

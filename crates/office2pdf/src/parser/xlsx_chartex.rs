@@ -257,9 +257,21 @@ fn title_xml(
     let Some(title) = title else {
         return String::new();
     };
+    // A title with no `cx:tx` prints the runs its `cx:txPr` holds, where
+    // Excel writes a title typed into the chart; only an empty one is the
+    // placeholder.
     let text: String = title
         .child("tx")
         .and_then(|tx| text_of(tx, book))
+        .or_else(|| {
+            let typed: String = title
+                .child("txPr")?
+                .children_named("p")
+                .map(Node::deep_text)
+                .collect::<Vec<_>>()
+                .join(" ");
+            (!typed.trim().is_empty()).then_some(typed)
+        })
         .unwrap_or_else(|| placeholder.to_string());
     format!(
         r#"<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>{}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>"#,
@@ -273,7 +285,32 @@ struct Series {
     /// `(value, label)` per category; `None` leaves the point out.
     points: Vec<Option<(f64, Option<String>)>>,
     fill: Option<&'static str>,
+    /// The `cx:spPr` the part states for the series, rewritten as a
+    /// `c:spPr`; it outranks `fill`.
+    shape: Option<String>,
     hidden: bool,
+}
+
+/// A DrawingML subtree as XML, every element in the `a:` namespace.
+fn drawingml_xml(node: &Node) -> String {
+    let mut out = format!("<a:{}", node.name);
+    for (key, value) in &node.attrs {
+        let _ = write!(out, r#" {key}="{}""#, escape(value));
+    }
+    out.push('>');
+    out.push_str(&escape(&node.text));
+    for child in &node.children {
+        out.push_str(&drawingml_xml(child));
+    }
+    let _ = write!(out, "</a:{}>", node.name);
+    out
+}
+
+/// A series' own `cx:spPr` as the `c:spPr` of the classic chart.
+fn shape_xml(series: &Node) -> Option<String> {
+    let sp_pr = series.child("spPr")?;
+    let inner: String = sp_pr.children.iter().map(drawingml_xml).collect();
+    Some(format!("<c:spPr>{inner}</c:spPr>"))
 }
 
 fn series_xml(
@@ -290,6 +327,8 @@ fn series_xml(
     );
     if series.hidden {
         out.push_str(r#"<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>"#);
+    } else if let Some(shape) = &series.shape {
+        out.push_str(shape);
     } else if let Some(fill) = series.fill {
         let _ = write!(
             out,
@@ -347,6 +386,8 @@ fn series_xml(
 /// Settings read off the chartEx axes.
 struct Axes {
     category_title: String,
+    /// The category axis' own `cx:numFmt`, as a `c:numFmt`.
+    category_number_format: String,
     value_title: String,
     gap_width_percent: Option<u32>,
     gridlines: bool,
@@ -357,6 +398,7 @@ struct Axes {
 fn read_axes(plot_area: &Node, book: &umya_spreadsheet::Spreadsheet) -> Axes {
     let mut axes = Axes {
         category_title: String::new(),
+        category_number_format: String::new(),
         value_title: String::new(),
         gap_width_percent: None,
         gridlines: false,
@@ -370,6 +412,17 @@ fn read_axes(plot_area: &Node, book: &umya_spreadsheet::Spreadsheet) -> Axes {
         if let Some(scaling) = axis.child("catScaling") {
             axes.category_title = title;
             axes.category_deleted = !shown;
+            axes.category_number_format = axis
+                .child("numFmt")
+                .filter(|format| format.attr("sourceLinked") != Some("1"))
+                .and_then(|format| format.attr("formatCode"))
+                .map(|code| {
+                    format!(
+                        r#"<c:numFmt formatCode="{}" sourceLinked="0"/>"#,
+                        escape(code)
+                    )
+                })
+                .unwrap_or_default();
             axes.gap_width_percent = scaling
                 .attr("gapWidth")
                 .and_then(|gap| gap.parse::<f64>().ok())
@@ -515,24 +568,28 @@ pub(super) fn chartex_as_chart_xml(
                 name: String::new(),
                 points: vec![None; count],
                 fill: None,
+                shape: None,
                 hidden: true,
             };
             let mut rises = Series {
                 name: "Increase".to_string(),
                 points: vec![None; count],
                 fill: Some("accent1"),
+                shape: None,
                 hidden: false,
             };
             let mut falls = Series {
                 name: "Decrease".to_string(),
                 points: vec![None; count],
                 fill: Some("accent2"),
+                shape: None,
                 hidden: false,
             };
             let mut totals = Series {
                 name: "Total".to_string(),
                 points: vec![None; count],
                 fill: Some("accent3"),
+                shape: None,
                 hidden: false,
             };
             let mut running: f64 = 0.0;
@@ -579,6 +636,7 @@ pub(super) fn chartex_as_chart_xml(
                     .map(|&i| values.number(i).map(|v| ((largest - v.abs()) / 2.0, None)))
                     .collect(),
                 fill: None,
+                shape: None,
                 hidden: true,
             };
             let bars = Series {
@@ -592,6 +650,7 @@ pub(super) fn chartex_as_chart_xml(
                     })
                     .collect(),
                 fill: Some("accent1"),
+                shape: shape_xml(main),
                 hidden: false,
             };
             let categories: Vec<String> = order.iter().map(|&i| categories[i].clone()).collect();
@@ -643,6 +702,7 @@ pub(super) fn chartex_as_chart_xml(
                     .map(|h| h.is_finite().then(|| (*h, labelled.then(|| general(*h)))))
                     .collect(),
                 fill: Some("accent1"),
+                shape: shape_xml(main),
                 hidden: false,
             };
             (
@@ -714,6 +774,7 @@ pub(super) fn chartex_as_chart_xml(
                 })
                 .collect(),
             fill: Some("accent2"),
+            shape: None,
             hidden: false,
         };
         out.push_str(r#"<c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>"#);
@@ -725,10 +786,11 @@ pub(super) fn chartex_as_chart_xml(
     }
     let _ = write!(
         out,
-        r#"<c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="{}"/><c:axPos val="{}"/>{}<c:majorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="2"/></c:catAx>"#,
+        r#"<c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="{}"/><c:axPos val="{}"/>{}{}<c:majorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="2"/></c:catAx>"#,
         u8::from(axes.category_deleted),
         if bar_dir == "bar" { "l" } else { "b" },
         axes.category_title,
+        axes.category_number_format,
     );
     let _ = write!(
         out,
