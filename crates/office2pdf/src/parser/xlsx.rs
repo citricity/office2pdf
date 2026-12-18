@@ -105,8 +105,12 @@ const DEFAULT_PRINT_MARGINS: Margins = Margins {
 fn sheet_print_margins(
     sheet: &umya_spreadsheet::Worksheet,
     declared: Option<&margin_state::DeclaredPrintMargins>,
+    layout: crate::config::Layout,
 ) -> Margins {
     let stated: Margins = sheet_stated_margins(sheet, declared);
+    if layout == crate::config::Layout::Windows {
+        return windows_metrics::grid_margins(stated);
+    }
     Margins {
         top: stated.top.floor(),
         bottom: stated.bottom.floor(),
@@ -604,7 +608,11 @@ fn empty_workbook_page(
     Some(SheetPage {
         name: sheet.get_name().to_string(),
         size: sheet_size,
-        margins: sheet_print_margins(sheet, declared_print_margins.get(sheet.get_name())),
+        margins: sheet_print_margins(
+            sheet,
+            declared_print_margins.get(sheet.get_name()),
+            options.layout,
+        ),
         table: Table::default(),
         header: None,
         footer: None,
@@ -859,7 +867,7 @@ fn sheet_collapse_threshold_pt(
         declared_margins,
         options,
     );
-    let margins: Margins = sheet_print_margins(sheet, declared_margins);
+    let margins: Margins = sheet_print_margins(sheet, declared_margins, options.layout);
     collapse_threshold_pt(size.width - margins.left - margins.right, setup)
 }
 
@@ -1594,6 +1602,7 @@ impl XlsxParser {
                                     margins: sheet_print_margins(
                                         sheet,
                                         declared_print_margins.get(sheet.get_name()),
+                                        options.layout,
                                     ),
                                     table: Table::default(),
                                     header,
@@ -1805,6 +1814,7 @@ impl XlsxParser {
                     margins: sheet_print_margins(
                         sheet,
                         declared_print_margins.get(sheet.get_name()),
+                        options.layout,
                     ),
                     table: Table {
                         rows,
@@ -2137,6 +2147,7 @@ impl Parser for XlsxParser {
                                     margins: sheet_print_margins(
                                         sheet,
                                         declared_print_margins.get(sheet.get_name()),
+                                        options.layout,
                                     ),
                                     table: Table::default(),
                                     header,
@@ -2333,6 +2344,7 @@ impl Parser for XlsxParser {
                     margins: sheet_print_margins(
                         sheet,
                         declared_print_margins.get(sheet.get_name()),
+                        options.layout,
                     ),
                     table: Table {
                         rows,
@@ -2472,6 +2484,7 @@ impl Parser for XlsxParser {
                         margins: sheet_print_margins(
                             sheet,
                             declared_print_margins.get(sheet.get_name()),
+                            options.layout,
                         ),
                         table: Table {
                             rows: segment,

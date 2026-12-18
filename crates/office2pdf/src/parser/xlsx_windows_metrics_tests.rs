@@ -469,3 +469,58 @@ fn derived_digit_widths_follow_the_measured_rule() {
     assert_eq!(derived.screen_digit_px, measured.screen_digit_px);
     assert_eq!(derived.printer_digit_units, measured.printer_digit_units);
 }
+
+/// Windows Excel starts the grid 0.54pt inside the stated left and top
+/// margins and keeps 0.48pt for its frame past the far edges, without
+/// flooring the margins to whole points as Excel for Mac does.
+#[test]
+fn windows_grid_sits_inside_the_stated_margins() {
+    let pages = sheet_pages(&column_probe("Calibri", 11.0, 15.0), Layout::Windows);
+    let margins = pages[0].margins;
+    for (edge, actual, windows) in [
+        ("left", margins.left, 50.94),
+        ("top", margins.top, 54.54),
+        ("right", margins.right, 50.88),
+        ("bottom", margins.bottom, 54.48),
+    ] {
+        assert!(
+            (actual - windows).abs() < 1e-9,
+            "{edge} margin {actual}, Windows grid edge {windows}"
+        );
+    }
+    let mac = sheet_pages(&column_probe("Calibri", 11.0, 15.0), Layout::Mac);
+    assert_eq!(mac[0].margins.left, 50.0);
+    assert_eq!(mac[0].margins.top, 54.0);
+}
+
+/// Nine 64px Calibri 11 columns and a tenth of 56 or 57px: 4246 and 4253
+/// device units of a 4260-unit printable width. Windows Excel keeps the
+/// tenth column on the first page at 56px and moves it to the second at
+/// 57px, because the grid inset and frame take their room too.
+#[test]
+fn windows_column_fit_counts_the_grid_inset_and_frame() {
+    for (last_width, page_1_columns) in [(7.9296875, 10), (8.07421875, 9)] {
+        let mut cols: String = (1..=9)
+            .map(|col| {
+                format!(r#"<col min="{col}" max="{col}" width="9.07421875" customWidth="1"/>"#)
+            })
+            .collect();
+        cols += &format!(r#"<col min="10" max="10" width="{last_width}" customWidth="1"/>"#);
+        let data = workbook(
+            "Calibri",
+            11.0,
+            &format!(r#"<sheetFormatPr defaultRowHeight="15"/><cols>{cols}</cols>"#),
+            &format!(
+                r#"<row r="1">{}</row><row r="3">{}</row>"#,
+                inline_cell("A1"),
+                inline_cell("L3")
+            ),
+        );
+        let pages = sheet_pages(&data, Layout::Windows);
+        assert_eq!(
+            pages[0].table.column_widths.len(),
+            page_1_columns,
+            "tenth column {last_width} characters wide"
+        );
+    }
+}

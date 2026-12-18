@@ -38,6 +38,31 @@ const SCREEN_PX_PER_PT: f64 = 96.0 / 72.0;
 const DEFAULT_FAMILY: &str = "Calibri";
 const DEFAULT_SIZE_PT: f64 = 11.0;
 
+/// How far inside the stated left and top margins Windows Excel starts the
+/// grid: 4.5 device units. Its first gridline prints at 50.94 x 54.54 under
+/// 0.7in and 0.75in margins, at every print scale measured (50-150%), so the
+/// inset is paper space, not sheet space.
+const GRID_INSET_PT: f64 = 0.54;
+
+/// The room Windows Excel keeps past the grid's far edges: the 4 device units
+/// its outer frame line sits outside the first gridline. Columns totalling
+/// 4246 of a 4260-unit printable width stay on the page and 4253 move to the
+/// next, so the reserve beyond the columns is 7-14 units; the inset and frame
+/// together (8.5) fall in it, and the row probes paginate the same way.
+const GRID_FRAME_PT: f64 = 0.48;
+
+/// The margins a sheet prints its grid inside on Windows: the stated
+/// margins, not floored to whole points as Excel for Mac lays them out, with
+/// the grid inset at the near edges and the frame's room at the far ones.
+pub(super) fn grid_margins(stated: crate::ir::Margins) -> crate::ir::Margins {
+    crate::ir::Margins {
+        top: stated.top + GRID_INSET_PT,
+        bottom: stated.bottom + GRID_FRAME_PT,
+        left: stated.left + GRID_INSET_PT,
+        right: stated.right + GRID_FRAME_PT,
+    }
+}
+
 /// The worksheet height of a row a sheet with no `<sheetFormatPr>` does not
 /// write.
 const MISSING_FORMAT_ROW_HEIGHT_PT: f64 = 15.0;
