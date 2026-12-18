@@ -263,6 +263,7 @@ pub(super) fn vml_control_label_text_boxes(
             } else {
                 0.0
             }),
+            text_rotation_deg: None,
             diagram: None,
         });
     }

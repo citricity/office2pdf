@@ -666,3 +666,38 @@ fn an_add_in_frame_prints_a_small_icon_at_its_centre() {
         "the frame's columns print as a picture's would"
     );
 }
+
+// ----- Vertical text in text boxes (round 3) -----
+
+/// A text box's `a:bodyPr vert` turns its text a quarter: `vert` and
+/// `eaVert` read down, `vert270` up. It was not read, so the text printed
+/// upright.
+#[test]
+fn a_text_boxs_vertical_text_is_read() {
+    let anchors: String = ["vert", "eaVert", "vert270", "horz"]
+        .iter()
+        .enumerate()
+        .map(|(index, vert)| {
+            let col = 1 + 2 * index as u32;
+            format!(
+                "<xdr:twoCellAnchor>{}{}{}<xdr:clientData/></xdr:twoCellAnchor>",
+                from_cell(col, 1),
+                to_cell(col + 1, 8),
+                text_box("Note").replace("<a:bodyPr/>", &format!(r#"<a:bodyPr vert="{vert}"/>"#)),
+            )
+        })
+        .collect();
+    let data = with_drawing(
+        &workbook(|sheet| {
+            sheet.get_cell_mut("A1").set_value("Data");
+        }),
+        &anchors,
+    );
+    let doc = parse(&data);
+    let turns: Vec<Option<f64>> = sheet_pages(&doc)[0]
+        .text_boxes
+        .iter()
+        .map(|text_box| text_box.text_rotation_deg)
+        .collect();
+    assert_eq!(turns, vec![Some(90.0), Some(90.0), Some(-90.0), None]);
+}

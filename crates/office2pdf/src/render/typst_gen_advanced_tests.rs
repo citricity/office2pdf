@@ -2235,6 +2235,7 @@ fn make_sheet_text_box(anchor_row: u32, x_offset_pt: f64, height: f64) -> crate:
         vertical_center: false,
         clip_window: None,
         shape: None,
+        text_rotation_deg: None,
     }
 }
 
@@ -2433,4 +2434,25 @@ fn test_single_subpath_shape_still_closes_its_outline() {
 
     assert_eq!(source.matches("curve.move(").count(), 1);
     assert!(source.contains("curve.close()"), "got {source}");
+}
+
+/// A text box whose `a:bodyPr vert` turns its text a quarter prints the
+/// text along the box's height: `vert` reads down from the top right,
+/// `vert270` up from the bottom left (Windows Excel). It printed upright.
+#[test]
+fn a_text_box_with_vertical_text_turns_its_text_a_quarter() {
+    let mut down = make_sheet_text_box(2, 0.0, 120.0);
+    down.text_rotation_deg = Some(90.0);
+    let mut up = make_sheet_text_box(2, 200.0, 120.0);
+    up.text_rotation_deg = Some(-90.0);
+    let doc = make_doc(vec![sheet_page_with_text_boxes(vec![down, up])]);
+    let source = generate_typst(&doc).unwrap().source;
+    assert!(
+        source.contains("#place(right + top)[#rotate(90deg, reflow: true)[#block(width: 112pt)[#set align(start)\n"),
+        "downward text sits at the box's right, as long as the box is tall: {source}"
+    );
+    assert!(
+        source.contains("#place(left + top)[#rotate(-90deg, reflow: true)[#block(width: 112pt)[#set align(start)\n"),
+        "upward text sits at the box's left"
+    );
 }

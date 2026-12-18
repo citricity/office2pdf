@@ -471,6 +471,9 @@ pub struct SheetTextBox {
     /// for a shape that is not an upright rectangle. Its `rotation_deg`
     /// turns the outline and the text together about the box's centre.
     pub shape: Option<super::elements::Shape>,
+    /// The text turned a quarter inside the upright box (`a:bodyPr vert`):
+    /// 90 reads down (clockwise), -90 reads up.
+    pub text_rotation_deg: Option<f64>,
 }
 
 /// A worksheet drawing image anchored to a sheet row.

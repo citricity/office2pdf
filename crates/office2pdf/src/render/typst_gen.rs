@@ -2686,14 +2686,30 @@ fn write_placed_sheet_anchor(
                 );
             }
             out.push_str(", inset: 4pt)[");
-            if text_box.vertical_center {
+            // Text turned a quarter runs along the box's height; its top
+            // faces the box's right edge when it reads down, the left when
+            // it reads up.
+            let turned: Option<f64> = text_box.text_rotation_deg.filter(|deg| *deg != 0.0);
+            if let Some(degrees) = turned {
+                let _ = writeln!(
+                    out,
+                    "#place({} + top)[#rotate({}deg, reflow: true)[#block(width: {}pt)[#set align(start)",
+                    if degrees > 0.0 { "right" } else { "left" },
+                    format_f64(degrees),
+                    format_f64((text_box.height - 8.0).max(1.0)),
+                );
+            }
+            if text_box.vertical_center && turned.is_none() {
                 out.push_str("#align(horizon)[");
             }
             for paragraph in &text_box.paragraphs {
                 let _ = generate_block(out, &Block::Paragraph(paragraph.clone()), ctx);
             }
-            if text_box.vertical_center {
+            if text_box.vertical_center && turned.is_none() {
                 out.push(']');
+            }
+            if turned.is_some() {
+                out.push_str("]]]");
             }
             out.push(']');
             if text_box.shape.is_some() {

@@ -7853,6 +7853,7 @@ fn test_centered_sheet_moves_its_drawings_with_the_grid() {
         vertical_center: false,
         clip_window: None,
         shape: None,
+        text_rotation_deg: None,
     });
     let source = generate_typst(&make_doc(vec![Page::Sheet(sheet)]))
         .unwrap()
@@ -9073,6 +9074,7 @@ fn test_shaped_sheet_text_box_draws_its_outline_and_turns_with_its_text() {
             shadow: None,
             top_bevel: None,
         }),
+        text_rotation_deg: None,
     });
     let source = generate_typst(&make_doc(vec![Page::Sheet(sheet)]))
         .unwrap()

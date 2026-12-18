@@ -1249,6 +1249,9 @@ pub(super) struct RawTextBoxAnchor {
     /// A piece of a SmartArt diagram's cached drawing, placed in the
     /// diagram frame that `geometry` anchors.
     pub(super) diagram: Option<DiagramPart>,
+    /// The text turned a quarter by `a:bodyPr vert` (90 clockwise, -90
+    /// anticlockwise), within the upright box.
+    pub(super) text_rotation_deg: Option<f64>,
 }
 
 /// A piece of a SmartArt diagram's cached drawing: its box within the
@@ -1580,6 +1583,9 @@ fn parse_drawing_text_boxes_with_theme_lines(
     let mut style_fill: Option<crate::ir::Color> = None;
     let mut style_line_color: Option<crate::ir::Color> = None;
     let mut vertical_center = false;
+    // `a:bodyPr vert`: text turned a quarter clockwise (`vert`, `eaVert`)
+    // or anticlockwise (`vert270`).
+    let mut text_rotation_deg: Option<f64> = None;
     // The shape's own geometry: `a:prstGeom`, its adjust values, and
     // `a:xfrm`'s rotation, flips and frame (issue #2580).
     let mut preset: Option<String> = None;
@@ -1629,6 +1635,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         style_fill = None;
                         style_line_color = None;
                         vertical_center = false;
+                        text_rotation_deg = None;
                     }
                     b"from" if in_anchor => corner_target = Some(true),
                     b"to" if in_anchor => {
@@ -1658,6 +1665,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         style_fill = None;
                         style_line_color = None;
                         vertical_center = false;
+                        text_rotation_deg = None;
                         preset = None;
                         adjust.clear();
                         rotation_deg = 0.0;
@@ -1824,6 +1832,11 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         states_shape_fill = true;
                     }
                     b"bodyPr" if in_tx_body || in_sp => {
+                        text_rotation_deg = match xml_util::get_attr_str(e, b"vert").as_deref() {
+                            Some("vert" | "eaVert") => Some(90.0),
+                            Some("vert270") => Some(-90.0),
+                            _ => None,
+                        };
                         for attr in e.attributes().flatten() {
                             if attr.key.local_name().as_ref() == b"anchor"
                                 && attr.normalized_value(OOXML_XML_VERSION).ok().as_deref()
@@ -2029,6 +2042,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                                 frame: group_relative_frame(&groups, &sp_frame),
                                 control_label_inset_pt: None,
                                 diagram: None,
+                                text_rotation_deg,
                             });
                         }
                         in_sp = false;

@@ -398,6 +398,7 @@ fn test_drawings_shift_with_the_inset_grid() {
         vertical_center: false,
         clip_window: None,
         shape: None,
+        text_rotation_deg: None,
     });
     page.charts.push(crate::ir::SheetChart {
         anchor_row: 2,

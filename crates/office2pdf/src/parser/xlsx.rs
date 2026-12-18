@@ -1350,6 +1350,7 @@ fn anchored_text_box(
         vertical_center: anchor.vertical_center,
         clip_window: None,
         shape,
+        text_rotation_deg: anchor.text_rotation_deg,
     }
 }
 

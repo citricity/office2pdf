@@ -147,6 +147,7 @@ fn place_element(
                     shape_geometry: None,
                     frame: None,
                     control_label_inset_pt: None,
+                    text_rotation_deg: None,
                     diagram: Some(part),
                 });
             }
