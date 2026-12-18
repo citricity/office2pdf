@@ -2944,6 +2944,7 @@ fn word_story_cell_content_height_pt(
                 text_width_pt
                     - paragraph.style.indent_left.unwrap_or(0.0)
                     - paragraph.style.indent_right.unwrap_or(0.0),
+                true,
             )
         };
         let line_pt: f64 = (line_box.top_em + line_box.bottom_em) * line_box.font_size_pt;

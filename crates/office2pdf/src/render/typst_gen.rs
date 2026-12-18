@@ -4220,7 +4220,7 @@ fn hf_paragraph_line_count(paragraph: &crate::ir::HeaderFooterParagraph, width_p
     let available_pt: f64 = width_pt
         - paragraph.style.indent_left.unwrap_or(0.0)
         - paragraph.style.indent_right.unwrap_or(0.0);
-    runs_line_count(&hf_paragraph_metric_runs(paragraph), available_pt)
+    runs_line_count(&hf_paragraph_metric_runs(paragraph), available_pt, false)
 }
 
 /// The height an auto-sized worksheet row needs for its content, estimated
@@ -4245,11 +4245,14 @@ pub(crate) fn estimated_sheet_row_height_pt(table: &Table, row: &TableRow) -> Op
 /// How many lines a paragraph's runs take in `available_pt`.
 ///
 /// Its words are laid greedily on the faces' own advances, as a line breaker
-/// fills them, and a hard break starts a line. Kerning is ignored, which the
+/// fills them, and a hard break starts a line. With `break_long_words`, a word
+/// wider than the line breaks across as many lines as it fills, as Excel and
+/// Word break one in a table cell; without it (a header or footer line, which
+/// the renderer lets overflow) it takes one line. Kerning is ignored, which the
 /// one-line-per-paragraph estimate this replaced ignored as well. A paragraph
 /// that cannot be measured — a run without a face, a tab, a face that does
 /// not resolve — counts one line, so the margin never grows on a guess.
-fn runs_line_count(runs: &[Run], available_pt: f64) -> usize {
+fn runs_line_count(runs: &[Run], available_pt: f64, break_long_words: bool) -> usize {
     if available_pt <= 0.0 || runs.iter().any(|run| run.text.contains('\t')) {
         return 1;
     }
@@ -4257,6 +4260,17 @@ fn runs_line_count(runs: &[Run], available_pt: f64) -> usize {
     let mut line_width_pt: f64 = 0.0;
     let mut pending_word_pt: f64 = 0.0;
     let place_word = |word_pt: f64, line_width: &mut f64, line_count: &mut usize| {
+        // A word wider than the line starts a line of its own and is broken
+        // across as many lines as it fills.
+        if break_long_words && word_pt > available_pt {
+            if *line_width > 0.0 {
+                *line_count += 1;
+            }
+            let full_lines: f64 = (word_pt / available_pt).ceil() - 1.0;
+            *line_count += full_lines as usize;
+            *line_width = word_pt - full_lines * available_pt;
+            return;
+        }
         if word_pt > 0.0 && *line_width > 0.0 && *line_width + word_pt > available_pt {
             *line_count += 1;
             *line_width = word_pt;
