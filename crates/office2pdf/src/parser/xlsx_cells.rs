@@ -4312,11 +4312,8 @@ pub(super) fn build_rows_for_range(
                     .filter(|is_rtl| *is_rtl)
                     .map(|_| crate::ir::Alignment::Right)
             });
-            let paragraph_alignment = cell_alignment.or_else(|| {
-                umya_cell
-                    .and_then(|cell| cell.get_value_number())
-                    .map(|_| crate::ir::Alignment::Right)
-            });
+            let paragraph_alignment =
+                cell_alignment.or_else(|| umya_cell.and_then(general_value_alignment));
 
             let (col_span, row_span) = if let Some(info) = ctx.merge_tops.get(&(col_idx, row_idx)) {
                 (info.col_span, info.row_span)
@@ -4793,7 +4790,7 @@ fn spill_reach_max_col(
                     .filter(|is_rtl| *is_rtl)
                     .map(|_| crate::ir::Alignment::Right)
             })
-            .or_else(|| cell.get_value_number().map(|_| crate::ir::Alignment::Right));
+            .or_else(|| general_value_alignment(cell));
         if !matches!(alignment, None | Some(crate::ir::Alignment::Left)) {
             continue;
         }
@@ -4960,6 +4957,17 @@ pub(super) fn prepare_sheet_context(
         row_start,
         row_end,
     ))
+}
+
+/// Where Excel's "general" horizontal alignment puts a cell's value by its
+/// type: numbers right, logical and error values centred, text left (`None`).
+fn general_value_alignment(cell: &umya_spreadsheet::Cell) -> Option<crate::ir::Alignment> {
+    match cell.get_raw_value() {
+        umya_spreadsheet::CellRawValue::Bool(_) | umya_spreadsheet::CellRawValue::Error(_) => {
+            Some(crate::ir::Alignment::Center)
+        }
+        _ => cell.get_value_number().map(|_| crate::ir::Alignment::Right),
+    }
 }
 
 #[cfg(test)]

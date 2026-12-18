@@ -2160,6 +2160,47 @@ fn test_rtl_text_right_aligns_under_general_alignment() {
 }
 
 #[test]
+fn test_general_alignment_centres_booleans_and_errors() {
+    // Excel's "general" horizontal alignment centres logical and error
+    // values, right-aligns numbers and left-aligns text.
+    let data = build_xlsx_formatted(|sheet| {
+        sheet.get_cell_mut("A1").set_value_bool(true);
+        sheet.get_cell_mut("A2").set_error("#REF!");
+        sheet.get_cell_mut("A3").set_value_number(1.0);
+        sheet.get_cell_mut("A4").set_value("text");
+        let cell = sheet.get_cell_mut("A5");
+        cell.set_error("#N/A");
+        cell.get_style_mut()
+            .get_alignment_mut()
+            .set_horizontal(umya_spreadsheet::HorizontalAlignmentValues::Left);
+    });
+    let parser = XlsxParser;
+    let (doc, _warnings) = parser.parse(&data, &ConvertOptions::default()).unwrap();
+    let tp = get_sheet_page(&doc, 0);
+    let alignment_of = |row: usize| match &tp.table.rows[row].cells[0].content[0] {
+        Block::Paragraph(p) => p.style.alignment,
+        _ => panic!("expected paragraph"),
+    };
+    assert_eq!(
+        alignment_of(0),
+        Some(crate::ir::Alignment::Center),
+        "TRUE centres"
+    );
+    assert_eq!(
+        alignment_of(1),
+        Some(crate::ir::Alignment::Center),
+        "#REF! centres"
+    );
+    assert_eq!(alignment_of(2), Some(crate::ir::Alignment::Right));
+    assert_eq!(alignment_of(3), None);
+    assert_eq!(
+        alignment_of(4),
+        Some(crate::ir::Alignment::Left),
+        "an explicit alignment wins"
+    );
+}
+
+#[test]
 fn test_explicit_alignment_wins_over_rtl_text() {
     let data = build_xlsx_formatted(|sheet| {
         let cell = sheet.get_cell_mut("A1");
