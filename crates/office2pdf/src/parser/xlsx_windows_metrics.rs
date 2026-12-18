@@ -483,3 +483,129 @@ fn cell_font_screen_row_pt(
 #[cfg(test)]
 #[path = "xlsx_windows_metrics_tests.rs"]
 mod tests;
+
+/// Device units Excel on Windows advances `text` by in the cell font
+/// (`family`, `size_pt`, `bold`): each glyph's advance at the printer's
+/// integer ppem, rounded to a whole unit (issue #2517). Measured on Windows
+/// exports of numbers and dates in columns one screen pixel apart: Calibri 11
+/// prints its digits 47, its slash 36 and its comma 23 units wide, and those
+/// sums decide every fit the probes show.
+fn printed_text_units(family: &str, size_pt: f64, bold: bool, text: &str) -> f64 {
+    let printer_ppem: f64 = ppem(size_pt, DEVICE_UNITS_PER_PT);
+    match crate::render::pdf::glyph_advances_em(family, bold, text) {
+        Some(advances) => advances
+            .into_iter()
+            .map(|advance| round_half_up(advance * printer_ppem))
+            .sum(),
+        None => {
+            super::xlsx_cells::estimate_line_width_pt(text, Some(family), size_pt)
+                * DEVICE_UNITS_PER_PT
+        }
+    }
+}
+
+/// What Excel on Windows prints for a number whose formatted text may not fit
+/// its cell (issue #2517).
+///
+/// Excel decides in printer device units, against the column's printed
+/// width less both cell insets plus one unit: a Calibri 11 column of 40
+/// screen pixels (269 units) holds five digits (235 units, insets 31) and
+/// one of 39 pixels (262 units) does not. General prices every character
+/// but the sign at the cell font's digit width, as on the Mac, shortening the
+/// number until it fits; only when no shortened form fits that way does the
+/// shortest one get its own glyph widths (`1E+05` fits 232 units of Calibri
+/// 11, five digits do not). A number that cannot fit prints as many whole
+/// hashes as the same room holds. Measured on Calibri 10 and 11, Arial 10
+/// and 12 and Aptos 11 Normal fonts, cell fonts of 9 and 14pt included, in
+/// 81 columns 20-100 pixels wide: 7290 cells, all reproduced but a bold
+/// Aptos date (its bold digits are narrower in Excel than Aptos Bold's).
+///
+/// A sheet printed below 100% decides at the scaled size: Excel realises the
+/// font at the printer's ppem for that size (an A4 sheet mapped onto Letter
+/// at 92% prints Calibri 11 at 84 units, 10.08pt), so a date hashed at 100%
+/// can fit the shrunk column.
+pub(super) struct WindowsNumericFit<'a> {
+    pub(super) family: &'a str,
+    pub(super) size_pt: f64,
+    pub(super) bold: bool,
+    /// The cell's width at 100%, in points.
+    pub(super) cell_width_pt: f64,
+    /// The cell's indent at 100%, in points.
+    pub(super) indent_pt: f64,
+    /// The scale the sheet prints at (see [`sheet_text_scale`]).
+    pub(super) scale: f64,
+}
+
+impl WindowsNumericFit<'_> {
+    fn scaled_size_pt(&self) -> f64 {
+        self.size_pt * self.scale
+    }
+
+    fn digit_units(&self) -> f64 {
+        font_metrics(self.family, self.scaled_size_pt()).printer_digit_units
+    }
+
+    fn room_units(&self) -> f64 {
+        let column: f64 = round_half_up(self.cell_width_pt * DEVICE_UNITS_PER_PT * self.scale);
+        let insets: f64 = 2.0 * ((self.digit_units() / 4.0).ceil() + 3.5);
+        let indent: f64 = (self.indent_pt * DEVICE_UNITS_PER_PT * self.scale).round();
+        column - insets - indent + 1.0
+    }
+
+    fn units(&self, text: &str) -> f64 {
+        printed_text_units(self.family, self.scaled_size_pt(), self.bold, text)
+    }
+
+    /// Whether `text`, glyph by glyph, fits the room.
+    pub(super) fn fits(&self, text: &str) -> bool {
+        self.units(text) <= self.room_units()
+    }
+
+    /// Whether a General string fits with every character but a leading
+    /// minus priced as a digit.
+    fn fits_general(&self, text: &str) -> bool {
+        let (sign, body) = match text.strip_prefix('-') {
+            Some(body) => (self.units("-"), body),
+            None => (0.0, text),
+        };
+        sign + body.chars().count() as f64 * self.digit_units() <= self.room_units()
+    }
+
+    /// The hashes Excel fills the cell with: as many whole `#` advances as
+    /// the room holds, one at least.
+    pub(super) fn hash_fill(&self) -> String {
+        let hash: f64 = self.units("#").max(1.0);
+        let count: usize = (self.room_units() / hash).floor().max(1.0) as usize;
+        "#".repeat(count)
+    }
+
+    /// The General form of `value` Excel prints in place of `formatted`, or
+    /// `None` when `formatted` fits.
+    pub(super) fn general(&self, formatted: &str, value: f64) -> Option<String> {
+        if self.fits_general(formatted) {
+            return None;
+        }
+        let shorter: Vec<String> = (1..formatted.chars().count())
+            .rev()
+            .filter_map(|chars| {
+                umya_spreadsheet::helper::number_format::format_general(value, chars)
+            })
+            .collect();
+        if let Some(text) = shorter.iter().find(|text| self.fits_general(text)) {
+            return Some(text.clone());
+        }
+        let shortest = shorter.last().filter(|text| self.fits(text));
+        Some(shortest.cloned().unwrap_or_else(|| self.hash_fill()))
+    }
+}
+
+/// The scale Excel on Windows realises a sheet's cell fonts at when it
+/// prints: the declared print scale (see [`sheet_print_scale`]) times the
+/// A4-to-Letter mapping's, where one applies. A sheet fitted to pages keeps
+/// its declared scale here, as its fitted one is worked out later.
+pub(super) fn sheet_text_scale(
+    sheet: &umya_spreadsheet::Worksheet,
+    paper_map: Option<&crate::ir::PaperMap>,
+) -> f64 {
+    sheet_print_scale(sheet) * paper_map.map_or(1.0, |map| map.scale)
+}

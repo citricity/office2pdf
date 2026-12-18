@@ -26,6 +26,21 @@ fn workbook_at_scale(
     sheet_data: &str,
     scale: Option<u32>,
 ) -> Vec<u8> {
+    workbook_with_formats(family, size_pt, sheet_head, sheet_data, scale, "", "")
+}
+
+/// [`workbook_at_scale`] with `num_fmts` (`<numFmt>` elements) declared and
+/// `extra_xfs` (`<xf>` elements) appended to `cellXfs` after the default
+/// style 0.
+fn workbook_with_formats(
+    family: &str,
+    size_pt: f64,
+    sheet_head: &str,
+    sheet_data: &str,
+    scale: Option<u32>,
+    num_fmts: &str,
+    extra_xfs: &str,
+) -> Vec<u8> {
     let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>"#;
     let root_rels = format!(
@@ -37,8 +52,13 @@ fn workbook_at_scale(
     let workbook_rels = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{PKG_REL_NS}"><Relationship Id="rId1" Type="{REL_NS}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="{REL_NS}/styles" Target="styles.xml"/></Relationships>"#
     );
+    let num_fmts_element: String = if num_fmts.is_empty() {
+        String::new()
+    } else {
+        format!("<numFmts>{num_fmts}</numFmts>")
+    };
     let styles = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="{MAIN_NS}"><fonts count="1"><font><sz val="{size_pt}"/><name val="{family}"/><family val="2"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="{MAIN_NS}">{num_fmts_element}<fonts count="1"><font><sz val="{size_pt}"/><name val="{family}"/><family val="2"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>{extra_xfs}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#
     );
     let scale_attr: String = scale.map_or(String::new(), |scale| format!(r#" scale="{scale}""#));
     let sheet = format!(
@@ -564,4 +584,115 @@ fn windows_layout_selects_the_windows_cell_seat() {
     assert!(!mac[0].table.seats_on_windows_descent);
     let padding = mac[0].table.default_cell_padding.expect("sheet padding");
     assert_eq!((padding.left, padding.right), (3.0, 2.0));
+}
+
+/// The text of every cell in the page's first row, left to right.
+fn first_row_texts(page: &SheetPage) -> Vec<String> {
+    page.table.rows[0]
+        .cells
+        .iter()
+        .map(|cell| {
+            cell.content
+                .iter()
+                .filter_map(|block| match block {
+                    crate::ir::Block::Paragraph(paragraph) => Some(
+                        paragraph
+                            .runs
+                            .iter()
+                            .map(|run| run.text.as_str())
+                            .collect::<String>(),
+                    ),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A Calibri 11 sheet whose row 1 holds `value` in style 1 (`num_fmt_id`)
+/// in columns `widths_px` screen pixels wide.
+fn numeric_fit_probe(value: f64, num_fmt_id: u32, widths_px: &[u32]) -> Vec<u8> {
+    numeric_fit_probe_at_scale(value, num_fmt_id, widths_px, None)
+}
+
+fn numeric_fit_probe_at_scale(
+    value: f64,
+    num_fmt_id: u32,
+    widths_px: &[u32],
+    scale: Option<u32>,
+) -> Vec<u8> {
+    // The stored width that is exactly `px` pixels at Calibri 11's 7px digit.
+    let width_chars = |px: u32| (f64::from(px * 256).div_euclid(7.0) + 1.0 - 18.0) / 256.0;
+    let cols: String = widths_px
+        .iter()
+        .enumerate()
+        .map(|(index, px)| {
+            let col = index + 1;
+            let width = width_chars(*px);
+            format!(r#"<col min="{col}" max="{col}" width="{width}" customWidth="1"/>"#)
+        })
+        .collect();
+    let cells: String = (0..widths_px.len())
+        .map(|index| {
+            let reference = format!("{}1", char::from(b'A' + index as u8));
+            format!(r#"<c r="{reference}" s="1"><v>{value}</v></c>"#)
+        })
+        .collect();
+    workbook_with_formats(
+        "Calibri",
+        11.0,
+        &format!("<cols>{cols}</cols>"),
+        &format!(r#"<row r="1">{cells}</row>"#),
+        scale,
+        r#"<numFmt numFmtId="164" formatCode="dd/mm/yyyy"/>"#,
+        &format!(
+            r#"<xf numFmtId="{num_fmt_id}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>"#
+        ),
+    )
+}
+
+fn windows_first_row(data: &[u8]) -> Vec<String> {
+    first_row_texts(&sheet_pages(data, Layout::Windows)[0])
+}
+
+/// Windows Excel prints a dd/mm/yyyy date in a Calibri 11 column of 72
+/// screen pixels and hashes it at 71: the date's 448 device units fit 483
+/// less the 31-unit insets plus one, and not 477 (issue #2517). Excel for
+/// Mac's whole-point glyph widths would hash it at both.
+#[test]
+fn windows_layout_fits_a_date_in_printer_units() {
+    let texts = windows_first_row(&numeric_fit_probe(45678.0, 164, &[72, 71]));
+    assert_eq!(texts, ["21/01/2025", "#########"]);
+}
+
+/// Five digits fit 40 pixels and not 39; the hashes fill whole `#` advances.
+#[test]
+fn windows_layout_fits_fixed_format_digits_in_printer_units() {
+    let texts = windows_first_row(&numeric_fit_probe(12345.0, 1, &[40, 39, 25, 24]));
+    assert_eq!(texts, ["12345", "#####", "###", "##"]);
+}
+
+/// General shortens with every character priced as a digit, and falls back
+/// to the shortest form's own glyph widths before hashing: Windows Excel
+/// prints 1234.56789 as 1234.6 at 47 pixels and 1235 at 46, and 123456 as
+/// 1E+05 at 39 pixels and hashes at 38.
+#[test]
+fn windows_layout_shortens_general_numbers_in_printer_units() {
+    let decimals = windows_first_row(&numeric_fit_probe(1234.56789, 0, &[47, 46, 75, 74]));
+    assert_eq!(decimals, ["1234.6", "1235", "1234.56789", "1234.5679"]);
+    let integers = windows_first_row(&numeric_fit_probe(123456.0, 0, &[47, 46, 39, 38]));
+    assert_eq!(integers, ["123456", "1E+05", "1E+05", "####"]);
+}
+
+/// At a 92% print scale Windows Excel realises Calibri 11 at 84 device units
+/// and the 71-pixel column at 439, so the date that hashes at 100% fits.
+#[test]
+fn windows_layout_fits_numbers_at_the_scaled_font() {
+    let texts = windows_first_row(&numeric_fit_probe_at_scale(
+        45678.0,
+        164,
+        &[71, 70],
+        Some(92),
+    ));
+    assert_eq!(texts, ["21/01/2025", "#########"]);
 }

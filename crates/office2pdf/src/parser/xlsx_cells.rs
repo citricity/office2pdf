@@ -525,6 +525,50 @@ fn numeric_overflow_replacement(
     Some(hash_fill())
 }
 
+/// [`numeric_overflow_replacement`] as Excel on Windows decides it, in
+/// printer device units (issue #2517).
+fn windows_numeric_overflow_replacement(
+    formatted: &str,
+    value: f64,
+    format_code: &str,
+    style: &TextStyle,
+    normal_font: Option<&NormalFont>,
+    (cell_width_pt, indent_pt, scale): (f64, f64, f64),
+) -> Option<String> {
+    if formatted.is_empty() || format_code == umya_spreadsheet::NumberingFormat::FORMAT_TEXT {
+        return None;
+    }
+    let family: &str = style
+        .font_family
+        .as_deref()
+        .or_else(|| normal_font.map(NormalFont::resolved_family))
+        .unwrap_or("Calibri");
+    let fit = super::windows_metrics::WindowsNumericFit {
+        family,
+        size_pt: style
+            .font_size
+            .or_else(|| normal_font.map(|font| font.size_pt))
+            .unwrap_or(11.0),
+        bold: style.bold.unwrap_or(false),
+        cell_width_pt,
+        indent_pt,
+        scale,
+    };
+    if format_code.eq_ignore_ascii_case(umya_spreadsheet::NumberingFormat::FORMAT_GENERAL) {
+        return fit.general(formatted, value);
+    }
+    let already_filled = formatted.chars().all(|ch| ch == '#');
+    if !already_filled {
+        let section = selected_number_format_section(format_code, value)?;
+        let mut measured = formatted.to_string();
+        measured.push_str(&number_format_skip_width_glyphs(section));
+        if fit.fits(&measured) {
+            return None;
+        }
+    }
+    Some(fit.hash_fill())
+}
+
 /// Decode a conventional three- or four-section format's zero section when it
 /// contains only quoted or escaped literal text (plus bracketed controls).
 /// Value-dependent sections stay on the dependency's normal formatter path.
@@ -2040,6 +2084,9 @@ pub(super) struct SheetContext {
     /// cannot tell (issue #1656). Excel on Windows prints a row the sheet
     /// does not write at 15pt when the element is missing (issue #2517).
     pub(super) has_sheet_format_properties: bool,
+    /// The scale Excel on Windows realises this sheet's cell fonts at when
+    /// it decides whether a number fits (issue #2517); 1 elsewhere.
+    pub(super) windows_text_scale: f64,
 }
 
 /// The 1-based rows and columns a sheet hides (`<row hidden="1">`,
@@ -4221,16 +4268,31 @@ pub(super) fn build_rows_for_range(
                             .copied()
                     })
                     .sum();
-                let overflow_replacement = numeric_overflow_replacement(
-                    &value,
-                    number,
-                    format_code,
-                    &text_style,
-                    ctx.normal_font.as_ref(),
-                    cell_width_pt,
-                    cell_padding,
-                    cell_indent_pt,
-                );
+                let overflow_replacement = if ctx
+                    .normal_font
+                    .as_ref()
+                    .is_some_and(NormalFont::uses_windows_layout)
+                {
+                    windows_numeric_overflow_replacement(
+                        &value,
+                        number,
+                        format_code,
+                        &text_style,
+                        ctx.normal_font.as_ref(),
+                        (cell_width_pt, cell_indent_pt, ctx.windows_text_scale),
+                    )
+                } else {
+                    numeric_overflow_replacement(
+                        &value,
+                        number,
+                        format_code,
+                        &text_style,
+                        ctx.normal_font.as_ref(),
+                        cell_width_pt,
+                        cell_padding,
+                        cell_indent_pt,
+                    )
+                };
                 if let Some(replacement) = &overflow_replacement
                     && let Some(run) = runs.first_mut()
                 {
@@ -4801,6 +4863,7 @@ pub(super) fn prepare_sheet_context(
             hidden,
             number_display: NumberDisplay::default(),
             has_sheet_format_properties,
+            windows_text_scale: 1.0,
         },
         row_start,
         row_end,

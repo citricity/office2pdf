@@ -1087,6 +1087,7 @@ fn empty_sheet_context(
         hidden,
         number_display: NumberDisplay::default(),
         has_sheet_format_properties,
+        windows_text_scale: 1.0,
     }
 }
 
@@ -1630,6 +1631,19 @@ impl XlsxParser {
                 continue;
             };
             ctx.number_display = NumberDisplay::new(&book, options);
+            if options.layout == crate::config::Layout::Windows {
+                let (_, paper_map) = sheet_paper(
+                    sheet,
+                    pristine_paper_sheets.contains(sheet.get_name()),
+                    print_setups
+                        .get(sheet.get_name())
+                        .is_some_and(|setup| setup.fits_to_page || setup.declines_printer_defaults),
+                    declared_print_margins.get(sheet.get_name()),
+                    options,
+                );
+                ctx.windows_text_scale =
+                    windows_metrics::sheet_text_scale(sheet, paper_map.as_ref());
+            }
             // Without a print area the printed range reaches the drawings
             // too (issue #2519).
             let mut row_end: u32 = row_end;
@@ -2179,6 +2193,19 @@ impl Parser for XlsxParser {
                 continue;
             };
             ctx.number_display = NumberDisplay::new(&book, options);
+            if options.layout == crate::config::Layout::Windows {
+                let (_, paper_map) = sheet_paper(
+                    sheet,
+                    pristine_paper_sheets.contains(sheet.get_name()),
+                    print_setups
+                        .get(sheet.get_name())
+                        .is_some_and(|setup| setup.fits_to_page || setup.declines_printer_defaults),
+                    declared_print_margins.get(sheet.get_name()),
+                    options,
+                );
+                ctx.windows_text_scale =
+                    windows_metrics::sheet_text_scale(sheet, paper_map.as_ref());
+            }
             // Without a print area the printed range reaches the drawings
             // too (issue #2519).
             let mut row_end: u32 = row_end;
