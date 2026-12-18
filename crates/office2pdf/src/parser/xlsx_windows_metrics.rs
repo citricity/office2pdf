@@ -309,8 +309,32 @@ pub(super) fn font_metrics(family: &str, size_pt: f64) -> WindowsFontMetrics {
             printer_row_units: f64::from(printer_row_units),
         };
     }
-    derived_font_metrics(family, size_pt)
+    let derived: WindowsFontMetrics = derived_font_metrics(family, size_pt);
+    // Aptos Narrow prints its rows on Aptos's track: Windows Excel exports of
+    // Aptos Narrow 8-20pt Normal fonts space their rows exactly as Aptos's
+    // measured ones. Its digits are narrower, so only the rows are taken.
+    if family.eq_ignore_ascii_case(APTOS_NARROW_FAMILY)
+        && let Some(aptos) =
+            MEASURED
+                .iter()
+                .find(|(face, _)| *face == "Aptos")
+                .and_then(|(_, sizes)| {
+                    sizes
+                        .iter()
+                        .find(|(size, ..)| (size - size_pt).abs() < 0.01)
+                })
+    {
+        return WindowsFontMetrics {
+            screen_row_px: f64::from(aptos.3),
+            printer_row_units: f64::from(aptos.4),
+            ..derived
+        };
+    }
+    derived
 }
+
+/// The Normal font of new workbooks in current Excel.
+const APTOS_NARROW_FAMILY: &str = "Aptos Narrow";
 
 /// Integer pixels per em at `per_pt` pixels per point, as GDI rounds a font
 /// size to its device.

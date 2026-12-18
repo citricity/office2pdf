@@ -882,3 +882,30 @@ fn windows_layout_fits_numbers_at_the_scaled_font() {
     ));
     assert_eq!(texts, ["21/01/2025", "#########"]);
 }
+
+/// Aptos Narrow, the Normal font of new workbooks in current Excel, prints
+/// its default rows on Aptos's track: Windows Excel exports of one-factor
+/// Aptos Narrow 8, 10, 11, 12, 14, 16 and 20 workbooks space their rows 95,
+/// 116, 127, 137, 159, 180 and 225 device units apart, Aptos's measured rows
+/// exactly. Deriving them from a fallback pitch printed Aptos Narrow 11 rows
+/// at 14.40pt where Excel prints 15.24pt, three rows a page too many.
+#[test]
+fn aptos_narrow_rows_take_aptos_measured_track() {
+    for (size_pt, units) in [
+        (8.0, 95.0),
+        (10.0, 116.0),
+        (11.0, 127.0),
+        (12.0, 137.0),
+        (14.0, 159.0),
+        (16.0, 180.0),
+        (20.0, 225.0),
+    ] {
+        let narrow = font_metrics("Aptos Narrow", size_pt);
+        let aptos = font_metrics("Aptos", size_pt);
+        assert_eq!(narrow.printer_row_units, units, "Aptos Narrow {size_pt}");
+        assert_eq!(
+            narrow.screen_row_px, aptos.screen_row_px,
+            "Aptos Narrow {size_pt}"
+        );
+    }
+}
