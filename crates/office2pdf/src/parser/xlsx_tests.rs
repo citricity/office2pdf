@@ -2428,6 +2428,52 @@ fn test_drawing_only_sheet_resolves_anchors_with_normal_font_metric() {
     }
 }
 
+/// The text of a header or footer's runs, every section concatenated.
+fn header_footer_run_text(story: &HeaderFooter) -> String {
+    story
+        .paragraphs
+        .iter()
+        .flat_map(|paragraph| paragraph.elements.iter())
+        .filter_map(|element| match element {
+            HFInline::Run(run) => Some(run.text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Excel prints a sheet's header and footer on a sheet that holds only
+/// drawings, as on any other; the drawing-only branch dropped both, in the
+/// whole-document and the streaming parser alike.
+#[test]
+fn test_drawing_only_sheet_prints_its_header_and_footer() {
+    let mut book = umya_spreadsheet::new_file();
+    {
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        let header_footer = sheet.get_header_footer_mut();
+        header_footer.get_odd_header_mut().set_value("&CHEADWORD");
+        header_footer
+            .get_odd_footer_mut()
+            .set_value("&CFOOTWORD &P");
+    }
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    let data = splice_picture_drawing(&cursor.into_inner(), &one_pixel_png());
+
+    let assert_marginals = |page: &SheetPage| {
+        assert_eq!(page.images.len(), 1, "the sheet is drawing-only");
+        let header = page.header.as_ref().expect("the header prints");
+        assert_eq!(header_footer_run_text(header), "HEADWORD");
+        let footer = page.footer.as_ref().expect("the footer prints");
+        assert_eq!(header_footer_run_text(footer), "FOOTWORD ");
+    };
+    let (doc, _) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    assert_marginals(get_sheet_page(&doc, 0));
+    let (chunks, _) = XlsxParser
+        .parse_streaming(&data, &ConvertOptions::default(), 100)
+        .unwrap();
+    assert_marginals(get_sheet_page(&chunks[0], 0));
+}
+
 // ----- Drawings over hidden columns (issue #2527) -----
 
 /// The picture anchored C1:F9 of `splice_picture_drawing`, on a sheet that

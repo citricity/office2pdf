@@ -1401,6 +1401,22 @@ impl XlsxParser {
                         || !shapes.is_empty()
                         || !charts.is_empty()
                     {
+                        // Excel prints the header and footer on a sheet that
+                        // holds only drawings, as on any other.
+                        let header = sheet_print_header(
+                            sheet,
+                            &sheet_name,
+                            declared_print_margins.get(&sheet_name),
+                            normal_font.as_ref(),
+                            &mut warnings,
+                        );
+                        let footer = sheet_print_footer(
+                            sheet,
+                            &sheet_name,
+                            declared_print_margins.get(&sheet_name),
+                            normal_font.as_ref(),
+                            &mut warnings,
+                        );
                         chunks.push(Document {
                             metadata: metadata.clone(),
                             // Drawings past the printable width split into
@@ -1416,8 +1432,8 @@ impl XlsxParser {
                                         declared_print_margins.get(sheet.get_name()),
                                     ),
                                     table: Table::default(),
-                                    header: None,
-                                    footer: None,
+                                    header,
+                                    footer,
                                     charts,
                                     images,
                                     text_boxes,
@@ -1902,6 +1918,22 @@ impl Parser for XlsxParser {
                         || !shapes.is_empty()
                         || !charts.is_empty()
                     {
+                        // Excel prints the header and footer on a sheet that
+                        // holds only drawings, as on any other.
+                        let header = sheet_print_header(
+                            sheet,
+                            &sheet_name,
+                            declared_print_margins.get(&sheet_name),
+                            normal_font.as_ref(),
+                            &mut warnings,
+                        );
+                        let footer = sheet_print_footer(
+                            sheet,
+                            &sheet_name,
+                            declared_print_margins.get(&sheet_name),
+                            normal_font.as_ref(),
+                            &mut warnings,
+                        );
                         // Drawings past the printable width split into
                         // page-columns as Excel prints them (issue #713).
                         pages.extend(
@@ -1914,8 +1946,8 @@ impl Parser for XlsxParser {
                                         declared_print_margins.get(sheet.get_name()),
                                     ),
                                     table: Table::default(),
-                                    header: None,
-                                    footer: None,
+                                    header,
+                                    footer,
                                     charts,
                                     images,
                                     text_boxes,
