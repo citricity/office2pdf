@@ -394,9 +394,10 @@ fn excel_numeric_text_width_pt(
     )
 }
 
-/// Replacement hashes for a fixed-format numeric value that does not fit its
-/// usable cell width. `General` and text formats stay on Excel's adaptive/text
-/// behavior rather than this fixed-format gate.
+/// Replacement text for a numeric value that does not fit its usable cell
+/// width: hashes for a fixed format, and for `General` the shorter form Excel
+/// picks (fewer decimals, then scientific notation, then hashes). A number
+/// never spills into the next cell. Text formats are left alone.
 #[allow(clippy::too_many_arguments)]
 fn numeric_overflow_replacement(
     formatted: &str,
@@ -408,14 +409,48 @@ fn numeric_overflow_replacement(
     cell_padding: Insets,
     indent_pt: f64,
 ) -> Option<String> {
-    if formatted.is_empty()
-        || format_code.eq_ignore_ascii_case(umya_spreadsheet::NumberingFormat::FORMAT_GENERAL)
-        || format_code == umya_spreadsheet::NumberingFormat::FORMAT_TEXT
-    {
+    if formatted.is_empty() || format_code == umya_spreadsheet::NumberingFormat::FORMAT_TEXT {
         return None;
     }
     let usable_width_pt =
         (cell_width_pt - cell_padding.left - cell_padding.right - indent_pt).max(0.0);
+    let fits =
+        |text: &str| excel_numeric_text_width_pt(text, style, normal_font) <= usable_width_pt;
+    let hash_fill = || {
+        // Native Excel fills the same usable box with whole hash advances: the
+        // 35pt issue cell therefore holds five 6pt hashes, not a clipped value.
+        let hash_width_pt = excel_numeric_text_width_pt("#", style, normal_font).max(0.01);
+        let count = (usable_width_pt / hash_width_pt).floor().max(1.0) as usize;
+        "#".repeat(count)
+    };
+    if format_code.eq_ignore_ascii_case(umya_spreadsheet::NumberingFormat::FORMAT_GENERAL) {
+        // Excel's General shortens a number to the column (issue #2549). It
+        // prices every character but the sign as a digit, the point and the
+        // `E` included: a native export prints 7 characters in a default 8.43
+        // column, 5 in a 6 and 3 in a 4, and the leading minus sign of
+        // `-0.33333` costs only its own width.
+        let digit_pt = excel_numeric_text_width_pt("0", style, normal_font);
+        let minus_pt = excel_numeric_text_width_pt("-", style, normal_font);
+        let fits_general = |text: &str| {
+            let (sign_pt, digits) = match text.strip_prefix('-') {
+                Some(rest) => (minus_pt, rest),
+                None => (0.0, text),
+            };
+            let width_pt = sign_pt + digits.chars().count() as f64 * digit_pt;
+            width_pt <= usable_width_pt + 0.01
+        };
+        if fits_general(formatted) {
+            return None;
+        }
+        let longest = formatted.chars().count();
+        let fitted = (1..longest)
+            .rev()
+            .filter_map(|chars| {
+                umya_spreadsheet::helper::number_format::format_general(value, chars)
+            })
+            .find(|text| fits_general(text));
+        return Some(fitted.unwrap_or_else(hash_fill));
+    }
     // A formatter that already gave up (a date serial past 9999-12-31, say)
     // returns a "#" fill, which Excel widens to the cell like any overflow.
     let already_filled = formatted.chars().all(|ch| ch == '#');
@@ -423,16 +458,11 @@ fn numeric_overflow_replacement(
         let section = selected_number_format_section(format_code, value)?;
         let mut measured = formatted.to_string();
         measured.push_str(&number_format_skip_width_glyphs(section));
-        if excel_numeric_text_width_pt(&measured, style, normal_font) <= usable_width_pt {
+        if fits(&measured) {
             return None;
         }
     }
-
-    // Native Excel fills the same usable box with whole hash advances: the
-    // 35pt issue cell therefore holds five 6pt hashes, not a clipped value.
-    let hash_width_pt = excel_numeric_text_width_pt("#", style, normal_font).max(0.01);
-    let count = (usable_width_pt / hash_width_pt).floor().max(1.0) as usize;
-    Some("#".repeat(count))
+    Some(hash_fill())
 }
 
 /// Decode a conventional three- or four-section format's zero section when it
@@ -4035,9 +4065,12 @@ pub(super) fn build_rows_for_range(
             let mut sheet_number_format_accounting_leading_reserved_glyphs: Option<String> = None;
             if let Some(cell) = umya_cell
                 && let Some(number) = cell.get_value_number()
-                && let Some(number_format) = cell.get_style().get_number_format()
             {
-                let format_code: &str = number_format.get_format_code();
+                // A cell without a number format shows General.
+                let format_code: &str = cell.get_style().get_number_format().map_or(
+                    umya_spreadsheet::NumberingFormat::FORMAT_GENERAL,
+                    |format| format.get_format_code(),
+                );
                 let cell_width_pt: f64 = (col_idx..col_idx + col_span)
                     .filter_map(|col| {
                         ctx.column_widths

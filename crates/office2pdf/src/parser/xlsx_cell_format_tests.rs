@@ -2918,3 +2918,59 @@ fn test_the_quotation_mocks_rows_take_the_lift_only_where_a_wrapped_cell_sits_un
         "rows 11-13, got {heights:?}"
     );
 }
+
+/// Windows Excel shortens a General number to its column: fewer decimals,
+/// then scientific notation, then a `#` fill, and never spills it into the
+/// next cell. Expected text is from a native Excel for Microsoft 365 export
+/// of the same synthetic values in Calibri 11 (issue #2549).
+#[test]
+fn general_numbers_shorten_to_fit_their_column() {
+    let widths = [30.0, 8.43, 6.0, 4.0];
+    let cases: [(f64, [&str; 4]); 8] = [
+        (1.0 / 3.0, ["0.333333333", "0.33333", "0.333", "0.3"]),
+        (123456789012.0, ["1.23457E+11", "1.2E+11", "1E+11", "###"]),
+        (12345678.0, ["12345678", "1.2E+07", "1E+07", "###"]),
+        (1.2345678e-05, ["1.23457E-05", "1.2E-05", "1E-05", "0"]),
+        (0.00012345678, ["0.000123457", "0.00012", "1E-04", "0"]),
+        (1234.5678, ["1234.5678", "1234.57", "1235", "###"]),
+        (99999.99999999, ["100000", "100000", "1E+05", "###"]),
+        (-1.0 / 3.0, ["-0.333333333", "-0.33333", "-0.33", "-0"]),
+    ];
+    let mut book = umya_spreadsheet::new_file();
+    {
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        for (col, width) in widths.iter().enumerate() {
+            sheet
+                .get_column_dimension_by_number_mut(&(col as u32 + 1))
+                .set_width(*width);
+        }
+        for (row, (value, _)) in cases.iter().enumerate() {
+            for col in 0..widths.len() {
+                sheet
+                    .get_cell_mut((col as u32 + 1, row as u32 + 1))
+                    .set_value_number(*value);
+            }
+        }
+    }
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    let options = ConvertOptions {
+        xlsx_ui_script: XlsxUiScript::Latin,
+        ..ConvertOptions::default()
+    };
+    let (doc, _warnings) = XlsxParser.parse(&cursor.into_inner(), &options).unwrap();
+    let page = get_sheet_page(&doc, 0);
+    let mut mismatches = Vec::new();
+    for (row, (value, expected)) in cases.iter().enumerate() {
+        for (col, want) in expected.iter().enumerate() {
+            let got = cell_text(&page.table.rows[row].cells[col]);
+            if got != *want {
+                mismatches.push(format!(
+                    "{value} at width {}: {got} (Excel {want})",
+                    widths[col]
+                ));
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
+}
