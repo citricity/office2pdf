@@ -191,3 +191,20 @@ pub(super) fn drawing_row_tracks_pt(
         .map(|row| ctx.printed_row_track_pt(sheet, row, false))
         .collect()
 }
+
+/// The printed width of each column from column 1 to the last column a
+/// drawing reaches, for paging a drawing-only sheet across them: Excel ends
+/// a page-column at the last column that fits, as it does on a sheet of
+/// cells.
+pub(super) fn drawing_column_tracks_pt(
+    ctx: &SheetContext,
+    sheet: &umya_spreadsheet::Worksheet,
+    anchors: &[AnchorCorners],
+) -> Vec<f64> {
+    let last_col: u32 = anchors
+        .iter()
+        .map(|corners| anchor_extent(corners, sheet, ctx).0)
+        .max()
+        .unwrap_or(0);
+    (1..=last_col).map(|col| ctx.column_width_pt(col)).collect()
+}

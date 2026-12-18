@@ -1057,9 +1057,21 @@ struct ColumnGroupSlice {
 ///
 /// `max_page_columns` caps the page-columns as for
 /// [`split_sheet_page_by_width`]; past it, the drawings' parts are not printed.
-pub(super) fn split_drawing_only_page(
+#[cfg(test)]
+fn split_drawing_only_page(page: SheetPage, max_page_columns: Option<usize>) -> ColumnSplit {
+    split_drawing_only_page_across(page, max_page_columns, &[])
+}
+
+/// [`split_drawing_only_page`] on the sheet's own columns: each page-column
+/// ends at the last column that fits the printable width, as Excel pages a
+/// sheet of cells, so a drawing past it continues on the next page-column
+/// from that column's left edge. `column_tracks_pt` holds the printed width
+/// of each column from column 1; past its last column, and with no columns
+/// at all, page-columns are a printable width each.
+fn split_drawing_only_page_across(
     page: SheetPage,
     max_page_columns: Option<usize>,
+    column_tracks_pt: &[f64],
 ) -> ColumnSplit {
     let unsplit = |page: SheetPage| ColumnSplit {
         pages: vec![page],
@@ -1086,15 +1098,24 @@ pub(super) fn split_drawing_only_page(
     if right_extent <= printable_width {
         return unsplit(page);
     }
-    let needed_groups: usize = ((right_extent / printable_width).ceil() as usize).max(2);
-    let (group_count, clipped_page_columns) = cap_page_columns(needed_groups, max_page_columns);
+    let mut lefts: Vec<f64> = page_row_tops_pt(column_tracks_pt, printable_width, right_extent);
+    // Past the columns priced, page-columns are a printable width each.
+    while let Some(&last) = lefts.last()
+        && last + printable_width < right_extent
+    {
+        lefts.push(last + printable_width);
+    }
+    let (group_count, clipped_page_columns) = cap_page_columns(lefts.len(), max_page_columns);
 
     let pages: Vec<SheetPage> = (0..group_count)
         .map(|group| {
-            let window_left: f64 = group as f64 * printable_width;
+            let window_left: f64 = lefts[group];
+            let window_width: f64 = lefts.get(group + 1).map_or(printable_width, |next| {
+                (next - window_left).min(printable_width)
+            });
             let window = SheetClipWindow {
                 left_pt: 0.0,
-                width_pt: printable_width,
+                width_pt: window_width,
             };
             let mut paged: SheetPage = page.clone();
             paged.images = drawings_on_page_column(&page.images, window_left, window);
@@ -1124,9 +1145,11 @@ pub(super) fn split_drawing_only_page(
 pub(super) fn split_drawing_only_sheet(
     page: SheetPage,
     max_page_columns: Option<usize>,
+    column_tracks_pt: &[f64],
     row_tracks_pt: &[f64],
 ) -> ColumnSplit {
-    let across: ColumnSplit = split_drawing_only_page(page, max_page_columns);
+    let across: ColumnSplit =
+        split_drawing_only_page_across(page, max_page_columns, column_tracks_pt);
     ColumnSplit {
         pages: across
             .pages

@@ -2859,3 +2859,35 @@ fn test_auto_row_floor_counts_a_crlf_line_break_once() {
         "a CR LF pair breaks one line"
     );
 }
+
+#[test]
+fn a_drawing_only_sheet_breaks_its_page_columns_at_column_edges() {
+    // Printable width 400pt over 90pt columns: four columns (360pt) fit, so
+    // Excel ends the first page-column at the fifth column's left edge, as
+    // on a sheet of cells, not 400pt in. A chart from 380pt to 760pt then
+    // starts 20pt into the second page-column and runs onto a third, which
+    // starts at 720pt where the 400pt windows would have fitted it on two.
+    let mut page = make_page(Vec::new(), Vec::new());
+    page.charts = vec![placed_chart(380.0, 380.0)];
+    let columns: Vec<f64> = vec![90.0; 9];
+    let pages = split_drawing_only_sheet(
+        page,
+        Some(crate::config::DEFAULT_MAX_PAGE_COLUMNS),
+        &columns,
+        &[],
+    )
+    .pages;
+    assert_eq!(pages.len(), 3);
+    assert!(chart_placements(&pages[0]).is_empty());
+    let second = chart_placements(&pages[1]);
+    assert_eq!(second[0].x_offset_pt, 20.0);
+    assert_eq!(
+        second[0].clip_window,
+        Some(crate::ir::SheetClipWindow {
+            left_pt: 0.0,
+            width_pt: 360.0,
+        }),
+        "the page-column ends at its last whole column"
+    );
+    assert_eq!(chart_placements(&pages[2])[0].x_offset_pt, -340.0);
+}

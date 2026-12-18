@@ -1519,16 +1519,17 @@ impl XlsxParser {
                     }
                     // The rows the drawings reach, for paging the sheet down
                     // them (issue #2519).
-                    let row_tracks_pt: Vec<f64> = drawing_extent::drawing_row_tracks_pt(
-                        &stub_ctx,
-                        sheet,
-                        &drawing_extent::sheet_anchor_corners(
-                            raw_charts.as_ref(),
-                            raw_images.as_ref(),
-                            raw_text_boxes.as_ref(),
-                            raw_line_shapes.as_ref(),
-                        ),
+                    let anchor_corners = drawing_extent::sheet_anchor_corners(
+                        raw_charts.as_ref(),
+                        raw_images.as_ref(),
+                        raw_text_boxes.as_ref(),
+                        raw_line_shapes.as_ref(),
                     );
+                    let row_tracks_pt: Vec<f64> =
+                        drawing_extent::drawing_row_tracks_pt(&stub_ctx, sheet, &anchor_corners);
+                    // And the columns, for paging it across them.
+                    let column_tracks_pt: Vec<f64> =
+                        drawing_extent::drawing_column_tracks_pt(&stub_ctx, sheet, &anchor_corners);
                     let images: Vec<crate::ir::SheetImage> = raw_images
                         .unwrap_or_default()
                         .into_iter()
@@ -1615,6 +1616,7 @@ impl XlsxParser {
                                     paper_map,
                                 },
                                 options.page_column_cap(),
+                                &column_tracks_pt,
                                 &row_tracks_pt,
                             )
                             .into_pages(&mut warnings)
@@ -2071,16 +2073,17 @@ impl Parser for XlsxParser {
                     }
                     // The rows the drawings reach, for paging the sheet down
                     // them (issue #2519).
-                    let row_tracks_pt: Vec<f64> = drawing_extent::drawing_row_tracks_pt(
-                        &stub_ctx,
-                        sheet,
-                        &drawing_extent::sheet_anchor_corners(
-                            raw_charts.as_ref(),
-                            raw_images.as_ref(),
-                            raw_text_boxes.as_ref(),
-                            raw_line_shapes.as_ref(),
-                        ),
+                    let anchor_corners = drawing_extent::sheet_anchor_corners(
+                        raw_charts.as_ref(),
+                        raw_images.as_ref(),
+                        raw_text_boxes.as_ref(),
+                        raw_line_shapes.as_ref(),
                     );
+                    let row_tracks_pt: Vec<f64> =
+                        drawing_extent::drawing_row_tracks_pt(&stub_ctx, sheet, &anchor_corners);
+                    // And the columns, for paging it across them.
+                    let column_tracks_pt: Vec<f64> =
+                        drawing_extent::drawing_column_tracks_pt(&stub_ctx, sheet, &anchor_corners);
                     let images: Vec<crate::ir::SheetImage> = raw_images
                         .unwrap_or_default()
                         .into_iter()
@@ -2164,6 +2167,7 @@ impl Parser for XlsxParser {
                                     paper_map,
                                 },
                                 options.page_column_cap(),
+                                &column_tracks_pt,
                                 &row_tracks_pt,
                             )
                             .into_pages(&mut warnings)
