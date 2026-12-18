@@ -1018,6 +1018,17 @@ pub(super) fn extract_text_boxes_with_anchors(
                 result.entry(sheet_name.clone()).or_default().extend(boxes);
             }
         }
+
+        // Legacy form controls whose label only the VML part holds.
+        let labels = objects::vml_control_label_text_boxes(
+            &mut archive,
+            &sheet_xml,
+            &sheet_rels_xml,
+            &sheet_dir,
+        );
+        if !labels.is_empty() {
+            result.entry(sheet_name.clone()).or_default().extend(labels);
+        }
     }
 
     result

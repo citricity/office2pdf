@@ -11,6 +11,8 @@ use super::*;
 
 /// The preview picture an `<oleObject>` or `<control>` names.
 pub(super) struct ObjectPreview {
+    /// The `shapeId` the object shares with its legacy VML shape.
+    pub(super) shape_id: Option<String>,
     /// Sheet relationship id of the preview picture.
     pub(super) rid: String,
     pub(super) geometry: ImageAnchorGeometry,
@@ -19,6 +21,7 @@ pub(super) struct ObjectPreview {
 /// An object being read: what its start tag and `objectPr`/`controlPr` say.
 #[derive(Default)]
 struct Pending {
+    shape_id: Option<String>,
     rid: Option<String>,
     prints: bool,
     from: Option<(u32, i64, u32, i64)>,
@@ -48,6 +51,7 @@ pub(super) fn parse_sheet_object_previews(sheet_xml: &str) -> Vec<ObjectPreview>
             Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
                 b"oleObject" | b"control" => {
                     pending = Some(Pending {
+                        shape_id: xml_util::get_attr_str(e, b"shapeId"),
                         prints: true,
                         ..Pending::default()
                     });
@@ -105,6 +109,7 @@ pub(super) fn parse_sheet_object_previews(sheet_xml: &str) -> Vec<ObjectPreview>
                         && let (Some(rid), Some(from)) = (object.rid, object.from)
                     {
                         result.push(ObjectPreview {
+                            shape_id: object.shape_id,
                             rid,
                             geometry: ImageAnchorGeometry {
                                 from_col: from.0,
@@ -156,12 +161,13 @@ pub(super) fn object_preview_images(
     warnings: &mut Vec<crate::error::ConvertWarning>,
 ) -> Vec<RawImageAnchor> {
     let previews = parse_sheet_object_previews(sheet_xml);
-    if previews.is_empty() {
-        return Vec::new();
-    }
     let sheet_targets = parse_rels_targets(sheet_rels_xml);
     let mut result: Vec<RawImageAnchor> = Vec::new();
+    let mut covered: HashSet<String> = HashSet::new();
     for preview in previews {
+        if let Some(shape_id) = preview.shape_id {
+            covered.insert(shape_id);
+        }
         let Some(target) = sheet_targets.get(&preview.rid) else {
             continue;
         };
@@ -170,7 +176,409 @@ pub(super) fn object_preview_images(
             result.push(image);
         }
     }
+
+    // Objects older than Office 2010 name their picture only in the VML
+    // part; a shape an `objectPr`/`controlPr` already printed is skipped.
+    if let Some(vml) = legacy_vml(archive, sheet_xml, &sheet_targets, sheet_dir) {
+        for shape in parse_vml_shapes(&vml.xml) {
+            let VmlShape {
+                spid,
+                kind: VmlKind::Picture { rid },
+                geometry,
+                ..
+            } = shape
+            else {
+                continue;
+            };
+            if spid.as_ref().is_some_and(|spid| covered.contains(spid)) {
+                continue;
+            }
+            let Some(target) = vml.targets.get(&rid) else {
+                continue;
+            };
+            let media_path = resolve_relative_xl_path(&vml.dir, target);
+            if let Some(image) = preview_image(archive, &media_path, geometry, warnings) {
+                result.push(image);
+            }
+        }
+    }
     result
+}
+
+/// The labels of legacy form controls (check boxes, option buttons, group
+/// boxes, buttons and labels) that exist only in the sheet's VML part.
+///
+/// Excel 2010 and later also write a drawing twin for each control, an
+/// `xdr:sp` naming the VML shape in `a14:compatExt spid`, and the text-box
+/// path prints the label from it. A control without that twin keeps its
+/// label in the VML `<v:textbox>` alone, which Excel still prints.
+pub(super) fn vml_control_label_text_boxes(
+    archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
+    sheet_xml: &str,
+    sheet_rels_xml: &str,
+    sheet_dir: &str,
+) -> Vec<RawTextBoxAnchor> {
+    let sheet_targets = parse_rels_targets(sheet_rels_xml);
+    let Some(vml) = legacy_vml(archive, sheet_xml, &sheet_targets, sheet_dir) else {
+        return Vec::new();
+    };
+    let drawings: Vec<String> = sheet_drawing_targets(sheet_xml, sheet_rels_xml)
+        .iter()
+        .map(|target| read_zip_entry_string(archive, &resolve_relative_xl_path(sheet_dir, target)))
+        .collect();
+    let has_twin = |spid: &str| {
+        let marker = format!("spid=\"_x0000_s{spid}\"");
+        drawings.iter().any(|xml| xml.contains(&marker))
+    };
+    let mut result: Vec<RawTextBoxAnchor> = Vec::new();
+    for shape in parse_vml_shapes(&vml.xml) {
+        let VmlKind::ControlLabel {
+            mut paragraphs,
+            check_mark,
+        } = shape.kind
+        else {
+            continue;
+        };
+        if shape.spid.as_deref().is_some_and(has_twin) || paragraphs.is_empty() {
+            continue;
+        }
+        let mut geometry = shape.geometry;
+        if check_mark {
+            // The label of a check box or option button starts after its
+            // mark, about 16px in.
+            geometry.from_col_off_emu += 16 * EMU_PER_PX;
+        }
+        for paragraph in &mut paragraphs {
+            paragraph
+                .style
+                .alignment
+                .get_or_insert(crate::ir::Alignment::Left);
+        }
+        result.push(RawTextBoxAnchor {
+            geometry,
+            paragraphs,
+            fill: None,
+            border: None,
+            vertical_center: true,
+        });
+    }
+    result
+}
+
+/// A sheet's legacy VML part: its XML, folder and relationship targets.
+struct LegacyVml {
+    xml: String,
+    dir: String,
+    targets: HashMap<String, String>,
+}
+
+fn legacy_vml(
+    archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
+    sheet_xml: &str,
+    sheet_targets: &HashMap<String, String>,
+    sheet_dir: &str,
+) -> Option<LegacyVml> {
+    let rid = legacy_drawing_rid(sheet_xml)?;
+    let path = resolve_relative_xl_path(sheet_dir, sheet_targets.get(&rid)?);
+    let xml = read_zip_entry_string(archive, &path);
+    if xml.is_empty() {
+        return None;
+    }
+    let (dir, file) = path.rsplit_once('/').unwrap_or(("xl/drawings", &path));
+    let rels = read_zip_entry_string(archive, &format!("{dir}/_rels/{file}.rels"));
+    Some(LegacyVml {
+        xml,
+        dir: dir.to_string(),
+        targets: parse_rels_targets(&rels),
+    })
+}
+
+/// The relationship id of a sheet's `<legacyDrawing>` (not `legacyDrawingHF`,
+/// the header/footer pictures).
+fn legacy_drawing_rid(sheet_xml: &str) -> Option<String> {
+    let mut reader = quick_xml::Reader::from_str(sheet_xml);
+    loop {
+        match reader.read_event() {
+            Ok(quick_xml::events::Event::Start(ref e))
+            | Ok(quick_xml::events::Event::Empty(ref e))
+                if e.local_name().as_ref() == b"legacyDrawing" =>
+            {
+                return xml_util::get_attr_str(e, b"id");
+            }
+            Ok(quick_xml::events::Event::Eof) | Err(_) => return None,
+            _ => {}
+        }
+    }
+}
+
+const EMU_PER_PX: i64 = 9525;
+
+/// A printable VML shape of a legacy drawing.
+struct VmlShape {
+    /// The number of `_x0000_sNNNN`, which an object's `shapeId` and a drawing
+    /// twin's `a14:compatExt spid` refer to.
+    spid: Option<String>,
+    kind: VmlKind,
+    geometry: ImageAnchorGeometry,
+}
+
+enum VmlKind {
+    /// `ObjectType="Pict"`: an OLE object's or ActiveX control's preview.
+    Picture { rid: String },
+    /// A form control with label text.
+    ControlLabel {
+        paragraphs: Vec<crate::ir::Paragraph>,
+        /// A check box or option button, whose label follows its mark.
+        check_mark: bool,
+    },
+}
+
+/// Read the pictures and form-control labels of a legacy VML drawing.
+///
+/// Excel's VML is HTML-flavoured and not always well-formed XML (`<br>` is
+/// left open inside text boxes), so the shapes are cut out by their tags
+/// rather than with an XML reader. A shape marked `<x:PrintObject>False`,
+/// one hidden by its style, and one without an `x:Anchor` are left out.
+fn parse_vml_shapes(vml: &str) -> Vec<VmlShape> {
+    let mut result: Vec<VmlShape> = Vec::new();
+    let mut pos = 0;
+    while let Some(found) = vml[pos..].find("<v:shape ") {
+        let start = pos + found;
+        let Some(end) = vml[start..].find("</v:shape>").map(|k| start + k) else {
+            break;
+        };
+        pos = end + "</v:shape>".len();
+        let block = &vml[start..end];
+        let Some(tag_end) = block.find('>') else {
+            continue;
+        };
+        let tag = &block[..tag_end];
+        let Some(object_type) = attribute(block, "ObjectType") else {
+            continue;
+        };
+        if element_text(block, "x:PrintObject")
+            .is_some_and(|value| value.eq_ignore_ascii_case("false"))
+            || attribute(tag, "style").is_some_and(|style| {
+                style
+                    .replace(' ', "")
+                    .to_ascii_lowercase()
+                    .contains("visibility:hidden")
+            })
+        {
+            continue;
+        }
+        let Some(geometry) = element_text(block, "x:Anchor").and_then(|anchor| vml_anchor(&anchor))
+        else {
+            continue;
+        };
+        let spid = attribute(tag, "o:spid")
+            .or_else(|| attribute(tag, "id"))
+            .and_then(|id| id.rsplit_once("_s").map(|(_, number)| number.to_string()))
+            .filter(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()));
+        let kind = match object_type.as_str() {
+            "Pict" => {
+                let Some(rid) = block.find("<v:imagedata ").and_then(|i| {
+                    let image_tag = &block[i..i + block[i..].find('>').unwrap_or(0)];
+                    attribute(image_tag, "o:relid").or_else(|| attribute(image_tag, "r:id"))
+                }) else {
+                    continue;
+                };
+                VmlKind::Picture { rid }
+            }
+            "Checkbox" | "Radio" | "Button" | "GBox" | "Label" => VmlKind::ControlLabel {
+                paragraphs: textbox_paragraphs(block),
+                check_mark: matches!(object_type.as_str(), "Checkbox" | "Radio"),
+            },
+            _ => continue,
+        };
+        result.push(VmlShape {
+            spid,
+            kind,
+            geometry,
+        });
+    }
+    result
+}
+
+/// `x:Anchor`: left column, left offset, top row, top offset, right column,
+/// right offset, bottom row, bottom offset, with offsets in pixels.
+fn vml_anchor(anchor: &str) -> Option<ImageAnchorGeometry> {
+    let n: Vec<i64> = anchor
+        .split(',')
+        .map(|value| value.trim().parse::<i64>())
+        .collect::<Result<_, _>>()
+        .ok()?;
+    let [
+        col,
+        col_off,
+        row,
+        row_off,
+        to_col,
+        to_col_off,
+        to_row,
+        to_row_off,
+    ] = n[..]
+    else {
+        return None;
+    };
+    let index = |value: i64| value.max(0) as u32;
+    Some(ImageAnchorGeometry {
+        from_col: index(col),
+        from_col_off_emu: col_off * EMU_PER_PX,
+        from_row: index(row),
+        from_row_off_emu: row_off * EMU_PER_PX,
+        to: Some((
+            index(to_col),
+            to_col_off * EMU_PER_PX,
+            index(to_row),
+            to_row_off * EMU_PER_PX,
+        )),
+        ext_emu: None,
+    })
+}
+
+/// The value of the first `name="…"` (or `name='…'`) attribute in `text`.
+fn attribute(text: &str, name: &str) -> Option<String> {
+    let mut search = 0;
+    while let Some(found) = text[search..].find(name) {
+        let start = search + found;
+        search = start + name.len();
+        let preceded = start == 0
+            || text[..start]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_whitespace);
+        let rest = &text[search..];
+        let Some(rest) = rest.strip_prefix('=') else {
+            continue;
+        };
+        if !preceded {
+            continue;
+        }
+        let quote = rest.chars().next()?;
+        if quote != '"' && quote != '\'' {
+            continue;
+        }
+        let value = &rest[1..];
+        let close = value.find(quote)?;
+        return Some(decode_entities(&value[..close]));
+    }
+    None
+}
+
+/// The trimmed text of the first `<name>…</name>` element in `block`.
+fn element_text(block: &str, name: &str) -> Option<String> {
+    let open = format!("<{name}>");
+    let start = block.find(&open)? + open.len();
+    let end = block[start..].find('<')? + start;
+    Some(block[start..end].trim().to_string())
+}
+
+/// The lines of a VML `<v:textbox>`, one paragraph each, with the first
+/// `<font>`'s face and size (in twentieths of a point).
+fn textbox_paragraphs(block: &str) -> Vec<crate::ir::Paragraph> {
+    let Some(open) = block.find("<v:textbox") else {
+        return Vec::new();
+    };
+    let Some(body_start) = block[open..].find('>').map(|k| open + k + 1) else {
+        return Vec::new();
+    };
+    let body_end = block[body_start..]
+        .find("</v:textbox>")
+        .map_or(block.len(), |k| body_start + k);
+    let body = &block[body_start..body_end];
+
+    let mut style = crate::ir::TextStyle::default();
+    if let Some(font) = body.find("<font ") {
+        let font_tag = &body[font..font + body[font..].find('>').unwrap_or(0)];
+        style.font_family = attribute(font_tag, "face");
+        style.font_size = attribute(font_tag, "size")
+            .and_then(|size| size.parse::<f64>().ok())
+            .filter(|size| *size > 0.0)
+            .map(|size| size / 20.0);
+    }
+
+    let mut text = String::new();
+    let mut rest = body;
+    while let Some(lt) = rest.find('<') {
+        text.push_str(&rest[..lt]);
+        let Some(gt) = rest[lt..].find('>') else {
+            rest = "";
+            break;
+        };
+        let tag = rest[lt + 1..lt + gt]
+            .trim_start_matches('/')
+            .to_ascii_lowercase();
+        let name = tag
+            .split(|c: char| c.is_whitespace() || c == '/')
+            .next()
+            .unwrap_or("");
+        if matches!(name, "br" | "div" | "p") {
+            text.push('\n');
+        }
+        rest = &rest[lt + gt + 1..];
+    }
+    text.push_str(rest);
+
+    decode_entities(&text)
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|line| !line.is_empty())
+        .map(|line| crate::ir::Paragraph {
+            style: crate::ir::ParagraphStyle::default(),
+            runs: vec![crate::ir::Run {
+                text: line,
+                style: style.clone(),
+                href: None,
+                footnote: None,
+                inline_box: None,
+            }],
+        })
+        .collect()
+}
+
+fn decode_entities(text: &str) -> String {
+    if !text.contains('&') {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        rest = &rest[amp..];
+        let Some(semi) = rest.find(';').filter(|semi| *semi <= 10) else {
+            out.push('&');
+            rest = &rest[1..];
+            continue;
+        };
+        let entity = &rest[1..semi];
+        let decoded = match entity {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "nbsp" => Some(' '),
+            _ => entity
+                .strip_prefix("#x")
+                .or_else(|| entity.strip_prefix("#X"))
+                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                .or_else(|| entity.strip_prefix('#').and_then(|dec| dec.parse().ok()))
+                .and_then(char::from_u32),
+        };
+        match decoded {
+            Some(c) => {
+                out.push(c);
+                rest = &rest[semi + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn preview_image(

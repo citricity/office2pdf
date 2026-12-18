@@ -215,3 +215,153 @@ fn objects_marked_not_to_print_are_left_out() {
     let (doc, _) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
     assert!(first_sheet(&doc).images.is_empty());
 }
+
+const VML_NS: &str = r#"xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel""#;
+
+fn vml_shape(spid: u32, object_type: &str, inner: &str, client_data: &str) -> String {
+    format!(
+        r##"<v:shape id="_x0000_s{spid}" type="#_x0000_t75" style="position:absolute;margin-left:0;margin-top:0;width:100pt;height:20pt;z-index:1">{inner}<x:ClientData ObjectType="{object_type}">{client_data}</x:ClientData></v:shape>"##
+    )
+}
+
+fn label_textbox(text: &str) -> String {
+    format!(
+        r#"<v:textbox style="mso-direction-alt:auto"><div style="text-align:left"><font face="Segoe UI" size="160" color="auto">{text}</font></div></v:textbox>"#
+    )
+}
+
+/// A sheet with a legacy (pre-2010) OLE object, a legacy ActiveX control
+/// already covered by a modern `controlPr`, and legacy form controls: one
+/// label with a drawing twin, one without, one not printed, and a comment.
+fn workbook_with_legacy_vml() -> Vec<u8> {
+    let png = one_pixel_png();
+    let shapes = [
+        vml_shape(
+            1025,
+            "Pict",
+            r#"<v:imagedata o:relid="rId1" o:title=""/>"#,
+            "<x:Anchor>1, 0, 2, 0, 4, 0, 8, 0</x:Anchor><x:CF>Pict</x:CF>",
+        ),
+        vml_shape(
+            1026,
+            "Pict",
+            r#"<v:imagedata o:relid="rId2" o:title=""/>"#,
+            "<x:Anchor>5, 0, 10, 0, 7, 0, 12, 0</x:Anchor><x:CF>Pict</x:CF>",
+        ),
+        vml_shape(
+            1027,
+            "Checkbox",
+            &label_textbox("Only in VML &amp; printed"),
+            "<x:Anchor>1, 0, 14, 0, 4, 0, 15, 0</x:Anchor><x:AutoFill>False</x:AutoFill>",
+        ),
+        vml_shape(
+            1028,
+            "Button",
+            &label_textbox("Twin label"),
+            "<x:Anchor>1, 0, 16, 0, 3, 0, 17, 0</x:Anchor>",
+        ),
+        vml_shape(
+            1029,
+            "Button",
+            &label_textbox("Not printed"),
+            "<x:Anchor>1, 0, 18, 0, 3, 0, 19, 0</x:Anchor><x:PrintObject>False</x:PrintObject>",
+        ),
+    ]
+    .concat();
+    let vml = format!(r#"<xml {VML_NS}>{shapes}</xml>"#);
+    let vml_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image2.png"/></Relationships>"#;
+    // The drawing twin of shape 1028, as Excel 2010+ writes it.
+    let drawing = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main"><mc:AlternateContent><mc:Choice Requires="a14"><xdr:twoCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>16</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>17</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:sp><xdr:nvSpPr><xdr:cNvPr id="1028" name="Button 4"><a:extLst><a:ext uri="{63B3BB69-23CF-44E3-9099-C40C66FF867C}"><a14:compatExt spid="_x0000_s1028"/></a:ext></a:extLst></xdr:cNvPr><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr><xdr:txBody><a:bodyPr/><a:p><a:r><a:t>Twin label</a:t></a:r></a:p></xdr:txBody></xdr:sp><xdr:clientData/></xdr:twoCellAnchor></mc:Choice></mc:AlternateContent></xdr:wsDr>"#;
+    let mc = "xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\"";
+    let sheet_markup = format!(
+        concat!(
+            "<drawing r:id=\"rIdDr\"/><legacyDrawing r:id=\"rIdVml\"/>",
+            "<oleObjects><oleObject progId=\"Document\" shapeId=\"1025\" r:id=\"rIdObj\"/></oleObjects>",
+            "<controls><mc:AlternateContent {mc}><mc:Choice Requires=\"x14\">",
+            "<control shapeId=\"1026\" r:id=\"rIdCtl\" name=\"Control1\">",
+            "<controlPr defaultSize=\"0\" r:id=\"rIdPic2\">{a2}</controlPr>",
+            "</control></mc:Choice><mc:Fallback>",
+            "<control shapeId=\"1026\" r:id=\"rIdCtl\" name=\"Control1\"/>",
+            "</mc:Fallback></mc:AlternateContent></controls>",
+        ),
+        mc = mc,
+        a2 = anchor((5, 10), (7, 12)),
+    );
+    splice_sheet_parts(
+        &one_cell_workbook(),
+        &sheet_markup,
+        &[
+            ("rIdDr", "drawing", "../drawings/drawing1.xml"),
+            ("rIdVml", "vmlDrawing", "../drawings/vmlDrawing1.vml"),
+            ("rIdObj", "oleObject", "../embeddings/oleObject1.bin"),
+            ("rIdCtl", "control", "../activeX/activeX1.xml"),
+            ("rIdPic2", "image", "../media/image2.png"),
+        ],
+        &[
+            ("xl/drawings/drawing1.xml", drawing.as_bytes()),
+            ("xl/drawings/vmlDrawing1.vml", vml.as_bytes()),
+            (
+                "xl/drawings/_rels/vmlDrawing1.vml.rels",
+                vml_rels.as_bytes(),
+            ),
+            ("xl/embeddings/oleObject1.bin", b"synthetic"),
+            ("xl/activeX/activeX1.xml", ACTIVEX_XML.as_bytes()),
+            ("xl/media/image1.png", &png),
+            ("xl/media/image2.png", &png),
+        ],
+    )
+}
+
+#[test]
+fn legacy_vml_object_previews_print_once_each() {
+    let (doc, _) = XlsxParser
+        .parse(&workbook_with_legacy_vml(), &ConvertOptions::default())
+        .unwrap();
+    let mut rows: Vec<u32> = first_sheet(&doc)
+        .images
+        .iter()
+        .map(|image| image.anchor_row)
+        .collect();
+    rows.sort_unstable();
+    // The legacy object prints from its VML shape; the control prints from
+    // its controlPr only, not again from the VML shape it shares an id with.
+    assert_eq!(rows, vec![3, 11]);
+}
+
+#[test]
+fn vml_only_form_control_labels_print_and_twinned_ones_print_once() {
+    let (doc, _) = XlsxParser
+        .parse(&workbook_with_legacy_vml(), &ConvertOptions::default())
+        .unwrap();
+    let texts: Vec<String> = first_sheet(&doc)
+        .text_boxes
+        .iter()
+        .map(|text_box| {
+            text_box
+                .paragraphs
+                .iter()
+                .flat_map(|paragraph| paragraph.runs.iter().map(|run| run.text.as_str()))
+                .collect::<String>()
+        })
+        .collect();
+    assert_eq!(
+        texts
+            .iter()
+            .filter(|t| *t == "Only in VML & printed")
+            .count(),
+        1,
+        "{texts:?}"
+    );
+    assert_eq!(
+        texts.iter().filter(|t| *t == "Twin label").count(),
+        1,
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|t| t == "Not printed"), "{texts:?}");
+    let label = first_sheet(&doc)
+        .text_boxes
+        .iter()
+        .find(|text_box| text_box.anchor_row == 15)
+        .expect("the VML-only label sits at its anchor row");
+    assert_eq!(label.paragraphs[0].runs[0].style.font_size, Some(8.0));
+}
