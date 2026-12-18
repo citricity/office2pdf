@@ -500,6 +500,22 @@ pub struct Chart {
     /// cannot settle, since the relationship it names is resolved by whichever
     /// package holds it, exactly as [`Chart::theme_accent_colors`] is.
     pub user_shapes: Vec<ChartUserShape>,
+    /// `<c:plotArea><c:dTable>`: the grid of values Excel prints under the
+    /// plot in place of the category labels. `None` when the chart has none.
+    pub data_table: Option<ChartDataTable>,
+}
+
+/// What a chart's `<c:dTable>` switches on (ECMA-376 §21.2.2.54).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChartDataTable {
+    /// `<c:showHorzBorder>`: rules between the rows.
+    pub horizontal_borders: bool,
+    /// `<c:showVertBorder>`: rules between the columns.
+    pub vertical_borders: bool,
+    /// `<c:showOutline>`: the table's outer border.
+    pub outline: bool,
+    /// `<c:showKeys>`: each row's legend key before the series name.
+    pub keys: bool,
 }
 
 /// The top-left title-box anchor stated by

@@ -2098,6 +2098,7 @@ fn sales_bar_chart() -> crate::ir::Chart {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     }
 }
 
@@ -2398,6 +2399,7 @@ fn sheet_page_with_chart_print_scale(print_scale: f64) -> SheetPage {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     };
 
     SheetPage {
@@ -2493,6 +2495,7 @@ fn test_table_page_with_chart_at_end() {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     };
 
     let page = Page::Sheet(SheetPage {

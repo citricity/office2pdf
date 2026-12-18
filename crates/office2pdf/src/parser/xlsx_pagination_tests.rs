@@ -152,6 +152,7 @@ fn bar_chart() -> crate::ir::Chart {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     }
 }
 

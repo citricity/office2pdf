@@ -1661,6 +1661,7 @@ fn test_document_requests_font_families_true_for_a_chart_only_document() {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     };
 
     let doc = Document {

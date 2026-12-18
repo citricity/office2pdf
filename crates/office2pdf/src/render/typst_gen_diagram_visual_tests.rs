@@ -78,6 +78,7 @@ fn test_codegen_chart_bar_visual_bars() {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -174,6 +175,7 @@ fn test_codegen_chart_axis_ticks_and_no_raw_floats() {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -258,6 +260,7 @@ fn test_codegen_chart_pie_draws_a_pie() {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -347,6 +350,7 @@ fn test_codegen_chart_line_trend_indicators() {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -442,6 +446,7 @@ fn empty_line_chart() -> Chart {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     }
 }
 
@@ -548,6 +553,7 @@ fn an_axis_chart_that_does_not_fit_moves_to_the_next_page_whole() {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     })));
     let doc = make_doc(vec![make_flow_page(content)]);
 
@@ -630,6 +636,7 @@ fn a_bordered_chart_box_that_does_not_fit_moves_to_the_next_page_whole() {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     })));
     let doc = make_doc(vec![make_flow_page(content)]);
 
@@ -877,6 +884,7 @@ fn test_codegen_chart_line_plot() {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -965,6 +973,7 @@ fn a_chart_too_tall_for_a_page_still_breaks_rather_than_overflowing() {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     }))])]);
 
     let pages = page_texts(&doc);
@@ -1116,6 +1125,7 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     }
 }
 
@@ -1310,6 +1320,7 @@ fn legend_chart(position: LegendPosition) -> Chart {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     }
 }
 
@@ -1539,6 +1550,7 @@ fn a_declared_series_fill_reaches_the_bars() {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     };
 
     let source = chart_source(chart);
@@ -1619,6 +1631,7 @@ fn a_series_without_a_fill_still_takes_the_palette() {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     };
 
     let source = chart_source(chart);
@@ -1697,6 +1710,7 @@ fn per_point_fills_colour_each_bar_separately() {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     };
 
     let source = chart_source(chart);
@@ -1774,6 +1788,7 @@ fn axis_titled_chart(category: Option<&str>, value: Option<&str>) -> Chart {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     }
 }
 
@@ -1901,6 +1916,7 @@ fn labelled_chart(labels: DataLabels) -> Chart {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     }
 }
 
@@ -2023,6 +2039,7 @@ fn pie_chart(values: Vec<f64>) -> Chart {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     }
 }
 
@@ -2234,6 +2251,7 @@ fn test_chart_default_gridline_matches_powerpoint() {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     }))])]);
 
     let source = generate_typst(&doc).unwrap().source;
@@ -2417,6 +2435,7 @@ fn tick_mark_chart(
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     }
 }
 
@@ -3153,6 +3172,7 @@ fn band_layout_chart(
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     }
 }
 
@@ -3472,6 +3492,7 @@ fn two_series_bar_chart(theme_accent_colors: Vec<crate::ir::Color>) -> Chart {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     }
 }
 
@@ -8037,6 +8058,7 @@ fn test_data_table_prints_a_series_number_format() {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     };
     let source = chart_source(chart);
 
@@ -8116,6 +8138,7 @@ fn test_data_table_prints_a_declared_thousands_format() {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     };
     let source = chart_source(chart);
 
@@ -8193,6 +8216,7 @@ fn test_data_table_without_a_number_format_prints_plainly() {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     };
     let source = chart_source(chart);
 
@@ -8269,6 +8293,7 @@ fn test_a_currency_axis_label_is_escaped() {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     };
     let source = chart_source(chart);
 
@@ -8347,6 +8372,7 @@ fn single_series_chart(auto_title_deleted: bool) -> Chart {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     }
 }
 
@@ -8447,6 +8473,7 @@ fn automatic_title_chart(series_names: &[Option<&str>], auto_title_deleted: bool
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     }
 }
 
@@ -9522,6 +9549,7 @@ fn combo_budget_chart() -> Chart {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     }
 }
 
@@ -9795,6 +9823,7 @@ fn combo_line_and_scatter_chart() -> Chart {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        data_table: None,
     }
 }
 
@@ -14079,4 +14108,57 @@ fn axis_labels_keep_their_declared_opacity() {
             "alpha {declared} must not move the chart's geometry or strings"
         );
     }
+}
+
+/// A worksheet column chart with a `c:dTable` prints the table under its
+/// plot: the categories in a header row instead of axis labels, then each
+/// series' name and its value in every category's column.
+#[test]
+fn a_data_table_prints_series_names_and_values_under_the_plot() {
+    let mut chart = two_series_bar_chart(Vec::new());
+    chart.chart_type = ChartType::Column;
+    chart.host = crate::ir::ChartHost::Spreadsheet;
+    chart.categories = vec!["North".to_string(), "South".to_string()];
+    chart.series[0].values = vec![12.5, 7.0];
+    chart.series[1].values = vec![3.0, 4.25];
+    chart.has_legend = true;
+    chart.legend_position = crate::ir::LegendPosition::Bottom;
+    let plain = framed_chart_source(&chart, 360.0, 216.0);
+    assert!(!plain.contains("[12.5]"), "no table without c:dTable");
+    chart.data_table = Some(crate::ir::ChartDataTable {
+        horizontal_borders: true,
+        vertical_borders: true,
+        outline: true,
+        keys: true,
+    });
+    let source = framed_chart_source(&chart, 360.0, 216.0);
+    for value in ["[12.5]", "[7]", "[3]", "[4.25]"] {
+        assert!(source.contains(value), "{value} should print:\n{source}");
+    }
+    for name in &chart.series {
+        let name = name.name.as_deref().unwrap();
+        assert!(source.contains(&format!("[{name}]")), "{name}:\n{source}");
+    }
+    // Each category prints once, in the header row.
+    assert_eq!(source.matches("[North]").count(), 1, "{source}");
+    // A bottom legend prints under the table, not over its rows.
+    let pt_after = |line: &str, key: &str| -> Option<f64> {
+        let rest = &line[line.find(key)? + key.len()..];
+        rest[..rest.find("pt")?].parse::<f64>().ok()
+    };
+    let table_bottom: f64 = source
+        .lines()
+        .filter(|line| line.contains("[4.25]"))
+        .filter_map(|line| Some(pt_after(line, "dy: ")? + pt_after(line, "height: ")?))
+        .fold(f64::MIN, f64::max);
+    let name = chart.series[1].name.as_deref().unwrap();
+    let legend: f64 = source
+        .lines()
+        .filter(|line| line.contains(&format!("[{name}]")))
+        .filter_map(|line| pt_after(line, "dy: "))
+        .fold(f64::MIN, f64::max);
+    assert!(
+        legend >= table_bottom,
+        "legend at {legend}, table bottom at {table_bottom}"
+    );
 }

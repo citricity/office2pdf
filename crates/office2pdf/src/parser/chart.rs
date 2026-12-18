@@ -205,6 +205,7 @@ pub(super) fn parse_chart_xml_with_defaults(
     // loop sees them, but the marker keeps that from being an assumption (#1182).
     let mut in_plot_area: bool = false;
     let mut plot_area_layout: Option<ChartPlotAreaLayout> = None;
+    let mut data_table: Option<crate::ir::ChartDataTable> = None;
 
     loop {
         match reader.read_event() {
@@ -225,6 +226,8 @@ pub(super) fn parse_chart_xml_with_defaults(
                     in_plot_area = true;
                 } else if tag == b"layout" && in_plot_area && plot_area_layout.is_none() {
                     plot_area_layout = parse_plot_area_layout(&mut reader);
+                } else if tag == b"dTable" && in_plot_area {
+                    data_table = Some(parse_data_table(&mut reader));
                 } else if tag == b"legend" {
                     // Declared, unless the element switches itself off.
                     let (deleted, position, style, deleted_entries) =
@@ -458,6 +461,7 @@ pub(super) fn parse_chart_xml_with_defaults(
         // relationship, which only the package that holds it can resolve — as
         // with the theme above, the loader fills these in (issue #1186).
         user_shapes: Vec::new(),
+        data_table,
         category_axis_title: category_axis.title,
         value_axis_title: value_axis.title,
         category_axis_major_tick_mark: category_axis.major_tick_mark,
@@ -1169,6 +1173,38 @@ fn parse_deleted_legend_entry(reader: &mut Reader<&[u8]>) -> Option<usize> {
         }
     }
     index.filter(|_| deleted)
+}
+
+/// The switches of a `<c:dTable>`; each is off unless the element names it.
+fn parse_data_table(reader: &mut Reader<&[u8]>) -> crate::ir::ChartDataTable {
+    let mut table = crate::ir::ChartDataTable {
+        horizontal_borders: false,
+        vertical_borders: false,
+        outline: false,
+        keys: false,
+    };
+    let mut depth: usize = 1;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(_)) => depth += 1,
+            Ok(Event::Empty(ref e)) if depth == 1 => match e.local_name().as_ref() {
+                b"showHorzBorder" => table.horizontal_borders = ct_boolean(e),
+                b"showVertBorder" => table.vertical_borders = ct_boolean(e),
+                b"showOutline" => table.outline = ct_boolean(e),
+                b"showKeys" => table.keys = ct_boolean(e),
+                _ => {}
+            },
+            Ok(Event::End(_)) => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    table
 }
 
 /// Read a `CT_Boolean` element's own state.

@@ -2,6 +2,9 @@ use super::*;
 use crate::ir::{ChartAreaFill, ChartAreaOutline, DataLabelPosition, MarkerSymbol};
 use crate::render::font_subst;
 
+#[path = "typst_gen_chart_table.rs"]
+mod chart_table;
+
 /// How a chart is drawn. Selecting the variant once lets the atomicity decision
 /// and the emitter agree on which geometry applies.
 enum ChartVariant {
@@ -200,6 +203,25 @@ fn generate_chart_body(
     frame: Option<(f64, f64)>,
     sheet_frame_origin_pt: Option<(f64, f64)>,
 ) {
+    // A data table prints the category names in its header row, so the
+    // category axis keeps no labels, or band, of its own.
+    let with_table: Chart;
+    let chart: &Chart = if chart.data_table.is_some()
+        && frame.is_some()
+        && chart.plot_area_layout.is_none()
+        && !is_xy_chart(chart)
+        && matches!(
+            chart.chart_type,
+            ChartType::Column | ChartType::Line | ChartType::Area
+        ) {
+        with_table = Chart {
+            category_axis_deleted: true,
+            ..chart.clone()
+        };
+        &with_table
+    } else {
+        chart
+    };
     match chart_variant(chart) {
         ChartVariant::AxisPlot => {
             return generate_chart_axis(out, chart, frame, sheet_frame_origin_pt);
@@ -5734,6 +5756,16 @@ fn generate_chart_axis(
     let plot: AxisPlot = axis_plot_layout(chart, chart_area, title_h);
     let (plot_x, plot_y): (f64, f64) = (plot.x, plot.y);
     let (plot_w, plot_h): (f64, f64) = (plot.width, plot.height);
+    // A data table takes the bottom of the plot, and its name column the
+    // left where the value labels leave too little room.
+    let data_table = chart
+        .data_table
+        .filter(|_| !horizontal && chart.plot_area_layout.is_none() && frame.is_some())
+        .and_then(|_| chart_table::data_table_layout(chart, false));
+    let (plot_x, plot_w, plot_h): (f64, f64, f64) = match &data_table {
+        Some(layout) => chart_table::plot_beside_table(layout, (plot_x, plot_w, plot_h)),
+        None => (plot_x, plot_w, plot_h),
+    };
     // Excel clips columns and the overlaid line to the plot rectangle's whole
     // sheet points. Horizontal bars use a chart-local clip for actual value
     // overruns (#1633); their worksheet-point edge snapping remains unmeasured
@@ -6445,7 +6477,8 @@ fn generate_chart_axis(
                 plot_x - gutter_w,
                 plot_y,
                 gutter_w + plot_w,
-                plot_h + gutter_h,
+                // A data table sits between the plot and a bottom legend.
+                plot_h + data_table.as_ref().map_or(0.0, |table| table.height) + gutter_h,
             ),
             LegendEntryLayout {
                 row_h: axis_legend_row_height_pt(chart),
@@ -6489,6 +6522,10 @@ fn generate_chart_axis(
             chart_legend_text_attrs(chart),
             escape_typst(name)
         );
+    }
+
+    if let Some(layout) = &data_table {
+        chart_table::write_data_table(out, chart, layout, plot_x, plot_w, plot_y + plot_h);
     }
 
     write_chart_user_shapes(
@@ -6995,6 +7032,14 @@ fn generate_chart_line_plot(
         automatic_plot_w,
         automatic_plot_h,
     ));
+    let line_table = chart
+        .data_table
+        .filter(|_| xy_scale.is_none() && stated_plot.is_none() && frame.is_some())
+        .and_then(|_| chart_table::data_table_layout(chart, true));
+    let (plot_x, plot_w, plot_h): (f64, f64, f64) = match &line_table {
+        Some(layout) => chart_table::plot_beside_table(layout, (plot_x, plot_w, plot_h)),
+        None => (plot_x, plot_w, plot_h),
+    };
     let plot_dx: f64 = plot_x - automatic_plot_x;
     // The #1265 chart was already at the bottom cap; a shorter manual plot
     // can move explicitly sized worksheet labels above that cap (#1568).
@@ -7336,7 +7381,11 @@ fn generate_chart_line_plot(
                 plot_x - left_gutter,
                 plot_y,
                 left_gutter + plot_w + right_gutter,
-                plot_h + category_band + title_bottom,
+                // A data table sits between the plot and a bottom legend.
+                plot_h
+                    + line_table.as_ref().map_or(0.0, |table| table.height)
+                    + category_band
+                    + title_bottom,
             ),
             LegendEntryLayout {
                 row_h: LINE_LEGEND_ROW_H,
@@ -7358,6 +7407,10 @@ fn generate_chart_line_plot(
             chart_legend_text_attrs(chart),
             escape_typst(name)
         );
+    }
+
+    if let Some(layout) = &line_table {
+        chart_table::write_data_table(out, chart, layout, plot_x, plot_w, plot_y + plot_h);
     }
 
     write_chart_user_shapes(
