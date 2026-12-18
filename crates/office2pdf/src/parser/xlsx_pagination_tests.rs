@@ -2891,3 +2891,32 @@ fn a_drawing_only_sheet_breaks_its_page_columns_at_column_edges() {
     );
     assert_eq!(chart_placements(&pages[2])[0].x_offset_pt, -340.0);
 }
+
+#[test]
+fn test_fit_to_two_pages_wide_shrinks_until_the_column_breaks_fit() {
+    // Three 300pt columns on a 400pt printable width: an even split of the
+    // 900pt over two pages is 88%, where each column is 264pt and only one
+    // fits a page, so three page-columns would print. Excel shrinks further,
+    // to the largest percent that breaks the columns onto two pages (66%:
+    // two 198pt columns fill 396pt).
+    let page = make_page(
+        vec![300.0, 300.0, 300.0],
+        vec![TableRow {
+            cant_split: false,
+            minimum_height: None,
+            cells: vec![cell("a"), cell("b"), cell("c")],
+            height: Some(20.0),
+        }],
+    );
+    let pages = split_sheet_page_by_width(
+        page,
+        None,
+        fit_to_width(2),
+        true,
+        Some(crate::config::DEFAULT_MAX_PAGE_COLUMNS),
+    )
+    .pages;
+    assert_eq!(pages.len(), 2);
+    let width: f64 = pages[0].table.column_widths[0];
+    assert!((width - 198.0).abs() < 1e-9, "{width}");
+}

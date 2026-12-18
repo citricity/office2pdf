@@ -559,7 +559,14 @@ fn fit_page_to_pages(
     let total_width: f64 = page.table.column_widths.iter().sum();
     let printable_height: f64 = page.size.height - page.margins.top - page.margins.bottom;
     let Some(scale) = [
-        fit_scale(fit.pages_wide, printable_width, total_width),
+        fit_scale(fit.pages_wide, printable_width, total_width).map(|scale| {
+            fit_scale_to_column_breaks(
+                scale,
+                fit.pages_wide.unwrap_or(1),
+                &page.table.column_widths,
+                printable_width,
+            )
+        }),
         fit_scale(fit.pages_tall, printable_height, fit.sheet_height_pt),
     ]
     .into_iter()
@@ -596,6 +603,36 @@ fn fit_scale(pages: Option<u32>, printable_pt: f64, total_pt: f64) -> Option<f64
     }
     let exact_scale: f64 = (printable_pt * f64::from(pages)) / total_pt;
     Some((exact_scale * 100.0).floor() / 100.0)
+}
+
+/// The largest whole percent, from `scale` down, at which the columns pack
+/// into `pages` page-columns.
+///
+/// [`fit_scale`] divides the total width evenly, but a page-column breaks
+/// only between columns, so on more than one page wide the last columns of
+/// each page-column can fall short and spill onto a page-column past the
+/// bound. Excel shrinks further until they fit: a sheet fitted to two pages
+/// wide prints on two page-columns. Excel's 10% floor still applies.
+fn fit_scale_to_column_breaks(
+    scale: f64,
+    pages: u32,
+    column_widths: &[f64],
+    printable_width: f64,
+) -> f64 {
+    let floor_percent: u32 = *super::fit_to_page::PRINT_PERCENTAGE_RANGE.start();
+    let mut percent: u32 = (scale * 100.0).round() as u32;
+    while percent > floor_percent && percent < 100 {
+        let factor: f64 = f64::from(percent) / 100.0;
+        let scaled: Vec<f64> = column_widths.iter().map(|width| width * factor).collect();
+        if column_groups(&scaled, printable_width, printable_width).len() <= pages as usize {
+            break;
+        }
+        percent -= 1;
+    }
+    if percent >= 100 {
+        return scale;
+    }
+    f64::from(percent) / 100.0
 }
 
 /// Multiply a sheet's widths, heights, type sizes, cell padding, and anchored
