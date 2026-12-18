@@ -3054,6 +3054,13 @@ fn powerpoint_family_metrics_em(family: &str) -> Option<(f64, f64)> {
     best_face(family).map(|font| powerpoint_face_metrics_em(&font))
 }
 
+/// The OS/2 `usWinAscent` and `usWinDescent` of the face resolved for
+/// `family`, as positive em fractions (hhea's pair for a face without OS/2).
+/// Excel on Windows seats sheet cell text on this pair (issue #2517).
+pub(crate) fn font_windows_metrics_em(family: &str) -> Option<(f64, f64)> {
+    powerpoint_family_metrics_em(family)
+}
+
 /// [`powerpoint_line_box_split_em`] for the best face resolved for `family`.
 pub(crate) fn powerpoint_line_box_em(family: &str) -> Option<(f64, f64)> {
     powerpoint_line_box_em_for_families(std::slice::from_ref(&family))

@@ -494,6 +494,7 @@ impl<'a> PptxTableParser<'a> {
             // cells (#618).
             seats_bottom_aligned_text_on_descender: false,
             bottom_aligned_descent_floor_pt: 0.0,
+            seats_on_windows_descent: false,
             border_paint_model: TableBorderPaintModel::CenteredStroke,
             prints_gridlines: false,
             prints_headings: false,

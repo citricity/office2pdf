@@ -5,7 +5,8 @@
  *
  * Excel for Mac and Excel on Windows print the same workbook on different
  * column widths and row heights, so their page breaks differ. Only XLSX
- * column and row metrics follow this today; every other measurement keeps
- * the Mac calibration whichever layout is chosen.
+ * sheets follow this today (track sizes, the grid's place inside the
+ * margins, and cell text insets and baselines); every other measurement
+ * keeps the Mac calibration whichever layout is chosen.
  */
 export type Layout = "Mac" | "Windows";

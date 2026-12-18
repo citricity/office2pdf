@@ -88,8 +88,8 @@ struct Cli {
     #[arg(long, value_parser = DateOrder::parse, value_name = "ORDER")]
     date_order: Option<DateOrder>,
     /// Platform whose Excel layout XLSX output reproduces (mac, windows):
-    /// windows prices column widths and row heights as Excel on Windows
-    /// prints them. Default: mac
+    /// windows lays out the grid (column widths, row heights, margins) and
+    /// cell text as Excel on Windows prints them. Default: mac
     #[arg(long, value_parser = Layout::parse)]
     layout: Option<Layout>,
 

@@ -267,8 +267,9 @@ impl DateOrder {
 ///
 /// Excel for Mac and Excel on Windows print the same workbook on different
 /// column widths and row heights, so their page breaks differ. Only XLSX
-/// column and row metrics follow this today; every other measurement keeps
-/// the Mac calibration whichever layout is chosen.
+/// sheets follow this today (track sizes, the grid's place inside the
+/// margins, and cell text insets and baselines); every other measurement
+/// keeps the Mac calibration whichever layout is chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 pub enum Layout {
@@ -277,8 +278,9 @@ pub enum Layout {
     Mac,
     /// Excel for Microsoft 365 on Windows: columns priced on the Normal
     /// font's digit width at screen and printer resolution, rows printed at
-    /// their worksheet height scaled to the printer, as `ExportAsFixedFormat`
-    /// prints them.
+    /// their worksheet height scaled to the printer, the grid inset inside
+    /// the margins and cell text seated on the faces' `usWin*` metrics, as
+    /// `ExportAsFixedFormat` prints them.
     Windows,
 }
 

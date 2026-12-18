@@ -63,6 +63,24 @@ pub(super) fn grid_margins(stated: crate::ir::Margins) -> crate::ir::Margins {
     }
 }
 
+/// Points Excel on Windows starts a left-aligned cell's pen right of the
+/// column's left gridline: a quarter of the cell font's printed digit width,
+/// rounded up, plus 3.5 device units. Exact at every face and size of the
+/// metric sweep (86 Normal fonts, issue #2517).
+pub(super) fn cell_left_inset_pt(family: &str, size_pt: f64) -> f64 {
+    let metrics: WindowsFontMetrics = font_metrics(family, size_pt);
+    ((metrics.printer_digit_units / 4.0).ceil() + 3.5) / DEVICE_UNITS_PER_PT
+}
+
+/// Points Excel on Windows ends a right-aligned cell's text left of the
+/// column's right gridline: the left inset's rule, which Calibri 8/11/24,
+/// Arial 10 and Aptos 11 probes bear out to 1.4 device units (Arial 36 ends
+/// 3 units nearer the gridline). Excel for Mac's right side is a whole point
+/// narrower than its left; Windows's is not.
+pub(super) fn cell_right_inset_pt(family: &str, size_pt: f64) -> f64 {
+    cell_left_inset_pt(family, size_pt)
+}
+
 /// The worksheet height of a row a sheet with no `<sheetFormatPr>` does not
 /// write.
 const MISSING_FORMAT_ROW_HEIGHT_PT: f64 = 15.0;

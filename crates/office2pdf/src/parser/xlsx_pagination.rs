@@ -1016,6 +1016,7 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
         default_vertical_align: table.default_vertical_align,
         seats_bottom_aligned_text_on_descender: table.seats_bottom_aligned_text_on_descender,
         bottom_aligned_descent_floor_pt: table.bottom_aligned_descent_floor_pt,
+        seats_on_windows_descent: table.seats_on_windows_descent,
         border_paint_model: table.border_paint_model,
         prints_gridlines: table.prints_gridlines,
         prints_headings: table.prints_headings,

@@ -1831,6 +1831,10 @@ impl XlsxParser {
                         bottom_aligned_descent_floor_pt: bottom_aligned_descent_floor_pt(
                             ctx.normal_font.as_ref(),
                         ),
+                        seats_on_windows_descent: ctx
+                            .normal_font
+                            .as_ref()
+                            .is_some_and(xlsx_cells::NormalFont::uses_windows_layout),
                         border_paint_model: TableBorderPaintModel::ExcelBoundaryBands,
                         prints_gridlines: sheet_print_options.prints_gridlines,
                         prints_headings: false,
@@ -2361,6 +2365,10 @@ impl Parser for XlsxParser {
                         bottom_aligned_descent_floor_pt: bottom_aligned_descent_floor_pt(
                             ctx.normal_font.as_ref(),
                         ),
+                        seats_on_windows_descent: ctx
+                            .normal_font
+                            .as_ref()
+                            .is_some_and(xlsx_cells::NormalFont::uses_windows_layout),
                         border_paint_model: TableBorderPaintModel::ExcelBoundaryBands,
                         prints_gridlines: sheet_print_options.prints_gridlines,
                         prints_headings: false,
@@ -2501,6 +2509,10 @@ impl Parser for XlsxParser {
                             bottom_aligned_descent_floor_pt: bottom_aligned_descent_floor_pt(
                                 ctx.normal_font.as_ref(),
                             ),
+                            seats_on_windows_descent: ctx
+                                .normal_font
+                                .as_ref()
+                                .is_some_and(xlsx_cells::NormalFont::uses_windows_layout),
                             border_paint_model: TableBorderPaintModel::ExcelBoundaryBands,
                             prints_gridlines: sheet_print_options.prints_gridlines,
                             prints_headings: false,

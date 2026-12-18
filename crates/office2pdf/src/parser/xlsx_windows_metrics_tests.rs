@@ -524,3 +524,44 @@ fn windows_column_fit_counts_the_grid_inset_and_frame() {
         );
     }
 }
+
+/// Windows Excel's pen starts `ceil(P / 4) + 3.5` device units right of the
+/// column's left gridline, P the cell font's printed digit width: 1.86pt
+/// for Calibri 11 where Excel for Mac insets 3pt.
+#[test]
+fn windows_cell_text_insets_match_windows_excel() {
+    for (family, size_pt, windows_units) in [
+        ("Calibri", 8.0, 12.5),
+        ("Calibri", 11.0, 15.5),
+        ("Calibri", 36.0, 41.5),
+        ("Arial", 10.0, 15.5),
+        ("Arial", 36.0, 45.5),
+        ("Aptos", 11.0, 16.5),
+        ("Verdana", 20.0, 30.5),
+    ] {
+        let inset_pt: f64 = cell_left_inset_pt(family, size_pt);
+        assert!(
+            (inset_pt - windows_units * 0.12).abs() < 1e-9,
+            "{family} {size_pt}: {inset_pt}pt"
+        );
+    }
+}
+
+/// A Windows-layout sheet hands the renderer Windows's seat and insets; a
+/// Mac one keeps the Mac seat and its whole-point insets.
+#[test]
+fn windows_layout_selects_the_windows_cell_seat() {
+    let data = column_probe("Calibri", 11.0, 15.0);
+    let windows = sheet_pages(&data, Layout::Windows);
+    assert!(windows[0].table.seats_on_windows_descent);
+    let padding = windows[0]
+        .table
+        .default_cell_padding
+        .expect("sheet padding");
+    assert!((padding.left - 1.86).abs() < 1e-9, "{padding:?}");
+    assert!((padding.right - 1.86).abs() < 1e-9, "{padding:?}");
+    let mac = sheet_pages(&data, Layout::Mac);
+    assert!(!mac[0].table.seats_on_windows_descent);
+    let padding = mac[0].table.default_cell_padding.expect("sheet padding");
+    assert_eq!((padding.left, padding.right), (3.0, 2.0));
+}

@@ -184,8 +184,10 @@ Normal font's digit width in screen pixels and again at printer resolution,
 and prints rows at their worksheet height scaled to the printer, so a Calibri
 11 sheet's default rows print at 14.52pt rather than 14pt and its page breaks
 move. Pass `--layout windows` (`ConvertOptions::layout = Layout::Windows`,
-server `?layout=windows`) to reproduce Excel on Windows. Only column widths
-and row heights change; everything else keeps the default calibration.
+server `?layout=windows`) to reproduce Excel on Windows: column widths, row
+heights, where the grid starts inside the margins (and so what fits on a
+page), and where cell text sits in its cell change; everything else keeps the
+default calibration.
 
 An XLSX sheet with no print settings of its own (neither `<pageSetup>` nor
 `<pageMargins>`) prints on Excel's application paper, which follows the default
@@ -290,7 +292,7 @@ Native Rust callers can use the same per-conversion path through
 | `--xlsx-ui-script <SCRIPT>` | UI script of the Excel to reproduce: `hangul` (default) or `latin`; picks the theme face for theme (scheme) fonts |
 | `--date-order <ORDER>` | Day, month and year order of XLSX short dates (built-in formats 14 and 22): `mdy` (default, `m/d/yyyy`), `dmy` (`dd/mm/yyyy`) or `ymd` (`yyyy-mm-dd`) |
 
-| `--layout <LAYOUT>` | Platform whose Excel layout XLSX output reproduces: `mac` (default) or `windows`; `windows` prices column widths and row heights as Excel on Windows prints them |
+| `--layout <LAYOUT>` | Platform whose Excel layout XLSX output reproduces: `mac` (default) or `windows`; `windows` lays out the grid (column widths, row heights, margins) and cell text as Excel on Windows prints them |
 | `--max-page-columns <N>` | Most pages one XLSX sheet prints across (default 12); columns past them are clipped, with a warning. `0` prints every column, so a cell far to the right can add thousands of pages |
 | `--skip-empty-pages` | Leave out XLSX pages with nothing printed on them (a header or footer alone does not count); Excel prints them. Header/footer page numbers still count them; ignored with `--tagged`/`--pdf-ua` and the accessible `--pdf-a` levels (`a-1a`, `a-2a`, `a-3a`) |
 | `--skip-empty-columns` | Collapse runs of XLSX columns that are empty on every row and at least a page wide, so far-off content moves next to the rest; narrower gaps, such as spacer columns, are kept (a sheet printing its row and column headings keeps every column); Excel prints them |

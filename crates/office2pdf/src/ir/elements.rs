@@ -1670,6 +1670,11 @@ pub struct Table {
     /// row-track mappings do not change that split. Zero for Word and
     /// PowerPoint tables, which take no descender seat at all.
     pub bottom_aligned_descent_floor_pt: f64,
+    /// When true, a bottom-aligned cell rests its baseline where Excel on
+    /// Windows prints it: the face's descent at printer resolution plus 6.5
+    /// device units above the row's bottom boundary, with no inset or floor
+    /// (issue #2517). Set only by XLSX sheets parsed for `Layout::Windows`.
+    pub seats_on_windows_descent: bool,
     /// How borders are painted relative to the nominal grid boundary.
     pub border_paint_model: TableBorderPaintModel,
     /// When true, `<printOptions gridLines="1"/>` asks Excel to print its

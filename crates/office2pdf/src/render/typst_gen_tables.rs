@@ -15,10 +15,12 @@ pub(super) fn generate_table(
     let enclosing_seats_on_descender: bool = ctx.table_seats_bottom_aligned_text_on_descender;
     let enclosing_box_is_aligned: bool = ctx.table_box_is_aligned;
     let enclosing_descent_floor_pt: f64 = ctx.table_bottom_aligned_descent_floor_pt;
+    let enclosing_windows_descent: bool = ctx.table_seats_on_windows_descent;
     let enclosing_print_scale: Option<f64> = ctx.table_print_scale;
     ctx.table_default_vertical_align = table.default_vertical_align;
     ctx.table_seats_bottom_aligned_text_on_descender = table.seats_bottom_aligned_text_on_descender;
     ctx.table_bottom_aligned_descent_floor_pt = table.bottom_aligned_descent_floor_pt;
+    ctx.table_seats_on_windows_descent = table.seats_on_windows_descent;
     ctx.table_print_scale = table.print_scale;
     // `w:tblPr/w:jc` places the table box on the page and says nothing about
     // the text inside it, but Typst inherits `align` into the cells. The cells
@@ -45,6 +47,7 @@ pub(super) fn generate_table(
     ctx.table_default_vertical_align = enclosing_default_vertical_align;
     ctx.table_seats_bottom_aligned_text_on_descender = enclosing_seats_on_descender;
     ctx.table_bottom_aligned_descent_floor_pt = enclosing_descent_floor_pt;
+    ctx.table_seats_on_windows_descent = enclosing_windows_descent;
     ctx.table_print_scale = enclosing_print_scale;
     ctx.table_box_is_aligned = enclosing_box_is_aligned;
     ctx.table_depth -= 1;
@@ -1054,6 +1057,7 @@ fn generate_table_cell(
                 inset_top_pt: inset.top,
                 inset_bottom_pt: inset.bottom,
                 descent_floor_pt: ctx.table_bottom_aligned_descent_floor_pt,
+                seats_on_windows_descent: ctx.table_seats_on_windows_descent,
                 is_horizontally_merged: cell.col_span > 1,
                 is_centered_multi_row: cell.row_span > 1
                     && effective_vertical_align == Some(CellVerticalAlign::Center),

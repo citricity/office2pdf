@@ -2377,6 +2377,9 @@ pub(super) struct SheetCellSeat {
     /// The gap the bottom seat keeps under the baseline however small the
     /// font, in points — this workbook's floor (issues #1097, #1199).
     pub descent_floor_pt: f64,
+    /// Whether the bottom seat is Excel on Windows's (issue #2517), which
+    /// [`windows_sheet_cell_descent_pt`] prices instead of the Mac seat.
+    pub seats_on_windows_descent: bool,
     /// Whether the cell spans several columns. Excel assigns an odd point of
     /// vertical centring slack to the opposite half for a horizontal merge
     /// (issue #1242).
@@ -2591,6 +2594,98 @@ pub(super) fn sheet_cell_descent_pt(
         .unwrap_or_else(|| (descent_em * sheet_font_size_pt).round())
         .max(descent_floor_pt)
         * scale
+}
+
+/// The windows-layout descent seat's constant: 6.5 printer device units
+/// (600 dpi) above the face's own descent.
+const WINDOWS_SHEET_CELL_SEAT_GAP_PT: f64 = 6.5 * 72.0 / 600.0;
+
+/// How far above its row's bottom boundary Excel on Windows prints a
+/// bottom-aligned cell's baseline, in points (issue #2517): the face's
+/// `OS/2` `usWinDescent` at the printed size plus 6.5 device units, with no
+/// whole-point rounding and no workbook floor.
+///
+/// Read off Windows Excel `ExportAsFixedFormat` exports of one-factor probes,
+/// one Normal font per workbook: Calibri, Arial and Aptos at 7-36pt and
+/// Cambria, Tahoma and Verdana at 8-20pt all land within 0.25pt of it
+/// (Tahoma 9 at 0.30pt). Times New Roman (up to 0.32pt low) and Courier
+/// New (up to 0.62pt high) fit it less well. `font_size_pt` is the printed
+/// size, so a print scale already folded into it scales the descent; the
+/// device-unit gap is paper space and does not scale.
+///
+/// Every measured face's `usWinDescent` equals its `hhea` descent except
+/// Aptos's, which `descender_em` would otherwise carry.
+pub(super) fn windows_sheet_cell_descent_pt(
+    family: &str,
+    descender_em: f64,
+    font_size_pt: f64,
+) -> f64 {
+    let (_, win_descent_em) = windows_line_metrics_em(family, descender_em);
+    win_descent_em * font_size_pt + WINDOWS_SHEET_CELL_SEAT_GAP_PT
+}
+
+/// The `usWinAscent`/`usWinDescent` pair, in 2048ths of an em, of the
+/// Windows copies of the faces the issue #2517 probes measured. Pinned
+/// because the converting machine may paint a substitute whose own pair
+/// differs (Aptos and Segoe UI were up to 4pt off through theirs). Segoe
+/// UI's descent is the value its eight probe sizes fit best (to 0.32pt),
+/// not a table read: no single descent fits it closer.
+const WINDOWS_REFERENCE_LINE_METRICS: &[(&str, f64, f64)] = &[
+    ("calibri", 1950.0, 550.0),
+    ("arial", 1854.0, 434.0),
+    ("aptos", 2068.0, 563.0),
+    ("times new roman", 1825.0, 443.0),
+    ("verdana", 2059.0, 430.0),
+    ("tahoma", 2049.0, 423.0),
+    ("cambria", 1946.0, 455.0),
+    ("courier new", 1705.0, 615.0),
+    ("segoe ui", 2210.0, 640.0),
+];
+
+/// The face's `usWin*` ascent and descent, in em: the pinned Windows pair
+/// for a measured face, else the resolved face's own, else `descender_em`
+/// and its complement when no face of `family` resolves.
+fn windows_line_metrics_em(family: &str, descender_em: f64) -> (f64, f64) {
+    let key: String = family.to_ascii_lowercase();
+    if let Some(&(_, ascent, descent)) = WINDOWS_REFERENCE_LINE_METRICS
+        .iter()
+        .find(|(name, _, _)| *name == key)
+    {
+        return (ascent / 2048.0, descent / 2048.0);
+    }
+    crate::render::pdf::font_windows_metrics_em(family)
+        .unwrap_or((1.0 - descender_em, descender_em))
+}
+
+/// The windows-layout top seat's constant: 4.2 device units below the face's
+/// `usWinAscent` (issue #2517).
+const WINDOWS_SHEET_CELL_TOP_GAP_PT: f64 = 4.2 * 72.0 / 600.0;
+
+/// The windows-layout centred seat's constant: 1 device unit above the
+/// centre of the `usWin*` line box (issue #2517).
+const WINDOWS_SHEET_CELL_CENTRE_LIFT_PT: f64 = 72.0 / 600.0;
+
+/// Where Excel on Windows prints a top-aligned (`centre: false`) or
+/// vertically centred (`centre: true`) single line, as an offset below the
+/// track's top boundary (issue #2517). Read off Windows Excel exports of
+/// Calibri 8/11/24, Arial 10 and Aptos 11 cells in automatic and 40pt rows:
+/// the top seat is `usWinAscent` plus 4.2 device units, within 0.14pt; the
+/// centred seat puts the `usWin*` box's centre on the track's, one device
+/// unit high, within 0.08pt.
+pub(super) fn windows_sheet_cell_baseline_from_top_pt(
+    family: &str,
+    descender_em: f64,
+    font_size_pt: f64,
+    track_pt: f64,
+    centre: bool,
+) -> f64 {
+    let (ascent_em, descent_em) = windows_line_metrics_em(family, descender_em);
+    if centre {
+        track_pt / 2.0 + (ascent_em - descent_em) * font_size_pt / 2.0
+            - WINDOWS_SHEET_CELL_CENTRE_LIFT_PT
+    } else {
+        ascent_em * font_size_pt + WINDOWS_SHEET_CELL_TOP_GAP_PT
+    }
 }
 
 /// The sheet points Excel lifts a bottom-aligned line by when its worksheet
@@ -2862,6 +2957,11 @@ pub(super) fn word_cell_line_box(
     };
     let (ascender_em, descender_em, word_pitch_em) =
         word_line_metrics_em(family, row_east_asian.takes_east_asian_metrics)?;
+    // Excel on Windows seats a line on its declared face's own metrics, not
+    // on the substitute office2pdf may paint it with (issue #2517).
+    let windows_seat_family: Option<&str> = sheet_seat
+        .filter(|seat| seat.seats_on_windows_descent)
+        .and_then(|_| sheet_cell_declared_metric_family(runs));
     let metric_em: f64 = ascender_em + descender_em;
     if metric_em <= 0.0 || word_pitch_em <= 0.0 {
         return None;
@@ -3051,13 +3151,21 @@ pub(super) fn word_cell_line_box(
                 seat.descent_floor_pt
             };
             let descent_pt: f64 =
-                sheet_cell_descent_pt(
-                    family,
-                    descender_em,
-                    font_size,
-                    sheet_print_scale,
-                    descent_floor_pt,
-                ) + sheet_cell_thick_bottom_lift_pt(seat.row_has_thick_bottom, sheet_print_scale)
+                if seat.seats_on_windows_descent {
+                    windows_sheet_cell_descent_pt(
+                        windows_seat_family.unwrap_or(family),
+                        descender_em,
+                        font_size,
+                    )
+                } else {
+                    sheet_cell_descent_pt(
+                        family,
+                        descender_em,
+                        font_size,
+                        sheet_print_scale,
+                        descent_floor_pt,
+                    )
+                } + sheet_cell_thick_bottom_lift_pt(seat.row_has_thick_bottom, sheet_print_scale)
                     - seat.inset_bottom_pt;
             // A seat inside the inset needs the baseline *below* the content
             // box, which Typst's clamped `bottom-edge` cannot place; keep the
@@ -3078,11 +3186,17 @@ pub(super) fn word_cell_line_box(
             // ascent, so the two differ by up to half a sheet point either
             // way; the inset plus the continuous ascent is not it
             // (issue #1606).
-            let baseline_pt: f64 = sheet_cell_top_baseline_from_track_top_pt(
-                ascender_em,
-                font_size,
-                sheet_print_scale,
-            );
+            let baseline_pt: f64 = if seat.seats_on_windows_descent {
+                windows_sheet_cell_baseline_from_top_pt(
+                    windows_seat_family.unwrap_or(family),
+                    descender_em,
+                    font_size,
+                    seat.track_pt,
+                    false,
+                )
+            } else {
+                sheet_cell_top_baseline_from_track_top_pt(ascender_em, font_size, sheet_print_scale)
+            };
             let seated_top_em: f64 = (baseline_pt - seat.inset_top_pt) / font_size;
             if seated_top_em > 0.0 {
                 (seated_top_em, advance_em - seated_top_em, leading_pt)
@@ -3101,15 +3215,25 @@ pub(super) fn word_cell_line_box(
             // where Word wants it; Excel rounds the gap into whole points on
             // its own, so split it back out here (issue #1161).
             let line_gap_em: f64 = crate::render::pdf::font_line_gap_em(family).unwrap_or(0.0);
-            let baseline_pt: f64 = sheet_cell_baseline_from_track_top_pt(
-                seat.track_pt,
-                ascender_em - line_gap_em,
-                descender_em,
-                line_gap_em,
-                font_size,
-                seat.is_horizontally_merged,
-                sheet_print_scale,
-            ) + if seat.is_centered_multi_row {
+            let baseline_pt: f64 = if seat.seats_on_windows_descent {
+                windows_sheet_cell_baseline_from_top_pt(
+                    windows_seat_family.unwrap_or(family),
+                    descender_em,
+                    font_size,
+                    seat.track_pt,
+                    true,
+                )
+            } else {
+                sheet_cell_baseline_from_track_top_pt(
+                    seat.track_pt,
+                    ascender_em - line_gap_em,
+                    descender_em,
+                    line_gap_em,
+                    font_size,
+                    seat.is_horizontally_merged,
+                    sheet_print_scale,
+                )
+            } + if seat.is_centered_multi_row {
                 SHEET_PDF_POSITION_GRID_PT / 2.0
             } else {
                 0.0

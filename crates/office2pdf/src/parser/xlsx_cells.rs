@@ -1554,6 +1554,14 @@ fn styled_cell_padding(style: &TextStyle, normal_font: Option<&NormalFont>) -> I
         .or_else(|| normal_font.map(|font| font.size_pt))
         .unwrap_or(11.0);
     let bold: bool = style.bold.unwrap_or(false);
+    if normal_font.is_some_and(NormalFont::uses_windows_layout) {
+        let left: f64 = super::windows_metrics::cell_left_inset_pt(family, size_pt);
+        return Insets {
+            left,
+            right: super::windows_metrics::cell_right_inset_pt(family, size_pt),
+            ..XLSX_CELL_PADDING
+        };
+    }
     Insets {
         left: cell_left_inset_pt(family, size_pt, bold),
         right: cell_right_inset_pt(family, size_pt, bold),

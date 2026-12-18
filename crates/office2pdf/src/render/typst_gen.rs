@@ -224,6 +224,9 @@ struct GenCtx {
     /// bottom boundary ([`Table::bottom_aligned_descent_floor_pt`], issues
     /// #1097 and #1199).
     table_bottom_aligned_descent_floor_pt: f64,
+    /// Whether that seat is Excel on Windows's instead
+    /// ([`Table::seats_on_windows_descent`], issue #2517).
+    table_seats_on_windows_descent: bool,
     /// The fit-to-page scale already folded into this table's sizes, from
     /// [`Table::print_scale`]. `None` on an unscaled sheet and off a sheet
     /// entirely; [`GenCtx::sheet_print_scale`] resolves the two apart.
@@ -400,6 +403,7 @@ impl GenCtx {
             table_box_is_aligned: false,
             table_seats_bottom_aligned_text_on_descender: false,
             table_bottom_aligned_descent_floor_pt: 0.0,
+            table_seats_on_windows_descent: false,
             table_print_scale: None,
             cell_seats_text_on_descender: false,
             cell_vertical_align: None,
@@ -2042,6 +2046,11 @@ fn scaled_sheet_paint_offset_pt(
     size: &PageSize,
     physical_centering_inset_pt: Option<f64>,
 ) -> Option<(f64, f64)> {
+    // Excel on Windows starts the grid at the same paper offset at every
+    // print scale (issue #2517); the sheet-space snap is Excel for Mac's.
+    if page.table.seats_on_windows_descent {
+        return None;
+    }
     let scale: f64 = page
         .table
         .print_scale
