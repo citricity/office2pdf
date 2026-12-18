@@ -6,6 +6,7 @@
  * Built-in number formats 14 (short date) and 22 (short date and time)
  * carry no pattern of their own: Excel prints them in the short-date order
  * of the machine's regional settings. A US machine prints `m/d/yyyy`, a UK
- * one `dd/mm/yyyy`.
+ * one `dd/mm/yyyy`. A UK machine also pads the day of built-ins 15 and 16
+ * (`dd-mmm-yy`, `dd-mmm`) and the hour of 20 and 21 (`hh:mm`, `hh:mm:ss`).
  */
 export type DateOrder = "Mdy" | "Dmy" | "Ymd";

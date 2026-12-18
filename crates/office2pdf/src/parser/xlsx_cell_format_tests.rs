@@ -3271,3 +3271,46 @@ fn a_wrapping_row_with_turned_text_keeps_its_stored_height() {
         "the stored height holds, got {height:?}"
     );
 }
+
+/// Under the UK date order, built-ins 15, 16, 20 and 21 pad the day and the
+/// hour as UK English Excel for Windows prints them; the US order keeps the
+/// patterns the format table states.
+#[test]
+fn dmy_date_order_prints_uk_forms_of_builtins_15_16_20_and_21() {
+    let mut book = umya_spreadsheet::new_file();
+    {
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        sheet.get_column_dimension_mut("A").set_width(20.0);
+        for (row, id) in [(1, 15), (2, 16), (3, 20), (4, 21), (5, 17)] {
+            let cell = sheet.get_cell_mut((1, row));
+            // 6 March 2024, 01:15:36.
+            cell.set_value_number(45357.0525);
+            cell.get_style_mut()
+                .get_number_format_mut()
+                .set_number_format_id(id);
+        }
+    }
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    let data = cursor.into_inner();
+    let texts = |date_order: crate::config::DateOrder| -> Vec<String> {
+        let options = ConvertOptions {
+            date_order,
+            ..ConvertOptions::default()
+        };
+        let (doc, _warnings) = XlsxParser.parse(&data, &options).unwrap();
+        let page = get_sheet_page(&doc, 0);
+        (0..5)
+            .map(|row| cell_text(&page.table.rows[row].cells[0]))
+            .collect()
+    };
+    use crate::config::DateOrder;
+    assert_eq!(
+        texts(DateOrder::Dmy),
+        ["06-Mar-24", "06-Mar", "01:15", "01:15:36", "Mar-24"]
+    );
+    assert_eq!(
+        texts(DateOrder::default()),
+        ["6-Mar-24", "6-Mar", "1:15", "1:15:36", "Mar-24"]
+    );
+}

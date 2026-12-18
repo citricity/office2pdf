@@ -176,8 +176,9 @@ XLSX short dates (built-in number formats 14 and 22) have no pattern of their
 own: Excel prints them in the date order of the machine's regional settings.
 The default reproduces US English (`m/d/yyyy`); pass `--date-order dmy`
 (`ConvertOptions::date_order = DateOrder::Dmy`) for `dd/mm/yyyy` as a UK
-English machine prints, or `--date-order ymd` for `yyyy-mm-dd`. Dates with an
-explicit pattern print as they are written.
+English machine prints, or `--date-order ymd` for `yyyy-mm-dd`. `dmy` also
+prints built-ins 15, 16, 20 and 21 as UK Excel does (`dd-mmm-yy`, `dd-mmm`,
+`hh:mm`, `hh:mm:ss`). Dates with an explicit pattern print as they are written.
 
 XLSX column widths and row heights follow Excel for Mac by default. Excel on
 Windows prints the same workbook on other metrics: it prices columns on the
@@ -291,7 +292,7 @@ Native Rust callers can use the same per-conversion path through
 | `--pdf-a[=<LEVEL>]` | Produce PDF/A compliant output: PDF/A-2b, or `a-1b`, `a-1a`, `a-2b`, `a-2u`, `a-2a`, `a-3b`, `a-3u`, `a-3a`, `a-4`, `a-4f`, `a-4e`; the accessible levels (`a-1a`, `a-2a`, `a-3a`) also tag the PDF, and the PDF/A-4 levels cannot be combined with `--pdf-ua` |
 | `--sheets <NAMES>` | XLSX sheet filter (comma-separated); the only way to print a hidden sheet |
 | `--xlsx-ui-script <SCRIPT>` | UI script of the Excel to reproduce: `hangul` (default) or `latin`; picks the theme face for theme (scheme) fonts |
-| `--date-order <ORDER>` | Day, month and year order of XLSX short dates (built-in formats 14 and 22): `mdy` (default, `m/d/yyyy`), `dmy` (`dd/mm/yyyy`) or `ymd` (`yyyy-mm-dd`) |
+| `--date-order <ORDER>` | Day, month and year order of XLSX short dates (built-in formats 14 and 22): `mdy` (default, `m/d/yyyy`), `dmy` (`dd/mm/yyyy`; also built-ins 15, 16, 20 and 21 as UK Excel prints them) or `ymd` (`yyyy-mm-dd`) |
 
 | `--layout <LAYOUT>` | Platform whose Excel layout XLSX output reproduces: `mac` (default) or `windows`; `windows` lays out the grid (column widths, row heights, margins) and cell text as Excel on Windows prints them |
 | `--max-page-columns <N>` | Most pages one XLSX sheet prints across (default 12); columns past them are clipped, with a warning. `0` prints every column, so a cell far to the right can add thousands of pages |

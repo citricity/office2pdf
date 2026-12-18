@@ -28,8 +28,9 @@ xlsx_ui_script: XlsxUiScript,
  * The day, month and year order of XLSX short dates (built-in number
  * formats 14 and 22), which Excel takes from the machine's regional
  * settings. Defaults to [`DateOrder::Mdy`] (`m/d/yyyy`, US English);
- * [`DateOrder::Dmy`] prints `dd/mm/yyyy` and [`DateOrder::Ymd`]
- * `yyyy-mm-dd`. Dates with an explicit pattern are not affected.
+ * [`DateOrder::Dmy`] prints `dd/mm/yyyy` (and built-ins 15, 16, 20 and
+ * 21 in their UK forms) and [`DateOrder::Ymd`] `yyyy-mm-dd`. Dates with
+ * an explicit pattern are not affected.
  */
 date_order: DateOrder, 
 /**

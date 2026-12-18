@@ -417,6 +417,17 @@ fn test_date_order_parse_and_short_date_formats() {
         DateOrder::Ymd.short_date_format(22),
         Some("yyyy-mm-dd hh:mm")
     );
-    assert_eq!(DateOrder::Dmy.short_date_format(15), None);
+    assert_eq!(DateOrder::Dmy.short_date_format(17), None);
     assert_eq!(DateOrder::Mdy.short_date_format(14), None);
+}
+
+#[test]
+fn test_dmy_order_prints_the_uk_forms_of_built_ins_15_16_20_and_21() {
+    // UK English Excel for Windows pads the day and the hour of these four.
+    assert_eq!(DateOrder::Dmy.short_date_format(15), Some("dd-mmm-yy"));
+    assert_eq!(DateOrder::Dmy.short_date_format(16), Some("dd-mmm"));
+    assert_eq!(DateOrder::Dmy.short_date_format(20), Some("hh:mm"));
+    assert_eq!(DateOrder::Dmy.short_date_format(21), Some("hh:mm:ss"));
+    assert_eq!(DateOrder::Mdy.short_date_format(15), None);
+    assert_eq!(DateOrder::Ymd.short_date_format(15), None);
 }

@@ -220,7 +220,8 @@ impl XlsxUiScript {
 /// Built-in number formats 14 (short date) and 22 (short date and time)
 /// carry no pattern of their own: Excel prints them in the short-date order
 /// of the machine's regional settings. A US machine prints `m/d/yyyy`, a UK
-/// one `dd/mm/yyyy`.
+/// one `dd/mm/yyyy`. A UK machine also pads the day of built-ins 15 and 16
+/// (`dd-mmm-yy`, `dd-mmm`) and the hour of 20 and 21 (`hh:mm`, `hh:mm:ss`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 pub enum DateOrder {
@@ -228,7 +229,8 @@ pub enum DateOrder {
     #[default]
     Mdy,
     /// Day first, as UK English Windows: `dd/mm/yyyy` and
-    /// `dd/mm/yyyy hh:mm`.
+    /// `dd/mm/yyyy hh:mm`, with built-ins 15, 16, 20 and 21 as UK Excel
+    /// prints them (`dd-mmm-yy`, `dd-mmm`, `hh:mm`, `hh:mm:ss`).
     Dmy,
     /// Year first, as ISO 8601: `yyyy-mm-dd` and `yyyy-mm-dd hh:mm`.
     Ymd,
@@ -248,13 +250,20 @@ impl DateOrder {
     }
 
     /// The pattern Excel prints built-in number format `id` with in this
-    /// order, for the two locale-dependent short-date formats (14 and 22).
-    /// `None` for every other format, and for [`DateOrder::Mdy`], whose
-    /// patterns the workbook reader already supplies.
+    /// order, for the locale-dependent built-ins: the short dates (14 and
+    /// 22), and under [`DateOrder::Dmy`] also the UK forms of 15, 16, 20 and
+    /// 21, measured on UK English Excel for Windows (a US machine prints
+    /// `d-mmm-yy`, `d-mmm`, `h:mm` and `h:mm:ss`). `None` for every other
+    /// format, and for [`DateOrder::Mdy`], whose patterns the workbook reader
+    /// already supplies.
     pub fn short_date_format(self, id: u32) -> Option<&'static str> {
         match (self, id) {
             (Self::Mdy, _) => None,
             (Self::Dmy, 14) => Some("dd/mm/yyyy"),
+            (Self::Dmy, 15) => Some("dd-mmm-yy"),
+            (Self::Dmy, 16) => Some("dd-mmm"),
+            (Self::Dmy, 20) => Some("hh:mm"),
+            (Self::Dmy, 21) => Some("hh:mm:ss"),
             (Self::Dmy, 22) => Some("dd/mm/yyyy hh:mm"),
             (Self::Ymd, 14) => Some("yyyy-mm-dd"),
             (Self::Ymd, 22) => Some("yyyy-mm-dd hh:mm"),
@@ -314,8 +323,9 @@ pub struct ConvertOptions {
     /// The day, month and year order of XLSX short dates (built-in number
     /// formats 14 and 22), which Excel takes from the machine's regional
     /// settings. Defaults to [`DateOrder::Mdy`] (`m/d/yyyy`, US English);
-    /// [`DateOrder::Dmy`] prints `dd/mm/yyyy` and [`DateOrder::Ymd`]
-    /// `yyyy-mm-dd`. Dates with an explicit pattern are not affected.
+    /// [`DateOrder::Dmy`] prints `dd/mm/yyyy` (and built-ins 15, 16, 20 and
+    /// 21 in their UK forms) and [`DateOrder::Ymd`] `yyyy-mm-dd`. Dates with
+    /// an explicit pattern are not affected.
     pub date_order: DateOrder,
     /// The platform whose Office layout rules the conversion reproduces.
     /// Defaults to [`Layout::Mac`]; [`Layout::Windows`] prices XLSX column
