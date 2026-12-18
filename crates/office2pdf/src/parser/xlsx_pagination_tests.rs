@@ -1950,6 +1950,74 @@ fn test_a_page_column_before_the_last_keeps_its_trailing_rows() {
     );
 }
 
+/// Repeated print-title rows paint every page of a page-column, so a last
+/// page-column whose only ink is in those rows prints on every page-row, as
+/// Windows Excel prints a sheet whose title rows reach past the first
+/// page-column while its data rows do not. Ending that page-column at the
+/// titles printed it once instead of on every page-row.
+#[test]
+fn test_ink_in_repeated_title_rows_keeps_every_row_of_the_last_page_column() {
+    let mut title = row_with_first_cell("Title", None, 4);
+    title.cells[2] = cell("Heading on the strip");
+    let mut page = make_page(
+        vec![150.0, 150.0, 150.0, 150.0],
+        vec![
+            title,
+            row_with_first_cell("Short", None, 4),
+            row_with_first_cell("Short", None, 4),
+            row_with_first_cell("Short", None, 4),
+        ],
+    );
+    page.table.header_row_count = 1;
+    let pages = split_sheet_page_by_width(
+        page,
+        None,
+        SheetFit::default(),
+        true,
+        Some(crate::config::DEFAULT_MAX_PAGE_COLUMNS),
+    )
+    .pages;
+    assert_eq!(pages.len(), 2);
+    assert_eq!(
+        pages[1].table.rows.len(),
+        4,
+        "the repeated title row paints the strip on every page-row"
+    );
+}
+
+/// Rows above the print titles print once, so ink there alone still ends
+/// the last page-column at its last inked row.
+#[test]
+fn test_ink_in_non_repeating_header_rows_still_ends_the_last_page_column() {
+    let mut once = row_with_first_cell("Printed once", None, 4);
+    once.cells[2] = cell("Heading on the strip");
+    let mut page = make_page(
+        vec![150.0, 150.0, 150.0, 150.0],
+        vec![
+            once,
+            row_with_first_cell("Title", None, 4),
+            row_with_first_cell("Short", None, 4),
+            row_with_first_cell("Short", None, 4),
+        ],
+    );
+    page.table.non_repeating_header_row_count = 1;
+    page.table.header_row_count = 1;
+    let pages = split_sheet_page_by_width(
+        page,
+        None,
+        SheetFit::default(),
+        true,
+        Some(crate::config::DEFAULT_MAX_PAGE_COLUMNS),
+    )
+    .pages;
+    assert_eq!(pages.len(), 2);
+    assert_eq!(
+        pages[1].table.rows.len(),
+        1,
+        "the strip ends at the row printed once"
+    );
+}
+
 /// Printed gridlines and headings paint every row of the range, but Excel
 /// still ends the last page-column at its last inked row: a Windows Excel
 /// export printing both puts a spilled line's third page-column on its first

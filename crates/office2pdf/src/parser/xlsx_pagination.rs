@@ -192,13 +192,16 @@ pub(super) fn split_sheet_page_by_width(
 
     let mut result: Vec<SheetPage> = Vec::with_capacity(groups.len());
     let mut last_group_inked_row_count: usize = 0;
+    let mut last_group_titles_inked: bool = false;
     for (index, &(start, end)) in groups.iter().enumerate() {
         let ColumnGroupSlice {
             mut table,
             inked_row_count,
+            repeated_titles_inked,
         } = slice_table_columns(&page.table, start, end);
         apply_row_floors(&mut table, &row_floors);
         last_group_inked_row_count = inked_row_count;
+        last_group_titles_inked = repeated_titles_inked;
         // Excel repeats title columns on pages that no longer show them.
         let mut repeated_title_width_pt: f64 = 0.0;
         if let (Some(title_table), Some((title_start, _))) = (title_table.as_ref(), title_columns)
@@ -229,7 +232,9 @@ pub(super) fn split_sheet_page_by_width(
             paper_map: page.paper_map,
         });
     }
-    end_sequence_at_last_inked_row(&mut result, last_group_inked_row_count);
+    if !last_group_titles_inked {
+        end_sequence_at_last_inked_row(&mut result, last_group_inked_row_count);
+    }
     ColumnSplit {
         pages: result,
         clipped_page_columns,
@@ -484,6 +489,12 @@ fn cell_carries_ink(cell: &TableCell) -> bool {
 /// page-column that carries a chart continuation and no inked cell keeps its
 /// rows too: the chart is ink and the tile prints, and so does one carrying
 /// a picture, text box or shape.
+///
+/// Its caller skips this altogether when the last page-column's repeated
+/// print-title rows carry ink: they print on every page-row, so every page
+/// of that page-column paints. A Windows Excel export of a sheet whose title
+/// rows reach a second page-column and whose data rows do not prints that
+/// page-column on every page-row, titles only.
 fn end_sequence_at_last_inked_row(pages: &mut Vec<SheetPage>, last_inked_row_count: usize) {
     if pages.len() <= 1 {
         return;
@@ -930,7 +941,10 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
 
     let mut rows: Vec<TableRow> = Vec::with_capacity(table.rows.len());
     let mut inked_row_count: usize = 0;
-    for row in &table.rows {
+    let mut repeated_titles_inked: bool = false;
+    let repeated_titles = table.non_repeating_header_row_count
+        ..table.non_repeating_header_row_count + table.header_row_count;
+    for (row_index, row) in table.rows.iter().enumerate() {
         let mut column_cursor: usize = 0;
         let mut cells: Vec<TableCell> = Vec::new();
         let mut row_paints: bool = false;
@@ -1050,6 +1064,7 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
         });
         if row_paints {
             inked_row_count = rows.len();
+            repeated_titles_inked |= repeated_titles.contains(&row_index);
         }
     }
 
@@ -1074,6 +1089,7 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
     ColumnGroupSlice {
         table,
         inked_row_count,
+        repeated_titles_inked,
     }
 }
 
@@ -1084,6 +1100,8 @@ struct ColumnGroupSlice {
     /// line, a fill, a border, a decoration, or a straddling merge; zero
     /// when nothing in the group paints.
     inked_row_count: usize,
+    /// Whether a repeated print-title row paints anything in the group.
+    repeated_titles_inked: bool,
 }
 
 /// Split a drawing-only sheet into page-columns at printable-width
