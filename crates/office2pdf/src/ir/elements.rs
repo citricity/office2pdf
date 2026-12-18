@@ -501,7 +501,7 @@ pub struct Chart {
     /// package holds it, exactly as [`Chart::theme_accent_colors`] is.
     pub user_shapes: Vec<ChartUserShape>,
     /// What an Office 2016 chartEx layout draws that no classic family can:
-    /// a box-and-whisker plot's boxes, a treemap or a sunburst.
+    /// a box-and-whisker plot's boxes, a treemap, a sunburst or a region map.
     /// `None` for every classic chart.
     pub ex_plot: Option<ChartExPlot>,
     /// `<c:plotArea><c:dTable>`: the grid of values Excel prints under the
@@ -535,6 +535,9 @@ pub enum ChartExPlot {
     Treemap(Vec<ChartTreeNode>),
     /// Concentric rings, each a node's share of its parent's sweep.
     Sunburst(Vec<ChartTreeNode>),
+    /// A filled map: the regions Excel cached with the chart, shaded on a
+    /// colour scale, with that scale as legend and the map credits.
+    RegionMap(ChartRegionMap),
 }
 
 /// One shape of [`ChartExPlot::AxisMarks`].
@@ -606,6 +609,38 @@ pub struct ChartTreeNode {
     /// The accent the node's top-level branch takes.
     pub color_index: usize,
     pub children: Vec<ChartTreeNode>,
+}
+
+/// A filled map: the regions Excel cached with the chart, each shaded by its
+/// value on a two-colour scale, with the scale as legend.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ChartRegionMap {
+    pub regions: Vec<ChartMapRegion>,
+    /// The series name, printed above the colour scale.
+    pub series_name: Option<String>,
+    /// The colour scale's ends: the lowest and highest value, and how each
+    /// prints.
+    pub scale_min: Option<(f64, String)>,
+    pub scale_max: Option<(f64, String)>,
+    /// Whether the chart declares a legend (the colour scale).
+    pub has_legend: bool,
+    /// `cx:geography@attribution`, e.g. "Powered by Bing".
+    pub attribution: Option<String>,
+    /// The data providers the cached map data credits, printed after a
+    /// copyright sign.
+    pub copyrights: Vec<String>,
+}
+
+/// One region of a [`ChartRegionMap`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ChartMapRegion {
+    /// The region's outlines, each a ring of `(longitude, latitude)` degrees.
+    pub rings: Vec<Vec<(f64, f64)>>,
+    /// The region's value, if the data names it; unvalued regions are drawn
+    /// as background.
+    pub value: Option<f64>,
+    /// The label Excel prints over a valued region where it fits.
+    pub label: Option<String>,
 }
 
 /// The top-left title-box anchor stated by

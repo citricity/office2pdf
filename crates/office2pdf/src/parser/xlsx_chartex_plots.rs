@@ -1,5 +1,5 @@
 //! chartEx layouts no classic chart family can draw: box-and-whisker,
-//! treemap and sunburst.
+//! treemap, sunburst and region map.
 //!
 //! Each is read into a [`ChartExPlot`] the renderer draws, and a classic
 //! `c:chartSpace` "shell" the chart parser reads for everything around the
@@ -12,7 +12,10 @@ use super::{
     Dimension, Node, escape, general, parse_tree, read_axes, read_dimension, resolve_name, text_of,
     title_xml,
 };
-use crate::ir::{ChartColorRef, ChartExPlot, ChartMark, ChartMarkShape, ChartTreeNode};
+use crate::ir::{
+    ChartColorRef, ChartExPlot, ChartMapRegion, ChartMark, ChartMarkShape, ChartRegionMap,
+    ChartTreeNode,
+};
 
 /// Excel's default outline width for chartEx series, in points.
 const DEFAULT_LINE_PT: f64 = 0.75;
@@ -77,6 +80,14 @@ pub(crate) fn chartex_ex_plot(
                 ChartExPlot::Sunburst(nodes)
             };
             Some((shell, plot))
+        }
+        "regionMap" => {
+            let series = all_series[0];
+            let map = region_map(series, data_for(series)?, legend_pos.is_some(), book);
+            Some((
+                shell_xml(&title, None, "", &[]),
+                ChartExPlot::RegionMap(map),
+            ))
         }
         _ => None,
     }
@@ -719,6 +730,424 @@ fn recolor(node: &mut ChartTreeNode, color: usize) {
     for child in node.children.iter_mut() {
         recolor(child, color);
     }
+}
+
+/// A region map: the regions in the part's cached Bing data, shaded by the
+/// values the data names them with.
+fn region_map(
+    series: &Node,
+    data: &Node,
+    has_legend: bool,
+    book: &umya_spreadsheet::Spreadsheet,
+) -> ChartRegionMap {
+    let names: Dimension = data
+        .children
+        .iter()
+        .find(|dim| dim.name == "strDim")
+        .map(|dim| read_dimension(dim, book))
+        .unwrap_or_default();
+    let values: Dimension = data
+        .children
+        .iter()
+        .find(|dim| dim.name == "numDim")
+        .map(|dim| read_dimension(dim, book))
+        .unwrap_or_default();
+    let geography = series.path(&["layoutPr", "geography"]);
+    let mut map = ChartRegionMap {
+        series_name: series.child("tx").and_then(|tx| text_of(tx, book)),
+        has_legend,
+        attribution: geography
+            .and_then(|g| g.attr("attribution"))
+            .map(str::to_string),
+        ..ChartRegionMap::default()
+    };
+    let mut lowest: Option<(f64, String)> = None;
+    let mut highest: Option<(f64, String)> = None;
+    let mut valued: Vec<(String, f64)> = Vec::new();
+    for index in 0..names.points.len().max(values.points.len()) {
+        let (Some(name), Some(value)) = (names.printed(index), values.number(index)) else {
+            continue;
+        };
+        let printed = values
+            .printed(index)
+            .map_or_else(|| general(value), str::to_string);
+        if lowest.as_ref().is_none_or(|(low, _)| value < *low) {
+            lowest = Some((value, printed.clone()));
+        }
+        if highest.as_ref().is_none_or(|(high, _)| value > *high) {
+            highest = Some((value, printed));
+        }
+        valued.push((name.trim().to_string(), value));
+    }
+    map.scale_min = lowest;
+    map.scale_max = highest;
+
+    let Some(cache) = geography
+        .and_then(|g| g.path(&["geoCache", "binary"]))
+        .and_then(|binary| decode_geo_cache(&binary.text))
+    else {
+        return map;
+    };
+    let Some(cache) = parse_tree(&cache) else {
+        return map;
+    };
+    // Which entity each data row names: its name finds a location, and the
+    // location's point finds the entity Excel resolved it to.
+    let mut location_of: Vec<(String, (String, String))> = Vec::new();
+    let mut entity_at: Vec<((String, String), String)> = Vec::new();
+    let mut regions: Vec<(String, String, ChartMapRegion)> = Vec::new();
+    let mut copyrights: Vec<String> = Vec::new();
+    walk(&cache, &mut |node: &Node| match node.name.as_str() {
+        "geoLocationQueryResult" => {
+            let query = node.child("geoLocationQuery");
+            let name = query.and_then(|q| {
+                [
+                    "countryRegion",
+                    "adminDistrict1",
+                    "adminDistrict2",
+                    "postalCode",
+                ]
+                .iter()
+                .find_map(|key| q.attr(key))
+            });
+            let location = node.path(&["geoLocations", "geoLocation"]);
+            if let (Some(name), Some(location)) = (name, location) {
+                location_of.push((
+                    name.to_string(),
+                    (
+                        location.attr("latitude").unwrap_or_default().to_string(),
+                        location.attr("longitude").unwrap_or_default().to_string(),
+                    ),
+                ));
+            }
+        }
+        "geoDataPointToEntityQueryResult" => {
+            let entity = node
+                .child("geoDataPointToEntityQuery")
+                .and_then(|q| q.attr("entityId"));
+            let point = node.child("geoDataPointQuery");
+            if let (Some(entity), Some(point)) = (entity, point) {
+                entity_at.push((
+                    (
+                        point.attr("latitude").unwrap_or_default().to_string(),
+                        point.attr("longitude").unwrap_or_default().to_string(),
+                    ),
+                    entity.to_string(),
+                ));
+            }
+        }
+        "geoData" => {
+            let id = node.attr("entityId").unwrap_or_default().to_string();
+            let name = node.attr("entityName").unwrap_or_default().to_string();
+            let mut region = ChartMapRegion::default();
+            for polygon in node
+                .child("geoPolygons")
+                .into_iter()
+                .flat_map(|p| p.children_named("geoPolygon"))
+            {
+                if let Some(rings) = polygon.attr("pcaRings") {
+                    region.rings.extend(decode_pca_rings(rings));
+                }
+            }
+            if let Some(list) = node.child("copyrights") {
+                for copyright in list.children_named("copyright") {
+                    let text = copyright.text.trim().to_string();
+                    if !text.is_empty() && !copyrights.contains(&text) {
+                        copyrights.push(text);
+                    }
+                }
+            }
+            if !region.rings.is_empty() && !regions.iter().any(|(known, _, _)| *known == id) {
+                regions.push((id, name, region));
+            }
+        }
+        _ => {}
+    });
+    for (name, value) in &valued {
+        let entity: Option<&String> = location_of
+            .iter()
+            .find(|(query, _)| query.eq_ignore_ascii_case(name))
+            .and_then(|(_, point)| {
+                entity_at
+                    .iter()
+                    .find(|(at, _)| at == point)
+                    .map(|(_, id)| id)
+            });
+        let found = regions.iter_mut().find(|(id, entity_name, _)| {
+            entity.is_some_and(|entity| entity == id) || entity_name.eq_ignore_ascii_case(name)
+        });
+        if let Some((_, _, region)) = found {
+            region.value = Some(*value);
+            region.label = Some(name.clone());
+        }
+    }
+    map.regions = regions.into_iter().map(|(_, _, region)| region).collect();
+    map.copyrights = copyrights;
+    map
+}
+
+fn walk(node: &Node, visit: &mut dyn FnMut(&Node)) {
+    visit(node);
+    for child in &node.children {
+        walk(child, visit);
+    }
+}
+
+/// The XML a `cx:geoCache/cx:binary` holds: base64 of raw DEFLATE.
+fn decode_geo_cache(binary: &str) -> Option<String> {
+    let raw = decode_base64(binary)?;
+    String::from_utf8(inflate(&raw)?).ok()
+}
+
+/// Standard base64, ignoring whitespace.
+pub(super) fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let mut buffer: u32 = 0;
+    let mut bits: u32 = 0;
+    for byte in text.bytes() {
+        let value: u32 = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        }
+        .into();
+        buffer = (buffer << 6) | value;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// A raw DEFLATE stream (RFC 1951) inflated, or `None` if it is malformed.
+/// Output is capped at 64 MiB.
+pub(super) fn inflate(data: &[u8]) -> Option<Vec<u8>> {
+    const LIMIT: usize = 64 << 20;
+    const LENGTH_BASE: [u16; 29] = [
+        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115,
+        131, 163, 195, 227, 258,
+    ];
+    const LENGTH_EXTRA: [u8; 29] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+    ];
+    const DIST_BASE: [u16; 30] = [
+        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
+        2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+    ];
+    const DIST_EXTRA: [u8; 30] = [
+        0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12,
+        13, 13,
+    ];
+    const ORDER: [usize; 19] = [
+        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+    ];
+
+    struct Bits<'a> {
+        data: &'a [u8],
+        pos: usize,
+        bit: u32,
+    }
+    impl Bits<'_> {
+        fn take(&mut self, count: u32) -> Option<u32> {
+            let mut value = 0u32;
+            for i in 0..count {
+                let byte = *self.data.get(self.pos)?;
+                value |= u32::from((byte >> self.bit) & 1) << i;
+                self.bit += 1;
+                if self.bit == 8 {
+                    self.bit = 0;
+                    self.pos += 1;
+                }
+            }
+            Some(value)
+        }
+    }
+    /// Canonical Huffman code: symbol counts per length, symbols by code.
+    struct Huffman {
+        counts: [u16; 16],
+        symbols: Vec<u16>,
+    }
+    impl Huffman {
+        fn new(lengths: &[u8]) -> Huffman {
+            let mut counts = [0u16; 16];
+            for length in lengths {
+                counts[*length as usize] += 1;
+            }
+            counts[0] = 0;
+            let mut offsets = [0u16; 16];
+            for len in 1..15 {
+                offsets[len + 1] = offsets[len] + counts[len];
+            }
+            let mut symbols = vec![0u16; lengths.len()];
+            for (symbol, length) in lengths.iter().enumerate() {
+                if *length != 0 {
+                    symbols[offsets[*length as usize] as usize] = symbol as u16;
+                    offsets[*length as usize] += 1;
+                }
+            }
+            Huffman { counts, symbols }
+        }
+        fn decode(&self, bits: &mut Bits<'_>) -> Option<u16> {
+            let (mut code, mut first, mut index) = (0i32, 0i32, 0i32);
+            for len in 1..16 {
+                code |= bits.take(1)? as i32;
+                let count = i32::from(self.counts[len]);
+                if code - count < first {
+                    return self.symbols.get((index + code - first) as usize).copied();
+                }
+                index += count;
+                first = (first + count) << 1;
+                code <<= 1;
+            }
+            None
+        }
+    }
+
+    let mut bits = Bits {
+        data,
+        pos: 0,
+        bit: 0,
+    };
+    let mut out: Vec<u8> = Vec::new();
+    loop {
+        let last = bits.take(1)?;
+        match bits.take(2)? {
+            0 => {
+                if bits.bit != 0 {
+                    bits.bit = 0;
+                    bits.pos += 1;
+                }
+                let header = data.get(bits.pos..bits.pos + 4)?;
+                let len = usize::from(u16::from_le_bytes([header[0], header[1]]));
+                bits.pos += 4;
+                out.extend_from_slice(data.get(bits.pos..bits.pos + len)?);
+                bits.pos += len;
+            }
+            kind @ (1 | 2) => {
+                let (lit, dist) = if kind == 1 {
+                    let mut lengths = [0u8; 288];
+                    lengths[..144].fill(8);
+                    lengths[144..256].fill(9);
+                    lengths[256..280].fill(7);
+                    lengths[280..].fill(8);
+                    (Huffman::new(&lengths), Huffman::new(&[5u8; 30]))
+                } else {
+                    let nlen = bits.take(5)? as usize + 257;
+                    let ndist = bits.take(5)? as usize + 1;
+                    let ncode = bits.take(4)? as usize + 4;
+                    let mut code_lengths = [0u8; 19];
+                    for slot in ORDER.iter().take(ncode) {
+                        code_lengths[*slot] = bits.take(3)? as u8;
+                    }
+                    let code = Huffman::new(&code_lengths);
+                    let mut lengths: Vec<u8> = Vec::with_capacity(nlen + ndist);
+                    while lengths.len() < nlen + ndist {
+                        let symbol = code.decode(&mut bits)?;
+                        let (value, repeat) = match symbol {
+                            0..=15 => (symbol as u8, 1),
+                            16 => (*lengths.last()?, 3 + bits.take(2)?),
+                            17 => (0, 3 + bits.take(3)?),
+                            _ => (0, 11 + bits.take(7)?),
+                        };
+                        for _ in 0..repeat {
+                            lengths.push(value);
+                        }
+                    }
+                    if lengths.len() != nlen + ndist {
+                        return None;
+                    }
+                    (
+                        Huffman::new(&lengths[..nlen]),
+                        Huffman::new(&lengths[nlen..]),
+                    )
+                };
+                loop {
+                    let symbol = lit.decode(&mut bits)?;
+                    match symbol {
+                        0..=255 => out.push(symbol as u8),
+                        256 => break,
+                        _ => {
+                            let i = usize::from(symbol - 257);
+                            let length = usize::from(*LENGTH_BASE.get(i)?)
+                                + bits.take(u32::from(LENGTH_EXTRA[i]))? as usize;
+                            let d = usize::from(dist.decode(&mut bits)?);
+                            let distance = usize::from(*DIST_BASE.get(d)?)
+                                + bits.take(u32::from(DIST_EXTRA[d]))? as usize;
+                            if distance > out.len() {
+                                return None;
+                            }
+                            let start = out.len() - distance;
+                            for k in 0..length {
+                                out.push(out[start + k]);
+                            }
+                        }
+                    }
+                    if out.len() > LIMIT {
+                        return None;
+                    }
+                }
+            }
+            _ => return None,
+        }
+        if last == 1 || out.len() > LIMIT {
+            break;
+        }
+    }
+    Some(out)
+}
+
+/// The rings of a `pcaRings` value, `count,ring[,ring...]`, each ring in Bing
+/// Maps' point compression: base-64 digits of zig-zag deltas on a diagonal
+/// pairing, at 1e-5 degree. Points are `(longitude, latitude)`.
+pub(super) fn decode_pca_rings(value: &str) -> Vec<Vec<(f64, f64)>> {
+    const SAFE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
+    let mut parts = value.split(',');
+    let _count = parts.next();
+    let mut rings = Vec::new();
+    for encoded in parts {
+        let mut points = Vec::new();
+        let (mut x_sum, mut y_sum) = (0i64, 0i64);
+        let mut bytes = encoded.bytes();
+        'points: loop {
+            let mut n: u64 = 0;
+            let mut shift: u32 = 0;
+            loop {
+                let Some(byte) = bytes.next() else {
+                    break 'points;
+                };
+                let Some(digit) = SAFE.iter().position(|c| *c == byte) else {
+                    break 'points;
+                };
+                if shift > 60 {
+                    break 'points;
+                }
+                n |= ((digit as u64) & 31) << shift;
+                shift += 5;
+                if digit < 32 {
+                    break;
+                }
+            }
+            let diagonal: u64 = ((((8 * n + 5) as f64).sqrt() - 1.0) / 2.0) as u64;
+            let n = n - diagonal * (diagonal + 1) / 2;
+            let (ny, nx) = (n as i64, (diagonal - n) as i64);
+            let unzig = |v: i64| (v >> 1) ^ -(v & 1);
+            x_sum += unzig(nx);
+            y_sum += unzig(ny);
+            points.push((x_sum as f64 * 1e-5, y_sum as f64 * 1e-5));
+        }
+        if points.len() >= 3 {
+            rings.push(points);
+        }
+    }
+    rings
 }
 
 #[cfg(test)]

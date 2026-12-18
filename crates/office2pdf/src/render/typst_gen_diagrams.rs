@@ -19,7 +19,7 @@ enum ChartVariant {
     /// One spoke per category radiating from a centre, each series a closed
     /// polygon through its value on every spoke.
     RadarPlot,
-    /// A chartEx treemap or sunburst, filling the chart area.
+    /// A chartEx treemap, sunburst or region map, filling the chart area.
     ExPlot,
     /// Bordered box holding a title/type label and a basic plot or data table.
     FramedFallback,
@@ -28,7 +28,11 @@ enum ChartVariant {
 fn chart_variant(chart: &Chart) -> ChartVariant {
     if matches!(
         chart.ex_plot,
-        Some(crate::ir::ChartExPlot::Treemap(_) | crate::ir::ChartExPlot::Sunburst(_))
+        Some(
+            crate::ir::ChartExPlot::Treemap(_)
+                | crate::ir::ChartExPlot::Sunburst(_)
+                | crate::ir::ChartExPlot::RegionMap(_)
+        )
     ) {
         return ChartVariant::ExPlot;
     }

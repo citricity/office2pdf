@@ -1,9 +1,11 @@
 //! Plots of the chartEx layouts the classic families cannot draw: the marks
-//! of a box-and-whisker chart over its axis plot, and the treemap and
-//! sunburst that fill a chart area of their own.
+//! of a box-and-whisker chart over its axis plot, and the treemap, sunburst
+//! and region map that fill a chart area of their own.
 
 use super::*;
-use crate::ir::{ChartColorRef, ChartExPlot, ChartMark, ChartMarkShape, ChartTreeNode};
+use crate::ir::{
+    ChartColorRef, ChartExPlot, ChartMark, ChartMarkShape, ChartRegionMap, ChartTreeNode,
+};
 
 /// What Excel insets a chartEx plot by inside its chart area, in points.
 const EX_PLOT_INSET_PT: f64 = 5.8;
@@ -18,6 +20,19 @@ const EX_SEPARATOR_PT: f64 = 1.5;
 const TREEMAP_LABEL_X_PT: f64 = 3.8;
 const TREEMAP_LABEL_BASELINE_PT: f64 = 6.2;
 const TREEMAP_PARENT_BASELINE_PT: f64 = 12.4;
+/// Region-map fills: regions without a value, and the colour scale's ends.
+const MAP_EMPTY_FILL: Color = Color {
+    r: 0xd9,
+    g: 0xd9,
+    b: 0xd9,
+};
+const MAP_LOW_FILL: Color = Color {
+    r: 0xd6,
+    g: 0xe1,
+    b: 0xf3,
+};
+/// The width of the region map's colour-scale legend, in points.
+const MAP_LEGEND_W_PT: f64 = 40.0;
 
 /// The Typst colour a mark names.
 pub(super) fn ex_color(chart: &Chart, color: &ChartColorRef) -> String {
@@ -248,7 +263,7 @@ pub(super) struct Area {
     pub(super) h: f64,
 }
 
-/// Draw a treemap or sunburst in a chart area of `frame`.
+/// Draw a treemap, sunburst or region map in a chart area of `frame`.
 pub(super) fn generate_chart_ex_plot(out: &mut String, chart: &Chart, frame: Option<(f64, f64)>) {
     let (total_w, total_h): (f64, f64) = frame.unwrap_or((360.0, 216.0));
     let title: Option<&str> = chart.title.as_deref();
@@ -291,6 +306,7 @@ pub(super) fn generate_chart_ex_plot(out: &mut String, chart: &Chart, frame: Opt
             plot = reserve_tree_legend(out, chart, nodes, plot);
             write_sunburst(out, chart, nodes, plot);
         }
+        Some(ChartExPlot::RegionMap(map)) => write_region_map(out, chart, map, plot),
         _ => {}
     }
     write_chart_area_end(out, wraps_title);
@@ -651,4 +667,183 @@ fn write_polygon(out: &mut String, points: &[(f64, f64)], fill: &str, stroke: &s
         "#place(top + left, polygon(fill: {fill}, stroke: {stroke}, {}))",
         vertices.join(", ")
     );
+}
+
+/// Web Mercator's northing for `latitude` degrees, in radians of longitude.
+fn mercator_y(latitude: f64) -> f64 {
+    let phi = latitude.clamp(-85.0, 85.0).to_radians();
+    (std::f64::consts::FRAC_PI_4 + phi / 2.0).tan().ln()
+}
+
+fn write_region_map(out: &mut String, chart: &Chart, map: &ChartRegionMap, plot: Area) {
+    // The legend takes the right of the plot; the attribution the bottom.
+    let legend_w: f64 = if map.has_legend && map.scale_max.is_some() {
+        MAP_LEGEND_W_PT
+    } else {
+        0.0
+    };
+    let credit_h: f64 = 2.0 * 6.0;
+    let area = Area {
+        w: (plot.w - legend_w).max(MIN_PLOT_PT),
+        h: (plot.h - credit_h).max(MIN_PLOT_PT),
+        ..plot
+    };
+    let high: Color = chart
+        .theme_accent_colors
+        .first()
+        .copied()
+        .unwrap_or(DEFAULT_ACCENTS[0]);
+    let high: Color = lum_modulated(high, 0.75);
+    let (low_value, high_value) = (
+        map.scale_min.as_ref().map_or(0.0, |(v, _)| *v),
+        map.scale_max.as_ref().map_or(1.0, |(v, _)| *v),
+    );
+    let shade = |value: f64| -> Color {
+        let t = if high_value > low_value {
+            ((value - low_value) / (high_value - low_value)).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let mix = |a: u8, b: u8| (f64::from(a) + (f64::from(b) - f64::from(a)) * t).round() as u8;
+        Color::new(
+            mix(MAP_LOW_FILL.r, high.r),
+            mix(MAP_LOW_FILL.g, high.g),
+            mix(MAP_LOW_FILL.b, high.b),
+        )
+    };
+
+    // Fit the regions' Mercator extent into the area, centred.
+    let mut bounds = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for region in &map.regions {
+        for ring in &region.rings {
+            for (lon, lat) in ring {
+                let (x, y) = (lon.to_radians(), mercator_y(*lat));
+                bounds = (
+                    bounds.0.min(x),
+                    bounds.1.min(y),
+                    bounds.2.max(x),
+                    bounds.3.max(y),
+                );
+            }
+        }
+    }
+    if bounds.0 < bounds.2 && bounds.1 < bounds.3 {
+        let scale: f64 = (area.w / (bounds.2 - bounds.0)).min(area.h / (bounds.3 - bounds.1));
+        let dx: f64 = area.x + (area.w - (bounds.2 - bounds.0) * scale) / 2.0;
+        let dy: f64 = area.y + (area.h - (bounds.3 - bounds.1) * scale) / 2.0;
+        let project = |(lon, lat): (f64, f64)| -> (f64, f64) {
+            (
+                dx + (lon.to_radians() - bounds.0) * scale,
+                dy + (bounds.3 - mercator_y(lat)) * scale,
+            )
+        };
+        let mut labels: Vec<(f64, f64, f64, String)> = Vec::new();
+        // Unvalued regions first, so a valued neighbour's outline is on top.
+        let mut ordered: Vec<&crate::ir::ChartMapRegion> = map.regions.iter().collect();
+        ordered.sort_by_key(|region| region.value.is_some());
+        for region in ordered {
+            let fill: String = rgb(&region.value.map_or(MAP_EMPTY_FILL, &shade));
+            let mut extent = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+            let mut biggest: (f64, &[(f64, f64)]) = (0.0, &[]);
+            for ring in &region.rings {
+                let points: Vec<(f64, f64)> = ring.iter().map(|p| project(*p)).collect();
+                let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+                for (x, y) in &points {
+                    (x0, y0, x1, y1) = (x0.min(*x), y0.min(*y), x1.max(*x), y1.max(*y));
+                }
+                extent = (
+                    extent.0.min(x0),
+                    extent.1.min(y0),
+                    extent.2.max(x1),
+                    extent.3.max(y1),
+                );
+                if (x1 - x0) * (y1 - y0) > biggest.0 {
+                    biggest = ((x1 - x0) * (y1 - y0), ring);
+                }
+                write_polygon(out, &points, &fill, "0.5pt + white");
+            }
+            if let Some(label) = &region.label {
+                // The label sits on the largest outline's box, where it fits.
+                let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+                for point in biggest.1 {
+                    let (x, y) = project(*point);
+                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                }
+                let text_pt: f64 = 7.0;
+                if approx_text_w(label, text_pt) <= (x1 - x0) && y1 - y0 >= text_pt {
+                    labels.push(((x0 + x1) / 2.0, (y0 + y1) / 2.0, text_pt, label.clone()));
+                }
+            }
+        }
+        for (x, y, size, text) in labels {
+            let w = approx_text_w(&text, size);
+            let _ = writeln!(
+                out,
+                "#place(top + left, dx: {}pt, dy: {}pt, text(size: {}pt, fill: rgb(64, 64, 64))[{}])",
+                format_f64(x - w / 2.0),
+                format_f64(y - size / 2.0),
+                format_f64(size),
+                escape_typst(&text),
+            );
+        }
+    }
+
+    // The colour scale: the series name, then a bar from the highest value
+    // at the top to the lowest, each end labelled.
+    if legend_w > 0.0 {
+        let x: f64 = plot.x + plot.w - legend_w + 8.0;
+        let mut y: f64 = plot.y + 4.0;
+        if let Some(name) = &map.series_name {
+            let _ = writeln!(
+                out,
+                "#place(top + left, dx: {}pt, dy: {}pt, text(size: {}pt{})[{}])",
+                format_f64(x),
+                format_f64(y),
+                format_f64(chart_legend_text_pt(chart)),
+                chart_legend_text_attrs(chart),
+                escape_typst(name),
+            );
+            y += chart_legend_text_pt(chart) * 1.6;
+        }
+        let bar_h: f64 = (plot.h * 0.4).max(24.0);
+        let _ = writeln!(
+            out,
+            "#place(top + left, dx: {}pt, dy: {}pt, rect(width: 8pt, height: {}pt, stroke: none, fill: gradient.linear({}, {}, angle: 90deg)))",
+            format_f64(x),
+            format_f64(y),
+            format_f64(bar_h),
+            rgb(&shade(high_value)),
+            rgb(&shade(low_value)),
+        );
+        for ((_, printed), at) in [(&map.scale_max, y), (&map.scale_min, y + bar_h - 6.0)]
+            .into_iter()
+            .filter_map(|(end, at)| end.as_ref().map(|end| (end, at)))
+        {
+            let _ = writeln!(
+                out,
+                "#place(top + left, dx: {}pt, dy: {}pt, text(size: 6pt, fill: rgb(89, 89, 89))[{}])",
+                format_f64(x + 11.0),
+                format_f64(at),
+                escape_typst(printed),
+            );
+        }
+    }
+
+    // The data credits, in Excel's small grey print at the bottom right.
+    let mut credits: Vec<String> = Vec::new();
+    if let Some(attribution) = &map.attribution {
+        credits.push(attribution.clone());
+    }
+    if !map.copyrights.is_empty() {
+        credits.push(format!("© {}", map.copyrights.join(", ")));
+    }
+    for (index, credit) in credits.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "#place(top + right, dx: {}pt, dy: {}pt, text(size: 4pt, fill: rgb(89, 89, 89))[{}])",
+            format_f64(-(EX_PLOT_INSET_PT + legend_w * 0.0)),
+            format_f64(plot.y + plot.h - credit_h + index as f64 * 6.0),
+            escape_typst(credit),
+        );
+    }
 }

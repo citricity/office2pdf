@@ -16,9 +16,8 @@
 //!
 //! The data comes from the part's own `cx:lvl` cache where it has one, and
 //! otherwise from the cells its `cx:f` formulas name: Excel 2016 writes no
-//! cache at all. Box-and-whisker, treemap and sunburst charts are drawn by the
-//! renderer from a [`crate::ir::ChartExPlot`] (see `plots`); region-map charts
-//! are not translated, and print nothing.
+//! cache at all. Box-and-whisker, treemap, sunburst and region-map charts are
+//! drawn by the renderer from a [`crate::ir::ChartExPlot`] (see `plots`).
 
 use std::fmt::Write as _;
 
@@ -86,13 +85,6 @@ fn parse_tree(xml: &str) -> Option<Node> {
     loop {
         match reader.read_event() {
             Ok(Event::Start(ref e)) => {
-                // The region map's geography cache is a large binary blob
-                // nothing here reads.
-                if e.local_name().as_ref() == b"geoCache" {
-                    let name = e.name().as_ref().to_vec();
-                    reader.read_to_end(quick_xml::name::QName(&name)).ok()?;
-                    continue;
-                }
                 stack.push(open(e));
             }
             Ok(Event::Empty(ref e)) => {

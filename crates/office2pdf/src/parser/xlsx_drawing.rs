@@ -120,8 +120,8 @@ pub(super) fn extract_charts_with_anchors(
                 }
                 // A chartEx part (waterfall, funnel, histogram, pareto) is
                 // read as the classic chart it draws as; a box-and-whisker,
-                // treemap or sunburst as a shell around a plot only the
-                // renderer's chartEx support draws.
+                // treemap, sunburst or region map as a shell around a plot
+                // only the renderer's chartEx support draws.
                 let mut ex_plot: Option<crate::ir::ChartExPlot> = None;
                 if chart_xml.contains("schemas.microsoft.com/office/drawing/2014/chartex") {
                     if let Some(translated) = chartex::chartex_as_chart_xml(&chart_xml, book) {

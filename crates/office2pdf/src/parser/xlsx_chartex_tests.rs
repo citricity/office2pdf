@@ -612,6 +612,64 @@ fn sunburst_chartex_draws_rings() {
     }
 }
 
+/// `data` as standard base64.
+fn base64(data: &[u8]) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |acc, (i, b)| acc | (u32::from(*b) << (16 - 8 * i)));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// A region map draws the regions Excel cached, shading the ones the data
+/// names, with the colour scale and the data credits Excel prints.
+#[test]
+fn region_map_chartex_draws_cached_regions_and_credits() {
+    let cache = r#"<cx:clear xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex"><cx:geoLocationQueryResults><cx:geoLocationQueryResult><cx:geoLocationQuery countryRegion="Squareland" entityType="countryRegion"/><cx:geoLocations><cx:geoLocation latitude="5" longitude="15" entityName="Squareland" entityType="countryRegion"/></cx:geoLocations></cx:geoLocationQueryResult></cx:geoLocationQueryResults><cx:geoDataEntityQueryResults><cx:geoDataEntityQueryResult><cx:geoDataEntityQuery entityType="countryRegion" entityId="1"/><cx:geoData entityName="Squareland" entityId="1" east="20" west="10" north="10" south="0"><cx:geoPolygons><cx:geoPolygon numPoints="4" polygonId="1" pcaRings="1,gy4y10m6Bg25v30m6Bgy4y10m6B-x4y10m6B"/></cx:geoPolygons><cx:copyrights><cx:copyright>Mapmakers</cx:copyright></cx:copyrights></cx:geoData></cx:geoDataEntityQueryResult><cx:geoDataEntityQueryResult><cx:geoDataEntityQuery entityType="countryRegion" entityId="2"/><cx:geoData entityName="Triangleland" entityId="2" east="40" west="30" north="10" south="0"><cx:geoPolygons><cx:geoPolygon numPoints="3" polygonId="2" pcaRings="1,g25x857rQg-r4x__iE-o68u__iE"/></cx:geoPolygons></cx:geoData></cx:geoDataEntityQueryResult></cx:geoDataEntityQueryResults></cx:clear>"#;
+    // One stored DEFLATE block holding the cache.
+    let mut deflated = vec![0x01];
+    let len = cache.len() as u16;
+    deflated.extend_from_slice(&len.to_le_bytes());
+    deflated.extend_from_slice(&(!len).to_le_bytes());
+    deflated.extend_from_slice(cache.as_bytes());
+    let series = format!(
+        r#"<cx:series layoutId="regionMap"><cx:tx><cx:txData><cx:v>Score</cx:v></cx:txData></cx:tx><cx:dataId val="0"/><cx:layoutPr><cx:geography cultureLanguage="en-US" cultureRegion="GB" attribution="Powered by Bing"><cx:geoCache provider="{{E9337A44-BEBE-4D9F-B70C-5C5E7DAFC167}}"><cx:binary>{}</cx:binary></cx:geoCache></cx:geography></cx:layoutPr></cx:series>"#,
+        base64(&deflated)
+    );
+    let xml = chartex_space(
+        r#"<cx:strDim type="cat"><cx:f>Sheet1!$A$1:$A$1</cx:f></cx:strDim><cx:numDim type="colorVal"><cx:f>Sheet1!$B$1:$B$1</cx:f></cx:numDim>"#,
+        "Map",
+        &series,
+        "",
+        r#"<cx:legend pos="r" align="min" overlay="0"/>"#,
+    );
+    let doc = chartex_doc(&[("A1", "Squareland"), ("B1", "7")], &xml, &[]);
+    let chart = only_chart(&doc);
+    let Some(crate::ir::ChartExPlot::RegionMap(map)) = &chart.ex_plot else {
+        panic!("expected a region map");
+    };
+    assert_eq!(map.regions.len(), 2);
+    assert_eq!(map.regions[0].value, Some(7.0));
+    assert_eq!(map.regions[1].value, None);
+    assert_eq!(map.copyrights, ["Mapmakers"]);
+    let source = rendered(&doc);
+    assert_eq!(source.matches("polygon(").count(), 2, "{source}");
+    for word in ["Map", "Score", "Powered by Bing", "Mapmakers"] {
+        assert!(source.contains(word), "{word} should print");
+    }
+}
+
 /// A funnel as Excel writes one whose title was typed into the chart (the
 /// text in `cx:title/cx:txPr`, no `cx:tx`), with its own fill and outline,
 /// and a category axis number format.
