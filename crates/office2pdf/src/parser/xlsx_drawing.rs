@@ -809,8 +809,8 @@ fn blip_embed_rid(element: &quick_xml::events::BytesStart<'_>) -> Option<String>
     })
 }
 
-/// Parse `<xdr:pic>` anchors from a worksheet drawing: anchor geometry plus
-/// the picture's blip.
+/// Parse `<xdr:pic>` anchors, and shapes filled with a picture, from a
+/// worksheet drawing: anchor geometry plus the picture's blip.
 pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry, PictureBlip)> {
     #[derive(Default, Clone, Copy)]
     struct Corner {
@@ -860,7 +860,11 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                 b"colOff" if corner_target.is_some() => current_field = Some("colOff"),
                 b"row" if corner_target.is_some() => current_field = Some("row"),
                 b"rowOff" if corner_target.is_some() => current_field = Some("rowOff"),
-                b"pic" if in_anchor => in_pic = true,
+                // A shape filled with a picture (`xdr:sp` whose `spPr` holds
+                // an `a:blipFill`) prints that picture over its anchor, as a
+                // `xdr:pic` does; one with any other fill carries no blip and
+                // is left to the text-box and line readers.
+                b"pic" | b"sp" if in_anchor => in_pic = true,
                 // A picture carrying an alpha or recolour effect spells its
                 // blip as a start element with children (issue #1066).
                 b"blip" if in_pic => {

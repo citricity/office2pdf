@@ -1,4 +1,6 @@
-//! Worksheet drawings Excel prints where office2pdf used to lose them.
+//! Worksheet drawings Excel prints where office2pdf used to lose them:
+//! absolute anchors, picture-filled shapes, drawings past the first
+//! page-column, and drawings past the last printed cell.
 
 use super::*;
 use crate::ir::*;
@@ -104,6 +106,18 @@ fn emu(pt: f64) -> i64 {
     (pt * EMU_PER_PT).round() as i64
 }
 
+fn from_cell(col: u32, row: u32) -> String {
+    format!(
+        "<xdr:from><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>"
+    )
+}
+
+fn to_cell(col: u32, row: u32) -> String {
+    format!(
+        "<xdr:to><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>"
+    )
+}
+
 /// A picture element (`xdr:pic`) embedding `rId1`.
 const PICTURE: &str = r#"<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="Picture 1"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>"#;
 
@@ -178,4 +192,56 @@ fn absolute_anchor_places_picture_and_text_box_at_their_position() {
         "y {}",
         text_box.y_offset_pt
     );
+}
+
+// ----- Picture-filled shapes (round 1, #21) -----
+
+/// A shape whose `spPr` fills it with a picture (`a:blipFill`) prints the
+/// picture over its anchor, as Excel does. The picture reader took only
+/// `xdr:pic`, so the shape printed nothing.
+#[test]
+fn picture_filled_shape_prints_its_picture() {
+    let shape: &str = r#"<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="4" name="Rectangle 1"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></xdr:spPr></xdr:sp>"#;
+    // The same anchor holding an `xdr:pic` is the reference placement.
+    let placed = |element: &str| {
+        let anchors: String = format!(
+            "<xdr:twoCellAnchor>{}{}{element}<xdr:clientData/></xdr:twoCellAnchor>",
+            from_cell(1, 1),
+            to_cell(3, 5),
+        );
+        let data = with_drawing(
+            &workbook(|sheet| {
+                sheet.get_cell_mut("A1").set_value("Data");
+            }),
+            &anchors,
+        );
+        sheet_pages(&parse(&data))[0].images.clone()
+    };
+    let images = placed(shape);
+    assert_eq!(images.len(), 1, "the shape's picture fill prints");
+    let reference = &placed(PICTURE)[0];
+    let image = &images[0];
+    assert!(image.x_offset_pt > 0.0, "placed at B, not at A1");
+    assert!(close(image.x_offset_pt, reference.x_offset_pt));
+    assert!(close(image.y_offset_pt, reference.y_offset_pt));
+    assert_eq!(image.image.width, reference.image.width);
+    assert_eq!(image.image.height, reference.image.height);
+}
+
+/// A shape with a solid fill has no picture to print.
+#[test]
+fn solid_filled_shape_prints_no_picture() {
+    let shape: &str = r#"<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="4" name="Rectangle 1"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></xdr:spPr></xdr:sp>"#;
+    let anchors: String = format!(
+        "<xdr:twoCellAnchor>{}{}{shape}<xdr:clientData/></xdr:twoCellAnchor>",
+        from_cell(1, 1),
+        to_cell(3, 5),
+    );
+    let data = with_drawing(
+        &workbook(|sheet| {
+            sheet.get_cell_mut("A1").set_value("Data");
+        }),
+        &anchors,
+    );
+    assert!(sheet_pages(&parse(&data))[0].images.is_empty());
 }
