@@ -269,6 +269,10 @@ pub struct SheetPage {
     pub table: super::elements::Table,
     pub header: Option<super::elements::HeaderFooter>,
     pub footer: Option<super::elements::HeaderFooter>,
+    /// The first-page and even-page headers and footers Excel prints in place
+    /// of `header` and `footer` (`differentFirst`, `differentOddEven`).
+    /// `None` when the sheet sets neither flag.
+    pub header_footer_variants: Option<Box<SheetHeaderFooterVariants>>,
     /// Charts drawn on this sheet.
     pub charts: Vec<SheetChart>,
     /// Drawing images anchored within this sheet.
@@ -282,6 +286,69 @@ pub struct SheetPage {
     /// The page is laid out on `size` and shrunk onto this paper afterwards
     /// (`render::excel_paper_map`). `None` prints on `size`.
     pub paper_map: Option<PaperMap>,
+}
+
+impl SheetPage {
+    /// Every header and footer story the page may print: `header`, `footer`
+    /// and their first-page and even-page variants.
+    pub fn header_footer_stories(&self) -> impl Iterator<Item = &super::elements::HeaderFooter> {
+        let variants = self.header_footer_variants.as_deref();
+        let first = variants.and_then(|variants| variants.first.as_ref());
+        let even = variants.and_then(|variants| variants.even.as_ref());
+        [self.header.as_ref(), self.footer.as_ref()]
+            .into_iter()
+            .chain(first.into_iter().flat_map(SheetMarginals::stories))
+            .chain(even.into_iter().flat_map(SheetMarginals::stories))
+            .flatten()
+    }
+
+    /// Mutable access to every story of [`Self::header_footer_stories`].
+    pub fn header_footer_stories_mut(
+        &mut self,
+    ) -> impl Iterator<Item = &mut super::elements::HeaderFooter> {
+        let (first, even) = match self.header_footer_variants.as_deref_mut() {
+            Some(variants) => (variants.first.as_mut(), variants.even.as_mut()),
+            None => (None, None),
+        };
+        [self.header.as_mut(), self.footer.as_mut()]
+            .into_iter()
+            .chain(first.into_iter().flat_map(SheetMarginals::stories_mut))
+            .chain(even.into_iter().flat_map(SheetMarginals::stories_mut))
+            .flatten()
+    }
+}
+
+/// Excel's header and footer variants for some pages of a sheet.
+///
+/// A page uses the first variant that applies to it: `first` on the first
+/// page of the document, then `even` on an even-numbered page, otherwise the
+/// sheet page's own `header` and `footer`. Excel numbers the pages of a
+/// workbook export on from sheet to sheet, so a later sheet's first page is
+/// not "first" (native Windows Excel export, `differentFirst` on the second
+/// of two sheets).
+#[derive(Debug, Clone, Default)]
+pub struct SheetHeaderFooterVariants {
+    /// With `differentFirst`: the first page's header and footer.
+    pub first: Option<SheetMarginals>,
+    /// With `differentOddEven`: the even pages' header and footer.
+    pub even: Option<SheetMarginals>,
+}
+
+/// One header and footer pair; either may be absent (prints nothing).
+#[derive(Debug, Clone, Default)]
+pub struct SheetMarginals {
+    pub header: Option<super::elements::HeaderFooter>,
+    pub footer: Option<super::elements::HeaderFooter>,
+}
+
+impl SheetMarginals {
+    fn stories(&self) -> [Option<&super::elements::HeaderFooter>; 2] {
+        [self.header.as_ref(), self.footer.as_ref()]
+    }
+
+    fn stories_mut(&mut self) -> [Option<&mut super::elements::HeaderFooter>; 2] {
+        [self.header.as_mut(), self.footer.as_mut()]
+    }
 }
 
 /// A worksheet drawing shape anchored to a sheet row: a DrawingML

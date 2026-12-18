@@ -2561,3 +2561,91 @@ fn test_a_page_break_segment_of_hidden_rows_prints_no_page() {
     let (all, _) = XlsxParser.parse(&data, &options).unwrap();
     assert_eq!(all.pages.len(), 3);
 }
+
+// ----- First-page and even-page headers and footers -----
+
+/// A one-sheet workbook of `rows` rows (`row1`, `row2`, …) whose header and
+/// footer `edit` sets.
+fn build_xlsx_with_header_footer(
+    rows: u32,
+    edit: impl FnOnce(&mut umya_spreadsheet::HeaderFooter),
+) -> Vec<u8> {
+    let mut book = umya_spreadsheet::new_file();
+    {
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        for row in 1..=rows {
+            sheet
+                .get_cell_mut(format!("A{row}"))
+                .set_value(format!("row{row}"));
+        }
+        edit(sheet.get_header_footer_mut());
+    }
+    let mut buf = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut buf).unwrap();
+    buf.into_inner()
+}
+
+/// The marginal words each of the first `pages` compiled pages prints: every
+/// run whose text ends in `HDR` or `FTR`, in page order.
+#[cfg(not(target_arch = "wasm32"))]
+fn marginal_words_by_page(data: &[u8], pages: usize) -> Vec<Vec<String>> {
+    let (doc, _warnings) = XlsxParser.parse(data, &ConvertOptions::default()).unwrap();
+    let output = crate::render::typst_gen::generate_typst(&doc).unwrap();
+    (0..pages)
+        .map(|page_index| {
+            crate::render::pdf::compiled_text_runs(&output.source, page_index)
+                .unwrap_or_else(|error| panic!("compile failed: {error}"))
+                .into_iter()
+                .flat_map(|run| {
+                    run.text
+                        .split_whitespace()
+                        .filter(|word| word.ends_with("HDR") || word.ends_with("FTR"))
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// With `differentFirst` and `differentOddEven`, Windows Excel prints the
+/// first header and footer on page 1, the even ones on page 2 and the odd ones
+/// on page 3. umya read only the odd pair, so every page printed it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn first_and_even_headers_and_footers_print_on_their_pages() {
+    let data = build_xlsx_with_header_footer(130, |header_footer| {
+        header_footer.set_different_first(true);
+        header_footer.set_different_odd_even(true);
+        header_footer.get_odd_header_mut().set_value("&CODDHDR");
+        header_footer.get_odd_footer_mut().set_value("&CODDFTR");
+        header_footer.get_even_header_mut().set_value("&CEVENHDR");
+        header_footer.get_even_footer_mut().set_value("&CEVENFTR");
+        header_footer.get_first_header_mut().set_value("&CFIRSTHDR");
+        header_footer.get_first_footer_mut().set_value("&CFIRSTFTR");
+    });
+    let words = marginal_words_by_page(&data, 3);
+    assert_eq!(words[0], ["FIRSTHDR", "FIRSTFTR"]);
+    assert_eq!(words[1], ["EVENHDR", "EVENFTR"]);
+    assert_eq!(words[2], ["ODDHDR", "ODDFTR"]);
+}
+
+/// A flag whose variant is empty leaves those pages without a header or
+/// footer: Windows Excel printed no footer on page 1 of a `differentFirst`
+/// sheet with only a first header, and the odd header on the other pages.
+/// Variants the flags don't select are ignored.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_empty_selected_variant_prints_nothing_and_unselected_ones_are_ignored() {
+    let data = build_xlsx_with_header_footer(130, |header_footer| {
+        header_footer.set_different_first(true);
+        header_footer.get_odd_header_mut().set_value("&CODDHDR");
+        header_footer.get_odd_footer_mut().set_value("&CODDFTR");
+        header_footer.get_first_header_mut().set_value("&CFIRSTHDR");
+        header_footer.get_even_header_mut().set_value("&CEVENHDR");
+    });
+    let words = marginal_words_by_page(&data, 3);
+    assert_eq!(words[0], ["FIRSTHDR"]);
+    assert_eq!(words[1], ["ODDHDR", "ODDFTR"]);
+    assert_eq!(words[2], ["ODDHDR", "ODDFTR"]);
+}

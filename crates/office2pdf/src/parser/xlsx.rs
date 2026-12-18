@@ -225,14 +225,14 @@ fn sheet_print_header(
     normal_font: Option<&xlsx_cells::NormalFont>,
     warnings: &mut Vec<ConvertWarning>,
 ) -> Option<crate::ir::HeaderFooter> {
-    let mut header = parse_hf_format_string(
+    sheet_header_story(
         sheet.get_header_footer().get_odd_header().get_value(),
+        sheet,
         sheet_name,
+        declared_margins,
         normal_font,
         warnings,
-    )?;
-    header.distance_from_edge = Some(sheet_header_margin_pt(sheet, declared_margins));
-    Some(header)
+    )
 }
 
 /// Parse a sheet's odd footer and seat it on the page's bottom edge.
@@ -243,14 +243,89 @@ fn sheet_print_footer(
     normal_font: Option<&xlsx_cells::NormalFont>,
     warnings: &mut Vec<ConvertWarning>,
 ) -> Option<crate::ir::HeaderFooter> {
-    let mut footer = parse_hf_format_string(
+    sheet_footer_story(
         sheet.get_header_footer().get_odd_footer().get_value(),
+        sheet,
         sheet_name,
+        declared_margins,
         normal_font,
         warnings,
-    )?;
+    )
+}
+
+/// Parse one header format string of the sheet, hung from its header margin.
+fn sheet_header_story(
+    format: &str,
+    sheet: &umya_spreadsheet::Worksheet,
+    sheet_name: &str,
+    declared_margins: Option<&margin_state::DeclaredPrintMargins>,
+    normal_font: Option<&xlsx_cells::NormalFont>,
+    warnings: &mut Vec<ConvertWarning>,
+) -> Option<crate::ir::HeaderFooter> {
+    let mut header = parse_hf_format_string(format, sheet_name, normal_font, warnings)?;
+    header.distance_from_edge = Some(sheet_header_margin_pt(sheet, declared_margins));
+    Some(header)
+}
+
+/// Parse one footer format string of the sheet, seated on its footer margin.
+fn sheet_footer_story(
+    format: &str,
+    sheet: &umya_spreadsheet::Worksheet,
+    sheet_name: &str,
+    declared_margins: Option<&margin_state::DeclaredPrintMargins>,
+    normal_font: Option<&xlsx_cells::NormalFont>,
+    warnings: &mut Vec<ConvertWarning>,
+) -> Option<crate::ir::HeaderFooter> {
+    let mut footer = parse_hf_format_string(format, sheet_name, normal_font, warnings)?;
     footer.distance_from_edge = Some(sheet_footer_margin_pt(sheet, declared_margins));
     Some(footer)
+}
+
+/// The first-page and even-page headers and footers a sheet asks for with
+/// `differentFirst` and `differentOddEven`; `None` when it sets neither.
+///
+/// A flag set with its variant left empty still applies: Excel prints no
+/// header on those pages rather than the odd one.
+fn sheet_header_footer_variants(
+    sheet: &umya_spreadsheet::Worksheet,
+    sheet_name: &str,
+    declared_margins: Option<&margin_state::DeclaredPrintMargins>,
+    normal_font: Option<&xlsx_cells::NormalFont>,
+    warnings: &mut Vec<ConvertWarning>,
+) -> Option<Box<crate::ir::SheetHeaderFooterVariants>> {
+    let header_footer = sheet.get_header_footer();
+    let mut marginals = |header: &str, footer: &str| crate::ir::SheetMarginals {
+        header: sheet_header_story(
+            header,
+            sheet,
+            sheet_name,
+            declared_margins,
+            normal_font,
+            warnings,
+        ),
+        footer: sheet_footer_story(
+            footer,
+            sheet,
+            sheet_name,
+            declared_margins,
+            normal_font,
+            warnings,
+        ),
+    };
+    let first = header_footer.get_different_first().then(|| {
+        marginals(
+            header_footer.get_first_header().get_value(),
+            header_footer.get_first_footer().get_value(),
+        )
+    });
+    let even = header_footer.get_different_odd_even().then(|| {
+        marginals(
+            header_footer.get_even_header().get_value(),
+            header_footer.get_even_footer().get_value(),
+        )
+    });
+    (first.is_some() || even.is_some())
+        .then(|| Box::new(crate::ir::SheetHeaderFooterVariants { first, even }))
 }
 
 /// Map an OOXML worksheet paper-size code to portrait dimensions in points.
@@ -458,6 +533,7 @@ fn empty_workbook_page(
         table: Table::default(),
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: Vec::new(),
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -481,6 +557,7 @@ fn blank_application_page(options: &ConvertOptions) -> Option<SheetPage> {
         table: Table::default(),
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: Vec::new(),
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -1168,6 +1245,7 @@ fn chartsheet_page(
         table: Table::default(),
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts,
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -1417,6 +1495,13 @@ impl XlsxParser {
                             normal_font.as_ref(),
                             &mut warnings,
                         );
+                        let header_footer_variants = sheet_header_footer_variants(
+                            sheet,
+                            &sheet_name,
+                            declared_print_margins.get(&sheet_name),
+                            normal_font.as_ref(),
+                            &mut warnings,
+                        );
                         chunks.push(Document {
                             metadata: metadata.clone(),
                             // Drawings past the printable width split into
@@ -1434,6 +1519,7 @@ impl XlsxParser {
                                     table: Table::default(),
                                     header,
                                     footer,
+                                    header_footer_variants,
                                     charts,
                                     images,
                                     text_boxes,
@@ -1507,6 +1593,13 @@ impl XlsxParser {
                 &mut warnings,
             );
             let sheet_footer = sheet_print_footer(
+                sheet,
+                &sheet_name,
+                declared_print_margins.get(&sheet_name),
+                normal_font.as_ref(),
+                &mut warnings,
+            );
+            let sheet_header_footer_variants = sheet_header_footer_variants(
                 sheet,
                 &sheet_name,
                 declared_print_margins.get(&sheet_name),
@@ -1653,6 +1746,7 @@ impl XlsxParser {
                     },
                     header: sheet_header.clone(),
                     footer: sheet_footer.clone(),
+                    header_footer_variants: sheet_header_footer_variants.clone(),
                     charts: if first_chunk {
                         std::mem::take(&mut sheet_charts)
                     } else {
@@ -1934,6 +2028,13 @@ impl Parser for XlsxParser {
                             normal_font.as_ref(),
                             &mut warnings,
                         );
+                        let header_footer_variants = sheet_header_footer_variants(
+                            sheet,
+                            &sheet_name,
+                            declared_print_margins.get(&sheet_name),
+                            normal_font.as_ref(),
+                            &mut warnings,
+                        );
                         // Drawings past the printable width split into
                         // page-columns as Excel prints them (issue #713).
                         pages.extend(
@@ -1948,6 +2049,7 @@ impl Parser for XlsxParser {
                                     table: Table::default(),
                                     header,
                                     footer,
+                                    header_footer_variants,
                                     charts,
                                     images,
                                     text_boxes,
@@ -2060,6 +2162,13 @@ impl Parser for XlsxParser {
                 normal_font.as_ref(),
                 &mut warnings,
             );
+            let sheet_header_footer_variants = sheet_header_footer_variants(
+                sheet,
+                &sheet_name,
+                declared_print_margins.get(&sheet_name),
+                normal_font.as_ref(),
+                &mut warnings,
+            );
 
             // Pull charts for this sheet (if any)
             let mut sheet_charts: Vec<crate::ir::SheetChart> = chart_map
@@ -2152,6 +2261,7 @@ impl Parser for XlsxParser {
                     },
                     header: sheet_header.clone(),
                     footer: sheet_footer.clone(),
+                    header_footer_variants: sheet_header_footer_variants.clone(),
                     charts: sheet_charts,
                     images: sheet_images,
                     text_boxes: sheet_text_boxes,
@@ -2290,6 +2400,7 @@ impl Parser for XlsxParser {
                         },
                         header: sheet_header.clone(),
                         footer: sheet_footer.clone(),
+                        header_footer_variants: sheet_header_footer_variants.clone(),
                         charts: if first_segment {
                             std::mem::take(&mut sheet_charts)
                         } else {

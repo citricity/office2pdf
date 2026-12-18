@@ -96,6 +96,7 @@ fn make_page(column_widths: Vec<f64>, rows: Vec<TableRow>) -> SheetPage {
         },
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),

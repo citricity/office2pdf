@@ -5554,8 +5554,28 @@ fn write_table_page_setup(
     drawing_foreground: Option<&str>,
     marks_marginals: bool,
 ) {
-    if page.header.is_none()
-        && page.footer.is_none()
+    let variants: Option<&crate::ir::SheetHeaderFooterVariants> =
+        page.header_footer_variants.as_deref();
+    let first: Option<&crate::ir::SheetMarginals> = variants.and_then(|v| v.first.as_ref());
+    let even: Option<&crate::ir::SheetMarginals> = variants.and_then(|v| v.even.as_ref());
+    let header_stories: Vec<&HeaderFooter> = [
+        page.header.as_ref(),
+        first.and_then(|m| m.header.as_ref()),
+        even.and_then(|m| m.header.as_ref()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let footer_stories: Vec<&HeaderFooter> = [
+        page.footer.as_ref(),
+        first.and_then(|m| m.footer.as_ref()),
+        even.and_then(|m| m.footer.as_ref()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if header_stories.is_empty()
+        && footer_stories.is_empty()
         && drawing_foreground.is_none()
         && !marks_marginals
     {
@@ -5573,13 +5593,13 @@ fn write_table_page_setup(
             (size.width, size.height),
             (paper.width, paper.height),
             page.margins.right,
-            page.header
-                .as_ref()
-                .and_then(|header| header.distance_from_edge)
+            header_stories
+                .iter()
+                .find_map(|header| header.distance_from_edge)
                 .unwrap_or(0.0),
-            page.footer
-                .as_ref()
-                .and_then(|footer| footer.distance_from_edge)
+            footer_stories
+                .iter()
+                .find_map(|footer| footer.distance_from_edge)
                 .unwrap_or(0.0),
         )
     });
@@ -5612,106 +5632,43 @@ fn write_table_page_setup(
         (String::new(), String::new())
     };
 
-    if let Some(header) = &page.header {
+    if !header_stories.is_empty() {
         out.push_str(", header: ");
         out.push_str(&marginal_open);
-        if hf_needs_context(header) {
-            out.push_str("context [");
-        } else {
-            out.push('[');
-        }
-        generate_sheet_hf_content(
+        let mut write_header = |out: &mut String, header: &HeaderFooter| {
+            write_sheet_header_value(out, header, size, &page.margins, ctx, header_shift);
+        };
+        write_sheet_marginal_by_page(
             out,
-            header,
-            size,
-            &page.margins,
-            ctx,
-            true,
-            SheetHfPlacement {
-                seat: None,
-                paper_map_shift: header_shift,
-            },
+            page.header.as_ref(),
+            first.map(|m| m.header.as_ref()),
+            even.map(|m| m.header.as_ref()),
+            &mut write_header,
         );
-        out.push(']');
         out.push_str(&marginal_close);
     }
 
-    if let Some(footer) = &page.footer {
-        let seat = sheet_footer_seat(footer, page.margins.bottom);
-        if seat.is_some() {
+    if !footer_stories.is_empty() {
+        // A seated footer hangs from the page's bottom edge by itself, so the
+        // page reserves no descent below it.
+        if footer_stories
+            .iter()
+            .any(|footer| sheet_footer_seat(footer, page.margins.bottom).is_some())
+        {
             out.push_str(", footer-descent: 0pt");
         }
         out.push_str(", footer: ");
         out.push_str(&marginal_open);
-        if let Some(seat) = seat {
-            if hf_needs_context(footer) {
-                out.push_str("context ");
-            }
-            let _ = write!(
-                out,
-                "block(width: 100%, height: {}pt)[#set text(bottom-edge: {}); #place(bottom, block(width: 100%)[",
-                format_f64(seat.band_pt),
-                seat.story_bottom_edge(),
-            );
-            generate_sheet_hf_content(
-                out,
-                footer,
-                size,
-                &page.margins,
-                ctx,
-                false,
-                SheetHfPlacement {
-                    seat: Some(&seat),
-                    paper_map_shift: footer_shift,
-                },
-            );
-            out.push_str("])]");
-        } else if hf_needs_stack_offset(footer) {
-            out.push_str("context { let footer_content = block(width: 100%)[");
-            generate_sheet_hf_content(
-                out,
-                footer,
-                size,
-                &page.margins,
-                ctx,
-                false,
-                SheetHfPlacement {
-                    seat: None,
-                    paper_map_shift: footer_shift,
-                },
-            );
-            out.push_str("]; move(dy: -measure(footer_content).height / 2)[#footer_content] }");
-        } else if hf_needs_context(footer) {
-            out.push_str("context [");
-            generate_sheet_hf_content(
-                out,
-                footer,
-                size,
-                &page.margins,
-                ctx,
-                false,
-                SheetHfPlacement {
-                    seat: None,
-                    paper_map_shift: footer_shift,
-                },
-            );
-            out.push(']');
-        } else {
-            out.push('[');
-            generate_sheet_hf_content(
-                out,
-                footer,
-                size,
-                &page.margins,
-                ctx,
-                false,
-                SheetHfPlacement {
-                    seat: None,
-                    paper_map_shift: footer_shift,
-                },
-            );
-            out.push(']');
-        }
+        let mut write_footer = |out: &mut String, footer: &HeaderFooter| {
+            write_sheet_footer_value(out, footer, size, &page.margins, ctx, footer_shift);
+        };
+        write_sheet_marginal_by_page(
+            out,
+            page.footer.as_ref(),
+            first.map(|m| m.footer.as_ref()),
+            even.map(|m| m.footer.as_ref()),
+            &mut write_footer,
+        );
         out.push_str(&marginal_close);
     }
 
@@ -5738,6 +5695,122 @@ fn write_table_page_setup(
     }
 
     out.push_str(")\n");
+}
+
+/// Write a sheet's header or footer value for `#set page`, choosing per page
+/// among its variants (`differentFirst`, `differentOddEven`).
+///
+/// `first` and `even` are `Some` when the sheet sets the flag, holding the
+/// variant's story or `None` when the variant is empty: that page then prints
+/// nothing, not the odd story. With neither flag the odd story is written as
+/// before. The page counter is the one `&P` prints, so the first page is page
+/// one of the document and the even pages are the ones `&P` numbers even.
+fn write_sheet_marginal_by_page(
+    out: &mut String,
+    odd: Option<&HeaderFooter>,
+    first: Option<Option<&HeaderFooter>>,
+    even: Option<Option<&HeaderFooter>>,
+    write_story: &mut dyn FnMut(&mut String, &HeaderFooter),
+) {
+    let mut write_branch = |out: &mut String, story: Option<&HeaderFooter>| match story {
+        Some(story) => write_story(out, story),
+        None => out.push_str("[]"),
+    };
+    if first.is_none() && even.is_none() {
+        write_branch(out, odd);
+        return;
+    }
+    out.push_str("context { let o2p-hf-page = counter(page).get().first(); ");
+    if let Some(first) = first {
+        out.push_str("if o2p-hf-page == 1 { ");
+        write_branch(out, first);
+        out.push_str(" } else ");
+    }
+    if let Some(even) = even {
+        out.push_str("if calc.even(o2p-hf-page) { ");
+        write_branch(out, even);
+        out.push_str(" } else ");
+    }
+    out.push_str("{ ");
+    write_branch(out, odd);
+    out.push_str(" } }");
+}
+
+/// One sheet header story as a `#set page(header: …)` value.
+fn write_sheet_header_value(
+    out: &mut String,
+    header: &HeaderFooter,
+    size: &PageSize,
+    margins: &Margins,
+    ctx: &mut GenCtx,
+    header_shift: Option<(f64, f64)>,
+) {
+    if hf_needs_context(header) {
+        out.push_str("context [");
+    } else {
+        out.push('[');
+    }
+    generate_sheet_hf_content(
+        out,
+        header,
+        size,
+        margins,
+        ctx,
+        true,
+        SheetHfPlacement {
+            seat: None,
+            paper_map_shift: header_shift,
+        },
+    );
+    out.push(']');
+}
+
+/// One sheet footer story as a `#set page(footer: …)` value.
+fn write_sheet_footer_value(
+    out: &mut String,
+    footer: &HeaderFooter,
+    size: &PageSize,
+    margins: &Margins,
+    ctx: &mut GenCtx,
+    footer_shift: Option<(f64, f64)>,
+) {
+    let placement = |seat| SheetHfPlacement {
+        seat,
+        paper_map_shift: footer_shift,
+    };
+    if let Some(seat) = sheet_footer_seat(footer, margins.bottom) {
+        if hf_needs_context(footer) {
+            out.push_str("context ");
+        }
+        let _ = write!(
+            out,
+            "block(width: 100%, height: {}pt)[#set text(bottom-edge: {}); #place(bottom, block(width: 100%)[",
+            format_f64(seat.band_pt),
+            seat.story_bottom_edge(),
+        );
+        generate_sheet_hf_content(
+            out,
+            footer,
+            size,
+            margins,
+            ctx,
+            false,
+            placement(Some(&seat)),
+        );
+        out.push_str("])]");
+    } else if hf_needs_stack_offset(footer) {
+        out.push_str("context { let footer_content = block(width: 100%)[");
+        generate_sheet_hf_content(out, footer, size, margins, ctx, false, placement(None));
+        out.push_str("]; move(dy: -measure(footer_content).height / 2)[#footer_content] }");
+    } else if hf_needs_context(footer) {
+        out.push_str("context [");
+        generate_sheet_hf_content(out, footer, size, margins, ctx, false, placement(None));
+        out.push(']');
+    } else {
+        out.push('[');
+        generate_sheet_hf_content(out, footer, size, margins, ctx, false, placement(None));
+        out.push(']');
+    }
 }
 
 /// Where a worksheet header/footer goes beyond its page's margins.

@@ -96,6 +96,7 @@ mod rendered {
             },
             header: None,
             footer: None,
+            header_footer_variants: None,
             charts: vec![],
             images: Vec::new(),
             text_boxes: Vec::new(),

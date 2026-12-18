@@ -714,6 +714,7 @@ fn test_table_page_with_header() {
             }],
         }),
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -734,6 +735,7 @@ fn test_table_page_with_page_number_footer() {
         margins: Margins::default(),
         table: make_simple_table(vec![vec!["A"]]),
         header: None,
+        header_footer_variants: None,
         footer: Some(HeaderFooter {
             shapes: Vec::new(),
             distance_from_edge: None,
@@ -844,6 +846,7 @@ fn sheet_page_with_footer_sections(
         },
         table: make_simple_table(vec![vec!["A"]]),
         header: None,
+        header_footer_variants: None,
         footer: Some(HeaderFooter {
             shapes: Vec::new(),
             distance_from_edge: footer_margin_pt,
@@ -2015,6 +2018,7 @@ fn test_table_page_no_header_footer() {
         table: make_simple_table(vec![vec!["A"]]),
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -2110,6 +2114,7 @@ fn test_table_page_with_anchored_chart_overlays_the_grid() {
         ]),
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![crate::ir::SheetChart {
             anchor_row: 3,
             placement: Some(crate::ir::SheetChartPlacement {
@@ -2181,6 +2186,7 @@ fn test_a_chart_continued_onto_a_page_column_is_clipped_to_its_window() {
         table: make_simple_table(vec![vec!["Row 1"], vec!["Row 2"]]),
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![crate::ir::SheetChart {
             anchor_row: 1,
             placement: Some(crate::ir::SheetChartPlacement {
@@ -2236,6 +2242,7 @@ fn test_a_chart_continued_after_repeated_title_columns_starts_its_window_there()
         table: make_simple_table(vec![vec!["Row 1"], vec!["Row 2"]]),
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![crate::ir::SheetChart {
             anchor_row: 1,
             placement: Some(crate::ir::SheetChartPlacement {
@@ -2392,6 +2399,7 @@ fn sheet_page_with_chart_print_scale(print_scale: f64) -> SheetPage {
         table: make_simple_table(vec![vec!["Row 1"], vec!["Row 2"]]),
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![crate::ir::SheetChart {
             anchor_row: 3,
             placement: Some(crate::ir::SheetChartPlacement {
@@ -2482,6 +2490,7 @@ fn test_table_page_with_chart_at_end() {
         table: make_simple_table(vec![vec!["Data"]]),
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![crate::ir::SheetChart {
             anchor_row: u32::MAX,
             placement: None,
@@ -7655,6 +7664,7 @@ fn centered_sheet_page(centers: bool, column_widths: Vec<f64>) -> Page {
         },
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -7956,6 +7966,7 @@ fn sheet_with_a_picture_over_a_filled_panel() -> Page {
         },
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: Vec::new(),
         images: vec![SheetImage {
             anchor_row: 1,

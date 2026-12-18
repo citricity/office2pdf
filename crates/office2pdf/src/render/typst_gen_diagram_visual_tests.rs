@@ -6127,6 +6127,7 @@ fn anchored_excel_gift_chart_source(chart: Chart, chart_space_frame_top: f64) ->
         table: make_simple_table(vec![vec![""]]),
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![crate::ir::SheetChart {
             anchor_row: 3,
             placement: Some(crate::ir::SheetChartPlacement {

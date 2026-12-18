@@ -209,6 +209,7 @@ pub(super) fn split_sheet_page_by_width(
             table,
             header: page.header.clone(),
             footer: page.footer.clone(),
+            header_footer_variants: page.header_footer_variants.clone(),
             charts: charts_on_page_column(&page.charts, window_left_pt, window, index == 0),
             images: drawings_on_page_column(&page.images, window_left_pt, window),
             text_boxes: drawings_on_page_column(&page.text_boxes, window_left_pt, window),
@@ -571,10 +572,7 @@ fn scale_sheet_page(
     header_footer_scales_with_doc: bool,
 ) -> SheetPage {
     if header_footer_scales_with_doc {
-        for header_footer in [page.header.as_mut(), page.footer.as_mut()]
-            .into_iter()
-            .flatten()
-        {
+        for header_footer in page.header_footer_stories_mut() {
             scale_header_footer_with_sheet(header_footer, scale);
         }
     }

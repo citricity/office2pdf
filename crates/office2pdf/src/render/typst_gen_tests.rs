@@ -286,6 +286,7 @@ fn make_sheet_page(name: &str, width: f64, height: f64, margins: Margins, table:
         table,
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),

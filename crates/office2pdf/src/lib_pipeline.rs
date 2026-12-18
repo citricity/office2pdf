@@ -983,6 +983,7 @@ mod streaming_chunk_tests {
             table,
             header: None,
             footer: None,
+            header_footer_variants: None,
             charts: Vec::new(),
             images: Vec::new(),
             text_boxes: Vec::new(),
