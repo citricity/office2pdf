@@ -1482,13 +1482,20 @@ fn header_footer_bold_toggle_preserves_surrounding_text_and_font_styles() {
     }
 }
 
-/// Rebinds the `SpreadsheetML` namespace of a worksheet part to `prefix` and
-/// prefixes every element in it. Expanded element names, attributes and text
-/// stay identical, so the package remains equivalent to its default-namespace
-/// original and only the serialization differs. The part is machine-written
-/// with no `<` inside an attribute value or text node, which keeps the
-/// single-pass substitution exact.
+/// Rebinds the `SpreadsheetML` namespace of the worksheet part to `prefix` and
+/// prefixes every element in it (`part_with_namespace_prefix`).
 fn worksheet_with_namespace_prefix(package: &[u8], prefix: &str) -> Vec<u8> {
+    part_with_namespace_prefix(package, "xl/worksheets/sheet1.xml", prefix)
+}
+
+/// Rebinds the `SpreadsheetML` namespace of one `SpreadsheetML` part to
+/// `prefix` and prefixes every element in it. Expanded element names,
+/// attributes and text stay identical, so the package remains equivalent to
+/// its default-namespace original and only the serialization differs. The part
+/// is machine-written with only `SpreadsheetML` elements and no `<` inside an
+/// attribute value or text node, which keeps the single-pass substitution
+/// exact.
+fn part_with_namespace_prefix(package: &[u8], part_name: &str, prefix: &str) -> Vec<u8> {
     use std::io::{Read, Write};
 
     const SHEET_MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -1502,7 +1509,7 @@ fn worksheet_with_namespace_prefix(package: &[u8], prefix: &str) -> Vec<u8> {
         rewritten
             .start_file(&name, zip::write::SimpleFileOptions::default())
             .unwrap();
-        if name != "xl/worksheets/sheet1.xml" {
+        if name != part_name {
             rewritten.write_all(&contents).unwrap();
             continue;
         }
@@ -1611,6 +1618,147 @@ fn worksheet_namespace_prefixes_preserve_body_and_header_footer() {
             );
         }
     }
+}
+
+/// Excel reads a workbook or shared-string part serialized with a namespace
+/// prefix as readily as one using the default namespace, as it does a
+/// worksheet (#1803). The dependency reader matched literal `sheet` and `sst`
+/// spellings, so a prefixed workbook part lost every sheet (a blank page) and a
+/// prefixed shared-string part lost every string, while reporting success
+/// (#2518).
+#[test]
+fn workbook_and_shared_string_namespace_prefixes_preserve_content() {
+    const CONTROL: &[u8] =
+        include_bytes!("../../../../tests/visual_audits/issue-2518/control.xlsx");
+    const PREFIXED_WORKBOOK: &[u8] =
+        include_bytes!("../../../../tests/visual_audits/issue-2518/prefixed-workbook.xlsx");
+    const PREFIXED_SHARED_STRINGS: &[u8] =
+        include_bytes!("../../../../tests/visual_audits/issue-2518/prefixed-shared-strings.xlsx");
+    const WORKBOOK: &str = "xl/workbook.xml";
+    const SHARED_STRINGS: &str = "xl/sharedStrings.xml";
+    let both: Vec<u8> = part_with_namespace_prefix(
+        &part_with_namespace_prefix(CONTROL, WORKBOOK, "ns0"),
+        SHARED_STRINGS,
+        "ns0",
+    );
+    // A prefix spelled like an element of the part would expose a
+    // substring-matching reader.
+    let generated: Vec<(String, Vec<u8>)> = ["sheet", "sst", "spreadsheetml"]
+        .iter()
+        .flat_map(|prefix| {
+            [WORKBOOK, SHARED_STRINGS].map(|part| {
+                (
+                    format!("{part} with {prefix}: prefix"),
+                    part_with_namespace_prefix(CONTROL, part, prefix),
+                )
+            })
+        })
+        .collect();
+    let mut packages: Vec<(String, &[u8])> = vec![
+        ("default namespace".to_string(), CONTROL),
+        ("x: workbook".to_string(), PREFIXED_WORKBOOK),
+        ("x: shared strings".to_string(), PREFIXED_SHARED_STRINGS),
+        (
+            "ns0: workbook and shared strings".to_string(),
+            both.as_slice(),
+        ),
+    ];
+    packages.extend(
+        generated
+            .iter()
+            .map(|(label, bytes)| (label.clone(), bytes.as_slice())),
+    );
+
+    for (label, bytes) in packages {
+        let (document, _) = XlsxParser.parse(bytes, &ConvertOptions::default()).unwrap();
+        let (chunks, _) = XlsxParser
+            .parse_streaming(bytes, &ConvertOptions::default(), 100)
+            .unwrap();
+        assert_eq!(chunks.len(), 1, "{label}");
+        for parsed in std::iter::once(&document).chain(chunks.iter()) {
+            let sheet = get_sheet_page(parsed, 0);
+            let body: Vec<String> = sheet
+                .table
+                .rows
+                .iter()
+                .flat_map(|row| row.cells.iter())
+                .map(cell_text)
+                .filter(|text| !text.is_empty())
+                .collect();
+            assert_eq!(
+                body,
+                ["Row 1 text", "10", "Row 2 text", "20", "Row 3 text", "30"],
+                "{label}"
+            );
+        }
+    }
+
+    // The #1803 control carries a print area (`A1:D8`) in the workbook part,
+    // which a prefixed workbook part must keep along with its sheet. A cell
+    // outside it shows whether the print area still applies.
+    const PRINT_AREA_CONTROL: &[u8] =
+        include_bytes!("../../../../tests/visual_audits/issue-1803/control.xlsx");
+    let with_outside_cell = rewrite_part(PRINT_AREA_CONTROL, "xl/worksheets/sheet1.xml", |xml| {
+        xml.replace(
+            "</sheetData>",
+            r#"<row r="12"><c r="F12" t="inlineStr"><is><t>Outside</t></is></c></row></sheetData>"#,
+        )
+    });
+    let without_print_area = rewrite_part(&with_outside_cell, WORKBOOK, |xml| {
+        let start = xml.find("<definedNames>").expect("defined names");
+        let end = xml.find("</definedNames>").expect("defined names end") + "</definedNames>".len();
+        format!("{}{}", &xml[..start], &xml[end..])
+    });
+    let print_area = |bytes: &[u8]| -> Vec<String> {
+        let (document, _) = XlsxParser.parse(bytes, &ConvertOptions::default()).unwrap();
+        (0..document.pages.len())
+            .flat_map(|page| get_sheet_page(&document, page).table.rows.iter())
+            .flat_map(|row| row.cells.iter())
+            .map(cell_text)
+            .filter(|text| !text.is_empty())
+            .collect()
+    };
+    let printed = print_area(&with_outside_cell);
+    assert!(!printed.iter().any(|text| text == "Outside"), "{printed:?}");
+    assert!(
+        print_area(&without_print_area)
+            .iter()
+            .any(|text| text == "Outside"),
+        "without its print area the sheet prints the outside cell"
+    );
+    assert_eq!(
+        print_area(&part_with_namespace_prefix(
+            &with_outside_cell,
+            WORKBOOK,
+            "x"
+        )),
+        printed,
+    );
+}
+
+/// `package` with `part_name`'s XML passed through `edit`.
+fn rewrite_part(package: &[u8], part_name: &str, edit: impl Fn(String) -> String) -> Vec<u8> {
+    use std::io::{Read, Write};
+
+    let mut archive = zip::ZipArchive::new(Cursor::new(package)).unwrap();
+    let mut rewritten = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut found = false;
+    for index in 0..archive.len() {
+        let mut part = archive.by_index(index).unwrap();
+        let name: String = part.name().expect("entry name should decode").into_owned();
+        let mut contents: Vec<u8> = Vec::new();
+        part.read_to_end(&mut contents).unwrap();
+        rewritten
+            .start_file(&name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        if name == part_name {
+            found = true;
+            contents = edit(String::from_utf8(contents).unwrap()).into_bytes();
+        }
+        rewritten.write_all(&contents).unwrap();
+    }
+    assert!(found, "{part_name} is not in the package");
+    rewritten.finish().unwrap().into_inner()
 }
 
 /// A scaled sheet longer than one page keeps every row (issue #2472).
@@ -1805,6 +1953,332 @@ mod scaled_sheet_pagination {
         );
         assert_prints_every_row_once("fit 1x1, 1000 rows", rows, &pages);
     }
+}
+
+// ----- Page-column cap (issue #2520) -----
+
+/// One row across `columns` columns, each wide enough to print on its own
+/// page: a sheet `columns` pages wide.
+fn build_xlsx_one_column_per_page(columns: u32) -> Vec<u8> {
+    let mut book = umya_spreadsheet::new_file();
+    {
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        sheet.set_name("Wide");
+        for column in 1..=columns {
+            sheet
+                .get_cell_mut((column, 1))
+                .set_value(format!("Column{column}"));
+            let letter = umya_spreadsheet::helper::coordinate::string_from_column_index(&column);
+            sheet.get_column_dimension_mut(&letter).set_width(60.0);
+        }
+    }
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    cursor.into_inner()
+}
+
+fn last_page_texts(doc: &Document) -> Vec<String> {
+    let page = get_sheet_page(doc, doc.pages.len() - 1);
+    page.table.rows[0].cells.iter().map(cell_text).collect()
+}
+
+#[test]
+fn test_a_sheet_wider_than_the_default_cap_clips_and_warns() {
+    let data = build_xlsx_one_column_per_page(14);
+    let (doc, warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+
+    assert_eq!(doc.pages.len(), crate::config::DEFAULT_MAX_PAGE_COLUMNS);
+    // Columns 12-14 share the last page-column, clipped at its edge.
+    assert_eq!(
+        last_page_texts(&doc),
+        vec!["Column12", "Column13", "Column14"]
+    );
+    let clipped: Vec<&ConvertWarning> = warnings
+        .iter()
+        .filter(|warning| {
+            matches!(warning, ConvertWarning::PartialElement { element, .. } if element.contains("Wide"))
+        })
+        .collect();
+    assert_eq!(clipped.len(), 1, "{warnings:?}");
+}
+
+#[test]
+fn test_max_page_columns_zero_prints_every_column() {
+    let data = build_xlsx_one_column_per_page(14);
+    let options = ConvertOptions {
+        max_page_columns: Some(0),
+        ..ConvertOptions::default()
+    };
+    let (doc, warnings) = XlsxParser.parse(&data, &options).unwrap();
+
+    assert_eq!(doc.pages.len(), 14);
+    assert_eq!(last_page_texts(&doc), vec!["Column14"]);
+    assert!(
+        !warnings
+            .iter()
+            .any(|warning| matches!(warning, ConvertWarning::PartialElement { .. })),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn test_max_page_columns_sets_the_cap() {
+    let data = build_xlsx_one_column_per_page(14);
+    let options = ConvertOptions {
+        max_page_columns: Some(13),
+        ..ConvertOptions::default()
+    };
+    let (doc, _warnings) = XlsxParser.parse(&data, &options).unwrap();
+    assert_eq!(doc.pages.len(), 13);
+    assert_eq!(last_page_texts(&doc), vec!["Column13", "Column14"]);
+}
+
+// ----- Empty column runs (issue #2524) -----
+
+/// `A1` and `AZ1` hold text; `edit` adds to the sheet before it is written.
+fn build_far_cell_xlsx(edit: impl FnOnce(&mut umya_spreadsheet::Worksheet)) -> Vec<u8> {
+    let mut book = umya_spreadsheet::new_file();
+    {
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        sheet.get_cell_mut("A1").set_value("Left");
+        sheet.get_cell_mut("AZ1").set_value("Far");
+        edit(sheet);
+    }
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    cursor.into_inner()
+}
+
+fn skipping_empty_columns() -> ConvertOptions {
+    ConvertOptions {
+        skip_empty_columns: true,
+        ..ConvertOptions::default()
+    }
+}
+
+/// Printed widths of the sheet's columns, across its page-columns.
+fn printed_widths(doc: &Document) -> Vec<f64> {
+    (0..doc.pages.len())
+        .flat_map(|index| get_sheet_page(doc, index).table.column_widths.clone())
+        .collect()
+}
+
+#[test]
+fn test_an_empty_run_of_columns_wider_than_a_page_collapses() {
+    let data = build_far_cell_xlsx(|_| {});
+    let (default_doc, _) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    assert!(default_doc.pages.len() > 1, "A1 and AZ1 span page-columns");
+
+    let (doc, _) = XlsxParser.parse(&data, &skipping_empty_columns()).unwrap();
+    assert_eq!(doc.pages.len(), 1);
+    let page = get_sheet_page(&doc, 0);
+    let widths = &page.table.column_widths;
+    assert_eq!(widths.len(), 52, "A:AZ still print, B:AY at zero width");
+    assert!(widths[0] > 0.0 && widths[51] > 0.0);
+    assert!(
+        widths[1..51].iter().all(|width| *width == 0.0),
+        "{widths:?}"
+    );
+    let texts: Vec<String> = page.table.rows[0].cells.iter().map(cell_text).collect();
+    assert_eq!(texts.first().map(String::as_str), Some("Left"));
+    assert_eq!(texts.last().map(String::as_str), Some("Far"));
+}
+
+#[test]
+fn test_skip_empty_columns_is_off_by_default() {
+    let data = build_far_cell_xlsx(|_| {});
+    let (doc, _) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    assert!(printed_widths(&doc).iter().all(|width| *width > 0.0));
+}
+
+#[test]
+fn test_a_gap_narrower_than_a_page_is_kept() {
+    let mut book = umya_spreadsheet::new_file();
+    {
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        sheet.get_cell_mut("A1").set_value("Left");
+        sheet.get_cell_mut("E1").set_value("Near");
+    }
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    let (doc, _) = XlsxParser
+        .parse(&cursor.into_inner(), &skipping_empty_columns())
+        .unwrap();
+    assert!(printed_widths(&doc).iter().all(|width| *width > 0.0));
+}
+
+#[test]
+fn test_a_filled_cell_keeps_its_column_and_splits_the_run() {
+    let data = build_far_cell_xlsx(|sheet| {
+        sheet.get_style_mut("P5").set_background_color("FFFFFF00");
+    });
+    let (doc, _) = XlsxParser.parse(&data, &skipping_empty_columns()).unwrap();
+    let widths = printed_widths(&doc);
+    // A, P and AZ print; B:O and Q:AY are each wider than a page.
+    let printed: Vec<usize> = (0..widths.len()).filter(|i| widths[*i] > 0.0).collect();
+    assert_eq!(printed, vec![0, 15, 51], "{widths:?}");
+}
+
+#[test]
+fn test_text_spilling_into_a_run_keeps_the_columns_it_reaches() {
+    let data = build_far_cell_xlsx(|sheet| {
+        sheet
+            .get_cell_mut("A1")
+            .set_value("Left, with a line long enough to spill over several empty columns");
+    });
+    let (doc, _) = XlsxParser.parse(&data, &skipping_empty_columns()).unwrap();
+    let widths = printed_widths(&doc);
+    assert!(widths[1] > 0.0 && widths[2] > 0.0, "{widths:?}");
+    assert!(widths[40] == 0.0, "{widths:?}");
+}
+
+#[test]
+fn test_a_merge_across_the_gap_keeps_its_columns() {
+    let data = build_far_cell_xlsx(|sheet| {
+        sheet.add_merge_cells("B3:AY3");
+    });
+    let (doc, _) = XlsxParser.parse(&data, &skipping_empty_columns()).unwrap();
+    assert!(printed_widths(&doc).iter().all(|width| *width > 0.0));
+}
+
+#[test]
+fn test_a_sheet_printing_headings_keeps_every_column() {
+    let data = rewrite_part(
+        &build_far_cell_xlsx(|_| {}),
+        "xl/worksheets/sheet1.xml",
+        |xml| {
+            xml.replace(
+                "<pageMargins",
+                r#"<printOptions headings="1"/><pageMargins"#,
+            )
+        },
+    );
+    let (doc, _) = XlsxParser.parse(&data, &skipping_empty_columns()).unwrap();
+    assert!(doc.pages.len() > 1);
+}
+
+#[test]
+fn test_a_picture_right_of_a_collapsed_run_moves_with_its_columns() {
+    // The spliced picture spans C:E (zero-based columns 2 to 5); move it to
+    // BI:BK, past the far cell, so the B:AY run lies to its left.
+    let base = super::splice_picture_drawing(&build_far_cell_xlsx(|_| {}), &super::one_pixel_png());
+    let data = rewrite_part(&base, "xl/drawings/drawing1.xml", |xml| {
+        xml.replace("<xdr:col>2</xdr:col>", "<xdr:col>60</xdr:col>")
+            .replace("<xdr:col>5</xdr:col>", "<xdr:col>63</xdr:col>")
+    });
+    let picture_x = |options: &ConvertOptions| -> f64 {
+        let (doc, _) = XlsxParser.parse(&data, options).unwrap();
+        let page = get_sheet_page(&doc, 0);
+        page.images
+            .first()
+            .expect("the picture is placed")
+            .x_offset_pt
+    };
+    let collapsed_width: f64 = {
+        let (doc, _) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+        printed_widths(&doc)[1..51].iter().sum()
+    };
+    let moved: f64 = picture_x(&ConvertOptions::default()) - picture_x(&skipping_empty_columns());
+    assert!(
+        (moved - collapsed_width).abs() < 0.01,
+        "moved {moved}pt for {collapsed_width}pt collapsed"
+    );
+}
+
+#[test]
+fn test_a_picture_over_the_gap_keeps_the_columns_under_it() {
+    // The spliced picture spans C:E, inside the B:AY gap.
+    let data = super::splice_picture_drawing(&build_far_cell_xlsx(|_| {}), &super::one_pixel_png());
+    let (doc, _) = XlsxParser.parse(&data, &skipping_empty_columns()).unwrap();
+    let widths = printed_widths(&doc);
+    assert!(
+        widths[2] > 0.0 && widths[3] > 0.0 && widths[4] > 0.0 && widths[5] > 0.0,
+        "{widths:?}"
+    );
+}
+
+/// Rich text is priced run by run: a large run spills much further than the
+/// cell's own font size suggests, and the columns it reaches stay.
+#[test]
+fn test_rich_text_spill_keeps_the_columns_its_large_run_reaches() {
+    let data = build_far_cell_xlsx(|sheet| {
+        let mut rich = umya_spreadsheet::RichText::default();
+        let mut small = umya_spreadsheet::TextElement::default();
+        small.set_text("a ");
+        rich.add_rich_text_elements(small);
+        let mut large = umya_spreadsheet::TextElement::default();
+        large.set_text("LARGE RICH RUN");
+        large.get_run_properties_mut().set_size(48.0);
+        rich.add_rich_text_elements(large);
+        sheet
+            .get_cell_mut("A1")
+            .get_cell_value_mut()
+            .set_rich_text(rich);
+    });
+    let (doc, _) = XlsxParser.parse(&data, &skipping_empty_columns()).unwrap();
+    let widths = printed_widths(&doc);
+    // The 48pt run is several hundred points wide: well past B:D, which the
+    // cell's 11pt size alone would cover.
+    assert!(widths[1..8].iter().all(|width| *width > 0.0), "{widths:?}");
+}
+
+/// A line of rich text runs across run boundaries: the second line here ends
+/// the first run and goes on through the second, so it keeps as many
+/// columns as the same text in a single run.
+#[test]
+fn test_rich_text_line_across_runs_keeps_the_columns_it_reaches() {
+    const HEAD: &str = "a\nthe second line starts in the first run";
+    const TAIL: &str = " and carries on through the second run of the cell";
+    let kept = |edit: &dyn Fn(&mut umya_spreadsheet::Worksheet)| -> usize {
+        let data = build_far_cell_xlsx(edit);
+        let (doc, _) = XlsxParser.parse(&data, &skipping_empty_columns()).unwrap();
+        printed_widths(&doc).iter().filter(|w| **w > 0.0).count()
+    };
+    let plain = kept(&|sheet| {
+        sheet.get_cell_mut("A1").set_value(format!("{HEAD}{TAIL}"));
+    });
+    let rich = kept(&|sheet| {
+        let mut text = umya_spreadsheet::RichText::default();
+        for piece in [HEAD, TAIL] {
+            let mut run = umya_spreadsheet::TextElement::default();
+            run.set_text(piece);
+            text.add_rich_text_elements(run);
+        }
+        sheet
+            .get_cell_mut("A1")
+            .get_cell_value_mut()
+            .set_rich_text(text);
+    });
+    assert!(plain > 8, "the joined line spills well past A: {plain}");
+    assert_eq!(rich, plain);
+}
+
+/// A sheet printing at 50% fits twice the columns on a page, so a gap needs
+/// twice the width before it is a blank page's worth.
+#[test]
+fn test_a_print_percentage_scales_the_collapse_threshold() {
+    let build = |scale: Option<u32>| {
+        let mut book = umya_spreadsheet::new_file();
+        {
+            let sheet = book.get_sheet_mut(&0).unwrap();
+            sheet.get_cell_mut("A1").set_value("Left");
+            // B:M, twelve default columns: wider than a Letter page's
+            // printable width at 100%, narrower than two.
+            sheet.get_cell_mut("N1").set_value("Far");
+            if let Some(scale) = scale {
+                sheet.get_page_setup_mut().set_scale(scale);
+            }
+        }
+        let mut cursor = Cursor::new(Vec::new());
+        umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+        cursor.into_inner()
+    };
+    let collapsed = |data: &[u8]| {
+        let (doc, _) = XlsxParser.parse(data, &skipping_empty_columns()).unwrap();
+        printed_widths(&doc).iter().filter(|w| **w == 0.0).count()
+    };
+    assert_eq!(collapsed(&build(None)), 12);
+    assert_eq!(collapsed(&build(Some(50))), 0);
 }
 
 // ----- Hidden rows and columns (issue #2527) -----
@@ -2080,23 +2554,4 @@ fn test_a_page_break_segment_of_hidden_rows_prints_no_page() {
     };
     let (all, _) = XlsxParser.parse(&data, &options).unwrap();
     assert_eq!(all.pages.len(), 3);
-}
-
-/// The workbook with one zip part rewritten.
-fn rewrite_part(data: &[u8], part: &str, edit: impl Fn(String) -> String) -> Vec<u8> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(data)).unwrap();
-    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).unwrap();
-        let name = entry.name().unwrap().into_owned();
-        let mut bytes = Vec::new();
-        std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
-        if name == part {
-            bytes = edit(String::from_utf8(bytes).unwrap()).into_bytes();
-        }
-        out.start_file(name, zip::write::SimpleFileOptions::default())
-            .unwrap();
-        std::io::Write::write_all(&mut out, &bytes).unwrap();
-    }
-    out.finish().unwrap().into_inner()
 }

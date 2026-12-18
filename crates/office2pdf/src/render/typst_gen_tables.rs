@@ -2287,7 +2287,8 @@ pub(super) fn resolve_boundary_painted_borders(
             let column_tracks = placement.first_col..placement.first_col + placement.col_span;
             let row_tracks = placement.row_index..placement.row_index + placement.row_span;
             // A cell of zero width or zero height (a hidden column or row,
-            // issue #2527) prints no gridline: two of its sides have no
+            // issue #2527, or a column collapsed by `skip_empty_columns`,
+            // issue #2524) prints no gridline: two of its sides have no
             // length, and the other two lie on its neighbours' boundaries,
             // which they rule. Seeding it stacked a second stroke there.
             if column_tracks.clone().all(|col| {
