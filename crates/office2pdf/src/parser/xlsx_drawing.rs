@@ -808,6 +808,15 @@ pub(super) fn extract_images_with_anchors(
                 // the worksheet at that strength. Typst has no per-image
                 // opacity, so the factor is baked into the pixels the way the
                 // pptx picture path already bakes it (issue #1103).
+                // `<a:clrChange>` (Office's "set transparent colour") draws
+                // one colour of the picture as another, usually clear.
+                let (data, format) = match blip.color_change {
+                    Some(change) => {
+                        crate::parser::drawingml::apply_image_color_change(&data, change)
+                            .unwrap_or((data, format))
+                    }
+                    None => (data, format),
+                };
                 let (data, format) = match blip.alpha {
                     Some(alpha) if alpha < 1.0 => {
                         crate::parser::drawingml::apply_image_alpha(&data, alpha)
@@ -906,6 +915,8 @@ pub(super) struct PictureBlip {
     /// `<a:alphaModFix amt>` as a 0.0-1.0 factor, when the picture carries a
     /// transparency effect.
     pub(super) alpha: Option<f64>,
+    /// `<a:clrChange>`: a colour Excel draws as another, usually transparent.
+    pub(super) color_change: Option<crate::parser::drawingml::ImageColorChange>,
 }
 
 /// Relationship id in an `<a:blip>`'s `r:embed`, if it carries one.
@@ -924,6 +935,35 @@ fn blip_embed_rid(element: &quick_xml::events::BytesStart<'_>) -> Option<String>
             None
         }
     })
+}
+
+/// Record a colour, or the `a:alpha` of the target colour, met inside an
+/// `a:clrChange`'s `a:clrFrom` (`slot` true) or `a:clrTo`.
+fn read_clr_change_color(
+    e: &quick_xml::events::BytesStart<'_>,
+    slot: Option<bool>,
+    from: &mut Option<crate::ir::Color>,
+    to: &mut Option<(crate::ir::Color, u8)>,
+) {
+    if e.local_name().as_ref() == b"alpha" {
+        if slot == Some(false)
+            && let Some((_, alpha)) = to.as_mut()
+            && let Some(amount) = xml_util::get_attr_i64(e, b"val")
+        {
+            *alpha = (amount as f64 / 100_000.0 * 255.0)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+        return;
+    }
+    let Some(color) = crate::parser::drawingml::plain_color_element(e) else {
+        return;
+    };
+    match slot {
+        Some(true) => *from = Some(color),
+        Some(false) => *to = Some((color, 255)),
+        None => {}
+    }
 }
 
 /// Parse `<xdr:pic>` anchors, and shapes filled with a picture, from a
@@ -955,6 +995,12 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
     // rule `blip_embed_rid` follows for `r:embed`.
     let mut in_blip = false;
     let mut ext_lst_depth: u32 = 0;
+    // `<a:clrChange>`: which side is open (true = `clrFrom`), and the colours
+    // and target alpha read so far.
+    let mut clr_slot: Option<bool> = None;
+    let mut clr_from: Option<crate::ir::Color> = None;
+    let mut clr_to: Option<(crate::ir::Color, u8)> = None;
+    let mut color_change: Option<crate::parser::drawingml::ImageColorChange> = None;
 
     loop {
         match reader.read_event() {
@@ -967,6 +1013,7 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     ext_emu = None;
                     blip_rid = None;
                     blip_alpha = None;
+                    color_change = None;
                 }
                 b"from" if in_anchor => corner_target = Some(true),
                 b"to" if in_anchor => {
@@ -998,6 +1045,15 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     if let Some(alpha) = crate::parser::drawingml::parse_alpha_mod_fix(e) {
                         blip_alpha = Some(alpha);
                     }
+                }
+                b"clrChange" if in_blip && ext_lst_depth == 0 => {
+                    clr_from = None;
+                    clr_to = None;
+                }
+                b"clrFrom" if in_blip && ext_lst_depth == 0 => clr_slot = Some(true),
+                b"clrTo" if in_blip && ext_lst_depth == 0 => clr_slot = Some(false),
+                _ if clr_slot.is_some() => {
+                    read_clr_change_color(e, clr_slot, &mut clr_from, &mut clr_to)
                 }
                 _ => {}
             },
@@ -1040,6 +1096,9 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                 {
                     blip_alpha = Some(alpha);
                 }
+                if clr_slot.is_some() {
+                    read_clr_change_color(e, clr_slot, &mut clr_from, &mut clr_to);
+                }
             }
             Ok(quick_xml::events::Event::Text(ref t)) => {
                 if let (Some(is_from), Some(field)) = (corner_target, current_field)
@@ -1075,6 +1134,7 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                             PictureBlip {
                                 rid,
                                 alpha: blip_alpha.take(),
+                                color_change: color_change.take(),
                             },
                         ));
                     }
@@ -1083,6 +1143,13 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     corner_target = None;
                 }
                 b"blip" => in_blip = false,
+                b"clrFrom" | b"clrTo" => clr_slot = None,
+                b"clrChange" if in_blip => {
+                    if let (Some(from), Some((to, to_alpha))) = (clr_from.take(), clr_to.take()) {
+                        color_change =
+                            Some(crate::parser::drawingml::ImageColorChange { from, to, to_alpha });
+                    }
+                }
                 b"extLst" if ext_lst_depth > 0 => ext_lst_depth -= 1,
                 b"from" | b"to" => corner_target = None,
                 b"col" | b"colOff" | b"row" | b"rowOff" => current_field = None,

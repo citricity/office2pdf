@@ -449,6 +449,70 @@ fn alpha_mod_fix_inside_the_a14_extension_is_not_the_pictures_alpha() {
     );
 }
 
+/// Office's "set transparent colour" writes `<a:clrChange>` in the blip:
+/// pixels of the `clrFrom` colour print as `clrTo`, here clear. Without it a
+/// picture whose background is that colour prints as a solid block.
+#[test]
+fn blip_color_change_to_transparent_is_read() {
+    let anchors = parse_drawing_image_anchors(&drawing_with_blip(
+        r#"<a:blip r:embed="rId2"><a:clrChange><a:clrFrom><a:prstClr val="black"/></a:clrFrom><a:clrTo><a:prstClr val="black"><a:alpha val="0"/></a:prstClr></a:clrTo></a:clrChange></a:blip>"#,
+    ));
+    assert_eq!(anchors.len(), 1, "the anchor holds one picture");
+    assert_eq!(
+        anchors[0].1.color_change,
+        Some(crate::parser::drawingml::ImageColorChange {
+            from: Color::new(0, 0, 0),
+            to: Color::new(0, 0, 0),
+            to_alpha: 0,
+        })
+    );
+}
+
+#[test]
+fn blip_color_change_from_an_srgb_colour_to_an_opaque_colour_is_read() {
+    let anchors = parse_drawing_image_anchors(&drawing_with_blip(
+        r#"<a:blip r:embed="rId2"><a:clrChange><a:clrFrom><a:srgbClr val="FFFFFF"/></a:clrFrom><a:clrTo><a:srgbClr val="FF0000"/></a:clrTo></a:clrChange></a:blip>"#,
+    ));
+    assert_eq!(
+        anchors[0].1.color_change,
+        Some(crate::parser::drawingml::ImageColorChange {
+            from: Color::new(255, 255, 255),
+            to: Color::new(255, 0, 0),
+            to_alpha: 255,
+        })
+    );
+}
+
+#[test]
+fn blip_without_color_change_has_none() {
+    let anchors = parse_drawing_image_anchors(&drawing_with_blip(r#"<a:blip r:embed="rId2"/>"#));
+    assert_eq!(anchors[0].1.color_change, None);
+}
+
+/// A black picture with one blue pixel and `clrChange` black-to-clear keeps
+/// only the blue pixel visible, as Excel prints it.
+#[test]
+fn color_change_makes_the_from_colour_transparent() {
+    let mut image = image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255]));
+    image.put_pixel(2, 1, image::Rgba([0, 0, 255, 255]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(image)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let (out, _) = crate::parser::drawingml::apply_image_color_change(
+        &png.into_inner(),
+        crate::parser::drawingml::ImageColorChange {
+            from: Color::new(0, 0, 0),
+            to: Color::new(0, 0, 0),
+            to_alpha: 0,
+        },
+    )
+    .expect("a PNG decodes");
+    let decoded = image::load_from_memory(&out).unwrap().into_rgba8();
+    assert_eq!(decoded.get_pixel(0, 0)[3], 0, "black turns clear");
+    assert_eq!(decoded.get_pixel(2, 1), &image::Rgba([0, 0, 255, 255]));
+}
+
 /// One worksheet `_rels` part declaring a grid drawing, a header/footer
 /// drawing and a legacy VML drawing — the three relationship types whose URIs
 /// a `contains("drawing")` test cannot tell apart.
