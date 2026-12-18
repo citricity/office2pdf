@@ -378,12 +378,18 @@ pub struct ConvertOptions {
     pub skip_empty_columns: bool,
     /// The path of the file being converted. XLSX header and footer fields
     /// print from it as Excel prints the workbook's own: `&F` the file name
-    /// (without its extension, as Windows Excel shows it) and `&Z` its folder.
+    /// (without its extension, as Windows Excel shows it) and, only with
+    /// [`ConvertOptions::allow_folder_printing`], `&Z` its folder.
     /// [`crate::convert`] and [`crate::convert_with_options`] fill it in from
     /// their path when it is `None`; with bytes alone both fields print
     /// nothing.
     #[cfg_attr(feature = "typescript", ts(type = "string | null"))]
     pub source_path: Option<std::path::PathBuf>,
+    /// Let the XLSX header and footer field `&Z` print the folder of
+    /// [`ConvertOptions::source_path`]. Off by default, so a conversion never
+    /// writes where its input lives on the converting machine (a server's
+    /// working folder, say) into the PDF; `&Z` then prints nothing.
+    pub allow_folder_printing: bool,
     /// What the XLSX header and footer field `&D` (print date) prints. Excel
     /// prints the date of printing in the system's short date format; `None`
     /// prints nothing, which keeps the output the same from run to run.

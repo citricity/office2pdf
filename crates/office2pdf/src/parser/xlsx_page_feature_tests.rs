@@ -2662,6 +2662,7 @@ fn file_name_folder_date_and_time_fields_print_from_the_options() {
     let folder = std::env::temp_dir().join("o2p-hf-fields");
     let options = ConvertOptions {
         source_path: Some(folder.join("Report.v2.xlsx")),
+        allow_folder_printing: true,
         xlsx_print_date: Some("18/12/2026".to_string()),
         xlsx_print_time: Some("13:13".to_string()),
         ..ConvertOptions::default()
@@ -2683,6 +2684,21 @@ fn file_name_folder_date_and_time_fields_print_from_the_options() {
             .iter()
             .any(|warning| format!("{warning:?}").contains("header/footer field code")),
         "resolved fields must not warn: {warnings:?}"
+    );
+}
+
+#[test]
+fn the_folder_field_prints_nothing_unless_allowed() {
+    let data = build_xlsx_with_header("&LF=&F &CZ=&Z");
+    let options = ConvertOptions {
+        source_path: Some(std::env::temp_dir().join("o2p-hf-folder").join("Book.xlsx")),
+        ..ConvertOptions::default()
+    };
+    let (doc, _) = XlsxParser.parse(&data, &options).unwrap();
+    let header = get_sheet_page(&doc, 0).header.as_ref().expect("header");
+    assert_eq!(
+        hf_section_texts(header),
+        ["F=Book ".to_string(), "Z=".to_string()]
     );
 }
 

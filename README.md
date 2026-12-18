@@ -284,7 +284,8 @@ Native Rust callers can use the same per-conversion path through
 | `--skip-empty-columns` | Collapse runs of XLSX columns that are empty on every row and at least a page wide, so far-off content moves next to the rest; narrower gaps, such as spacer columns, are kept (a sheet printing its row and column headings keeps every column); Excel prints them |
 | `--include-hidden-rows` | Print XLSX rows the workbook hides, AutoFilter-hidden rows among them (default: left out, as Excel and LibreOffice print) |
 | `--include-hidden-columns` | Print XLSX columns the workbook hides (default: left out) |
-| `--xlsx-print-date <TEXT>` | Text the XLSX header/footer field `&D` (print date) prints; Excel prints the date of printing (default: nothing). `&F` and `&Z` print the input's file name and folder |
+| `--xlsx-print-date <TEXT>` | Text the XLSX header/footer field `&D` (print date) prints; Excel prints the date of printing (default: nothing). `&F` prints the input's file name |
+| `--allow-folder-printing` | Let the XLSX header/footer field `&Z` print the input file's folder; without it `&Z` prints nothing, so the PDF never shows where the input lives on the converting machine |
 | `--xlsx-print-time <TEXT>` | Text the XLSX header/footer field `&T` (print time) prints (default: nothing) |
 | `--slides <RANGE>` | PPTX slide range by source ordinal (e.g. `1-5` or `3`); hidden slides are omitted unless opted in |
 | `--include-hidden-slides` | Include PPTX slides marked `show="0"` or `show="false"` (default: omitted) |

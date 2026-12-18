@@ -218,7 +218,8 @@ fn sheet_header_margin_pt(
 
 /// What a workbook's header and footer fields print beyond the workbook's
 /// text: the file's name and folder (`&F`, `&Z`) from
-/// `ConvertOptions::source_path`, the caller's print date and time (`&D`,
+/// `ConvertOptions::source_path` (the folder only with
+/// `ConvertOptions::allow_folder_printing`), the caller's print date and time (`&D`,
 /// `&T`), and each sheet's section pictures (`&G`).
 #[derive(Default)]
 struct HfSources {
@@ -236,7 +237,9 @@ impl HfSources {
             file_name: source_path
                 .and_then(|path| path.file_stem())
                 .map(|stem| stem.to_string_lossy().into_owned()),
-            folder_path: source_path.and_then(source_folder_path),
+            folder_path: source_path
+                .filter(|_| options.allow_folder_printing)
+                .and_then(source_folder_path),
             print_date: options.xlsx_print_date.clone(),
             print_time: options.xlsx_print_time.clone(),
             pictures: xlsx_hf_pictures::extract_header_footer_pictures(data),

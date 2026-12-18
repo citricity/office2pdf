@@ -117,6 +117,12 @@ struct Cli {
     #[arg(long)]
     include_hidden_columns: bool,
 
+    /// Let the XLSX header/footer field &Z print the input file's folder.
+    /// Default: &Z prints nothing, so the PDF never shows where the input
+    /// lives on this machine
+    #[arg(long)]
+    allow_folder_printing: bool,
+
     /// Text the XLSX header/footer field &D (print date) prints, such as
     /// 18/12/2026; Excel prints the date of printing. Default: nothing
     #[arg(long, value_name = "TEXT")]
@@ -411,6 +417,7 @@ fn build_convert_options(
         skip_empty_columns: cli.skip_empty_columns,
         // Each input's own path, filled in per file by `convert_with_options`.
         source_path: None,
+        allow_folder_printing: cli.allow_folder_printing,
         xlsx_print_date: cli.xlsx_print_date.clone(),
         xlsx_print_time: cli.xlsx_print_time.clone(),
     }
