@@ -2724,6 +2724,51 @@ fn cell_wraps_text(umya_cell: Option<&umya_spreadsheet::Cell>) -> bool {
         .is_some_and(|alignment| *alignment.get_wrap_text())
 }
 
+/// Whether a worksheet cell shrinks its text to fit its width: Excel's
+/// `shrinkToFit="1"` alignment flag on a cell that does not wrap
+/// (`wrapText` wins when both are set).
+fn cell_shrinks_to_fit(umya_cell: Option<&umya_spreadsheet::Cell>) -> bool {
+    umya_cell
+        .and_then(|cell| cell.get_style().get_alignment())
+        .is_some_and(|alignment| *alignment.get_shrink_to_fit() && !*alignment.get_wrap_text())
+}
+
+/// The step Excel rounds a shrink-to-fit cell's font size down to: one
+/// 600-dpi device unit, in points. Measured on Excel for Microsoft 365 on
+/// Windows: Calibri 11 text of 20, 40 and 80 characters in a 12-character
+/// column prints at 5.52, 2.64 and 1.44pt.
+const SHRINK_TO_FIT_SIZE_STEP_PT: f64 = 72.0 / 600.0;
+
+/// Shrink `runs`, one unwrapped line, to fit `available_pt`, as Excel prints
+/// a `shrinkToFit` cell: every run's size scales by the same factor, the
+/// available width over the line's, rounded down to
+/// [`SHRINK_TO_FIT_SIZE_STEP_PT`]. A line that already fits keeps its size.
+fn shrink_runs_to_fit(runs: &mut [Run], normal_font: Option<&NormalFont>, available_pt: f64) {
+    let natural_pt: f64 =
+        measured_text_width_pt(runs, normal_font).unwrap_or_else(|| estimate_text_width_pt(runs));
+    if natural_pt <= available_pt || natural_pt <= 0.0 {
+        return;
+    }
+    let full_sizes: Vec<f64> = runs
+        .iter()
+        .map(|run| {
+            run.style
+                .font_size
+                .or_else(|| normal_font.map(|font| font.size_pt))
+                .unwrap_or(11.0)
+        })
+        .collect();
+    // One factor for the whole line, priced at its full size: rounding each
+    // glyph to the pacing grid again at the shrunk size would overstate a
+    // tiny font's line (a whole point swamps a 2pt glyph).
+    let ratio: f64 = (available_pt.max(0.0) / natural_pt).min(1.0);
+    for (run, full_pt) in runs.iter_mut().zip(full_sizes) {
+        let shrunk_pt: f64 =
+            (full_pt * ratio / SHRINK_TO_FIT_SIZE_STEP_PT).floor() * SHRINK_TO_FIT_SIZE_STEP_PT;
+        run.style.font_size = Some(shrunk_pt.max(SHRINK_TO_FIT_SIZE_STEP_PT));
+    }
+}
+
 /// The most UTF-16 code units of one text run that Excel prints in a cell
 /// that does not wrap (issue #2578).
 const UNWRAPPED_RUN_PRINT_LIMIT_UTF16: usize = 1024;
@@ -2834,6 +2879,12 @@ fn compute_spill_width(
     }
 
     let own_width: f64 = *ctx.column_widths.get((col_idx - ctx.col_start) as usize)?;
+    // A shrink-to-fit cell's line was already sized to its own width, and it
+    // never spills: it keeps one line clipped at its own edge, even where
+    // pacing its tiny glyphs on whole points (the Mac layout) widens it.
+    if cell_shrinks_to_fit(umya_cell) {
+        return Some(own_width);
+    }
     // Leave room for the horizontal cell inset. Passed in rather than written
     // out, so the threshold cannot drift from the padding the cell is actually
     // laid out with (it did when the sides moved to 3pt for issue #657), and
@@ -4504,6 +4555,13 @@ pub(super) fn build_rows_for_range(
                         cell_indent_pt,
                     )
                 };
+                // A shrink-to-fit cell prints a fixed format's number smaller
+                // rather than as hashes; General still shortens first.
+                let overflow_replacement = overflow_replacement.filter(|replacement| {
+                    !(cell_shrinks_to_fit(umya_cell)
+                        && replacement.chars().all(|ch| ch == '#')
+                        && !value.chars().all(|ch| ch == '#'))
+                });
                 if let Some(replacement) = &overflow_replacement
                     && let Some(run) = runs.first_mut()
                 {
@@ -4560,6 +4618,26 @@ pub(super) fn build_rows_for_range(
             if rotation == CellRotation::Stacked {
                 stack_run_text(&mut runs);
             }
+            // A shrink-to-fit cell prints its one line small enough to fit
+            // its own width; the spill below keeps it there.
+            if !rotated && cell_shrinks_to_fit(umya_cell) {
+                let span_width_pt: f64 = (col_idx..col_idx + col_span)
+                    .filter_map(|col| {
+                        ctx.column_widths
+                            .get((col - ctx.col_start) as usize)
+                            .copied()
+                    })
+                    .sum();
+                shrink_runs_to_fit(
+                    &mut runs,
+                    ctx.normal_font.as_ref(),
+                    span_width_pt
+                        - cell_padding.left
+                        - cell_padding.right
+                        - ctx.cell_indent_pt(col_idx, row_idx),
+                );
+            }
+
             let spill_width: Option<f64> = compute_spill_width(
                 sheet,
                 ctx,
@@ -4955,7 +5033,7 @@ fn spill_reach_max_col(
             .get_alignment()
             .map(|alignment| *alignment.get_wrap_text())
             .unwrap_or(false);
-        if has_wrap_text {
+        if has_wrap_text || cell_shrinks_to_fit(Some(cell)) {
             continue;
         }
         // Only the head Excel prints of each run reaches across (issue #2578),

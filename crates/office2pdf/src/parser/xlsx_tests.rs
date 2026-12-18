@@ -1799,6 +1799,9 @@ mod cell_text_limit_tests;
 #[path = "xlsx_empty_string_spill_tests.rs"]
 mod empty_string_spill_tests;
 
+#[path = "xlsx_shrink_to_fit_tests.rs"]
+mod shrink_to_fit_tests;
+
 /// The style of the first run of the first cell a parsed workbook produces.
 fn first_cell_text_style(data: &[u8]) -> crate::ir::TextStyle {
     let (doc, _warnings) = XlsxParser
