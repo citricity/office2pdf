@@ -4754,6 +4754,8 @@ fn inferred_printed_max_col(
 ///
 /// A formula counts even when its cached result is empty: Excel's export of a
 /// 400-row `=IF(A1="","",A1)` column over five values prints all 400 rows.
+/// So does a row whose own style fills it: Windows Excel prints filled stripe
+/// rows below the last inked cell.
 fn inferred_printed_max_row(
     sheet: &umya_spreadsheet::Worksheet,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
@@ -4772,6 +4774,15 @@ fn inferred_printed_max_row(
         .map(|cell| *cell.get_coordinate().get_row_num())
         .max()
         .unwrap_or(0);
+    // A row style's fill paints the row's cell-less positions (see
+    // `build_rows_for_range`), so a filled row is ink with no cell in it.
+    let row_style_max: u32 = sheet
+        .get_row_dimensions()
+        .iter()
+        .filter(|row| extract_style_background(row.get_style(), theme).is_some())
+        .map(|row| *row.get_row_num())
+        .max()
+        .unwrap_or(0);
     let table_max: u32 = table_styles
         .iter()
         .filter_map(|style| style.painted_end_row())
@@ -4786,7 +4797,10 @@ fn inferred_printed_max_row(
         .max()
         .unwrap_or(0);
 
-    cell_max.max(table_max).max(conditional_max)
+    cell_max
+        .max(row_style_max)
+        .max(table_max)
+        .max(conditional_max)
 }
 
 /// The last printed column once unwrapped text overflow is honoured.

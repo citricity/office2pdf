@@ -4469,6 +4469,55 @@ fn style_only_trailing_rows_do_not_extend_the_printed_rows() {
     }
 }
 
+/// A row whose own style (`<row s=".." customFormat="1"/>`) fills it paints
+/// that fill across the row with no `<c>` element at all, so it is ink too:
+/// Windows Excel prints a sheet whose filled stripe rows run below its last
+/// cell ink down to the last stripe. Counting only cells ended the printed
+/// rows at the last filled cell, so the stripes below never printed.
+#[test]
+fn a_row_style_fill_below_the_cells_extends_the_printed_rows() {
+    let mut book = umya_spreadsheet::new_file();
+    let sheet = book.get_sheet_mut(&0).unwrap();
+    for row in 1..=3 {
+        sheet
+            .get_cell_mut((1, row))
+            .set_value(format!("value {row}"));
+    }
+    for row in [10, 20, 30] {
+        sheet
+            .get_row_dimension_mut(&row)
+            .get_style_mut()
+            .set_background_color("FF000080");
+    }
+    // A row style with no fill paints nothing and adds no row.
+    sheet
+        .get_row_dimension_mut(&40)
+        .get_style_mut()
+        .get_font_mut()
+        .set_bold(true);
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+
+    let (doc, _warnings) = XlsxParser
+        .parse(&cursor.into_inner(), &ConvertOptions::default())
+        .unwrap();
+    let rows: Vec<&TableRow> = doc
+        .pages
+        .iter()
+        .filter_map(|page| match page {
+            Page::Sheet(sheet_page) => Some(sheet_page.table.rows.iter()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(
+        rows.len(),
+        30,
+        "the printed rows end at the last filled row"
+    );
+    assert_eq!(rows[29].cells[0].background, Some(Color::new(0, 0, 128)));
+}
+
 /// An explicit print area is exact: it prints its blank rows too.
 #[test]
 fn a_print_area_keeps_its_style_only_rows() {
