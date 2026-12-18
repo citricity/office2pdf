@@ -461,6 +461,7 @@ pub(super) fn parse_chart_xml_with_defaults(
         // relationship, which only the package that holds it can resolve — as
         // with the theme above, the loader fills these in (issue #1186).
         user_shapes: Vec::new(),
+        ex_plot: None,
         data_table,
         category_axis_title: category_axis.title,
         value_axis_title: value_axis.title,

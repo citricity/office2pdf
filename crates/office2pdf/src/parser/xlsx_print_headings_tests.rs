@@ -453,6 +453,7 @@ fn test_drawings_shift_with_the_inset_grid() {
             title_layout: None,
             plot_area_layout: None,
             user_shapes: Vec::new(),
+            ex_plot: None,
             data_table: None,
         },
     });

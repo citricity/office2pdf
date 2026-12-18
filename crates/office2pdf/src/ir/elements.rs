@@ -500,6 +500,10 @@ pub struct Chart {
     /// cannot settle, since the relationship it names is resolved by whichever
     /// package holds it, exactly as [`Chart::theme_accent_colors`] is.
     pub user_shapes: Vec<ChartUserShape>,
+    /// What an Office 2016 chartEx layout draws that no classic family can:
+    /// a box-and-whisker plot's boxes.
+    /// `None` for every classic chart.
+    pub ex_plot: Option<ChartExPlot>,
     /// `<c:plotArea><c:dTable>`: the grid of values Excel prints under the
     /// plot in place of the category labels. `None` when the chart has none.
     pub data_table: Option<ChartDataTable>,
@@ -516,6 +520,73 @@ pub struct ChartDataTable {
     pub outline: bool,
     /// `<c:showKeys>`: each row's legend key before the series name.
     pub keys: bool,
+}
+
+/// The plot of a chartEx layout the classic families cannot draw.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChartExPlot {
+    /// Marks laid over a column chart's axis plot, in its data coordinates:
+    /// `x` counts category bands from the plot's left edge (band `i` spans
+    /// `i..i+1`), `y` is a value on the value axis. A box-and-whisker chart
+    /// is its boxes, whiskers, means and outliers over an otherwise empty
+    /// column chart that supplies the axes, gridlines and labels.
+    AxisMarks(Vec<ChartMark>),
+}
+
+/// One shape of [`ChartExPlot::AxisMarks`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartMark {
+    pub shape: ChartMarkShape,
+    /// The shape's fill; for text, its colour. `None` leaves it unfilled.
+    pub fill: Option<ChartColorRef>,
+    /// The outline (or line) colour; `None` draws none.
+    pub stroke: Option<ChartColorRef>,
+    /// The outline's width in points.
+    pub stroke_width_pt: f64,
+}
+
+/// A colour a chartEx mark names: a theme accent by index (cycled) at a
+/// luminance modulation (`1.0` is the accent itself, `0.75` Excel's darker
+/// outline shade), or a stated colour.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChartColorRef {
+    Accent { index: usize, lum_mod: f64 },
+    Rgb(Color),
+}
+
+/// Geometry of a [`ChartMark`], in the plot's data coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChartMarkShape {
+    Rect {
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+    },
+    Line {
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+    },
+    /// An `x` marker `size_pt` across, centred on the point.
+    Cross {
+        x: f64,
+        y: f64,
+        size_pt: f64,
+    },
+    /// A round marker `size_pt` across, centred on the point.
+    Circle {
+        x: f64,
+        y: f64,
+        size_pt: f64,
+    },
+    /// Text whose left edge is at `x`, vertically centred on `y`.
+    Label {
+        x: f64,
+        y: f64,
+        text: String,
+    },
 }
 
 /// The top-left title-box anchor stated by

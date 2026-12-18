@@ -438,6 +438,109 @@ fn unsupported_chartex_layout_prints_nothing() {
     assert!(!sheet_text_box_text(page).contains("fallbackplaceholder"));
 }
 
+const BOX_CELLS: &[(&str, &str)] = &[
+    ("A1", "1"),
+    ("A2", "2"),
+    ("A3", "3"),
+    ("A4", "4"),
+    ("A5", "5"),
+    ("A6", "6"),
+    ("A7", "7"),
+    ("A8", "40"),
+    ("B1", "2"),
+    ("B2", "4"),
+    ("B3", "6"),
+    ("B4", "8"),
+];
+
+fn box_series(id: usize, visibility: &str, labels: &str) -> String {
+    format!(
+        r#"<cx:series layoutId="boxWhisker" uniqueId="{{00000000-0000-0000-0000-00000000000{id}}}">{labels}<cx:dataId val="{id}"/><cx:layoutPr>{visibility}<cx:statistics quartileMethod="exclusive"/></cx:layoutPr></cx:series>"#
+    )
+}
+
+/// The box-and-whisker part two series of values make, with `series` as its
+/// plot area's series.
+fn box_doc(series: &str) -> Document {
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cx:chartSpace {CX_NS}><cx:chartData><cx:data id="0"><cx:numDim type="val"><cx:f>Sheet1!$A$1:$A$8</cx:f></cx:numDim></cx:data><cx:data id="1"><cx:numDim type="val"><cx:f>Sheet1!$B$1:$B$4</cx:f></cx:numDim></cx:data></cx:chartData><cx:chart><cx:title pos="t" align="ctr" overlay="0"/><cx:plotArea><cx:plotAreaRegion>{series}</cx:plotAreaRegion><cx:axis id="0"><cx:catScaling gapWidth="1"/><cx:tickLabels/></cx:axis><cx:axis id="1"><cx:valScaling/><cx:majorGridlines/><cx:tickLabels/></cx:axis></cx:plotArea></cx:chart></cx:chartSpace>"#
+    );
+    chartex_doc(BOX_CELLS, &xml, &[])
+}
+
+fn axis_marks(chart: &Chart) -> &[crate::ir::ChartMark] {
+    match &chart.ex_plot {
+        Some(crate::ir::ChartExPlot::AxisMarks(marks)) => marks,
+        other => panic!("expected box marks, got {other:?}"),
+    }
+}
+
+/// Excel draws one box per series side by side in the category's band, each
+/// from the first to the third quartile with whiskers, a median line and a
+/// mean marker, over value axis ticks and the placeholder title. It used to
+/// print nothing.
+#[test]
+fn box_whisker_chartex_draws_boxes_over_axes() {
+    let doc = box_doc(&format!(
+        "{}{}",
+        box_series(0, "", ""),
+        box_series(1, "", "")
+    ));
+    let chart = only_chart(&doc);
+    assert_eq!(chart.chart_type, ChartType::Column);
+    assert_eq!(chart.categories, ["1"]);
+    let marks = axis_marks(chart);
+    let boxes: Vec<(f64, f64, f64, f64)> = marks
+        .iter()
+        .filter_map(|mark| match mark.shape {
+            crate::ir::ChartMarkShape::Rect { x0, y0, x1, y1 } => Some((x0, y0, x1, y1)),
+            _ => None,
+        })
+        .collect();
+    // QUARTILE.EXC of 1..7 and 40, and of 2, 4, 6, 8.
+    assert_eq!(boxes.len(), 2);
+    assert_eq!((boxes[0].1, boxes[0].3), (2.25, 6.75));
+    assert_eq!((boxes[1].1, boxes[1].3), (2.5, 7.5));
+    // Side by side, the pair centred in the band.
+    assert!(boxes[0].2 < boxes[1].0);
+    assert!(((boxes[0].0 + boxes[1].2) / 2.0 - 0.5).abs() < 1e-9);
+    // The outlier is a point, the whisker stops at 7.
+    assert!(marks.iter().any(|mark| matches!(
+        mark.shape,
+        crate::ir::ChartMarkShape::Circle { y, .. } if y == 40.0
+    )));
+    assert!(marks.iter().any(|mark| matches!(
+        mark.shape,
+        crate::ir::ChartMarkShape::Line { y0, y1, .. } if y0 == 7.0 && y1 == 7.0
+    )));
+    let source = rendered(&doc);
+    for word in ["Chart Title", "40", "20"] {
+        assert!(source.contains(word), "{word} should print");
+    }
+    assert!(
+        !source.contains("Series"),
+        "the shell series have no visible names"
+    );
+}
+
+/// With data labels, each box prints its five statistics and its mean.
+#[test]
+fn box_whisker_chartex_labels_its_statistics() {
+    let doc = box_doc(&box_series(
+        1,
+        "",
+        r#"<cx:dataLabels><cx:visibility seriesName="0" categoryName="0" value="1"/></cx:dataLabels>"#,
+    ));
+    let labels: Vec<String> = axis_marks(only_chart(&doc))
+        .iter()
+        .filter_map(|mark| match &mark.shape {
+            crate::ir::ChartMarkShape::Label { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(labels, ["8", "7.5", "5", "2.5", "2", "5"]);
+}
+
 /// A funnel as Excel writes one whose title was typed into the chart (the
 /// text in `cx:title/cx:txPr`, no `cx:tx`), with its own fill and outline,
 /// and a category axis number format.

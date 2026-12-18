@@ -119,11 +119,18 @@ pub(super) fn extract_charts_with_anchors(
                     chart_xml = filled;
                 }
                 // A chartEx part (waterfall, funnel, histogram, pareto) is
-                // read as the classic chart it draws as.
+                // read as the classic chart it draws as; a box-and-whisker as
+                // a shell around a plot only the renderer's chartEx support
+                // draws.
+                let mut ex_plot: Option<crate::ir::ChartExPlot> = None;
                 if chart_xml.contains("schemas.microsoft.com/office/drawing/2014/chartex") {
-                    match chartex::chartex_as_chart_xml(&chart_xml, book) {
-                        Some(translated) => chart_xml = translated,
-                        None => continue,
+                    if let Some(translated) = chartex::chartex_as_chart_xml(&chart_xml, book) {
+                        chart_xml = translated;
+                    } else if let Some((shell, plot)) = chartex::chartex_ex_plot(&chart_xml, book) {
+                        chart_xml = shell;
+                        ex_plot = Some(plot);
+                    } else {
+                        continue;
                     }
                 }
                 if let Some(mut chart) =
@@ -131,6 +138,7 @@ pub(super) fn extract_charts_with_anchors(
                 {
                     chart.theme_accent_colors = theme_accents.clone();
                     chart.host = crate::ir::ChartHost::Spreadsheet;
+                    chart.ex_plot = ex_plot;
                     theme_fonts.resolve_chart_text_fonts(&mut chart);
                     chart.user_shapes = crate::parser::chart_drawing::load_chart_user_shapes(
                         &mut archive,

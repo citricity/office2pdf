@@ -4,6 +4,8 @@ use crate::render::font_subst;
 
 #[path = "typst_gen_chart_table.rs"]
 mod chart_table;
+#[path = "typst_gen_chartex.rs"]
+mod chartex_plot;
 
 /// How a chart is drawn. Selecting the variant once lets the atomicity decision
 /// and the emitter agree on which geometry applies.
@@ -6526,6 +6528,22 @@ fn generate_chart_axis(
 
     if let Some(layout) = &data_table {
         chart_table::write_data_table(out, chart, layout, plot_x, plot_w, plot_y + plot_h);
+    }
+
+    // A box-and-whisker chart's boxes, over the axes its shell supplies.
+    if let (Some(crate::ir::ChartExPlot::AxisMarks(marks)), false) = (&chart.ex_plot, horizontal) {
+        chartex_plot::write_axis_marks(
+            out,
+            chart,
+            marks,
+            &chartex_plot::AxisMarkFrame {
+                plot_x,
+                plot_y,
+                plot_h,
+                band_w: row,
+            },
+            &|value| scale.raw_fraction(value),
+        );
     }
 
     write_chart_user_shapes(
