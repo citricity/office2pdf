@@ -98,3 +98,29 @@ fn one_series_pie_chart_prints_the_series_name_as_its_title() {
         "the pie is titled with its series' name"
     );
 }
+
+/// Two unnamed column series. Excel's legend calls them "Series1" and
+/// "Series2", with no space.
+#[test]
+fn unnamed_series_are_named_like_excel() {
+    let xml = chart_space(
+        r#"<c:autoTitleDeleted val="1"/>
+<c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>
+  <c:ser><c:idx val="0"/><c:order val="0"/>
+    <c:cat><c:strRef><c:f>Sheet1!$A$2:$A$3</c:f><c:strCache><c:ptCount val="2"/><c:pt idx="0"><c:v>North</c:v></c:pt><c:pt idx="1"><c:v>South</c:v></c:pt></c:strCache></c:strRef></c:cat>
+    <c:val><c:numRef><c:f>Sheet1!$B$2:$B$3</c:f><c:numCache><c:ptCount val="2"/><c:pt idx="0"><c:v>3</c:v></c:pt><c:pt idx="1"><c:v>5</c:v></c:pt></c:numCache></c:numRef></c:val>
+  </c:ser>
+  <c:ser><c:idx val="1"/><c:order val="1"/>
+    <c:cat><c:strRef><c:f>Sheet1!$A$2:$A$3</c:f><c:strCache><c:ptCount val="2"/><c:pt idx="0"><c:v>North</c:v></c:pt><c:pt idx="1"><c:v>South</c:v></c:pt></c:strCache></c:strRef></c:cat>
+    <c:val><c:numRef><c:f>Sheet1!$C$2:$C$3</c:f><c:numCache><c:ptCount val="2"/><c:pt idx="0"><c:v>4</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt></c:numCache></c:numRef></c:val>
+  </c:ser>
+  <c:axId val="1"/><c:axId val="2"/></c:barChart>
+  <c:catAx><c:axId val="1"/><c:crossAx val="2"/></c:catAx>
+  <c:valAx><c:axId val="2"/><c:crossAx val="1"/></c:valAx>
+</c:plotArea>
+<c:legend><c:legendPos val="r"/></c:legend>"#,
+    );
+    let source = rendered_chart(&xml);
+    assert!(source.contains("Series1") && source.contains("Series2"));
+    assert!(!source.contains("Series 1"));
+}

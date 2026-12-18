@@ -648,7 +648,7 @@ fn structure_any_sheets_chart_legend_carries_its_own_run_properties() {
         .source;
     let entries: Vec<&str> = source
         .lines()
-        .filter(|line| line.contains("[Series 1]") || line.contains("[Series 2]"))
+        .filter(|line| line.contains("[Series1]") || line.contains("[Series2]"))
         .collect();
 
     assert_eq!(entries.len(), 2, "both legend entries are emitted");

@@ -4090,6 +4090,20 @@ const CHART_AREA_TITLE_PT: f64 = 11.0;
 /// that a string is printed and takes a band, not which one (issue #1146).
 const AUTOMATIC_CHART_TITLE: &str = "Chart Title";
 
+/// The name a series that states none (`c:tx` absent) prints under.
+///
+/// Excel names it "Series1", "Series2" and so on, with no space: that is
+/// the word its legend prints, on a worksheet and a chartsheet alike. The
+/// slide and document hosts keep the spaced form they were built against.
+fn default_series_name(chart: &Chart, index: usize) -> String {
+    match chart.host {
+        crate::ir::ChartHost::Spreadsheet | crate::ir::ChartHost::SpreadsheetChartsheet => {
+            format!("Series{}", index + 1)
+        }
+        _ => format!("Series {}", index + 1),
+    }
+}
+
 /// The chart-area title: the explicit chart title, else the automatic one —
 /// unless the chart declined that with `<c:autoTitleDeleted val="1"/>`
 /// (issue #883).
@@ -5069,7 +5083,7 @@ fn axis_legend_box(chart: &Chart) -> LegendBox {
                 series
                     .name
                     .clone()
-                    .unwrap_or_else(|| format!("Series {}", index + 1))
+                    .unwrap_or_else(|| default_series_name(chart, index))
             })
             .filter_map(|name| chart_text_advance_em(family, is_bold, &name))
             .fold(0.0_f64, f64::max)
@@ -6076,7 +6090,7 @@ fn generate_chart_axis(
         .map(|(index, s)| {
             s.name
                 .clone()
-                .unwrap_or_else(|| format!("Series {}", index + 1))
+                .unwrap_or_else(|| default_series_name(chart, index))
         })
         .collect();
     let key: LegendKeyMetrics = axis_legend_entry_metrics(chart);
@@ -6089,7 +6103,7 @@ fn generate_chart_axis(
     let legend_entries: usize = if chart.has_legend { series.len() } else { 0 };
     for (s_index, s) in series.iter().enumerate().take(legend_entries) {
         let color: String = series_color(s, s_index, 0, &chart.theme_accent_colors);
-        let default_name: String = format!("Series {}", s_index + 1);
+        let default_name: String = default_series_name(chart, s_index);
         let name: &str = s.name.as_deref().unwrap_or(&default_name);
         // The content the legend sits beside spans the plot and both label
         // gutters, so a bottom legend clears the category labels.
@@ -6219,7 +6233,7 @@ fn generate_chart_bar(out: &mut String, chart: &Chart) {
     if chart.series.len() > 1 {
         let _ = writeln!(out);
         for (index, series) in chart.series.iter().enumerate() {
-            let default_name: String = format!("Series {}", index + 1);
+            let default_name: String = default_series_name(chart, index);
             let name: &str = series.name.as_deref().unwrap_or(&default_name);
             let color: &str = if series.fill_mode == crate::ir::ChartFillMode::Suppressed {
                 "none"
@@ -6914,7 +6928,7 @@ fn generate_chart_line_plot(
         .map(|(index, s)| {
             s.name
                 .clone()
-                .unwrap_or_else(|| format!("Series {}", index + 1))
+                .unwrap_or_else(|| default_series_name(chart, index))
         })
         .collect();
     let entry_widths: Vec<f64> = legend_entry_widths(
@@ -6926,7 +6940,7 @@ fn generate_chart_line_plot(
     let legend_entries: usize = if chart.has_legend { series.len() } else { 0 };
     for (s_index, s) in series.iter().enumerate().take(legend_entries) {
         let color: String = series_color(s, s_index, 0, &chart.theme_accent_colors);
-        let default_name: String = format!("Series {}", s_index + 1);
+        let default_name: String = default_series_name(chart, s_index);
         let name: &str = s.name.as_deref().unwrap_or(&default_name);
         let (entry_x, entry_y) = legend.entry_origin(
             chart.legend_position,
@@ -7205,7 +7219,7 @@ fn generate_chart_radar_plot(
             series
                 .name
                 .clone()
-                .unwrap_or_else(|| format!("Series {}", index + 1))
+                .unwrap_or_else(|| default_series_name(chart, index))
         })
         .collect();
     let entry_widths: Vec<f64> = legend_entry_widths(
@@ -7217,7 +7231,7 @@ fn generate_chart_radar_plot(
     if chart.has_legend {
         for (series_index, series) in chart.series.iter().enumerate() {
             let color: String = series_color(series, series_index, 0, &chart.theme_accent_colors);
-            let default_name: String = format!("Series {}", series_index + 1);
+            let default_name: String = default_series_name(chart, series_index);
             let name: &str = series.name.as_deref().unwrap_or(&default_name);
             let (entry_x, entry_y) = legend.entry_origin(
                 chart.legend_position,
@@ -7723,7 +7737,7 @@ fn generate_chart_line(out: &mut String, chart: &Chart) {
 
     out.push_str("  [*Category*], ");
     for (index, series) in chart.series.iter().enumerate() {
-        let default_name: String = format!("Series {}", index + 1);
+        let default_name: String = default_series_name(chart, index);
         let name: &str = series.name.as_deref().unwrap_or(&default_name);
         let _ = write!(out, "[*{name}*]");
         if index + 1 < chart.series.len() {
@@ -7771,7 +7785,7 @@ fn generate_chart_table(out: &mut String, chart: &Chart) {
 
     out.push_str("  [*Category*], ");
     for (index, series) in chart.series.iter().enumerate() {
-        let default_name: String = format!("Series {}", index + 1);
+        let default_name: String = default_series_name(chart, index);
         let name: &str = series.name.as_deref().unwrap_or(&default_name);
         let _ = write!(out, "[*{name}*]");
         if index + 1 < chart.series.len() {
