@@ -688,3 +688,51 @@ fn a_text_box_rectangle_is_not_a_line_shape() {
     let xml = drawing_with_fill(r#"<a:srgbClr val="FF0000"/>"#);
     assert!(parse_drawing_line_shapes(&xml, &accent_theme()).is_empty());
 }
+
+/// A rectangle as Excel inserts it with the default shape style: no fill or
+/// line of its own in `a:spPr`, an empty paragraph, and its look in
+/// `xdr:style`.
+fn default_style_rectangle(shape_properties: &str) -> String {
+    format!(
+        r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><xdr:twoCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>6</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="2" name="Rectangle 1"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1504950" cy="1924050"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>{shape_properties}</xdr:spPr><xdr:style><a:lnRef idx="2"><a:schemeClr val="accent1"><a:shade val="50000"/></a:schemeClr></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></xdr:style><xdr:txBody><a:bodyPr vertOverflow="clip" horzOverflow="clip" rtlCol="0" anchor="t"/><a:lstStyle/><a:p><a:pPr algn="l"/><a:endParaRPr lang="en-US" sz="1100"/></a:p></xdr:txBody></xdr:sp><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>"#
+    )
+}
+
+#[test]
+fn a_shape_without_its_own_fill_takes_the_style_fill_and_line() {
+    // Excel draws the default-style rectangle filled in accent 1 with a
+    // darker accent-1 outline; with neither read, nothing was printed.
+    let xml = default_style_rectangle("");
+    let theme_lines = [
+        crate::parser::pptx::ThemeLineStyle {
+            width_emu: 9_525,
+            join: None,
+            cap: None,
+        },
+        crate::parser::pptx::ThemeLineStyle {
+            width_emu: 25_400,
+            join: None,
+            cap: None,
+        },
+    ];
+    let boxes = parse_drawing_text_boxes_with_theme_lines(
+        &xml,
+        &accent_theme(),
+        &ThemeFontScheme::default(),
+        &theme_lines,
+    );
+    assert_eq!(boxes.len(), 1);
+    assert_eq!(boxes[0].fill, Some(Color::new(68, 114, 196)));
+    let border = boxes[0].border.as_ref().expect("the style line draws");
+    assert!((border.width - 2.0).abs() < 1e-9, "{}", border.width);
+    assert_ne!(border.color, Color::new(68, 114, 196), "shaded darker");
+}
+
+#[test]
+fn a_shape_stating_no_fill_keeps_the_style_fill_out() {
+    let xml = default_style_rectangle(r#"<a:noFill/><a:ln><a:noFill/></a:ln>"#);
+    let boxes = parse_drawing_text_boxes(&xml, &accent_theme(), &ThemeFontScheme::default());
+    assert_eq!(boxes.len(), 1);
+    assert_eq!(boxes[0].fill, None);
+    assert!(boxes[0].border.is_none());
+}

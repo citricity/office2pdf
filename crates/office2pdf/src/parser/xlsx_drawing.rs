@@ -1311,6 +1311,15 @@ fn parse_drawing_text_boxes_with_theme_lines(
     let mut border_cap: Option<LineCap> = None;
     let mut border_join: Option<LineJoin> = None;
     let mut line_reference_index: Option<usize> = None;
+    // The shape's own `a:spPr` fill and `a:ln` fill, when it states one
+    // (`a:noFill` included): only without them does `xdr:style` stand in.
+    let mut states_shape_fill = false;
+    let mut line_states_no_fill = false;
+    let mut line_states_width = false;
+    let mut in_fill_reference = false;
+    let mut in_line_reference = false;
+    let mut style_fill: Option<crate::ir::Color> = None;
+    let mut style_line_color: Option<crate::ir::Color> = None;
     let mut vertical_center = false;
     loop {
         match reader.read_event() {
@@ -1330,6 +1339,13 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         border_cap = None;
                         border_join = None;
                         line_reference_index = None;
+                        states_shape_fill = false;
+                        line_states_no_fill = false;
+                        line_states_width = false;
+                        in_fill_reference = false;
+                        in_line_reference = false;
+                        style_fill = None;
+                        style_line_color = None;
                         vertical_center = false;
                     }
                     b"from" if in_anchor => corner_target = Some(true),
@@ -1343,7 +1359,18 @@ fn parse_drawing_text_boxes_with_theme_lines(
                     b"rowOff" if corner_target.is_some() => current_field = Some("rowOff"),
                     b"sp" if in_anchor => in_sp = true,
                     b"txBody" if in_sp => in_tx_body = true,
-                    b"solidFill" if in_sp && !in_tx_body && !in_line => in_sp_fill = true,
+                    b"solidFill" if in_sp && !in_tx_body && !in_line => {
+                        in_sp_fill = true;
+                        states_shape_fill = true;
+                    }
+                    b"gradFill" | b"pattFill" | b"blipFill" if in_sp && !in_tx_body && !in_line => {
+                        states_shape_fill = true;
+                    }
+                    b"fillRef" if in_sp && !in_tx_body => {
+                        in_fill_reference = xml_util::get_attr_str(e, b"idx")
+                            .and_then(|value| value.parse::<usize>().ok())
+                            .is_some_and(|index| index > 0);
+                    }
                     b"ln" if in_sp && !in_tx_body => {
                         in_line = true;
                         border_cap = drawingml::line_cap(e).or(border_cap);
@@ -1353,6 +1380,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                                 && let Ok(w) = v.parse::<f64>()
                             {
                                 border_width = w / 12_700.0;
+                                line_states_width = true;
                             }
                         }
                     }
@@ -1360,6 +1388,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         line_reference_index = xml_util::get_attr_str(e, b"idx")
                             .and_then(|value| value.parse::<usize>().ok())
                             .filter(|index| *index > 0);
+                        in_line_reference = line_reference_index.is_some();
                     }
                     b"round" | b"bevel" | b"miter" if in_line => {
                         border_join = crate::parser::pptx::drawingml_line_join(local.as_ref())
@@ -1399,6 +1428,10 @@ fn parse_drawing_text_boxes_with_theme_lines(
                             if border_color.is_none() {
                                 border_color = color;
                             }
+                        } else if in_fill_reference {
+                            style_fill = style_fill.or(color);
+                        } else if in_line_reference {
+                            style_line_color = style_line_color.or(color);
                         } else if in_sp_fill && fill.is_none() {
                             fill = color;
                         }
@@ -1409,6 +1442,10 @@ fn parse_drawing_text_boxes_with_theme_lines(
             Ok(quick_xml::events::Event::Empty(ref e)) => {
                 let local = e.local_name();
                 match local.as_ref() {
+                    b"noFill" if in_sp && !in_tx_body && in_line => line_states_no_fill = true,
+                    b"noFill" if in_sp && !in_tx_body && !in_fill_reference => {
+                        states_shape_fill = true;
+                    }
                     b"bodyPr" if in_tx_body || in_sp => {
                         for attr in e.attributes().flatten() {
                             if attr.key.local_name().as_ref() == b"anchor"
@@ -1433,6 +1470,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                             && let Ok(emu) = width.parse::<f64>()
                         {
                             border_width = emu / 12_700.0;
+                            line_states_width = true;
                         }
                     }
                     b"lnRef" if in_sp && !in_tx_body => {
@@ -1470,6 +1508,10 @@ fn parse_drawing_text_boxes_with_theme_lines(
                             if border_color.is_none() {
                                 border_color = color;
                             }
+                        } else if in_fill_reference {
+                            style_fill = style_fill.or(color);
+                        } else if in_line_reference {
+                            style_line_color = style_line_color.or(color);
                         } else if in_sp_fill && fill.is_none() {
                             fill = color;
                         }
@@ -1539,6 +1581,25 @@ fn parse_drawing_text_boxes_with_theme_lines(
                 match local.as_ref() {
                     b"twoCellAnchor" | b"oneCellAnchor" | b"absoluteAnchor" => {
                         if in_sp && !paragraphs.is_empty() {
+                            // A shape that states no fill or line of its own
+                            // takes them from its `xdr:style` references, as
+                            // Excel draws a shape inserted with the default
+                            // style: `a:fillRef`'s colour, and `a:lnRef`'s at
+                            // the theme line's width.
+                            if !states_shape_fill {
+                                fill = fill.or(style_fill);
+                            }
+                            if border_color.is_none() && !line_states_no_fill {
+                                border_color = style_line_color;
+                                if !line_states_width
+                                    && let Some(style) = line_reference_index
+                                        .and_then(|index| index.checked_sub(1))
+                                        .and_then(|index| theme_line_styles.get(index))
+                                    && style.width_emu > 0
+                                {
+                                    border_width = style.width_emu as f64 / 12_700.0;
+                                }
+                            }
                             result.push(RawTextBoxAnchor {
                                 geometry: ImageAnchorGeometry {
                                     from_row: from.row,
@@ -1583,6 +1644,8 @@ fn parse_drawing_text_boxes_with_theme_lines(
                     b"txBody" => in_tx_body = false,
                     b"solidFill" => in_sp_fill = false,
                     b"ln" => in_line = false,
+                    b"fillRef" => in_fill_reference = false,
+                    b"lnRef" => in_line_reference = false,
                     b"p" => {
                         if let Some(para) = current_para.take() {
                             paragraphs.push(para);
