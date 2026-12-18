@@ -845,7 +845,7 @@ fn anchored_image(
         x_offset_pt,
         y_offset_pt,
         image,
-        clip_width_pt: None,
+        clip_window: None,
     }
 }
 
@@ -965,6 +965,7 @@ fn anchored_text_box(
         fill: anchor.fill,
         border: anchor.border,
         vertical_center: anchor.vertical_center,
+        clip_window: None,
     }
 }
 
@@ -1040,6 +1041,7 @@ fn anchored_line_shape(
             shadow: None,
             top_bevel: None,
         },
+        clip_window: None,
     }
 }
 

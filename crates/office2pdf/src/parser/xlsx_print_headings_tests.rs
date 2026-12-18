@@ -363,7 +363,7 @@ fn test_drawings_shift_with_the_inset_grid() {
         anchor_row: 1,
         x_offset_pt: 10.0,
         y_offset_pt: 5.0,
-        clip_width_pt: None,
+        clip_window: None,
         image: crate::ir::ImageData {
             rotation_deg: None,
             flip_h: false,
@@ -393,6 +393,7 @@ fn test_drawings_shift_with_the_inset_grid() {
         fill: None,
         border: None,
         vertical_center: false,
+        clip_window: None,
     });
     page.charts.push(crate::ir::SheetChart {
         anchor_row: 2,

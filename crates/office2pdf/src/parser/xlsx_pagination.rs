@@ -165,7 +165,7 @@ pub(super) fn split_sheet_page_by_width(
             chart.placement.is_some_and(|placement| {
                 placement.x_offset_pt + placement.width * placement.print_scale > clip_edge_pt
             })
-        });
+        }) || drawings_reach_past(&page, clip_edge_pt);
         let grid_printed: bool = page.table.prints_gridlines || page.table.prints_headings;
         if !cells_inked && !charts_inked && !grid_printed {
             clipped_page_columns = 0;
@@ -210,23 +210,9 @@ pub(super) fn split_sheet_page_by_width(
             header: page.header.clone(),
             footer: page.footer.clone(),
             charts: charts_on_page_column(&page.charts, window_left_pt, window, index == 0),
-            // Images, text boxes and shapes anchor to rows of the first
-            // column group only.
-            images: if index == 0 {
-                page.images.clone()
-            } else {
-                Vec::new()
-            },
-            text_boxes: if index == 0 {
-                page.text_boxes.clone()
-            } else {
-                Vec::new()
-            },
-            shapes: if index == 0 {
-                page.shapes.clone()
-            } else {
-                Vec::new()
-            },
+            images: drawings_on_page_column(&page.images, window_left_pt, window),
+            text_boxes: drawings_on_page_column(&page.text_boxes, window_left_pt, window),
+            shapes: drawings_on_page_column(&page.shapes, window_left_pt, window),
             paper_map: page.paper_map,
         });
     }
@@ -282,6 +268,97 @@ fn charts_on_page_column(
             Some(paged)
         })
         .collect()
+}
+
+/// A picture, text box or shape that width pagination places on the
+/// page-columns it reaches.
+trait PagedDrawing: Clone {
+    /// The drawing's left edge and width, in sheet points.
+    fn horizontal_extent(&self) -> (f64, f64);
+    /// Move the drawing to `x_offset_pt` on its page-column, clipped to
+    /// `window` when it crosses the window's edge.
+    fn place_on_page_column(&mut self, x_offset_pt: f64, window: Option<SheetClipWindow>);
+}
+
+impl PagedDrawing for crate::ir::SheetImage {
+    fn horizontal_extent(&self) -> (f64, f64) {
+        (self.x_offset_pt, self.image.width.unwrap_or(0.0))
+    }
+    fn place_on_page_column(&mut self, x_offset_pt: f64, window: Option<SheetClipWindow>) {
+        self.x_offset_pt = x_offset_pt;
+        self.clip_window = window;
+    }
+}
+
+impl PagedDrawing for crate::ir::SheetTextBox {
+    fn horizontal_extent(&self) -> (f64, f64) {
+        (self.x_offset_pt, self.width)
+    }
+    fn place_on_page_column(&mut self, x_offset_pt: f64, window: Option<SheetClipWindow>) {
+        self.x_offset_pt = x_offset_pt;
+        self.clip_window = window;
+    }
+}
+
+impl PagedDrawing for crate::ir::SheetShape {
+    fn horizontal_extent(&self) -> (f64, f64) {
+        (self.x_offset_pt, self.width)
+    }
+    fn place_on_page_column(&mut self, x_offset_pt: f64, window: Option<SheetClipWindow>) {
+        self.x_offset_pt = x_offset_pt;
+        self.clip_window = window;
+    }
+}
+
+/// The pictures, text boxes or shapes one page-column prints: every one that
+/// reaches into its window, moved onto the page, and clipped to the window
+/// when it crosses an edge of it.
+///
+/// Excel prints these drawings on the page-columns they reach, as it does
+/// charts ([`charts_on_page_column`]). Keeping them all on the first
+/// page-column painted a picture past that page's right margin and never
+/// printed one lying wholly in a later page-column. A vertical line (zero
+/// width) belongs to the window its x falls in. `window_left_pt` and
+/// `window` are as for [`charts_on_page_column`].
+fn drawings_on_page_column<T: PagedDrawing>(
+    drawings: &[T],
+    window_left_pt: f64,
+    window: SheetClipWindow,
+) -> Vec<T> {
+    let window_right_pt: f64 = window_left_pt + window.width_pt;
+    drawings
+        .iter()
+        .filter_map(|drawing| {
+            let (x_pt, width_pt) = drawing.horizontal_extent();
+            let reaches_window: bool = if width_pt > 0.0 {
+                x_pt + width_pt > window_left_pt && x_pt < window_right_pt
+            } else {
+                x_pt >= window_left_pt && x_pt < window_right_pt
+            };
+            if !reaches_window {
+                return None;
+            }
+            let crosses_edge: bool = x_pt < window_left_pt || x_pt + width_pt > window_right_pt;
+            let mut paged: T = drawing.clone();
+            paged.place_on_page_column(
+                window.left_pt + (x_pt - window_left_pt),
+                crosses_edge.then_some(window),
+            );
+            Some(paged)
+        })
+        .collect()
+}
+
+/// Whether a picture, text box or shape paints past `edge_pt` (sheet
+/// points).
+fn drawings_reach_past(page: &SheetPage, edge_pt: f64) -> bool {
+    let reaches = |(x_pt, width_pt): (f64, f64)| x_pt + width_pt > edge_pt;
+    page.images
+        .iter()
+        .map(PagedDrawing::horizontal_extent)
+        .chain(page.text_boxes.iter().map(PagedDrawing::horizontal_extent))
+        .chain(page.shapes.iter().map(PagedDrawing::horizontal_extent))
+        .any(reaches)
 }
 
 /// Shrink a worksheet shape whole: its anchor offset and extent, the line
@@ -356,7 +433,8 @@ fn cell_carries_ink(cell: &TableCell) -> bool {
 /// and no probe has measured whether Excel still ends a page-column's tail
 /// early then, so such a sheet keeps the rest of its rows here. A last
 /// page-column that carries a chart continuation and no inked cell keeps its
-/// rows too: the chart is ink and the tile prints.
+/// rows too: the chart is ink and the tile prints, and so does one carrying
+/// a picture, text box or shape.
 fn end_sequence_at_last_inked_row(pages: &mut Vec<SheetPage>, last_inked_row_count: usize) {
     if pages.len() <= 1 {
         return;
@@ -368,9 +446,13 @@ fn end_sequence_at_last_inked_row(pages: &mut Vec<SheetPage>, last_inked_row_cou
         return;
     }
     if last_inked_row_count == 0 {
-        // A chart continued onto this page-column paints there even though
-        // no cell does, so the tile still prints (issue #1598).
-        if last.charts.is_empty() {
+        // A drawing continued onto this page-column paints there even
+        // though no cell does, so the tile still prints (issue #1598).
+        if last.charts.is_empty()
+            && last.images.is_empty()
+            && last.text_boxes.is_empty()
+            && last.shapes.is_empty()
+        {
             pages.pop();
         }
         return;
@@ -907,13 +989,11 @@ struct ColumnGroupSlice {
 /// [`split_sheet_page_by_width`] has no column widths to split on; the
 /// drawings' extents drive the paging instead.
 ///
-/// Every image on a split page carries [`crate::ir::SheetImage::clip_width_pt`]
-/// so the renderer clips it to its page-column window; a continued copy also
-/// carries a negative `x_offset_pt`. Charts follow the same windows through
-/// [`charts_on_page_column`], so their extents drive the paging too; text
-/// boxes and shapes stay on the first page-column, like the column splitter
-/// keeps them on its first group, so they neither add page-columns nor count
-/// toward the cap.
+/// Every drawing follows the page-column windows it reaches: pictures, text
+/// boxes and shapes through [`drawings_on_page_column`], charts through
+/// [`charts_on_page_column`]. A drawing crossing a window edge is clipped
+/// there, and a continued copy carries a negative `x_offset_pt`. All their
+/// extents drive the paging.
 ///
 /// `max_page_columns` caps the page-columns as for
 /// [`split_sheet_page_by_width`]; past it, the drawings' parts are not printed.
@@ -933,7 +1013,10 @@ pub(super) fn split_drawing_only_page(
     let image_extents = page
         .images
         .iter()
-        .map(|image| image.x_offset_pt + image.image.width.unwrap_or(0.0));
+        .map(PagedDrawing::horizontal_extent)
+        .chain(page.text_boxes.iter().map(PagedDrawing::horizontal_extent))
+        .chain(page.shapes.iter().map(PagedDrawing::horizontal_extent))
+        .map(|(x_pt, width_pt)| x_pt + width_pt);
     let chart_extents = page.charts.iter().filter_map(|chart| {
         chart
             .placement
@@ -949,35 +1032,15 @@ pub(super) fn split_drawing_only_page(
     let pages: Vec<SheetPage> = (0..group_count)
         .map(|group| {
             let window_left: f64 = group as f64 * printable_width;
+            let window = SheetClipWindow {
+                left_pt: 0.0,
+                width_pt: printable_width,
+            };
             let mut paged: SheetPage = page.clone();
-            paged.images = page
-                .images
-                .iter()
-                .filter(|image| {
-                    let width: f64 = image.image.width.unwrap_or(0.0);
-                    image.x_offset_pt + width > window_left
-                        && image.x_offset_pt < window_left + printable_width
-                })
-                .map(|image| {
-                    let mut paged_image = image.clone();
-                    paged_image.x_offset_pt -= window_left;
-                    paged_image.clip_width_pt = Some(printable_width);
-                    paged_image
-                })
-                .collect();
-            paged.charts = charts_on_page_column(
-                &page.charts,
-                window_left,
-                SheetClipWindow {
-                    left_pt: 0.0,
-                    width_pt: printable_width,
-                },
-                group == 0,
-            );
-            if group > 0 {
-                paged.text_boxes = Vec::new();
-                paged.shapes = Vec::new();
-            }
+            paged.images = drawings_on_page_column(&page.images, window_left, window);
+            paged.text_boxes = drawings_on_page_column(&page.text_boxes, window_left, window);
+            paged.shapes = drawings_on_page_column(&page.shapes, window_left, window);
+            paged.charts = charts_on_page_column(&page.charts, window_left, window, group == 0);
             paged
         })
         .collect();

@@ -7829,6 +7829,7 @@ fn test_centered_sheet_moves_its_drawings_with_the_grid() {
         fill: None,
         border: None,
         vertical_center: false,
+        clip_window: None,
     });
     let source = generate_typst(&make_doc(vec![Page::Sheet(sheet)]))
         .unwrap()
@@ -7888,6 +7889,7 @@ fn test_sheet_line_shape_paints_as_a_stroked_line_in_the_drawing_layer() {
             shadow: None,
             top_bevel: None,
         },
+        clip_window: None,
     });
     let source = generate_typst(&make_doc(vec![Page::Sheet(sheet)]))
         .unwrap()
@@ -7959,7 +7961,7 @@ fn sheet_with_a_picture_over_a_filled_panel() -> Page {
             anchor_row: 1,
             x_offset_pt: 20.0,
             y_offset_pt: 10.0,
-            clip_width_pt: None,
+            clip_window: None,
             image: ImageData {
                 data: PIXEL_PNG.to_vec(),
                 format: ImageFormat::Png,

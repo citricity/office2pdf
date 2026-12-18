@@ -2265,6 +2265,7 @@ fn sheet_drawing_layer(
             },
             left_pt,
             top_pt + placement.y_offset_pt,
+            page.size.height,
             ctx,
         );
     }
@@ -2274,6 +2275,7 @@ fn sheet_drawing_layer(
             &SheetAnchor::Image(sheet_image),
             left_pt,
             top_pt + sheet_image.y_offset_pt,
+            page.size.height,
             ctx,
         );
     }
@@ -2283,6 +2285,7 @@ fn sheet_drawing_layer(
             &SheetAnchor::TextBox(text_box),
             left_pt,
             top_pt + text_box.y_offset_pt,
+            page.size.height,
             ctx,
         );
     }
@@ -2292,6 +2295,7 @@ fn sheet_drawing_layer(
             &SheetAnchor::Shape(sheet_shape),
             left_pt,
             top_pt + sheet_shape.y_offset_pt,
+            page.size.height,
             ctx,
         );
     }
@@ -2303,19 +2307,54 @@ fn sheet_drawing_layer(
     Some(SheetDrawingLayer { foreground, marker })
 }
 
+/// How far a page-column clip box reaches above a picture, text box or
+/// shape, so the half of an outline stroked outside its top edge still
+/// paints.
+const SHEET_DRAWING_CLIP_BLEED_PT: f64 = 12.0;
+
 /// Place one drawing at `dy` from the page top, inside the drawing layer's
 /// markup block. `left_pt` is what the drawing's own horizontal offset is
 /// measured from.
+///
+/// A picture, text box or shape that carries a page-column window from width
+/// pagination is clipped to that window, as Excel clips a drawing at the
+/// printed edge of each tile it crosses; a continued copy starts left of the
+/// window. The clip box needs explicit sides because an inner `place`
+/// occupies nothing, and it reaches the page bottom so it bounds the drawing
+/// horizontally only. A chart clips itself (issue #1598).
 fn write_placed_sheet_drawing(
     out: &mut String,
     anchor: &SheetAnchor,
     left_pt: f64,
     dy_pt: f64,
+    page_height_pt: f64,
     ctx: &mut GenCtx,
 ) {
-    let _ = write!(out, "#place(top + left, dy: {}pt)[", format_f64(dy_pt));
-    write_placed_sheet_anchor(out, anchor, left_pt, dy_pt, ctx);
-    out.push(']');
+    let clip_window: Option<crate::ir::SheetClipWindow> = match anchor {
+        SheetAnchor::Chart { .. } => None,
+        SheetAnchor::Image(sheet_image) => sheet_image.clip_window,
+        SheetAnchor::TextBox(text_box) => text_box.clip_window,
+        SheetAnchor::Shape(sheet_shape) => sheet_shape.clip_window,
+    };
+    let Some(window) = clip_window else {
+        let _ = write!(out, "#place(top + left, dy: {}pt)[", format_f64(dy_pt));
+        write_placed_sheet_anchor(out, anchor, left_pt, dy_pt, ctx);
+        out.push(']');
+        return;
+    };
+    let _ = write!(
+        out,
+        "#place(top + left, dx: {}pt, dy: {}pt)[#box(width: {}pt, height: {}pt, clip: true)[#place(top + left, dy: {}pt)[",
+        format_f64(left_pt + window.left_pt),
+        format_f64(dy_pt - SHEET_DRAWING_CLIP_BLEED_PT),
+        format_f64(window.width_pt),
+        format_f64(page_height_pt + SHEET_DRAWING_CLIP_BLEED_PT),
+        format_f64(SHEET_DRAWING_CLIP_BLEED_PT),
+    );
+    // Inside the box, the drawing's offset is measured from the window's
+    // left edge.
+    write_placed_sheet_anchor(out, anchor, -window.left_pt, dy_pt, ctx);
+    out.push_str("]]]");
 }
 
 /// Place one drawing at its horizontal offset, inside the vertical `#place`
@@ -2449,35 +2488,13 @@ fn write_placed_sheet_anchor(
             out.push(']');
         }
         SheetAnchor::Image(sheet_image) => {
-            // A page-column window from drawing-width pagination: the image
-            // clips at the printable edge and a continued copy starts at a
-            // negative offset, as Excel prints it (issue #713). The clip box
-            // needs the image's own size — an inner `place` occupies nothing,
-            // so an auto-sized box would collapse and clip everything away.
-            let clip = sheet_image
-                .clip_width_pt
-                .zip(sheet_image.image.height)
-                .filter(|_| sheet_image.image.width.is_some());
-            if let Some((clip_width, image_height)) = clip {
-                let _ = write!(
-                    out,
-                    "#place(top + left, dx: {}pt)[#box(width: {}pt, height: {}pt, clip: true)[#place(top + left, dx: {}pt)[",
-                    format_f64(left_pt),
-                    format_f64(clip_width),
-                    format_f64(image_height),
-                    format_f64(sheet_image.x_offset_pt),
-                );
-                generate_image(out, &sheet_image.image, ctx);
-                out.push_str("]]]");
-            } else {
-                let _ = write!(
-                    out,
-                    "#place(top + left, dx: {}pt)[",
-                    format_f64(left_pt + sheet_image.x_offset_pt),
-                );
-                generate_image(out, &sheet_image.image, ctx);
-                out.push(']');
-            }
+            let _ = write!(
+                out,
+                "#place(top + left, dx: {}pt)[",
+                format_f64(left_pt + sheet_image.x_offset_pt),
+            );
+            generate_image(out, &sheet_image.image, ctx);
+            out.push(']');
         }
     }
 }

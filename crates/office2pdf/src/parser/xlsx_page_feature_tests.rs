@@ -2166,13 +2166,19 @@ fn test_a_picture_right_of_a_collapsed_run_moves_with_its_columns() {
         xml.replace("<xdr:col>2</xdr:col>", "<xdr:col>60</xdr:col>")
             .replace("<xdr:col>5</xdr:col>", "<xdr:col>63</xdr:col>")
     });
+    // The picture's sheet x: its offset on the page-column that prints its
+    // left edge, plus the width of the page-columns before that one.
     let picture_x = |options: &ConvertOptions| -> f64 {
         let (doc, _) = XlsxParser.parse(&data, options).unwrap();
-        let page = get_sheet_page(&doc, 0);
-        page.images
-            .first()
-            .expect("the picture is placed")
-            .x_offset_pt
+        let mut window_left_pt: f64 = 0.0;
+        for index in 0..doc.pages.len() {
+            let page = get_sheet_page(&doc, index);
+            if let Some(image) = page.images.iter().find(|image| image.x_offset_pt >= 0.0) {
+                return window_left_pt + image.x_offset_pt;
+            }
+            window_left_pt += page.table.column_widths.iter().sum::<f64>();
+        }
+        panic!("the picture is placed");
     };
     let collapsed_width: f64 = {
         let (doc, _) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();

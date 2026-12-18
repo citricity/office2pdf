@@ -303,6 +303,9 @@ pub struct SheetShape {
     /// The geometry and paint, with line coordinates in points relative to
     /// the anchor's top-left corner.
     pub shape: super::elements::Shape,
+    /// The page-column window the shape is clipped to, as for
+    /// [`SheetImage::clip_window`]. `None` draws it unclipped.
+    pub clip_window: Option<SheetClipWindow>,
 }
 
 /// A chart drawn on a worksheet.
@@ -394,6 +397,9 @@ pub struct SheetTextBox {
     pub border: Option<super::elements::BorderSide>,
     /// bodyPr anchor="ctr": center text vertically inside the box.
     pub vertical_center: bool,
+    /// The page-column window the box is clipped to, as for
+    /// [`SheetImage::clip_window`]. `None` draws it unclipped.
+    pub clip_window: Option<SheetClipWindow>,
 }
 
 /// A worksheet drawing image anchored to a sheet row.
@@ -409,14 +415,12 @@ pub struct SheetImage {
     /// coordinates rather than placing them between rows (issue #474).
     pub y_offset_pt: f64,
     pub image: super::elements::ImageData,
-    /// Width of the page-column window this image is clipped to, from the
-    /// page's content left edge. Set by drawing-width pagination: Excel clips
-    /// a drawing at the printable edge and continues it on the next
-    /// page-column, so a paged copy may also carry a negative `x_offset_pt`
-    /// (issue #713). `None` draws the image unclipped — and so does `Some`
-    /// when the image lacks a known width or height, since the renderer's
-    /// clip box needs the image's own size.
-    pub clip_width_pt: Option<f64>,
+    /// The page-column window this image is clipped to. Set by width
+    /// pagination: Excel clips a drawing at the printed edge of the tile it
+    /// crosses and continues it on the next page-column, so a paged copy may
+    /// also start left of its window (issue #713). `None` draws the image
+    /// unclipped.
+    pub clip_window: Option<SheetClipWindow>,
 }
 
 #[cfg(test)]

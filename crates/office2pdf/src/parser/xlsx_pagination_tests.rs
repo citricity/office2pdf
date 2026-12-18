@@ -933,6 +933,7 @@ fn test_fit_to_width_scales_an_anchored_line_shape_with_the_grid() {
             shadow: None,
             top_bevel: None,
         },
+        clip_window: None,
     }];
 
     let pages = split_sheet_page_by_width(
@@ -1573,7 +1574,7 @@ fn sheet_image(x: f64, width: f64) -> crate::ir::SheetImage {
             flip_h: false,
             flip_v: false,
         },
-        clip_width_pt: None,
+        clip_window: None,
     }
 }
 
@@ -1593,13 +1594,25 @@ fn a_drawing_past_the_printable_edge_adds_a_page_column() {
     assert_eq!(pages[0].images.len(), 2);
     assert_eq!(pages[0].images[0].x_offset_pt, 10.0);
     assert_eq!(pages[0].images[1].x_offset_pt, 350.0);
-    assert_eq!(pages[0].images[1].clip_width_pt, Some(400.0));
+    assert_eq!(
+        pages[0].images[1].clip_window,
+        Some(crate::ir::SheetClipWindow {
+            left_pt: 0.0,
+            width_pt: 400.0
+        })
+    );
 
     // The crossing image continues on the second page-column, shifted left
     // by one printable width and clipped to the same window.
     assert_eq!(pages[1].images.len(), 1);
     assert_eq!(pages[1].images[0].x_offset_pt, -50.0);
-    assert_eq!(pages[1].images[0].clip_width_pt, Some(400.0));
+    assert_eq!(
+        pages[1].images[0].clip_window,
+        Some(crate::ir::SheetClipWindow {
+            left_pt: 0.0,
+            width_pt: 400.0
+        })
+    );
 }
 
 #[test]
@@ -1639,7 +1652,7 @@ fn drawings_inside_the_printable_width_keep_one_page() {
     let pages = split_drawing_only_page(page, Some(crate::config::DEFAULT_MAX_PAGE_COLUMNS)).pages;
     assert_eq!(pages.len(), 1);
     assert_eq!(
-        pages[0].images[0].clip_width_pt, None,
+        pages[0].images[0].clip_window, None,
         "an unsplit page draws its images exactly as before"
     );
 }

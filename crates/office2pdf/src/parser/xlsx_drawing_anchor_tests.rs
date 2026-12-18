@@ -414,3 +414,64 @@ fn drawing_only_sheet_continues_a_drawing_across_a_page_row() {
     assert!(pages.iter().all(|page| page.images.len() == 1));
     assert!(pages[1].images[0].y_offset_pt < 0.0, "continued from above");
 }
+
+// ----- Drawings past the first page-column -----
+
+/// Numbers in A1:J20, wide enough to print over two page-columns.
+fn two_page_column_sheet(sheet: &mut umya_spreadsheet::Worksheet) {
+    for row in 1..=20u32 {
+        for col in 1..=10u32 {
+            sheet
+                .get_cell_mut((col, row))
+                .set_value_number(f64::from(row * 10 + col));
+        }
+    }
+}
+
+/// A picture wholly in the second page-column prints there, and a text box
+/// crossing the page-column edge prints on both, clipped to each window, as
+/// Excel prints them. Every picture, text box and shape stayed on the first
+/// page-column, painted past its right edge.
+#[test]
+fn drawings_print_on_the_page_columns_they_reach() {
+    let anchors: String = format!(
+        "{}<xdr:twoCellAnchor>{}{}{}<xdr:clientData/></xdr:twoCellAnchor>",
+        two_cell_picture((11, 4), (16, 21)),
+        from_cell(5, 24),
+        to_cell(12, 30),
+        text_box("Crossing"),
+    );
+    let doc = parse(&with_drawing(&workbook(two_page_column_sheet), &anchors));
+    let pages = sheet_pages(&doc);
+    assert_eq!(pages.len(), 2);
+    let first_width: f64 = pages[0].table.column_widths.iter().sum();
+
+    assert!(pages[0].images.is_empty(), "the picture is not on page 1");
+    assert_eq!(pages[1].images.len(), 1, "the picture prints on page 2");
+    let image = &pages[1].images[0];
+    assert!(image.x_offset_pt >= 0.0);
+    assert!(image.clip_window.is_none(), "it fits its page-column");
+
+    let on_first = &pages[0].text_boxes[0];
+    let continued = &pages[1].text_boxes[0];
+    assert!(on_first.x_offset_pt + on_first.width > first_width);
+    assert!(on_first.clip_window.is_some());
+    assert!(
+        close(continued.x_offset_pt, on_first.x_offset_pt - first_width),
+        "continued shifted left by the first page-column's width"
+    );
+    assert!(continued.clip_window.is_some());
+}
+
+/// A page-column holding only a picture still prints.
+#[test]
+fn a_last_page_column_holding_only_a_picture_prints() {
+    let data = with_drawing(
+        &workbook(three_row_sheet),
+        &two_cell_picture((12, 2), (15, 12)),
+    );
+    let pages_doc = parse(&data);
+    let pages = sheet_pages(&pages_doc);
+    assert!(pages.len() > 1);
+    assert!(!pages.last().unwrap().images.is_empty());
+}
