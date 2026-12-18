@@ -91,7 +91,9 @@ pub(super) fn extract_charts_with_anchors(
         for drawing_target in &drawing_targets {
             // Resolve the drawing relative to the sheet's own directory
             let drawing_path = resolve_relative_xl_path(&sheet_dir, drawing_target);
-            let drawing_xml = read_zip_entry_string(&mut archive, &drawing_path);
+            // A chart set not to print is left out; the chartEx Choice stays.
+            let drawing_xml =
+                drop_unprinted_anchors(read_zip_entry_string(&mut archive, &drawing_path));
             if drawing_xml.is_empty() {
                 continue;
             }
@@ -286,8 +288,68 @@ pub(super) fn collect_drawing_reachable_chart_paths(data: &[u8]) -> HashSet<Stri
 /// `mc:Fallback` holds a text box saying the chart isn't available in this
 /// version of Excel. Excel prints the chart, never that text box, so the
 /// Fallback is dropped here; the chart itself is read from the Choice.
+///
+/// Objects the user set not to print are dropped too ([`drop_unprinted_anchors`]).
 fn read_drawing_part(archive: &mut zip::ZipArchive<Cursor<&[u8]>>, path: &str) -> String {
-    drop_chartex_fallbacks(read_zip_entry_string(archive, path))
+    drop_unprinted_anchors(drop_chartex_fallbacks(read_zip_entry_string(archive, path)))
+}
+
+/// Remove each anchor whose `<xdr:clientData fPrintsWithSheet="0"/>` says
+/// its object does not print: Excel's "Print object" box unticked. Excel
+/// shows the object on screen and leaves it out of every printout and PDF
+/// export, whatever it holds (a shape, text box, picture, chart or group).
+pub(super) fn drop_unprinted_anchors(xml: String) -> String {
+    use quick_xml::events::Event;
+    if !xml.contains("fPrintsWithSheet") {
+        return xml;
+    }
+    let is_anchor = |name: &[u8]| {
+        matches!(
+            name,
+            b"twoCellAnchor" | b"oneCellAnchor" | b"absoluteAnchor"
+        )
+    };
+    let mut reader = quick_xml::Reader::from_str(&xml);
+    // The open anchor: where it starts, and whether its client data
+    // declines printing. Anchors don't nest.
+    let mut anchor: Option<(usize, bool)> = None;
+    let mut removed: Vec<(usize, usize)> = Vec::new();
+    loop {
+        let start = reader.buffer_position() as usize;
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) if is_anchor(e.local_name().as_ref()) => {
+                anchor = Some((start, false));
+            }
+            Ok(Event::Start(ref e) | Event::Empty(ref e))
+                if e.local_name().as_ref() == b"clientData" =>
+            {
+                let unprinted: bool = xml_util::get_attr_str(e, b"fPrintsWithSheet")
+                    .is_some_and(|value| value == "0" || value.eq_ignore_ascii_case("false"));
+                if let Some((_, declines)) = anchor.as_mut() {
+                    *declines |= unprinted;
+                }
+            }
+            Ok(Event::End(ref e)) if is_anchor(e.local_name().as_ref()) => {
+                if let Some((anchor_start, true)) = anchor.take() {
+                    removed.push((anchor_start, reader.buffer_position() as usize));
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => return xml,
+            _ => {}
+        }
+    }
+    if removed.is_empty() {
+        return xml;
+    }
+    let mut kept = String::with_capacity(xml.len());
+    let mut from = 0usize;
+    for (start, end) in removed {
+        kept.push_str(&xml[from..start]);
+        from = end;
+    }
+    kept.push_str(&xml[from..]);
+    kept
 }
 
 /// Remove the `mc:Fallback` of each `mc:AlternateContent` whose `mc:Choice`

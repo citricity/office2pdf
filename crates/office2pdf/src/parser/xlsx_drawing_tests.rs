@@ -905,3 +905,41 @@ fn a_hidden_shape_standing_for_a_form_control_still_prints() {
     let boxes = parse_drawing_text_boxes(xml, &accent_theme(), &ThemeFontScheme::default());
     assert_eq!(boxes.len(), 1);
 }
+
+/// Excel leaves an object whose "Print object" box is unticked
+/// (`<xdr:clientData fPrintsWithSheet="0"/>`) out of every printout, while
+/// the objects around it print.
+#[test]
+fn an_object_set_not_to_print_is_left_out() {
+    let printed: String = default_style_rectangle("");
+    let unprinted: String = printed.replace(
+        "<xdr:clientData/>",
+        r#"<xdr:clientData fPrintsWithSheet="0"/>"#,
+    );
+    let anchor = |drawing: &str| -> String {
+        let start: usize = drawing.find("<xdr:twoCellAnchor>").expect("an anchor");
+        let end: usize = drawing.find("</xdr:wsDr>").expect("the drawing's end");
+        drawing[start..end].to_string()
+    };
+    let both: String =
+        printed.replace("</xdr:wsDr>", &format!("{}</xdr:wsDr>", anchor(&unprinted)));
+    let parse = |xml: &str| -> usize {
+        parse_drawing_text_boxes(
+            &drop_unprinted_anchors(xml.to_string()),
+            &accent_theme(),
+            &ThemeFontScheme::default(),
+        )
+        .len()
+    };
+    assert_eq!(parse(&both), 1, "only the printed rectangle is left");
+    assert_eq!(parse(&unprinted), 0);
+    assert_eq!(parse(&printed), 1);
+    // A stated `fPrintsWithSheet="1"` prints, as the default does.
+    assert_eq!(
+        parse(&printed.replace(
+            "<xdr:clientData/>",
+            r#"<xdr:clientData fPrintsWithSheet="1"/>"#
+        )),
+        1
+    );
+}
