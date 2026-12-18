@@ -39,6 +39,16 @@ pub(super) fn workbook_with_chart_over(cells: &[(&str, &str)], chart_xml: &str) 
     build_xlsx_with_drawing(cells, chart_anchor(), &[("rId1", "chart1.xml", chart_xml)])
 }
 
+/// The worksheet's first chart, parsed from a workbook holding `chart_xml`.
+pub(super) fn parsed_chart(chart_xml: &str) -> Chart {
+    let (doc, _warnings) = XlsxParser
+        .parse(&workbook_with_chart(chart_xml), &ConvertOptions::default())
+        .unwrap();
+    let page = get_sheet_page(&doc, 0);
+    assert_eq!(page.charts.len(), 1, "the chart should be parsed");
+    page.charts[0].chart.clone()
+}
+
 /// The Typst source the worksheet holding `chart_xml` renders to.
 pub(super) fn rendered_chart(chart_xml: &str) -> String {
     let (doc, _warnings) = XlsxParser
@@ -288,4 +298,64 @@ fn line_chart_prints_its_axis_titles() {
         );
     let source = rendered_chart(&xml);
     assert!(source.contains("[Region]") && source.contains("[Units]"));
+}
+
+fn xy_chart(family: &str, series_extra: &str) -> String {
+    chart_space(&format!(
+        r#"<c:autoTitleDeleted val="1"/>
+<c:plotArea><c:{family}>
+  <c:ser><c:idx val="0"/><c:order val="0"/>
+    <c:tx><c:strRef><c:f>Sheet1!$B$1</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>Alpha</c:v></c:pt></c:strCache></c:strRef></c:tx>
+    <c:spPr><a:ln w="19050"><a:noFill/></a:ln></c:spPr>
+    <c:xVal><c:numRef><c:f>Sheet1!$A$2:$A$4</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="3"/><c:pt idx="0"><c:v>1.5</c:v></c:pt><c:pt idx="1"><c:v>4</c:v></c:pt><c:pt idx="2"><c:v>8</c:v></c:pt></c:numCache></c:numRef></c:xVal>
+    <c:yVal><c:numRef><c:f>Sheet1!$B$2:$B$4</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="3"/><c:pt idx="0"><c:v>12</c:v></c:pt><c:pt idx="1"><c:v>9</c:v></c:pt><c:pt idx="2"><c:v>21</c:v></c:pt></c:numCache></c:numRef></c:yVal>
+    {series_extra}
+  </c:ser>
+  <c:axId val="1"/><c:axId val="2"/></c:{family}>
+  <c:valAx><c:axId val="1"/><c:axPos val="b"/><c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>Hours</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:crossAx val="2"/></c:valAx>
+  <c:valAx><c:axId val="2"/><c:axPos val="l"/><c:majorGridlines/><c:crossAx val="1"/></c:valAx>
+</c:plotArea>
+<c:legend><c:legendPos val="r"/></c:legend>"#
+    ))
+}
+
+/// A scatter chart is plotted, not tabulated: its X axis counts out the X
+/// values (0 to 9 here) and carries its title, its Y axis the Y values, and
+/// a marker-only series draws no line.
+#[test]
+fn scatter_chart_is_plotted_on_two_value_axes() {
+    let chart = parsed_chart(&xy_chart("scatterChart", ""));
+    assert_eq!(chart.series[0].x_values, vec![1.5, 4.0, 8.0]);
+    assert!(chart.series[0].line_hidden);
+    assert_eq!(chart.category_axis_title.as_deref(), Some("Hours"));
+    let source = rendered_chart(&xy_chart("scatterChart", ""));
+    assert!(
+        !source.contains("Scatter Chart"),
+        "not the framed data table"
+    );
+    for tick in ["[0]", "[3]", "[9]", "[25]"] {
+        assert!(source.contains(tick), "tick {tick}");
+    }
+    assert!(source.contains("[Hours]") && source.contains("[Alpha]"));
+    assert!(
+        !source.contains("curve("),
+        "a marker-only series draws no line"
+    );
+}
+
+/// A bubble chart draws one bubble per point, sized by `c:bubbleSize`.
+#[test]
+fn bubble_chart_draws_its_bubbles() {
+    let sizes = r#"<c:bubbleSize><c:numRef><c:f>Sheet1!$C$2:$C$4</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="3"/><c:pt idx="0"><c:v>3</c:v></c:pt><c:pt idx="1"><c:v>12</c:v></c:pt><c:pt idx="2"><c:v>6</c:v></c:pt></c:numCache></c:numRef></c:bubbleSize>"#;
+    let xml = xy_chart("bubbleChart", sizes);
+    assert_eq!(
+        parsed_chart(&xml).series[0].bubble_sizes,
+        vec![3.0, 12.0, 6.0]
+    );
+    let source = rendered_chart(&xml);
+    assert!(
+        !source.contains("Bubble Chart"),
+        "not the framed data table"
+    );
+    assert_eq!(source.matches("circle(radius").count(), 3);
 }

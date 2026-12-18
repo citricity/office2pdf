@@ -284,7 +284,7 @@ fn test_pptx_plotted_chart_has_no_data_table_fallback_warning() {
 }
 
 #[test]
-fn test_pptx_scatter_chart_retains_data_table_fallback_warning() {
+fn test_pptx_scatter_chart_is_plotted_without_data_table_warning() {
     let frame = make_chart_graphic_frame(914_400, 1_828_800, 5_486_400, 3_086_100, "rId5");
     let slide = make_slide_xml(&[frame]);
     let chart = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
@@ -301,9 +301,10 @@ fn test_pptx_scatter_chart_retains_data_table_fallback_warning() {
         get_chart(&first_fixed_page(&doc).elements[0]).chart_type,
         ChartType::Scatter
     );
+    // An XY plot now draws it, so it is no longer the framed data table.
     let generated = crate::render::typst_gen::generate_typst(&doc).unwrap();
-    assert!(generated.source.contains("Scatter Chart"));
+    assert!(!generated.source.contains("Scatter Chart"));
     assert_eq!(warnings.iter().filter(|warning| matches!(warning,
         ConvertWarning::FallbackUsed { format, to, .. } if format == "PPTX" && to == "data table"
-    )).count(), 1, "{warnings:?}");
+    )).count(), 0, "{warnings:?}");
 }

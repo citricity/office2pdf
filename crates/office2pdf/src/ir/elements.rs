@@ -324,6 +324,9 @@ pub enum ChartHost {
 /// literal (issue #679).
 pub const RADAR_CHART_LABEL: &str = "Radar Chart";
 
+/// The label the parser gives a `<c:bubbleChart>`, which the XY plot draws.
+pub const BUBBLE_CHART_LABEL: &str = "Bubble Chart";
+
 /// A chart extracted from an embedded chart object.
 #[derive(Debug, Clone)]
 pub struct Chart {
@@ -1178,6 +1181,15 @@ pub struct ChartSeries {
     /// Series cap/join geometry after local properties override chart-style
     /// defaults, shared by the plotted line and legend.
     pub line_geometry: ChartStrokeGeometry,
+    /// A scatter or bubble series' X values (`<c:xVal>`), one per point.
+    /// Empty for every other family, and for a scatter series whose X values
+    /// are text, which Excel plots at 1, 2, 3, ...
+    pub x_values: Vec<f64>,
+    /// A bubble series' `<c:bubbleSize>` values, one per point.
+    pub bubble_sizes: Vec<f64>,
+    /// `<c:spPr><a:ln><a:noFill/>`: the series draws no line between its
+    /// points, only markers (Excel's "scatter with only markers").
+    pub line_hidden: bool,
 }
 
 impl ChartSeries {

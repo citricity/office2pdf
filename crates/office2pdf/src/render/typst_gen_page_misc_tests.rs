@@ -2043,6 +2043,9 @@ fn sales_bar_chart() -> crate::ir::Chart {
         title: Some("Sales".to_string()),
         categories: vec!["Q1".to_string(), "Q2".to_string()],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
             name: Some("Revenue".to_string()),
             values: vec![100.0, 200.0],
             fill: None,
@@ -2339,6 +2342,9 @@ fn sheet_page_with_chart_print_scale(print_scale: f64) -> SheetPage {
         title: Some("Sales".to_string()),
         categories: vec!["Q1".to_string(), "Q2".to_string()],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
             name: Some("Revenue".to_string()),
             values: vec![100.0, 200.0],
             fill: None,
@@ -2430,6 +2436,9 @@ fn test_table_page_with_chart_at_end() {
         title: Some("Pie".to_string()),
         categories: vec!["A".to_string()],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
             name: None,
             values: vec![100.0],
             fill: None,

@@ -31,6 +31,15 @@ fn chart_variant(chart: &Chart) -> ChartVariant {
     {
         return ChartVariant::LinePlot;
     }
+    // A scatter or bubble chart is the line plot over an X value axis.
+    if is_xy_chart(chart)
+        && chart
+            .series
+            .iter()
+            .any(|series| series.present_values().next().is_some())
+    {
+        return ChartVariant::LinePlot;
+    }
     // A radar needs a closed ring of spokes, so two categories cannot make one.
     if is_radar(chart)
         && !chart.series.is_empty()
@@ -788,16 +797,25 @@ fn line_legend_key(
     let marker_size: f64 = series_marker_size_pt(series).min(marker_cap);
     let box_height: f64 = SERIES_MARKER_SIZE_PT.min(marker_cap);
     let key_mid: f64 = box_height / 2.0;
+    // A series that draws no line keys with its marker alone.
+    let key_line: String = if series.line_hidden {
+        String::new()
+    } else {
+        format!(
+            "#place(top + left, dx: 0pt, dy: {}pt, line(end: ({}pt, 0pt), stroke: {}))",
+            format_f64(key_mid),
+            format_f64(LEGEND_KEY_LEN_PT),
+            series_stroke(series, color)
+        )
+    };
     format!(
         "#box(width: {}pt, height: {}pt, baseline: {}pt)[\
-         #place(top + left, dx: 0pt, dy: {}pt, line(end: ({}pt, 0pt), stroke: {}))\
+         {}\
          {}]",
         format_f64(LEGEND_KEY_LEN_PT),
         format_f64(box_height),
         format_f64(LEGEND_KEY_BASELINE_PT),
-        format_f64(key_mid),
-        format_f64(LEGEND_KEY_LEN_PT),
-        series_stroke(series, color),
+        key_line,
         series_marker_markup(
             series_index,
             series,
@@ -2486,6 +2504,151 @@ fn data_label_text(
         parts.push(percent_part());
     }
     (!parts.is_empty()).then(|| parts.join(&labels.separator))
+}
+
+/// Whether the chart is a bubble chart, which the XY plot draws.
+fn is_bubble_chart(chart: &Chart) -> bool {
+    matches!(&chart.chart_type, ChartType::Other(label) if label == crate::ir::BUBBLE_CHART_LABEL)
+}
+
+/// Whether the chart plots X against Y: a scatter or bubble chart.
+fn is_xy_chart(chart: &Chart) -> bool {
+    matches!(chart.chart_type, ChartType::Scatter) || is_bubble_chart(chart)
+}
+
+/// A scatter or bubble point's X value: its `<c:xVal>` number, else its
+/// 1-based position, which is where Excel plots a series with text (or no)
+/// X values.
+fn xy_x_value(series: &crate::ir::ChartSeries, index: usize) -> f64 {
+    series
+        .x_values
+        .get(index)
+        .copied()
+        .filter(|x| x.is_finite())
+        .unwrap_or((index + 1) as f64)
+}
+
+/// The automatic X axis of a scatter or bubble chart, counted out of every
+/// plotted point's X value the way the value axis counts out the Y values;
+/// `None` for every other chart.
+fn xy_x_scale(chart: &Chart) -> Option<ValueScale> {
+    if !is_xy_chart(chart) {
+        return None;
+    }
+    let xs: Vec<f64> = chart
+        .series
+        .iter()
+        .flat_map(|series| {
+            (0..series.values.len())
+                .filter(|index| series.value_at_point(*index).is_some())
+                .map(|index| xy_x_value(series, index))
+        })
+        .collect();
+    let max_x: f64 = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let min_x: f64 = xs.iter().copied().fold(f64::INFINITY, f64::min);
+    if !max_x.is_finite() {
+        return Some(ValueScale {
+            min: 0.0,
+            max: 1.0,
+            step: 1.0,
+        });
+    }
+    let span_top: f64 = if max_x > 0.0 { max_x } else { 0.0 };
+    let (mut max, mut step) = nice_axis(if min_x < 0.0 {
+        span_top - min_x
+    } else {
+        span_top
+    });
+    if min_x < 0.0 {
+        max = (span_top / step - 1e-9).ceil().max(0.0) * step;
+    }
+    let min: f64 = automatic_axis_minimum(min_x, step);
+    if max <= min {
+        max = min + step;
+    }
+    if step <= 0.0 {
+        step = 1.0;
+    }
+    Some(ValueScale { min, max, step })
+}
+
+/// An XY plot's X tick labels, one centred under each major tick, in the X
+/// axis' number format.
+fn write_xy_x_tick_labels(
+    out: &mut String,
+    chart: &Chart,
+    x_scale: ValueScale,
+    plot_x: f64,
+    plot_w: f64,
+    label_y: f64,
+) {
+    let ticks: Vec<f64> = x_scale.ticks();
+    let box_w: f64 = (plot_w / ticks.len().max(1) as f64).max(LABEL_OUTSIDE_W);
+    for tick in ticks {
+        let x: f64 = plot_x + x_scale.fraction(tick) * plot_w;
+        let label: String =
+            chart_value_label_formatted(tick, chart.category_axis_number_format.as_deref());
+        let _ = writeln!(
+            out,
+            "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt)[#align(center)[#text(size: {}pt{})[{}]]])",
+            format_f64(x - box_w / 2.0),
+            format_f64(label_y),
+            format_f64(box_w),
+            format_f64(chart_axis_text_pt(chart, chart.category_axis_text_style)),
+            chart_category_text_attrs(chart),
+            escape_typst(&label)
+        );
+    }
+}
+
+/// A bubble series' bubbles. Excel sizes a bubble by area against the
+/// largest bubble in the chart, whose diameter is a quarter of the plot's
+/// shorter side at the default `bubbleScale` of 100.
+fn write_series_bubbles(
+    out: &mut String,
+    chart: &Chart,
+    series: &crate::ir::ChartSeries,
+    series_index: usize,
+    color: &str,
+    plot_extent: f64,
+    position: impl Fn(usize) -> Option<(f64, f64)>,
+) {
+    let largest: f64 = chart
+        .series
+        .iter()
+        .flat_map(|s| s.bubble_sizes.iter().copied())
+        .filter(|size| size.is_finite())
+        .fold(0.0, f64::max);
+    let max_radius: f64 = plot_extent / 8.0;
+    for index in 0..series.values.len() {
+        let Some((x, y)) = position(index) else {
+            continue;
+        };
+        let size: f64 = series
+            .bubble_sizes
+            .get(index)
+            .copied()
+            .filter(|size| size.is_finite() && *size > 0.0)
+            .unwrap_or(largest.max(1.0));
+        let radius: f64 = if largest > 0.0 {
+            max_radius * (size / largest).sqrt()
+        } else {
+            max_radius
+        };
+        let fill: String =
+            match series_fill(series, series_index, index, &chart.theme_accent_colors) {
+                fill if fill == "none" => color.to_string(),
+                fill => fill,
+            };
+        let _ = writeln!(
+            out,
+            "#place(top + left, dx: {}pt, dy: {}pt, circle(radius: {}pt, fill: {}, stroke: 0.75pt + white))",
+            format_f64(x - radius),
+            format_f64(y - radius),
+            format_f64(radius),
+            fill
+        );
+    }
 }
 
 /// Draw a line or scatter point's data label beside the point at `(x, y)`.
@@ -6661,7 +6824,20 @@ fn generate_chart_line_plot(
     const LINE_LEGEND_ROW_H: f64 = 17.76;
     const GAP: f64 = 6.0;
 
-    let categories: usize = chart.categories.len();
+    // A scatter or bubble chart places its points by their own X values on
+    // a value axis of its own, where every other line-family chart spreads
+    // its categories evenly.
+    let xy_scale: Option<ValueScale> = xy_x_scale(chart);
+    let categories: usize = if xy_scale.is_some() {
+        chart
+            .series
+            .iter()
+            .map(|s| s.values.len())
+            .max()
+            .unwrap_or(0)
+    } else {
+        chart.categories.len()
+    };
     let series: &[crate::ir::ChartSeries] = &chart.series;
 
     // As in `generate_chart_axis`, the axis spans the interval the part states
@@ -6869,7 +7045,12 @@ fn generate_chart_line_plot(
     // `chart_variant` only routes a chart with two categories or more here, but
     // the band width still has to be safe if that ever changes.
     let band_w: f64 = plot_w / categories.max(1) as f64;
-    let point_x = |index: usize| -> f64 { plot_x + (index as f64 + 0.5) * band_w };
+    let point_x = |series: &crate::ir::ChartSeries, index: usize| -> f64 {
+        match xy_scale {
+            Some(x_scale) => plot_x + x_scale.fraction(xy_x_value(series, index)) * plot_w,
+            None => plot_x + (index as f64 + 0.5) * band_w,
+        }
+    };
     // Each point is a share of the interval its own axis spans (issue #1374).
     let point_y = |series: &crate::ir::ChartSeries, value: f64| -> f64 {
         let scale: ValueScale = series_value_scale(series, scale, secondary_scale);
@@ -6886,7 +7067,10 @@ fn generate_chart_line_plot(
     // than four times that box wide (issue #1650). The band is the layout and
     // not a floor under it, so a crowded axis narrows the box with it and the
     // label wraps only where the band itself is too narrow.
-    if category_axis_drawn {
+    if let (Some(x_scale), true) = (xy_scale, category_axis_drawn) {
+        write_xy_x_tick_labels(out, chart, x_scale, plot_x, plot_w, category_label_y);
+    }
+    if category_axis_drawn && xy_scale.is_none() {
         for (index, category) in chart.categories.iter().enumerate() {
             let formatted_category: String = formatted_category_axis_label(chart, category);
             if formatted_category.is_empty() {
@@ -6938,6 +7122,7 @@ fn generate_chart_line_plot(
     // category label sits midway between two ticks.
     if categories > 0
         && category_axis_drawn
+        && xy_scale.is_none()
         && let Some(reach) = tick_reach(
             chart.category_axis_major_tick_mark,
             chart_axis_text_pt(chart, chart.category_axis_text_style),
@@ -6990,7 +7175,7 @@ fn generate_chart_line_plot(
         let mut path: Vec<(f64, f64)> = Vec::new();
         for index in 0..categories {
             if let Some(value) = s.value_at_point(index) {
-                path.push((point_x(index), point_y(s, value)));
+                path.push((point_x(s, index), point_y(s, value)));
             } else if !path.is_empty() {
                 paths.push(std::mem::take(&mut path));
             }
@@ -6999,10 +7184,27 @@ fn generate_chart_line_plot(
             paths.push(path);
         }
 
+        // A bubble series is its bubbles alone: no line, no marker.
+        if is_bubble_chart(chart) {
+            write_series_bubbles(
+                out,
+                chart,
+                s,
+                s_index,
+                &color,
+                plot_w.min(plot_h),
+                |index| {
+                    s.value_at_point(index)
+                        .map(|value| (point_x(s, index), point_y(s, value)))
+                },
+            );
+            continue;
+        }
         // A missing cached value breaks the line into separate paths; joining
         // its neighbours would invent a segment across a point Office omits.
+        // A series whose `<a:ln>` is `<a:noFill/>` draws its markers only.
         for points in &paths {
-            if points.len() < 2 {
+            if points.len() < 2 || s.line_hidden {
                 continue;
             }
             let segments: String = polyline_curve_segments(points);
@@ -7022,7 +7224,13 @@ fn generate_chart_line_plot(
         // Data labels, after every marker of the series so none buries one.
         for index in 0..categories {
             if let Some(value) = s.value_at_point(index) {
-                write_point_data_label(out, chart, s, index, (point_x(index), point_y(s, value)));
+                write_point_data_label(
+                    out,
+                    chart,
+                    s,
+                    index,
+                    (point_x(s, index), point_y(s, value)),
+                );
             }
         }
     }

@@ -45,7 +45,7 @@ const CHART_TAG_TYPES: &[(&[u8], ChartType)] = &[
 /// whole graphic frame with it (issue #544).
 const UNPLOTTED_CHART_LABELS: &[(&[u8], &str)] = &[
     (b"radarChart", crate::ir::RADAR_CHART_LABEL),
-    (b"bubbleChart", "Bubble Chart"),
+    (b"bubbleChart", crate::ir::BUBBLE_CHART_LABEL),
     (b"stockChart", "Stock Chart"),
     (b"surfaceChart", "Surface Chart"),
     (b"surface3DChart", "Surface Chart"),
@@ -381,6 +381,28 @@ pub(super) fn parse_chart_xml_with_defaults(
         if entry.plot_type.as_ref() == Some(&chart_type) {
             entry.plot_type = None;
         }
+    }
+
+    // A scatter or bubble plot has two value axes and no category axis: the
+    // horizontal one (`axPos` `b` or `t`, else the first the family names)
+    // is its X axis, and stands in the category axis' place so its title
+    // and number format reach the X tick labels.
+    let is_xy: bool = matches!(chart_type, ChartType::Scatter)
+        || matches!(&chart_type, ChartType::Other(label) if label == crate::ir::BUBBLE_CHART_LABEL);
+    if is_xy && category_axes.is_empty() && value_axes.len() >= 2 {
+        let first_named: Option<&String> = family_axis_ids.first().and_then(|(_, ids)| ids.first());
+        let x_index: usize = value_axes
+            .iter()
+            .position(|axis| matches!(axis.position.as_deref(), Some("b" | "t")))
+            .or_else(|| {
+                first_named.and_then(|id| {
+                    value_axes
+                        .iter()
+                        .position(|axis| axis.id.as_ref() == Some(id))
+                })
+            })
+            .unwrap_or(0);
+        category_axes.push(value_axes.remove(x_index));
     }
 
     let AxisGroups {
@@ -1562,11 +1584,15 @@ fn parse_single_series(
     let mut marker_style = ChartMarkerStyle::default();
     let mut line_width_pt: Option<f64> = None;
     let mut line_geometry = crate::ir::ChartStrokeGeometry::default();
+    let mut line_hidden = false;
+    let mut x_values: Vec<f64> = Vec::new();
+    let mut bubble_sizes: Vec<f64> = Vec::new();
 
     loop {
         match reader.read_event() {
             Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
                 b"tx" => name = parse_series_text(reader),
+                b"bubbleSize" => bubble_sizes = parse_value_data(reader).0,
                 b"cat" => (categories, category_format) = parse_category_data(reader),
                 b"val" | b"yVal" => {
                     let (parsed, format_code) = parse_value_data(reader);
@@ -1584,6 +1610,7 @@ fn parse_single_series(
                         fill_mode = properties.fill_mode;
                     }
                     line_width_pt = line_width_pt.or(properties.line_width_pt);
+                    line_hidden = line_hidden || properties.line_suppressed;
                     line_geometry.cap = line_geometry.cap.or(properties.line_geometry.cap);
                     line_geometry.join = line_geometry.join.or(properties.line_geometry.join);
                     line_geometry.miter_limit = line_geometry
@@ -1602,12 +1629,21 @@ fn parse_single_series(
                 // own for the label box, which would otherwise be read as the
                 // series fill.
                 b"dLbls" => data_labels = parse_data_labels(reader, scheme),
+                // A scatter or bubble series' X values. The first series'
+                // also stand in as the chart's categories, for the plots that
+                // have no X axis of their own; every series keeps its own
+                // numbers, which is what an XY plot places its points by.
                 b"xVal" => {
-                    // For scatter charts, xVal contains category-like data
+                    let (x_labels, x_format) = parse_category_data(reader);
+                    let numbers: Vec<f64> = x_labels
+                        .iter()
+                        .map(|label| label.trim().parse::<f64>().unwrap_or(f64::NAN))
+                        .collect();
+                    if numbers.iter().any(|x| x.is_finite()) {
+                        x_values = numbers;
+                    }
                     if categories.is_empty() {
-                        (categories, category_format) = parse_category_data(reader);
-                    } else {
-                        xml_util::skip_element(reader, b"xVal");
+                        (categories, category_format) = (x_labels, x_format);
                     }
                 }
                 _ => {}
@@ -1650,6 +1686,9 @@ fn parse_single_series(
 
     (
         ChartSeries {
+            x_values,
+            bubble_sizes,
+            line_hidden,
             name,
             values,
             fill,
@@ -2136,6 +2175,8 @@ struct ShapeProperties {
     /// carries no `<a:ln>`, or one that names no usable width.
     line_width_pt: Option<f64>,
     line_geometry: crate::ir::ChartStrokeGeometry,
+    /// `<a:ln><a:noFill/>`: the line itself is switched off.
+    line_suppressed: bool,
 }
 
 /// Read only the chart style's direct dataPointLine shape properties. Other
@@ -2268,6 +2309,11 @@ fn parse_shape_properties(
                 if !in_line && e.local_name().as_ref() == b"noFill" =>
             {
                 properties.fill_mode = ChartFillMode::Suppressed;
+            }
+            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e))
+                if in_line && e.local_name().as_ref() == b"noFill" =>
+            {
+                properties.line_suppressed = true;
             }
             Ok(Event::Start(ref e))
                 if in_solid_fill
@@ -2638,7 +2684,7 @@ fn parse_value_data(reader: &mut Reader<&[u8]>) -> (Vec<f64>, Option<String>) {
                         format_code = Some(code.to_string());
                     }
                 }
-                b"val" | b"yVal" => break,
+                b"val" | b"yVal" | b"bubbleSize" => break,
                 _ => {}
             },
             Ok(Event::Eof) | Err(_) => break,
