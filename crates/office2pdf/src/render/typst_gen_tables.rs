@@ -1540,7 +1540,22 @@ fn generate_table_cell(
                 format_f64(height)
             );
         }
-        generate_sheet_cell_content(out, &cell.content, ctx, seat_shortfall_pt)?;
+        match wrapped_overflow_clip(
+            cell,
+            row_height,
+            cell_track_height,
+            default_cell_padding,
+            ctx,
+        )
+        .filter(|_| strut_height_pt.is_none())
+        {
+            Some(clip) => {
+                let mut body = String::new();
+                generate_sheet_cell_content(&mut body, &cell.content, ctx, seat_shortfall_pt)?;
+                clip.write(out, &body);
+            }
+            None => generate_sheet_cell_content(out, &cell.content, ctx, seat_shortfall_pt)?,
+        }
         if strut_height_pt.is_some() {
             out.push_str("])");
         }
@@ -1554,6 +1569,72 @@ fn generate_table_cell(
     ctx.cell_sheet_seat = enclosing_cell_sheet_seat;
     out.push_str("],\n");
     Ok(())
+}
+
+/// The clip Excel puts on a wrapped sheet cell in a row of fixed height.
+///
+/// Windows Excel prints wrapped text that is taller than its cell from the
+/// cell's top, whatever its vertical alignment, and cuts it at the cell's
+/// gridlines; nothing runs over the rows below. Typst lets the content of a
+/// fixed-height row overflow it, which printed every line over the next rows.
+struct WrappedOverflowClip {
+    /// The width the cell's text wraps at.
+    measure_pt: f64,
+    /// The cell's height, gridline to gridline.
+    track_pt: f64,
+    /// The height inside the cell's insets, where its content box sits.
+    room_pt: f64,
+    inset_top_pt: f64,
+    inset_bottom_pt: f64,
+}
+
+/// How far laid-out text may run past its cell before it counts as
+/// overflowing: a line box can outgrow a tight row by a fraction of a point,
+/// and such a cell keeps its own seat.
+const WRAPPED_OVERFLOW_TOLERANCE_PT: f64 = 0.5;
+
+fn wrapped_overflow_clip(
+    cell: &TableCell,
+    row_height: Option<f64>,
+    cell_track_height: Option<f64>,
+    default_cell_padding: Insets,
+    ctx: &GenCtx,
+) -> Option<WrappedOverflowClip> {
+    if !cell.wraps_text || ctx.sheet_print_scale().is_none() || cell.spill_width.is_some() {
+        return None;
+    }
+    let track_pt: f64 = cell_track_height.or(row_height)?;
+    let measure_pt: f64 = ctx.available_measure_pt?;
+    let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
+    let room_pt: f64 = (track_pt - inset.top - inset.bottom).max(0.0);
+    Some(WrappedOverflowClip {
+        measure_pt,
+        track_pt,
+        room_pt,
+        inset_top_pt: inset.top,
+        inset_bottom_pt: inset.bottom,
+    })
+}
+
+impl WrappedOverflowClip {
+    /// Write `body` so that, laid out taller than the cell, it starts at the
+    /// cell's top and is cut at its gridlines; one that fits is left as it is.
+    /// Whether it fits is only known once Typst has wrapped it. The cell's own
+    /// vertical alignment would otherwise seat the body inside the box, which
+    /// would show its middle or last lines instead.
+    fn write(&self, out: &mut String, body: &str) {
+        let _ = write!(
+            out,
+            "#context {{ let body = [{body}]; if measure(width: {measure}pt, body).height > {limit}pt \
+             {{ box(width: {measure}pt, height: {room}pt, clip: true, \
+             outset: (top: {top}pt, bottom: {bottom}pt), align(top, body)) }} else {{ body }} }}",
+            measure = format_f64(self.measure_pt),
+            limit = format_f64(self.track_pt + WRAPPED_OVERFLOW_TOLERANCE_PT),
+            room = format_f64(self.room_pt),
+            top = format_f64(self.inset_top_pt),
+            bottom = format_f64(self.inset_bottom_pt),
+        );
+    }
 }
 
 /// Excel renders an x14 line sparkline to an opaque cell-sized bitmap before
