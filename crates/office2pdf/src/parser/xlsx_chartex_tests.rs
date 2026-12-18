@@ -422,22 +422,6 @@ fn pareto_chartex_sorts_its_columns_and_adds_the_cumulative_line() {
     assert!(rendered(&doc).contains("100%"));
 }
 
-/// A layout this does not draw (a treemap) prints nothing, as before.
-#[test]
-fn unsupported_chartex_layout_prints_nothing() {
-    let xml = chartex_space(
-        r#"<cx:numDim type="size"><cx:f>Sheet1!$B$2:$B$3</cx:f></cx:numDim>"#,
-        "Tree",
-        r#"<cx:series layoutId="treemap"><cx:dataId val="0"/></cx:series>"#,
-        "",
-        "",
-    );
-    let doc = chartex_doc(&[("B2", "1"), ("B3", "2")], &xml, &[]);
-    let page = get_sheet_page(&doc, 0);
-    assert!(page.charts.is_empty());
-    assert!(!sheet_text_box_text(page).contains("fallbackplaceholder"));
-}
-
 const BOX_CELLS: &[(&str, &str)] = &[
     ("A1", "1"),
     ("A2", "2"),
@@ -539,6 +523,93 @@ fn box_whisker_chartex_labels_its_statistics() {
         })
         .collect();
     assert_eq!(labels, ["8", "7.5", "5", "2.5", "2", "5"]);
+}
+
+/// A treemap with a three-level hierarchy whose blank cells continue the
+/// parent above. Leaves are labelled with their names, top-level branches
+/// get their own colour and their name over their corner.
+fn hierarchy_doc(layout: &str) -> Document {
+    let xml = chartex_space(
+        r#"<cx:strDim type="cat"><cx:f>_xlchart.v1.0</cx:f></cx:strDim><cx:numDim type="size"><cx:f>_xlchart.v1.1</cx:f></cx:numDim>"#,
+        "Tree",
+        &format!(
+            r#"<cx:series layoutId="{layout}"><cx:dataLabels pos="ctr"><cx:visibility seriesName="0" categoryName="1" value="0"/></cx:dataLabels><cx:dataId val="0"/><cx:layoutPr/></cx:series>"#
+        ),
+        "",
+        "",
+    );
+    chartex_doc(
+        &[
+            ("A1", "North"),
+            ("B1", "Alpha"),
+            ("C1", "Aa"),
+            ("D1", "3"),
+            ("C2", "Ab"),
+            ("D2", "5"),
+            ("B3", "Beta"),
+            ("C3", "Ba"),
+            ("D3", "4"),
+            ("A4", "South"),
+            ("B4", "Gamma"),
+            ("D4", "6"),
+            ("B5", "Delta"),
+            ("D5", "2"),
+        ],
+        &xml,
+        &[
+            ("_xlchart.v1.0", "Sheet1!$A$1:$C$5"),
+            ("_xlchart.v1.1", "Sheet1!$D$1:$D$5"),
+        ],
+    )
+}
+
+fn tree_nodes(chart: &Chart) -> &[crate::ir::ChartTreeNode] {
+    match &chart.ex_plot {
+        Some(crate::ir::ChartExPlot::Treemap(nodes) | crate::ir::ChartExPlot::Sunburst(nodes)) => {
+            nodes
+        }
+        other => panic!("expected a hierarchy, got {other:?}"),
+    }
+}
+
+#[test]
+fn treemap_chartex_reads_the_hierarchy_and_prints_its_labels() {
+    let doc = hierarchy_doc("treemap");
+    let chart = only_chart(&doc);
+    let nodes = tree_nodes(chart);
+    // Largest first at every level: North (12) before South (8).
+    let names: Vec<&str> = nodes.iter().map(|node| node.name.as_str()).collect();
+    assert_eq!(names, ["North", "South"]);
+    assert_eq!((nodes[0].value, nodes[1].value), (12.0, 8.0));
+    let alpha = &nodes[0].children[0];
+    assert_eq!(alpha.name, "Alpha");
+    let leaves: Vec<&str> = alpha.children.iter().map(|n| n.name.as_str()).collect();
+    assert_eq!(leaves, ["Ab", "Aa"]);
+    // A row ending one level early is a leaf there.
+    assert!(nodes[1].children[0].children.is_empty());
+    assert_eq!(nodes[1].children[0].label, "Gamma");
+    assert!(nodes[1].children.iter().all(|n| n.color_index == 1));
+    let source = rendered(&doc);
+    // Each name prints once in its cell, and again on the chart.
+    for word in ["North", "South", "Ab", "Aa", "Ba", "Gamma", "Delta"] {
+        assert_eq!(source.matches(&format!("[{word}]")).count(), 2, "{word}");
+    }
+    assert!(source.contains("Tree"));
+    // Middle levels are not labelled.
+    assert_eq!(source.matches("[Alpha]").count(), 1);
+    assert!(!source.contains("Bar Chart") && !source.contains("Column Chart"));
+}
+
+/// A sunburst draws a ring per level around a hole and labels its segments.
+#[test]
+fn sunburst_chartex_draws_rings() {
+    let doc = hierarchy_doc("sunburst");
+    let source = rendered(&doc);
+    // Two branches, four middle nodes or early leaves, three deep leaves.
+    assert_eq!(source.matches("polygon(").count(), 9, "{source}");
+    for word in ["North", "South"] {
+        assert_eq!(source.matches(&format!("[{word}]")).count(), 2, "{word}");
+    }
 }
 
 /// A funnel as Excel writes one whose title was typed into the chart (the

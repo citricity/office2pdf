@@ -19,11 +19,19 @@ enum ChartVariant {
     /// One spoke per category radiating from a centre, each series a closed
     /// polygon through its value on every spoke.
     RadarPlot,
+    /// A chartEx treemap or sunburst, filling the chart area.
+    ExPlot,
     /// Bordered box holding a title/type label and a basic plot or data table.
     FramedFallback,
 }
 
 fn chart_variant(chart: &Chart) -> ChartVariant {
+    if matches!(
+        chart.ex_plot,
+        Some(crate::ir::ChartExPlot::Treemap(_) | crate::ir::ChartExPlot::Sunburst(_))
+    ) {
+        return ChartVariant::ExPlot;
+    }
     if matches!(chart.chart_type, ChartType::Bar | ChartType::Column)
         && !chart.series.is_empty()
         && !chart.categories.is_empty()
@@ -99,7 +107,10 @@ fn chart_fits_on_one_page(chart: &Chart) -> bool {
         ChartVariant::AxisPlot => chart_axis_extent(chart).1 + 24.0,
         // The polyline, pie and radar plots are a fixed size regardless of how
         // many points they carry.
-        ChartVariant::LinePlot | ChartVariant::PiePlot | ChartVariant::RadarPlot => return true,
+        ChartVariant::LinePlot
+        | ChartVariant::PiePlot
+        | ChartVariant::RadarPlot
+        | ChartVariant::ExPlot => return true,
         ChartVariant::FramedFallback => {
             BORDERED_TABLE_CHROME_PT + chart.categories.len() as f64 * BORDERED_TABLE_ROW_PT
         }
@@ -236,6 +247,9 @@ fn generate_chart_body(
         }
         ChartVariant::RadarPlot => {
             return generate_chart_radar_plot(out, chart, frame, sheet_frame_origin_pt);
+        }
+        ChartVariant::ExPlot => {
+            return chartex_plot::generate_chart_ex_plot(out, chart, frame);
         }
         ChartVariant::FramedFallback => {}
     }

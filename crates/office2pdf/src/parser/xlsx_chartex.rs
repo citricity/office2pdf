@@ -16,9 +16,9 @@
 //!
 //! The data comes from the part's own `cx:lvl` cache where it has one, and
 //! otherwise from the cells its `cx:f` formulas name: Excel 2016 writes no
-//! cache at all. Box-and-whisker charts are drawn by the renderer from a
-//! [`crate::ir::ChartExPlot`] (see `plots`); treemap, sunburst and region-map
-//! charts are not translated, and print nothing.
+//! cache at all. Box-and-whisker, treemap and sunburst charts are drawn by the
+//! renderer from a [`crate::ir::ChartExPlot`] (see `plots`); region-map charts
+//! are not translated, and print nothing.
 
 use std::fmt::Write as _;
 

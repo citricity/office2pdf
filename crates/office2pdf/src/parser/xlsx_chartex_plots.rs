@@ -1,4 +1,5 @@
-//! chartEx layouts no classic chart family can draw: box-and-whisker.
+//! chartEx layouts no classic chart family can draw: box-and-whisker,
+//! treemap and sunburst.
 //!
 //! Each is read into a [`ChartExPlot`] the renderer draws, and a classic
 //! `c:chartSpace` "shell" the chart parser reads for everything around the
@@ -6,10 +7,12 @@
 
 use std::fmt::Write as _;
 
+use super::super::chart_cache::{cell_position, referenced_cells};
 use super::{
-    Dimension, Node, escape, general, parse_tree, read_axes, read_dimension, text_of, title_xml,
+    Dimension, Node, escape, general, parse_tree, read_axes, read_dimension, resolve_name, text_of,
+    title_xml,
 };
-use crate::ir::{ChartColorRef, ChartExPlot, ChartMark, ChartMarkShape};
+use crate::ir::{ChartColorRef, ChartExPlot, ChartMark, ChartMarkShape, ChartTreeNode};
 
 /// Excel's default outline width for chartEx series, in points.
 const DEFAULT_LINE_PT: f64 = 0.75;
@@ -63,6 +66,17 @@ pub(crate) fn chartex_ex_plot(
                 .filter(|series| series.attr("layoutId") == Some("boxWhisker"))
                 .collect();
             box_whisker(&series, &data_for, plot_area, &title, legend_pos, book)
+        }
+        "treemap" | "sunburst" => {
+            let series = all_series[0];
+            let nodes = hierarchy(series, data_for(series)?, book)?;
+            let shell = shell_xml(&title, legend_pos, "", &[]);
+            let plot = if layout == "treemap" {
+                ChartExPlot::Treemap(nodes)
+            } else {
+                ChartExPlot::Sunburst(nodes)
+            };
+            Some((shell, plot))
         }
         _ => None,
     }
@@ -487,6 +501,224 @@ fn box_whisker<'a>(
         shell_xml(title, legend_pos, &plot, &hidden),
         ChartExPlot::AxisMarks(marks),
     ))
+}
+
+/// The cells of each column of a 2-D `Sheet!$A$1:$C$9` range, leftmost
+/// column first, as printed. `None` for any other formula.
+fn columns_of(book: &umya_spreadsheet::Spreadsheet, formula: &str) -> Option<Vec<Vec<String>>> {
+    let formula = resolve_name(book, formula);
+    let (sheet, range) = formula.trim().rsplit_once('!')?;
+    let (first, last) = range.split_once(':').unwrap_or((range, range));
+    let (c0, r0) = cell_position(first)?;
+    let (c1, r1) = cell_position(last)?;
+    let mut columns = Vec::new();
+    for col in c0.min(c1)..=c0.max(c1) {
+        let letters = column_letters(col);
+        let one = format!(
+            "{sheet}!${letters}${}:${letters}${}",
+            r0.min(r1),
+            r0.max(r1)
+        );
+        let cells = referenced_cells(book, &one)?;
+        columns.push(
+            cells
+                .into_iter()
+                .map(|cell| cell.map(|cell| cell.formatted).unwrap_or_default())
+                .collect(),
+        );
+    }
+    Some(columns)
+}
+
+fn column_letters(mut col: u32) -> String {
+    let mut letters = Vec::new();
+    while col > 0 {
+        let rem = ((col - 1) % 26) as u8;
+        letters.push((b'A' + rem) as char);
+        col = (col - 1) / 26;
+    }
+    letters.iter().rev().collect()
+}
+
+/// A hierarchical `cx:strDim`'s levels, outermost first, one entry per point.
+fn category_levels(dim: &Node, book: &umya_spreadsheet::Spreadsheet) -> Vec<Vec<String>> {
+    let cached: Vec<&Node> = dim.children_named("lvl").collect();
+    if !cached.is_empty() {
+        // The cache lists the leaf level first.
+        return cached
+            .iter()
+            .rev()
+            .map(|level| {
+                let count: usize = level
+                    .attr("ptCount")
+                    .and_then(|count| count.parse().ok())
+                    .unwrap_or(0);
+                let mut points = vec![String::new(); count];
+                for (position, point) in level.children_named("pt").enumerate() {
+                    let index: usize = point
+                        .attr("idx")
+                        .and_then(|idx| idx.parse().ok())
+                        .unwrap_or(position);
+                    if index >= points.len() {
+                        points.resize(index + 1, String::new());
+                    }
+                    points[index] = point.deep_text();
+                }
+                points
+            })
+            .collect();
+    }
+    dim.child("f")
+        .and_then(|f| columns_of(book, f.text.trim()))
+        .unwrap_or_default()
+}
+
+/// The tree a treemap or sunburst draws, largest node first at every level.
+///
+/// Each row is a path from the outermost level to its deepest non-blank
+/// cell; a blank cell above that takes the value last seen in its column,
+/// the way Excel reads a hierarchy laid out with merged-looking blanks.
+fn hierarchy(
+    series: &Node,
+    data: &Node,
+    book: &umya_spreadsheet::Spreadsheet,
+) -> Option<Vec<ChartTreeNode>> {
+    let levels: Vec<Vec<String>> = data
+        .children
+        .iter()
+        .find(|dim| dim.name == "strDim" && dim.attr("type") == Some("cat"))
+        .map(|dim| category_levels(dim, book))
+        .unwrap_or_default();
+    let sizes: Dimension = data
+        .children
+        .iter()
+        .find(|dim| dim.name == "numDim")
+        .map(|dim| read_dimension(dim, book))
+        .unwrap_or_default();
+    let labels = series.child("dataLabels");
+    let visibility = labels.and_then(|labels| labels.child("visibility"));
+    let flag = |name: &str, default: bool| -> bool {
+        labels.is_some()
+            && visibility
+                .and_then(|v| v.attr(name))
+                .map_or(default, |v| v == "1" || v == "true")
+    };
+    let (show_name, show_value) = (flag("categoryName", true), flag("value", false));
+
+    let rows: usize = sizes
+        .points
+        .len()
+        .max(levels.iter().map(Vec::len).max().unwrap_or(0));
+    let mut roots: Vec<ChartTreeNode> = Vec::new();
+    let mut last_seen: Vec<String> = vec![String::new(); levels.len()];
+    for row in 0..rows {
+        let Some(size) = sizes.number(row).filter(|size| *size > 0.0) else {
+            continue;
+        };
+        let cell = |level: usize| -> String {
+            levels[level]
+                .get(row)
+                .map(|text| text.trim().to_string())
+                .unwrap_or_default()
+        };
+        let Some(deepest) = (0..levels.len())
+            .rev()
+            .find(|level| !cell(*level).is_empty())
+        else {
+            continue;
+        };
+        let mut path: Vec<String> = Vec::new();
+        for level in 0..=deepest {
+            let text = cell(level);
+            if text.is_empty() {
+                path.push(last_seen[level].clone());
+            } else {
+                last_seen[level] = text.clone();
+                for deeper in last_seen.iter_mut().skip(level + 1) {
+                    deeper.clear();
+                }
+                path.push(text);
+            }
+        }
+        let printed: String = sizes
+            .printed(row)
+            .map_or_else(|| general(size), str::to_string);
+        insert(&mut roots, &path, size, &printed);
+    }
+    finish(&mut roots, None, show_name, show_value);
+    (!roots.is_empty()).then_some(roots)
+}
+
+/// Add a leaf at `path`, joining the last sibling at each level when it has
+/// the same name (a run of rows under one parent).
+fn insert(nodes: &mut Vec<ChartTreeNode>, path: &[String], size: f64, printed: &str) {
+    let Some((name, rest)) = path.split_first() else {
+        return;
+    };
+    let joins: bool = !rest.is_empty()
+        && nodes
+            .last()
+            .is_some_and(|last| last.name == *name && !last.children.is_empty());
+    if !joins {
+        nodes.push(ChartTreeNode {
+            name: name.clone(),
+            label: if rest.is_empty() {
+                printed.to_string()
+            } else {
+                String::new()
+            },
+            value: 0.0,
+            color_index: 0,
+            children: Vec::new(),
+        });
+    }
+    let node = nodes.last_mut().expect("just pushed or joined");
+    if rest.is_empty() {
+        node.value = size;
+    } else {
+        insert(&mut node.children, rest, size, printed);
+    }
+}
+
+/// Sum each parent's size, sort every level largest first, colour every
+/// branch by its top-level node and compose the labels.
+fn finish(nodes: &mut [ChartTreeNode], color: Option<usize>, show_name: bool, show_value: bool) {
+    for node in nodes.iter_mut() {
+        if !node.children.is_empty() {
+            finish(&mut node.children, color, show_name, show_value);
+            node.value = node.children.iter().map(|child| child.value).sum();
+        }
+    }
+    nodes.sort_by(|a, b| b.value.total_cmp(&a.value));
+    for (index, node) in nodes.iter_mut().enumerate() {
+        let branch = color.unwrap_or(index);
+        node.color_index = branch;
+        if color.is_none() {
+            for child in node.children.iter_mut() {
+                recolor(child, branch);
+            }
+        }
+        let value_text = if node.children.is_empty() {
+            std::mem::take(&mut node.label)
+        } else {
+            general(node.value)
+        };
+        let mut parts: Vec<String> = Vec::new();
+        if show_name {
+            parts.push(node.name.clone());
+        }
+        if show_value {
+            parts.push(value_text);
+        }
+        node.label = parts.join(", ");
+    }
+}
+
+fn recolor(node: &mut ChartTreeNode, color: usize) {
+    node.color_index = color;
+    for child in node.children.iter_mut() {
+        recolor(child, color);
+    }
 }
 
 #[cfg(test)]

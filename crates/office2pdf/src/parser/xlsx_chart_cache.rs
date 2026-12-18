@@ -135,7 +135,7 @@ pub(super) fn referenced_cells(
 }
 
 /// `$B$12` (dollars optional) as a 1-based `(column, row)`.
-fn cell_position(reference: &str) -> Option<(u32, u32)> {
+pub(super) fn cell_position(reference: &str) -> Option<(u32, u32)> {
     let reference = reference.replace('$', "");
     let split = reference.find(|c: char| c.is_ascii_digit())?;
     let (letters, digits) = reference.split_at(split);

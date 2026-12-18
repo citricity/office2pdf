@@ -501,7 +501,7 @@ pub struct Chart {
     /// package holds it, exactly as [`Chart::theme_accent_colors`] is.
     pub user_shapes: Vec<ChartUserShape>,
     /// What an Office 2016 chartEx layout draws that no classic family can:
-    /// a box-and-whisker plot's boxes.
+    /// a box-and-whisker plot's boxes, a treemap or a sunburst.
     /// `None` for every classic chart.
     pub ex_plot: Option<ChartExPlot>,
     /// `<c:plotArea><c:dTable>`: the grid of values Excel prints under the
@@ -531,6 +531,10 @@ pub enum ChartExPlot {
     /// is its boxes, whiskers, means and outliers over an otherwise empty
     /// column chart that supplies the axes, gridlines and labels.
     AxisMarks(Vec<ChartMark>),
+    /// Nested rectangles, each a node's share of its parent's.
+    Treemap(Vec<ChartTreeNode>),
+    /// Concentric rings, each a node's share of its parent's sweep.
+    Sunburst(Vec<ChartTreeNode>),
 }
 
 /// One shape of [`ChartExPlot::AxisMarks`].
@@ -587,6 +591,21 @@ pub enum ChartMarkShape {
         y: f64,
         text: String,
     },
+}
+
+/// One node of a treemap or sunburst: a category at one level.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartTreeNode {
+    /// The category name at this level.
+    pub name: String,
+    /// What the node's data label prints; empty when it prints none.
+    pub label: String,
+    /// The node's size: its own value for a leaf, its children's sum
+    /// otherwise.
+    pub value: f64,
+    /// The accent the node's top-level branch takes.
+    pub color_index: usize,
+    pub children: Vec<ChartTreeNode>,
 }
 
 /// The top-left title-box anchor stated by
