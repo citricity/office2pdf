@@ -4101,6 +4101,68 @@ fn cell_font_repeats_default_dark_ink(cell: &umya_spreadsheet::Cell) -> bool {
         && color.get_tint().abs() < f64::EPSILON
 }
 
+/// A cell's `textRotation`: 1-90 turns the text up (anticlockwise), 91-180
+/// turns it down by 1-90 degrees, and 255 stacks its letters one per line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CellRotation {
+    None,
+    Turned(f64),
+    Stacked,
+}
+
+impl CellRotation {
+    fn of(text_rotation: u32) -> Self {
+        match text_rotation {
+            1..=90 => Self::Turned(f64::from(text_rotation)),
+            91..=180 => Self::Turned(-f64::from(text_rotation - 90)),
+            255 => Self::Stacked,
+            _ => Self::None,
+        }
+    }
+
+    /// The row height the text needs: a turned line rises by its width times
+    /// the sine of the turn, plus its line height times the cosine, and a
+    /// stacked one takes a line per letter (Windows Excel prints a stack of
+    /// ten letters 152.4pt tall in a 15.24pt-row sheet).
+    fn printed_height_pt(self, text_width_pt: f64, letters: usize, line_pt: f64) -> f64 {
+        const ROTATED_TEXT_ROW_MARGIN_PT: f64 = 4.0;
+        match self {
+            Self::None => 0.0,
+            Self::Turned(degrees) => {
+                let radians: f64 = degrees.to_radians();
+                text_width_pt * radians.sin().abs()
+                    + line_pt * radians.cos().abs()
+                    + ROTATED_TEXT_ROW_MARGIN_PT
+            }
+            Self::Stacked => line_pt * letters as f64,
+        }
+    }
+}
+
+/// Whether the row stores a height of its own (`ht`), which is Excel's fit.
+fn row_stores_height(sheet: &umya_spreadsheet::Worksheet, row_idx: u32) -> bool {
+    sheet
+        .get_row_dimension(&row_idx)
+        .is_some_and(|row| *row.get_height() > 0.0)
+}
+
+/// Set a stacked cell's letters one per line, as Excel prints vertical text.
+fn stack_run_text(runs: &mut [Run]) {
+    let total: usize = runs.iter().map(|run| run.text.chars().count()).sum();
+    let mut seen: usize = 0;
+    for run in runs.iter_mut() {
+        let mut stacked = String::with_capacity(run.text.len() * 2);
+        for ch in run.text.chars() {
+            seen += 1;
+            stacked.push(ch);
+            if seen < total {
+                stacked.push('\n');
+            }
+        }
+        run.text = stacked;
+    }
+}
+
 /// Build TableRows for a range of rows in a sheet.
 pub(super) fn build_rows_for_range(
     sheet: &umya_spreadsheet::Worksheet,
@@ -4113,6 +4175,10 @@ pub(super) fn build_rows_for_range(
     for row_idx in row_start..=row_end {
         let mut cells = Vec::with_capacity(ctx.num_cols);
         let mut row_wraps_past_one_line = false;
+        // The height turned or stacked text needs; Excel grows an auto row
+        // to it.
+        let mut row_turned_text_pt: f64 = 0.0;
+        let mut row_has_turned_text: bool = false;
         // A row-level `customFormat` style paints the row's cell-less grid
         // positions too — Excel fills the whole printed band, including
         // spill-reached columns holding no `<c>` element (issue #718).
@@ -4396,6 +4462,32 @@ pub(super) fn build_rows_for_range(
                 }
             }
 
+            // Turned or stacked text (`textRotation`) prints on its own line,
+            // turned, in a row Excel sizes to fit it, and never spills.
+            let rotation: CellRotation = umya_cell
+                .and_then(|cell| cell.get_style().get_alignment())
+                .map_or(CellRotation::None, |alignment| {
+                    CellRotation::of(*alignment.get_text_rotation())
+                });
+            let rotated: bool = rotation != CellRotation::None && !runs.is_empty();
+            // Excel grows only a row that stores no height of its own (a
+            // stored `ht` is already Excel's fit), and its AutoFit ignores
+            // merged cells.
+            row_has_turned_text |= rotated;
+            if rotated
+                && !row_stores_height(sheet, row_idx)
+                && !cell_sits_in_a_merged_range(sheet, col_idx, row_idx)
+            {
+                let line_pt: f64 = ctx.grid_row_height_pt(sheet, row_idx, true);
+                row_turned_text_pt = row_turned_text_pt.max(rotation.printed_height_pt(
+                    estimate_text_width_pt(&runs),
+                    runs.iter().map(|run| run.text.chars().count()).sum(),
+                    line_pt,
+                ));
+            }
+            if rotation == CellRotation::Stacked {
+                stack_run_text(&mut runs);
+            }
             let spill_width: Option<f64> = compute_spill_width(
                 sheet,
                 ctx,
@@ -4411,6 +4503,7 @@ pub(super) fn build_rows_for_range(
             // pagination can tell a line that crosses a page-column boundary
             // from one that merely has the reach to (issue #1714), priced on
             // the advance grid Excel paces the line with (issue #1659).
+            let spill_width: Option<f64> = spill_width.filter(|_| !rotated);
             let spill_line_extent: Option<SheetLineExtent> = spill_width.map(|_| {
                 sheet_line_extent(
                     &runs,
@@ -4493,13 +4586,24 @@ pub(super) fn build_rows_for_range(
                 vertical_align: cell_vertical_align,
                 row_has_thick_bottom,
                 wraps_text: cell_wraps_text(umya_cell),
+                text_rotation_deg: match rotation {
+                    CellRotation::Turned(degrees) if rotated => Some(degrees),
+                    _ => None,
+                },
             });
         }
 
         let height: Option<f64> = if ctx.hidden.rows.contains(&row_idx) {
             Some(0.0)
         } else {
-            printed_row_height(sheet, row_idx, row_wraps_past_one_line, ctx)
+            match printed_row_height(sheet, row_idx, row_wraps_past_one_line, ctx) {
+                // A row that stores its height keeps it when it holds turned
+                // text, which would otherwise grow an auto row past Excel's.
+                None if row_has_turned_text && row_stores_height(sheet, row_idx) => {
+                    Some(ctx.grid_row_height_pt(sheet, row_idx, true))
+                }
+                height => height.map(|height| height.max(row_turned_text_pt)),
+            }
         };
 
         rows.push(TableRow {

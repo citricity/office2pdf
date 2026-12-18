@@ -36,6 +36,7 @@ fn cell(text: &str) -> TableCell {
         padding: None,
         row_has_thick_bottom: false,
         wraps_text: false,
+        text_rotation_deg: None,
     }
 }
 

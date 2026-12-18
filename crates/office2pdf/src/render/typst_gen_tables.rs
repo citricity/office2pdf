@@ -1564,7 +1564,37 @@ fn generate_table_cell(
                 generate_sheet_cell_content(&mut clipped, &cell.content, ctx, seat_shortfall_pt)?;
                 clip.write(&mut body, &clipped);
             }
-            None => generate_sheet_cell_content(&mut body, &cell.content, ctx, seat_shortfall_pt)?,
+            None => match cell.text_rotation_deg {
+                // Excel turns the cell's one line, the row sized to hold
+                // it; `textRotation` counts anticlockwise. Text turned
+                // straight up keeps its glyphs' feet on the cell's right
+                // edge, as text turned down keeps them on its left.
+                Some(degrees) => {
+                    // Placed, the turned text takes no height in the row:
+                    // Excel prints a row at its stored height (an auto row
+                    // is sized to the text by the parser), and a cell taller
+                    // than its fixed track pushed the table onto new pages.
+                    // Text turned straight up keeps its glyphs' feet on the
+                    // cell's right edge, as text turned down keeps them on
+                    // its left.
+                    let vertical: &str = match cell.vertical_align {
+                        Some(CellVerticalAlign::Top) => "top",
+                        Some(CellVerticalAlign::Center) => "horizon",
+                        _ => "bottom",
+                    };
+                    let horizontal: &str = if degrees >= 90.0 { "right" } else { "left" };
+                    let _ = write!(
+                        body,
+                        "#place({vertical} + {horizontal})[#rotate({}deg, reflow: true)[#box[",
+                        format_f64(-degrees)
+                    );
+                    generate_sheet_cell_content(&mut body, &cell.content, ctx, 0.0)?;
+                    body.push_str("]]]");
+                }
+                None => {
+                    generate_sheet_cell_content(&mut body, &cell.content, ctx, seat_shortfall_pt)?
+                }
+            },
         }
         match merge_part {
             Some(part) => part.write(out, &body),

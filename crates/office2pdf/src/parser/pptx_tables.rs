@@ -581,6 +581,7 @@ impl<'a> PptxTableParser<'a> {
             padding: self.cell_padding.take(),
             row_has_thick_bottom: false,
             wraps_text: false,
+            text_rotation_deg: None,
         });
         self.row_no_fill_cells.push(self.cell_fill_suppressed);
         self.row_suppressed_cell_borders

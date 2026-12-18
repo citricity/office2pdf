@@ -3142,3 +3142,101 @@ fn short_date_builtins_follow_the_date_order_option() {
         ["2023-03-15", "2023-03-15 06:00", "03/15/2023"]
     );
 }
+
+/// Excel's `textRotation` turns a cell's text: 1-90 up (anticlockwise),
+/// 91-180 down, and 255 stacks it a letter per line. The row grows to hold
+/// the turned text and the text never spills. It printed flat.
+#[test]
+fn turned_and_stacked_cell_text_is_read() {
+    let data = build_xlsx_formatted(|sheet| {
+        for (cell, rotation) in [("A1", 90), ("B1", 135), ("C1", 255), ("D1", 0)] {
+            let cell = sheet.get_cell_mut(cell);
+            cell.set_value("Turn me round please");
+            cell.get_style_mut()
+                .get_alignment_mut()
+                .set_text_rotation(rotation);
+        }
+    });
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let tp = get_sheet_page(&doc, 0);
+    let cells = &tp.table.rows[0].cells;
+    assert_eq!(cells[0].text_rotation_deg, Some(90.0));
+    assert_eq!(cells[1].text_rotation_deg, Some(-45.0));
+    assert_eq!(cells[2].text_rotation_deg, None);
+    assert_eq!(cells[3].text_rotation_deg, None);
+    let stacked: String = match &cells[2].content[0] {
+        Block::Paragraph(paragraph) => paragraph.runs.iter().map(|run| run.text.as_str()).collect(),
+        other => panic!("expected a paragraph, got {other:?}"),
+    };
+    assert!(
+        stacked.starts_with("T\nu\nr\nn\n"),
+        "stacked text is one letter a line"
+    );
+    assert!(cells[..3].iter().all(|cell| cell.spill_width.is_none()));
+    let height: f64 = tp.table.rows[0].height.expect("a fixed row");
+    assert!(
+        height > 19.0 * 12.0,
+        "the row grows to hold the 20 stacked letters, got {height}pt"
+    );
+}
+
+/// Excel grows only a row that stores no height for turned text: a stored
+/// `ht` is already its fit, and its AutoFit ignores merged cells.
+#[test]
+fn turned_text_keeps_a_stored_row_height_and_ignores_merges() {
+    let data = build_xlsx_formatted(|sheet| {
+        for cell in ["A1", "A3"] {
+            let cell = sheet.get_cell_mut(cell);
+            cell.set_value("Turn me round please");
+            cell.get_style_mut()
+                .get_alignment_mut()
+                .set_text_rotation(90);
+        }
+        sheet
+            .get_row_dimension_mut(&1)
+            .set_height(30.0)
+            .set_custom_height(false);
+        sheet.add_merge_cells("A3:A4");
+    });
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let tp = get_sheet_page(&doc, 0);
+    let heights: Vec<f64> = tp.table.rows[..3]
+        .iter()
+        .map(|row| row.height.unwrap_or(0.0))
+        .collect();
+    assert!(
+        heights.iter().all(|height| *height <= 30.0),
+        "rows kept: {heights:?}"
+    );
+}
+
+/// A wrapping row that stores its height keeps it when it holds turned
+/// text: Excel prints the stored height, and an auto row grew to the
+/// turned line's length.
+#[test]
+fn a_wrapping_row_with_turned_text_keeps_its_stored_height() {
+    let data = build_xlsx_formatted(|sheet| {
+        let turned = sheet.get_cell_mut("A1");
+        turned.set_value("A long label turned up the row");
+        turned
+            .get_style_mut()
+            .get_alignment_mut()
+            .set_text_rotation(90);
+        let wrapped = sheet.get_cell_mut("B1");
+        wrapped.set_value("Some wrapped words that run across two lines here");
+        wrapped
+            .get_style_mut()
+            .get_alignment_mut()
+            .set_wrap_text(true);
+        sheet
+            .get_row_dimension_mut(&1)
+            .set_height(42.0)
+            .set_custom_height(false);
+    });
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let height: Option<f64> = get_sheet_page(&doc, 0).table.rows[0].height;
+    assert!(
+        height.is_some_and(|height| height <= 42.0),
+        "the stored height holds, got {height:?}"
+    );
+}

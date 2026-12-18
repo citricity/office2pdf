@@ -1941,6 +1941,11 @@ pub struct TableCell {
     /// whose text fits leaves no other trace of it. Never set on
     /// Word/PowerPoint cells.
     pub wraps_text: bool,
+    /// A worksheet cell's text turned by its `textRotation`, in degrees
+    /// anticlockwise (Excel's 1-90 turn the text up, 91-180 down as -1 to
+    /// -90). The text is set on one line and turned with the row sized to
+    /// fit. Never set on Word/PowerPoint cells.
+    pub text_rotation_deg: Option<f64>,
 }
 
 impl Default for TableCell {
@@ -1965,6 +1970,7 @@ impl Default for TableCell {
             padding: None,
             row_has_thick_bottom: false,
             wraps_text: false,
+            text_rotation_deg: None,
         }
     }
 }

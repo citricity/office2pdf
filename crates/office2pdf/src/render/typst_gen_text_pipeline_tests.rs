@@ -4553,3 +4553,35 @@ fn test_consecutive_page_breaks_inside_columns_match_the_plain_page() {
         "only the two non-empty slices carry a column wrapper: {source}"
     );
 }
+
+/// A cell with `textRotation` prints its text turned, anticlockwise, laid
+/// out flat and then turned so the row can grow to hold it.
+#[test]
+fn a_turned_cell_prints_its_text_turned() {
+    let mut page = sheet_page_with_cell("Turned", TextStyle::default());
+    if let Page::Sheet(sheet) = &mut page {
+        sheet.table.rows[0].cells[0].text_rotation_deg = Some(90.0);
+    }
+    let source = generate_typst(&make_doc(vec![page])).unwrap().source;
+    assert!(
+        source.contains("#place(bottom + right)[#rotate(-90deg, reflow: true)[#box["),
+        "the cell text is turned up, at the cell's bottom right: {source}"
+    );
+}
+
+/// Turned text takes no height in its row, so a row of fixed height
+/// keeps it: a cell taller than its fixed track pushed the table onto
+/// extra pages.
+#[test]
+fn turned_text_takes_no_height_in_its_row() {
+    let mut page = sheet_page_with_cell("Turned", TextStyle::default());
+    if let Page::Sheet(sheet) = &mut page {
+        sheet.table.rows[0].height = Some(20.0);
+        sheet.table.rows[0].cells[0].text_rotation_deg = Some(-90.0);
+    }
+    let source = generate_typst(&make_doc(vec![page])).unwrap().source;
+    assert!(
+        source.contains("#place(bottom + left)[#rotate(90deg, reflow: true)[#box["),
+        "text turned down is placed at the cell's bottom left: {source}"
+    );
+}
