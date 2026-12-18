@@ -229,3 +229,13 @@ fn shrink_to_fit_general_number_shortens_before_it_shrinks() {
     assert_eq!(printed, "1.23457E+11");
     assert_eq!(size, 11.0);
 }
+
+/// Under the Windows layout a number shrinks by the printer-unit fit Excel
+/// decides its hashes with: `123,456,789.13` prints at 9.96pt, as Excel's
+/// export does.
+#[test]
+fn a_windows_layout_number_shrinks_to_excels_size() {
+    let data = workbook(Value::Number(123456789.125), SHRINK_FIXED_DECIMALS, true);
+    let (_, size, _) = a1(&data, crate::config::Layout::Windows);
+    assert!((size - 9.96).abs() < 1e-9, "got {size}pt");
+}

@@ -546,22 +546,7 @@ fn windows_numeric_overflow_replacement(
     if formatted.is_empty() || format_code == umya_spreadsheet::NumberingFormat::FORMAT_TEXT {
         return None;
     }
-    let family: &str = style
-        .font_family
-        .as_deref()
-        .or_else(|| normal_font.map(NormalFont::resolved_family))
-        .unwrap_or("Calibri");
-    let fit = super::windows_metrics::WindowsNumericFit {
-        family,
-        size_pt: style
-            .font_size
-            .or_else(|| normal_font.map(|font| font.size_pt))
-            .unwrap_or(11.0),
-        bold: style.bold.unwrap_or(false),
-        cell_width_pt,
-        indent_pt,
-        scale,
-    };
+    let fit = windows_numeric_fit(style, normal_font, (cell_width_pt, indent_pt, scale));
     if format_code.eq_ignore_ascii_case(umya_spreadsheet::NumberingFormat::FORMAT_GENERAL) {
         return fit.general(formatted, value);
     }
@@ -575,6 +560,30 @@ fn windows_numeric_overflow_replacement(
         }
     }
     Some(fit.hash_fill())
+}
+
+/// How Excel on Windows prices whether a number in `style` fits a cell
+/// `cell_width_pt` wide with `indent_pt` of indent, printed at `scale`.
+fn windows_numeric_fit<'a>(
+    style: &'a TextStyle,
+    normal_font: Option<&'a NormalFont>,
+    (cell_width_pt, indent_pt, scale): (f64, f64, f64),
+) -> super::windows_metrics::WindowsNumericFit<'a> {
+    super::windows_metrics::WindowsNumericFit {
+        family: style
+            .font_family
+            .as_deref()
+            .or_else(|| normal_font.map(NormalFont::resolved_family))
+            .unwrap_or("Calibri"),
+        size_pt: style
+            .font_size
+            .or_else(|| normal_font.map(|font| font.size_pt))
+            .unwrap_or(11.0),
+        bold: style.bold.unwrap_or(false),
+        cell_width_pt,
+        indent_pt,
+        scale,
+    }
 }
 
 /// Decode a conventional three- or four-section format's zero section when it
@@ -2751,9 +2760,23 @@ const SHRINK_TO_FIT_SIZE_STEP_PT: f64 = 72.0 / 600.0;
 /// a `shrinkToFit` cell: every run's size scales by the same factor, the
 /// available width over the line's, rounded down to
 /// [`SHRINK_TO_FIT_SIZE_STEP_PT`]. A line that already fits keeps its size.
-fn shrink_runs_to_fit(runs: &mut [Run], normal_font: Option<&NormalFont>, available_pt: f64) {
-    let natural_pt: f64 =
-        measured_text_width_pt(runs, normal_font).unwrap_or_else(|| estimate_text_width_pt(runs));
+///
+/// `priced` is the line's width and the room it has, in any one unit, where
+/// the caller prices them as Excel decides the fit (a Windows-layout number,
+/// in printer units); otherwise the line is measured against `available_pt`.
+fn shrink_runs_to_fit(
+    runs: &mut [Run],
+    normal_font: Option<&NormalFont>,
+    available_pt: f64,
+    priced: Option<(f64, f64)>,
+) {
+    let (natural_pt, available_pt): (f64, f64) = priced.unwrap_or_else(|| {
+        (
+            measured_text_width_pt(runs, normal_font)
+                .unwrap_or_else(|| estimate_text_width_pt(runs)),
+            available_pt,
+        )
+    });
     if natural_pt <= available_pt || natural_pt <= 0.0 {
         return;
     }
@@ -4636,6 +4659,24 @@ pub(super) fn build_rows_for_range(
                             .copied()
                     })
                     .sum();
+                // Excel on Windows decides whether a number fits in printer
+                // units (issue #2517), and shrinks it by that same measure.
+                let priced: Option<(f64, f64)> = umya_cell
+                    .and_then(umya_spreadsheet::Cell::get_value_number)
+                    .filter(|_| {
+                        ctx.normal_font
+                            .as_ref()
+                            .is_some_and(NormalFont::uses_windows_layout)
+                    })
+                    .map(|_| {
+                        let fit = windows_numeric_fit(
+                            &text_style,
+                            ctx.normal_font.as_ref(),
+                            (span_width_pt, cell_indent_pt, ctx.windows_text_scale),
+                        );
+                        let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+                        (fit.units(&text), fit.room_units())
+                    });
                 shrink_runs_to_fit(
                     &mut runs,
                     ctx.normal_font.as_ref(),
@@ -4643,6 +4684,7 @@ pub(super) fn build_rows_for_range(
                         - cell_padding.left
                         - cell_padding.right
                         - ctx.cell_indent_pt(col_idx, row_idx),
+                    priced,
                 );
             }
 

@@ -593,14 +593,14 @@ impl WindowsNumericFit<'_> {
         font_metrics(self.family, self.scaled_size_pt()).printer_digit_units
     }
 
-    fn room_units(&self) -> f64 {
+    pub(super) fn room_units(&self) -> f64 {
         let column: f64 = round_half_up(self.cell_width_pt * DEVICE_UNITS_PER_PT * self.scale);
         let insets: f64 = 2.0 * ((self.digit_units() / 4.0).ceil() + 3.5);
         let indent: f64 = (self.indent_pt * DEVICE_UNITS_PER_PT * self.scale).round();
         column - insets - indent + 1.0
     }
 
-    fn units(&self, text: &str) -> f64 {
+    pub(super) fn units(&self, text: &str) -> f64 {
         printed_text_units(self.family, self.scaled_size_pt(), self.bold, text)
     }
 
