@@ -1999,8 +1999,10 @@ fn generate_table_page(
     }
 
     if drawings.is_none() && page.charts.is_empty() {
-        with_sheet_advance_grid(Some(page.table.print_scale.unwrap_or(1.0)), || {
-            generate_table(out, &page.table, ctx)
+        with_windows_sheet_advance_grid(page.table.seats_on_windows_descent, || {
+            with_sheet_advance_grid(Some(page.table.print_scale.unwrap_or(1.0)), || {
+                generate_table(out, &page.table, ctx)
+            })
         })?;
     } else {
         ctx.sheet_row_markers = drawings
@@ -2164,8 +2166,10 @@ fn generate_sheet_grid(
     // declared sheet-space advance grid only while rendering the grid. A flow
     // chart below it keeps declared chart sizes and must not inherit the cell
     // scale (issue #1238), just like the floating drawing layer above.
-    with_sheet_advance_grid(Some(table.print_scale.unwrap_or(1.0)), || {
-        generate_table(out, table, ctx)
+    with_windows_sheet_advance_grid(table.seats_on_windows_descent, || {
+        with_sheet_advance_grid(Some(table.print_scale.unwrap_or(1.0)), || {
+            generate_table(out, table, ctx)
+        })
     })?;
     out.push('\n');
 

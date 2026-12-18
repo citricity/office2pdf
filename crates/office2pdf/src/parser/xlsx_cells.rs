@@ -2518,6 +2518,13 @@ fn measured_run_width_pt(run: &Run, normal_font: Option<&NormalFont>) -> Option<
         .or_else(|| normal_font.map(|font| font.size_pt))
         .unwrap_or(11.0);
     let bold: bool = style.bold.unwrap_or(false);
+    // Excel on Windows paces each glyph on a 600-dpi device unit, not a whole
+    // point (issue #2591).
+    let grid_pt: f64 = if normal_font.is_some_and(NormalFont::uses_windows_layout) {
+        WINDOWS_ADVANCE_GRID_PT
+    } else {
+        1.0
+    };
     // A run that carries a separate East Asian family is measured on the face
     // its glyphs actually come from; the Latin one reports nothing for them.
     let advances: Vec<f64> = crate::render::pdf::glyph_advances_em(family, bold, &run.text)
@@ -2530,10 +2537,14 @@ fn measured_run_width_pt(run: &Run, normal_font: Option<&NormalFont>) -> Option<
     Some(
         advances
             .into_iter()
-            .map(|advance_em| round_half_up_pt(advance_em * size_pt))
+            .map(|advance_em| (advance_em * size_pt / grid_pt).round() * grid_pt)
             .sum(),
     )
 }
+
+/// One device unit of Excel on Windows' 600-dpi print, in points: the
+/// quantum its sheet glyph advances round to (issue #2591).
+const WINDOWS_ADVANCE_GRID_PT: f64 = 72.0 / 600.0;
 
 /// The width the widest unwrapped line of `cell` needs, in points: its runs
 /// (rich text keeps each run's own font and size) plus the cell's padding

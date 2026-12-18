@@ -66,6 +66,14 @@ const POWERPOINT_ADVANCE_GRID_PT: f64 = 0.125;
 /// whole points.
 const SHEET_ADVANCE_GRID_PT: f64 = 1.0;
 
+/// Excel on Windows prints a sheet at printer resolution, 600 dpi, and
+/// advances each glyph by its font advance rounded to a whole device unit,
+/// not a whole point (issue #2591). Measured on Excel for Microsoft 365
+/// exports through a 600-dpi driver: 52 of 61 Calibri 12 advances of one
+/// line, and 36 of 48 of another sheet's Calibri 11, sat on the rounded
+/// device unit, the rest one unit off (hinting) or at a cell boundary.
+pub(super) const WINDOWS_SHEET_ADVANCE_GRID_PT: f64 = 72.0 / 600.0;
+
 /// Native Excel PDF positions resolve on a 1/300-inch grid. A symmetric
 /// multi-row centre gives an unmatched half-grid to the lower half, as the
 /// two-line merged title in issue #1497 isolates.
@@ -7412,6 +7420,11 @@ thread_local! {
     /// unscaled sheet or inside a drawing that is scaled as a whole.
     static SHEET_ADVANCE_GRID_SCALE: std::cell::Cell<Option<f64>> =
         const { std::cell::Cell::new(None) };
+    /// The sheet-space quantum sheet glyph advances round to: Excel for
+    /// Mac's whole point, or [`WINDOWS_SHEET_ADVANCE_GRID_PT`] inside a
+    /// Windows-layout sheet. See [`with_windows_sheet_advance_grid`].
+    static SHEET_ADVANCE_GRID_STEP: std::cell::Cell<f64> =
+        const { std::cell::Cell::new(SHEET_ADVANCE_GRID_PT) };
     /// Whether the document being generated is laid out by Word's pre-2013
     /// engine, whose East Asian justification never compresses a line to fit
     /// one more token. See [`with_legacy_word_justification`].
@@ -7497,6 +7510,34 @@ pub(super) fn with_sheet_advance_grid<T>(
     })
 }
 
+/// Run `operation` with sheet glyph advances rounding to Excel on Windows'
+/// device unit ([`WINDOWS_SHEET_ADVANCE_GRID_PT`]) when `windows`, else to
+/// the whole point, restoring the enclosing step even when generation panics.
+pub(super) fn with_windows_sheet_advance_grid<T>(
+    windows: bool,
+    operation: impl FnOnce() -> T,
+) -> T {
+    let step: f64 = if windows {
+        WINDOWS_SHEET_ADVANCE_GRID_PT
+    } else {
+        SHEET_ADVANCE_GRID_PT
+    };
+    SHEET_ADVANCE_GRID_STEP.with(|grid| {
+        let previous: f64 = grid.replace(step);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation));
+        grid.set(previous);
+        match result {
+            Ok(value) => value,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
+}
+
+/// The quantum sheet glyph advances currently round to, in sheet points.
+pub(super) fn sheet_advance_grid_step_pt() -> f64 {
+    SHEET_ADVANCE_GRID_STEP.with(std::cell::Cell::get)
+}
+
 /// Whether codegen is currently inside a sheet's grid — [`with_sheet_advance_grid`]'s
 /// active scope. Excel's own text engine facts (like issue #1627's Hangul
 /// substitution weight) must not leak onto DOCX/PPTX tables, which share the
@@ -7553,7 +7594,7 @@ fn sheet_advance_grid_tracking_pt(style: &TextStyle, text: &str) -> Option<f64> 
     let quantized_pt: f64 = gap_advances_em
         .iter()
         .map(|advance| {
-            round_half_up_to_grid(advance * sheet_size_pt, SHEET_ADVANCE_GRID_PT) * scale
+            round_half_up_to_grid(advance * sheet_size_pt, sheet_advance_grid_step_pt()) * scale
         })
         .sum();
     let gaps: f64 = gap_advances_em.len() as f64;
@@ -7617,8 +7658,10 @@ pub(super) fn sheet_trailing_advance_space_pt(style: &ParagraphStyle, runs: &[Ru
     let sheet_size_pt: f64 = size_pt / scale;
     let advances_em: Vec<f64> = sheet_advance_grid_glyph_advances_em(&run.style, shaped)?;
     let natural_pt: f64 = advances_em.last()? * size_pt;
-    let rounded_pt: f64 =
-        round_half_up_to_grid(advances_em.last()? * sheet_size_pt, SHEET_ADVANCE_GRID_PT) * scale;
+    let rounded_pt: f64 = round_half_up_to_grid(
+        advances_em.last()? * sheet_size_pt,
+        sheet_advance_grid_step_pt(),
+    ) * scale;
     let mut space_pt: f64 = rounded_pt - natural_pt;
 
     if let Some(reserved_glyphs) = style.sheet_number_format_reserved_glyphs.as_deref()
@@ -7628,7 +7671,7 @@ pub(super) fn sheet_trailing_advance_space_pt(style: &ParagraphStyle, runs: &[Ru
         space_pt += reserved_advances_em
             .iter()
             .map(|advance| {
-                round_half_up_to_grid(advance * sheet_size_pt, SHEET_ADVANCE_GRID_PT) * scale
+                round_half_up_to_grid(advance * sheet_size_pt, sheet_advance_grid_step_pt()) * scale
             })
             .sum::<f64>();
     }
@@ -7650,7 +7693,7 @@ pub(super) fn sheet_number_format_reserved_width_pt(
         advances_em
             .iter()
             .map(|advance| {
-                round_half_up_to_grid(advance * sheet_size_pt, SHEET_ADVANCE_GRID_PT) * scale
+                round_half_up_to_grid(advance * sheet_size_pt, sheet_advance_grid_step_pt()) * scale
             })
             .sum(),
     )
@@ -7738,7 +7781,7 @@ pub(super) fn centered_sheet_line_start_shift_pt(
         let advances_em: Vec<f64> = sheet_advance_grid_glyph_advances_em(&run.style, shaped)?;
         let (last_advance_em, gap_advances_em) = advances_em.split_last()?;
         let rounded_sheet_pt = |advance_em: &f64| -> f64 {
-            round_half_up_to_grid(advance_em * sheet_size_pt, SHEET_ADVANCE_GRID_PT)
+            round_half_up_to_grid(advance_em * sheet_size_pt, sheet_advance_grid_step_pt())
         };
         let gaps_sheet_pt: f64 = gap_advances_em.iter().map(rounded_sheet_pt).sum();
         whole_point_width_sheet_pt += gaps_sheet_pt + rounded_sheet_pt(last_advance_em);
