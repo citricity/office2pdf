@@ -2974,3 +2974,35 @@ fn general_numbers_shorten_to_fit_their_column() {
     }
     assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
+
+/// A workbook on the 1904 date system counts serials from 1904-01-01:
+/// 43538 is 15 March 2023 there, not 14 March 2019 (issue #2558). Numbers
+/// that are not dates keep their value.
+#[test]
+fn dates_in_a_1904_workbook_count_from_1904() {
+    let mut book = umya_spreadsheet::new_file();
+    book.set_date1904(true);
+    {
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        sheet.get_column_dimension_mut("A").set_width(20.0);
+        let date = sheet.get_cell_mut("A1");
+        date.set_value_number(43538);
+        date.get_style_mut()
+            .get_number_format_mut()
+            .set_format_code("d mmm yyyy");
+        let number = sheet.get_cell_mut("A2");
+        number.set_value_number(43538);
+        number
+            .get_style_mut()
+            .get_number_format_mut()
+            .set_format_code("#,##0");
+    }
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    let (doc, _warnings) = XlsxParser
+        .parse(&cursor.into_inner(), &ConvertOptions::default())
+        .unwrap();
+    let page = get_sheet_page(&doc, 0);
+    assert_eq!(cell_text(&page.table.rows[0].cells[0]), "15 Mar 2023");
+    assert_eq!(cell_text(&page.table.rows[1].cells[0]), "43,538");
+}

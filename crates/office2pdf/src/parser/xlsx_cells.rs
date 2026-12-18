@@ -27,33 +27,77 @@ const MAX_XLSX_COLUMNS: u32 = 16384;
 /// For a single-section format, Excel prefixes a negative sign to the whole
 /// formatted result. `umya-spreadsheet` places that sign beside the digits,
 /// after a leading quoted literal (issue #1925).
-fn formatted_cell_value(cell: &umya_spreadsheet::Cell) -> String {
+///
+/// `display` carries the workbook settings that change a number's text: a
+/// workbook on the 1904 date system counts its date serials from 1904.
+pub(super) fn formatted_cell_value(
+    cell: &umya_spreadsheet::Cell,
+    display: NumberDisplay,
+) -> String {
+    let format_code: Option<&str> = cell
+        .get_style()
+        .get_number_format()
+        .map(|number_format| number_format.get_format_code());
     if cell.get_value_number().is_some_and(|value| value == 0.0)
-        && let Some(number_format) = cell.get_style().get_number_format()
-        && let Some(literal) = literal_zero_section_text(number_format.get_format_code())
+        && let Some(literal) = format_code.and_then(literal_zero_section_text)
     {
         return literal;
     }
 
-    let formatted: String = cell.get_formatted_value();
+    let formatted: String = match (cell.get_value_number(), format_code) {
+        (Some(value), Some(code)) if display.date1904 && is_date_time_format(code) => {
+            umya_spreadsheet::helper::number_format::to_formatted_string(
+                (value + DATE1904_OFFSET_DAYS).to_string(),
+                code,
+            )
+        }
+        _ => cell.get_formatted_value(),
+    };
     if let Some(value) = cell.get_value_number()
-        && let Some(number_format) = cell.get_style().get_number_format()
-        && let Some(corrected) = single_section_negative_sign_before_literal(
-            &formatted,
-            number_format.get_format_code(),
-            value,
-        )
+        && let Some(code) = format_code
+        && let Some(corrected) =
+            single_section_negative_sign_before_literal(&formatted, code, value)
     {
         return corrected;
     }
     if let Some(value) = cell.get_value_number()
-        && let Some(number_format) = cell.get_style().get_number_format()
-        && let Some(corrected) =
-            selected_section_leading_literal(&formatted, number_format.get_format_code(), value)
+        && let Some(code) = format_code
+        && let Some(corrected) = selected_section_leading_literal(&formatted, code, value)
     {
         return corrected;
     }
     formatted
+}
+
+/// Days from the 1900 date system's serial 0 to the 1904 system's.
+const DATE1904_OFFSET_DAYS: f64 = 1462.0;
+
+/// Workbook-wide settings that change how a cell's number displays.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct NumberDisplay {
+    /// The workbook counts date serials from 1904-01-01
+    /// (`<workbookPr date1904="1"/>`), so a date's serial is 1,462 days
+    /// short of the 1900 system's (issue #2558).
+    pub(super) date1904: bool,
+}
+
+impl NumberDisplay {
+    pub(super) fn new(
+        book: &umya_spreadsheet::Spreadsheet,
+        _options: &crate::config::ConvertOptions,
+    ) -> Self {
+        Self {
+            date1904: book.get_date1904(),
+        }
+    }
+}
+
+/// Whether a number format shows a date or time (a `d`, `m`, `y`, `h` or
+/// `s` outside quotes), the test the umya fork's formatter uses.
+fn is_date_time_format(format_code: &str) -> bool {
+    umya_spreadsheet::helper::number_format::DATE_TIME_REGEX
+        .is_match(format_code)
+        .unwrap_or(false)
 }
 
 /// Split a number format into its one-to-four value sections.
@@ -1924,6 +1968,8 @@ pub(super) struct SheetContext {
     pub(super) indent_unit_pt: f64,
     /// The rows and columns the sheet hides and the caller leaves out.
     pub(super) hidden: HiddenTracks,
+    /// Workbook settings that change how numbers display.
+    pub(super) number_display: NumberDisplay,
 }
 
 /// The 1-based rows and columns a sheet hides (`<row hidden="1">`,
@@ -2568,7 +2614,7 @@ fn compute_spill_width(
         }
         let neighbor_is_empty: bool = sheet
             .get_cell((neighbor_col, row_idx))
-            .map(|cell| formatted_cell_value(cell).is_empty())
+            .map(|cell| formatted_cell_value(cell, ctx.number_display).is_empty())
             .unwrap_or(true);
         if !neighbor_is_empty {
             blocked = true;
@@ -3894,7 +3940,9 @@ pub(super) fn build_rows_for_range(
             // umya-spreadsheet tuple is (column, row), both 1-indexed
             let umya_cell = sheet.get_cell((col_idx, row_idx));
             let cell_indent_pt: f64 = ctx.cell_indent_pt(col_idx, row_idx);
-            let mut value = umya_cell.map(formatted_cell_value).unwrap_or_default();
+            let mut value = umya_cell
+                .map(|cell| formatted_cell_value(cell, ctx.number_display))
+                .unwrap_or_default();
             if let Some(cell) = umya_cell
                 && let Some(number_format) = cell.get_style().get_number_format()
                 && uses_native_arabic_digits(number_format.get_format_code())
@@ -4413,7 +4461,9 @@ fn spill_reach_max_col(
         {
             continue;
         }
-        let text: String = formatted_cell_value(cell);
+        // Before the context exists; the workbook settings change a date's
+        // digits, not whether a number spills.
+        let text: String = formatted_cell_value(cell, NumberDisplay::default());
         if text.is_empty() || text.contains('\n') {
             continue;
         }
@@ -4600,6 +4650,7 @@ pub(super) fn prepare_sheet_context(
             row_boundary_points,
             indent_unit_pt,
             hidden,
+            number_display: NumberDisplay::default(),
         },
         row_start,
         row_end,

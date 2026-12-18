@@ -1079,6 +1079,7 @@ fn empty_sheet_context(
         row_boundary_points: row_boundary_points.cloned().unwrap_or_default(),
         indent_unit_pt: resolve_indent_unit_pt(normal_font),
         hidden,
+        number_display: NumberDisplay::default(),
     }
 }
 
@@ -1613,6 +1614,7 @@ impl XlsxParser {
                 }
                 continue;
             };
+            ctx.number_display = NumberDisplay::new(&book, options);
             // Without a print area the printed range reaches the drawings
             // too (issue #2519).
             let mut row_end: u32 = row_end;
@@ -2148,6 +2150,7 @@ impl Parser for XlsxParser {
                 }
                 continue;
             };
+            ctx.number_display = NumberDisplay::new(&book, options);
             // Without a print area the printed range reaches the drawings
             // too (issue #2519).
             let mut row_end: u32 = row_end;
