@@ -70,6 +70,9 @@ fn generate_table_inner(
                 format_f64(scale)
             )
         });
+    // Only this table's own body rows carry a sheet grid's row markers; a
+    // table nested in one of its cells must not.
+    let row_markers: Option<super::SheetRowMarkers> = ctx.sheet_row_markers.take();
     out.push_str("#table(\n");
 
     // Only explicitly set borders render: Excel does not print gridlines,
@@ -257,6 +260,7 @@ fn generate_table_inner(
         out.push_str("  ),\n");
     }
 
+    ctx.sheet_row_markers = row_markers;
     generate_table_rows(
         out,
         &table.rows[title_start + header_row_count..],
@@ -321,7 +325,18 @@ fn generate_table_rows(
     // A nested table decides its own rows; restore the enclosing row's answer
     // so the outer cells that follow keep sharing their baseline.
     let enclosing_row_east_asian: RowEastAsianMetrics = ctx.row_east_asian;
+    let row_markers: Option<super::SheetRowMarkers> = ctx.sheet_row_markers.take();
     for (row_index, row) in rows.iter().enumerate() {
+        // A marked row carries its markers in its first cell spanning that
+        // row alone, whose box is the row's own top and bottom.
+        let mut marker_cell: Option<usize> = row_markers
+            .as_ref()
+            .filter(|markers| row_index < markers.marked_rows)
+            .and_then(|_| {
+                row.cells
+                    .iter()
+                    .position(|cell| cell.row_span == 1 && cell.col_span > 0)
+            });
         for rs in rowspan_remaining.iter_mut() {
             if *rs > 0 {
                 *rs -= 1;
@@ -440,6 +455,10 @@ fn generate_table_rows(
                     inset_right_pt: inset.right,
                     wraps_text: cell.wraps_text,
                 });
+            }
+            if marker_cell == Some(cell_index) {
+                marker_cell = None;
+                ctx.cell_row_marker = row_markers.as_ref().map(|markers| markers.label.clone());
             }
             generate_table_cell(
                 out,
@@ -1079,6 +1098,19 @@ fn generate_table_cell(
     // (issue #843).
     if ctx.table_box_is_aligned {
         out.push_str("#set align(start)\n");
+    }
+
+    // A sheet grid's row markers: zero-size, at the row's top and bottom
+    // edges (the cell's box less its inset), so the drawing layer can find
+    // where each printed page's rows lie (issue #2519).
+    if let Some(label) = ctx.cell_row_marker.take() {
+        let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
+        let _ = write!(
+            out,
+            "#place(top + left, dy: {}pt)[#metadata(none)<{label}-t>]#place(bottom + left, dy: {}pt)[#metadata(none)<{label}-b>]",
+            format_f64(-inset.top),
+            format_f64(inset.bottom),
+        );
     }
 
     if let Some(band) = &boundary_band {

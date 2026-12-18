@@ -184,6 +184,12 @@ struct GenCtx {
     /// label, because the layer is a page foreground that has to recognise
     /// its own sheet's first printed page (issue #1168).
     next_sheet_drawing_layer_id: usize,
+    /// Row markers the next sheet grid's body rows carry, so its drawing
+    /// layer can find the sheet rows each printed page holds (issue #2519).
+    /// Taken by the grid's table, so a table nested in a cell never sees it.
+    sheet_row_markers: Option<SheetRowMarkers>,
+    /// The row-marker label the next cell written carries.
+    cell_row_marker: Option<String>,
     next_excel_fill_id: usize,
     table_depth: usize,
     /// The table being written is a block of a breakable section body, so
@@ -379,6 +385,8 @@ impl GenCtx {
             prefer_sibling_metrics_for_empty_cell_paragraphs: false,
             hf_lines_are_word_boxes: false,
             next_sheet_drawing_layer_id: 0,
+            sheet_row_markers: None,
+            cell_row_marker: None,
             next_excel_fill_id: 0,
             table_depth: 0,
             table_rows_may_split: false,
@@ -1991,6 +1999,9 @@ fn generate_table_page(
             generate_table(out, &page.table, ctx)
         })?;
     } else {
+        ctx.sheet_row_markers = drawings
+            .as_ref()
+            .and_then(|layer| layer.row_markers.clone());
         generate_sheet_grid(
             out,
             &page.table,
@@ -1998,6 +2009,7 @@ fn generate_table_page(
             drawings.as_ref().map(|layer| layer.marker.as_str()),
             ctx,
         )?;
+        ctx.sheet_row_markers = None;
     }
 
     if centering_inset_pt.is_some() {
@@ -2158,10 +2170,24 @@ fn generate_sheet_grid(
     Ok(())
 }
 
+/// Markers a sheet grid's body rows carry, so its drawing layer can find the
+/// sheet rows each printed page holds (issue #2519).
+#[derive(Debug, Clone)]
+pub(super) struct SheetRowMarkers {
+    /// The label stem: a row's top marker is `<{label}-t>`, its bottom
+    /// marker `<{label}-b>`.
+    pub(super) label: String,
+    /// How many body rows, from the first, carry markers.
+    pub(super) marked_rows: usize,
+}
+
 /// A sheet's floating drawings, as the two pieces of markup that place them.
 struct SheetDrawingLayer {
     /// The `#set page(foreground: …)` value that paints them.
     foreground: String,
+    /// The markers the grid's rows carry when the drawings continue past
+    /// the sheet's first page.
+    row_markers: Option<SheetRowMarkers>,
     /// The zero-height, labelled block the foreground recognises the sheet's
     /// first printed page by. Emitted at the top of the sheet's content.
     marker: String,
@@ -2230,14 +2256,20 @@ fn sheet_drawing_layer(
     let left_pt: f64 = page.margins.left + centering_inset_pt.unwrap_or(0.0) + paint_dx_pt;
     let top_pt: f64 = page.margins.top + paint_dy_pt;
 
+    let row_markers: Option<SheetRowMarkers> = sheet_row_markers(page, &label);
+
     let mut foreground = String::new();
     // Typst has no z-index, so the page a foreground belongs to is decided by
     // introspection: the marker's own page against the one being painted.
-    let _ = write!(
-        foreground,
-        "context {{ let marker = query(<{label}>); \
-         if marker.len() != 0 and marker.first().location().page() == here().page() ["
-    );
+    if let Some(markers) = row_markers.as_ref() {
+        write_paged_drawing_layer_open(&mut foreground, &label, &markers.label, page, top_pt);
+    } else {
+        let _ = write!(
+            foreground,
+            "context {{ let marker = query(<{label}>); \
+             if marker.len() != 0 and marker.first().location().page() == here().page() ["
+        );
+    }
     // A sheet holding only drawings is paged down its rows, and Excel clips
     // each page's drawings at the printable bottom edge, continuing them on
     // the next page-row (issue #2519). A grid sheet's drawings are left
@@ -2257,6 +2289,12 @@ fn sheet_drawing_layer(
         let placement = sheet_chart
             .placement
             .expect("only placed charts reach the drawing layer");
+        open_band_guard(
+            &mut foreground,
+            row_markers.is_some(),
+            placement.y_offset_pt,
+            placement.height * placement.print_scale,
+        );
         write_placed_sheet_drawing(
             &mut foreground,
             &SheetAnchor::Chart {
@@ -2268,8 +2306,15 @@ fn sheet_drawing_layer(
             page.size.height,
             ctx,
         );
+        close_band_guard(&mut foreground, row_markers.is_some());
     }
     for sheet_image in &page.images {
+        open_band_guard(
+            &mut foreground,
+            row_markers.is_some(),
+            sheet_image.y_offset_pt,
+            sheet_image.image.height.unwrap_or(0.0),
+        );
         write_placed_sheet_drawing(
             &mut foreground,
             &SheetAnchor::Image(sheet_image),
@@ -2278,8 +2323,15 @@ fn sheet_drawing_layer(
             page.size.height,
             ctx,
         );
+        close_band_guard(&mut foreground, row_markers.is_some());
     }
     for text_box in &page.text_boxes {
+        open_band_guard(
+            &mut foreground,
+            row_markers.is_some(),
+            text_box.y_offset_pt,
+            text_box.height,
+        );
         write_placed_sheet_drawing(
             &mut foreground,
             &SheetAnchor::TextBox(text_box),
@@ -2288,8 +2340,15 @@ fn sheet_drawing_layer(
             page.size.height,
             ctx,
         );
+        close_band_guard(&mut foreground, row_markers.is_some());
     }
     for sheet_shape in &page.shapes {
+        open_band_guard(
+            &mut foreground,
+            row_markers.is_some(),
+            sheet_shape.y_offset_pt,
+            sheet_shape.height,
+        );
         write_placed_sheet_drawing(
             &mut foreground,
             &SheetAnchor::Shape(sheet_shape),
@@ -2298,13 +2357,145 @@ fn sheet_drawing_layer(
             page.size.height,
             ctx,
         );
+        close_band_guard(&mut foreground, row_markers.is_some());
     }
     if clips_to_printable_height {
         foreground.push_str("]]]");
     }
-    foreground.push_str("] }");
+    if row_markers.is_some() {
+        foreground.push_str("]]] } } }");
+    } else {
+        foreground.push_str("] }");
+    }
 
-    Some(SheetDrawingLayer { foreground, marker })
+    Some(SheetDrawingLayer {
+        foreground,
+        marker,
+        row_markers,
+    })
+}
+
+/// The row markers a sheet grid carries so its drawings can continue down
+/// the pages, when a drawing reaches below the first page's printable
+/// height; `None` otherwise, which keeps the one-page layer.
+///
+/// Every body row down to the lowest drawing's row is marked, counting rows
+/// whose height the parser leaves to their content as zero so that none
+/// short of the drawing is missed. A row marked past it costs a query entry
+/// and nothing else.
+fn sheet_row_markers(page: &SheetPage, layer_label: &str) -> Option<SheetRowMarkers> {
+    if page.table.rows.is_empty() {
+        return None;
+    }
+    let drawing_bottom_pt: f64 = page
+        .images
+        .iter()
+        .map(|image| image.y_offset_pt + image.image.height.unwrap_or(0.0))
+        .chain(
+            page.text_boxes
+                .iter()
+                .map(|text_box| text_box.y_offset_pt + text_box.height),
+        )
+        .chain(
+            page.shapes
+                .iter()
+                .map(|shape| shape.y_offset_pt + shape.height),
+        )
+        .chain(page.charts.iter().filter_map(|chart| {
+            chart
+                .placement
+                .map(|placement| placement.y_offset_pt + placement.height * placement.print_scale)
+        }))
+        .fold(0.0, f64::max);
+    let printable_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
+    if drawing_bottom_pt <= printable_height_pt {
+        return None;
+    }
+    let mut row_top_pt: f64 = 0.0;
+    let mut marked_rows: usize = page.table.rows.len();
+    for (index, row) in page.table.rows.iter().enumerate() {
+        if row_top_pt > drawing_bottom_pt {
+            marked_rows = index + 1;
+            break;
+        }
+        row_top_pt += row.height.unwrap_or(0.0);
+    }
+    Some(SheetRowMarkers {
+        label: format!("{layer_label}-rows"),
+        marked_rows,
+    })
+}
+
+/// On a layer that pages its drawings down the sheet, lay a drawing out only
+/// on the pages whose row band it reaches (`y_pt` and `height_pt` in sheet
+/// points from the content origin). Clipping alone would leave a drawing's
+/// text in every page's content, unseen but still extractable.
+fn open_band_guard(out: &mut String, paged: bool, y_pt: f64, height_pt: f64) {
+    if paged {
+        let _ = write!(
+            out,
+            "#if in-band({}, {}) [",
+            format_f64(y_pt),
+            format_f64(height_pt.max(0.01)),
+        );
+    }
+}
+
+/// Close [`open_band_guard`].
+fn close_band_guard(out: &mut String, paged: bool) {
+    if paged {
+        out.push(']');
+    }
+}
+
+/// Open a drawing layer that paints on every page of its sheet, each page
+/// showing the band of sheet rows it holds (issue #2519).
+///
+/// Excel prints a drawing on the pages its rows print on: a drawing below
+/// the first page's rows prints on a later page, and one crossing a page
+/// break is clipped there and continued on the next page. The layer is a
+/// page foreground that cannot see the table's page breaks, so each body row
+/// carries two zero-size markers, at its top and bottom edges. On each page
+/// from the sheet's first, the band is the marked rows it holds: from the
+/// first row's top (the sheet's content origin on the first page, so title
+/// and heading rows above it count) to the last row's bottom. The band is
+/// clipped, and the drawings, placed in sheet coordinates from the content
+/// origin as on a one-page sheet, are moved up by the height of the bands on
+/// the pages before. Repeated print-title rows are header rows, which carry
+/// no markers, so on later pages the band starts below them.
+fn write_paged_drawing_layer_open(
+    out: &mut String,
+    label: &str,
+    rows_label: &str,
+    page: &SheetPage,
+    top_pt: f64,
+) {
+    let top: String = format!("{}pt", format_f64(top_pt));
+    let _ = write!(
+        out,
+        "context {{ let marker = query(<{label}>); \
+         if marker.len() != 0 {{ \
+         let first = marker.first().location().page(); \
+         let tops = query(<{rows_label}-t>).map(m => m.location().position()); \
+         let bottoms = query(<{rows_label}-b>).map(m => m.location().position()); \
+         let band(q) = {{ \
+         let t = tops.filter(p => p.page == q).map(p => p.y); \
+         let b = bottoms.filter(p => p.page == q).map(p => p.y); \
+         if b.len() == 0 {{ none }} \
+         else if q == first {{ ({top}, calc.max(..b)) }} \
+         else if t.len() == 0 {{ none }} \
+         else {{ (calc.min(..t), calc.max(..b)) }} }}; \
+         let here-band = if here().page() >= first {{ band(here().page()) }} else {{ none }}; \
+         if here-band != none and here-band.at(1) > here-band.at(0) {{ \
+         let printed = range(first, here().page()).map(band).filter(b => b != none) \
+         .map(b => b.at(1) - b.at(0)).sum(default: 0pt); \
+         let in-band(y, h) = y + h > printed.pt() \
+         and y < (printed + here-band.at(1) - here-band.at(0)).pt(); \
+         place(top + left, dy: here-band.at(0))[#box(width: {width}pt, \
+         height: here-band.at(1) - here-band.at(0), clip: true)[#place(top + left, \
+         dy: -printed - {top})[",
+        width = format_f64(page.size.width),
+    );
 }
 
 /// How far a page-column clip box reaches above a picture, text box or

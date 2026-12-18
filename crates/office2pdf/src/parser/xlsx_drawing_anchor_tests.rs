@@ -475,3 +475,66 @@ fn a_last_page_column_holding_only_a_picture_prints() {
     assert!(pages.len() > 1);
     assert!(!pages.last().unwrap().images.is_empty());
 }
+
+// ----- Drawings below the first page of a sheet with cells -----
+
+/// The text of each page `data` converts to.
+fn page_texts(data: &[u8]) -> Vec<String> {
+    let result = crate::convert_bytes(
+        data,
+        crate::config::Format::Xlsx,
+        &ConvertOptions::default(),
+    )
+    .expect("workbook converts");
+    pdf_extract::extract_text_from_mem_by_pages(&result.pdf).expect("PDF text extracts")
+}
+
+/// A text box anchored B61:F65, below the rows the first page holds, prints
+/// on the page that holds those rows, as Excel prints it. The drawing layer
+/// painted every drawing on the sheet's first page only, so it fell off
+/// that page's bottom edge and the page added for its rows came out blank.
+#[test]
+fn a_drawing_below_the_first_page_prints_on_the_page_holding_its_rows() {
+    let anchors: String = format!(
+        "<xdr:twoCellAnchor>{}{}{}<xdr:clientData/></xdr:twoCellAnchor>",
+        from_cell(1, 60),
+        to_cell(5, 65),
+        text_box("Lowermost"),
+    );
+    let pages = page_texts(&with_drawing(&workbook(three_row_sheet), &anchors));
+    assert_eq!(pages.len(), 2);
+    assert!(!pages[0].contains("Lowermost"));
+    assert!(pages[1].contains("Lowermost"), "page 2: {:?}", pages[1]);
+}
+
+/// A drawing crossing a page break prints on both pages, clipped at the
+/// break and continued below it.
+#[test]
+fn a_drawing_crossing_a_page_break_continues_on_the_next_page() {
+    // Rows 30 to 70 cross the first page's bottom whatever the row pitch.
+    let anchors: String = format!(
+        "<xdr:twoCellAnchor>{}{}{}<xdr:clientData/></xdr:twoCellAnchor>",
+        from_cell(1, 29),
+        to_cell(5, 70),
+        text_box("Spanning"),
+    );
+    let data = with_drawing(&workbook(three_row_sheet), &anchors);
+    let doc = parse(&data);
+    let page = sheet_pages(&doc)[0];
+    let printable_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
+    let text_box = &page.text_boxes[0];
+    assert!(text_box.y_offset_pt < printable_pt);
+    assert!(text_box.y_offset_pt + text_box.height > printable_pt);
+
+    let typst = crate::render::typst_gen::generate_typst(&doc)
+        .expect("typst generates")
+        .source;
+    assert!(typst.contains("-rows-t>"), "the grid's rows carry markers");
+    assert!(typst.contains("-rows-b>"));
+    let pages = page_texts(&data);
+    assert_eq!(pages.len(), 2);
+    assert!(
+        pages[0].contains("Spanning"),
+        "the box's text sits on page 1"
+    );
+}
