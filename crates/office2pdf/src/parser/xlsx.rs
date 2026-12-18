@@ -451,9 +451,106 @@ fn worksheet_paper_size(code: u32) -> PageSize {
         11 => (420.0, 595.0),     // A5
         12 => (728.50, 1031.81),  // B4 (JIS)
         13 => (515.91, 728.50),   // B5 (JIS)
-        _ => return PageSize::default(),
+        _ => match other_paper_size(code) {
+            Some(size) => size,
+            None => return PageSize::default(),
+        },
     };
     PageSize { width, height }
+}
+
+/// Portrait size in points of the less common Windows paper codes
+/// (`DMPAPER_*`) that Excel writes into `paperSize`, beyond the ones
+/// [`worksheet_paper_size`] spells out. Before these were known, a sheet on A6
+/// or Legal Extra printed on A4 instead (issue #2595). The rotated and
+/// transverse codes are left out: they describe how the driver feeds the
+/// sheet, not a paper size Excel's export reproduces. Metric paper keeps its
+/// exact size to the hundredth of a point, like the JIS B rows; under
+/// `--layout windows` it takes Windows Excel's device-unit box instead
+/// ([`windows_metrics::iso_paper_box`]).
+fn other_paper_size(code: u32) -> Option<(f64, f64)> {
+    if let Some((width_mm, height_mm)) = metric_paper_mm(code) {
+        let pt = |mm: f64| (mm * 72.0 / 25.4 * 100.0).round() / 100.0;
+        return Some((pt(width_mm), pt(height_mm)));
+    }
+    let (width_in, height_in): (f64, f64) = match code {
+        14 => (8.5, 13.0),    // Folio
+        16 => (10.0, 14.0),   // 10 x 14 in
+        17 => (11.0, 17.0),   // 11 x 17 in
+        18 => (8.5, 11.0),    // Note
+        19 => (3.875, 8.875), // Envelope #9
+        20 => (4.125, 9.5),   // Envelope #10
+        21 => (4.5, 10.375),  // Envelope #11
+        22 => (4.75, 11.0),   // Envelope #12
+        23 => (5.0, 11.5),    // Envelope #14
+        24 => (17.0, 22.0),   // C sheet
+        25 => (22.0, 34.0),   // D sheet
+        26 => (34.0, 44.0),   // E sheet
+        37 => (3.875, 7.5),   // Monarch envelope
+        38 => (3.625, 6.5),   // 6 3/4 envelope
+        39 => (14.875, 11.0), // US standard fanfold
+        40 => (8.5, 12.0),    // German standard fanfold
+        41 => (8.5, 13.0),    // German legal fanfold
+        44 => (9.0, 11.0),    // 9 x 11 in
+        45 => (10.0, 11.0),   // 10 x 11 in
+        46 => (15.0, 11.0),   // 15 x 11 in
+        50 => (9.5, 12.0),    // Letter Extra
+        51 => (9.5, 15.0),    // Legal Extra
+        52 => (11.69, 18.0),  // Tabloid Extra
+        59 => (8.5, 12.69),   // Letter Plus
+        90 => (12.0, 11.0),   // 12 x 11 in
+        _ => return None,
+    };
+    Some((width_in * 72.0, height_in * 72.0))
+}
+
+/// Portrait size in millimetres of the metric papers among
+/// [`other_paper_size`]'s codes.
+fn metric_paper_mm(code: u32) -> Option<(f64, f64)> {
+    Some(match code {
+        15 => (215.0, 275.0),      // Quarto
+        27 => (110.0, 220.0),      // Envelope DL
+        28 => (162.0, 229.0),      // Envelope C5
+        29 => (324.0, 458.0),      // Envelope C3
+        30 => (229.0, 324.0),      // Envelope C4
+        31 => (114.0, 162.0),      // Envelope C6
+        32 => (114.0, 229.0),      // Envelope C65
+        33 | 42 => (250.0, 353.0), // Envelope B4 / ISO B4
+        34 => (176.0, 250.0),      // Envelope B5
+        35 => (176.0, 125.0),      // Envelope B6
+        36 => (110.0, 230.0),      // Italy envelope
+        43 => (100.0, 148.0),      // Japanese postcard
+        47 => (220.0, 220.0),      // Invitation envelope
+        53 => (236.0, 322.0),      // A4 Extra
+        57 => (227.0, 356.0),      // Super A
+        58 => (305.0, 487.0),      // Super B
+        60 => (210.0, 330.0),      // A4 Plus
+        63 => (322.0, 445.0),      // A3 Extra
+        64 => (174.0, 235.0),      // A5 Extra
+        65 => (201.0, 276.0),      // B5 (ISO) Extra
+        66 => (420.0, 594.0),      // A2
+        69 => (200.0, 148.0),      // Japanese double postcard
+        70 => (105.0, 148.0),      // A6
+        71 => (240.0, 332.0),      // Japanese envelope Kaku #2
+        72 => (216.0, 277.0),      // Japanese envelope Kaku #3
+        73 => (120.0, 235.0),      // Japanese envelope Chou #3
+        74 => (90.0, 205.0),       // Japanese envelope Chou #4
+        88 => (128.0, 182.0),      // B6 (JIS)
+        91 => (105.0, 235.0),      // Japanese envelope You #4
+        93 => (146.0, 215.0),      // PRC 16K
+        94 | 95 => (97.0, 151.0),  // PRC 32K / 32K Big
+        96 => (102.0, 165.0),      // PRC envelope #1
+        97 => (102.0, 176.0),      // PRC envelope #2
+        98 => (125.0, 176.0),      // PRC envelope #3
+        99 => (110.0, 208.0),      // PRC envelope #4
+        100 => (110.0, 220.0),     // PRC envelope #5
+        101 => (120.0, 230.0),     // PRC envelope #6
+        102 => (160.0, 230.0),     // PRC envelope #7
+        103 => (120.0, 309.0),     // PRC envelope #8
+        104 => (229.0, 324.0),     // PRC envelope #9
+        105 => (324.0, 458.0),     // PRC envelope #10
+        _ => return None,
+    })
 }
 
 /// Select the worksheet's fit-to-page bounds, or its explicit print percentage.

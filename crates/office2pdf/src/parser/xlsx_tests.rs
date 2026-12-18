@@ -1320,6 +1320,47 @@ fn test_map_paper_size_lays_a_fitted_a4_sheet_out_on_letter() {
     );
 }
 
+/// Less common Windows paper codes print on their own paper, not on A4: A6
+/// (Excel's export: 297.6 x 419.52pt), A2 and Legal Extra.
+#[test]
+fn test_less_common_paper_codes_keep_their_paper() {
+    for (print_xml, expected) in [
+        (r#"<pageSetup paperSize="70"/>"#, (297.64, 419.53)),
+        (
+            r#"<pageSetup paperSize="70" orientation="landscape"/>"#,
+            (419.53, 297.64),
+        ),
+        (r#"<pageSetup paperSize="66"/>"#, (1190.55, 1683.78)),
+        (r#"<pageSetup paperSize="51"/>"#, (684.0, 1080.0)),
+    ] {
+        let data = build_xlsx_with_print_state("", &format!("{PRINT_MARGINS}{print_xml}"));
+        assert_eq!(
+            first_page_paper(&data, &ConvertOptions::default()).0,
+            expected,
+            "{print_xml}"
+        );
+    }
+}
+
+/// Under `--layout windows` the metric papers take Windows Excel's
+/// device-unit box, as ISO A does: its A6 export is 297.6 x 419.52pt.
+#[test]
+fn test_less_common_metric_paper_takes_the_windows_device_box() {
+    let data = build_xlsx_with_print_state(
+        "",
+        &format!(r#"{PRINT_MARGINS}<pageSetup paperSize="70"/>"#),
+    );
+    let options = ConvertOptions {
+        layout: crate::config::Layout::Windows,
+        ..ConvertOptions::default()
+    };
+    let (width, height) = first_page_paper(&data, &options).0;
+    assert!(
+        (width - 297.6).abs() < 1e-9 && (height - 419.52).abs() < 1e-9,
+        "got {width} x {height}"
+    );
+}
+
 /// Only A4 maps. A4 Small kept its A4 page on Excel's Letter printer, and a
 /// Letter or undeclared paper is already the application paper.
 #[test]
