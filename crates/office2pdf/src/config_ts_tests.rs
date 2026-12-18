@@ -72,6 +72,10 @@ fn test_convert_options_ts_declaration() {
         "should expose the spreadsheet UI script: {decl}"
     );
     assert!(
+        decl.contains("date_order: DateOrder"),
+        "should expose the short-date order: {decl}"
+    );
+    assert!(
         decl.contains("default_paper_size: PaperSize | null"),
         "should expose the spreadsheet default paper: {decl}"
     );
@@ -86,6 +90,14 @@ fn test_xlsx_ui_script_ts_declaration() {
     let decl = XlsxUiScript::decl(&cfg());
     assert!(decl.contains("Hangul"), "XlsxUiScript TS decl: {decl}");
     assert!(decl.contains("Latin"), "XlsxUiScript TS decl: {decl}");
+}
+
+#[test]
+fn test_date_order_ts_declaration() {
+    let decl = DateOrder::decl(&cfg());
+    for order in ["Mdy", "Dmy", "Ymd"] {
+        assert!(decl.contains(order), "DateOrder TS decl: {decl}");
+    }
 }
 
 #[test]

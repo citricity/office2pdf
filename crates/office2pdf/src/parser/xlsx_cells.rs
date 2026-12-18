@@ -28,28 +28,37 @@ const MAX_XLSX_COLUMNS: u32 = 16384;
 /// formatted result. `umya-spreadsheet` places that sign beside the digits,
 /// after a leading quoted literal (issue #1925).
 ///
-/// `display` carries the workbook settings that change a number's text: a
-/// workbook on the 1904 date system counts its date serials from 1904.
+/// `display` carries the settings that change a number's text: a workbook on
+/// the 1904 date system counts its date serials from 1904, and the short-date
+/// built-ins (14 and 22) follow the requested regional date order.
 pub(super) fn formatted_cell_value(
     cell: &umya_spreadsheet::Cell,
     display: NumberDisplay,
 ) -> String {
-    let format_code: Option<&str> = cell
-        .get_style()
-        .get_number_format()
-        .map(|number_format| number_format.get_format_code());
+    let number_format = cell.get_style().get_number_format();
+    // The short-date built-ins follow the regional date order (issue #2561).
+    let short_date: Option<&str> = number_format.and_then(|number_format| {
+        display
+            .date_order
+            .short_date_format(*number_format.get_number_format_id())
+    });
+    let format_code: Option<&str> =
+        short_date.or_else(|| number_format.map(|number_format| number_format.get_format_code()));
     if cell.get_value_number().is_some_and(|value| value == 0.0)
         && let Some(literal) = format_code.and_then(literal_zero_section_text)
     {
         return literal;
     }
 
+    let shifts_date = |code: &str| display.date1904 && is_date_time_format(code);
     let formatted: String = match (cell.get_value_number(), format_code) {
-        (Some(value), Some(code)) if display.date1904 && is_date_time_format(code) => {
-            umya_spreadsheet::helper::number_format::to_formatted_string(
-                (value + DATE1904_OFFSET_DAYS).to_string(),
-                code,
-            )
+        (Some(value), Some(code)) if short_date.is_some() || shifts_date(code) => {
+            let value = if shifts_date(code) {
+                value + DATE1904_OFFSET_DAYS
+            } else {
+                value
+            };
+            umya_spreadsheet::helper::number_format::to_formatted_string(value.to_string(), code)
         }
         _ => cell.get_formatted_value(),
     };
@@ -79,15 +88,19 @@ pub(super) struct NumberDisplay {
     /// (`<workbookPr date1904="1"/>`), so a date's serial is 1,462 days
     /// short of the 1900 system's (issue #2558).
     pub(super) date1904: bool,
+    /// The day, month and year order of the short-date built-ins
+    /// (`ConvertOptions::date_order`).
+    pub(super) date_order: crate::config::DateOrder,
 }
 
 impl NumberDisplay {
     pub(super) fn new(
         book: &umya_spreadsheet::Spreadsheet,
-        _options: &crate::config::ConvertOptions,
+        options: &crate::config::ConvertOptions,
     ) -> Self {
         Self {
             date1904: book.get_date1904(),
+            date_order: options.date_order,
         }
     }
 }

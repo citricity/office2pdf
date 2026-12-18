@@ -680,3 +680,16 @@ fn test_cli_hidden_track_flags_set_options() {
     assert!(options.include_hidden_rows);
     assert!(options.include_hidden_columns);
 }
+
+#[test]
+fn test_cli_date_order_defaults_to_mdy_and_parses() {
+    let cli = Cli::try_parse_from(["office2pdf", "dates.xlsx"]).unwrap();
+    let options = build_convert_options(&cli, None, None, None);
+    assert_eq!(options.date_order, office2pdf::config::DateOrder::Mdy);
+
+    let cli = Cli::try_parse_from(["office2pdf", "--date-order", "DMY", "dates.xlsx"]).unwrap();
+    let options = build_convert_options(&cli, None, None, None);
+    assert_eq!(options.date_order, office2pdf::config::DateOrder::Dmy);
+
+    assert!(Cli::try_parse_from(["office2pdf", "--date-order", "dym", "dates.xlsx"]).is_err());
+}

@@ -215,6 +215,54 @@ impl XlsxUiScript {
     }
 }
 
+/// The order of day, month and year in an XLSX cell's short date.
+///
+/// Built-in number formats 14 (short date) and 22 (short date and time)
+/// carry no pattern of their own: Excel prints them in the short-date order
+/// of the machine's regional settings. A US machine prints `m/d/yyyy`, a UK
+/// one `dd/mm/yyyy`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+pub enum DateOrder {
+    /// Month first, as US English Windows: `m/d/yyyy` and `m/d/yyyy h:mm`.
+    #[default]
+    Mdy,
+    /// Day first, as UK English Windows: `dd/mm/yyyy` and
+    /// `dd/mm/yyyy hh:mm`.
+    Dmy,
+    /// Year first, as ISO 8601: `yyyy-mm-dd` and `yyyy-mm-dd hh:mm`.
+    Ymd,
+}
+
+impl DateOrder {
+    /// Parse a date order (case-insensitive): "mdy", "dmy" or "ymd".
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "mdy" => Ok(Self::Mdy),
+            "dmy" => Ok(Self::Dmy),
+            "ymd" => Ok(Self::Ymd),
+            _ => Err(format!(
+                "unknown date order: {s}; expected one of: mdy, dmy, ymd"
+            )),
+        }
+    }
+
+    /// The pattern Excel prints built-in number format `id` with in this
+    /// order, for the two locale-dependent short-date formats (14 and 22).
+    /// `None` for every other format, and for [`DateOrder::Mdy`], whose
+    /// patterns the workbook reader already supplies.
+    pub fn short_date_format(self, id: u32) -> Option<&'static str> {
+        match (self, id) {
+            (Self::Mdy, _) => None,
+            (Self::Dmy, 14) => Some("dd/mm/yyyy"),
+            (Self::Dmy, 22) => Some("dd/mm/yyyy hh:mm"),
+            (Self::Ymd, 14) => Some("yyyy-mm-dd"),
+            (Self::Ymd, 22) => Some("yyyy-mm-dd hh:mm"),
+            _ => None,
+        }
+    }
+}
+
 /// Options controlling the conversion process.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
@@ -229,6 +277,12 @@ pub struct ConvertOptions {
     /// [`XlsxUiScript::Hangul`]; use [`XlsxUiScript::Latin`] for workbooks
     /// printed from an English, Danish, German or other Latin-script Excel.
     pub xlsx_ui_script: XlsxUiScript,
+    /// The day, month and year order of XLSX short dates (built-in number
+    /// formats 14 and 22), which Excel takes from the machine's regional
+    /// settings. Defaults to [`DateOrder::Mdy`] (`m/d/yyyy`, US English);
+    /// [`DateOrder::Dmy`] prints `dd/mm/yyyy` and [`DateOrder::Ymd`]
+    /// `yyyy-mm-dd`. Dates with an explicit pattern are not affected.
+    pub date_order: DateOrder,
     /// Print XLSX rows the workbook hides (`<row hidden="1">`), rows an
     /// AutoFilter hides among them. Defaults to `false`, matching Excel and
     /// LibreOffice: a hidden row prints at zero height with nothing in it.

@@ -4,7 +4,9 @@ use std::process;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use office2pdf::config::{ConvertOptions, PaperSize, PdfStandard, SlideRange, XlsxUiScript};
+use office2pdf::config::{
+    ConvertOptions, DateOrder, PaperSize, PdfStandard, SlideRange, XlsxUiScript,
+};
 use office2pdf::pdf_ops;
 
 #[cfg(feature = "server")]
@@ -79,6 +81,12 @@ struct Cli {
     /// decides the theme face of scheme fonts. Default: hangul
     #[arg(long, value_parser = XlsxUiScript::parse)]
     xlsx_ui_script: Option<XlsxUiScript>,
+
+    /// Day, month and year order of XLSX short dates (built-in formats 14
+    /// and 22), which Excel takes from the regional settings: mdy
+    /// (m/d/yyyy), dmy (dd/mm/yyyy) or ymd (yyyy-mm-dd). Default: mdy
+    #[arg(long, value_parser = DateOrder::parse, value_name = "ORDER")]
+    date_order: Option<DateOrder>,
 
     /// Most pages one XLSX sheet prints across; columns past them are clipped,
     /// with a warning. 0 prints every column (a cell far to the right can then
@@ -381,6 +389,7 @@ fn build_convert_options(
     ConvertOptions {
         sheet_names: cli.sheets.clone(),
         xlsx_ui_script: cli.xlsx_ui_script.unwrap_or_default(),
+        date_order: cli.date_order.unwrap_or_default(),
         slide_range,
         include_hidden_slides: cli.include_hidden_slides,
         include_hidden_rows: cli.include_hidden_rows,

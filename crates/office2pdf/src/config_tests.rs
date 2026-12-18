@@ -385,3 +385,20 @@ fn test_hidden_rows_and_columns_are_left_out_by_default() {
     assert!(!options.include_hidden_rows);
     assert!(!options.include_hidden_columns);
 }
+
+#[test]
+fn test_date_order_parse_and_short_date_formats() {
+    assert_eq!(DateOrder::parse("dmy").unwrap(), DateOrder::Dmy);
+    assert_eq!(DateOrder::parse("YMD").unwrap(), DateOrder::Ymd);
+    assert_eq!(DateOrder::parse("mdy").unwrap(), DateOrder::Mdy);
+    let error: String = DateOrder::parse("dym").unwrap_err();
+    assert!(error.contains("mdy, dmy, ymd"), "{error}");
+    assert_eq!(ConvertOptions::default().date_order, DateOrder::Mdy);
+    assert_eq!(DateOrder::Dmy.short_date_format(14), Some("dd/mm/yyyy"));
+    assert_eq!(
+        DateOrder::Ymd.short_date_format(22),
+        Some("yyyy-mm-dd hh:mm")
+    );
+    assert_eq!(DateOrder::Dmy.short_date_format(15), None);
+    assert_eq!(DateOrder::Mdy.short_date_format(14), None);
+}

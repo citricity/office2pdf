@@ -140,6 +140,7 @@ office2pdf slides.pptx --paper a4 --landscape
 office2pdf slides.pptx --include-hidden-slides
 office2pdf spreadsheet.xlsx --sheets "Sheet1,Summary"
 office2pdf spreadsheet.xlsx --xlsx-ui-script latin
+office2pdf spreadsheet.xlsx --date-order dmy
 office2pdf spreadsheet.xlsx --default-paper letter
 office2pdf spreadsheet.xlsx --default-paper letter --map-paper
 office2pdf wide-sheet.xlsx --max-page-columns 0
@@ -168,6 +169,13 @@ default reproduces an Excel with a Korean UI, used for the converter's historica
 reference exports; pass `--xlsx-ui-script latin`
 (`ConvertOptions::xlsx_ui_script = XlsxUiScript::Latin`) to reproduce an
 English, Danish, German or other Latin-script Excel.
+
+XLSX short dates (built-in number formats 14 and 22) have no pattern of their
+own: Excel prints them in the date order of the machine's regional settings.
+The default reproduces US English (`m/d/yyyy`); pass `--date-order dmy`
+(`ConvertOptions::date_order = DateOrder::Dmy`) for `dd/mm/yyyy` as a UK
+English machine prints, or `--date-order ymd` for `yyyy-mm-dd`. Dates with an
+explicit pattern print as they are written.
 
 An XLSX sheet with no print settings of its own (neither `<pageSetup>` nor
 `<pageMargins>`) prints on Excel's application paper, which follows the default
@@ -270,6 +278,7 @@ Native Rust callers can use the same per-conversion path through
 | `--pdf-a[=<LEVEL>]` | Produce PDF/A compliant output: PDF/A-2b, or `a-1b`, `a-1a`, `a-2b`, `a-2u`, `a-2a`, `a-3b`, `a-3u`, `a-3a`, `a-4`, `a-4f`, `a-4e`; the accessible levels (`a-1a`, `a-2a`, `a-3a`) also tag the PDF, and the PDF/A-4 levels cannot be combined with `--pdf-ua` |
 | `--sheets <NAMES>` | XLSX sheet filter (comma-separated); the only way to print a hidden sheet |
 | `--xlsx-ui-script <SCRIPT>` | UI script of the Excel to reproduce: `hangul` (default) or `latin`; picks the theme face for theme (scheme) fonts |
+| `--date-order <ORDER>` | Day, month and year order of XLSX short dates (built-in formats 14 and 22): `mdy` (default, `m/d/yyyy`), `dmy` (`dd/mm/yyyy`) or `ymd` (`yyyy-mm-dd`) |
 | `--max-page-columns <N>` | Most pages one XLSX sheet prints across (default 12); columns past them are clipped, with a warning. `0` prints every column, so a cell far to the right can add thousands of pages |
 | `--skip-empty-pages` | Leave out XLSX pages with nothing printed on them (a header or footer alone does not count); Excel prints them. Header/footer page numbers still count them; ignored with `--tagged`/`--pdf-ua` and the accessible `--pdf-a` levels (`a-1a`, `a-2a`, `a-3a`) |
 | `--skip-empty-columns` | Collapse runs of XLSX columns that are empty on every row and at least a page wide, so far-off content moves next to the rest; narrower gaps, such as spacer columns, are kept (a sheet printing its row and column headings keeps every column); Excel prints them |

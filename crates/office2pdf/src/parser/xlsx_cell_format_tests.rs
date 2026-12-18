@@ -3006,3 +3006,51 @@ fn dates_in_a_1904_workbook_count_from_1904() {
     assert_eq!(cell_text(&page.table.rows[0].cells[0]), "15 Mar 2023");
     assert_eq!(cell_text(&page.table.rows[1].cells[0]), "43,538");
 }
+
+/// Built-in formats 14 and 22 print in the requested regional date order;
+/// the default keeps the US order, and an explicit pattern is untouched
+/// (issue #2561).
+#[test]
+fn short_date_builtins_follow_the_date_order_option() {
+    let mut book = umya_spreadsheet::new_file();
+    {
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        sheet.get_column_dimension_mut("A").set_width(20.0);
+        for (row, id, code) in [(1, 14, None), (2, 22, None), (3, 164, Some("mm/dd/yyyy"))] {
+            let cell = sheet.get_cell_mut((1, row));
+            cell.set_value_number(45000.25);
+            let number_format = cell.get_style_mut().get_number_format_mut();
+            match code {
+                Some(code) => number_format.set_format_code(code),
+                None => number_format.set_number_format_id(id),
+            };
+        }
+    }
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    let data = cursor.into_inner();
+    let texts = |date_order: crate::config::DateOrder| -> Vec<String> {
+        let options = ConvertOptions {
+            date_order,
+            ..ConvertOptions::default()
+        };
+        let (doc, _warnings) = XlsxParser.parse(&data, &options).unwrap();
+        let page = get_sheet_page(&doc, 0);
+        (0..3)
+            .map(|row| cell_text(&page.table.rows[row].cells[0]))
+            .collect()
+    };
+    use crate::config::DateOrder;
+    assert_eq!(
+        texts(DateOrder::default()),
+        ["3/15/2023", "3/15/2023 6:00", "03/15/2023"]
+    );
+    assert_eq!(
+        texts(DateOrder::Dmy),
+        ["15/03/2023", "15/03/2023 06:00", "03/15/2023"]
+    );
+    assert_eq!(
+        texts(DateOrder::Ymd),
+        ["2023-03-15", "2023-03-15 06:00", "03/15/2023"]
+    );
+}
