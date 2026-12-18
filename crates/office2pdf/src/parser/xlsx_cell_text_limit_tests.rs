@@ -209,7 +209,8 @@ fn test_line_feeds_count_toward_the_limit() {
     let data = workbook("", &inline_a1(&text, 0), "", None);
     let printed: String = a1_runs(&data, false).concat();
     assert_eq!(printed.encode_utf16().count(), 1024);
-    assert_eq!(printed.matches('\n').count(), 10);
+    // The line feeds print on the line, as spaces.
+    assert_eq!(printed.matches(' ').count(), 10);
     assert_eq!(printed.chars().filter(|ch| *ch == '5').count(), 1014);
 }
 
@@ -344,4 +345,34 @@ fn test_a_bold_run_reaches_as_far_as_its_bold_glyphs() {
         bold_columns >= regular_columns + 3,
         "bold {bold_columns} columns, regular {regular_columns}"
     );
+}
+
+#[test]
+fn test_unwrapped_line_feeds_stay_on_one_spilling_line() {
+    // Excel on Windows prints 30 lines of 99 digits in an unwrapped A1 as
+    // one line across 13 Letter pages, as many as 1,024 digits without line
+    // feeds; the line feeds draw as zero-width spaces. Breaking the line at
+    // them printed one page.
+    let lines: String = vec![digits(99); 30].join("\n");
+    let data = workbook("", &inline_a1(&lines, 0), "", None);
+    let printed: String = a1_runs(&data, false).concat();
+    assert!(!printed.contains('\n'), "the line is not broken");
+    assert_eq!(
+        printed.matches(' ').count(),
+        10,
+        "1,024 units hold 10 breaks"
+    );
+    let plain = workbook("", &inline_a1(&digits(3000), 0), "", None);
+    let with_breaks: usize = printed_columns(&data, false);
+    let without: usize = printed_columns(&plain, false);
+    assert!(
+        with_breaks + 1 >= without && with_breaks <= without + 1,
+        "line feeds {with_breaks} columns, plain {without}"
+    );
+
+    // A CR LF is one break, and a wrapped cell keeps its lines.
+    let data = workbook("", &inline_a1("ab\r\ncd\nef", 0), "", None);
+    assert_eq!(a1_runs(&data, false).concat(), "ab cd ef");
+    let data = workbook("", &inline_a1("ab\ncd", 1), "", None);
+    assert_eq!(a1_runs(&data, false).concat(), "ab\ncd");
 }

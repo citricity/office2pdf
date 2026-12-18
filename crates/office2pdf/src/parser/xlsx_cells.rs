@@ -2548,14 +2548,13 @@ pub(super) fn cell_line_width_pt(
     let theme = ctx.theme.as_ref();
     let normal_font = ctx.normal_font.as_ref();
     let style: TextStyle = extract_cell_text_style(cell, normal_font, theme);
-    let cuts: bool = cuts_cell_text(Some(cell), ctx.print_full_cell_text);
     let runs: Vec<Run> = cell_printed_runs(
         cell,
         &cell.get_cell_value().get_value(),
         &style,
         theme,
         normal_font,
-        cuts,
+        ctx.print_full_cell_text,
     );
     let whole: f64 = widest_logical_line_pt(&runs);
     if whole <= 0.0 {
@@ -2567,21 +2566,30 @@ pub(super) fn cell_line_width_pt(
 
 /// The runs `cell` prints, for measuring its line before the sheet is laid
 /// out: one per rich-text run in that run's own font (bold, family and size),
-/// else `text`, the cell's displayed value, in the cell's `style`. `cuts`
-/// keeps only the head Excel prints of each run (issue #2578).
+/// else `text`, the cell's displayed value, in the cell's `style`. A cell
+/// that does not wrap keeps only the head Excel prints of each run (issue
+/// #2578, unless `print_full_cell_text`) and prints its line breaks on its
+/// one line ([`unwrapped_line_text`]).
 fn cell_printed_runs(
     cell: &umya_spreadsheet::Cell,
     text: &str,
     style: &TextStyle,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     normal_font: Option<&NormalFont>,
-    cuts: bool,
+    print_full_cell_text: bool,
 ) -> Vec<Run> {
+    let wraps: bool = cell_wraps_text(Some(cell));
+    let cuts: bool = cuts_cell_text(Some(cell), print_full_cell_text);
     let printed = |text: &str| -> String {
-        if cuts {
-            unwrapped_run_printed_text(text).to_string()
+        let text: &str = if cuts {
+            unwrapped_run_printed_text(text)
         } else {
+            text
+        };
+        if wraps {
             text.to_string()
+        } else {
+            unwrapped_line_text(text)
         }
     };
     let run = |text: String, style: TextStyle| Run {
@@ -2734,6 +2742,22 @@ pub(super) fn unwrapped_run_printed_text(text: &str) -> &str {
     text
 }
 
+/// `text`, from a cell that does not wrap, as the one line Excel prints it
+/// on: each line break (`\n`, `\r\n` or `\r`) becomes a space.
+///
+/// Excel never breaks such a cell's line, line feeds included: a synthetic
+/// cell of 30 lines of 99 digits prints as one line spilling across 13
+/// Letter pages on Windows, as many as 1,024 digits without line feeds do.
+/// Each line feed is drawn there as a space glyph of no width, so the text
+/// layer keeps the words on either side apart. A plain space keeps them
+/// apart here too, at the cost of a space's advance per line break.
+pub(super) fn unwrapped_line_text(text: &str) -> String {
+    if !text.contains(['\n', '\r']) {
+        return text.to_string();
+    }
+    text.replace("\r\n", " ").replace(['\n', '\r'], " ")
+}
+
 /// Whether Excel cuts the runs of `umya_cell` to
 /// [`unwrapped_run_printed_text`]: it does not wrap, and the caller has not
 /// asked for the whole text (`ConvertOptions::print_full_cell_text`).
@@ -2770,12 +2794,9 @@ fn compute_spill_width(
     if runs.is_empty() {
         return None;
     }
-    // Explicit wrapText wraps inside the cell instead.
+    // Explicit wrapText wraps inside the cell instead. An unwrapped cell's
+    // line breaks were already set on its one line (`unwrapped_line_text`).
     if cell_wraps_text(umya_cell) {
-        return None;
-    }
-    // Embedded line breaks always wrap.
-    if runs.iter().any(|run| run.text.contains('\n')) {
         return None;
     }
 
@@ -4401,6 +4422,12 @@ pub(super) fn build_rows_for_range(
                 }
                 runs.retain(|run| !run.text.is_empty());
             }
+            // Nor does such a cell break its line at a line feed.
+            if !cell_wraps_text(umya_cell) {
+                for run in &mut runs {
+                    run.text = unwrapped_line_text(&run.text);
+                }
+            }
 
             // Excel's "general" horizontal alignment follows the text
             // direction: cells whose text starts with a right-to-left script
@@ -4929,10 +4956,10 @@ fn spill_reach_max_col(
             &style,
             theme,
             normal_font,
-            !print_full_cell_text,
+            print_full_cell_text,
         );
         let text: String = runs.iter().map(|run| run.text.as_str()).collect();
-        if text.is_empty() || text.contains('\n') {
+        if text.is_empty() {
             continue;
         }
         // The same alignment resolution the cell loop applies: explicit
