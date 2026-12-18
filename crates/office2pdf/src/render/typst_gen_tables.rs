@@ -1366,7 +1366,18 @@ fn generate_table_cell(
         // that gridline rather than on the inset content edge, and the line
         // inside is moved back by the width already printed (issue #1381).
         let continuation_offset_pt: Option<f64> = cell.spill_continuation_offset_pt;
-        let clip_width_pt: f64 = match continuation_offset_pt {
+        // One page-column's part of a merge whose line crosses a page-column
+        // boundary: the line is laid out across the whole merge, moved back
+        // by the merge's width before this part, and clipped at this part's
+        // gridlines (issue #631).
+        let merge_window: Option<crate::ir::SheetMergeWindow> = cell.merge_window;
+        let opens_on_gridline: bool = continuation_offset_pt.is_some() || merge_window.is_some();
+        let anchor = if merge_window.is_some() {
+            "left"
+        } else {
+            anchor
+        };
+        let clip_width_pt: f64 = match continuation_offset_pt.or(merge_window.map(|_| 0.0)) {
             Some(_) => spill_width,
             None => (spill_width
                 - match horizontal_alignment {
@@ -1430,23 +1441,44 @@ fn generate_table_cell(
         // The single-line box, moved back inside the clip for a continuation:
         // the box's clip cuts the moved ink at the gridline, where the
         // page-column edge is, without the move touching layout.
-        let single_line: String = match continuation_offset_pt {
-            Some(offset_pt) => format!(
+        let single_line: String = match (merge_window, continuation_offset_pt) {
+            (Some(window), _) => {
+                // Seat the line in the whole merge as its alignment puts it,
+                // inside the insets, then move the merge back by the width
+                // already printed before this part.
+                let (merge_anchor, merge_dx) = match horizontal_alignment {
+                    Some(Alignment::Center) => {
+                        ("center", (spill_inset.left - spill_inset.right) / 2.0)
+                    }
+                    Some(Alignment::Right) => ("right", -spill_inset.right),
+                    _ => ("left", spill_inset.left),
+                };
+                format!(
+                    "#move(dx: {}pt)[#box(width: {}pt, height: {height})[#place({merge_anchor} + top, dx: {}pt)[#box(width: measure(o2p-spill).width)[#o2p-spill]]]]",
+                    format_geometry(-window.offset_pt),
+                    format_f64(window.width_pt),
+                    format_geometry(merge_dx),
+                )
+            }
+            (None, Some(offset_pt)) => format!(
                 "#move(dx: {}pt)[#box(width: measure(o2p-spill).width)[#o2p-spill]]",
                 format_geometry(spill_inset.left - offset_pt)
             ),
-            None => "#box(width: measure(o2p-spill).width)[#o2p-spill]".to_string(),
+            (None, None) => "#box(width: measure(o2p-spill).width)[#o2p-spill]".to_string(),
         };
         // Translate the placed line itself. Wrapping this whole `#context`
         // in `#move` changes the measurement region that `place(center)`
         // resolves against and can move a wide title off the page (#1493).
         // A continuation's clip box also steps back over the left inset so it
         // opens on the gridline.
-        let placement_shift: Option<(f64, f64)> = match (content_shift, continuation_offset_pt) {
-            (Some((dx, dy)), Some(_)) => Some((dx - spill_inset.left, dy)),
-            (Some(shift), None) => Some(shift),
-            (None, Some(_)) => Some((-spill_inset.left, 0.0)),
-            (None, None) => None,
+        let placement_shift: Option<(f64, f64)> = match (content_shift, opens_on_gridline) {
+            // A merge part's line is already seated across the whole merge,
+            // so only a vertical seat carries over.
+            (Some((_, dy)), true) if merge_window.is_some() => Some((-spill_inset.left, dy)),
+            (Some((dx, dy)), true) => Some((dx - spill_inset.left, dy)),
+            (Some(shift), false) => Some(shift),
+            (None, true) => Some((-spill_inset.left, 0.0)),
+            (None, false) => None,
         };
         let placement_shift: Option<(f64, f64)> = match placement_shift {
             Some((dx, dy)) => Some((dx, dy + seat_shortfall_pt)),

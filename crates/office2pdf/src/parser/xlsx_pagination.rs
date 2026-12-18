@@ -14,8 +14,8 @@
 
 use crate::error::ConvertWarning;
 use crate::ir::{
-    Block, HFInline, HeaderFooter, SheetChart, SheetClipWindow, SheetPage, Table, TableCell,
-    TableRow,
+    Block, HFInline, HeaderFooter, SheetChart, SheetClipWindow, SheetMergeWindow, SheetPage, Table,
+    TableCell, TableRow,
 };
 
 /// The pages one sheet page splits into across its width, and how many
@@ -787,8 +787,8 @@ struct SpillContinuation<'a> {
 /// synthetic table — is taken to fill its reach.
 ///
 /// A merged cell's spill is the merge's own width, so it never reaches past
-/// the merge and never continues this way; the straddling merge is handled
-/// by [`slice_table_columns`]'s blanking branch instead.
+/// the merge and never continues this way; [`slice_table_columns`] gives each
+/// part of a straddling merge a [`SheetMergeWindow`] instead.
 fn spill_continuation_past<'a>(
     cell: &'a TableCell,
     cell_start: usize,
@@ -819,7 +819,7 @@ fn cell_carries_text(cell: &TableCell) -> bool {
 
 /// Build a table containing only columns `[start, end)`, truncating cell
 /// spans at the group boundary. A merged cell that starts before the group
-/// keeps its geometry (background/border) but blanks its content.
+/// keeps its geometry (background/border); its content is described below.
 ///
 /// An unmerged cell whose unwrapped line spills past the boundary is printed
 /// again on this page-column: Excel redraws the whole line in the group's
@@ -831,12 +831,14 @@ fn cell_carries_text(cell: &TableCell) -> bool {
 /// inset and vertical seat so its baseline matches; the fill and border are
 /// the strip cell's own.
 ///
-/// The merge blanking is a stopgap, not a match for how a spreadsheet
-/// application prints the continuation. A LibreOffice render of
+/// A merged cell whose unwrapped line crosses the boundary prints its line on
+/// every page-column it spans, laid out across the whole merge (its
+/// alignment included) and cut at each part's edges; each part carries a
+/// [`SheetMergeWindow`]. A LibreOffice render of
 /// `tests/fixtures/xlsx/merged_row_overflows_page_column.xlsx` redraws the
-/// merge's line on the following page-column at a negative x so its tail lands
-/// there, rather than leaving the cell empty (#631); no native Excel export
-/// of a straddling merge has been measured yet.
+/// merge's line on the following page-column at a negative x so its tail
+/// lands there (#631). A wrapped merge keeps its text in its first part,
+/// rewrapped there, and its continuation is blank.
 fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSlice {
     let column_count: usize = table.column_widths.len();
     // Tracks rows still covered by a row-spanning cell, per column.
@@ -888,8 +890,24 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
             if overlap_start < overlap_end {
                 let mut sliced: TableCell = cell.clone();
                 sliced.col_span = (overlap_end - overlap_start) as u32;
-                if cell_start < start {
-                    // Continuation of a merge that began on an earlier page.
+                let straddles: bool = cell_start < start || cell_end > end;
+                if straddles && span > 1 && sliced.spill_width.is_some() {
+                    // A merge whose unwrapped line crosses a page-column
+                    // boundary: Excel lays the line out across the whole
+                    // merge and prints on each page-column the part that
+                    // falls there, so each part carries where it sits in
+                    // the merge (issue #631).
+                    let part_width: f64 =
+                        table.column_widths[overlap_start..overlap_end].iter().sum();
+                    sliced.spill_width = Some(part_width);
+                    sliced.merge_window = Some(SheetMergeWindow {
+                        offset_pt: table.column_widths[cell_start..overlap_start].iter().sum(),
+                        width_pt: table.column_widths[cell_start..cell_end].iter().sum(),
+                    });
+                } else if cell_start < start {
+                    // Continuation of a merge that began on an earlier page
+                    // and prints no line of its own past the boundary: a
+                    // wrapped merge rewraps inside its first part.
                     sliced.content = Vec::new();
                     sliced.spill_width = None;
                 } else if let Some(spill) = sliced.spill_width {

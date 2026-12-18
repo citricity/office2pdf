@@ -1064,6 +1064,71 @@ fn test_spill_continuation_redraws_the_line_shifted_left_and_clipped_at_the_grid
 }
 
 #[test]
+fn test_merge_part_lays_its_line_out_across_the_whole_merge() {
+    // The second page-column's 100pt part of a 300pt centred merge that
+    // began 200pt to its left. The clip box opens on the part's gridline and
+    // runs its width; inside, the line is centred in a 300pt box (the whole
+    // merge) moved back by the 200pt already printed (issue #631).
+    let cell = TableCell {
+        content: vec![Block::Paragraph(Paragraph {
+            style: ParagraphStyle {
+                alignment: Some(Alignment::Center),
+                ..ParagraphStyle::default()
+            },
+            runs: vec![Run {
+                text: "A centred merged title".to_string(),
+                style: TextStyle::default(),
+                href: None,
+                footnote: None,
+                inline_box: None,
+            }],
+        })],
+        col_span: 1,
+        spill_width: Some(100.0),
+        merge_window: Some(crate::ir::SheetMergeWindow {
+            offset_pt: 200.0,
+            width_pt: 300.0,
+        }),
+        ..TableCell::default()
+    };
+    let table = Table {
+        rows: vec![TableRow {
+            cant_split: false,
+            minimum_height: None,
+            cells: vec![cell],
+            height: None,
+        }],
+        column_widths: vec![100.0],
+        ..Table::default()
+    };
+    let page = Page::Sheet(SheetPage {
+        name: "Sheet1".to_string(),
+        size: PageSize::default(),
+        margins: Margins::default(),
+        table,
+        header: None,
+        footer: None,
+        header_footer_variants: None,
+        charts: vec![],
+        images: Vec::new(),
+        text_boxes: Vec::new(),
+        shapes: Vec::new(),
+        paper_map: None,
+    });
+    let output = generate_typst(&make_doc(vec![page])).unwrap();
+    assert!(
+        output.source.contains(
+            "place(left + horizon, dx: -5pt, dy: 0pt, box(width: 100pt, height: 1.3em, clip: true)\
+             [#move(dx: -200pt)[#box(width: 300pt, height: 1.3em)[#place(center + top, dx: 0pt)\
+             [#box(width: measure(o2p-spill).width)[#o2p-spill]]]]])"
+        ),
+        "a merge part must centre its line in the whole merge and clip it to the part. \
+         Got: {}",
+        output.source
+    );
+}
+
+#[test]
 fn test_spill_width_codegen() {
     let cell = TableCell {
         content: vec![Block::Paragraph(Paragraph {

@@ -30,6 +30,7 @@ fn cell(text: &str) -> TableCell {
         icon_shading: None,
         spill_width: None,
         spill_continuation_offset_pt: None,
+        merge_window: None,
         spill_line_extent: None,
         vertical_align: None,
         padding: None,
@@ -276,8 +277,91 @@ fn test_merge_spill_width_is_clamped_to_the_column_group() {
 
     // Page 1 keeps two of the four merged columns, so the line may run 300pt.
     assert_eq!(pages[0].table.rows[0].cells[0].spill_width, Some(300.0));
-    // The continuation carries no content, so it claims no spill either.
-    assert_eq!(pages[1].table.rows[0].cells[0].spill_width, None);
+    // The continuation prints the rest of the line within its own 300pt.
+    assert_eq!(pages[1].table.rows[0].cells[0].spill_width, Some(300.0));
+}
+
+#[test]
+fn test_merge_line_crossing_the_boundary_prints_on_every_part() {
+    // Columns 0-1 on page 1, columns 2-3 on page 2; the merge spans columns
+    // 1-3 and its unwrapped line spills across all 450pt of it. Excel lays
+    // the line out across the whole merge and prints each page-column's part
+    // of it; the continuation used to be blanked, losing the tail (#631).
+    let merged = TableCell {
+        col_span: 3,
+        spill_width: Some(450.0),
+        ..cell("MERGED")
+    };
+    let page = make_page(
+        vec![150.0, 150.0, 150.0, 150.0],
+        vec![TableRow {
+            cant_split: false,
+            minimum_height: None,
+            cells: vec![cell("A"), merged],
+            height: None,
+        }],
+    );
+    let pages = split_sheet_page_by_width(
+        page,
+        None,
+        SheetFit::default(),
+        true,
+        Some(crate::config::DEFAULT_MAX_PAGE_COLUMNS),
+    )
+    .pages;
+    assert_eq!(pages.len(), 2);
+
+    let first_part = &pages[0].table.rows[0].cells[1];
+    assert_eq!(cell_text(first_part), "MERGED");
+    assert_eq!(first_part.spill_width, Some(150.0));
+    assert_eq!(
+        first_part.merge_window,
+        Some(SheetMergeWindow {
+            offset_pt: 0.0,
+            width_pt: 450.0,
+        })
+    );
+
+    let second_part = &pages[1].table.rows[0].cells[0];
+    assert_eq!(cell_text(second_part), "MERGED");
+    assert_eq!(second_part.col_span, 2);
+    assert_eq!(second_part.spill_width, Some(300.0));
+    assert_eq!(
+        second_part.merge_window,
+        Some(SheetMergeWindow {
+            offset_pt: 150.0,
+            width_pt: 450.0,
+        })
+    );
+    assert_eq!(second_part.spill_continuation_offset_pt, None);
+}
+
+#[test]
+fn test_merge_inside_one_page_column_takes_no_window() {
+    let merged = TableCell {
+        col_span: 2,
+        spill_width: Some(300.0),
+        ..cell("MERGED")
+    };
+    let page = make_page(
+        vec![150.0, 150.0, 150.0, 150.0],
+        vec![TableRow {
+            cant_split: false,
+            minimum_height: None,
+            cells: vec![merged, cell("C"), cell("D")],
+            height: None,
+        }],
+    );
+    let pages = split_sheet_page_by_width(
+        page,
+        None,
+        SheetFit::default(),
+        true,
+        Some(crate::config::DEFAULT_MAX_PAGE_COLUMNS),
+    )
+    .pages;
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[0].table.rows[0].cells[0].merge_window, None);
 }
 
 #[test]

@@ -1842,6 +1842,11 @@ pub struct TableCell {
     /// printed, and clips it at the page-column's edge (issue #1381). `None`
     /// on every cell that paints its own line.
     pub spill_continuation_offset_pt: Option<f64>,
+    /// Set on each page-column's part of a merged cell whose unwrapped line
+    /// crosses a page-column boundary: where this part sits in the whole
+    /// merge. The renderer lays the line out across the whole merge, as
+    /// Excel does, and prints the part that falls in this cell (issue #631).
+    pub merge_window: Option<SheetMergeWindow>,
     /// How far the unwrapped line itself extends, in points, from the cell's
     /// own left gridline to the end of its text, inset included. Set together
     /// with `spill_width`, which is the *reach* the line may paint across —
@@ -1886,6 +1891,7 @@ impl Default for TableCell {
             icon_shading: None,
             spill_width: None,
             spill_continuation_offset_pt: None,
+            merge_window: None,
             spill_line_extent: None,
             vertical_align: None,
             padding: None,
@@ -2019,6 +2025,16 @@ pub enum ImageOutlineGeometry {
     Path {
         subpaths: Vec<Subpath>,
     },
+}
+
+/// One page-column's part of a merged cell that crosses a page-column
+/// boundary.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SheetMergeWindow {
+    /// Width of the merge before this part, in points.
+    pub offset_pt: f64,
+    /// Width of the whole merge, in points.
+    pub width_pt: f64,
 }
 
 /// Image data.

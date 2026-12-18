@@ -4172,6 +4172,7 @@ pub(super) fn build_rows_for_range(
                 icon_shading,
                 spill_width,
                 spill_continuation_offset_pt: None,
+                merge_window: None,
                 spill_line_extent,
                 vertical_align: cell_vertical_align,
                 row_has_thick_bottom,
