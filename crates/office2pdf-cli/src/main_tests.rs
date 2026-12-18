@@ -702,6 +702,14 @@ fn test_cli_hidden_track_flags_set_options() {
 }
 
 #[test]
+fn test_cli_print_full_cell_text_is_off_by_default_and_opts_in() {
+    let cli = Cli::try_parse_from(["office2pdf", "long.xlsx"]).unwrap();
+    assert!(!build_convert_options(&cli, None, None, None).print_full_cell_text);
+    let cli = Cli::try_parse_from(["office2pdf", "--print-full-cell-text", "long.xlsx"]).unwrap();
+    assert!(build_convert_options(&cli, None, None, None).print_full_cell_text);
+}
+
+#[test]
 fn test_cli_date_order_defaults_to_mdy_and_parses() {
     let cli = Cli::try_parse_from(["office2pdf", "dates.xlsx"]).unwrap();
     let options = build_convert_options(&cli, None, None, None);

@@ -122,6 +122,13 @@ struct Cli {
     #[arg(long)]
     include_hidden_columns: bool,
 
+    /// Print the whole text of an XLSX cell that does not wrap; default: only
+    /// the first 1,024 characters of each text run, as Excel prints (UTF-16
+    /// code units, so an emoji counts two). Wrapped cells print whole either
+    /// way
+    #[arg(long)]
+    print_full_cell_text: bool,
+
     /// Let the XLSX header/footer field &Z print the input file's folder.
     /// Default: &Z prints nothing, so the PDF never shows where the input
     /// lives on this machine
@@ -406,6 +413,7 @@ fn build_convert_options(
         include_hidden_slides: cli.include_hidden_slides,
         include_hidden_rows: cli.include_hidden_rows,
         include_hidden_columns: cli.include_hidden_columns,
+        print_full_cell_text: cli.print_full_cell_text,
         pdf_standard,
         paper_size,
         default_paper_size: cli.default_paper.clone(),

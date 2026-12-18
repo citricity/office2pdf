@@ -400,6 +400,11 @@ fn test_hidden_rows_and_columns_are_left_out_by_default() {
 }
 
 #[test]
+fn test_unwrapped_cell_text_is_cut_as_excel_prints_by_default() {
+    assert!(!ConvertOptions::default().print_full_cell_text);
+}
+
+#[test]
 fn test_date_order_parse_and_short_date_formats() {
     assert_eq!(DateOrder::parse("dmy").unwrap(), DateOrder::Dmy);
     assert_eq!(DateOrder::parse("YMD").unwrap(), DateOrder::Ymd);

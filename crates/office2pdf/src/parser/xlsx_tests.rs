@@ -1752,6 +1752,9 @@ mod chart_text_tests;
 #[path = "xlsx_streaming_tests.rs"]
 mod streaming_tests;
 
+#[path = "xlsx_cell_text_limit_tests.rs"]
+mod cell_text_limit_tests;
+
 /// The style of the first run of the first cell a parsed workbook produces.
 fn first_cell_text_style(data: &[u8]) -> crate::ir::TextStyle {
     let (doc, _warnings) = XlsxParser
@@ -4947,8 +4950,14 @@ fn xlsx_accepts_a_shared_string_at_excels_cell_character_limit() {
     // round it away: the part is longer than the limit in bytes, which forces
     // the scanner to count characters per item rather than trust the size.
     let data = build_xlsx_with_shared_string_of(32_767);
+    // The whole string reaches the cell; Excel prints only its head unless
+    // asked for the rest (issue #2578).
+    let full_text = ConvertOptions {
+        print_full_cell_text: true,
+        ..ConvertOptions::default()
+    };
     let (document, _warnings) = XlsxParser
-        .parse(&data, &ConvertOptions::default())
+        .parse(&data, &full_text)
         .expect("the limit itself converts");
     let sheet = get_sheet_page(&document, 0);
     assert_eq!(

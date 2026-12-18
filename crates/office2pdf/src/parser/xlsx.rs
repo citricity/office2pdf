@@ -1085,6 +1085,8 @@ fn empty_sheet_context(
         row_boundary_points: row_boundary_points.cloned().unwrap_or_default(),
         indent_unit_pt: resolve_indent_unit_pt(normal_font),
         hidden,
+        // No cell prints text on a sheet without used cells.
+        print_full_cell_text: false,
         number_display: NumberDisplay::default(),
         has_sheet_format_properties,
         windows_text_scale: 1.0,
@@ -1511,6 +1513,7 @@ impl XlsxParser {
                     &line_shape_map,
                 ),
                 hidden.clone(),
+                options.print_full_cell_text,
             ) else {
                 // A sheet without used cells can still carry drawings; give
                 // its images a page instead of dropping them.
@@ -2078,6 +2081,7 @@ impl Parser for XlsxParser {
                     &line_shape_map,
                 ),
                 hidden.clone(),
+                options.print_full_cell_text,
             ) else {
                 // A sheet without used cells can still carry drawings; give
                 // its images a page instead of dropping them.

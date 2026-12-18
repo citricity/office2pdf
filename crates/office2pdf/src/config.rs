@@ -329,6 +329,12 @@ pub struct ConvertOptions {
     /// `false`, matching Excel and LibreOffice: a hidden column prints at zero
     /// width with nothing in it.
     pub include_hidden_columns: bool,
+    /// Print the whole text of an XLSX cell that does not wrap. Defaults to
+    /// `false`, matching Excel on Windows and Mac: such a cell prints only the
+    /// first 1,024 UTF-16 code units of each text run (a rich-text value cuts
+    /// each run on its own), however far the line would reach. A cell that
+    /// wraps prints its whole text either way.
+    pub print_full_cell_text: bool,
     /// Filter PPTX slides by range (1-indexed). If `None`, all visible slides
     /// are included unless `include_hidden_slides` is enabled.
     pub slide_range: Option<SlideRange>,

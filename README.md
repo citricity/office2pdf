@@ -147,6 +147,7 @@ office2pdf spreadsheet.xlsx --default-paper letter --map-paper
 office2pdf wide-sheet.xlsx --max-page-columns 0
 office2pdf wide-sheet.xlsx --max-page-columns 0 --skip-empty-pages --skip-empty-columns
 office2pdf filtered.xlsx --include-hidden-rows --include-hidden-columns
+office2pdf long-text.xlsx --print-full-cell-text
 office2pdf document.docx --pdf-a
 office2pdf document.docx --pdf-a=a-3b
 office2pdf report.docx --font-path /usr/share/fonts/custom
@@ -298,6 +299,7 @@ Native Rust callers can use the same per-conversion path through
 | `--skip-empty-columns` | Collapse runs of XLSX columns that are empty on every row and at least a page wide, so far-off content moves next to the rest; narrower gaps, such as spacer columns, are kept (a sheet printing its row and column headings keeps every column); Excel prints them |
 | `--include-hidden-rows` | Print XLSX rows the workbook hides, AutoFilter-hidden rows among them (default: left out, as Excel and LibreOffice print) |
 | `--include-hidden-columns` | Print XLSX columns the workbook hides (default: left out) |
+| `--print-full-cell-text` | Print the whole text of an XLSX cell that does not wrap (default: the first 1,024 UTF-16 code units of each text run, as Excel on Windows and Mac prints; an emoji counts two). A cell that wraps prints its whole text either way |
 | `--xlsx-print-date <TEXT>` | Text the XLSX header/footer field `&D` (print date) prints; Excel prints the date of printing (default: nothing). `&F` prints the input's file name |
 | `--allow-folder-printing` | Let the XLSX header/footer field `&Z` print the input file's folder; without it `&Z` prints nothing, so the PDF never shows where the input lives on the converting machine |
 | `--xlsx-print-time <TEXT>` | Text the XLSX header/footer field `&T` (print time) prints (default: nothing) |

@@ -51,6 +51,14 @@ include_hidden_rows: boolean,
  */
 include_hidden_columns: boolean, 
 /**
+ * Print the whole text of an XLSX cell that does not wrap. Defaults to
+ * `false`, matching Excel on Windows and Mac: such a cell prints only the
+ * first 1,024 UTF-16 code units of each text run (a rich-text value cuts
+ * each run on its own), however far the line would reach. A cell that
+ * wraps prints its whole text either way.
+ */
+print_full_cell_text: boolean, 
+/**
  * Filter PPTX slides by range (1-indexed). If `None`, all visible slides
  * are included unless `include_hidden_slides` is enabled.
  */

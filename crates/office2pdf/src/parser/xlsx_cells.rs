@@ -2078,6 +2078,10 @@ pub(super) struct SheetContext {
     pub(super) indent_unit_pt: f64,
     /// The rows and columns the sheet hides and the caller leaves out.
     pub(super) hidden: HiddenTracks,
+    /// Print the whole text of a cell that does not wrap, rather than the
+    /// first 1,024 UTF-16 code units of each run that Excel prints
+    /// (`ConvertOptions::print_full_cell_text`, issue #2578).
+    pub(super) print_full_cell_text: bool,
     /// Workbook settings that change how numbers display.
     pub(super) number_display: NumberDisplay,
     /// Whether the worksheet writes `<sheetFormatPr>` at all, which umya
@@ -2546,13 +2550,21 @@ pub(super) fn cell_line_width_pt(
     let theme = ctx.theme.as_ref();
     let normal_font = ctx.normal_font.as_ref();
     let style: TextStyle = extract_cell_text_style(cell, normal_font, theme);
+    let cuts: bool = cuts_cell_text(Some(cell), ctx.print_full_cell_text);
+    let printed = |text: &str| -> String {
+        if cuts {
+            unwrapped_run_printed_text(text).to_string()
+        } else {
+            text.to_string()
+        }
+    };
     let runs: Vec<Run> = match cell.get_cell_value().get_raw_value().get_rich_text() {
         Some(rich_text) => rich_text
             .get_rich_text_elements()
             .iter()
             .filter(|element| !element.get_text().is_empty())
             .map(|element| Run {
-                text: element.get_text().to_string(),
+                text: printed(element.get_text()),
                 style: element
                     .get_run_properties()
                     .map(|font| apply_rich_run_font(&style, font, theme, normal_font))
@@ -2563,7 +2575,7 @@ pub(super) fn cell_line_width_pt(
             })
             .collect(),
         None => vec![Run {
-            text: cell.get_cell_value().get_value().to_string(),
+            text: printed(&cell.get_cell_value().get_value()),
             style: style.clone(),
             href: None,
             footnote: None,
@@ -2657,6 +2669,42 @@ fn cell_wraps_text(umya_cell: Option<&umya_spreadsheet::Cell>) -> bool {
     umya_cell
         .and_then(|cell| cell.get_style().get_alignment())
         .is_some_and(|alignment| *alignment.get_wrap_text())
+}
+
+/// The most UTF-16 code units of one text run that Excel prints in a cell
+/// that does not wrap (issue #2578).
+const UNWRAPPED_RUN_PRINT_LIMIT_UTF16: usize = 1024;
+
+/// The part of `text`, one run of a cell that does not wrap, that Excel
+/// prints: its first 1,024 UTF-16 code units. Measured against Excel on
+/// Windows and Mac, which cut alike:
+///
+/// - the count is in UTF-16 code units, so a character outside the Basic
+///   Multilingual Plane (an emoji) takes two, and an accented letter one;
+/// - a line feed counts like any other character;
+/// - each run of a rich-text value is cut on its own (two runs of 1,500 print
+///   1,024 each; runs of 600 and 1,000 print whole);
+/// - a plain value, a shared string, a formula's string result and a merged
+///   cell's value are one run, cut the same way;
+/// - a cell that wraps prints its whole text, whatever its length.
+///
+/// A character whose two code units straddle the limit is left out whole.
+pub(super) fn unwrapped_run_printed_text(text: &str) -> &str {
+    let mut units: usize = 0;
+    for (index, ch) in text.char_indices() {
+        units += ch.len_utf16();
+        if units > UNWRAPPED_RUN_PRINT_LIMIT_UTF16 {
+            return &text[..index];
+        }
+    }
+    text
+}
+
+/// Whether Excel cuts the runs of `umya_cell` to
+/// [`unwrapped_run_printed_text`]: it does not wrap, and the caller has not
+/// asked for the whole text (`ConvertOptions::print_full_cell_text`).
+fn cuts_cell_text(umya_cell: Option<&umya_spreadsheet::Cell>, print_full_cell_text: bool) -> bool {
+    !print_full_cell_text && !cell_wraps_text(umya_cell)
 }
 
 /// The width an unwrapped cell's single line may paint across, or `None` when
@@ -4225,6 +4273,15 @@ pub(super) fn build_rows_for_range(
                     inline_box: None,
                 }]
             };
+            // Excel prints only the head of each run of a cell that does not
+            // wrap (issue #2578).
+            if cuts_cell_text(umya_cell, ctx.print_full_cell_text) {
+                for run in &mut runs {
+                    let printed: usize = unwrapped_run_printed_text(&run.text).len();
+                    run.text.truncate(printed);
+                }
+                runs.retain(|run| !run.text.is_empty());
+            }
 
             // Excel's "general" horizontal alignment follows the text
             // direction: cells whose text starts with a right-to-left script
@@ -4639,6 +4696,7 @@ fn spill_reach_max_col(
     pricing: &ColumnPricing,
     default_width_pt: f64,
     hidden: &HiddenTracks,
+    print_full_cell_text: bool,
 ) -> u32 {
     let column_width_pt = |col: u32| -> f64 {
         if hidden.columns.contains(&col) {
@@ -4682,15 +4740,27 @@ fn spill_reach_max_col(
         // Before the context exists; the workbook settings change a date's
         // digits, not whether a number spills.
         let text: String = formatted_cell_value(cell, NumberDisplay::default(), None);
-        if text.is_empty() || text.contains('\n') {
-            continue;
-        }
         let has_wrap_text: bool = cell
             .get_style()
             .get_alignment()
             .map(|alignment| *alignment.get_wrap_text())
             .unwrap_or(false);
         if has_wrap_text {
+            continue;
+        }
+        // Only the head Excel prints of each run reaches across (issue #2578).
+        let text: String = if print_full_cell_text {
+            text
+        } else if let Some(rich_text) = cell.get_cell_value().get_raw_value().get_rich_text() {
+            rich_text
+                .get_rich_text_elements()
+                .iter()
+                .map(|element| unwrapped_run_printed_text(element.get_text()))
+                .collect()
+        } else {
+            unwrapped_run_printed_text(&text).to_string()
+        };
+        if text.is_empty() || text.contains('\n') {
             continue;
         }
         // The same alignment resolution the cell loop applies: explicit
@@ -4759,6 +4829,7 @@ pub(super) fn prepare_sheet_context(
     has_sheet_format_properties: bool,
     has_drawings: bool,
     hidden: HiddenTracks,
+    print_full_cell_text: bool,
 ) -> Option<(SheetContext, u32, u32)> {
     let (worksheet_max_col, mut max_row) = sheet.get_highest_column_and_row();
     let sparklines = sparklines.cloned().unwrap_or_default();
@@ -4825,6 +4896,7 @@ pub(super) fn prepare_sheet_context(
             &pricing,
             default_width_pt,
             &hidden,
+            print_full_cell_text,
         );
         (1, max_col, 1, max_row)
     };
@@ -4861,6 +4933,7 @@ pub(super) fn prepare_sheet_context(
             row_boundary_points,
             indent_unit_pt,
             hidden,
+            print_full_cell_text,
             number_display: NumberDisplay::default(),
             has_sheet_format_properties,
             windows_text_scale: 1.0,
