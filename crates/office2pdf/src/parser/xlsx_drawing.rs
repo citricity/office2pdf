@@ -651,6 +651,22 @@ pub(super) fn extract_images_with_anchors(
             continue;
         }
 
+        // OLE objects and ActiveX controls print as their preview pictures,
+        // which no `<xdr:pic>` carries.
+        let previews = objects::object_preview_images(
+            &mut archive,
+            &sheet_xml,
+            &sheet_rels_xml,
+            &sheet_dir,
+            warnings,
+        );
+        if !previews.is_empty() {
+            result
+                .entry(sheet_name.clone())
+                .or_default()
+                .extend(previews);
+        }
+
         for drawing_target in &sheet_drawing_targets(&sheet_xml, &sheet_rels_xml) {
             let drawing_path = resolve_relative_xl_path(&sheet_dir, drawing_target);
             let drawing_xml = read_zip_entry_string(&mut archive, &drawing_path);
@@ -1842,6 +1858,9 @@ fn workbook_theme(
         line_styles,
     )
 }
+
+#[path = "xlsx_objects.rs"]
+mod objects;
 
 #[cfg(test)]
 #[path = "xlsx_drawing_tests.rs"]
