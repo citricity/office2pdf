@@ -29,4 +29,4 @@ debug = false
 # Until office2pdf-umya-spreadsheet releases the prefixed and Strict
 # SpreadsheetML fixes (issue #2518); replace with a version bump then.
 [patch.crates-io]
-office2pdf-umya-spreadsheet = { git = "https://github.com/citricity/umya-spreadsheet", rev = "0f69bdc9757a135fc82b3c12fa4dafebb10b10f2" }
+office2pdf-umya-spreadsheet = { git = "https://github.com/citricity/umya-spreadsheet", rev = "4315d68a604a49c8348bdf16c8a959203edcb97a" }
