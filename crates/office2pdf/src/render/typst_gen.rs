@@ -2238,6 +2238,21 @@ fn sheet_drawing_layer(
         "context {{ let marker = query(<{label}>); \
          if marker.len() != 0 and marker.first().location().page() == here().page() ["
     );
+    // A sheet holding only drawings is paged down its rows, and Excel clips
+    // each page's drawings at the printable bottom edge, continuing them on
+    // the next page-row (issue #2519). A grid sheet's drawings are left
+    // unclipped as before.
+    let clips_to_printable_height: bool = page.table.rows.is_empty();
+    if clips_to_printable_height {
+        let _ = write!(
+            foreground,
+            "#place(top + left, dy: {}pt)[#box(width: {}pt, height: {}pt, clip: true)[#place(top + left, dy: {}pt)[",
+            format_f64(page.margins.top),
+            format_f64(page.size.width),
+            format_f64((page.size.height - page.margins.top - page.margins.bottom).max(0.0)),
+            format_f64(-page.margins.top),
+        );
+    }
     for sheet_chart in placed_charts {
         let placement = sheet_chart
             .placement
@@ -2279,6 +2294,9 @@ fn sheet_drawing_layer(
             top_pt + sheet_shape.y_offset_pt,
             ctx,
         );
+    }
+    if clips_to_printable_height {
+        foreground.push_str("]]]");
     }
     foreground.push_str("] }");
 

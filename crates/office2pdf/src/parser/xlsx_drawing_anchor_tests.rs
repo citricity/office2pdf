@@ -245,3 +245,172 @@ fn solid_filled_shape_prints_no_picture() {
     );
     assert!(sheet_pages(&parse(&data))[0].images.is_empty());
 }
+
+// ----- The printed range reaches the drawings (issue #2519) -----
+
+/// Cells A1:B3, like the issue's repro workbooks.
+fn three_row_sheet(sheet: &mut umya_spreadsheet::Worksheet) {
+    for (cell, value) in [
+        ("A1", "Item"),
+        ("B1", "Count"),
+        ("A2", "First"),
+        ("B2", "1"),
+        ("A3", "Second"),
+        ("B3", "2"),
+    ] {
+        sheet.get_cell_mut(cell).set_value(value);
+    }
+}
+
+/// `data` with printed gridlines, so every page-column of the printed range
+/// prints even where it holds no cell ink.
+fn with_gridlines(data: &[u8]) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(data)).expect("readable zip");
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).expect("readable entry");
+        let name = entry.name().expect("entry name should decode").into_owned();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut bytes).expect("readable entry body");
+        if name == "xl/worksheets/sheet1.xml" {
+            bytes = String::from_utf8(bytes)
+                .expect("sheet is utf-8")
+                .replace(
+                    "<pageMargins",
+                    r#"<printOptions gridLines="1"/><pageMargins"#,
+                )
+                .into_bytes();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .expect("writable entry");
+        std::io::Write::write_all(&mut out, &bytes).expect("writable entry body");
+    }
+    out.finish().expect("finished zip").into_inner()
+}
+
+/// Every printed column of the first page-row, across its page-columns.
+fn printed_column_widths(doc: &Document) -> Vec<f64> {
+    let pages = sheet_pages(doc);
+    pages
+        .iter()
+        .flat_map(|page| page.table.column_widths.iter().copied())
+        .collect()
+}
+
+fn two_cell_picture(from: (u32, u32), to: (u32, u32)) -> String {
+    format!(
+        "<xdr:twoCellAnchor>{}{}{PICTURE}<xdr:clientData/></xdr:twoCellAnchor>",
+        from_cell(from.0, from.1),
+        to_cell(to.0, to.1),
+    )
+}
+
+/// A picture anchored M3:P13, right of the last printed column B: Excel
+/// prints columns A:P, so the picture gets the page-columns it needs.
+#[test]
+fn printed_columns_reach_a_two_cell_picture_right_of_the_cells() {
+    let data = with_drawing(
+        &workbook(three_row_sheet),
+        &two_cell_picture((12, 2), (15, 12)),
+    );
+    let doc = parse(&with_gridlines(&data));
+    assert_eq!(printed_column_widths(&doc).len(), 16, "A:P print");
+    assert!(sheet_pages(&doc).len() > 1);
+}
+
+/// A one-cell anchor reaches the column its extent ends in, measured on the
+/// printed columns from its `from` corner.
+#[test]
+fn printed_columns_reach_a_one_cell_picture_by_its_extent() {
+    let extent_pt: f64 = 4.8 * 72.0;
+    let anchors: String = format!(
+        r#"<xdr:oneCellAnchor>{}<xdr:ext cx="{}" cy="{}"/>{PICTURE}<xdr:clientData/></xdr:oneCellAnchor>"#,
+        from_cell(11, 0),
+        emu(extent_pt),
+        emu(2.9 * 72.0),
+    );
+    let doc = parse(&with_gridlines(&with_drawing(
+        &workbook(three_row_sheet),
+        &anchors,
+    )));
+    let widths: Vec<f64> = printed_column_widths(&doc);
+    let right_pt: f64 = widths[..11].iter().sum::<f64>() + extent_pt;
+    let mut edge_pt: f64 = 0.0;
+    let holding: usize = widths
+        .iter()
+        .position(|width| {
+            edge_pt += width;
+            edge_pt > right_pt
+        })
+        .expect("the printed columns reach the picture's right edge")
+        + 1;
+    assert_eq!(widths.len(), holding, "the range ends at that column");
+    assert!(widths.len() > 12);
+}
+
+/// A text box anchored B61:F65, below the last printed row 3: Excel prints
+/// rows 1:66.
+#[test]
+fn printed_rows_reach_a_text_box_below_the_cells() {
+    let anchors: String = format!(
+        "<xdr:twoCellAnchor>{}{}{}<xdr:clientData/></xdr:twoCellAnchor>",
+        from_cell(1, 60),
+        to_cell(5, 65),
+        text_box("Below"),
+    );
+    let doc = parse(&with_drawing(&workbook(three_row_sheet), &anchors));
+    assert_eq!(sheet_pages(&doc)[0].table.rows.len(), 66);
+}
+
+/// A print area bounds what prints, drawings included.
+#[test]
+fn a_print_area_keeps_its_range_with_a_drawing_outside_it() {
+    let data = with_drawing(
+        &workbook(|sheet| {
+            three_row_sheet(sheet);
+            sheet
+                .add_defined_name("_xlnm.Print_Area", "Sheet1!$A$1:$B$3")
+                .unwrap();
+        }),
+        &two_cell_picture((12, 40), (15, 50)),
+    );
+    let doc = parse(&data);
+    assert_eq!(printed_column_widths(&doc).len(), 2);
+    assert_eq!(sheet_pages(&doc)[0].table.rows.len(), 3);
+}
+
+/// A sheet holding only a picture far below the first page prints it on
+/// the page-row it reaches, measured from that page's top, as Excel pages a
+/// drawing-only sheet down its rows.
+#[test]
+fn drawing_only_sheet_pages_down_to_its_drawings() {
+    let doc = parse(&with_drawing(
+        &workbook(|_| {}),
+        &two_cell_picture((1, 100), (3, 104)),
+    ));
+    let pages = sheet_pages(&doc);
+    assert!(pages.len() > 1, "the picture's page-row prints");
+    let with_picture: Vec<&&SheetPage> = pages.iter().filter(|p| !p.images.is_empty()).collect();
+    assert_eq!(with_picture.len(), 1);
+    let page = with_picture[0];
+    let printable_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
+    let image = &page.images[0];
+    assert!(
+        image.y_offset_pt >= 0.0 && image.y_offset_pt < printable_pt,
+        "y {} on a {printable_pt}pt page",
+        image.y_offset_pt
+    );
+}
+
+/// A drawing crossing a page-row's bottom edge prints on both page-rows.
+#[test]
+fn drawing_only_sheet_continues_a_drawing_across_a_page_row() {
+    let doc = parse(&with_drawing(
+        &workbook(|_| {}),
+        &two_cell_picture((1, 30), (3, 70)),
+    ));
+    let pages = sheet_pages(&doc);
+    assert_eq!(pages.len(), 2);
+    assert!(pages.iter().all(|page| page.images.len() == 1));
+    assert!(pages[1].images[0].y_offset_pt < 0.0, "continued from above");
+}

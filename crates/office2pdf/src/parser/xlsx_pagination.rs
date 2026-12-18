@@ -988,6 +988,146 @@ pub(super) fn split_drawing_only_page(
     }
 }
 
+/// [`split_drawing_only_page`], then each page-column split down its rows:
+/// the pages of a sheet holding only drawings, printed down, then over, as
+/// Excel prints them.
+///
+/// `row_tracks_pt` holds the printed height of each row from row 1 down to
+/// the last row a drawing reaches. Excel ends a page at the last row that
+/// fits the printable height, so a page-row ends on a row boundary, and a
+/// drawing crossing it is continued on the next page-row, shifted up by the
+/// height already printed. Paging across alone painted every drawing below
+/// the first page's printable height off the paper (issue #2519).
+pub(super) fn split_drawing_only_sheet(
+    page: SheetPage,
+    max_page_columns: Option<usize>,
+    row_tracks_pt: &[f64],
+) -> ColumnSplit {
+    let across: ColumnSplit = split_drawing_only_page(page, max_page_columns);
+    ColumnSplit {
+        pages: across
+            .pages
+            .into_iter()
+            .flat_map(|page| split_drawing_only_page_down(page, row_tracks_pt))
+            .collect(),
+        ..across
+    }
+}
+
+/// Where each page-row of a drawing-only sheet starts, in sheet points: the
+/// first at the sheet's top, every later one at the row boundary after the
+/// last row that fits `printable_height_pt` (a row taller than that page
+/// fills one alone), until `bottom_pt` is reached.
+fn page_row_tops_pt(row_tracks_pt: &[f64], printable_height_pt: f64, bottom_pt: f64) -> Vec<f64> {
+    let mut tops: Vec<f64> = vec![0.0];
+    let mut page_top_pt: f64 = 0.0;
+    let mut row_top_pt: f64 = 0.0;
+    for &track_pt in row_tracks_pt {
+        if row_top_pt >= bottom_pt {
+            break;
+        }
+        if row_top_pt > page_top_pt && row_top_pt + track_pt - page_top_pt > printable_height_pt {
+            page_top_pt = row_top_pt;
+            tops.push(page_top_pt);
+        }
+        row_top_pt += track_pt;
+    }
+    tops
+}
+
+/// One drawing-only page-column split into the page-rows its drawings
+/// reach. A drawing goes on every page-row it reaches, its `y_offset_pt`
+/// measured from that page-row's top; the renderer clips a drawing-only page
+/// at its printable bottom edge. A chart no drawing anchors stays on the
+/// first page-row.
+fn split_drawing_only_page_down(page: SheetPage, row_tracks_pt: &[f64]) -> Vec<SheetPage> {
+    let printable_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
+    let chart_extent = |chart: &SheetChart| {
+        chart.placement.map(|placement| {
+            (
+                placement.y_offset_pt,
+                placement.height * placement.print_scale,
+            )
+        })
+    };
+    let extents: Vec<(f64, f64)> = page
+        .images
+        .iter()
+        .map(|image| (image.y_offset_pt, image.image.height.unwrap_or(0.0)))
+        .chain(
+            page.text_boxes
+                .iter()
+                .map(|text_box| (text_box.y_offset_pt, text_box.height)),
+        )
+        .chain(
+            page.shapes
+                .iter()
+                .map(|shape| (shape.y_offset_pt, shape.height)),
+        )
+        .chain(page.charts.iter().filter_map(chart_extent))
+        .collect();
+    let bottom_pt: f64 = extents
+        .iter()
+        .map(|(y_pt, height_pt)| y_pt + height_pt)
+        .fold(0.0, f64::max);
+    if printable_height_pt <= 0.0 || bottom_pt <= printable_height_pt {
+        return vec![page];
+    }
+    let tops: Vec<f64> = page_row_tops_pt(row_tracks_pt, printable_height_pt, bottom_pt);
+    if tops.len() <= 1 {
+        return vec![page];
+    }
+    let reaches = |(y_pt, height_pt): (f64, f64), top_pt: f64, end_pt: f64| {
+        if height_pt > 0.0 {
+            y_pt + height_pt > top_pt && y_pt < end_pt
+        } else {
+            y_pt >= top_pt && y_pt < end_pt
+        }
+    };
+    tops.iter()
+        .enumerate()
+        .map(|(index, &top_pt)| {
+            let end_pt: f64 = tops.get(index + 1).copied().unwrap_or(f64::INFINITY);
+            let mut paged: SheetPage = page.clone();
+            paged.images.retain(|image| {
+                reaches(
+                    (image.y_offset_pt, image.image.height.unwrap_or(0.0)),
+                    top_pt,
+                    end_pt,
+                )
+            });
+            paged
+                .images
+                .iter_mut()
+                .for_each(|image| image.y_offset_pt -= top_pt);
+            paged.text_boxes.retain(|text_box| {
+                reaches((text_box.y_offset_pt, text_box.height), top_pt, end_pt)
+            });
+            paged
+                .text_boxes
+                .iter_mut()
+                .for_each(|text_box| text_box.y_offset_pt -= top_pt);
+            paged
+                .shapes
+                .retain(|shape| reaches((shape.y_offset_pt, shape.height), top_pt, end_pt));
+            paged
+                .shapes
+                .iter_mut()
+                .for_each(|shape| shape.y_offset_pt -= top_pt);
+            paged.charts.retain(|chart| match chart_extent(chart) {
+                Some(extent) => reaches(extent, top_pt, end_pt),
+                None => index == 0,
+            });
+            for chart in &mut paged.charts {
+                if let Some(placement) = chart.placement.as_mut() {
+                    placement.y_offset_pt -= top_pt;
+                }
+            }
+            paged
+        })
+        .collect()
+}
+
 #[cfg(test)]
 #[path = "xlsx_pagination_tests.rs"]
 mod tests;

@@ -13,6 +13,8 @@ pub(crate) mod cond_fmt_raw;
 
 #[path = "xlsx_chartsheet.rs"]
 mod chartsheet;
+#[path = "xlsx_drawing_extent.rs"]
+mod drawing_extent;
 #[path = "xlsx_empty_columns.rs"]
 mod empty_columns;
 #[path = "xlsx_fit_to_page.rs"]
@@ -1350,6 +1352,18 @@ impl XlsxParser {
                             raw_line_shapes.as_ref(),
                         );
                     }
+                    // The rows the drawings reach, for paging the sheet down
+                    // them (issue #2519).
+                    let row_tracks_pt: Vec<f64> = drawing_extent::drawing_row_tracks_pt(
+                        &stub_ctx,
+                        sheet,
+                        &drawing_extent::sheet_anchor_corners(
+                            raw_charts.as_ref(),
+                            raw_images.as_ref(),
+                            raw_text_boxes.as_ref(),
+                            raw_line_shapes.as_ref(),
+                        ),
+                    );
                     let images: Vec<crate::ir::SheetImage> = raw_images
                         .unwrap_or_default()
                         .into_iter()
@@ -1387,8 +1401,10 @@ impl XlsxParser {
                         chunks.push(Document {
                             metadata: metadata.clone(),
                             // Drawings past the printable width split into
-                            // page-columns as Excel prints them (issue #713).
-                            pages: xlsx_pagination::split_drawing_only_page(
+                            // page-columns as Excel prints them (issue #713),
+                            // and each page-column into the page-rows its
+                            // drawings reach (issue #2519).
+                            pages: xlsx_pagination::split_drawing_only_sheet(
                                 SheetPage {
                                     name: sheet_name,
                                     size: sheet_size,
@@ -1406,6 +1422,7 @@ impl XlsxParser {
                                     paper_map,
                                 },
                                 options.page_column_cap(),
+                                &row_tracks_pt,
                             )
                             .into_pages(&mut warnings)
                             .into_iter()
@@ -1417,6 +1434,22 @@ impl XlsxParser {
                 }
                 continue;
             };
+            // Without a print area the printed range reaches the drawings
+            // too (issue #2519).
+            let mut row_end: u32 = row_end;
+            if find_print_area(sheet).is_none() {
+                drawing_extent::extend_printed_range_to_drawings(
+                    &mut ctx,
+                    &mut row_end,
+                    sheet,
+                    &drawing_extent::sheet_anchor_corners(
+                        chart_map.get(sheet.get_name()),
+                        image_map.get(sheet.get_name()),
+                        text_box_map.get(sheet.get_name()),
+                        line_shape_map.get(sheet.get_name()),
+                    ),
+                );
+            }
 
             if options.skip_empty_columns {
                 collapse_empty_columns(
@@ -1820,6 +1853,18 @@ impl Parser for XlsxParser {
                             raw_line_shapes.as_ref(),
                         );
                     }
+                    // The rows the drawings reach, for paging the sheet down
+                    // them (issue #2519).
+                    let row_tracks_pt: Vec<f64> = drawing_extent::drawing_row_tracks_pt(
+                        &stub_ctx,
+                        sheet,
+                        &drawing_extent::sheet_anchor_corners(
+                            raw_charts.as_ref(),
+                            raw_images.as_ref(),
+                            raw_text_boxes.as_ref(),
+                            raw_line_shapes.as_ref(),
+                        ),
+                    );
                     let images: Vec<crate::ir::SheetImage> = raw_images
                         .unwrap_or_default()
                         .into_iter()
@@ -1857,7 +1902,7 @@ impl Parser for XlsxParser {
                         // Drawings past the printable width split into
                         // page-columns as Excel prints them (issue #713).
                         pages.extend(
-                            xlsx_pagination::split_drawing_only_page(
+                            xlsx_pagination::split_drawing_only_sheet(
                                 SheetPage {
                                     name: sheet_name,
                                     size: sheet_size,
@@ -1875,6 +1920,7 @@ impl Parser for XlsxParser {
                                     paper_map,
                                 },
                                 options.page_column_cap(),
+                                &row_tracks_pt,
                             )
                             .into_pages(&mut warnings)
                             .into_iter()
@@ -1884,6 +1930,22 @@ impl Parser for XlsxParser {
                 }
                 continue;
             };
+            // Without a print area the printed range reaches the drawings
+            // too (issue #2519).
+            let mut row_end: u32 = row_end;
+            if find_print_area(sheet).is_none() {
+                drawing_extent::extend_printed_range_to_drawings(
+                    &mut ctx,
+                    &mut row_end,
+                    sheet,
+                    &drawing_extent::sheet_anchor_corners(
+                        chart_map.get(sheet.get_name()),
+                        image_map.get(sheet.get_name()),
+                        text_box_map.get(sheet.get_name()),
+                        line_shape_map.get(sheet.get_name()),
+                    ),
+                );
+            }
 
             if options.skip_empty_columns {
                 collapse_empty_columns(

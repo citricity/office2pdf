@@ -1953,6 +1953,29 @@ impl SheetContext {
         }
     }
 
+    /// Widen the printed columns to end at `col_end`, pricing the added
+    /// columns as [`prepare_sheet_context`] prices the sheet's own. Nothing
+    /// changes when the range already reaches it.
+    pub(super) fn extend_columns_to(&mut self, sheet: &umya_spreadsheet::Worksheet, col_end: u32) {
+        if col_end <= self.col_end {
+            return;
+        }
+        let unit_pt: f64 = resolve_column_unit_pt(sheet, self.normal_font.as_ref());
+        for col in (self.col_end + 1)..=col_end {
+            let width_pt: f64 = if self.hidden.columns.contains(&col) {
+                0.0
+            } else {
+                sheet
+                    .get_column_dimension_by_number(&col)
+                    .map(|c| column_width_to_pt(*c.get_width(), unit_pt))
+                    .unwrap_or(self.default_column_width_pt)
+            };
+            self.column_widths.push(width_pt);
+        }
+        self.col_end = col_end;
+        self.num_cols = self.column_widths.len();
+    }
+
     /// Whether the cell at `(col, row)` prints nothing: every row or every
     /// column it covers is left out. A merge reaching a printed row and a
     /// printed column keeps its text, as Excel shows it there.
