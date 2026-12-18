@@ -270,6 +270,25 @@ impl DateOrder {
             _ => None,
         }
     }
+
+    /// The pattern Excel prints a format that asks for the system's own long
+    /// date (`[$-F800]`) or long time (`[$-F400]`) with: Windows' regional
+    /// pattern, not the code stored after the tag. US English Windows writes
+    /// `dddd, mmmm d, yyyy` and `h:mm:ss AM/PM`, UK English `dd mmmm yyyy`
+    /// and `hh:mm:ss`. `None` for any other format, and for
+    /// [`DateOrder::Ymd`], which names no regional long forms.
+    pub fn system_format(self, code: &str) -> Option<&'static str> {
+        let tag: &str = code.get(..8)?;
+        let long_date: bool = tag.eq_ignore_ascii_case("[$-F800]");
+        let long_time: bool = tag.eq_ignore_ascii_case("[$-F400]");
+        match (self, long_date, long_time) {
+            (Self::Mdy, true, _) => Some("dddd, mmmm d, yyyy"),
+            (Self::Mdy, _, true) => Some("h:mm:ss AM/PM"),
+            (Self::Dmy, true, _) => Some("dd mmmm yyyy"),
+            (Self::Dmy, _, true) => Some("hh:mm:ss"),
+            _ => None,
+        }
+    }
 }
 
 /// Which platform's Office layout rules a conversion reproduces (issue #2517).
@@ -324,7 +343,9 @@ pub struct ConvertOptions {
     /// formats 14 and 22), which Excel takes from the machine's regional
     /// settings. Defaults to [`DateOrder::Mdy`] (`m/d/yyyy`, US English);
     /// [`DateOrder::Dmy`] prints `dd/mm/yyyy` (and built-ins 15, 16, 20 and
-    /// 21 in their UK forms) and [`DateOrder::Ymd`] `yyyy-mm-dd`. Dates with
+    /// 21 in their UK forms) and [`DateOrder::Ymd`] `yyyy-mm-dd`. The system
+    /// long date and time (`[$-F800]`, `[$-F400]`) print in the regional
+    /// pattern too (US `dddd, mmmm d, yyyy`, UK `dd mmmm yyyy`). Dates with
     /// an explicit pattern are not affected.
     pub date_order: DateOrder,
     /// The platform whose Office layout rules the conversion reproduces.

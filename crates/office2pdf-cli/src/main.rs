@@ -84,8 +84,9 @@ struct Cli {
 
     /// Day, month and year order of XLSX short dates (built-in formats 14
     /// and 22), which Excel takes from the regional settings: mdy
-    /// (m/d/yyyy), dmy (dd/mm/yyyy, and built-ins 15, 16, 20 and 21 as UK
-    /// Excel prints them) or ymd (yyyy-mm-dd). Default: mdy
+    /// (m/d/yyyy), dmy (dd/mm/yyyy, and built-ins 15, 16, 20 and 21 and the
+    /// [$-F800]/[$-F400] system long date and time as UK Excel prints them)
+    /// or ymd (yyyy-mm-dd). Default: mdy
     #[arg(long, value_parser = DateOrder::parse, value_name = "ORDER")]
     date_order: Option<DateOrder>,
     /// Platform whose Excel layout XLSX output reproduces (mac, windows):

@@ -29,7 +29,9 @@ xlsx_ui_script: XlsxUiScript,
  * formats 14 and 22), which Excel takes from the machine's regional
  * settings. Defaults to [`DateOrder::Mdy`] (`m/d/yyyy`, US English);
  * [`DateOrder::Dmy`] prints `dd/mm/yyyy` (and built-ins 15, 16, 20 and
- * 21 in their UK forms) and [`DateOrder::Ymd`] `yyyy-mm-dd`. Dates with
+ * 21 in their UK forms) and [`DateOrder::Ymd`] `yyyy-mm-dd`. The system
+ * long date and time (`[$-F800]`, `[$-F400]`) print in the regional
+ * pattern too (US `dddd, mmmm d, yyyy`, UK `dd mmmm yyyy`). Dates with
  * an explicit pattern are not affected.
  */
 date_order: DateOrder, 

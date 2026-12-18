@@ -431,3 +431,22 @@ fn test_dmy_order_prints_the_uk_forms_of_built_ins_15_16_20_and_21() {
     assert_eq!(DateOrder::Mdy.short_date_format(15), None);
     assert_eq!(DateOrder::Ymd.short_date_format(15), None);
 }
+
+#[test]
+fn test_system_long_date_and_time_follow_the_regional_order() {
+    assert_eq!(
+        DateOrder::Dmy.system_format("[$-F800]dddd, mmmm dd, yyyy"),
+        Some("dd mmmm yyyy")
+    );
+    assert_eq!(
+        DateOrder::Mdy.system_format("[$-f800]dd mmmm yyyy"),
+        Some("dddd, mmmm d, yyyy")
+    );
+    assert_eq!(
+        DateOrder::Dmy.system_format("[$-F400]h:mm"),
+        Some("hh:mm:ss")
+    );
+    assert_eq!(DateOrder::Ymd.system_format("[$-F800]dd mmmm yyyy"), None);
+    assert_eq!(DateOrder::Dmy.system_format("[$-809]dd mmmm yyyy"), None);
+    assert_eq!(DateOrder::Dmy.system_format("dd"), None);
+}

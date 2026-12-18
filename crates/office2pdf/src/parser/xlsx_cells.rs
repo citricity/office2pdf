@@ -43,6 +43,14 @@ pub(super) fn formatted_cell_value(
             .date_order
             .short_date_format(*number_format.get_number_format_id())
     });
+    // So do the system long date and time, `[$-F800]` and `[$-F400]`.
+    let short_date: Option<&str> = short_date.or_else(|| {
+        number_format.and_then(|number_format| {
+            display
+                .date_order
+                .system_format(number_format.get_format_code())
+        })
+    });
     // A matching conditional format's number format wins (issue #2563).
     let replaced: Option<&str> = conditional_format.or(short_date);
     let format_code: Option<&str> =

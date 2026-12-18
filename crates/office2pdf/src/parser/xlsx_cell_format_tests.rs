@@ -3314,3 +3314,51 @@ fn dmy_date_order_prints_uk_forms_of_builtins_15_16_20_and_21() {
         ["6-Mar-24", "6-Mar", "1:15", "1:15:36", "Mar-24"]
     );
 }
+
+/// `[$-F800]` and `[$-F400]` ask for the system's long date and long time:
+/// Windows Excel prints the regional pattern, not the code stored after the
+/// tag (UK English: `dd mmmm yyyy` and `hh:mm:ss`; US English:
+/// `dddd, mmmm d, yyyy` and `h:mm:ss AM/PM`).
+#[test]
+fn system_long_date_and_time_follow_the_date_order() {
+    let mut book = umya_spreadsheet::new_file();
+    {
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        sheet.get_column_dimension_mut("A").set_width(40.0);
+        for (row, code) in [
+            (1, r"[$-F800]dddd\,\ mmmm\ dd\,\ yyyy"),
+            (2, r"[$-F400]h:mm:ss\ AM/PM"),
+            (3, r"[$-809]dd\ mmmm\ yyyy"),
+        ] {
+            let cell = sheet.get_cell_mut((1, row));
+            // 5 March 2010, 13:05:09.
+            cell.set_value_number(40242.0 + (13.0 * 3600.0 + 5.0 * 60.0 + 9.0) / 86400.0);
+            cell.get_style_mut()
+                .get_number_format_mut()
+                .set_format_code(code);
+        }
+    }
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    let data = cursor.into_inner();
+    let texts = |date_order: crate::config::DateOrder| -> Vec<String> {
+        let options = ConvertOptions {
+            date_order,
+            ..ConvertOptions::default()
+        };
+        let (doc, _warnings) = XlsxParser.parse(&data, &options).unwrap();
+        let page = get_sheet_page(&doc, 0);
+        (0..3)
+            .map(|row| cell_text(&page.table.rows[row].cells[0]))
+            .collect()
+    };
+    use crate::config::DateOrder;
+    assert_eq!(
+        texts(DateOrder::Dmy),
+        ["05 March 2010", "13:05:09", "05 March 2010"]
+    );
+    assert_eq!(
+        texts(DateOrder::Mdy),
+        ["Friday, March 5, 2010", "1:05:09 PM", "05 March 2010"]
+    );
+}
