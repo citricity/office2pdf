@@ -720,6 +720,27 @@ pub(super) struct RawImageAnchor {
     pub(super) ext_emu: Option<(i64, i64)>,
     pub(super) data: Vec<u8>,
     pub(super) format: crate::ir::ImageFormat,
+    /// The picture's `a:xfrm` rotation and flips.
+    pub(super) turn: PictureTurn,
+}
+
+/// A picture's `a:xfrm` rotation (degrees clockwise, about its centre) and
+/// flips. Excel draws the picture turned inside its anchor box.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct PictureTurn {
+    pub(super) rotation_deg: f64,
+    pub(super) flip_h: bool,
+    pub(super) flip_v: bool,
+}
+
+impl PictureTurn {
+    /// Whether the anchor holds the picture's box turned a quarter: Office
+    /// anchors a shape turned 45 to 135 degrees (or 225 to 315) by the box
+    /// it fills once turned, with its width and height swapped.
+    pub(super) fn swaps_anchor_box(&self) -> bool {
+        let degrees = self.rotation_deg.rem_euclid(180.0);
+        (45.0..135.0).contains(&degrees)
+    }
 }
 
 /// Extract anchored pictures per sheet from worksheet drawings.
@@ -836,6 +857,7 @@ pub(super) fn extract_images_with_anchors(
                         ext_emu: geometry.ext_emu,
                         data,
                         format,
+                        turn: blip.turn,
                     });
             }
         }
@@ -917,6 +939,8 @@ pub(super) struct PictureBlip {
     pub(super) alpha: Option<f64>,
     /// `<a:clrChange>`: a colour Excel draws as another, usually transparent.
     pub(super) color_change: Option<crate::parser::drawingml::ImageColorChange>,
+    /// The picture's `a:xfrm` rotation and flips.
+    pub(super) turn: PictureTurn,
 }
 
 /// Relationship id in an `<a:blip>`'s `r:embed`, if it carries one.
@@ -1001,6 +1025,7 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
     let mut clr_from: Option<crate::ir::Color> = None;
     let mut clr_to: Option<(crate::ir::Color, u8)> = None;
     let mut color_change: Option<crate::parser::drawingml::ImageColorChange> = None;
+    let mut turn = PictureTurn::default();
 
     loop {
         match reader.read_event() {
@@ -1014,6 +1039,7 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     blip_rid = None;
                     blip_alpha = None;
                     color_change = None;
+                    turn = PictureTurn::default();
                 }
                 b"from" if in_anchor => corner_target = Some(true),
                 b"to" if in_anchor => {
@@ -1045,6 +1071,16 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     if let Some(alpha) = crate::parser::drawingml::parse_alpha_mod_fix(e) {
                         blip_alpha = Some(alpha);
                     }
+                }
+                // The picture's own `a:xfrm` (in its `spPr`): Excel turns the
+                // picture about its centre inside the anchor box.
+                b"xfrm" if in_pic => {
+                    let (rotation_deg, flip_h, flip_v) = xfrm_rotation_and_flips(e);
+                    turn = PictureTurn {
+                        rotation_deg,
+                        flip_h,
+                        flip_v,
+                    };
                 }
                 b"clrChange" if in_blip && ext_lst_depth == 0 => {
                     clr_from = None;
@@ -1135,6 +1171,7 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                                 rid,
                                 alpha: blip_alpha.take(),
                                 color_change: color_change.take(),
+                                turn,
                             },
                         ));
                     }

@@ -9086,3 +9086,29 @@ fn test_shaped_sheet_text_box_draws_its_outline_and_turns_with_its_text() {
     let label = source[rotate..].find("label").expect("the text follows");
     assert!(ellipse < label, "outline under the text: {source}");
 }
+
+/// A turned worksheet picture is drawn turned about its own centre, like a
+/// slide picture: the frame keeps its size and the turn pivots on its corner
+/// with a `#move` carrying the centre back (Excel turns it inside its
+/// anchor box).
+#[test]
+fn a_turned_sheet_picture_turns_about_its_centre() {
+    let mut page = sheet_with_a_picture_over_a_filled_panel();
+    let Page::Sheet(sheet) = &mut page else {
+        unreachable!()
+    };
+    sheet.images[0].image.rotation_deg = Some(30.0);
+    let doc = make_doc(vec![page]);
+    let output = generate_typst(&doc).unwrap();
+    assert!(
+        output.source.contains("#rotate(30deg, origin: top + left)"),
+        "the picture is turned: {}",
+        output.source
+    );
+    let (dx, dy) = super::centre_pivot_shift(120.0, 90.0, 30.0, false, false);
+    assert!(output.source.contains(&format!(
+        "#move(dx: {}pt, dy: {}pt)",
+        super::format_f64(dx),
+        super::format_f64(dy)
+    )));
+}

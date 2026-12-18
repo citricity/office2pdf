@@ -606,6 +606,7 @@ fn preview_image(
         ext_emu: geometry.ext_emu,
         data,
         format,
+        turn: Default::default(),
     })
 }
 

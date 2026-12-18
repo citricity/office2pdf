@@ -1095,13 +1095,25 @@ fn anchored_image(
     // vertical origin is the summed height of every row above the anchor
     // row plus its `xdr:rowOff` - the same geometry the width and height
     // already use (issue #474).
-    let y_offset_pt: f64 = (0..anchor.from_row).map(row_height_at).sum::<f64>()
+    let mut y_offset_pt: f64 = (0..anchor.from_row).map(row_height_at).sum::<f64>()
         + anchor.from_row_off_emu as f64 / EMU_PER_PT;
+    let mut x_offset_pt: f64 = x_offset_pt;
+    let (mut width, mut height): (f64, f64) = (width, height);
+    // A picture turned a quarter (45 to 135 degrees, or 225 to 315) is
+    // anchored by its turned box: Excel lays the picture out with the
+    // anchor's width and height swapped about the anchor's centre, then
+    // turns it.
+    let turn = anchor.turn;
+    if turn.swaps_anchor_box() {
+        x_offset_pt += (width - height) / 2.0;
+        y_offset_pt += (height - width) / 2.0;
+        std::mem::swap(&mut width, &mut height);
+    }
 
     let image = ImageData {
-        rotation_deg: None,
-        flip_h: false,
-        flip_v: false,
+        rotation_deg: (turn.rotation_deg.rem_euclid(360.0) != 0.0).then_some(turn.rotation_deg),
+        flip_h: turn.flip_h,
+        flip_v: turn.flip_v,
         data: anchor.data,
         format: anchor.format,
         width: Some(width),
@@ -1225,6 +1237,7 @@ fn anchored_text_box(
             ext_emu: anchor.geometry.ext_emu,
             data: Vec::new(),
             format: crate::ir::ImageFormat::Png,
+            turn: Default::default(),
         },
         sheet,
         ctx,
@@ -1298,6 +1311,7 @@ fn anchored_line_shape(
             ext_emu: anchor.geometry.ext_emu,
             data: Vec::new(),
             format: crate::ir::ImageFormat::Png,
+            turn: Default::default(),
         },
         sheet,
         ctx,
@@ -1411,6 +1425,7 @@ fn anchored_chart(
             ext_emu: geometry.ext_emu,
             data: Vec::new(),
             format: crate::ir::ImageFormat::Png,
+            turn: Default::default(),
         },
         sheet,
         ctx,

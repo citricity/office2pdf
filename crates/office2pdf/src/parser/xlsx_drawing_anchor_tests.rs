@@ -538,3 +538,94 @@ fn a_drawing_crossing_a_page_break_continues_on_the_next_page() {
         "the box's text sits on page 1"
     );
 }
+
+// ----- turned pictures (round 3) -----
+
+/// A picture whose `a:xfrm` turns it by `rot` sixty-thousandths of a degree.
+fn turned_picture(from: (u32, u32), to: (u32, u32), rot: i64) -> String {
+    format!(
+        r#"<xdr:twoCellAnchor editAs="oneCell">{}{}<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="Picture 1"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm rot="{rot}"><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:twoCellAnchor>"#,
+        from_cell(from.0, from.1),
+        to_cell(to.0, to.1),
+    )
+}
+
+/// Excel turns a picture by its `a:xfrm rot` about the anchor box's centre
+/// (Windows Excel, a 30 degree picture). It printed upright.
+#[test]
+fn a_turned_picture_prints_turned_in_its_anchor_box() {
+    let upright = with_drawing(
+        &workbook(three_row_sheet),
+        &two_cell_picture((3, 2), (6, 8)),
+    );
+    let turned = with_drawing(
+        &workbook(three_row_sheet),
+        &turned_picture((3, 2), (6, 8), 30 * 60_000),
+    );
+    let upright_image = sheet_pages(&parse(&upright))[0].images[0].clone();
+    let image = sheet_pages(&parse(&turned))[0].images[0].clone();
+    assert_eq!(image.image.rotation_deg, Some(30.0));
+    assert!(close(
+        image.image.width.unwrap(),
+        upright_image.image.width.unwrap()
+    ));
+    assert!(close(
+        image.image.height.unwrap(),
+        upright_image.image.height.unwrap()
+    ));
+    assert!(close(image.x_offset_pt, upright_image.x_offset_pt));
+    assert!(close(image.y_offset_pt, upright_image.y_offset_pt));
+}
+
+/// A picture turned 90 degrees is anchored by the box it fills once turned:
+/// Excel lays it out with the anchor's sides swapped about the anchor's
+/// centre and then turns it, so it fills the anchor (Windows Excel).
+#[test]
+fn a_quarter_turned_picture_fills_its_anchor_with_its_sides_swapped() {
+    let upright = with_drawing(
+        &workbook(three_row_sheet),
+        &two_cell_picture((3, 2), (5, 12)),
+    );
+    let turned = with_drawing(
+        &workbook(three_row_sheet),
+        &turned_picture((3, 2), (5, 12), 90 * 60_000),
+    );
+    let box_image = sheet_pages(&parse(&upright))[0].images[0].clone();
+    let image = sheet_pages(&parse(&turned))[0].images[0].clone();
+    let (w, h) = (
+        box_image.image.width.unwrap(),
+        box_image.image.height.unwrap(),
+    );
+    assert!(h > w, "the anchor box is tall");
+    assert!(
+        close(image.image.width.unwrap(), h),
+        "laid out as wide as the box is tall"
+    );
+    assert!(close(image.image.height.unwrap(), w));
+    let centre_x = image.x_offset_pt + image.image.width.unwrap() / 2.0;
+    let centre_y = image.y_offset_pt + image.image.height.unwrap() / 2.0;
+    assert!(close(centre_x, box_image.x_offset_pt + w / 2.0));
+    assert!(close(centre_y, box_image.y_offset_pt + h / 2.0));
+}
+
+/// Excel's printed range reaches the corners of a turned picture, not just
+/// its anchor box (Windows Excel prints the extra page-column): a tall
+/// picture over D3:E20 turned 40 degrees reaches past column F.
+#[test]
+fn printed_columns_reach_a_turned_pictures_corners() {
+    let upright = with_drawing(
+        &workbook(three_row_sheet),
+        &two_cell_picture((3, 2), (5, 20)),
+    );
+    let turned = with_drawing(
+        &workbook(three_row_sheet),
+        &turned_picture((3, 2), (5, 20), 40 * 60_000),
+    );
+    let upright_cols = printed_column_widths(&parse(&with_gridlines(&upright))).len();
+    let turned_cols = printed_column_widths(&parse(&with_gridlines(&turned))).len();
+    assert_eq!(upright_cols, 6, "A:F hold the anchor box");
+    assert!(
+        turned_cols > upright_cols,
+        "the turned corners reach past F ({turned_cols} columns)"
+    );
+}

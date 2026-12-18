@@ -26,6 +26,11 @@ pub(super) struct AnchorCorners {
     to: Option<(u32, u32)>,
     /// A one-cell or absolute anchor's extent.
     ext_emu: Option<(i64, i64)>,
+    /// A two-cell anchor's `to` offsets (column, row), EMU.
+    to_off_emu: (i64, i64),
+    /// A turned picture's rotation in degrees: Excel's printed range
+    /// reaches the turned picture's bounding box, not its anchor box.
+    rotation_deg: f64,
 }
 
 impl AnchorCorners {
@@ -41,6 +46,8 @@ impl AnchorCorners {
             from_row_off_emu,
             to: to.map(|(col, _, row, _)| (col, row)),
             ext_emu,
+            to_off_emu: to.map_or((0, 0), |(_, col_off, _, row_off)| (col_off, row_off)),
+            rotation_deg: 0.0,
         }
     }
 }
@@ -68,8 +75,9 @@ pub(super) fn sheet_anchor_corners(
         .into_iter()
         .flatten()
         .filter_map(|chart| chart.geometry.as_ref().map(of_geometry))
-        .chain(images.into_iter().flatten().map(|image| {
-            AnchorCorners::of(
+        .chain(images.into_iter().flatten().map(|image| AnchorCorners {
+            rotation_deg: image.turn.rotation_deg,
+            ..AnchorCorners::of(
                 (
                     image.from_col,
                     image.from_col_off_emu,
@@ -118,12 +126,12 @@ fn anchor_extent(
     sheet: &umya_spreadsheet::Worksheet,
     ctx: &SheetContext,
 ) -> (u32, u32) {
-    if let Some((col, row)) = corners.to {
+    let turned = corners.rotation_deg.rem_euclid(180.0) != 0.0;
+    if let Some((col, row)) = corners.to
+        && !turned
+    {
         return (col + 1, row + 1);
     }
-    let Some((cx, cy)) = corners.ext_emu else {
-        return (corners.from_col + 1, corners.from_row + 1);
-    };
     let left_pt: f64 = (1..=corners.from_col)
         .map(|col| ctx.column_width_pt(col))
         .sum::<f64>()
@@ -132,9 +140,36 @@ fn anchor_extent(
         .map(|row| ctx.printed_row_track_pt(sheet, row, false))
         .sum::<f64>()
         + corners.from_row_off_emu as f64 / EMU_PER_PT;
-    // A zero extent ends inside its start track.
-    let right_pt: f64 = left_pt + (cx.max(1) as f64 / EMU_PER_PT);
-    let bottom_pt: f64 = top_pt + (cy.max(1) as f64 / EMU_PER_PT);
+    let (width_pt, height_pt): (f64, f64) = if let Some((col, row)) = corners.to {
+        (
+            (1..=col).map(|c| ctx.column_width_pt(c)).sum::<f64>()
+                + corners.to_off_emu.0 as f64 / EMU_PER_PT
+                - left_pt,
+            (1..=row)
+                .map(|r| ctx.printed_row_track_pt(sheet, r, false))
+                .sum::<f64>()
+                + corners.to_off_emu.1 as f64 / EMU_PER_PT
+                - top_pt,
+        )
+    } else if let Some((cx, cy)) = corners.ext_emu {
+        // A zero extent ends inside its start track.
+        (cx.max(1) as f64 / EMU_PER_PT, cy.max(1) as f64 / EMU_PER_PT)
+    } else {
+        return (corners.from_col + 1, corners.from_row + 1);
+    };
+    // A turned picture reaches the box around it turned about the anchor's
+    // centre; one turned a quarter fills the anchor with its sides swapped.
+    let degrees = corners.rotation_deg.rem_euclid(180.0);
+    let (frame_w, frame_h) = if (45.0..135.0).contains(&degrees) {
+        (height_pt, width_pt)
+    } else {
+        (width_pt, height_pt)
+    };
+    let (sin, cos) = corners.rotation_deg.to_radians().sin_cos();
+    let reach_x: f64 = (frame_w * cos.abs() + frame_h * sin.abs()).max(width_pt);
+    let reach_y: f64 = (frame_w * sin.abs() + frame_h * cos.abs()).max(height_pt);
+    let right_pt: f64 = left_pt + (width_pt + reach_x) / 2.0;
+    let bottom_pt: f64 = top_pt + (height_pt + reach_y) / 2.0;
     (
         track_holding(right_pt, MAX_COLUMN, |col| ctx.column_width_pt(col)),
         track_holding(bottom_pt, MAX_ROW, |row| {

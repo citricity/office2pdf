@@ -2728,10 +2728,59 @@ fn write_placed_sheet_anchor(
                 "#place(top + left, dx: {}pt)[",
                 format_f64(left_pt + sheet_image.x_offset_pt),
             );
-            generate_image(out, &sheet_image.image, ctx);
+            generate_turned_sheet_image(out, &sheet_image.image, ctx);
             out.push(']');
         }
     }
+}
+
+/// A worksheet picture, turned and mirrored about its centre as its
+/// `a:xfrm` says. As for slide pictures, the turn pivots on the box's own
+/// top-left corner and an enclosing `#move` carries it back to the centre,
+/// so no clamp of the frame can move the pivot (issue #1032).
+fn generate_turned_sheet_image(out: &mut String, img: &ImageData, ctx: &mut GenCtx) {
+    let rotation = img.rotation_deg.filter(|deg| *deg != 0.0);
+    let flipped = img.flip_h || img.flip_v;
+    let (Some(width), Some(height)) = (img.width, img.height) else {
+        generate_image(out, img, ctx);
+        return;
+    };
+    if rotation.is_none() && !flipped {
+        generate_image(out, img, ctx);
+        return;
+    }
+    let (dx, dy): (f64, f64) = centre_pivot_shift(
+        width,
+        height,
+        rotation.unwrap_or(0.0),
+        img.flip_h,
+        img.flip_v,
+    );
+    let _ = write!(
+        out,
+        "#move(dx: {}pt, dy: {}pt)[",
+        format_f64(dx),
+        format_f64(dy)
+    );
+    if let Some(deg) = rotation {
+        let _ = write!(out, "#rotate({}deg, origin: top + left)[", format_f64(deg));
+    }
+    if flipped {
+        let _ = write!(
+            out,
+            "#scale(x: {}, y: {}, origin: top + left)[",
+            if img.flip_h { "-100%" } else { "100%" },
+            if img.flip_v { "-100%" } else { "100%" },
+        );
+    }
+    generate_image(out, img, ctx);
+    if flipped {
+        out.push(']');
+    }
+    if rotation.is_some() {
+        out.push(']');
+    }
+    out.push(']');
 }
 
 fn generate_fixed_element(
