@@ -371,7 +371,35 @@ fn test_codegen_chart_line_trend_indicators() {
 
 #[test]
 fn test_codegen_chart_empty_series() {
-    let doc = make_doc(vec![make_flow_page(vec![Block::Chart(Box::new(Chart {
+    let doc = make_doc(vec![make_flow_page(vec![Block::Chart(Box::new(
+        empty_line_chart(),
+    ))])]);
+
+    let output = generate_typst(&doc).unwrap();
+    assert!(
+        output.source.contains("Line Chart"),
+        "Expected line chart label, got:\n{}",
+        output.source
+    );
+}
+
+/// Excel prints a chart with no series as its chart area alone: the outline
+/// and title, but no "Line Chart" placeholder or data table, at the frame's
+/// full size.
+#[test]
+fn an_excel_chart_with_no_series_prints_its_bare_chart_area() {
+    let chart = Chart {
+        host: crate::ir::ChartHost::SpreadsheetChartsheet,
+        ..empty_line_chart()
+    };
+    let source = framed_chart_source(&chart, 683.0, 496.0);
+    assert!(!source.contains("Line Chart"), "{source}");
+    assert!(source.contains("Empty"), "{source}");
+    assert!(source.contains("width: 683pt, height: 496pt"), "{source}");
+}
+
+fn empty_line_chart() -> Chart {
+    Chart {
         chart_type: ChartType::Line,
         hole_size_percent: None,
         first_slice_angle_deg: None,
@@ -414,14 +442,7 @@ fn test_codegen_chart_empty_series() {
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
-    }))])]);
-
-    let output = generate_typst(&doc).unwrap();
-    assert!(
-        output.source.contains("Line Chart"),
-        "Expected line chart label, got:\n{}",
-        output.source
-    );
+    }
 }
 
 /// Render `doc` and return the visible text of each PDF page separately.

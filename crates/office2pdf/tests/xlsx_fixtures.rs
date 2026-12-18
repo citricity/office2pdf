@@ -3134,7 +3134,9 @@ fn empty_xlsx_chart_frame_does_not_report_data_table_fallback() {
     );
     let (document, warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
     let generated = generate_typst(&document).unwrap();
-    assert!(generated.source.contains("Column Chart"));
+    // Excel prints an empty chart as its bare chart area, with no
+    // placeholder naming the chart type (#2599).
+    assert!(!generated.source.contains("Column Chart"));
     assert!(
         !warnings.iter().any(|warning| matches!(
             warning, office2pdf::error::ConvertWarning::FallbackUsed { format, to, .. }

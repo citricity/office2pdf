@@ -216,6 +216,20 @@ fn generate_chart_body(
         ChartVariant::FramedFallback => {}
     }
 
+    // Excel draws a chart with no series as its bare chart area: the fill,
+    // the outline and a title it states, with no plot, legend or
+    // placeholder text.
+    if let (true, Some(extent)) = (
+        chart.series.is_empty()
+            && matches!(
+                chart.host,
+                crate::ir::ChartHost::Spreadsheet | crate::ir::ChartHost::SpreadsheetChartsheet
+            ),
+        frame,
+    ) {
+        return generate_empty_sheet_chart(out, chart, extent);
+    }
+
     // A framed chart's box is its frame; `width: 100%` would otherwise take
     // the whole page and run under whatever sits beside it on the slide.
     match frame {
@@ -270,6 +284,28 @@ fn generate_chart_body(
     }
 
     out.push_str("]\n");
+}
+
+/// The chart area alone, for an Excel chart with nothing to plot.
+fn generate_empty_sheet_chart(out: &mut String, chart: &Chart, (width, height): (f64, f64)) {
+    let title: Option<&str> = chart.title.as_deref();
+    let title_h: f64 = if title.is_some() {
+        chart_area_title_h(chart)
+    } else {
+        0.0
+    };
+    let wraps_title: bool = write_chart_area_start(
+        out,
+        chart,
+        title,
+        Some((width, height)),
+        (width, (height - title_h).max(0.0)),
+        ChartTitleBand {
+            height: title_h,
+            fixed: true,
+        },
+    );
+    write_chart_area_end(out, wraps_title);
 }
 
 /// Fallback series palette — the Office 2013+ default accents.
