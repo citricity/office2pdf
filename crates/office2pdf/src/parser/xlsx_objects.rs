@@ -211,7 +211,9 @@ pub(super) fn object_preview_images(
 /// Excel 2010 and later also write a drawing twin for each control, an
 /// `xdr:sp` naming the VML shape in `a14:compatExt spid`, and the text-box
 /// path prints the label from it. A control without that twin keeps its
-/// label in the VML `<v:textbox>` alone, which Excel still prints.
+/// label in the VML `<v:textbox>` alone, which Excel still prints. A check
+/// box's or option button's label always comes from here, carrying its
+/// `spid` so the caller drops the twin's.
 pub(super) fn vml_control_label_text_boxes(
     archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
     sheet_xml: &str,
@@ -239,7 +241,11 @@ pub(super) fn vml_control_label_text_boxes(
         else {
             continue;
         };
-        if shape.spid.as_deref().is_some_and(has_twin) || paragraphs.is_empty() {
+        // A check box's or option button's label prints after its mark,
+        // placed by the control's own alignment, whether or not the control
+        // has a drawing twin, whose box takes no account of the mark.
+        if (mark.is_none() && shape.spid.as_deref().is_some_and(has_twin)) || paragraphs.is_empty()
+        {
             continue;
         }
         for paragraph in &mut paragraphs {
@@ -264,6 +270,7 @@ pub(super) fn vml_control_label_text_boxes(
                 0.0
             }),
             text_rotation_deg: None,
+            control_spid: shape.spid.clone().filter(|_| mark.is_some()),
             diagram: None,
         });
     }
@@ -528,8 +535,19 @@ fn parse_vml_shapes(vml: &str) -> Vec<VmlShape> {
                 // `x:Checked` is 1 when ticked (2 is a check box's mixed state).
                 let checked = element_text(block, "x:Checked")
                     .is_some_and(|value| value != "0" && !value.is_empty());
+                // `x:TextHAlign` places the label across the control.
+                let alignment = match element_text(block, "x:TextHAlign").as_deref() {
+                    Some("Center") => Some(crate::ir::Alignment::Center),
+                    Some("Right") => Some(crate::ir::Alignment::Right),
+                    Some("Justify" | "Distributed") => Some(crate::ir::Alignment::Justify),
+                    _ => None,
+                };
+                let mut paragraphs = textbox_paragraphs(block);
+                for paragraph in &mut paragraphs {
+                    paragraph.style.alignment = alignment.or(paragraph.style.alignment);
+                }
                 VmlKind::ControlLabel {
-                    paragraphs: textbox_paragraphs(block),
+                    paragraphs,
                     mark: match object_type.as_str() {
                         "Checkbox" => Some(ControlMark::CheckBox { checked }),
                         "Radio" => Some(ControlMark::OptionButton { checked }),

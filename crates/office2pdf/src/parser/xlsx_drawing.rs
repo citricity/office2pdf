@@ -1252,6 +1252,9 @@ pub(super) struct RawTextBoxAnchor {
     /// The text turned a quarter by `a:bodyPr vert` (90 clockwise, -90
     /// anticlockwise), within the upright box.
     pub(super) text_rotation_deg: Option<f64>,
+    /// The VML shape number of the legacy form control this box stands for
+    /// (a drawing twin's `a14:compatExt spid`, or the VML label's own).
+    pub(super) control_spid: Option<String>,
 }
 
 /// A piece of a SmartArt diagram's cached drawing: its box within the
@@ -1425,7 +1428,9 @@ pub(super) fn extract_text_boxes_with_anchors(
             }
         }
 
-        // Legacy form controls whose label only the VML part holds.
+        // Legacy form controls whose label only the VML part holds, and
+        // the check boxes' and option buttons' labels, which Excel prints
+        // from the control itself whatever their drawing twin says.
         let labels = objects::vml_control_label_text_boxes(
             &mut archive,
             &sheet_xml,
@@ -1433,7 +1438,15 @@ pub(super) fn extract_text_boxes_with_anchors(
             &sheet_dir,
         );
         if !labels.is_empty() {
-            result.entry(sheet_name.clone()).or_default().extend(labels);
+            let boxes = result.entry(sheet_name.clone()).or_default();
+            boxes.retain(|text_box| {
+                text_box.control_spid.as_ref().is_none_or(|spid| {
+                    !labels
+                        .iter()
+                        .any(|label| label.control_spid.as_ref() == Some(spid))
+                })
+            });
+            boxes.extend(labels);
         }
     }
 
@@ -1607,6 +1620,8 @@ fn parse_drawing_text_boxes_with_theme_lines(
     // `a14:compatExt`: the shape stands for a legacy form control, which
     // Excel prints though the shape itself is marked hidden.
     let mut sp_control = false;
+    // The VML shape number the control twin names (`spid="_x0000_s1025"`).
+    let mut sp_control_spid: Option<String> = None;
     let mut hidden_groups: usize = 0;
     let mut in_group_names = false;
     loop {
@@ -1674,6 +1689,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         sp_frame = GroupFrame::default();
                         sp_hidden = false;
                         sp_control = false;
+                        sp_control_spid = None;
                     }
                     b"grpSp" if in_anchor && !in_sp => groups.push(GroupFrame::default()),
                     b"grpSpPr" if in_anchor && !in_sp => in_group_properties = true,
@@ -1802,7 +1818,11 @@ fn parse_drawing_text_boxes_with_theme_lines(
                             hidden_groups += 1;
                         }
                     }
-                    b"compatExt" if in_sp => sp_control = true,
+                    b"compatExt" if in_sp => {
+                        sp_control = true;
+                        sp_control_spid = xml_util::get_attr_str(e, b"spid")
+                            .and_then(|spid| spid.strip_prefix("_x0000_s").map(str::to_string));
+                    }
                     b"gd" if in_preset => {
                         if let Some(value) = xml_util::get_attr_str(e, b"fmla")
                             .and_then(|formula| formula.strip_prefix("val ")?.trim().parse().ok())
@@ -2043,6 +2063,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                                 control_label_inset_pt: None,
                                 diagram: None,
                                 text_rotation_deg,
+                                control_spid: sp_control_spid.clone(),
                             });
                         }
                         in_sp = false;

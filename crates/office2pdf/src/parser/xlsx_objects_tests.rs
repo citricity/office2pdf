@@ -502,3 +502,42 @@ fn a_form_control_offset_past_its_row_stops_at_the_rows_edge() {
     );
     assert!((far.height - near.height).abs() < 1e-6);
 }
+
+/// A check box's label prints after its mark, placed by the control's
+/// `x:TextHAlign`, whether or not it has a drawing twin; the twin's box
+/// takes no account of the mark. The twin's text printed instead, over
+/// the mark.
+#[test]
+fn a_twinned_check_boxs_label_prints_after_its_mark() {
+    let shapes = vml_shape(
+        1025,
+        "Checkbox",
+        &label_textbox("Twin box"),
+        "<x:Anchor>1, 0, 2, 0, 4, 0, 4, 0</x:Anchor><x:TextHAlign>Right</x:TextHAlign>",
+    );
+    let vml = format!(r#"<xml {VML_NS}>{shapes}</xml>"#);
+    let drawing = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main"><xdr:twoCellAnchor editAs="oneCell"><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>4</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="1025" name="Check Box 1" hidden="1"><a:extLst><a:ext uri="{63B3BB69-23CF-44E3-9099-C40C66FF867C}"><a14:compatExt spid="_x0000_s1025"/></a:ext></a:extLst></xdr:cNvPr><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></xdr:spPr><xdr:txBody><a:bodyPr lIns="0" tIns="0" anchor="b"/><a:p><a:pPr algn="r"/><a:r><a:t>Twin box</a:t></a:r></a:p></xdr:txBody></xdr:sp><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>"#;
+    let data = splice_sheet_parts(
+        &one_cell_workbook(),
+        "<drawing r:id=\"rIdDr\"/><legacyDrawing r:id=\"rIdVml\"/>",
+        &[
+            ("rIdDr", "drawing", "../drawings/drawing1.xml"),
+            ("rIdVml", "vmlDrawing", "../drawings/vmlDrawing1.vml"),
+        ],
+        &[
+            ("xl/drawings/drawing1.xml", drawing.as_bytes()),
+            ("xl/drawings/vmlDrawing1.vml", vml.as_bytes()),
+        ],
+    );
+    let page = parse_first_sheet(&data);
+    assert_eq!(page.text_boxes.len(), 1, "the label prints once");
+    let label = &page.text_boxes[0];
+    assert!(label.vertical_center, "centred down the control");
+    let alignment = label.paragraphs[0].style.alignment;
+    assert_eq!(alignment, Some(crate::ir::Alignment::Right));
+    assert!(
+        label.x_offset_pt > 15.0,
+        "the label starts after the mark, at {}pt",
+        label.x_offset_pt
+    );
+}

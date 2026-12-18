@@ -148,6 +148,7 @@ fn place_element(
                     frame: None,
                     control_label_inset_pt: None,
                     text_rotation_deg: None,
+                    control_spid: None,
                     diagram: Some(part),
                 });
             }
