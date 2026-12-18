@@ -1693,29 +1693,72 @@ fn workbook_and_shared_string_namespace_prefixes_preserve_content() {
         }
     }
 
-    // The #1803 control carries a print area in the workbook part, which a
-    // prefixed workbook part must keep along with its sheet.
+    // The #1803 control carries a print area (`A1:D8`) in the workbook part,
+    // which a prefixed workbook part must keep along with its sheet. A cell
+    // outside it shows whether the print area still applies.
     const PRINT_AREA_CONTROL: &[u8] =
         include_bytes!("../../../../tests/visual_audits/issue-1803/control.xlsx");
+    let with_outside_cell = rewrite_part(PRINT_AREA_CONTROL, "xl/worksheets/sheet1.xml", |xml| {
+        xml.replace(
+            "</sheetData>",
+            r#"<row r="12"><c r="F12" t="inlineStr"><is><t>Outside</t></is></c></row></sheetData>"#,
+        )
+    });
+    let without_print_area = rewrite_part(&with_outside_cell, WORKBOOK, |xml| {
+        let start = xml.find("<definedNames>").expect("defined names");
+        let end = xml.find("</definedNames>").expect("defined names end") + "</definedNames>".len();
+        format!("{}{}", &xml[..start], &xml[end..])
+    });
     let print_area = |bytes: &[u8]| -> Vec<String> {
         let (document, _) = XlsxParser.parse(bytes, &ConvertOptions::default()).unwrap();
-        get_sheet_page(&document, 0)
-            .table
-            .rows
-            .iter()
+        (0..document.pages.len())
+            .flat_map(|page| get_sheet_page(&document, page).table.rows.iter())
             .flat_map(|row| row.cells.iter())
             .map(cell_text)
             .filter(|text| !text.is_empty())
             .collect()
     };
+    let printed = print_area(&with_outside_cell);
+    assert!(!printed.iter().any(|text| text == "Outside"), "{printed:?}");
+    assert!(
+        print_area(&without_print_area)
+            .iter()
+            .any(|text| text == "Outside"),
+        "without its print area the sheet prints the outside cell"
+    );
     assert_eq!(
         print_area(&part_with_namespace_prefix(
-            PRINT_AREA_CONTROL,
+            &with_outside_cell,
             WORKBOOK,
             "x"
         )),
-        print_area(PRINT_AREA_CONTROL),
+        printed,
     );
+}
+
+/// `package` with `part_name`'s XML passed through `edit`.
+fn rewrite_part(package: &[u8], part_name: &str, edit: impl Fn(String) -> String) -> Vec<u8> {
+    use std::io::{Read, Write};
+
+    let mut archive = zip::ZipArchive::new(Cursor::new(package)).unwrap();
+    let mut rewritten = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut found = false;
+    for index in 0..archive.len() {
+        let mut part = archive.by_index(index).unwrap();
+        let name: String = part.name().expect("entry name should decode").into_owned();
+        let mut contents: Vec<u8> = Vec::new();
+        part.read_to_end(&mut contents).unwrap();
+        rewritten
+            .start_file(&name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        if name == part_name {
+            found = true;
+            contents = edit(String::from_utf8(contents).unwrap()).into_bytes();
+        }
+        rewritten.write_all(&contents).unwrap();
+    }
+    assert!(found, "{part_name} is not in the package");
+    rewritten.finish().unwrap().into_inner()
 }
 
 /// A scaled sheet longer than one page keeps every row (issue #2472).
