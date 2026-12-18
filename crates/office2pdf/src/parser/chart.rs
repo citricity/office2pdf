@@ -973,6 +973,9 @@ fn parse_axis_scaling(reader: &mut Reader<&[u8]>) -> (Option<f64>, Option<f64>) 
     (min, max)
 }
 
+/// The placeholder Office prints for an axis `<c:title>` with no `<c:tx>`.
+const AUTOMATIC_AXIS_TITLE: &str = "Axis Title";
+
 /// Read an axis element, consuming it to `end_tag`.
 ///
 /// Axis titles sit after the plot-area family element, so they never reach the
@@ -981,8 +984,14 @@ fn parse_axis(reader: &mut Reader<&[u8]>, end_tag: &[u8], scheme: &SchemeColors<
     let mut axis: Axis = Axis::default();
     loop {
         match reader.read_event() {
+            // An axis `<c:title>` with no `<c:tx>` is automatic, and Office
+            // prints its placeholder, "Axis Title", there: dropping it left
+            // the axis untitled where Excel prints two words.
             Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"title" => {
-                axis.title = axis.title.or_else(|| parse_chart_title(reader, scheme).0);
+                let (text, names_own_text, _, _) = parse_chart_title(reader, scheme);
+                let text =
+                    text.or_else(|| (!names_own_text).then(|| AUTOMATIC_AXIS_TITLE.to_string()));
+                axis.title = axis.title.or(text);
             }
             Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"txPr" => {
                 (axis.font_family, axis.text_style) = parse_axis_text_properties(reader, scheme);

@@ -124,3 +124,27 @@ fn unnamed_series_are_named_like_excel() {
     assert!(source.contains("Series1") && source.contains("Series2"));
     assert!(!source.contains("Series 1"));
 }
+
+/// A column chart whose axes carry a `c:title` with no `c:tx`: Excel prints
+/// the "Axis Title" placeholder on both.
+#[test]
+fn automatic_axis_titles_print_the_placeholder() {
+    let xml = chart_space(
+        r#"<c:autoTitleDeleted val="1"/>
+<c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>
+  <c:ser><c:idx val="0"/><c:order val="0"/>
+    <c:cat><c:strRef><c:f>Sheet1!$A$2:$A$3</c:f><c:strCache><c:ptCount val="2"/><c:pt idx="0"><c:v>North</c:v></c:pt><c:pt idx="1"><c:v>South</c:v></c:pt></c:strCache></c:strRef></c:cat>
+    <c:val><c:numRef><c:f>Sheet1!$B$2:$B$3</c:f><c:numCache><c:ptCount val="2"/><c:pt idx="0"><c:v>3</c:v></c:pt><c:pt idx="1"><c:v>5</c:v></c:pt></c:numCache></c:numRef></c:val>
+  </c:ser>
+  <c:axId val="1"/><c:axId val="2"/></c:barChart>
+  <c:catAx><c:axId val="1"/><c:title><c:overlay val="0"/></c:title><c:crossAx val="2"/></c:catAx>
+  <c:valAx><c:axId val="2"/><c:title><c:overlay val="0"/></c:title><c:crossAx val="1"/></c:valAx>
+</c:plotArea>"#,
+    );
+    let source = rendered_chart(&xml);
+    assert_eq!(
+        source.matches("Axis Title").count(),
+        2,
+        "both axes are titled"
+    );
+}
