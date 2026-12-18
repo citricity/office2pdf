@@ -2821,3 +2821,41 @@ fn test_auto_row_takes_one_height_on_every_page_column() {
     assert_eq!(pages[0].table.rows[1].minimum_height, None);
     assert_eq!(pages[1].table.rows[1].height, Some(15.0));
 }
+
+#[test]
+fn test_auto_row_floor_counts_a_crlf_line_break_once() {
+    // A cell typed on Windows stores its line breaks as CR LF. Excel draws
+    // each pair as one break, so four short lines make a four-line row; the
+    // shared row floor counted the CR and the LF as a break each, sized the
+    // row at seven lines and pushed rows onto extra pages.
+    let crlf_page = |text: &str| {
+        make_page(
+            vec![300.0, 300.0],
+            vec![TableRow {
+                cant_split: false,
+                minimum_height: None,
+                cells: vec![calibri_cell(text), calibri_cell("B")],
+                height: None,
+            }],
+        )
+    };
+    let floor = |text: &str| {
+        split_sheet_page_by_width(
+            crlf_page(text),
+            None,
+            SheetFit::default(),
+            true,
+            Some(crate::config::DEFAULT_MAX_PAGE_COLUMNS),
+        )
+        .pages[0]
+            .table
+            .rows[0]
+            .minimum_height
+            .expect("floor")
+    };
+    assert_eq!(
+        floor("one\r\ntwo\r\nthree\r\nfour"),
+        floor("one\ntwo\nthree\nfour"),
+        "a CR LF pair breaks one line"
+    );
+}

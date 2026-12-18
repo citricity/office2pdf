@@ -4185,9 +4185,16 @@ fn runs_line_count(runs: &[Run], available_pt: f64) -> usize {
             };
             Some(crate::render::pdf::text_advance_em(family, is_bold, &text)? * font_size_pt)
         };
+        // A CR LF pair is one hard break, as Excel and Word draw it: a cell
+        // typed on Windows stores its line breaks that way.
+        let text: std::borrow::Cow<'_, str> = if run.text.contains("\r\n") {
+            run.text.replace("\r\n", "\n").into()
+        } else {
+            run.text.as_str().into()
+        };
         // OOXML may split a word into runs even when its formatting is
         // unchanged. Only an actual space or hard break ends the word.
-        for piece in run.text.split_inclusive([' ', '\n', '\r', '\u{000B}']) {
+        for piece in text.split_inclusive([' ', '\n', '\r', '\u{000B}']) {
             let word: &str = piece.trim_end_matches([' ', '\n', '\r', '\u{000B}']);
             let Some(fragment_pt) = advance_pt(word) else {
                 return 1;
