@@ -2287,3 +2287,7 @@ fn extract_xlsx_metadata(book: &umya_spreadsheet::Spreadsheet) -> Metadata {
 #[cfg(test)]
 #[path = "xlsx_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "xlsx_drawing_anchor_tests.rs"]
+mod drawing_anchor_tests;

@@ -525,20 +525,7 @@ pub(super) fn parse_drawing_chart_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     ext_emu = Some((cx, cy));
                 }
                 if in_anchor && local.as_ref() == b"pos" && !in_graphic_frame {
-                    // An absoluteAnchor measures from the sheet origin, which
-                    // is column 0 / row 0 plus the position as the offset.
-                    for attr in e.attributes().flatten() {
-                        let value: i64 = attr
-                            .normalized_value(OOXML_XML_VERSION)
-                            .ok()
-                            .and_then(|v| v.parse().ok())
-                            .unwrap_or(0);
-                        match attr.key.local_name().as_ref() {
-                            b"x" => from.col_off = value,
-                            b"y" => from.row_off = value,
-                            _ => {}
-                        }
-                    }
+                    (from.col_off, from.row_off) = absolute_anchor_pos(e);
                 }
                 if in_chart_graphic_data && local.as_ref() == b"chart" {
                     for attr in e.attributes().flatten() {
@@ -761,6 +748,29 @@ fn decode_media(path: &str, bytes: Vec<u8>) -> Option<(Vec<u8>, crate::ir::Image
     }
 }
 
+/// An `xdr:absoluteAnchor`'s `<xdr:pos x y>` in EMUs from the sheet origin.
+///
+/// Such an anchor has no `from` cell, so it is recorded as column 0 / row 0
+/// with the position as the offsets, and every reader that resolves a `from`
+/// corner places it where Excel does. Ignoring `pos` drew an absolutely
+/// anchored picture at A1.
+fn absolute_anchor_pos(element: &quick_xml::events::BytesStart<'_>) -> (i64, i64) {
+    let (mut x, mut y): (i64, i64) = (0, 0);
+    for attr in element.attributes().flatten() {
+        let value: i64 = attr
+            .normalized_value(OOXML_XML_VERSION)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        match attr.key.local_name().as_ref() {
+            b"x" => x = value,
+            b"y" => y = value,
+            _ => {}
+        }
+    }
+    (x, y)
+}
+
 /// Geometry captured from a single pic anchor before media resolution.
 pub(super) struct ImageAnchorGeometry {
     pub(super) from_row: u32,
@@ -890,6 +900,9 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                         }
                     }
                     ext_emu = Some((cx, cy));
+                }
+                if in_anchor && local.as_ref() == b"pos" && !in_pic {
+                    (from.col_off, from.row_off) = absolute_anchor_pos(e);
                 }
                 if in_pic
                     && local.as_ref() == b"blip"
@@ -1340,6 +1353,9 @@ fn parse_drawing_text_boxes_with_theme_lines(
                             fill = color;
                         }
                     }
+                    b"pos" if in_anchor && !in_sp => {
+                        (from.col_off, from.row_off) = absolute_anchor_pos(e);
+                    }
                     b"ext" if in_anchor && !in_sp && to.is_none() => {
                         let mut cx: i64 = 0;
                         let mut cy: i64 = 0;
@@ -1753,6 +1769,9 @@ fn parse_drawing_line_shapes_with_theme_lines(
                         } else if pending.style_color.is_none() {
                             pending.style_color = color;
                         }
+                    }
+                    b"pos" if in_anchor && !in_shape => {
+                        (from.col_off, from.row_off) = absolute_anchor_pos(e);
                     }
                     b"ext" if in_anchor && !in_shape && to.is_none() => {
                         let mut cx: i64 = 0;
