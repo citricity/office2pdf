@@ -988,6 +988,7 @@ pub(super) fn extract_text_boxes_with_anchors(
     let rid_to_target = parse_rels_targets(&workbook_rels_xml);
     let (theme_colors, theme_fonts, theme_line_styles) =
         workbook_theme(&mut archive, &workbook_rels_xml);
+    let theme_xml = smartart::workbook_theme_xml(&mut archive, &workbook_rels_xml);
 
     let mut result: HashMap<String, Vec<RawTextBoxAnchor>> = HashMap::new();
 
@@ -1016,6 +1017,15 @@ pub(super) fn extract_text_boxes_with_anchors(
             );
             if !boxes.is_empty() {
                 result.entry(sheet_name.clone()).or_default().extend(boxes);
+            }
+            let diagram_text =
+                smartart::drawing_smartart(&mut archive, &drawing_path, &drawing_xml, &theme_xml)
+                    .text_boxes;
+            if !diagram_text.is_empty() {
+                result
+                    .entry(sheet_name.clone())
+                    .or_default()
+                    .extend(diagram_text);
             }
         }
 
@@ -1468,6 +1478,9 @@ pub(super) struct RawLineAnchor {
     pub(super) flip_h: bool,
     /// `a:xfrm flipV`: the line runs from the anchor's bottom edge to its top.
     pub(super) flip_v: bool,
+    /// A finished shape drawn over the anchor's box instead of the line, for
+    /// the outlines of a SmartArt diagram's cached drawing.
+    pub(super) shape: Option<crate::ir::Shape>,
 }
 
 /// Extract anchored line shapes per sheet from worksheet drawings.
@@ -1482,6 +1495,7 @@ pub(super) fn extract_line_shapes_with_anchors(data: &[u8]) -> HashMap<String, V
     let rid_to_target = parse_rels_targets(&workbook_rels_xml);
     let (theme_colors, _theme_fonts, theme_line_styles) =
         workbook_theme(&mut archive, &workbook_rels_xml);
+    let theme_xml = smartart::workbook_theme_xml(&mut archive, &workbook_rels_xml);
 
     let mut result: HashMap<String, Vec<RawLineAnchor>> = HashMap::new();
 
@@ -1509,6 +1523,15 @@ pub(super) fn extract_line_shapes_with_anchors(data: &[u8]) -> HashMap<String, V
             );
             if !lines.is_empty() {
                 result.entry(sheet_name.clone()).or_default().extend(lines);
+            }
+            let diagram_shapes =
+                smartart::drawing_smartart(&mut archive, &drawing_path, &drawing_xml, &theme_xml)
+                    .shapes;
+            if !diagram_shapes.is_empty() {
+                result
+                    .entry(sheet_name.clone())
+                    .or_default()
+                    .extend(diagram_shapes);
             }
         }
     }
@@ -1820,6 +1843,7 @@ fn parse_drawing_line_shapes_with_theme_lines(
                                 },
                                 flip_h: pending.flip_h,
                                 flip_v: pending.flip_v,
+                                shape: None,
                             });
                         }
                         in_anchor = false;
@@ -1872,6 +1896,8 @@ fn workbook_theme(
 
 #[path = "xlsx_objects.rs"]
 mod objects;
+#[path = "xlsx_smartart.rs"]
+mod smartart;
 
 #[cfg(test)]
 #[path = "xlsx_drawing_tests.rs"]

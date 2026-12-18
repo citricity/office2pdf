@@ -609,4 +609,4 @@ fn preview_image(
 
 #[cfg(test)]
 #[path = "xlsx_objects_tests.rs"]
-mod tests;
+pub(super) mod tests;

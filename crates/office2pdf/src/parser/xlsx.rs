@@ -990,6 +990,16 @@ fn anchored_line_shape(
         sheet,
         ctx,
     );
+    if let Some(shape) = anchor.shape {
+        return crate::ir::SheetShape {
+            anchor_row: placed.anchor_row,
+            x_offset_pt: placed.x_offset_pt,
+            y_offset_pt: placed.y_offset_pt,
+            width: placed.image.width.unwrap_or(1.0),
+            height: placed.image.height.unwrap_or(1.0),
+            shape,
+        };
+    }
     // `anchored_image` floors each extent at 1pt so a picture always has a
     // box; a line's collapsed axis is a real zero.
     let (width, height): (f64, f64) = line_anchor_extent(&anchor.geometry, &placed.image);
