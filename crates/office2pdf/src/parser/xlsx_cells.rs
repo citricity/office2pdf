@@ -34,6 +34,7 @@ const MAX_XLSX_COLUMNS: u32 = 16384;
 pub(super) fn formatted_cell_value(
     cell: &umya_spreadsheet::Cell,
     display: NumberDisplay,
+    conditional_format: Option<&str>,
 ) -> String {
     let number_format = cell.get_style().get_number_format();
     // The short-date built-ins follow the regional date order (issue #2561).
@@ -42,8 +43,10 @@ pub(super) fn formatted_cell_value(
             .date_order
             .short_date_format(*number_format.get_number_format_id())
     });
+    // A matching conditional format's number format wins (issue #2563).
+    let replaced: Option<&str> = conditional_format.or(short_date);
     let format_code: Option<&str> =
-        short_date.or_else(|| number_format.map(|number_format| number_format.get_format_code()));
+        replaced.or_else(|| number_format.map(|number_format| number_format.get_format_code()));
     if cell.get_value_number().is_some_and(|value| value == 0.0)
         && let Some(literal) = format_code.and_then(literal_zero_section_text)
     {
@@ -52,7 +55,7 @@ pub(super) fn formatted_cell_value(
 
     let shifts_date = |code: &str| display.date1904 && is_date_time_format(code);
     let formatted: String = match (cell.get_value_number(), format_code) {
-        (Some(value), Some(code)) if short_date.is_some() || shifts_date(code) => {
+        (Some(value), Some(code)) if replaced.is_some() || shifts_date(code) => {
             let value = if shifts_date(code) {
                 value + DATE1904_OFFSET_DAYS
             } else {
@@ -2627,7 +2630,7 @@ fn compute_spill_width(
         }
         let neighbor_is_empty: bool = sheet
             .get_cell((neighbor_col, row_idx))
-            .map(|cell| formatted_cell_value(cell, ctx.number_display).is_empty())
+            .map(|cell| formatted_cell_value(cell, ctx.number_display, None).is_empty())
             .unwrap_or(true);
         if !neighbor_is_empty {
             blocked = true;
@@ -3953,8 +3956,14 @@ pub(super) fn build_rows_for_range(
             // umya-spreadsheet tuple is (column, row), both 1-indexed
             let umya_cell = sheet.get_cell((col_idx, row_idx));
             let cell_indent_pt: f64 = ctx.cell_indent_pt(col_idx, row_idx);
+            let conditional_number_format: Option<&str> = ctx
+                .cond_fmt_overrides
+                .get(&(col_idx, row_idx))
+                .and_then(|ovr| ovr.number_format.as_deref());
             let mut value = umya_cell
-                .map(|cell| formatted_cell_value(cell, ctx.number_display))
+                .map(|cell| {
+                    formatted_cell_value(cell, ctx.number_display, conditional_number_format)
+                })
                 .unwrap_or_default();
             if let Some(cell) = umya_cell
                 && let Some(number_format) = cell.get_style().get_number_format()
@@ -4127,11 +4136,14 @@ pub(super) fn build_rows_for_range(
             if let Some(cell) = umya_cell
                 && let Some(number) = cell.get_value_number()
             {
-                // A cell without a number format shows General.
-                let format_code: &str = cell.get_style().get_number_format().map_or(
-                    umya_spreadsheet::NumberingFormat::FORMAT_GENERAL,
-                    |format| format.get_format_code(),
-                );
+                // A cell without a number format shows General; a matching
+                // conditional format's number format replaces the cell's.
+                let format_code: &str = conditional_number_format.unwrap_or_else(|| {
+                    cell.get_style().get_number_format().map_or(
+                        umya_spreadsheet::NumberingFormat::FORMAT_GENERAL,
+                        |format| format.get_format_code(),
+                    )
+                });
                 let cell_width_pt: f64 = (col_idx..col_idx + col_span)
                     .filter_map(|col| {
                         ctx.column_widths
@@ -4476,7 +4488,7 @@ fn spill_reach_max_col(
         }
         // Before the context exists; the workbook settings change a date's
         // digits, not whether a number spills.
-        let text: String = formatted_cell_value(cell, NumberDisplay::default());
+        let text: String = formatted_cell_value(cell, NumberDisplay::default(), None);
         if text.is_empty() || text.contains('\n') {
             continue;
         }

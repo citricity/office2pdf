@@ -17,6 +17,9 @@ pub(crate) struct CondFmtOverride {
     pub icon_text: Option<String>,
     pub icon_color: Option<Color>,
     pub icon_shading: Option<IconShading>,
+    /// The number format a matching rule's dxf sets (`<dxf><numFmt>`), which
+    /// Excel shows the value in instead of the cell's own (issue #2563).
+    pub number_format: Option<String>,
 }
 
 /// Parse an sqref string (e.g., "A1:C10" or "A1") into a list of CellRanges.
@@ -173,6 +176,9 @@ fn extract_cond_fmt_style(
                 .get_background_color()
                 .and_then(|color| resolve_style_color(color, theme))
         });
+        result.number_format = style
+            .get_number_format()
+            .map(|number_format| number_format.get_format_code().to_string());
         if let Some(font) = style.get_font() {
             if *font.get_bold() {
                 result.bold = Some(true);
@@ -281,6 +287,9 @@ fn apply_text_rule(
                     if fmt.bold.is_some() {
                         entry.bold = fmt.bold;
                     }
+                    if fmt.number_format.is_some() {
+                        entry.number_format = fmt.number_format.clone();
+                    }
                 }
             }
         }
@@ -322,6 +331,9 @@ fn apply_cell_is_rule(
                     }
                     if fmt.bold.is_some() {
                         entry.bold = fmt.bold;
+                    }
+                    if fmt.number_format.is_some() {
+                        entry.number_format = fmt.number_format.clone();
                     }
                 }
             }
@@ -943,7 +955,11 @@ fn apply_expression_rule(
         return;
     };
     let fmt = extract_cond_fmt_style(rule, theme);
-    if fmt.background.is_none() && fmt.font_color.is_none() && fmt.bold.is_none() {
+    if fmt.background.is_none()
+        && fmt.font_color.is_none()
+        && fmt.bold.is_none()
+        && fmt.number_format.is_none()
+    {
         return;
     }
     let value_at = |column: u32, row: u32| -> xlsx_formula::Value {
@@ -981,6 +997,9 @@ fn apply_expression_rule(
                 }
                 if fmt.bold.is_some() {
                     entry.bold = fmt.bold;
+                }
+                if fmt.number_format.is_some() {
+                    entry.number_format = fmt.number_format.clone();
                 }
             }
         }

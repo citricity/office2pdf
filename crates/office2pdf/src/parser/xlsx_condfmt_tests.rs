@@ -1178,3 +1178,43 @@ fn test_arrow_icons_do_not_take_the_traffic_light_palette() {
         "traffic lights keep their measured green, got {light_colors:?}"
     );
 }
+
+/// A matching rule's dxf number format replaces the cell's own: Excel shows
+/// -2000 under a `<0` rule with `0.00E+00` as `-2.00E+03`, and a value the
+/// rule does not match keeps the cell's format (issue #2563).
+#[test]
+fn test_cond_fmt_number_format_replaces_the_cells() {
+    let data = build_xlsx_with_cond_fmt(|sheet| {
+        sheet.get_column_dimension_mut("A").set_width(20.0);
+        for (coordinate, value) in [("A1", -2000.0), ("A2", 2000.0)] {
+            let cell = sheet.get_cell_mut(coordinate);
+            cell.set_value_number(value);
+            cell.get_style_mut()
+                .get_number_format_mut()
+                .set_format_code("#,##0");
+        }
+
+        let mut rule = umya_spreadsheet::ConditionalFormattingRule::default();
+        rule.set_type(umya_spreadsheet::ConditionalFormatValues::CellIs);
+        rule.set_operator(umya_spreadsheet::ConditionalFormattingOperatorValues::LessThan);
+        rule.set_priority(1);
+        let mut style = umya_spreadsheet::Style::default();
+        style.get_number_format_mut().set_format_code("0.00E+00");
+        rule.set_style(style);
+        let mut formula = umya_spreadsheet::Formula::default();
+        formula.set_string_value("0");
+        rule.set_formula(formula);
+
+        let mut seq = umya_spreadsheet::SequenceOfReferences::default();
+        seq.set_sqref("A1:A2");
+        let mut cf = umya_spreadsheet::ConditionalFormatting::default();
+        cf.set_sequence_of_references(seq);
+        cf.add_conditional_collection(rule);
+        sheet.set_conditional_formatting_collection(vec![cf]);
+    });
+
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let tp = get_sheet_page(&doc, 0);
+    assert_eq!(cell_text(&tp.table.rows[0].cells[0]), "-2.00E+03");
+    assert_eq!(cell_text(&tp.table.rows[1].cells[0]), "2,000");
+}
