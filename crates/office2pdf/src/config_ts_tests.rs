@@ -76,6 +76,10 @@ fn test_convert_options_ts_declaration() {
         "should expose the short-date order: {decl}"
     );
     assert!(
+        decl.contains("layout: Layout"),
+        "should expose the spreadsheet layout platform: {decl}"
+    );
+    assert!(
         decl.contains("default_paper_size: PaperSize | null"),
         "should expose the spreadsheet default paper: {decl}"
     );
@@ -98,6 +102,13 @@ fn test_date_order_ts_declaration() {
     for order in ["Mdy", "Dmy", "Ymd"] {
         assert!(decl.contains(order), "DateOrder TS decl: {decl}");
     }
+}
+
+#[test]
+fn test_layout_ts_declaration() {
+    let decl = Layout::decl(&cfg());
+    assert!(decl.contains("Mac"), "Layout TS decl: {decl}");
+    assert!(decl.contains("Windows"), "Layout TS decl: {decl}");
 }
 
 #[test]

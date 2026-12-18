@@ -5,7 +5,7 @@ use std::process;
 use anyhow::{Context, Result};
 use clap::Parser;
 use office2pdf::config::{
-    ConvertOptions, DateOrder, PaperSize, PdfStandard, SlideRange, XlsxUiScript,
+    ConvertOptions, DateOrder, Layout, PaperSize, PdfStandard, SlideRange, XlsxUiScript,
 };
 use office2pdf::pdf_ops;
 
@@ -87,6 +87,11 @@ struct Cli {
     /// (m/d/yyyy), dmy (dd/mm/yyyy) or ymd (yyyy-mm-dd). Default: mdy
     #[arg(long, value_parser = DateOrder::parse, value_name = "ORDER")]
     date_order: Option<DateOrder>,
+    /// Platform whose Excel layout XLSX output reproduces (mac, windows):
+    /// windows prices column widths and row heights as Excel on Windows
+    /// prints them. Default: mac
+    #[arg(long, value_parser = Layout::parse)]
+    layout: Option<Layout>,
 
     /// Most pages one XLSX sheet prints across; columns past them are clipped,
     /// with a warning. 0 prints every column (a cell far to the right can then
@@ -396,6 +401,7 @@ fn build_convert_options(
         sheet_names: cli.sheets.clone(),
         xlsx_ui_script: cli.xlsx_ui_script.unwrap_or_default(),
         date_order: cli.date_order.unwrap_or_default(),
+        layout: cli.layout.unwrap_or_default(),
         slide_range,
         include_hidden_slides: cli.include_hidden_slides,
         include_hidden_rows: cli.include_hidden_rows,

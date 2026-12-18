@@ -263,6 +263,38 @@ impl DateOrder {
     }
 }
 
+/// Which platform's Office layout rules a conversion reproduces (issue #2517).
+///
+/// Excel for Mac and Excel on Windows print the same workbook on different
+/// column widths and row heights, so their page breaks differ. Only XLSX
+/// column and row metrics follow this today; every other measurement keeps
+/// the Mac calibration whichever layout is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+pub enum Layout {
+    /// Excel for Mac, the converter's historical calibration.
+    #[default]
+    Mac,
+    /// Excel for Microsoft 365 on Windows: columns priced on the Normal
+    /// font's digit width at screen and printer resolution, rows printed at
+    /// their worksheet height scaled to the printer, as `ExportAsFixedFormat`
+    /// prints them.
+    Windows,
+}
+
+impl Layout {
+    /// Parse a layout name (case-insensitive): "mac" or "windows".
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "mac" => Ok(Self::Mac),
+            "windows" => Ok(Self::Windows),
+            _ => Err(format!(
+                "unknown layout: {s}; expected one of: mac, windows"
+            )),
+        }
+    }
+}
+
 /// Options controlling the conversion process.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
@@ -283,6 +315,10 @@ pub struct ConvertOptions {
     /// [`DateOrder::Dmy`] prints `dd/mm/yyyy` and [`DateOrder::Ymd`]
     /// `yyyy-mm-dd`. Dates with an explicit pattern are not affected.
     pub date_order: DateOrder,
+    /// The platform whose Office layout rules the conversion reproduces.
+    /// Defaults to [`Layout::Mac`]; [`Layout::Windows`] prices XLSX column
+    /// widths and row heights as Excel on Windows prints them.
+    pub layout: Layout,
     /// Print XLSX rows the workbook hides (`<row hidden="1">`), rows an
     /// AutoFilter hides among them. Defaults to `false`, matching Excel and
     /// LibreOffice: a hidden row prints at zero height with nothing in it.

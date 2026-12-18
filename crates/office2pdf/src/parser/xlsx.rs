@@ -39,6 +39,8 @@ mod sheet_format;
 mod sparklines;
 #[path = "xlsx_tables.rs"]
 mod tables;
+#[path = "xlsx_windows_metrics.rs"]
+mod windows_metrics;
 #[path = "xlsx_cells.rs"]
 mod xlsx_cells;
 #[path = "xlsx_drawing.rs"]
@@ -1021,15 +1023,8 @@ fn empty_sheet_context(
     has_sheet_format_properties: bool,
     hidden: HiddenTracks,
 ) -> SheetContext {
-    let unit_pt: f64 = resolve_column_unit_pt(sheet, normal_font);
-    let default_width_pt: f64 = default_column_width_pt(
-        declared_default_column_width(sheet),
-        base_column_width_chars(
-            declared_base_column_width(sheet),
-            has_sheet_format_properties,
-        ),
-        unit_pt,
-    );
+    let pricing: ColumnPricing = ColumnPricing::of(sheet, normal_font);
+    let default_width_pt: f64 = pricing.default_width_pt(sheet, has_sheet_format_properties);
 
     // A sheet with no used cells can still declare `<cols>`, and a drawing
     // anchored to those columns is placed against their widths. Leaving the
@@ -1057,7 +1052,7 @@ fn empty_sheet_context(
             }
             sheet
                 .get_column_dimension_by_number(&col)
-                .map(|column| column_width_to_pt(*column.get_width(), unit_pt))
+                .map(|column| pricing.width_pt(*column.get_width()))
                 .unwrap_or(default_width_pt)
         })
         .collect();
@@ -1083,6 +1078,7 @@ fn empty_sheet_context(
         indent_unit_pt: resolve_indent_unit_pt(normal_font),
         hidden,
         number_display: NumberDisplay::default(),
+        has_sheet_format_properties,
     }
 }
 
@@ -1393,7 +1389,12 @@ impl XlsxParser {
         let format_properties_less_sheets = sheet_format::sheets_without_format_properties(data);
         let print_options_by_sheet = print_options::sheets_print_options(data);
         let mut table_styles = tables::extract_table_styles(data);
-        let normal_font = extract_normal_font(data, Some(book.get_theme()), options.xlsx_ui_script);
+        let normal_font = extract_normal_font(
+            data,
+            Some(book.get_theme()),
+            options.xlsx_ui_script,
+            options.layout,
+        );
         let indexed_colors = extract_indexed_colors(data);
 
         let chartsheet_setups = chartsheet::chartsheet_print_setups(data);
@@ -1936,7 +1937,12 @@ impl Parser for XlsxParser {
         let format_properties_less_sheets = sheet_format::sheets_without_format_properties(data);
         let print_options_by_sheet = print_options::sheets_print_options(data);
         let mut table_styles = tables::extract_table_styles(data);
-        let normal_font = extract_normal_font(data, Some(book.get_theme()), options.xlsx_ui_script);
+        let normal_font = extract_normal_font(
+            data,
+            Some(book.get_theme()),
+            options.xlsx_ui_script,
+            options.layout,
+        );
         let indexed_colors = extract_indexed_colors(data);
 
         let chartsheet_setups = chartsheet::chartsheet_print_setups(data);

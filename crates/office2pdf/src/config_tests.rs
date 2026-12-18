@@ -314,6 +314,19 @@ fn test_xlsx_ui_script_parse() {
 }
 
 #[test]
+fn test_layout_parse() {
+    assert_eq!(Layout::parse("mac").unwrap(), Layout::Mac);
+    assert_eq!(Layout::parse("Windows").unwrap(), Layout::Windows);
+    let error: String = Layout::parse("auto").unwrap_err();
+    assert!(error.contains("mac, windows"), "{error}");
+}
+
+#[test]
+fn test_convert_options_layout_defaults_to_mac() {
+    assert_eq!(ConvertOptions::default().layout, Layout::Mac);
+}
+
+#[test]
 fn test_convert_options_xlsx_ui_script_defaults_to_hangul() {
     assert_eq!(
         ConvertOptions::default().xlsx_ui_script,

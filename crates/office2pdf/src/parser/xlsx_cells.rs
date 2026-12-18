@@ -1,4 +1,4 @@
-use crate::config::XlsxUiScript;
+use crate::config::{Layout, XlsxUiScript};
 use crate::parser::xml_util::OOXML_XML_VERSION;
 use std::collections::{HashMap, HashSet};
 
@@ -834,11 +834,28 @@ fn round_half_up_pt(value: f64) -> f64 {
 /// exporting identically, while editing the first `<font>` moved every track.
 ///
 /// `ui_script` is the user-interface script of the Excel being reproduced; it
-/// picks the theme face a `<scheme>` font resolves to.
+/// picks the theme face a `<scheme>` font resolves to. `layout` is the
+/// platform whose Excel prices the tracks; on [`Layout::Windows`] a workbook
+/// with no readable font still gets Windows Excel's Calibri 11, so its
+/// tracks follow the Windows metrics too (issue #2517).
 pub(super) fn extract_normal_font(
     data: &[u8],
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     ui_script: XlsxUiScript,
+    layout: Layout,
+) -> Option<NormalFont> {
+    let font = read_normal_font(data, theme, ui_script, layout);
+    match layout {
+        Layout::Mac => font,
+        Layout::Windows => Some(font.unwrap_or_else(NormalFont::windows_default)),
+    }
+}
+
+fn read_normal_font(
+    data: &[u8],
+    theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
+    ui_script: XlsxUiScript,
+    layout: Layout,
 ) -> Option<NormalFont> {
     use quick_xml::events::Event;
     use std::io::Read;
@@ -902,6 +919,7 @@ pub(super) fn extract_normal_font(
         color: font_color,
         theme_scheme,
         theme_ui_script_faces,
+        layout,
     })
 }
 
@@ -1287,9 +1305,31 @@ pub(super) struct NormalFont {
     /// resolves such a font through (issues #1094, #1711), including cell
     /// fonts carrying a `<scheme>` of their own.
     pub(super) theme_ui_script_faces: ThemeUiScriptFaces,
+    /// The platform whose Excel prices this workbook's columns and rows
+    /// (issue #2517). It rides on the Normal font because every column and
+    /// row metric is derived from that font.
+    pub(super) layout: Layout,
 }
 
 impl NormalFont {
+    /// Excel on Windows's own default Normal font, Calibri 11, for a
+    /// workbook with no readable one: the Windows metrics are priced on it.
+    pub(super) fn windows_default() -> Self {
+        Self {
+            family: "Calibri".to_string(),
+            size_pt: 11.0,
+            color: None,
+            theme_scheme: None,
+            theme_ui_script_faces: ThemeUiScriptFaces::default(),
+            layout: Layout::Windows,
+        }
+    }
+
+    /// Whether this workbook is priced on Windows Excel's metrics.
+    pub(super) fn uses_windows_layout(&self) -> bool {
+        self.layout == Layout::Windows
+    }
+
     /// Whether the font defers its face to a theme font scheme at all.
     pub(super) fn uses_theme_scheme(&self) -> bool {
         self.theme_scheme.is_some()
@@ -1986,6 +2026,10 @@ pub(super) struct SheetContext {
     pub(super) hidden: HiddenTracks,
     /// Workbook settings that change how numbers display.
     pub(super) number_display: NumberDisplay,
+    /// Whether the worksheet writes `<sheetFormatPr>` at all, which umya
+    /// cannot tell (issue #1656). Excel on Windows prints a row the sheet
+    /// does not write at 15pt when the element is missing (issue #2517).
+    pub(super) has_sheet_format_properties: bool,
 }
 
 /// The 1-based rows and columns a sheet hides (`<row hidden="1">`,
@@ -2098,13 +2142,35 @@ impl SheetContext {
         if self.hidden.rows.contains(&row) {
             return 0.0;
         }
-        printed_grid_row_height_pt(
-            sheet,
-            row,
-            self.normal_font.as_ref(),
-            Some(&self.row_boundary_points),
-            round_up_near_whole_point,
-        )
+        self.grid_row_height_pt(sheet, row, round_up_near_whole_point)
+    }
+
+    /// The printed height of `row`'s grid track on the workbook's layout:
+    /// Excel on Windows's printer-scaled track (issue #2517), else the
+    /// Excel-for-Mac track of [`printed_grid_row_height_pt`].
+    fn grid_row_height_pt(
+        &self,
+        sheet: &umya_spreadsheet::Worksheet,
+        row: u32,
+        round_up_near_whole_point: bool,
+    ) -> f64 {
+        match self.normal_font.as_ref() {
+            Some(font) if font.uses_windows_layout() => {
+                super::windows_metrics::printed_row_height_pt(
+                    sheet,
+                    row,
+                    font,
+                    self.has_sheet_format_properties,
+                ) + f64::from(self.row_boundary_points.get(&row).copied().unwrap_or(0))
+            }
+            _ => printed_grid_row_height_pt(
+                sheet,
+                row,
+                self.normal_font.as_ref(),
+                Some(&self.row_boundary_points),
+                round_up_near_whole_point,
+            ),
+        }
     }
 
     /// Points the cell at `(col, row)` insets its text by for its alignment
@@ -3521,13 +3587,7 @@ fn printed_row_height(
     if !is_custom_height && row_wraps_past_one_line {
         return None;
     }
-    Some(printed_grid_row_height_pt(
-        sheet,
-        row_idx,
-        ctx.normal_font.as_ref(),
-        Some(&ctx.row_boundary_points),
-        true,
-    ))
+    Some(ctx.grid_row_height_pt(sheet, row_idx, true))
 }
 
 /// The worksheet height of a row that records none: what Excel recomputes
@@ -4327,6 +4387,67 @@ pub(super) fn resolve_column_unit_pt(
         .unwrap_or_else(|| sheet_column_unit_pt(sheet))
 }
 
+/// How one sheet's columns are priced: Excel for Mac's whole-point unit, or
+/// Excel on Windows's pixel and printer digit widths (issue #2517).
+pub(super) enum ColumnPricing {
+    Mac {
+        unit_pt: f64,
+    },
+    Windows {
+        metrics: super::windows_metrics::WindowsFontMetrics,
+        scale: f64,
+    },
+}
+
+impl ColumnPricing {
+    /// The pricing the workbook's layout gives `sheet`.
+    pub(super) fn of(
+        sheet: &umya_spreadsheet::Worksheet,
+        normal_font: Option<&NormalFont>,
+    ) -> Self {
+        match normal_font {
+            Some(font) if font.uses_windows_layout() => Self::Windows {
+                metrics: super::windows_metrics::normal_font_metrics(Some(font)),
+                scale: super::windows_metrics::sheet_print_scale(sheet),
+            },
+            _ => Self::Mac {
+                unit_pt: resolve_column_unit_pt(sheet, normal_font),
+            },
+        }
+    }
+
+    /// Points a column stored `width_chars` wide prints at.
+    pub(super) fn width_pt(&self, width_chars: f64) -> f64 {
+        match self {
+            Self::Mac { unit_pt } => column_width_to_pt(width_chars, *unit_pt),
+            Self::Windows { metrics, scale } => metrics.column_width_pt(width_chars, *scale),
+        }
+    }
+
+    /// Points a column with no `<col>` entry prints at.
+    pub(super) fn default_width_pt(
+        &self,
+        sheet: &umya_spreadsheet::Worksheet,
+        has_sheet_format_properties: bool,
+    ) -> f64 {
+        match self {
+            Self::Mac { unit_pt } => default_column_width_pt(
+                declared_default_column_width(sheet),
+                base_column_width_chars(
+                    declared_base_column_width(sheet),
+                    has_sheet_format_properties,
+                ),
+                *unit_pt,
+            ),
+            Self::Windows { metrics, scale } => metrics.default_column_width_pt(
+                declared_default_column_width(sheet),
+                declared_base_column_width(sheet),
+                *scale,
+            ),
+        }
+    }
+}
+
 /// Last column that contributes visible sheet ink before text overflow.
 ///
 /// `Worksheet::get_highest_column_and_row` follows the worksheet dimension,
@@ -4443,7 +4564,7 @@ fn spill_reach_max_col(
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     merge_tops: &HashMap<(u32, u32), MergeInfo>,
     merge_skips: &HashSet<(u32, u32)>,
-    unit_pt: f64,
+    pricing: &ColumnPricing,
     default_width_pt: f64,
     hidden: &HiddenTracks,
 ) -> u32 {
@@ -4453,7 +4574,7 @@ fn spill_reach_max_col(
         }
         sheet
             .get_column_dimension_by_number(&col)
-            .map(|c| column_width_to_pt(*c.get_width(), unit_pt))
+            .map(|c| pricing.width_pt(*c.get_width()))
             .unwrap_or(default_width_pt)
     };
 
@@ -4607,15 +4728,8 @@ pub(super) fn prepare_sheet_context(
         }
     }
 
-    let unit_pt: f64 = resolve_column_unit_pt(sheet, normal_font);
-    let default_width_pt: f64 = default_column_width_pt(
-        declared_default_column_width(sheet),
-        base_column_width_chars(
-            declared_base_column_width(sheet),
-            has_sheet_format_properties,
-        ),
-        unit_pt,
-    );
+    let pricing: ColumnPricing = ColumnPricing::of(sheet, normal_font);
+    let default_width_pt: f64 = pricing.default_width_pt(sheet, has_sheet_format_properties);
     let cell_indents: super::indent::CellIndentLevels = cell_indents.cloned().unwrap_or_default();
     let row_boundary_points: super::row_boundaries::RowBoundaryPoints =
         row_boundary_points.cloned().unwrap_or_default();
@@ -4636,7 +4750,7 @@ pub(super) fn prepare_sheet_context(
             theme,
             &merge_tops,
             &merge_skips,
-            unit_pt,
+            &pricing,
             default_width_pt,
             &hidden,
         );
@@ -4650,7 +4764,7 @@ pub(super) fn prepare_sheet_context(
             }
             sheet
                 .get_column_dimension_by_number(&col)
-                .map(|c| column_width_to_pt(*c.get_width(), unit_pt))
+                .map(|c| pricing.width_pt(*c.get_width()))
                 .unwrap_or(default_width_pt)
         })
         .collect();
@@ -4676,6 +4790,7 @@ pub(super) fn prepare_sheet_context(
             indent_unit_pt,
             hidden,
             number_display: NumberDisplay::default(),
+            has_sheet_format_properties,
         },
         row_start,
         row_end,

@@ -586,6 +586,26 @@ fn test_cli_xlsx_ui_script_flag_sets_option() {
 }
 
 #[test]
+fn test_cli_layout_defaults_to_mac() {
+    let cli = Cli::try_parse_from(["office2pdf", "prices.xlsx"]).unwrap();
+    let options = build_convert_options(&cli, None, None, None);
+    assert_eq!(options.layout, Layout::Mac);
+}
+
+#[test]
+fn test_cli_layout_flag_sets_option() {
+    let cli = Cli::try_parse_from(["office2pdf", "--layout", "windows", "prices.xlsx"]).unwrap();
+    let options = build_convert_options(&cli, None, None, None);
+    assert_eq!(options.layout, Layout::Windows);
+}
+
+#[test]
+fn test_cli_layout_rejects_an_unknown_platform() {
+    let result = Cli::try_parse_from(["office2pdf", "--layout", "linux", "prices.xlsx"]);
+    assert!(result.is_err());
+}
+
+#[test]
 fn test_cli_max_page_columns_defaults_to_none() {
     let cli = Cli::try_parse_from(["office2pdf", "wide.xlsx"]).unwrap();
     let options = build_convert_options(&cli, None, None, None);

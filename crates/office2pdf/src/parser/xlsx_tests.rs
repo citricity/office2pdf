@@ -1002,8 +1002,13 @@ fn test_extract_normal_font_reads_first_styles_font() {
     umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
     let data = cursor.into_inner();
 
-    let normal_font = extract_normal_font(&data, Some(book.get_theme()), XlsxUiScript::Hangul)
-        .expect("styles.xml has a Normal font");
+    let normal_font = extract_normal_font(
+        &data,
+        Some(book.get_theme()),
+        XlsxUiScript::Hangul,
+        crate::config::Layout::Mac,
+    )
+    .expect("styles.xml has a Normal font");
     assert_eq!(normal_font.family, "Calibri");
     assert_eq!(normal_font.size_pt, 11.0);
 }
@@ -1019,8 +1024,13 @@ fn test_extract_normal_font_resolves_its_theme_colour() {
     let book = umya_spreadsheet::reader::xlsx::read_reader(Cursor::new(&data), true)
         .expect("readable workbook");
 
-    let normal_font = extract_normal_font(&data, Some(book.get_theme()), XlsxUiScript::Hangul)
-        .expect("styles.xml has a Normal font");
+    let normal_font = extract_normal_font(
+        &data,
+        Some(book.get_theme()),
+        XlsxUiScript::Hangul,
+        crate::config::Layout::Mac,
+    )
+    .expect("styles.xml has a Normal font");
     assert_eq!(normal_font.family, "Segoe UI");
     assert_eq!(normal_font.size_pt, 10.0);
     assert_eq!(normal_font.color, Some(Color::new(0x44, 0x54, 0x6A)));
@@ -1783,9 +1793,13 @@ fn a_theme_scheme_normal_font_paints_and_prices_columns_in_the_ui_script_face() 
     ));
     let book = umya_spreadsheet::reader::xlsx::read_reader(Cursor::new(data), true)
         .expect("the customer fixture should load");
-    let normal_font: NormalFont =
-        extract_normal_font(data, Some(book.get_theme()), XlsxUiScript::Hangul)
-            .expect("a Normal font");
+    let normal_font: NormalFont = extract_normal_font(
+        data,
+        Some(book.get_theme()),
+        XlsxUiScript::Hangul,
+        crate::config::Layout::Mac,
+    )
+    .expect("a Normal font");
 
     assert_eq!(normal_font.family, "Calibri", "the declared name is kept");
     assert_eq!(normal_font.size_pt, 12.0);
@@ -1824,9 +1838,13 @@ fn a_theme_scheme_normal_font_resolves_through_the_theme_it_ships_with() {
             let book =
                 umya_spreadsheet::reader::xlsx::read_reader(Cursor::new(data.as_slice()), true)
                     .expect("the built workbook should load");
-            let normal_font: NormalFont =
-                extract_normal_font(data, Some(book.get_theme()), XlsxUiScript::Hangul)
-                    .expect("a Normal font");
+            let normal_font: NormalFont = extract_normal_font(
+                data,
+                Some(book.get_theme()),
+                XlsxUiScript::Hangul,
+                crate::config::Layout::Mac,
+            )
+            .expect("a Normal font");
             assert_eq!(normal_font.family, "Calibri", "Calibri {size_pt}");
             assert_eq!(
                 normal_font.resolved_family(),
@@ -1865,9 +1883,13 @@ fn a_theme_scheme_normal_font_falls_back_to_the_east_asian_theme_face() {
     ] {
         let book = umya_spreadsheet::reader::xlsx::read_reader(Cursor::new(data.as_slice()), true)
             .expect("the built workbook should load");
-        let normal_font: NormalFont =
-            extract_normal_font(data, Some(book.get_theme()), XlsxUiScript::Hangul)
-                .expect("a Normal font");
+        let normal_font: NormalFont = extract_normal_font(
+            data,
+            Some(book.get_theme()),
+            XlsxUiScript::Hangul,
+            crate::config::Layout::Mac,
+        )
+        .expect("a Normal font");
 
         assert_eq!(normal_font.resolved_family(), expected_face);
         assert_eq!(
@@ -1891,9 +1913,13 @@ fn a_theme_scheme_font_uses_the_theme_named_by_the_workbook_relationship() {
     let data: Vec<u8> = prepend_zip_part(&active_theme, "xl/theme/theme.xml", &stale_theme_xml);
     let book = umya_spreadsheet::reader::xlsx::read_reader(Cursor::new(data.as_slice()), true)
         .expect("the built workbook should load");
-    let normal_font: NormalFont =
-        extract_normal_font(&data, Some(book.get_theme()), XlsxUiScript::Hangul)
-            .expect("a Normal font");
+    let normal_font: NormalFont = extract_normal_font(
+        &data,
+        Some(book.get_theme()),
+        XlsxUiScript::Hangul,
+        crate::config::Layout::Mac,
+    )
+    .expect("a Normal font");
 
     assert_eq!(normal_font.resolved_family(), "Arial");
     assert_eq!(
@@ -2573,6 +2599,7 @@ fn overrun_sweep_picture_width_pt(
         size_pt: 11.0,
         color: None,
         theme_scheme: None,
+        layout: crate::config::Layout::Mac,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
     let ctx: SheetContext = empty_sheet_context(
@@ -2681,6 +2708,7 @@ fn test_empty_sheet_context_derives_metric_from_normal_font() {
         size_pt: 11.0,
         color: None,
         theme_scheme: None,
+        layout: crate::config::Layout::Mac,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
     let calibri_ctx = empty_sheet_context(
@@ -2704,6 +2732,7 @@ fn test_empty_sheet_context_derives_metric_from_normal_font() {
         size_pt: 8.0,
         color: None,
         theme_scheme: None,
+        layout: crate::config::Layout::Mac,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
     assert_eq!(resolve_column_unit_pt(sheet, Some(&calibri_8)), 4.0);
@@ -2907,6 +2936,7 @@ fn test_empty_sheet_context_reads_declared_column_widths() {
         size_pt: 11.0,
         color: None,
         theme_scheme: None,
+        layout: crate::config::Layout::Mac,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
 
@@ -2955,6 +2985,7 @@ fn theme_scheme_normal_font(size_pt: f64) -> NormalFont {
         size_pt,
         color: None,
         theme_scheme: Some(ThemeFontSlot::Minor),
+        layout: crate::config::Layout::Mac,
         theme_ui_script_faces: office_theme_ui_script_faces(),
     }
 }
@@ -3059,6 +3090,7 @@ fn substituted_face_normal_font(family: &str, size_pt: f64) -> NormalFont {
         size_pt,
         color: None,
         theme_scheme: None,
+        layout: crate::config::Layout::Mac,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     }
 }
@@ -3535,6 +3567,7 @@ fn bare_theme_trebuchet_normal_font() -> NormalFont {
         size_pt: 10.0,
         color: None,
         theme_scheme: Some(ThemeFontSlot::Minor),
+        layout: crate::config::Layout::Mac,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     }
 }
@@ -3967,6 +4000,7 @@ fn named_face_printed_grid_measurements_are_not_extrapolated() {
         size_pt: 12.0,
         color: None,
         theme_scheme: Some(ThemeFontSlot::Minor),
+        layout: crate::config::Layout::Mac,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
     assert_eq!(

@@ -1,0 +1,471 @@
+use super::*;
+use crate::config::{ConvertOptions, Layout};
+use crate::ir::{Document, Page, SheetPage};
+use crate::parser::Parser;
+use std::io::Write;
+
+/// How far a printed edge may sit from Windows Excel's.
+const TOLERANCE_PT: f64 = 0.25;
+
+const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const PKG_REL_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+
+/// A one-sheet synthetic workbook whose only font is the Normal font
+/// `family` at `size_pt`: `sheet_head` (`<sheetFormatPr>`, `<cols>`) and
+/// `sheet_data` go into the worksheet. Letter portrait at Excel's default
+/// margins with gridlines printed, as the Windows probes were.
+fn workbook(family: &str, size_pt: f64, sheet_head: &str, sheet_data: &str) -> Vec<u8> {
+    workbook_at_scale(family, size_pt, sheet_head, sheet_data, None)
+}
+
+fn workbook_at_scale(
+    family: &str,
+    size_pt: f64,
+    sheet_head: &str,
+    sheet_data: &str,
+    scale: Option<u32>,
+) -> Vec<u8> {
+    let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>"#;
+    let root_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{PKG_REL_NS}"><Relationship Id="rId1" Type="{REL_NS}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
+    );
+    let workbook = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="{MAIN_NS}" xmlns:r="{REL_NS}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>"#
+    );
+    let workbook_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{PKG_REL_NS}"><Relationship Id="rId1" Type="{REL_NS}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="{REL_NS}/styles" Target="styles.xml"/></Relationships>"#
+    );
+    let styles = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="{MAIN_NS}"><fonts count="1"><font><sz val="{size_pt}"/><name val="{family}"/><family val="2"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#
+    );
+    let scale_attr: String = scale.map_or(String::new(), |scale| format!(r#" scale="{scale}""#));
+    let sheet = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="{MAIN_NS}" xmlns:r="{REL_NS}">{sheet_head}<sheetData>{sheet_data}</sheetData><printOptions gridLines="1"/><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><pageSetup paperSize="1" orientation="portrait"{scale_attr}/></worksheet>"#
+    );
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, body) in [
+        ("[Content_Types].xml", content_types.to_string()),
+        ("_rels/.rels", root_rels),
+        ("xl/workbook.xml", workbook),
+        ("xl/_rels/workbook.xml.rels", workbook_rels),
+        ("xl/styles.xml", styles),
+        ("xl/worksheets/sheet1.xml", sheet),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .expect("writable entry");
+        zip.write_all(body.as_bytes()).expect("writable entry body");
+    }
+    zip.finish().expect("finished zip").into_inner()
+}
+
+fn inline_cell(reference: &str) -> String {
+    format!(r#"<c r="{reference}" t="inlineStr"><is><t>x</t></is></c>"#)
+}
+
+fn sheet_pages(data: &[u8], layout: Layout) -> Vec<SheetPage> {
+    let options = ConvertOptions {
+        layout,
+        ..Default::default()
+    };
+    let (doc, _warnings): (Document, _) = super::super::XlsxParser
+        .parse(data, &options)
+        .expect("synthetic workbook parses");
+    doc.pages
+        .into_iter()
+        .map(|page| match page {
+            Page::Sheet(sheet) => sheet,
+            _ => panic!("expected only sheet pages"),
+        })
+        .collect()
+}
+
+/// The page's column edges from its grid origin.
+fn column_edges(page: &SheetPage) -> Vec<f64> {
+    edges(page.table.column_widths.iter().copied())
+}
+
+/// The page's row edges from its grid origin.
+fn row_edges(page: &SheetPage) -> Vec<f64> {
+    edges(
+        page.table
+            .rows
+            .iter()
+            .map(|row| row.height.expect("a fixed printed track")),
+    )
+}
+
+fn edges(tracks: impl Iterator<Item = f64>) -> Vec<f64> {
+    let mut position: f64 = 0.0;
+    let mut out: Vec<f64> = vec![0.0];
+    for track in tracks {
+        position += track;
+        out.push(position);
+    }
+    out
+}
+
+fn assert_edges_match(label: &str, actual: &[f64], windows: &[f64]) {
+    assert!(
+        actual.len() >= windows.len(),
+        "{label}: {} edges printed, Windows Excel prints {}: {actual:?}",
+        actual.len(),
+        windows.len()
+    );
+    for (index, (actual, windows)) in actual.iter().zip(windows).enumerate() {
+        assert!(
+            (actual - windows).abs() <= TOLERANCE_PT,
+            "{label}: edge {index} at {actual:.3}pt, Windows Excel prints it at {windows:.2}pt"
+        );
+    }
+}
+
+fn probe_cols() -> String {
+    let widths: [f64; 9] = [1.0, 3.0, 5.0, 8.43, 10.0, 12.0, 15.0, 20.0, 30.0];
+    widths
+        .iter()
+        .enumerate()
+        .map(|(index, width)| {
+            let col = index + 1;
+            format!(r#"<col min="{col}" max="{col}" width="{width}" customWidth="1"/>"#)
+        })
+        .collect()
+}
+
+/// Columns A:I at 1, 3, 5, 8.43, 10, 12, 15, 20 and 30 characters, then
+/// default columns, text in A1 and K4.
+fn column_probe(family: &str, size_pt: f64, default_row_height: f64) -> Vec<u8> {
+    workbook(
+        family,
+        size_pt,
+        &format!(
+            r#"<sheetFormatPr defaultRowHeight="{default_row_height}"/><cols>{}</cols>"#,
+            probe_cols()
+        ),
+        &format!(
+            r#"<row r="1">{}</row><row r="4">{}</row>"#,
+            inline_cell("A1"),
+            inline_cell("K4")
+        ),
+    )
+}
+
+/// `(family, size, defaultRowHeight, page 1 edges, page 2 edges)`.
+type ColumnCase = (&'static str, f64, f64, &'static [f64], &'static [f64]);
+
+/// Column edges of the column probe on both of its pages, from the
+/// gridlines of Windows Excel's export.
+#[test]
+fn windows_column_edges_match_windows_excel() {
+    let cases: [ColumnCase; 3] = [
+        (
+            "Calibri",
+            11.0,
+            15.0,
+            &[
+                0.0, 5.64, 22.58, 50.78, 98.3, 154.73, 222.41, 307.03, 419.86,
+            ],
+            &[0.0, 169.25, 220.85, 272.47],
+        ),
+        (
+            "Arial",
+            10.0,
+            12.75,
+            &[0.0, 5.52, 22.1, 49.7, 96.26, 151.49, 217.73, 300.55, 410.98],
+            &[0.0, 165.65, 216.17, 266.69],
+        ),
+        (
+            "Aptos",
+            11.0,
+            15.0,
+            &[
+                0.0, 5.88, 23.54, 52.94, 102.14, 160.97, 231.53, 319.75, 437.38,
+            ],
+            &[0.0, 176.45, 229.37, 282.31],
+        ),
+    ];
+    for (family, size_pt, default_row_height, page_1, page_2) in cases {
+        let pages = sheet_pages(
+            &column_probe(family, size_pt, default_row_height),
+            Layout::Windows,
+        );
+        assert_eq!(
+            pages.len(),
+            2,
+            "{family} {size_pt}: Windows Excel prints 2 pages"
+        );
+        assert_edges_match(
+            &format!("{family} {size_pt} page 1"),
+            &column_edges(&pages[0]),
+            page_1,
+        );
+        assert_edges_match(
+            &format!("{family} {size_pt} page 2"),
+            &column_edges(&pages[1]),
+            page_2,
+        );
+    }
+}
+
+/// With no `<sheetFormatPr>`, Windows Excel prices default columns on the
+/// same 8-character base as with one, not Excel for Mac's 10, and prints a
+/// row the sheet does not write at a scaled 15pt.
+#[test]
+fn windows_default_columns_without_sheet_format_properties_match_windows_excel() {
+    let cases: [(&str, f64, &[f64], &[f64]); 3] = [
+        (
+            "Calibri",
+            11.0,
+            &[
+                0.0, 51.62, 103.22, 154.85, 206.45, 258.05, 309.67, 361.27, 412.9, 464.5,
+            ],
+            &[0.0, 14.52, 29.06, 43.58],
+        ),
+        (
+            "Arial",
+            10.0,
+            &[
+                0.0, 50.54, 101.06, 151.61, 202.13, 252.65, 303.19, 353.71, 404.26, 454.78, 505.3,
+            ],
+            &[0.0, 12.36, 26.9, 39.26],
+        ),
+        (
+            "Aptos",
+            11.0,
+            &[
+                0.0, 52.94, 105.86, 158.81, 211.73, 264.65, 317.59, 370.51, 423.46, 476.38,
+            ],
+            &[0.0, 15.24, 30.5, 45.74],
+        ),
+    ];
+    for (family, size_pt, columns, rows) in cases {
+        let data = workbook(
+            family,
+            size_pt,
+            "",
+            &format!(
+                r#"<row r="1">{}</row><row r="3">{}</row>"#,
+                inline_cell("A1"),
+                inline_cell("L3")
+            ),
+        );
+        let pages = sheet_pages(&data, Layout::Windows);
+        assert_eq!(
+            pages.len(),
+            2,
+            "{family} {size_pt}: Windows Excel prints 2 pages"
+        );
+        assert_edges_match(
+            &format!("{family} {size_pt} columns"),
+            &column_edges(&pages[0]),
+            columns,
+        );
+        assert_edges_match(
+            &format!("{family} {size_pt} rows"),
+            &row_edges(&pages[0]),
+            rows,
+        );
+    }
+}
+
+/// Three automatic rows, then three custom rows at each of eleven heights:
+/// every row edge of the first page, from Windows Excel's gridlines.
+#[test]
+fn windows_row_edges_match_windows_excel() {
+    let heights: [f64; 11] = [
+        5.0, 10.0, 12.75, 14.4, 15.0, 15.75, 18.0, 20.0, 24.0, 30.0, 45.5,
+    ];
+    let mut rows = String::new();
+    let mut row: u32 = 1;
+    for _ in 0..3 {
+        rows += &format!(
+            r#"<row r="{row}">{}</row>"#,
+            inline_cell(&format!("A{row}"))
+        );
+        row += 1;
+    }
+    for height in heights {
+        for _ in 0..3 {
+            rows += &format!(
+                r#"<row r="{row}" ht="{height}" customHeight="1">{}</row>"#,
+                inline_cell(&format!("A{row}"))
+            );
+            row += 1;
+        }
+    }
+    let cases: [(&str, f64, &[f64]); 2] = [
+        (
+            "Calibri",
+            11.0,
+            &[
+                0.0, 14.52, 29.06, 43.58, 48.38, 53.18, 57.98, 67.58, 77.18, 86.78, 99.02, 111.26,
+                123.5, 137.42, 151.34, 165.26, 179.78, 194.33, 208.85, 224.09, 239.33, 254.57,
+                271.97, 289.37, 306.77, 326.09, 345.41, 364.75, 387.91, 411.07, 434.23, 463.27,
+                492.31, 521.35, 565.42, 609.46, 653.5,
+            ],
+        ),
+        (
+            "Aptos",
+            11.0,
+            &[
+                0.0, 15.24, 30.5, 45.74, 50.78, 55.82, 60.86, 70.94, 81.02, 91.1, 104.06, 117.02,
+                129.98, 144.62, 159.26, 173.9, 189.14, 204.41, 219.65, 235.61, 251.57, 267.53,
+                285.77, 304.01, 322.25, 342.53, 362.83, 383.11, 407.47, 431.83, 456.19, 486.67,
+                517.15, 547.66, 593.86, 640.06,
+            ],
+        ),
+    ];
+    for (family, size_pt, windows) in cases {
+        let data = workbook(
+            family,
+            size_pt,
+            r#"<sheetFormatPr defaultRowHeight="15"/>"#,
+            &rows,
+        );
+        let pages = sheet_pages(&data, Layout::Windows);
+        assert_edges_match(
+            &format!("{family} {size_pt} rows"),
+            &row_edges(&pages[0]),
+            windows,
+        );
+    }
+}
+
+/// Default row pitch for Normal fonts at several sizes: 30 rows with no `ht`
+/// anywhere, each at the pitch Windows Excel prints.
+#[test]
+fn windows_default_row_pitch_matches_windows_excel() {
+    let cases: [(&str, f64, f64); 12] = [
+        ("Calibri", 8.0, 10.80),
+        ("Calibri", 9.0, 11.88),
+        ("Calibri", 10.0, 13.08),
+        ("Calibri", 11.0, 14.52),
+        ("Calibri", 12.0, 15.60),
+        ("Calibri", 14.0, 18.00),
+        ("Calibri", 16.0, 20.52),
+        ("Arial", 10.0, 12.36),
+        ("Arial", 12.0, 14.76),
+        ("Aptos", 11.0, 15.24),
+        ("Times New Roman", 11.0, 13.92),
+        ("Verdana", 10.0, 12.96),
+    ];
+    let rows: String = (1..=30)
+        .map(|row| {
+            format!(
+                r#"<row r="{row}">{}</row>"#,
+                inline_cell(&format!("A{row}"))
+            )
+        })
+        .collect();
+    for (family, size_pt, pitch_pt) in cases {
+        let data = workbook(
+            family,
+            size_pt,
+            r#"<sheetFormatPr defaultRowHeight="15"/>"#,
+            &rows,
+        );
+        let pages = sheet_pages(&data, Layout::Windows);
+        let windows: Vec<f64> = (0..=30).map(|row| f64::from(row) * pitch_pt).collect();
+        assert_edges_match(
+            &format!("{family} {size_pt}"),
+            &row_edges(&pages[0]),
+            &windows,
+        );
+    }
+}
+
+/// A taller cell font raises an automatic row to that face's screen row,
+/// scaled to the printer by the Normal font (Windows Excel: 151, 187, 254
+/// and 187 device units under a Calibri 11 Normal font).
+#[test]
+fn windows_rows_grow_to_a_taller_cell_font() {
+    let metrics: WindowsFontMetrics = font_metrics("Calibri", 11.0);
+    for (family, size_pt, windows_pt) in [
+        ("Calibri", 14.0, 18.12),
+        ("Calibri", 18.0, 22.44),
+        ("Calibri", 24.0, 30.48),
+        ("Arial", 18.0, 22.44),
+    ] {
+        let printed: f64 =
+            metrics.printed_row_pt(font_metrics(family, size_pt).screen_row_pt(), 1.0);
+        assert!(
+            (printed - windows_pt).abs() < 0.01,
+            "{family} {size_pt} under Calibri 11: {printed:.3}pt, Windows Excel {windows_pt}pt"
+        );
+    }
+}
+
+/// At a print scale, Excel rounds each scaled track to a whole device unit.
+/// The sheet's tracks are already at the scale; edges at 75% from Windows
+/// Excel's gridlines.
+#[test]
+fn windows_tracks_round_at_the_print_scale() {
+    let mut rows = String::new();
+    let mut row: u32 = 1;
+    for _ in 0..3 {
+        rows += &format!(
+            r#"<row r="{row}">{}</row>"#,
+            inline_cell(&format!("A{row}"))
+        );
+        row += 1;
+    }
+    for height in [10.0, 15.0, 20.0, 30.0] {
+        for _ in 0..3 {
+            rows += &format!(
+                r#"<row r="{row}" ht="{height}" customHeight="1">{}</row>"#,
+                inline_cell(&format!("A{row}"))
+            );
+            row += 1;
+        }
+    }
+    rows += &format!(
+        r#"<row r="{row}">{}</row>"#,
+        inline_cell(&format!("K{row}"))
+    );
+    let data = workbook_at_scale(
+        "Calibri",
+        11.0,
+        &format!(
+            r#"<sheetFormatPr defaultRowHeight="15"/><cols>{}</cols>"#,
+            probe_cols()
+        ),
+        &rows,
+        Some(75),
+    );
+    let pages = sheet_pages(&data, Layout::Windows);
+    assert_edges_match(
+        "75% columns",
+        &column_edges(&pages[0]),
+        &[
+            0.0, 4.2, 16.94, 38.06, 73.7, 116.06, 166.85, 230.33, 314.95, 441.94,
+        ],
+    );
+    assert_edges_match(
+        "75% rows",
+        &row_edges(&pages[0]),
+        &[
+            0.0, 10.92, 21.84, 32.78, 39.98, 47.18, 54.38, 65.3, 76.22, 87.14, 101.66, 116.18,
+            130.7, 152.54, 174.38, 196.25, 207.17,
+        ],
+    );
+}
+
+/// Without `Layout::Windows` nothing moves: the Calibri 11 column probe
+/// keeps Excel for Mac's whole-point widths and 14pt rows.
+#[test]
+fn mac_layout_keeps_the_mac_metrics() {
+    let pages = sheet_pages(&column_probe("Calibri", 11.0, 15.0), Layout::Mac);
+    assert_eq!(pages[0].table.column_widths[..4], [6.0, 18.0, 30.0, 51.0]);
+    assert_eq!(pages[0].table.rows[0].height, Some(14.0));
+}
+
+/// The digit-width rule for unmeasured faces and sizes reproduces a
+/// measured entry the face's hinting does not move.
+#[test]
+fn derived_digit_widths_follow_the_measured_rule() {
+    let derived: WindowsFontMetrics = derived_font_metrics("Calibri", 14.0);
+    let measured: WindowsFontMetrics = font_metrics("Calibri", 14.0);
+    assert_eq!(derived.screen_digit_px, measured.screen_digit_px);
+    assert_eq!(derived.printer_digit_units, measured.printer_digit_units);
+}
