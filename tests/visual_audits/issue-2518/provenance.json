@@ -1,0 +1,18 @@
+{
+  "source": "Synthetic workbooks: one sheet, three rows of a shared string and a number; the prefixed packages bind SpreadsheetML to x in one part, with identical expanded names, attributes and text",
+  "reference_mac": "Microsoft Excel 16.115.2, macOS 27.0.1",
+  "reference_windows": "Microsoft Excel for Microsoft 365, Windows 11 (ExportAsFixedFormat)",
+  "defect_converter_commit": "706da5838be8a657fa0d0c50ae3ce850f4c6189e",
+  "page": 1,
+  "sha256": {
+    "control.xlsx": "d7d60ead19bb95ce3c476286be48be6ef43b878c97a1be4184cc924df9fdacdd",
+    "prefixed-workbook.xlsx": "3bd85de50148e127c5024a073128f59cf7204e9ca694a27d072b6f44603a6855",
+    "prefixed-shared-strings.xlsx": "27fedb936ab8e4e72615118116559d87ba50cf659b2595cf9b24c6159b505bba",
+    "control-native-mac.pdf": "02d935f8cd686e204ba517e29eaecf956b4bd229dc537fe32ad116da28d42c2c",
+    "prefixed-workbook-native-mac.pdf": "7712be102946e19f0892b9857f34dd000cb59894f949005ff0b4efbda1535738",
+    "prefixed-shared-strings-native-mac.pdf": "c56f86658cf3a7ecd48c88bd40b3160f1a2d8855d6b30dcff4be04bdf05ece0b",
+    "control-native-windows.pdf": "4b34eaabd3f5feec6f6c9076aa95f960e1020ea0c6cedd1aba1f5f4b8891b2ee",
+    "prefixed-workbook-native-windows.pdf": "67585dccbc6636fc2e049b0a78925ba66aa75d40be00ac5a1b902ccb7a62bc07",
+    "prefixed-shared-strings-native-windows.pdf": "0b8d1577144f985285c28c79f4ed58acf30ed68a31625f72322b907b8fce4a75"
+  }
+}

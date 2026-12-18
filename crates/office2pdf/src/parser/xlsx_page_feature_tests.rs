@@ -1482,13 +1482,20 @@ fn header_footer_bold_toggle_preserves_surrounding_text_and_font_styles() {
     }
 }
 
-/// Rebinds the `SpreadsheetML` namespace of a worksheet part to `prefix` and
-/// prefixes every element in it. Expanded element names, attributes and text
-/// stay identical, so the package remains equivalent to its default-namespace
-/// original and only the serialization differs. The part is machine-written
-/// with no `<` inside an attribute value or text node, which keeps the
-/// single-pass substitution exact.
+/// Rebinds the `SpreadsheetML` namespace of the worksheet part to `prefix` and
+/// prefixes every element in it (`part_with_namespace_prefix`).
 fn worksheet_with_namespace_prefix(package: &[u8], prefix: &str) -> Vec<u8> {
+    part_with_namespace_prefix(package, "xl/worksheets/sheet1.xml", prefix)
+}
+
+/// Rebinds the `SpreadsheetML` namespace of one `SpreadsheetML` part to
+/// `prefix` and prefixes every element in it. Expanded element names,
+/// attributes and text stay identical, so the package remains equivalent to
+/// its default-namespace original and only the serialization differs. The part
+/// is machine-written with only `SpreadsheetML` elements and no `<` inside an
+/// attribute value or text node, which keeps the single-pass substitution
+/// exact.
+fn part_with_namespace_prefix(package: &[u8], part_name: &str, prefix: &str) -> Vec<u8> {
     use std::io::{Read, Write};
 
     const SHEET_MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -1502,7 +1509,7 @@ fn worksheet_with_namespace_prefix(package: &[u8], prefix: &str) -> Vec<u8> {
         rewritten
             .start_file(&name, zip::write::SimpleFileOptions::default())
             .unwrap();
-        if name != "xl/worksheets/sheet1.xml" {
+        if name != part_name {
             rewritten.write_all(&contents).unwrap();
             continue;
         }
@@ -1611,6 +1618,147 @@ fn worksheet_namespace_prefixes_preserve_body_and_header_footer() {
             );
         }
     }
+}
+
+/// Excel reads a workbook or shared-string part serialized with a namespace
+/// prefix as readily as one using the default namespace, as it does a
+/// worksheet (#1803). The dependency reader matched literal `sheet` and `sst`
+/// spellings, so a prefixed workbook part lost every sheet (a blank page) and a
+/// prefixed shared-string part lost every string, while reporting success
+/// (#2518).
+#[test]
+fn workbook_and_shared_string_namespace_prefixes_preserve_content() {
+    const CONTROL: &[u8] =
+        include_bytes!("../../../../tests/visual_audits/issue-2518/control.xlsx");
+    const PREFIXED_WORKBOOK: &[u8] =
+        include_bytes!("../../../../tests/visual_audits/issue-2518/prefixed-workbook.xlsx");
+    const PREFIXED_SHARED_STRINGS: &[u8] =
+        include_bytes!("../../../../tests/visual_audits/issue-2518/prefixed-shared-strings.xlsx");
+    const WORKBOOK: &str = "xl/workbook.xml";
+    const SHARED_STRINGS: &str = "xl/sharedStrings.xml";
+    let both: Vec<u8> = part_with_namespace_prefix(
+        &part_with_namespace_prefix(CONTROL, WORKBOOK, "ns0"),
+        SHARED_STRINGS,
+        "ns0",
+    );
+    // A prefix spelled like an element of the part would expose a
+    // substring-matching reader.
+    let generated: Vec<(String, Vec<u8>)> = ["sheet", "sst", "spreadsheetml"]
+        .iter()
+        .flat_map(|prefix| {
+            [WORKBOOK, SHARED_STRINGS].map(|part| {
+                (
+                    format!("{part} with {prefix}: prefix"),
+                    part_with_namespace_prefix(CONTROL, part, prefix),
+                )
+            })
+        })
+        .collect();
+    let mut packages: Vec<(String, &[u8])> = vec![
+        ("default namespace".to_string(), CONTROL),
+        ("x: workbook".to_string(), PREFIXED_WORKBOOK),
+        ("x: shared strings".to_string(), PREFIXED_SHARED_STRINGS),
+        (
+            "ns0: workbook and shared strings".to_string(),
+            both.as_slice(),
+        ),
+    ];
+    packages.extend(
+        generated
+            .iter()
+            .map(|(label, bytes)| (label.clone(), bytes.as_slice())),
+    );
+
+    for (label, bytes) in packages {
+        let (document, _) = XlsxParser.parse(bytes, &ConvertOptions::default()).unwrap();
+        let (chunks, _) = XlsxParser
+            .parse_streaming(bytes, &ConvertOptions::default(), 100)
+            .unwrap();
+        assert_eq!(chunks.len(), 1, "{label}");
+        for parsed in std::iter::once(&document).chain(chunks.iter()) {
+            let sheet = get_sheet_page(parsed, 0);
+            let body: Vec<String> = sheet
+                .table
+                .rows
+                .iter()
+                .flat_map(|row| row.cells.iter())
+                .map(cell_text)
+                .filter(|text| !text.is_empty())
+                .collect();
+            assert_eq!(
+                body,
+                ["Row 1 text", "10", "Row 2 text", "20", "Row 3 text", "30"],
+                "{label}"
+            );
+        }
+    }
+
+    // The #1803 control carries a print area (`A1:D8`) in the workbook part,
+    // which a prefixed workbook part must keep along with its sheet. A cell
+    // outside it shows whether the print area still applies.
+    const PRINT_AREA_CONTROL: &[u8] =
+        include_bytes!("../../../../tests/visual_audits/issue-1803/control.xlsx");
+    let with_outside_cell = rewrite_part(PRINT_AREA_CONTROL, "xl/worksheets/sheet1.xml", |xml| {
+        xml.replace(
+            "</sheetData>",
+            r#"<row r="12"><c r="F12" t="inlineStr"><is><t>Outside</t></is></c></row></sheetData>"#,
+        )
+    });
+    let without_print_area = rewrite_part(&with_outside_cell, WORKBOOK, |xml| {
+        let start = xml.find("<definedNames>").expect("defined names");
+        let end = xml.find("</definedNames>").expect("defined names end") + "</definedNames>".len();
+        format!("{}{}", &xml[..start], &xml[end..])
+    });
+    let print_area = |bytes: &[u8]| -> Vec<String> {
+        let (document, _) = XlsxParser.parse(bytes, &ConvertOptions::default()).unwrap();
+        (0..document.pages.len())
+            .flat_map(|page| get_sheet_page(&document, page).table.rows.iter())
+            .flat_map(|row| row.cells.iter())
+            .map(cell_text)
+            .filter(|text| !text.is_empty())
+            .collect()
+    };
+    let printed = print_area(&with_outside_cell);
+    assert!(!printed.iter().any(|text| text == "Outside"), "{printed:?}");
+    assert!(
+        print_area(&without_print_area)
+            .iter()
+            .any(|text| text == "Outside"),
+        "without its print area the sheet prints the outside cell"
+    );
+    assert_eq!(
+        print_area(&part_with_namespace_prefix(
+            &with_outside_cell,
+            WORKBOOK,
+            "x"
+        )),
+        printed,
+    );
+}
+
+/// `package` with `part_name`'s XML passed through `edit`.
+fn rewrite_part(package: &[u8], part_name: &str, edit: impl Fn(String) -> String) -> Vec<u8> {
+    use std::io::{Read, Write};
+
+    let mut archive = zip::ZipArchive::new(Cursor::new(package)).unwrap();
+    let mut rewritten = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut found = false;
+    for index in 0..archive.len() {
+        let mut part = archive.by_index(index).unwrap();
+        let name: String = part.name().expect("entry name should decode").into_owned();
+        let mut contents: Vec<u8> = Vec::new();
+        part.read_to_end(&mut contents).unwrap();
+        rewritten
+            .start_file(&name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        if name == part_name {
+            found = true;
+            contents = edit(String::from_utf8(contents).unwrap()).into_bytes();
+        }
+        rewritten.write_all(&contents).unwrap();
+    }
+    assert!(found, "{part_name} is not in the package");
+    rewritten.finish().unwrap().into_inner()
 }
 
 /// A scaled sheet longer than one page keeps every row (issue #2472).

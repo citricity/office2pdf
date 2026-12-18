@@ -25,3 +25,8 @@ debug = "line-tables-only"
 [profile.ci.package."*"]
 opt-level = 2
 debug = false
+
+# Until office2pdf-umya-spreadsheet releases the prefixed and Strict
+# SpreadsheetML fixes (issue #2518); replace with a version bump then.
+[patch.crates-io]
+office2pdf-umya-spreadsheet = { git = "https://github.com/citricity/umya-spreadsheet", rev = "d3c734e87525096c159c403ab04afb69273933f7" }
