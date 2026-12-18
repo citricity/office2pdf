@@ -237,3 +237,38 @@ fn chart_with_no_cached_values_reads_the_cells() {
     assert_eq!(chart.series[0].name.as_deref(), Some("Units"));
     assert_eq!(chart.series[0].values, vec![37.0, 53.0]);
 }
+
+/// Per-point `c:dLbl`s: one replaces its label with custom rich text (with a
+/// value field), one deletes its label. Excel prints the custom text, the
+/// generated label for the point with no override, and nothing for the
+/// deleted one.
+#[test]
+fn per_point_data_labels_override_the_series_labels() {
+    let labels = r#"<c:dLbls>
+  <c:dLbl><c:idx val="0"/><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>Peak </a:t></a:r><a:fld id="{00000000-0000-0000-0000-000000000001}" type="VALUE"><a:t>[VALUE]</a:t></a:fld></a:p></c:rich></c:tx><c:showVal val="1"/></c:dLbl>
+  <c:dLbl><c:idx val="2"/><c:delete val="1"/></c:dLbl>
+  <c:showVal val="1"/></c:dLbls>"#;
+    let xml = chart_space(&format!(
+        r#"<c:autoTitleDeleted val="1"/>
+<c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>
+  <c:ser><c:idx val="0"/><c:order val="0"/>{labels}
+    <c:cat><c:strRef><c:f>Sheet1!$A$2:$A$4</c:f><c:strCache><c:ptCount val="3"/><c:pt idx="0"><c:v>North</c:v></c:pt><c:pt idx="1"><c:v>South</c:v></c:pt><c:pt idx="2"><c:v>East</c:v></c:pt></c:strCache></c:strRef></c:cat>
+    <c:val><c:numRef><c:f>Sheet1!$B$2:$B$4</c:f><c:numCache><c:ptCount val="3"/><c:pt idx="0"><c:v>7.25</c:v></c:pt><c:pt idx="1"><c:v>3.5</c:v></c:pt><c:pt idx="2"><c:v>4.75</c:v></c:pt></c:numCache></c:numRef></c:val>
+  </c:ser>
+  <c:axId val="1"/><c:axId val="2"/></c:barChart>
+  <c:catAx><c:axId val="1"/><c:crossAx val="2"/></c:catAx>
+  <c:valAx><c:axId val="2"/><c:crossAx val="1"/></c:valAx>
+</c:plotArea>"#
+    ));
+    let source = rendered_chart(&xml);
+    assert!(
+        source.contains("[Peak 7.25]"),
+        "the custom label with its value field"
+    );
+    assert!(source.contains("[3.5]"), "the generated label");
+    assert!(!source.contains("[4.75]"), "the deleted label");
+    assert!(
+        !source.contains("[7.25]"),
+        "not the generated label in the custom one's place"
+    );
+}

@@ -1675,9 +1675,10 @@ fn parse_single_series(
 ///
 /// `CT_DLbls` is `dLbl*` followed by the group-level settings, and a per-point
 /// `<c:dLbl>` repeats the same `showVal`/`showCatName`/… names. This loop
-/// matches on local name alone, so each `<c:dLbl>` is skipped whole; reading
-/// them would let a single point's override become the series default whenever
-/// the group-level settings are absent.
+/// matches on local name alone, so each `<c:dLbl>` is consumed whole by
+/// [`parse_point_data_label`] and kept as that point's override; read flat, a
+/// single point's override would become the series default whenever the
+/// group-level settings are absent.
 fn parse_data_labels(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> DataLabels {
     let mut labels = DataLabels::default();
     let mut in_separator: bool = false;
@@ -1690,7 +1691,9 @@ fn parse_data_labels(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> D
         let event = reader.read_event();
         match event {
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
-                b"dLbl" => xml_util::skip_element(reader, b"dLbl"),
+                b"dLbl" if matches!(event, Ok(Event::Start(_))) => {
+                    labels.points.push(parse_point_data_label(reader));
+                }
                 b"showVal" => labels.show_value = ct_boolean(e),
                 b"showCatName" => labels.show_category = ct_boolean(e),
                 b"showSerName" => labels.show_series = ct_boolean(e),
@@ -1703,7 +1706,7 @@ fn parse_data_labels(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> D
                 }
                 b"separator" => in_separator = true,
                 // Only the group-level `c:txPr` reaches here — a per-point
-                // `<c:dLbl>` carrying one of its own is skipped whole above.
+                // `<c:dLbl>` is consumed whole above.
                 b"txPr" => labels.text_style = parse_chart_text_style(reader, scheme),
                 _ => {}
             },
@@ -1738,6 +1741,94 @@ fn parse_data_labels(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> D
         labels.position_stated = true;
     }
     labels
+}
+
+/// Read one per-point `<c:dLbl>`, consuming it whole.
+///
+/// Its custom `<c:tx><c:rich>` text replaces the generated label, with each
+/// `<a:fld>` field standing for the point's own value of it; its show flags
+/// and `<c:delete>` override the series' for that point alone. Skipping the
+/// element printed the series' generated label where Excel prints the
+/// custom text.
+fn parse_point_data_label(reader: &mut Reader<&[u8]>) -> crate::ir::PointDataLabel {
+    use crate::ir::{DataLabelRun, PointDataLabel};
+    let mut point = PointDataLabel::default();
+    let mut runs: Vec<DataLabelRun> = Vec::new();
+    let mut in_rich = false;
+    let mut in_t = false;
+    let mut field: Option<String> = None;
+    let mut paragraphs = 0usize;
+    loop {
+        let event = reader.read_event();
+        match event {
+            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
+                let is_start = matches!(event, Ok(Event::Start(_)));
+                let local = e.local_name();
+                match local.as_ref() {
+                    b"idx" if !in_rich => {
+                        point.index = xml_util::get_attr_str(e, b"val")
+                            .and_then(|value| value.parse().ok())
+                            .unwrap_or(0);
+                    }
+                    b"delete" if !in_rich => point.deleted = ct_boolean(e),
+                    b"showVal" => point.show_value = Some(ct_boolean(e)),
+                    b"showCatName" => point.show_category = Some(ct_boolean(e)),
+                    b"showSerName" => point.show_series = Some(ct_boolean(e)),
+                    b"showPercent" => point.show_percent = Some(ct_boolean(e)),
+                    b"rich" if is_start => in_rich = true,
+                    b"p" if in_rich && is_start => {
+                        if paragraphs > 0 {
+                            runs.push(DataLabelRun::Text(" ".to_string()));
+                        }
+                        paragraphs += 1;
+                    }
+                    b"fld" if in_rich && is_start => {
+                        field = Some(xml_util::get_attr_str(e, b"type").unwrap_or_default());
+                    }
+                    b"t" if in_rich && is_start => in_t = true,
+                    // Anything else is read past: its own children (a
+                    // `c:spPr`, `c:txPr`, `c:layout`, an extension list) say
+                    // nothing about the label's words.
+                    _ if is_start && !in_rich && local.as_ref() != b"tx" => {
+                        let name = e.name().as_ref().to_vec();
+                        let _ = reader.read_to_end(quick_xml::name::QName(&name));
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Text(ref text)) if in_t => {
+                if let Ok(value) = text.xml_content(OOXML_XML_VERSION)
+                    && field.is_none()
+                {
+                    runs.push(DataLabelRun::Text(value.to_string()));
+                }
+            }
+            Ok(Event::GeneralRef(ref reference)) if in_t => {
+                if let Some(value) = xml_util::decode_general_ref(reference)
+                    && field.is_none()
+                {
+                    runs.push(DataLabelRun::Text(value));
+                }
+            }
+            Ok(Event::End(ref e)) => match e.local_name().as_ref() {
+                b"t" => in_t = false,
+                b"fld" => {
+                    if let Some(kind) = field.take() {
+                        runs.push(DataLabelRun::Field(kind));
+                    }
+                }
+                b"rich" => in_rich = false,
+                b"dLbl" if !in_rich => break,
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    if paragraphs > 0 {
+        point.text = Some(runs);
+    }
+    point
 }
 
 /// `<c:dLblPos val>` as ECMA-376 §21.2.2.49 names the positions. `bestFit`

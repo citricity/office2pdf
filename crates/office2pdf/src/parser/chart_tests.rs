@@ -1445,7 +1445,8 @@ fn test_data_labels_do_not_disturb_the_series_fill() {
 fn test_a_per_point_label_override_is_not_the_series_default() {
     // `CT_DLbls` is `dLbl*` then the group-level settings, and `<c:dLbl>`
     // repeats the same element names. A block carrying only a per-point
-    // override must leave the series printing nothing.
+    // override must leave the series' own settings off: the override is kept
+    // for its point alone.
     let xml = chart_with_data_labels(
         r#"<c:dLbls><c:dLbl><c:idx val="0"/><c:showVal val="1"/><c:showCatName val="1"/></c:dLbl></c:dLbls>"#,
     );
@@ -1456,9 +1457,11 @@ fn test_a_per_point_label_override_is_not_the_series_default() {
         .data_labels;
 
     assert!(
-        labels.is_empty(),
+        !(labels.show_value || labels.show_category),
         "one point's override is not the series default: {labels:?}"
     );
+    assert_eq!(labels.points.len(), 1);
+    assert_eq!(labels.points[0].show_value, Some(true));
 }
 
 #[test]

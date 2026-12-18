@@ -2427,31 +2427,63 @@ fn data_label_text(
     if labels.is_empty() {
         return None;
     }
+    // A point's own `<c:dLbl>` outranks the series' settings for that point.
+    let point: Option<&crate::ir::PointDataLabel> = labels
+        .points
+        .iter()
+        .find(|point| point.index == category_index);
+    if point.is_some_and(|point| point.deleted) {
+        return None;
+    }
     let value: f64 = series.value_at_point(category_index)?;
-    let mut parts: Vec<String> = Vec::new();
-    if labels.show_series
-        && let Some(name) = series.name.as_deref()
-    {
-        parts.push(name.to_string());
-    }
-    if labels.show_category
-        && let Some(category) = chart.categories.get(category_index)
-    {
-        parts.push(category.clone());
-    }
-    if labels.show_value {
-        parts.push(chart_value_label_formatted(
-            value,
-            series_label_number_format(series),
-        ));
-    }
-    if labels.show_percent {
+    let series_part = || series.name.clone();
+    let category_part = || chart.categories.get(category_index).cloned();
+    let value_part = || chart_value_label_formatted(value, series_label_number_format(series));
+    let percent_part = || {
         let percent: f64 = if percent_base == 0.0 {
             0.0
         } else {
             value / percent_base * 100.0
         };
-        parts.push(format!("{}%", chart_value_label(percent.round())));
+        format!("{}%", chart_value_label(percent.round()))
+    };
+    if let Some(runs) = point.and_then(|point| point.text.as_ref()) {
+        let text: String = runs
+            .iter()
+            .filter_map(|run| match run {
+                crate::ir::DataLabelRun::Text(text) => Some(text.clone()),
+                crate::ir::DataLabelRun::Field(kind) => match kind.as_str() {
+                    "VALUE" => Some(value_part()),
+                    "SERIESNAME" => series_part(),
+                    "CATEGORYNAME" | "XVALUE" => category_part(),
+                    "PERCENTAGE" => Some(percent_part()),
+                    // A cell-range field's text lives in an extension this
+                    // reader does not keep; printing its `[CELLRANGE]`
+                    // placeholder would be wrong.
+                    _ => None,
+                },
+            })
+            .collect();
+        let text = text.trim().to_string();
+        return (!text.is_empty()).then_some(text);
+    }
+    let shows = |own: Option<bool>, series_level: bool| own.unwrap_or(series_level);
+    let mut parts: Vec<String> = Vec::new();
+    if shows(point.and_then(|p| p.show_series), labels.show_series)
+        && let Some(name) = series_part()
+    {
+        parts.push(name);
+    }
+    if shows(point.and_then(|p| p.show_category), labels.show_category)
+        && let Some(category) = category_part()
+    {
+        parts.push(category);
+    }
+    if shows(point.and_then(|p| p.show_value), labels.show_value) {
+        parts.push(value_part());
+    }
+    if shows(point.and_then(|p| p.show_percent), labels.show_percent) {
+        parts.push(percent_part());
     }
     (!parts.is_empty()).then(|| parts.join(&labels.separator))
 }

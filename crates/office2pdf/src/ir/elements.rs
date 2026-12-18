@@ -912,6 +912,36 @@ pub struct DataLabels {
     /// grouping's default, so the two cannot be told apart by value alone —
     /// `ctr` is both a legal statement and the stacked default.
     pub position_stated: bool,
+    /// Per-point `<c:dLbl>` overrides, in the order the part lists them.
+    pub points: Vec<PointDataLabel>,
+}
+
+/// One point's own `<c:dLbl>`: what it changes about the series' labels for
+/// the point at `index`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PointDataLabel {
+    /// `<c:idx>` — the point it applies to.
+    pub index: usize,
+    /// `<c:delete val="1"/>` — the point prints no label.
+    pub deleted: bool,
+    /// `<c:tx><c:rich>` — custom text that replaces the generated label.
+    pub text: Option<Vec<DataLabelRun>>,
+    /// The point's own `showVal`, `showCatName`, `showSerName`, and
+    /// `showPercent`, where it states them.
+    pub show_value: Option<bool>,
+    pub show_category: Option<bool>,
+    pub show_series: Option<bool>,
+    pub show_percent: Option<bool>,
+}
+
+/// A piece of a custom data label's text.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DataLabelRun {
+    /// Literal text.
+    Text(String),
+    /// An `<a:fld type>` field (`VALUE`, `SERIESNAME`, `CATEGORYNAME`,
+    /// `PERCENTAGE`, ...), which prints the point's own value of it.
+    Field(String),
 }
 
 impl Default for DataLabels {
@@ -926,6 +956,7 @@ impl Default for DataLabels {
             text_style: ChartTextStyle::default(),
             position: DataLabelPosition::Center,
             position_stated: false,
+            points: Vec::new(),
         }
     }
 }
@@ -934,6 +965,14 @@ impl DataLabels {
     /// Whether anything at all is printed.
     pub fn is_empty(&self) -> bool {
         !(self.show_value || self.show_category || self.show_series || self.show_percent)
+            && self.points.iter().all(|point| {
+                point.deleted
+                    || (point.text.is_none()
+                        && !point.show_value.unwrap_or(false)
+                        && !point.show_category.unwrap_or(false)
+                        && !point.show_series.unwrap_or(false)
+                        && !point.show_percent.unwrap_or(false))
+            })
     }
 }
 
