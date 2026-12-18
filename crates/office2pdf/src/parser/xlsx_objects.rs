@@ -234,19 +234,13 @@ pub(super) fn vml_control_label_text_boxes(
     for shape in parse_vml_shapes(&vml.xml) {
         let VmlKind::ControlLabel {
             mut paragraphs,
-            check_mark,
+            mark,
         } = shape.kind
         else {
             continue;
         };
         if shape.spid.as_deref().is_some_and(has_twin) || paragraphs.is_empty() {
             continue;
-        }
-        let mut geometry = shape.geometry;
-        if check_mark {
-            // The label of a check box or option button starts after its
-            // mark, about 16px in.
-            geometry.from_col_off_emu += 16 * EMU_PER_PX;
         }
         for paragraph in &mut paragraphs {
             paragraph
@@ -255,16 +249,149 @@ pub(super) fn vml_control_label_text_boxes(
                 .get_or_insert(crate::ir::Alignment::Left);
         }
         result.push(RawTextBoxAnchor {
-            geometry,
+            geometry: shape.geometry,
             paragraphs,
             fill: None,
             border: None,
             vertical_center: true,
             shape_geometry: None,
             frame: None,
+            // The label of a check box or option button starts after its
+            // mark (Windows Excel).
+            control_label_inset_pt: Some(if mark.is_some() {
+                CONTROL_LABEL_AFTER_MARK_PT
+            } else {
+                0.0
+            }),
         });
     }
     result
+}
+
+/// How far in from a check box's or option button's left edge Windows Excel
+/// draws its mark, the mark's side, and where the label starts, in points.
+const CONTROL_MARK_LEFT_PT: f64 = 4.0;
+const CONTROL_MARK_SIZE_PT: f64 = 7.7;
+const CONTROL_LABEL_AFTER_MARK_PT: f64 = 15.5;
+
+/// The marks of a sheet's legacy check boxes and option buttons, which
+/// Excel draws itself: a square box, ticked when the control is checked, or
+/// a round button with a dot. Every such control in the VML part has one,
+/// whether or not a drawing twin carries its label.
+pub(super) fn vml_control_marks(
+    archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
+    sheet_xml: &str,
+    sheet_rels_xml: &str,
+    sheet_dir: &str,
+) -> Vec<RawLineAnchor> {
+    let sheet_targets = parse_rels_targets(sheet_rels_xml);
+    let Some(vml) = legacy_vml(archive, sheet_xml, &sheet_targets, sheet_dir) else {
+        return Vec::new();
+    };
+    let mut result: Vec<RawLineAnchor> = Vec::new();
+    for shape in parse_vml_shapes(&vml.xml) {
+        let VmlKind::ControlLabel {
+            mark: Some(mark), ..
+        } = shape.kind
+        else {
+            continue;
+        };
+        for (shape_part, left_pt, size_pt) in control_mark_shapes(mark) {
+            result.push(RawLineAnchor {
+                geometry: shape.geometry.clone(),
+                stroke: shape_part.stroke.clone().unwrap_or(crate::ir::BorderSide {
+                    width: 0.0,
+                    color: crate::ir::Color::new(0, 0, 0),
+                    style: crate::ir::BorderLineStyle::None,
+                    cap: crate::ir::LineCap::default(),
+                    join: crate::ir::LineJoin::default(),
+                }),
+                flip_h: false,
+                flip_v: false,
+                shape: Some(shape_part),
+                control_mark: Some(ControlMarkPlace { left_pt, size_pt }),
+            });
+        }
+    }
+    result
+}
+
+/// The shapes of a control's mark, each with its square's left inset and
+/// side in points.
+fn control_mark_shapes(mark: ControlMark) -> Vec<(crate::ir::Shape, f64, f64)> {
+    use crate::ir::{
+        ArrowHead, BorderLineStyle, BorderSide, Color, LineCap, LineJoin, Shape, ShapeKind,
+    };
+    let outline = BorderSide {
+        width: 0.5,
+        color: Color::new(69, 69, 69),
+        style: BorderLineStyle::Solid,
+        cap: LineCap::default(),
+        join: LineJoin::default(),
+    };
+    let shape = |kind: ShapeKind, fill: Option<Color>, stroke: Option<BorderSide>| Shape {
+        kind,
+        fill,
+        gradient_fill: None,
+        pattern_fill: None,
+        stroke,
+        rotation_deg: None,
+        opacity: None,
+        stroke_opacity: None,
+        shadow: None,
+        top_bevel: None,
+    };
+    let white = Some(Color::new(255, 255, 255));
+    let (left, size) = (CONTROL_MARK_LEFT_PT, CONTROL_MARK_SIZE_PT);
+    let mut parts = Vec::new();
+    match mark {
+        ControlMark::CheckBox { checked } => {
+            parts.push((
+                shape(ShapeKind::Rectangle, white, Some(outline.clone())),
+                left,
+                size,
+            ));
+            if checked {
+                let tick: Vec<(f64, f64)> = [(0.25, 0.52), (0.42, 0.7), (0.76, 0.3)]
+                    .iter()
+                    .map(|(x, y)| (x * size, y * size))
+                    .collect();
+                parts.push((
+                    shape(
+                        ShapeKind::Polyline {
+                            points: tick,
+                            head_end: ArrowHead::None,
+                            tail_end: ArrowHead::None,
+                        },
+                        None,
+                        Some(BorderSide {
+                            width: 0.6,
+                            color: Color::new(0, 0, 0),
+                            ..outline.clone()
+                        }),
+                    ),
+                    left,
+                    size,
+                ));
+            }
+        }
+        ControlMark::OptionButton { checked } => {
+            parts.push((
+                shape(ShapeKind::Ellipse, white, Some(outline.clone())),
+                left,
+                size,
+            ));
+            if checked {
+                let dot = size * 0.45;
+                parts.push((
+                    shape(ShapeKind::Ellipse, Some(Color::new(0, 0, 0)), None),
+                    left + (size - dot) / 2.0,
+                    dot,
+                ));
+            }
+        }
+    }
+    parts
 }
 
 /// A sheet's legacy VML part: its XML, folder and relationship targets.
@@ -330,9 +457,16 @@ enum VmlKind {
     /// A form control with label text.
     ControlLabel {
         paragraphs: Vec<crate::ir::Paragraph>,
-        /// A check box or option button, whose label follows its mark.
-        check_mark: bool,
+        /// A check box's or option button's mark, which its label follows.
+        mark: Option<ControlMark>,
     },
+}
+
+/// The mark Excel draws for a check box or an option button.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ControlMark {
+    CheckBox { checked: bool },
+    OptionButton { checked: bool },
 }
 
 /// Read the pictures and form-control labels of a legacy VML drawing.
@@ -387,10 +521,19 @@ fn parse_vml_shapes(vml: &str) -> Vec<VmlShape> {
                 };
                 VmlKind::Picture { rid }
             }
-            "Checkbox" | "Radio" | "Button" | "GBox" | "Label" => VmlKind::ControlLabel {
-                paragraphs: textbox_paragraphs(block),
-                check_mark: matches!(object_type.as_str(), "Checkbox" | "Radio"),
-            },
+            "Checkbox" | "Radio" | "Button" | "GBox" | "Label" => {
+                // `x:Checked` is 1 when ticked (2 is a check box's mixed state).
+                let checked = element_text(block, "x:Checked")
+                    .is_some_and(|value| value != "0" && !value.is_empty());
+                VmlKind::ControlLabel {
+                    paragraphs: textbox_paragraphs(block),
+                    mark: match object_type.as_str() {
+                        "Checkbox" => Some(ControlMark::CheckBox { checked }),
+                        "Radio" => Some(ControlMark::OptionButton { checked }),
+                        _ => None,
+                    },
+                }
+            }
             _ => continue,
         };
         result.push(VmlShape {

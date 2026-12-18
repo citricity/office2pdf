@@ -143,6 +143,7 @@ fn place_element(
                     ),
                     shape_geometry: None,
                     frame: None,
+                    control_label_inset_pt: None,
                 });
             }
         }
@@ -163,6 +164,7 @@ fn shape_anchor(geometry: ImageAnchorGeometry, shape: Shape) -> RawLineAnchor {
         flip_h: false,
         flip_v: false,
         shape: Some(shape),
+        control_mark: None,
     }
 }
 

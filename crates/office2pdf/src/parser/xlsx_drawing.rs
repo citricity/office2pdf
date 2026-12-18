@@ -928,6 +928,7 @@ fn absolute_anchor_pos(element: &quick_xml::events::BytesStart<'_>) -> (i64, i64
 }
 
 /// Geometry captured from a single pic anchor before media resolution.
+#[derive(Clone)]
 pub(super) struct ImageAnchorGeometry {
     pub(super) from_row: u32,
     pub(super) from_col: u32,
@@ -1241,6 +1242,10 @@ pub(super) struct RawTextBoxAnchor {
     /// `(x, y, width, height)`, for a shape inside a group; `None` for the
     /// whole box.
     pub(super) frame: Option<(f64, f64, f64, f64)>,
+    /// The label of a legacy (VML) form control: Excel keeps its anchor's
+    /// offsets inside their cells, and starts the label this many points in,
+    /// after a check box's or option button's mark.
+    pub(super) control_label_inset_pt: Option<f64>,
 }
 
 /// A worksheet shape's `a:prstGeom` and `a:xfrm` transform.
@@ -1982,6 +1987,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                                     flip_v,
                                 }),
                                 frame: group_relative_frame(&groups, &sp_frame),
+                                control_label_inset_pt: None,
                             });
                         }
                         in_sp = false;
@@ -2046,6 +2052,18 @@ pub(super) struct RawLineAnchor {
     /// A finished shape drawn over the anchor's box instead of the line, for
     /// the outlines of a SmartArt diagram's cached drawing.
     pub(super) shape: Option<crate::ir::Shape>,
+    /// Draw `shape` in a square at the left of a legacy form control's box
+    /// instead of over the whole box: its mark (check box or option button).
+    pub(super) control_mark: Option<ControlMarkPlace>,
+}
+
+/// Where a legacy form control's mark sits in its box: a `size_pt` square
+/// `left_pt` in from the box's left edge, centred down the box. Excel keeps
+/// the control's anchor offsets inside their cells.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct ControlMarkPlace {
+    pub(super) left_pt: f64,
+    pub(super) size_pt: f64,
 }
 
 /// Extract anchored line shapes per sheet from worksheet drawings.
@@ -2098,6 +2116,11 @@ pub(super) fn extract_line_shapes_with_anchors(data: &[u8]) -> HashMap<String, V
                     .or_default()
                     .extend(diagram_shapes);
             }
+        }
+        let marks =
+            objects::vml_control_marks(&mut archive, &sheet_xml, &sheet_rels_xml, &sheet_dir);
+        if !marks.is_empty() {
+            result.entry(sheet_name.clone()).or_default().extend(marks);
         }
     }
 
@@ -2412,6 +2435,7 @@ fn parse_drawing_line_shapes_with_theme_lines(
                                 flip_h: pending.flip_h,
                                 flip_v: pending.flip_v,
                                 shape: None,
+                                control_mark: None,
                             });
                         }
                         in_anchor = false;

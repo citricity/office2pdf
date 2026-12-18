@@ -1227,12 +1227,39 @@ fn empty_sheet_context(
     }
 }
 
+/// Keep a legacy form control's anchor offsets inside their cells, as Excel
+/// does: an `x:Anchor` offset past its row's height or its column's width
+/// stops at the cell's far edge (Windows Excel).
+fn clamp_offsets_to_their_cells(
+    geometry: &mut xlsx_drawing::ImageAnchorGeometry,
+    sheet: &umya_spreadsheet::Worksheet,
+    ctx: &SheetContext,
+) {
+    const EMU_PER_PT: f64 = 12_700.0;
+    let col_emu = |col: u32| (ctx.column_width_pt(col + 1) * EMU_PER_PT).round() as i64;
+    let row_emu =
+        |row: u32| (ctx.printed_row_track_pt(sheet, row + 1, false) * EMU_PER_PT).round() as i64;
+    geometry.from_col_off_emu = geometry
+        .from_col_off_emu
+        .clamp(0, col_emu(geometry.from_col));
+    geometry.from_row_off_emu = geometry
+        .from_row_off_emu
+        .clamp(0, row_emu(geometry.from_row));
+    if let Some((col, col_off, row, row_off)) = geometry.to.as_mut() {
+        *col_off = (*col_off).clamp(0, col_emu(*col));
+        *row_off = (*row_off).clamp(0, row_emu(*row));
+    }
+}
+
 /// Convert a raw text-box anchor into a render-ready box, sized like images.
 fn anchored_text_box(
-    anchor: xlsx_drawing::RawTextBoxAnchor,
+    mut anchor: xlsx_drawing::RawTextBoxAnchor,
     sheet: &umya_spreadsheet::Worksheet,
     ctx: &SheetContext,
 ) -> crate::ir::SheetTextBox {
+    if anchor.control_label_inset_pt.is_some() {
+        clamp_offsets_to_their_cells(&mut anchor.geometry, sheet, ctx);
+    }
     let placed = anchored_image(
         xlsx_drawing::RawImageAnchor {
             from_row: anchor.geometry.from_row,
@@ -1253,6 +1280,11 @@ fn anchored_text_box(
     let mut y_offset_pt: f64 = placed.y_offset_pt;
     let mut width: f64 = placed.image.width.unwrap_or(100.0);
     let mut height: f64 = placed.image.height.unwrap_or(50.0);
+    // A check box's or option button's label starts after its mark.
+    if let Some(inset_pt) = anchor.control_label_inset_pt {
+        x_offset_pt += inset_pt;
+        width = (width - inset_pt).max(1.0);
+    }
     // A shape inside a group takes its own part of the group's anchor.
     if let Some((x, y, w, h)) = anchor.frame {
         x_offset_pt += x * width;
@@ -1302,11 +1334,15 @@ fn anchored_text_box(
 /// like images. The line runs corner to corner of its anchor, mirrored by
 /// the `a:xfrm` flips; a zero-width anchor is a vertical rule (issue #1566).
 fn anchored_line_shape(
-    anchor: xlsx_drawing::RawLineAnchor,
+    mut anchor: xlsx_drawing::RawLineAnchor,
     sheet: &umya_spreadsheet::Worksheet,
     ctx: &SheetContext,
 ) -> crate::ir::SheetShape {
     use crate::ir::{ArrowHead, Shape, ShapeKind};
+
+    if anchor.control_mark.is_some() {
+        clamp_offsets_to_their_cells(&mut anchor.geometry, sheet, ctx);
+    }
 
     let placed = anchored_image(
         xlsx_drawing::RawImageAnchor {
@@ -1324,6 +1360,19 @@ fn anchored_line_shape(
         sheet,
         ctx,
     );
+    // A form control's mark: a square at the box's left, centred down it.
+    if let (Some(shape), Some(mark)) = (anchor.shape.clone(), anchor.control_mark) {
+        let box_height: f64 = placed.image.height.unwrap_or(mark.size_pt);
+        return crate::ir::SheetShape {
+            anchor_row: placed.anchor_row,
+            x_offset_pt: placed.x_offset_pt + mark.left_pt,
+            y_offset_pt: placed.y_offset_pt + (box_height - mark.size_pt) / 2.0,
+            width: mark.size_pt,
+            height: mark.size_pt,
+            shape,
+            clip_window: None,
+        };
+    }
     if let Some(shape) = anchor.shape {
         return crate::ir::SheetShape {
             anchor_row: placed.anchor_row,

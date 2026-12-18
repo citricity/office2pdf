@@ -365,3 +365,140 @@ fn vml_only_form_control_labels_print_and_twinned_ones_print_once() {
         .expect("the VML-only label sits at its anchor row");
     assert_eq!(label.paragraphs[0].runs[0].style.font_size, Some(8.0));
 }
+
+/// A sheet holding only legacy VML form controls, one per `shapes` entry.
+fn workbook_with_vml_controls(shapes: &[String]) -> Vec<u8> {
+    let vml = format!(r#"<xml {VML_NS}>{}</xml>"#, shapes.concat());
+    splice_sheet_parts(
+        &one_cell_workbook(),
+        "<legacyDrawing r:id=\"rIdVml\"/>",
+        &[("rIdVml", "vmlDrawing", "../drawings/vmlDrawing1.vml")],
+        &[("xl/drawings/vmlDrawing1.vml", vml.as_bytes())],
+    )
+}
+
+fn parse_first_sheet(data: &[u8]) -> SheetPage {
+    let (doc, _) = XlsxParser.parse(data, &ConvertOptions::default()).unwrap();
+    first_sheet(&doc).clone()
+}
+
+/// Excel draws a check box's square and an option button's circle (with a
+/// tick or a dot when checked) 4pt in from the control's left edge, 7.7pt
+/// across and centred down the control, and starts the label after it
+/// (Windows Excel). They printed as bare labels.
+#[test]
+fn check_boxes_and_option_buttons_print_their_marks() {
+    let shapes = [
+        vml_shape(
+            1025,
+            "Checkbox",
+            &label_textbox("Plain box"),
+            "<x:Anchor>1, 0, 2, 0, 4, 0, 4, 0</x:Anchor>",
+        ),
+        vml_shape(
+            1026,
+            "Checkbox",
+            &label_textbox("Ticked box"),
+            "<x:Anchor>1, 0, 6, 0, 4, 0, 8, 0</x:Anchor><x:Checked>1</x:Checked>",
+        ),
+        vml_shape(
+            1027,
+            "Radio",
+            &label_textbox("Plain option"),
+            "<x:Anchor>1, 0, 10, 0, 4, 0, 12, 0</x:Anchor>",
+        ),
+        vml_shape(
+            1028,
+            "Radio",
+            &label_textbox("Chosen option"),
+            "<x:Anchor>1, 0, 14, 0, 4, 0, 16, 0</x:Anchor><x:Checked>1</x:Checked>",
+        ),
+        vml_shape(
+            1029,
+            "Button",
+            &label_textbox("A button"),
+            "<x:Anchor>1, 0, 18, 0, 4, 0, 20, 0</x:Anchor>",
+        ),
+    ];
+    let page = parse_first_sheet(&workbook_with_vml_controls(&shapes));
+    use crate::ir::ShapeKind;
+    let kinds: Vec<(u32, &str)> = page
+        .shapes
+        .iter()
+        .map(|shape| {
+            (
+                shape.anchor_row,
+                match shape.shape.kind {
+                    ShapeKind::Rectangle => "box",
+                    ShapeKind::Polyline { .. } => "tick",
+                    ShapeKind::Ellipse
+                        if shape.shape.fill == Some(crate::ir::Color::new(0, 0, 0)) =>
+                    {
+                        "dot"
+                    }
+                    ShapeKind::Ellipse => "circle",
+                    _ => "other",
+                },
+            )
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            (3, "box"),
+            (7, "box"),
+            (7, "tick"),
+            (11, "circle"),
+            (15, "circle"),
+            (15, "dot")
+        ],
+        "a button has no mark"
+    );
+    let label = page
+        .text_boxes
+        .iter()
+        .find(|text_box| text_box.anchor_row == 3)
+        .expect("the check box's label prints");
+    let mark = &page.shapes[0];
+    assert!((mark.width - 7.7).abs() < 1e-9 && (mark.height - 7.7).abs() < 1e-9);
+    assert!((mark.x_offset_pt - (label.x_offset_pt - 15.5 + 4.0)).abs() < 1e-6);
+    let control_centre = label.y_offset_pt + label.height / 2.0;
+    assert!((mark.y_offset_pt + 3.85 - control_centre).abs() < 1e-6);
+    let button = page
+        .text_boxes
+        .iter()
+        .find(|text_box| text_box.anchor_row == 19)
+        .expect("the button's label prints");
+    assert!(
+        (label.x_offset_pt - 15.5 - button.x_offset_pt).abs() < 1e-6,
+        "a button's label starts at its left edge, a check box's 15.5pt in"
+    );
+}
+
+/// An `x:Anchor` offset larger than its row stops at the row's far edge in
+/// Excel: a control from row 2 offset 904 px down to row 4 prints from the
+/// top of row 3 (Windows Excel). Taken as written, it printed some 680pt
+/// lower, far below its cells.
+#[test]
+fn a_form_control_offset_past_its_row_stops_at_the_rows_edge() {
+    let far = parse_first_sheet(&workbook_with_vml_controls(&[vml_shape(
+        1025,
+        "Checkbox",
+        &label_textbox("Far box"),
+        "<x:Anchor>1, 11, 1, 904, 3, 41, 3, 1</x:Anchor>",
+    )]));
+    let near = parse_first_sheet(&workbook_with_vml_controls(&[vml_shape(
+        1025,
+        "Checkbox",
+        &label_textbox("Near box"),
+        "<x:Anchor>1, 11, 2, 0, 3, 41, 3, 1</x:Anchor>",
+    )]));
+    let (far, near) = (&far.text_boxes[0], &near.text_boxes[0]);
+    assert!(
+        (far.y_offset_pt - near.y_offset_pt).abs() < 1e-6,
+        "the clamped top is row 3's top: {} vs {}",
+        far.y_offset_pt,
+        near.y_offset_pt
+    );
+    assert!((far.height - near.height).abs() < 1e-6);
+}
