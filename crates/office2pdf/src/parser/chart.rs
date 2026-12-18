@@ -161,6 +161,7 @@ pub(super) fn parse_chart_xml_with_defaults(
     // still gets a default position, so the position alone cannot say whether
     // one was asked for (issue #762).
     let mut has_legend: bool = false;
+    let mut legend_deleted_entries: Vec<usize> = Vec::new();
     let mut auto_title_deleted: bool = false;
     // `<c:title>` present but naming no text of its own. Office supplies the
     // string for one of those, so the element's absence and its emptiness are
@@ -226,8 +227,10 @@ pub(super) fn parse_chart_xml_with_defaults(
                     plot_area_layout = parse_plot_area_layout(&mut reader);
                 } else if tag == b"legend" {
                     // Declared, unless the element switches itself off.
-                    let (deleted, position, style) = parse_legend(&mut reader, scheme);
+                    let (deleted, position, style, deleted_entries) =
+                        parse_legend(&mut reader, scheme);
                     has_legend = !deleted;
+                    legend_deleted_entries = deleted_entries;
                     legend_position = legend_position.or(position);
                     legend_text_style = style;
                 } else if tag == b"title" && title.is_none() {
@@ -428,6 +431,12 @@ pub(super) fn parse_chart_xml_with_defaults(
             if !entry.data_labels.position_stated {
                 entry.data_labels.position = DataLabelPosition::OutsideEnd;
             }
+        }
+    }
+
+    for index in legend_deleted_entries {
+        if let Some(entry) = series.get_mut(index) {
+            entry.legend_hidden = true;
         }
     }
 
@@ -1102,8 +1111,9 @@ fn parse_axis(reader: &mut Reader<&[u8]>, end_tag: &[u8], scheme: &SchemeColors<
 fn parse_legend(
     reader: &mut Reader<&[u8]>,
     scheme: &SchemeColors<'_>,
-) -> (bool, Option<LegendPosition>, ChartTextStyle) {
+) -> (bool, Option<LegendPosition>, ChartTextStyle, Vec<usize>) {
     let mut deleted = false;
+    let mut deleted_entries: Vec<usize> = Vec::new();
     let mut position: Option<LegendPosition> = None;
     let mut style: ChartTextStyle = ChartTextStyle::default();
     loop {
@@ -1121,7 +1131,11 @@ fn parse_legend(
                 // A `c:legendEntry` can carry a `c:txPr` for one overridden
                 // entry. Do not promote that narrower scope to every entry in
                 // the legend merely because we encounter it first.
-                b"legendEntry" => xml_util::skip_element(reader, b"legendEntry"),
+                b"legendEntry" => {
+                    if let Some(index) = parse_deleted_legend_entry(reader) {
+                        deleted_entries.push(index);
+                    }
+                }
                 b"txPr" => style = parse_chart_text_style(reader, scheme),
                 _ => {}
             },
@@ -1130,7 +1144,31 @@ fn parse_legend(
             _ => {}
         }
     }
-    (deleted, position, style)
+    (deleted, position, style, deleted_entries)
+}
+
+/// A `c:legendEntry`'s index when it deletes its entry. Its `c:txPr` is
+/// read past: it styles one entry, not the whole legend.
+fn parse_deleted_legend_entry(reader: &mut Reader<&[u8]>) -> Option<usize> {
+    let mut index: Option<usize> = None;
+    let mut deleted = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
+                b"idx" => index = xml_util::get_attr_str(e, b"val").and_then(|v| v.parse().ok()),
+                b"delete" => deleted = ct_boolean(e),
+                _ => {}
+            },
+            Ok(Event::Start(ref e)) => {
+                let name = e.local_name().as_ref().to_vec();
+                xml_util::skip_element(reader, &name);
+            }
+            Ok(Event::End(ref e)) if e.local_name().as_ref() == b"legendEntry" => break,
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    index.filter(|_| deleted)
 }
 
 /// Read a `CT_Boolean` element's own state.
@@ -1689,6 +1727,7 @@ fn parse_single_series(
             x_values,
             bubble_sizes,
             line_hidden,
+            legend_hidden: false,
             name,
             values,
             fill,

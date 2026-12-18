@@ -1190,6 +1190,9 @@ pub struct ChartSeries {
     /// `<c:spPr><a:ln><a:noFill/>`: the series draws no line between its
     /// points, only markers (Excel's "scatter with only markers").
     pub line_hidden: bool,
+    /// `<c:legend><c:legendEntry><c:delete val="1"/>`: the legend leaves
+    /// this series out.
+    pub legend_hidden: bool,
 }
 
 impl ChartSeries {

@@ -359,3 +359,30 @@ fn bubble_chart_draws_its_bubbles() {
     );
     assert_eq!(source.matches("circle(radius").count(), 3);
 }
+
+/// A `c:legendEntry` with `c:delete` takes its series out of the legend;
+/// the series is still plotted.
+#[test]
+fn deleted_legend_entry_is_left_out_of_the_legend() {
+    let xml = chart_space(
+        r#"<c:autoTitleDeleted val="1"/>
+<c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>
+  <c:ser><c:idx val="0"/><c:order val="0"/><c:tx><c:v>Keptname</c:v></c:tx>
+    <c:cat><c:strLit><c:ptCount val="2"/><c:pt idx="0"><c:v>North</c:v></c:pt><c:pt idx="1"><c:v>South</c:v></c:pt></c:strLit></c:cat>
+    <c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>3</c:v></c:pt><c:pt idx="1"><c:v>5</c:v></c:pt></c:numLit></c:val></c:ser>
+  <c:ser><c:idx val="1"/><c:order val="1"/><c:tx><c:v>Goneentry</c:v></c:tx>
+    <c:cat><c:strLit><c:ptCount val="2"/><c:pt idx="0"><c:v>North</c:v></c:pt><c:pt idx="1"><c:v>South</c:v></c:pt></c:strLit></c:cat>
+    <c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>4</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt></c:numLit></c:val></c:ser>
+  <c:axId val="1"/><c:axId val="2"/></c:barChart>
+  <c:catAx><c:axId val="1"/><c:crossAx val="2"/></c:catAx>
+  <c:valAx><c:axId val="2"/><c:crossAx val="1"/></c:valAx>
+</c:plotArea>
+<c:legend><c:legendPos val="b"/><c:legendEntry><c:idx val="1"/><c:delete val="1"/></c:legendEntry></c:legend>"#,
+    );
+    let chart = parsed_chart(&xml);
+    assert_eq!(chart.series.len(), 2, "both series are plotted");
+    assert!(chart.series[1].legend_hidden && !chart.series[0].legend_hidden);
+    let source = rendered_chart(&xml);
+    assert!(source.contains("Keptname"));
+    assert!(!source.contains("Goneentry"));
+}

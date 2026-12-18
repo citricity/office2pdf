@@ -5328,6 +5328,7 @@ fn axis_legend_box(chart: &Chart) -> LegendBox {
             .series
             .iter()
             .enumerate()
+            .filter(|(_, series)| !series.legend_hidden)
             .map(|(index, series)| {
                 series
                     .name
@@ -5647,7 +5648,6 @@ fn generate_chart_axis(
         sheet_frame_origin_pt.map(|frame_origin| WorksheetMarkerPlacement { frame_origin });
     let categories: usize = chart.categories.len();
     let series: &[crate::ir::ChartSeries] = &chart.series;
-    let series_count: usize = series.len().max(1);
     let stacked: bool = matches!(
         chart.grouping,
         ChartGrouping::Stacked | ChartGrouping::PercentStacked
@@ -6343,11 +6343,15 @@ fn generate_chart_axis(
     // Legend on the edge `<c:legendPos>` asks for — none when the chart
     // declares no `<c:legend>` (issue #762). Bounded rather than returned
     // early: the markup's closing delimiter is written after this loop.
-    let legend_names: Vec<String> = series
+    // A series whose `c:legendEntry` is deleted takes no slot.
+    let legend_series: Vec<usize> = (0..series.len())
+        .filter(|index| !series[*index].legend_hidden)
+        .collect();
+    let legend_names: Vec<String> = legend_series
         .iter()
-        .enumerate()
-        .map(|(index, s)| {
-            s.name
+        .map(|&index| {
+            series[index]
+                .name
                 .clone()
                 .unwrap_or_else(|| default_series_name(chart, index))
         })
@@ -6359,8 +6363,14 @@ fn generate_chart_axis(
         excel_bottom_legend_row_adjustment(chart, key.width_pt, key.label_gap_pt, &legend_names);
     let right_inset =
         powerpoint_right_legend_inset(chart, frame, &legend_names, key.width_pt, key.label_gap_pt);
-    let legend_entries: usize = if chart.has_legend { series.len() } else { 0 };
-    for (s_index, s) in series.iter().enumerate().take(legend_entries) {
+    let legend_entries: usize = if chart.has_legend {
+        legend_series.len()
+    } else {
+        0
+    };
+    let legend_count: usize = legend_series.len().max(1);
+    for (slot, &s_index) in legend_series.iter().enumerate().take(legend_entries) {
+        let s: &crate::ir::ChartSeries = &series[s_index];
         let color: String = series_color(s, s_index, 0, &chart.theme_accent_colors);
         let default_name: String = default_series_name(chart, s_index);
         let name: &str = s.name.as_deref().unwrap_or(&default_name);
@@ -6393,8 +6403,8 @@ fn generate_chart_axis(
         };
         let (entry_x, entry_y) = legend.entry_origin(
             chart.legend_position,
-            s_index,
-            series_count,
+            slot,
+            legend_count,
             (
                 plot_x - gutter_w,
                 plot_y,
