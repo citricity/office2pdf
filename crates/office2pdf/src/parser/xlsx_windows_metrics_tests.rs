@@ -909,3 +909,105 @@ fn aptos_narrow_rows_take_aptos_measured_track() {
         );
     }
 }
+
+/// A workbook whose worksheet (Arial 10 Normal font, columns 7.125 and 5.875
+/// characters, an auto row and a custom 15pt row) is followed by a
+/// chartsheet, the worksheet writing a `<pageSetup>` or not.
+fn chartsheet_workbook(worksheet_page_setup: bool) -> Vec<u8> {
+    let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/chartsheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml"/><Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/><Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>"#;
+    let root_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{PKG_REL_NS}"><Relationship Id="rId1" Type="{REL_NS}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
+    );
+    let workbook = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="{MAIN_NS}" xmlns:r="{REL_NS}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/><sheet name="Chart1" sheetId="2" r:id="rId3"/></sheets></workbook>"#
+    );
+    let workbook_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{PKG_REL_NS}"><Relationship Id="rId1" Type="{REL_NS}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="{REL_NS}/styles" Target="styles.xml"/><Relationship Id="rId3" Type="{REL_NS}/chartsheet" Target="chartsheets/sheet1.xml"/></Relationships>"#
+    );
+    let styles = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="{MAIN_NS}"><fonts count="1"><font><sz val="10"/><name val="Arial"/><family val="2"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#
+    );
+    let page_setup: &str = if worksheet_page_setup {
+        r#"<pageSetup orientation="portrait"/>"#
+    } else {
+        ""
+    };
+    let cells: String = ["A1", "B1", "C1"].map(inline_cell).concat();
+    let sheet = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="{MAIN_NS}" xmlns:r="{REL_NS}"><cols><col min="1" max="1" width="7.125" customWidth="1"/><col min="2" max="2" width="5.875" customWidth="1"/></cols><sheetData><row r="1">{cells}</row><row r="2" ht="15" customHeight="1">{}</row></sheetData><printOptions gridLines="1"/><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>{page_setup}</worksheet>"#,
+        inline_cell("A2")
+    );
+    let chartsheet = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><chartsheet xmlns="{MAIN_NS}" xmlns:r="{REL_NS}"><sheetPr/><sheetViews><sheetView workbookViewId="0"/></sheetViews><pageMargins left="0.75" right="0.75" top="1" bottom="1" header="0.5" footer="0.5"/><drawing r:id="rId1"/></chartsheet>"#
+    );
+    let chartsheet_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{PKG_REL_NS}"><Relationship Id="rId1" Type="{REL_NS}/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#
+    );
+    let drawing = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="{REL_NS}"><xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="8666667" cy="6299200"/><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="Chart 1"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:absoluteAnchor></xdr:wsDr>"#
+    );
+    let drawing_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{PKG_REL_NS}"><Relationship Id="rId1" Type="{REL_NS}/chart" Target="../charts/chart1.xml"/></Relationships>"#
+    );
+    let chart = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:layout/><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:axPos val="b"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:axPos val="l"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, body) in [
+        ("[Content_Types].xml", content_types.to_string()),
+        ("_rels/.rels", root_rels),
+        ("xl/workbook.xml", workbook),
+        ("xl/_rels/workbook.xml.rels", workbook_rels),
+        ("xl/styles.xml", styles),
+        ("xl/worksheets/sheet1.xml", sheet),
+        ("xl/chartsheets/sheet1.xml", chartsheet),
+        ("xl/chartsheets/_rels/sheet1.xml.rels", chartsheet_rels),
+        ("xl/drawings/drawing1.xml", drawing),
+        ("xl/drawings/_rels/drawing1.xml.rels", drawing_rels),
+        ("xl/charts/chart1.xml", chart.to_string()),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .expect("writable entry");
+        zip.write_all(body.as_bytes()).expect("writable entry body");
+    }
+    zip.finish().expect("finished zip").into_inner()
+}
+
+/// The first two columns' and rows' printed edges of the workbook's
+/// worksheet under `layout`.
+fn chartsheet_workbook_grid(worksheet_page_setup: bool, layout: Layout) -> (Vec<f64>, Vec<f64>) {
+    let pages: Vec<SheetPage> = sheet_pages(&chartsheet_workbook(worksheet_page_setup), layout);
+    let page: &SheetPage = pages.first().expect("the worksheet prints");
+    let columns: Vec<f64> = column_edges(page).into_iter().take(3).collect();
+    let rows: Vec<f64> = row_edges(page).into_iter().take(3).collect();
+    (columns, rows)
+}
+
+/// Windows Excel prints a worksheet with no `<pageSetup>`, in a workbook
+/// holding a chartsheet, on other tracks than its Arial 10 Normal font
+/// gives it: the 50 and 41px columns at 336 and 275 device units (47 per 7
+/// pixels) rather than 329 and 269, the 17px auto row at 108 units and the
+/// custom 15pt row at 127 (127 per 20 pixels) rather than 103 and 121
+/// (issue #2617).
+#[test]
+fn a_page_setup_less_worksheet_beside_a_chartsheet_prints_on_the_chartsheet_grid() {
+    let (columns, rows) = chartsheet_workbook_grid(false, Layout::Windows);
+    for (actual, windows) in columns.iter().zip([0.0, 40.32, 73.32]) {
+        assert!((actual - windows).abs() < 0.01, "columns {columns:?}");
+    }
+    for (actual, windows) in rows.iter().zip([0.0, 12.96, 28.20]) {
+        assert!((actual - windows).abs() < 0.01, "rows {rows:?}");
+    }
+}
+
+/// With its own `<pageSetup>` the same worksheet keeps its Normal font's
+/// tracks: 329 and 269-unit columns, 103 and 121-unit rows.
+#[test]
+fn a_worksheet_with_a_page_setup_beside_a_chartsheet_keeps_its_font_tracks() {
+    let (columns, rows) = chartsheet_workbook_grid(true, Layout::Windows);
+    for (actual, windows) in columns.iter().zip([0.0, 39.48, 71.76]) {
+        assert!((actual - windows).abs() < 0.01, "columns {columns:?}");
+    }
+    for (actual, windows) in rows.iter().zip([0.0, 12.36, 26.88]) {
+        assert!((actual - windows).abs() < 0.01, "rows {rows:?}");
+    }
+}

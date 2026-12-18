@@ -228,6 +228,7 @@ fn test_heading_text_uses_the_workbook_normal_font_and_center_alignment() {
         color: None,
         theme_scheme: None,
         layout: crate::config::Layout::Mac,
+        chartsheet_print_grid: false,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
     augment_page_with_print_headings(&mut page, &[337], 1, Some(&verdana));
@@ -269,6 +270,7 @@ fn test_heading_cells_paint_in_the_resolved_normal_face() {
         color: None,
         theme_scheme: Some(ThemeFontSlot::Minor),
         layout: crate::config::Layout::Mac,
+        chartsheet_print_grid: false,
         theme_ui_script_faces: ThemeUiScriptFaces {
             minor: Some("맑은 고딕".to_string()),
             major: None,

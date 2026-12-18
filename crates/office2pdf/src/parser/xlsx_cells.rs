@@ -983,6 +983,8 @@ fn read_normal_font(
         theme_scheme,
         theme_ui_script_faces,
         layout,
+        // Set per sheet, by `NormalFont::for_sheet`.
+        chartsheet_print_grid: false,
     })
 }
 
@@ -1372,9 +1374,32 @@ pub(super) struct NormalFont {
     /// (issue #2517). It rides on the Normal font because every column and
     /// row metric is derived from that font.
     pub(super) layout: Layout,
+    /// Whether, under the Windows layout, this sheet prints its grid on the
+    /// tracks Excel gives a worksheet with no `<pageSetup>` in a workbook
+    /// that holds a chartsheet (issue #2617): columns at Calibri 11's 47
+    /// device units per 7 pixels and rows at 127 units per 20 pixels,
+    /// whatever the Normal font. Set per sheet by [`Self::for_sheet`].
+    pub(super) chartsheet_print_grid: bool,
 }
 
 impl NormalFont {
+    /// This font as `sheet_name` prints it: on the chartsheet print grid
+    /// when the workbook holds a chartsheet, the sheet writes no
+    /// `<pageSetup>` and the layout is Windows.
+    pub(super) fn for_sheet(
+        &self,
+        workbook_has_chartsheet: bool,
+        page_setup_less_sheets: &std::collections::HashSet<String>,
+        sheet_name: &str,
+    ) -> Self {
+        Self {
+            chartsheet_print_grid: self.uses_windows_layout()
+                && workbook_has_chartsheet
+                && page_setup_less_sheets.contains(sheet_name),
+            ..self.clone()
+        }
+    }
+
     /// Excel on Windows's own default Normal font, Calibri 11, for a
     /// workbook with no readable one: the Windows metrics are priced on it.
     pub(super) fn windows_default() -> Self {
@@ -1385,6 +1410,7 @@ impl NormalFont {
             theme_scheme: None,
             theme_ui_script_faces: ThemeUiScriptFaces::default(),
             layout: Layout::Windows,
+            chartsheet_print_grid: false,
         }
     }
 

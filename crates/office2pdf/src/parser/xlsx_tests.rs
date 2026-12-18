@@ -2673,6 +2673,7 @@ fn overrun_sweep_picture_width_pt(
         color: None,
         theme_scheme: None,
         layout: crate::config::Layout::Mac,
+        chartsheet_print_grid: false,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
     let ctx: SheetContext = empty_sheet_context(
@@ -2784,6 +2785,7 @@ fn test_empty_sheet_context_derives_metric_from_normal_font() {
         color: None,
         theme_scheme: None,
         layout: crate::config::Layout::Mac,
+        chartsheet_print_grid: false,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
     let calibri_ctx = empty_sheet_context(
@@ -2808,6 +2810,7 @@ fn test_empty_sheet_context_derives_metric_from_normal_font() {
         color: None,
         theme_scheme: None,
         layout: crate::config::Layout::Mac,
+        chartsheet_print_grid: false,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
     assert_eq!(resolve_column_unit_pt(sheet, Some(&calibri_8)), 4.0);
@@ -3012,6 +3015,7 @@ fn test_empty_sheet_context_reads_declared_column_widths() {
         color: None,
         theme_scheme: None,
         layout: crate::config::Layout::Mac,
+        chartsheet_print_grid: false,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
 
@@ -3061,6 +3065,7 @@ fn theme_scheme_normal_font(size_pt: f64) -> NormalFont {
         color: None,
         theme_scheme: Some(ThemeFontSlot::Minor),
         layout: crate::config::Layout::Mac,
+        chartsheet_print_grid: false,
         theme_ui_script_faces: office_theme_ui_script_faces(),
     }
 }
@@ -3166,6 +3171,7 @@ fn substituted_face_normal_font(family: &str, size_pt: f64) -> NormalFont {
         color: None,
         theme_scheme: None,
         layout: crate::config::Layout::Mac,
+        chartsheet_print_grid: false,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     }
 }
@@ -3643,6 +3649,7 @@ fn bare_theme_trebuchet_normal_font() -> NormalFont {
         color: None,
         theme_scheme: Some(ThemeFontSlot::Minor),
         layout: crate::config::Layout::Mac,
+        chartsheet_print_grid: false,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     }
 }
@@ -4076,6 +4083,7 @@ fn named_face_printed_grid_measurements_are_not_extrapolated() {
         color: None,
         theme_scheme: Some(ThemeFontSlot::Minor),
         layout: crate::config::Layout::Mac,
+        chartsheet_print_grid: false,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
     assert_eq!(

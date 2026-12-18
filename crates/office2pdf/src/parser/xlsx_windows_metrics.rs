@@ -281,12 +281,32 @@ const MEASURED: &[(&str, MeasuredSizes)] = &[
 
 /// The metrics of the Normal font, or of Excel's default Calibri 11 when the
 /// workbook has none Excel could read.
+///
+/// On the chartsheet print grid (`NormalFont::chartsheet_print_grid`) the
+/// screen pixels stay the font's, but each prints at the device units of
+/// that grid: measured with Arial 10, Calibri 11, Times New Roman 12 and
+/// Verdana 10 Normal fonts, every column printed `px × 47/7` units and every
+/// row, custom or not, `px × 127/20` (issue #2617).
 pub(super) fn normal_font_metrics(normal_font: Option<&NormalFont>) -> WindowsFontMetrics {
-    match normal_font {
+    let metrics: WindowsFontMetrics = match normal_font {
         Some(font) => font_metrics(font.resolved_family(), font.size_pt),
         None => font_metrics(DEFAULT_FAMILY, DEFAULT_SIZE_PT),
+    };
+    if !normal_font.is_some_and(|font| font.chartsheet_print_grid) {
+        return metrics;
+    }
+    WindowsFontMetrics {
+        printer_digit_units: metrics.screen_digit_px * CHARTSHEET_GRID_COLUMN_UNITS_PER_PX,
+        printer_row_units: metrics.screen_row_px * CHARTSHEET_GRID_ROW_UNITS_PER_PX,
+        ..metrics
     }
 }
+
+/// Device units per screen pixel of a column on the chartsheet print grid.
+const CHARTSHEET_GRID_COLUMN_UNITS_PER_PX: f64 = 47.0 / 7.0;
+
+/// Device units per screen pixel of a row on the chartsheet print grid.
+const CHARTSHEET_GRID_ROW_UNITS_PER_PX: f64 = 127.0 / 20.0;
 
 /// The metrics of `family` at `size_pt`: measured where [`MEASURED`] lists
 /// them, else derived from the face's digit advance and line pitch.
@@ -455,7 +475,8 @@ impl WindowsFontMetrics {
     /// Points a row Excel sizes itself prints at under this Normal font when
     /// nothing in it is taller than the Normal font.
     pub(super) fn printed_auto_row_pt(&self, scale: f64) -> f64 {
-        units_at_scale_pt(self.printer_row_units, scale)
+        // Whole units: only the chartsheet print grid's are not already.
+        units_at_scale_pt(round_half_up(self.printer_row_units), scale)
     }
 }
 

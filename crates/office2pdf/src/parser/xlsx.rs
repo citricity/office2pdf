@@ -1682,7 +1682,7 @@ impl XlsxParser {
         let format_properties_less_sheets = sheet_format::sheets_without_format_properties(data);
         let print_options_by_sheet = print_options::sheets_print_options(data);
         let mut table_styles = tables::extract_table_styles(data);
-        let normal_font = extract_normal_font(
+        let workbook_normal_font = extract_normal_font(
             data,
             Some(book.get_theme()),
             options.xlsx_ui_script,
@@ -1691,6 +1691,7 @@ impl XlsxParser {
         let indexed_colors = extract_indexed_colors(data);
 
         let chartsheet_setups = chartsheet::chartsheet_print_setups(data);
+        let page_setup_less_sheets = paper_state::sheets_without_page_setup(data);
         let mut warnings = Vec::new();
         if options.skip_empty_pages && !options.drops_blank_sheet_pages() {
             warnings.push(ConvertWarning::PartialElement {
@@ -1712,6 +1713,15 @@ impl XlsxParser {
         let mut chunks = Vec::new();
 
         for sheet in book.get_sheet_collection() {
+            // A worksheet may print on other tracks than the workbook's
+            // Normal font gives it (issue #2617).
+            let normal_font: Option<NormalFont> = workbook_normal_font.as_ref().map(|font| {
+                font.for_sheet(
+                    !chartsheet_setups.is_empty(),
+                    &page_setup_less_sheets,
+                    sheet.get_name(),
+                )
+            });
             // Sheets the caller excluded by name, and hidden ones nobody
             // asked for, contribute nothing.
             if !sheet_prints(sheet, options) {
@@ -2253,7 +2263,7 @@ impl Parser for XlsxParser {
         let format_properties_less_sheets = sheet_format::sheets_without_format_properties(data);
         let print_options_by_sheet = print_options::sheets_print_options(data);
         let mut table_styles = tables::extract_table_styles(data);
-        let normal_font = extract_normal_font(
+        let workbook_normal_font = extract_normal_font(
             data,
             Some(book.get_theme()),
             options.xlsx_ui_script,
@@ -2262,6 +2272,7 @@ impl Parser for XlsxParser {
         let indexed_colors = extract_indexed_colors(data);
 
         let chartsheet_setups = chartsheet::chartsheet_print_setups(data);
+        let page_setup_less_sheets = paper_state::sheets_without_page_setup(data);
         let mut warnings = Vec::new();
         if options.skip_empty_pages && !options.drops_blank_sheet_pages() {
             warnings.push(ConvertWarning::PartialElement {
@@ -2285,6 +2296,15 @@ impl Parser for XlsxParser {
         let mut pages = Vec::with_capacity(sheet_count);
 
         for sheet in book.get_sheet_collection() {
+            // A worksheet may print on other tracks than the workbook's
+            // Normal font gives it (issue #2617).
+            let normal_font: Option<NormalFont> = workbook_normal_font.as_ref().map(|font| {
+                font.for_sheet(
+                    !chartsheet_setups.is_empty(),
+                    &page_setup_less_sheets,
+                    sheet.get_name(),
+                )
+            });
             // Sheets the caller excluded by name, and hidden ones nobody
             // asked for, contribute nothing.
             if !sheet_prints(sheet, options) {
