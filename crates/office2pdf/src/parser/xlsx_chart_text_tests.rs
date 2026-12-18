@@ -148,3 +148,45 @@ fn automatic_axis_titles_print_the_placeholder() {
         "both axes are titled"
     );
 }
+
+/// A line chart over a `c:dateAx` whose categories are date serials: Excel
+/// prints them through the axis' number format.
+#[test]
+fn date_axis_labels_print_through_their_number_format() {
+    let xml = chart_space(
+        r#"<c:autoTitleDeleted val="1"/>
+<c:plotArea><c:lineChart><c:grouping val="standard"/>
+  <c:ser><c:idx val="0"/><c:order val="0"/>
+    <c:cat><c:numRef><c:f>Sheet1!$A$2:$A$4</c:f><c:numCache><c:formatCode>mmm\-yy</c:formatCode><c:ptCount val="3"/><c:pt idx="0"><c:v>45292</c:v></c:pt><c:pt idx="1"><c:v>45323</c:v></c:pt><c:pt idx="2"><c:v>45352</c:v></c:pt></c:numCache></c:numRef></c:cat>
+    <c:val><c:numRef><c:f>Sheet1!$B$2:$B$4</c:f><c:numCache><c:ptCount val="3"/><c:pt idx="0"><c:v>3</c:v></c:pt><c:pt idx="1"><c:v>5</c:v></c:pt><c:pt idx="2"><c:v>4</c:v></c:pt></c:numCache></c:numRef></c:val>
+  </c:ser>
+  <c:axId val="1"/><c:axId val="2"/></c:lineChart>
+  <c:dateAx><c:axId val="1"/><c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>Month</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:numFmt formatCode="mmm yyyy" sourceLinked="0"/><c:crossAx val="2"/><c:baseTimeUnit val="months"/></c:dateAx>
+  <c:valAx><c:axId val="2"/><c:crossAx val="1"/></c:valAx>
+</c:plotArea>"#,
+    );
+    let source = rendered_chart(&xml);
+    assert!(source.contains("Jan 2024") && source.contains("Mar 2024"));
+    assert!(!source.contains("45292"), "no raw serial prints");
+}
+
+/// The same chart with no axis format: the labels print the way the
+/// category cells do, through the cache's format code.
+#[test]
+fn date_axis_labels_fall_back_to_the_cache_format() {
+    let xml = chart_space(
+        r#"<c:autoTitleDeleted val="1"/>
+<c:plotArea><c:lineChart><c:grouping val="standard"/>
+  <c:ser><c:idx val="0"/><c:order val="0"/>
+    <c:cat><c:numRef><c:f>Sheet1!$A$2:$A$3</c:f><c:numCache><c:formatCode>mmm\-yy</c:formatCode><c:ptCount val="2"/><c:pt idx="0"><c:v>45292</c:v></c:pt><c:pt idx="1"><c:v>45323</c:v></c:pt></c:numCache></c:numRef></c:cat>
+    <c:val><c:numRef><c:f>Sheet1!$B$2:$B$3</c:f><c:numCache><c:ptCount val="2"/><c:pt idx="0"><c:v>3</c:v></c:pt><c:pt idx="1"><c:v>5</c:v></c:pt></c:numCache></c:numRef></c:val>
+  </c:ser>
+  <c:axId val="1"/><c:axId val="2"/></c:lineChart>
+  <c:dateAx><c:axId val="1"/><c:crossAx val="2"/></c:dateAx>
+  <c:valAx><c:axId val="2"/><c:crossAx val="1"/></c:valAx>
+</c:plotArea>"#,
+    );
+    // Typst markup escapes the hyphen.
+    let source = rendered_chart(&xml).replace("\\-", "-");
+    assert!(source.contains("Jan-24") && source.contains("Feb-24"));
+}

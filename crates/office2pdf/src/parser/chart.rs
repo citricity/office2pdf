@@ -171,6 +171,9 @@ pub(super) fn parse_chart_xml_with_defaults(
     // against which is settled by `<c:axId>` reference once the whole plot
     // area has been read (issue #1374).
     let mut category_axes: Vec<Axis> = Vec::new();
+    // How the category cells print, from their cache; the category axis
+    // prints through it when it states no format of its own.
+    let mut category_cache_format: Option<String> = None;
     let mut value_axes: Vec<Axis> = Vec::new();
     // The series each family declared, with the `<c:axId>` pair it names.
     let mut family_axis_ids: Vec<(std::ops::Range<usize>, Vec<String>)> = Vec::new();
@@ -236,6 +239,12 @@ pub(super) fn parse_chart_xml_with_defaults(
                     title_layout = layout;
                 } else if tag == b"catAx" {
                     category_axes.push(parse_axis(&mut reader, b"catAx", scheme));
+                } else if tag == b"dateAx" {
+                    // A date axis is a category axis whose labels are date
+                    // serials; Excel prints them through the axis' number
+                    // format. Left unread, its title and format were lost and
+                    // the serials printed raw.
+                    category_axes.push(parse_axis(&mut reader, b"dateAx", scheme));
                 } else if tag == b"valAx" {
                     value_axes.push(parse_axis(&mut reader, b"valAx", scheme));
                 } else if let Some(ct) = chart_type_for_tag(tag) {
@@ -257,6 +266,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                     );
                     family_axis_ids
                         .push((family_first_series..series.len(), plot.axis_ids.clone()));
+                    category_cache_format = category_cache_format.or(plot.category_format.take());
                     let family: ChartType = match ct {
                         // `<c:ofPieChart>` names its shape in a child element,
                         // so the label waits until the body has been read.
@@ -460,7 +470,7 @@ pub(super) fn parse_chart_xml_with_defaults(
         value_axis_text_font_family: value_axis.font_family,
         category_axis_text_style: category_axis.text_style,
         value_axis_text_style: value_axis.text_style,
-        category_axis_number_format: category_axis.number_format,
+        category_axis_number_format: category_axis.number_format.or(category_cache_format),
         value_axis_number_format: value_axis.number_format,
         secondary_value_axis: secondary_value_axis.map(|axis| ChartSecondaryValueAxis {
             side: match axis.position.as_deref() {
@@ -1380,6 +1390,9 @@ struct PlotAreaProps {
     /// `<c:axId>`, one per axis the family plots against, trailing the series
     /// like `<c:gapWidth>` does (issue #1374).
     axis_ids: Vec<String>,
+    /// The `<c:formatCode>` of the category cache that became the chart's
+    /// categories, when this family supplied them.
+    category_format: Option<String>,
 }
 
 impl PlotAreaProps {
@@ -1506,10 +1519,11 @@ fn parse_chart_series(
                 if e.local_name().as_ref() == b"ser" {
                     // CT_PieChart places varyColors before the first series.
                     let pie = plot.classic_pie.then_some(plot.vary_colors.unwrap_or(true));
-                    let (ser, cats) = parse_single_series(reader, scheme, pie);
+                    let (ser, (cats, cats_format)) = parse_single_series(reader, scheme, pie);
                     // Use categories from first series that has them
                     if categories.is_empty() && !cats.is_empty() {
                         *categories = cats;
+                        plot.category_format = cats_format;
                     }
                     series.push(ser);
                 } else {
@@ -1531,10 +1545,11 @@ fn parse_single_series(
     reader: &mut Reader<&[u8]>,
     scheme: &SchemeColors<'_>,
     pie_vary_colors: Option<bool>,
-) -> (ChartSeries, Vec<String>) {
+) -> (ChartSeries, (Vec<String>, Option<String>)) {
     let mut name = None;
     let mut values = Vec::new();
     let mut categories = Vec::new();
+    let mut category_format: Option<String> = None;
     let mut fill: Option<Color> = None;
     let mut fill_mode = ChartFillMode::Automatic;
     let mut data_labels: DataLabels = DataLabels::default();
@@ -1552,7 +1567,7 @@ fn parse_single_series(
         match reader.read_event() {
             Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
                 b"tx" => name = parse_series_text(reader),
-                b"cat" => categories = parse_category_data(reader),
+                b"cat" => (categories, category_format) = parse_category_data(reader),
                 b"val" | b"yVal" => {
                     let (parsed, format_code) = parse_value_data(reader);
                     values = parsed;
@@ -1590,7 +1605,7 @@ fn parse_single_series(
                 b"xVal" => {
                     // For scatter charts, xVal contains category-like data
                     if categories.is_empty() {
-                        categories = parse_category_data(reader);
+                        (categories, category_format) = parse_category_data(reader);
                     } else {
                         xml_util::skip_element(reader, b"xVal");
                     }
@@ -1652,7 +1667,7 @@ fn parse_single_series(
             line_width_pt,
             line_geometry,
         },
-        categories,
+        (categories, category_format),
     )
 }
 
@@ -2317,8 +2332,12 @@ fn resize_chart_cache_to_count<T: Clone>(
 }
 
 /// Parse category labels or scatter x-values from `<c:cat>` / `<c:xVal>` caches.
-fn parse_category_data(reader: &mut Reader<&[u8]>) -> Vec<String> {
+fn parse_category_data(reader: &mut Reader<&[u8]>) -> (Vec<String>, Option<String>) {
     let mut categories: Vec<String> = Vec::new();
+    // A `<c:numCache>`'s `<c:formatCode>`: how the source cells print the
+    // category values (dates, mostly).
+    let mut format_code: Option<String> = None;
+    let mut in_format_code = false;
     let mut current_text = String::new();
     let mut in_v = false;
     let mut in_point = false;
@@ -2343,6 +2362,10 @@ fn parse_category_data(reader: &mut Reader<&[u8]>) -> Vec<String> {
                     in_v = true;
                     current_text.clear();
                 }
+                b"formatCode" if !in_multi_level_cache => {
+                    in_format_code = true;
+                    current_text.clear();
+                }
                 _ => {}
             },
             // One label is one `<c:v>`, not one text event. The reader splits a
@@ -2350,12 +2373,12 @@ fn parse_category_data(reader: &mut Reader<&[u8]>) -> Vec<String> {
             // event turned `room &amp; board` into the two labels `room ` and
             // ` board` — three of six categories doubled, and every bar past the
             // first labelled with a neighbour's word (issue #1183).
-            Ok(Event::Text(ref t)) if in_v => {
+            Ok(Event::Text(ref t)) if in_v || in_format_code => {
                 if let Ok(s) = t.xml_content(OOXML_XML_VERSION) {
                     current_text.push_str(s.as_ref());
                 }
             }
-            Ok(Event::GeneralRef(ref reference)) if in_v => {
+            Ok(Event::GeneralRef(ref reference)) if in_v || in_format_code => {
                 if let Some(s) = xml_util::decode_general_ref(reference) {
                     current_text.push_str(&s);
                 }
@@ -2405,6 +2428,14 @@ fn parse_category_data(reader: &mut Reader<&[u8]>) -> Vec<String> {
                     in_point = false;
                 }
                 b"multiLvlStrCache" => in_multi_level_cache = false,
+                b"formatCode" if in_format_code => {
+                    in_format_code = false;
+                    let code = std::mem::take(&mut current_text);
+                    let code = code.trim();
+                    if !code.is_empty() && !code.eq_ignore_ascii_case("General") {
+                        format_code = Some(code.to_string());
+                    }
+                }
                 b"cat" | b"xVal" => break,
                 _ => {}
             },
@@ -2416,7 +2447,7 @@ fn parse_category_data(reader: &mut Reader<&[u8]>) -> Vec<String> {
     if !in_multi_level_cache {
         resize_chart_cache_to_count(&mut categories, point_count, String::new());
     }
-    categories
+    (categories, format_code)
 }
 
 /// Parse numeric values from `<c:val>` or `<c:yVal>`, with the cache's
