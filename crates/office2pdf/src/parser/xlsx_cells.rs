@@ -879,7 +879,9 @@ fn read_normal_font(
                 in_first_font = true;
             }
             Ok(Event::End(ref e)) if e.local_name().as_ref() == b"font" => break,
-            Ok(Event::Empty(ref e)) if in_first_font => {
+            // Some writers close every element with an end tag
+            // (`<sz val="11"></sz>`); the start tag carries the same value.
+            Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e)) if in_first_font => {
                 let val = e
                     .try_get_attribute("val")
                     .ok()

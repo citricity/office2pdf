@@ -1036,6 +1036,29 @@ fn test_extract_normal_font_resolves_its_theme_colour() {
     assert_eq!(normal_font.color, Some(Color::new(0x44, 0x54, 0x6A)));
 }
 
+/// Some writers close every element with an end tag, `<sz val="9"></sz>`
+/// included; Excel reads that as the empty element it is.
+#[test]
+fn test_extract_normal_font_reads_children_written_with_end_tags() {
+    let data = build_xlsx_with_normal_font("Calibri", 11.0);
+    let data = rewrite_first_styles_font_element(
+        &data,
+        r#"<font><sz val="9"></sz><name val="Verdana"></name></font>"#,
+    );
+    let book = umya_spreadsheet::reader::xlsx::read_reader(Cursor::new(&data), true)
+        .expect("readable workbook");
+
+    let normal_font = extract_normal_font(
+        &data,
+        Some(book.get_theme()),
+        XlsxUiScript::Hangul,
+        crate::config::Layout::Mac,
+    )
+    .expect("styles.xml has a Normal font");
+    assert_eq!(normal_font.family, "Verdana");
+    assert_eq!(normal_font.size_pt, 9.0);
+}
+
 #[test]
 fn test_column_overflow_splits_to_second_page_like_excel() {
     // Quotation-style layout: A4 portrait with 0.75in side margins leaves a
