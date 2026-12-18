@@ -1246,6 +1246,46 @@ pub(super) struct RawTextBoxAnchor {
     /// offsets inside their cells, and starts the label this many points in,
     /// after a check box's or option button's mark.
     pub(super) control_label_inset_pt: Option<f64>,
+    /// A piece of a SmartArt diagram's cached drawing, placed in the
+    /// diagram frame that `geometry` anchors.
+    pub(super) diagram: Option<DiagramPart>,
+}
+
+/// A piece of a SmartArt diagram's cached drawing: its box within the
+/// cache, and the size the cache was drawn for, in points. Excel fits the
+/// diagram to its frame: scaled alike both ways, text included, and centred.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct DiagramPart {
+    pub(super) cache_width: f64,
+    pub(super) cache_height: f64,
+    pub(super) x: f64,
+    pub(super) y: f64,
+    pub(super) width: f64,
+    pub(super) height: f64,
+}
+
+impl DiagramPart {
+    /// The piece's box `(x, y, width, height)` in a frame at `frame`, and the
+    /// scale the diagram is drawn at.
+    pub(super) fn place(&self, frame: (f64, f64, f64, f64)) -> ((f64, f64, f64, f64), f64) {
+        let (frame_x, frame_y, frame_w, frame_h) = frame;
+        let scale = if self.cache_width > 0.0 && self.cache_height > 0.0 {
+            (frame_w / self.cache_width).min(frame_h / self.cache_height)
+        } else {
+            1.0
+        };
+        let left = frame_x + (frame_w - self.cache_width * scale) / 2.0;
+        let top = frame_y + (frame_h - self.cache_height * scale) / 2.0;
+        (
+            (
+                left + self.x * scale,
+                top + self.y * scale,
+                self.width * scale,
+                self.height * scale,
+            ),
+            scale,
+        )
+    }
 }
 
 /// A worksheet shape's `a:prstGeom` and `a:xfrm` transform.
@@ -1988,6 +2028,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                                 }),
                                 frame: group_relative_frame(&groups, &sp_frame),
                                 control_label_inset_pt: None,
+                                diagram: None,
                             });
                         }
                         in_sp = false;
@@ -2055,6 +2096,8 @@ pub(super) struct RawLineAnchor {
     /// Draw `shape` in a square at the left of a legacy form control's box
     /// instead of over the whole box: its mark (check box or option button).
     pub(super) control_mark: Option<ControlMarkPlace>,
+    /// A piece of a SmartArt diagram, placed in the frame `geometry` anchors.
+    pub(super) diagram: Option<DiagramPart>,
 }
 
 /// Where a legacy form control's mark sits in its box: a `size_pt` square
@@ -2436,6 +2479,7 @@ fn parse_drawing_line_shapes_with_theme_lines(
                                 flip_v: pending.flip_v,
                                 shape: None,
                                 control_mark: None,
+                                diagram: None,
                             });
                         }
                         in_anchor = false;

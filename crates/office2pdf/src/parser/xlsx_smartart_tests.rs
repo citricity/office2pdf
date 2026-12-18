@@ -74,11 +74,6 @@ fn worksheet_smartart_prints_its_cached_shapes_and_text_at_the_frame_anchor() {
         .iter()
         .find(|(text, ..)| text == "Beta")
         .expect("Beta");
-    // The cache offsets Beta 200pt right of Alpha, both 10pt below the frame
-    // top, and the frame starts at B3.
-    assert!((beta.1 - alpha.1 - 200.0).abs() < 0.5, "{texts:?}");
-    assert!((beta.2 - alpha.2).abs() < 0.01);
-    assert!(alpha.1 > 0.0 && alpha.2 > 10.0, "{texts:?}");
 
     let outlines: Vec<_> = page
         .shapes
@@ -86,9 +81,74 @@ fn worksheet_smartart_prints_its_cached_shapes_and_text_at_the_frame_anchor() {
         .filter(|shape| shape.shape.fill.is_some())
         .collect();
     assert_eq!(outlines.len(), 2, "one filled outline per diagram shape");
-    for outline in outlines {
-        assert!((outline.width - 100.0).abs() < 0.5 && (outline.height - 50.0).abs() < 0.5);
+    // The cache draws two 100x50pt shapes 200pt apart; the diagram is fitted
+    // to its frame alike both ways, so the proportions hold.
+    let width = outlines[0].width;
+    for outline in &outlines {
+        assert!((outline.width - width).abs() < 0.01);
+        assert!((outline.width - 2.0 * outline.height).abs() < 0.01);
     }
+    assert!((beta.1 - alpha.1 - 2.0 * width).abs() < 0.5, "{texts:?}");
+    assert!((beta.2 - alpha.2).abs() < 0.01);
+    assert!(alpha.1 > 0.0 && alpha.2 > 0.0, "{texts:?}");
+}
+
+/// Excel fits a SmartArt diagram to its frame: a cache drawn 300pt wide in
+/// a frame about half as wide prints at half size, its text too, centred in
+/// the frame (Windows Excel prints a cache drawn for a wider frame at 0.83
+/// of its size, 36pt text at 30pt). The cache printed at its own size,
+/// spilling out of the frame, and its text did not fit its shapes.
+#[test]
+fn worksheet_smartart_is_fitted_to_its_frame() {
+    let narrow = DRAWING.replace(
+        "<xdr:col>7</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>12</xdr:row>",
+        "<xdr:col>4</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>12</xdr:row>",
+    );
+    let cache = cached_drawing();
+    let data = splice_sheet_parts(
+        &one_cell_workbook(),
+        r#"<drawing r:id="rIdDr"/>"#,
+        &[("rIdDr", "drawing", "../drawings/drawing1.xml")],
+        &[
+            ("xl/drawings/drawing1.xml", narrow.as_bytes()),
+            (
+                "xl/drawings/_rels/drawing1.xml.rels",
+                DRAWING_RELS.as_bytes(),
+            ),
+            ("xl/diagrams/data1.xml", DATA.as_bytes()),
+            ("xl/diagrams/drawing1.xml", cache.as_bytes()),
+        ],
+    );
+    let (doc, _) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let page = first_sheet(&doc);
+    let outlines: Vec<_> = page
+        .shapes
+        .iter()
+        .filter(|shape| shape.shape.fill.is_some())
+        .collect();
+    let scale = outlines[0].width / 100.0;
+    assert!(scale < 0.75, "the diagram shrinks to its frame: {scale}");
+    let right = outlines
+        .iter()
+        .map(|outline| outline.x_offset_pt + outline.width)
+        .fold(0.0_f64, f64::max);
+    let left = outlines
+        .iter()
+        .map(|outline| outline.x_offset_pt)
+        .fold(f64::MAX, f64::min);
+    // Three columns from B: the fitted 300pt-wide cache spans the frame.
+    assert!(
+        (right - left - 300.0 * scale).abs() < 0.5,
+        "{left} to {right} at {scale}"
+    );
+    let size = page.text_boxes[0].paragraphs[0].runs[0]
+        .style
+        .font_size
+        .expect("the cache states its text size");
+    assert!(
+        (size - 18.0 * scale).abs() < 0.01,
+        "18pt text at {scale}: {size}"
+    );
 }
 
 #[test]

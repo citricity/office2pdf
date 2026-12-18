@@ -263,6 +263,7 @@ pub(super) fn vml_control_label_text_boxes(
             } else {
                 0.0
             }),
+            diagram: None,
         });
     }
     result
@@ -310,6 +311,7 @@ pub(super) fn vml_control_marks(
                 flip_v: false,
                 shape: Some(shape_part),
                 control_mark: Some(ControlMarkPlace { left_pt, size_pt }),
+                diagram: None,
             });
         }
     }

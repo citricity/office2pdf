@@ -1227,6 +1227,21 @@ fn empty_sheet_context(
     }
 }
 
+/// Scale every stated font size of `paragraphs` by `scale`, for text drawn
+/// at a diagram's fitted size.
+fn scale_paragraph_text(paragraphs: &mut [crate::ir::Paragraph], scale: f64) {
+    if (scale - 1.0).abs() < 1e-9 {
+        return;
+    }
+    for paragraph in paragraphs {
+        for run in &mut paragraph.runs {
+            if let Some(size) = run.style.font_size.as_mut() {
+                *size *= scale;
+            }
+        }
+    }
+}
+
 /// Keep a legacy form control's anchor offsets inside their cells, as Excel
 /// does: an `x:Anchor` offset past its row's height or its column's width
 /// stops at the cell's far edge (Windows Excel).
@@ -1280,6 +1295,14 @@ fn anchored_text_box(
     let mut y_offset_pt: f64 = placed.y_offset_pt;
     let mut width: f64 = placed.image.width.unwrap_or(100.0);
     let mut height: f64 = placed.image.height.unwrap_or(50.0);
+    // A piece of a SmartArt diagram, fitted to the diagram's frame with its
+    // text scaled alike.
+    let mut paragraphs = anchor.paragraphs;
+    if let Some(part) = anchor.diagram {
+        let ((x, y, w, h), scale) = part.place((x_offset_pt, y_offset_pt, width, height));
+        (x_offset_pt, y_offset_pt, width, height) = (x, y, w, h);
+        scale_paragraph_text(&mut paragraphs, scale);
+    }
     // A check box's or option button's label starts after its mark.
     if let Some(inset_pt) = anchor.control_label_inset_pt {
         x_offset_pt += inset_pt;
@@ -1321,7 +1344,7 @@ fn anchored_text_box(
         y_offset_pt,
         width,
         height,
-        paragraphs: anchor.paragraphs,
+        paragraphs,
         fill: if shape.is_some() { None } else { anchor.fill },
         border: if shape.is_some() { None } else { anchor.border },
         vertical_center: anchor.vertical_center,
@@ -1369,6 +1392,39 @@ fn anchored_line_shape(
             y_offset_pt: placed.y_offset_pt + (box_height - mark.size_pt) / 2.0,
             width: mark.size_pt,
             height: mark.size_pt,
+            shape,
+            clip_window: None,
+        };
+    }
+    // A piece of a SmartArt diagram, fitted to the diagram's frame.
+    if let (Some(mut shape), Some(part)) = (anchor.shape.clone(), anchor.diagram) {
+        let frame = (
+            placed.x_offset_pt,
+            placed.y_offset_pt,
+            placed.image.width.unwrap_or(1.0),
+            placed.image.height.unwrap_or(1.0),
+        );
+        let ((x, y, width, height), scale) = part.place(frame);
+        match &mut shape.kind {
+            ShapeKind::Line { x1, y1, x2, y2, .. } => {
+                for value in [x1, y1, x2, y2] {
+                    *value *= scale;
+                }
+            }
+            ShapeKind::Polyline { points, .. } => {
+                for (px, py) in points.iter_mut() {
+                    *px *= scale;
+                    *py *= scale;
+                }
+            }
+            _ => {}
+        }
+        return crate::ir::SheetShape {
+            anchor_row: placed.anchor_row,
+            x_offset_pt: x,
+            y_offset_pt: y,
+            width,
+            height,
             shape,
             clip_window: None,
         };

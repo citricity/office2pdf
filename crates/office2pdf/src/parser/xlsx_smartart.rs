@@ -10,8 +10,6 @@
 use super::*;
 use crate::ir::{Block, FixedElementKind, Shape, ShapeKind, TextBoxVerticalAlign};
 
-const EMU_PER_PT: f64 = 12_700.0;
-
 /// A SmartArt diagram's shapes and text, in raw drawing coordinates.
 #[derive(Default)]
 pub(super) struct SmartArtAnchors {
@@ -67,33 +65,29 @@ pub(super) fn drawing_smartart(
         else {
             continue;
         };
+        // The cache was drawn for the frame at the size its writer gave it,
+        // which the cache does not state: take the shapes' extent with the
+        // margin they leave at the top-left repeated at the bottom-right.
+        let (min_x, min_y, max_x, max_y) = elements.iter().fold(
+            (f64::MAX, f64::MAX, 0.0_f64, 0.0_f64),
+            |(min_x, min_y, max_x, max_y), e| {
+                (
+                    min_x.min(e.x),
+                    min_y.min(e.y),
+                    max_x.max(e.x + e.width),
+                    max_y.max(e.y + e.height),
+                )
+            },
+        );
+        let cache_size = (
+            max_x + min_x.clamp(0.0, max_x),
+            max_y + min_y.clamp(0.0, max_y),
+        );
         for element in elements {
-            place_element(element, &geometry, &mut result);
+            place_element(element, &geometry, cache_size, &mut result);
         }
     }
     result
-}
-
-/// The geometry of a diagram element: the frame's top-left corner moved by the
-/// element's offset within the frame, sized by its own extent.
-fn element_geometry(
-    frame: &ImageAnchorGeometry,
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-) -> ImageAnchorGeometry {
-    ImageAnchorGeometry {
-        from_row: frame.from_row,
-        from_col: frame.from_col,
-        from_col_off_emu: frame.from_col_off_emu + (x * EMU_PER_PT).round() as i64,
-        from_row_off_emu: frame.from_row_off_emu + (y * EMU_PER_PT).round() as i64,
-        to: None,
-        ext_emu: Some((
-            (w.max(0.0) * EMU_PER_PT).round() as i64,
-            (h.max(0.0) * EMU_PER_PT).round() as i64,
-        )),
-    }
 }
 
 /// Map one cached-drawing element onto the worksheet's drawing kinds: a
@@ -101,11 +95,20 @@ fn element_geometry(
 fn place_element(
     element: crate::ir::FixedElement,
     frame: &ImageAnchorGeometry,
+    (cache_width, cache_height): (f64, f64),
     out: &mut SmartArtAnchors,
 ) {
-    let geometry = || element_geometry(frame, element.x, element.y, element.width, element.height);
+    let geometry = || frame.clone();
+    let part = DiagramPart {
+        cache_width,
+        cache_height,
+        x: element.x,
+        y: element.y,
+        width: element.width,
+        height: element.height,
+    };
     match element.kind {
-        FixedElementKind::Shape(shape) => out.shapes.push(shape_anchor(geometry(), shape)),
+        FixedElementKind::Shape(shape) => out.shapes.push(shape_anchor(geometry(), shape, part)),
         FixedElementKind::TextBox(text_box) => {
             if text_box.fill.is_some() || text_box.stroke.is_some() {
                 let shape = Shape {
@@ -120,7 +123,7 @@ fn place_element(
                     shadow: None,
                     top_bevel: None,
                 };
-                out.shapes.push(shape_anchor(geometry(), shape));
+                out.shapes.push(shape_anchor(geometry(), shape, part));
             }
             let paragraphs: Vec<crate::ir::Paragraph> = text_box
                 .content
@@ -144,6 +147,7 @@ fn place_element(
                     shape_geometry: None,
                     frame: None,
                     control_label_inset_pt: None,
+                    diagram: Some(part),
                 });
             }
         }
@@ -151,7 +155,7 @@ fn place_element(
     }
 }
 
-fn shape_anchor(geometry: ImageAnchorGeometry, shape: Shape) -> RawLineAnchor {
+fn shape_anchor(geometry: ImageAnchorGeometry, shape: Shape, part: DiagramPart) -> RawLineAnchor {
     RawLineAnchor {
         geometry,
         stroke: shape.stroke.clone().unwrap_or(crate::ir::BorderSide {
@@ -165,6 +169,7 @@ fn shape_anchor(geometry: ImageAnchorGeometry, shape: Shape) -> RawLineAnchor {
         flip_v: false,
         shape: Some(shape),
         control_mark: None,
+        diagram: Some(part),
     }
 }
 
