@@ -18,6 +18,9 @@ pub(crate) struct RawCondFmtHint {
     /// models one formula per rule; an `expression` rule needs the text as
     /// written, entities and all, so it is read here (issue #852).
     pub(crate) formulas: Vec<String>,
+    /// The rule's `aboveAverage` attribute, whose default is true; umya
+    /// reports an absent one as false.
+    pub(crate) above_average: Option<bool>,
 }
 
 pub(crate) type RawCondFmtHints = HashMap<i32, RawCondFmtHint>;
@@ -161,6 +164,19 @@ pub(super) fn worksheets_map<T>(
     extracted
 }
 
+fn record_above_average(
+    reader: &Reader<&[u8]>,
+    element: &BytesStart<'_>,
+    priority: Option<i32>,
+    hints: &mut RawCondFmtHints,
+) {
+    if let (Some(priority), Some(value)) = (priority, attr_value(reader, element, b"aboveAverage"))
+    {
+        hints.entry(priority).or_default().above_average =
+            Some(matches!(value.as_str(), "1" | "true"));
+    }
+}
+
 pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
     let mut hints = HashMap::new();
     let mut current_priority = None;
@@ -175,6 +191,12 @@ pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
             Ok(Event::Start(element)) if element.local_name().as_ref() == b"cfRule" => {
                 current_priority = attr_value(&reader, &element, b"priority")
                     .and_then(|value| value.parse::<i32>().ok());
+                record_above_average(&reader, &element, current_priority, &mut hints);
+            }
+            Ok(Event::Empty(element)) if element.local_name().as_ref() == b"cfRule" => {
+                let priority = attr_value(&reader, &element, b"priority")
+                    .and_then(|value| value.parse::<i32>().ok());
+                record_above_average(&reader, &element, priority, &mut hints);
             }
             Ok(Event::Start(element)) if element.local_name().as_ref() == b"formula" => {
                 let name = element.name().to_owned();

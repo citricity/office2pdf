@@ -1006,6 +1006,177 @@ fn apply_expression_rule(
     }
 }
 
+/// Merge a matching rule's dxf into a cell's override.
+fn merge_override(entry: &mut CondFmtOverride, fmt: &CondFmtOverride) {
+    if fmt.background.is_some() {
+        entry.background = fmt.background;
+    }
+    if fmt.font_color.is_some() {
+        entry.font_color = fmt.font_color;
+    }
+    if fmt.bold.is_some() {
+        entry.bold = fmt.bold;
+    }
+    if fmt.number_format.is_some() {
+        entry.number_format = fmt.number_format.clone();
+    }
+}
+
+/// What a cell holds, as the range rules compare it.
+#[derive(Clone, PartialEq)]
+enum RangeValue {
+    Blank,
+    Number(f64),
+    /// Lower-cased: Excel's duplicate test ignores case.
+    Text(String),
+    Error,
+}
+
+fn range_value(cell: Option<&umya_spreadsheet::Cell>) -> RangeValue {
+    let Some(cell) = cell else {
+        return RangeValue::Blank;
+    };
+    if cell.get_data_type() == "e" {
+        return RangeValue::Error;
+    }
+    if cell.get_data_type() != "s"
+        && let Some(number) = cell_numeric_value(cell)
+    {
+        return RangeValue::Number(number);
+    }
+    let text = cell.get_value().to_string();
+    if text.trim().is_empty() {
+        RangeValue::Blank
+    } else {
+        RangeValue::Text(text.to_lowercase())
+    }
+}
+
+/// Rules that judge each cell against the whole range: top/bottom N (or N
+/// percent), above/below the average (optionally by N standard deviations),
+/// duplicate and unique values, blanks and errors. Measured on a Windows
+/// Excel export (2026-12-18): "top 10 %" of 21 values marks 2 (the count is
+/// floored), "bottom 15 %" 3; the standard deviation is the population one;
+/// a blank is an absent cell or white space only; duplicates compare numbers
+/// and text separately.
+fn apply_range_rule(
+    sheet: &umya_spreadsheet::Worksheet,
+    rule: &umya_spreadsheet::ConditionalFormattingRule,
+    ranges: &[CellRange],
+    theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
+    raw_hint: Option<&RawCondFmtHint>,
+    overrides: &mut HashMap<CellPos, CondFmtOverride>,
+) {
+    use umya_spreadsheet::ConditionalFormatValues;
+    let fmt = extract_cond_fmt_style(rule, theme);
+    if fmt.background.is_none()
+        && fmt.font_color.is_none()
+        && fmt.bold.is_none()
+        && fmt.number_format.is_none()
+    {
+        return;
+    }
+    // A whole-column reference covers a million rows; nothing past the
+    // sheet's used range prints.
+    let (max_col, max_row) = sheet.get_highest_column_and_row();
+    let mut cells: Vec<(CellPos, RangeValue)> = Vec::new();
+    for range in ranges {
+        for row in range.start_row..=range.end_row.min(max_row.max(range.start_row)) {
+            for col in range.start_col..=range.end_col.min(max_col.max(range.start_col)) {
+                cells.push(((col, row), range_value(sheet.get_cell((col, row)))));
+            }
+        }
+    }
+    let numbers: Vec<f64> = cells
+        .iter()
+        .filter_map(|(_, value)| match value {
+            RangeValue::Number(number) => Some(*number),
+            _ => None,
+        })
+        .collect();
+
+    let matches: Box<dyn Fn(&RangeValue) -> bool> = match rule.get_type() {
+        ConditionalFormatValues::Top10 => {
+            if numbers.is_empty() {
+                return;
+            }
+            let rank = (*rule.get_rank()).max(1) as usize;
+            let count = if *rule.get_percent() {
+                (numbers.len() * rank.min(100) / 100).max(1)
+            } else {
+                rank
+            }
+            .min(numbers.len());
+            let bottom = *rule.get_bottom();
+            let mut sorted = numbers.clone();
+            sorted.sort_by(f64::total_cmp);
+            if !bottom {
+                sorted.reverse();
+            }
+            let threshold = sorted[count - 1];
+            Box::new(move |value| match value {
+                RangeValue::Number(number) if bottom => *number <= threshold,
+                RangeValue::Number(number) => *number >= threshold,
+                _ => false,
+            })
+        }
+        ConditionalFormatValues::AboveAverage => {
+            if numbers.is_empty() {
+                return;
+            }
+            let mean = numbers.iter().sum::<f64>() / numbers.len() as f64;
+            let deviations = f64::from((*rule.get_std_dev()).max(0));
+            let spread = if deviations > 0.0 {
+                let variance =
+                    numbers.iter().map(|n| (n - mean).powi(2)).sum::<f64>() / numbers.len() as f64;
+                deviations * variance.sqrt()
+            } else {
+                0.0
+            };
+            // `aboveAverage` defaults to true; umya reports an absent
+            // attribute as false, so the raw attribute decides.
+            let above = raw_hint.and_then(|hint| hint.above_average).unwrap_or(true);
+            let equal = *rule.get_equal_average();
+            Box::new(move |value| match value {
+                RangeValue::Number(number) if above => {
+                    let threshold = mean + spread;
+                    *number > threshold || (equal && *number == threshold)
+                }
+                RangeValue::Number(number) => {
+                    let threshold = mean - spread;
+                    *number < threshold || (equal && *number == threshold)
+                }
+                _ => false,
+            })
+        }
+        ConditionalFormatValues::DuplicateValues | ConditionalFormatValues::UniqueValues => {
+            let duplicates = *rule.get_type() == ConditionalFormatValues::DuplicateValues;
+            let counted: Vec<RangeValue> = cells
+                .iter()
+                .map(|(_, value)| value.clone())
+                .filter(|value| matches!(value, RangeValue::Number(_) | RangeValue::Text(_)))
+                .collect();
+            Box::new(move |value| {
+                if !matches!(value, RangeValue::Number(_) | RangeValue::Text(_)) {
+                    return false;
+                }
+                let seen = counted.iter().filter(|other| *other == value).count();
+                (seen > 1) == duplicates
+            })
+        }
+        ConditionalFormatValues::ContainsBlanks => Box::new(|value| *value == RangeValue::Blank),
+        ConditionalFormatValues::NotContainsBlanks => Box::new(|value| *value != RangeValue::Blank),
+        ConditionalFormatValues::ContainsErrors => Box::new(|value| *value == RangeValue::Error),
+        ConditionalFormatValues::NotContainsErrors => Box::new(|value| *value != RangeValue::Error),
+        _ => return,
+    };
+    for (position, value) in &cells {
+        if matches(value) {
+            merge_override(overrides.entry(*position).or_default(), &fmt);
+        }
+    }
+}
+
 /// Build a map of conditional formatting overrides for all cells in the sheet.
 pub(crate) fn build_cond_fmt_overrides(
     sheet: &umya_spreadsheet::Worksheet,
@@ -1052,6 +1223,16 @@ pub(crate) fn build_cond_fmt_overrides(
                 }
                 ConditionalFormatValues::IconSet => {
                     apply_icon_set_rule(sheet, rule, &ranges, &mut overrides, raw_hint);
+                }
+                ConditionalFormatValues::Top10
+                | ConditionalFormatValues::AboveAverage
+                | ConditionalFormatValues::DuplicateValues
+                | ConditionalFormatValues::UniqueValues
+                | ConditionalFormatValues::ContainsBlanks
+                | ConditionalFormatValues::NotContainsBlanks
+                | ConditionalFormatValues::ContainsErrors
+                | ConditionalFormatValues::NotContainsErrors => {
+                    apply_range_rule(sheet, rule, &ranges, theme, raw_hint, &mut overrides);
                 }
                 ConditionalFormatValues::Expression => {
                     apply_expression_rule(

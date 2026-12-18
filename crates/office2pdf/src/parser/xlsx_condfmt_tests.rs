@@ -1218,3 +1218,96 @@ fn test_cond_fmt_number_format_replaces_the_cells() {
     assert_eq!(cell_text(&tp.table.rows[0].cells[0]), "-2.00E+03");
     assert_eq!(cell_text(&tp.table.rows[1].cells[0]), "2,000");
 }
+
+/// Rules that rank a cell within its range (top/bottom N or N %, above or
+/// below the average, duplicate and unique values) were never applied. A
+/// Windows Excel export of the same rules over 1..=21 marks the top 5
+/// (17..21), the top 10 % (20, 21: the count is floored), the values above
+/// the average 11 (12..21), those at least 1 population standard deviation
+/// above it, and the duplicates.
+#[test]
+fn test_cond_fmt_range_rules_mark_the_cells_excel_marks() {
+    use umya_spreadsheet::ConditionalFormatValues as Kind;
+    let rule = |kind: Kind,
+                priority: i32,
+                edit: &dyn Fn(&mut umya_spreadsheet::ConditionalFormattingRule)| {
+        let mut rule = umya_spreadsheet::ConditionalFormattingRule::default();
+        rule.set_type(kind);
+        rule.set_priority(priority);
+        let mut style = umya_spreadsheet::Style::default();
+        style.get_number_format_mut().set_format_code("0.00");
+        rule.set_style(style);
+        edit(&mut rule);
+        rule
+    };
+    let data = build_xlsx_with_cond_fmt(|sheet| {
+        for row in 1..=21u32 {
+            for col in 1..=3u32 {
+                sheet
+                    .get_cell_mut((col, row))
+                    .set_value_number(f64::from(row));
+            }
+        }
+        for (row, value) in [0.0, 8.0, 19.0, 5.0, 10.0, 17.0].into_iter().enumerate() {
+            sheet
+                .get_cell_mut((4, row as u32 + 1))
+                .set_value_number(value);
+        }
+        for (row, value) in [1.0, 2.0, 2.0, 3.0].into_iter().enumerate() {
+            sheet
+                .get_cell_mut((5, row as u32 + 1))
+                .set_value_number(value);
+        }
+        let rules = [
+            (
+                "A1:A21",
+                rule(Kind::Top10, 1, &|r| {
+                    r.set_rank(5);
+                }),
+            ),
+            (
+                "B1:B21",
+                rule(Kind::Top10, 2, &|r| {
+                    r.set_rank(10).set_percent(true);
+                }),
+            ),
+            ("C1:C21", rule(Kind::AboveAverage, 3, &|_| {})),
+            (
+                "D1:D6",
+                rule(Kind::AboveAverage, 4, &|r| {
+                    r.set_std_dev(1);
+                }),
+            ),
+            ("E1:E4", rule(Kind::DuplicateValues, 5, &|_| {})),
+        ];
+        let collection: Vec<umya_spreadsheet::ConditionalFormatting> = rules
+            .into_iter()
+            .map(|(sqref, rule)| {
+                let mut seq = umya_spreadsheet::SequenceOfReferences::default();
+                seq.set_sqref(sqref);
+                let mut cf = umya_spreadsheet::ConditionalFormatting::default();
+                cf.set_sequence_of_references(seq);
+                cf.add_conditional_collection(rule);
+                cf
+            })
+            .collect();
+        sheet.set_conditional_formatting_collection(collection);
+    });
+
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let tp = get_sheet_page(&doc, 0);
+    let marked = |col: usize| -> Vec<String> {
+        tp.table
+            .rows
+            .iter()
+            .filter_map(|row| row.cells.get(col).map(cell_text))
+            .filter(|text| text.contains('.'))
+            .collect()
+    };
+    assert_eq!(marked(0), ["17.00", "18.00", "19.00", "20.00", "21.00"]);
+    assert_eq!(marked(1), ["20.00", "21.00"]);
+    assert_eq!(marked(2).len(), 10, "12..=21 are above the average 11");
+    assert_eq!(marked(2)[0], "12.00");
+    assert_eq!(marked(3), ["19.00", "17.00"]);
+    assert_eq!(marked(4), ["2.00", "2.00"]);
+}
