@@ -182,6 +182,13 @@ pub(super) fn convert_with_options(
         .ok_or_else(|| ConvertError::UnsupportedFormat(ext.to_string()))?;
 
     let data = std::fs::read(path)?;
+    if options.source_path.is_none() {
+        let options = ConvertOptions {
+            source_path: Some(path.to_path_buf()),
+            ..options.clone()
+        };
+        return convert_bytes(&data, format, &options);
+    }
     convert_bytes(&data, format, options)
 }
 

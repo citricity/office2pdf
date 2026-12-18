@@ -322,6 +322,21 @@ pub struct ConvertOptions {
     /// prints these columns, so the layout differs from Excel's. Off by
     /// default.
     pub skip_empty_columns: bool,
+    /// The path of the file being converted. XLSX header and footer fields
+    /// print from it as Excel prints the workbook's own: `&F` the file name
+    /// (without its extension, as Windows Excel shows it) and `&Z` its folder.
+    /// [`crate::convert`] and [`crate::convert_with_options`] fill it in from
+    /// their path when it is `None`; with bytes alone both fields print
+    /// nothing.
+    #[cfg_attr(feature = "typescript", ts(type = "string | null"))]
+    pub source_path: Option<std::path::PathBuf>,
+    /// What the XLSX header and footer field `&D` (print date) prints. Excel
+    /// prints the date of printing in the system's short date format; `None`
+    /// prints nothing, which keeps the output the same from run to run.
+    pub xlsx_print_date: Option<String>,
+    /// What the XLSX header and footer field `&T` (print time) prints. Excel
+    /// prints the time of printing; `None` prints nothing.
+    pub xlsx_print_time: Option<String>,
 }
 
 /// The default of [`ConvertOptions::max_page_columns`]: page-columns one XLSX

@@ -45,6 +45,8 @@ mod xlsx_cells;
 pub(in crate::parser) mod xlsx_drawing;
 #[path = "xlsx_hf.rs"]
 mod xlsx_hf;
+#[path = "xlsx_hf_pictures.rs"]
+mod xlsx_hf_pictures;
 #[path = "xlsx_pagination.rs"]
 mod xlsx_pagination;
 #[path = "xlsx_style.rs"]
@@ -53,6 +55,7 @@ pub(crate) mod xlsx_style;
 use self::xlsx_cells::*;
 use self::xlsx_drawing::*;
 use self::xlsx_hf::*;
+use self::xlsx_hf_pictures::{HfStory, HfVariant};
 
 // Share cell addressing with conditional formatting and literal formats with charts.
 pub(crate) use self::xlsx_cells::{CellPos, CellRange, literal_number_format_text, parse_cell_ref};
@@ -213,6 +216,67 @@ fn sheet_header_margin_pt(
     }
 }
 
+/// What a workbook's header and footer fields print beyond the workbook's
+/// text: the file's name and folder (`&F`, `&Z`) from
+/// `ConvertOptions::source_path`, the caller's print date and time (`&D`,
+/// `&T`), and each sheet's section pictures (`&G`).
+#[derive(Default)]
+struct HfSources {
+    file_name: Option<String>,
+    folder_path: Option<String>,
+    print_date: Option<String>,
+    print_time: Option<String>,
+    pictures: std::collections::HashMap<String, xlsx_hf_pictures::SheetHfPictures>,
+}
+
+impl HfSources {
+    fn new(data: &[u8], options: &ConvertOptions) -> Self {
+        let source_path: Option<&std::path::Path> = options.source_path.as_deref();
+        Self {
+            file_name: source_path
+                .and_then(|path| path.file_stem())
+                .map(|stem| stem.to_string_lossy().into_owned()),
+            folder_path: source_path.and_then(source_folder_path),
+            print_date: options.xlsx_print_date.clone(),
+            print_time: options.xlsx_print_time.clone(),
+            pictures: xlsx_hf_pictures::extract_header_footer_pictures(data),
+        }
+    }
+
+    fn fields<'a>(
+        &'a self,
+        sheet_name: &'a str,
+        story: HfStory,
+        variant: HfVariant,
+    ) -> HfFields<'a> {
+        HfFields {
+            sheet_name,
+            file_name: self.file_name.as_deref(),
+            folder_path: self.folder_path.as_deref(),
+            print_date: self.print_date.as_deref(),
+            print_time: self.print_time.as_deref(),
+            pictures: xlsx_hf_pictures::story_pictures(
+                self.pictures.get(sheet_name),
+                story,
+                variant,
+            ),
+        }
+    }
+}
+
+/// The folder `&Z` prints for a source file: its absolute parent folder,
+/// ending in a separator as Excel prints it.
+fn source_folder_path(path: &std::path::Path) -> Option<String> {
+    let absolute: std::path::PathBuf =
+        std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let folder: &std::path::Path = absolute.parent()?;
+    let mut text: String = folder.to_string_lossy().into_owned();
+    if !text.ends_with(std::path::MAIN_SEPARATOR) {
+        text.push(std::path::MAIN_SEPARATOR);
+    }
+    Some(text)
+}
+
 /// Parse a sheet's odd header, recording the header margin it hangs from.
 ///
 /// The margin only places the header on a page Excel maps onto other paper
@@ -223,12 +287,13 @@ fn sheet_print_header(
     sheet_name: &str,
     declared_margins: Option<&margin_state::DeclaredPrintMargins>,
     normal_font: Option<&xlsx_cells::NormalFont>,
+    sources: &HfSources,
     warnings: &mut Vec<ConvertWarning>,
 ) -> Option<crate::ir::HeaderFooter> {
     sheet_header_story(
         sheet.get_header_footer().get_odd_header().get_value(),
         sheet,
-        sheet_name,
+        &sources.fields(sheet_name, HfStory::Header, HfVariant::Odd),
         declared_margins,
         normal_font,
         warnings,
@@ -241,12 +306,13 @@ fn sheet_print_footer(
     sheet_name: &str,
     declared_margins: Option<&margin_state::DeclaredPrintMargins>,
     normal_font: Option<&xlsx_cells::NormalFont>,
+    sources: &HfSources,
     warnings: &mut Vec<ConvertWarning>,
 ) -> Option<crate::ir::HeaderFooter> {
     sheet_footer_story(
         sheet.get_header_footer().get_odd_footer().get_value(),
         sheet,
-        sheet_name,
+        &sources.fields(sheet_name, HfStory::Footer, HfVariant::Odd),
         declared_margins,
         normal_font,
         warnings,
@@ -257,12 +323,12 @@ fn sheet_print_footer(
 fn sheet_header_story(
     format: &str,
     sheet: &umya_spreadsheet::Worksheet,
-    sheet_name: &str,
+    fields: &HfFields<'_>,
     declared_margins: Option<&margin_state::DeclaredPrintMargins>,
     normal_font: Option<&xlsx_cells::NormalFont>,
     warnings: &mut Vec<ConvertWarning>,
 ) -> Option<crate::ir::HeaderFooter> {
-    let mut header = parse_hf_format_string(format, sheet_name, normal_font, warnings)?;
+    let mut header = parse_hf_format_string_with_fields(format, fields, normal_font, warnings)?;
     header.distance_from_edge = Some(sheet_header_margin_pt(sheet, declared_margins));
     Some(header)
 }
@@ -271,12 +337,12 @@ fn sheet_header_story(
 fn sheet_footer_story(
     format: &str,
     sheet: &umya_spreadsheet::Worksheet,
-    sheet_name: &str,
+    fields: &HfFields<'_>,
     declared_margins: Option<&margin_state::DeclaredPrintMargins>,
     normal_font: Option<&xlsx_cells::NormalFont>,
     warnings: &mut Vec<ConvertWarning>,
 ) -> Option<crate::ir::HeaderFooter> {
-    let mut footer = parse_hf_format_string(format, sheet_name, normal_font, warnings)?;
+    let mut footer = parse_hf_format_string_with_fields(format, fields, normal_font, warnings)?;
     footer.distance_from_edge = Some(sheet_footer_margin_pt(sheet, declared_margins));
     Some(footer)
 }
@@ -291,37 +357,41 @@ fn sheet_header_footer_variants(
     sheet_name: &str,
     declared_margins: Option<&margin_state::DeclaredPrintMargins>,
     normal_font: Option<&xlsx_cells::NormalFont>,
+    sources: &HfSources,
     warnings: &mut Vec<ConvertWarning>,
 ) -> Option<Box<crate::ir::SheetHeaderFooterVariants>> {
     let header_footer = sheet.get_header_footer();
-    let mut marginals = |header: &str, footer: &str| crate::ir::SheetMarginals {
-        header: sheet_header_story(
-            header,
-            sheet,
-            sheet_name,
-            declared_margins,
-            normal_font,
-            warnings,
-        ),
-        footer: sheet_footer_story(
-            footer,
-            sheet,
-            sheet_name,
-            declared_margins,
-            normal_font,
-            warnings,
-        ),
-    };
+    let mut marginals =
+        |header: &str, footer: &str, variant: HfVariant| crate::ir::SheetMarginals {
+            header: sheet_header_story(
+                header,
+                sheet,
+                &sources.fields(sheet_name, HfStory::Header, variant),
+                declared_margins,
+                normal_font,
+                warnings,
+            ),
+            footer: sheet_footer_story(
+                footer,
+                sheet,
+                &sources.fields(sheet_name, HfStory::Footer, variant),
+                declared_margins,
+                normal_font,
+                warnings,
+            ),
+        };
     let first = header_footer.get_different_first().then(|| {
         marginals(
             header_footer.get_first_header().get_value(),
             header_footer.get_first_footer().get_value(),
+            HfVariant::First,
         )
     });
     let even = header_footer.get_different_odd_even().then(|| {
         marginals(
             header_footer.get_even_header().get_value(),
             header_footer.get_even_footer().get_value(),
+            HfVariant::Even,
         )
     });
     (first.is_some() || even.is_some())
@@ -1337,6 +1407,7 @@ impl XlsxParser {
 
         let mut chart_map = extract_charts_with_anchors(data);
         let mut image_map = extract_images_with_anchors(data, &mut warnings);
+        let hf_sources = HfSources::new(data, options);
         let mut text_box_map = extract_text_boxes_with_anchors(data);
         let mut line_shape_map = extract_line_shapes_with_anchors(data);
 
@@ -1486,6 +1557,7 @@ impl XlsxParser {
                             &sheet_name,
                             declared_print_margins.get(&sheet_name),
                             normal_font.as_ref(),
+                            &hf_sources,
                             &mut warnings,
                         );
                         let footer = sheet_print_footer(
@@ -1493,6 +1565,7 @@ impl XlsxParser {
                             &sheet_name,
                             declared_print_margins.get(&sheet_name),
                             normal_font.as_ref(),
+                            &hf_sources,
                             &mut warnings,
                         );
                         let header_footer_variants = sheet_header_footer_variants(
@@ -1500,6 +1573,7 @@ impl XlsxParser {
                             &sheet_name,
                             declared_print_margins.get(&sheet_name),
                             normal_font.as_ref(),
+                            &hf_sources,
                             &mut warnings,
                         );
                         chunks.push(Document {
@@ -1590,6 +1664,7 @@ impl XlsxParser {
                 &sheet_name,
                 declared_print_margins.get(&sheet_name),
                 normal_font.as_ref(),
+                &hf_sources,
                 &mut warnings,
             );
             let sheet_footer = sheet_print_footer(
@@ -1597,6 +1672,7 @@ impl XlsxParser {
                 &sheet_name,
                 declared_print_margins.get(&sheet_name),
                 normal_font.as_ref(),
+                &hf_sources,
                 &mut warnings,
             );
             let sheet_header_footer_variants = sheet_header_footer_variants(
@@ -1604,6 +1680,7 @@ impl XlsxParser {
                 &sheet_name,
                 declared_print_margins.get(&sheet_name),
                 normal_font.as_ref(),
+                &hf_sources,
                 &mut warnings,
             );
 
@@ -1873,6 +1950,7 @@ impl Parser for XlsxParser {
         // Extract charts with anchor positions per sheet
         let mut chart_map = extract_charts_with_anchors(data);
         let mut image_map = extract_images_with_anchors(data, &mut warnings);
+        let hf_sources = HfSources::new(data, options);
         let mut text_box_map = extract_text_boxes_with_anchors(data);
         let mut line_shape_map = extract_line_shapes_with_anchors(data);
 
@@ -2019,6 +2097,7 @@ impl Parser for XlsxParser {
                             &sheet_name,
                             declared_print_margins.get(&sheet_name),
                             normal_font.as_ref(),
+                            &hf_sources,
                             &mut warnings,
                         );
                         let footer = sheet_print_footer(
@@ -2026,6 +2105,7 @@ impl Parser for XlsxParser {
                             &sheet_name,
                             declared_print_margins.get(&sheet_name),
                             normal_font.as_ref(),
+                            &hf_sources,
                             &mut warnings,
                         );
                         let header_footer_variants = sheet_header_footer_variants(
@@ -2033,6 +2113,7 @@ impl Parser for XlsxParser {
                             &sheet_name,
                             declared_print_margins.get(&sheet_name),
                             normal_font.as_ref(),
+                            &hf_sources,
                             &mut warnings,
                         );
                         // Drawings past the printable width split into
@@ -2153,6 +2234,7 @@ impl Parser for XlsxParser {
                 &sheet_name,
                 declared_print_margins.get(&sheet_name),
                 normal_font.as_ref(),
+                &hf_sources,
                 &mut warnings,
             );
             let sheet_footer = sheet_print_footer(
@@ -2160,6 +2242,7 @@ impl Parser for XlsxParser {
                 &sheet_name,
                 declared_print_margins.get(&sheet_name),
                 normal_font.as_ref(),
+                &hf_sources,
                 &mut warnings,
             );
             let sheet_header_footer_variants = sheet_header_footer_variants(
@@ -2167,6 +2250,7 @@ impl Parser for XlsxParser {
                 &sheet_name,
                 declared_print_margins.get(&sheet_name),
                 normal_font.as_ref(),
+                &hf_sources,
                 &mut warnings,
             );
 

@@ -561,8 +561,8 @@ fn test_sheet_name_code_composes_with_text_and_other_fields() {
 /// Codes naming data the parser does not hold are reported rather than
 /// silently discarded by a catch-all (issue #690).
 ///
-/// `&F`/`&Z` need the source path, which never reaches `Parser::parse`; `&D`
-/// and `&T` are Excel's print date/time; `&G` is a picture.
+/// Without a source path, print date and time or a section picture, `&F`,
+/// `&Z`, `&D`, `&T` and `&G` have nothing to print.
 #[test]
 fn test_unresolvable_field_codes_warn_instead_of_vanishing() {
     for (code, description) in [
@@ -2648,4 +2648,142 @@ fn an_empty_selected_variant_prints_nothing_and_unselected_ones_are_ignored() {
     assert_eq!(words[0], ["FIRSTHDR"]);
     assert_eq!(words[1], ["ODDHDR", "ODDFTR"]);
     assert_eq!(words[2], ["ODDHDR", "ODDFTR"]);
+}
+
+// ----- Header/footer fields &F, &Z, &D, &T and &G -----
+
+/// Windows Excel printed `F=in Z=C:\…\office-export\ D=18/12/2026 T=13:13`
+/// for `&LF=&F &CZ=&Z &RD=&D T=&T` on a workbook named `in.xlsx`: the file
+/// name without its extension, the folder with a trailing separator, and the
+/// print date and time. They used to print nothing.
+#[test]
+fn file_name_folder_date_and_time_fields_print_from_the_options() {
+    let data = build_xlsx_with_header("&LF=&F &CZ=&Z &RD=&D T=&T");
+    let folder = std::env::temp_dir().join("o2p-hf-fields");
+    let options = ConvertOptions {
+        source_path: Some(folder.join("Report.v2.xlsx")),
+        xlsx_print_date: Some("18/12/2026".to_string()),
+        xlsx_print_time: Some("13:13".to_string()),
+        ..ConvertOptions::default()
+    };
+    let (doc, warnings) = XlsxParser.parse(&data, &options).unwrap();
+    let header = get_sheet_page(&doc, 0).header.as_ref().expect("header");
+    let mut expected_folder = folder.to_string_lossy().into_owned();
+    expected_folder.push(std::path::MAIN_SEPARATOR);
+    assert_eq!(
+        hf_section_texts(header),
+        [
+            "F=Report.v2 ".to_string(),
+            format!("Z={expected_folder} "),
+            "D=18/12/2026 T=13:13".to_string(),
+        ]
+    );
+    assert!(
+        !warnings
+            .iter()
+            .any(|warning| format!("{warning:?}").contains("header/footer field code")),
+        "resolved fields must not warn: {warnings:?}"
+    );
+}
+
+/// Splice a header/footer VML part holding one picture, shape `shape_id`,
+/// 36pt x 18pt, into a workbook's first sheet.
+fn splice_header_footer_picture(data: &[u8], shape_id: &str) -> Vec<u8> {
+    let vml: String = format!(
+        r##"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"><v:shape id="{shape_id}" o:spid="_x0000_s1025" type="#_x0000_t75" style='position:absolute;margin-left:0;margin-top:0;width:36pt;height:18pt;z-index:1'><v:imagedata o:relid="rId1" o:title="pic"/></v:shape></xml>"##
+    );
+    const VML_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/hfimage1.png"/></Relationships>"#;
+    const SHEET_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdHf1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing" Target="../drawings/vmlDrawingHF1.vml"/></Relationships>"#;
+    let png: Vec<u8> = {
+        let image = image::DynamicImage::new_rgba8(2, 1);
+        let mut encoded = Cursor::new(Vec::new());
+        image
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .expect("PNG encodes");
+        encoded.into_inner()
+    };
+    let mut archive = zip::ZipArchive::new(Cursor::new(data)).expect("readable zip");
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).expect("readable entry");
+        let name = entry.name().expect("entry name").into_owned();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut bytes).expect("readable entry body");
+        if name == "xl/worksheets/sheet1.xml" {
+            let xml = String::from_utf8(bytes).expect("sheet1.xml is utf-8");
+            bytes = xml
+                .replace(
+                    "</worksheet>",
+                    r#"<legacyDrawingHF r:id="rIdHf1"/></worksheet>"#,
+                )
+                .into_bytes();
+        }
+        assert_ne!(name, "xl/worksheets/_rels/sheet1.xml.rels");
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .expect("writable entry");
+        std::io::Write::write_all(&mut out, &bytes).expect("writable entry body");
+    }
+    for (path, body) in [
+        ("xl/worksheets/_rels/sheet1.xml.rels", SHEET_RELS.as_bytes()),
+        ("xl/drawings/vmlDrawingHF1.vml", vml.as_bytes()),
+        (
+            "xl/drawings/_rels/vmlDrawingHF1.vml.rels",
+            VML_RELS.as_bytes(),
+        ),
+        ("xl/media/hfimage1.png", png.as_slice()),
+    ] {
+        out.start_file(path, zip::write::SimpleFileOptions::default())
+            .expect("writable part");
+        std::io::Write::write_all(&mut out, body).expect("writable part body");
+    }
+    out.finish().expect("finished zip").into_inner()
+}
+
+/// `&G` prints the picture the sheet's header/footer VML holds for that
+/// section (shape `CH` for the header's centre section), at the VML size.
+#[test]
+fn a_picture_field_prints_the_section_picture() {
+    let data = splice_header_footer_picture(&build_xlsx_with_header("&LLeft&CLogo &G"), "CH");
+    let (doc, warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let header = get_sheet_page(&doc, 0).header.as_ref().expect("header");
+    let center = header
+        .paragraphs
+        .iter()
+        .find(|paragraph| paragraph.style.alignment == Some(Alignment::Center))
+        .expect("centre section");
+    let pictures: Vec<&ImageData> = center
+        .elements
+        .iter()
+        .filter_map(|element| match element {
+            HFInline::Image(image) => Some(image),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pictures.len(), 1, "{:?}", center.elements);
+    assert_eq!(pictures[0].width, Some(36.0));
+    assert_eq!(pictures[0].height, Some(18.0));
+    assert!(
+        !warnings
+            .iter()
+            .any(|warning| format!("{warning:?}").contains("&G")),
+        "{warnings:?}"
+    );
+}
+
+/// A picture belongs to one section and one story: the footer's `&G` finds
+/// nothing in a header picture, and warns.
+#[test]
+fn a_picture_field_ignores_another_sections_picture() {
+    let data = splice_header_footer_picture(&build_xlsx_with_footer("&C&G"), "CH");
+    let (doc, warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let page = get_sheet_page(&doc, 0);
+    assert!(page.footer.is_none(), "{:?}", page.footer);
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| format!("{warning:?}").contains("&G (picture)")),
+        "{warnings:?}"
+    );
 }

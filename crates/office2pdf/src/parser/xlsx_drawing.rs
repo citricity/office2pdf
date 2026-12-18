@@ -721,7 +721,7 @@ pub(super) fn extract_images_with_anchors(
     result
 }
 
-fn read_zip_entry_bytes<R: std::io::Read + std::io::Seek>(
+pub(super) fn read_zip_entry_bytes<R: std::io::Read + std::io::Seek>(
     archive: &mut zip::ZipArchive<R>,
     path: &str,
 ) -> Option<Vec<u8>> {
@@ -734,7 +734,10 @@ fn read_zip_entry_bytes<R: std::io::Read + std::io::Seek>(
 
 /// Map media bytes to a renderable (data, format) pair; metafiles are
 /// converted to SVG.
-fn decode_media(path: &str, bytes: Vec<u8>) -> Option<(Vec<u8>, crate::ir::ImageFormat)> {
+pub(super) fn decode_media(
+    path: &str,
+    bytes: Vec<u8>,
+) -> Option<(Vec<u8>, crate::ir::ImageFormat)> {
     use crate::ir::ImageFormat;
     let extension: String = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match extension.as_str() {

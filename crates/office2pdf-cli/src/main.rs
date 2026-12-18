@@ -109,6 +109,16 @@ struct Cli {
     #[arg(long)]
     include_hidden_columns: bool,
 
+    /// Text the XLSX header/footer field &D (print date) prints, such as
+    /// 18/12/2026; Excel prints the date of printing. Default: nothing
+    #[arg(long, value_name = "TEXT")]
+    xlsx_print_date: Option<String>,
+
+    /// Text the XLSX header/footer field &T (print time) prints, such as
+    /// 13:13; Excel prints the time of printing. Default: nothing
+    #[arg(long, value_name = "TEXT")]
+    xlsx_print_time: Option<String>,
+
     /// PPTX slide range by original one-based source position (e.g. "1-5" or "3").
     /// Hidden slides stay omitted unless --include-hidden-slides is set.
     #[arg(long)]
@@ -390,6 +400,10 @@ fn build_convert_options(
         max_page_columns: cli.max_page_columns,
         skip_empty_pages: cli.skip_empty_pages,
         skip_empty_columns: cli.skip_empty_columns,
+        // Each input's own path, filled in per file by `convert_with_options`.
+        source_path: None,
+        xlsx_print_date: cli.xlsx_print_date.clone(),
+        xlsx_print_time: cli.xlsx_print_time.clone(),
     }
 }
 
