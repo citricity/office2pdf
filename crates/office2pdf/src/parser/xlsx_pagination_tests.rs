@@ -206,6 +206,43 @@ fn test_wide_sheet_splits_into_column_groups() {
     assert_eq!(cell_text(&pages[2].table.rows[0].cells[0]), "E");
 }
 
+/// One column wider than the page prints alone on its page-column, clipped
+/// at the page edge; it does not widen every other page-column to its own
+/// width. Packing every group against the widest column crammed columns
+/// past the paper's edge, where they were never printed.
+#[test]
+fn test_a_column_wider_than_the_page_does_not_widen_the_other_page_columns() {
+    // Printable width 400pt: 150 + 150 fit, the 900pt column prints alone,
+    // then 150 + 150 again.
+    let page = make_page(
+        vec![150.0, 150.0, 150.0, 900.0, 150.0, 150.0],
+        vec![TableRow {
+            cant_split: false,
+            minimum_height: None,
+            cells: vec![
+                cell("A"),
+                cell("B"),
+                cell("C"),
+                cell("D"),
+                cell("E"),
+                cell("F"),
+            ],
+            height: None,
+        }],
+    );
+    let pages = split_sheet_page_by_width(page, None, SheetFit::default(), true, None).pages;
+    let firsts: Vec<String> = pages
+        .iter()
+        .map(|page| cell_text(&page.table.rows[0].cells[0]))
+        .collect();
+    assert_eq!(firsts, ["A", "C", "D", "E"]);
+    let widths: Vec<usize> = pages
+        .iter()
+        .map(|page| page.table.column_widths.len())
+        .collect();
+    assert_eq!(widths, [2, 1, 1, 2]);
+}
+
 #[test]
 fn test_merge_straddling_boundary_truncates_and_blanks_continuation() {
     // Columns 0-1 on page 1, columns 2-3 on page 2. The merged cell spans

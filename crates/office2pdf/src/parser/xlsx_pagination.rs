@@ -133,9 +133,12 @@ pub(super) fn split_sheet_page_by_width(
     let title_width: f64 = title_columns
         .map(|(start, end)| page.table.column_widths[start..end].iter().sum())
         .unwrap_or(0.0);
-    let widest_column: f64 = page.table.column_widths.iter().cloned().fold(0.0, f64::max);
-    let first_group_packing_width: f64 = printable_width.max(widest_column);
-    let overflow_packing_width: f64 = (printable_width - title_width).max(widest_column);
+    // A column wider than the page needs no room made for it: `column_groups`
+    // puts it on a page-column of its own, clipped at the page edge as Excel
+    // prints it. Packing every group against it instead filled each page with
+    // columns well past the paper's edge.
+    let first_group_packing_width: f64 = printable_width;
+    let overflow_packing_width: f64 = (printable_width - title_width).max(0.0);
 
     let mut groups: Vec<(usize, usize)> = column_groups(
         &page.table.column_widths,
