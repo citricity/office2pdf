@@ -7852,6 +7852,7 @@ fn test_centered_sheet_moves_its_drawings_with_the_grid() {
         border: None,
         vertical_center: false,
         clip_window: None,
+        shape: None,
     });
     let source = generate_typst(&make_doc(vec![Page::Sheet(sheet)]))
         .unwrap()
@@ -9031,4 +9032,57 @@ fn drawn_footer_lines_stack_words_boxes_gaps_and_empty_lines_up_from_the_anchor(
         };
         assert_probe_baselines(name, &got, &word, carries_before);
     }
+}
+
+#[test]
+fn test_shaped_sheet_text_box_draws_its_outline_and_turns_with_its_text() {
+    // Excel draws a rotated arrow shape as a turned arrow with its label
+    // turned with it, not as an upright filled box.
+    let Page::Sheet(mut sheet) = centered_sheet_page(false, vec![60.0; 5]) else {
+        unreachable!("centered_sheet_page builds a sheet page")
+    };
+    sheet.text_boxes.push(crate::ir::SheetTextBox {
+        anchor_row: 1,
+        x_offset_pt: 10.0,
+        y_offset_pt: 0.0,
+        width: 80.0,
+        height: 20.0,
+        paragraphs: vec![Paragraph {
+            style: ParagraphStyle::default(),
+            runs: vec![Run {
+                text: "label".to_string(),
+                style: TextStyle::default(),
+                href: None,
+                footnote: None,
+                inline_box: None,
+            }],
+        }],
+        fill: None,
+        border: None,
+        vertical_center: false,
+        clip_window: None,
+        shape: Some(crate::ir::Shape {
+            kind: crate::ir::ShapeKind::Ellipse,
+            fill: Some(crate::ir::Color::new(255, 0, 0)),
+            gradient_fill: None,
+            pattern_fill: None,
+            stroke: None,
+            rotation_deg: Some(30.0),
+            opacity: None,
+            stroke_opacity: None,
+            shadow: None,
+            top_bevel: None,
+        }),
+    });
+    let source = generate_typst(&make_doc(vec![Page::Sheet(sheet)]))
+        .unwrap()
+        .source;
+    let rotate = source
+        .find("#rotate(30deg, reflow: false)[")
+        .expect("turned together");
+    let ellipse = source[rotate..]
+        .find("ellipse(")
+        .expect("the outline is drawn");
+    let label = source[rotate..].find("label").expect("the text follows");
+    assert!(ellipse < label, "outline under the text: {source}");
 }

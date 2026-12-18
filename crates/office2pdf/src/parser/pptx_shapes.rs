@@ -373,7 +373,7 @@ pub(super) fn parse_src_rect(e: &quick_xml::events::BytesStart) -> Option<ImageC
 /// `flip_h`/`flip_v` from `<a:xfrm>` reverse the line endpoint direction,
 /// which matters for connectors drawn right-to-left or bottom-to-top.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn prst_to_shape_kind(
+pub(crate) fn prst_to_shape_kind(
     prst: &str,
     width: f64,
     height: f64,

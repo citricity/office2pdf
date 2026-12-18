@@ -736,3 +736,108 @@ fn a_shape_stating_no_fill_keeps_the_style_fill_out() {
     assert_eq!(boxes[0].fill, None);
     assert!(boxes[0].border.is_none());
 }
+
+/// One worksheet shape in a two-cell anchor: `xfrm` is the `a:xfrm`
+/// element's attributes, `preset` its `a:prstGeom` and `body` any `txBody`.
+fn shape_drawing(xfrm: &str, preset: &str, body: &str) -> String {
+    format!(
+        r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><xdr:twoCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>4</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="2" name="Shape 1"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm{xfrm}><a:off x="0" y="0"/><a:ext cx="1828800" cy="571500"/></a:xfrm>{preset}<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></xdr:spPr>{body}</xdr:sp><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>"#
+    )
+}
+
+#[test]
+fn a_shape_keeps_its_preset_outline_rotation_and_flips() {
+    // Excel draws a right arrow as an arrow and turns a rotated shape; both
+    // printed as an upright filled box.
+    let xml = shape_drawing(
+        r#" rot="2700000" flipH="1""#,
+        r#"<a:prstGeom prst="rightArrow"><a:avLst><a:gd name="adj1" fmla="val 40000"/></a:avLst></a:prstGeom>"#,
+        "",
+    );
+    let boxes = parse_drawing_text_boxes(&xml, &accent_theme(), &ThemeFontScheme::default());
+    assert_eq!(boxes.len(), 1);
+    assert_eq!(
+        boxes[0].shape_geometry,
+        Some(ShapeGeometry {
+            preset: "rightArrow".to_string(),
+            adjust: vec![40000.0],
+            rotation_deg: 45.0,
+            flip_h: true,
+            flip_v: false,
+        })
+    );
+    assert_eq!(boxes[0].fill, Some(Color::new(255, 0, 0)));
+}
+
+#[test]
+fn a_textless_filled_shape_still_prints() {
+    // A rectangle with no txBody prints its fill in Excel.
+    let xml = shape_drawing("", r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#, "");
+    let boxes = parse_drawing_text_boxes(&xml, &accent_theme(), &ThemeFontScheme::default());
+    assert_eq!(boxes.len(), 1);
+    assert!(boxes[0].paragraphs.is_empty());
+    assert_eq!(
+        boxes[0].shape_geometry, None,
+        "an upright rectangle stays a box"
+    );
+}
+
+#[test]
+fn each_shape_of_a_group_takes_its_own_part_of_the_anchor() {
+    // Two rectangles in a group: Excel prints each where the group's child
+    // space puts it; only the last one printed, over the whole anchor.
+    let child = |id: u32, x: i64, y: i64| {
+        format!(
+            r#"<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="{id}" name="R{id}"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="800000" cy="400000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="00AA00"/></a:solidFill></xdr:spPr></xdr:sp>"#
+        )
+    };
+    let xml = format!(
+        r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><xdr:oneCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="1000000" cy="500000"/><xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr id="1" name="G"/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr><a:xfrm><a:off x="5000" y="7000"/><a:ext cx="1000000" cy="500000"/><a:chOff x="100000" y="0"/><a:chExt cx="2000000" cy="1000000"/></a:xfrm></xdr:grpSpPr>{}{}</xdr:grpSp><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>"#,
+        child(2, 100000, 0),
+        child(3, 1300000, 600000),
+    );
+    let boxes = parse_drawing_text_boxes(&xml, &accent_theme(), &ThemeFontScheme::default());
+    assert_eq!(boxes.len(), 2);
+    assert_eq!(boxes[0].geometry.ext_emu, Some((1_000_000, 500_000)));
+    assert_eq!(boxes[0].frame, Some((0.0, 0.0, 0.4, 0.4)));
+    assert_eq!(boxes[1].frame, Some((0.6, 0.6, 0.4, 0.4)));
+}
+
+#[test]
+fn a_hidden_shape_or_group_member_does_not_print() {
+    // Excel prints neither a shape with `cNvPr hidden="1"` nor anything in
+    // a hidden group.
+    let shape = |id: u32, hidden: &str| {
+        format!(
+            r#"<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="{id}" name="R{id}"{hidden}/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="800000" cy="400000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="00AA00"/></a:solidFill></xdr:spPr></xdr:sp>"#
+        )
+    };
+    let group = |hidden: &str, body: String| {
+        format!(
+            r#"<xdr:oneCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="800000" cy="400000"/><xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr id="1" name="G"{hidden}/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="800000" cy="400000"/><a:chOff x="0" y="0"/><a:chExt cx="800000" cy="400000"/></a:xfrm></xdr:grpSpPr>{body}</xdr:grpSp><xdr:clientData/></xdr:oneCellAnchor>"#
+        )
+    };
+    let xml = format!(
+        r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">{}{}</xdr:wsDr>"#,
+        group(r#" hidden="1""#, shape(2, "")),
+        group(
+            "",
+            format!("{}{}", shape(3, r#" hidden="1""#), shape(4, ""))
+        ),
+    );
+    let boxes = parse_drawing_text_boxes(&xml, &accent_theme(), &ThemeFontScheme::default());
+    assert_eq!(
+        boxes.len(),
+        1,
+        "only the visible member of the visible group"
+    );
+}
+
+#[test]
+fn a_hidden_shape_standing_for_a_form_control_still_prints() {
+    // A form control's drawing shape is marked hidden and names its legacy
+    // VML shape in `a14:compatExt`; Excel prints the control and its text.
+    let xml = r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main"><xdr:twoCellAnchor editAs="oneCell"><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>3</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="1025" name="Button 1" hidden="1"><a:extLst><a:ext uri="{63B3BB69-23CF-44E3-9099-C40C66FF867C}"><a14:compatExt spid="_x0000_s1025"/></a:ext></a:extLst></xdr:cNvPr><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="800000" cy="400000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr><xdr:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Press</a:t></a:r></a:p></xdr:txBody></xdr:sp><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>"#;
+    let boxes = parse_drawing_text_boxes(xml, &accent_theme(), &ThemeFontScheme::default());
+    assert_eq!(boxes.len(), 1);
+}

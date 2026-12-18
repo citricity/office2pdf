@@ -260,6 +260,8 @@ pub(super) fn vml_control_label_text_boxes(
             fill: None,
             border: None,
             vertical_center: true,
+            shape_geometry: None,
+            frame: None,
         });
     }
     result

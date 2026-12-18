@@ -141,6 +141,8 @@ fn place_element(
                         text_box.vertical_align,
                         TextBoxVerticalAlign::Center
                     ),
+                    shape_geometry: None,
+                    frame: None,
                 });
             }
         }

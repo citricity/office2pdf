@@ -1106,6 +1106,92 @@ pub(super) struct RawTextBoxAnchor {
     pub(super) fill: Option<crate::ir::Color>,
     pub(super) border: Option<crate::ir::BorderSide>,
     pub(super) vertical_center: bool,
+    /// The preset outline, rotation and flips of a shape that is not a
+    /// plain upright rectangle; `None` draws the box (issue #2580).
+    pub(super) shape_geometry: Option<ShapeGeometry>,
+    /// The part of the anchor's box the shape takes, as fractions
+    /// `(x, y, width, height)`, for a shape inside a group; `None` for the
+    /// whole box.
+    pub(super) frame: Option<(f64, f64, f64, f64)>,
+}
+
+/// A worksheet shape's `a:prstGeom` and `a:xfrm` transform.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct ShapeGeometry {
+    pub(super) preset: String,
+    pub(super) adjust: Vec<f64>,
+    pub(super) rotation_deg: f64,
+    pub(super) flip_h: bool,
+    pub(super) flip_v: bool,
+}
+
+/// An `a:xfrm` frame in EMU: a group's own `off`/`ext` and the child
+/// coordinate space (`chOff`/`chExt`) its shapes are placed in.
+#[derive(Debug, Clone, Copy, Default)]
+struct GroupFrame {
+    hidden: bool,
+    off: (i64, i64),
+    ext: (i64, i64),
+    child_off: (i64, i64),
+    child_ext: (i64, i64),
+}
+
+/// `a:xfrm`'s rotation in degrees (clockwise) and its flips.
+fn xfrm_rotation_and_flips(e: &quick_xml::events::BytesStart) -> (f64, bool, bool) {
+    let rotation: f64 = xml_util::get_attr_str(e, b"rot")
+        .and_then(|value| value.parse::<f64>().ok())
+        .map_or(0.0, |rot| rot / 60_000.0);
+    let flag = |name: &[u8]| {
+        xml_util::get_attr_str(e, name).is_some_and(|value| value == "1" || value == "true")
+    };
+    (rotation, flag(b"flipH"), flag(b"flipV"))
+}
+
+/// The `(x, y)` or `(cx, cy)` pair of an `a:off`, `a:ext`, `a:chOff` or
+/// `a:chExt` element.
+fn emu_pair(e: &quick_xml::events::BytesStart, local: &[u8]) -> (i64, i64) {
+    let (first, second): (&[u8], &[u8]) = if matches!(local, b"ext" | b"chExt") {
+        (b"cx", b"cy")
+    } else {
+        (b"x", b"y")
+    };
+    let read = |name: &[u8]| {
+        xml_util::get_attr_str(e, name)
+            .and_then(|value| value.parse::<i64>().ok())
+            .unwrap_or(0)
+    };
+    (read(first), read(second))
+}
+
+/// Where a grouped shape sits in its anchor's box, as fractions of it: its
+/// frame mapped through each enclosing group's child space, innermost
+/// first, onto the outermost group's frame, which the anchor spans. `None`
+/// for a shape in no group, or a group frame too degenerate to map.
+fn group_relative_frame(groups: &[GroupFrame], shape: &GroupFrame) -> Option<(f64, f64, f64, f64)> {
+    let outermost: &GroupFrame = groups.first()?;
+    let (mut x, mut y) = (shape.off.0 as f64, shape.off.1 as f64);
+    let (mut cx, mut cy) = (shape.ext.0 as f64, shape.ext.1 as f64);
+    for group in groups.iter().rev() {
+        if group.child_ext.0 <= 0 || group.child_ext.1 <= 0 {
+            return None;
+        }
+        let sx: f64 = group.ext.0 as f64 / group.child_ext.0 as f64;
+        let sy: f64 = group.ext.1 as f64 / group.child_ext.1 as f64;
+        x = group.off.0 as f64 + (x - group.child_off.0 as f64) * sx;
+        y = group.off.1 as f64 + (y - group.child_off.1 as f64) * sy;
+        cx *= sx;
+        cy *= sy;
+    }
+    let (width, height) = (outermost.ext.0 as f64, outermost.ext.1 as f64);
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    Some((
+        (x - outermost.off.0 as f64) / width,
+        (y - outermost.off.1 as f64) / height,
+        cx / width,
+        cy / height,
+    ))
 }
 
 /// Extract anchored text boxes per sheet from worksheet drawings.
@@ -1321,6 +1407,29 @@ fn parse_drawing_text_boxes_with_theme_lines(
     let mut style_fill: Option<crate::ir::Color> = None;
     let mut style_line_color: Option<crate::ir::Color> = None;
     let mut vertical_center = false;
+    // The shape's own geometry: `a:prstGeom`, its adjust values, and
+    // `a:xfrm`'s rotation, flips and frame (issue #2580).
+    let mut preset: Option<String> = None;
+    let mut adjust: Vec<f64> = Vec::new();
+    let mut in_preset = false;
+    let mut rotation_deg: f64 = 0.0;
+    let mut flip_h = false;
+    let mut flip_v = false;
+    let mut in_sp_xfrm = false;
+    let mut sp_frame = GroupFrame::default();
+    // The `xdr:grpSp`s around the shape, outermost first, each mapping its
+    // children's coordinates onto its own frame.
+    let mut groups: Vec<GroupFrame> = Vec::new();
+    let mut in_group_xfrm = false;
+    let mut in_group_properties = false;
+    // `cNvPr hidden="1"` on the shape, or on any group around it: Excel
+    // does not print it.
+    let mut sp_hidden = false;
+    // `a14:compatExt`: the shape stands for a legacy form control, which
+    // Excel prints though the shape itself is marked hidden.
+    let mut sp_control = false;
+    let mut hidden_groups: usize = 0;
+    let mut in_group_names = false;
     loop {
         match reader.read_event() {
             Ok(quick_xml::events::Event::Start(ref e)) => {
@@ -1357,7 +1466,60 @@ fn parse_drawing_text_boxes_with_theme_lines(
                     b"colOff" if corner_target.is_some() => current_field = Some("colOff"),
                     b"row" if corner_target.is_some() => current_field = Some("row"),
                     b"rowOff" if corner_target.is_some() => current_field = Some("rowOff"),
-                    b"sp" if in_anchor => in_sp = true,
+                    b"sp" if in_anchor => {
+                        // A group holds several shapes in one anchor; each
+                        // starts with no paint, text or geometry of its own.
+                        in_sp = true;
+                        paragraphs.clear();
+                        fill = None;
+                        border_color = None;
+                        border_width = 0.75;
+                        border_cap = None;
+                        border_join = None;
+                        line_reference_index = None;
+                        states_shape_fill = false;
+                        line_states_no_fill = false;
+                        line_states_width = false;
+                        in_fill_reference = false;
+                        in_line_reference = false;
+                        style_fill = None;
+                        style_line_color = None;
+                        vertical_center = false;
+                        preset = None;
+                        adjust.clear();
+                        rotation_deg = 0.0;
+                        flip_h = false;
+                        flip_v = false;
+                        sp_frame = GroupFrame::default();
+                        sp_hidden = false;
+                        sp_control = false;
+                    }
+                    b"grpSp" if in_anchor && !in_sp => groups.push(GroupFrame::default()),
+                    b"grpSpPr" if in_anchor && !in_sp => in_group_properties = true,
+                    b"nvGrpSpPr" if in_anchor && !in_sp => in_group_names = true,
+                    b"cNvPr" if in_sp => {
+                        sp_hidden = xml_util::get_attr_str(e, b"hidden")
+                            .is_some_and(|value| value == "1" || value == "true");
+                    }
+                    b"cNvPr" if in_group_names => {
+                        if xml_util::get_attr_str(e, b"hidden")
+                            .is_some_and(|value| value == "1" || value == "true")
+                            && let Some(group) = groups.last_mut()
+                            && !group.hidden
+                        {
+                            group.hidden = true;
+                            hidden_groups += 1;
+                        }
+                    }
+                    b"xfrm" if in_group_properties => in_group_xfrm = true,
+                    b"xfrm" if in_sp && !in_tx_body => {
+                        in_sp_xfrm = true;
+                        (rotation_deg, flip_h, flip_v) = xfrm_rotation_and_flips(e);
+                    }
+                    b"prstGeom" if in_sp && !in_tx_body => {
+                        in_preset = true;
+                        preset = xml_util::get_attr_str(e, b"prst");
+                    }
                     b"txBody" if in_sp => in_tx_body = true,
                     b"solidFill" if in_sp && !in_tx_body && !in_line => {
                         in_sp_fill = true;
@@ -1442,6 +1604,48 @@ fn parse_drawing_text_boxes_with_theme_lines(
             Ok(quick_xml::events::Event::Empty(ref e)) => {
                 let local = e.local_name();
                 match local.as_ref() {
+                    b"prstGeom" if in_sp && !in_tx_body => {
+                        preset = xml_util::get_attr_str(e, b"prst");
+                    }
+                    b"cNvPr" if in_sp => {
+                        sp_hidden = xml_util::get_attr_str(e, b"hidden")
+                            .is_some_and(|value| value == "1" || value == "true");
+                    }
+                    b"cNvPr" if in_group_names => {
+                        if xml_util::get_attr_str(e, b"hidden")
+                            .is_some_and(|value| value == "1" || value == "true")
+                            && let Some(group) = groups.last_mut()
+                            && !group.hidden
+                        {
+                            group.hidden = true;
+                            hidden_groups += 1;
+                        }
+                    }
+                    b"compatExt" if in_sp => sp_control = true,
+                    b"gd" if in_preset => {
+                        if let Some(value) = xml_util::get_attr_str(e, b"fmla")
+                            .and_then(|formula| formula.strip_prefix("val ")?.trim().parse().ok())
+                        {
+                            adjust.push(value);
+                        }
+                    }
+                    b"xfrm" if in_sp && !in_tx_body => {
+                        (rotation_deg, flip_h, flip_v) = xfrm_rotation_and_flips(e);
+                    }
+                    b"off" | b"ext" | b"chOff" | b"chExt" if in_sp_xfrm || in_group_xfrm => {
+                        let pair = emu_pair(e, local.as_ref());
+                        let frame: &mut GroupFrame = if in_sp_xfrm {
+                            &mut sp_frame
+                        } else {
+                            groups.last_mut().expect("a group frame on grpSp")
+                        };
+                        match local.as_ref() {
+                            b"off" => frame.off = pair,
+                            b"ext" => frame.ext = pair,
+                            b"chOff" => frame.child_off = pair,
+                            _ => frame.child_ext = pair,
+                        }
+                    }
                     b"noFill" if in_sp && !in_tx_body && in_line => line_states_no_fill = true,
                     b"noFill" if in_sp && !in_tx_body && !in_fill_reference => {
                         states_shape_fill = true;
@@ -1519,7 +1723,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                     b"pos" if in_anchor && !in_sp => {
                         (from.col_off, from.row_off) = absolute_anchor_pos(e);
                     }
-                    b"ext" if in_anchor && !in_sp && to.is_none() => {
+                    b"ext" if in_anchor && !in_sp && !in_group_xfrm && to.is_none() => {
                         let mut cx: i64 = 0;
                         let mut cy: i64 = 0;
                         for attr in e.attributes().flatten() {
@@ -1579,27 +1783,36 @@ fn parse_drawing_text_boxes_with_theme_lines(
             Ok(quick_xml::events::Event::End(ref e)) => {
                 let local = e.local_name();
                 match local.as_ref() {
-                    b"twoCellAnchor" | b"oneCellAnchor" | b"absoluteAnchor" => {
-                        if in_sp && !paragraphs.is_empty() {
-                            // A shape that states no fill or line of its own
-                            // takes them from its `xdr:style` references, as
-                            // Excel draws a shape inserted with the default
-                            // style: `a:fillRef`'s colour, and `a:lnRef`'s at
-                            // the theme line's width.
-                            if !states_shape_fill {
-                                fill = fill.or(style_fill);
+                    b"sp" if in_sp => {
+                        let geometric: bool = preset
+                            .as_deref()
+                            .is_some_and(|preset| preset != "rect" && !is_line_preset(preset))
+                            || rotation_deg != 0.0;
+                        // A shape that states no fill or line of its own
+                        // takes them from its `xdr:style` references, as
+                        // Excel draws a shape inserted with the default
+                        // style: `a:fillRef`'s colour, and `a:lnRef`'s at
+                        // the theme line's width.
+                        if !states_shape_fill {
+                            fill = fill.or(style_fill);
+                        }
+                        if border_color.is_none() && !line_states_no_fill {
+                            border_color = style_line_color;
+                            if !line_states_width
+                                && let Some(style) = line_reference_index
+                                    .and_then(|index| index.checked_sub(1))
+                                    .and_then(|index| theme_line_styles.get(index))
+                                && style.width_emu > 0
+                            {
+                                border_width = style.width_emu as f64 / 12_700.0;
                             }
-                            if border_color.is_none() && !line_states_no_fill {
-                                border_color = style_line_color;
-                                if !line_states_width
-                                    && let Some(style) = line_reference_index
-                                        .and_then(|index| index.checked_sub(1))
-                                        .and_then(|index| theme_line_styles.get(index))
-                                    && style.width_emu > 0
-                                {
-                                    border_width = style.width_emu as f64 / 12_700.0;
-                                }
-                            }
+                        }
+                        // A shape with no text still prints its paint; a
+                        // straight line is the line parser's.
+                        let paints: bool = !preset.as_deref().is_some_and(is_line_preset)
+                            && (fill.is_some() || border_color.is_some());
+                        let hidden: bool = (sp_hidden && !sp_control) || hidden_groups > 0;
+                        if !hidden && (!paragraphs.is_empty() || paints) {
                             result.push(RawTextBoxAnchor {
                                 geometry: ImageAnchorGeometry {
                                     from_row: from.row,
@@ -1633,10 +1846,34 @@ fn parse_drawing_text_boxes_with_theme_lines(
                                         .unwrap_or(LineCap::Flat),
                                 }),
                                 vertical_center,
+                                shape_geometry: geometric.then(|| ShapeGeometry {
+                                    preset: preset.clone().unwrap_or_else(|| "rect".to_string()),
+                                    adjust: adjust.clone(),
+                                    rotation_deg,
+                                    flip_h,
+                                    flip_v,
+                                }),
+                                frame: group_relative_frame(&groups, &sp_frame),
                             });
                         }
+                        in_sp = false;
+                    }
+                    b"prstGeom" => in_preset = false,
+                    b"xfrm" => {
+                        in_sp_xfrm = false;
+                        in_group_xfrm = false;
+                    }
+                    b"grpSp" => {
+                        if groups.pop().is_some_and(|group| group.hidden) {
+                            hidden_groups -= 1;
+                        }
+                    }
+                    b"grpSpPr" => in_group_properties = false,
+                    b"nvGrpSpPr" => in_group_names = false,
+                    b"twoCellAnchor" | b"oneCellAnchor" | b"absoluteAnchor" => {
                         in_anchor = false;
                         in_sp = false;
+                        groups.clear();
                         corner_target = None;
                     }
                     b"from" | b"to" => corner_target = None,

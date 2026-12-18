@@ -467,6 +467,10 @@ pub struct SheetTextBox {
     /// The page-column window the box is clipped to, as for
     /// [`SheetImage::clip_window`]. `None` draws it unclipped.
     pub clip_window: Option<SheetClipWindow>,
+    /// The outline drawn behind the text in place of `fill` and `border`,
+    /// for a shape that is not an upright rectangle. Its `rotation_deg`
+    /// turns the outline and the text together about the box's centre.
+    pub shape: Option<super::elements::Shape>,
 }
 
 /// A worksheet drawing image anchored to a sheet row.

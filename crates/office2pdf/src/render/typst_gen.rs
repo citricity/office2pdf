@@ -2641,8 +2641,36 @@ fn write_placed_sheet_anchor(
         SheetAnchor::TextBox(text_box) => {
             let _ = write!(
                 out,
-                "#place(top + left, dx: {}pt)[#box(width: {}pt, height: {}pt",
+                "#place(top + left, dx: {}pt)[",
                 format_f64(left_pt + text_box.x_offset_pt),
+            );
+            // A shaped box draws its outline behind the text, and turns
+            // both together about the box's centre (issue #2580).
+            let rotation: Option<f64> = text_box
+                .shape
+                .as_ref()
+                .and_then(|shape| shape.rotation_deg)
+                .filter(|degrees| *degrees != 0.0);
+            if let Some(degrees) = rotation {
+                let _ = write!(out, "#rotate({}deg, reflow: false)[", format_f64(degrees));
+            }
+            if let Some(shape) = &text_box.shape {
+                let upright = crate::ir::Shape {
+                    rotation_deg: None,
+                    ..shape.clone()
+                };
+                let _ = write!(
+                    out,
+                    "#box(width: {}pt, height: {}pt)[#place(top + left)[",
+                    format_f64(text_box.width),
+                    format_f64(text_box.height),
+                );
+                generate_shape(out, &upright, text_box.width, text_box.height, ctx);
+                out.push_str("]#place(top + left)[");
+            }
+            let _ = write!(
+                out,
+                "#box(width: {}pt, height: {}pt",
                 format_f64(text_box.width),
                 format_f64(text_box.height),
             );
@@ -2667,7 +2695,14 @@ fn write_placed_sheet_anchor(
             if text_box.vertical_center {
                 out.push(']');
             }
-            out.push_str("]]");
+            out.push(']');
+            if text_box.shape.is_some() {
+                out.push_str("]]");
+            }
+            if rotation.is_some() {
+                out.push(']');
+            }
+            out.push(']');
         }
         SheetAnchor::Shape(sheet_shape) => {
             // The shape's own geometry is relative to its anchor corner, so

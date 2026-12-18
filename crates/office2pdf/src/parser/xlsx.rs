@@ -1111,17 +1111,52 @@ fn anchored_text_box(
         sheet,
         ctx,
     );
+    let mut x_offset_pt: f64 = placed.x_offset_pt;
+    let mut y_offset_pt: f64 = placed.y_offset_pt;
+    let mut width: f64 = placed.image.width.unwrap_or(100.0);
+    let mut height: f64 = placed.image.height.unwrap_or(50.0);
+    // A shape inside a group takes its own part of the group's anchor.
+    if let Some((x, y, w, h)) = anchor.frame {
+        x_offset_pt += x * width;
+        y_offset_pt += y * height;
+        width *= w;
+        height *= h;
+    }
+    // Excel draws the shape's preset outline, turned and mirrored as its
+    // `a:xfrm` says, and turns its text with it (issue #2580).
+    let shape: Option<crate::ir::Shape> = anchor.shape_geometry.map(|geometry| crate::ir::Shape {
+        kind: crate::parser::pptx::shapes::prst_to_shape_kind(
+            &geometry.preset,
+            width,
+            height,
+            geometry.flip_h,
+            geometry.flip_v,
+            crate::ir::ArrowHead::None,
+            crate::ir::ArrowHead::None,
+            &geometry.adjust,
+        ),
+        fill: anchor.fill,
+        gradient_fill: None,
+        pattern_fill: None,
+        stroke: anchor.border.clone(),
+        rotation_deg: (geometry.rotation_deg != 0.0).then_some(geometry.rotation_deg),
+        opacity: None,
+        stroke_opacity: None,
+        shadow: None,
+        top_bevel: None,
+    });
     crate::ir::SheetTextBox {
         anchor_row: placed.anchor_row,
-        x_offset_pt: placed.x_offset_pt,
-        y_offset_pt: placed.y_offset_pt,
-        width: placed.image.width.unwrap_or(100.0),
-        height: placed.image.height.unwrap_or(50.0),
+        x_offset_pt,
+        y_offset_pt,
+        width,
+        height,
         paragraphs: anchor.paragraphs,
-        fill: anchor.fill,
-        border: anchor.border,
+        fill: if shape.is_some() { None } else { anchor.fill },
+        border: if shape.is_some() { None } else { anchor.border },
         vertical_center: anchor.vertical_center,
         clip_window: None,
+        shape,
     }
 }
 
