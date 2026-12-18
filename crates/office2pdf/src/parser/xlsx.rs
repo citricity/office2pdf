@@ -1001,6 +1001,7 @@ fn anchored_line_shape(
             width: placed.image.width.unwrap_or(1.0),
             height: placed.image.height.unwrap_or(1.0),
             shape,
+            clip_window: None,
         };
     }
     // `anchored_image` floors each extent at 1pt so a picture always has a
