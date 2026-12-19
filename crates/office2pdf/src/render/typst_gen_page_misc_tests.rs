@@ -9278,3 +9278,47 @@ fn a_sheet_sets_cjk_and_latin_text_without_a_gap() {
         output.source
     );
 }
+
+/// Excel centres an A4 sheet its A4/Letter mapping shrinks onto Letter
+/// between the shrunk left margin and Letter's right edge less the sheet's
+/// right margin, right of the page's middle. Windows Excel's exports of a
+/// centred three-column probe (0.7in sides) put its grid's left edge at
+/// 241.85pt at 92% and of the same probe with 0.25in sides at 243.17pt.
+#[test]
+fn a_mapped_centred_sheet_centres_against_letters_right_margin() {
+    for (side_pt, excel_left_pt) in [(50.4, 241.85), (18.0, 243.17)] {
+        let mut sheet = sheet_page_with_chart_print_scale(1.0);
+        sheet.size = PageSize {
+            width: 595.32,
+            height: 841.92,
+        };
+        sheet.margins = Margins {
+            top: 54.0,
+            bottom: 54.0,
+            left: side_pt,
+            right: side_pt,
+        };
+        sheet.table.column_widths = vec![170.0 / 3.0; 3];
+        sheet.table.centers_between_print_margins = true;
+        sheet.paper_map = Some(PaperMap {
+            paper: PageSize {
+                width: 612.0,
+                height: 792.0,
+            },
+            scale: 0.92,
+        });
+        let options = ConvertOptions {
+            map_paper_size: true,
+            ..ConvertOptions::default()
+        };
+        let size = sheet.size;
+        let inset = horizontal_centering_inset_pt(&sheet, &size, &options)
+            .expect("a narrow centred grid is inset");
+        let dx: f64 = (612.0 - 0.92 * 595.32) / 2.0;
+        let left_pt: f64 = dx + 0.92 * (side_pt + inset);
+        assert!(
+            (left_pt - excel_left_pt).abs() < 0.3,
+            "{side_pt}pt sides: grid at {left_pt}pt, Excel {excel_left_pt}pt"
+        );
+    }
+}

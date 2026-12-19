@@ -1918,7 +1918,7 @@ fn generate_table_page(
     // that flow and carries it in its own offsets instead.
     // The page margins themselves stay put: the header and footer keep their
     // own alignment, which the centering does not touch.
-    let centering_inset_pt: Option<f64> = horizontal_centering_inset_pt(page, &size);
+    let centering_inset_pt: Option<f64> = horizontal_centering_inset_pt(page, &size, options);
 
     // Excel paints a fitted sheet against a paper box constructed in declared
     // sheet space and then scaled. The offset applies to its grid and cell
@@ -2122,18 +2122,60 @@ const HORIZONTAL_CENTERING_BIAS_PT: f64 = 1.0;
 
 /// Points to inset the printed sheet from its left margin, or `None` when the
 /// sheet is not centred or its grid already fills the printable width.
-fn horizontal_centering_inset_pt(page: &SheetPage, size: &PageSize) -> Option<f64> {
+fn horizontal_centering_inset_pt(
+    page: &SheetPage,
+    size: &PageSize,
+    options: &ConvertOptions,
+) -> Option<f64> {
     if !page.table.centers_between_print_margins {
         return None;
     }
-    let printable_width_pt: f64 = size.width - page.margins.left - page.margins.right;
     let grid_width_pt: f64 = page.table.column_widths.iter().sum();
+    if let Some(right_pt) = mapped_centring_right_pt(page, size, options) {
+        // Centred exactly: the whole-point floor below is Excel for Mac's.
+        let inset_pt: f64 = (right_pt - page.margins.left - grid_width_pt) / 2.0;
+        return (inset_pt > 0.0).then_some(inset_pt);
+    }
+    let printable_width_pt: f64 = size.width - page.margins.left - page.margins.right;
     let centre_pt: f64 = page.margins.left + (printable_width_pt - grid_width_pt) / 2.0;
     // The epsilon keeps float noise on an exact whole-point centre from
     // flooring it a whole point left.
     let grid_left_pt: f64 = (centre_pt + 1e-9).floor() - HORIZONTAL_CENTERING_BIAS_PT;
     let inset_pt: f64 = grid_left_pt - page.margins.left;
     (inset_pt > 0.0).then_some(inset_pt)
+}
+
+/// The right edge, in the page's own points, that Excel centres a portrait
+/// A4 sheet against once its A4/Letter mapping shrinks it onto Letter
+/// (`SheetPage::paper_map`); `None` for a page that is not mapped.
+///
+/// Excel centres the shrunk grid between the shrunk page's left margin and
+/// the Letter paper's right edge less the sheet's own, unshrunk, right
+/// margin, so a centred sheet lands right of the page's middle. Native
+/// Windows exports of centred probe sheets on Letter fit this within 0.5pt:
+/// left and right margins of 0, 0.25, 0.7, 1 and 1.5in, top and bottom
+/// margins giving mapped scales of 85 to 92%, and one to eight columns; the
+/// uncentred controls print where the mapping alone puts them. The grid is
+/// centred exactly there, without the whole-point floor of an unmapped page.
+fn mapped_centring_right_pt(
+    page: &SheetPage,
+    size: &PageSize,
+    options: &ConvertOptions,
+) -> Option<f64> {
+    if !options.map_paper_size {
+        return None;
+    }
+    let map = page.paper_map.as_ref()?;
+    if map.paper.width > map.paper.height || map.scale <= 0.0 {
+        return None;
+    }
+    let mapping = super::excel_paper_map::mapping(
+        (size.width, size.height),
+        (map.paper.width, map.paper.height),
+        &page.margins,
+        map.scale,
+    );
+    Some((map.paper.width - page.margins.right - mapping.dx) / mapping.scale)
 }
 
 /// A drawing overlaid on a sheet at its anchor's absolute coordinates.
