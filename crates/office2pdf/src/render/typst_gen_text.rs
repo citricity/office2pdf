@@ -7600,22 +7600,40 @@ pub(super) fn sheet_advance_grid_scale() -> Option<f64> {
 fn sheet_advance_grid_tracking_pt(style: &TextStyle, text: &str) -> Option<f64> {
     let scale: f64 = sheet_advance_grid_scale()?;
     let size_pt: f64 = style.font_size.filter(|size| *size > 0.0)?;
-    let sheet_size_pt: f64 = size_pt / scale;
     let advances_em: Vec<f64> = sheet_advance_grid_glyph_advances_em(style, text)?;
-    let gap_advances_em: &[f64] = advances_em.split_last()?.1;
-    if gap_advances_em.is_empty() {
+    // A stand-in painting the named face reserves the named face's width.
+    let reserved_advances_em: Vec<f64> = stand_in_reserved_advances_em(style, text, &advances_em);
+    reservation_tracking_pt(
+        &advances_em,
+        &reserved_advances_em,
+        size_pt,
+        scale,
+        sheet_advance_grid_step_pt(),
+    )
+}
+
+/// The uniform spacing that makes a run painted on `painted_em` span the
+/// gaps of `reserved_em` rounded to `step_pt` in sheet space; see
+/// [`sheet_advance_grid_tracking_pt`].
+fn reservation_tracking_pt(
+    painted_em: &[f64],
+    reserved_em: &[f64],
+    size_pt: f64,
+    scale: f64,
+    step_pt: f64,
+) -> Option<f64> {
+    let gap_advances_em: &[f64] = painted_em.split_last()?.1;
+    if gap_advances_em.is_empty() || reserved_em.len() != painted_em.len() {
         return None;
     }
-
+    let sheet_size_pt: f64 = size_pt / scale;
     let natural_pt: f64 = gap_advances_em
         .iter()
         .map(|advance| advance * size_pt)
         .sum();
-    let quantized_pt: f64 = gap_advances_em
+    let quantized_pt: f64 = reserved_em[..gap_advances_em.len()]
         .iter()
-        .map(|advance| {
-            round_half_up_to_grid(advance * sheet_size_pt, sheet_advance_grid_step_pt()) * scale
-        })
+        .map(|advance| round_half_up_to_grid(advance * sheet_size_pt, step_pt) * scale)
         .sum();
     let gaps: f64 = gap_advances_em.len() as f64;
     let tracking_pt: f64 = (quantized_pt - natural_pt) / gaps;
@@ -7824,6 +7842,30 @@ pub(super) fn centered_sheet_line_start_shift_pt(
     (shift_pt.abs() > 1e-9).then_some(shift_pt)
 }
 
+/// The advances a sheet run reserves: those of the face it names where the
+/// converter holds that face's reference advances and paints the run with a
+/// stand-in, else the painted face's own `painted_em`.
+///
+/// Windows Excel lays a cell out on the named face's advances. A stand-in
+/// with wider glyphs (Calibri or Carlito for Aptos Narrow, Noto Sans for
+/// Aptos) otherwise wrapped and spilled the run at its own width: across the
+/// theme-less corpus workbooks, words that fit Excel's cells broke or ran
+/// into the next cell (issue #2640). Spreading the difference over the run's
+/// gaps keeps the stand-in's glyph shapes and puts each origin where the
+/// named face's would be. Where the named face itself paints, its measured
+/// advances already equal the reference ones and nothing changes.
+fn stand_in_reserved_advances_em(style: &TextStyle, text: &str, painted_em: &[f64]) -> Vec<f64> {
+    let bold: bool = matches!(style.bold, Some(true));
+    style
+        .font_family
+        .as_deref()
+        .and_then(|family| {
+            crate::render::sheet_stand_in_advances::reference_advances_em(family, bold, text)
+        })
+        .filter(|reference_em| reference_em.len() == painted_em.len())
+        .unwrap_or_else(|| painted_em.to_vec())
+}
+
 fn sheet_advance_grid_glyph_advances_em(style: &TextStyle, text: &str) -> Option<Vec<f64>> {
     let bold: bool = matches!(style.bold, Some(true));
     let family: &str = style.font_family.as_deref()?;
@@ -7831,7 +7873,17 @@ fn sheet_advance_grid_glyph_advances_em(style: &TextStyle, text: &str) -> Option
     // that carries a separate East Asian family is measured on the face its
     // glyphs will actually come from — the Latin one has no glyph for them and
     // reports nothing.
-    crate::render::pdf::glyph_advances_em(family, bold, text).or_else(|| {
+    // Measure the face that paints the run, which is not the named one where
+    // the font policy keeps an incidental host copy out of the paint chain
+    // (Aptos, issue #1463): measured on the named face, an Aptos Narrow run
+    // painted in Calibri was reserved at Aptos Narrow's width and overran it
+    // (issue #2640).
+    let painted: String = crate::render::font_subst::painted_family_for_text(
+        family,
+        style.east_asian_font_family.as_deref(),
+        text,
+    );
+    crate::render::pdf::glyph_advances_em(&painted, bold, text).or_else(|| {
         let east_asian: &str = style.east_asian_font_family.as_deref()?;
         (!east_asian.eq_ignore_ascii_case(family))
             .then(|| crate::render::pdf::glyph_advances_em(east_asian, bold, text))
@@ -8205,3 +8257,7 @@ fn escape_typst_string(text: &str) -> String {
 fn first_run_family(runs: &[Run]) -> Option<&str> {
     runs.iter().find_map(|run| run.style.font_family.as_deref())
 }
+
+#[cfg(test)]
+#[path = "typst_gen_text_stand_in_tests.rs"]
+mod stand_in_tests;

@@ -8,5 +8,6 @@ pub mod font_subst;
 pub mod pdf;
 mod powerpoint_line_paint;
 mod sheet_blank_pages;
+pub(crate) mod sheet_stand_in_advances;
 pub mod typst_gen;
 mod word_justified_gap_phases;
