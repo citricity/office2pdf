@@ -27,6 +27,8 @@ const BOX_GAP_SHARE: f64 = 0.1;
 /// The size of the mean's `x` marker and of a point marker, in points.
 const MEAN_MARKER_PT: f64 = 6.0;
 const POINT_MARKER_PT: f64 = 5.0;
+/// The gap between a box-and-whisker label and the mark it labels.
+const LABEL_GAP_PT: f64 = 1.0;
 
 /// The plot and shell of a chartEx part whose layout is one of those this
 /// module draws, or `None` for any other.
@@ -314,6 +316,8 @@ fn box_whisker<'a>(
     let step: f64 = box_w * (1.0 + BOX_GAP_SHARE);
 
     let mut marks: Vec<ChartMark> = Vec::new();
+    // Excel prints every label over every box, so they are drawn last.
+    let mut labels: Vec<ChartMark> = Vec::new();
     let mut highest: Vec<f64> = vec![0.0; categories.len()];
     let mut lowest: Vec<f64> = vec![0.0; categories.len()];
     for (j, entry) in series.iter().enumerate() {
@@ -432,17 +436,30 @@ fn box_whisker<'a>(
                 });
             }
             if labelled {
-                let mut printed: Vec<f64> =
-                    vec![stats.high, stats.q3, stats.median, stats.q1, stats.low];
+                // Excel sets each label just right of what it labels: the
+                // whisker ends' at their caps, the quartiles' at the box's
+                // right edge, the mean's and the points' past their markers.
+                let mut printed: Vec<(f64, f64, f64)> = vec![
+                    (stats.high, centre + cap, 0.0),
+                    (stats.q3, right, 0.0),
+                    (stats.median, right, 0.0),
+                    (stats.q1, right, 0.0),
+                    (stats.low, centre + cap, 0.0),
+                ];
                 if shown("meanMarker", true) {
-                    printed.push(stats.mean);
+                    printed.push((stats.mean, centre, MEAN_MARKER_PT / 2.0));
                 }
-                printed.extend(&points);
-                for value in printed {
-                    marks.push(ChartMark {
+                printed.extend(
+                    points
+                        .iter()
+                        .map(|value| (*value, centre, POINT_MARKER_PT / 2.0)),
+                );
+                for (value, x, dx_pt) in printed {
+                    labels.push(ChartMark {
                         shape: ChartMarkShape::Label {
-                            x: centre + box_w * 0.02,
+                            x,
                             y: value,
+                            dx_pt: dx_pt + LABEL_GAP_PT,
                             text: general(value),
                         },
                         fill: Some(ChartColorRef::Rgb(crate::ir::Color::new(0x40, 0x40, 0x40))),
@@ -466,6 +483,8 @@ fn box_whisker<'a>(
             }
         }
     }
+
+    marks.extend(labels);
 
     // The shell: one key-only series per box series, for the legend, and
     // unpainted ones whose columns reach the boxes' extremes, so the value

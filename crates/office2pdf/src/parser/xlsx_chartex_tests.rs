@@ -525,6 +525,70 @@ fn box_whisker_chartex_labels_its_statistics() {
     assert_eq!(labels, ["8", "7.5", "5", "2.5", "2", "5"]);
 }
 
+/// Excel sets the quartile labels at the box's right edge, the whisker
+/// ends' at their caps, and the mean's past its marker, not all at the
+/// box's centre.
+#[test]
+fn box_whisker_chartex_labels_sit_right_of_their_marks() {
+    use crate::ir::ChartMarkShape;
+    let doc = box_doc(&format!(
+        "{}{}",
+        box_series(
+            1,
+            "",
+            r#"<cx:dataLabels pos="r"><cx:visibility seriesName="0" categoryName="0" value="1"/></cx:dataLabels>"#,
+        ),
+        box_series(0, "", "")
+    ));
+    let marks = axis_marks(only_chart(&doc));
+    let box_right: f64 = marks
+        .iter()
+        .find_map(|mark| match mark.shape {
+            ChartMarkShape::Rect { x0, x1, .. } => Some(x0.max(x1)),
+            _ => None,
+        })
+        .unwrap();
+    let cap_right: f64 = marks
+        .iter()
+        .find_map(|mark| match mark.shape {
+            ChartMarkShape::Line { x0, x1, y0, y1 } if y0 == y1 && y0 == 8.0 => Some(x0.max(x1)),
+            _ => None,
+        })
+        .unwrap();
+    let mean_x: f64 = marks
+        .iter()
+        .find_map(|mark| match mark.shape {
+            ChartMarkShape::Cross { x, .. } => Some(x),
+            _ => None,
+        })
+        .unwrap();
+    let labels: Vec<(String, f64, f64)> = marks
+        .iter()
+        .filter_map(|mark| match &mark.shape {
+            ChartMarkShape::Label { x, dx_pt, text, .. } => Some((text.clone(), *x, *dx_pt)),
+            _ => None,
+        })
+        .collect();
+    let at = |index: usize| (labels[index].1, labels[index].2);
+    for (index, label) in labels.iter().enumerate().take(4).skip(1) {
+        assert_eq!(at(index).0, box_right, "{label:?}");
+    }
+    assert_eq!(at(0).0, cap_right);
+    assert_eq!(at(4).0, cap_right);
+    assert_eq!(at(5).0, mean_x);
+    assert!(at(5).1 > at(1).1, "the mean's label clears its marker");
+    let first_label: usize = marks
+        .iter()
+        .position(|mark| matches!(mark.shape, ChartMarkShape::Label { .. }))
+        .unwrap();
+    assert!(
+        marks[first_label..]
+            .iter()
+            .all(|mark| matches!(mark.shape, ChartMarkShape::Label { .. })),
+        "labels print over every box"
+    );
+}
+
 /// A treemap with a three-level hierarchy whose blank cells continue the
 /// parent above. Leaves are labelled with their names, top-level branches
 /// get their own colour and their name over their corner.

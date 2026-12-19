@@ -239,11 +239,16 @@ pub(super) fn write_axis_marks(
                     format_f64(size_pt / 2.0),
                 );
             }
-            ChartMarkShape::Label { x: lx, y: ly, text } => {
+            ChartMarkShape::Label {
+                x: lx,
+                y: ly,
+                dx_pt,
+                text,
+            } => {
                 let _ = writeln!(
                     out,
                     "#place(top + left, dx: {}pt, dy: {}pt, box(height: {}pt)[#align(horizon)[#text(size: {}pt, fill: {fill})[{}]]])",
-                    format_f64(x(*lx)),
+                    format_f64(x(*lx) + dx_pt),
                     format_f64(y(*ly) - EX_LABEL_PT * 0.6),
                     format_f64(EX_LABEL_PT * 1.2),
                     format_f64(EX_LABEL_PT),

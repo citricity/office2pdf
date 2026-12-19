@@ -620,10 +620,12 @@ pub enum ChartMarkShape {
         y: f64,
         size_pt: f64,
     },
-    /// Text whose left edge is at `x`, vertically centred on `y`.
+    /// Text whose left edge is `dx_pt` points right of `x`, vertically
+    /// centred on `y`.
     Label {
         x: f64,
         y: f64,
+        dx_pt: f64,
         text: String,
     },
 }
