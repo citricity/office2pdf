@@ -5361,3 +5361,34 @@ fn an_unwrapped_cell_adds_no_lines_to_a_shared_row_floor() {
     );
     assert_eq!(long, short);
 }
+
+/// A merge spanning rows paints down all its rows, so the last page-column
+/// keeps them: a wrapped three-line merge H1:M3 crossing the page-column
+/// boundary kept only its first row on the second page, which clipped its
+/// part there to one line. Windows Excel prints all three rows, and every
+/// line's part, on both page-columns.
+#[test]
+fn a_merge_spanning_rows_keeps_its_rows_on_the_last_page_column() {
+    let mut book = umya_spreadsheet::new_file();
+    let sheet = book.get_sheet_mut(&0).unwrap();
+    let cell = sheet.get_cell_mut("H1");
+    cell.set_value("one\ntwo\nthree");
+    let alignment = cell.get_style_mut().get_alignment_mut();
+    alignment.set_wrap_text(true);
+    alignment.set_horizontal(umya_spreadsheet::HorizontalAlignmentValues::Center);
+    sheet.add_merge_cells("H1:M3");
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    let (doc, _warnings) = XlsxParser
+        .parse(&cursor.into_inner(), &ConvertOptions::default())
+        .unwrap();
+    let rows: Vec<usize> = doc
+        .pages
+        .iter()
+        .filter_map(|page| match page {
+            Page::Sheet(sheet_page) => Some(sheet_page.table.rows.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rows, vec![3, 3]);
+}

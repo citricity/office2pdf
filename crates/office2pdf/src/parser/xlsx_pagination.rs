@@ -1054,6 +1054,9 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
         // earlier page-column. Only a row's last text before the boundary can
         // reach it: any later text or merge blocks the spill first.
         let mut pending_continuation: Option<SpillContinuation<'_>> = None;
+        // One past the last row a painting cell here spans down to: a merge
+        // paints on through every row it covers.
+        let mut row_ink_reach: usize = 0;
 
         for cell in &row.cells {
             while column_cursor < column_count && rowspan_remaining[column_cursor] > 0 {
@@ -1158,6 +1161,9 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
                     cell_paints = true;
                 }
                 row_paints |= cell_paints;
+                if cell_paints {
+                    row_ink_reach = row_ink_reach.max(row_index + cell.row_span.max(1) as usize);
+                }
                 cells.push(sliced);
             }
 
@@ -1179,10 +1185,11 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
             height: row.height,
         });
         if row_paints {
-            inked_row_count = rows.len();
+            inked_row_count = inked_row_count.max(row_ink_reach);
             repeated_titles_inked |= repeated_titles.contains(&row_index);
         }
     }
+    let inked_row_count: usize = inked_row_count.min(rows.len());
 
     let table = Table {
         rows,
