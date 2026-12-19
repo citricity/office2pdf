@@ -579,6 +579,84 @@ fn a_br_in_a_vml_label_still_breaks_the_line() {
     assert_eq!(texts, ["First line", "Second line"]);
 }
 
+/// A dialog sheet's dialog prints as Windows Excel draws it: a light grey
+/// window framed in black, a blue-grey title bar holding the caption at its
+/// left, a black rule under the bar, and white rounded faces under the
+/// dialog's push buttons, all under the controls' labels. Only the button
+/// labels printed before.
+#[test]
+fn a_dialog_sheets_dialog_prints_its_frame_title_bar_and_button_faces() {
+    let shapes = [
+        vml_shape(
+            1025,
+            "Dialog",
+            &label_textbox("Caption"),
+            "<x:Anchor>1, 0, 2, 0, 8, 0, 20, 0</x:Anchor>",
+        ),
+        vml_shape(
+            1026,
+            "Button",
+            &label_textbox("Go"),
+            "<x:Anchor>5, 0, 6, 0, 7, 0, 8, 0</x:Anchor>",
+        ),
+    ];
+    let page = parse_first_sheet(&workbook_with_vml_controls(&shapes));
+    use crate::ir::{Color, ShapeKind};
+    let boxes = &page.text_boxes;
+    assert_eq!(
+        boxes.len(),
+        5,
+        "window, title bar, rule, caption and button, in that order"
+    );
+    let (frame, bar, rule, caption, button) =
+        (&boxes[0], &boxes[1], &boxes[2], &boxes[3], &boxes[4]);
+    assert_eq!(frame.fill, Some(Color::new(240, 240, 240)));
+    assert_eq!(frame.border.as_ref().map(|edge| edge.width), Some(0.96));
+    assert!(frame.paragraphs.is_empty());
+    assert_eq!(bar.fill, Some(Color::new(191, 205, 219)));
+    assert!(bar.paragraphs.is_empty());
+    assert_eq!(caption.paragraphs[0].runs[0].text, "Caption");
+    assert!(caption.fill.is_none());
+    assert!((caption.x_offset_pt - (frame.x_offset_pt - 2.7)).abs() < 1e-6);
+    assert!((caption.y_offset_pt - bar.y_offset_pt).abs() < 1e-6);
+    assert!((bar.x_offset_pt - frame.x_offset_pt).abs() < 1e-6);
+    assert!((bar.y_offset_pt - frame.y_offset_pt).abs() < 1e-6);
+    assert!((bar.width - frame.width).abs() < 1e-6);
+    // The shape's style makes the dialog 20pt tall.
+    let share = frame.height / 20.0;
+    assert!(
+        (bar.height - 11.77 * share).abs() < 1e-6,
+        "bar {}pt tall",
+        bar.height
+    );
+    assert_eq!(rule.fill, Some(Color::new(0, 0, 0)));
+    assert!((rule.y_offset_pt - (bar.y_offset_pt + bar.height)).abs() < 1e-6);
+    assert!((rule.height - share).abs() < 1e-6 && (rule.width - frame.width).abs() < 1e-6);
+    let face = button.shape.as_ref().expect("the button prints its face");
+    assert!(matches!(face.kind, ShapeKind::RoundedRectangle { .. }));
+    assert_eq!(face.fill, Some(Color::new(255, 255, 255)));
+    assert_eq!(button.paragraphs[0].runs[0].text, "Go");
+}
+
+/// A push button on a worksheet keeps printing as its label alone: only a
+/// dialog sheet's buttons were seen printing a face.
+#[test]
+fn a_worksheet_button_prints_no_face() {
+    let shapes = [vml_shape(
+        1025,
+        "Button",
+        &label_textbox("Go"),
+        "<x:Anchor>5, 0, 6, 0, 7, 0, 8, 0</x:Anchor>",
+    )];
+    let page = parse_first_sheet(&workbook_with_vml_controls(&shapes));
+    assert!(page.shapes.is_empty());
+    assert!(
+        page.text_boxes
+            .iter()
+            .all(|text_box| text_box.shape.is_none() && text_box.fill.is_none())
+    );
+}
+
 /// The objects of [`objects_markup`] with their legacy VML shapes, both
 /// `stroked="t"` as Excel writes a framed object: `object_pr_attributes` go
 /// on the OLE object's `objectPr`.

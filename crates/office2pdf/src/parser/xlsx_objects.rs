@@ -232,19 +232,29 @@ pub(super) fn vml_control_label_text_boxes(
         let marker = format!("spid=\"_x0000_s{spid}\"");
         drawings.iter().any(|xml| xml.contains(&marker))
     };
+    let shapes: Vec<VmlShape> = parse_vml_shapes(&vml.xml);
+    let dialog_sheet: bool = holds_a_dialog(&shapes);
     let mut result: Vec<RawTextBoxAnchor> = Vec::new();
-    for shape in parse_vml_shapes(&vml.xml) {
-        let VmlKind::ControlLabel {
-            mut paragraphs,
-            mark,
-        } = shape.kind
-        else {
-            continue;
+    for shape in shapes {
+        let (mut paragraphs, mark, button) = match shape.kind {
+            VmlKind::ControlLabel {
+                paragraphs,
+                mark,
+                button,
+            } => (paragraphs, mark, button),
+            VmlKind::Dialog { caption, height_pt } => {
+                result.extend(dialog_boxes(&shape.geometry, caption, height_pt));
+                continue;
+            }
+            _ => continue,
         };
+        // A dialog sheet's push button prints its face under its label.
+        let face: bool = button && dialog_sheet;
         // A check box's or option button's label prints after its mark,
         // placed by the control's own alignment, whether or not the control
         // has a drawing twin, whose box takes no account of the mark.
-        if (mark.is_none() && shape.spid.as_deref().is_some_and(has_twin)) || paragraphs.is_empty()
+        if (mark.is_none() && shape.spid.as_deref().is_some_and(has_twin))
+            || (paragraphs.is_empty() && !face)
         {
             continue;
         }
@@ -257,10 +267,16 @@ pub(super) fn vml_control_label_text_boxes(
         result.push(RawTextBoxAnchor {
             geometry: shape.geometry,
             paragraphs,
-            fill: None,
-            border: None,
+            fill: face.then_some(crate::ir::Color::new(255, 255, 255)),
+            border: face.then(|| black_stroke(BUTTON_FACE_EDGE_PT)),
             vertical_center: true,
-            shape_geometry: None,
+            shape_geometry: face.then(|| ShapeGeometry {
+                preset: "roundRect".to_string(),
+                adjust: vec![BUTTON_FACE_CORNER_ADJUST],
+                rotation_deg: 0.0,
+                flip_h: false,
+                flip_v: false,
+            }),
             frame: None,
             // The label of a check box or option button starts after its
             // mark (Windows Excel).
@@ -371,6 +387,95 @@ pub(super) fn vml_control_marks(
         }
     }
     result
+}
+
+/// How far down a dialog's frame its title bar and the rule under it run,
+/// in points of the dialog's own height: Windows Excel's export of a dialog
+/// sheet paints the bar 11.3pt and the 0.96pt rule under it at a print
+/// scale of 96%.
+const DIALOG_TITLE_BAR_PT: f64 = 11.77;
+const DIALOG_TITLE_RULE_PT: f64 = 1.0;
+/// Where a dialog's caption starts in its title bar, and the inset every
+/// sheet text box's text keeps from its box.
+const DIALOG_CAPTION_INSET_PT: f64 = 1.3;
+const SHEET_TEXT_BOX_INSET_PT: f64 = 4.0;
+/// The black edge of a dialog's window.
+const DIALOG_EDGE_PT: f64 = 0.96;
+/// A dialog sheet's push button face: a hairline edge, and corners of 4.9pt
+/// on a 15.1pt box (`roundRect`'s adjust, in 100000ths of the short side).
+const BUTTON_FACE_EDGE_PT: f64 = 0.14;
+const BUTTON_FACE_CORNER_ADJUST: f64 = 32_500.0;
+
+/// Whether a VML part holds a dialog frame, which only a dialog sheet's does.
+fn holds_a_dialog(shapes: &[VmlShape]) -> bool {
+    shapes
+        .iter()
+        .any(|shape| matches!(shape.kind, VmlKind::Dialog { .. }))
+}
+
+fn black_stroke(width: f64) -> crate::ir::BorderSide {
+    crate::ir::BorderSide {
+        width,
+        color: crate::ir::Color::new(0, 0, 0),
+        style: crate::ir::BorderLineStyle::Solid,
+        cap: crate::ir::LineCap::default(),
+        join: crate::ir::LineJoin::default(),
+    }
+}
+
+/// What Windows Excel prints for a dialog sheet's dialog, under its
+/// controls: a light grey window framed in black, and across its top a
+/// blue-grey title bar with the caption at its left and a black rule under
+/// it (Excel's export of a dialog sheet). They are text boxes so that the
+/// controls' labels print over them. The bar takes its share of the
+/// dialog's height (`height_pt`, from the shape's style); without one only
+/// the window prints.
+fn dialog_boxes(
+    geometry: &ImageAnchorGeometry,
+    mut caption: Vec<crate::ir::Paragraph>,
+    height_pt: Option<f64>,
+) -> Vec<RawTextBoxAnchor> {
+    for paragraph in &mut caption {
+        paragraph.style.alignment = Some(crate::ir::Alignment::Left);
+    }
+    let plain = |fill: crate::ir::Color, frame: Option<(f64, f64, f64, f64)>| RawTextBoxAnchor {
+        geometry: geometry.clone(),
+        paragraphs: Vec::new(),
+        fill: Some(fill),
+        border: None,
+        vertical_center: true,
+        shape_geometry: None,
+        frame,
+        control_label_inset_pt: Some(0.0),
+        text_rotation_deg: None,
+        control_spid: None,
+        diagram: None,
+    };
+    let mut boxes = vec![RawTextBoxAnchor {
+        border: Some(black_stroke(DIALOG_EDGE_PT)),
+        ..plain(crate::ir::Color::new(240, 240, 240), None)
+    }];
+    if let Some(height_pt) = height_pt.filter(|height| *height > DIALOG_TITLE_BAR_PT) {
+        let bar: f64 = DIALOG_TITLE_BAR_PT / height_pt;
+        let rule: f64 = DIALOG_TITLE_RULE_PT / height_pt;
+        boxes.push(plain(
+            crate::ir::Color::new(191, 205, 219),
+            Some((0.0, 0.0, 1.0, bar)),
+        ));
+        boxes.push(plain(
+            crate::ir::Color::new(0, 0, 0),
+            Some((0.0, bar, 1.0, rule)),
+        ));
+        // The caption starts 1.3pt into the bar, inside a text box's 4pt
+        // inset.
+        boxes.push(RawTextBoxAnchor {
+            paragraphs: caption,
+            fill: None,
+            control_label_inset_pt: Some(DIALOG_CAPTION_INSET_PT - SHEET_TEXT_BOX_INSET_PT),
+            ..plain(crate::ir::Color::new(0, 0, 0), Some((0.0, 0.0, 1.0, bar)))
+        });
+    }
+    boxes
 }
 
 /// The shapes of a control's mark, each with its square's left inset and
@@ -516,11 +621,20 @@ enum VmlKind {
         /// the frame Excel prints round an OLE object.
         stroke: Option<crate::ir::BorderSide>,
     },
+    /// `ObjectType="Dialog"`: a dialog sheet's dialog frame, with its caption.
+    Dialog {
+        caption: Vec<crate::ir::Paragraph>,
+        /// The dialog's height in points, from the shape's style.
+        height_pt: Option<f64>,
+    },
     /// A form control with label text.
     ControlLabel {
         paragraphs: Vec<crate::ir::Paragraph>,
         /// A check box's or option button's mark, which its label follows.
         mark: Option<ControlMark>,
+        /// `ObjectType="Button"`: a push button, whose face Excel draws on a
+        /// dialog sheet.
+        button: bool,
     },
 }
 
@@ -586,6 +700,15 @@ fn parse_vml_shapes(vml: &str) -> Vec<VmlShape> {
                     stroke: vml_stroke(tag, block),
                 }
             }
+            "Dialog" => VmlKind::Dialog {
+                caption: textbox_paragraphs(block),
+                height_pt: attribute(tag, "style").and_then(|style| {
+                    style.split(';').find_map(|declaration| {
+                        let (name, value) = declaration.split_once(':')?;
+                        (name.trim() == "height").then(|| vml_length_pt(value))?
+                    })
+                }),
+            },
             "Checkbox" | "Radio" | "Button" | "GBox" | "Label" => {
                 // `x:Checked` is 1 when ticked (2 is a check box's mixed state).
                 let checked = element_text(block, "x:Checked")
@@ -608,6 +731,7 @@ fn parse_vml_shapes(vml: &str) -> Vec<VmlShape> {
                         "Radio" => Some(ControlMark::OptionButton { checked }),
                         _ => None,
                     },
+                    button: object_type == "Button",
                 }
             }
             _ => continue,
