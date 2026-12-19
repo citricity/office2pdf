@@ -578,3 +578,116 @@ fn a_br_in_a_vml_label_still_breaks_the_line() {
         .collect();
     assert_eq!(texts, ["First line", "Second line"]);
 }
+
+/// The objects of [`objects_markup`] with their legacy VML shapes, both
+/// `stroked="t"` as Excel writes a framed object: `object_pr_attributes` go
+/// on the OLE object's `objectPr`.
+fn workbook_with_stroked_objects(object_pr_attributes: &str) -> Vec<u8> {
+    let png = one_pixel_png();
+    let stroked = |spid: u32, anchor: &str| {
+        format!(
+            r##"<v:shape id="_x0000_s{spid}" type="#_x0000_t75" style="position:absolute;width:100pt;height:20pt" filled="t" fillcolor="window [65]" stroked="t" strokecolor="windowText [64]"><v:imagedata o:relid="rId1" o:title=""/><x:ClientData ObjectType="Pict"><x:Anchor>{anchor}</x:Anchor><x:CF>Pict</x:CF></x:ClientData></v:shape>"##
+        )
+    };
+    let vml = format!(
+        r#"<xml {VML_NS}>{}{}</xml>"#,
+        // The VML anchor reaches past the `objectPr` one, as Excel can
+        // leave it.
+        stroked(1025, "1, 0, 2, 0, 5, 0, 9, 0"),
+        stroked(1026, "5, 0, 10, 0, 7, 0, 12, 0"),
+    );
+    let vml_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/></Relationships>"#;
+    splice_sheet_parts(
+        &one_cell_workbook(),
+        &format!(
+            "<legacyDrawing r:id=\"rIdVml\"/>{}",
+            objects_markup(object_pr_attributes, "")
+        ),
+        &[
+            ("rIdVml", "vmlDrawing", "../drawings/vmlDrawing1.vml"),
+            ("rIdObj", "oleObject", "../embeddings/oleObject1.bin"),
+            ("rIdCtl", "control", "../activeX/activeX1.xml"),
+            ("rIdPic1", "image", "../media/image1.png"),
+            ("rIdPic2", "image", "../media/image2.png"),
+        ],
+        &[
+            ("xl/drawings/vmlDrawing1.vml", vml.as_bytes()),
+            (
+                "xl/drawings/_rels/vmlDrawing1.vml.rels",
+                vml_rels.as_bytes(),
+            ),
+            ("xl/embeddings/oleObject1.bin", b"synthetic"),
+            ("xl/activeX/activeX1.xml", ACTIVEX_XML.as_bytes()),
+            ("xl/media/image1.png", &png),
+            ("xl/media/image2.png", &png),
+        ],
+    )
+}
+
+/// An OLE object whose VML shape is stroked prints inside a 0.75pt black
+/// frame on its preview's anchor (`objectPr`'s, not the VML shape's), as
+/// Windows Excel's exports of every such object show; it printed as its
+/// bare preview. An ActiveX control's shape gets no frame from this.
+#[test]
+fn a_stroked_ole_object_prints_framed() {
+    let page = parse_first_sheet(&workbook_with_stroked_objects(""));
+    let preview = page
+        .images
+        .iter()
+        .find(|image| image.anchor_row == 3)
+        .expect("the object's preview prints");
+    assert_eq!(page.shapes.len(), 1, "only the OLE object is framed");
+    let frame = &page.shapes[0];
+    assert!(matches!(frame.shape.kind, crate::ir::ShapeKind::Rectangle));
+    assert!(
+        frame.shape.fill.is_none(),
+        "the frame leaves the preview showing"
+    );
+    let stroke = frame.shape.stroke.as_ref().expect("the frame is stroked");
+    assert_eq!(stroke.width, 0.75);
+    assert_eq!(stroke.color, crate::ir::Color::new(0, 0, 0));
+    assert!((frame.x_offset_pt - preview.x_offset_pt).abs() < 1e-6);
+    assert!((frame.y_offset_pt - preview.y_offset_pt).abs() < 1e-6);
+    assert!((frame.width - preview.image.width.unwrap()).abs() < 1e-6);
+    assert!((frame.height - preview.image.height.unwrap()).abs() < 1e-6);
+}
+
+/// An object marked not to print loses its frame with its preview.
+#[test]
+fn an_unprinted_ole_object_prints_no_frame() {
+    let page = parse_first_sheet(&workbook_with_stroked_objects("print=\"0\""));
+    assert!(page.shapes.is_empty());
+}
+
+/// Excel writes each OLE object a hidden drawing twin, a white outlined box
+/// naming the object's VML shape. Windows Excel prints the object's preview
+/// and never the twin, whose white box covered the preview when printed.
+#[test]
+fn an_ole_objects_hidden_drawing_twin_does_not_print() {
+    let png = one_pixel_png();
+    let twin = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main"><mc:AlternateContent><mc:Choice Requires="a14"><xdr:twoCellAnchor editAs="oneCell"><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>4</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>8</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="1025" name="Object 1" hidden="1"><a:extLst><a:ext uri="{63B3BB69-23CF-44E3-9099-C40C66FF867C}"><a14:compatExt spid="_x0000_s1025"/></a:ext></a:extLst></xdr:cNvPr><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></xdr:spPr></xdr:sp><xdr:clientData/></xdr:twoCellAnchor></mc:Choice><mc:Fallback/></mc:AlternateContent></xdr:wsDr>"#;
+    let data = splice_sheet_parts(
+        &one_cell_workbook(),
+        &format!("<drawing r:id=\"rIdDr\"/>{}", objects_markup("", "")),
+        &[
+            ("rIdDr", "drawing", "../drawings/drawing1.xml"),
+            ("rIdObj", "oleObject", "../embeddings/oleObject1.bin"),
+            ("rIdCtl", "control", "../activeX/activeX1.xml"),
+            ("rIdPic1", "image", "../media/image1.png"),
+            ("rIdPic2", "image", "../media/image2.png"),
+        ],
+        &[
+            ("xl/drawings/drawing1.xml", twin.as_bytes()),
+            ("xl/embeddings/oleObject1.bin", b"synthetic"),
+            ("xl/activeX/activeX1.xml", ACTIVEX_XML.as_bytes()),
+            ("xl/media/image1.png", &png),
+            ("xl/media/image2.png", &png),
+        ],
+    );
+    let page = parse_first_sheet(&data);
+    assert!(
+        page.images.iter().any(|image| image.anchor_row == 3),
+        "the object's preview prints"
+    );
+    assert!(page.text_boxes.is_empty(), "{:?}", page.text_boxes.len());
+}

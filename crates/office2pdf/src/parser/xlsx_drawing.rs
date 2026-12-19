@@ -1543,12 +1543,13 @@ pub(super) fn extract_text_boxes_with_anchors(
             if drawing_xml.is_empty() {
                 continue;
             }
-            let boxes = parse_drawing_text_boxes_with_theme_lines(
+            let mut boxes = parse_drawing_text_boxes_with_theme_lines(
                 &drawing_xml,
                 &theme_colors,
                 &theme_fonts,
                 &theme_line_styles,
             );
+            objects::drop_ole_object_twins(&sheet_xml, &mut boxes);
             if !boxes.is_empty() {
                 result.entry(sheet_name.clone()).or_default().extend(boxes);
             }

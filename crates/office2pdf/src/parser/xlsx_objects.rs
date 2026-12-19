@@ -183,7 +183,7 @@ pub(super) fn object_preview_images(
         for shape in parse_vml_shapes(&vml.xml) {
             let VmlShape {
                 spid,
-                kind: VmlKind::Picture { rid },
+                kind: VmlKind::Picture { rid, .. },
                 geometry,
                 ..
             } = shape
@@ -297,13 +297,60 @@ pub(super) fn vml_control_marks(
     let Some(vml) = legacy_vml(archive, sheet_xml, &sheet_targets, sheet_dir) else {
         return Vec::new();
     };
+    let ole_shapes: HashSet<String> = printed_ole_shape_ids(sheet_xml);
+    // The frame goes round the preview where it prints: at the `objectPr`
+    // anchor, which can differ from the VML shape's own.
+    let preview_anchors: HashMap<String, ImageAnchorGeometry> =
+        parse_sheet_object_previews(sheet_xml)
+            .into_iter()
+            .filter_map(|preview| Some((preview.shape_id?, preview.geometry)))
+            .collect();
     let mut result: Vec<RawLineAnchor> = Vec::new();
     for shape in parse_vml_shapes(&vml.xml) {
-        let VmlKind::ControlLabel {
-            mark: Some(mark), ..
-        } = shape.kind
-        else {
-            continue;
+        let mark = match shape.kind {
+            VmlKind::ControlLabel {
+                mark: Some(mark), ..
+            } => mark,
+            // An OLE object whose shape is stroked prints framed: Windows
+            // Excel draws the 0.75pt black outline the shape asks for round
+            // the preview, centred on the anchor's edge.
+            VmlKind::Picture {
+                stroke: Some(stroke),
+                ..
+            } if shape
+                .spid
+                .as_ref()
+                .is_some_and(|spid| ole_shapes.contains(spid)) =>
+            {
+                let geometry = shape
+                    .spid
+                    .as_ref()
+                    .and_then(|spid| preview_anchors.get(spid))
+                    .cloned()
+                    .unwrap_or_else(|| shape.geometry.clone());
+                result.push(RawLineAnchor {
+                    geometry,
+                    stroke: stroke.clone(),
+                    flip_h: false,
+                    flip_v: false,
+                    shape: Some(crate::ir::Shape {
+                        kind: crate::ir::ShapeKind::Rectangle,
+                        fill: None,
+                        gradient_fill: None,
+                        pattern_fill: None,
+                        stroke: Some(stroke),
+                        rotation_deg: None,
+                        opacity: None,
+                        stroke_opacity: None,
+                        shadow: None,
+                        top_bevel: None,
+                    }),
+                    control_mark: None,
+                    diagram: None,
+                });
+                continue;
+            }
+            _ => continue,
         };
         for (shape_part, left_pt, size_pt) in control_mark_shapes(mark) {
             result.push(RawLineAnchor {
@@ -463,7 +510,12 @@ struct VmlShape {
 
 enum VmlKind {
     /// `ObjectType="Pict"`: an OLE object's or ActiveX control's preview.
-    Picture { rid: String },
+    Picture {
+        rid: String,
+        /// The outline the shape says it is drawn with (`stroked="t"`), for
+        /// the frame Excel prints round an OLE object.
+        stroke: Option<crate::ir::BorderSide>,
+    },
     /// A form control with label text.
     ControlLabel {
         paragraphs: Vec<crate::ir::Paragraph>,
@@ -529,7 +581,10 @@ fn parse_vml_shapes(vml: &str) -> Vec<VmlShape> {
                 }) else {
                     continue;
                 };
-                VmlKind::Picture { rid }
+                VmlKind::Picture {
+                    rid,
+                    stroke: vml_stroke(tag, block),
+                }
             }
             "Checkbox" | "Radio" | "Button" | "GBox" | "Label" => {
                 // `x:Checked` is 1 when ticked (2 is a check box's mixed state).
@@ -564,6 +619,124 @@ fn parse_vml_shapes(vml: &str) -> Vec<VmlShape> {
         });
     }
     result
+}
+
+/// The outline a VML shape is drawn with when it says it is stroked
+/// (`stroked="t"`; a picture shape's type leaves it unstroked otherwise):
+/// `strokeweight` or `<v:stroke weight>`, 0.75pt by default, in
+/// `strokecolor` when that is a `#rrggbb` colour and black otherwise, as
+/// the system `windowText` Excel writes prints.
+fn vml_stroke(tag: &str, block: &str) -> Option<crate::ir::BorderSide> {
+    if !attribute(tag, "stroked").is_some_and(|value| matches!(value.as_str(), "t" | "true")) {
+        return None;
+    }
+    let stroke_tag: Option<&str> = block
+        .find("<v:stroke ")
+        .map(|i| &block[i..i + block[i..].find('>').unwrap_or(0)]);
+    let width: f64 = attribute(tag, "strokeweight")
+        .or_else(|| stroke_tag.and_then(|stroke| attribute(stroke, "weight")))
+        .and_then(|weight| vml_length_pt(&weight))
+        .filter(|weight| *weight > 0.0)
+        .unwrap_or(0.75);
+    let color: crate::ir::Color = attribute(tag, "strokecolor")
+        .or_else(|| stroke_tag.and_then(|stroke| attribute(stroke, "color")))
+        .and_then(|color| {
+            let hex = color.trim().strip_prefix('#')?.get(..6)?;
+            let value = u32::from_str_radix(hex, 16).ok()?;
+            Some(crate::ir::Color::new(
+                (value >> 16) as u8,
+                (value >> 8) as u8,
+                value as u8,
+            ))
+        })
+        .unwrap_or(crate::ir::Color::new(0, 0, 0));
+    Some(crate::ir::BorderSide {
+        width,
+        color,
+        style: crate::ir::BorderLineStyle::Solid,
+        cap: crate::ir::LineCap::default(),
+        join: crate::ir::LineJoin::default(),
+    })
+}
+
+/// A VML length in points: `pt`, `px` (0.75pt), `in`, or a bare number of
+/// points.
+fn vml_length_pt(value: &str) -> Option<f64> {
+    let value = value.trim();
+    let (number, factor) = if let Some(number) = value.strip_suffix("pt") {
+        (number, 1.0)
+    } else if let Some(number) = value.strip_suffix("px") {
+        (number, 0.75)
+    } else if let Some(number) = value.strip_suffix("in") {
+        (number, 72.0)
+    } else {
+        (value, 1.0)
+    };
+    number.trim().parse::<f64>().ok().map(|n| n * factor)
+}
+
+/// The `shapeId`s of a sheet's OLE objects that print: every `<oleObject>`
+/// but one whose `<objectPr print="0">` says it does not.
+fn printed_ole_shape_ids(sheet_xml: &str) -> HashSet<String> {
+    let (mut ids, unprinted) = ole_shape_ids(sheet_xml);
+    ids.retain(|id| !unprinted.contains(id));
+    ids
+}
+
+/// Drop the drawing twins of a sheet's OLE objects from its text boxes.
+///
+/// Excel 2010 and later write each OLE object a hidden `xdr:sp` twin in
+/// the drawing, filled white and outlined, naming the object's VML shape in
+/// `a14:compatExt spid`. The object prints as its preview picture, from
+/// `objectPr`, and the twin never prints; kept as a form control's twin is,
+/// its white box covered the preview.
+pub(super) fn drop_ole_object_twins(sheet_xml: &str, boxes: &mut Vec<RawTextBoxAnchor>) {
+    let (ids, _) = ole_shape_ids(sheet_xml);
+    if ids.is_empty() {
+        return;
+    }
+    boxes.retain(|text_box| {
+        text_box
+            .control_spid
+            .as_ref()
+            .is_none_or(|spid| !ids.contains(spid))
+    });
+}
+
+/// Every `<oleObject>` `shapeId` of a sheet, and those an `<objectPr
+/// print="0">` marks unprinted.
+fn ole_shape_ids(sheet_xml: &str) -> (HashSet<String>, HashSet<String>) {
+    use quick_xml::events::Event;
+    let mut result: HashSet<String> = HashSet::new();
+    let mut unprinted: HashSet<String> = HashSet::new();
+    let mut current: Option<String> = None;
+    let mut reader = quick_xml::Reader::from_str(sheet_xml);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
+                b"oleObject" => {
+                    current = xml_util::get_attr_str(e, b"shapeId");
+                    if let Some(id) = &current {
+                        result.insert(id.clone());
+                    }
+                }
+                b"objectPr"
+                    if xml_util::get_attr_str(e, b"print")
+                        .is_some_and(|value| matches!(value.as_str(), "0" | "false")) =>
+                {
+                    if let Some(id) = &current {
+                        unprinted.insert(id.clone());
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    // The `mc:Fallback` copy of an object repeats its `shapeId` without the
+    // `objectPr`, so an object marked unprinted stays so.
+    (result, unprinted)
 }
 
 /// `x:Anchor`: left column, left offset, top row, top offset, right column,
