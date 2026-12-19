@@ -424,6 +424,23 @@ pub(super) fn parse_chart_xml_with_defaults(
         categories = (1..=point_count).map(|i| i.to_string()).collect();
     }
 
+    // A date axis spreads its points over time, one slot per base unit.
+    let date_axis: Option<crate::ir::ChartDateAxis> = (category_axis.is_date && !is_xy)
+        .then(|| {
+            super::chart_date_axis::spread_over_time(
+                super::chart_date_axis::DateAxisSpec {
+                    base: category_axis.base_time_unit,
+                    major_unit: category_axis.major_unit,
+                    major_time_unit: category_axis.major_time_unit,
+                    min: category_axis.min,
+                    max: category_axis.max,
+                },
+                &mut categories,
+                &mut series,
+            )
+        })
+        .flatten();
+
     // A label position the part left out is settled by the grouping, which is
     // only known once the whole plot has been read: a clustered bar puts its
     // labels beyond the bar's end, a stacked one centres them because an
@@ -509,6 +526,7 @@ pub(super) fn parse_chart_xml_with_defaults(
         category_axis_text_style: category_axis.text_style,
         value_axis_text_style: value_axis.text_style,
         category_axis_number_format: category_axis.number_format.or(category_cache_format),
+        date_axis,
         value_axis_number_format,
         secondary_value_axis: secondary_value_axis.map(|axis| ChartSecondaryValueAxis {
             side: match axis.position.as_deref() {
@@ -980,6 +998,12 @@ struct Axis {
     min: Option<f64>,
     /// `<c:scaling><c:max>` — the value this axis ends at.
     max: Option<f64>,
+    /// Whether this is a `<c:dateAx>`.
+    is_date: bool,
+    /// `<c:baseTimeUnit>` of a date axis.
+    base_time_unit: Option<crate::ir::ChartTimeUnit>,
+    /// `<c:majorTimeUnit>` of a date axis.
+    major_time_unit: Option<crate::ir::ChartTimeUnit>,
 }
 
 /// The number format a value axis prints its tick labels in.
@@ -1053,7 +1077,10 @@ const AUTOMATIC_AXIS_TITLE: &str = "Axis Title";
 /// Axis titles sit after the plot-area family element, so they never reach the
 /// `<c:title>` branch that captures the chart's own title.
 fn parse_axis(reader: &mut Reader<&[u8]>, end_tag: &[u8], scheme: &SchemeColors<'_>) -> Axis {
-    let mut axis: Axis = Axis::default();
+    let mut axis: Axis = Axis {
+        is_date: end_tag == b"dateAx",
+        ..Axis::default()
+    };
     loop {
         match reader.read_event() {
             // An axis `<c:title>` with no `<c:tx>` is automatic, and Office
@@ -1108,6 +1135,18 @@ fn parse_axis(reader: &mut Reader<&[u8]>, end_tag: &[u8], scheme: &SchemeColors<
                 if e.local_name().as_ref() == b"delete" =>
             {
                 axis.deleted = ct_boolean(e);
+            }
+            Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e))
+                if matches!(e.local_name().as_ref(), b"baseTimeUnit" | b"majorTimeUnit") =>
+            {
+                let unit = xml_util::get_attr_str(e, b"val")
+                    .as_deref()
+                    .and_then(super::chart_date_axis::time_unit);
+                if e.local_name().as_ref() == b"baseTimeUnit" {
+                    axis.base_time_unit = unit;
+                } else {
+                    axis.major_time_unit = unit;
+                }
             }
             Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e))
                 if e.local_name().as_ref() == b"axId" =>

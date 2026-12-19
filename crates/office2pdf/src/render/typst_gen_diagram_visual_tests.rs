@@ -71,6 +71,7 @@ fn test_codegen_chart_bar_visual_bars() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -169,6 +170,7 @@ fn test_codegen_chart_axis_ticks_and_no_raw_floats() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -255,6 +257,7 @@ fn test_codegen_chart_pie_draws_a_pie() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -346,6 +349,7 @@ fn test_codegen_chart_line_trend_indicators() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -443,6 +447,7 @@ fn empty_line_chart() -> Chart {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -551,6 +556,7 @@ fn an_axis_chart_that_does_not_fit_moves_to_the_next_page_whole() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -635,6 +641,7 @@ fn a_bordered_chart_box_that_does_not_fit_moves_to_the_next_page_whole() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -884,6 +891,7 @@ fn test_codegen_chart_line_plot() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -974,6 +982,7 @@ fn a_chart_too_tall_for_a_page_still_breaks_rather_than_overflowing() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -1127,6 +1136,7 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -1325,6 +1335,7 @@ fn legend_chart(position: LegendPosition) -> Chart {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -1556,6 +1567,7 @@ fn a_declared_series_fill_reaches_the_bars() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -1638,6 +1650,7 @@ fn a_series_without_a_fill_still_takes_the_palette() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -1718,6 +1731,7 @@ fn per_point_fills_colour_each_bar_separately() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -1797,6 +1811,7 @@ fn axis_titled_chart(category: Option<&str>, value: Option<&str>) -> Chart {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -1926,6 +1941,7 @@ fn labelled_chart(labels: DataLabels) -> Chart {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -2050,6 +2066,7 @@ fn pie_chart(values: Vec<f64>) -> Chart {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -2263,6 +2280,7 @@ fn test_chart_default_gridline_matches_powerpoint() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -2448,6 +2466,7 @@ fn tick_mark_chart(
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -3186,6 +3205,7 @@ fn band_layout_chart(
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -3507,6 +3527,7 @@ fn two_series_bar_chart(theme_accent_colors: Vec<crate::ir::Color>) -> Chart {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -8074,6 +8095,7 @@ fn test_data_table_prints_a_series_number_format() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -8155,6 +8177,7 @@ fn test_data_table_prints_a_declared_thousands_format() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -8234,6 +8257,7 @@ fn test_data_table_without_a_number_format_prints_plainly() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -8312,6 +8336,7 @@ fn test_a_currency_axis_label_is_escaped() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: Some("\"$\"#,##0".to_string()),
         secondary_value_axis: None,
         auto_title_deleted: false,
@@ -8392,6 +8417,7 @@ fn single_series_chart(auto_title_deleted: bool) -> Chart {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted,
@@ -8494,6 +8520,7 @@ fn automatic_title_chart(series_names: &[Option<&str>], auto_title_deleted: bool
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted,
@@ -9571,6 +9598,7 @@ fn combo_budget_chart() -> Chart {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: true,
@@ -9846,6 +9874,7 @@ fn combo_line_and_scatter_chart() -> Chart {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: true,
@@ -14192,4 +14221,52 @@ fn a_data_table_prints_series_names_and_values_under_the_plot() {
         legend >= table_bottom,
         "legend at {legend}, table bottom at {table_bottom}"
     );
+}
+
+/// A line chart on a `<c:dateAx>` with five monthly points over 21 months.
+fn monthly_date_axis_chart_xml() -> String {
+    // 2019-03-03, 2019-04-19, 2019-06-05, 2020-02-11, 2020-12-10.
+    let dates = [43527, 43574, 43621, 43872, 44175];
+    let cat: String = dates
+        .iter()
+        .enumerate()
+        .map(|(i, d)| format!("<c:pt idx=\"{i}\"><c:v>{d}</c:v></c:pt>"))
+        .collect();
+    let val: String = (0..5)
+        .map(|i| format!("<c:pt idx=\"{i}\"><c:v>{}</c:v></c:pt>", i * 3 + 2))
+        .collect();
+    format!(
+        r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:autoTitleDeleted val="1"/><c:plotArea><c:lineChart><c:grouping val="standard"/><c:ser><c:idx val="0"/><c:order val="0"/><c:cat><c:numRef><c:numCache><c:formatCode>yyyy\-mm\-dd</c:formatCode><c:ptCount val="5"/>{cat}</c:numCache></c:numRef></c:cat><c:val><c:numRef><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="5"/>{val}</c:numCache></c:numRef></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart><c:dateAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:numFmt formatCode="yyyy\-mm\-dd" sourceLinked="0"/><c:crossAx val="2"/><c:auto val="1"/><c:baseTimeUnit val="months"/></c:dateAx><c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#
+    )
+}
+
+#[test]
+fn a_date_axis_labels_every_month_between_its_dates_and_joins_the_line() {
+    let colors = std::collections::HashMap::new();
+    let aliases = std::collections::HashMap::new();
+    let scheme = crate::parser::drawingml::SchemeColors {
+        colors: &colors,
+        aliases: &aliases,
+    };
+    let chart = crate::parser::chart::parse_chart_xml(&monthly_date_axis_chart_xml(), &scheme)
+        .expect("chart");
+    assert_eq!(chart.categories.len(), 22);
+    // Windows Excel: an axis room for every label prints all 22 months, each
+    // on its first day, not the five dates.
+    let wide = framed_chart_source(&chart, 520.0, 260.0);
+    let months: Vec<&str> = wide
+        .lines()
+        .filter(|line| line.contains("-01]") && line.contains("[20"))
+        .collect();
+    assert_eq!(months.len(), 22, "{wide}");
+    assert!(months[2].contains(r"[2019\-05\-01]"), "{}", months[2]);
+    // One polyline through all five points: the empty months do not break it.
+    assert_eq!(wide.matches("curve(stroke:").count(), 1, "{wide}");
+    // A narrow axis labels every second month.
+    let narrow = framed_chart_source(&chart, 220.0, 200.0);
+    let shown = narrow
+        .lines()
+        .filter(|line| line.contains("-01]") && line.contains("[20"))
+        .count();
+    assert_eq!(shown, 11, "{narrow}");
 }

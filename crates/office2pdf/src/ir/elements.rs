@@ -317,6 +317,31 @@ pub enum ChartHost {
     WordProcessing,
 }
 
+/// A time unit of a date axis, from `<c:baseTimeUnit>` / `<c:majorTimeUnit>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChartTimeUnit {
+    Days,
+    Months,
+    Years,
+}
+
+/// How a `<c:dateAx>` spreads its categories over time.
+///
+/// Excel gives a date axis one slot per base time unit between its first and
+/// last date, whether or not a point falls in it, and labels it every major
+/// unit from the first slot; the series' points sit in the slots of their
+/// dates, and a line runs straight across the slots between them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartDateAxis {
+    /// `<c:baseTimeUnit>`, or the unit Excel picks from the dates.
+    pub base: ChartTimeUnit,
+    /// `<c:majorUnit>` with `<c:majorTimeUnit>` (the base unit when absent).
+    /// `None` leaves the label interval to the automatic choice.
+    pub major: Option<(u32, ChartTimeUnit)>,
+    /// The date serial each category slot stands for, one per category.
+    pub slots: Vec<f64>,
+}
+
 /// The label the parser gives a `<c:radarChart>`.
 ///
 /// The radar family has no `ChartType` variant of its own, so the parser and
@@ -460,6 +485,11 @@ pub struct Chart {
     /// `<c:catAx><c:numFmt formatCode>` formats numeric category labels.
     /// Empty formatted labels retain their category slot and axis band.
     pub category_axis_number_format: Option<String>,
+    /// A `<c:dateAx>` category axis laid out on its time scale: `categories`
+    /// are then one slot per base time unit from the axis' first date to its
+    /// last, and the series values sit in their dates' slots. `None` for every
+    /// other category axis.
+    pub date_axis: Option<ChartDateAxis>,
     /// `<c:valAx><c:numFmt formatCode>` — how the value axis prints its tick
     /// labels. Outranks a series' cache format for the axis (issue #865).
     pub value_axis_number_format: Option<String>,

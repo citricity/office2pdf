@@ -1017,6 +1017,20 @@ fn value_axis_tick_label(chart: &Chart, tick: f64, number_format: Option<&str>) 
 /// Format only the axis label: the original category still identifies data
 /// labels, legends, and plotted slots. Empty number-format sections suppress
 /// ink without deleting the axis or changing its layout band (#1267).
+/// Which category slots of a date axis carry a label, given the axis length:
+/// Excel picks the finest step whose labels stand at least 1.4 em apart
+/// (`None` for a category axis).
+fn date_axis_labels_shown(chart: &Chart, axis_len_pt: f64) -> Option<Vec<bool>> {
+    let axis: &crate::ir::ChartDateAxis = chart.date_axis.as_ref()?;
+    let pitch_pt: f64 = 1.4 * chart_axis_text_pt(chart, chart.category_axis_text_style);
+    let capacity: usize = if pitch_pt > 0.0 && axis_len_pt.is_finite() {
+        (axis_len_pt / pitch_pt).floor().max(1.0) as usize
+    } else {
+        usize::MAX
+    };
+    Some(crate::parser::chart_date_axis::label_slots(axis, capacity))
+}
+
 fn formatted_category_axis_label(chart: &Chart, category: &str) -> String {
     match chart.category_axis_number_format.as_deref() {
         Some(format) => {
@@ -5975,6 +5989,8 @@ fn generate_chart_axis(
     // takes no place in it (issue #1067).
     let bars: BandBars = band_bars(row, bar_slots.len().max(1), chart.bar_band_layout);
     let bar_thickness: f64 = bars.thickness;
+    let date_labels: Option<Vec<bool>> =
+        date_axis_labels_shown(chart, if horizontal { plot_h } else { plot_w });
     for (cat_index, category) in chart.categories.iter().enumerate() {
         let group_start: f64 = cat_index as f64 * row;
         // The running totals the next segment stacks on. Positives and
@@ -6153,6 +6169,12 @@ fn generate_chart_axis(
         }
         // Category label, which goes with the axis it labels.
         if !category_axis_drawn {
+            continue;
+        }
+        if date_labels
+            .as_ref()
+            .is_some_and(|shown| !shown.get(cat_index).copied().unwrap_or(true))
+        {
             continue;
         }
         let formatted_category: String = formatted_category_axis_label(chart, category);
@@ -7213,7 +7235,14 @@ fn generate_chart_line_plot(
         write_xy_x_tick_labels(out, chart, x_scale, plot_x, plot_w, category_label_y);
     }
     if category_axis_drawn && xy_scale.is_none() {
+        let date_labels: Option<Vec<bool>> = date_axis_labels_shown(chart, plot_w);
         for (index, category) in chart.categories.iter().enumerate() {
+            if date_labels
+                .as_ref()
+                .is_some_and(|shown| !shown.get(index).copied().unwrap_or(true))
+            {
+                continue;
+            }
             let formatted_category: String = formatted_category_axis_label(chart, category);
             if formatted_category.is_empty() {
                 continue;
@@ -7318,7 +7347,9 @@ fn generate_chart_line_plot(
         for index in 0..categories {
             if let Some(value) = s.value_at_point(index) {
                 path.push((point_x(s, index), point_y(s, value)));
-            } else if !path.is_empty() {
+            } else if !path.is_empty() && chart.date_axis.is_none() {
+                // On a date axis the empty slots between two points are
+                // dates without a point, which the line runs straight across.
                 paths.push(std::mem::take(&mut path));
             }
         }

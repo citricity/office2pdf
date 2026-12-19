@@ -1654,6 +1654,7 @@ fn test_document_requests_font_families_true_for_a_chart_only_document() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
         auto_title_deleted: false,
