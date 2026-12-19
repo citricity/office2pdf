@@ -29,6 +29,7 @@ fn cell(text: &str) -> TableCell {
         icon_color: None,
         icon_shading: None,
         spill_width: None,
+        spill_reach_left_pt: None,
         spill_continuation_offset_pt: None,
         merge_window: None,
         spill_line_extent: None,

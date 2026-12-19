@@ -1397,6 +1397,25 @@ fn generate_table_cell(
         } else {
             anchor
         };
+        // A centred line whose two reaches differ (an occupied neighbour or
+        // the sheet's first column cuts one side short): the clip box, centred
+        // on the cell, moves toward the longer side by half the difference,
+        // and the line inside moves back, so it stays centred on the cell.
+        let centre_shift_pt: f64 = match (
+            cell.spill_reach_left_pt,
+            merge_window,
+            continuation_offset_pt,
+            horizontal_alignment,
+        ) {
+            (Some(left_pt), None, None, Some(Alignment::Center)) => ctx
+                .sheet_cell_box
+                .map(|cell_box| {
+                    let right_pt: f64 = spill_width - cell_box.part_width_pt - left_pt;
+                    (right_pt - left_pt) / 2.0
+                })
+                .unwrap_or(0.0),
+            _ => 0.0,
+        };
         let clip_width_pt: f64 = match continuation_offset_pt.or(merge_window.map(|_| 0.0)) {
             Some(_) => spill_width,
             None => (spill_width
@@ -1484,6 +1503,10 @@ fn generate_table_cell(
                 "#move(dx: {}pt)[#box(width: measure(o2p-spill).width)[#o2p-spill]]",
                 format_geometry(spill_inset.left - offset_pt)
             ),
+            (None, None) if centre_shift_pt != 0.0 => format!(
+                "#move(dx: {}pt)[#box(width: measure(o2p-spill).width)[#o2p-spill]]",
+                format_geometry(-centre_shift_pt)
+            ),
             (None, None) => "#box(width: measure(o2p-spill).width)[#o2p-spill]".to_string(),
         };
         // Translate the placed line itself. Wrapping this whole `#context`
@@ -1501,8 +1524,10 @@ fn generate_table_cell(
             (None, false) => None,
         };
         let placement_shift: Option<(f64, f64)> = match placement_shift {
-            Some((dx, dy)) => Some((dx, dy + seat_shortfall_pt)),
-            None if seat_shortfall_pt > 0.0 => Some((0.0, seat_shortfall_pt)),
+            Some((dx, dy)) => Some((dx + centre_shift_pt, dy + seat_shortfall_pt)),
+            None if seat_shortfall_pt > 0.0 || centre_shift_pt != 0.0 => {
+                Some((centre_shift_pt, seat_shortfall_pt))
+            }
             None => None,
         };
         // The spill width is an estimate, so a continuation is emitted for

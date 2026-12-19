@@ -888,6 +888,11 @@ fn spill_continuation_past<'a>(
     boundary: usize,
     column_widths: &[f64],
 ) -> Option<SpillContinuation<'a>> {
+    // Only a line painting rightwards from its own left edge continues this
+    // way; a centred or right-aligned line is cut at the page-column edge.
+    if paints_from_the_right(cell) {
+        return None;
+    }
     let spill_width: f64 = cell.spill_width?;
     let offset_pt: f64 = column_widths[cell_start..boundary].iter().sum();
     let remaining_pt: f64 = spill_width - offset_pt;
@@ -898,6 +903,21 @@ fn spill_continuation_past<'a>(
         source: cell,
         offset_pt,
         remaining_pt,
+    })
+}
+
+/// Whether a cell's unwrapped line is anchored on its right or centre, so its
+/// spill reaches left of the cell (`spill_reach_left_pt` for a centred one).
+fn paints_from_the_right(cell: &TableCell) -> bool {
+    cell.content.iter().any(|block| {
+        matches!(
+            block,
+            Block::Paragraph(paragraph)
+                if matches!(
+                    paragraph.style.alignment,
+                    Some(crate::ir::Alignment::Center | crate::ir::Alignment::Right)
+                )
+        )
     })
 }
 
@@ -1020,9 +1040,23 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
                     // it can reach far past the columns this page actually
                     // carries — on a sheet wide enough to split, past the paper
                     // edge, losing the ink entirely (#631). Clamp it to what
-                    // remains of the group from this cell's left edge.
-                    let available: f64 = table.column_widths[overlap_start..end].iter().sum();
-                    sliced.spill_width = Some(spill.min(available));
+                    // the group holds on the side(s) the line paints toward.
+                    let own: f64 = table.column_widths[cell_start..cell_end].iter().sum();
+                    let before: f64 = table.column_widths[start..cell_start.max(start)]
+                        .iter()
+                        .sum();
+                    let after: f64 = table.column_widths[cell_end.min(end)..end].iter().sum();
+                    if let Some(left) = sliced.spill_reach_left_pt {
+                        let right: f64 = (spill - own - left).max(0.0);
+                        let left: f64 = left.min(before);
+                        sliced.spill_reach_left_pt = Some(left);
+                        sliced.spill_width = Some(own + left + right.min(after));
+                    } else if paints_from_the_right(&sliced) {
+                        sliced.spill_width = Some(spill.min(own + before));
+                    } else {
+                        let available: f64 = table.column_widths[overlap_start..end].iter().sum();
+                        sliced.spill_width = Some(spill.min(available));
+                    }
                 }
                 // A straddling merge paints on here even with its content
                 // blanked: the merge's line continues on this page-column in

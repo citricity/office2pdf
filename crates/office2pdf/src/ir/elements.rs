@@ -2041,9 +2041,18 @@ pub struct TableCell {
     /// Excel never moves a `wrapText="false"` cell's text to a second line, so
     /// this is what varies instead of the line count. A general/left cell paints
     /// on across consecutive empty columns to its right, giving its own column
-    /// plus those; a centred or right-aligned cell, and any cell whose neighbour
-    /// is occupied, gets its own column width alone and is clipped at its edge.
+    /// plus those. A right-aligned text cell paints leftwards across empty
+    /// columns the same way, and a centred one both ways (see
+    /// [`Self::spill_reach_left_pt`]). A cell whose neighbour is occupied stops
+    /// at that neighbour's gridline.
     pub spill_width: Option<f64>,
+    /// For a centred cell whose line paints past its own column: how far, in
+    /// points, the clip box reaches left of the cell's own left gridline. The
+    /// rest of `spill_width` past the cell's own width lies to its right. The
+    /// line stays centred on the cell; the two reaches differ only where an
+    /// occupied neighbour or the sheet's first printed column cuts one side
+    /// short. `None` on every other cell.
+    pub spill_reach_left_pt: Option<f64>,
     /// How far left of this cell's own gridline, in points, the unwrapped line
     /// it continues began. Set only on the first cell of a page-column that
     /// carries the tail of a spill started on an earlier page-column: Excel
@@ -2104,6 +2113,7 @@ impl Default for TableCell {
             icon_color: None,
             icon_shading: None,
             spill_width: None,
+            spill_reach_left_pt: None,
             spill_continuation_offset_pt: None,
             merge_window: None,
             spill_line_extent: None,

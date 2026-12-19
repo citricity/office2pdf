@@ -1538,10 +1538,13 @@ fn test_centered_overflowing_cell_clips_instead_of_wrapping() {
 }
 
 /// Triangulation: right alignment behaves the same as centre, so the rule is
-/// "unwrapped never wraps" rather than a special case for one alignment.
+/// "unwrapped never wraps" rather than a special case for one alignment. A1
+/// is occupied because a right-aligned line spills leftwards into an empty
+/// one (issue #2522).
 #[test]
 fn test_right_aligned_overflowing_cell_clips_instead_of_wrapping() {
     let data = build_xlsx_formatted(|sheet| {
+        sheet.get_cell_mut("A1").set_value("왼쪽");
         let cell = sheet.get_cell_mut("B1");
         cell.set_value("전 직원 통일 방식으로 운영 시, 최소 주 2회 이상의 수업을 제공");
         cell.get_style_mut()
@@ -1560,6 +1563,62 @@ fn test_right_aligned_overflowing_cell_clips_instead_of_wrapping() {
     assert!(
         (spill_width - own_width).abs() < 0.5,
         "a right-aligned cell clips at its own {own_width}pt, got {spill_width}pt"
+    );
+}
+
+/// A right-aligned line wider than its cell paints leftwards across the
+/// empty cell before it, and a centred one both ways, as Windows Excel prints
+/// them (issue #2522).
+#[test]
+fn test_right_aligned_and_centred_lines_spill_into_empty_neighbours() {
+    let text = "전 직원 통일 방식으로 운영 시, 최소 주 2회 이상의 수업을 제공";
+    for (horizontal, expect_left) in [
+        (umya_spreadsheet::HorizontalAlignmentValues::Right, false),
+        (umya_spreadsheet::HorizontalAlignmentValues::Center, true),
+    ] {
+        let data = build_xlsx_formatted(|sheet| {
+            let cell = sheet.get_cell_mut("B1");
+            cell.set_value(text);
+            cell.get_style_mut()
+                .get_alignment_mut()
+                .set_horizontal(horizontal.clone());
+            sheet.get_cell_mut("C1").set_value("오른쪽");
+        });
+        let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+        let tp = get_sheet_page(&doc, 0);
+        let widths = &tp.table.column_widths;
+        let cell = &tp.table.rows[0].cells[1];
+        let spill_width = cell.spill_width.expect("the line overruns its cell");
+        assert!(
+            (spill_width - (widths[0] + widths[1])).abs() < 0.5,
+            "{horizontal:?}: the line reaches across A, got {spill_width}pt"
+        );
+        assert_eq!(
+            cell.spill_reach_left_pt.is_some(),
+            expect_left,
+            "{horizontal:?}"
+        );
+    }
+}
+
+/// Rotated text runs along its column, so a rotated centred cell does not
+/// spill into its empty neighbours (issue #2522).
+#[test]
+fn test_rotated_centred_cell_does_not_spill() {
+    let data = build_xlsx_formatted(|sheet| {
+        let cell = sheet.get_cell_mut("B1");
+        cell.set_value("전 직원 통일 방식으로 운영 시, 최소 주 2회 이상의 수업을 제공");
+        let alignment = cell.get_style_mut().get_alignment_mut();
+        alignment.set_horizontal(umya_spreadsheet::HorizontalAlignmentValues::Center);
+        alignment.set_text_rotation(90);
+    });
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let tp = get_sheet_page(&doc, 0);
+    let cell = &tp.table.rows[0].cells[1];
+    assert_eq!(cell.spill_reach_left_pt, None);
+    assert!(
+        cell.spill_width
+            .is_none_or(|width| (width - tp.table.column_widths[1]).abs() < 0.5)
     );
 }
 

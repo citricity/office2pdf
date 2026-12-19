@@ -1022,6 +1022,7 @@ fn test_spill_continuation_redraws_the_line_shifted_left_and_clipped_at_the_grid
             }],
         })],
         spill_width: Some(40.0),
+        spill_reach_left_pt: None,
         spill_continuation_offset_pt: Some(150.0),
         ..TableCell::default()
     };

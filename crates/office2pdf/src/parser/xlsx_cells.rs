@@ -2903,7 +2903,7 @@ fn compute_spill_width(
     col_span: u32,
     umya_cell: Option<&umya_spreadsheet::Cell>,
     cell_padding: Insets,
-) -> Option<f64> {
+) -> Option<SpillReach> {
     if runs.is_empty() {
         return None;
     }
@@ -2932,7 +2932,7 @@ fn compute_spill_width(
                     .unwrap_or(0.0)
             })
             .sum();
-        return Some(merged_width);
+        return Some(SpillReach::own(merged_width));
     }
 
     let own_width: f64 = *ctx.column_widths.get((col_idx - ctx.col_start) as usize)?;
@@ -2940,7 +2940,7 @@ fn compute_spill_width(
     // never spills: it keeps one line clipped at its own edge, even where
     // pacing its tiny glyphs on whole points (the Mac layout) widens it.
     if cell_shrinks_to_fit(umya_cell) {
-        return Some(own_width);
+        return Some(SpillReach::own(own_width));
     }
     // Leave room for the horizontal cell inset. Passed in rather than written
     // out, so the threshold cannot drift from the padding the cell is actually
@@ -2955,28 +2955,42 @@ fn compute_spill_width(
         return None;
     }
 
-    // Only a general/left cell paints on into what lies to its right. A centred
-    // or right-aligned one is clipped at its own edge — but still on one line.
+    // A general/left cell paints on into what lies to its right. A centred
+    // text cell paints both ways and a right-aligned one leftwards, each
+    // across empty cells only (see `centred_or_right_spill`); a number never
+    // spills. Either way the line stays one line.
     let spills_right: bool = matches!(cell_alignment, None | Some(crate::ir::Alignment::Left));
     if !spills_right {
-        return Some(own_width);
+        let is_number: bool = umya_cell.is_some_and(|cell| cell.get_value_number().is_some());
+        // Rotated or stacked text runs along the column, not across it, so
+        // Excel never spills it sideways.
+        let is_rotated: bool = umya_cell
+            .and_then(|cell| cell.get_style().get_alignment())
+            .is_some_and(|alignment| *alignment.get_text_rotation() != 0);
+        return Some(match cell_alignment {
+            Some(alignment @ (crate::ir::Alignment::Center | crate::ir::Alignment::Right))
+                if !is_number && !is_rotated =>
+            {
+                let needed_width: f64 = estimate_text_width_pt(runs) + horizontal_inset;
+                centred_or_right_spill(
+                    sheet,
+                    ctx,
+                    col_idx,
+                    row_idx,
+                    alignment,
+                    own_width,
+                    needed_width,
+                )
+            }
+            _ => SpillReach::own(own_width),
+        });
     }
 
     let mut total_width: f64 = own_width;
     let mut has_empty_neighbor = false;
     let mut blocked = false;
     for neighbor_col in (col_idx + 1)..=ctx.col_end {
-        // Merged regions block the spill like occupied cells do.
-        if ctx.merge_skips.contains(&(neighbor_col, row_idx))
-            || ctx.merge_tops.contains_key(&(neighbor_col, row_idx))
-        {
-            blocked = true;
-            break;
-        }
-        let neighbor_is_blank: bool = sheet
-            .get_cell((neighbor_col, row_idx))
-            .is_none_or(|cell| cell_is_blank_for_spill(cell, ctx.number_display));
-        if !neighbor_is_blank {
+        if spill_blocked_at(sheet, ctx, neighbor_col, row_idx) {
             blocked = true;
             break;
         }
@@ -3001,9 +3015,108 @@ fn compute_spill_width(
     // Nowhere to spill: the line is clipped at the cell's own edge rather than
     // wrapped onto a second line, which is what Excel prints.
     if !has_empty_neighbor {
-        return Some(own_width);
+        return Some(SpillReach::own(own_width));
     }
-    Some(total_width)
+    Some(SpillReach {
+        width_pt: total_width,
+        left_pt: None,
+    })
+}
+
+/// The clip box of an unwrapped line: its width, and for a centred line how
+/// far it reaches left of the cell's own left gridline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SpillReach {
+    width_pt: f64,
+    left_pt: Option<f64>,
+}
+
+impl SpillReach {
+    fn own(own_width: f64) -> Self {
+        Self {
+            width_pt: own_width,
+            left_pt: None,
+        }
+    }
+}
+
+/// Whether the cell at `(col, row)` stops a line spilling into it: it holds
+/// a value, or belongs to a merged region.
+fn spill_blocked_at(
+    sheet: &umya_spreadsheet::Worksheet,
+    ctx: &SheetContext,
+    col: u32,
+    row: u32,
+) -> bool {
+    if ctx.merge_skips.contains(&(col, row)) || ctx.merge_tops.contains_key(&(col, row)) {
+        return true;
+    }
+    sheet
+        .get_cell((col, row))
+        .is_some_and(|cell| !cell_is_blank_for_spill(cell, ctx.number_display))
+}
+
+/// The reach of a centred or right-aligned text line wider than its cell.
+///
+/// Probed against Windows Excel (Microsoft 365): a centred line stays centred
+/// on its own cell and paints across the empty cells on each side, each side
+/// stopping on its own at the first occupied cell's gridline; what falls left
+/// of the sheet's first printed column is cut there. A right-aligned line
+/// paints leftwards across empty cells the same way. The reach covers whole
+/// columns, as a general/left spill's does, so the clip falls on a gridline
+/// or past the text's end.
+fn centred_or_right_spill(
+    sheet: &umya_spreadsheet::Worksheet,
+    ctx: &SheetContext,
+    col_idx: u32,
+    row_idx: u32,
+    alignment: crate::ir::Alignment,
+    own_width: f64,
+    needed_width: f64,
+) -> SpillReach {
+    let column_width = |col: u32| -> f64 {
+        ctx.column_widths
+            .get((col - ctx.col_start) as usize)
+            .copied()
+            .unwrap_or(0.0)
+    };
+    let excess: f64 = (needed_width - own_width).max(0.0);
+    let side_need: f64 = match alignment {
+        crate::ir::Alignment::Center => excess / 2.0,
+        _ => excess,
+    };
+    // Whole empty columns to the left, up to what the line needs there.
+    let mut left: f64 = 0.0;
+    let mut col: u32 = col_idx;
+    while left < side_need && col > ctx.col_start {
+        col -= 1;
+        if spill_blocked_at(sheet, ctx, col, row_idx) {
+            break;
+        }
+        left += column_width(col);
+    }
+    if !matches!(alignment, crate::ir::Alignment::Center) {
+        return SpillReach::own(own_width + left);
+    }
+    // To the right, past the used range too: the page edge cuts the rest.
+    let mut right: f64 = 0.0;
+    let mut col: u32 = col_idx;
+    let mut blocked: bool = false;
+    while right < side_need && col < ctx.col_end {
+        col += 1;
+        if spill_blocked_at(sheet, ctx, col, row_idx) {
+            blocked = true;
+            break;
+        }
+        right += column_width(col);
+    }
+    if !blocked && right < side_need {
+        right = side_need;
+    }
+    SpillReach {
+        width_pt: own_width + left + right,
+        left_pt: Some(left),
+    }
 }
 
 /// Whether `cell` is blank, so a neighbour's unwrapped text may paint across it.
@@ -4714,7 +4827,7 @@ pub(super) fn build_rows_for_range(
                 );
             }
 
-            let spill_width: Option<f64> = compute_spill_width(
+            let spill_reach: Option<SpillReach> = compute_spill_width(
                 sheet,
                 ctx,
                 col_idx,
@@ -4725,6 +4838,10 @@ pub(super) fn build_rows_for_range(
                 umya_cell,
                 cell_padding,
             );
+            let spill_width: Option<f64> = spill_reach.map(|reach| reach.width_pt);
+            let spill_reach_left_pt: Option<f64> = spill_reach
+                .and_then(|reach| reach.left_pt)
+                .filter(|_| !rotated);
             // The line's own extent from the cell's left gridline, so
             // pagination can tell a line that crosses a page-column boundary
             // from one that merely has the reach to (issue #1714), priced on
@@ -4810,6 +4927,7 @@ pub(super) fn build_rows_for_range(
                 icon_color,
                 icon_shading,
                 spill_width,
+                spill_reach_left_pt,
                 spill_continuation_offset_pt: None,
                 merge_window: None,
                 spill_line_extent,
