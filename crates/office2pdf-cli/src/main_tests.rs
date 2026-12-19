@@ -642,6 +642,14 @@ fn test_cli_skip_flags_set_options() {
 }
 
 #[test]
+fn test_cli_keep_cached_values_flag() {
+    let cli = Cli::try_parse_from(["office2pdf", "book.xlsx"]).unwrap();
+    assert!(!build_convert_options(&cli, None, None, None).keep_cached_values);
+    let cli = Cli::try_parse_from(["office2pdf", "--keep-cached-values", "book.xlsx"]).unwrap();
+    assert!(build_convert_options(&cli, None, None, None).keep_cached_values);
+}
+
+#[test]
 fn test_cli_max_page_columns_rejects_a_non_number() {
     let result = Cli::try_parse_from(["office2pdf", "--max-page-columns", "all", "wide.xlsx"]);
     assert!(result.is_err());

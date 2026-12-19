@@ -302,6 +302,7 @@ Native Rust callers can use the same per-conversion path through
 | `--max-page-columns <N>` | Most pages one XLSX sheet prints across (default 12); columns past them are clipped, with a warning. `0` prints every column, so a cell far to the right can add thousands of pages |
 | `--skip-empty-pages` | Leave out XLSX pages with nothing printed on them (a header or footer alone does not count); Excel prints them. Header/footer page numbers still count them; ignored with `--tagged`/`--pdf-ua` and the accessible `--pdf-a` levels (`a-1a`, `a-2a`, `a-3a`) |
 | `--skip-empty-columns` | Collapse runs of XLSX columns that are empty on every row and at least a page wide, so far-off content moves next to the rest; narrower gaps, such as spacer columns, are kept (a sheet printing its row and column headings keeps every column); Excel prints them |
+| `--keep-cached-values` | Print XLSX formula results as the file caches them (default: formulas are recalculated as Excel does when it opens a workbook to print it) |
 | `--include-hidden-rows` | Print XLSX rows the workbook hides, AutoFilter-hidden rows among them (default: left out, as Excel and LibreOffice print) |
 | `--include-hidden-columns` | Print XLSX columns the workbook hides (default: left out) |
 | `--print-full-cell-text` | Print the whole text of an XLSX cell that does not wrap (default: the first 1,024 UTF-16 code units of each text run, as Excel on Windows and Mac prints; an emoji counts two). A cell that wraps prints its whole text either way |

@@ -198,6 +198,36 @@ fn test_manual_calculation_prints_the_cached_results() {
 }
 
 #[test]
+fn test_keep_cached_values_prints_the_cached_results() {
+    let options = ConvertOptions {
+        keep_cached_values: true,
+        ..ConvertOptions::default()
+    };
+    let (doc, _warnings) = XlsxParser
+        .parse(&sum_workbook(""), &options)
+        .expect("workbook parses");
+    let Page::Sheet(page) = &doc.pages[0] else {
+        panic!("expected a sheet page");
+    };
+    let column: Vec<String> = page
+        .table
+        .rows
+        .iter()
+        .map(|row| row.cells.first().map(cell_text).unwrap_or_default())
+        .collect();
+    assert_eq!(column[2], "0");
+    assert_eq!(column[3], "0");
+    // The streaming parser honours it too.
+    let (chunks, _warnings) = XlsxParser
+        .parse_streaming(&sum_workbook(""), &options, 100)
+        .expect("workbook parses");
+    let Page::Sheet(page) = &chunks[0].pages[0] else {
+        panic!("expected a sheet page");
+    };
+    assert_eq!(cell_text(&page.table.rows[2].cells[0]), "0");
+}
+
+#[test]
 fn test_an_excel_calculated_workbook_keeps_its_cached_results() {
     // Excel's own results are what it would recompute; keep them.
     let column: Vec<String> = printed_column_a(&sum_workbook(r#"<calcPr calcId="191029"/>"#));

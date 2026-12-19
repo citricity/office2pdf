@@ -76,6 +76,10 @@ fn test_convert_options_ts_declaration() {
         "should expose the short-date order: {decl}"
     );
     assert!(
+        decl.contains("keep_cached_values: boolean"),
+        "should expose the cached-values opt-out: {decl}"
+    );
+    assert!(
         decl.contains("layout: Layout"),
         "should expose the spreadsheet layout platform: {decl}"
     );

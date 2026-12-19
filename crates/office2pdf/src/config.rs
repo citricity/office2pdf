@@ -451,6 +451,13 @@ pub struct ConvertOptions {
     /// prints these columns, so the layout differs from Excel's. Off by
     /// default.
     pub skip_empty_columns: bool,
+    /// Print each XLSX formula cell's cached result as the file stores it.
+    /// By default office2pdf recalculates formulas as Excel does when it
+    /// opens a workbook to print it (every formula of a workbook no Excel
+    /// calculation stamped, and any formula with no cached result; issue
+    /// #2623), so the printed values can differ from the stored ones. Off
+    /// by default.
+    pub keep_cached_values: bool,
     /// The path of the file being converted. XLSX header and footer fields
     /// print from it as Excel prints the workbook's own: `&F` the file name
     /// (without its extension, as Windows Excel shows it) and, only with

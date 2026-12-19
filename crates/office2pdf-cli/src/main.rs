@@ -114,6 +114,11 @@ struct Cli {
     /// are kept. Excel prints them.
     #[arg(long)]
     skip_empty_columns: bool,
+
+    /// Print XLSX formula results as the file caches them. Default: formulas
+    /// are recalculated as Excel does when it opens a workbook to print it.
+    #[arg(long)]
+    keep_cached_values: bool,
     /// Print XLSX rows the workbook hides, AutoFilter-hidden rows among them;
     /// default: omitted, as Excel and LibreOffice print
     #[arg(long)]
@@ -431,6 +436,7 @@ fn build_convert_options(
         max_page_columns: cli.max_page_columns,
         skip_empty_pages: cli.skip_empty_pages,
         skip_empty_columns: cli.skip_empty_columns,
+        keep_cached_values: cli.keep_cached_values,
         // Each input's own path, filled in per file by `convert_with_options`.
         source_path: None,
         allow_folder_printing: cli.allow_folder_printing,
