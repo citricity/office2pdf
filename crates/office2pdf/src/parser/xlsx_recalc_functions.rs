@@ -70,10 +70,31 @@ pub(super) fn call(
             Some(_) => return Err(Stop::Unsupported),
         })));
     }
-    let args: Vec<Arg> = arguments
+    let mut args: Vec<Arg> = arguments
         .iter()
         .map(|argument| engine.arg(argument, context))
         .collect::<Eval<Vec<Arg>>>()?;
+    // These skip text and booleans in a referenced cell as in a range: Excel
+    // gives `SUM(A1,B1)` the numbers among A1 and B1, where a typed `"x"` or
+    // `TRUE` argument is coerced (issue #2685).
+    if matches!(
+        name,
+        "SUM" | "PRODUCT" | "AVERAGE" | "MIN" | "MAX" | "COUNT" | "AND" | "OR" | "XOR"
+    ) {
+        for (argument, expr) in args.iter_mut().zip(arguments) {
+            if let (Arg::Scalar(value), Expr::Reference(reference)) = (&*argument, expr)
+                && reference.to.is_none()
+            {
+                *argument = Arg::Range(Grid {
+                    rows: 1,
+                    columns: 1,
+                    values: vec![value.clone()],
+                    origin: context.cell,
+                    end: context.cell,
+                });
+            }
+        }
+    }
     let missing: Vec<bool> = arguments
         .iter()
         .map(|argument| matches!(argument, Expr::Missing))

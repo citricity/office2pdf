@@ -408,6 +408,18 @@ fn test_a_range_outside_the_formula_row_or_column_is_a_value_error() {
     assert_eq!(rows_printed[4][0], "8");
 }
 
+/// Aggregates skip text and booleans in a referenced cell, as in a range.
+#[test]
+fn test_aggregates_skip_text_and_booleans_in_referenced_cells() {
+    let rows: String = [
+        r#"<row r="1"><c r="A1"><v>4</v></c><c r="B1" t="inlineStr"><is><t>x</t></is></c><c r="C1" t="b"><v>1</v></c><c r="D1"><v>-2</v></c></row>"#,
+        r#"<row r="2"><c r="A2"><f>SUM(A1,B1,C1)</f><v>0</v></c><c r="B2"><f>MIN(B1,C1,D1)</f><v>0</v></c><c r="C2"><f>PRODUCT(A1,B1)</f><v>0</v></c><c r="D2"><f>AND(A1,B1)</f><v>0</v></c><c r="E2"><f>SUM(A1,TRUE)</f><v>0</v></c><c r="F2"><f>MAX(B1,C1)</f><v>0</v></c></row>"#,
+    ]
+    .concat();
+    let rows_printed: Vec<Vec<String>> = printed(&workbook(&[("Sheet1", &rows)], ""));
+    assert_eq!(rows_printed[1][..6], ["4", "-2", "4", "TRUE", "5", "0"]);
+}
+
 #[test]
 fn test_references_to_another_sheet_are_followed() {
     let first: String = column_a(&[&formula("A1", "'Rates sheet'!A1*2", "0", None, 0)]);
