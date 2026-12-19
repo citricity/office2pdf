@@ -815,6 +815,41 @@ fn windows_wrapped_auto_row_prints_whole_line_tracks() {
     );
 }
 
+/// A print scale shrinks a wrapped auto row's floor with the rest of the
+/// sheet. Left at full size, a sheet printing at 66% kept its wrapped rows at
+/// their unscaled heights and printed about 30 rows a page where Windows
+/// Excel prints 45.
+#[test]
+fn windows_wrapped_auto_row_floor_follows_the_print_scale() {
+    let styles_xf: &str = r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="center" wrapText="1"/></xf>"#;
+    let rows: &str =
+        r#"<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>aaaa bbbb cccc dddd</t></is></c></row>"#;
+    let floor = |scale: Option<u32>| -> f64 {
+        let data = workbook_on_paper(
+            "Calibri",
+            11.0,
+            r#"<sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="12" customWidth="1"/></cols>"#,
+            rows,
+            scale,
+            "",
+            styles_xf,
+            1,
+        );
+        sheet_pages(&data, Layout::Windows)[0].table.rows[0]
+            .minimum_height
+            .expect("a wrapped Windows auto row has a floor")
+    };
+    let unscaled: f64 = floor(None);
+    assert!((unscaled - 29.04).abs() < 0.01, "unscaled floor {unscaled}");
+    let scaled: f64 = floor(Some(50));
+    assert!(
+        // Windows measures the scaled sheet's tracks in its own device
+        // units, so the floor lands near, not on, half the unscaled one.
+        (scaled - unscaled * 0.5).abs() < 0.5,
+        "floor at 50% is {scaled}pt"
+    );
+}
+
 /// A wrapped Normal-font cell stacks its lines on the Normal font's track
 /// even when another cell of the row is set in a taller font: two lines of
 /// Calibri 11 beside a one-line Calibri 16 cell still floor the row at two

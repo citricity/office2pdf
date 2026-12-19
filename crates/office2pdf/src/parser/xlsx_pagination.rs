@@ -956,6 +956,11 @@ fn scale_sheet_page(
         if let Some(height) = row.height.as_mut() {
             *height *= scale;
         }
+        // An auto row's floor — the height Windows Excel autofits its wrapped
+        // lines to — is a row height like any other and shrinks with it.
+        if let Some(floor) = row.minimum_height.as_mut() {
+            *floor *= scale;
+        }
         for cell in &mut row.cells {
             if let Some(padding) = cell.padding.as_mut() {
                 padding.top *= scale;
