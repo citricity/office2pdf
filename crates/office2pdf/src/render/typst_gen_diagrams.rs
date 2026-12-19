@@ -258,9 +258,9 @@ fn generate_chart_body(
         ChartVariant::FramedFallback => {}
     }
 
-    // Excel draws a chart with no series as its bare chart area: the fill,
-    // the outline and a title it states, with no plot, legend or
-    // placeholder text.
+    // Excel draws a chart with no series as its bare chart area: the fill
+    // and the outline, with no plot, legend, placeholder text or title, even
+    // one the chart states (Windows Excel).
     if let (true, Some(extent)) = (
         chart.series.is_empty()
             && matches!(
@@ -330,20 +330,14 @@ fn generate_chart_body(
 
 /// The chart area alone, for an Excel chart with nothing to plot.
 fn generate_empty_sheet_chart(out: &mut String, chart: &Chart, (width, height): (f64, f64)) {
-    let title: Option<&str> = chart.title.as_deref();
-    let title_h: f64 = if title.is_some() {
-        chart_area_title_h(chart)
-    } else {
-        0.0
-    };
     let wraps_title: bool = write_chart_area_start(
         out,
         chart,
-        title,
+        None,
         Some((width, height)),
-        (width, (height - title_h).max(0.0)),
+        (width, height),
         ChartTitleBand {
-            height: title_h,
+            height: 0.0,
             fixed: true,
         },
     );

@@ -399,9 +399,10 @@ fn test_codegen_chart_empty_series() {
     );
 }
 
-/// Excel prints a chart with no series as its chart area alone: the outline
-/// and title, but no "Line Chart" placeholder or data table, at the frame's
-/// full size.
+/// Excel prints a chart with no series as its chart area alone: the outline,
+/// but no "Line Chart" placeholder, data table or title, at the frame's full
+/// size. Windows Excel leaves out even a title the chart states (one-factor
+/// probe: the same chart prints its title once it has a series).
 #[test]
 fn an_excel_chart_with_no_series_prints_its_bare_chart_area() {
     let chart = Chart {
@@ -410,7 +411,7 @@ fn an_excel_chart_with_no_series_prints_its_bare_chart_area() {
     };
     let source = framed_chart_source(&chart, 683.0, 496.0);
     assert!(!source.contains("Line Chart"), "{source}");
-    assert!(source.contains("Empty"), "{source}");
+    assert!(!source.contains("Empty"), "no title: {source}");
     assert!(source.contains("width: 683pt, height: 496pt"), "{source}");
 }
 
