@@ -5594,7 +5594,21 @@ pub(super) fn prepare_sheet_context(
     let sparkline_max_col = sparklines.keys().map(|(col, _)| *col).max().unwrap_or(0);
     let sparkline_max_row = sparklines.keys().map(|(_, row)| *row).max().unwrap_or(0);
     max_row = max_row.max(sparkline_max_row);
-    if (worksheet_max_col == 0 && sparkline_max_col == 0) || max_row == 0 {
+    // A merged range prints even with nothing in it: Windows Excel prints a
+    // sheet holding only an empty merge as a blank page, and an empty merge
+    // past the last value widens or lengthens the printed range.
+    let (merge_max_col, merge_max_row): (u32, u32) =
+        sheet
+            .get_merge_cells()
+            .iter()
+            .fold((0, 0), |(col, row), range| {
+                (
+                    col.max(range.get_coordinate_end_col().map_or(0, |c| *c.get_num())),
+                    row.max(range.get_coordinate_end_row().map_or(0, |r| *r.get_num())),
+                )
+            });
+    let merge_only: bool = merge_max_col > 0 && merge_max_row > 0;
+    if !merge_only && ((worksheet_max_col == 0 && sparkline_max_col == 0) || max_row == 0) {
         return None;
     }
 
@@ -5606,7 +5620,8 @@ pub(super) fn prepare_sheet_context(
     } else {
         inferred_printed_max_col(sheet, theme, &table_styles, &cond_fmt_overrides)
     }
-    .max(sparkline_max_col);
+    .max(sparkline_max_col)
+    .max(merge_max_col);
     if max_col == 0 && print_area.is_none() {
         return None;
     }
@@ -5625,14 +5640,8 @@ pub(super) fn prepare_sheet_context(
     }
 
     // Expand grid to include the extent of all merged ranges
-    for range in sheet.get_merge_cells() {
-        if let Some(c) = range.get_coordinate_end_col() {
-            max_col = max_col.max(*c.get_num());
-        }
-        if let Some(r) = range.get_coordinate_end_row() {
-            max_row = max_row.max(*r.get_num());
-        }
-    }
+    max_col = max_col.max(merge_max_col);
+    max_row = max_row.max(merge_max_row);
 
     let pricing: ColumnPricing = ColumnPricing::of(sheet, normal_font);
     let default_width_pt: f64 = pricing.default_width_pt(sheet, has_sheet_format_properties);

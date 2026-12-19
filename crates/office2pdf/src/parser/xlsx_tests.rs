@@ -1722,6 +1722,57 @@ fn test_empty_sheet_alongside_a_used_sheet_adds_no_page() {
     assert_eq!(get_sheet_page(&doc, 0).name, "Data");
 }
 
+/// A sheet holding nothing but an empty merge still prints, as a blank page:
+/// Windows Excel's export of a three-sheet workbook whose middle sheet has
+/// only `A1:E1` merged is three pages, the second one blank.
+#[test]
+fn test_sheet_with_only_an_empty_merge_prints_a_page() {
+    let mut book = umya_spreadsheet::new_file();
+    book.get_sheet_mut(&0)
+        .unwrap()
+        .get_cell_mut("A1")
+        .set_value("First");
+    book.new_sheet("Merged").unwrap();
+    book.get_sheet_by_name_mut("Merged")
+        .unwrap()
+        .add_merge_cells("A1:E1");
+    book.new_sheet("Last").unwrap();
+    book.get_sheet_by_name_mut("Last")
+        .unwrap()
+        .get_cell_mut("A1")
+        .set_value("Last");
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+
+    let (doc, _warnings) = XlsxParser
+        .parse(&cursor.into_inner(), &ConvertOptions::default())
+        .unwrap();
+
+    assert_eq!(doc.pages.len(), 3, "the merge-only sheet prints its page");
+    assert_eq!(get_sheet_page(&doc, 1).name, "Merged");
+}
+
+/// An empty merge past a sheet's last value prints the page-column it falls
+/// on: Excel's export of a sheet with text in `A1` and only `P1:Q1` merged
+/// beyond it is two pages, the second blank.
+#[test]
+fn test_an_empty_merge_on_a_later_page_column_prints_that_page_column() {
+    let mut book = umya_spreadsheet::new_file();
+    {
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        sheet.get_cell_mut("A1").set_value("First");
+        sheet.add_merge_cells("P1:Q1");
+    }
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+
+    let (doc, _warnings) = XlsxParser
+        .parse(&cursor.into_inner(), &ConvertOptions::default())
+        .unwrap();
+
+    assert_eq!(doc.pages.len(), 2, "the merge's page-column prints");
+}
+
 // ----- Table structure tests -----
 
 #[test]

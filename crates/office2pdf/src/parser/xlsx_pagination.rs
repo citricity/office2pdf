@@ -1145,8 +1145,13 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
                 }
                 // A straddling merge paints on here even with its content
                 // blanked: the merge's line continues on this page-column in
-                // a spreadsheet application (#631).
-                let mut cell_paints: bool = cell_start < start || cell_carries_ink(&sliced);
+                // a spreadsheet application (#631). Any merge prints, empty
+                // and unstyled too: Windows Excel prints the page an empty
+                // merge alone falls on.
+                let mut cell_paints: bool = cell_start < start
+                    || span > 1
+                    || cell.row_span > 1
+                    || cell_carries_ink(&sliced);
                 if cell_start == start
                     && span == 1
                     && cell.row_span <= 1
