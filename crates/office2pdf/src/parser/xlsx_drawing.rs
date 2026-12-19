@@ -443,7 +443,10 @@ pub(super) fn read_zip_entry_string(
     archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
     path: &str,
 ) -> String {
-    let Ok(mut entry) = archive.by_name(path) else {
+    let Some(index) = part_index(archive, path) else {
+        return String::new();
+    };
+    let Ok(mut entry) = archive.by_index(index) else {
         return String::new();
     };
     let mut xml = String::new();
@@ -984,12 +987,34 @@ pub(super) fn extract_images_with_anchors(
     result
 }
 
+/// The archive index of the part named `path`.
+///
+/// OPC part names compare case-insensitively (ECMA-376 Part 2, 9.1.1.1.2),
+/// and Excel opens a package whose relationship names `Sheet1.xml` while
+/// its relationships part is stored as `sheet1.xml.rels`. An exact match is
+/// tried first; only a miss scans for the name in another case
+/// (issue #2654).
+pub(super) fn part_index<R: std::io::Read + std::io::Seek>(
+    archive: &zip::ZipArchive<R>,
+    path: &str,
+) -> Option<usize> {
+    archive.index_for_name(path).or_else(|| {
+        let name: String = archive
+            .file_names()
+            .flatten()
+            .find(|name| name.eq_ignore_ascii_case(path))?
+            .into_owned();
+        archive.index_for_name(&name)
+    })
+}
+
 pub(super) fn read_zip_entry_bytes<R: std::io::Read + std::io::Seek>(
     archive: &mut zip::ZipArchive<R>,
     path: &str,
 ) -> Option<Vec<u8>> {
     use std::io::Read;
-    let mut file = archive.by_name(path).ok()?;
+    let index: usize = part_index(archive, path)?;
+    let mut file = archive.by_index(index).ok()?;
     let mut buffer = Vec::new();
     file.read_to_end(&mut buffer).ok()?;
     Some(buffer)

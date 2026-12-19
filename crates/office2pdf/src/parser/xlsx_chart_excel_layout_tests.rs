@@ -190,3 +190,38 @@ fn an_empty_pivot_chart_prints_excels_placeholder() {
     );
     assert!(!plain.contains("To build a PivotChart"));
 }
+
+/// Part names compare case-insensitively in a package: a worksheet whose
+/// relationships part is stored in another case than the workbook names the
+/// sheet still finds its drawing, and the chart stays on its anchor rather
+/// than flowing after the cells (issue #2654).
+#[test]
+fn a_relationships_part_named_in_another_case_still_anchors_the_chart() {
+    use std::io::Write;
+    let base = super::chart_text_tests::workbook_with_chart(&column_chart("", ""));
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&base)).unwrap();
+    let mut renamed = Vec::new();
+    {
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(&mut renamed));
+        let options = zip::write::SimpleFileOptions::default();
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).unwrap();
+            let name: String = entry.name().unwrap().into_owned();
+            let name: String = name.replace("_rels/sheet1.xml.rels", "_rels/SHEET1.xml.rels");
+            writer.start_file(&name, options).unwrap();
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+            writer.write_all(&bytes).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+    let (doc, _warnings) = XlsxParser
+        .parse(&renamed, &ConvertOptions::default())
+        .unwrap();
+    let page = get_sheet_page(&doc, 0);
+    assert_eq!(page.charts.len(), 1);
+    assert!(
+        page.charts[0].placement.is_some(),
+        "the chart keeps its drawing anchor"
+    );
+}
