@@ -152,6 +152,9 @@ struct ExternalBook {
     file_name: Option<String>,
     /// Each cached sheet's name and cells.
     sheets: Vec<(String, CachedCells)>,
+    /// Sheets whose last refresh failed (`refreshError="1"`): Excel prints
+    /// a cell they cache, and `#REF!` for one they do not (issue #2686).
+    failed: std::collections::HashSet<usize>,
 }
 
 fn read_workbook_xml(data: &[u8]) -> Option<WorkbookXml> {
@@ -338,6 +341,14 @@ fn read_external_book(archive: &mut Archive<'_>, part: &str) -> Option<ExternalB
                     }
                     b"sheetData" => {
                         sheet = attr(&element, b"sheetId").and_then(|id| id.parse().ok());
+                        if let Some(index) = sheet
+                            && matches!(
+                                attr(&element, b"refreshError").as_deref(),
+                                Some("1" | "true")
+                            )
+                        {
+                            book.failed.insert(index);
+                        }
                     }
                     b"cell" => {
                         cell = attr(&element, b"r")
@@ -397,6 +408,9 @@ struct SheetModel {
     hidden_rows: std::collections::HashSet<u32>,
     /// The AutoFilter's rows, whose hidden rows are filtered out.
     filter_rows: Option<(u32, u32)>,
+    /// What a cell with no value reads as: blank, or `#REF!` in an external
+    /// sheet whose last refresh failed.
+    missing: Value,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -611,6 +625,7 @@ impl Engine {
                     let end = range.get_coordinate_end_row()?;
                     Some((*start.get_num(), *end.get_num()))
                 }),
+                missing: Value::Blank,
             };
             // umya shifts a shared formula's references only when they sit
             // at or past its master cell (row-insertion semantics), so the
@@ -709,7 +724,7 @@ impl Engine {
         // An external book's cached sheets, under `[1]Name` and, for the
         // name form, `[book.xlsx]Name`. They hold values only.
         for (position, book) in workbook.external_books.iter().enumerate() {
-            for (name, cells) in &book.sheets {
+            for (position_in_book, (name, cells)) in book.sheets.iter().enumerate() {
                 let index: usize = sheets.len();
                 sheet_by_name.insert(format!("[{}]{name}", position + 1).to_lowercase(), index);
                 if let Some(file) = &book.file_name {
@@ -725,6 +740,11 @@ impl Engine {
                     formulas: HashMap::new(),
                     hidden_rows: std::collections::HashSet::new(),
                     filter_rows: None,
+                    missing: if book.failed.contains(&position_in_book) {
+                        Value::Error(XlError::Ref)
+                    } else {
+                        Value::Blank
+                    },
                 });
             }
         }
@@ -804,7 +824,7 @@ impl Engine {
             .values
             .get(&(column, row))
             .cloned()
-            .unwrap_or(Value::Blank)
+            .unwrap_or_else(|| self.sheets[sheet].missing.clone())
     }
 
     /// The value of one cell: computed if it is recalculated, else cached.

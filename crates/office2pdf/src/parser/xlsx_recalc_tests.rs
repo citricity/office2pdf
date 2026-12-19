@@ -787,7 +787,7 @@ fn test_textjoin_and_xlookup() {
 
 /// A workbook linking two external books: `[1]` (`ext.xlsx`) caches sheet
 /// `Data` with `A1` 7, `B1` "abc", `A2` an empty text cell and `A3` 5;
-/// `[2]` caches nothing. Sheet1's column A holds `formulas`, with no cached
+/// `[2]` caches only sheet `Gone`, whose refresh failed, with `A1` 9. Sheet1's column A holds `formulas`, with no cached
 /// values, and `B1:C2` the array formula `{=[1]Data!A1:B2}`.
 fn external_link_workbook(formulas: &[&str]) -> Vec<u8> {
     let book = |id: &str, body: &str| {
@@ -804,7 +804,10 @@ fn external_link_workbook(formulas: &[&str]) -> Vec<u8> {
         "rId1",
         r#"<sheetNames><sheetName val="Data"/></sheetNames><sheetDataSet><sheetData sheetId="0"><row r="1"><cell r="A1"><v>7</v></cell><cell r="B1" t="str"><v>abc</v></cell></row><row r="2"><cell r="A2" t="str"></cell></row><row r="3"><cell r="A3"><v>5</v></cell></row></sheetData></sheetDataSet>"#,
     );
-    let second: String = book("rId1", "");
+    let second: String = book(
+        "rId1",
+        r#"<sheetNames><sheetName val="Gone"/></sheetNames><sheetDataSet><sheetData sheetId="0" refreshError="1"><row r="1"><cell r="A1"><v>9</v></cell></row></sheetData></sheetDataSet>"#,
+    );
     let (first_link, second_link) = (link("ext.xlsx"), link("missing.xlsx"));
     let mut rows: Vec<String> = formulas
         .iter()
@@ -846,7 +849,8 @@ fn test_external_references_read_the_external_link_cache() {
     // Probed with Excel for Microsoft 365 on Windows (the linked files do
     // not exist): Excel prints the cached values, 0 for a cell the cache
     // lacks or holds empty, and #REF! for a book or sheet it has no cache
-    // of.
+    // of. A cached sheet whose refresh failed prints the cells it caches
+    // and #REF! for the rest, as Excel-printed workbooks show (issue #2686).
     let rows: Vec<Vec<String>> = printed(&external_link_workbook(&[
         "[1]Data!A1",
         "[1]Data!B1",
@@ -858,12 +862,14 @@ fn test_external_references_read_the_external_link_cache() {
         "[2]Data!A1",
         "'[ext.xlsx]Data'!A1",
         "[1]Data!A1+1",
+        "[2]Gone!A1",
+        "[2]Gone!B1",
     ]));
     let column_a: Vec<&str> = rows.iter().map(|row| row[0].as_str()).collect();
     assert_eq!(
         column_a,
         [
-            "7", "abc", "0", "0", "12", "#REF!", "#REF!", "#REF!", "7", "8"
+            "7", "abc", "0", "0", "12", "#REF!", "#REF!", "#REF!", "7", "8", "9", "#REF!"
         ]
     );
     // The array formula shows the range cell by cell.
