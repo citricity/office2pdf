@@ -4480,13 +4480,10 @@ fn style_only_trailing_rows_do_not_extend_the_printed_rows() {
     }
 }
 
-/// A row whose own style (`<row s=".." customFormat="1"/>`) fills it paints
-/// that fill across the row with no `<c>` element at all, so it is ink too:
-/// Windows Excel prints a sheet whose filled stripe rows run below its last
-/// cell ink down to the last stripe. Counting only cells ended the printed
-/// rows at the last filled cell, so the stripes below never printed.
-#[test]
-fn a_row_style_fill_below_the_cells_extends_the_printed_rows() {
+/// A sheet with values in A1:A3, filled row styles on rows 10, 20 and 30
+/// (no `<c>` in them) and a bold, unfilled row style on row 40, each styled
+/// `<row>` rewritten by `row_tag` (which gets the tag without its `>`).
+fn row_style_stripes_workbook(row_tag: impl Fn(&str) -> String) -> Vec<u8> {
     let mut book = umya_spreadsheet::new_file();
     let sheet = book.get_sheet_mut(&0).unwrap();
     for row in 1..=3 {
@@ -4508,25 +4505,85 @@ fn a_row_style_fill_below_the_cells_extends_the_printed_rows() {
         .set_bold(true);
     let mut cursor = Cursor::new(Vec::new());
     umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    rewrite_zip_parts(
+        &cursor.into_inner(),
+        |name| name == "xl/worksheets/sheet1.xml",
+        |xml| {
+            let mut out = String::new();
+            let mut rest = xml;
+            while let Some(start) = rest.find("<row ") {
+                out.push_str(&rest[..start]);
+                let end = start + rest[start..].find('>').expect("closed row tag");
+                let tag = &rest[start..end];
+                let (tag, close) = match tag.strip_suffix('/') {
+                    Some(open) => (open, "/"),
+                    None => (tag, ""),
+                };
+                if tag.contains(" s=\"") {
+                    out.push_str(&row_tag(tag));
+                } else {
+                    out.push_str(tag);
+                }
+                out.push_str(close);
+                rest = &rest[end..];
+            }
+            out.push_str(rest);
+            out
+        },
+    )
+}
 
-    let (doc, _warnings) = XlsxParser
-        .parse(&cursor.into_inner(), &ConvertOptions::default())
-        .unwrap();
-    let rows: Vec<&TableRow> = doc
-        .pages
+/// The rows a workbook prints, over all its pages.
+fn printed_rows(data: &[u8]) -> Vec<TableRow> {
+    let (doc, _warnings) = XlsxParser.parse(data, &ConvertOptions::default()).unwrap();
+    doc.pages
         .iter()
         .filter_map(|page| match page {
-            Page::Sheet(sheet_page) => Some(sheet_page.table.rows.iter()),
+            Page::Sheet(sheet_page) => Some(sheet_page.table.rows.iter().cloned()),
             _ => None,
         })
         .flatten()
-        .collect();
+        .collect()
+}
+
+/// Drop a row tag's `spans` attribute.
+fn without_spans(tag: &str) -> String {
+    match tag.find(" spans=\"") {
+        Some(start) => {
+            let value_end = start + " spans=\"".len();
+            let end = value_end + tag[value_end..].find('"').expect("closed value") + 1;
+            format!("{}{}", &tag[..start], &tag[end..])
+        }
+        None => tag.to_string(),
+    }
+}
+
+/// A row whose own style (`<row s=".." customFormat="1"/>`) fills it paints
+/// that fill across the row with no `<c>` element at all, and when the row
+/// declares the columns it spans, Windows Excel prints the sheet down to
+/// the last such stripe. Counting only cells ended the printed rows at the
+/// last filled cell, so the stripes below never printed.
+#[test]
+fn a_row_style_fill_below_the_cells_extends_the_printed_rows() {
+    let rows = printed_rows(&row_style_stripes_workbook(|tag| {
+        format!("{} spans=\"1:5\"", without_spans(tag))
+    }));
     assert_eq!(
         rows.len(),
         30,
         "the printed rows end at the last filled row"
     );
     assert_eq!(rows[29].cells[0].background, Some(Color::new(0, 0, 128)));
+}
+
+/// The same stripes written without `spans`, as many workbooks write a
+/// self-closing styled row, add no printed row: Windows Excel ends the
+/// printed rows at the last inked cell (exports of synthetic workbooks with
+/// red, white and theme-white stripes, with and without custom heights).
+#[test]
+fn a_row_style_fill_on_a_row_without_spans_adds_no_printed_row() {
+    let rows = printed_rows(&row_style_stripes_workbook(without_spans));
+    assert_eq!(rows.len(), 3, "the printed rows end at the last value");
 }
 
 /// An explicit print area is exact: it prints its blank rows too.

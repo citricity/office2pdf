@@ -5180,6 +5180,7 @@ fn inferred_printed_max_row(
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     table_styles: &[crate::parser::xlsx::tables::TableStyleRange],
     cond_fmt_overrides: &HashMap<(u32, u32), crate::parser::cond_fmt::CondFmtOverride>,
+    unspanned_style_rows: Option<&std::collections::HashSet<u32>>,
 ) -> u32 {
     let cell_max: u32 = sheet
         .get_cell_collection()
@@ -5194,10 +5195,13 @@ fn inferred_printed_max_row(
         .max()
         .unwrap_or(0);
     // A row style's fill paints the row's cell-less positions (see
-    // `build_rows_for_range`), so a filled row is ink with no cell in it.
+    // `build_rows_for_range`), so a filled row is ink with no cell in it,
+    // but Windows Excel only counts it when the `<row>` declares its
+    // `spans` ([`super::row_boundaries::extract_unspanned_style_rows`]).
     let row_style_max: u32 = sheet
         .get_row_dimensions()
         .iter()
+        .filter(|row| !unspanned_style_rows.is_some_and(|rows| rows.contains(row.get_row_num())))
         .filter(|row| extract_style_background(row.get_style(), theme).is_some())
         .map(|row| *row.get_row_num())
         .max()
@@ -5372,6 +5376,7 @@ pub(super) fn prepare_sheet_context(
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     cell_indents: Option<&super::indent::CellIndentLevels>,
     row_boundary_points: Option<&super::row_boundaries::RowBoundaryPoints>,
+    unspanned_style_rows: Option<&std::collections::HashSet<u32>>,
     sparklines: Option<&HashMap<(u32, u32), crate::ir::SparklineInfo>>,
     indexed_colors: Option<&[Option<Color>]>,
     has_sheet_format_properties: bool,
@@ -5405,8 +5410,14 @@ pub(super) fn prepare_sheet_context(
     // the dimension's rows. TODO(#2479): bound those rows by the drawings'
     // bottom edge as well.
     if print_area.is_none() && !has_drawings {
-        max_row = inferred_printed_max_row(sheet, theme, &table_styles, &cond_fmt_overrides)
-            .max(sparkline_max_row);
+        max_row = inferred_printed_max_row(
+            sheet,
+            theme,
+            &table_styles,
+            &cond_fmt_overrides,
+            unspanned_style_rows,
+        )
+        .max(sparkline_max_row);
     }
 
     // Expand grid to include the extent of all merged ranges

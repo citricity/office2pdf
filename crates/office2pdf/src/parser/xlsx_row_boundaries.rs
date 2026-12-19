@@ -7,7 +7,7 @@
 //! (issue #1228).
 
 use crate::parser::xml_util::OOXML_XML_VERSION;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
@@ -105,6 +105,73 @@ pub(crate) fn extract_row_boundary_points(data: &[u8]) -> SheetRowBoundaryPoints
         let points = parse_worksheet_row_boundary_points(&worksheet_xml);
         if !points.is_empty() {
             result.insert(sheet_name, points);
+        }
+    }
+    result
+}
+
+/// 1-indexed rows, by worksheet name, whose own style (`s` with
+/// `customFormat`) comes with no `spans` attribute.
+pub(crate) type SheetUnspannedStyleRows = HashMap<String, HashSet<u32>>;
+
+/// The rows of one worksheet that carry a row style but no `spans`.
+///
+/// Windows Excel prints a filled row style's row only when the `<row>`
+/// declares the columns its cells span: a self-closing `<row s="2"
+/// customFormat="1"/>` with a solid fill past the last inked cell adds no
+/// printed row, while the same row with `spans="1:5"` extends the printed
+/// rows to it (Windows Excel exports of synthetic workbooks).
+fn parse_worksheet_unspanned_style_rows(xml: &str) -> HashSet<u32> {
+    let mut rows: HashSet<u32> = HashSet::new();
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(element) | Event::Empty(element))
+                if element.local_name().as_ref() == b"row" =>
+            {
+                if attr_value(&reader, &element, b"s").is_none()
+                    || attr_value(&reader, &element, b"spans").is_some()
+                {
+                    continue;
+                }
+                if let Some(row_idx) =
+                    attr_value(&reader, &element, b"r").and_then(|value| value.parse::<u32>().ok())
+                {
+                    rows.insert(row_idx);
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    rows
+}
+
+/// Every worksheet's rows with a row style but no `spans`
+/// ([`parse_worksheet_unspanned_style_rows`]).
+pub(crate) fn extract_unspanned_style_rows(data: &[u8]) -> SheetUnspannedStyleRows {
+    let Ok(mut archive) = crate::parser::open_zip(data) else {
+        return HashMap::new();
+    };
+    let Some(workbook_xml) = read_zip_text(&mut archive, "xl/workbook.xml") else {
+        return HashMap::new();
+    };
+    let Some(relationships_xml) = read_zip_text(&mut archive, "xl/_rels/workbook.xml.rels") else {
+        return HashMap::new();
+    };
+    let relationships = parse_relationships(&relationships_xml);
+    let mut result: SheetUnspannedStyleRows = HashMap::new();
+    for (sheet_name, relationship_id) in parse_sheet_relationships(&workbook_xml) {
+        let Some(target) = relationships.get(&relationship_id) else {
+            continue;
+        };
+        let Some(worksheet_xml) = read_zip_text(&mut archive, &worksheet_path(target)) else {
+            continue;
+        };
+        let rows = parse_worksheet_unspanned_style_rows(&worksheet_xml);
+        if !rows.is_empty() {
+            result.insert(sheet_name, rows);
         }
     }
     result

@@ -1727,6 +1727,7 @@ impl XlsxParser {
         // crates.io umya v2 drops `thickTop`, so read both row-boundary flags
         // from the package as one printed-track input (issue #1228).
         let row_boundary_points = row_boundaries::extract_row_boundary_points(data);
+        let unspanned_style_rows = row_boundaries::extract_unspanned_style_rows(data);
         // A `cfRule type="expression"` names the workbook's defined names
         // rather than repeating their formulas (issue #852).
         let defined_names = cond_fmt_raw::extract_defined_names(data);
@@ -1815,6 +1816,7 @@ impl XlsxParser {
                 Some(book.get_theme()),
                 cell_indents.get(sheet.get_name()),
                 row_boundary_points.get(sheet.get_name()),
+                unspanned_style_rows.get(sheet.get_name()),
                 sparklines_by_sheet.get(sheet.get_name()),
                 indexed_colors.as_deref(),
                 !format_properties_less_sheets.contains(sheet.get_name()),
@@ -2311,6 +2313,7 @@ impl Parser for XlsxParser {
         // crates.io umya v2 drops `thickTop`, so read both row-boundary flags
         // from the package as one printed-track input (issue #1228).
         let row_boundary_points = row_boundaries::extract_row_boundary_points(data);
+        let unspanned_style_rows = row_boundaries::extract_unspanned_style_rows(data);
         // A `cfRule type="expression"` names the workbook's defined names
         // rather than repeating their formulas (issue #852).
         let defined_names = cond_fmt_raw::extract_defined_names(data);
@@ -2397,6 +2400,7 @@ impl Parser for XlsxParser {
                 Some(book.get_theme()),
                 cell_indents.get(sheet.get_name()),
                 row_boundary_points.get(sheet.get_name()),
+                unspanned_style_rows.get(sheet.get_name()),
                 sparklines_by_sheet.get(sheet.get_name()),
                 indexed_colors.as_deref(),
                 !format_properties_less_sheets.contains(sheet.get_name()),
