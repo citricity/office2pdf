@@ -5994,12 +5994,21 @@ fn write_sheet_footer_value(
         if hf_needs_context(footer) {
             out.push_str("context ");
         }
-        let _ = write!(
-            out,
-            "block(width: 100%, height: {}pt)[#set text(bottom-edge: {}); #place(bottom, block(width: 100%)[",
-            format_f64(seat.band_pt),
-            seat.story_bottom_edge(),
-        );
+        if seat.band_pt > 0.0 {
+            let _ = write!(
+                out,
+                "block(width: 100%, height: {}pt)[#set text(bottom-edge: {}); #place(bottom, block(width: 100%)[",
+                format_f64(seat.band_pt),
+                seat.story_bottom_edge(),
+            );
+        } else {
+            let _ = write!(
+                out,
+                "block(width: 100%, height: 0pt)[#set text(bottom-edge: {}); #place(bottom, dy: {}pt, block(width: 100%)[",
+                seat.story_bottom_edge(),
+                format_f64(seat.band_pt),
+            );
+        }
         generate_sheet_hf_content(
             out,
             footer,
@@ -6245,9 +6254,11 @@ impl SheetFooterSeat {
 ///
 /// `footer-descent: 0pt` pins Typst's footer origin on the bottom margin line
 /// and a block spanning the band's remainder ends where Excel's band does;
-/// each section then states its own `bottom-edge`. `None` leaves the story on
-/// Typst's own descent: either the margin is unknown, or it reaches past the
-/// bottom margin and there is no band to span.
+/// each section then states its own `bottom-edge`. A band reaching above the
+/// bottom margin line (a narrow bottom margin) is seated from that line
+/// upwards; it fell back to Typst's own descent, which put the footer below
+/// the paper's edge on a sheet with no bottom margin. `None` leaves the story
+/// on Typst's own descent when the margin is unknown.
 fn sheet_footer_seat(footer: &HeaderFooter, bottom_margin_pt: f64) -> Option<SheetFooterSeat> {
     let footer_margin_pt: f64 = footer.distance_from_edge?;
     let scale: f64 = footer
@@ -6258,10 +6269,10 @@ fn sheet_footer_seat(footer: &HeaderFooter, bottom_margin_pt: f64) -> Option<She
     // a whole number of sheet points must not floor to the one below it.
     let band_sheet_pt: f64 = (footer_margin_pt / scale + 1e-9).floor() + SHEET_FOOTER_BAND_INSET_PT;
     // Keep float noise (54 - 23.000000000000004) out of the emitted source.
+    // A footer band below the bottom margin line spans down from it; one
+    // above that line (a bottom margin narrower than the footer's band, down
+    // to 0) is a negative span, seated from the line upwards.
     let band_pt: f64 = round_to_hundredths(bottom_margin_pt - band_sheet_pt * scale);
-    if band_pt <= 0.0 {
-        return None;
-    }
     let section_lift_pt: Vec<Option<f64>> = footer
         .paragraphs
         .iter()

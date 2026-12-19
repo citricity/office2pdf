@@ -9127,6 +9127,37 @@ fn a_turned_sheet_picture_turns_about_its_centre() {
     )));
 }
 
+/// A footer on a sheet with no bottom margin still stands on its band above
+/// the paper's edge: Windows Excel prints a 0in footer margin's baseline
+/// about 5pt above the edge whatever the bottom margin. With no band to span
+/// below the margin line the footer fell back to Typst's own descent and
+/// printed below the paper.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_sheet_footer_over_no_bottom_margin_is_seated_above_the_edge() {
+    let source = generate_typst(&make_doc(vec![sheet_page_with_footer_sections(
+        PageSize::default(),
+        0.0,
+        Some(0.0),
+        None,
+        vec![(
+            Alignment::Center,
+            false,
+            vec![hf_run("Footer", Some("Arial"), 8.0)],
+        )],
+    )]))
+    .expect("document should generate")
+    .source;
+    assert!(
+        source.contains("block(width: 100%, height: 0pt)[#set text(bottom-edge: "),
+        "seated from the margin line: {source}"
+    );
+    assert!(
+        source.contains("#place(bottom, dy: -2pt, block(width: 100%)["),
+        "the 2pt band above the paper's edge: {source}"
+    );
+}
+
 /// On the Windows layout a sheet header hangs from the paper's top edge at
 /// its header margin, each section's first baseline the face's
 /// `usWinAscent` and a point below it (Windows Excel one-factor probes,
