@@ -5253,3 +5253,62 @@ fn test_map_paper_size_lays_a_sheet_declining_printer_defaults_out_on_letter() {
         ((612.0, 792.0), None)
     );
 }
+
+/// A workbook whose column B holds a title, merged down rows 1-40 when
+/// `merged`, beside a narrow column C and a wider column D whose wrapped
+/// cells each take two lines; the sheet prints over two page-columns, so
+/// its auto rows take shared height floors.
+fn wrapped_cells_beside_a_tall_merge(merged: bool) -> Vec<u8> {
+    let mut book = umya_spreadsheet::new_file();
+    let sheet = book.get_sheet_mut(&0).unwrap();
+    sheet.get_column_dimension_mut("B").set_width(39.0);
+    sheet.get_column_dimension_mut("C").set_width(2.66);
+    sheet.get_column_dimension_mut("D").set_width(38.66);
+    sheet.get_cell_mut("B1").set_value("merged title");
+    if merged {
+        sheet.add_merge_cells("B1:B40");
+    }
+    for row in 1..=40 {
+        let cell = sheet.get_cell_mut((4, row));
+        cell.set_value("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda");
+        cell.get_style_mut().get_alignment_mut().set_wrap_text(true);
+    }
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    cursor.into_inner()
+}
+
+/// The rows under a vertical merge hold no cell where the merge covers
+/// them, so a wrapped cell right of it was measured at the width of the
+/// column before its own: each D cell here was wrapped at narrow column C's
+/// width, word by word, and its row floored many lines tall. Its rows now
+/// stand as tall as without the merge.
+#[test]
+fn a_wrapped_cell_right_of_a_vertical_merge_is_measured_at_its_own_column() {
+    for layout in [crate::config::Layout::Mac, crate::config::Layout::Windows] {
+        let options = ConvertOptions {
+            layout,
+            ..ConvertOptions::default()
+        };
+        let floors = |merged: bool| -> (usize, Vec<Option<f64>>) {
+            let (doc, _warnings) = XlsxParser
+                .parse(&wrapped_cells_beside_a_tall_merge(merged), &options)
+                .unwrap();
+            let pages: Vec<&SheetPage> = doc
+                .pages
+                .iter()
+                .filter_map(|page| match page {
+                    Page::Sheet(sheet_page) => Some(sheet_page),
+                    _ => None,
+                })
+                .collect();
+            let floors = pages
+                .iter()
+                .flat_map(|page| page.table.rows.iter().skip(1))
+                .map(|row| row.minimum_height)
+                .collect();
+            (pages.len(), floors)
+        };
+        assert_eq!(floors(true), floors(false), "{layout:?}");
+    }
+}

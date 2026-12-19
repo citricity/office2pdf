@@ -253,8 +253,7 @@ pub(super) fn split_sheet_page_by_width(
 /// row, a row whose height cannot be estimated, and one needing more than a
 /// page body (a floor cannot split across pages).
 fn shared_auto_row_heights(table: &Table, body_height_pt: f64) -> Vec<Option<f64>> {
-    table
-        .rows
+    rows_on_grid(table)
         .iter()
         .map(|row| {
             if row.height.is_some() {
@@ -262,6 +261,51 @@ fn shared_auto_row_heights(table: &Table, body_height_pt: f64) -> Vec<Option<f64
             }
             crate::render::typst_gen::estimated_sheet_row_height_pt(table, row)
                 .filter(|height_pt| *height_pt > 0.0 && *height_pt < body_height_pt)
+        })
+        .collect()
+}
+
+/// The table's rows with an empty cell at every grid position a merge from
+/// a row above covers.
+///
+/// Such a position holds no cell in its own row, so a row measured on its
+/// own put each later cell one column early: a wrapped cell right of a
+/// vertical merge was wrapped at the previous column's width.
+fn rows_on_grid(table: &Table) -> Vec<TableRow> {
+    let column_count: usize = table.column_widths.len();
+    // The row index each column stays covered up to (exclusive).
+    let mut covered_until: Vec<usize> = vec![0; column_count];
+    table
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(row_index, row)| {
+            let mut cells: Vec<TableCell> = Vec::with_capacity(row.cells.len());
+            let mut own = row.cells.iter();
+            let mut column: usize = 0;
+            while column < column_count {
+                if covered_until[column] > row_index {
+                    cells.push(TableCell::default());
+                    column += 1;
+                    continue;
+                }
+                let Some(cell) = own.next() else {
+                    break;
+                };
+                let span: usize = (cell.col_span as usize).max(1);
+                if cell.row_span > 1 {
+                    for covered in covered_until.iter_mut().skip(column).take(span) {
+                        *covered = row_index + cell.row_span as usize;
+                    }
+                }
+                cells.push(cell.clone());
+                column += span;
+            }
+            cells.extend(own.cloned());
+            TableRow {
+                cells,
+                ..row.clone()
+            }
         })
         .collect()
 }

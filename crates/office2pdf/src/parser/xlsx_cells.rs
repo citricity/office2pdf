@@ -4023,7 +4023,7 @@ fn windows_wrapped_row_height_pt(
         return None;
     }
     let row = TableRow {
-        cells: cells.to_vec(),
+        cells: cells_on_grid(cells, row_idx, ctx),
         height: None,
         minimum_height: None,
         cant_split: false,
@@ -4040,6 +4040,29 @@ fn windows_wrapped_row_height_pt(
     let boundary_pt: f64 = f64::from(ctx.row_boundary_points.get(&row_idx).copied().unwrap_or(0));
     let line_track_pt: f64 = ctx.grid_row_height_pt(sheet, row_idx, true) - boundary_pt;
     Some(lines as f64 * line_track_pt + boundary_pt)
+}
+
+/// A row's cells with an empty cell at every position a merge from a row
+/// above covers, where the row holds none: without them, each later cell was
+/// measured one column early.
+fn cells_on_grid(cells: &[TableCell], row_idx: u32, ctx: &SheetContext) -> Vec<TableCell> {
+    let mut result: Vec<TableCell> = Vec::with_capacity(cells.len());
+    let mut own = cells.iter();
+    let mut col_idx: u32 = ctx.col_start;
+    while col_idx <= ctx.col_end {
+        if ctx.merge_skips.contains(&(col_idx, row_idx)) {
+            result.push(TableCell::default());
+            col_idx += 1;
+            continue;
+        }
+        let Some(cell) = own.next() else {
+            break;
+        };
+        col_idx += cell.col_span.max(1);
+        result.push(cell.clone());
+    }
+    result.extend(own.cloned());
+    result
 }
 
 /// Whether every run of the row's wrapped cells is set in the Normal font's
