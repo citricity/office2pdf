@@ -3484,6 +3484,22 @@ fn write_page_setup(out: &mut String, size: &PageSize, margins: &Margins) {
     );
 }
 
+/// [`write_page_setup`] for a sheet page that prints no header or footer: it
+/// clears the ones an earlier sheet page set, since `#set page` outlives the
+/// page (issue #2636).
+fn write_page_setup_without_marginals(out: &mut String, size: &PageSize, margins: &Margins) {
+    let _ = writeln!(
+        out,
+        "#set page(width: {}pt, height: {}pt, margin: (top: {}pt, bottom: {}pt, left: {}pt, right: {}pt), header: none, footer: none)",
+        format_f64(size.width),
+        format_f64(size.height),
+        format_f64(margins.top),
+        format_f64(margins.bottom),
+        format_f64(margins.left),
+        format_f64(margins.right),
+    );
+}
+
 /// Write the full page setup for a FlowPage, including optional header/footer.
 /// One footer story rendered as the value of `#set page(footer: …)`.
 #[derive(Default)]
@@ -5745,7 +5761,7 @@ fn write_table_page_setup(
         && drawing_foreground.is_none()
         && !marks_marginals
     {
-        write_page_setup(out, size, &page.margins);
+        write_page_setup_without_marginals(out, size, &page.margins);
         return;
     }
     let shift = page.paper_map.map(|PaperMap { paper, scale }| {
@@ -5798,6 +5814,14 @@ fn write_table_page_setup(
         (String::new(), String::new())
     };
 
+    // `#set page` outlives the page, so a sheet without a header or footer
+    // states so; it would otherwise print the previous sheet's (issue #2636).
+    if header_stories.is_empty() {
+        out.push_str(", header: none");
+    }
+    if footer_stories.is_empty() {
+        out.push_str(", footer: none");
+    }
     if !header_stories.is_empty() {
         out.push_str(", header: ");
         out.push_str(&marginal_open);

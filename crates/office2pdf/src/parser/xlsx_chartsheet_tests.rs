@@ -103,6 +103,10 @@ fn print_setup(page: (f64, f64), margins: (f64, f64, f64, f64)) -> ChartsheetPri
             top,
             bottom,
         },
+        header: None,
+        footer: None,
+        header_margin_pt: 21.6,
+        footer_margin_pt: 21.6,
     }
 }
 
@@ -250,4 +254,136 @@ fn the_far_inset_is_the_models_error_term() {
 fn margins_wider_than_the_paper_leave_no_chart_box() {
     let (_, _, width, height) = printed_box((842.0, 595.0), (500.0, 500.0, 400.0, 400.0));
     assert_eq!((width, height), (0.0, 0.0));
+}
+
+// ----- The chartsheet's header and footer (issue #2636) -----
+
+#[test]
+fn the_odd_header_and_footer_and_their_margins_are_read() {
+    let setup = parse_chartsheet_print_setup(&chartsheet_xml(
+        r#"<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.5" footer="0.25"/><headerFooter><oddHeader>&amp;CNorth &amp;A</oddHeader><oddFooter>&amp;RPage &amp;P</oddFooter></headerFooter>"#,
+    ));
+    assert_eq!(setup.header.as_deref(), Some("&CNorth &A"));
+    assert_eq!(setup.footer.as_deref(), Some("&RPage &P"));
+    assert_eq!(
+        (setup.header_margin_pt, setup.footer_margin_pt),
+        (36.0, 18.0)
+    );
+}
+
+#[test]
+fn a_different_first_page_prints_the_first_page_pair() {
+    // A chartsheet prints a single page, and that page is its first.
+    let setup = parse_chartsheet_print_setup(&chartsheet_xml(
+        r#"<headerFooter differentFirst="1"><oddHeader>&amp;COdd</oddHeader><firstHeader>&amp;CFirst</firstHeader></headerFooter>"#,
+    ));
+    assert_eq!(setup.header.as_deref(), Some("&CFirst"));
+    assert_eq!(setup.footer, None);
+}
+
+#[test]
+fn absent_header_margins_fall_back_to_excels_defaults() {
+    let setup = parse_chartsheet_print_setup(&chartsheet_xml(""));
+    assert_eq!((setup.header, setup.footer), (None, None));
+    assert_eq!(
+        (setup.header_margin_pt, setup.footer_margin_pt),
+        (21.6, 21.6)
+    );
+}
+
+/// A workbook of one chartsheet, named `Chart1`, carrying `print_settings`.
+fn chartsheet_workbook(print_settings: &str) -> Vec<u8> {
+    use std::io::Write;
+    const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const PKG_REL_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+    let parts: Vec<(&str, String)> = vec![
+        (
+            "[Content_Types].xml",
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/chartsheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml"/><Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/><Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/></Types>"#.to_string(),
+        ),
+        (
+            "_rels/.rels",
+            format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{PKG_REL_NS}"><Relationship Id="rId1" Type="{REL_NS}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#),
+        ),
+        (
+            "xl/workbook.xml",
+            format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="{MAIN_NS}" xmlns:r="{REL_NS}"><sheets><sheet name="Chart1" sheetId="1" r:id="rId1"/></sheets></workbook>"#),
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{PKG_REL_NS}"><Relationship Id="rId1" Type="{REL_NS}/chartsheet" Target="chartsheets/sheet1.xml"/></Relationships>"#),
+        ),
+        (
+            "xl/chartsheets/sheet1.xml",
+            format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><chartsheet xmlns="{MAIN_NS}" xmlns:r="{REL_NS}"><sheetPr/><sheetViews><sheetView workbookViewId="0"/></sheetViews>{print_settings}<drawing r:id="rId1"/></chartsheet>"#),
+        ),
+        (
+            "xl/chartsheets/_rels/sheet1.xml.rels",
+            format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{PKG_REL_NS}"><Relationship Id="rId1" Type="{REL_NS}/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#),
+        ),
+        (
+            "xl/drawings/drawing1.xml",
+            format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="{REL_NS}"><xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="8666667" cy="6299200"/><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="Chart 1"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:absoluteAnchor></xdr:wsDr>"#),
+        ),
+        (
+            "xl/drawings/_rels/drawing1.xml.rels",
+            format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{PKG_REL_NS}"><Relationship Id="rId1" Type="{REL_NS}/chart" Target="../charts/chart1.xml"/></Relationships>"#),
+        ),
+        (
+            "xl/charts/chart1.xml",
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:layout/><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:axPos val="b"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:axPos val="l"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#.to_string(),
+        ),
+    ];
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, body) in parts {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .expect("writable entry");
+        zip.write_all(body.as_bytes()).expect("writable entry body");
+    }
+    zip.finish().expect("finished zip").into_inner()
+}
+
+/// The text of a header or footer story, page fields shown as `#`.
+fn story_text(story: Option<&crate::ir::HeaderFooter>) -> String {
+    story
+        .map(|story| {
+            story
+                .paragraphs
+                .iter()
+                .flat_map(|paragraph| paragraph.elements.iter())
+                .map(|element| match element {
+                    crate::ir::HFInline::Run(run) => run.text.clone(),
+                    crate::ir::HFInline::PageNumber(_) | crate::ir::HFInline::TotalPages(_) => {
+                        "#".to_string()
+                    }
+                    _ => String::new(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_chartsheet_prints_its_header_and_footer() {
+    // Windows Excel prints a chartsheet's header and footer, sheet-name field
+    // included, on its one page.
+    let data = chartsheet_workbook(
+        r#"<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><headerFooter><oddHeader>&amp;CNorth &amp;A</oddHeader><oddFooter>&amp;RPage &amp;P</oddFooter></headerFooter>"#,
+    );
+    use crate::parser::Parser;
+    let (doc, _warnings) = super::super::XlsxParser
+        .parse(&data, &crate::config::ConvertOptions::default())
+        .expect("workbook parses");
+    let crate::ir::Page::Sheet(page) = &doc.pages[0] else {
+        panic!("expected a sheet page");
+    };
+    assert_eq!(page.charts.len(), 1);
+    assert_eq!(story_text(page.header.as_ref()), "North Chart1");
+    assert_eq!(story_text(page.footer.as_ref()), "Page #");
+    let header_distance = page
+        .header
+        .as_ref()
+        .and_then(|header| header.distance_from_edge);
+    assert!(header_distance.is_some_and(|distance| (distance - 21.6).abs() < 1e-9));
 }

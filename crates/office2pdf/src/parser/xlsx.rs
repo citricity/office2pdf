@@ -1607,13 +1607,41 @@ fn anchored_chart(
 /// explicit error term rather than a fitted page constant (issues #1147 and
 /// #1221).
 ///
-/// A chartsheet has no header or footer of its own in any audited package, and
-/// no cells at all, so the page carries an empty grid.
+/// A chartsheet has no cells at all, so the page carries an empty grid. Its
+/// header and footer print as a worksheet's do (issue #2636).
 fn chartsheet_page(
     sheet_name: String,
     setup: &chartsheet::ChartsheetPrintSetup,
     raw_charts: Vec<xlsx_drawing::RawChartAnchor>,
+    marginals: ChartsheetMarginals<'_>,
 ) -> SheetPage {
+    let ChartsheetMarginals {
+        sources,
+        normal_font,
+        warnings,
+    } = marginals;
+    let story = |format: Option<&String>,
+                 story: HfStory,
+                 distance: f64,
+                 warnings: &mut Vec<ConvertWarning>| {
+        let fields = sources.fields(&sheet_name, story, HfVariant::Odd);
+        let mut parsed =
+            parse_hf_format_string_with_fields(format?, &fields, normal_font, warnings)?;
+        parsed.distance_from_edge = Some(distance);
+        Some(parsed)
+    };
+    let header = story(
+        setup.header.as_ref(),
+        HfStory::Header,
+        setup.header_margin_pt,
+        warnings,
+    );
+    let footer = story(
+        setup.footer.as_ref(),
+        HfStory::Footer,
+        setup.footer_margin_pt,
+        warnings,
+    );
     let chart_box: chartsheet::ChartsheetChartBox = chartsheet::printed_chart_box(setup);
     let charts: Vec<crate::ir::SheetChart> = raw_charts
         .into_iter()
@@ -1639,8 +1667,8 @@ fn chartsheet_page(
         size: setup.size,
         margins: setup.margins,
         table: Table::default(),
-        header: None,
-        footer: None,
+        header,
+        footer,
         header_footer_variants: None,
         charts,
         images: Vec::new(),
@@ -1648,6 +1676,13 @@ fn chartsheet_page(
         shapes: Vec::new(),
         paper_map: None,
     }
+}
+
+/// What a chartsheet's header and footer are built from.
+struct ChartsheetMarginals<'a> {
+    sources: &'a HfSources,
+    normal_font: Option<&'a xlsx_cells::NormalFont>,
+    warnings: &'a mut Vec<ConvertWarning>,
 }
 
 // Excel's worksheet limits, independent of the document's declared dimension.
@@ -1778,7 +1813,16 @@ impl XlsxParser {
                 let raw_charts = chart_map.remove(&sheet_name).unwrap_or_default();
                 chunks.push(Document {
                     metadata: metadata.clone(),
-                    pages: vec![Page::Sheet(chartsheet_page(sheet_name, setup, raw_charts))],
+                    pages: vec![Page::Sheet(chartsheet_page(
+                        sheet_name,
+                        setup,
+                        raw_charts,
+                        ChartsheetMarginals {
+                            sources: &hf_sources,
+                            normal_font: normal_font.as_ref(),
+                            warnings: &mut warnings,
+                        },
+                    ))],
                     styles: StyleSheet::default(),
                 });
                 continue;
@@ -2361,7 +2405,16 @@ impl Parser for XlsxParser {
             if let Some(setup) = chartsheet_setups.get(sheet.get_name()) {
                 let sheet_name = sheet.get_name().to_string();
                 let raw_charts = chart_map.remove(&sheet_name).unwrap_or_default();
-                pages.push(Page::Sheet(chartsheet_page(sheet_name, setup, raw_charts)));
+                pages.push(Page::Sheet(chartsheet_page(
+                    sheet_name,
+                    setup,
+                    raw_charts,
+                    ChartsheetMarginals {
+                        sources: &hf_sources,
+                        normal_font: normal_font.as_ref(),
+                        warnings: &mut warnings,
+                    },
+                )));
                 continue;
             }
 

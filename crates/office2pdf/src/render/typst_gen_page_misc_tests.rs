@@ -727,6 +727,63 @@ fn test_table_page_with_header() {
     assert!(output.source.contains("My Header"));
 }
 
+/// A plain sheet page with an optional header reading `text`.
+fn sheet_page_with_header(name: &str, text: Option<&str>) -> Page {
+    Page::Sheet(SheetPage {
+        name: name.to_string(),
+        size: PageSize::default(),
+        margins: Margins::default(),
+        table: make_simple_table(vec![vec!["A"]]),
+        header: text.map(|text| HeaderFooter {
+            shapes: Vec::new(),
+            distance_from_edge: None,
+            sheet_print_scale: None,
+            paragraphs: vec![HeaderFooterParagraph {
+                style: ParagraphStyle::default(),
+                elements: vec![HFInline::Run(Run {
+                    text: text.to_string(),
+                    style: TextStyle::default(),
+                    href: None,
+                    footnote: None,
+                    inline_box: None,
+                })],
+                border: None,
+                border_space: None,
+                sheet_section_is_rich: false,
+                frame: None,
+            }],
+        }),
+        footer: None,
+        header_footer_variants: None,
+        charts: vec![],
+        images: Vec::new(),
+        text_boxes: Vec::new(),
+        shapes: Vec::new(),
+        paper_map: None,
+    })
+}
+
+#[test]
+fn a_sheet_page_without_a_header_clears_the_previous_sheets() {
+    // `#set page` outlives its page, so the second sheet has to state that
+    // it prints no header or footer, or it repeats the first one's (#2636).
+    let doc = make_doc(vec![
+        sheet_page_with_header("Sheet1", Some("My Header")),
+        sheet_page_with_header("Sheet2", None),
+    ]);
+    let output = generate_typst(&doc).unwrap();
+    let setups: Vec<&str> = output
+        .source
+        .lines()
+        .filter(|line| line.starts_with("#set page(width:"))
+        .collect();
+    let last: &str = setups.last().expect("the second sheet sets its page");
+    assert!(last.contains("header: none"), "{last}");
+    assert!(last.contains("footer: none"), "{last}");
+    let first: &str = setups.first().expect("the first sheet sets its page");
+    assert!(first.contains("footer: none"), "{first}");
+}
+
 #[test]
 fn test_table_page_with_page_number_footer() {
     let page = Page::Sheet(SheetPage {
@@ -2027,8 +2084,11 @@ fn test_table_page_no_header_footer() {
     });
     let doc = make_doc(vec![page]);
     let output = generate_typst(&doc).unwrap();
-    assert!(!output.source.contains("header:"));
-    assert!(!output.source.contains("footer:"));
+    // The page states it prints neither, so no earlier page's carries over.
+    assert!(output.source.contains("header: none, footer: none"));
+    assert!(!output.source.contains("header: ["));
+    assert!(!output.source.contains("footer: ["));
+    assert!(!output.source.contains("footer: context"));
 }
 
 /// The single-series `Sales` bar chart the anchored-chart render tests float
