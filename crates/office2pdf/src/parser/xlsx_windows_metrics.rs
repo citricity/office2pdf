@@ -731,8 +731,7 @@ fn row_height_pt(
     let tallest_cell_row_pt: Option<f64> = sheet
         .get_collection_by_row(&row_idx)
         .into_iter()
-        .filter_map(|cell| cell.get_style().get_font())
-        .filter_map(|cell_font| cell_font_screen_row_pt(cell_font, Some(normal_font)))
+        .flat_map(|cell| cell_screen_rows_pt(cell, normal_font))
         .max_by(f64::total_cmp);
     match tallest_cell_row_pt {
         Some(row_pt) if row_pt > metrics.screen_row_pt() => metrics.printed_row_pt(row_pt, scale),
@@ -740,9 +739,51 @@ fn row_height_pt(
     }
 }
 
+/// The screen rows, in points, the fonts of `cell` ask of its row: its own
+/// font's, and each superscript or subscript run's of a rich-text value.
+fn cell_screen_rows_pt(cell: &umya_spreadsheet::Cell, normal_font: &NormalFont) -> Vec<f64> {
+    let mut rows_pt: Vec<f64> = cell
+        .get_style()
+        .get_font()
+        .and_then(|cell_font| cell_font_screen_row_pt(cell_font, Some(normal_font)))
+        .into_iter()
+        .collect();
+    if let Some(rich_text) = cell.get_cell_value().get_raw_value().get_rich_text() {
+        rows_pt.extend(
+            rich_text
+                .get_rich_text_elements()
+                .iter()
+                .filter_map(|element| element.get_run_properties())
+                .filter(|run_font| {
+                    *run_font.get_vertical_text_alignment().get_val()
+                        != umya_spreadsheet::VerticalAlignmentRunValues::Baseline
+                })
+                .filter_map(|run_font| cell_font_screen_row_pt(run_font, Some(normal_font))),
+        );
+    }
+    rows_pt
+}
+
+/// The screen pixels Windows Excel adds to a row for a superscript and a
+/// subscript in `family`, at any size: Calibri 11 and 16 rows of 20 and 28
+/// pixels take 23 and 31 with a superscript and 24 and 32 with a subscript,
+/// Arial 10's 17 take 19 and 21, and Times New Roman 12's 21 take 25 either
+/// way, in a cell font or a rich-text run alike (issue #2679). Other faces
+/// take Calibri's.
+fn script_extra_screen_px(family: &str) -> (f64, f64) {
+    if family.eq_ignore_ascii_case("Arial") {
+        (2.0, 4.0)
+    } else if family.eq_ignore_ascii_case("Times New Roman") {
+        (4.0, 4.0)
+    } else {
+        (3.0, 4.0)
+    }
+}
+
 /// The default screen row of the face a cell font resolves to, at its size:
 /// a scheme font through the Normal font's theme faces, a font naming no
-/// family through the Normal font's face.
+/// family through the Normal font's face. A superscript or subscript font
+/// takes the pixels Excel adds for it ([`script_extra_screen_px`]).
 fn cell_font_screen_row_pt(
     cell_font: &umya_spreadsheet::structs::Font,
     normal_font: Option<&NormalFont>,
@@ -762,7 +803,13 @@ fn cell_font_screen_row_pt(
             .unwrap_or(DEFAULT_FAMILY),
         None => cell_font.get_name(),
     };
-    Some(font_metrics(family, size_pt).screen_row_pt())
+    let (superscript_px, subscript_px) = script_extra_screen_px(family);
+    let script_px: f64 = match cell_font.get_vertical_text_alignment().get_val() {
+        umya_spreadsheet::VerticalAlignmentRunValues::Superscript => superscript_px,
+        umya_spreadsheet::VerticalAlignmentRunValues::Subscript => subscript_px,
+        umya_spreadsheet::VerticalAlignmentRunValues::Baseline => 0.0,
+    };
+    Some(font_metrics(family, size_pt).screen_row_pt() + script_px / SCREEN_PX_PER_PT)
 }
 
 #[cfg(test)]

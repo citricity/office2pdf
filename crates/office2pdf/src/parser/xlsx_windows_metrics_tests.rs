@@ -1573,3 +1573,50 @@ fn windows_wrapped_auto_row_stops_at_the_tallest_row() {
         assert_eq!(rows[index].minimum_height, None);
     }
 }
+
+/// Windows Excel makes an automatic row taller for superscript and subscript
+/// text, in a cell font or in a rich-text run (shared strings): under a Calibri 11 Normal
+/// font a Calibri 11 superscript row takes 23 screen pixels and a subscript
+/// one 24, against the plain row's 20, and a Times New Roman 12 subscript
+/// row 25 against 21 (issue #2679).
+#[test]
+fn windows_script_text_makes_an_auto_row_taller() {
+    let fonts: &str = r#"<font><vertAlign val="superscript"/><sz val="11"/><name val="Calibri"/></font><font><vertAlign val="subscript"/><sz val="11"/><name val="Calibri"/></font><font><vertAlign val="subscript"/><sz val="12"/><name val="Times New Roman"/></font>"#;
+    let xfs: String = (1..=3)
+        .map(|font_id| {
+            format!(
+                r#"<xf numFmtId="0" fontId="{font_id}" fillId="0" borderId="0" xfId="0" applyFont="1"/>"#
+            )
+        })
+        .collect();
+    let rows: String = format!(
+        r#"<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>x</t></is></c></row><row r="2"><c r="A2" s="2" t="inlineStr"><is><t>x</t></is></c></row><row r="3"><c r="A3" s="3" t="inlineStr"><is><t>x</t></is></c></row><row r="4">{}</row>"#,
+        inline_cell("A4")
+    );
+    let data = workbook_with_fonts(
+        "Calibri",
+        11.0,
+        fonts,
+        r#"<sheetFormatPr defaultRowHeight="15"/>"#,
+        &rows,
+        None,
+        "",
+        &xfs,
+        1,
+    );
+    let pages = sheet_pages(&data, Layout::Windows);
+    let heights: Vec<f64> = pages[0]
+        .table
+        .rows
+        .iter()
+        .take(4)
+        .map(|row| row.height.expect("a one-line row prints a fixed track"))
+        .collect();
+    for (row, (actual, windows)) in heights.iter().zip([16.68, 17.4, 18.12, 14.52]).enumerate() {
+        assert!(
+            (actual - windows).abs() < 0.01,
+            "row {} prints {actual}pt, Windows Excel {windows}pt",
+            row + 1
+        );
+    }
+}
