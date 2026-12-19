@@ -473,6 +473,7 @@ fn generate_table_rows(
                     inset_left_pt: inset.left,
                     inset_right_pt: inset.right,
                     wraps_text: cell.wraps_text,
+                    turned: cell.text_rotation_deg.is_some(),
                 });
             }
             if marker_cell == Some(cell_index) {
@@ -3969,6 +3970,10 @@ fn cell_paragraph_context<'a>(
             .then(|| empty_cell_paragraph_sibling_metric_runs(blocks, index))
             .flatten(),
         breaks_hangul_at_eojeol: ctx.breaks_hangul_at_eojeol,
+        breaks_overlong_sheet_words: ctx.table_seats_on_windows_descent
+            && ctx
+                .sheet_cell_box
+                .is_some_and(|cell_box| cell_box.wraps_text && !cell_box.turned),
         available_measure_pt: ctx.available_measure_pt,
         sheet_cell_box: ctx.sheet_cell_box,
         in_top_aligned_floating_text_box: ctx.in_top_aligned_floating_text_box,
@@ -4075,6 +4080,9 @@ struct CellParagraphCtx<'a> {
     /// break only at eojeol boundaries (issue #626). False for a slide or a
     /// sheet, which keep the engine's syllable breaking.
     breaks_hangul_at_eojeol: bool,
+    /// Whether this is a wrapped worksheet cell on Excel for Windows' print
+    /// grid, whose overlong words break at a character (issue #2653).
+    breaks_overlong_sheet_words: bool,
     /// Whether this cell paces its lines on PowerPoint's flat 1.2em line
     /// instead of Word's hhea one — true inside a slide's `<a:tbl>`
     /// (issue #663).
@@ -4475,8 +4483,9 @@ fn generate_cell_paragraph(
             let eojeol_wrap = if cell.in_spill_cell {
                 EojeolWrap::Syllable
             } else {
-                paragraph_eojeol_wrap(
+                paragraph_eojeol_wrap_in(
                     cell.breaks_hangul_at_eojeol,
+                    cell.breaks_overlong_sheet_words,
                     style,
                     cell_line_box_em,
                     cell.available_measure_pt,

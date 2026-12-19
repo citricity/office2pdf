@@ -3034,6 +3034,7 @@ fn test_synthetic_oblique_inside_an_eojeol_frame_keeps_the_frame_s_descent() {
             EojeolWrap::Eojeol {
                 line_box_em: Some((1.28789, 0.44121)),
                 measure_pt: Some(400.0),
+                sheet_wrap: false,
             },
         );
         out

@@ -5289,6 +5289,10 @@ pub(super) enum EojeolWrap {
     Eojeol {
         line_box_em: Option<(f64, f64)>,
         measure_pt: Option<f64>,
+        /// A wrapped worksheet cell printed as Excel on Windows prints it:
+        /// no eojeol is framed, and only a word wider than the line is
+        /// broken, at the character where the line fills (issue #2653).
+        sheet_wrap: bool,
     },
 }
 
@@ -5339,6 +5343,41 @@ pub(super) fn paragraph_eojeol_wrap(
     line_box_em: Option<(f64, f64)>,
     container_measure_pt: Option<f64>,
 ) -> EojeolWrap {
+    paragraph_eojeol_wrap_in(
+        breaks_hangul_at_eojeol,
+        false,
+        style,
+        line_box_em,
+        container_measure_pt,
+    )
+}
+
+/// [`paragraph_eojeol_wrap`], or with `breaks_overlong_sheet_words` the wrap
+/// of a wrapped worksheet cell on Excel for Windows' print grid.
+///
+/// Windows Excel prints a word wider than its cell's line on a line of its
+/// own and breaks it at the character where the line fills; it breaks a line
+/// nowhere else but at a space or after a hyphen, so a path's slashes are not
+/// break points. Typst keeps such a word whole, or breaks it at a slash, so
+/// the word ran out of its column or broke elsewhere (issue #2653).
+pub(super) fn paragraph_eojeol_wrap_in(
+    breaks_hangul_at_eojeol: bool,
+    breaks_overlong_sheet_words: bool,
+    style: &ParagraphStyle,
+    line_box_em: Option<(f64, f64)>,
+    container_measure_pt: Option<f64>,
+) -> EojeolWrap {
+    if breaks_overlong_sheet_words {
+        return EojeolWrap::Eojeol {
+            line_box_em,
+            measure_pt: container_measure_pt
+                .map(|measure| {
+                    measure - style.indent_left.unwrap_or(0.0) - style.indent_right.unwrap_or(0.0)
+                })
+                .filter(|measure| *measure > 0.0),
+            sheet_wrap: true,
+        };
+    }
     // `w:wordWrap w:val="0"` asks for character-level breaking outright, and
     // it wins over the style chain, so it is checked before anything the
     // paragraph inherits (issue #730).
@@ -5359,6 +5398,7 @@ pub(super) fn paragraph_eojeol_wrap(
     EojeolWrap::Eojeol {
         line_box_em,
         measure_pt,
+        sheet_wrap: false,
     }
 }
 
@@ -5378,6 +5418,7 @@ fn generate_runs_with_metrics(
     let EojeolWrap::Eojeol {
         line_box_em,
         measure_pt,
+        sheet_wrap,
     } = eojeol_wrap.without_eojeol_frames_if(runs.iter().any(|run| run.inline_box.is_some()))
     else {
         for (index, run) in runs.iter().enumerate() {
@@ -5398,11 +5439,11 @@ fn generate_runs_with_metrics(
     let latin_metric_shell: Option<TextStyle> = overlong_latin_metric_shell(runs);
     let mut units: Vec<WordUnit> = Vec::new();
     for token in split_runs_into_eojeol_tokens(runs) {
-        if is_framed_eojeol(&token, measure_pt) {
+        if !sheet_wrap && is_framed_eojeol(&token, measure_pt) {
             units.push(WordUnit::FramedEojeol(token));
         } else if let Some(chunks) = latin_metric_shell
             .as_ref()
-            .and_then(|_| split_overlong_latin_token(&token, measure_pt))
+            .and_then(|_| split_overlong_latin_token(&token, measure_pt, sheet_wrap))
         {
             units.push(WordUnit::OverlongLatin(chunks));
         } else if let Some(WordUnit::Plain(unframed)) = units.last_mut() {
@@ -5441,7 +5482,17 @@ fn generate_runs_with_metrics(
             }
             WordUnit::OverlongLatin(chunks) => {
                 for (index, chunk) in chunks.iter().enumerate() {
-                    write_eojeol_pieces(out, chunk, None, run_line_metrics);
+                    if sheet_wrap {
+                        // A chunk is measured on Excel's printer advances,
+                        // which can come out a fraction of a point wider than
+                        // Typst's; a frame keeps Typst from breaking it again
+                        // at a slash inside it.
+                        let seat_bottom_pt = write_eojeol_frame_open(out, chunk, line_box_em);
+                        write_eojeol_pieces(out, chunk, seat_bottom_pt, run_line_metrics);
+                        write_eojeol_frame_close(out, line_box_em);
+                    } else {
+                        write_eojeol_pieces(out, chunk, None, run_line_metrics);
+                    }
                     if index + 1 < chunks.len() {
                         // The boundary was already measured against the real
                         // line, so force it without adding a character to the
@@ -5539,9 +5590,16 @@ struct EojeolPiece {
 /// Each returned chunk preserves the original run indices, styles and links.
 /// [`generate_runs_with_metrics`] places a markup line break between chunks,
 /// so no hidden character reaches the PDF text layer.
+///
+/// With `sheet_wrap` (a wrapped worksheet cell, see
+/// [`paragraph_eojeol_wrap_in`]) the glyphs are measured on the sheet's
+/// advance grid, as Typst lays them out there, and a word whose
+/// hyphen-separated parts each fit is left to break after its hyphens, as
+/// Excel breaks it.
 fn split_overlong_latin_token(
     token: &[EojeolPiece],
     measure_pt: Option<f64>,
+    sheet_wrap: bool,
 ) -> Option<Vec<Vec<EojeolPiece>>> {
     let measure_pt = measure_pt.filter(|measure| *measure > 0.0)?;
     if token.iter().any(|piece| {
@@ -5579,6 +5637,7 @@ fn split_overlong_latin_token(
         let font_size_pt = piece.run.style.font_size?;
         let is_bold = effective_font_weight(&piece.run.style)
             .is_some_and(|weight| weight != "regular" && weight != "light");
+        let grid_scale: Option<f64> = sheet_wrap.then(sheet_advance_grid_scale).flatten();
         let glyphs: Vec<(char, f64)> = piece
             .run
             .text
@@ -5588,12 +5647,29 @@ fn split_overlong_latin_token(
                 is_bold,
                 &piece.run.text,
             )?)
-            .map(|(character, advance_em)| (character, advance_em * font_size_pt))
+            .map(|(character, advance_em)| {
+                let advance_pt: f64 = match grid_scale {
+                    Some(scale) => {
+                        windows_printer_advance_pt(advance_em, font_size_pt / scale) * scale
+                    }
+                    None => advance_em * font_size_pt,
+                };
+                (character, advance_pt)
+            })
             .collect();
         token_advance_pt += glyphs.iter().map(|(_, advance_pt)| advance_pt).sum::<f64>();
         measured_pieces.push((piece, glyphs));
     }
+    // Excel fits a sheet line one device unit past the cell's insets, as it
+    // fits a number (see `WindowsNumericFit`).
+    let measure_pt: f64 = match sheet_wrap.then(sheet_advance_grid_scale).flatten() {
+        Some(scale) => measure_pt + WINDOWS_SHEET_ADVANCE_GRID_PT * scale,
+        None => measure_pt,
+    };
     if token_advance_pt <= measure_pt {
+        return None;
+    }
+    if sheet_wrap && hyphen_parts_fit(&measured_pieces, measure_pt) {
         return None;
     }
 
@@ -5628,6 +5704,33 @@ fn split_overlong_latin_token(
     }
 
     (chunks.len() > 1).then_some(chunks)
+}
+
+/// Points Excel on Windows advances a glyph of `advance_em` by at `size_pt`:
+/// the advance at the printer's integer ppem, rounded to a whole device unit
+/// (`printed_text_units` in the XLSX parser).
+fn windows_printer_advance_pt(advance_em: f64, size_pt: f64) -> f64 {
+    let printer_ppem: f64 = (size_pt / WINDOWS_SHEET_ADVANCE_GRID_PT + 0.5).floor();
+    (advance_em * printer_ppem + 0.5).floor() * WINDOWS_SHEET_ADVANCE_GRID_PT
+}
+
+/// Whether every part of a word that ends at a hyphen, or at the word's end,
+/// fits `measure_pt`: such a word breaks after its hyphens, as Excel breaks
+/// it, and needs no break inside a part. A word without a hyphen is one part.
+fn hyphen_parts_fit(measured_pieces: &[(&EojeolPiece, Vec<(char, f64)>)], measure_pt: f64) -> bool {
+    let mut part_pt: f64 = 0.0;
+    let mut has_hyphen: bool = false;
+    for (character, advance_pt) in measured_pieces.iter().flat_map(|(_, glyphs)| glyphs) {
+        part_pt += advance_pt;
+        if part_pt > measure_pt {
+            return false;
+        }
+        if *character == '-' {
+            has_hyphen = true;
+            part_pt = 0.0;
+        }
+    }
+    has_hyphen
 }
 
 fn push_overlong_character(chunk: &mut Vec<EojeolPiece>, source: &EojeolPiece, character: char) {
@@ -7750,6 +7853,9 @@ pub(super) struct SheetCellBox {
     pub(super) inset_left_pt: f64,
     pub(super) inset_right_pt: f64,
     pub(super) wraps_text: bool,
+    /// Whether the cell's text is turned (`textRotation`), so it prints on
+    /// one turned line and its width is not the line's measure.
+    pub(super) turned: bool,
 }
 
 /// How far a centred sheet line has to move from Typst's exact centring to
