@@ -1077,6 +1077,13 @@ pub(super) fn inflate(data: &[u8]) -> Option<Vec<u8>> {
     };
     let mut out: Vec<u8> = Vec::new();
     loop {
+        // A stream cut off after a sync flush (an empty stored block that is
+        // not the final one) ends where its data does: Excel writes some
+        // chartEx geography caches so, and zlib inflates them whole
+        // (issue #2658).
+        if bits.pos >= data.len() && !out.is_empty() {
+            break;
+        }
         let last = bits.take(1)?;
         match bits.take(2)? {
             0 => {

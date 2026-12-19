@@ -76,3 +76,17 @@ fn geo_cache_binary_inflates() {
     assert_eq!(inflate(&stored).unwrap(), b"abc");
     assert_eq!(decode_base64("YWJj\n").unwrap(), b"abc");
 }
+
+/// A raw DEFLATE stream that ends after a sync flush, with no final block:
+/// zlib inflates what it holds, and so does this (issue #2658).
+#[test]
+fn a_stream_ending_on_a_sync_flush_inflates() {
+    // One non-final stored block holding "abc", then the empty stored block
+    // of a sync flush, also non-final.
+    let stream: [u8; 13] = [
+        0x00, 0x03, 0x00, 0xfc, 0xff, b'a', b'b', b'c', 0x00, 0x00, 0x00, 0xff, 0xff,
+    ];
+    assert_eq!(inflate(&stream).as_deref(), Some(&b"abc"[..]));
+    // A stream cut inside a block is still malformed.
+    assert_eq!(inflate(&stream[..6]), None);
+}
