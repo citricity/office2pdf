@@ -631,6 +631,27 @@ fn printed_sheet_height_pt(
         .sum()
 }
 
+/// How much taller than their grid tracks the floors of `rows` (built from
+/// worksheet row `row_start` on) make them: Windows Excel fits a sheet to its
+/// pages by the rows it autofits, so a wrapped auto row counts at its floor
+/// (issue #2669). Without it a sheet of wrapped rows in a cell font other than
+/// the Normal font's was scaled for rows shorter than it prints and spilled
+/// past the pages it is fitted to.
+fn wrapped_row_floor_excess_pt(
+    sheet: &umya_spreadsheet::Worksheet,
+    rows: &[crate::ir::TableRow],
+    row_start: u32,
+    ctx: &SheetContext,
+) -> f64 {
+    (row_start..)
+        .zip(rows)
+        .filter_map(|(row_idx, row)| {
+            let floor: f64 = row.minimum_height?;
+            Some((floor - ctx.printed_row_track_pt(sheet, row_idx, false)).max(0.0))
+        })
+        .sum()
+}
+
 /// Whether the sheet's header and footer follow its print scale.
 ///
 /// `headerFooter/@scaleWithDoc` defaults to 1, so a sheet that states nothing —
@@ -2692,13 +2713,16 @@ impl Parser for XlsxParser {
                     title_column_indices(print_titles, &ctx),
                     sheet_print_options.prints_headings,
                 );
-            let fit: xlsx_pagination::SheetFit = sheet_fit(
+            let mut fit: xlsx_pagination::SheetFit = sheet_fit(
                 sheet,
                 sheet.get_name(),
                 &print_setups,
                 (row_start, row_end),
                 &ctx,
             );
+            if fit.pages_tall.is_some() {
+                fit.sheet_height_pt += wrapped_row_floor_excess_pt(sheet, &rows, row_start, &ctx);
+            }
             let header_footer_scales_with_doc: bool =
                 sheet_header_footer_scales_with_doc(sheet.get_name(), &print_setups);
             // Only the rows named by `_xlnm.Print_Titles` repeat on later

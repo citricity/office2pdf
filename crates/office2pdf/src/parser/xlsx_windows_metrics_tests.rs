@@ -1620,3 +1620,42 @@ fn windows_script_text_makes_an_auto_row_taller() {
         );
     }
 }
+
+/// A sheet fitted to one page tall is scaled for the heights its wrapped auto
+/// rows print at: twenty rows of four Arial 10 lines under a Calibri 11
+/// Normal font take 49.32pt each, 986.4pt in all, so Letter's 684pt fits
+/// them at 69%, where their 14.52pt grid tracks alone would need no scaling
+/// and the rows would run onto a second page (issue #2669).
+#[test]
+fn windows_fit_to_height_counts_wrapped_row_floors() {
+    let fonts: &str = r#"<font><sz val="10"/><name val="Arial"/></font>"#;
+    let xfs: &str = r#"<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>"#;
+    let rows: String = (1..=20)
+        .map(|row| {
+            format!(
+                "<row r=\"{row}\"><c r=\"A{row}\" s=\"1\" t=\"inlineStr\"><is><t>one\ntwo\nthree\nfour</t></is></c></row>"
+            )
+        })
+        .collect();
+    let data = workbook_with_fonts(
+        "Calibri",
+        11.0,
+        fonts,
+        r#"<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="30" customWidth="1"/></cols>"#,
+        &rows,
+        None,
+        "",
+        xfs,
+        1,
+    );
+    let pages = sheet_pages(&data, Layout::Windows);
+    assert_eq!(pages.len(), 1, "the fitted rows print on one page");
+    let scale: f64 = pages[0]
+        .table
+        .print_scale
+        .expect("the sheet is scaled to fit");
+    assert!(
+        (scale - 0.69).abs() < 1e-9,
+        "fitted at {scale}, Windows Excel 0.69"
+    );
+}
