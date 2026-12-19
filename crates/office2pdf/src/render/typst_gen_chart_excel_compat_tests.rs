@@ -95,3 +95,89 @@ fn a_bar_series_whose_line_is_switched_off_or_colourless_draws_no_outline() {
         );
     }
 }
+
+/// The percentage tick labels `source` prints, `[0%]` to `[100%]`.
+fn percent_ticks(source: &str) -> Vec<u32> {
+    (0..=100)
+        .filter(|tick| source.contains(&format!("[{tick}%]")))
+        .collect()
+}
+
+/// A 100% stacked bar chart's labels thin with the plot's width, as Windows
+/// Excel's do: steps of 50 in a narrow chart, of 20 in a middling one and of
+/// 10 only where the labels stand about 3.8 em apart (issue #2672).
+#[test]
+fn a_percent_stacked_bar_axis_labels_as_densely_as_its_width_allows() {
+    let xml = bar_chart_xml("bar", "percentStacked", &[&[30.0], &[70.0]], "");
+    let chart = chart_from_xml(&xml);
+    assert_eq!(
+        percent_ticks(&framed_source(&chart, 160.0, 120.0)),
+        [0, 50, 100]
+    );
+    assert_eq!(
+        percent_ticks(&framed_source(&chart, 280.0, 120.0)),
+        [0, 20, 40, 60, 80, 100]
+    );
+    assert_eq!(
+        percent_ticks(&framed_source(&chart, 420.0, 120.0)),
+        (0..=10).map(|tick| tick * 10).collect::<Vec<u32>>()
+    );
+}
+
+/// Up a column chart's value axis the labels need about 1.2 em each.
+#[test]
+fn a_percent_stacked_column_axis_labels_as_densely_as_its_height_allows() {
+    let xml = bar_chart_xml("col", "percentStacked", &[&[30.0], &[70.0]], "");
+    let chart = chart_from_xml(&xml);
+    assert_eq!(
+        percent_ticks(&framed_source(&chart, 240.0, 80.0)),
+        [0, 50, 100]
+    );
+    assert_eq!(
+        percent_ticks(&framed_source(&chart, 240.0, 130.0)),
+        [0, 20, 40, 60, 80, 100]
+    );
+    assert_eq!(
+        percent_ticks(&framed_source(&chart, 240.0, 220.0)),
+        (0..=10).map(|tick| tick * 10).collect::<Vec<u32>>()
+    );
+}
+
+/// A clustered column axis over 17 takes Excel's 0..18 by 2s where it is tall
+/// enough, and 0..20 by 5s, then by 10s, as the plot shortens.
+#[test]
+fn a_short_column_chart_coarsens_its_unit_and_rounds_its_top_to_it() {
+    let chart = chart_from_xml(&bar_chart_xml(
+        "col",
+        "clustered",
+        &[&[17.0, 9.0, 12.0]],
+        "",
+    ));
+    let ticks = |height: f64| -> Vec<u32> {
+        let source = framed_source(&chart, 300.0, height);
+        (0..=20)
+            .filter(|tick| source.contains(&format!("[{tick}]")))
+            .collect()
+    };
+    assert_eq!(ticks(220.0), [0, 2, 4, 6, 8, 10, 12, 14, 16, 18]);
+    assert_eq!(ticks(120.0), [0, 5, 10, 15, 20]);
+    assert_eq!(ticks(85.0), [0, 10, 20]);
+}
+
+/// A value axis with nothing to plot runs 0 to 1, in tenths where the plot is
+/// tall enough (issue #2655).
+#[test]
+fn an_axis_with_no_data_runs_zero_to_one_in_tenths_or_coarser() {
+    let xml = bar_chart_xml("col", "clustered", &[&[f64::NAN; 3]], "").replace(
+        "<c:crossAx val=\"1\"/>",
+        "<c:numFmt formatCode=\"0.0\" sourceLinked=\"0\"/><c:crossAx val=\"1\"/>",
+    );
+    let chart = chart_from_xml(&xml);
+    let tall = framed_source(&chart, 300.0, 220.0);
+    for tick in ["0.0", "0.1", "0.5", "0.9", "1.0"] {
+        assert!(tall.contains(&format!("[{tick}]")), "{tick}: {tall}");
+    }
+    let short = framed_source(&chart, 300.0, 125.0);
+    assert!(short.contains("[0.2]") && !short.contains("[0.1]") && short.contains("[1.0]"));
+    assert!(!short.contains("[1.2]"));
+}

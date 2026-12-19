@@ -3065,11 +3065,7 @@ fn value_scale_for_axis(
         let data_max: f64 = chart_auto_max_value(chart, role).max(0.0);
         let span: f64 = data_max - data_min;
         let step: f64 = nice_axis(span).1;
-        let top: f64 = if data_max > 0.0 {
-            data_max + span / AXIS_HEADROOM_DIVISOR
-        } else {
-            0.0
-        };
+        let top: f64 = zero_crossing_cleared_top(chart, role, data_min);
         // Both ends of an axis crossing zero land on a whole unit.
         ((top / step - 1e-9).ceil().max(0.0) * step, step)
     } else {
@@ -3105,6 +3101,194 @@ fn value_scale_for_axis(
         max: auto_max,
         step: auto_step,
     }
+}
+
+/// The top an axis whose data reaches below zero is rounded up from, before
+/// its unit is known: the data's maximum cleared by a twentieth of the whole
+/// span (64.5 for -30..60). Zero when no value is above zero.
+fn zero_crossing_cleared_top(
+    chart: &Chart,
+    role: crate::ir::ChartValueAxisRole,
+    data_min: f64,
+) -> f64 {
+    let data_max: f64 = chart_auto_max_value(chart, role).max(0.0);
+    if data_max <= 0.0 {
+        0.0
+    } else {
+        data_max + (data_max - data_min) / AXIS_HEADROOM_DIVISOR
+    }
+}
+
+/// [`value_scale_for_axis`] as Windows Excel draws it along an axis `run`
+/// long: a 100% stacked axis counts in tenths and an axis with no data runs
+/// 0..1 in tenths before the length is considered, and the automatic unit is
+/// then coarsened until the labels fit ([`thinned_for_label_density`]). Other
+/// hosts, and a chart whose length is not known, keep the unthinned scale.
+fn excel_value_scale_for_axis(
+    chart: &Chart,
+    role: crate::ir::ChartValueAxisRole,
+    auto_axis: (f64, f64),
+    run: Option<ValueAxisRun>,
+) -> ValueScale {
+    let Some(run) = run.filter(|_| thins_value_axis_for_length(chart)) else {
+        return value_scale_for_axis(chart, role, auto_axis);
+    };
+    let percent: bool = matches!(chart.grouping, ChartGrouping::PercentStacked);
+    let data_min: f64 = chart_auto_min_value(chart, role);
+    let data_max: f64 = chart_auto_max_value(chart, role);
+    let empty: bool = !percent && data_min >= 0.0 && data_max <= 0.0;
+    let auto_axis: (f64, f64) = if percent {
+        (100.0, 10.0)
+    } else if empty {
+        (1.0, 0.1)
+    } else {
+        auto_axis
+    };
+    let scale: ValueScale = value_scale_for_axis(chart, role, auto_axis);
+    let cleared: (f64, f64) = if percent || empty {
+        (0.0, auto_axis.0)
+    } else if scale.min > 0.0 {
+        let low: f64 = chart_auto_positive_min_value(chart, role);
+        let clearance: f64 = (data_max - low) / AXIS_HEADROOM_DIVISOR;
+        (low - clearance, data_max + clearance)
+    } else if data_min < 0.0 {
+        (
+            data_min + data_min / AXIS_HEADROOM_DIVISOR,
+            zero_crossing_cleared_top(chart, role, data_min),
+        )
+    } else {
+        (0.0, data_max + data_max / AXIS_HEADROOM_DIVISOR)
+    };
+    thinned_for_label_density(chart, role, scale, cleared, run)
+}
+
+/// How long a value axis runs on the page, for Excel's label-density rule.
+#[derive(Clone, Copy, Debug)]
+struct ValueAxisRun {
+    /// The plot's extent along the axis, in points.
+    len_pt: f64,
+    /// Whether the axis runs across the plot (a bar chart's) rather than up it.
+    horizontal: bool,
+}
+
+/// Whether Excel's automatic unit is thinned to fit the axis' length here:
+/// a worksheet or chartsheet chart. PowerPoint keeps its own calibration
+/// ([`powerpoint_nice_axis`]) and Word charts are unmeasured.
+fn thins_value_axis_for_length(chart: &Chart) -> bool {
+    matches!(
+        chart.host,
+        crate::ir::ChartHost::Spreadsheet | crate::ir::ChartHost::SpreadsheetChartsheet
+    )
+}
+
+/// Whether a value axis' labels sit far enough apart for Excel to keep `intervals`
+/// major units along `run`, its labels set at `size_pt`.
+///
+/// Measured on Windows Excel (Microsoft 365) by resizing one chart a few
+/// points at a time: up a vertical axis the plot needs `1.2 * size` per
+/// interval and `1.125 * size` besides (9pt labels keep ten intervals from
+/// a 120pt plot, five from 66pt, and 14pt ones from 184pt and 104pt); across a
+/// horizontal one the labelled extent, the plot plus half of each end label,
+/// needs `3.78 * size` per interval and `0.2 * size` besides, whatever the
+/// labels' widths (`0%` and `0.00%` labels change at the same chart widths).
+fn value_axis_labels_fit(
+    run: ValueAxisRun,
+    intervals: f64,
+    size_pt: f64,
+    end_labels_half_width_pt: f64,
+) -> bool {
+    if run.horizontal {
+        run.len_pt + end_labels_half_width_pt
+            >= (EXCEL_HORIZONTAL_UNIT_EM * intervals + EXCEL_HORIZONTAL_UNIT_SLACK_EM) * size_pt
+    } else {
+        run.len_pt >= (EXCEL_VERTICAL_UNIT_EM * intervals + EXCEL_VERTICAL_UNIT_SLACK_EM) * size_pt
+    }
+}
+
+/// See [`value_axis_labels_fit`].
+const EXCEL_VERTICAL_UNIT_EM: f64 = 1.2;
+const EXCEL_VERTICAL_UNIT_SLACK_EM: f64 = 1.125;
+const EXCEL_HORIZONTAL_UNIT_EM: f64 = 3.78;
+const EXCEL_HORIZONTAL_UNIT_SLACK_EM: f64 = 0.2;
+
+/// The next major unit up Excel's 1-2-5 ladder.
+fn next_major_unit(step: f64) -> f64 {
+    let magnitude: f64 = 10f64.powf(step.log10().floor());
+    let mantissa: f64 = step / magnitude;
+    if mantissa < 1.5 {
+        2.0 * magnitude
+    } else if mantissa < 3.5 {
+        5.0 * magnitude
+    } else {
+        10.0 * magnitude
+    }
+}
+
+/// `scale` with its automatic unit coarsened, up the 1-2-5 ladder, until its
+/// labels fit the axis' length as Excel requires ([`value_axis_labels_fit`]).
+///
+/// A short plot takes fewer labels: a 100% stacked column 100pt tall prints
+/// 0%, 20%, ..., 100% and one 90pt tall 0%, 50%, 100%. Each coarser unit
+/// re-rounds the axis' automatic ends outwards from the same cleared data
+/// (`cleared`), so a 0..17.85 axis goes 0..18 by 2s, 0..20 by 5s, 0..20 by
+/// 10s. A stated unit is never changed, and a stated end stays put
+/// (issue #2672).
+fn thinned_for_label_density(
+    chart: &Chart,
+    role: crate::ir::ChartValueAxisRole,
+    scale: ValueScale,
+    cleared: (f64, f64),
+    run: ValueAxisRun,
+) -> ValueScale {
+    let (stated_min, stated_max, stated_unit) = stated_value_axis_scaling(chart, role);
+    if stated_unit.is_some_and(|unit| unit.is_finite() && unit > 0.0)
+        || !(run.len_pt.is_finite() && run.len_pt > 0.0)
+    {
+        return scale;
+    }
+    let stated_min: Option<f64> = stated_min.filter(|value| value.is_finite());
+    let stated_max: Option<f64> = stated_max.filter(|value| value.is_finite());
+    let style: crate::ir::ChartTextStyle = match role {
+        crate::ir::ChartValueAxisRole::Primary => chart.value_axis_text_style,
+        crate::ir::ChartValueAxisRole::Secondary => chart
+            .secondary_value_axis
+            .as_ref()
+            .map_or(chart.value_axis_text_style, |axis| axis.text_style),
+    };
+    let size_pt: f64 = chart_axis_text_pt(chart, style);
+    let family: &str = chart
+        .value_axis_font_family()
+        .unwrap_or(crate::defaults::TYPST_DEFAULT_FONT_FAMILY);
+    let bold: bool = chart.text_style.resolved_bold(style).unwrap_or(false);
+    let number_format: Option<&str> = value_axis_number_format(chart, role);
+    let label_w = |value: f64| -> f64 {
+        let label: String = value_axis_tick_label(chart, value, number_format);
+        chart_text_advance_em(family, bold, &label).unwrap_or(0.5 * label.chars().count() as f64)
+            * size_pt
+    };
+    let (low, high) = cleared;
+    let mut current: ValueScale = scale;
+    while current.step.is_finite() && current.step > 0.0 && current.max > current.min {
+        let intervals: f64 = ((current.max - current.min) / current.step).round();
+        let half_ends: f64 = (label_w(current.min) + label_w(current.max)) / 2.0;
+        if intervals <= 1.0 || value_axis_labels_fit(run, intervals, size_pt, half_ends) {
+            break;
+        }
+        let step: f64 = next_major_unit(current.step);
+        let min: f64 = stated_min.unwrap_or_else(|| {
+            if low < 0.0 || current.min > 0.0 {
+                (low / step + 1e-9).floor() * step
+            } else {
+                0.0
+            }
+        });
+        let max: f64 = stated_max.unwrap_or_else(|| ((high / step - 1e-9).ceil() * step).max(min));
+        if max <= min {
+            break;
+        }
+        current = ValueScale { min, max, step };
+    }
+    current
 }
 
 /// Excel's automatic scale for data between `data_min` and `data_max` when
@@ -6099,7 +6283,17 @@ fn generate_chart_axis(
     // The interval every plotted position is a share of. A part stating
     // `<c:scaling><c:min>`/`<c:max>` fixes it; otherwise it is the automatic
     // scale, which reaches below zero only when the data does (issue #1184).
-    let scale: ValueScale = chart_value_scale(chart, auto_axis);
+    // Excel thins an automatic unit to what the plot's length can label.
+    let value_run: Option<ValueAxisRun> = Some(ValueAxisRun {
+        len_pt: if horizontal { plot_w } else { plot_h },
+        horizontal,
+    });
+    let scale: ValueScale = excel_value_scale_for_axis(
+        chart,
+        crate::ir::ChartValueAxisRole::Primary,
+        auto_axis,
+        value_run,
+    );
     // The secondary axis group's interval, counted out of its own series and
     // bounded by what its `<c:valAx>` states, for the series read against it
     // (issue #1374).
@@ -6115,7 +6309,12 @@ fn generate_chart_axis(
                 chart_auto_max_value(chart, crate::ir::ChartValueAxisRole::Secondary),
             )
         };
-        value_scale_for_axis(chart, crate::ir::ChartValueAxisRole::Secondary, auto_axis)
+        excel_value_scale_for_axis(
+            chart,
+            crate::ir::ChartValueAxisRole::Secondary,
+            auto_axis,
+            value_run,
+        )
     });
     // Where the value-zero line lands across the plot: the baseline the bars
     // grow from, and the line the category axis stands on.
@@ -7279,7 +7478,6 @@ fn generate_chart_line_plot(
     // percentage axis, nor be squashed onto it (issue #1374).
     let primary_max_value: f64 =
         chart_auto_max_value(chart, crate::ir::ChartValueAxisRole::Primary);
-    let scale: ValueScale = chart_value_scale(chart, nice_axis(primary_max_value));
     let secondary_axis: Option<&crate::ir::ChartSecondaryValueAxis> = chart_secondary_axis(chart);
     let secondary_scale: Option<ValueScale> = secondary_axis.map(|_| {
         value_scale_for_axis(
@@ -7396,6 +7594,28 @@ fn generate_chart_line_plot(
         None => (plot_x, plot_w, plot_h),
     };
     let plot_dx: f64 = plot_x - automatic_plot_x;
+    // Excel thins an automatic unit to what the plot's height can label.
+    let value_run: Option<ValueAxisRun> = Some(ValueAxisRun {
+        len_pt: plot_h,
+        horizontal: false,
+    });
+    let scale: ValueScale = excel_value_scale_for_axis(
+        chart,
+        crate::ir::ChartValueAxisRole::Primary,
+        nice_axis(primary_max_value),
+        value_run,
+    );
+    let secondary_scale: Option<ValueScale> = secondary_axis.map(|_| {
+        excel_value_scale_for_axis(
+            chart,
+            crate::ir::ChartValueAxisRole::Secondary,
+            nice_axis(chart_auto_max_value(
+                chart,
+                crate::ir::ChartValueAxisRole::Secondary,
+            )),
+            value_run,
+        )
+    });
     // The #1265 chart was already at the bottom cap; a shorter manual plot
     // can move explicitly sized worksheet labels above that cap (#1568).
     let category_baseline = vertical_band.is_none().then_some(()).and_then(|()| {

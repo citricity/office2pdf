@@ -7733,12 +7733,15 @@ fn a_slide_bar_chart_uses_powerpoints_measured_auto_scale() {
     );
 }
 
+/// Excel keeps its own rule rather than PowerPoint's: the 1-2-5 unit the
+/// data asks for (1, over 0..9), coarsened until its 18pt labels fit the
+/// plot's width, about 3.78 em per interval on Windows Excel.
 #[test]
-fn a_workbook_bar_chart_keeps_excels_measured_auto_scale() {
+fn a_workbook_bar_chart_thins_excels_auto_scale_for_its_large_labels() {
     let source = chart_source(auto_scaled_bar_chart_on(crate::ir::ChartHost::Spreadsheet));
     assert_eq!(
         emitted_axis_ticks_at_size(&source, 18.0),
-        vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+        vec![0.0, 5.0, 10.0]
     );
 }
 
