@@ -206,6 +206,8 @@ pub(super) fn parse_chart_xml_with_defaults(
     let mut in_plot_area: bool = false;
     let mut plot_area_layout: Option<ChartPlotAreaLayout> = None;
     let mut data_table: Option<crate::ir::ChartDataTable> = None;
+    // `<c:varyColors val="1"/>` on a bar or column family.
+    let mut bar_vary_colors: bool = false;
 
     loop {
         match reader.read_event() {
@@ -318,6 +320,11 @@ pub(super) fn parse_chart_xml_with_defaults(
                     // `<c:lineChart>` in `Monthly college budget1.xlsx` take the
                     // type dropped the whole chart to the data-table fallback,
                     // which no scatter plot exists to spare it (issue #1123).
+                    if matches!(family, ChartType::Bar | ChartType::Column)
+                        && plot.vary_colors == Some(true)
+                    {
+                        bar_vary_colors = true;
+                    }
                     let yields_to_governing_family: bool =
                         chart_type.is_some() && matches!(family, ChartType::Scatter);
                     if !matches!(chart_type, Some(ChartType::Bar | ChartType::Column))
@@ -378,6 +385,11 @@ pub(super) fn parse_chart_xml_with_defaults(
     }
 
     let chart_type = chart_type?;
+    // Excel varies the colours by point only while the chart plots a single
+    // series; with two or more the setting has no effect.
+    let vary_colors: bool = bar_vary_colors
+        && series.len() == 1
+        && matches!(chart_type, ChartType::Bar | ChartType::Column);
     let default_band_layout: BarBandLayout = BarBandLayout::default();
 
     // `plot_type` records the family only where it differs from the chart's,
@@ -486,6 +498,8 @@ pub(super) fn parse_chart_xml_with_defaults(
             category: category_axis.title_style,
             value: value_axis.title_style,
         },
+        category_axis_label_rotation_deg: category_axis.label_rotation_deg,
+        vary_colors,
         category_axis_title: category_axis.title,
         value_axis_title: value_axis.title,
         category_axis_major_tick_mark: category_axis.major_tick_mark,
@@ -673,10 +687,10 @@ fn parse_title_layout(reader: &mut Reader<&[u8]>) -> Option<ChartTitleLayout> {
 fn parse_chart_text_properties(
     reader: &mut Reader<&[u8]>,
     scheme: &SchemeColors<'_>,
-) -> (Option<String>, ChartTextStyle, bool) {
+) -> (Option<String>, ChartTextStyle, TextBodyProps) {
     let mut typeface: Option<String> = None;
     let mut style: ChartTextStyle = ChartTextStyle::default();
-    let mut ellipsis: bool = false;
+    let mut body: TextBodyProps = TextBodyProps::default();
     // `a:solidFill` also appears under `a:ln` and other siblings inside a
     // `c:txPr`, so the colour is only taken while inside the run properties
     // themselves (issue #916).
@@ -712,8 +726,11 @@ fn parse_chart_text_properties(
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
                 match e.local_name().as_ref() {
                     b"bodyPr" => {
-                        ellipsis = xml_util::get_attr_str(e, b"vertOverflow")
+                        body.ellipsis = xml_util::get_attr_str(e, b"vertOverflow")
                             .is_some_and(|value| value == "ellipsis");
+                        body.rotation_deg = xml_util::get_attr_str(e, b"rot")
+                            .and_then(|raw| raw.trim().parse::<i64>().ok())
+                            .and_then(stated_text_rotation_deg);
                     }
                     b"latin" if typeface.is_none() => {
                         // An empty `typeface=""` names no face; Office writes
@@ -745,7 +762,7 @@ fn parse_chart_text_properties(
             _ => {}
         }
     }
-    (typeface, style, ellipsis)
+    (typeface, style, body)
 }
 
 /// Read a `c:txPr` that governs one element rather than the whole chart space,
@@ -758,10 +775,29 @@ fn parse_chart_text_style(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>)
 fn parse_axis_text_properties(
     reader: &mut Reader<&[u8]>,
     scheme: &SchemeColors<'_>,
-) -> (Option<String>, ChartTextStyle) {
-    let (typeface, mut style, ellipsis) = parse_chart_text_properties(reader, scheme);
-    style.ellipsis_overflow = ellipsis;
-    (typeface, style)
+) -> (Option<String>, ChartTextStyle, Option<f64>) {
+    let (typeface, mut style, body) = parse_chart_text_properties(reader, scheme);
+    style.ellipsis_overflow = body.ellipsis;
+    (typeface, style, body.rotation_deg)
+}
+
+/// What a `c:txPr`'s `a:bodyPr` says beyond the run properties.
+#[derive(Debug, Clone, Copy, Default)]
+struct TextBodyProps {
+    /// `@vertOverflow="ellipsis"`.
+    ellipsis: bool,
+    /// `@rot`, in degrees; see [`stated_text_rotation_deg`].
+    rotation_deg: Option<f64>,
+}
+
+/// A `a:bodyPr@rot` in 60,000ths of a degree as the degrees it turns the
+/// text by. Office writes `-60000000` (a thousand turns) for "automatic",
+/// which states no turn at all, and the schema bounds a real one to
+/// -90..90 degrees.
+fn stated_text_rotation_deg(raw: i64) -> Option<f64> {
+    (-5_400_000..=5_400_000)
+        .contains(&raw)
+        .then(|| raw as f64 / 60_000.0)
 }
 
 /// Take `a:defRPr`'s run properties, leaving untouched whatever it omits.
@@ -987,6 +1023,8 @@ struct Axis {
     major_tick_mark: AxisTickMark,
     deleted: bool,
     text_style: ChartTextStyle,
+    /// `c:txPr/a:bodyPr@rot` in degrees, when it states a turn.
+    label_rotation_deg: Option<f64>,
     /// `<c:numFmt formatCode>` — how this axis prints its tick labels.
     number_format: Option<String>,
     /// The `<c:numFmt formatCode>`, `General` included, when the element
@@ -1102,7 +1140,8 @@ fn parse_axis(reader: &mut Reader<&[u8]>, end_tag: &[u8], scheme: &SchemeColors<
                 axis.title = axis.title.or(text);
             }
             Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"txPr" => {
-                (axis.font_family, axis.text_style) = parse_axis_text_properties(reader, scheme);
+                (axis.font_family, axis.text_style, axis.label_rotation_deg) =
+                    parse_axis_text_properties(reader, scheme);
             }
             // The axis' own line, and the gridlines' — both are an `<a:ln>`
             // inside a `<c:spPr>`, and both are dropped without this (#900).

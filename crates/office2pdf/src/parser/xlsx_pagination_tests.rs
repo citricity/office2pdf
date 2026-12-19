@@ -157,6 +157,8 @@ fn bar_chart() -> crate::ir::Chart {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     }
 }
 

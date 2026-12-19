@@ -459,6 +459,8 @@ fn test_drawings_shift_with_the_inset_grid() {
             ex_plot: None,
             data_table: None,
             axis_title_styles: Default::default(),
+            category_axis_label_rotation_deg: None,
+            vary_colors: false,
         },
     });
 

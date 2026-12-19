@@ -540,6 +540,15 @@ pub struct Chart {
     /// The run properties of the category and value axis titles: their
     /// `c:tx/c:rich` over their `c:txPr`.
     pub axis_title_styles: ChartAxisTitleStyles,
+    /// `c:catAx/c:txPr/a:bodyPr@rot` (or `c:dateAx`'s), in degrees, when it
+    /// states a turn Excel draws: `-90` reads the labels bottom to top.
+    /// `None` for the automatic placement, which is also what Office's
+    /// `-60000000` sentinel asks for.
+    pub category_axis_label_rotation_deg: Option<f64>,
+    /// `<c:varyColors val="1"/>` on the classic bar or column family of a
+    /// chart plotting one series: Excel colours each point with the next
+    /// accent and lists the categories, not the series, in the legend.
+    pub vary_colors: bool,
 }
 
 /// [`Chart::axis_title_styles`].

@@ -82,6 +82,8 @@ fn test_codegen_chart_bar_visual_bars() {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -182,6 +184,8 @@ fn test_codegen_chart_axis_ticks_and_no_raw_floats() {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -270,6 +274,8 @@ fn test_codegen_chart_pie_draws_a_pie() {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -363,6 +369,8 @@ fn test_codegen_chart_line_trend_indicators() {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -463,6 +471,8 @@ fn empty_line_chart() -> Chart {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     }
 }
 
@@ -573,6 +583,8 @@ fn an_axis_chart_that_does_not_fit_moves_to_the_next_page_whole() {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     })));
     let doc = make_doc(vec![make_flow_page(content)]);
 
@@ -659,6 +671,8 @@ fn a_bordered_chart_box_that_does_not_fit_moves_to_the_next_page_whole() {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     })));
     let doc = make_doc(vec![make_flow_page(content)]);
 
@@ -910,6 +924,8 @@ fn test_codegen_chart_line_plot() {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -1002,6 +1018,8 @@ fn a_chart_too_tall_for_a_page_still_breaks_rather_than_overflowing() {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     }))])]);
 
     let pages = page_texts(&doc);
@@ -1157,6 +1175,8 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     }
 }
 
@@ -1357,6 +1377,8 @@ fn legend_chart(position: LegendPosition) -> Chart {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     }
 }
 
@@ -1590,6 +1612,8 @@ fn a_declared_series_fill_reaches_the_bars() {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     };
 
     let source = chart_source(chart);
@@ -1674,6 +1698,8 @@ fn a_series_without_a_fill_still_takes_the_palette() {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     };
 
     let source = chart_source(chart);
@@ -1756,6 +1782,8 @@ fn per_point_fills_colour_each_bar_separately() {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     };
 
     let source = chart_source(chart);
@@ -1837,6 +1865,8 @@ fn axis_titled_chart(category: Option<&str>, value: Option<&str>) -> Chart {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     }
 }
 
@@ -1968,6 +1998,8 @@ fn labelled_chart(labels: DataLabels) -> Chart {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     }
 }
 
@@ -2094,6 +2126,8 @@ fn pie_chart(values: Vec<f64>) -> Chart {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     }
 }
 
@@ -2309,6 +2343,8 @@ fn test_chart_default_gridline_matches_powerpoint() {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     }))])]);
 
     let source = generate_typst(&doc).unwrap().source;
@@ -2496,6 +2532,8 @@ fn tick_mark_chart(
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     }
 }
 
@@ -3236,6 +3274,8 @@ fn band_layout_chart(
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     }
 }
 
@@ -3559,6 +3599,8 @@ fn two_series_bar_chart(theme_accent_colors: Vec<crate::ir::Color>) -> Chart {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     }
 }
 
@@ -8128,6 +8170,8 @@ fn test_data_table_prints_a_series_number_format() {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     };
     let source = chart_source(chart);
 
@@ -8211,6 +8255,8 @@ fn test_data_table_prints_a_declared_thousands_format() {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     };
     let source = chart_source(chart);
 
@@ -8292,6 +8338,8 @@ fn test_data_table_without_a_number_format_prints_plainly() {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     };
     let source = chart_source(chart);
 
@@ -8372,6 +8420,8 @@ fn test_a_currency_axis_label_is_escaped() {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     };
     let source = chart_source(chart);
 
@@ -8454,6 +8504,8 @@ fn single_series_chart(auto_title_deleted: bool) -> Chart {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     }
 }
 
@@ -8558,6 +8610,8 @@ fn automatic_title_chart(series_names: &[Option<&str>], auto_title_deleted: bool
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     }
 }
 
@@ -9637,6 +9691,8 @@ fn combo_budget_chart() -> Chart {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     }
 }
 
@@ -9914,6 +9970,8 @@ fn combo_line_and_scatter_chart() -> Chart {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     }
 }
 

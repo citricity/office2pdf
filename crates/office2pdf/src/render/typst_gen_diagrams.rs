@@ -3419,6 +3419,75 @@ fn escape_category_axis_label(label: &str) -> String {
     escaped
 }
 
+/// Whether the category axis states a quarter turn for its labels
+/// (`c:txPr/a:bodyPr rot="-5400000"` or `"5400000"`).
+fn category_labels_vertical(chart: &Chart) -> bool {
+    !chart.category_axis_deleted
+        && chart
+            .category_axis_label_rotation_deg
+            .is_some_and(|deg| (deg.abs() - 90.0).abs() < 0.5)
+}
+
+/// Gap Excel keeps between the plot's lower edge and the end of a label
+/// turned a quarter, and below the label's start, in points.
+const VERTICAL_CATEGORY_LABEL_GAP_PT: (f64, f64) = (4.0, 3.0);
+
+/// Advance of a label in the category face, estimated at half an em a
+/// character where the face cannot be measured.
+fn category_label_text_pt(chart: &Chart, label: &str) -> f64 {
+    chart_category_label_advance_pt(chart, label).unwrap_or_else(|| {
+        0.5 * label.chars().count() as f64
+            * chart_axis_text_pt(chart, chart.category_axis_text_style)
+    })
+}
+
+/// The band under the plot that category labels turned a quarter take: the
+/// longest printed label runs down it, between Excel's two gaps. `None`
+/// unless the axis states the turn.
+///
+/// Excel turns a `rot="-5400000"` axis's labels to read bottom to top and
+/// prints every one in full, ending each next to the plot; without the turn
+/// they were laid flat in 18pt and broke across one another (issue #2643).
+fn vertical_category_label_band_pt(chart: &Chart) -> Option<f64> {
+    if !category_labels_vertical(chart) {
+        return None;
+    }
+    let widest: f64 = chart
+        .categories
+        .iter()
+        .map(|category| formatted_category_axis_label(chart, category))
+        .map(|label| category_label_text_pt(chart, &label))
+        .fold(0.0_f64, f64::max);
+    let (above, below) = VERTICAL_CATEGORY_LABEL_GAP_PT;
+    Some(widest + above + below)
+}
+
+/// One category label turned a quarter, centred across `centre_x` and set
+/// with its end (`-90`, reading upwards) or its start (`90`) next to the
+/// plot's lower edge at `plot_bottom`.
+fn write_vertical_category_label(
+    out: &mut String,
+    chart: &Chart,
+    label: &str,
+    centre_x: f64,
+    plot_bottom: f64,
+) {
+    let size_pt: f64 = chart_axis_text_pt(chart, chart.category_axis_text_style);
+    let line_pt: f64 = 1.2 * size_pt;
+    let angle: f64 = chart.category_axis_label_rotation_deg.unwrap_or(-90.0);
+    let _ = writeln!(
+        out,
+        "#place(top + left, dx: {}pt, dy: {}pt, rotate({}deg, reflow: true)[#box(height: {}pt)[#align(horizon)[#text(size: {}pt{}, top-edge: \"ascender\", bottom-edge: \"descender\")[{}]]]])",
+        format_f64(centre_x - line_pt / 2.0),
+        format_f64(plot_bottom + VERTICAL_CATEGORY_LABEL_GAP_PT.0),
+        format_f64(angle),
+        format_f64(line_pt),
+        format_f64(size_pt),
+        chart_category_text_attrs(chart),
+        escape_category_axis_label(label)
+    );
+}
+
 /// Typst content for a rotated category label, aligned as the native export
 /// aligns it.
 ///
@@ -7121,10 +7190,16 @@ fn generate_chart_line_plot(
     // a different one below.
     // The band below the plot is the category labels' own, measured from
     // their face where the chart is a framed PowerPoint one (issue #1651).
-    let category_band: f64 = measured_chrome
-        .then(|| powerpoint_line_category_band_pt(chart))
-        .flatten()
-        .unwrap_or(CAT_GAP);
+    let vertical_band: Option<f64> = xy_scale
+        .is_none()
+        .then(|| vertical_category_label_band_pt(chart))
+        .flatten();
+    let category_band: f64 = vertical_band.unwrap_or_else(|| {
+        measured_chrome
+            .then(|| powerpoint_line_category_band_pt(chart))
+            .flatten()
+            .unwrap_or(CAT_GAP)
+    });
     let (automatic_plot_w, automatic_plot_h) = match frame {
         Some((frame_w, frame_h)) => (
             (frame_w - left_gutter - right_gutter - legend.left - legend.right).max(MIN_PLOT_PT),
@@ -7151,14 +7226,14 @@ fn generate_chart_line_plot(
     let plot_dx: f64 = plot_x - automatic_plot_x;
     // The #1265 chart was already at the bottom cap; a shorter manual plot
     // can move explicitly sized worksheet labels above that cap (#1568).
-    let category_baseline =
-        worksheet_line_category_baseline(chart, frame, plot_y + plot_h, legend.bottom).or_else(
-            || {
-                measured_chrome
-                    .then(|| powerpoint_line_category_baseline_pt(chart, plot_y + plot_h))
-                    .flatten()
-            },
-        );
+    let category_baseline = vertical_band.is_none().then_some(()).and_then(|()| {
+        worksheet_line_category_baseline(chart, frame, plot_y + plot_h, legend.bottom)
+    });
+    let category_baseline = category_baseline.or_else(|| {
+        measured_chrome
+            .then(|| powerpoint_line_category_baseline_pt(chart, plot_y + plot_h))
+            .flatten()
+    });
     let category_label_y: f64 =
         category_baseline.unwrap_or(automatic_plot_y + automatic_plot_h + 3.0);
     let category_baseline_attrs: &str = if category_baseline.is_some() {
@@ -7284,6 +7359,16 @@ fn generate_chart_line_plot(
                 continue;
             }
             let category: &str = &formatted_category;
+            if vertical_band.is_some() {
+                write_vertical_category_label(
+                    out,
+                    chart,
+                    category,
+                    plot_x + (index as f64 + 0.5) * band_w,
+                    plot_y + plot_h,
+                );
+                continue;
+            }
             // Centring the box on the band keeps the text centred on
             // `point_x(index)` however wide the box grows.
             let band_start: f64 = plot_x + index as f64 * band_w;

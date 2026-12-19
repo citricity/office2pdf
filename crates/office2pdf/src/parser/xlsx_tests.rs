@@ -1790,6 +1790,9 @@ mod chartex_tests;
 #[path = "xlsx_chart_text_tests.rs"]
 mod chart_text_tests;
 
+#[path = "xlsx_chart_excel_layout_tests.rs"]
+mod chart_excel_layout_tests;
+
 #[path = "xlsx_streaming_tests.rs"]
 mod streaming_tests;
 

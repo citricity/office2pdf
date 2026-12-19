@@ -1665,6 +1665,8 @@ fn test_document_requests_font_families_true_for_a_chart_only_document() {
         ex_plot: None,
         data_table: None,
         axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
     };
 
     let doc = Document {
