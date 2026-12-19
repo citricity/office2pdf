@@ -105,6 +105,169 @@ pub(super) fn cell_right_inset_pt(family: &str, size_pt: f64) -> f64 {
     cell_left_inset_pt(family, size_pt)
 }
 
+/// Calibri's advance widths, in screen pixels, at the 15-pixel em GDI sets
+/// 11pt in on a 96-dpi screen, for U+0020 to U+00FF: `GetCharWidth32` on
+/// Windows 11 (the face's hinting moves many of them off its unhinted
+/// advance: its digits are 7 pixels, not 8). Excel autofits a wrapped row on
+/// these widths, so the row takes the lines its text wraps to on screen,
+/// which are often more than it prints (issue #2652).
+const CALIBRI_11_SCREEN_ADVANCES_PX: [u8; 224] = [
+    3, 5, 6, 7, 7, 11, 10, 3, 5, 5, 7, 7, 4, 5, 4, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 4, 4, 7, 7, 7,
+    7, 13, 9, 8, 8, 9, 7, 7, 9, 9, 4, 5, 8, 6, 12, 10, 10, 8, 10, 8, 7, 7, 9, 9, 13, 8, 7, 7, 5, 6,
+    5, 7, 7, 4, 7, 8, 6, 8, 8, 5, 7, 8, 4, 4, 7, 4, 12, 8, 8, 8, 8, 5, 6, 5, 8, 7, 11, 7, 7, 6, 5,
+    7, 5, 7, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8,
+    8, 8, 8, 8, 3, 5, 7, 7, 7, 7, 7, 7, 6, 13, 6, 8, 7, 5, 8, 6, 5, 7, 5, 5, 4, 8, 9, 4, 5, 4, 6,
+    8, 10, 10, 10, 7, 9, 9, 9, 9, 9, 9, 11, 8, 7, 7, 7, 7, 4, 4, 4, 4, 9, 10, 10, 10, 10, 10, 10,
+    7, 10, 9, 9, 9, 9, 7, 8, 8, 7, 7, 7, 7, 7, 7, 12, 6, 8, 8, 8, 8, 3, 3, 3, 3, 8, 8, 8, 8, 8, 8,
+    8, 7, 8, 8, 8, 8, 8, 7, 8, 7,
+];
+
+/// The pixels per em GDI sets Calibri 11 in on a 96-dpi screen.
+const CALIBRI_11_SCREEN_PPEM: f64 = 15.0;
+
+/// [`CALIBRI_11_SCREEN_ADVANCES_PX`] for bold Calibri.
+const CALIBRI_11_BOLD_SCREEN_ADVANCES_PX: [u8; 224] = [
+    3, 5, 7, 7, 7, 11, 11, 4, 5, 5, 7, 7, 4, 5, 4, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 4, 4, 7, 7, 7,
+    7, 13, 9, 8, 8, 9, 7, 7, 10, 9, 4, 5, 8, 6, 13, 10, 10, 8, 10, 8, 7, 7, 10, 9, 14, 8, 8, 7, 5,
+    6, 5, 7, 7, 5, 7, 8, 6, 8, 8, 5, 7, 8, 4, 4, 7, 4, 12, 8, 8, 8, 8, 5, 6, 5, 8, 7, 11, 7, 7, 6,
+    5, 7, 5, 7, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8,
+    8, 8, 8, 8, 8, 3, 5, 7, 7, 7, 7, 7, 7, 6, 13, 6, 8, 7, 5, 8, 6, 5, 7, 5, 5, 5, 8, 9, 4, 5, 4,
+    7, 8, 10, 10, 11, 7, 9, 9, 9, 9, 9, 9, 12, 8, 7, 7, 7, 7, 4, 4, 4, 4, 10, 10, 10, 10, 10, 10,
+    10, 7, 10, 10, 10, 10, 10, 8, 8, 8, 7, 7, 7, 7, 7, 7, 12, 6, 8, 8, 8, 8, 4, 4, 4, 4, 8, 8, 8,
+    8, 8, 8, 8, 7, 8, 8, 8, 8, 8, 7, 8, 7,
+];
+
+/// The line count Excel on Windows autofits a wrapped cell's row to, from
+/// its runs laid out on screen in a column `column_px` screen pixels wide,
+/// less `indent_px` of indent; `None` where the screen widths of the cell's
+/// face are not known (only Calibri 11, regular or bold, is measured), the
+/// text holds a tab, or a character the face cannot measure.
+///
+/// Excel breaks a line at a space or after a hyphen, and a word wider than
+/// the line starts a line of its own and breaks at the character where the
+/// line fills. A line feed starts a line, and a final one adds an empty line.
+/// On screen a line holds `column_px × 32/33 − 4.5` pixels of text: exact
+/// for every row of Windows Excel exports of 444 wrapped Calibri 11 cells
+/// (sentences, paths and long words) in columns of 59 to 280 pixels, where no
+/// constant inset fits them all.
+pub(super) fn screen_wrapped_line_count(
+    runs: &[crate::ir::Run],
+    column_px: f64,
+    indent_px: f64,
+) -> Option<usize> {
+    let available_px: f64 = column_px * 32.0 / 33.0 - 4.5 - indent_px;
+    let mut glyphs: Vec<(char, f64)> = Vec::new();
+    for run in runs {
+        let family: &str = run.style.font_family.as_deref()?;
+        let size_pt: f64 = run.style.font_size?;
+        if !family.eq_ignore_ascii_case(DEFAULT_FAMILY) || (size_pt - DEFAULT_SIZE_PT).abs() > 0.01
+        {
+            return None;
+        }
+        let table: &[u8; 224] = if run.style.bold == Some(true) {
+            &CALIBRI_11_BOLD_SCREEN_ADVANCES_PX
+        } else {
+            &CALIBRI_11_SCREEN_ADVANCES_PX
+        };
+        let bold: bool = run.style.bold == Some(true);
+        for ch in run.text.chars() {
+            match ch {
+                '\r' => {}
+                '\n' => glyphs.push(('\n', 0.0)),
+                '\t' => return None,
+                _ => {
+                    let width_px: f64 = match (ch as usize).checked_sub(0x20).filter(|i| *i < 224) {
+                        Some(index) => f64::from(table[index]),
+                        // Past Latin-1 the face's advance at the screen em,
+                        // rounded: GDI's own width for 247 of Calibri's 255
+                        // Cyrillic glyphs.
+                        None => {
+                            let advance_em: f64 = crate::render::pdf::glyph_advances_em(
+                                DEFAULT_FAMILY,
+                                bold,
+                                ch.encode_utf8(&mut [0; 4]),
+                            )?
+                            .first()
+                            .copied()?;
+                            round_half_up(advance_em * CALIBRI_11_SCREEN_PPEM)
+                        }
+                    };
+                    glyphs.push((ch, width_px));
+                }
+            }
+        }
+    }
+    Some(
+        glyphs
+            .split(|(ch, _)| *ch == '\n')
+            .map(|line| excel_wrapped_line_count(line, available_px))
+            .sum(),
+    )
+}
+
+/// How many lines Excel breaks one paragraph of measured glyphs into at
+/// `available` (see [`screen_wrapped_line_count`]). Spaces at a break hang
+/// past the line; an empty paragraph is one line.
+fn excel_wrapped_line_count(glyphs: &[(char, f64)], available: f64) -> usize {
+    let mut lines: usize = 1;
+    let mut line_width: f64 = 0.0;
+    let mut line_is_empty: bool = true;
+    let mut opens_paragraph: bool = true;
+    let mut index: usize = 0;
+    while index < glyphs.len() {
+        let mut space_width: f64 = 0.0;
+        while index < glyphs.len() && glyphs[index].0 == ' ' {
+            space_width += glyphs[index].1;
+            index += 1;
+        }
+        let start: usize = index;
+        while index < glyphs.len() && glyphs[index].0 != ' ' {
+            index += 1;
+            if glyphs[index - 1].0 == '-' {
+                break;
+            }
+        }
+        let word: &[(char, f64)] = &glyphs[start..index];
+        if word.is_empty() {
+            continue;
+        }
+        let word_width: f64 = word.iter().map(|(_, width)| width).sum();
+        let lead: f64 = if line_is_empty && !opens_paragraph {
+            0.0
+        } else {
+            space_width
+        };
+        opens_paragraph = false;
+        if line_width + lead + word_width <= available {
+            line_width += lead + word_width;
+            line_is_empty = false;
+            continue;
+        }
+        if !line_is_empty {
+            lines += 1;
+            line_width = 0.0;
+        }
+        if word_width <= available {
+            line_width = word_width;
+            line_is_empty = false;
+            continue;
+        }
+        for (_, width) in word {
+            if line_width > 0.0 && line_width + width > available {
+                lines += 1;
+                line_width = *width;
+            } else {
+                line_width += width;
+            }
+        }
+        line_is_empty = false;
+    }
+    lines
+}
+
+/// The tallest row Excel stores, in worksheet points.
+const MAX_ROW_HEIGHT_PT: f64 = 409.5;
+
 /// The worksheet height of a row a sheet with no `<sheetFormatPr>` does not
 /// write.
 const MISSING_FORMAT_ROW_HEIGHT_PT: f64 = 15.0;
@@ -433,6 +596,18 @@ impl WindowsFontMetrics {
             round_half_up(px * self.printer_digit_units / self.screen_digit_px),
             scale,
         )
+    }
+
+    /// Screen pixels of a column that prints `printed_pt` wide at 100%: the
+    /// inverse of [`Self::column_width_pt`] at a scale of 1.
+    pub(super) fn column_px_of_printed_pt(&self, printed_pt: f64) -> f64 {
+        (printed_pt * DEVICE_UNITS_PER_PT * self.screen_digit_px / self.printer_digit_units).round()
+    }
+
+    /// The most lines an autofit row holds: Excel caps a row at 409.5
+    /// worksheet points, and an autofit line takes one screen row.
+    pub(super) fn autofit_max_lines(&self) -> usize {
+        ((MAX_ROW_HEIGHT_PT / self.screen_row_pt()).floor() as usize).max(1)
     }
 
     /// Points a column stored `width_chars` wide prints at, before the

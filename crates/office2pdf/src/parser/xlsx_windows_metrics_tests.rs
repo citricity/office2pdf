@@ -1280,3 +1280,100 @@ fn a_themeless_minor_scheme_font_prints_in_aptos_narrow_on_windows() {
         &[0.0, 14.52, 29.06, 43.58],
     );
 }
+
+fn calibri_runs(text: &str, bold: bool) -> Vec<crate::ir::Run> {
+    vec![crate::ir::Run {
+        text: text.to_string(),
+        style: crate::ir::TextStyle {
+            font_family: Some("Calibri".to_string()),
+            font_size: Some(11.0),
+            bold: bold.then_some(true),
+            ..crate::ir::TextStyle::default()
+        },
+        href: None,
+        footnote: None,
+        inline_box: None,
+    }]
+}
+
+/// Windows Excel autofits a wrapped Calibri 11 row on GDI's screen advances:
+/// lines hold `px × 32/33 − 4.5` pixels, break at spaces and after hyphens,
+/// and a word wider than a line starts a new one and breaks where it fills.
+/// The counts are those of Windows Excel exports of the same cells.
+#[test]
+fn screen_wrap_counts_excel_autofit_lines() {
+    for (text, column_px, excel_lines) in [
+        // Prints on one line of a 64-pixel column, but takes two on screen.
+        ("alpha beta", 64.0, 2),
+        // A trailing line feed adds an empty line.
+        ("alpha beta\n", 64.0, 3),
+        ("alpha beta\n\n", 64.0, 4),
+        ("alpha\nbeta", 64.0, 2),
+        // A long word starts its own line and breaks by character.
+        ("ab qwertyuiopasdfghjklzxcvbnmqwertyuiop", 93.0, 4),
+        // Hyphens break, slashes do not.
+        ("xx-yy-zz-ww-vv-uu-tt-ss-rr-qq-pp-oo", 93.0, 3),
+        ("aaa/bbb/ccc/ddd/eee/fff/ggg/hhh/iii", 93.0, 3),
+        ("abcdefghijklm abcdefghijklm", 93.0, 4),
+        ("ab cd ef gh ij kl mn op qr st", 93.0, 2),
+    ] {
+        assert_eq!(
+            screen_wrapped_line_count(&calibri_runs(text, false), column_px, 0.0),
+            Some(excel_lines),
+            "{text:?} in {column_px}px"
+        );
+    }
+}
+
+/// Faces whose screen advances were not measured give no count, so their
+/// rows keep the print-metric estimate.
+#[test]
+fn screen_wrap_is_unknown_for_unmeasured_faces() {
+    let mut runs = calibri_runs("alpha beta", false);
+    runs[0].style.font_family = Some("Arial".to_string());
+    assert_eq!(screen_wrapped_line_count(&runs, 64.0, 0.0), None);
+    let mut runs = calibri_runs("alpha beta", false);
+    runs[0].style.font_size = Some(10.0);
+    assert_eq!(screen_wrapped_line_count(&runs, 64.0, 0.0), None);
+    assert_eq!(
+        screen_wrapped_line_count(&calibri_runs("alpha\tbeta", false), 64.0, 0.0),
+        None
+    );
+}
+
+/// A wrapped auto row prints at the lines Excel autofits it to on screen,
+/// even where its text prints on fewer: `alpha beta` prints on one line of a
+/// default column in a two-line (29.04pt) row, and a 216-character path in a
+/// 194-pixel column prints five lines in a six-line (87.12pt) row.
+#[test]
+fn windows_wrapped_auto_row_takes_its_screen_lines() {
+    let wrap_xf: &str = r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>"#;
+    let path: &str = "trsegeql/inynuruheeir/evpi/yhibsgnehnac/reoz/tkossre/hslit/lipsnysot/atof/eruaoi/tsd/clityrmf/hyl/ssstrwsea/ahat/ueteltdt/ceeacstw/ncnrttr/rriettjnko/yadeadntyd";
+    let rows: String = format!(
+        r#"<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>alpha beta</t></is></c></row><row r="2"><c r="B2" s="1" t="inlineStr"><is><t>{path}</t></is></c></row>"#
+    );
+    let data = workbook_with_fonts(
+        "Calibri",
+        11.0,
+        "",
+        r#"<sheetFormatPr defaultRowHeight="14.4"/><cols><col min="2" max="2" width="27.777777777778" customWidth="1"/></cols>"#,
+        &rows,
+        None,
+        "",
+        wrap_xf,
+        1,
+    );
+    let pages = sheet_pages(&data, Layout::Windows);
+    for (row, windows_pt) in [(0, 29.04), (1, 87.12)] {
+        let table_row = &pages[0].table.rows[row];
+        assert!(table_row.height.is_none(), "row {} is autofit", row + 1);
+        let floor: f64 = table_row
+            .minimum_height
+            .expect("a wrapped Windows auto row has a floor");
+        assert!(
+            (floor - windows_pt).abs() < 0.01,
+            "row {} floors at {floor}pt, Windows Excel prints {windows_pt}pt",
+            row + 1
+        );
+    }
+}
