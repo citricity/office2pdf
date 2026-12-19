@@ -1148,6 +1148,45 @@ fn anchored_image(
     }
 }
 
+/// The right and bottom edge, in sheet points, of the frames of the pictures
+/// that print as an icon smaller than their frame (Office add-ins): Excel
+/// pages a drawing-only sheet by the frame (`split_drawing_only_sheet`).
+fn icon_frame_reach_pt(
+    anchors: Option<&[xlsx_drawing::RawImageAnchor]>,
+    sheet: &umya_spreadsheet::Worksheet,
+    ctx: &SheetContext,
+) -> (f64, f64) {
+    anchors
+        .unwrap_or_default()
+        .iter()
+        .filter(|anchor| anchor.icon_pt.is_some())
+        .map(|anchor| {
+            let frame = anchored_image(
+                xlsx_drawing::RawImageAnchor {
+                    from_row: anchor.from_row,
+                    from_col: anchor.from_col,
+                    from_col_off_emu: anchor.from_col_off_emu,
+                    from_row_off_emu: anchor.from_row_off_emu,
+                    to: anchor.to,
+                    ext_emu: anchor.ext_emu,
+                    data: Vec::new(),
+                    format: anchor.format,
+                    turn: anchor.turn,
+                    icon_pt: None,
+                },
+                sheet,
+                ctx,
+            );
+            (
+                frame.x_offset_pt + frame.image.width.unwrap_or(0.0),
+                frame.y_offset_pt + frame.image.height.unwrap_or(0.0),
+            )
+        })
+        .fold((0.0, 0.0), |(right, bottom), (x, y)| {
+            (f64::max(right, x), f64::max(bottom, y))
+        })
+}
+
 /// Context stand-in for sheets with no used cells, so drawing anchors can
 /// still resolve against the sheet's column widths and row heights.
 ///
@@ -1843,6 +1882,8 @@ impl XlsxParser {
                     // And the columns, for paging it across them.
                     let column_tracks_pt: Vec<f64> =
                         drawing_extent::drawing_column_tracks_pt(&stub_ctx, sheet, &anchor_corners);
+                    let frame_reach_pt: (f64, f64) =
+                        icon_frame_reach_pt(raw_images.as_deref(), sheet, &stub_ctx);
                     let images: Vec<crate::ir::SheetImage> = raw_images
                         .unwrap_or_default()
                         .into_iter()
@@ -1931,6 +1972,7 @@ impl XlsxParser {
                                 options.page_column_cap(),
                                 &column_tracks_pt,
                                 &row_tracks_pt,
+                                frame_reach_pt,
                             )
                             .into_pages(&mut warnings)
                             .into_iter()
@@ -2422,6 +2464,8 @@ impl Parser for XlsxParser {
                     // And the columns, for paging it across them.
                     let column_tracks_pt: Vec<f64> =
                         drawing_extent::drawing_column_tracks_pt(&stub_ctx, sheet, &anchor_corners);
+                    let frame_reach_pt: (f64, f64) =
+                        icon_frame_reach_pt(raw_images.as_deref(), sheet, &stub_ctx);
                     let images: Vec<crate::ir::SheetImage> = raw_images
                         .unwrap_or_default()
                         .into_iter()
@@ -2507,6 +2551,7 @@ impl Parser for XlsxParser {
                                 options.page_column_cap(),
                                 &column_tracks_pt,
                                 &row_tracks_pt,
+                                frame_reach_pt,
                             )
                             .into_pages(&mut warnings)
                             .into_iter()

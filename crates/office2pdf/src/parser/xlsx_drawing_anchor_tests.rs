@@ -804,3 +804,26 @@ fn a_text_box_shrinks_with_its_scaled_sheet() {
     assert_eq!(size(&full), Some(12.0));
     assert_eq!(size(&half), Some(6.0));
 }
+
+/// Windows Excel pages a sheet holding only an Office add-in frame by the
+/// frame's cells, as it would a picture there, though it prints only the
+/// small icon: a frame reaching past the first page-column prints a second,
+/// blank page. Paging by the icon alone printed one page.
+#[test]
+fn an_add_in_frame_on_a_drawing_only_sheet_pages_by_its_frame() {
+    let picture = parse(&with_drawing(
+        &workbook(|_| {}),
+        &two_cell_picture((3, 5), (12, 33)),
+    ));
+    let add_in = parse(&with_drawing(
+        &workbook(|_| {}),
+        &add_in_frame((3, 5), (12, 33)),
+    ));
+    assert_eq!(sheet_pages(&picture).len(), 2, "the frame spans two pages");
+    assert_eq!(sheet_pages(&add_in).len(), sheet_pages(&picture).len());
+    let icons: usize = sheet_pages(&add_in)
+        .iter()
+        .map(|page| page.images.len())
+        .sum();
+    assert_eq!(icons, 1, "only the icon prints");
+}

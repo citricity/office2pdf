@@ -2987,6 +2987,7 @@ fn a_drawing_only_sheet_breaks_its_page_columns_at_column_edges() {
         Some(crate::config::DEFAULT_MAX_PAGE_COLUMNS),
         &columns,
         &[],
+        (0.0, 0.0),
     )
     .pages;
     assert_eq!(pages.len(), 3);

@@ -1197,7 +1197,7 @@ struct ColumnGroupSlice {
 /// [`split_sheet_page_by_width`]; past it, the drawings' parts are not printed.
 #[cfg(test)]
 fn split_drawing_only_page(page: SheetPage, max_page_columns: Option<usize>) -> ColumnSplit {
-    split_drawing_only_page_across(page, max_page_columns, &[])
+    split_drawing_only_page_across(page, max_page_columns, &[], 0.0)
 }
 
 /// [`split_drawing_only_page`] on the sheet's own columns: each page-column
@@ -1210,6 +1210,7 @@ fn split_drawing_only_page_across(
     page: SheetPage,
     max_page_columns: Option<usize>,
     column_tracks_pt: &[f64],
+    frame_right_pt: f64,
 ) -> ColumnSplit {
     let unsplit = |page: SheetPage| ColumnSplit {
         pages: vec![page],
@@ -1232,7 +1233,9 @@ fn split_drawing_only_page_across(
             .placement
             .map(|placement| placement.x_offset_pt + placement.width * placement.print_scale)
     });
-    let right_extent: f64 = image_extents.chain(chart_extents).fold(0.0, f64::max);
+    let right_extent: f64 = image_extents
+        .chain(chart_extents)
+        .fold(frame_right_pt, f64::max);
     if right_extent <= printable_width {
         return unsplit(page);
     }
@@ -1280,19 +1283,24 @@ fn split_drawing_only_page_across(
 /// drawing crossing it is continued on the next page-row, shifted up by the
 /// height already printed. Paging across alone painted every drawing below
 /// the first page's printable height off the paper (issue #2519).
+///
+/// `frame_reach_pt` is the right and bottom edge, in sheet points, of any
+/// drawing frame that prints smaller than its frame (an Office add-in's
+/// icon): Excel pages the sheet by the frame, not by what prints in it.
 pub(super) fn split_drawing_only_sheet(
     page: SheetPage,
     max_page_columns: Option<usize>,
     column_tracks_pt: &[f64],
     row_tracks_pt: &[f64],
+    frame_reach_pt: (f64, f64),
 ) -> ColumnSplit {
     let across: ColumnSplit =
-        split_drawing_only_page_across(page, max_page_columns, column_tracks_pt);
+        split_drawing_only_page_across(page, max_page_columns, column_tracks_pt, frame_reach_pt.0);
     ColumnSplit {
         pages: across
             .pages
             .into_iter()
-            .flat_map(|page| split_drawing_only_page_down(page, row_tracks_pt))
+            .flat_map(|page| split_drawing_only_page_down(page, row_tracks_pt, frame_reach_pt.1))
             .collect(),
         ..across
     }
@@ -1324,7 +1332,11 @@ fn page_row_tops_pt(row_tracks_pt: &[f64], printable_height_pt: f64, bottom_pt: 
 /// measured from that page-row's top; the renderer clips a drawing-only page
 /// at its printable bottom edge. A chart no drawing anchors stays on the
 /// first page-row.
-fn split_drawing_only_page_down(page: SheetPage, row_tracks_pt: &[f64]) -> Vec<SheetPage> {
+fn split_drawing_only_page_down(
+    page: SheetPage,
+    row_tracks_pt: &[f64],
+    frame_bottom_pt: f64,
+) -> Vec<SheetPage> {
     let printable_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
     let chart_extent = |chart: &SheetChart| {
         chart.placement.map(|placement| {
@@ -1353,7 +1365,7 @@ fn split_drawing_only_page_down(page: SheetPage, row_tracks_pt: &[f64]) -> Vec<S
     let bottom_pt: f64 = extents
         .iter()
         .map(|(y_pt, height_pt)| y_pt + height_pt)
-        .fold(0.0, f64::max);
+        .fold(frame_bottom_pt, f64::max);
     if printable_height_pt <= 0.0 || bottom_pt <= printable_height_pt {
         return vec![page];
     }
