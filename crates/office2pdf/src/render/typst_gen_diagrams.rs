@@ -3954,6 +3954,21 @@ pub(super) fn data_label_text_pt(chart: &Chart, labels: &crate::ir::DataLabels) 
         .unwrap_or(CHART_DATA_LABEL_DEFAULT_PT)
 }
 
+/// A bar or column data label's weight: the labels' own `a:defRPr@b` over the
+/// chart space's, else the bold these labels have always had (#2627).
+fn data_label_weight(chart: &Chart, labels: &crate::ir::DataLabels) -> &'static str {
+    if labels
+        .text_style
+        .bold
+        .or(chart.text_style.bold)
+        .unwrap_or(true)
+    {
+        ", weight: \"bold\""
+    } else {
+        ""
+    }
+}
+
 /// The size a data label takes when neither it nor the chart space states one.
 ///
 /// Deliberately not [`CHART_DEFAULT_TEXT_PT`], which was measured for tick
@@ -6160,12 +6175,13 @@ fn generate_chart_axis(
                 };
                 let _ = writeln!(
                     out,
-                    "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align(center + horizon)[#text(size: {}pt, weight: \"bold\", fill: {})[{}]]])",
+                    "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align(center + horizon)[#text(size: {}pt{}, fill: {})[{}]]])",
                     format_f64(label_x),
                     format_f64(label_y),
                     format_f64(label_w.max(0.0)),
                     format_f64(label_line_h),
                     format_f64(label_pt),
+                    data_label_weight(chart, &s.data_labels),
                     chart_data_label_fill(chart),
                     escape_typst(&label)
                 );

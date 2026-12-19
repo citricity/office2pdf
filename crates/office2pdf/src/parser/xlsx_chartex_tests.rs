@@ -913,6 +913,11 @@ fn funnel_chartex_point_labels_keep_their_own_format_and_visibility() {
         "a hidden label prints nothing"
     );
     assert!(!source.contains("Leads; 5"));
+    let line = source
+        .lines()
+        .find(|line| line.contains("[Wins; 1]"))
+        .unwrap();
+    assert!(!line.contains("bold"), "labels print regular: {line}");
 }
 
 /// Excel runs a sunburst's labels along the radius, turned to read left to
