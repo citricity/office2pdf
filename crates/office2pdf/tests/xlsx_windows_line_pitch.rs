@@ -1,7 +1,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 //! The vertical metrics of a wrapped cell's lines as Windows Excel (Microsoft
 //! 365) prints them: each line advances by its face's printed row track
-//! (issue #2669).
+//! (issue #2669), and a final line feed keeps the empty line it opens, which
+//! the cell's vertical alignment counts (issue #2642).
 
 use std::io::{Cursor, Write};
 use std::process::Command;
@@ -161,4 +162,36 @@ fn windows_wrapped_lines_advance_on_the_row_track() {
             "line {line} advances {advance}pt, Windows Excel 14.52pt"
         );
     }
+}
+
+/// `alpha beta` and a line feed is a two-line block: bottom-aligned, it
+/// prints a line above a one-line cell beside it, and centred in a 45pt row,
+/// half a line above.
+#[test]
+fn windows_wrapped_final_line_feed_keeps_its_empty_line() {
+    let Some(words) = word_tops(
+        &workbook(&[
+            (
+                "",
+                &[("A", "bottom", "alpha beta\n"), ("B", "bottom", "gamma")],
+            ),
+            (
+                r#"ht="45" customHeight="1""#,
+                &[("A", "center", "delta epsilon\n"), ("B", "center", "zeta")],
+            ),
+        ]),
+        "line_feed",
+    ) else {
+        return;
+    };
+    let bottom: f64 = top_of(&words, "gamma") - top_of(&words, "alpha");
+    assert!(
+        (bottom - 14.52).abs() < 0.3,
+        "the bottom-aligned block stands {bottom}pt above its neighbour, Windows Excel a line"
+    );
+    let centre: f64 = top_of(&words, "zeta") - top_of(&words, "delta");
+    assert!(
+        (centre - 7.26).abs() < 0.3,
+        "the centred block stands {centre}pt above its neighbour, Windows Excel half a line"
+    );
 }

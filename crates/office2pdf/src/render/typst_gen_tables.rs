@@ -4553,6 +4553,33 @@ fn generate_cell_paragraph(
                 if let Some(space_pt) = sheet_trailing_advance_space_pt(style, &para.runs) {
                     let _ = write!(out, "#h({}pt)", format_geometry(space_pt));
                 }
+                // Windows Excel keeps the empty line a wrapped cell's final
+                // line feed opens, and aligns the cell's lines with it: a
+                // bottom-aligned `alpha beta` and line feed prints on the
+                // upper of its two lines, a centred one half a line higher.
+                // Typst drops a paragraph's empty last line, so hold it with
+                // a word joiner, which paints nothing (issue #2642).
+                if cell.breaks_overlong_sheet_words
+                    && let Some(last) = para.runs.last()
+                    && last.text.ends_with('\n')
+                {
+                    let strut: Run = Run {
+                        text: "\u{2060}".to_string(),
+                        style: last.style.clone(),
+                        href: None,
+                        footnote: None,
+                        inline_box: None,
+                    };
+                    generate_runs_with_tabs_context(
+                        out,
+                        std::slice::from_ref(&strut),
+                        None,
+                        paragraph_default_tab_width_pt(style, cell.default_tab_width_pt),
+                        eojeol_wrap,
+                        exact_line_ascent_pt,
+                        ctx,
+                    )?;
+                }
             }
         }
     }
