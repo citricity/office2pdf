@@ -1072,7 +1072,7 @@ fn read_normal_font(
 
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data)).ok()?;
     let theme_ui_script_faces: ThemeUiScriptFaces =
-        read_theme_ui_script_faces(&mut archive, ui_script);
+        read_theme_ui_script_faces(&mut archive, ui_script, layout);
     let mut file = archive.by_name("xl/styles.xml").ok()?;
     let mut xml = String::new();
     file.read_to_string(&mut xml).ok()?;
@@ -1264,6 +1264,9 @@ impl ThemeFontSlot {
 /// than always using its declared family, which is what makes the same Calibri
 /// lay out, paint and price its columns against different faces in different
 /// workbooks (issues #1094, #1380, #1711).
+/// The minor face of Windows Excel's built-in Office theme.
+const WINDOWS_BUILTIN_MINOR_FACE: &str = "Aptos Narrow";
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct ThemeUiScriptFaces {
     pub(super) major: Option<String>,
@@ -1271,6 +1274,19 @@ pub(super) struct ThemeUiScriptFaces {
 }
 
 impl ThemeUiScriptFaces {
+    /// The faces a Latin-UI Windows Excel (Microsoft 365) gives a package with
+    /// no theme part: its built-in Office theme's minor face, Aptos Narrow.
+    /// Exports of Calibri and Arial minor Normal fonts print exactly as an
+    /// Aptos Narrow one (face, 15.24pt rows, column grid), while a major
+    /// scheme font keeps its declared face, so only the minor slot is filled
+    /// (issue #2640).
+    fn windows_builtin_latin() -> Self {
+        Self {
+            major: None,
+            minor: Some(WINDOWS_BUILTIN_MINOR_FACE.to_string()),
+        }
+    }
+
     /// The UI-script face of `slot`, when the theme names one.
     pub(super) fn face(&self, slot: ThemeFontSlot) -> Option<&str> {
         match slot {
@@ -1282,10 +1298,18 @@ impl ThemeUiScriptFaces {
 
 /// Read each scheme's face for `ui_script`: for Hangul its Hang face, falling
 /// back to its nonempty East Asian face; for Latin its nonempty Latin face.
+///
+/// A package with no theme part gets Excel's built-in theme on a Latin-UI
+/// Windows Excel; see [`ThemeUiScriptFaces::windows_builtin_latin`].
 fn read_theme_ui_script_faces(
     archive: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>,
     ui_script: XlsxUiScript,
+    layout: Layout,
 ) -> ThemeUiScriptFaces {
+    let no_theme_faces = || match (ui_script, layout) {
+        (XlsxUiScript::Latin, Layout::Windows) => ThemeUiScriptFaces::windows_builtin_latin(),
+        _ => ThemeUiScriptFaces::default(),
+    };
     use quick_xml::events::Event;
     use std::io::Read;
 
@@ -1303,7 +1327,7 @@ fn read_theme_ui_script_faces(
             .map(|name| name.into_owned()),
     };
     let Some(part): Option<String> = part else {
-        return ThemeUiScriptFaces::default();
+        return no_theme_faces();
     };
     let mut xml = String::new();
     if archive

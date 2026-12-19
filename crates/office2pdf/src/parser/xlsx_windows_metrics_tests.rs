@@ -1095,3 +1095,158 @@ fn a_worksheet_with_a_page_setup_beside_a_chartsheet_keeps_its_font_tracks() {
         assert!((actual - windows).abs() < 0.01, "rows {rows:?}");
     }
 }
+
+/// `workbook` with the Normal font (and the cell font at `fontId` 1, if
+/// any) declared `scheme` (`minor`/`major`); the package has no theme part.
+fn themeless_scheme_workbook(normal_font: &str, extra_fonts: &str, sheet_data: &str) -> Vec<u8> {
+    let data = workbook_with_fonts(
+        "Calibri",
+        11.0,
+        extra_fonts,
+        "",
+        sheet_data,
+        None,
+        "",
+        r#"<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>"#,
+        1,
+    );
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data)).expect("readable zip");
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).expect("readable entry");
+        let name = entry.name().expect("entry name").to_string();
+        let mut body = String::new();
+        std::io::Read::read_to_string(&mut entry, &mut body).expect("utf-8 part");
+        if name == "xl/styles.xml" {
+            body = body.replacen(
+                r#"<font><sz val="11"/><name val="Calibri"/><family val="2"/></font>"#,
+                normal_font,
+                1,
+            );
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .expect("writable entry");
+        out.write_all(body.as_bytes()).expect("writable entry body");
+    }
+    out.finish().expect("finished zip").into_inner()
+}
+
+fn latin_sheet_pages(data: &[u8], layout: Layout) -> Vec<SheetPage> {
+    let options = ConvertOptions {
+        layout,
+        xlsx_ui_script: crate::config::XlsxUiScript::Latin,
+        ..Default::default()
+    };
+    let (doc, _warnings): (Document, _) = super::super::XlsxParser
+        .parse(data, &options)
+        .expect("synthetic workbook parses");
+    doc.pages
+        .into_iter()
+        .map(|page| match page {
+            Page::Sheet(sheet) => sheet,
+            _ => panic!("expected only sheet pages"),
+        })
+        .collect()
+}
+
+fn cell_font_families(page: &SheetPage) -> Vec<Option<String>> {
+    page.table
+        .rows
+        .iter()
+        .flat_map(|row| row.cells.iter())
+        .flat_map(|cell| cell.content.iter())
+        .filter_map(|block| match block {
+            crate::ir::Block::Paragraph(paragraph) => paragraph.runs.first(),
+            _ => None,
+        })
+        .map(|run| run.style.font_family.clone())
+        .collect()
+}
+
+/// With no theme part, Windows Excel (Latin UI) resolves a `scheme="minor"`
+/// font through its built-in Office theme, whose minor face is Aptos Narrow:
+/// a Calibri 11 minor Normal font prints exactly as an Aptos Narrow 11 one,
+/// in Aptos Narrow on 15.24pt rows, and so does a minor cell font under an
+/// Arial Normal font. Major and scheme-less fonts keep their declared face
+/// (issue #2640).
+#[test]
+fn a_themeless_minor_scheme_font_prints_in_aptos_narrow_on_windows() {
+    let rows = format!(
+        r#"<row r="1">{}</row><row r="2">{}</row><row r="3">{}</row>"#,
+        inline_cell("A1"),
+        inline_cell("A2"),
+        inline_cell("L3")
+    );
+    let minor_calibri =
+        r#"<font><sz val="11"/><name val="Calibri"/><family val="2"/><scheme val="minor"/></font>"#;
+    let named_aptos_narrow =
+        r#"<font><sz val="11"/><name val="Aptos Narrow"/><family val="2"/></font>"#;
+
+    let minor = latin_sheet_pages(
+        &themeless_scheme_workbook(minor_calibri, "", &rows),
+        Layout::Windows,
+    );
+    let named = latin_sheet_pages(
+        &themeless_scheme_workbook(named_aptos_narrow, "", &rows),
+        Layout::Windows,
+    );
+    assert_edges_match(
+        "minor rows",
+        &row_edges(&minor[0]),
+        &[0.0, 15.24, 30.5, 45.74],
+    );
+    assert_edges_match(
+        "minor columns",
+        &column_edges(&minor[0]),
+        &column_edges(&named[0]),
+    );
+    assert!(
+        cell_font_families(&minor[0])
+            .iter()
+            .all(|family| family.as_deref() == Some("Aptos Narrow")),
+        "every cell paints in Aptos Narrow: {:?}",
+        cell_font_families(&minor[0])
+    );
+
+    // A minor cell font over an Arial Normal font: the cell paints in Aptos
+    // Narrow, the grid stays Arial's.
+    let arial_normal = r#"<font><sz val="10"/><name val="Arial"/><family val="2"/></font>"#;
+    let minor_cell_font =
+        r#"<font><sz val="11"/><name val="Arial"/><family val="2"/><scheme val="minor"/></font>"#;
+    let styled_cell = r#"<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>x</t></is></c></row>"#;
+    let pages = latin_sheet_pages(
+        &themeless_scheme_workbook(arial_normal, minor_cell_font, styled_cell),
+        Layout::Windows,
+    );
+    assert_eq!(
+        cell_font_families(&pages[0]),
+        vec![Some("Aptos Narrow".to_string())]
+    );
+
+    // A major scheme font keeps its declared face, as does any font on the
+    // Mac layout, which this rule was not measured on.
+    let major_calibri =
+        r#"<font><sz val="11"/><name val="Calibri"/><family val="2"/><scheme val="major"/></font>"#;
+    for (font, layout) in [
+        (major_calibri, Layout::Windows),
+        (minor_calibri, Layout::Mac),
+    ] {
+        let pages = latin_sheet_pages(&themeless_scheme_workbook(font, "", &rows), layout);
+        assert!(
+            cell_font_families(&pages[0])
+                .iter()
+                .all(|family| family.as_deref() == Some("Calibri")),
+            "{layout:?} {font}: {:?}",
+            cell_font_families(&pages[0])
+        );
+    }
+    let windows_major = latin_sheet_pages(
+        &themeless_scheme_workbook(major_calibri, "", &rows),
+        Layout::Windows,
+    );
+    assert_edges_match(
+        "major rows",
+        &row_edges(&windows_major[0]),
+        &[0.0, 14.52, 29.06, 43.58],
+    );
+}
