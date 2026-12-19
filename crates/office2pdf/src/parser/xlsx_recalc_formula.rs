@@ -4,9 +4,11 @@
 //! numbers, strings, booleans, error literals, cell and range references
 //! (optionally sheet-qualified, whole rows and columns included), defined
 //! names, function calls, and the arithmetic, text and comparison operators.
-//! Anything else (structured table references, external workbooks, array
-//! constants, the space intersection operator, R1C1) answers `None`, so the
-//! caller keeps the cell's cached value.
+//! References into an external workbook (`[1]Sheet1!A1`,
+//! `'[book.xlsx]Sheet1'!A1`) keep the bracketed book in their sheet name.
+//! Anything else (structured table references, array constants, the space
+//! intersection operator, R1C1) answers `None`, so the caller keeps the
+//! cell's cached value.
 
 /// One of Excel's error values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -329,8 +331,25 @@ fn tokenize(text: &str) -> Option<Vec<Token>> {
                 index = next;
                 tokens.push(Token::Word(word));
             }
-            // `[` (structured or external references), `{` (array
-            // constants), `;` and anything else: not modelled.
+            // An external book's index, `[1]Sheet1!A1`; the name form is
+            // quoted (`'[book.xlsx]Sheet1'!A1`) and read above.
+            '[' => {
+                let close: usize = index + chars[index..].iter().position(|c| *c == ']')?;
+                let inner: &[char] = &chars[index + 1..close];
+                if inner.is_empty() || !inner.iter().all(char::is_ascii_digit) {
+                    // Structured references: not modelled.
+                    return None;
+                }
+                let (rest, next) = read_word(&chars, close + 1);
+                if !rest.contains('!') {
+                    return None;
+                }
+                let mut word: String = chars[index..=close].iter().collect();
+                word.push_str(&rest);
+                index = next;
+                tokens.push(Token::Word(word));
+            }
+            // `{` (array constants), `;` and anything else: not modelled.
             _ => return None,
         }
     }
@@ -600,6 +619,24 @@ fn parse_reference(text: &str) -> Option<Reference> {
             to,
         }),
     }
+}
+
+/// A cell name such as `B7`, as `(column, row)`.
+pub(in super::super) fn parse_cell_name(text: &str) -> Option<(u32, u32)> {
+    let end: RefEnd = parse_ref_end(text)?;
+    Some((end.column?, end.row?))
+}
+
+/// A cell's name, `B7` for `(2, 7)`.
+pub(in super::super) fn cell_name(column: u32, row: u32) -> String {
+    let mut letters: Vec<char> = Vec::new();
+    let mut rest: u32 = column;
+    while rest > 0 {
+        let digit: u32 = (rest - 1) % 26;
+        letters.push(char::from(b'A' + digit as u8));
+        rest = (rest - 1) / 26;
+    }
+    letters.iter().rev().collect::<String>() + &row.to_string()
 }
 
 /// `A1`, `$A$1`, `A`, `$A`, `1`, `$1`.

@@ -121,6 +121,23 @@ struct WorkbookXml {
     /// Sheet names in workbook order (`localSheetId` counts these).
     sheet_names: Vec<String>,
     names: Vec<DefinedName>,
+    /// The workbook's external books, in `externalReferences` order: the
+    /// `[1]`, `[2]`... of a formula.
+    external_books: Vec<ExternalBook>,
+}
+
+/// Cached cell values by `(column, row)`.
+type CachedCells = HashMap<(u32, u32), Value>;
+
+/// An external workbook's cached cells, as the `externalLink` part keeps
+/// them for Excel to use while the link is not updated.
+#[derive(Debug, Default)]
+struct ExternalBook {
+    /// The linked file's name, which a formula may use in place of the
+    /// index (`'[book.xlsx]Sheet1'!A1`).
+    file_name: Option<String>,
+    /// Each cached sheet's name and cells.
+    sheets: Vec<(String, CachedCells)>,
 }
 
 fn read_workbook_xml(data: &[u8]) -> Option<WorkbookXml> {
@@ -131,6 +148,7 @@ fn read_workbook_xml(data: &[u8]) -> Option<WorkbookXml> {
     let mut settings = CalcSettings::default();
     let mut sheet_names: Vec<String> = Vec::new();
     let mut names: Vec<DefinedName> = Vec::new();
+    let mut external_ids: Vec<String> = Vec::new();
     let attr = |element: &quick_xml::events::BytesStart<'_>, key: &[u8]| -> Option<String> {
         element
             .attributes()
@@ -160,6 +178,11 @@ fn read_workbook_xml(data: &[u8]) -> Option<WorkbookXml> {
                             sheet_names.push(name);
                         }
                     }
+                    b"externalReference" => {
+                        if let Some(id) = attr(&element, b"id") {
+                            external_ids.push(id);
+                        }
+                    }
                     b"definedName" => {
                         let Some(name) = attr(&element, b"name") else {
                             continue;
@@ -185,11 +208,159 @@ fn read_workbook_xml(data: &[u8]) -> Option<WorkbookXml> {
             _ => {}
         }
     }
+    let external_books: Vec<ExternalBook> = if external_ids.is_empty() {
+        Vec::new()
+    } else {
+        read_external_books(&mut archive, &external_ids)
+    };
     Some(WorkbookXml {
         settings,
         sheet_names,
         names,
+        external_books,
     })
+}
+
+type Archive<'a> = zip::ZipArchive<std::io::Cursor<&'a [u8]>>;
+
+fn read_part(archive: &mut Archive<'_>, name: &str) -> Option<String> {
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name(name).ok()?, &mut xml).ok()?;
+    Some(xml)
+}
+
+/// The targets of a relationships part, by id.
+fn relationship_targets(archive: &mut Archive<'_>, name: &str) -> HashMap<String, String> {
+    let mut targets: HashMap<String, String> = HashMap::new();
+    let Some(xml) = read_part(archive, name) else {
+        return targets;
+    };
+    let mut reader = Reader::from_str(&xml);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(element) | Event::Empty(element))
+                if element.local_name().as_ref() == b"Relationship" =>
+            {
+                let mut id: Option<String> = None;
+                let mut target: Option<String> = None;
+                for attribute in element.attributes().flatten() {
+                    let value: String = String::from_utf8_lossy(&attribute.value).into_owned();
+                    match attribute.key.local_name().as_ref() {
+                        b"Id" => id = Some(value),
+                        b"Target" => target = Some(value),
+                        _ => {}
+                    }
+                }
+                if let (Some(id), Some(target)) = (id, target) {
+                    targets.insert(id, target);
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    targets
+}
+
+/// The external books `ids` name, each with its cached sheets. A book whose
+/// part cannot be read is kept, empty, so the indices stay right.
+fn read_external_books(archive: &mut Archive<'_>, ids: &[String]) -> Vec<ExternalBook> {
+    let targets: HashMap<String, String> =
+        relationship_targets(archive, "xl/_rels/workbook.xml.rels");
+    ids.iter()
+        .map(|id| {
+            let Some(target) = targets.get(id) else {
+                return ExternalBook::default();
+            };
+            let part: String = match target.strip_prefix('/') {
+                Some(absolute) => absolute.to_string(),
+                None => format!("xl/{target}"),
+            };
+            read_external_book(archive, &part).unwrap_or_default()
+        })
+        .collect()
+}
+
+fn read_external_book(archive: &mut Archive<'_>, part: &str) -> Option<ExternalBook> {
+    let xml: String = read_part(archive, part)?;
+    let (folder, file) = part.rsplit_once('/').unwrap_or(("", part));
+    let relationships: HashMap<String, String> =
+        relationship_targets(archive, &format!("{folder}/_rels/{file}.rels"));
+    let mut book = ExternalBook::default();
+    let mut reader = Reader::from_str(&xml);
+    let attr = |element: &quick_xml::events::BytesStart<'_>, key: &[u8]| -> Option<String> {
+        element
+            .attributes()
+            .flatten()
+            .find(|attribute| attribute.key.local_name().as_ref() == key)
+            .map(|attribute| {
+                let raw: String = String::from_utf8_lossy(&attribute.value).into_owned();
+                quick_xml::escape::unescape(&raw).map_or(raw.clone(), |value| value.into_owned())
+            })
+    };
+    let mut sheet: Option<usize> = None;
+    // The cell being read: its position and type.
+    let mut cell: Option<((u32, u32), String)> = None;
+    let mut in_value: bool = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(element)) | Ok(Event::Empty(element)) => {
+                match element.local_name().as_ref() {
+                    b"externalBook" => {
+                        book.file_name = attr(&element, b"id")
+                            .and_then(|id| relationships.get(&id))
+                            .map(|target| {
+                                target
+                                    .rsplit(['/', '\\'])
+                                    .next()
+                                    .unwrap_or(target)
+                                    .to_string()
+                            });
+                    }
+                    b"sheetName" => {
+                        if let Some(name) = attr(&element, b"val") {
+                            book.sheets.push((name, HashMap::new()));
+                        }
+                    }
+                    b"sheetData" => {
+                        sheet = attr(&element, b"sheetId").and_then(|id| id.parse().ok());
+                    }
+                    b"cell" => {
+                        cell = attr(&element, b"r")
+                            .and_then(|reference| formula::parse_cell_name(&reference))
+                            .map(|key| (key, attr(&element, b"t").unwrap_or_default()));
+                    }
+                    b"v" => in_value = true,
+                    _ => {}
+                }
+            }
+            Ok(Event::Text(text)) if in_value => {
+                if let (Some(index), Some((key, kind))) = (sheet, &cell)
+                    && let Some((_, cells)) = book.sheets.get_mut(index)
+                    && let Ok(raw) = text.decode()
+                    && let Ok(text) = quick_xml::escape::unescape(&raw)
+                {
+                    let text: &str = &text;
+                    let value: Value = match kind.as_str() {
+                        "str" | "s" | "inlineStr" => Value::Text(text.to_string()),
+                        "b" => Value::Bool(text == "1"),
+                        "e" => XlError::parse(text).map_or(Value::Blank, Value::Error),
+                        _ => text.trim().parse().map_or(Value::Blank, Value::Number),
+                    };
+                    cells.insert(*key, value);
+                }
+            }
+            Ok(Event::End(element)) => match element.local_name().as_ref() {
+                b"v" => in_value = false,
+                b"cell" => cell = None,
+                b"sheetData" => sheet = None,
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    Some(book)
 }
 
 struct FormulaCell {
@@ -279,6 +450,82 @@ pub(super) fn recalculate(book: &mut umya_spreadsheet::Spreadsheet, data: &[u8])
     }
 }
 
+/// An array formula that is a bare range of the same shape as its area
+/// (`{=[1]Sheet1!A1:E3}` over `B4:F6`): each cell of the area shows the
+/// range's cell at the same offset. Other array formulas are not modelled.
+struct ArrayOfReference {
+    /// The area's first and last cells, `(column, row)`.
+    area: ((u32, u32), (u32, u32)),
+    sheet: Option<String>,
+    /// The range's first cell.
+    source: (u32, u32),
+}
+
+impl ArrayOfReference {
+    /// The formula the area's cell `key` evaluates, if it is in the area.
+    fn element(&self, key: (u32, u32)) -> Option<String> {
+        let ((first_column, first_row), (last_column, last_row)) = self.area;
+        if !(first_column..=last_column).contains(&key.0)
+            || !(first_row..=last_row).contains(&key.1)
+        {
+            return None;
+        }
+        let cell: String = formula::cell_name(
+            self.source.0 + (key.0 - first_column),
+            self.source.1 + (key.1 - first_row),
+        );
+        Some(match &self.sheet {
+            Some(sheet) => format!("'{}'!{cell}", sheet.replace('\'', "''")),
+            None => cell,
+        })
+    }
+}
+
+fn array_of_reference(cell: &umya_spreadsheet::Cell) -> Option<ArrayOfReference> {
+    let formula = cell.get_formula_obj()?;
+    if !matches!(
+        formula.get_formula_type(),
+        umya_spreadsheet::CellFormulaValues::Array
+    ) {
+        return None;
+    }
+    let Some(Expr::Reference(reference)) = formula::parse(formula.get_text()) else {
+        return None;
+    };
+    let to: RefEnd = reference.to?;
+    let (c1, r1, c2, r2) = (
+        reference.from.column?,
+        reference.from.row?,
+        to.column?,
+        to.row?,
+    );
+    let (source, source_end) = ((c1.min(c2), r1.min(r2)), (c1.max(c2), r1.max(r2)));
+    let (first, last) = match formula.get_reference().split_once(':') {
+        Some((first, last)) => (
+            formula::parse_cell_name(first)?,
+            formula::parse_cell_name(last)?,
+        ),
+        None => {
+            let only = formula::parse_cell_name(formula.get_reference())?;
+            (only, only)
+        }
+    };
+    let coordinate = cell.get_coordinate();
+    if first != (*coordinate.get_col_num(), *coordinate.get_row_num())
+        || last.0 < first.0
+        || last.1 < first.1
+        || last.0 - first.0 != source_end.0 - source.0
+        || last.1 - first.1 != source_end.1 - source.1
+    {
+        return None;
+    }
+    Some(ArrayOfReference {
+        area: (first, last),
+        sheet: reference.sheet,
+        source,
+    })
+}
+
 fn write_result(cell: &mut umya_spreadsheet::Cell, value: Value) {
     let cell_value = cell.get_cell_value_mut();
     let formula: Option<umya_spreadsheet::CellFormula> = cell_value.get_formula_obj().cloned();
@@ -364,9 +611,31 @@ impl Engine {
                     );
                 }
             }
+            let arrays: Vec<ArrayOfReference> = sheet
+                .get_cell_collection()
+                .into_iter()
+                .filter_map(array_of_reference)
+                .collect();
             for cell in sheet.get_cell_collection() {
                 let coordinate = cell.get_coordinate();
                 let key: (u32, u32) = (*coordinate.get_col_num(), *coordinate.get_row_num());
+                if let Some(text) = arrays.iter().find_map(|array| array.element(key)) {
+                    let cached: Value = cached_value(cell);
+                    model.max_column = model.max_column.max(key.0);
+                    model.max_row = model.max_row.max(key.1);
+                    let recalculate: bool = recalc_all || matches!(cached, Value::Blank);
+                    model.formulas.insert(
+                        key,
+                        FormulaCell {
+                            text,
+                            shift: (0, 0),
+                            parsed: None,
+                            recalculate,
+                        },
+                    );
+                    model.values.insert(key, cached);
+                    continue;
+                }
                 model.max_column = model.max_column.max(key.0);
                 model.max_row = model.max_row.max(key.1);
                 let cached: Value = cached_value(cell);
@@ -407,11 +676,33 @@ impl Engine {
             }
             sheets.push(model);
         }
-        let sheet_by_name: HashMap<String, usize> = sheets
+        let mut sheet_by_name: HashMap<String, usize> = sheets
             .iter()
             .enumerate()
             .map(|(index, sheet)| (sheet.name.to_lowercase(), index))
             .collect();
+        // An external book's cached sheets, under `[1]Name` and, for the
+        // name form, `[book.xlsx]Name`. They hold values only.
+        for (position, book) in workbook.external_books.iter().enumerate() {
+            for (name, cells) in &book.sheets {
+                let index: usize = sheets.len();
+                sheet_by_name.insert(format!("[{}]{name}", position + 1).to_lowercase(), index);
+                if let Some(file) = &book.file_name {
+                    sheet_by_name
+                        .entry(format!("[{file}]{name}").to_lowercase())
+                        .or_insert(index);
+                }
+                sheets.push(SheetModel {
+                    name: format!("[{}]{name}", position + 1),
+                    max_column: cells.keys().map(|key| key.0).max().unwrap_or(0),
+                    max_row: cells.keys().map(|key| key.1).max().unwrap_or(0),
+                    values: cells.clone(),
+                    formulas: HashMap::new(),
+                    hidden_rows: std::collections::HashSet::new(),
+                    filter_rows: None,
+                });
+            }
+        }
         // `localSheetId` counts the workbook's `<sheet>` list; map it onto
         // the sheets as loaded.
         let names: Vec<DefinedName> = workbook
@@ -716,6 +1007,14 @@ impl Engine {
     pub(super) fn arg(&mut self, expr: &Expr, context: &Context) -> Eval<Arg> {
         match expr {
             Expr::Reference(reference) => {
+                // A book or sheet the external links hold no cache for:
+                // Excel cannot read it either.
+                if let Some(sheet) = &reference.sheet
+                    && sheet.starts_with('[')
+                    && !self.sheet_by_name.contains_key(&sheet.to_lowercase())
+                {
+                    return Ok(Arg::Scalar(Value::Error(XlError::Ref)));
+                }
                 if reference.to.is_none() {
                     let (sheet, column, row, _, _) = self.rectangle(reference, context)?;
                     return Ok(Arg::Scalar(self.cell_value(sheet, column, row)?));

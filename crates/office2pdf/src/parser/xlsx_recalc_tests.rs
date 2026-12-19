@@ -14,9 +14,19 @@ const PKG_REL_NS: &str = "http://schemas.openxmlformats.org/package/2006/relatio
 /// (defined names, `calcPr`) after `<sheets>`. Style 1 formats `#,##0.00`,
 /// style 2 `d/m/yyyy`.
 fn workbook(sheets: &[(&str, &str)], workbook_tail: &str) -> Vec<u8> {
+    workbook_with_parts(sheets, workbook_tail, "", &[])
+}
+
+/// [`workbook`] with more workbook relationships and package parts.
+fn workbook_with_parts(
+    sheets: &[(&str, &str)],
+    workbook_tail: &str,
+    extra_relationships: &str,
+    extra_parts: &[(&str, &str)],
+) -> Vec<u8> {
     let mut overrides = String::new();
     let mut sheet_list = String::new();
-    let mut relationships = String::new();
+    let mut relationships = String::from(extra_relationships);
     for (index, (name, _)) in sheets.iter().enumerate() {
         let number: usize = index + 1;
         overrides.push_str(&format!(
@@ -80,6 +90,11 @@ fn workbook(sheets: &[(&str, &str)], workbook_tail: &str) -> Vec<u8> {
             ),
         ));
     }
+    parts.extend(
+        extra_parts
+            .iter()
+            .map(|(name, body)| (name.to_string(), body.to_string())),
+    );
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, body) in parts {
         zip.start_file(name, zip::write::SimpleFileOptions::default())
@@ -661,4 +676,90 @@ fn test_textjoin_and_xlookup() {
         ("_xlfn.XLOOKUP(2,D!E1:E3,D!F1:F3,,0,-1)", "b"),
         (r#"_xlfn.XLOOKUP("B",D!F1:F3,D!E1:E3)"#, "2"),
     ]);
+}
+
+/// A workbook linking two external books: `[1]` (`ext.xlsx`) caches sheet
+/// `Data` with `A1` 7, `B1` "abc", `A2` an empty text cell and `A3` 5;
+/// `[2]` caches nothing. Sheet1's column A holds `formulas`, with no cached
+/// values, and `B1:C2` the array formula `{=[1]Data!A1:B2}`.
+fn external_link_workbook(formulas: &[&str]) -> Vec<u8> {
+    let book = |id: &str, body: &str| {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><externalLink xmlns="{MAIN_NS}" xmlns:r="{REL_NS}"><externalBook r:id="{id}">{body}</externalBook></externalLink>"#
+        )
+    };
+    let link = |target: &str| {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{PKG_REL_NS}"><Relationship Id="rId1" Type="{REL_NS}/externalLinkPath" Target="{target}" TargetMode="External"/></Relationships>"#
+        )
+    };
+    let first: String = book(
+        "rId1",
+        r#"<sheetNames><sheetName val="Data"/></sheetNames><sheetDataSet><sheetData sheetId="0"><row r="1"><cell r="A1"><v>7</v></cell><cell r="B1" t="str"><v>abc</v></cell></row><row r="2"><cell r="A2" t="str"></cell></row><row r="3"><cell r="A3"><v>5</v></cell></row></sheetData></sheetDataSet>"#,
+    );
+    let second: String = book("rId1", "");
+    let (first_link, second_link) = (link("ext.xlsx"), link("missing.xlsx"));
+    let mut rows: Vec<String> = formulas
+        .iter()
+        .enumerate()
+        .map(|(index, text)| {
+            let text: String = text.replace('&', "&amp;").replace('\'', "&apos;");
+            format!(
+                r#"<row r="{}"><c r="A{}"><f>{text}</f></c></row>"#,
+                index + 1,
+                index + 1
+            )
+        })
+        .collect();
+    rows[0] = rows[0].replace(
+        "</row>",
+        r#"<c r="B1"><f t="array" ref="B1:C2">[1]Data!A1:B2</f></c><c r="C1"/></row>"#,
+    );
+    rows[1] = rows[1].replace("</row>", r#"<c r="B2"/><c r="C2"/></row>"#);
+    workbook_with_parts(
+        &[("Sheet1", &rows.concat())],
+        r#"<externalReferences><externalReference r:id="rId10"/><externalReference r:id="rId11"/></externalReferences>"#,
+        &format!(
+            r#"<Relationship Id="rId10" Type="{REL_NS}/externalLink" Target="externalLinks/externalLink1.xml"/><Relationship Id="rId11" Type="{REL_NS}/externalLink" Target="externalLinks/externalLink2.xml"/>"#
+        ),
+        &[
+            ("xl/externalLinks/externalLink1.xml", &first),
+            ("xl/externalLinks/_rels/externalLink1.xml.rels", &first_link),
+            ("xl/externalLinks/externalLink2.xml", &second),
+            (
+                "xl/externalLinks/_rels/externalLink2.xml.rels",
+                &second_link,
+            ),
+        ],
+    )
+}
+
+#[test]
+fn test_external_references_read_the_external_link_cache() {
+    // Probed with Excel for Microsoft 365 on Windows (the linked files do
+    // not exist): Excel prints the cached values, 0 for a cell the cache
+    // lacks or holds empty, and #REF! for a book or sheet it has no cache
+    // of.
+    let rows: Vec<Vec<String>> = printed(&external_link_workbook(&[
+        "[1]Data!A1",
+        "[1]Data!B1",
+        "[1]Data!C1",
+        "[1]Data!A2",
+        "SUM([1]Data!A1:A3)",
+        "'[other.xlsx]Data'!A1",
+        "[1]Missing!A1",
+        "[2]Data!A1",
+        "'[ext.xlsx]Data'!A1",
+        "[1]Data!A1+1",
+    ]));
+    let column_a: Vec<&str> = rows.iter().map(|row| row[0].as_str()).collect();
+    assert_eq!(
+        column_a,
+        [
+            "7", "abc", "0", "0", "12", "#REF!", "#REF!", "#REF!", "7", "8"
+        ]
+    );
+    // The array formula shows the range cell by cell.
+    assert_eq!(rows[0][1..3], ["7", "abc"]);
+    assert_eq!(rows[1][1..3], ["0", "0"]);
 }
