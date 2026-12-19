@@ -1902,6 +1902,10 @@ pub struct Table {
     /// as Excel prints it. Word/PowerPoint place a table box with
     /// [`Self::alignment`] instead.
     pub centers_between_print_margins: bool,
+    /// When true, `<printOptions verticalCentered="1"/>` centres the sheet's
+    /// printed grid between the top and bottom print margins. Codegen centres
+    /// a grid that fits on one page; a taller one prints from the top margin.
+    pub centers_vertically_between_print_margins: bool,
     /// The fit-to-page scale a sheet's sizes have **already** been multiplied
     /// by, where one applies (issues #1163, #1238). `None` on an unscaled
     /// sheet and on every Word/PowerPoint table.

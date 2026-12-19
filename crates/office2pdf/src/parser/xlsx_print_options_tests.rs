@@ -127,6 +127,17 @@ fn horizontal_centering_reads_on_its_own() {
 }
 
 #[test]
+fn vertical_centering_reads_on_its_own() {
+    let vertical = CENTERED_ONLY.replace(r#"horizontalCentered="1""#, r#"verticalCentered="1""#);
+    let options: SheetPrintOptions = worksheet_print_options(&vertical);
+    assert!(options.centers_vertically);
+    assert!(!options.centers_horizontally);
+
+    let off = CENTERED_ONLY.replace(r#"horizontalCentered="1""#, r#"verticalCentered="0""#);
+    assert_eq!(worksheet_print_options(&off), SheetPrintOptions::default());
+}
+
+#[test]
 fn custom_view_horizontal_centering_does_not_leak_to_the_sheet() {
     // CUSTOM_VIEW_THEN_SHEET_LEVEL centres the saved view, not the sheet.
     let options: SheetPrintOptions = worksheet_print_options(CUSTOM_VIEW_THEN_SHEET_LEVEL);

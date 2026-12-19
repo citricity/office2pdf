@@ -1919,6 +1919,9 @@ fn generate_table_page(
     // The page margins themselves stay put: the header and footer keep their
     // own alignment, which the centering does not touch.
     let centering_inset_pt: Option<f64> = horizontal_centering_inset_pt(page, &size, options);
+    // `verticalCentered` lowers the grid and its drawings alike.
+    let vertical_centering_inset_pt: Option<f64> =
+        vertical_centering_inset_pt(page, &size, options);
 
     // Excel paints a fitted sheet against a paper box constructed in declared
     // sheet space and then scaled. The offset applies to its grid and cell
@@ -1936,7 +1939,13 @@ fn generate_table_page(
     // below, have had the print scale folded into their sizes by the parser
     // and need that factor to recover the same coordinate system (#1238).
     let drawings: Option<SheetDrawingLayer> = with_sheet_advance_grid(Some(1.0), || {
-        sheet_drawing_layer(page, centering_inset_pt, paint_offset_pt, ctx)
+        sheet_drawing_layer(
+            page,
+            centering_inset_pt,
+            vertical_centering_inset_pt,
+            paint_offset_pt,
+            ctx,
+        )
     });
 
     write_table_page_setup(
@@ -2000,6 +2009,9 @@ fn generate_table_page(
     if let Some(inset_pt) = centering_inset_pt {
         let _ = writeln!(out, "#pad(left: {}pt)[", format_f64(inset_pt));
     }
+    if let Some(inset_pt) = vertical_centering_inset_pt {
+        let _ = writeln!(out, "#pad(top: {}pt)[", format_f64(inset_pt));
+    }
 
     if drawings.is_none() && page.charts.is_empty() {
         with_windows_sheet_advance_grid(page.table.seats_on_windows_descent, || {
@@ -2021,6 +2033,9 @@ fn generate_table_page(
         ctx.sheet_row_markers = None;
     }
 
+    if vertical_centering_inset_pt.is_some() {
+        out.push_str("\n]\n");
+    }
     if centering_inset_pt.is_some() {
         out.push_str("\n]\n");
     }
@@ -2178,6 +2193,79 @@ fn mapped_centring_right_pt(
     Some((map.paper.width - page.margins.right - mapping.dx) / mapping.scale)
 }
 
+/// Points to lower the printed sheet below its top margin, or `None` when the
+/// sheet is not centred vertically, its height is unknown, or it does not fit
+/// on one page.
+///
+/// Windows Excel exports of `verticalCentered` probe sheets centre the grid
+/// between the top and bottom margins: Letter portrait and landscape, top and
+/// bottom margins of 0.6/1.4in and 1.4/0.6in, and at 60%. A sheet running onto
+/// a second page centres each page by its own rows, which a grid laid out
+/// as one flow cannot follow, so only a grid that fits one page is centred.
+/// On an A4 sheet mapped onto Letter (`SheetPage::paper_map`) the shrunk grid
+/// centres between the shrunk page's top margin and the Letter paper's bottom
+/// edge less the sheet's own, unshrunk, bottom margin — the rule
+/// [`mapped_centring_right_pt`] follows across, here in both orientations
+/// (probes at top/bottom margins of 0.5/1.5in, 1.5/0.5in, 1in and 0).
+fn vertical_centering_inset_pt(
+    page: &SheetPage,
+    size: &PageSize,
+    options: &ConvertOptions,
+) -> Option<f64> {
+    if !page.table.centers_vertically_between_print_margins || page.table.rows.is_empty() {
+        return None;
+    }
+    let grid_height_pt: f64 = printed_grid_height_pt(&page.table)?;
+    let bottom_pt: f64 =
+        mapped_centring_bottom_pt(page, size, options).unwrap_or(size.height - page.margins.bottom);
+    let inset_pt: f64 = (bottom_pt - page.margins.top - grid_height_pt) / 2.0;
+    (inset_pt > 0.0).then_some(inset_pt)
+}
+
+/// The height a sheet's rows print at: each row's own height, or for an auto
+/// row the larger of its floor and the height its content is estimated to
+/// take; `None` when an auto row's content cannot be estimated.
+fn printed_grid_height_pt(table: &Table) -> Option<f64> {
+    table
+        .rows
+        .iter()
+        .map(|row| match row.height {
+            Some(height) => Some(height),
+            None => {
+                let estimate: Option<f64> = estimated_sheet_row_height_pt(table, row);
+                match (estimate, row.minimum_height) {
+                    (Some(estimate), floor) => Some(estimate.max(floor.unwrap_or(0.0))),
+                    (None, floor) => floor,
+                }
+            }
+        })
+        .sum()
+}
+
+/// The bottom edge, in the page's own points, that Excel centres a sheet
+/// against vertically once its A4/Letter mapping shrinks it onto Letter;
+/// `None` for a page that is not mapped. See [`vertical_centering_inset_pt`].
+fn mapped_centring_bottom_pt(
+    page: &SheetPage,
+    size: &PageSize,
+    options: &ConvertOptions,
+) -> Option<f64> {
+    if !options.map_paper_size {
+        return None;
+    }
+    let map = page.paper_map.as_ref()?;
+    if map.scale <= 0.0 {
+        return None;
+    }
+    let mapping = super::excel_paper_map::mapping(
+        (size.width, size.height),
+        (map.paper.width, map.paper.height),
+        &page.margins,
+        map.scale,
+    );
+    Some((map.paper.height - page.margins.bottom - mapping.dy) / mapping.scale)
+}
+
 /// A drawing overlaid on a sheet at its anchor's absolute coordinates.
 enum SheetAnchor<'a> {
     Chart {
@@ -2280,6 +2368,7 @@ struct SheetDrawingLayer {
 fn sheet_drawing_layer(
     page: &SheetPage,
     centering_inset_pt: Option<f64>,
+    vertical_centering_inset_pt: Option<f64>,
     paint_offset_pt: Option<(f64, f64)>,
     ctx: &mut GenCtx,
 ) -> Option<SheetDrawingLayer> {
@@ -2312,7 +2401,7 @@ fn sheet_drawing_layer(
     // 0.82 and needed a calibration that broke at 100% (issue #1607).
     let (paint_dx_pt, paint_dy_pt) = paint_offset_pt.unwrap_or((0.0, 0.0));
     let left_pt: f64 = page.margins.left + centering_inset_pt.unwrap_or(0.0) + paint_dx_pt;
-    let top_pt: f64 = page.margins.top + paint_dy_pt;
+    let top_pt: f64 = page.margins.top + vertical_centering_inset_pt.unwrap_or(0.0) + paint_dy_pt;
 
     let row_markers: Option<SheetRowMarkers> = sheet_row_markers(page, &label);
 

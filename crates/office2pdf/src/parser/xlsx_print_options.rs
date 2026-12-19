@@ -23,6 +23,9 @@ pub(crate) struct SheetPrintOptions {
     /// right print margins instead of printing it flush to the left one
     /// (issue #1110).
     pub(crate) centers_horizontally: bool,
+    /// `verticalCentered`: centre the printed grid between the top and
+    /// bottom print margins.
+    pub(crate) centers_vertically: bool,
 }
 
 /// Per-sheet `<printOptions>` flags, keyed by sheet name.
@@ -107,6 +110,7 @@ fn parse_print_options_element(element: &BytesStart<'_>) -> SheetPrintOptions {
     let mut grid_lines_set: bool = true;
     let mut headings: bool = false;
     let mut horizontal_centered: bool = false;
+    let mut vertical_centered: bool = false;
     for attribute in element.attributes().flatten() {
         let is_on: bool = matches!(attribute.value.as_ref(), b"1" | b"true");
         match attribute.key.local_name().as_ref() {
@@ -114,6 +118,7 @@ fn parse_print_options_element(element: &BytesStart<'_>) -> SheetPrintOptions {
             b"gridLinesSet" => grid_lines_set = is_on,
             b"headings" => headings = is_on,
             b"horizontalCentered" => horizontal_centered = is_on,
+            b"verticalCentered" => vertical_centered = is_on,
             _ => {}
         }
     }
@@ -121,6 +126,7 @@ fn parse_print_options_element(element: &BytesStart<'_>) -> SheetPrintOptions {
         prints_gridlines: grid_lines && grid_lines_set,
         prints_headings: headings,
         centers_horizontally: horizontal_centered,
+        centers_vertically: vertical_centered,
     }
 }
 

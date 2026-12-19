@@ -1352,6 +1352,7 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
         prints_gridlines: table.prints_gridlines,
         prints_headings: table.prints_headings,
         centers_between_print_margins: table.centers_between_print_margins,
+        centers_vertically_between_print_margins: table.centers_vertically_between_print_margins,
         print_scale: table.print_scale,
     };
     ColumnGroupSlice {

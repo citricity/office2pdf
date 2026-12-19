@@ -328,6 +328,7 @@ fn convert_table_with_context(
         prints_gridlines: false,
         prints_headings: false,
         centers_between_print_margins: false,
+        centers_vertically_between_print_margins: false,
         print_scale: None,
     }
 }

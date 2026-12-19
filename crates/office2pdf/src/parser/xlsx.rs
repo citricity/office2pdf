@@ -2252,6 +2252,8 @@ impl XlsxParser {
                         prints_gridlines: sheet_print_options.prints_gridlines,
                         prints_headings: false,
                         centers_between_print_margins: sheet_print_options.centers_horizontally,
+                        centers_vertically_between_print_margins: sheet_print_options
+                            .centers_vertically,
                         print_scale: None,
                     },
                     header: sheet_header.clone(),
@@ -2834,6 +2836,8 @@ impl Parser for XlsxParser {
                         prints_gridlines: sheet_print_options.prints_gridlines,
                         prints_headings: false,
                         centers_between_print_margins: sheet_print_options.centers_horizontally,
+                        centers_vertically_between_print_margins: sheet_print_options
+                            .centers_vertically,
                         print_scale: None,
                     },
                     header: sheet_header.clone(),
@@ -2997,6 +3001,8 @@ impl Parser for XlsxParser {
                             prints_gridlines: sheet_print_options.prints_gridlines,
                             prints_headings: false,
                             centers_between_print_margins: sheet_print_options.centers_horizontally,
+                            centers_vertically_between_print_margins: sheet_print_options
+                                .centers_vertically,
                             print_scale: None,
                         },
                         header: sheet_header.clone(),

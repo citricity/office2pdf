@@ -7753,6 +7753,7 @@ fn centered_sheet_page(centers: bool, column_widths: Vec<f64>) -> Page {
             }],
             column_widths,
             centers_between_print_margins: centers,
+            centers_vertically_between_print_margins: false,
             ..Table::default()
         },
         header: None,
@@ -8259,6 +8260,7 @@ fn gift_drawing_origin_probe_with_chart(
         }],
         column_widths: vec![if scale == 1.0 { 1_070.0 } else { 1_078.3 }],
         centers_between_print_margins: true,
+        centers_vertically_between_print_margins: false,
         print_scale: (fitted_grid && scale < 1.0).then_some(scale),
         ..Table::default()
     };
@@ -9321,4 +9323,100 @@ fn a_mapped_centred_sheet_centres_against_letters_right_margin() {
             "{side_pt}pt sides: grid at {left_pt}pt, Excel {excel_left_pt}pt"
         );
     }
+}
+
+/// Windows Excel centres a `verticalCentered` sheet that fits one page
+/// between its top and bottom margins. Its export of a ten-row probe on
+/// Letter with 0.6in/1.4in top/bottom margins fills the grid from 290.57pt.
+#[test]
+fn a_vertically_centred_sheet_centres_between_its_top_and_bottom_margins() {
+    let mut sheet = sheet_page_with_chart_print_scale(1.0);
+    sheet.size = PageSize {
+        width: 612.0,
+        height: 792.0,
+    };
+    sheet.margins = Margins {
+        top: 43.2,
+        bottom: 100.8,
+        left: 54.0,
+        right: 54.0,
+    };
+    sheet.table.rows = (0..10)
+        .map(|_| TableRow {
+            cells: Vec::new(),
+            height: Some(15.254),
+            minimum_height: None,
+            cant_split: false,
+        })
+        .collect();
+    sheet.table.centers_vertically_between_print_margins = true;
+    let size = sheet.size;
+    let inset = vertical_centering_inset_pt(&sheet, &size, &ConvertOptions::default())
+        .expect("a short centred grid is lowered");
+    let top_pt: f64 = 43.2 + inset;
+    assert!((top_pt - 290.57).abs() < 0.5, "grid at {top_pt}pt");
+
+    // A grid taller than the page prints from the top margin.
+    sheet.table.rows[0].height = Some(700.0);
+    assert_eq!(
+        vertical_centering_inset_pt(&sheet, &size, &ConvertOptions::default()),
+        None
+    );
+    sheet.table.centers_vertically_between_print_margins = false;
+    sheet.table.rows[0].height = Some(15.254);
+    assert_eq!(
+        vertical_centering_inset_pt(&sheet, &size, &ConvertOptions::default()),
+        None
+    );
+}
+
+/// An A4 landscape sheet that the A4/Letter mapping shrinks onto Letter
+/// centres between the shrunk top margin and Letter's bottom edge less the
+/// sheet's own bottom margin. Windows Excel's export of the ten-row probe
+/// with 0.5in/1.5in top/bottom margins fills its grid from 212.45pt.
+#[test]
+fn a_mapped_vertically_centred_sheet_centres_against_letters_bottom_margin() {
+    let mut sheet = sheet_page_with_chart_print_scale(1.0);
+    sheet.size = PageSize {
+        width: 841.92,
+        height: 595.32,
+    };
+    sheet.margins = Margins {
+        top: 36.0,
+        bottom: 108.0,
+        left: 54.0,
+        right: 54.0,
+    };
+    sheet.table.rows = (0..10)
+        .map(|_| TableRow {
+            cells: Vec::new(),
+            height: Some(15.254),
+            minimum_height: None,
+            cant_split: false,
+        })
+        .collect();
+    sheet.table.centers_vertically_between_print_margins = true;
+    let scale: f64 = 0.9213;
+    sheet.paper_map = Some(PaperMap {
+        paper: PageSize {
+            width: 792.0,
+            height: 612.0,
+        },
+        scale,
+    });
+    let options = ConvertOptions {
+        map_paper_size: true,
+        ..ConvertOptions::default()
+    };
+    let size = sheet.size;
+    let inset = vertical_centering_inset_pt(&sheet, &size, &options)
+        .expect("a short centred grid is lowered");
+    let mapping = crate::render::excel_paper_map::mapping(
+        (size.width, size.height),
+        (792.0, 612.0),
+        &sheet.margins,
+        scale,
+    );
+    let top_pt: f64 = mapping.dy + scale * (36.0 + inset);
+    assert!((top_pt - 212.45).abs() < 0.5, "grid at {top_pt}pt");
 }
