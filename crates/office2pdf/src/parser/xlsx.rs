@@ -29,6 +29,8 @@ mod paper_state;
 mod print_headings;
 #[path = "xlsx_print_options.rs"]
 mod print_options;
+#[path = "xlsx_recalc.rs"]
+mod recalc;
 #[path = "xlsx_row_boundaries.rs"]
 mod row_boundaries;
 #[path = "xlsx_shared_strings.rs"]
@@ -1687,9 +1689,13 @@ impl XlsxParser {
     ) -> Result<(Vec<Document>, Vec<ConvertWarning>), ConvertError> {
         shared_strings::validate_shared_string_lengths(data)?;
         let cursor = Cursor::new(data);
-        let book = umya_spreadsheet::reader::xlsx::read_reader(cursor, true).map_err(|e| {
+        let mut book = umya_spreadsheet::reader::xlsx::read_reader(cursor, true).map_err(|e| {
             crate::parser::parse_err(format!("Failed to parse XLSX (umya-spreadsheet): {e}"))
         })?;
+        // Excel prints what it recalculates on open, not the cached results
+        // (issue #2623).
+        recalc::recalculate(&mut book, data);
+        let book = book;
         let _palette = xlsx_style::WorkbookPaletteGuard::install(extract_indexed_colors(data));
         validate_xlsx_cell_bounds(&book)?;
 
@@ -2265,9 +2271,13 @@ impl Parser for XlsxParser {
     ) -> Result<(Document, Vec<ConvertWarning>), ConvertError> {
         shared_strings::validate_shared_string_lengths(data)?;
         let cursor = Cursor::new(data);
-        let book = umya_spreadsheet::reader::xlsx::read_reader(cursor, true).map_err(|e| {
+        let mut book = umya_spreadsheet::reader::xlsx::read_reader(cursor, true).map_err(|e| {
             crate::parser::parse_err(format!("Failed to parse XLSX (umya-spreadsheet): {e}"))
         })?;
+        // Excel prints what it recalculates on open, not the cached results
+        // (issue #2623).
+        recalc::recalculate(&mut book, data);
+        let book = book;
         let _palette = xlsx_style::WorkbookPaletteGuard::install(extract_indexed_colors(data));
         validate_xlsx_cell_bounds(&book)?;
 
