@@ -4315,3 +4315,14 @@ fn axis_text_opacity_resolves_with_the_colour_that_wins() {
         "an element stating no colour inherits both halves of the chart space's"
     );
 }
+
+#[test]
+fn test_axis_title_run_properties_are_read() {
+    let xml = chart_with_axes(&axis_title("계층", "0"), &axis_title("LOC", "-5400000"));
+
+    let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
+
+    assert_eq!(chart.axis_title_styles.value.size_pt, Some(10.0));
+    assert_eq!(chart.axis_title_styles.value.bold, Some(true));
+    assert_eq!(chart.axis_title_styles.category.size_pt, Some(10.0));
+}

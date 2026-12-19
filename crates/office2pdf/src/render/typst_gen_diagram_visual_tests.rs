@@ -81,6 +81,7 @@ fn test_codegen_chart_bar_visual_bars() {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -180,6 +181,7 @@ fn test_codegen_chart_axis_ticks_and_no_raw_floats() {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -267,6 +269,7 @@ fn test_codegen_chart_pie_draws_a_pie() {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -359,6 +362,7 @@ fn test_codegen_chart_line_trend_indicators() {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -457,6 +461,7 @@ fn empty_line_chart() -> Chart {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     }
 }
 
@@ -566,6 +571,7 @@ fn an_axis_chart_that_does_not_fit_moves_to_the_next_page_whole() {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     })));
     let doc = make_doc(vec![make_flow_page(content)]);
 
@@ -651,6 +657,7 @@ fn a_bordered_chart_box_that_does_not_fit_moves_to_the_next_page_whole() {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     })));
     let doc = make_doc(vec![make_flow_page(content)]);
 
@@ -901,6 +908,7 @@ fn test_codegen_chart_line_plot() {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -992,6 +1000,7 @@ fn a_chart_too_tall_for_a_page_still_breaks_rather_than_overflowing() {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     }))])]);
 
     let pages = page_texts(&doc);
@@ -1146,6 +1155,7 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     }
 }
 
@@ -1345,6 +1355,7 @@ fn legend_chart(position: LegendPosition) -> Chart {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     }
 }
 
@@ -1577,6 +1588,7 @@ fn a_declared_series_fill_reaches_the_bars() {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     };
 
     let source = chart_source(chart);
@@ -1660,6 +1672,7 @@ fn a_series_without_a_fill_still_takes_the_palette() {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     };
 
     let source = chart_source(chart);
@@ -1741,6 +1754,7 @@ fn per_point_fills_colour_each_bar_separately() {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     };
 
     let source = chart_source(chart);
@@ -1821,6 +1835,7 @@ fn axis_titled_chart(category: Option<&str>, value: Option<&str>) -> Chart {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     }
 }
 
@@ -1951,6 +1966,7 @@ fn labelled_chart(labels: DataLabels) -> Chart {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     }
 }
 
@@ -2076,6 +2092,7 @@ fn pie_chart(values: Vec<f64>) -> Chart {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     }
 }
 
@@ -2290,6 +2307,7 @@ fn test_chart_default_gridline_matches_powerpoint() {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     }))])]);
 
     let source = generate_typst(&doc).unwrap().source;
@@ -2476,6 +2494,7 @@ fn tick_mark_chart(
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     }
 }
 
@@ -3215,6 +3234,7 @@ fn band_layout_chart(
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     }
 }
 
@@ -3537,6 +3557,7 @@ fn two_series_bar_chart(theme_accent_colors: Vec<crate::ir::Color>) -> Chart {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     }
 }
 
@@ -8105,6 +8126,7 @@ fn test_data_table_prints_a_series_number_format() {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     };
     let source = chart_source(chart);
 
@@ -8187,6 +8209,7 @@ fn test_data_table_prints_a_declared_thousands_format() {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     };
     let source = chart_source(chart);
 
@@ -8267,6 +8290,7 @@ fn test_data_table_without_a_number_format_prints_plainly() {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     };
     let source = chart_source(chart);
 
@@ -8346,6 +8370,7 @@ fn test_a_currency_axis_label_is_escaped() {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     };
     let source = chart_source(chart);
 
@@ -8427,6 +8452,7 @@ fn single_series_chart(auto_title_deleted: bool) -> Chart {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     }
 }
 
@@ -8530,6 +8556,7 @@ fn automatic_title_chart(series_names: &[Option<&str>], auto_title_deleted: bool
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     }
 }
 
@@ -9608,6 +9635,7 @@ fn combo_budget_chart() -> Chart {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     }
 }
 
@@ -9884,6 +9912,7 @@ fn combo_line_and_scatter_chart() -> Chart {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     }
 }
 
@@ -14269,4 +14298,40 @@ fn a_date_axis_labels_every_month_between_its_dates_and_joins_the_line() {
         .filter(|line| line.contains("-01]") && line.contains("[20"))
         .count();
     assert_eq!(shown, 11, "{narrow}");
+}
+
+/// A value axis title prints on one line, turned a quarter, in the run
+/// properties it states; it used to wrap a word to a line in its 15pt band
+/// and always print 9pt bold.
+#[test]
+fn axis_titles_print_on_one_line_in_their_own_run_properties() {
+    let mut chart = stacked_support_chart(ChartGrouping::Clustered);
+    chart.value_axis_title = Some("Hours spent on it".to_string());
+    chart.category_axis_title = Some("Month".to_string());
+    chart.axis_title_styles.value = crate::ir::ChartTextStyle {
+        size_pt: Some(10.0),
+        bold: Some(false),
+        color: Some(Color::new(0x59, 0x59, 0x59)),
+        ..Default::default()
+    };
+    let source = chart_source(chart);
+    let value = source
+        .lines()
+        .find(|line| line.contains("[Hours spent on it]"))
+        .unwrap();
+    assert!(
+        value.contains("rotate(-90deg, reflow: false)[#box(width:"),
+        "{value}"
+    );
+    assert!(value.contains("size: 10pt"), "{value}");
+    assert!(!value.contains("bold"), "{value}");
+    assert!(value.contains("rgb(89, 89, 89)"), "{value}");
+    let category = source
+        .lines()
+        .find(|line| line.contains("[Month]"))
+        .unwrap();
+    assert!(
+        category.contains("size: 9pt, weight: \"bold\""),
+        "{category}"
+    );
 }

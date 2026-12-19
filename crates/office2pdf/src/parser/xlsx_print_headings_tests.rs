@@ -458,6 +458,7 @@ fn test_drawings_shift_with_the_inset_grid() {
             user_shapes: Vec::new(),
             ex_plot: None,
             data_table: None,
+            axis_title_styles: Default::default(),
         },
     });
 

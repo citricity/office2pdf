@@ -482,6 +482,10 @@ pub(super) fn parse_chart_xml_with_defaults(
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table,
+        axis_title_styles: crate::ir::ChartAxisTitleStyles {
+            category: category_axis.title_style,
+            value: value_axis.title_style,
+        },
         category_axis_title: category_axis.title,
         value_axis_title: value_axis.title,
         category_axis_major_tick_mark: category_axis.major_tick_mark,
@@ -978,6 +982,8 @@ struct Axis {
     position: Option<String>,
     font_family: Option<String>,
     title: Option<String>,
+    /// The title's run properties.
+    title_style: ChartTextStyle,
     major_tick_mark: AxisTickMark,
     deleted: bool,
     text_style: ChartTextStyle,
@@ -1087,9 +1093,12 @@ fn parse_axis(reader: &mut Reader<&[u8]>, end_tag: &[u8], scheme: &SchemeColors<
             // prints its placeholder, "Axis Title", there: dropping it left
             // the axis untitled where Excel prints two words.
             Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"title" => {
-                let (text, names_own_text, _, _) = parse_chart_title(reader, scheme);
+                let (text, names_own_text, style, _) = parse_chart_title(reader, scheme);
                 let text =
                     text.or_else(|| (!names_own_text).then(|| AUTOMATIC_AXIS_TITLE.to_string()));
+                if axis.title.is_none() {
+                    axis.title_style = style;
+                }
                 axis.title = axis.title.or(text);
             }
             Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"txPr" => {

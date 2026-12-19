@@ -537,6 +537,16 @@ pub struct Chart {
     /// `<c:plotArea><c:dTable>`: the grid of values Excel prints under the
     /// plot in place of the category labels. `None` when the chart has none.
     pub data_table: Option<ChartDataTable>,
+    /// The run properties of the category and value axis titles: their
+    /// `c:tx/c:rich` over their `c:txPr`.
+    pub axis_title_styles: ChartAxisTitleStyles,
+}
+
+/// [`Chart::axis_title_styles`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ChartAxisTitleStyles {
+    pub category: ChartTextStyle,
+    pub value: ChartTextStyle,
 }
 
 /// What a chart's `<c:dTable>` switches on (ECMA-376 §21.2.2.54).

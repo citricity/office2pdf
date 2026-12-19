@@ -3969,6 +3969,25 @@ fn data_label_weight(chart: &Chart, labels: &crate::ir::DataLabels) -> &'static 
     }
 }
 
+/// The `text` arguments of an axis title: its own size, weight and colour,
+/// else the 9pt bold black axis titles have always had (#2638).
+fn axis_title_text_args(chart: &Chart, style: crate::ir::ChartTextStyle) -> String {
+    let mut args: String = format!(
+        "size: {}pt",
+        format_f64(style.size_pt.unwrap_or(AXIS_TITLE_PT))
+    );
+    if style.bold.or(chart.text_style.bold).unwrap_or(true) {
+        args.push_str(", weight: \"bold\"");
+    }
+    if let (Some(color), alpha) = chart.text_style.resolved_fill(style) {
+        args.push_str(&format!(", fill: {}", chart_text_paint(&color, alpha)));
+    }
+    args
+}
+
+/// An axis title's size where it states none.
+const AXIS_TITLE_PT: f64 = 9.0;
+
 /// The size a data label takes when neither it nor the chart space states one.
 ///
 /// Deliberately not [`CHART_DEFAULT_TEXT_PT`], which was measured for tick
@@ -6463,11 +6482,13 @@ fn generate_chart_axis(
     if let Some(title) = chart.value_axis_title.as_deref() {
         let _ = writeln!(
             out,
-            "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align(center + horizon)[#rotate(-90deg, reflow: false)[#text(size: 9pt, weight: \"bold\")[{}]]]])",
+            "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align(center + horizon)[#rotate(-90deg, reflow: false)[#box(width: {}pt)[#align(center)[#text({})[{}]]]]]])",
             format_f64(legend.left),
             format_f64(plot_y),
             format_f64(AXIS_TITLE_H),
             format_f64(plot_h),
+            format_f64(plot_h),
+            axis_title_text_args(chart, chart.axis_title_styles.value),
             escape_typst(title)
         );
     }
@@ -6475,11 +6496,12 @@ fn generate_chart_axis(
         let (_, gutter_h) = axis_label_gutters(chart, frame);
         let _ = writeln!(
             out,
-            "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align(center + horizon)[#text(size: 9pt, weight: \"bold\")[{}]]])",
+            "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align(center + horizon)[#text({})[{}]]])",
             format_f64(plot_x),
             format_f64(plot_y + plot_h + 2.0 + gutter_h - AXIS_TITLE_H),
             format_f64(plot_w),
             format_f64(AXIS_TITLE_H),
+            axis_title_text_args(chart, chart.axis_title_styles.category),
             escape_typst(title)
         );
     }
@@ -7432,22 +7454,25 @@ fn generate_chart_line_plot(
     if let Some(title) = chart.value_axis_title.as_deref() {
         let _ = writeln!(
             out,
-            "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align(center + horizon)[#rotate(-90deg, reflow: false)[#text(size: 9pt, weight: \"bold\")[{}]]]])",
+            "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align(center + horizon)[#rotate(-90deg, reflow: false)[#box(width: {}pt)[#align(center)[#text({})[{}]]]]]])",
             format_f64(legend.left),
             format_f64(plot_y),
             format_f64(AXIS_TITLE_H),
             format_f64(plot_h),
+            format_f64(plot_h),
+            axis_title_text_args(chart, chart.axis_title_styles.value),
             escape_typst(title)
         );
     }
     if let Some(title) = chart.category_axis_title.as_deref() {
         let _ = writeln!(
             out,
-            "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align(center + horizon)[#text(size: 9pt, weight: \"bold\")[{}]]])",
+            "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align(center + horizon)[#text({})[{}]]])",
             format_f64(plot_x),
             format_f64(automatic_plot_y + automatic_plot_h + category_band),
             format_f64(plot_w),
             format_f64(AXIS_TITLE_H),
+            axis_title_text_args(chart, chart.axis_title_styles.category),
             escape_typst(title)
         );
     }

@@ -2101,6 +2101,7 @@ fn sales_bar_chart() -> crate::ir::Chart {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     }
 }
 
@@ -2404,6 +2405,7 @@ fn sheet_page_with_chart_print_scale(print_scale: f64) -> SheetPage {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     };
 
     SheetPage {
@@ -2502,6 +2504,7 @@ fn test_table_page_with_chart_at_end() {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     };
 
     let page = Page::Sheet(SheetPage {

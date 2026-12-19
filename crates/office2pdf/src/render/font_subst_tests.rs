@@ -1664,6 +1664,7 @@ fn test_document_requests_font_families_true_for_a_chart_only_document() {
         user_shapes: Vec::new(),
         ex_plot: None,
         data_table: None,
+        axis_title_styles: Default::default(),
     };
 
     let doc = Document {
