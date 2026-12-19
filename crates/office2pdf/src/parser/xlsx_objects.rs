@@ -664,10 +664,20 @@ fn textbox_paragraphs(block: &str) -> Vec<crate::ir::Paragraph> {
             .map(|size| size / 20.0);
     }
 
+    // Excel writes the label's HTML across source lines: a line feed in the
+    // text is white space, as in HTML, and only `<br>`, `<div>` and `<p>`
+    // break the line.
+    let push_text = |text: &mut String, source: &str| {
+        text.extend(
+            source
+                .chars()
+                .map(|c| if c.is_whitespace() { ' ' } else { c }),
+        );
+    };
     let mut text = String::new();
     let mut rest = body;
     while let Some(lt) = rest.find('<') {
-        text.push_str(&rest[..lt]);
+        push_text(&mut text, &rest[..lt]);
         let Some(gt) = rest[lt..].find('>') else {
             rest = "";
             break;
@@ -684,7 +694,7 @@ fn textbox_paragraphs(block: &str) -> Vec<crate::ir::Paragraph> {
         }
         rest = &rest[lt + gt + 1..];
     }
-    text.push_str(rest);
+    push_text(&mut text, rest);
 
     decode_entities(&text)
         .lines()

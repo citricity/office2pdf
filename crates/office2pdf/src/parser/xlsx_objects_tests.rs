@@ -541,3 +541,40 @@ fn a_twinned_check_boxs_label_prints_after_its_mark() {
         label.x_offset_pt
     );
 }
+
+/// Excel writes a VML label's HTML across source lines, so a line feed can
+/// fall between two words of one label. In HTML that is a space: Windows
+/// Excel prints such a check box's label on one line. Taking it for a line
+/// break printed the label as two paragraphs, wrapped under each other.
+#[test]
+fn a_line_feed_in_a_vml_labels_source_is_a_space() {
+    let shapes = vml_shape(
+        1025,
+        "Checkbox",
+        &label_textbox("Check\n   Box 1"),
+        "<x:Anchor>1, 0, 2, 0, 4, 0, 4, 0</x:Anchor>",
+    );
+    let page = parse_first_sheet(&workbook_with_vml_controls(&[shapes]));
+    assert_eq!(page.text_boxes.len(), 1);
+    let paragraphs = &page.text_boxes[0].paragraphs;
+    assert_eq!(paragraphs.len(), 1, "one line, as Excel prints it");
+    assert_eq!(paragraphs[0].runs[0].text, "Check Box 1");
+}
+
+/// A `<br>` or a new `<div>` still starts a line of its own.
+#[test]
+fn a_br_in_a_vml_label_still_breaks_the_line() {
+    let shapes = vml_shape(
+        1025,
+        "Checkbox",
+        &label_textbox("First\n line<br>\nSecond line"),
+        "<x:Anchor>1, 0, 2, 0, 4, 0, 4, 0</x:Anchor>",
+    );
+    let page = parse_first_sheet(&workbook_with_vml_controls(&[shapes]));
+    let texts: Vec<&str> = page.text_boxes[0]
+        .paragraphs
+        .iter()
+        .map(|paragraph| paragraph.runs[0].text.as_str())
+        .collect();
+    assert_eq!(texts, ["First line", "Second line"]);
+}
