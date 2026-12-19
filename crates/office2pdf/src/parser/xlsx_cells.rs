@@ -5285,6 +5285,24 @@ pub(super) fn build_rows_for_range(
                     ));
                 }
                 row_turned_text_pt = row_turned_text_pt.max(turned_pt);
+            } else if rotated
+                && !cell_sits_in_a_merged_range(sheet, col_idx, row_idx)
+                && let Some(normal_font) = ctx
+                    .normal_font
+                    .as_ref()
+                    .filter(|font| font.uses_windows_layout())
+            {
+                // The Windows layout sizes an auto row from its fonts, not its
+                // stored `ht`, but the `ht` of a row holding turned text is
+                // Excel's fit of it: a row turned text had grown printed one
+                // line tall, its turned lines wrapped at that height.
+                if let Some(stored_pt) = super::windows_metrics::printed_stored_row_height_pt(
+                    sheet,
+                    row_idx,
+                    normal_font,
+                ) {
+                    row_turned_text_pt = row_turned_text_pt.max(stored_pt);
+                }
             }
             if rotation == CellRotation::Stacked {
                 stack_run_text(&mut runs);
@@ -5460,9 +5478,10 @@ pub(super) fn build_rows_for_range(
             match printed_row_height(sheet, row_idx, row_wraps_past_one_line, ctx) {
                 // A row that stores its height keeps it when it holds turned
                 // text, which would otherwise grow an auto row past Excel's.
-                None if row_has_turned_text && row_stores_height(sheet, row_idx) => {
-                    Some(ctx.grid_row_height_pt(sheet, row_idx, true))
-                }
+                None if row_has_turned_text && row_stores_height(sheet, row_idx) => Some(
+                    ctx.grid_row_height_pt(sheet, row_idx, true)
+                        .max(row_turned_text_pt),
+                ),
                 height => height.map(|height| height.max(row_turned_text_pt)),
             }
         };

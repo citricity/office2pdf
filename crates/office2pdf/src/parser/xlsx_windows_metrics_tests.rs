@@ -1906,3 +1906,29 @@ fn a_wrapped_number_keeps_its_auto_row_one_line_tall() {
         "a wrapped number takes one line, so its auto row has no wrapped floor"
     );
 }
+
+/// The Windows layout sizes an auto row from its fonts, not the `ht` it
+/// stores, but a row holding turned text stores Excel's fit of it: such a
+/// row had printed one line tall, so its turned lines wrapped at a line's
+/// height, one character to a line.
+#[test]
+fn an_auto_row_of_turned_text_keeps_its_stored_height() {
+    let turned_xf: &str = r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="center" wrapText="1" textRotation="90"/></xf>"#;
+    let data = workbook_with_fonts(
+        "Calibri",
+        11.0,
+        "",
+        r#"<sheetFormatPr defaultRowHeight="15"/>"#,
+        r#"<row r="1" ht="42"><c r="A1" s="1" t="inlineStr"><is><t>Quarter totals</t></is></c></row>"#,
+        None,
+        "",
+        turned_xf,
+        1,
+    );
+    let pages = sheet_pages(&data, Layout::Windows);
+    let height: f64 = pages[0].table.rows[0].height.expect("a stored height");
+    assert!(
+        (height - 42.0).abs() < 1.5,
+        "the row prints at its stored 42pt, not {height}pt"
+    );
+}

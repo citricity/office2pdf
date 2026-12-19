@@ -736,6 +736,19 @@ pub(super) fn printed_normal_row_height_pt(
     )
 }
 
+/// The printed height of the `ht` a row stores, whether or not it is
+/// `customHeight`; `None` for a row that stores none.
+pub(super) fn printed_stored_row_height_pt(
+    sheet: &umya_spreadsheet::Worksheet,
+    row_idx: u32,
+    normal_font: &NormalFont,
+) -> Option<f64> {
+    let stored_pt: f64 = *sheet.get_row_dimension(&row_idx)?.get_height();
+    (stored_pt > 0.0).then(|| {
+        normal_font_metrics(Some(normal_font)).printed_row_pt(stored_pt, sheet_print_scale(sheet))
+    })
+}
+
 /// The printed height of Excel's tallest row (409.5 worksheet points), which
 /// no autofit grows a row past.
 pub(super) fn printed_max_row_height_pt(
