@@ -242,6 +242,66 @@ impl EmfBuilder {
         self.record(76, &body)
     }
 
+    /// A 2x1 24-bit bottom-up DIB, red then blue, as `BITMAPINFOHEADER`
+    /// and bits.
+    fn two_pixel_dib() -> (Vec<u8>, Vec<u8>) {
+        let mut header = Self::u32s(&[40, 2, 1]);
+        header.extend([1, 0, 24, 0]);
+        header.extend(Self::u32s(&[0, 8, 0, 0, 0, 0]));
+        (header, vec![0, 0, 0xFF, 0xFF, 0, 0, 0, 0])
+    }
+
+    /// `EMR_STRETCHDIBITS` of [`Self::two_pixel_dib`] onto `rect`.
+    fn stretch_dibits(&mut self, rect: [i32; 4], rop: u32) -> &mut Self {
+        let [left, top, right, bottom] = rect;
+        let (header, bits) = Self::two_pixel_dib();
+        let mut body = Self::i32s(&[left, top, right, bottom, left, top, 0, 0, 2, 1]);
+        let header_offset: u32 = 8 + body.len() as u32 + 32;
+        body.extend(Self::u32s(&[
+            header_offset,
+            header.len() as u32,
+            header_offset + header.len() as u32,
+            bits.len() as u32,
+            0,
+            rop,
+        ]));
+        body.extend(Self::i32s(&[right - left, bottom - top]));
+        body.extend(header);
+        body.extend(bits);
+        self.record(81, &body)
+    }
+
+    /// `EMR_ALPHABLEND` of a 1x1 32-bit DIB with premultiplied alpha 0x80
+    /// (white at half strength) onto `rect`.
+    fn alpha_blend(&mut self, rect: [i32; 4]) -> &mut Self {
+        let [left, top, right, bottom] = rect;
+        let mut body = Self::i32s(&[
+            left,
+            top,
+            right,
+            bottom,
+            left,
+            top,
+            right - left,
+            bottom - top,
+        ]);
+        // AC_SRC_OVER, no flags, constant alpha 255, AC_SRC_ALPHA.
+        body.extend([0, 0, 0xFF, 0x01]);
+        body.extend(Self::i32s(&[0, 0]));
+        for value in [1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0] {
+            body.extend(value.to_le_bytes());
+        }
+        body.extend(Self::u32s(&[0, 0]));
+        let header_offset: u32 = 8 + body.len() as u32 + 24;
+        body.extend(Self::u32s(&[header_offset, 40, header_offset + 40, 4]));
+        body.extend(Self::i32s(&[1, 1]));
+        body.extend(Self::u32s(&[40, 1, 1]));
+        body.extend([1, 0, 32, 0]);
+        body.extend(Self::u32s(&[0, 4, 0, 0, 0, 0]));
+        body.extend([0x80, 0x80, 0x80, 0x80]);
+        self.record(114, &body)
+    }
+
     fn rectangle(&mut self, rect: [i32; 4]) -> &mut Self {
         self.record(43, &Self::i32s(&rect))
     }
@@ -893,7 +953,7 @@ fn a_face_without_metrics_seats_text_on_its_em_box() {
 }
 
 #[test]
-fn pattern_blits_fill_their_rectangles_and_bitmap_blits_are_skipped() {
+fn pattern_blits_fill_their_rectangles_and_bitmap_blits_paint_their_bitmaps() {
     let mut emf = EmfBuilder::new();
     emf.brush(1, 0x00F0_B080).select(1);
     emf.blit([0, 0, 600, 40], PATCOPY, false);
@@ -922,6 +982,78 @@ fn pattern_blits_fill_their_rectangles_and_bitmap_blits_are_skipped() {
                 "#ffffff".to_string()
             ),
         ]
+    );
+    let image = images(&svg)
+        .pop()
+        .expect("the bitmap blit paints its bitmap");
+    assert_eq!(
+        ["x", "y", "width", "height"].map(|name| image.number(name)),
+        [200.0, 40.0, 100.0, 40.0]
+    );
+}
+
+fn images(svg: &str) -> Vec<Node> {
+    nodes(svg)
+        .into_iter()
+        .filter(|node| node.name == "image")
+        .collect()
+}
+
+/// The pixels of an `<image>`'s PNG data URI.
+fn image_pixels(image: &Node) -> image::RgbaImage {
+    let uri = image.attr("href");
+    let encoded = uri
+        .strip_prefix("data:image/png;base64,")
+        .expect("a PNG data URI");
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut acc: u32 = 0;
+    let mut bits: u32 = 0;
+    for c in encoded.bytes().filter(|c| *c != b'=') {
+        let value = alphabet.iter().position(|a| *a == c).expect("base64") as u32;
+        acc = (acc << 6) | value;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((acc >> bits) as u8);
+        }
+    }
+    image::load_from_memory(&bytes).expect("PNG").to_rgba8()
+}
+
+/// A bitmap a metafile stretches onto a rectangle (a pasted picture, a
+/// signature, an OLE object's preview) paints there, left to right as its
+/// bottom-up rows say; it was dropped (issue #2364). A copy with another
+/// raster operation is still left out.
+#[test]
+fn stretched_bitmaps_paint_their_destination() {
+    let mut emf = EmfBuilder::new();
+    emf.stretch_dibits([10, 20, 110, 70], SRCCOPY);
+    emf.stretch_dibits([0, 0, 10, 10], 0x0088_00C6);
+    let svg = emf.svg();
+    let painted = images(&svg);
+    assert_eq!(painted.len(), 1, "only the plain copy paints");
+    assert_eq!(
+        ["x", "y", "width", "height"].map(|name| painted[0].number(name)),
+        [10.0, 20.0, 100.0, 50.0]
+    );
+    let pixels = image_pixels(&painted[0]);
+    assert_eq!(pixels.dimensions(), (2, 1));
+    assert_eq!(pixels.get_pixel(0, 0).0, [255, 0, 0, 255]);
+    assert_eq!(pixels.get_pixel(1, 0).0, [0, 0, 255, 255]);
+}
+
+/// An alpha blend paints its bitmap with the bitmap's own alpha, the
+/// premultiplied colour undone.
+#[test]
+fn alpha_blends_keep_their_bitmaps_alpha() {
+    let mut emf = EmfBuilder::new();
+    emf.alpha_blend([0, 0, 40, 40]);
+    let painted = images(&emf.svg());
+    assert_eq!(painted.len(), 1);
+    assert_eq!(
+        image_pixels(&painted[0]).get_pixel(0, 0).0,
+        [255, 255, 255, 128]
     );
 }
 

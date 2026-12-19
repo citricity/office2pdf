@@ -4,6 +4,9 @@ use std::fmt::Write;
 #[path = "pptx_emf_text.rs"]
 mod text;
 
+#[path = "pptx_emf_bitmap.rs"]
+mod bitmap;
+
 const EMR_HEADER: u32 = 1;
 const EMR_SETWINDOWEXTEX: u32 = 9;
 const EMR_SETWINDOWORGEX: u32 = 10;
@@ -37,6 +40,9 @@ const EMR_POLYBEZIERTO16: u32 = 88;
 const EMR_POLYPOLYLINE16: u32 = 90;
 const EMR_POLYPOLYGON16: u32 = 91;
 const EMR_BITBLT: u32 = 76;
+const EMR_STRETCHBLT: u32 = 77;
+const EMR_STRETCHDIBITS: u32 = 81;
+const EMR_ALPHABLEND: u32 = 114;
 const EMR_EXTCREATEFONTINDIRECTW: u32 = 82;
 const EMR_EXTTEXTOUTW: u32 = 84;
 const EMR_EXTCREATEPEN: u32 = 95;
@@ -61,6 +67,10 @@ const NULL_PEN_STOCK_OBJECT: u32 = 0x8000_0008;
 const ROP_PATCOPY: u32 = 0x00F0_0021;
 const ROP_BLACKNESS: u32 = 0x0000_0042;
 const ROP_WHITENESS: u32 = 0x00FF_0062;
+/// The raster operation that copies a source bitmap as it is.
+const ROP_SRCCOPY: u32 = 0x00CC_0020;
+/// `BLENDFUNCTION.AlphaFormat`: the source bitmap carries per-pixel alpha.
+const AC_SRC_ALPHA: u8 = 0x01;
 
 #[derive(Clone)]
 enum EmfObject {
@@ -280,6 +290,8 @@ enum SvgElement {
     Path(SvgPathElement),
     /// Pre-rendered text markup. Text does not grow the picture's bounds.
     Text(String),
+    /// A blitted bitmap's `<image>` markup; its destination grows the bounds.
+    Image(String),
 }
 
 struct SvgPathElement {
@@ -518,6 +530,8 @@ impl EmfSvgConverter {
                 self.emit_shape(&corners, self.current_fill(), true);
             }
             EMR_BITBLT => self.handle_bitblt(body)?,
+            EMR_STRETCHBLT | EMR_ALPHABLEND => self.handle_stretch_blt(record_type, body)?,
+            EMR_STRETCHDIBITS => self.handle_stretch_dibits(body)?,
             EMR_SETTEXTALIGN => self.text.align = read_u32(body, 0)?,
             EMR_SETTEXTCOLOR => self.text.color = RgbColor::from_colorref(read_u32(body, 0)?),
             EMR_SETBKCOLOR => {
@@ -652,7 +666,14 @@ impl EmfSvgConverter {
         let bitmap_header_size: u32 = read_u32(body, 80).unwrap_or(0);
         let bitmap_size: u32 = read_u32(body, 88).unwrap_or(0);
         if bitmap_header_size != 0 || bitmap_size != 0 {
-            self.skipped_bitmap_records += 1;
+            // A blit with a source copies its bitmap onto the destination,
+            // pixel for pixel.
+            if rop == ROP_SRCCOPY {
+                let source = (read_i32(body, 36)?, read_i32(body, 40)?, width, height);
+                self.emit_bitmap(body, 76, [x, y, width, height], Some(source), false, 255);
+            } else {
+                self.skipped_bitmap_records += 1;
+            }
             return Some(());
         }
 
@@ -668,6 +689,165 @@ impl EmfSvgConverter {
             self.emit_fill(&corners, color);
         }
         Some(())
+    }
+
+    /// `EMR_STRETCHBLT` and `EMR_ALPHABLEND`: a source bitmap stretched onto
+    /// the destination rectangle. A stretch blit draws only a plain copy
+    /// (`SRCCOPY`); an alpha blend draws its bitmap's own alpha, scaled by
+    /// the blend's constant alpha.
+    fn handle_stretch_blt(&mut self, record_type: u32, body: &[u8]) -> Option<()> {
+        let destination = [
+            read_i32(body, 16)?,
+            read_i32(body, 20)?,
+            read_i32(body, 24)?,
+            read_i32(body, 28)?,
+        ];
+        let blend: u32 = read_u32(body, 32)?;
+        let source = (
+            read_i32(body, 36)?,
+            read_i32(body, 40)?,
+            read_i32(body, 92)?,
+            read_i32(body, 96)?,
+        );
+        let (per_pixel_alpha, constant_alpha) = if record_type == EMR_ALPHABLEND {
+            // BLENDFUNCTION: BlendOp, BlendFlags, SourceConstantAlpha,
+            // AlphaFormat.
+            let bytes = blend.to_le_bytes();
+            (bytes[3] & AC_SRC_ALPHA != 0, bytes[2])
+        } else if blend == ROP_SRCCOPY {
+            (false, 255)
+        } else {
+            self.skipped_bitmap_records += 1;
+            return Some(());
+        };
+        if read_u32(body, 80).unwrap_or(0) == 0 {
+            return Some(());
+        }
+        self.emit_bitmap(
+            body,
+            76,
+            destination,
+            Some(source),
+            per_pixel_alpha,
+            constant_alpha,
+        );
+        Some(())
+    }
+
+    /// `EMR_STRETCHDIBITS`: a bitmap stretched onto the destination
+    /// rectangle, its source rectangle counted from the bitmap's bottom-left
+    /// as a bottom-up DIB's rows are.
+    fn handle_stretch_dibits(&mut self, body: &[u8]) -> Option<()> {
+        let (x, y) = (read_i32(body, 16)?, read_i32(body, 20)?);
+        let (source_x, source_y) = (read_i32(body, 24)?, read_i32(body, 28)?);
+        let (source_width, source_height) = (read_i32(body, 32)?, read_i32(body, 36)?);
+        let rop: u32 = read_u32(body, 60)?;
+        let (width, height) = (read_i32(body, 64)?, read_i32(body, 68)?);
+        if rop != ROP_SRCCOPY {
+            self.skipped_bitmap_records += 1;
+            return Some(());
+        }
+        let bitmap_height: i32 = read_u32(body, 40)
+            .and_then(|bmi| body.get(bmi.checked_sub(8)? as usize + 8..)?.get(..4))
+            .map(|bytes| i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+            .unwrap_or(0);
+        // A bottom-up bitmap (positive height) counts `ySrc` from its bottom.
+        let top = if bitmap_height > 0 {
+            bitmap_height - source_y - source_height
+        } else {
+            source_y
+        };
+        self.emit_bitmap_at(
+            body,
+            [40, 44, 48, 52],
+            [x, y, width, height],
+            Some((source_x, top, source_width, source_height)),
+            false,
+            255,
+        );
+        Some(())
+    }
+
+    /// [`Self::emit_bitmap_at`] for the blit records, whose `offBmiSrc`,
+    /// `cbBmiSrc`, `offBitsSrc` and `cbBitsSrc` follow one another from
+    /// `fields` in the body.
+    fn emit_bitmap(
+        &mut self,
+        body: &[u8],
+        fields: usize,
+        destination: [i32; 4],
+        source: Option<(i32, i32, i32, i32)>,
+        per_pixel_alpha: bool,
+        constant_alpha: u8,
+    ) {
+        self.emit_bitmap_at(
+            body,
+            [fields, fields + 4, fields + 8, fields + 12],
+            destination,
+            source,
+            per_pixel_alpha,
+            constant_alpha,
+        );
+    }
+
+    /// Paint the bitmap whose location the body holds at `fields`
+    /// (`offBmiSrc`, `cbBmiSrc`, `offBitsSrc`, `cbBitsSrc`, offsets counted
+    /// from the record's start) over the destination `[x, y, width,
+    /// height]`. A bitmap that cannot be read is skipped.
+    fn emit_bitmap_at(
+        &mut self,
+        body: &[u8],
+        fields: [usize; 4],
+        destination: [i32; 4],
+        source: Option<(i32, i32, i32, i32)>,
+        per_pixel_alpha: bool,
+        constant_alpha: u8,
+    ) {
+        let read = |at: usize| read_u32(body, at).map(|value| value as usize);
+        let dib = (|| {
+            Some(bitmap::DibSource {
+                bmi_offset: read(fields[0])?.checked_sub(8)?,
+                bmi_size: read(fields[1])?,
+                bits_offset: read(fields[2])?.checked_sub(8)?,
+                bits_size: read(fields[3])?,
+                source,
+                per_pixel_alpha,
+                constant_alpha,
+            })
+        })();
+        let [x, y, width, height] = destination;
+        let Some(uri) = dib.and_then(|dib| bitmap::dib_data_uri(body, &dib)) else {
+            self.skipped_bitmap_records += 1;
+            return;
+        };
+        if width == 0 || height == 0 {
+            return;
+        }
+        let (x1, y1) = (x.saturating_add(width), y.saturating_add(height));
+        self.bounds.include_points(&rectangle_corners(
+            x.min(x1),
+            y.min(y1),
+            x.max(x1),
+            y.max(y1),
+        ));
+        // A negative extent mirrors the bitmap about its destination.
+        let flip = match (width < 0, height < 0) {
+            (false, false) => String::new(),
+            (mirror_x, mirror_y) => format!(
+                " transform=\"translate({} {}) scale({} {})\"",
+                if mirror_x { x.min(x1) + x.max(x1) } else { 0 },
+                if mirror_y { y.min(y1) + y.max(y1) } else { 0 },
+                if mirror_x { -1 } else { 1 },
+                if mirror_y { -1 } else { 1 },
+            ),
+        };
+        self.push_element(SvgElement::Image(format!(
+            "  <image x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\"{flip} href=\"{uri}\"/>\n",
+            x.min(x1),
+            y.min(y1),
+            width.unsigned_abs(),
+            height.unsigned_abs(),
+        )));
     }
 
     fn emit_fill(&mut self, points: &[Point], color: RgbColor) {
@@ -951,7 +1131,7 @@ impl EmfSvgConverter {
             }
             match element {
                 SvgElement::Path(path) => write_path(&mut svg, &path),
-                SvgElement::Text(markup) => svg.push_str(&markup),
+                SvgElement::Text(markup) | SvgElement::Image(markup) => svg.push_str(&markup),
             }
             if transform.is_some() {
                 svg.push_str("</g>\n");
