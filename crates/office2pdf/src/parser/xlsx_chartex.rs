@@ -404,16 +404,81 @@ fn series_xml(
     out
 }
 
+/// The text Excel prints a chartEx part's axis labels and legend in where
+/// the part states none (its style part does): 9pt regular #595959.
+const EX_TEXT_TXPR: &str = r#"<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900" b="0"><a:solidFill><a:srgbClr val="595959"/></a:solidFill></a:defRPr></a:pPr></a:p></c:txPr>"#;
+/// Excel's default chartEx gridline and category axis line: a 0.75pt #D9D9D9
+/// hairline.
+const EX_RULE_SPPR: &str = r#"<c:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></c:spPr>"#;
+/// A chartEx value axis draws no line by default.
+const EX_NO_LINE_SPPR: &str = r#"<c:spPr><a:ln><a:noFill/></a:ln></c:spPr>"#;
+/// A chartEx chart area defaults to white with a #D9D9D9 outline.
+const EX_CHART_AREA_SPPR: &str = r#"<c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></c:spPr>"#;
+
+/// `parent`'s own `cx:spPr` as a `c:spPr`, else `default`.
+fn sp_pr_or(parent: Option<&Node>, default: &str) -> String {
+    parent
+        .and_then(|parent| parent.child("spPr"))
+        .map(|sp_pr| {
+            let inner: String = sp_pr.children.iter().map(drawingml_xml).collect();
+            format!("<c:spPr>{inner}</c:spPr>")
+        })
+        .unwrap_or_else(|| default.to_string())
+}
+
+/// `parent`'s own `cx:txPr` as a `c:txPr`, else `default`.
+fn tx_pr_or(parent: Option<&Node>, default: &str) -> String {
+    parent
+        .and_then(|parent| parent.child("txPr"))
+        .map(|tx_pr| {
+            let inner: String = tx_pr.children.iter().map(drawingml_xml).collect();
+            format!("<c:txPr>{inner}</c:txPr>")
+        })
+        .unwrap_or_else(|| default.to_string())
+}
+
+/// The chart area's own `cx:spPr`, else Excel's chartEx default, placed
+/// after `c:chart`.
+fn chart_area_xml(root: &Node) -> String {
+    sp_pr_or(Some(root), EX_CHART_AREA_SPPR)
+}
+
+/// A legend's own `cx:txPr`, else Excel's chartEx default.
+fn legend_text_xml(legend: &Node) -> String {
+    tx_pr_or(Some(legend), EX_TEXT_TXPR)
+}
+
+/// What follows a translated axis' number format: its tick marks, label
+/// position, line and text, each as the chartEx axis states it or as Excel
+/// draws it by default.
+fn axis_tail(axis: &Node, default_line: &str) -> String {
+    let tick: &str = match axis.child("majorTickMarks").and_then(|t| t.attr("type")) {
+        Some("out") => "out",
+        Some("in") => "in",
+        Some("cross") => "cross",
+        _ => "none",
+    };
+    format!(
+        r#"<c:majorTickMark val="{tick}"/><c:tickLblPos val="nextTo"/>{}{}"#,
+        sp_pr_or(Some(axis), default_line),
+        tx_pr_or(Some(axis), EX_TEXT_TXPR),
+    )
+}
+
 /// Settings read off the chartEx axes.
-struct Axes {
-    category_title: String,
+pub(super) struct Axes {
+    pub(super) category_title: String,
     /// The category axis' own `cx:numFmt`, as a `c:numFmt`.
-    category_number_format: String,
-    value_title: String,
-    gap_width_percent: Option<u32>,
-    gridlines: bool,
-    category_deleted: bool,
-    value_deleted: bool,
+    pub(super) category_number_format: String,
+    pub(super) value_title: String,
+    pub(super) gap_width_percent: Option<u32>,
+    /// The value axis' `c:majorGridlines`, empty where it has none.
+    pub(super) value_gridlines: String,
+    /// Each axis' [`axis_tail`].
+    pub(super) category_tail: String,
+    pub(super) value_tail: String,
+    pub(super) category_deleted: bool,
+    pub(super) value_deleted: bool,
 }
 
 fn read_axes(plot_area: &Node, book: &umya_spreadsheet::Spreadsheet) -> Axes {
@@ -422,7 +487,9 @@ fn read_axes(plot_area: &Node, book: &umya_spreadsheet::Spreadsheet) -> Axes {
         category_number_format: String::new(),
         value_title: String::new(),
         gap_width_percent: None,
-        gridlines: false,
+        value_gridlines: String::new(),
+        category_tail: axis_tail(&Node::default(), EX_RULE_SPPR),
+        value_tail: axis_tail(&Node::default(), EX_NO_LINE_SPPR),
         category_deleted: true,
         value_deleted: true,
     };
@@ -433,6 +500,7 @@ fn read_axes(plot_area: &Node, book: &umya_spreadsheet::Spreadsheet) -> Axes {
         if let Some(scaling) = axis.child("catScaling") {
             axes.category_title = title;
             axes.category_deleted = !shown;
+            axes.category_tail = axis_tail(axis, EX_RULE_SPPR);
             axes.category_number_format = axis
                 .child("numFmt")
                 .filter(|format| format.attr("sourceLinked") != Some("1"))
@@ -454,7 +522,16 @@ fn read_axes(plot_area: &Node, book: &umya_spreadsheet::Spreadsheet) -> Axes {
             if axes.value_deleted {
                 axes.value_title = title;
                 axes.value_deleted = !shown;
-                axes.gridlines = axis.child("majorGridlines").is_some();
+                axes.value_gridlines = axis
+                    .child("majorGridlines")
+                    .map(|grid| {
+                        format!(
+                            "<c:majorGridlines>{}</c:majorGridlines>",
+                            sp_pr_or(Some(grid), EX_RULE_SPPR)
+                        )
+                    })
+                    .unwrap_or_default();
+                axes.value_tail = axis_tail(axis, EX_NO_LINE_SPPR);
             }
         }
     }
@@ -569,7 +646,8 @@ pub(super) fn chartex_as_chart_xml(
                 ""
             };
             format!(
-                r#"<c:legend><c:legendPos val="{position}"/>{base_entry}<c:overlay val="0"/></c:legend>"#
+                r#"<c:legend><c:legendPos val="{position}"/>{base_entry}<c:overlay val="0"/>{}</c:legend>"#,
+                legend_text_xml(legend)
             )
         })
         .unwrap_or_default();
@@ -807,30 +885,37 @@ pub(super) fn chartex_as_chart_xml(
     }
     let _ = write!(
         out,
-        r#"<c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="{}"/><c:axPos val="{}"/>{}{}<c:majorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="2"/></c:catAx>"#,
+        r#"<c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="{}"/><c:axPos val="{}"/>{}{}{}<c:crossAx val="2"/></c:catAx>"#,
         u8::from(axes.category_deleted),
         if bar_dir == "bar" { "l" } else { "b" },
         axes.category_title,
         axes.category_number_format,
+        axes.category_tail,
     );
     let _ = write!(
         out,
-        r#"<c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="{}"/><c:axPos val="{}"/>{}{}<c:majorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="1"/></c:valAx>"#,
+        r#"<c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="{}"/><c:axPos val="{}"/>{}{}{}<c:crossAx val="1"/></c:valAx>"#,
         u8::from(value_axis_deleted),
         if bar_dir == "bar" { "b" } else { "l" },
-        if axes.gridlines && !value_axis_deleted {
-            "<c:majorGridlines/>"
-        } else {
+        if value_axis_deleted {
             ""
+        } else {
+            &axes.value_gridlines
         },
         axes.value_title,
+        axes.value_tail,
     );
     if has_pareto_line && layout == "clusteredColumn" {
-        out.push_str(r#"<c:catAx><c:axId val="3"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="1"/><c:axPos val="b"/><c:crossAx val="4"/></c:catAx><c:valAx><c:axId val="4"/><c:scaling><c:orientation val="minMax"/><c:max val="1"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="r"/><c:numFmt formatCode="0%" sourceLinked="0"/><c:majorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="3"/><c:crosses val="max"/><c:majorUnit val="0.1"/></c:valAx>"#);
+        let _ = write!(
+            out,
+            r#"<c:catAx><c:axId val="3"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="1"/><c:axPos val="b"/><c:crossAx val="4"/></c:catAx><c:valAx><c:axId val="4"/><c:scaling><c:orientation val="minMax"/><c:max val="1"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="r"/><c:numFmt formatCode="0%" sourceLinked="0"/><c:majorTickMark val="none"/><c:tickLblPos val="nextTo"/>{EX_NO_LINE_SPPR}{EX_TEXT_TXPR}<c:crossAx val="3"/><c:crosses val="max"/><c:majorUnit val="0.1"/></c:valAx>"#
+        );
     }
     out.push_str("</c:plotArea>");
     out.push_str(&legend);
-    out.push_str(r#"<c:plotVisOnly val="1"/></c:chart></c:chartSpace>"#);
+    out.push_str(r#"<c:plotVisOnly val="1"/></c:chart>"#);
+    out.push_str(&chart_area_xml(&root));
+    out.push_str("</c:chartSpace>");
     Some(out)
 }
 

@@ -9,8 +9,8 @@ use std::fmt::Write as _;
 
 use super::super::chart_cache::{cell_position, referenced_cells};
 use super::{
-    Dimension, Node, escape, general, parse_tree, read_axes, read_dimension, resolve_name, text_of,
-    title_xml,
+    Dimension, Node, chart_area_xml, escape, general, legend_text_xml, parse_tree, read_axes,
+    read_dimension, resolve_name, text_of, title_xml,
 };
 use crate::ir::{
     ChartColorRef, ChartExPlot, ChartMapRegion, ChartMark, ChartMarkShape, ChartRegionMap,
@@ -67,18 +67,27 @@ pub(crate) fn chartex_ex_plot(
             Some("l") => "l",
             _ => "r",
         });
+    let frame = ShellFrame {
+        title,
+        legend_pos,
+        legend_text: chart
+            .child("legend")
+            .map(legend_text_xml)
+            .unwrap_or_default(),
+        chart_area: chart_area_xml(&root),
+    };
     match layout {
         "boxWhisker" => {
             let series: Vec<&Node> = all_series
                 .into_iter()
                 .filter(|series| series.attr("layoutId") == Some("boxWhisker"))
                 .collect();
-            box_whisker(&series, &data_for, plot_area, &title, legend_pos, book)
+            box_whisker(&series, &data_for, plot_area, &frame, book)
         }
         "treemap" | "sunburst" => {
             let series = all_series[0];
             let nodes = hierarchy(series, data_for(series)?, book)?;
-            let shell = shell_xml(&title, legend_pos, "", &[]);
+            let shell = shell_xml(&frame, "", &[]);
             let plot = if layout == "treemap" {
                 ChartExPlot::Treemap(nodes)
             } else {
@@ -90,7 +99,14 @@ pub(crate) fn chartex_ex_plot(
             let series = all_series[0];
             let map = region_map(series, data_for(series)?, legend_pos.is_some(), book);
             Some((
-                shell_xml(&title, None, "", &[]),
+                shell_xml(
+                    &ShellFrame {
+                        legend_pos: None,
+                        ..frame
+                    },
+                    "",
+                    &[],
+                ),
                 ChartExPlot::RegionMap(map),
             ))
         }
@@ -101,12 +117,18 @@ pub(crate) fn chartex_ex_plot(
 /// A classic chart holding `series_xml` as an otherwise bare column chart,
 /// with the given title and legend. `hidden_legend` lists the series indices
 /// whose legend entries are deleted.
-fn shell_xml(
-    title: &str,
-    legend_pos: Option<&str>,
-    plot_xml: &str,
-    hidden_legend: &[usize],
-) -> String {
+/// What a shell carries around its plot, translated from the chartEx part.
+struct ShellFrame<'a> {
+    title: String,
+    legend_pos: Option<&'a str>,
+    /// The legend's `c:txPr`.
+    legend_text: String,
+    /// The chart area's `c:spPr`.
+    chart_area: String,
+}
+
+fn shell_xml(frame: &ShellFrame<'_>, plot_xml: &str, hidden_legend: &[usize]) -> String {
+    let title: &str = &frame.title;
     let mut out = String::new();
     out.push_str(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><c:chart>"#,
@@ -123,7 +145,7 @@ fn shell_xml(
         out.push_str(plot_xml);
     }
     out.push_str("</c:plotArea>");
-    if let Some(position) = legend_pos {
+    if let Some(position) = frame.legend_pos {
         let _ = write!(out, r#"<c:legend><c:legendPos val="{position}"/>"#);
         for index in hidden_legend {
             let _ = write!(
@@ -131,9 +153,17 @@ fn shell_xml(
                 r#"<c:legendEntry><c:idx val="{index}"/><c:delete val="1"/></c:legendEntry>"#
             );
         }
-        out.push_str(r#"<c:overlay val="0"/></c:legend>"#);
+        let _ = write!(
+            out,
+            r#"<c:overlay val="0"/>{}</c:legend>"#,
+            frame.legend_text
+        );
     }
-    out.push_str(r#"<c:plotVisOnly val="1"/></c:chart></c:chartSpace>"#);
+    let _ = write!(
+        out,
+        r#"<c:plotVisOnly val="1"/></c:chart>{}</c:chartSpace>"#,
+        frame.chart_area
+    );
     out
 }
 
@@ -220,8 +250,7 @@ fn box_whisker<'a>(
     series: &[&'a Node],
     data_for: &dyn Fn(&'a Node) -> Option<&'a Node>,
     plot_area: &Node,
-    title: &str,
-    legend_pos: Option<&str>,
+    frame: &ShellFrame<'_>,
     book: &umya_spreadsheet::Spreadsheet,
 ) -> Option<(String, ChartExPlot)> {
     // Each series' points, grouped by category label in first-seen order.
@@ -498,23 +527,25 @@ fn box_whisker<'a>(
     );
     let _ = write!(
         plot,
-        r#"<c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="{}"/><c:axPos val="b"/>{}<c:majorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="2"/></c:catAx>"#,
+        r#"<c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="{}"/><c:axPos val="b"/>{}{}<c:crossAx val="2"/></c:catAx>"#,
         u8::from(axes.category_deleted),
         axes.category_title,
+        axes.category_tail,
     );
     let _ = write!(
         plot,
-        r#"<c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="{}"/><c:axPos val="l"/>{}{}<c:majorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="1"/></c:valAx>"#,
+        r#"<c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="{}"/><c:axPos val="l"/>{}{}{}<c:crossAx val="1"/></c:valAx>"#,
         u8::from(axes.value_deleted),
-        if axes.gridlines && !axes.value_deleted {
-            "<c:majorGridlines/>"
-        } else {
+        if axes.value_deleted {
             ""
+        } else {
+            &axes.value_gridlines
         },
         axes.value_title,
+        axes.value_tail,
     );
     Some((
-        shell_xml(title, legend_pos, &plot, &hidden),
+        shell_xml(frame, &plot, &hidden),
         ChartExPlot::AxisMarks(marks),
     ))
 }

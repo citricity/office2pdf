@@ -731,3 +731,85 @@ fn chartex_title_defaults_to_regular_grey_and_keeps_its_own_run_properties() {
     assert_eq!(style.bold, Some(true));
     assert_eq!(style.color, Some(crate::ir::Color::new(0xC0, 0x00, 0x00)));
 }
+
+/// What a chartEx part leaves to its style part prints as Excel's chartEx
+/// defaults: 9pt #595959 axis and legend text, #D9D9D9 hairline gridlines,
+/// category axis and chart-area outline, and no value axis line. What the
+/// part states for its axes, gridlines, legend and chart area is kept.
+#[test]
+fn chartex_axes_legend_and_area_default_to_excels_chartex_style() {
+    let cells = WATERFALL_CELLS;
+    let data = r#"<cx:strDim type="cat"><cx:f>Sheet1!$A$2:$A$5</cx:f></cx:strDim><cx:numDim type="val"><cx:f>Sheet1!$B$2:$B$5</cx:f></cx:numDim>"#;
+    let doc = chartex_doc(
+        cells,
+        &chartex_space(
+            data,
+            "Bridge",
+            &waterfall_series(""),
+            CX_AXES,
+            r#"<cx:legend pos="t" align="ctr" overlay="0"/>"#,
+        ),
+        &[],
+    );
+    let chart = only_chart(&doc);
+    let grey = crate::ir::Color::new(0x59, 0x59, 0x59);
+    let rule = crate::ir::Color::new(0xD9, 0xD9, 0xD9);
+    for style in [
+        chart.category_axis_text_style,
+        chart.value_axis_text_style,
+        chart.legend_text_style,
+    ] {
+        assert_eq!(style.size_pt, Some(9.0));
+        assert_eq!(style.color, Some(grey));
+    }
+    assert!(matches!(
+        chart.major_gridline_line,
+        ChartLine::Explicit { color: Some(c), .. } if c == rule
+    ));
+    assert!(matches!(
+        chart.category_axis_line,
+        ChartLine::Explicit { color: Some(c), .. } if c == rule
+    ));
+    assert_eq!(chart.value_axis_line, ChartLine::Suppressed);
+    assert!(matches!(
+        chart.chart_area_outline,
+        crate::ir::ChartAreaOutline::Explicit { color: Some(c), .. } if c == rule
+    ));
+
+    let line = r#"<cx:spPr><a:ln w="0"><a:solidFill><a:srgbClr val="B3B3B3"/></a:solidFill></a:ln></cx:spPr>"#;
+    let text = r#"<cx:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1000" b="0"/></a:pPr></a:p></cx:txPr>"#;
+    let stated = chartex_space(
+        data,
+        "Bridge",
+        &waterfall_series(""),
+        &format!(
+            r#"<cx:axis id="0"><cx:catScaling gapWidth="0.5"/><cx:majorTickMarks type="out"/><cx:tickLabels/>{line}{text}</cx:axis><cx:axis id="1"><cx:valScaling/><cx:majorGridlines>{line}</cx:majorGridlines><cx:tickLabels/>{line}{text}</cx:axis>"#
+        ),
+        &format!(r#"<cx:legend pos="r" align="ctr" overlay="0">{text}</cx:legend>"#),
+    )
+    .replace(
+        "</cx:chart></cx:chartSpace>",
+        r#"</cx:chart><cx:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln w="0"><a:noFill/></a:ln></cx:spPr></cx:chartSpace>"#,
+    );
+    let doc = chartex_doc(cells, &stated, &[]);
+    let chart = only_chart(&doc);
+    let stated_line = crate::ir::Color::new(0xB3, 0xB3, 0xB3);
+    assert_eq!(chart.value_axis_text_style.size_pt, Some(10.0));
+    assert_eq!(chart.legend_text_style.size_pt, Some(10.0));
+    assert!(matches!(
+        chart.major_gridline_line,
+        ChartLine::Explicit { color: Some(c), .. } if c == stated_line
+    ));
+    assert!(matches!(
+        chart.value_axis_line,
+        ChartLine::Explicit { color: Some(c), .. } if c == stated_line
+    ));
+    assert_eq!(
+        chart.category_axis_major_tick_mark,
+        crate::ir::AxisTickMark::Outside
+    );
+    assert_eq!(
+        chart.chart_area_outline,
+        crate::ir::ChartAreaOutline::Suppressed
+    );
+}
