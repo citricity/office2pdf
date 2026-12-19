@@ -5492,6 +5492,60 @@ fn axis_legend_row_height_pt(chart: &Chart) -> f64 {
     }
 }
 
+/// One entry of an axis plot's legend.
+struct AxisLegendItem {
+    /// The series the entry stands for.
+    series: usize,
+    name: String,
+    color: String,
+    /// Whether the entry is one point of a chart varying its colours by
+    /// point, rather than a whole series.
+    by_point: bool,
+}
+
+/// The entries an axis plot's legend lists, in order.
+///
+/// One per series whose `c:legendEntry` is not deleted. A one-series bar or
+/// column chart with `<c:varyColors val="1"/>` lists its categories instead,
+/// each keyed in its point's colour, as Excel does: the series name alone
+/// would describe none of the differently coloured bars (issue #2644).
+fn axis_legend_items(chart: &Chart) -> Vec<AxisLegendItem> {
+    let series: &[crate::ir::ChartSeries] = &chart.series;
+    if chart.vary_colors
+        && let [only] = series
+        && !only.legend_hidden
+    {
+        return chart
+            .categories
+            .iter()
+            .enumerate()
+            .map(|(index, category)| AxisLegendItem {
+                series: 0,
+                name: formatted_category_axis_label(chart, category),
+                color: category_color(
+                    only,
+                    index,
+                    &CHART_SERIES_COLORS,
+                    &chart.theme_accent_colors,
+                ),
+                by_point: true,
+            })
+            .collect();
+    }
+    (0..series.len())
+        .filter(|index| !series[*index].legend_hidden)
+        .map(|index| AxisLegendItem {
+            series: index,
+            name: series[index]
+                .name
+                .clone()
+                .unwrap_or_else(|| default_series_name(chart, index)),
+            color: series_color(&series[index], index, 0, &chart.theme_accent_colors),
+            by_point: false,
+        })
+        .collect()
+}
+
 /// Space the axis plot's legend reserves.
 ///
 /// A vertical legend measures its longest series name and adds the key and
@@ -5529,18 +5583,9 @@ fn axis_legend_box(chart: &Chart) -> LegendBox {
             .text_font_family
             .as_deref()
             .unwrap_or(crate::defaults::TYPST_DEFAULT_FONT_FAMILY);
-        let widest_label = chart
-            .series
-            .iter()
-            .enumerate()
-            .filter(|(_, series)| !series.legend_hidden)
-            .map(|(index, series)| {
-                series
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| default_series_name(chart, index))
-            })
-            .filter_map(|name| chart_text_advance_em(family, is_bold, &name))
+        let widest_label = axis_legend_items(chart)
+            .into_iter()
+            .filter_map(|item| chart_text_advance_em(family, is_bold, &item.name))
             .fold(0.0_f64, f64::max)
             * size_pt;
         let measured = widest_label
@@ -6155,7 +6200,16 @@ fn generate_chart_axis(
             // The palette is assigned over every series the chart declares, so
             // the colour keeps the series' own index while the band position
             // counts only the columns.
-            let color: String = series_fill(s, s_index, cat_index, &chart.theme_accent_colors);
+            let color: String = if chart.vary_colors {
+                category_color(
+                    s,
+                    cat_index,
+                    &CHART_SERIES_COLORS,
+                    &chart.theme_accent_colors,
+                )
+            } else {
+                series_fill(s, s_index, cat_index, &chart.theme_accent_colors)
+            };
             let offset: f64 = bars.lead + band_slot as f64 * bars.step;
             if horizontal {
                 // Bar charts stack categories bottom-up.
@@ -6572,19 +6626,10 @@ fn generate_chart_axis(
     // Legend on the edge `<c:legendPos>` asks for — none when the chart
     // declares no `<c:legend>` (issue #762). Bounded rather than returned
     // early: the markup's closing delimiter is written after this loop.
-    // A series whose `c:legendEntry` is deleted takes no slot.
-    let legend_series: Vec<usize> = (0..series.len())
-        .filter(|index| !series[*index].legend_hidden)
-        .collect();
-    let legend_names: Vec<String> = legend_series
-        .iter()
-        .map(|&index| {
-            series[index]
-                .name
-                .clone()
-                .unwrap_or_else(|| default_series_name(chart, index))
-        })
-        .collect();
+    // A series whose `c:legendEntry` is deleted takes no slot; a chart that
+    // varies its colours by point lists the points instead.
+    let legend_items: Vec<AxisLegendItem> = axis_legend_items(chart);
+    let legend_names: Vec<String> = legend_items.iter().map(|item| item.name.clone()).collect();
     let key: LegendKeyMetrics = axis_legend_entry_metrics(chart);
     let entry_widths: Vec<f64> =
         legend_entry_widths(chart, key.width_pt, key.label_gap_pt, &legend_names);
@@ -6593,16 +6638,16 @@ fn generate_chart_axis(
     let right_inset =
         powerpoint_right_legend_inset(chart, frame, &legend_names, key.width_pt, key.label_gap_pt);
     let legend_entries: usize = if chart.has_legend {
-        legend_series.len()
+        legend_items.len()
     } else {
         0
     };
-    let legend_count: usize = legend_series.len().max(1);
-    for (slot, &s_index) in legend_series.iter().enumerate().take(legend_entries) {
+    let legend_count: usize = legend_items.len().max(1);
+    for (slot, item) in legend_items.iter().enumerate().take(legend_entries) {
+        let s_index: usize = item.series;
         let s: &crate::ir::ChartSeries = &series[s_index];
-        let color: String = series_color(s, s_index, 0, &chart.theme_accent_colors);
-        let default_name: String = default_series_name(chart, s_index);
-        let name: &str = s.name.as_deref().unwrap_or(&default_name);
+        let color: String = item.color.clone();
+        let name: &str = &item.name;
         // The content the legend sits beside spans the plot and both label
         // gutters, so a bottom legend clears the category labels.
         // A column plot on a slide measures its own bottom band, so the box
@@ -6654,14 +6699,15 @@ fn generate_chart_axis(
         // Each series' key is drawn the way its family plots it: a filled
         // swatch for a column, a stroke-and-marker sample for a line laid over
         // them (issue #1067).
-        let key_markup: String = if overlaid[s_index] {
+        let key_markup: String = if overlaid[s_index] && !item.by_point {
             line_legend_key(s_index, s, &color, chart_legend_text_pt(chart))
         } else {
-            let fill: &str = if s.fill_mode == crate::ir::ChartFillMode::Suppressed {
-                "none"
-            } else {
-                &color
-            };
+            let fill: &str =
+                if s.fill_mode == crate::ir::ChartFillMode::Suppressed && !item.by_point {
+                    "none"
+                } else {
+                    &color
+                };
             let baseline: String = powerpoint_right_legend_key_baseline_pt(chart)
                 .map(|value| format!(", baseline: {}pt", format_f64(value)))
                 .unwrap_or_default();

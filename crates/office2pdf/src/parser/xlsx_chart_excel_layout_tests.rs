@@ -56,3 +56,56 @@ fn the_automatic_rotation_sentinel_turns_no_label() {
     assert_eq!(parsed_chart(&xml).category_axis_label_rotation_deg, None);
     assert!(!rendered_chart(&xml).contains("rotate(-90deg"));
 }
+
+/// A one-series column chart over three categories, with `vary` as its
+/// `c:barChart`'s `c:varyColors` and `extra_series` appended to the plot.
+fn column_chart(vary: &str, extra_series: &str) -> String {
+    chart_space(&format!(
+        r#"<c:autoTitleDeleted val="1"/>
+<c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>{vary}
+  <c:ser><c:idx val="0"/><c:order val="0"/>
+    <c:tx><c:strRef><c:f>Sheet1!$B$1</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>Amount</c:v></c:pt></c:strCache></c:strRef></c:tx>
+    <c:cat><c:strRef><c:f>Sheet1!$A$2:$A$4</c:f><c:strCache><c:ptCount val="3"/><c:pt idx="0"><c:v>Alpha</c:v></c:pt><c:pt idx="1"><c:v>Bravo</c:v></c:pt><c:pt idx="2"><c:v>Charlie</c:v></c:pt></c:strCache></c:strRef></c:cat>
+    <c:val><c:numRef><c:f>Sheet1!$B$2:$B$4</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="3"/><c:pt idx="0"><c:v>3</c:v></c:pt><c:pt idx="1"><c:v>5</c:v></c:pt><c:pt idx="2"><c:v>4</c:v></c:pt></c:numCache></c:numRef></c:val>
+  </c:ser>{extra_series}
+  <c:axId val="1"/><c:axId val="2"/></c:barChart>
+  <c:catAx><c:axId val="1"/><c:delete val="1"/><c:crossAx val="2"/></c:catAx>
+  <c:valAx><c:axId val="2"/><c:crossAx val="1"/></c:valAx>
+</c:plotArea>
+<c:legend><c:legendPos val="r"/></c:legend>"#
+    ))
+}
+
+/// `<c:varyColors val="1"/>` on a one-series column chart: Excel lists the
+/// categories in the legend, each keyed in its bar's accent, and names the
+/// series nowhere (issue #2644).
+#[test]
+fn a_one_series_chart_varying_its_colours_lists_its_categories() {
+    let xml = column_chart(r#"<c:varyColors val="1"/>"#, "");
+    assert!(parsed_chart(&xml).vary_colors);
+    let source = rendered_chart(&xml);
+    for category in ["Alpha", "Bravo", "Charlie"] {
+        assert!(
+            source.contains(&format!("[{category}]")),
+            "{category} has a legend entry"
+        );
+    }
+    assert!(!source.contains("[Amount]"), "the series takes no entry");
+}
+
+/// Without the setting, or once a second series joins, the legend lists the
+/// series.
+#[test]
+fn varying_colours_needs_the_setting_and_a_single_series() {
+    let plain = rendered_chart(&column_chart(r#"<c:varyColors val="0"/>"#, ""));
+    assert!(plain.contains("[Amount]") && !plain.contains("[Alpha]"));
+    let second = r#"<c:ser><c:idx val="1"/><c:order val="1"/>
+    <c:tx><c:strRef><c:f>Sheet1!$C$1</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>Budget</c:v></c:pt></c:strCache></c:strRef></c:tx>
+    <c:val><c:numRef><c:f>Sheet1!$C$2:$C$4</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="3"/><c:pt idx="0"><c:v>2</c:v></c:pt><c:pt idx="1"><c:v>4</c:v></c:pt><c:pt idx="2"><c:v>6</c:v></c:pt></c:numCache></c:numRef></c:val>
+  </c:ser>"#;
+    let two = column_chart(r#"<c:varyColors val="1"/>"#, second);
+    assert!(!parsed_chart(&two).vary_colors);
+    let source = rendered_chart(&two);
+    assert!(source.contains("[Amount]") && source.contains("[Budget]"));
+}
+
