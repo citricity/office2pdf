@@ -1788,6 +1788,7 @@ fn parse_single_series(
     let mut line_width_pt: Option<f64> = None;
     let mut line_geometry = crate::ir::ChartStrokeGeometry::default();
     let mut line_hidden = false;
+    let mut outline: Option<crate::ir::ChartSeriesOutline> = None;
     let mut x_values: Vec<f64> = Vec::new();
     let mut bubble_sizes: Vec<f64> = Vec::new();
 
@@ -1814,6 +1815,16 @@ fn parse_single_series(
                     }
                     line_width_pt = line_width_pt.or(properties.line_width_pt);
                     line_hidden = line_hidden || properties.line_suppressed;
+                    outline = outline.or(properties
+                        .line_color
+                        .filter(|_| !properties.line_suppressed)
+                        .map(|(color, alpha)| crate::ir::ChartSeriesOutline {
+                            width_pt: properties
+                                .line_width_pt
+                                .unwrap_or(DEFAULT_SERIES_OUTLINE_PT),
+                            color,
+                            alpha,
+                        }));
                     line_geometry.cap = line_geometry.cap.or(properties.line_geometry.cap);
                     line_geometry.join = line_geometry.join.or(properties.line_geometry.join);
                     line_geometry.miter_limit = line_geometry
@@ -1893,6 +1904,7 @@ fn parse_single_series(
             bubble_sizes,
             line_hidden,
             legend_hidden: false,
+            outline,
             name,
             values,
             fill,
@@ -1913,6 +1925,10 @@ fn parse_single_series(
         (categories, category_format),
     )
 }
+
+/// The width of an `<a:ln>` that states a colour but no `w`: Office's
+/// 9525 EMU hairline.
+const DEFAULT_SERIES_OUTLINE_PT: f64 = 0.75;
 
 /// Read a `<c:dLbls>` element, consuming it whole.
 ///
@@ -2381,6 +2397,8 @@ struct ShapeProperties {
     line_geometry: crate::ir::ChartStrokeGeometry,
     /// `<a:ln><a:noFill/>`: the line itself is switched off.
     line_suppressed: bool,
+    /// The colour `<a:ln><a:solidFill>` states, with its opacity.
+    line_color: Option<(Color, Option<f64>)>,
 }
 
 /// Read only the chart style's direct dataPointLine shape properties. Other
@@ -2525,14 +2543,19 @@ fn parse_shape_properties(
             {
                 let parsed = drawingml::parse_color_from_start(reader, e, scheme);
                 properties.fill = properties.fill.or(parsed.color);
+                if in_line && properties.line_color.is_none() {
+                    properties.line_color = parsed.color.map(|color| (color, parsed.alpha));
+                }
             }
             Ok(Event::Empty(ref e))
                 if in_solid_fill
                     && matches!(e.local_name().as_ref(), b"srgbClr" | b"schemeClr") =>
             {
-                properties.fill = properties
-                    .fill
-                    .or(drawingml::parse_color_from_empty(e, scheme).color);
+                let parsed = drawingml::parse_color_from_empty(e, scheme);
+                properties.fill = properties.fill.or(parsed.color);
+                if in_line && properties.line_color.is_none() {
+                    properties.line_color = parsed.color.map(|color| (color, parsed.alpha));
+                }
             }
             Ok(Event::End(ref e)) if e.local_name().as_ref() == b"solidFill" => {
                 in_solid_fill = false;

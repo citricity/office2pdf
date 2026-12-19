@@ -27,6 +27,7 @@ fn series(values: &[f64]) -> ChartSeries {
         bubble_sizes: Vec::new(),
         line_hidden: false,
         legend_hidden: false,
+        outline: None,
         name: None,
         values: values.to_vec(),
         fill: None,

@@ -347,6 +347,9 @@ mod horizontal_rule_tests;
 #[path = "typst_gen_diagram_visual_tests.rs"]
 mod diagram_visual_tests;
 
+#[path = "typst_gen_chart_excel_compat_tests.rs"]
+mod chart_excel_compat_tests;
+
 #[path = "typst_gen_advanced_tests.rs"]
 mod advanced_tests;
 

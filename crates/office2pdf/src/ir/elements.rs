@@ -1392,6 +1392,21 @@ pub struct ChartSeries {
     /// `<c:legend><c:legendEntry><c:delete val="1"/>`: the legend leaves
     /// this series out.
     pub legend_hidden: bool,
+    /// The outline a filled series (a bar, a column, a funnel stage) states
+    /// in `<c:spPr><a:ln>` with a colour of its own. `None` where the line is
+    /// automatic, colourless or `<a:noFill/>`: the families that read this
+    /// draw no outline then, as Excel's own chart styles do.
+    pub outline: Option<ChartSeriesOutline>,
+}
+
+/// A filled series' stated outline: `c:spPr/a:ln` with a solid colour.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChartSeriesOutline {
+    /// `<a:ln w>` in points, else Office's 0.75pt default.
+    pub width_pt: f64,
+    pub color: Color,
+    /// Opacity from `<a:alpha>`; `None` is opaque.
+    pub alpha: Option<f64>,
 }
 
 impl ChartSeries {

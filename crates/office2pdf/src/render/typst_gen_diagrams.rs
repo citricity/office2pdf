@@ -5960,6 +5960,7 @@ fn write_clipped_bar_rect(
     w: f64,
     h: f64,
     color: &str,
+    stroke: &str,
 ) {
     let overruns_plot: bool = x < plot_x - PLOT_EDGE_EPSILON_PT
         || y < plot_y - PLOT_EDGE_EPSILON_PT
@@ -5967,7 +5968,7 @@ fn write_clipped_bar_rect(
         || y + h > plot_y + plot_h + PLOT_EDGE_EPSILON_PT;
     if overruns_plot {
         let markup: String = format!(
-            "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt, clip: true)[#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, fill: {}, stroke: none))])",
+            "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt, clip: true)[#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, fill: {}, stroke: {}))])",
             format_f64(plot_x),
             format_f64(plot_y),
             format_f64(plot_w),
@@ -5976,19 +5977,34 @@ fn write_clipped_bar_rect(
             format_f64(y - plot_y),
             format_f64(w),
             format_f64(h),
-            color
+            color,
+            stroke
         );
         write_plotted(out, worksheet_clip, &markup);
     } else {
         let markup: String = format!(
-            "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, fill: {}, stroke: none))",
+            "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, fill: {}, stroke: {}))",
             format_f64(x),
             format_f64(y),
             format_f64(w),
             format_f64(h),
-            color
+            color,
+            stroke
         );
         write_plotted(out, worksheet_clip, &markup);
+    }
+}
+
+/// The stroke a bar segment's rectangle takes: the outline its series
+/// states in `c:spPr/a:ln`, else none (issue #2673).
+fn bar_outline_stroke(series: &crate::ir::ChartSeries) -> String {
+    match series.outline {
+        Some(outline) if outline.width_pt > 0.0 => format!(
+            "{}pt + {}",
+            format_f64(outline.width_pt),
+            chart_text_paint(&outline.color, outline.alpha)
+        ),
+        _ => "none".to_string(),
     }
 }
 
@@ -6335,6 +6351,7 @@ fn generate_chart_axis(
                     bar_w.max(0.0),
                     bar_thickness,
                     &color,
+                    &bar_outline_stroke(s),
                 );
             } else {
                 let bar_h: f64 = raw_frac * plot_h;
@@ -6357,6 +6374,7 @@ fn generate_chart_axis(
                     column_w,
                     bar_h.max(0.0),
                     &color,
+                    &bar_outline_stroke(s),
                 );
             }
             if let Some(label) = data_label_text(chart, s, cat_index, category_total) {
