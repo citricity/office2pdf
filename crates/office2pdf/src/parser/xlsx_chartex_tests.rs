@@ -877,3 +877,40 @@ fn chartex_axes_legend_and_area_default_to_excels_chartex_style() {
         crate::ir::ChartAreaOutline::Suppressed
     );
 }
+
+/// A funnel point's own `cx:dataLabel` outranks the series' labels: its
+/// number format, what it shows and its separator; a hidden point prints
+/// none, and a series with no name prints Excel's "Series1".
+#[test]
+fn funnel_chartex_point_labels_keep_their_own_format_and_visibility() {
+    let xml = chartex_space(
+        r#"<cx:strDim type="cat"><cx:f>Sheet1!$A$2:$A$5</cx:f></cx:strDim><cx:numDim type="val"><cx:f>Sheet1!$B$2:$B$5</cx:f></cx:numDim>"#,
+        "Pipeline",
+        r#"<cx:series layoutId="funnel"><cx:dataLabels pos="ctr"><cx:visibility seriesName="0" categoryName="1" value="1"/><cx:separator>; </cx:separator><cx:dataLabel idx="0"><cx:numFmt formatCode="0.00%" sourceLinked="0"/><cx:visibility seriesName="0" categoryName="0" value="1"/></cx:dataLabel><cx:dataLabel idx="1"><cx:visibility seriesName="1" categoryName="0" value="0"/></cx:dataLabel><cx:dataLabelHidden idx="2"/></cx:dataLabels><cx:dataId val="0"/></cx:series>"#,
+        r#"<cx:axis id="0"><cx:catScaling gapWidth="0.06"/><cx:tickLabels/></cx:axis>"#,
+        "",
+    );
+    let doc = chartex_doc(
+        &[
+            ("A2", "Leads"),
+            ("A3", "Calls"),
+            ("A4", "Demos"),
+            ("A5", "Wins"),
+            ("B2", "5"),
+            ("B3", "3"),
+            ("B4", "2"),
+            ("B5", "1"),
+        ],
+        &xml,
+        &[],
+    );
+    let source = rendered(&doc);
+    for label in ["500.00%", "Series1", "Wins; 1"] {
+        assert!(source.contains(label), "{label} should print: {source}");
+    }
+    assert!(
+        !source.contains("Demos; 2"),
+        "a hidden label prints nothing"
+    );
+    assert!(!source.contains("Leads; 5"));
+}

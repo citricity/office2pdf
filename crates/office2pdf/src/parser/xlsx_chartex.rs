@@ -339,6 +339,7 @@ fn series_xml(
     series: &Series,
     categories: &[String],
     label_position: &str,
+    label_text: &str,
 ) -> String {
     let mut out = String::new();
     let _ = write!(
@@ -376,7 +377,7 @@ fn series_xml(
                 escape(label)
             );
         }
-        out.push_str(r#"<c:showVal val="0"/></c:dLbls>"#);
+        let _ = write!(out, r#"{label_text}<c:showVal val="0"/></c:dLbls>"#);
     }
     let _ = write!(
         out,
@@ -407,6 +408,8 @@ fn series_xml(
 /// The text Excel prints a chartEx part's axis labels and legend in where
 /// the part states none (its style part does): 9pt regular #595959.
 const EX_TEXT_TXPR: &str = r#"<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900" b="0"><a:solidFill><a:srgbClr val="595959"/></a:solidFill></a:defRPr></a:pPr></a:p></c:txPr>"#;
+/// A chartEx data label's text where the part states none: 9pt regular.
+const EX_LABEL_TXPR: &str = r#"<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900" b="0"/></a:pPr></a:p></c:txPr>"#;
 /// Excel's default chartEx gridline and category axis line: a 0.75pt #D9D9D9
 /// hairline.
 const EX_RULE_SPPR: &str = r#"<c:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></c:spPr>"#;
@@ -592,14 +595,6 @@ pub(super) fn chartex_as_chart_xml(
         .unwrap_or_default();
 
     let labels = main.child("dataLabels");
-    let shows_value: bool = labels
-        .and_then(|labels| labels.child("visibility"))
-        .map_or(labels.is_some(), |visibility| {
-            visibility.attr("value") != Some("0")
-        });
-    let shows_category: bool = labels
-        .and_then(|labels| labels.child("visibility"))
-        .is_some_and(|visibility| visibility.attr("categoryName") == Some("1"));
     let hidden_labels: Vec<usize> = labels
         .map(|labels| {
             labels
@@ -608,19 +603,56 @@ pub(super) fn chartex_as_chart_xml(
                 .collect()
         })
         .unwrap_or_default();
+    // A point's own `cx:dataLabel` outranks the series' `cx:dataLabels` for
+    // what the label shows, its separator and its number format.
     let label_for = |index: usize, printed: String| -> Option<String> {
-        if labels.is_none() || hidden_labels.contains(&index) {
+        let labels = labels?;
+        if hidden_labels.contains(&index) {
             return None;
         }
+        let point: Option<&Node> = labels.children_named("dataLabel").find(|label| {
+            label.attr("idx").and_then(|idx| idx.parse::<usize>().ok()) == Some(index)
+        });
+        let setting = |name: &str| point.and_then(|p| p.child(name)).or(labels.child(name));
+        let visibility = setting("visibility");
+        let shows = |name: &str, default: bool| -> bool {
+            visibility
+                .and_then(|v| v.attr(name))
+                .map_or(default, |v| v == "1" || v == "true")
+        };
+        let value_text: String = setting("numFmt")
+            .filter(|format| format.attr("sourceLinked") != Some("1"))
+            .and_then(|format| format.attr("formatCode"))
+            .zip(values.number(index))
+            .map_or(printed, |(code, value)| {
+                umya_spreadsheet::helper::number_format::to_formatted_string(
+                    value.to_string(),
+                    code,
+                )
+            });
         let mut parts: Vec<String> = Vec::new();
-        if shows_category {
+        if shows("seriesName", false) {
+            parts.push(if series_name.is_empty() {
+                "Series1".to_string()
+            } else {
+                series_name.clone()
+            });
+        }
+        if shows("categoryName", false) {
             parts.push(categories[index].clone());
         }
-        if shows_value {
-            parts.push(printed);
+        if shows("value", true) {
+            parts.push(value_text);
         }
-        (!parts.is_empty()).then(|| parts.join(", "))
+        let separator: String =
+            setting("separator").map_or_else(|| ", ".to_string(), |s| s.text.clone());
+        (!parts.is_empty()).then(|| parts.join(&separator))
     };
+    let shows_value: bool = labels
+        .and_then(|labels| labels.child("visibility"))
+        .map_or(labels.is_some(), |visibility| {
+            visibility.attr("value") != Some("0")
+        });
     let printed_value = |index: usize| -> String {
         values
             .printed(index)
@@ -628,6 +660,7 @@ pub(super) fn chartex_as_chart_xml(
             .unwrap_or_else(|| general(values.number(index).unwrap_or(0.0)))
     };
 
+    let label_text: String = tx_pr_or(labels, EX_LABEL_TXPR);
     let axes: Axes = read_axes(plot_area, book);
     let title: String = title_xml(chart.child("title"), "Chart Title", EX_TITLE_TXPR, book);
     let legend: String = chart
@@ -841,6 +874,7 @@ pub(super) fn chartex_as_chart_xml(
             } else {
                 label_position
             },
+            &label_text,
         ));
     }
     let _ = write!(
@@ -877,7 +911,7 @@ pub(super) fn chartex_as_chart_xml(
             hidden: false,
         };
         out.push_str(r#"<c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>"#);
-        out.push_str(&series_xml(series.len(), &line, &categories, "r").replace(
+        out.push_str(&series_xml(series.len(), &line, &categories, "r", "").replace(
             r#"<c:spPr><a:solidFill><a:schemeClr val="accent2"/></a:solidFill></c:spPr>"#,
             r#"<c:spPr><a:ln w="28575"><a:solidFill><a:schemeClr val="accent2"/></a:solidFill></a:ln></c:spPr><c:marker><c:symbol val="none"/></c:marker>"#,
         ));
