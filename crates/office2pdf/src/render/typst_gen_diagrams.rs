@@ -1032,6 +1032,72 @@ pub(super) fn chart_value_label_formatted(value: f64, number_format: Option<&str
     }
 }
 
+/// A data label's (or data table's) value text. With no number format it is
+/// Excel's General at its fixed label width: at most 11 characters besides
+/// the sign, so `1/3` prints `0.333333333` and 123456789012 `1.23457E+11`
+/// (probed in Excel for Microsoft 365 on Windows, issue #2683).
+pub(super) fn chart_data_label_text(value: f64, number_format: Option<&str>) -> String {
+    match number_format {
+        Some(_) => chart_value_label_formatted(value, number_format),
+        None => general_label(value),
+    }
+}
+
+/// `value` in Excel's General format within 11 characters, the sign aside:
+/// the decimal form rounded to the places left after its integer digits
+/// when it keeps the value or at least six significant digits, else
+/// scientific notation with up to five mantissa decimals.
+fn general_label(value: f64) -> String {
+    const WIDTH: usize = 11;
+    if !value.is_finite() {
+        return chart_value_label(value);
+    }
+    if value == 0.0 {
+        return "0".to_string();
+    }
+    let sign: &str = if value < 0.0 { "-" } else { "" };
+    let magnitude: f64 = value.abs();
+    let exponent: i32 = magnitude.log10().floor() as i32;
+    let trim = |text: String| -> String {
+        if !text.contains('.') {
+            return text;
+        }
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    };
+    if exponent < WIDTH as i32 {
+        let integer_digits: usize = if exponent >= 0 {
+            exponent as usize + 1
+        } else {
+            1
+        };
+        let places: usize = WIDTH.saturating_sub(integer_digits + 1);
+        let decimal: String = trim(format!("{magnitude:.places$}"));
+        let rounded: f64 = decimal.parse().unwrap_or(0.0);
+        let significant: usize = decimal
+            .trim_start_matches(['0', '.'])
+            .chars()
+            .filter(char::is_ascii_digit)
+            .count();
+        let exact: bool = rounded != 0.0 && ((rounded - magnitude) / magnitude).abs() < 1e-14;
+        if decimal.len() <= WIDTH && rounded != 0.0 && (exact || significant >= 6) {
+            let parsed: f64 = decimal.parse().unwrap_or(magnitude);
+            // 99999.99999999 rounds up to a whole 100000.
+            return format!("{sign}{}", trim(format!("{parsed}")));
+        }
+    }
+    let exponent_digits: usize = exponent.unsigned_abs().to_string().len().max(2);
+    let places: usize = WIDTH.saturating_sub(4 + exponent_digits);
+    let scientific: String = format!("{magnitude:.places$e}");
+    let (mantissa, power) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let power: i32 = power.parse().unwrap_or(0);
+    format!(
+        "{sign}{}E{}{:0>2}",
+        trim(mantissa.to_string()),
+        if power < 0 { '-' } else { '+' },
+        power.unsigned_abs()
+    )
+}
+
 /// A value-axis tick label. A 100% stacked chart's axis is laid out over
 /// 0..100, the shares of each stack, while its number format reads a share as
 /// a fraction (`0%` prints 1 as `100%`), so its ticks are formatted as
@@ -2590,7 +2656,7 @@ fn data_label_text(
     let value: f64 = series.value_at_point(category_index)?;
     let series_part = || series.name.clone();
     let category_part = || chart.categories.get(category_index).cloned();
-    let value_part = || chart_value_label_formatted(value, series_label_number_format(series));
+    let value_part = || chart_data_label_text(value, series_label_number_format(series));
     let percent_part = || {
         let percent: f64 = if percent_base == 0.0 {
             0.0
@@ -9681,8 +9747,8 @@ fn generate_smartart_steps(out: &mut String, smartart: &SmartArt) {
 #[cfg(test)]
 mod chart_value_label_tests {
     use super::{
-        AXIS_HEADROOM_DIVISOR, chart_text_advance_em, chart_value_label, nice_axis,
-        powerpoint_nice_axis,
+        AXIS_HEADROOM_DIVISOR, chart_data_label_text, chart_text_advance_em, chart_value_label,
+        nice_axis, powerpoint_nice_axis,
     };
 
     #[test]
@@ -9704,6 +9770,26 @@ mod chart_value_label_tests {
     #[test]
     fn formats_without_float_noise() {
         assert_eq!(chart_value_label(8.200000000000001), "8.2");
+        // Data labels with no format print Excel's General, 11 characters.
+        for (value, expected) in [
+            (0.333333333333333, "0.333333333"),
+            (1234567.891, "1234567.891"),
+            (0.000012345, "0.000012345"),
+            (123456789012.0, "1.23457E+11"),
+            (2.5, "2.5"),
+            (12345.678912, "12345.67891"),
+            (-0.123456789, "-0.123456789"),
+            (1e-10, "1E-10"),
+            (98765.4321, "98765.4321"),
+            (0.1, "0.1"),
+            (1.2345678e-05, "1.23457E-05"),
+            (0.00012345678, "0.000123457"),
+            (99999.99999999, "100000"),
+            (12345678.0, "12345678"),
+            (0.0, "0"),
+        ] {
+            assert_eq!(chart_data_label_text(value, None), expected, "{value}");
+        }
         assert_eq!(chart_value_label(3.0), "3");
         assert_eq!(chart_value_label(0.0), "0");
         assert_eq!(chart_value_label(1234.5), "1234.5");

@@ -172,8 +172,7 @@ pub(super) fn write_data_table(
             let Some(value) = series.value_at_point(column) else {
                 continue;
             };
-            let text: String =
-                chart_value_label_formatted(value, series_label_number_format(series));
+            let text: String = chart_data_label_text(value, series_label_number_format(series));
             cell(out, plot_x + column as f64 * band, y, band, &text, "center");
         }
     }
