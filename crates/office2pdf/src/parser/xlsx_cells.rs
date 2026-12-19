@@ -1331,12 +1331,19 @@ fn read_theme_ui_script_faces(
     ui_script: XlsxUiScript,
     layout: Layout,
 ) -> ThemeUiScriptFaces {
-    let no_theme_faces = || match (ui_script, layout) {
-        (XlsxUiScript::Latin, Layout::Windows) => ThemeUiScriptFaces::windows_builtin_latin(),
-        _ => ThemeUiScriptFaces::default(),
-    };
     use quick_xml::events::Event;
     use std::io::Read;
+
+    let no_theme_faces =
+        |archive: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>| match (ui_script, layout) {
+            (XlsxUiScript::Latin, Layout::Windows)
+                if !read_default_theme_version(archive)
+                    .is_some_and(|version| version < FIRST_APTOS_NARROW_THEME_VERSION) =>
+            {
+                ThemeUiScriptFaces::windows_builtin_latin()
+            }
+            _ => ThemeUiScriptFaces::default(),
+        };
 
     // Some exported packages retain obsolete theme parts. The workbook
     // relationship is authoritative; archive order is only a malformed-
@@ -1352,7 +1359,7 @@ fn read_theme_ui_script_faces(
             .map(|name| name.into_owned()),
     };
     let Some(part): Option<String> = part else {
-        return no_theme_faces();
+        return no_theme_faces(archive);
     };
     let mut xml = String::new();
     if archive
@@ -1432,6 +1439,49 @@ fn read_theme_ui_script_faces(
 }
 
 /// Resolve the theme part selected by the workbook's internal relationship.
+/// The first `workbookPr@defaultThemeVersion` whose theme-less package
+/// Windows Excel gives its current built-in theme (minor face Aptos Narrow):
+/// 153222, Office 2013's. A package stating an earlier version, such as
+/// Office 2007's 123820 or Office 2010's 124226, gets that version's Office
+/// theme instead, whose minor face is Calibri, so its minor fonts keep their
+/// declared face. Measured on theme-less Calibri 11 minor workbooks: 124226
+/// prints 14.52pt Calibri rows, 153222 and 164011 15.24pt Aptos Narrow ones,
+/// as does a package that states no version (issue #2640).
+const FIRST_APTOS_NARROW_THEME_VERSION: u32 = 153_222;
+
+/// The workbook's `workbookPr@defaultThemeVersion`, when it states one.
+fn read_default_theme_version(
+    archive: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>,
+) -> Option<u32> {
+    use quick_xml::events::Event;
+    use std::io::Read;
+
+    let mut xml = String::new();
+    archive
+        .by_name("xl/workbook.xml")
+        .ok()?
+        .read_to_string(&mut xml)
+        .ok()?;
+    let mut reader = quick_xml::Reader::from_str(&xml);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref element) | Event::Empty(ref element))
+                if element.local_name().as_ref() == b"workbookPr" =>
+            {
+                return relationship_attribute(element, "defaultThemeVersion")?
+                    .trim()
+                    .parse()
+                    .ok();
+            }
+            Ok(Event::Start(ref element)) if element.local_name().as_ref() == b"sheets" => {
+                return None;
+            }
+            Ok(Event::Eof) | Err(_) => return None,
+            _ => {}
+        }
+    }
+}
+
 fn read_related_theme_part_name(
     archive: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>,
 ) -> Option<String> {

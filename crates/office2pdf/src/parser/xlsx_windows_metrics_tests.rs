@@ -1412,3 +1412,62 @@ fn windows_wrapped_auto_row_takes_its_screen_lines() {
         );
     }
 }
+
+/// A theme-less package stating an Office 2007 or 2010 `defaultThemeVersion`
+/// gets that version's Office theme on Windows, whose minor face is Calibri:
+/// a Calibri 11 minor Normal font prints on 14.52pt Calibri rows at 124226,
+/// and on Aptos Narrow's 15.24pt from 153222 on (issue #2640).
+#[test]
+fn a_themeless_minor_font_keeps_calibri_under_an_office_2010_theme_version() {
+    let rows = format!(
+        r#"<row r="1">{}</row><row r="2">{}</row>"#,
+        inline_cell("A1"),
+        inline_cell("A2")
+    );
+    let minor_calibri =
+        r#"<font><sz val="11"/><name val="Calibri"/><family val="2"/><scheme val="minor"/></font>"#;
+    for (version, rows_pt, family) in [
+        ("123820", [0.0, 14.52, 29.04], "Calibri"),
+        ("124226", [0.0, 14.52, 29.04], "Calibri"),
+        ("153222", [0.0, 15.24, 30.5], "Aptos Narrow"),
+        ("164011", [0.0, 15.24, 30.5], "Aptos Narrow"),
+    ] {
+        let data = themeless_scheme_workbook(minor_calibri, "", &rows);
+        let data = with_workbook_properties(
+            &data,
+            &format!(r#"<workbookPr defaultThemeVersion="{version}"/>"#),
+        );
+        let pages = latin_sheet_pages(&data, Layout::Windows);
+        assert_edges_match(
+            &format!("rows at {version}"),
+            &row_edges(&pages[0]),
+            &rows_pt,
+        );
+        assert!(
+            cell_font_families(&pages[0])
+                .iter()
+                .all(|cell_family| cell_family.as_deref() == Some(family)),
+            "{version}: {:?}",
+            cell_font_families(&pages[0])
+        );
+    }
+}
+
+/// `data` with `workbook_pr` placed before the workbook's `<sheets>`.
+fn with_workbook_properties(data: &[u8], workbook_pr: &str) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data)).expect("readable zip");
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).expect("readable entry");
+        let name = entry.name().expect("entry name").to_string();
+        let mut body = String::new();
+        std::io::Read::read_to_string(&mut entry, &mut body).expect("utf-8 part");
+        if name == "xl/workbook.xml" {
+            body = body.replacen("<sheets>", &format!("{workbook_pr}<sheets>"), 1);
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .expect("writable entry");
+        out.write_all(body.as_bytes()).expect("writable entry body");
+    }
+    out.finish().expect("finished zip").into_inner()
+}
