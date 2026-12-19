@@ -400,3 +400,26 @@ fn an_area_combo_fills_its_areas_and_draws_the_scatters_axes() {
     );
     assert!(!source.contains("[Edge]") && !source.contains("[Sizing]"));
 }
+
+/// `a:bodyPr rot="-5400000"` on a column chart's category axis: Excel turns
+/// every label a quarter, each ending next to the plot under its column, and
+/// prints it in full in a band as deep as the longest label, as on a line
+/// plot (#2643; issue #2681).
+#[test]
+fn a_column_charts_quarter_turned_category_labels_print_upright_and_in_full() {
+    let base = bar_chart_xml("col", "clustered", &[&[3.0, 5.0, 2.0, 4.0]], "");
+    let turned = base.replacen(
+        r#"<c:tickLblPos val="nextTo"/><c:crossAx val="2"/>"#,
+        r#"<c:tickLblPos val="nextTo"/><c:txPr><a:bodyPr rot="-5400000"/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900"/></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:crossAx val="2"/>"#,
+        1,
+    );
+    let chart = chart_from_xml(&turned);
+    assert_eq!(chart.category_axis_label_rotation_deg, Some(-90.0));
+    let source = framed_source(&chart, 320.0, 220.0);
+    assert_eq!(
+        source.matches("rotate(-90deg, reflow: true)").count(),
+        4,
+        "every category turned a quarter: {source}"
+    );
+    assert!(!source.contains("rotate(-45deg"), "{source}");
+}

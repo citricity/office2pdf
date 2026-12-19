@@ -3970,7 +3970,8 @@ fn chart_category_label_layout(chart: &Chart, frame: Option<(f64, f64)>) -> Cate
     if matches!(chart.chart_type, ChartType::Bar) || chart.category_axis_deleted {
         return ONE_LINE;
     }
-    if chart.categories.is_empty() {
+    // Labels the axis turns a quarter are neither wrapped nor slanted.
+    if chart.categories.is_empty() || category_labels_vertical(chart) {
         return ONE_LINE;
     }
     // A face that cannot be measured — wasm has no font search — must not guess
@@ -4185,7 +4186,9 @@ fn axis_label_gutters(chart: &Chart, frame: Option<(f64, f64)>) -> (f64, f64) {
             chart_tick_band_pt(chart) + title_bottom,
         )
     } else {
-        let category_band: f64 = if chart_category_labels_rotated(chart, frame) {
+        let category_band: f64 = if let Some(band) = vertical_category_label_band_pt(chart) {
+            band
+        } else if chart_category_labels_rotated(chart, frame) {
             chart_category_rotated_gutter_pt(chart)
         } else if chart.host == crate::ir::ChartHost::Spreadsheet
             && (chart.text_style.size_pt.is_some()
@@ -7027,6 +7030,16 @@ fn generate_chart_axis(
                     escape_category_axis_label(category)
                 );
             }
+        } else if category_labels_vertical(chart) {
+            // Turned a quarter as on a line plot (#2643), each label's end
+            // next to the plot under its band's centre (issue #2681).
+            write_vertical_category_label(
+                out,
+                chart,
+                category,
+                plot_x + group_start + row / 2.0,
+                plot_y + plot_h,
+            );
         } else if category_labels_rotated {
             // Every label hangs from the axis by its trailing end, pinned at
             // its band's centre (less the PowerPoint-only inset of #1022),
