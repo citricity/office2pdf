@@ -784,6 +784,9 @@ fn generate_pages(doc: &Document, options: &ConvertOptions) -> Result<TypstOutpu
     {
         write_document_ligature_state(&mut out, ligatures);
     }
+    if doc.pages.iter().any(|page| matches!(page, Page::Sheet(_))) {
+        write_spreadsheet_cjk_latin_spacing(&mut out);
+    }
     if doc.pages.iter().any(|page| matches!(page, Page::Fixed(_))) {
         write_powerpoint_ligature_state(&mut out);
         write_powerpoint_advance_grid_helpers(&mut out);
@@ -7546,6 +7549,13 @@ fn write_page_format_state(out: &mut String) {
          link(target, it.indented(it.prefix(), \
          it.body() + box(width: 1fr, repeat[.]) + shown)) }}"
     );
+}
+
+/// Print a spreadsheet's mixed CJK and Latin text without the gap Typst puts
+/// between the two scripts by default. Excel sets the characters of a cell
+/// side by side: `h"时"mm"分"ss"秒"` prints `12时30分00秒` as one word.
+fn write_spreadsheet_cjk_latin_spacing(out: &mut String) {
+    out.push_str("#set text(cjk-latin-spacing: none)\n");
 }
 
 /// State the language the document's text is written in.

@@ -9257,3 +9257,15 @@ fn a_windows_layout_sheet_header_hangs_from_its_header_margin() {
     let source = generate(&page);
     assert!(source.contains(hang), "hung from the margin: {source}");
 }
+
+#[test]
+fn a_sheet_sets_cjk_and_latin_text_without_a_gap() {
+    // Excel prints `12时30分00秒` as one word; Typst would space the scripts.
+    let doc = make_doc(vec![sheet_page_with_header("Sheet1", None)]);
+    let output = generate_typst(&doc).unwrap();
+    assert!(
+        output.source.contains("#set text(cjk-latin-spacing: none)"),
+        "{}",
+        output.source
+    );
+}
