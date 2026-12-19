@@ -238,7 +238,14 @@ pub(super) fn call(
 fn text_function(value: &Value, format: &str, date1904: bool) -> Value {
     let number: f64 = match value {
         Value::Error(error) => return Value::Error(*error),
-        Value::Bool(flag) => return Value::Text(if *flag { "TRUE" } else { "FALSE" }.into()),
+        // A boolean is text to a format's text section: `-@-` prints `-TRUE-`.
+        Value::Bool(flag) => {
+            let text: &str = if *flag { "TRUE" } else { "FALSE" };
+            return Value::Text(match text_section(format) {
+                Some(section) => apply_text_section(&section, text),
+                None => text.to_string(),
+            });
+        }
         Value::Blank => 0.0,
         Value::Number(number) => *number,
         Value::Text(text) => match parse_number_text(text) {
@@ -254,7 +261,12 @@ fn text_function(value: &Value, format: &str, date1904: bool) -> Value {
     if format.is_empty() {
         return Value::Text(String::new());
     }
-    if !is_valid_format(format) {
+    if !is_valid_format(format)
+        || matches!(
+            super::super::format_codes::time_text(number, format, date1904),
+            Some(None)
+        )
+    {
         return Value::Error(XlError::Value);
     }
     let text: String = super::super::xlsx_cells::format_number_with_code(number, format, date1904);

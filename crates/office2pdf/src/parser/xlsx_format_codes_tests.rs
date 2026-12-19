@@ -70,3 +70,19 @@ fn a_proper_fraction_keeps_the_space_after_a_blank_integer() {
     assert!(!keeps_blank_integer_space(3.25, "# ?/?"));
     assert!(!keeps_blank_integer_space(0.25, "?/?"));
 }
+
+#[test]
+fn a_negative_time_prints_signed_in_the_1904_date_system() {
+    let time: f64 = 2.0 / 24.0 + 3.0 / 1440.0 + 4.0 / 86_400.0;
+    assert_eq!(
+        time_text(-time, "[h]:mm:ss.000", true),
+        Some(Some("-2:03:04.000".to_string()))
+    );
+    assert_eq!(
+        time_text(-time, "mm:ss", true),
+        Some(Some("-03:04".to_string()))
+    );
+    assert_eq!(time_text(-time, "[h]:mm:ss.000", false), Some(None));
+    // `mm` after the elapsed minutes is the month: left to the formatter.
+    assert_eq!(time_text(time, r#"[m]" [min, "mm"]""#, false), None);
+}

@@ -661,6 +661,51 @@ fn test_text_matches_excel_for_weekday_decimal_percent_and_exponent_codes() {
     ]);
 }
 
+/// Windows Excel's `TEXT` results for time formats, one-section
+/// conditions and booleans in a text section (issue #2687).
+#[test]
+fn test_text_matches_excel_for_times_conditions_and_booleans() {
+    let time: &str = "(2/24+3/(24*60)+4/(24*60*60))";
+    let cases: Vec<(String, &str)> = vec![
+        (format!(r#"TEXT({time},"[h]:m:s.000")"#), "2:3:4.000"),
+        (format!(r#"TEXT(1.5+{time},"[h]:m:s.000")"#), "38:3:4.000"),
+        (format!(r#"TEXT({time},"[m]:s.000")"#), "123:4.000"),
+        (
+            format!(r#"TEXT({time},"[h]"" [hrs, ""mm""] elapsed""")"#),
+            "2 [hrs, 03] elapsed",
+        ),
+        (format!(r#"TEXT({time},"[h]:mm:ss.000")"#), "2:03:04.000"),
+        (format!(r#"TEXT(1.5+{time},"mm:ss.00")"#), "03:04.00"),
+        (format!(r#"TEXT(-{time},"[h]:mm:ss.000")"#), "#VALUE!"),
+        (format!(r#"TEXT(-{time},"[s]")"#), "-7384"),
+        (format!(r#"TEXT({time},"h:m"" @ text ""[ss]")"#), "#VALUE!"),
+        (
+            format!(r#"TEXT({time},"[s]"" [sec, ""ss""] elapsed""")"#),
+            "7384 [sec, 7384] elapsed",
+        ),
+        (
+            format!(r#"TEXT(-(1.5+{time}),"[h]"" [hrs, ""hh""] elapsed""")"#),
+            "-38 [hrs, 38] elapsed",
+        ),
+        (
+            format!(r#"TEXT(-{time},"[h]"" [hrs, ""mm""] elapsed""")"#),
+            "#VALUE!",
+        ),
+        (r#"TEXT(150,"[<99]#"" abc""")"#.to_string(), "150"),
+        (r#"TEXT(5,"[<99]#"" abc""")"#.to_string(), "5 abc"),
+        (r#"TEXT(-7,"[>99]0.0"" big""")"#.to_string(), "-7"),
+        (r#"TEXT(99,"[<>99]#"" abc""")"#.to_string(), "99"),
+        (r#"TEXT(TRUE,";;;-@-")"#.to_string(), "-TRUE-"),
+        (r#"TEXT(FALSE,";;;""ab""")"#.to_string(), "ab"),
+        (r#"TEXT(TRUE,"0")"#.to_string(), "TRUE"),
+    ];
+    let cases: Vec<(&str, &str)> = cases
+        .iter()
+        .map(|(formula, expected)| (formula.as_str(), *expected))
+        .collect();
+    assert_evaluates(&cases);
+}
+
 #[test]
 fn test_text_formats_a_value_as_excel_does() {
     assert_evaluates(&[

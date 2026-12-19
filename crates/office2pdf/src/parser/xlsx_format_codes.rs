@@ -249,6 +249,209 @@ pub(super) fn keeps_blank_integer_space(value: f64, format: &str) -> bool {
         && format.contains('/')
 }
 
+/// Whether `format` is one section with a condition (`[<99]#" abc"`) that
+/// `value` fails: Excel then prints the number in General, so 150 is `150`.
+pub(super) fn fails_its_only_condition(value: f64, format: &str) -> bool {
+    if code_positions(format).iter().any(|(_, ch)| *ch == ';') {
+        return false;
+    }
+    let mut rest: &str = format;
+    while let Some(after) = rest.strip_prefix('[') {
+        let Some(close) = after.find(']') else {
+            return false;
+        };
+        let control: &str = after[..close].trim();
+        rest = &after[close + 1..];
+        let (operator, number) = ["<=", ">=", "<>", "<", ">", "="]
+            .iter()
+            .find_map(|operator| control.strip_prefix(operator).map(|tail| (*operator, tail)))
+            .unwrap_or(("", ""));
+        if operator.is_empty() {
+            continue;
+        }
+        let Ok(limit) = number.trim().parse::<f64>() else {
+            return false;
+        };
+        let met: bool = match operator {
+            "<=" => value <= limit,
+            ">=" => value >= limit,
+            "<>" => value != limit,
+            "<" => value < limit,
+            ">" => value > limit,
+            _ => value == limit,
+        };
+        return !met;
+    }
+    false
+}
+
+/// One piece of a time-only format section.
+enum TimePart {
+    Literal(String),
+    /// `h`, `m` or `s`, its width, and whether it is elapsed (`[h]`).
+    Code(char, usize, bool),
+    /// Decimal places of the seconds.
+    Fraction(usize),
+}
+
+/// A one-section format of time codes only (`[h]:m:s.000`, `mm:ss.0`,
+/// `[h]" hrs "mm`), as pieces; `None` for anything else.
+fn time_parts(format: &str) -> Option<Vec<TimePart>> {
+    let chars: Vec<char> = format.chars().collect();
+    let mut parts: Vec<TimePart> = Vec::new();
+    let mut index: usize = 0;
+    while index < chars.len() {
+        let ch: char = chars[index];
+        match ch {
+            '"' => {
+                let close: usize = chars[index + 1..].iter().position(|ch| *ch == '"')?;
+                parts.push(TimePart::Literal(
+                    chars[index + 1..index + 1 + close].iter().collect(),
+                ));
+                index += close + 2;
+            }
+            '\\' => {
+                parts.push(TimePart::Literal(chars.get(index + 1)?.to_string()));
+                index += 2;
+            }
+            '[' => {
+                let close: usize = chars[index + 1..].iter().position(|ch| *ch == ']')?;
+                let control: String = chars[index + 1..index + 1 + close]
+                    .iter()
+                    .collect::<String>()
+                    .to_ascii_lowercase();
+                let code: char = control.chars().next()?;
+                if !matches!(code, 'h' | 'm' | 's') || control.chars().any(|ch| ch != code) {
+                    return None;
+                }
+                parts.push(TimePart::Code(code, control.len(), true));
+                index += close + 2;
+            }
+            '.' if matches!(parts.last(), Some(TimePart::Code('s', _, _))) => {
+                let zeros: usize = chars[index + 1..]
+                    .iter()
+                    .take_while(|ch| **ch == '0')
+                    .count();
+                if zeros == 0 {
+                    return None;
+                }
+                parts.push(TimePart::Fraction(zeros));
+                index += zeros + 1;
+            }
+            _ if matches!(ch.to_ascii_lowercase(), 'h' | 'm' | 's') => {
+                let code: char = ch.to_ascii_lowercase();
+                let run: usize = chars[index..]
+                    .iter()
+                    .take_while(|next| next.to_ascii_lowercase() == code)
+                    .count();
+                parts.push(TimePart::Code(code, run, false));
+                index += run;
+            }
+            ':' | ' ' | '-' | '/' | ',' | '(' | ')' => {
+                parts.push(TimePart::Literal(ch.to_string()));
+                index += 1;
+            }
+            _ => return None,
+        }
+    }
+    let codes: Vec<(char, bool)> = parts
+        .iter()
+        .filter_map(|part| match part {
+            TimePart::Code(code, _, elapsed) => Some((*code, *elapsed)),
+            _ => None,
+        })
+        .collect();
+    // A plain `m` is the minute only after an hour code or before a second
+    // code, whatever literals stand between; otherwise it is the month.
+    let minutes: bool = codes.iter().enumerate().all(|(index, (code, elapsed))| {
+        *code != 'm'
+            || *elapsed
+            || (index > 0 && codes[index - 1].0 == 'h')
+            || codes.get(index + 1).is_some_and(|next| next.0 == 's')
+    });
+    (!codes.is_empty() && minutes).then_some(parts)
+}
+
+/// `value` formatted with a time-only format section, which the dependency
+/// misreads (`s` before decimals, `mm` after quoted text), probed with
+/// `TEXT` in Windows Excel (issue #2687). A code of the elapsed unit after
+/// the elapsed one repeats its total (`[s]" "ss` prints 7384 twice).
+///
+/// `Some(None)` where Excel's `TEXT` is `#VALUE!`: an elapsed code after
+/// a minute code, or a negative time in the 1900 date system, unless every
+/// code is the elapsed hours or seconds with no decimals (`[s]`, `[h]" "hh`).
+/// In the 1904 system a negative time prints with a minus sign. `None` for
+/// other formats.
+pub(super) fn time_text(value: f64, format: &str, date1904: bool) -> Option<Option<String>> {
+    let parts: Vec<TimePart> = time_parts(format)?;
+    if !value.is_finite() {
+        return None;
+    }
+    let codes: Vec<(char, usize, bool)> = parts
+        .iter()
+        .filter_map(|part| match part {
+            TimePart::Code(code, width, elapsed) => Some((*code, *width, *elapsed)),
+            _ => None,
+        })
+        .collect();
+    // An elapsed code after a minute code is `#VALUE!` (`h:m" "[ss]`); after
+    // other codes it counts its own total (`h" "[s]`).
+    let after_minutes: bool = codes.iter().enumerate().any(|(index, code)| {
+        code.2
+            && codes[..index]
+                .iter()
+                .any(|before| before.0 == 'm' && !before.2)
+    });
+    if after_minutes {
+        return Some(None);
+    }
+    let places: usize = parts
+        .iter()
+        .find_map(|part| match part {
+            TimePart::Fraction(places) => Some(*places),
+            _ => None,
+        })
+        .unwrap_or(0);
+    let elapsed_unit: Option<char> = codes.iter().find(|code| code.2).map(|code| code.0);
+    let signed_in_1900: bool = places == 0
+        && matches!(elapsed_unit, Some('h' | 's'))
+        && codes.iter().all(|code| Some(code.0) == elapsed_unit);
+    if value < 0.0 && !date1904 && !signed_in_1900 {
+        return Some(None);
+    }
+    let scale: f64 = 10f64.powi(places as i32);
+    let ticks: f64 = (value.abs() * 86_400.0 * scale).round();
+    let fraction: u64 = (ticks % scale) as u64;
+    let seconds: u64 = (ticks / scale).floor() as u64;
+    let mut text: String = String::new();
+    if value < 0.0 && ticks > 0.0 {
+        text.push('-');
+    }
+    for part in &parts {
+        match part {
+            TimePart::Literal(literal) => text.push_str(literal),
+            TimePart::Fraction(places) => {
+                text.push('.');
+                text.push_str(&format!("{fraction:0places$}"));
+            }
+            TimePart::Code(code, width, elapsed) => {
+                let elapsed: bool = *elapsed || elapsed_unit == Some(*code);
+                let amount: u64 = match (code, elapsed) {
+                    ('h', true) => seconds / 3600,
+                    ('h', false) => seconds / 3600 % 24,
+                    ('m', true) => seconds / 60,
+                    ('m', false) => seconds / 60 % 60,
+                    ('s', true) => seconds,
+                    _ => seconds % 60,
+                };
+                let width: usize = (*width).clamp(1, 2).max(if elapsed { *width } else { 1 });
+                text.push_str(&format!("{amount:0width$}"));
+            }
+        }
+    }
+    Some(Some(text))
+}
+
 #[cfg(test)]
 #[path = "xlsx_format_codes_tests.rs"]
 mod tests;

@@ -65,8 +65,14 @@ pub(super) fn formatted_cell_value(
     if let (Some(value), Some(code)) = (cell.get_value_number(), format_code)
         && let Some(text) = super::format_codes::irregular_decimal_text(value, code)
             .or_else(|| super::format_codes::grouped_percent_text(value, code))
+            .or_else(|| super::format_codes::time_text(value, code, display.date1904).flatten())
     {
         return text;
+    }
+    if let (Some(value), Some(code)) = (cell.get_value_number(), format_code)
+        && super::format_codes::fails_its_only_condition(value, code)
+    {
+        return format_number_with_code(value, "General", display.date1904);
     }
     if cell.get_value_number().is_some_and(|value| value == 0.0)
         && let Some(literal) = format_code.and_then(literal_zero_section_text)
@@ -118,6 +124,12 @@ pub(super) fn formatted_cell_value(
 pub(super) fn format_number_with_code(value: f64, format_code: &str, date1904: bool) -> String {
     let format_code: Cow<'_, str> = super::format_codes::with_known_date_codes(format_code);
     let format_code: &str = &format_code;
+    if super::format_codes::fails_its_only_condition(value, format_code) {
+        return format_number_with_code(value, "General", date1904);
+    }
+    if let Some(Some(text)) = super::format_codes::time_text(value, format_code, date1904) {
+        return text;
+    }
     if let Some(text) = super::format_codes::irregular_decimal_text(value, format_code)
         .or_else(|| super::format_codes::grouped_percent_text(value, format_code))
     {
