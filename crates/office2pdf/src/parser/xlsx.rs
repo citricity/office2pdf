@@ -23,6 +23,8 @@ mod fit_to_page;
 mod indent;
 #[path = "xlsx_margin_state.rs"]
 mod margin_state;
+#[path = "xlsx_package_crc.rs"]
+mod package_crc;
 #[path = "xlsx_paper_state.rs"]
 mod paper_state;
 #[path = "xlsx_pivot_titles.rs"]
@@ -1732,6 +1734,9 @@ impl XlsxParser {
         options: &ConvertOptions,
         chunk_size: usize,
     ) -> Result<(Vec<Document>, Vec<ConvertWarning>), ConvertError> {
+        // Excel prints parts whose stored checksum is wrong (issue #2670).
+        let repaired: Option<Vec<u8>> = package_crc::with_valid_checksums(data);
+        let data: &[u8] = repaired.as_deref().unwrap_or(data);
         shared_strings::validate_shared_string_lengths(data)?;
         let cursor = Cursor::new(data);
         let mut book = umya_spreadsheet::reader::xlsx::read_reader(cursor, true).map_err(|e| {
@@ -2328,6 +2333,9 @@ impl Parser for XlsxParser {
         data: &[u8],
         options: &ConvertOptions,
     ) -> Result<(Document, Vec<ConvertWarning>), ConvertError> {
+        // Excel prints parts whose stored checksum is wrong (issue #2670).
+        let repaired: Option<Vec<u8>> = package_crc::with_valid_checksums(data);
+        let data: &[u8] = repaired.as_deref().unwrap_or(data);
         shared_strings::validate_shared_string_lengths(data)?;
         let cursor = Cursor::new(data);
         let mut book = umya_spreadsheet::reader::xlsx::read_reader(cursor, true).map_err(|e| {
