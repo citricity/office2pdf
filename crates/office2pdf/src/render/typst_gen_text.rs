@@ -7897,6 +7897,9 @@ pub(super) struct SheetCellBox {
     /// Whether the cell's text is turned (`textRotation`), so it prints on
     /// one turned line and its width is not the line's measure.
     pub(super) turned: bool,
+    /// The measure a wrapped cell turned straight up or down wraps at: its
+    /// row's height less the cell's top and bottom insets.
+    pub(super) turned_line_measure_pt: Option<f64>,
 }
 
 /// How far a centred sheet line has to move from Typst's exact centring to

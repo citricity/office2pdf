@@ -736,6 +736,16 @@ pub(super) fn printed_normal_row_height_pt(
     )
 }
 
+/// The printed height of Excel's tallest row (409.5 worksheet points), which
+/// no autofit grows a row past.
+pub(super) fn printed_max_row_height_pt(
+    sheet: &umya_spreadsheet::Worksheet,
+    normal_font: &NormalFont,
+) -> f64 {
+    normal_font_metrics(Some(normal_font))
+        .printed_row_pt(MAX_ROW_HEIGHT_PT, sheet_print_scale(sheet))
+}
+
 fn row_height_pt(
     sheet: &umya_spreadsheet::Worksheet,
     row_idx: u32,

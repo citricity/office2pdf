@@ -1799,3 +1799,83 @@ fn windows_fit_to_height_counts_wrapped_row_floors() {
         "fitted at {scale}, Windows Excel 0.69"
     );
 }
+
+/// A wrapped cell turned straight up (`textRotation="90"`) wraps along its
+/// row, as Windows Excel prints it: an auto row grows to the turned line up
+/// to Excel's tallest row (409.5pt, printed 396pt) and the rest wraps onto
+/// further turned lines, and a custom row wraps it at its own height. The
+/// row had been sized as if the cell wrapped across its column (one line
+/// tall, its turned text placed over the rows below), and the text had
+/// wrapped at the column's width, then turned.
+#[test]
+fn a_wrapped_turned_cell_wraps_along_its_row() {
+    let turned_xf: &str = r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1" textRotation="90"/></xf>"#;
+    let long: &str = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon";
+    let rows: String = format!(
+        r#"<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>{long}</t></is></c></row><row r="2" ht="60" customHeight="1"><c r="A2" s="1" t="inlineStr"><is><t>{long}</t></is></c></row>"#
+    );
+    let data = workbook_with_fonts(
+        "Calibri",
+        11.0,
+        "",
+        r#"<sheetFormatPr defaultRowHeight="14.4"/><cols><col min="1" max="1" width="30" customWidth="1"/></cols>"#,
+        &rows,
+        None,
+        "",
+        turned_xf,
+        1,
+    );
+    let options = ConvertOptions {
+        layout: Layout::Windows,
+        ..Default::default()
+    };
+    let (doc, _warnings): (Document, _) = super::super::XlsxParser
+        .parse(&data, &options)
+        .expect("synthetic workbook parses");
+    let Page::Sheet(sheet) = &doc.pages[0] else {
+        panic!("expected a sheet page");
+    };
+    let auto_row: f64 = sheet.table.rows[0]
+        .height
+        .expect("the turned row prints at a set height");
+    assert!(
+        (auto_row - 396.0).abs() < 1.0,
+        "the auto row grows to Excel's tallest, 396pt printed, not {auto_row}pt"
+    );
+    let source: String = crate::render::typst_gen::generate_typst(&doc)
+        .expect("the sheet renders")
+        .source;
+    let measures: Vec<f64> = source
+        .match_indices("#rotate(-90deg, reflow: true)[#box(width: ")
+        .map(|(index, pattern)| {
+            let rest: &str = &source[index + pattern.len()..];
+            rest[..rest.find("pt").expect("a measure in points")]
+                .parse::<f64>()
+                .expect("a number")
+        })
+        .collect();
+    assert_eq!(measures.len(), 2, "both turned cells wrap along their rows");
+    let turned_at: usize = source
+        .find("#rotate(-90deg, reflow: true)[#box(width: ")
+        .expect("a turned cell");
+    let turned: &str = &source[turned_at..];
+    let cell_end: usize = turned.find("]]]").expect("the turned cell closes");
+    assert!(
+        turned[..cell_end].contains("#set align(right)"),
+        "a top-aligned line turned up ends at the row's top"
+    );
+    assert!(
+        turned[..cell_end].contains(", clip: true)[#align(bottom)["),
+        "the turned lines are cut at the cell's edges, set across it as text turned up is"
+    );
+    assert!(
+        measures[0] > 380.0 && measures[0] < auto_row,
+        "the auto row's line is its height less the insets: {}",
+        measures[0]
+    );
+    assert!(
+        measures[1] > 50.0 && measures[1] < 58.1,
+        "the 60pt row's line is its printed height less the insets: {}",
+        measures[1]
+    );
+}

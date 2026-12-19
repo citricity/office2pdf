@@ -474,6 +474,22 @@ fn generate_table_rows(
                     inset_right_pt: inset.right,
                     wraps_text: cell.wraps_text,
                     turned: cell.text_rotation_deg.is_some(),
+                    turned_line_measure_pt: cell
+                        .text_rotation_deg
+                        // A merge down rows has no one row's height to
+                        // wrap along, so it keeps its one turned line.
+                        .filter(|degrees| {
+                            cell.wraps_text
+                                && cell.row_span <= 1
+                                && (degrees.abs() - 90.0).abs() < 0.01
+                        })
+                        .and(
+                            row.height
+                                .filter(|_| fixed_row_heights)
+                                .or(row.minimum_height),
+                        )
+                        .map(|height| height - inset.top - inset.bottom)
+                        .filter(|measure| *measure > 0.0),
                 });
             }
             if marker_cell == Some(cell_index) {
@@ -1592,7 +1608,8 @@ fn generate_table_cell(
             default_cell_padding,
             ctx,
         )
-        .filter(|_| strut_height_pt.is_none())
+        // Turned text is placed along its row, not wrapped down the column.
+        .filter(|_| strut_height_pt.is_none() && cell.text_rotation_deg.is_none())
         {
             Some(clip) => {
                 let mut clipped = String::new();
@@ -1617,14 +1634,61 @@ fn generate_table_cell(
                         Some(CellVerticalAlign::Center) => "horizon",
                         _ => "bottom",
                     };
-                    let horizontal: &str = if degrees >= 90.0 { "right" } else { "left" };
+                    let measure_pt: Option<f64> = ctx
+                        .sheet_cell_box
+                        .as_ref()
+                        .and_then(|cell_box| cell_box.turned_line_measure_pt);
+                    let horizontal: &str = match measure_pt.and(first_paragraph_alignment(cell)) {
+                        Some(Alignment::Left) => "left",
+                        Some(Alignment::Center) => "center",
+                        Some(Alignment::Right) => "right",
+                        _ if degrees >= 90.0 => "right",
+                        _ => "left",
+                    };
+                    // A wrapped cell turned straight up or down wraps along
+                    // its row, as Windows Excel prints it, its lines set
+                    // along the row by the cell's vertical alignment. Excel
+                    // shows only the lines that fit across the cell and cuts
+                    // the rest at its edge (they had run over the next
+                    // column), so the turned box is the cell's own size and
+                    // its lines sit across it as the cell's horizontal
+                    // alignment puts them: before turning, the box's top is
+                    // the cell's left for text turned up and its right for
+                    // text turned down.
+                    let measure: String = match (measure_pt, ctx.available_measure_pt) {
+                        (Some(along), Some(across)) => {
+                            let across_align: &str = match first_paragraph_alignment(cell) {
+                                Some(Alignment::Center) => "horizon",
+                                Some(Alignment::Left) if degrees > 0.0 => "top",
+                                Some(Alignment::Right) if degrees < 0.0 => "top",
+                                _ => "bottom",
+                            };
+                            format!(
+                                "(width: {}pt, height: {}pt, clip: true)[#align({across_align})",
+                                format_f64(along),
+                                format_f64(across)
+                            )
+                        }
+                        (Some(along), None) => format!("(width: {}pt)", format_f64(along)),
+                        _ => String::new(),
+                    };
+                    let clipped: bool = measure.contains("clip: true");
                     let _ = write!(
                         body,
-                        "#place({vertical} + {horizontal})[#rotate({}deg, reflow: true)[#box[",
+                        "#place({vertical} + {horizontal})[#rotate({}deg, reflow: true)[#box{measure}[",
                         format_f64(-degrees)
                     );
-                    generate_sheet_cell_content(&mut body, &cell.content, ctx, 0.0)?;
+                    match measure_pt {
+                        Some(_) => {
+                            let along_row: Vec<Block> = turned_lines_along_row(cell, degrees);
+                            generate_sheet_cell_content(&mut body, &along_row, ctx, 0.0)?;
+                        }
+                        None => generate_sheet_cell_content(&mut body, &cell.content, ctx, 0.0)?,
+                    }
                     body.push_str("]]]");
+                    if clipped {
+                        body.push(']');
+                    }
                 }
                 None => {
                     generate_sheet_cell_content(&mut body, &cell.content, ctx, seat_shortfall_pt)?
@@ -1648,6 +1712,44 @@ fn generate_table_cell(
     ctx.cell_sheet_seat = enclosing_cell_sheet_seat;
     out.push_str("],\n");
     Ok(())
+}
+
+/// The horizontal alignment a cell's first paragraph states.
+fn first_paragraph_alignment(cell: &TableCell) -> Option<Alignment> {
+    cell.content.iter().find_map(|block| match block {
+        Block::Paragraph(paragraph) => paragraph.style.alignment,
+        _ => None,
+    })
+}
+
+/// A wrapped cell turned straight up or down with each paragraph aligned
+/// along the row: Windows Excel ends each line of a top-aligned cell turned
+/// up at the top of the row and starts it at the bottom of a bottom-aligned
+/// one (the other way round turned down), so in the turned paragraph's own
+/// frame a top-aligned line turned up is right-aligned. The cell's own
+/// horizontal alignment places the turned lines across its column instead.
+fn turned_lines_along_row(cell: &TableCell, degrees: f64) -> Vec<Block> {
+    let toward_top: Option<bool> = match cell.vertical_align {
+        Some(CellVerticalAlign::Top) => Some(true),
+        Some(CellVerticalAlign::Center) => None,
+        _ => Some(false),
+    };
+    let alignment: Alignment = match toward_top {
+        None => Alignment::Center,
+        Some(toward_top) if toward_top == (degrees > 0.0) => Alignment::Right,
+        Some(_) => Alignment::Left,
+    };
+    cell.content
+        .iter()
+        .map(|block| match block {
+            Block::Paragraph(paragraph) => {
+                let mut paragraph = paragraph.clone();
+                paragraph.style.alignment = Some(alignment);
+                Block::Paragraph(paragraph)
+            }
+            other => other.clone(),
+        })
+        .collect()
 }
 
 /// One page-column's part of a wrapped merge that crosses a page-column

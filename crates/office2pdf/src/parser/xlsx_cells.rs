@@ -5258,11 +5258,24 @@ pub(super) fn build_rows_for_range(
                 && !cell_sits_in_a_merged_range(sheet, col_idx, row_idx)
             {
                 let line_pt: f64 = ctx.grid_row_height_pt(sheet, row_idx, true);
-                row_turned_text_pt = row_turned_text_pt.max(rotation.printed_height_pt(
+                let mut turned_pt: f64 = rotation.printed_height_pt(
                     estimate_text_width_pt(&runs),
                     runs.iter().map(|run| run.text.chars().count()).sum(),
                     line_pt,
-                ));
+                );
+                // Windows Excel grows the row to its tallest, 409.5pt, and
+                // wraps the rest of a wrapped turned line along it.
+                if let Some(normal_font) = ctx
+                    .normal_font
+                    .as_ref()
+                    .filter(|font| font.uses_windows_layout())
+                {
+                    turned_pt = turned_pt.min(super::windows_metrics::printed_max_row_height_pt(
+                        sheet,
+                        normal_font,
+                    ));
+                }
+                row_turned_text_pt = row_turned_text_pt.max(turned_pt);
             }
             if rotation == CellRotation::Stacked {
                 stack_run_text(&mut runs);
@@ -5337,7 +5350,10 @@ pub(super) fn build_rows_for_range(
             // Excel's row autofit passes over merged cells: a merge's wrapped
             // text keeps whatever rows it covers and is cut at their edge.
             let is_merged: bool = col_span > 1 || row_span > 1;
+            // Turned text wraps along the row, not across the column, so it
+            // is no reason to autofit the row to wrapped lines.
             row_wraps_past_one_line |= !is_merged
+                && !rotated
                 && cell_wraps_past_one_line(
                     ctx,
                     col_idx,
