@@ -759,3 +759,48 @@ fn a_quarter_turned_shape_fills_its_anchor_with_its_sides_swapped() {
         );
     }
 }
+
+// ----- Text boxes on a scaled sheet (round 4) -----
+
+/// Excel prints a sheet's drawings at the sheet's print scale, text boxes
+/// and shapes as well as pictures and charts: on a sheet printed at 50% a
+/// text box comes down to half its size, half its distance from the sheet's
+/// corner, and its text to half its size (Windows Excel). The text box
+/// printed at full size where the full-size sheet would put it.
+#[test]
+fn a_text_box_shrinks_with_its_scaled_sheet() {
+    let anchors: String = format!(
+        "<xdr:twoCellAnchor>{}{}{}<xdr:clientData/></xdr:twoCellAnchor>",
+        from_cell(2, 4),
+        to_cell(5, 10),
+        text_box("Note").replace("<a:r>", r#"<a:r><a:rPr sz="1200"/>"#),
+    );
+    let placed = |scale: u32| {
+        let data = with_drawing(
+            &workbook(|sheet| {
+                sheet.get_cell_mut("A1").set_value("Data");
+                sheet.get_page_setup_mut().set_scale(scale);
+            }),
+            &anchors,
+        );
+        let doc = parse(&data);
+        sheet_pages(&doc)[0].text_boxes[0].clone()
+    };
+    let full = placed(100);
+    let half = placed(50);
+    assert!(
+        close(half.x_offset_pt, full.x_offset_pt / 2.0),
+        "{}",
+        half.x_offset_pt
+    );
+    assert!(
+        close(half.y_offset_pt, full.y_offset_pt / 2.0),
+        "{}",
+        half.y_offset_pt
+    );
+    assert!(close(half.width, full.width / 2.0), "{}", half.width);
+    assert!(close(half.height, full.height / 2.0), "{}", half.height);
+    let size = |text_box: &crate::ir::SheetTextBox| text_box.paragraphs[0].runs[0].style.font_size;
+    assert_eq!(size(&full), Some(12.0));
+    assert_eq!(size(&half), Some(6.0));
+}

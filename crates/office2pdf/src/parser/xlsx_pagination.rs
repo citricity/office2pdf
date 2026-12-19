@@ -416,13 +416,19 @@ fn drawings_reach_past(page: &SheetPage, edge_pt: f64) -> bool {
 /// Shrink a worksheet shape whole: its anchor offset and extent, the line
 /// geometry inside that extent, and its stroke width.
 fn scale_sheet_shape(sheet_shape: &mut crate::ir::SheetShape, scale: f64) {
-    use crate::ir::ShapeKind;
-
     sheet_shape.x_offset_pt *= scale;
     sheet_shape.y_offset_pt *= scale;
     sheet_shape.width *= scale;
     sheet_shape.height *= scale;
-    match &mut sheet_shape.shape.kind {
+    scale_shape_geometry(&mut sheet_shape.shape, scale);
+}
+
+/// Scale a drawing shape's own coordinates and stroke, for a shape whose
+/// extent is scaled by its caller.
+fn scale_shape_geometry(shape: &mut crate::ir::Shape, scale: f64) {
+    use crate::ir::ShapeKind;
+
+    match &mut shape.kind {
         ShapeKind::Line { x1, y1, x2, y2, .. } => {
             *x1 *= scale;
             *y1 *= scale;
@@ -442,8 +448,34 @@ fn scale_sheet_shape(sheet_shape: &mut crate::ir::SheetShape, scale: f64) {
         | ShapeKind::Polygon { .. }
         | ShapeKind::Path { .. } => {}
     }
-    if let Some(stroke) = sheet_shape.shape.stroke.as_mut() {
+    if let Some(stroke) = shape.stroke.as_mut() {
         stroke.width *= scale;
+    }
+}
+
+/// The size Excel prints a text-box run that states none at: the drawing
+/// default of 11pt.
+const TEXT_BOX_DEFAULT_FONT_SIZE_PT: f64 = 11.0;
+
+/// Shrink a text box or shape with its scaled sheet: its place, its box,
+/// its outline and its text, as Excel prints every drawing at the sheet's
+/// print scale.
+fn scale_sheet_text_box(text_box: &mut crate::ir::SheetTextBox, scale: f64) {
+    text_box.x_offset_pt *= scale;
+    text_box.y_offset_pt *= scale;
+    text_box.width *= scale;
+    text_box.height *= scale;
+    if let Some(border) = text_box.border.as_mut() {
+        border.width *= scale;
+    }
+    if let Some(shape) = text_box.shape.as_mut() {
+        scale_shape_geometry(shape, scale);
+    }
+    for paragraph in &mut text_box.paragraphs {
+        for run in &mut paragraph.runs {
+            let size: f64 = run.style.font_size.unwrap_or(TEXT_BOX_DEFAULT_FONT_SIZE_PT);
+            run.style.font_size = Some(size * scale);
+        }
     }
 }
 
@@ -729,6 +761,12 @@ fn scale_sheet_page(
     // separators trace as 0.78pt lines on its 0.78-fitted export (#1566).
     for sheet_shape in &mut page.shapes {
         scale_sheet_shape(sheet_shape, scale);
+    }
+    // A text box or shape is anchored to the same columns and rows, and
+    // Excel prints it at the sheet's scale with its text: left at full size,
+    // a fitted sheet's labels sat where the unscaled grid would put them.
+    for text_box in &mut page.text_boxes {
+        scale_sheet_text_box(text_box, scale);
     }
     for row in &mut page.table.rows {
         if let Some(height) = row.height.as_mut() {
