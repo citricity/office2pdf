@@ -3421,3 +3421,66 @@ fn system_long_date_and_time_follow_the_date_order() {
         ["Friday, March 5, 2010", "1:05:09 PM", "05 March 2010"]
     );
 }
+
+/// The printed text of numbers in column A, each formatted with `format`.
+fn printed_with_format(format: &str, values: &[f64]) -> Vec<String> {
+    let data = build_xlsx_formatted(|sheet| {
+        sheet.get_column_dimension_by_number_mut(&1).set_width(40.0);
+        for (index, value) in values.iter().enumerate() {
+            let cell = sheet.get_cell_mut((1, index as u32 + 1));
+            cell.set_value_number(*value);
+            cell.get_style_mut()
+                .get_number_format_mut()
+                .set_format_code(format);
+        }
+    });
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let page = get_sheet_page(&doc, 0);
+    (0..values.len())
+        .map(|row| cell_text(&page.table.rows[row].cells[0]))
+        .collect()
+}
+
+#[test]
+fn chinese_numeral_general_prints_chinese_numerals() {
+    // Probed with Excel for Microsoft 365 on Windows (3.14 printed `三.一四`).
+    let printed: Vec<String> = printed_with_format(
+        "[DBNum1][$-804]General",
+        &[
+            0.0,
+            12.0,
+            105.0,
+            1234.0,
+            20304.0,
+            2.71,
+            -56.0,
+            10010.0,
+            1234567.0,
+            100000000.0,
+            10.0,
+            110.0,
+        ],
+    );
+    assert_eq!(
+        printed,
+        [
+            "○",
+            "一十二",
+            "一百○五",
+            "一千二百三十四",
+            "二万○三百○四",
+            "二.七一",
+            "-五十六",
+            "一万○一十",
+            "一百二十三万四千五百六十七",
+            "一亿",
+            "一十",
+            "一百一十"
+        ]
+    );
+}
+
+#[test]
+fn optional_digit_format_prints_nothing_for_zero() {
+    assert_eq!(printed_with_format("##", &[0.0, 7.0]), ["", "7"]);
+}

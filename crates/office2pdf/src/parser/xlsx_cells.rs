@@ -61,6 +61,17 @@ pub(super) fn formatted_cell_value(
         return literal;
     }
 
+    if let Some(value) = cell.get_value_number()
+        && let Some(text) = format_code.and_then(|code| chinese_numeral_general_text(code, value))
+    {
+        return text;
+    }
+    if let Some(value) = cell.get_value_number()
+        && format_code.is_some_and(|code| prints_nothing_for(code, value))
+    {
+        return String::new();
+    }
+
     let shifts_date = |code: &str| display.date1904 && is_date_time_format(code);
     let formatted: String = match (cell.get_value_number(), format_code) {
         (Some(value), Some(code)) if replaced.is_some() || shifts_date(code) => {
@@ -87,6 +98,110 @@ pub(super) fn formatted_cell_value(
         return corrected;
     }
     formatted
+}
+
+/// A section of optional digits only (`#`, `##`, `#,##`) prints nothing
+/// for a value that rounds to zero: Excel shows an empty cell, and
+/// `TEXT(0,"##")` is `""`.
+fn prints_nothing_for(format_code: &str, value: f64) -> bool {
+    value.abs() < 0.5
+        && selected_number_format_section(format_code, value).is_some_and(|section| {
+            !section.is_empty() && section.chars().all(|ch| ch == '#' || ch == ',')
+        })
+}
+
+/// `[DBNum1]General` (with an optional `[$-804]`-style locale): the number
+/// in Chinese numerals, as Excel prints it. Probed with Excel for Microsoft
+/// 365 on Windows: 0 prints `○`, 105 `一百○五`, 10 `一十`, 20304
+/// `二万○三百○四`, 100000000 `一亿`, 3.14 `三.一四`, -56 `-五十六`.
+fn chinese_numeral_general_text(format_code: &str, value: f64) -> Option<String> {
+    let mut rest: &str = format_code.trim();
+    let mut numerals: bool = false;
+    while let Some(open) = rest.strip_prefix('[') {
+        let (control, after) = open.split_once(']')?;
+        if control.eq_ignore_ascii_case("DBNum1") {
+            numerals = true;
+        } else if !control.starts_with("$-") {
+            return None;
+        }
+        rest = after;
+    }
+    if !numerals || !rest.eq_ignore_ascii_case("General") || !value.is_finite() {
+        return None;
+    }
+    let general: String =
+        umya_spreadsheet::helper::number_format::to_formatted_string(value.to_string(), "General");
+    if general.contains(['E', 'e']) {
+        return None;
+    }
+    let (sign, digits) = match general.strip_prefix('-') {
+        Some(digits) => ("-", digits),
+        None => ("", general.as_str()),
+    };
+    let (integer, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    if !integer.bytes().all(|byte| byte.is_ascii_digit())
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let mut text: String = sign.to_string();
+    text.push_str(&chinese_integer(integer)?);
+    if !fraction.is_empty() {
+        text.push('.');
+        text.extend(
+            fraction
+                .bytes()
+                .map(|byte| CHINESE_DIGITS[usize::from(byte - b'0')]),
+        );
+    }
+    Some(text)
+}
+
+const CHINESE_DIGITS: [char; 10] = ['○', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+
+/// An integer's digits in Chinese numerals: four-digit groups joined by
+/// 万 and 亿, 千/百/十 inside a group, one ○ for each run of zeros
+/// followed by a non-zero digit, and no trailing zeros.
+fn chinese_integer(digits: &str) -> Option<String> {
+    let digits: &str = digits.trim_start_matches('0');
+    if digits.is_empty() {
+        return Some(CHINESE_DIGITS[0].to_string());
+    }
+    // Excel's General shows at most 11 digits; past 千亿 is not modelled.
+    if digits.len() > 12 {
+        return None;
+    }
+    const UNITS: [&str; 4] = ["", "十", "百", "千"];
+    const GROUPS: [&str; 4] = ["", "万", "亿", "万"];
+    let values: Vec<usize> = digits
+        .bytes()
+        .map(|byte| usize::from(byte - b'0'))
+        .collect();
+    let count: usize = values.len();
+    let mut text = String::new();
+    let mut pending_zero: bool = false;
+    let mut group_has_digit: bool = false;
+    for (index, digit) in values.iter().enumerate() {
+        let place: usize = count - 1 - index;
+        if *digit == 0 {
+            pending_zero = true;
+        } else {
+            if pending_zero && !text.is_empty() {
+                text.push(CHINESE_DIGITS[0]);
+            }
+            pending_zero = false;
+            text.push(CHINESE_DIGITS[*digit]);
+            text.push_str(UNITS[place % 4]);
+            group_has_digit = true;
+        }
+        if place.is_multiple_of(4) && place > 0 {
+            if group_has_digit {
+                text.push_str(GROUPS[place / 4]);
+            }
+            group_has_digit = false;
+        }
+    }
+    Some(text)
 }
 
 /// Days from the 1900 date system's serial 0 to the 1904 system's.
