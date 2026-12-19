@@ -1879,3 +1879,30 @@ fn a_wrapped_turned_cell_wraps_along_its_row() {
         measures[1]
     );
 }
+
+/// Excel never wraps a number or a date: a wrapped cell holding one shows
+/// it on one line (or as `#`s), so it does not grow its auto row. On
+/// screen `1,234,567,890` is wider than an 85-pixel column's line (its
+/// commas take 4 pixels, where they print at half a digit), though it
+/// prints in the column, and its row had been floored at two lines.
+#[test]
+fn a_wrapped_number_keeps_its_auto_row_one_line_tall() {
+    let wrap_xf: &str = r#"<xf numFmtId="3" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>"#;
+    let data = workbook_with_fonts(
+        "Calibri",
+        11.0,
+        "",
+        r#"<sheetFormatPr defaultRowHeight="14.4"/><cols><col min="1" max="1" width="12.14" customWidth="1"/></cols>"#,
+        r#"<row r="1"><c r="A1" s="1"><v>1234567890</v></c></row>"#,
+        None,
+        "",
+        wrap_xf,
+        1,
+    );
+    let pages = sheet_pages(&data, Layout::Windows);
+    let row = &pages[0].table.rows[0];
+    assert_eq!(
+        row.minimum_height, None,
+        "a wrapped number takes one line, so its auto row has no wrapped floor"
+    );
+}

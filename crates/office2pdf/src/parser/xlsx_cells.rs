@@ -4331,7 +4331,7 @@ fn windows_wrapped_row_height_pt(
     );
     let mut tallest: Option<(f64, f64)> = None;
     for (lines, line_screen_pt) in
-        wrapped_cell_screen_lines(&row, row_idx, &table, ctx, normal_font)?
+        wrapped_cell_screen_lines(sheet, &row, row_idx, &table, ctx, normal_font)?
     {
         if lines < 2 {
             continue;
@@ -4367,6 +4367,7 @@ fn windows_wrapped_row_height_pt(
 /// other cell's are estimated as they print. `None` when a cell's lines cannot be
 /// counted. The row's cells stand at their grid columns.
 fn wrapped_cell_screen_lines(
+    sheet: &umya_spreadsheet::Worksheet,
     row: &TableRow,
     row_idx: u32,
     table: &crate::ir::Table,
@@ -4380,12 +4381,20 @@ fn wrapped_cell_screen_lines(
         let span: usize = (cell.col_span as usize).max(1);
         let col_idx: u32 = ctx.col_start + column as u32;
         column += span;
-        // Turned text prints on one line, which the row's turned-text
-        // height already holds.
+        // Turned text wraps along its row, which the turned-text height
+        // sizes.
         if !cell.wraps_text
             || cell.col_span != 1
             || cell.row_span != 1
             || cell.text_rotation_deg.is_some()
+        {
+            continue;
+        }
+        // Excel never wraps a number or a date: it takes one line, which
+        // sets no floor.
+        if sheet
+            .get_cell((col_idx, row_idx))
+            .is_some_and(|umya_cell| umya_cell.get_value_number().is_some())
         {
             continue;
         }
