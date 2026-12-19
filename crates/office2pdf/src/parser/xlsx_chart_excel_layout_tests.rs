@@ -135,3 +135,23 @@ fn a_short_date_axis_prints_in_the_regional_date_order() {
     let us = rendered_chart_with(&xml, &ConvertOptions::default());
     assert!(us.contains(r"[2\/1\/20]"), "mdy keeps the code as written");
 }
+
+/// A value axis crossing zero takes its unit from the data's span: Excel
+/// puts -20, 40, 60, -30 on a -40..70 axis ticked every 10, not every 20
+/// (issue #2646).
+#[test]
+fn an_axis_crossing_zero_counts_its_unit_from_the_data_span() {
+    let xml = column_chart("", "")
+        .replace("<c:barDir val=\"col\"/>", "")
+        .replace("c:barChart>", "c:lineChart>")
+        .replace("<c:grouping val=\"clustered\"/>", "<c:grouping val=\"standard\"/>")
+        .replace(
+            r#"<c:ptCount val="3"/><c:pt idx="0"><c:v>3</c:v></c:pt><c:pt idx="1"><c:v>5</c:v></c:pt><c:pt idx="2"><c:v>4</c:v></c:pt>"#,
+            r#"<c:ptCount val="4"/><c:pt idx="0"><c:v>-20</c:v></c:pt><c:pt idx="1"><c:v>40</c:v></c:pt><c:pt idx="2"><c:v>60</c:v></c:pt><c:pt idx="3"><c:v>-30</c:v></c:pt>"#,
+        );
+    let source = rendered_chart(&xml);
+    for tick in [r"\-40", r"\-10", "0", "30", "70"] {
+        assert!(source.contains(&format!("[{tick}]")), "tick {tick} prints");
+    }
+    assert!(!source.contains("[80]"), "the axis stops at 70");
+}

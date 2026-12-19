@@ -3006,14 +3006,19 @@ fn value_scale_for_axis(
     // automatic maximum of zero, and a step chosen from that would tick the
     // axis once per unit.
     let auto_axis: (f64, f64) = if data_min < 0.0 {
-        let top: f64 = if chart_auto_max_value(chart, role) > 0.0 {
-            auto_axis.0
+        // Excel counts the unit out of the data's own span, cleared by a
+        // twentieth of it, and clears the top by the same amount: -30..60
+        // spans 90, which takes a unit of 10 and a -40..70 axis. Counting
+        // it out of the already rounded 0..70 half gave 20 (issue #2646).
+        let data_max: f64 = chart_auto_max_value(chart, role).max(0.0);
+        let span: f64 = data_max - data_min;
+        let step: f64 = nice_axis(span).1;
+        let top: f64 = if data_max > 0.0 {
+            data_max + span / AXIS_HEADROOM_DIVISOR
         } else {
             0.0
         };
-        let step: f64 = nice_axis(top - data_min).1;
-        // Both ends of an axis crossing zero land on a whole unit, so the
-        // maximum the positive half of the data chose is raised to one.
+        // Both ends of an axis crossing zero land on a whole unit.
         ((top / step - 1e-9).ceil().max(0.0) * step, step)
     } else {
         auto_axis
