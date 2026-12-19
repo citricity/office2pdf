@@ -943,3 +943,28 @@ fn an_object_set_not_to_print_is_left_out() {
         1
     );
 }
+
+#[test]
+fn an_upright_quarter_turned_shape_turns_its_text_back() {
+    // Windows Excel keeps an upright (`bodyPr upright="1"`) shape's text
+    // level when the shape turns a quarter: the text reads across the box
+    // the turned shape fills. It turned with the shape.
+    let turns: Vec<Option<f64>> = [
+        (r#" rot="5400000""#, r#" upright="1""#),
+        (r#" rot="16200000""#, r#" upright="1""#),
+        (r#" rot="1800000""#, r#" upright="1""#),
+        (r#" rot="5400000""#, ""),
+    ]
+    .iter()
+    .map(|(xfrm, upright)| {
+        let body = format!(
+            r#"<xdr:txBody><a:bodyPr anchor="ctr"{upright}/><a:p><a:r><a:t>Label</a:t></a:r></a:p></xdr:txBody>"#
+        );
+        let xml = shape_drawing(xfrm, r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#, &body);
+        let boxes = parse_drawing_text_boxes(&xml, &accent_theme(), &ThemeFontScheme::default());
+        assert_eq!(boxes.len(), 1);
+        boxes[0].text_rotation_deg
+    })
+    .collect();
+    assert_eq!(turns, vec![Some(-90.0), Some(90.0), None, None]);
+}

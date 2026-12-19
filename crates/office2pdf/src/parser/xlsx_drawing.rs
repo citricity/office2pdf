@@ -822,6 +822,22 @@ impl PictureTurn {
     }
 }
 
+/// The quarter turn that keeps an upright (`a:bodyPr upright="1"`) shape's
+/// text level while the shape turns a quarter: Excel prints the text
+/// unturned, laid out across the box the turned shape fills, so it is laid
+/// along the unturned box's height and turned back by the shape's turn.
+/// `None` for a shape that is not upright or not turned a quarter; a shape
+/// turned by another angle keeps its text turned with it.
+fn upright_counter_turn_deg(upright: bool, rotation_deg: f64) -> Option<f64> {
+    (upright && turn_swaps_anchor_box(rotation_deg)).then(|| {
+        if rotation_deg.rem_euclid(360.0) < 180.0 {
+            -90.0
+        } else {
+            90.0
+        }
+    })
+}
+
 /// Whether a drawing object turned `rotation_deg` clockwise is anchored by
 /// its box turned a quarter: Office anchors an object turned 45 to 135
 /// degrees (or 225 to 315) by the box it fills once turned, with its width
@@ -1680,6 +1696,8 @@ fn parse_drawing_text_boxes_with_theme_lines(
     // `a:bodyPr vert`: text turned a quarter clockwise (`vert`, `eaVert`)
     // or anticlockwise (`vert270`).
     let mut text_rotation_deg: Option<f64> = None;
+    // `a:bodyPr upright`: the text stays upright while the shape turns.
+    let mut upright = false;
     // The shape's own geometry: `a:prstGeom`, its adjust values, and
     // `a:xfrm`'s rotation, flips and frame (issue #2580).
     let mut preset: Option<String> = None;
@@ -1732,6 +1750,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         style_line_color = None;
                         vertical_center = false;
                         text_rotation_deg = None;
+                        upright = false;
                     }
                     b"from" if in_anchor => corner_target = Some(true),
                     b"to" if in_anchor => {
@@ -1762,6 +1781,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         style_line_color = None;
                         vertical_center = false;
                         text_rotation_deg = None;
+                        upright = false;
                         preset = None;
                         adjust.clear();
                         rotation_deg = 0.0;
@@ -1938,6 +1958,8 @@ fn parse_drawing_text_boxes_with_theme_lines(
                             Some("vert270") => Some(-90.0),
                             _ => None,
                         };
+                        upright = xml_util::get_attr_str(e, b"upright")
+                            .is_some_and(|value| value == "1" || value == "true");
                         for attr in e.attributes().flatten() {
                             if attr.key.local_name().as_ref() == b"anchor"
                                 && attr.normalized_value(OOXML_XML_VERSION).ok().as_deref()
@@ -2143,7 +2165,8 @@ fn parse_drawing_text_boxes_with_theme_lines(
                                 frame: group_relative_frame(&groups, &sp_frame),
                                 control_label_inset_pt: None,
                                 diagram: None,
-                                text_rotation_deg,
+                                text_rotation_deg: text_rotation_deg
+                                    .or_else(|| upright_counter_turn_deg(upright, rotation_deg)),
                                 control_spid: sp_control_spid.clone(),
                             });
                         }
