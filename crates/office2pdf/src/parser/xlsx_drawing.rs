@@ -818,9 +818,17 @@ impl PictureTurn {
     /// anchors a shape turned 45 to 135 degrees (or 225 to 315) by the box
     /// it fills once turned, with its width and height swapped.
     pub(super) fn swaps_anchor_box(&self) -> bool {
-        let degrees = self.rotation_deg.rem_euclid(180.0);
-        (45.0..135.0).contains(&degrees)
+        turn_swaps_anchor_box(self.rotation_deg)
     }
+}
+
+/// Whether a drawing object turned `rotation_deg` clockwise is anchored by
+/// its box turned a quarter: Office anchors an object turned 45 to 135
+/// degrees (or 225 to 315) by the box it fills once turned, with its width
+/// and height swapped about the box's centre.
+pub(super) fn turn_swaps_anchor_box(rotation_deg: f64) -> bool {
+    let degrees = rotation_deg.rem_euclid(180.0);
+    (45.0..135.0).contains(&degrees)
 }
 
 /// Extract anchored pictures per sheet from worksheet drawings.

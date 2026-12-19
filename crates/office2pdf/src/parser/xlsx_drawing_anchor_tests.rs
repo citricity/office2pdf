@@ -701,3 +701,61 @@ fn a_text_boxs_vertical_text_is_read() {
         .collect();
     assert_eq!(turns, vec![Some(90.0), Some(90.0), Some(-90.0), None]);
 }
+
+// ----- Turned shapes (round 4) -----
+
+/// A filled preset shape whose `a:xfrm` turns it by `rot` sixty-thousandths
+/// of a degree, with an empty `a:ext` as Excel sometimes saves it.
+fn turned_shape(from: (u32, u32), to: (u32, u32), rot: i64) -> String {
+    format!(
+        r#"<xdr:twoCellAnchor>{}{}<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="4" name="Arrow 1"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm rot="{rot}"><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm><a:prstGeom prst="downArrow"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="4472C4"/></a:solidFill></xdr:spPr></xdr:sp><xdr:clientData/></xdr:twoCellAnchor>"#,
+        from_cell(from.0, from.1),
+        to_cell(to.0, to.1),
+    )
+}
+
+/// A shape turned 45 to 135 degrees (or 225 to 315) is anchored by the box
+/// it fills once turned, as a picture is: Excel lays the shape out with the
+/// anchor's sides swapped about the anchor's centre, then turns it (Windows
+/// Excel: a down arrow turned 270 degrees over a wide anchor prints as a
+/// right arrow filling it). The shape was laid out in the anchor box itself,
+/// so it printed turned across it, tall and narrow.
+#[test]
+fn a_quarter_turned_shape_fills_its_anchor_with_its_sides_swapped() {
+    let anchors: String = [0, 270, 30, 100]
+        .into_iter()
+        .map(|degrees| turned_shape((1, 1), (9, 4), degrees * 60_000))
+        .collect();
+    let data = with_drawing(
+        &workbook(|sheet| {
+            sheet.get_cell_mut("A1").set_value("Data");
+        }),
+        &anchors,
+    );
+    let doc = parse(&data);
+    let boxes = &sheet_pages(&doc)[0].text_boxes;
+    assert_eq!(boxes.len(), 4);
+    let upright = &boxes[0];
+    let (w, h) = (upright.width, upright.height);
+    assert!(w > h, "the anchor box is wide");
+    for (index, swapped) in [(1, true), (2, false), (3, true)] {
+        let turned = &boxes[index];
+        let (tw, th) = if swapped { (h, w) } else { (w, h) };
+        assert!(
+            close(turned.width, tw) && close(turned.height, th),
+            "box {index}: {} x {}",
+            turned.width,
+            turned.height
+        );
+        let centre_x = turned.x_offset_pt + turned.width / 2.0;
+        let centre_y = turned.y_offset_pt + turned.height / 2.0;
+        assert!(
+            close(centre_x, upright.x_offset_pt + w / 2.0),
+            "box {index}"
+        );
+        assert!(
+            close(centre_y, upright.y_offset_pt + h / 2.0),
+            "box {index}"
+        );
+    }
+}

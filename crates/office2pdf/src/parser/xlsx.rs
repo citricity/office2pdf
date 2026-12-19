@@ -1314,6 +1314,18 @@ fn anchored_text_box(
         y_offset_pt += y * height;
         width *= w;
         height *= h;
+    } else if anchor
+        .shape_geometry
+        .as_ref()
+        .is_some_and(|geometry| xlsx_drawing::turn_swaps_anchor_box(geometry.rotation_deg))
+    {
+        // A shape turned a quarter is anchored by the box it fills once
+        // turned, as a picture is: lay it out with the anchor's sides swapped
+        // about the anchor's centre, then turn it. A grouped shape's frame
+        // is its own, unturned (Windows Excel).
+        x_offset_pt += (width - height) / 2.0;
+        y_offset_pt += (height - width) / 2.0;
+        std::mem::swap(&mut width, &mut height);
     }
     // Excel draws the shape's preset outline, turned and mirrored as its
     // `a:xfrm` says, and turns its text with it (issue #2580).
