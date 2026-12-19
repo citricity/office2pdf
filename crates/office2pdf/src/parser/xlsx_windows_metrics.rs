@@ -655,6 +655,16 @@ impl WindowsFontMetrics {
     }
 }
 
+/// Points, at 100%, Excel on Windows advances each line of a cell set in
+/// `family` at `size_pt`: one automatic row of that face and size on the
+/// printer (`R`). Measured on wrapped cells of four lines each: Calibri 11
+/// lines advance 121 device units (14.52pt), Arial 10 103, Arial 11 114,
+/// Calibri 16 171 and Times New Roman 12 126, whatever the Normal font, as
+/// in [`MEASURED`] (issue #2669).
+pub(crate) fn windows_sheet_line_track_pt(family: &str, size_pt: f64) -> f64 {
+    font_metrics(family, size_pt).printer_row_units / DEVICE_UNITS_PER_PT
+}
+
 /// The printed height of `row_idx` under Windows metrics, before any
 /// row-boundary border points: a custom height scaled to the printer, else
 /// the row Excel sizes from the tallest font its cells hold, the Normal font

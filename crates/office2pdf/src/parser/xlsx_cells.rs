@@ -4261,13 +4261,17 @@ fn row_has_custom_height(sheet: &umya_spreadsheet::Worksheet, row_idx: u32) -> b
 }
 
 /// The least height Windows Excel prints an auto row whose wrapped text takes
-/// more than one line at: one Normal-font row track per line. Its exports
-/// of wrapped Calibri 11 cells under a Calibri 11 Normal font print two,
-/// three, four and five lines at exactly 242, 363, 484 and 605 device units,
-/// with none of the content box's insets added, and a 4-line row prints its
-/// 484 units whether it caches `ht` 30, 90 or nothing (issue #2609). Excel for Mac
-/// lays such a row out by its text instead, so `None` there, and where no
-/// line count can be estimated. The row's content still grows it past this.
+/// more than one line at: one row track per line. Its exports of wrapped
+/// Calibri 11 cells under a Calibri 11 Normal font print two, three, four and
+/// five lines at exactly 242, 363, 484 and 605 device units, with none of the
+/// content box's insets added, and a 4-line row prints its 484 units whether
+/// it caches `ht` 30, 90 or nothing (issue #2609). A cell in another font
+/// autofits its row to its lines of that font's screen row, printed as any
+/// row height is: four lines of Arial 10, Arial 11, Times New Roman 12 and
+/// Calibri 16 under a Calibri 11 Normal font print 411, 459, 508 and 677
+/// units (68, 76, 84 and 112 screen pixels; issue #2669). Excel for Mac lays
+/// such a row out by its text instead, so `None` there, and where no line
+/// count can be estimated. The row's content still grows it past this.
 fn windows_wrapped_row_height_pt(
     sheet: &umya_spreadsheet::Worksheet,
     row_idx: u32,
@@ -4278,9 +4282,6 @@ fn windows_wrapped_row_height_pt(
         .normal_font
         .as_ref()
         .filter(|font| font.uses_windows_layout())?;
-    if !wrapped_cells_set_in_normal_font(cells, normal_font) {
-        return None;
-    }
     let row = TableRow {
         cells: cells_on_grid(cells, row_idx, ctx),
         height: None,
@@ -4292,43 +4293,54 @@ fn windows_wrapped_row_height_pt(
         default_cell_padding: Some(default_cell_padding(Some(normal_font))),
         ..crate::ir::Table::default()
     };
-    let lines: usize = match screen_row_line_count(&row, row_idx, ctx, normal_font) {
-        Some(lines) => lines,
-        None => crate::render::typst_gen::estimated_sheet_row_line_count(&table, &row)?,
-    };
-    if lines < 2 {
-        return None;
-    }
-    let boundary_pt: f64 = f64::from(ctx.row_boundary_points.get(&row_idx).copied().unwrap_or(0));
-    // The lines stack on the Normal font's own track: a taller font in
-    // another cell of the row sizes that cell's one line, not each of these.
-    let line_track_pt: f64 = super::windows_metrics::printed_normal_row_height_pt(
+    let metrics = super::windows_metrics::normal_font_metrics(Some(normal_font));
+    let scale: f64 = super::windows_metrics::sheet_print_scale(sheet);
+    // The lines of a Normal-font cell stack on the Normal font's own track:
+    // a taller font in another cell of the row sizes that cell's one line,
+    // not each of these.
+    let normal_track_pt: f64 = super::windows_metrics::printed_normal_row_height_pt(
         sheet,
         row_idx,
         normal_font,
         ctx.has_sheet_format_properties,
     );
-    Some(
-        (lines as f64 * line_track_pt + boundary_pt)
-            .max(ctx.grid_row_height_pt(sheet, row_idx, true)),
-    )
+    let mut tallest_pt: Option<f64> = None;
+    for (lines, line_screen_pt) in
+        wrapped_cell_screen_lines(&row, row_idx, &table, ctx, normal_font)?
+    {
+        if lines < 2 {
+            continue;
+        }
+        // Capped at the lines Excel's tallest row holds.
+        let lines: usize = lines.min(metrics.autofit_max_lines());
+        let printed_pt: f64 = match line_screen_pt {
+            None => lines as f64 * normal_track_pt,
+            Some(line_screen_pt) => metrics.printed_row_pt(lines as f64 * line_screen_pt, scale),
+        };
+        tallest_pt = Some(tallest_pt.map_or(printed_pt, |tallest_pt| tallest_pt.max(printed_pt)));
+    }
+    let boundary_pt: f64 = f64::from(ctx.row_boundary_points.get(&row_idx).copied().unwrap_or(0));
+    Some((tallest_pt? + boundary_pt).max(ctx.grid_row_height_pt(sheet, row_idx, true)))
 }
 
-/// The most lines an unmerged wrapped cell of `row` takes on screen, where
-/// Excel on Windows autofits it (see
-/// [`super::windows_metrics::screen_wrapped_line_count`]), capped at the lines
-/// Excel's tallest row holds; `None` when a wrapped cell's screen widths are
-/// not known. The row's cells stand at their grid columns.
-fn screen_row_line_count(
+/// The lines each unmerged wrapped cell of `row` takes where Excel on Windows
+/// autofits it, beside the screen row of the font its lines are set in, in
+/// points, or `None` for the Normal font's. A Calibri 11 cell's lines are
+/// counted as Excel sets them on screen (see
+/// [`super::windows_metrics::screen_wrapped_line_count`]); any other cell's
+/// are estimated as they print. `None` when a cell's lines cannot be
+/// counted. The row's cells stand at their grid columns.
+fn wrapped_cell_screen_lines(
     row: &TableRow,
     row_idx: u32,
+    table: &crate::ir::Table,
     ctx: &SheetContext,
     normal_font: &NormalFont,
-) -> Option<usize> {
+) -> Option<Vec<(usize, Option<f64>)>> {
     let metrics = super::windows_metrics::normal_font_metrics(Some(normal_font));
-    let mut most_lines: usize = 0;
+    let mut result: Vec<(usize, Option<f64>)> = Vec::new();
     let mut column: usize = 0;
-    for cell in &row.cells {
+    for (index, cell) in row.cells.iter().enumerate() {
         let span: usize = (cell.col_span as usize).max(1);
         let col_idx: u32 = ctx.col_start + column as u32;
         column += span;
@@ -4343,6 +4355,7 @@ fn screen_row_line_count(
         }
         let column_px: f64 = metrics.column_px_of_printed_pt(*ctx.column_widths.get(column - 1)?);
         let indent_px: f64 = ctx.cell_indent_pt(col_idx, row_idx) * 4.0 / 3.0;
+        let mut screen_lines: Option<usize> = Some(0);
         for block in &cell.content {
             let Block::Paragraph(paragraph) = block else {
                 return None;
@@ -4350,15 +4363,55 @@ fn screen_row_line_count(
             if paragraph.runs.is_empty() {
                 continue;
             }
-            let lines: usize = super::windows_metrics::screen_wrapped_line_count(
-                &paragraph.runs,
-                column_px,
-                indent_px,
-            )?;
-            most_lines = most_lines.max(lines);
+            screen_lines = screen_lines
+                .zip(super::windows_metrics::screen_wrapped_line_count(
+                    &paragraph.runs,
+                    column_px,
+                    indent_px,
+                ))
+                .map(|(lines, more)| lines.max(more));
         }
+        let lines: usize = match screen_lines {
+            Some(lines) => lines,
+            None => {
+                let mut alone: TableRow = row.clone();
+                for (other, other_cell) in alone.cells.iter_mut().enumerate() {
+                    if other != index {
+                        other_cell.wraps_text = false;
+                    }
+                }
+                crate::render::typst_gen::estimated_sheet_row_line_count(table, &alone)?
+            }
+        };
+        result.push((lines, cell_line_screen_row_pt(cell, normal_font)));
     }
-    Some(most_lines.min(metrics.autofit_max_lines()))
+    Some(result)
+}
+
+/// The screen row, in points, of the tallest font `cell`'s runs are set in,
+/// or `None` when they are all in the Normal font.
+fn cell_line_screen_row_pt(cell: &TableCell, normal_font: &NormalFont) -> Option<f64> {
+    cell.content
+        .iter()
+        .filter_map(|block| match block {
+            Block::Paragraph(paragraph) => Some(paragraph.runs.iter()),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|run| {
+            let size_pt: f64 = run.style.font_size.unwrap_or(normal_font.size_pt);
+            let family: &str = run
+                .style
+                .font_family
+                .as_deref()
+                .unwrap_or(normal_font.resolved_family());
+            let in_normal_font: bool = (size_pt - normal_font.size_pt).abs() < 0.01
+                && (family.eq_ignore_ascii_case(&normal_font.family)
+                    || family.eq_ignore_ascii_case(normal_font.resolved_family()));
+            (!in_normal_font)
+                .then(|| super::windows_metrics::font_metrics(family, size_pt).screen_row_pt())
+        })
+        .max_by(f64::total_cmp)
 }
 
 /// A row's cells with an empty cell at every position a merge from a row
@@ -4382,31 +4435,6 @@ fn cells_on_grid(cells: &[TableCell], row_idx: u32, ctx: &SheetContext) -> Vec<T
     }
     result.extend(own.cloned());
     result
-}
-
-/// Whether every run of the row's wrapped cells is set in the Normal font's
-/// face and size: the only cells whose lines Windows Excel was measured to
-/// stack on the row's own track. A smaller face packs its lines closer (a
-/// real workbook's 9pt notes cache about 12.5pt a line), and that is not
-/// measured, so such a row stays sized by its content.
-fn wrapped_cells_set_in_normal_font(cells: &[TableCell], normal_font: &NormalFont) -> bool {
-    cells
-        .iter()
-        .filter(|cell| cell.wraps_text)
-        .flat_map(|cell| cell.content.iter())
-        .all(|block| match block {
-            Block::Paragraph(paragraph) => paragraph.runs.iter().all(|run| {
-                run.style
-                    .font_size
-                    .is_none_or(|size_pt| (size_pt - normal_font.size_pt).abs() < 0.01)
-                    && run
-                        .style
-                        .font_family
-                        .as_deref()
-                        .is_none_or(|family| family.eq_ignore_ascii_case(&normal_font.family))
-            }),
-            _ => false,
-        })
 }
 
 /// The worksheet height of a row that records none: what Excel recomputes
@@ -5376,12 +5404,7 @@ pub(super) fn build_rows_for_range(
             }
         };
         // Only a floor: a line estimate short of the text must not clip it.
-        let minimum_height: Option<f64> = height
-            .is_none()
-            .then(|| {
-                windows_floor.or_else(|| windows_wrapped_row_height_pt(sheet, row_idx, &cells, ctx))
-            })
-            .flatten();
+        let minimum_height: Option<f64> = height.is_none().then_some(windows_floor).flatten();
 
         rows.push(TableRow {
             cant_split: false,

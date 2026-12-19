@@ -4748,6 +4748,7 @@ fn substituted_sheet_face_keeps_the_declared_excel_wrapped_advance() {
         None,
         Some(1.0),
         false,
+        false,
     )
     .expect("the embedded painted face has line metrics");
     let emitted_advance_pt: f64 =

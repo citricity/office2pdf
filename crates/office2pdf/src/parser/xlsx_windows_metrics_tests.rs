@@ -804,9 +804,13 @@ fn windows_wrapped_auto_row_prints_whole_line_tracks() {
             row + 1
         );
     }
+    // A smaller face's lines stack on its own screen row (Calibri 9's 16
+    // pixels), printed as a row height is (issue #2669).
+    let calibri_9_floor: f64 = heights[3].expect("a wrapped Calibri 9 row has a floor too");
+    let units: f64 = (calibri_9_floor * 600.0 / 72.0).round();
     assert!(
-        heights[3].is_none(),
-        "a smaller face's lines are not measured, so its row keeps its content height"
+        (2..10).any(|lines: u32| units == (f64::from(lines) * 12.0 * 121.0 / 15.0 + 0.1).floor()),
+        "row 4 floors at {calibri_9_floor}pt, not whole 16-pixel Calibri 9 lines"
     );
     let mac = sheet_pages(&data, Layout::Mac);
     assert!(
@@ -1470,4 +1474,54 @@ fn with_workbook_properties(data: &[u8], workbook_pr: &str) -> Vec<u8> {
         out.write_all(body.as_bytes()).expect("writable entry body");
     }
     out.finish().expect("finished zip").into_inner()
+}
+
+/// A wrapped cell in another font autofits its row to its lines of that
+/// font's screen row, printed as any row height is: four lines of Arial 10,
+/// Arial 11, Times New Roman 12 and Calibri 16 under a Calibri 11 Normal
+/// font print 49.32, 55.08, 60.96 and 81.24pt rows in Windows Excel (17, 19,
+/// 21 and 28 pixels a line; issue #2669).
+#[test]
+fn windows_wrapped_auto_row_stacks_another_fonts_screen_rows() {
+    let faces: [(&str, f64, f64); 4] = [
+        ("Arial", 10.0, 49.32),
+        ("Arial", 11.0, 55.08),
+        ("Times New Roman", 12.0, 60.96),
+        ("Calibri", 16.0, 81.24),
+    ];
+    let mut fonts: String = String::new();
+    let mut xfs: String = String::new();
+    let mut rows: String = String::new();
+    for (index, (family, size_pt, _)) in faces.iter().enumerate() {
+        let row: usize = index + 1;
+        let font_id: usize = index + 1;
+        fonts += &format!(r#"<font><sz val="{size_pt}"/><name val="{family}"/></font>"#);
+        xfs += &format!(
+            r#"<xf numFmtId="0" fontId="{font_id}" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>"#
+        );
+        rows += &format!(
+            "<row r=\"{row}\"><c r=\"A{row}\" s=\"{font_id}\" t=\"inlineStr\"><is><t>one\ntwo\nthree\nfour</t></is></c></row>"
+        );
+    }
+    let data = workbook_with_fonts(
+        "Calibri",
+        11.0,
+        &fonts,
+        r#"<sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="30" customWidth="1"/></cols>"#,
+        &rows,
+        None,
+        "",
+        &xfs,
+        1,
+    );
+    let pages = sheet_pages(&data, Layout::Windows);
+    for (index, (family, size_pt, windows_pt)) in faces.iter().enumerate() {
+        let row = &pages[0].table.rows[index];
+        assert!(row.height.is_none(), "{family} {size_pt} is autofit");
+        let floor: f64 = row.minimum_height.expect("a wrapped row has a floor");
+        assert!(
+            (floor - windows_pt).abs() < 0.01,
+            "{family} {size_pt}: {floor}pt, Windows Excel {windows_pt}pt"
+        );
+    }
 }

@@ -2017,6 +2017,7 @@ fn spill_line_box_height_pt(cell: &TableCell, ctx: &GenCtx) -> Option<f64> {
         ctx.cell_sheet_row_line.as_ref(),
         ctx.cell_sheet_seat,
         ctx.sheet_print_scale(),
+        ctx.table_seats_on_windows_descent,
         ctx.in_top_aligned_floating_text_box,
     )?;
     Some((line_box.top_em + line_box.bottom_em) * line_box.font_size_pt)
@@ -2851,6 +2852,7 @@ fn auto_row_frame_height_estimate_pt(
                 None,
                 None,
                 ctx.sheet_print_scale(),
+                ctx.table_seats_on_windows_descent,
                 ctx.in_top_aligned_floating_text_box,
             )?;
             let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
@@ -3026,6 +3028,7 @@ fn word_story_cell_content_height_pt(
             None,
             None,
             None,
+            false,
             false,
         )?;
         // An infinite width is an unwrapped sheet cell's: one line, its
@@ -3788,6 +3791,7 @@ fn sheet_cell_seat_shortfall_pt(blocks: &[Block], ctx: &GenCtx) -> f64 {
                 ctx.cell_sheet_row_line.as_ref(),
                 ctx.cell_sheet_seat,
                 ctx.sheet_print_scale(),
+                ctx.table_seats_on_windows_descent,
                 ctx.in_top_aligned_floating_text_box,
             )
         })
@@ -3951,6 +3955,7 @@ fn cell_paragraph_context<'a>(
         sheet_row_line: ctx.cell_sheet_row_line.clone(),
         sheet_seat: ctx.cell_sheet_seat,
         sheet_print_scale: ctx.sheet_print_scale(),
+        windows_sheet_lines: ctx.table_seats_on_windows_descent,
         in_spill_cell: ctx.in_spill_cell,
         uses_powerpoint_line_box: ctx.table_uses_powerpoint_line_box,
         stacks_multiple_blocks,
@@ -4027,6 +4032,7 @@ fn cell_paragraph_anchor_offset_pt(paragraph: &Paragraph, cell: &CellParagraphCt
         cell.sheet_row_line.as_ref(),
         cell.sheet_seat,
         cell.sheet_print_scale,
+        cell.windows_sheet_lines,
         cell.in_top_aligned_floating_text_box,
     )
     .map_or(space_before_pt, |line_box| {
@@ -4054,6 +4060,9 @@ struct CellParagraphCtx<'a> {
     /// (#1238) at the cell's declared size before scaling them. `None` off a
     /// sheet; the marker is the same one the descender seat keys on.
     sheet_print_scale: Option<f64>,
+    /// Whether the cell is a Windows-layout sheet's, whose lines advance on
+    /// their face's printed row track rather than on Excel for Mac's pitch.
+    windows_sheet_lines: bool,
     /// Whether this paragraph's enclosing floating text box is top-aligned;
     /// line-box code applies its measured seat only to expanded exact lines in top-aligned cells.
     in_top_aligned_floating_text_box: bool,
@@ -4276,6 +4285,7 @@ fn generate_cell_paragraph(
             cell.sheet_row_line.as_ref(),
             cell.sheet_seat,
             cell.sheet_print_scale,
+            cell.windows_sheet_lines,
             cell.in_top_aligned_floating_text_box,
         )
     };
@@ -4294,6 +4304,7 @@ fn generate_cell_paragraph(
         cell.sheet_row_line.as_ref(),
         cell.sheet_seat,
         cell.sheet_print_scale,
+        cell.windows_sheet_lines,
         cell.in_top_aligned_floating_text_box,
     );
     let cell_line_box_em: Option<(f64, f64)> = word_line_box
@@ -4339,6 +4350,7 @@ fn generate_cell_paragraph(
                     cell.sheet_row_line.as_ref(),
                     cell.sheet_seat,
                     cell.sheet_print_scale,
+                    cell.windows_sheet_lines,
                     cell.in_top_aligned_floating_text_box,
                 )
                 .map(|line_box| (line_box.top_em + line_box.bottom_em) * line_box.font_size_pt)
@@ -4368,6 +4380,7 @@ fn generate_cell_paragraph(
                     cell.sheet_row_line.as_ref(),
                     cell.sheet_seat,
                     cell.sheet_print_scale,
+                    cell.windows_sheet_lines,
                     cell.in_top_aligned_floating_text_box,
                 )
             })
@@ -4616,6 +4629,7 @@ fn centered_sheet_odd_line_seat(
         cell.sheet_row_line.as_ref(),
         cell.sheet_seat,
         cell.sheet_print_scale,
+        cell.windows_sheet_lines,
         cell.in_top_aligned_floating_text_box,
     )?;
     let line_advance_pt: f64 =

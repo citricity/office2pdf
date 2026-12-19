@@ -2252,6 +2252,10 @@ pub(super) fn sheet_row_line_advance_pt(
     Some(advance_em * font_size_pt)
 }
 
+/// The top and bottom insets of a sheet cell's box together, in points
+/// (`parser::xlsx_cells::XLSX_CELL_PADDING`, 1 + 1.5).
+const WINDOWS_SHEET_CELL_VERTICAL_INSETS_PT: f64 = 2.5;
+
 /// The baseline-to-baseline advance Excel gives a sheet cell's lines when it
 /// sets more than one — a wrapped cell, or one carrying its own line breaks —
 /// for a face and size the sweep below measured (issue #1163).
@@ -2915,6 +2919,7 @@ pub(super) fn word_cell_line_box_settings(
     sheet_row_line: Option<&SheetRowLine>,
     sheet_seat: Option<SheetCellSeat>,
     sheet_print_scale: Option<f64>,
+    windows_sheet_lines: bool,
     in_top_aligned_floating_text_box: bool,
 ) -> Option<String> {
     let line_box: CellLineBox = word_cell_line_box(
@@ -2927,6 +2932,7 @@ pub(super) fn word_cell_line_box_settings(
         sheet_row_line,
         sheet_seat,
         sheet_print_scale,
+        windows_sheet_lines,
         in_top_aligned_floating_text_box,
     )?;
     Some(format!(
@@ -2958,6 +2964,7 @@ pub(super) fn word_cell_line_box(
     sheet_row_line: Option<&SheetRowLine>,
     sheet_seat: Option<SheetCellSeat>,
     sheet_print_scale: Option<f64>,
+    windows_sheet_lines: bool,
     in_top_aligned_floating_text_box: bool,
 ) -> Option<CellLineBox> {
     if style.line_box.is_some() {
@@ -3300,17 +3307,51 @@ pub(super) fn word_cell_line_box(
     // Excel evaluates that advance at the size the cell *declares* and prints
     // it through the sheet's `fitToWidth` scale, which the parser has already
     // folded into `font_size`; the scaled advance is no whole number of points.
+    //
+    // Excel on Windows advances a cell's lines by its face's own printed row
+    // track instead, the height one line of that face and size gives an
+    // automatic row: 14.52pt for Calibri 11, 12.36pt for Arial 10, 20.52pt
+    // for Calibri 16, where Excel for Mac's pitch is 14, 13 and 20pt
+    // (issue #2669).
     let leading_pt: f64 = match sheet_print_scale
         .filter(|scale| *scale > 0.0)
         .and_then(|scale| {
-            sheet_wrapped_line_advance_pt(
-                declared_sheet_family.unwrap_or(family),
-                font_size / scale,
-            )
-            .map(|advance_pt| advance_pt * scale)
+            let declared_family: &str = declared_sheet_family.unwrap_or(family);
+            let declared_size_pt: f64 = font_size / scale;
+            if windows_sheet_lines {
+                Some(
+                    crate::parser::xlsx::windows_sheet_line_track_pt(
+                        declared_family,
+                        declared_size_pt,
+                    ) * scale,
+                )
+            } else {
+                sheet_wrapped_line_advance_pt(declared_family, declared_size_pt)
+                    .map(|advance_pt| advance_pt * scale)
+            }
         }) {
         Some(advance_pt) => advance_pt - (top_em + bottom_em) * font_size,
         None => leading_pt,
+    };
+    // In an automatic Windows row, Excel stacks the lines with nothing below
+    // the last one: a row of n lines is exactly n line advances tall, with
+    // the first line where a one-line row seats it. Typst adds the cell's
+    // vertical insets around the box, so the box ends that much above its
+    // advance; the difference rides as leading and the pitch is unchanged.
+    // That also seats a bottom-aligned line, and centres a block, where
+    // Excel prints them (issue #2669).
+    let (bottom_em, leading_pt): (f64, f64) = match sheet_print_scale {
+        Some(scale) if windows_sheet_lines && sheet_seat.is_none() && !seats_text_on_descender => {
+            let advance_pt: f64 = (top_em + bottom_em) * font_size + leading_pt;
+            let bottom_pt: f64 =
+                (advance_pt - top_em * font_size - WINDOWS_SHEET_CELL_VERTICAL_INSETS_PT * scale)
+                    .clamp(0.0, bottom_em * font_size);
+            (
+                bottom_pt / font_size,
+                advance_pt - top_em * font_size - bottom_pt,
+            )
+        }
+        _ => (bottom_em, leading_pt),
     };
     Some(CellLineBox {
         top_em,
