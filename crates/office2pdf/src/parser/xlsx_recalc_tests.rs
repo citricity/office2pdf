@@ -63,10 +63,20 @@ fn workbook(sheets: &[(&str, &str)], workbook_tail: &str) -> Vec<u8> {
         ),
     ];
     for (index, (_, data)) in sheets.iter().enumerate() {
+        // Column widths, if any, lead the sheet's data.
+        let (columns, data): (&str, &str) = match data.split_once("</cols>") {
+            Some((columns, data)) => (columns, data),
+            None => ("", data),
+        };
+        let columns: String = if columns.is_empty() {
+            String::new()
+        } else {
+            format!("{columns}</cols>")
+        };
         parts.push((
             format!("xl/worksheets/sheet{}.xml", index + 1),
             format!(
-                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="{MAIN_NS}" xmlns:r="{REL_NS}"><sheetData>{data}</sheetData><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><pageSetup paperSize="1" orientation="portrait"/></worksheet>"#
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="{MAIN_NS}" xmlns:r="{REL_NS}">{columns}<sheetData>{data}</sheetData><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><pageSetup paperSize="1" orientation="portrait"/></worksheet>"#
             ),
         ));
     }
@@ -461,4 +471,194 @@ fn test_writing_results_back_declares_no_rows_or_columns() {
     let sheet = book.get_sheet(&0).expect("the sheet");
     assert_eq!(sheet.get_value((3, 2)), "4");
     assert_eq!(dimensions(&book), before);
+}
+
+/// What Sheet1's column A prints for each of `formulas` (no cached values),
+/// over a data sheet `D` probed with Excel for Microsoft 365 on Windows:
+/// `E1:E3` 1, 2, 3; `E4` `=SUBTOTAL(9,E1:E3)`; `E5` 100 on a hidden row;
+/// `E6` "txt"; `E7` 5; `F1:F3` "a", "b", "c"; `Z1` empty.
+fn evaluated(formulas: &[&str]) -> Vec<String> {
+    let escape = |text: &str| {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    let cells: Vec<String> = formulas
+        .iter()
+        .enumerate()
+        .map(|(index, text)| {
+            format!(
+                r#"<c r="A{}" t="str"><f>{}</f></c>"#,
+                index + 1,
+                escape(text)
+            )
+        })
+        .collect();
+    // A wide column A, as in the probe, so General shows every digit.
+    let sheet: String = format!(
+        r#"<cols><col min="1" max="1" width="30" customWidth="1"/></cols>{}"#,
+        column_a(&cells.iter().map(String::as_str).collect::<Vec<&str>>())
+    );
+    let text = |reference: &str, value: &str| {
+        format!(r#"<c r="{reference}" t="inlineStr"><is><t>{value}</t></is></c>"#)
+    };
+    let data: String = [
+        format!(
+            r#"<row r="1">{}{}</row>"#,
+            number("E1", 1.0),
+            text("F1", "a")
+        ),
+        format!(
+            r#"<row r="2">{}{}</row>"#,
+            number("E2", 2.0),
+            text("F2", "b")
+        ),
+        format!(
+            r#"<row r="3">{}{}</row>"#,
+            number("E3", 3.0),
+            text("F3", "c")
+        ),
+        format!(
+            r#"<row r="4"><c r="E4"><f>{}</f></c></row>"#,
+            escape("SUBTOTAL(9,E1:E3)")
+        ),
+        format!(r#"<row r="5" hidden="1">{}</row>"#, number("E5", 100.0)),
+        format!(r#"<row r="6">{}</row>"#, text("E6", "txt")),
+        format!(r#"<row r="7">{}</row>"#, number("E7", 5.0)),
+    ]
+    .concat();
+    printed_column_a(&workbook(&[("Sheet1", &sheet), ("D", &data)], ""))
+}
+
+fn assert_evaluates(cases: &[(&str, &str)]) {
+    let formulas: Vec<&str> = cases.iter().map(|(formula, _)| *formula).collect();
+    let printed: Vec<String> = evaluated(&formulas);
+    for ((formula, expected), got) in cases.iter().zip(printed) {
+        assert_eq!(&got, expected, "{formula}");
+    }
+}
+
+#[test]
+fn test_text_formats_a_value_as_excel_does() {
+    assert_evaluates(&[
+        (r##"TEXT(1234.567,"#,##0.00")"##, "1,234.57"),
+        (r##"TEXT(0.25,"0%")"##, "25%"),
+        (r##"TEXT(45000,"dd/mm/yyyy")"##, "15/03/2023"),
+        // Letters English Excel does not read as format codes.
+        (r##"TEXT(45000,"jj/mm/aaaa")"##, "#VALUE!"),
+        (r##"TEXT(45000.5,"hh:mm")"##, "12:00"),
+        (r##"TEXT(-5,"0.0")"##, "-5.0"),
+        (r##"TEXT("abc","0.00")"##, "abc"),
+        (r##"TEXT("12","0.00")"##, "12.00"),
+        (r##"TEXT(1/3,"General")"##, "0.333333333"),
+        (r##"TEXT(1234567890123,"General")"##, "1.23457E+12"),
+        (r##"TEXT(5,"000")"##, "005"),
+        (r##"TEXT(TRUE,"0")"##, "TRUE"),
+        (r##"TEXT(12,"[>10]""big"";""small""")"##, "big"),
+        (r##"TEXT(-1234.5,"#,##0;(#,##0)")"##, "(1,235)"),
+        (r##"TEXT(0,"0;-0;""zero""")"##, "zero"),
+        (r##"TEXT(45000,"dddd")"##, "Wednesday"),
+        (r###"TEXT(7,"##")"###, "7"),
+        (r##"TEXT("abc","@ ""x""")"##, "abc x"),
+        (r##"TEXT(D!Z1,"0")"##, "0"),
+        (r##"TEXT(0.5,"h AM/PM")"##, "12 PM"),
+        (r##"TEXT(1234.5,"0.0E+00")"##, "1.2E+03"),
+        (r##"TEXT(45000,"d mmm yy")"##, "15 Mar 23"),
+        (r##"TEXT(-0.4,"0")"##, "0"),
+        (r##"TEXT(1234.5,"")"##, ""),
+        (r##"TEXT(2.5,"0")"##, "3"),
+        (r##"TEXT(1234.5678,"$#,##0.00")"##, "$1,234.57"),
+        (r###""0:"&TEXT(ABS(-7),"##")"###, "0:7"),
+        (
+            r##"TEXT(45000,"yyyy-mm-dd hh:mm:ss")"##,
+            "2023-03-15 00:00:00",
+        ),
+        (r##"TEXT(0.75,"[h]:mm")"##, "18:00"),
+        (r##"TEXT(-3,"0;0")"##, "3"),
+        (r##"TEXT(45000,"mmmm d, yyyy")"##, "March 15, 2023"),
+        (r##"TEXT(1234.5,"[$-409]#,##0")"##, "1,235"),
+        (
+            r##"TEXT(-1234.5,"#,##0.00_);[Red](#,##0.00)")"##,
+            "(1,234.50)",
+        ),
+        (r##"TEXT(5,"n")"##, "#VALUE!"),
+        (r##"TEXT("x","0;0;0")"##, "x"),
+        (r##"TEXT(12345,"0,")"##, "12"),
+        (r###"TEXT(0,"##")"###, ""),
+    ]);
+}
+
+#[test]
+fn test_subtotal_skips_nested_subtotals_and_hidden_rows() {
+    assert_evaluates(&[
+        ("SUBTOTAL(9,D!E1:E3)", "6"),
+        ("SUBTOTAL(9,D!E1:E5)", "106"),
+        ("SUBTOTAL(109,D!E1:E5)", "6"),
+        ("SUBTOTAL(1,D!E1:E3)", "2"),
+        ("SUBTOTAL(2,D!E1:E6)", "4"),
+        ("SUBTOTAL(3,D!E1:E6)", "5"),
+        ("SUBTOTAL(4,D!E1:E3)", "3"),
+        ("SUBTOTAL(5,D!E1:E3)", "1"),
+        ("SUBTOTAL(6,D!E1:E3)", "6"),
+        ("SUBTOTAL(7,D!E1:E3)", "1"),
+        ("SUBTOTAL(8,D!E1:E3)", "0.816496581"),
+        ("SUBTOTAL(10,D!E1:E3)", "1"),
+        ("SUBTOTAL(11,D!E1:E3)", "0.666666667"),
+        ("SUBTOTAL(103,D!E1:E6)", "4"),
+        ("SUBTOTAL(9,D!E1:E3,D!E5)", "106"),
+        ("SUBTOTAL(12,D!E1:E3)", "#VALUE!"),
+    ]);
+}
+
+#[test]
+fn test_text_helpers_t_substitute_and_timevalue() {
+    assert_evaluates(&[
+        (r#"T("abc")"#, "abc"),
+        ("T(5)", ""),
+        ("T(D!E7)", ""),
+        (r#"SUBSTITUTE("a-b-c","-","+")"#, "a+b+c"),
+        (r#"SUBSTITUTE("a-b-c","-","+",2)"#, "a-b+c"),
+        (r#"SUBSTITUTE("aaa","a","")"#, ""),
+        ("SUBSTITUTE(123,2,9)", "193"),
+        (r#"TIMEVALUE("0:30")"#, "0.020833333"),
+        (r#"TIMEVALUE("12:30 PM")"#, "0.520833333"),
+        (r#"TIMEVALUE("0:7")"#, "0.004861111"),
+        (r#"TIMEVALUE("x")"#, "#VALUE!"),
+        (r#"TIMEVALUE("2023-03-15 18:00")"#, "0.75"),
+        (r#"TIMEVALUE("0:")"#, "0"),
+        (r#"TIMEVALUE("25:00")"#, "0.041666667"),
+        (r#"TIMEVALUE("0:75")"#, "0.052083333"),
+        (r#"TIMEVALUE("12:00 AM")"#, "0"),
+        (r#"TIMEVALUE("1:2:3.5")"#, "0.043096065"),
+    ]);
+}
+
+#[test]
+fn test_floor_rounds_down_to_a_multiple() {
+    assert_evaluates(&[
+        ("FLOOR(7.5,2)", "6"),
+        ("FLOOR(-7.5,-2)", "-6"),
+        ("FLOOR(-7.5,2)", "-8"),
+        ("FLOOR(7.5,-2)", "#NUM!"),
+        ("FLOOR(7.5,0)", "#DIV/0!"),
+        ("FLOOR(0.234,0.01)", "0.23"),
+    ]);
+}
+
+#[test]
+fn test_textjoin_and_xlookup() {
+    assert_evaluates(&[
+        (r#"_xlfn.TEXTJOIN(", ",TRUE,"a","","b")"#, "a, b"),
+        (r#"_xlfn.TEXTJOIN("-",FALSE,D!E1:E3,"")"#, "1-2-3-"),
+        (r#"_xlfn.TEXTJOIN("",TRUE,D!E1:E3,D!E6)"#, "123txt"),
+        ("_xlfn.XLOOKUP(2,D!E1:E3,D!F1:F3)", "b"),
+        (r#"_xlfn.XLOOKUP(9,D!E1:E3,D!F1:F3,"none")"#, "none"),
+        ("_xlfn.XLOOKUP(9,D!E1:E3,D!F1:F3)", "#N/A"),
+        (r#"_xlfn.XLOOKUP("b*",D!F1:F3,D!E1:E3,,2)"#, "2"),
+        ("_xlfn.XLOOKUP(2.5,D!E1:E3,D!F1:F3,,-1)", "b"),
+        ("_xlfn.XLOOKUP(2.5,D!E1:E3,D!F1:F3,,1)", "c"),
+        ("_xlfn.XLOOKUP(2,D!E1:E3,D!F1:F3,,0,-1)", "b"),
+        (r#"_xlfn.XLOOKUP("B",D!F1:F3,D!E1:E3)"#, "2"),
+    ]);
 }

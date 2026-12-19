@@ -34,6 +34,8 @@ use quick_xml::events::Event;
 mod formula;
 #[path = "xlsx_recalc_functions.rs"]
 mod functions;
+#[path = "xlsx_recalc_more.rs"]
+mod more;
 
 use self::formula::{BinaryOp, Expr, RefEnd, Reference, XlError};
 
@@ -206,6 +208,10 @@ struct SheetModel {
     formulas: HashMap<(u32, u32), FormulaCell>,
     max_column: u32,
     max_row: u32,
+    /// Rows the sheet hides.
+    hidden_rows: std::collections::HashSet<u32>,
+    /// The AutoFilter's rows, whose hidden rows are filtered out.
+    filter_rows: Option<(u32, u32)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -323,6 +329,18 @@ impl Engine {
                 formulas: HashMap::new(),
                 max_column: 0,
                 max_row: 0,
+                hidden_rows: sheet
+                    .get_row_dimensions()
+                    .iter()
+                    .filter(|row| *row.get_hidden())
+                    .map(|row| *row.get_row_num())
+                    .collect(),
+                filter_rows: sheet.get_auto_filter().and_then(|filter| {
+                    let range = filter.get_range();
+                    let start = range.get_coordinate_start_row()?;
+                    let end = range.get_coordinate_end_row()?;
+                    Some((*start.get_num(), *end.get_num()))
+                }),
             };
             // umya shifts a shared formula's references only when they sit
             // at or past its master cell (row-insertion semantics), so the
@@ -632,6 +650,43 @@ impl Engine {
             values,
             origin: (c1, r1),
         })
+    }
+
+    /// The values of a `SUBTOTAL` reference, without the cells it skips:
+    /// nested `SUBTOTAL`/`AGGREGATE` formulas, rows an AutoFilter hides and,
+    /// with `skip_hidden`, every hidden row.
+    pub(super) fn subtotal_values(
+        &mut self,
+        reference: &Reference,
+        context: &Context,
+        skip_hidden: bool,
+    ) -> Eval<Vec<Value>> {
+        let grid: Grid = self.grid(reference, context)?;
+        let (sheet, ..) = self.rectangle(reference, context)?;
+        let model: &SheetModel = &self.sheets[sheet];
+        let mut values: Vec<Value> = Vec::with_capacity(grid.values.len());
+        for row_offset in 0..grid.rows {
+            let row: u32 = grid.origin.1 + row_offset as u32;
+            if model.hidden_rows.contains(&row)
+                && (skip_hidden
+                    || model
+                        .filter_rows
+                        .is_some_and(|(first, last)| (first..=last).contains(&row)))
+            {
+                continue;
+            }
+            for column_offset in 0..grid.columns {
+                let column: u32 = grid.origin.0 + column_offset as u32;
+                let nested: bool = model.formulas.get(&(column, row)).is_some_and(|cell| {
+                    let upper: String = cell.text.to_ascii_uppercase();
+                    upper.contains("SUBTOTAL(") || upper.contains("AGGREGATE(")
+                });
+                if !nested {
+                    values.push(grid.values[row_offset * grid.columns + column_offset].clone());
+                }
+            }
+        }
+        Ok(values)
     }
 
     /// The parsed definition of `name` as seen from sheet `scope`: its own

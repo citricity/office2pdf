@@ -31,6 +31,7 @@ pub(super) fn call(
     // Conditional functions evaluate only the branch they take.
     match name {
         "IF" => return if_function(engine, arguments, context),
+        "SUBTOTAL" => return super::more::subtotal(engine, arguments, context),
         "IFERROR" | "IFNA" => {
             let [value, fallback] = arguments else {
                 return Err(Stop::Unsupported);
@@ -551,6 +552,9 @@ pub(super) fn call(
             let base: &str = &name[..name.len() - 1];
             conditional(base, &pairs, sum_range)
         }
+        _ if super::more::NAMES.contains(&name) => {
+            return super::more::call(engine.date1904, name, &args, &missing, context);
+        }
         _ => {
             return Err(Stop::Unsupported);
         }
@@ -830,7 +834,7 @@ fn lookup_position<'a>(
 }
 
 /// Excel's criteria wildcards: `*` any run, `?` one character, `~` escapes.
-fn wildcard_match(pattern: &str, text: &str) -> bool {
+pub(super) fn wildcard_match(pattern: &str, text: &str) -> bool {
     let pattern: Vec<char> = pattern.to_lowercase().chars().collect();
     let text: Vec<char> = text.to_lowercase().chars().collect();
     fn matches(pattern: &[char], text: &[char]) -> bool {

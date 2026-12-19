@@ -100,6 +100,40 @@ pub(super) fn formatted_cell_value(
     formatted
 }
 
+/// `value` formatted with `format_code` as a cell showing it would print
+/// it: what the worksheet function `TEXT` returns.
+pub(super) fn format_number_with_code(value: f64, format_code: &str, date1904: bool) -> String {
+    if let Some(text) = chinese_numeral_general_text(format_code, value) {
+        return text;
+    }
+    if prints_nothing_for(format_code, value) {
+        return String::new();
+    }
+    if value == 0.0
+        && let Some(literal) = literal_zero_section_text(format_code)
+    {
+        return literal;
+    }
+    let shifted: f64 = if date1904 && is_date_time_format(format_code) {
+        value + DATE1904_OFFSET_DAYS
+    } else {
+        value
+    };
+    let formatted: String = umya_spreadsheet::helper::number_format::to_formatted_string(
+        shifted.to_string(),
+        format_code,
+    );
+    if let Some(corrected) =
+        single_section_negative_sign_before_literal(&formatted, format_code, value)
+    {
+        return corrected;
+    }
+    if let Some(corrected) = selected_section_leading_literal(&formatted, format_code, value) {
+        return corrected;
+    }
+    formatted
+}
+
 /// A section of optional digits only (`#`, `##`, `#,##`) prints nothing
 /// for a value that rounds to zero: Excel shows an empty cell, and
 /// `TEXT(0,"##")` is `""`.
