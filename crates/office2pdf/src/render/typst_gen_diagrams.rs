@@ -3780,6 +3780,106 @@ fn write_vertical_category_label(
     );
 }
 
+/// [`crowded_category_labels`].
+#[derive(Debug, Clone, Copy)]
+struct CrowdedCategoryLabels {
+    /// Every `step`-th category is labelled, from the first.
+    step: usize,
+    /// The labels are turned a quarter, reading upwards.
+    turned: bool,
+}
+
+/// Pitch Excel keeps between two labels turned a quarter: their line
+/// height, 1.22 em (9.8pt at 8pt, 11.0pt at 9pt, 12.2pt at 10pt).
+const EXCEL_TURNED_LABEL_PITCH_EM: f64 = 1.22;
+
+/// Room Excel keeps between two flat category labels, in ems.
+const EXCEL_FLAT_LABEL_GAP_EM: f64 = 0.25;
+
+/// How Windows Excel labels a worksheet line or area plot's category axis
+/// too crowded for a flat label under every category: every `step`-th
+/// category, flat where the widest label and a quarter em fit across
+/// `step` bands, else turned a quarter where the 1.22 em line pitch takes
+/// fewer bands. Measured on 30 to 361 numbered categories at 8 to 10pt
+/// across 250 to 420pt plots: 361 at 8pt over 389pt label every tenth,
+/// turned; 60 at 9pt over 373pt every other, flat; 120 every fourth,
+/// turned. `None` where every label fits flat, the axis states a turn, or
+/// a date axis thins its own labels.
+fn crowded_category_labels(chart: &Chart, plot_w: f64) -> Option<CrowdedCategoryLabels> {
+    let categories: usize = chart.categories.len();
+    if !thins_value_axis_for_length(chart)
+        || chart.date_axis.is_some()
+        || chart.category_axis_label_rotation_deg.is_some()
+        || chart.category_axis_deleted
+        || categories < 2
+        || plot_w <= 0.0
+    {
+        return None;
+    }
+    let band: f64 = plot_w / categories as f64;
+    let size_pt: f64 = chart_axis_text_pt(chart, chart.category_axis_text_style);
+    let widest: f64 = chart
+        .categories
+        .iter()
+        .map(|category| formatted_category_axis_label(chart, category))
+        .map(|label| category_label_text_pt(chart, &label))
+        .fold(0.0_f64, f64::max);
+    let bands = |extent: f64| -> usize { ((extent / band) - 1e-9).ceil().max(1.0) as usize };
+    let flat: usize = bands(widest + EXCEL_FLAT_LABEL_GAP_EM * size_pt);
+    if flat <= 1 {
+        return None;
+    }
+    let turned: usize = bands(EXCEL_TURNED_LABEL_PITCH_EM * size_pt);
+    Some(if turned < flat {
+        CrowdedCategoryLabels {
+            step: turned,
+            turned: true,
+        }
+    } else {
+        CrowdedCategoryLabels {
+            step: flat,
+            turned: false,
+        }
+    })
+}
+
+/// The band labels turned a quarter take under the plot: the longest one
+/// between Excel's two gaps.
+fn turned_category_label_band_pt(chart: &Chart) -> f64 {
+    let widest: f64 = chart
+        .categories
+        .iter()
+        .map(|category| formatted_category_axis_label(chart, category))
+        .map(|label| category_label_text_pt(chart, &label))
+        .fold(0.0_f64, f64::max);
+    let (above, below) = VERTICAL_CATEGORY_LABEL_GAP_PT;
+    widest + above + below
+}
+
+/// One category label turned a quarter to read upwards above the plot,
+/// its start next to the plot's top edge at `plot_top`.
+fn write_vertical_category_label_above(
+    out: &mut String,
+    chart: &Chart,
+    label: &str,
+    centre_x: f64,
+    plot_top: f64,
+) {
+    let size_pt: f64 = chart_axis_text_pt(chart, chart.category_axis_text_style);
+    let line_pt: f64 = 1.2 * size_pt;
+    let length: f64 = category_label_text_pt(chart, label);
+    let _ = writeln!(
+        out,
+        "#place(top + left, dx: {}pt, dy: {}pt, rotate(-90deg, reflow: true)[#box(height: {}pt)[#align(horizon)[#text(size: {}pt{}, top-edge: \"ascender\", bottom-edge: \"descender\")[{}]]]])",
+        format_f64(centre_x - line_pt / 2.0),
+        format_f64(plot_top - VERTICAL_CATEGORY_LABEL_GAP_PT.0 - length),
+        format_f64(line_pt),
+        format_f64(size_pt),
+        chart_category_text_attrs(chart),
+        escape_category_axis_label(label)
+    );
+}
+
 /// Typst content for a rotated category label, aligned as the native export
 /// aligns it.
 ///
@@ -7944,10 +8044,27 @@ fn generate_chart_line_plot(
     // a different one below.
     // The band below the plot is the category labels' own, measured from
     // their face where the chart is a framed PowerPoint one (issue #1651).
+    // A worksheet line plot too crowded for every flat label labels every
+    // `step`-th category, turned a quarter where that labels more densely
+    // (issue #2688). Planned on the automatic width; drawn on the final one.
+    let crowded_plan = |plot_w: f64| -> Option<CrowdedCategoryLabels> {
+        xy_scale
+            .is_none()
+            .then(|| crowded_category_labels(chart, plot_w))
+            .flatten()
+    };
+    let automatic_width: f64 = frame.map_or(PLOT_W, |(frame_w, _)| {
+        (frame_w - left_gutter - right_gutter - legend.left - legend.right).max(MIN_PLOT_PT)
+    });
     let vertical_band: Option<f64> = xy_scale
         .is_none()
         .then(|| vertical_category_label_band_pt(chart))
-        .flatten();
+        .flatten()
+        .or_else(|| {
+            crowded_plan(automatic_width)
+                .filter(|plan| plan.turned)
+                .map(|_| turned_category_label_band_pt(chart))
+        });
     let category_band: f64 = vertical_band.unwrap_or_else(|| {
         measured_chrome
             .then(|| powerpoint_line_category_band_pt(chart))
@@ -8129,10 +8246,13 @@ fn generate_chart_line_plot(
     }
     if category_axis_drawn && xy_scale.is_none() {
         let date_labels: Option<Vec<bool>> = date_axis_labels_shown(chart, plot_w);
+        let crowded: Option<CrowdedCategoryLabels> = crowded_plan(plot_w);
+        let step: usize = crowded.map_or(1, |plan| plan.step);
         for (index, category) in chart.categories.iter().enumerate() {
             if date_labels
                 .as_ref()
                 .is_some_and(|shown| !shown.get(index).copied().unwrap_or(true))
+                || index % step != 0
             {
                 continue;
             }
@@ -8141,19 +8261,20 @@ fn generate_chart_line_plot(
                 continue;
             }
             let category: &str = &formatted_category;
-            if vertical_band.is_some() {
-                write_vertical_category_label(
-                    out,
-                    chart,
-                    category,
-                    plot_x + (index as f64 + 0.5) * band_w,
-                    plot_y + plot_h,
-                );
+            if vertical_band.is_some() || crowded.is_some_and(|plan| plan.turned) {
+                let centre_x: f64 = plot_x + (index as f64 + 0.5) * band_w;
+                if chart.axis_details.category_axis_on_top {
+                    write_vertical_category_label_above(out, chart, category, centre_x, plot_y);
+                } else {
+                    write_vertical_category_label(out, chart, category, centre_x, plot_y + plot_h);
+                }
                 continue;
             }
             // Centring the box on the band keeps the text centred on
-            // `point_x(index)` however wide the box grows.
-            let band_start: f64 = plot_x + index as f64 * band_w;
+            // `point_x(index)` however wide the box grows; a label standing
+            // for `step` categories takes all their bands.
+            let band_start: f64 = plot_x + index as f64 * band_w - (step - 1) as f64 * band_w / 2.0;
+            let band_w: f64 = band_w * step as f64;
             // A category axis along the top edge labels above the plot.
             let label_y: f64 = if chart.axis_details.category_axis_on_top {
                 plot_y

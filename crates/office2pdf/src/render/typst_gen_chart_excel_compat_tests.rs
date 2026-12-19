@@ -423,3 +423,61 @@ fn a_column_charts_quarter_turned_category_labels_print_upright_and_in_full() {
     );
     assert!(!source.contains("rotate(-45deg"), "{source}");
 }
+
+/// A line chart over `n` categories numbered from 1, its category labels at
+/// `size_hundredths` hundredths of a point.
+fn numbered_line_chart_xml(n: usize, size_hundredths: u32) -> String {
+    let cats: String = (0..n)
+        .map(|i| format!(r#"<c:pt idx="{i}"><c:v>{}</c:v></c:pt>"#, i + 1))
+        .collect();
+    let vals: String = (0..n)
+        .map(|i| format!(r#"<c:pt idx="{i}"><c:v>{}</c:v></c:pt>"#, i % 7 + 1))
+        .collect();
+    format!(
+        r#"<c:chartSpace {CHART_NS}><c:chart><c:autoTitleDeleted val="1"/><c:plotArea><c:layout/><c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/><c:ser><c:idx val="0"/><c:order val="0"/><c:cat><c:strLit><c:ptCount val="{n}"/>{cats}</c:strLit></c:cat><c:val><c:numLit><c:formatCode>General</c:formatCode><c:ptCount val="{n}"/>{vals}</c:numLit></c:val></c:ser><c:marker val="1"/><c:axId val="1"/><c:axId val="2"/></c:lineChart><c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:tickLblPos val="nextTo"/><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="{size_hundredths}"/></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines/><c:tickLblPos val="nextTo"/><c:crossAx val="1"/></c:valAx></c:plotArea><c:plotVisOnly val="1"/></c:chart></c:chartSpace>"#
+    )
+}
+
+/// The category labels `source` prints, by number (value tick labels, set
+/// right-aligned, left out).
+fn printed_numbers(source: &str, n: usize) -> Vec<usize> {
+    let labels: Vec<&str> = source
+        .lines()
+        .filter(|line| !line.contains("align(right"))
+        .collect();
+    (1..=n)
+        .filter(|i| labels.iter().any(|line| line.contains(&format!("[{i}]]"))))
+        .collect()
+}
+
+/// Windows Excel labels a crowded worksheet line axis at every `step`-th
+/// category from the first: turned a quarter where the line pitch takes
+/// fewer bands than a flat label (361 at 8pt), else flat (60 at 9pt), and
+/// every label where all fit (issue #2688).
+#[test]
+fn a_crowded_line_category_axis_labels_every_nth_category() {
+    let dense = chart_from_xml(&numbered_line_chart_xml(361, 800));
+    let source = framed_source(&dense, 420.0, 230.0);
+    let shown = printed_numbers(&source, 361);
+    assert!(
+        shown.len() > 20 && shown.len() < 60,
+        "{} labels",
+        shown.len()
+    );
+    assert_eq!(shown[0], 1);
+    let step = shown[1] - shown[0];
+    assert!(shown.windows(2).all(|pair| pair[1] - pair[0] == step));
+    assert!(source.contains("rotate(-90deg, reflow: true)"));
+
+    let sixty = chart_from_xml(&numbered_line_chart_xml(60, 900));
+    let source = framed_source(&sixty, 420.0, 230.0);
+    let shown = printed_numbers(&source, 60);
+    assert_eq!(shown.len(), 30, "every other one: {shown:?}");
+    assert!(!source.contains("rotate(-90deg"));
+
+    let thirty = chart_from_xml(&numbered_line_chart_xml(12, 900));
+    assert_eq!(
+        printed_numbers(&framed_source(&thirty, 420.0, 230.0), 12).len(),
+        12
+    );
+}
