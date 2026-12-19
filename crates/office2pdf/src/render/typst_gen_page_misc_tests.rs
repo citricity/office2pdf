@@ -9126,3 +9126,43 @@ fn a_turned_sheet_picture_turns_about_its_centre() {
         super::format_f64(dy)
     )));
 }
+
+/// On the Windows layout a sheet header hangs from the paper's top edge at
+/// its header margin, each section's first baseline the face's
+/// `usWinAscent` and a point below it (Windows Excel one-factor probes,
+/// Calibri and Arial, 8 to 20pt, header margins of 0 to 0.5in). It sat on
+/// the top margin line, lower the deeper that margin, every section on one
+/// baseline.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_windows_layout_sheet_header_hangs_from_its_header_margin() {
+    let Page::Sheet(mut page) = sheet_page_with_footer_sections(
+        PageSize::default(),
+        54.0,
+        Some(21.6),
+        None,
+        vec![(
+            Alignment::Center,
+            false,
+            vec![hf_run("Header", Some("Calibri"), 11.0)],
+        )],
+    ) else {
+        unreachable!()
+    };
+    let mut header = page.footer.take().expect("the story");
+    header.distance_from_edge = Some(7.2);
+    page.header = Some(header);
+    let generate = |page: &SheetPage| {
+        generate_typst(&make_doc(vec![Page::Sheet(page.clone())]))
+            .expect("document should generate")
+            .source
+    };
+    let hang = "#place(top + left, dy: 7.2pt)[#block(width: 100%)[#set text(top-edge: 0.9521484375em + 1pt); ";
+    assert!(
+        !generate(&page).contains(hang),
+        "the Mac layout keeps its header"
+    );
+    page.table.seats_on_windows_descent = true;
+    let source = generate(&page);
+    assert!(source.contains(hang), "hung from the margin: {source}");
+}

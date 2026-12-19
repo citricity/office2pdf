@@ -5801,8 +5801,9 @@ fn write_table_page_setup(
     if !header_stories.is_empty() {
         out.push_str(", header: ");
         out.push_str(&marginal_open);
+        let windows: bool = page.table.seats_on_windows_descent;
         let mut write_header = |out: &mut String, header: &HeaderFooter| {
-            write_sheet_header_value(out, header, size, &page.margins, ctx, header_shift);
+            write_sheet_header_value(out, header, size, &page.margins, ctx, header_shift, windows);
         };
         write_sheet_marginal_by_page(
             out,
@@ -5910,11 +5911,22 @@ fn write_sheet_header_value(
     margins: &Margins,
     ctx: &mut GenCtx,
     header_shift: Option<(f64, f64)>,
+    windows: bool,
 ) {
     if hf_needs_context(header) {
         out.push_str("context [");
     } else {
         out.push('[');
+    }
+    let hang: Option<SheetHeaderHang> = windows.then(|| sheet_header_hang(header)).flatten();
+    if let Some(hang) = &hang {
+        let _ = write!(
+            out,
+            "#place(top + left, dy: {}pt)[#block(width: 100%)[#set text(top-edge: {}em + {}pt); ",
+            format_f64(hang.margin_pt),
+            format_f64(hang.ascent_em),
+            format_f64(hang.gap_pt),
+        );
     }
     generate_sheet_hf_content(
         out,
@@ -5928,7 +5940,41 @@ fn write_sheet_header_value(
             paper_map_shift: header_shift,
         },
     );
+    if hang.is_some() {
+        out.push_str("]]");
+    }
     out.push(']');
+}
+
+/// Where Excel on Windows hangs a worksheet header: from the paper's top edge
+/// at the header margin, each section's first baseline its own `usWinAscent`
+/// and about a sheet point below it, whatever the top margin. Typst's own
+/// header sits on the top margin line instead, so a header printed lower
+/// the deeper the top margin, and all its sections on one baseline.
+struct SheetHeaderHang {
+    margin_pt: f64,
+    ascent_em: f64,
+    gap_pt: f64,
+}
+
+/// The [`SheetHeaderHang`] of a header whose margin and first face are known.
+fn sheet_header_hang(header: &HeaderFooter) -> Option<SheetHeaderHang> {
+    let margin_pt: f64 = header.distance_from_edge?;
+    let scale: f64 = header
+        .sheet_print_scale
+        .filter(|scale| *scale > 0.0)
+        .unwrap_or(1.0);
+    let runs: Vec<Run> = header
+        .paragraphs
+        .iter()
+        .flat_map(hf_paragraph_metric_runs)
+        .collect();
+    let ascent_em: f64 = text::windows_sheet_header_ascent_em(&runs)?;
+    Some(SheetHeaderHang {
+        margin_pt,
+        ascent_em,
+        gap_pt: round_to_hundredths(text::WINDOWS_SHEET_HEADER_GAP_PT * scale),
+    })
 }
 
 /// One sheet footer story as a `#set page(footer: …)` value.

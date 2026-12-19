@@ -2665,6 +2665,26 @@ fn windows_line_metrics_em(family: &str, descender_em: f64) -> (f64, f64) {
         .unwrap_or((1.0 - descender_em, descender_em))
 }
 
+/// How far below a worksheet header margin Excel on Windows prints a header
+/// section's first baseline, in em of the section's size, plus
+/// [`WINDOWS_SHEET_HEADER_GAP_PT`]: the first metric run's `usWinAscent`.
+///
+/// Read off Windows Excel exports of one-factor probes (header margins of
+/// 0, 0.05, 0.1, 0.25, 0.3 and 0.5in; Calibri and Arial at 8, 11, 14 and
+/// 20pt, one size per section): each section's baseline sits its own
+/// `usWinAscent` plus about a point below the margin, whatever the top
+/// margin, within 0.65pt.
+pub(super) fn windows_sheet_header_ascent_em(runs: &[Run]) -> Option<f64> {
+    let family: &str = east_asian_aware_metric_family(runs)?;
+    let descender_em: f64 = crate::render::pdf::font_line_metrics_em(family)
+        .map_or(0.25, |(_, descent_em, _)| descent_em);
+    Some(windows_line_metrics_em(family, descender_em).0)
+}
+
+/// The sheet points Excel on Windows leaves between a header margin and the
+/// top of its sections' `usWinAscent` (see [`windows_sheet_header_ascent_em`]).
+pub(super) const WINDOWS_SHEET_HEADER_GAP_PT: f64 = 1.0;
+
 /// The windows-layout top seat's constant: 4.2 device units below the face's
 /// `usWinAscent` (issue #2517).
 const WINDOWS_SHEET_CELL_TOP_GAP_PT: f64 = 4.2 * 72.0 / 600.0;
