@@ -1735,7 +1735,10 @@ fn wrapped_overflow_clip(
     if !cell.wraps_text || ctx.sheet_print_scale().is_none() || cell.spill_width.is_some() {
         return None;
     }
-    let track_pt: f64 = cell_track_height.or(row_height)?;
+    // A merge down auto rows has no track: its anchor row's height is only
+    // the first of the rows it fills, and clipping there hid its later lines
+    // (issue #2662).
+    let track_pt: f64 = cell_track_height.or(row_height.filter(|_| cell.row_span <= 1))?;
     let measure_pt: f64 = ctx.available_measure_pt?;
     let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
     let room_pt: f64 = (track_pt - inset.top - inset.bottom).max(0.0);
