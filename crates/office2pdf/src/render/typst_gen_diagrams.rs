@@ -2687,6 +2687,9 @@ fn xy_x_scale(chart: &Chart) -> Option<ValueScale> {
             step: 1.0,
         });
     }
+    if let Some(scale) = narrow_band_scale(min_x, max_x) {
+        return Some(scale);
+    }
     let span_top: f64 = if max_x > 0.0 { max_x } else { 0.0 };
     let (mut max, mut step) = nice_axis(if min_x < 0.0 {
         span_top - min_x
@@ -3037,6 +3040,19 @@ fn value_scale_for_axis(
     let (value_axis_min, value_axis_max, value_axis_major_unit) =
         stated_value_axis_scaling(chart, role);
     let data_min: f64 = chart_auto_min_value(chart, role);
+    // An axis that states nothing, over data sitting high above zero, takes
+    // Excel's narrow band rather than starting at zero.
+    if value_axis_min.is_none()
+        && value_axis_max.is_none()
+        && value_axis_major_unit.is_none()
+        && !matches!(chart.grouping, ChartGrouping::PercentStacked)
+        && let Some(scale) = narrow_band_scale(
+            chart_auto_positive_min_value(chart, role),
+            chart_auto_max_value(chart, role),
+        )
+    {
+        return scale;
+    }
     // An axis reaching below zero has to count out its whole span rather than
     // the positive half of it: a chart whose data is entirely negative has an
     // automatic maximum of zero, and a step chosen from that would tick the
@@ -3088,6 +3104,57 @@ fn value_scale_for_axis(
         min: automatic_axis_minimum(data_min, auto_step),
         max: auto_max,
         step: auto_step,
+    }
+}
+
+/// Excel's automatic scale for data between `data_min` and `data_max` when
+/// both are positive and the lower is above five sixths of the upper: the
+/// axis then does not start at zero. Each end is cleared by a twentieth of
+/// the data's span and rounded outwards to the major unit, which is chosen
+/// from the cleared span. `None` for any other data, which starts at zero.
+///
+/// Measured on Windows Excel: Y values 88.77..90.96 take 88.5..91.5 in
+/// halves, and 500..563 take 490..570 in tens, while 40..49 (a lower end
+/// under five sixths) keeps 0..60 (issue #2661).
+fn narrow_band_scale(data_min: f64, data_max: f64) -> Option<ValueScale> {
+    if !(data_min.is_finite() && data_max.is_finite())
+        || data_min <= 0.0
+        || data_max <= data_min
+        || data_min <= data_max * 5.0 / 6.0
+    {
+        return None;
+    }
+    let clearance: f64 = (data_max - data_min) / AXIS_HEADROOM_DIVISOR;
+    let (low, high): (f64, f64) = (data_min - clearance, data_max + clearance);
+    let range: f64 = high - low;
+    let magnitude: f64 = 10f64.powf(range.log10().floor());
+    let step: f64 = MAJOR_UNIT_FRACTIONS
+        .iter()
+        .find(|(upper, _)| range / magnitude < *upper)
+        .map_or(1.0, |(_, fraction)| *fraction)
+        * magnitude;
+    let min: f64 = (low / step + 1e-9).floor() * step;
+    let max: f64 = (high / step - 1e-9).ceil() * step;
+    (step > 0.0 && max > min).then_some(ValueScale { min, max, step })
+}
+
+/// The smallest value the value axis `role` plots, as the narrow band of
+/// [`narrow_band_scale`] reads it: every present value of the axis' series,
+/// or, for a stacked chart, every category's total. Infinite when the axis
+/// has nothing to plot.
+fn chart_auto_positive_min_value(chart: &Chart, role: crate::ir::ChartValueAxisRole) -> f64 {
+    match chart.grouping {
+        ChartGrouping::Stacked => (0..chart.categories.len())
+            .filter_map(|index| {
+                let mut values = axis_series(chart, role)
+                    .filter_map(|series| series.value_at_point(index))
+                    .peekable();
+                values.peek().is_some().then(|| values.sum::<f64>())
+            })
+            .fold(f64::INFINITY, f64::min),
+        _ => axis_series(chart, role)
+            .flat_map(|series| series.present_values())
+            .fold(f64::INFINITY, f64::min),
     }
 }
 

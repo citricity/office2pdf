@@ -225,3 +225,29 @@ fn a_relationships_part_named_in_another_case_still_anchors_the_chart() {
         "the chart keeps its drawing anchor"
     );
 }
+
+/// The column chart of [`column_chart`] with its three values replaced.
+fn column_chart_of(values: [f64; 3]) -> String {
+    column_chart("", "").replace(
+        r#"<c:pt idx="0"><c:v>3</c:v></c:pt><c:pt idx="1"><c:v>5</c:v></c:pt><c:pt idx="2"><c:v>4</c:v></c:pt>"#,
+        &format!(
+            r#"<c:pt idx="0"><c:v>{}</c:v></c:pt><c:pt idx="1"><c:v>{}</c:v></c:pt><c:pt idx="2"><c:v>{}</c:v></c:pt>"#,
+            values[0], values[1], values[2]
+        ),
+    )
+}
+
+/// Data sitting high above zero (its smallest value above five sixths of
+/// its largest) gets an axis that starts near it, as in Excel: 500..563
+/// takes 490..570 in tens. Data under that ratio keeps an axis from zero
+/// (issue #2661).
+#[test]
+fn narrow_band_data_gets_an_axis_that_does_not_start_at_zero() {
+    let source = rendered_chart(&column_chart_of([500.0, 563.0, 530.0]));
+    for tick in ["[490]", "[500]", "[570]"] {
+        assert!(source.contains(tick), "tick {tick} prints");
+    }
+    assert!(!source.contains("[0]"), "the axis does not start at zero");
+    let wide = rendered_chart(&column_chart_of([40.0, 49.0, 45.0]));
+    assert!(wide.contains("[0]") && wide.contains("[60]"));
+}
