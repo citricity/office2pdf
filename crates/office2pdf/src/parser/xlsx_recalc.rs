@@ -101,6 +101,9 @@ pub(super) struct Grid {
     pub(super) values: Vec<Value>,
     /// Where the rectangle starts, for implicit intersection.
     pub(super) origin: (u32, u32),
+    /// Where the reference ends, `(column, row)`, before clipping to the
+    /// used area: a whole column stays a column for implicit intersection.
+    pub(super) end: (u32, u32),
 }
 
 impl Grid {
@@ -935,6 +938,10 @@ impl Engine {
 
     fn grid(&mut self, reference: &Reference, context: &Context) -> Eval<Grid> {
         let (sheet, c1, r1, c2, r2) = self.rectangle(reference, context)?;
+        // Whole columns (`A:A`) and rows (`1:1`) as written, before clipping.
+        let (from_column, from_row) = Self::resolve_end(&reference.from, context);
+        let whole_columns: bool = from_row.is_none();
+        let whole_rows: bool = from_column.is_none();
         // Clip to the cells that exist; nothing beyond is anything but blank.
         let model: &SheetModel = &self.sheets[sheet];
         let last_column: u32 = c2.min(model.max_column.max(c1));
@@ -962,6 +969,10 @@ impl Engine {
             columns,
             values,
             origin: (c1, r1),
+            end: (
+                if whole_rows { MAX_COLUMN } else { c2 },
+                if whole_columns { MAX_ROW } else { r2 },
+            ),
         })
     }
 
@@ -1106,26 +1117,31 @@ impl Engine {
 }
 
 /// Excel's implicit intersection: a one-column range gives the value on the
-/// formula's row, a one-row range the value in its column; otherwise
-/// `#VALUE!`. A one-cell range gives its cell.
+/// formula's row, a one-row range the value in its column; a formula
+/// outside the range's rows or columns, or a range wider and taller than
+/// one cell, gets `#VALUE!` (issue #2684). A one-cell range gives its cell.
 fn intersect(grid: &Grid, cell: (u32, u32)) -> Value {
-    if grid.rows == 1 && grid.columns == 1 {
-        return grid.values[0].clone();
+    let (first, last) = (grid.origin, grid.end);
+    if first == last {
+        return grid.values.first().cloned().unwrap_or(Value::Blank);
     }
-    if grid.columns == 1 && cell.1 >= grid.origin.1 {
-        let offset: usize = (cell.1 - grid.origin.1) as usize;
-        if offset < grid.rows {
-            return grid.values[offset].clone();
+    let along = |position: u32, first: u32, last: u32, clipped: usize, step: usize| -> Value {
+        if position < first || position > last {
+            return Value::Error(XlError::Value);
         }
-        // Past the clipped end of a whole column: blank.
-        return Value::Blank;
+        let offset: usize = (position - first) as usize;
+        // Past the clipped end of a whole column or row: blank.
+        if offset < clipped {
+            grid.values[offset * step].clone()
+        } else {
+            Value::Blank
+        }
+    };
+    if first.0 == last.0 {
+        return along(cell.1, first.1, last.1, grid.rows, grid.columns);
     }
-    if grid.rows == 1 && cell.0 >= grid.origin.0 {
-        let offset: usize = (cell.0 - grid.origin.0) as usize;
-        if offset < grid.columns {
-            return grid.values[offset].clone();
-        }
-        return Value::Blank;
+    if first.1 == last.1 {
+        return along(cell.0, first.0, last.0, grid.columns, 1);
     }
     Value::Error(XlError::Value)
 }

@@ -389,6 +389,25 @@ fn test_a_named_column_meets_the_formula_row_by_implicit_intersection() {
     assert_eq!(rows_printed[1][1], "-");
 }
 
+/// A range met outside its rows or columns is `#VALUE!` in Excel, not the
+/// blank past its end; a whole column stays blank below the used cells.
+#[test]
+fn test_a_range_outside_the_formula_row_or_column_is_a_value_error() {
+    let rows: String = [
+        r#"<row r="1"><c r="A1"><v>4</v></c><c r="B1"><v>6</v></c></row>"#,
+        r#"<row r="2"><c r="A2"><v>5</v></c></row>"#,
+        r#"<row r="4"><c r="C4"><f>A1:A2*2</f><v>0</v></c><c r="D4"><f>ABS(A1:B1)</f><v>0</v></c><c r="E4"><f>ISERROR(A1:A2)</f><v>0</v></c><c r="F4"><f>A:A+1</f><v>0</v></c></row>"#,
+        r#"<row r="5"><c r="A5"><f>A1:B1*2</f><v>0</v></c></row>"#,
+    ]
+    .concat();
+    let rows_printed: Vec<Vec<String>> = printed(&workbook(&[("Sheet1", &rows)], ""));
+    assert_eq!(rows_printed[3][2], "#VALUE!");
+    assert_eq!(rows_printed[3][3], "#VALUE!");
+    assert_eq!(rows_printed[3][4], "TRUE");
+    assert_eq!(rows_printed[3][5], "1");
+    assert_eq!(rows_printed[4][0], "8");
+}
+
 #[test]
 fn test_references_to_another_sheet_are_followed() {
     let first: String = column_a(&[&formula("A1", "'Rates sheet'!A1*2", "0", None, 0)]);

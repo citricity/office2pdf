@@ -418,6 +418,7 @@ pub(super) fn call(
                     columns: 1,
                     values: vec![value.clone()],
                     origin: (1, 1),
+                    end: (1, 1),
                 },
             };
             let (row, column) = (row.trunc(), column.trunc());
