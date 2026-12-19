@@ -1175,6 +1175,38 @@ fn test_pristine_worksheet_uses_the_default_paper_size() {
     }
 }
 
+/// `paperSize="256"` (`DMPAPER_USER`) names no paper of its own: Windows
+/// Excel prints the sheet on its application paper, Letter on a US setup,
+/// where the unknown code fell back to A4.
+#[test]
+fn test_user_defined_paper_size_prints_on_the_application_paper() {
+    let mut book = umya_spreadsheet::new_file();
+    {
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        sheet.get_cell_mut("A1").set_value("Test");
+        sheet.get_page_setup_mut().set_paper_size(256);
+    }
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    let data = cursor.into_inner();
+    for (paper, expected) in [
+        (crate::config::PaperSize::Letter, (612.0, 792.0)),
+        (crate::config::PaperSize::Legal, (612.0, 1008.0)),
+    ] {
+        let options = ConvertOptions {
+            default_paper_size: Some(paper.clone()),
+            ..ConvertOptions::default()
+        };
+        let (doc, _warnings) = XlsxParser.parse(&data, &options).unwrap();
+        let page = get_sheet_page(&doc, 0);
+        assert!(
+            (page.size.width, page.size.height) == expected,
+            "expected {paper:?} {expected:?}, got {:?}",
+            page.size
+        );
+    }
+}
+
 /// The default paper stands in only for the application's: a sheet that
 /// names its paper keeps it, and so does one whose initialised print state
 /// resolves to the schema default.

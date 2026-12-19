@@ -790,7 +790,11 @@ fn sheet_paper(
 ) -> (PageSize, Option<PaperMap>) {
     let page_setup = sheet.get_page_setup();
     let paper_size_code: u32 = *page_setup.get_paper_size();
-    let size: PageSize = if paper_size_code == 0 && uses_application_paper {
+    // `DMPAPER_USER` names no paper of its own: Windows Excel prints such a
+    // sheet on its application paper, like one that declares none.
+    let size: PageSize = if (paper_size_code == 0 && uses_application_paper)
+        || paper_size_code == USER_DEFINED_PAPER_CODE
+    {
         application_paper(options)
     } else {
         layout_paper_size(paper_size_code, options.layout)
@@ -866,6 +870,10 @@ fn mapped_scale(source: f64, target: f64, margins: f64) -> f64 {
     // being floored a point below it.
     ((ratio * 100.0 + 1e-9).floor() / 100.0).clamp(0.10, 1.0)
 }
+
+/// `paperSize` code `DMPAPER_USER`: a user-defined size the code does not
+/// carry, which Excel replaces with its application paper.
+const USER_DEFINED_PAPER_CODE: u32 = 256;
 
 /// `paperSize` code for A4, the only declared paper Excel's mapping moves.
 const MAPPED_A4_PAPER_CODE: u32 = 9;
