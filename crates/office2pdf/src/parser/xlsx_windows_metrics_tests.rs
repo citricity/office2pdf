@@ -815,6 +815,36 @@ fn windows_wrapped_auto_row_prints_whole_line_tracks() {
     );
 }
 
+/// A wrapped Normal-font cell stacks its lines on the Normal font's track
+/// even when another cell of the row is set in a taller font: two lines of
+/// Calibri 11 beside a one-line Calibri 16 cell still floor the row at two
+/// Calibri 11 tracks (29.04pt), not two Calibri 16 ones (issue #2609's rule,
+/// which doubled such rows and pushed the sheet's later rows down a page).
+#[test]
+fn windows_wrapped_auto_row_counts_normal_tracks_beside_a_taller_font() {
+    let styles_xf: &str = r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="center" wrapText="1"/></xf><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>"#;
+    let rows: &str = r#"<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>aaaa bbbb cccc dddd</t></is></c><c r="B1" s="2" t="inlineStr"><is><t>x</t></is></c></row>"#;
+    let data = workbook_with_fonts(
+        "Calibri",
+        11.0,
+        r#"<font><sz val="16"/><name val="Calibri"/><family val="2"/></font>"#,
+        r#"<sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="12" customWidth="1"/></cols>"#,
+        rows,
+        None,
+        "",
+        styles_xf,
+        1,
+    );
+    let pages = sheet_pages(&data, Layout::Windows);
+    let floor: f64 = pages[0].table.rows[0]
+        .minimum_height
+        .expect("a wrapped Windows auto row has a floor");
+    assert!(
+        (floor - 29.04).abs() < 0.01,
+        "two Calibri 11 lines floor the row at 29.04pt, got {floor}pt"
+    );
+}
+
 /// Windows Excel's pen starts `ceil(P / 4) + 3.5` device units right of the
 /// column's left gridline, P the cell font's printed digit width: 1.86pt
 /// for Calibri 11 where Excel for Mac insets 3pt.

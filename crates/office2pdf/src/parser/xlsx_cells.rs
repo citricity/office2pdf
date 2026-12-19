@@ -4175,7 +4175,7 @@ fn printed_row_height(
 }
 
 /// The least height Windows Excel prints an auto row whose wrapped text takes
-/// more than one line at: one of the row's one-line tracks per line. Its exports
+/// more than one line at: one Normal-font row track per line. Its exports
 /// of wrapped Calibri 11 cells under a Calibri 11 Normal font print two,
 /// three, four and five lines at exactly 242, 363, 484 and 605 device units,
 /// with none of the content box's insets added, and a 4-line row prints its
@@ -4211,8 +4211,18 @@ fn windows_wrapped_row_height_pt(
         return None;
     }
     let boundary_pt: f64 = f64::from(ctx.row_boundary_points.get(&row_idx).copied().unwrap_or(0));
-    let line_track_pt: f64 = ctx.grid_row_height_pt(sheet, row_idx, true) - boundary_pt;
-    Some(lines as f64 * line_track_pt + boundary_pt)
+    // The lines stack on the Normal font's own track: a taller font in
+    // another cell of the row sizes that cell's one line, not each of these.
+    let line_track_pt: f64 = super::windows_metrics::printed_normal_row_height_pt(
+        sheet,
+        row_idx,
+        normal_font,
+        ctx.has_sheet_format_properties,
+    );
+    Some(
+        (lines as f64 * line_track_pt + boundary_pt)
+            .max(ctx.grid_row_height_pt(sheet, row_idx, true)),
+    )
 }
 
 /// A row's cells with an empty cell at every position a merge from a row

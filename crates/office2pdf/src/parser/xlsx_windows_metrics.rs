@@ -491,6 +491,40 @@ pub(super) fn printed_row_height_pt(
     normal_font: &NormalFont,
     has_sheet_format_properties: bool,
 ) -> f64 {
+    row_height_pt(
+        sheet,
+        row_idx,
+        normal_font,
+        has_sheet_format_properties,
+        true,
+    )
+}
+
+/// [`printed_row_height_pt`] as if the row held only Normal-font cells: the
+/// one-line track a wrapped Normal-font cell stacks its lines on, whatever
+/// taller font another cell of the row uses.
+pub(super) fn printed_normal_row_height_pt(
+    sheet: &umya_spreadsheet::Worksheet,
+    row_idx: u32,
+    normal_font: &NormalFont,
+    has_sheet_format_properties: bool,
+) -> f64 {
+    row_height_pt(
+        sheet,
+        row_idx,
+        normal_font,
+        has_sheet_format_properties,
+        false,
+    )
+}
+
+fn row_height_pt(
+    sheet: &umya_spreadsheet::Worksheet,
+    row_idx: u32,
+    normal_font: &NormalFont,
+    has_sheet_format_properties: bool,
+    sized_by_cell_fonts: bool,
+) -> f64 {
     let metrics: WindowsFontMetrics = normal_font_metrics(Some(normal_font));
     let scale: f64 = sheet_print_scale(sheet);
     let dimension: Option<&umya_spreadsheet::structs::Row> = sheet.get_row_dimension(&row_idx);
@@ -511,6 +545,9 @@ pub(super) fn printed_row_height_pt(
     let format = sheet.get_sheet_format_properties();
     if *format.get_custom_height() && *format.get_default_row_height() > 0.0 {
         return metrics.printed_row_pt(*format.get_default_row_height(), scale);
+    }
+    if !sized_by_cell_fonts {
+        return metrics.printed_auto_row_pt(scale);
     }
     let tallest_cell_row_pt: Option<f64> = sheet
         .get_collection_by_row(&row_idx)
