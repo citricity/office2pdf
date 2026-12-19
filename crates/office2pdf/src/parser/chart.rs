@@ -13,9 +13,9 @@ use super::xml_util;
 use crate::ir::{
     AxisTickMark, BarBandLayout, Chart, ChartAreaFill, ChartAreaOutline, ChartFillMode,
     ChartGrouping, ChartHost, ChartLine, ChartMarkerStyle, ChartPlotAreaLayout,
-    ChartSecondaryValueAxis, ChartSeries, ChartTextStyle, ChartTitleLayout, ChartType,
-    ChartValueAxisRole, Color, DataLabelPosition, DataLabels, LegendPosition, MarkerSymbol,
-    ValueAxisSide,
+    ChartSecondaryValueAxis, ChartSeries, ChartTextStyle, ChartTitleLayout, ChartTitleTurn,
+    ChartType, ChartValueAxisRole, Color, DataLabelPosition, DataLabels, LegendPosition,
+    MarkerSymbol, ValueAxisSide,
 };
 
 /// Mapping from XML chart element tag names to their corresponding `ChartType`.
@@ -176,6 +176,7 @@ pub(super) fn parse_chart_xml_with_defaults(
     // prints through it when it states no format of its own.
     let mut category_cache_format: Option<String> = None;
     let mut value_axes: Vec<Axis> = Vec::new();
+    let mut series_axis: Option<Axis> = None;
     // The series each family declared, with the `<c:axId>` pair it names.
     let mut family_axis_ids: Vec<(std::ops::Range<usize>, Vec<String>)> = Vec::new();
     // `c:chartSpace/c:spPr` is a *sibling* of `c:chart`, and the schema puts it
@@ -244,7 +245,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                     legend_position = legend_position.or(position);
                     legend_text_style = style;
                 } else if tag == b"title" && title.is_none() {
-                    let (text, names_own_text, style, layout) =
+                    let (text, names_own_text, style, layout, _) =
                         parse_chart_title(&mut reader, scheme);
                     title = text;
                     has_automatic_title = !names_own_text;
@@ -260,6 +261,10 @@ pub(super) fn parse_chart_xml_with_defaults(
                     category_axes.push(parse_axis(&mut reader, b"dateAx", scheme));
                 } else if tag == b"valAx" {
                     value_axes.push(parse_axis(&mut reader, b"valAx", scheme));
+                } else if tag == b"serAx" {
+                    // A 3-D chart's depth axis. Consumed whole, or its title
+                    // would be read as the chart's own.
+                    series_axis = Some(parse_axis(&mut reader, b"serAx", scheme));
                 } else if let Some(ct) = chart_type_for_tag(tag) {
                     let mut plot = PlotAreaProps {
                         // Only the classic multicolor styles share this accent cycle.
@@ -556,6 +561,22 @@ pub(super) fn parse_chart_xml_with_defaults(
         category_axis_number_format: category_axis.number_format.or(category_cache_format),
         date_axis,
         value_axis_number_format,
+        axis_details: {
+            let series_axis: Option<Axis> = series_axis.filter(|axis| !axis.deleted);
+            crate::ir::ChartAxisDetails {
+                value_title_turn: value_axis.title_turn,
+                category_title_turn: category_axis.title_turn,
+                series_axis_title_style: series_axis
+                    .as_ref()
+                    .map(|axis| axis.title_style)
+                    .unwrap_or_default(),
+                series_axis_title_turn: series_axis
+                    .as_ref()
+                    .map(|axis| axis.title_turn)
+                    .unwrap_or_default(),
+                series_axis_title: series_axis.and_then(|axis| axis.title),
+            }
+        },
         secondary_value_axis: secondary_value_axis.map(|axis| ChartSecondaryValueAxis {
             side: match axis.position.as_deref() {
                 Some("l") => ValueAxisSide::Left,
@@ -1030,6 +1051,8 @@ struct Axis {
     title: Option<String>,
     /// The title's run properties.
     title_style: ChartTextStyle,
+    /// How the title's text is set.
+    title_turn: ChartTitleTurn,
     major_tick_mark: AxisTickMark,
     deleted: bool,
     text_style: ChartTextStyle,
@@ -1141,11 +1164,12 @@ fn parse_axis(reader: &mut Reader<&[u8]>, end_tag: &[u8], scheme: &SchemeColors<
             // prints its placeholder, "Axis Title", there: dropping it left
             // the axis untitled where Excel prints two words.
             Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"title" => {
-                let (text, names_own_text, style, _) = parse_chart_title(reader, scheme);
+                let (text, names_own_text, style, _, turn) = parse_chart_title(reader, scheme);
                 let text =
                     text.or_else(|| (!names_own_text).then(|| AUTOMATIC_AXIS_TITLE.to_string()));
                 if axis.title.is_none() {
                     axis.title_style = style;
+                    axis.title_turn = turn;
                 }
                 axis.title = axis.title.or(text);
             }
@@ -1382,7 +1406,8 @@ enum RichRunScope {
 fn parse_chart_rich_text(
     reader: &mut Reader<&[u8]>,
     scheme: &SchemeColors<'_>,
-) -> (String, ChartTextStyle) {
+) -> (String, ChartTextStyle, ChartTitleTurn) {
+    let mut turn: ChartTitleTurn = ChartTitleTurn::Automatic;
     let mut text = String::new();
     let mut in_t: bool = false;
     let mut paragraph: ChartTextStyle = ChartTextStyle::default();
@@ -1419,6 +1444,7 @@ fn parse_chart_rich_text(
                 }
             }
             Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
+                b"bodyPr" => turn = title_turn(e),
                 b"pPr" => in_p_pr = true,
                 b"r" => in_run = true,
                 b"ln" => in_line = true,
@@ -1435,6 +1461,7 @@ fn parse_chart_rich_text(
                 _ => {}
             },
             Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
+                b"bodyPr" => turn = title_turn(e),
                 // A self-closing property element opens no scope: `<a:ln>`'s
                 // fill would otherwise still be read as the text colour.
                 b"defRPr" if in_p_pr => read_def_rpr_into(e, &mut paragraph),
@@ -1475,7 +1502,25 @@ fn parse_chart_rich_text(
         }
     }
 
-    (text, paragraph.overridden_by(run))
+    (text, paragraph.overridden_by(run), turn)
+}
+
+/// How a title's `a:bodyPr` sets its text: `vert="wordArtVert"` stacks the
+/// letters, `vert="vert"`/`"vert270"` turn the text a quarter either way, and
+/// otherwise a stated `rot` turns it (`0` lies flat). Office's
+/// `-60000000` "automatic" states nothing.
+fn title_turn(element: &quick_xml::events::BytesStart<'_>) -> ChartTitleTurn {
+    match xml_util::get_attr_str(element, b"vert").as_deref() {
+        Some("wordArtVert" | "wordArtVertRtl") => return ChartTitleTurn::Stacked,
+        Some("vert" | "eaVert") => return ChartTitleTurn::Turned(90.0),
+        Some("vert270") => return ChartTitleTurn::Turned(-90.0),
+        _ => {}
+    }
+    match xml_util::get_attr_i64(element, b"rot").and_then(stated_text_rotation_deg) {
+        Some(0.0) => ChartTitleTurn::Flat,
+        Some(deg) => ChartTitleTurn::Turned(deg),
+        None => ChartTitleTurn::Automatic,
+    }
 }
 
 /// The style the run properties currently being read belong to.
@@ -1512,6 +1557,7 @@ fn parse_chart_title(
     bool,
     ChartTextStyle,
     Option<ChartTitleLayout>,
+    ChartTitleTurn,
 ) {
     let mut text = String::new();
     let mut in_t = false;
@@ -1519,6 +1565,7 @@ fn parse_chart_title(
     let mut tx_pr_style: ChartTextStyle = ChartTextStyle::default();
     let mut rich_style: ChartTextStyle = ChartTextStyle::default();
     let mut layout: Option<ChartTitleLayout> = None;
+    let mut turn: ChartTitleTurn = ChartTitleTurn::Automatic;
     let mut depth = 1u32;
 
     loop {
@@ -1538,7 +1585,8 @@ fn parse_chart_title(
                 } else if local.as_ref() == b"rich" {
                     // Consumes through `</c:rich>`, text included, so `a:t`
                     // never reaches the arm below.
-                    let (rich_text, style) = parse_chart_rich_text(reader, scheme);
+                    let (rich_text, style, rich_turn) = parse_chart_rich_text(reader, scheme);
+                    turn = rich_turn;
                     text.push_str(&rich_text);
                     rich_style = rich_style.overridden_by(style);
                 } else if local.as_ref() == b"t" {
@@ -1582,6 +1630,7 @@ fn parse_chart_title(
         names_own_text,
         tx_pr_style.overridden_by(rich_style),
         layout,
+        turn,
     )
 }
 

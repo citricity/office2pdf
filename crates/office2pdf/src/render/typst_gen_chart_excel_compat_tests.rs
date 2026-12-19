@@ -181,3 +181,123 @@ fn an_axis_with_no_data_runs_zero_to_one_in_tenths_or_coarser() {
     assert!(short.contains("[0.2]") && !short.contains("[0.1]") && short.contains("[1.0]"));
     assert!(!short.contains("[1.2]"));
 }
+
+/// `xml` with a 10pt bold `title` on its value axis, set by `body_pr`.
+fn with_value_axis_title(xml: &str, title: &str, body_pr: &str) -> String {
+    let axis_title: String = format!(
+        r#"<c:title><c:tx><c:rich>{body_pr}<a:lstStyle/><a:p><a:pPr><a:defRPr sz="1000" b="1"/></a:pPr><a:r><a:rPr lang="en-US" sz="1000" b="1"/><a:t>{title}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>"#
+    );
+    xml.replacen(
+        r#"<c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/>"#,
+        &format!(
+            r#"<c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/>{axis_title}"#
+        ),
+        1,
+    )
+}
+
+/// A value-axis title set `rot="0"` lies flat left of the tick labels and
+/// wraps at its spaces to a fifth of the chart's width, as Windows Excel
+/// sets it: fewer lines in a 450pt chart than in a 300pt one, and the plot
+/// gives up the width it takes (issue #2678).
+#[test]
+fn a_flat_value_axis_title_wraps_to_a_fifth_of_the_chart_and_narrows_the_plot() {
+    let base = bar_chart_xml("col", "clustered", &[&[10.0, 20.0, 30.0]], "");
+    let title = "Alpha beta gamma delta epsilon zeta eta";
+    let flat = chart_from_xml(&with_value_axis_title(
+        &base,
+        title,
+        r#"<a:bodyPr rot="0" vert="horz"/>"#,
+    ));
+    let wide = framed_source(&flat, 450.0, 220.0);
+    let narrow = framed_source(&flat, 300.0, 220.0);
+    let lines = |source: &str| -> usize {
+        source
+            .lines()
+            .find(|line| line.contains("Alpha"))
+            .map_or(0, |line| line.matches(" \\ ").count() + 1)
+    };
+    assert!(!wide.contains("#rotate(-90deg"), "{wide}");
+    assert!(lines(&wide) >= 2, "{wide}");
+    assert!(lines(&narrow) > lines(&wide), "{narrow}");
+
+    let turned = chart_from_xml(&with_value_axis_title(
+        &base,
+        title,
+        r#"<a:bodyPr rot="-5400000" vert="horz"/>"#,
+    ));
+    let turned_source = framed_source(&turned, 300.0, 220.0);
+    assert!(turned_source.contains("#rotate(-90deg"), "{turned_source}");
+    let first_bar_x = |source: &str| -> f64 {
+        let at: usize = source.find("fill: rgb(68, 114, 196)").expect("a bar");
+        let line: &str = source[..at].rsplit('\n').next().unwrap_or("");
+        line.split("dx: ")
+            .nth(1)
+            .and_then(|rest| rest.split("pt").next())
+            .and_then(|dx| dx.parse().ok())
+            .expect("the bar's offset")
+    };
+    assert!(
+        first_bar_x(&narrow) > first_bar_x(&turned_source) + 20.0,
+        "the flat title's band pushes the plot right"
+    );
+}
+
+/// A value-axis title set `vert="wordArtVert"` stacks its letters one under
+/// another, a word to a column where the plot is too short to take the
+/// whole title in one (issue #2678).
+#[test]
+fn a_stacked_value_axis_title_sets_its_letters_one_under_another() {
+    let base = bar_chart_xml("col", "clustered", &[&[10.0, 20.0, 30.0]], "");
+    let chart = chart_from_xml(&with_value_axis_title(
+        &base,
+        "Upright Letters",
+        r#"<a:bodyPr rot="0" vert="wordArtVert"/>"#,
+    ));
+    let tall = framed_source(&chart, 300.0, 320.0);
+    let short = framed_source(&chart, 300.0, 160.0);
+    let letter_x = |source: &str, letter: char| -> Vec<String> {
+        source
+            .lines()
+            .filter(|line| line.ends_with(&format!("[{letter}]]])")))
+            .filter_map(|line| line.split("dx: ").nth(1))
+            .filter_map(|rest| rest.split("pt").next())
+            .map(str::to_string)
+            .collect()
+    };
+    assert!(!tall.contains("Upright"), "no word is set whole: {tall}");
+    assert_eq!(
+        letter_x(&tall, 'U'),
+        letter_x(&tall, 'L'),
+        "one column when the plot is tall: {tall}"
+    );
+    assert_ne!(
+        letter_x(&short, 'U'),
+        letter_x(&short, 'L'),
+        "a column a word when it is short: {short}"
+    );
+}
+
+/// A 3-D chart's depth axis (`c:serAx`) title is that axis' own, not the
+/// chart's: Excel prints it right of the plot (issue #2678).
+#[test]
+fn a_depth_axis_title_is_drawn_beside_the_plot_not_as_the_chart_title() {
+    let base = bar_chart_xml("col", "clustered", &[&[10.0, 20.0, 30.0]], "");
+    let xml = base
+        .replace(
+            r#"<c:axId val="1"/><c:axId val="2"/></c:barChart>"#,
+            r#"<c:axId val="1"/><c:axId val="2"/><c:axId val="3"/></c:barChart>"#,
+        )
+        .replace(
+            "</c:valAx>",
+            r#"</c:valAx><c:serAx><c:axId val="3"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:title><c:tx><c:rich><a:bodyPr rot="-5400000" vert="horz"/><a:lstStyle/><a:p><a:r><a:t>Depth</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:tickLblPos val="nextTo"/><c:crossAx val="2"/><c:crosses val="autoZero"/></c:serAx>"#,
+        );
+    let chart = chart_from_xml(&xml);
+    assert_eq!(chart.title, None);
+    assert_eq!(
+        chart.axis_details.series_axis_title.as_deref(),
+        Some("Depth")
+    );
+    let source = framed_source(&chart, 300.0, 220.0);
+    assert_eq!(source.matches("[Depth]").count(), 1, "{source}");
+}

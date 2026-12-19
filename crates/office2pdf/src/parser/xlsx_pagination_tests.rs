@@ -150,6 +150,7 @@ fn bar_chart() -> crate::ir::Chart {
         date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,

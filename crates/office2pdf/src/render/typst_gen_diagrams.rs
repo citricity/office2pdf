@@ -3895,7 +3895,7 @@ fn chart_category_label_band_pt(chart: &Chart, frame: Option<(f64, f64)>) -> f64
     match frame {
         Some((frame_w, _)) if categories > 0 => {
             let legend: LegendBox = axis_legend_box(chart);
-            let (title_left, _) = axis_title_gutters(chart);
+            let (title_left, _) = axis_title_gutters(chart, frame);
             let gutter_w: f64 = chart_column_value_gutter_pt(chart) + title_left;
             (frame_w - gutter_w - legend.left - legend.right).max(MIN_PLOT_PT) / categories as f64
         }
@@ -4178,7 +4178,7 @@ pub(super) fn chart_category_rotated_label_x(chart: &Chart, centre: f64, label_b
 /// Gutters the category labels and the value tick labels take inside the box,
 /// alongside whatever the legend and the axis titles reserve.
 fn axis_label_gutters(chart: &Chart, frame: Option<(f64, f64)>) -> (f64, f64) {
-    let (title_left, title_bottom) = axis_title_gutters(chart);
+    let (title_left, title_bottom) = axis_title_gutters(chart, frame);
     if matches!(chart.chart_type, ChartType::Bar) {
         (
             chart_category_gutter_pt(chart) + title_left,
@@ -4245,20 +4245,337 @@ fn axis_label_gutters(chart: &Chart, frame: Option<(f64, f64)>) -> (f64, f64) {
 ///
 /// The value-axis title runs a quarter turn anticlockwise down the left edge,
 /// so it costs width; the category-axis title sits flat under the tick labels
-/// and costs height (issue #552).
-fn axis_title_gutters(chart: &Chart) -> (f64, f64) {
+/// and costs height (issue #552). A title set flat or stacked
+/// ([`ChartTitleTurn`]) takes the band its own lines need (issue #2678).
+fn axis_title_gutters(chart: &Chart, frame: Option<(f64, f64)>) -> (f64, f64) {
     (
-        if chart.value_axis_title.is_some() {
-            AXIS_TITLE_H
-        } else {
-            0.0
-        },
-        if chart.category_axis_title.is_some() {
-            AXIS_TITLE_H
-        } else {
-            0.0
-        },
+        chart.value_axis_title.as_deref().map_or(0.0, |title| {
+            side_title_layout(
+                chart,
+                title,
+                chart.axis_title_styles.value,
+                chart.axis_details.value_title_turn,
+                frame,
+            )
+            .band_pt()
+        }),
+        chart.category_axis_title.as_deref().map_or(0.0, |title| {
+            match chart.axis_details.category_title_turn {
+                crate::ir::ChartTitleTurn::Stacked => {
+                    stacked_bottom_title_layout(chart, title, frame).bottom_band_pt()
+                }
+                _ => AXIS_TITLE_H,
+            }
+        }),
     )
+}
+
+/// The band a 3-D chart's depth-axis title takes right of the plot.
+fn series_axis_title_band_pt(chart: &Chart, frame: Option<(f64, f64)>) -> f64 {
+    chart
+        .axis_details
+        .series_axis_title
+        .as_deref()
+        .map_or(0.0, |title| {
+            GAP + side_title_layout(
+                chart,
+                title,
+                chart.axis_details.series_axis_title_style,
+                chart.axis_details.series_axis_title_turn,
+                frame,
+            )
+            .band_pt()
+        })
+}
+
+/// Share of the chart's width a flat side title may take before it wraps,
+/// and of its height a stacked bottom title may take: Windows Excel wraps
+/// a flat value-axis title at a fifth of a 200pt, 300pt or 450pt chart.
+const AXIS_TITLE_SHARE_OF_CHART: f64 = 0.2;
+
+/// Share of the chart's height a stacked side title's column may run.
+const STACKED_SIDE_TITLE_SHARE_OF_CHART: f64 = 0.8;
+
+/// Pitch of a stacked title's letters, down a column and across columns,
+/// in ems: 14.2pt for 10pt bold Calibri in Excel's exports.
+const STACKED_TITLE_PITCH_EM: f64 = 1.42;
+
+/// Room an axis title's band keeps beyond its text, as the rotated
+/// [`AXIS_TITLE_H`] band keeps beyond its 12pt line.
+const AXIS_TITLE_PAD_PT: f64 = 3.0;
+
+/// The face an axis title is set in: family, weight and size.
+fn axis_title_face(chart: &Chart, style: crate::ir::ChartTextStyle) -> (&str, bool, f64) {
+    (
+        chart
+            .text_font_family
+            .as_deref()
+            .unwrap_or(crate::defaults::TYPST_DEFAULT_FONT_FAMILY),
+        style.bold.or(chart.text_style.bold).unwrap_or(true),
+        style.size_pt.unwrap_or(AXIS_TITLE_PT),
+    )
+}
+
+/// A title beside the plot, laid out for its turn.
+enum SideTitleLayout {
+    /// One line, turned by this many degrees (upwards by default).
+    Turned(f64),
+    /// Flat lines, the widest this wide.
+    Flat { lines: Vec<String>, width: f64 },
+    /// Columns of stacked letters, left to right.
+    Stacked { columns: Vec<Vec<char>>, pitch: f64 },
+}
+
+impl SideTitleLayout {
+    /// The width the title's band takes beside the plot.
+    fn band_pt(&self) -> f64 {
+        match self {
+            Self::Turned(_) => AXIS_TITLE_H,
+            Self::Flat { width, .. } => width + AXIS_TITLE_PAD_PT,
+            Self::Stacked { columns, pitch } => columns.len() as f64 * pitch + AXIS_TITLE_PAD_PT,
+        }
+    }
+}
+
+/// How a title beside the plot (a value or depth axis') is laid out in a
+/// chart framed `frame`: a flat one wraps at the spaces within a fifth of the
+/// chart's width; a stacked one stacks its letters down columns as tall as
+/// most of the chart, starting a new column where the next word would run
+/// past the foot (and breaking a word longer than a whole column).
+fn side_title_layout(
+    chart: &Chart,
+    title: &str,
+    style: crate::ir::ChartTextStyle,
+    turn: crate::ir::ChartTitleTurn,
+    frame: Option<(f64, f64)>,
+) -> SideTitleLayout {
+    let (frame_w, frame_h) = frame.unwrap_or((PLOT_MAIN + 100.0, PLOT_MAIN));
+    let (family, bold, size_pt) = axis_title_face(chart, style);
+    match turn {
+        crate::ir::ChartTitleTurn::Automatic => SideTitleLayout::Turned(-90.0),
+        crate::ir::ChartTitleTurn::Turned(deg) => SideTitleLayout::Turned(deg),
+        crate::ir::ChartTitleTurn::Flat => {
+            let measure = |text: &str| -> f64 {
+                chart_text_advance_em(family, bold, text)
+                    .unwrap_or(0.55 * text.chars().count() as f64)
+                    * size_pt
+            };
+            let lines: Vec<String> =
+                wrapped_at_spaces(title, frame_w * AXIS_TITLE_SHARE_OF_CHART, &measure);
+            let width: f64 = lines.iter().map(|line| measure(line)).fold(0.0, f64::max);
+            SideTitleLayout::Flat { lines, width }
+        }
+        crate::ir::ChartTitleTurn::Stacked => {
+            let pitch: f64 = STACKED_TITLE_PITCH_EM * size_pt;
+            let rows: usize = ((frame_h * STACKED_SIDE_TITLE_SHARE_OF_CHART - size_pt) / pitch)
+                .floor() as usize
+                + 1;
+            SideTitleLayout::Stacked {
+                columns: stacked_columns(title, rows.max(1)),
+                pitch,
+            }
+        }
+    }
+}
+
+/// A stacked category-axis title under the plot: columns of letters at most
+/// as tall as a fifth of the chart, left to right.
+fn stacked_bottom_title_layout(
+    chart: &Chart,
+    title: &str,
+    frame: Option<(f64, f64)>,
+) -> SideTitleLayout {
+    let (_, frame_h) = frame.unwrap_or((PLOT_MAIN + 100.0, PLOT_MAIN));
+    let (_, _, size_pt) = axis_title_face(chart, chart.axis_title_styles.category);
+    let pitch: f64 = STACKED_TITLE_PITCH_EM * size_pt;
+    let rows: usize =
+        ((frame_h * AXIS_TITLE_SHARE_OF_CHART - size_pt) / pitch).floor() as usize + 1;
+    SideTitleLayout::Stacked {
+        columns: stacked_columns(title, rows.max(1)),
+        pitch,
+    }
+}
+
+impl SideTitleLayout {
+    /// The depth of a stacked bottom title's band: its tallest column.
+    fn bottom_band_pt(&self) -> f64 {
+        match self {
+            Self::Stacked { columns, pitch } => {
+                columns.iter().map(Vec::len).max().unwrap_or(0) as f64 * pitch + AXIS_TITLE_PAD_PT
+            }
+            _ => AXIS_TITLE_H,
+        }
+    }
+}
+
+/// `text` broken at its spaces into lines no wider than `max_w` where a word
+/// allows; a word wider than that keeps a line of its own.
+fn wrapped_at_spaces(text: &str, max_w: f64, measure: &dyn Fn(&str) -> f64) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if measure(&format!("{line} {word}")) <= max_w => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines
+}
+
+/// `text` stacked into columns of at most `rows` letters: a word goes on in
+/// the column it starts in, after a blank row for the space, only if it fits
+/// there whole; one longer than a column breaks across columns.
+fn stacked_columns(text: &str, rows: usize) -> Vec<Vec<char>> {
+    let mut columns: Vec<Vec<char>> = Vec::new();
+    for word in text.split_whitespace() {
+        let letters: Vec<char> = word.chars().collect();
+        if let Some(column) = columns.last_mut()
+            && column.len() + 1 + letters.len() <= rows
+        {
+            column.push(' ');
+            column.extend(letters);
+            continue;
+        }
+        for chunk in letters.chunks(rows) {
+            columns.push(chunk.to_vec());
+        }
+    }
+    columns
+}
+
+/// Draw a title beside the plot, in the band `(band_x, plot_y)` to
+/// `(band_x + band_w, plot_y + plot_h)`, centred on the plot's height.
+#[allow(clippy::too_many_arguments)]
+fn write_side_axis_title(
+    out: &mut String,
+    chart: &Chart,
+    title: &str,
+    style: crate::ir::ChartTextStyle,
+    layout: &SideTitleLayout,
+    band_x: f64,
+    plot_y: f64,
+    plot_h: f64,
+) {
+    let args: String = axis_title_text_args(chart, style);
+    match layout {
+        SideTitleLayout::Turned(deg) => {
+            let _ = writeln!(
+                out,
+                "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align(center + horizon)[#rotate({}deg, reflow: false)[#box(width: {}pt)[#align(center)[#text({})[{}]]]]]])",
+                format_f64(band_x),
+                format_f64(plot_y),
+                format_f64(AXIS_TITLE_H),
+                format_f64(plot_h),
+                format_f64(*deg),
+                format_f64(plot_h),
+                args,
+                escape_typst(title)
+            );
+        }
+        SideTitleLayout::Flat { lines, width } => {
+            let body: String = lines
+                .iter()
+                .map(|line| escape_typst(line))
+                .collect::<Vec<String>>()
+                .join(" \\ ");
+            let box_w: f64 = width + AXIS_TITLE_PAD_PT;
+            let _ = writeln!(
+                out,
+                "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align(center + horizon)[#box(width: {}pt)[#align(center)[#text({})[{}]]]]])",
+                format_f64(band_x),
+                format_f64(plot_y),
+                format_f64(box_w),
+                format_f64(plot_h),
+                format_f64(box_w + 4.0 * AXIS_TITLE_PAD_PT),
+                args,
+                body
+            );
+        }
+        SideTitleLayout::Stacked { columns, pitch } => {
+            for (column_index, column) in columns.iter().enumerate() {
+                let top: f64 = plot_y + (plot_h - column.len() as f64 * pitch) / 2.0;
+                write_stacked_letters(
+                    out,
+                    &args,
+                    column,
+                    band_x + column_index as f64 * pitch,
+                    top,
+                    *pitch,
+                );
+            }
+        }
+    }
+}
+
+/// Draw one stacked column of letters from `(x, top)` down, a cell each.
+fn write_stacked_letters(
+    out: &mut String,
+    args: &str,
+    column: &[char],
+    x: f64,
+    top: f64,
+    pitch: f64,
+) {
+    for (row, letter) in column.iter().enumerate() {
+        if letter.is_whitespace() {
+            continue;
+        }
+        let _ = writeln!(
+            out,
+            "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align(center + horizon)[#text({})[{}]]])",
+            format_f64(x),
+            format_f64(top + row as f64 * pitch),
+            format_f64(pitch),
+            format_f64(pitch),
+            args,
+            escape_typst(&letter.to_string())
+        );
+    }
+}
+
+/// Draw the category-axis title in the band from `band_y` down, centred on
+/// the plot's width: flat, or stacked in columns across.
+fn write_bottom_axis_title(
+    out: &mut String,
+    chart: &Chart,
+    title: &str,
+    frame: Option<(f64, f64)>,
+    plot_x: f64,
+    plot_w: f64,
+    band_y: f64,
+) {
+    let args: String = axis_title_text_args(chart, chart.axis_title_styles.category);
+    if chart.axis_details.category_title_turn == crate::ir::ChartTitleTurn::Stacked
+        && let SideTitleLayout::Stacked { columns, pitch } =
+            stacked_bottom_title_layout(chart, title, frame)
+    {
+        let rows: usize = columns.iter().map(Vec::len).max().unwrap_or(0);
+        let left: f64 = plot_x + (plot_w - columns.len() as f64 * pitch) / 2.0;
+        for (column_index, column) in columns.iter().enumerate() {
+            let top: f64 = band_y + (rows - column.len()) as f64 * pitch / 2.0;
+            write_stacked_letters(
+                out,
+                &args,
+                column,
+                left + column_index as f64 * pitch,
+                top,
+                pitch,
+            );
+        }
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align(center + horizon)[#text({})[{}]]])",
+        format_f64(plot_x),
+        format_f64(band_y),
+        format_f64(plot_w),
+        format_f64(AXIS_TITLE_H),
+        args,
+        escape_typst(title)
+    );
 }
 
 /// Thickness of an axis-title band: a 9pt line plus breathing room.
@@ -4387,7 +4704,8 @@ fn axis_plot_size(chart: &Chart, frame: Option<(f64, f64)>, title_h: f64) -> (f6
     let legend: LegendBox = axis_legend_box(chart);
     let (gutter_w, gutter_h) = axis_label_gutters(chart, frame);
     let (inset_top, inset_right) = axis_plot_insets(chart, frame, title_h);
-    let secondary_band: f64 = column_secondary_value_band_pt(chart);
+    let secondary_band: f64 =
+        column_secondary_value_band_pt(chart) + series_axis_title_band_pt(chart, frame);
     // A frame too small for the chrome would give a negative plot, so the
     // intrinsic size is the floor rather than a source of inverted geometry.
     (
@@ -6354,6 +6672,14 @@ fn generate_chart_axis(
     // `<c:majorGridlines><c:spPr><a:ln>` declares, if it declares one (#900).
     let gridline_stroke = chart_chrome_stroke(chart.major_gridline_line);
     let (label_box_x, label_box_w): (f64, f64) = chart_column_value_label_box(chart);
+    // The value-axis title's band lies left of the labels, so they keep
+    // their seat beside the plot rather than the frame's edge.
+    let label_box_x: f64 = label_box_x
+        + if horizontal {
+            0.0
+        } else {
+            axis_title_gutters(chart, frame).0
+        };
     let major_units: Vec<f64> = scale.ticks();
     for tick in &major_units {
         let frac: f64 = scale.fraction(*tick);
@@ -6922,29 +7248,55 @@ fn generate_chart_axis(
 
     // Axis titles, in the bands `axis_title_gutters` reserved for them.
     if let Some(title) = chart.value_axis_title.as_deref() {
-        let _ = writeln!(
+        let layout: SideTitleLayout = side_title_layout(
+            chart,
+            title,
+            chart.axis_title_styles.value,
+            chart.axis_details.value_title_turn,
+            frame,
+        );
+        write_side_axis_title(
             out,
-            "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align(center + horizon)[#rotate(-90deg, reflow: false)[#box(width: {}pt)[#align(center)[#text({})[{}]]]]]])",
-            format_f64(legend.left),
-            format_f64(plot_y),
-            format_f64(AXIS_TITLE_H),
-            format_f64(plot_h),
-            format_f64(plot_h),
-            axis_title_text_args(chart, chart.axis_title_styles.value),
-            escape_typst(title)
+            chart,
+            title,
+            chart.axis_title_styles.value,
+            &layout,
+            legend.left,
+            plot_y,
+            plot_h,
         );
     }
     if let Some(title) = chart.category_axis_title.as_deref() {
         let (_, gutter_h) = axis_label_gutters(chart, frame);
-        let _ = writeln!(
+        let (_, title_bottom) = axis_title_gutters(chart, frame);
+        write_bottom_axis_title(
             out,
-            "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align(center + horizon)[#text({})[{}]]])",
-            format_f64(plot_x),
-            format_f64(plot_y + plot_h + 2.0 + gutter_h - AXIS_TITLE_H),
-            format_f64(plot_w),
-            format_f64(AXIS_TITLE_H),
-            axis_title_text_args(chart, chart.axis_title_styles.category),
-            escape_typst(title)
+            chart,
+            title,
+            frame,
+            plot_x,
+            plot_w,
+            plot_y + plot_h + 2.0 + gutter_h - title_bottom,
+        );
+    }
+    // A 3-D chart's depth-axis title stands right of the plot.
+    if let Some(title) = chart.axis_details.series_axis_title.as_deref() {
+        let layout: SideTitleLayout = side_title_layout(
+            chart,
+            title,
+            chart.axis_details.series_axis_title_style,
+            chart.axis_details.series_axis_title_turn,
+            frame,
+        );
+        write_side_axis_title(
+            out,
+            chart,
+            title,
+            chart.axis_details.series_axis_title_style,
+            &layout,
+            plot_x + plot_w + GAP,
+            plot_y,
+            plot_h,
         );
     }
 
@@ -7007,7 +7359,17 @@ fn generate_chart_axis(
             (
                 plot_x - gutter_w,
                 plot_y,
-                gutter_w + plot_w,
+                // A depth-axis title stands between the plot and a side legend.
+                gutter_w
+                    + plot_w
+                    + if matches!(
+                        chart.legend_position,
+                        LegendPosition::Right | LegendPosition::TopRight
+                    ) {
+                        series_axis_title_band_pt(chart, frame)
+                    } else {
+                        0.0
+                    },
                 // A data table sits between the plot and a bottom legend.
                 plot_h + data_table.as_ref().map_or(0.0, |table| table.height) + gutter_h,
             ),
@@ -7540,7 +7902,7 @@ fn generate_chart_line_plot(
     // An axis title takes a band beside its axis' labels, as in the axis
     // plot (issue #552): the value axis' down the left, the category (or X)
     // axis' along the bottom.
-    let (title_left, title_bottom): (f64, f64) = axis_title_gutters(chart);
+    let (title_left, title_bottom): (f64, f64) = axis_title_gutters(chart, frame);
     let left_gutter: f64 =
         value_gutter.map_or(VALUE_GAP + GAP, PowerPointValueGutter::total) + title_left;
     let right_gutter: f64 = if secondary_axis_drawn {
@@ -7923,28 +8285,33 @@ fn generate_chart_line_plot(
 
     // Axis titles, in the bands reserved for them above.
     if let Some(title) = chart.value_axis_title.as_deref() {
-        let _ = writeln!(
+        let layout: SideTitleLayout = side_title_layout(
+            chart,
+            title,
+            chart.axis_title_styles.value,
+            chart.axis_details.value_title_turn,
+            frame,
+        );
+        write_side_axis_title(
             out,
-            "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align(center + horizon)[#rotate(-90deg, reflow: false)[#box(width: {}pt)[#align(center)[#text({})[{}]]]]]])",
-            format_f64(legend.left),
-            format_f64(plot_y),
-            format_f64(AXIS_TITLE_H),
-            format_f64(plot_h),
-            format_f64(plot_h),
-            axis_title_text_args(chart, chart.axis_title_styles.value),
-            escape_typst(title)
+            chart,
+            title,
+            chart.axis_title_styles.value,
+            &layout,
+            legend.left,
+            plot_y,
+            plot_h,
         );
     }
     if let Some(title) = chart.category_axis_title.as_deref() {
-        let _ = writeln!(
+        write_bottom_axis_title(
             out,
-            "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align(center + horizon)[#text({})[{}]]])",
-            format_f64(plot_x),
-            format_f64(automatic_plot_y + automatic_plot_h + category_band),
-            format_f64(plot_w),
-            format_f64(AXIS_TITLE_H),
-            axis_title_text_args(chart, chart.axis_title_styles.category),
-            escape_typst(title)
+            chart,
+            title,
+            frame,
+            plot_x,
+            plot_w,
+            automatic_plot_y + automatic_plot_h + category_band,
         );
     }
 

@@ -500,6 +500,9 @@ pub struct Chart {
     /// `<c:valAx>` no family references: an axis nothing is read against is
     /// not drawn.
     pub secondary_value_axis: Option<ChartSecondaryValueAxis>,
+    /// How the axis titles are set, and the axes beyond the category and
+    /// value pair. See [`ChartAxisDetails`].
+    pub axis_details: ChartAxisDetails,
     /// `<c:autoTitleDeleted val="1"/>` — the chart declines the automatic
     /// title Office would otherwise supply: its single series' name, or the
     /// placeholder printed when nothing names one (issues #883 and #1146).
@@ -554,6 +557,38 @@ pub struct Chart {
     /// the loader of the drawing knows (empty until it fills it in). `None`
     /// for every other chart.
     pub pivot_placeholder_title: Option<String>,
+}
+
+/// How an axis title's text is set, from its `c:tx/c:rich/a:bodyPr`
+/// (`rot` in 60,000ths of a degree, and `vert`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum ChartTitleTurn {
+    /// Nothing stated: a vertical axis' title reads upwards, a horizontal
+    /// one's lies flat.
+    #[default]
+    Automatic,
+    /// `rot="0"`: flat, whichever axis it names.
+    Flat,
+    /// Turned by this many degrees, clockwise (`rot="-5400000"` is -90:
+    /// reading upwards).
+    Turned(f64),
+    /// `vert="wordArtVert"`: upright letters stacked one under another.
+    Stacked,
+}
+
+/// [`Chart::axis_details`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChartAxisDetails {
+    /// How the value axis' title is set.
+    pub value_title_turn: ChartTitleTurn,
+    /// How the category axis' title is set.
+    pub category_title_turn: ChartTitleTurn,
+    /// A 3-D chart's depth axis (`c:serAx`) title, when the axis is drawn.
+    pub series_axis_title: Option<String>,
+    /// That title's run properties.
+    pub series_axis_title_style: ChartTextStyle,
+    /// How that title is set.
+    pub series_axis_title_turn: ChartTitleTurn,
 }
 
 /// [`Chart::axis_title_styles`].

@@ -1657,6 +1657,7 @@ fn test_document_requests_font_families_true_for_a_chart_only_document() {
         date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
