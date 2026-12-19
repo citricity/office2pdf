@@ -254,9 +254,26 @@ fn test_keep_cached_values_prints_the_cached_results() {
 
 #[test]
 fn test_an_excel_calculated_workbook_keeps_its_cached_results() {
-    // Excel's own results are what it would recompute; keep them.
-    let column: Vec<String> = printed_column_a(&sum_workbook(r#"<calcPr calcId="191029"/>"#));
-    assert_eq!(column[2], "0");
+    // Current Excel's own results are what it would recompute; keep them.
+    for calc_pr in [
+        r#"<calcPr calcId="191029"/>"#,
+        r#"<calcPr calcId="191028"/>"#,
+    ] {
+        let column: Vec<String> = printed_column_a(&sum_workbook(calc_pr));
+        assert_eq!(column[2], "0", "{calc_pr}");
+    }
+}
+
+#[test]
+fn test_a_workbook_last_calculated_by_an_older_excel_prints_recalculated_results() {
+    // Excel 2007 to 2019 stamps; current Excel recalculates them on open.
+    for calc_id in [
+        "122211", "124519", "125725", "145621", "152511", "162913", "171027", "181029",
+    ] {
+        let calc_pr: String = format!(r#"<calcPr calcId="{calc_id}"/>"#);
+        let column: Vec<String> = printed_column_a(&sum_workbook(&calc_pr));
+        assert_eq!(column[2], "5", "{calc_pr}");
+    }
 }
 
 #[test]
@@ -271,7 +288,7 @@ fn test_a_newer_function_cached_as_name_error_is_calculated_in_an_excel_workbook
     ]);
     let column: Vec<String> = printed_column_a(&workbook(
         &[("Sheet1", &data)],
-        r#"<calcPr calcId="152511"/>"#,
+        r#"<calcPr calcId="191029"/>"#,
     ));
     assert_eq!(column[2], "3");
     assert_eq!(column[3], "#NAME?");

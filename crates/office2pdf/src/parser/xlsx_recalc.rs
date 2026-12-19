@@ -13,14 +13,19 @@
 //! | `calcId="0"`, `"124519"`, `"191029"` or `"999999"` | 5 | 50 | `#NAME?` |
 //! | `calcMode="manual"` | 0 | 0 | 45000 |
 //!
-//! A workbook Excel itself last calculated carries its own results, so
+//! Excel-saved workbooks behave differently from those synthetic ones. Probed
+//! by setting the cached results of ordinary formula cells of Excel-saved
+//! workbooks to a marker (issue #2682): Excel keeps the cache of a workbook
+//! stamped by its own engine (`calcId` 191028 or 191029), and recalculates
+//! one stamped by Excel 2019 or earlier (`calcId` 122211 to 181029).
+//!
+//! A workbook current Excel last calculated carries its own results, so
 //! recalculating it changes nothing Excel would print. Workbooks written by
-//! other producers (LibreOffice, Apache POI, scripts) often carry stale,
-//! blank or placeholder results instead, and those are what Excel replaces.
-//! So office2pdf recalculates, in automatic mode, every formula of a workbook
-//! that no Excel calculation stamped (no `calcId`, `calcId="0"`, or
-//! `fullCalcOnLoad`), and in any workbook every formula that has no cached
-//! value at all. A formula using something this evaluator does not model
+//! other producers (LibreOffice, Apache POI, scripts) or by an older Excel
+//! carry results Excel replaces. So office2pdf recalculates, in automatic
+//! mode, every formula of a workbook that current Excel did not stamp (no
+//! `calcId`, a `calcId` below 191028, or `fullCalcOnLoad`), and in any
+//! workbook every formula that has no cached value at all. A formula using something this evaluator does not model
 //! (volatile functions, array formulas, structured references, functions not
 //! implemented here) keeps its cached value, and formulas that read it use
 //! that value too.
@@ -38,6 +43,12 @@ mod functions;
 mod more;
 
 use self::formula::{BinaryOp, Expr, RefEnd, Reference, XlError};
+
+/// The oldest `calcId` whose cached results current Excel keeps: the
+/// Microsoft 365 calculation engine stamps 191028 and 191029. Excel
+/// recalculates every formula of a workbook stamped by Excel 2019 (181029)
+/// or earlier when it opens it (issue #2682).
+const CURRENT_EXCEL_CALC_ID: u64 = 191_028;
 
 pub(super) const MAX_COLUMN: u32 = 16_384;
 pub(super) const MAX_ROW: u32 = 1_048_576;
@@ -170,8 +181,8 @@ fn read_workbook_xml(data: &[u8]) -> Option<WorkbookXml> {
                         let calc_id: u64 = attr(&element, b"calcId")
                             .and_then(|value| value.parse().ok())
                             .unwrap_or(0);
-                        settings.excel_calculated =
-                            calc_id > 0 && !truthy(attr(&element, b"fullCalcOnLoad"));
+                        settings.excel_calculated = calc_id >= CURRENT_EXCEL_CALC_ID
+                            && !truthy(attr(&element, b"fullCalcOnLoad"));
                     }
                     b"sheet" => {
                         if let Some(name) = attr(&element, b"name") {
