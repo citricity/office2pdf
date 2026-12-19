@@ -4250,7 +4250,7 @@ pub(crate) fn estimated_sheet_row_height_pt(table: &Table, row: &TableRow) -> Op
         default_vertical_align: table.default_vertical_align,
         ..Table::default()
     };
-    tables::word_story_table_height_pt(&one_row, None)
+    tables::word_story_table_height_pt(&one_row, None, true)
 }
 
 /// The most lines an unmerged wrapped cell of a worksheet `row` sets at the
@@ -4388,7 +4388,7 @@ fn hf_story_tables_height_pt(header: &HeaderFooter, line_grid_pitch: Option<f64>
         .filter_map(|shape| match &shape.content {
             HeaderFooterShapeContent::Table(table) => {
                 let height_pt: Option<f64> =
-                    tables::word_story_table_height_pt(table, line_grid_pitch);
+                    tables::word_story_table_height_pt(table, line_grid_pitch, false);
                 if height_pt.is_none() {
                     tracing::debug!(
                         rows = table.rows.len(),

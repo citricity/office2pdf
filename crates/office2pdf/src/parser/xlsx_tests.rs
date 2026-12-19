@@ -5312,3 +5312,52 @@ fn a_wrapped_cell_right_of_a_vertical_merge_is_measured_at_its_own_column() {
         assert_eq!(floors(true), floors(false), "{layout:?}");
     }
 }
+
+/// An unwrapped cell prints its text on one line, spilling into empty
+/// neighbours or cut at the next cell, however long it is. The auto-row
+/// floor a sheet over several page-columns shares across them wrapped it at
+/// its column's width as if it wrapped: a long unwrapped phrase beside a
+/// wrapped cell floored its row several lines taller than the wrapped
+/// cell needs. Its rows now stand as tall as with the phrase short.
+#[test]
+fn an_unwrapped_cell_adds_no_lines_to_a_shared_row_floor() {
+    let workbook = |phrase: &str| -> Vec<u8> {
+        let mut book = umya_spreadsheet::new_file();
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        for row in 1..=10 {
+            let wrapped = sheet.get_cell_mut((1, row));
+            wrapped.set_value("alpha beta gamma delta");
+            wrapped
+                .get_style_mut()
+                .get_alignment_mut()
+                .set_wrap_text(true);
+            sheet.get_cell_mut((2, row)).set_value(phrase);
+            sheet.get_cell_mut((3, row)).set_value("next");
+            // Far enough right for a second page-column.
+            sheet.get_cell_mut((16, row)).set_value("far");
+        }
+        let mut cursor = Cursor::new(Vec::new());
+        umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+        cursor.into_inner()
+    };
+    let floors = |data: &[u8]| -> Vec<Option<f64>> {
+        let (doc, _warnings) = XlsxParser.parse(data, &ConvertOptions::default()).unwrap();
+        doc.pages
+            .iter()
+            .filter_map(|page| match page {
+                Page::Sheet(sheet_page) => Some(sheet_page),
+                _ => None,
+            })
+            .flat_map(|page| page.table.rows.iter().map(|row| row.minimum_height))
+            .collect()
+    };
+    let short = floors(&workbook("short"));
+    let long = floors(&workbook(
+        "an unwrapped phrase far longer than its column, cut at the next cell",
+    ));
+    assert!(
+        short.iter().any(Option::is_some),
+        "the rows take shared floors"
+    );
+    assert_eq!(long, short);
+}

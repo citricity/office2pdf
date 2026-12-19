@@ -2875,9 +2875,13 @@ fn auto_row_frame_height_estimate_pt(
 /// picture or text box in a run, a nested table or a drawing — or a face does
 /// not resolve, so the story's reservation leaves the table out rather than
 /// grow on a guess.
+///
+/// With `sheet_cells`, the table is a worksheet's: a cell that does not wrap
+/// prints each paragraph on one line, however long, as Excel prints it.
 pub(super) fn word_story_table_height_pt(
     table: &Table,
     line_grid_pitch: Option<f64>,
+    sheet_cells: bool,
 ) -> Option<f64> {
     if table
         .rows
@@ -2912,9 +2916,15 @@ pub(super) fn word_story_table_height_pt(
                         table.column_widths.get(column..column + span)?.iter().sum();
                     column += span;
                     let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
+                    // An unwrapped sheet cell's lines never break.
+                    let text_width_pt: f64 = if sheet_cells && !cell.wraps_text {
+                        f64::INFINITY
+                    } else {
+                        width_pt - inset.left - inset.right
+                    };
                     let content_pt: f64 = word_story_cell_content_height_pt(
                         cell,
-                        width_pt - inset.left - inset.right,
+                        text_width_pt,
                         line_grid_pitch,
                         row_east_asian,
                         table.default_vertical_align,
@@ -3014,7 +3024,9 @@ fn word_story_cell_content_height_pt(
             None,
             false,
         )?;
-        let lines: usize = if paragraph.runs.is_empty() {
+        // An infinite width is an unwrapped sheet cell's: one line, its
+        // line feeds included, as Excel prints it.
+        let lines: usize = if paragraph.runs.is_empty() || text_width_pt.is_infinite() {
             1
         } else {
             super::runs_line_count(
