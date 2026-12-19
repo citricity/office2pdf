@@ -1,5 +1,6 @@
 use crate::config::{Layout, XlsxUiScript};
 use crate::parser::xml_util::OOXML_XML_VERSION;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use crate::ir::{Block, Paragraph, ParagraphStyle, Run, TableRow};
@@ -55,6 +56,17 @@ pub(super) fn formatted_cell_value(
     let replaced: Option<&str> = conditional_format.or(short_date);
     let format_code: Option<&str> =
         replaced.or_else(|| number_format.map(|number_format| number_format.get_format_code()));
+    // Date codes the dependency does not know are written as ones it does.
+    let known_codes: Option<Cow<'_, str>> =
+        format_code.map(super::format_codes::with_known_date_codes);
+    let rewritten: bool = matches!(known_codes, Some(Cow::Owned(_)));
+    let format_code: Option<&str> = known_codes.as_deref();
+    if let (Some(value), Some(code)) = (cell.get_value_number(), format_code)
+        && let Some(text) = super::format_codes::irregular_decimal_text(value, code)
+            .or_else(|| super::format_codes::grouped_percent_text(value, code))
+    {
+        return text;
+    }
     if cell.get_value_number().is_some_and(|value| value == 0.0)
         && let Some(literal) = format_code.and_then(literal_zero_section_text)
     {
@@ -74,7 +86,7 @@ pub(super) fn formatted_cell_value(
 
     let shifts_date = |code: &str| display.date1904 && is_date_time_format(code);
     let formatted: String = match (cell.get_value_number(), format_code) {
-        (Some(value), Some(code)) if replaced.is_some() || shifts_date(code) => {
+        (Some(value), Some(code)) if replaced.is_some() || rewritten || shifts_date(code) => {
             let value = if shifts_date(code) {
                 value + DATE1904_OFFSET_DAYS
             } else {
@@ -103,6 +115,13 @@ pub(super) fn formatted_cell_value(
 /// `value` formatted with `format_code` as a cell showing it would print
 /// it: what the worksheet function `TEXT` returns.
 pub(super) fn format_number_with_code(value: f64, format_code: &str, date1904: bool) -> String {
+    let format_code: Cow<'_, str> = super::format_codes::with_known_date_codes(format_code);
+    let format_code: &str = &format_code;
+    if let Some(text) = super::format_codes::irregular_decimal_text(value, format_code)
+        .or_else(|| super::format_codes::grouped_percent_text(value, format_code))
+    {
+        return text;
+    }
     if let Some(text) = chinese_numeral_general_text(format_code, value) {
         return text;
     }
@@ -123,6 +142,11 @@ pub(super) fn format_number_with_code(value: f64, format_code: &str, date1904: b
         shifted.to_string(),
         format_code,
     );
+    if super::format_codes::keeps_blank_integer_space(value, format_code)
+        && !formatted.starts_with(' ')
+    {
+        return format!(" {formatted}");
+    }
     if let Some(corrected) =
         single_section_negative_sign_before_literal(&formatted, format_code, value)
     {

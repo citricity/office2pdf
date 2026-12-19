@@ -585,6 +585,34 @@ fn test_minifs_and_maxifs_reduce_the_matched_numbers() {
     ]);
 }
 
+/// Windows Excel's `TEXT` results for the codes the formatter missed
+/// (English, United States).
+#[test]
+fn test_text_matches_excel_for_weekday_decimal_percent_and_exponent_codes() {
+    assert_evaluates(&[
+        (r##"TEXT(45000,"aaa")"##, "Wed"),
+        (r##"TEXT(45000,"aaaa")"##, "Wednesday"),
+        (r##"TEXT(45000,"ddd aaa")"##, "Wed Wed"),
+        (r##"TEXT(45000,"e")"##, "2023"),
+        (r##"TEXT(1234.5,"#.##0")"##, "1234.50"),
+        (r##"TEXT(0.5,"#.##0")"##, ".50"),
+        (r##"TEXT(1234567.891,"#.##0")"##, "1234567.891"),
+        (r##"TEXT(0.1234,"0,00%")"##, "012%"),
+        (r##"TEXT(12.3456,"0,00%")"##, "1,235%"),
+        (r##""["&TEXT(0.25,"# ?/?")&"]""##, "[ 1/4]"),
+        (r##"TEXT(3.25,"# ?/?")"##, "3 1/4"),
+        (r##"TEXT(123456.789,"0E+0")"##, "1E+5"),
+        (r##"TEXT(123456.789,"0e+0")"##, "#VALUE!"),
+        (r##"TEXT(123456.789,"#e-#")"##, "#VALUE!"),
+        (r##"TEXT(123456.789,"0.0e+00")"##, "#VALUE!"),
+        (r##"TEXT(1.5,"0 d")"##, "#VALUE!"),
+        (r##"TEXT(1.5,"0.0 h")"##, "#VALUE!"),
+        (r##"TEXT(1.5,"# m")"##, "#VALUE!"),
+        (r##"TEXT(1.5,"0 \d")"##, "2 d"),
+        (r##"TEXT(0.75,"[h]:mm:ss.00")"##, "18:00:00.00"),
+    ]);
+}
+
 #[test]
 fn test_text_formats_a_value_as_excel_does() {
     assert_evaluates(&[

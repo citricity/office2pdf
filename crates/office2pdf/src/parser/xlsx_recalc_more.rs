@@ -359,16 +359,29 @@ fn apply_text_section(section: &str, text: &str) -> String {
 
 /// Whether Excel accepts `format`: every letter outside quotes, escapes and
 /// brackets is a format code (`General`, the date and time letters, `AM/PM`
-/// and `A/P`, the exponent `E+`/`E-`, `B1`/`B2`, and the `aaa` weekday).
+/// and `A/P`, the exponent `E+`/`E-`, `B1`/`B2`, and the `aaa` weekday), and
+/// no section mixes digit placeholders with date or time codes.
 /// Probed: `TEXT(45000,"aaa")` is `Wed`, but `jj/mm/aaaa` and `n` are
-/// `#VALUE!`.
+/// `#VALUE!`. Only a capital `E` starts an exponent: a lower-case `e` is the
+/// year, so `0e+0`, `#e-#` and `0.0e+00` are `#VALUE!` like `0 d`, `0.0 h`
+/// and `# m`, while `0E+0` prints `1E+5` and `e` alone the year.
 fn is_valid_format(format: &str) -> bool {
-    let chars: Vec<char> = format.chars().collect();
+    format.split(';').all(is_valid_section)
+}
+
+/// [`is_valid_format`] for one section (a `;` inside quotes splits a
+/// section here too, which only ever makes a quoted literal shorter).
+fn is_valid_section(section: &str) -> bool {
+    let chars: Vec<char> = section.chars().collect();
     let mut index: usize = 0;
     let starts = |index: usize, word: &str| -> bool {
         let tail: String = chars[index..].iter().take(word.chars().count()).collect();
         tail.eq_ignore_ascii_case(word)
     };
+    let mut has_digits: bool = false;
+    let mut has_date_codes: bool = false;
+    // A seconds code, so `ss.00` reads its zeros as fractions of a second.
+    let mut after_seconds: bool = false;
     while index < chars.len() {
         let ch: char = chars[index];
         match ch {
@@ -381,18 +394,33 @@ fn is_valid_format(format: &str) -> bool {
             }
             '\\' | '_' | '*' => index += 2,
             '[' => {
+                let start: usize = index;
                 while index < chars.len() && chars[index] != ']' {
                     index += 1;
                 }
+                let control: String = chars[start + 1..index.min(chars.len())]
+                    .iter()
+                    .collect::<String>()
+                    .to_ascii_lowercase();
+                let elapsed: bool =
+                    !control.is_empty() && control.chars().all(|ch| matches!(ch, 'h' | 'm' | 's'));
+                has_date_codes |= elapsed;
+                after_seconds = elapsed && control.starts_with('s');
                 index += 1;
+                continue;
             }
             _ if starts(index, "General") => index += 7,
-            _ if starts(index, "AM/PM") => index += 5,
-            _ if starts(index, "A/P") => index += 3,
-            'E' | 'e'
-                if chars
-                    .get(index + 1)
-                    .is_some_and(|next| *next == '+' || *next == '-') =>
+            _ if starts(index, "AM/PM") => {
+                has_date_codes = true;
+                index += 5;
+            }
+            _ if starts(index, "A/P") => {
+                has_date_codes = true;
+                index += 3;
+            }
+            'E' if chars
+                .get(index + 1)
+                .is_some_and(|next| *next == '+' || *next == '-') =>
             {
                 index += 2;
             }
@@ -403,19 +431,31 @@ fn is_valid_format(format: &str) -> bool {
             {
                 index += 2;
             }
+            '.' if after_seconds => {
+                index += 1;
+                while chars.get(index) == Some(&'0') {
+                    index += 1;
+                }
+            }
+            '0' | '#' | '?' => {
+                has_digits = true;
+                index += 1;
+            }
             _ if ch.is_ascii_alphabetic() => {
-                if !matches!(
-                    ch.to_ascii_lowercase(),
-                    'y' | 'm' | 'd' | 'h' | 's' | 'e' | 'g' | 'a'
-                ) {
+                let lower: char = ch.to_ascii_lowercase();
+                if !matches!(lower, 'y' | 'm' | 'd' | 'h' | 's' | 'e' | 'g' | 'a') {
                     return false;
                 }
+                has_date_codes = true;
+                after_seconds = lower == 's';
                 index += 1;
+                continue;
             }
             _ => index += 1,
         }
+        after_seconds = false;
     }
-    true
+    !(has_digits && has_date_codes)
 }
 
 /// `SUBSTITUTE`: every occurrence of `old`, or only the `instance`-th.

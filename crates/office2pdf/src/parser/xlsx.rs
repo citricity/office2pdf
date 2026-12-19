@@ -19,6 +19,8 @@ mod drawing_extent;
 mod empty_columns;
 #[path = "xlsx_fit_to_page.rs"]
 mod fit_to_page;
+#[path = "xlsx_format_codes.rs"]
+mod format_codes;
 #[path = "xlsx_indent.rs"]
 mod indent;
 #[path = "xlsx_margin_state.rs"]
