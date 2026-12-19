@@ -529,7 +529,7 @@ pub(super) fn call(
             };
             conditional(name, &[(range, criterion)], sum_range)
         }
-        "COUNTIFS" | "SUMIFS" | "AVERAGEIFS" => {
+        "COUNTIFS" | "SUMIFS" | "AVERAGEIFS" | "MINIFS" | "MAXIFS" => {
             let pairs_start: usize = usize::from(name != "COUNTIFS");
             if count < pairs_start + 2 || !(count - pairs_start).is_multiple_of(2) {
                 return Err(Stop::Unsupported);
@@ -937,6 +937,9 @@ fn conditional(name: &str, pairs: &[(&Grid, Criterion)], sum_range: &Grid) -> Va
     }
     let mut total: f64 = 0.0;
     let mut matched: usize = 0;
+    // MINIFS and MAXIFS over the matched numbers; none matched gives 0.
+    let mut least: Option<f64> = None;
+    let mut most: Option<f64> = None;
     for row in 0..rows {
         for column in 0..columns {
             if !pairs.iter().all(|(grid, criterion)| {
@@ -948,12 +951,16 @@ fn conditional(name: &str, pairs: &[(&Grid, Criterion)], sum_range: &Grid) -> Va
             matched += 1;
             if let Some(Value::Number(number)) = sum_range.get(row, column) {
                 total += number;
+                least = Some(least.map_or(*number, |least| least.min(*number)));
+                most = Some(most.map_or(*number, |most| most.max(*number)));
             }
         }
     }
     match name {
         "COUNTIF" => Value::Number(matched as f64),
         "SUMIF" => finite(total),
+        "MINIF" => Value::Number(least.unwrap_or(0.0)),
+        "MAXIF" => Value::Number(most.unwrap_or(0.0)),
         _ => {
             if matched == 0 {
                 Value::Error(XlError::Div0)

@@ -260,6 +260,24 @@ fn test_an_excel_calculated_workbook_keeps_its_cached_results() {
 }
 
 #[test]
+fn test_a_newer_function_cached_as_name_error_is_calculated_in_an_excel_workbook() {
+    // Excel 2016 saves `MINIFS` and `MAXIFS` as `#NAME?`; current Excel
+    // computes them when it opens the file.
+    let data: String = column_a(&[
+        &number("A1", 2.0),
+        &number("A2", 3.0),
+        r#"<c r="A3" t="e"><f>_xlfn.MAXIFS(A1:A2,A1:A2,"&gt;0")</f><v>#NAME?</v></c>"#,
+        r#"<c r="A4" t="e"><f>NOSUCHFUNCTION(A1)</f><v>#NAME?</v></c>"#,
+    ]);
+    let column: Vec<String> = printed_column_a(&workbook(
+        &[("Sheet1", &data)],
+        r#"<calcPr calcId="152511"/>"#,
+    ));
+    assert_eq!(column[2], "3");
+    assert_eq!(column[3], "#NAME?");
+}
+
+#[test]
 fn test_a_formula_without_a_cached_value_is_calculated_in_any_workbook() {
     let data: String = column_a(&[
         &number("A1", 2.0),
@@ -552,6 +570,19 @@ fn assert_evaluates(cases: &[(&str, &str)]) {
     for ((formula, expected), got) in cases.iter().zip(printed) {
         assert_eq!(&got, expected, "{formula}");
     }
+}
+
+/// `MINIFS` and `MAXIFS` as Windows Excel recalculates them on open: the
+/// least or greatest matched number, 0 when nothing matches. Workbooks from
+/// older Excel store `#NAME?` for them.
+#[test]
+fn test_minifs_and_maxifs_reduce_the_matched_numbers() {
+    assert_evaluates(&[
+        (r##"_xlfn.MINIFS(D!E1:E3,D!F1:F3,"<>b")"##, "1"),
+        (r##"_xlfn.MAXIFS(D!E1:E3,D!F1:F3,"<>b")"##, "3"),
+        (r##"_xlfn.MAXIFS(D!E1:E3,D!F1:F3,"b",D!E1:E3,">1")"##, "2"),
+        (r##"_xlfn.MINIFS(D!E1:E3,D!F1:F3,"z")"##, "0"),
+    ]);
 }
 
 #[test]

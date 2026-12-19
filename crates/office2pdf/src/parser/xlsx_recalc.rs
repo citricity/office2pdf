@@ -565,6 +565,15 @@ fn cached_value(cell: &umya_spreadsheet::Cell) -> Value {
     }
 }
 
+/// A cached `#NAME?` for a formula calling a function newer than the
+/// saving application (Excel writes those with an `_xlfn.` prefix): an
+/// older Excel could not compute it, and the Excel that prints the file
+/// does, as for `_xlfn.MINIFS` and `_xlfn.MAXIFS` (issue #2675). A function
+/// this evaluator does not model still keeps the cached error.
+fn is_newer_function_unknown_when_saved(text: &str, cached: &Value) -> bool {
+    matches!(cached, Value::Error(XlError::Name)) && text.contains("_xlfn.")
+}
+
 impl Engine {
     fn from_book(book: &umya_spreadsheet::Spreadsheet, workbook: &WorkbookXml) -> Self {
         let recalc_all: bool = !workbook.settings.excel_calculated;
@@ -660,8 +669,10 @@ impl Engine {
                         // Array and data-table formulas are not modelled.
                         _ => (String::new(), (0, 0)),
                     };
-                    let recalculate: bool =
-                        !text.trim().is_empty() && (recalc_all || matches!(cached, Value::Blank));
+                    let recalculate: bool = !text.trim().is_empty()
+                        && (recalc_all
+                            || matches!(cached, Value::Blank)
+                            || is_newer_function_unknown_when_saved(&text, &cached));
                     model.formulas.insert(
                         key,
                         FormulaCell {
