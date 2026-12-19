@@ -111,7 +111,34 @@ pub(super) fn split_sheet_page_by_width(
     header_footer_scales_with_doc: bool,
     max_page_columns: Option<usize>,
 ) -> ColumnSplit {
-    let page: SheetPage = fit_page_to_pages(page, fit, header_footer_scales_with_doc);
+    split_sheet_page_by_width_with_labels(
+        page,
+        title_columns,
+        fit,
+        header_footer_scales_with_doc,
+        max_page_columns,
+        None,
+    )
+}
+
+/// [`split_sheet_page_by_width`] for a sheet whose pivot tables repeat their
+/// row labels at the top of each printed page (see
+/// [`super::pivot_titles`]): once the sheet is scaled, the labels go into
+/// the first row of every page after the first.
+pub(super) fn split_sheet_page_by_width_with_labels(
+    page: SheetPage,
+    title_columns: Option<(usize, usize)>,
+    fit: SheetFit,
+    header_footer_scales_with_doc: bool,
+    max_page_columns: Option<usize>,
+    page_top_labels: Option<&super::pivot_titles::PageTopLabels>,
+) -> ColumnSplit {
+    let mut page: SheetPage = fit_page_to_pages(page, fit, header_footer_scales_with_doc);
+    if let Some(labels) = page_top_labels.filter(|labels| !labels.is_empty()) {
+        let body_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
+        fill_page_top_labels(&mut page.table, body_height_pt, labels);
+    }
+    let page: SheetPage = page;
     let printable_width: f64 = page.size.width - page.margins.left - page.margins.right;
     let total_width: f64 = page.table.column_widths.iter().sum();
     if total_width <= printable_width || page.table.column_widths.len() <= 1 {
@@ -239,6 +266,119 @@ pub(super) fn split_sheet_page_by_width(
         pages: result,
         clipped_page_columns,
         max_page_columns,
+    }
+}
+
+/// The rows that start a printed page after the first, as the renderer
+/// breaks the table: a row moves to the next page when it would cross the
+/// body's foot, and every later page opens with the repeated title rows.
+/// `None` when a row's height is left to its content, which this cannot
+/// foresee.
+fn page_start_rows(table: &Table, body_height_pt: f64) -> Option<Vec<usize>> {
+    // Typst compares lengths with a small tolerance; a row that ends within
+    // it of the foot still fits.
+    const FIT_TOLERANCE_PT: f64 = 1e-4;
+    let heights: Vec<f64> = table
+        .rows
+        .iter()
+        .map(|row| row.height.or(row.minimum_height))
+        .collect::<Option<Vec<f64>>>()?;
+    let lead: usize = table.non_repeating_header_row_count.min(heights.len());
+    let titles_end: usize = (lead + table.header_row_count).min(heights.len());
+    let titles_pt: f64 = heights[lead..titles_end].iter().sum();
+    let mut used_pt: f64 = heights[..titles_end].iter().sum();
+    let mut rows_on_page: usize = 0;
+    let mut starts: Vec<usize> = Vec::new();
+    for (index, height_pt) in heights.iter().enumerate().skip(titles_end) {
+        if rows_on_page > 0 && used_pt + height_pt > body_height_pt + FIT_TOLERANCE_PT {
+            starts.push(index);
+            used_pt = titles_pt;
+            rows_on_page = 0;
+        }
+        used_pt += height_pt;
+        rows_on_page += 1;
+    }
+    Some(starts)
+}
+
+/// The index in `row.cells` of the cell at grid column `column`, when the
+/// row lays its cells out one per column up to there.
+fn cell_index_at(row: &TableRow, column: usize) -> Option<usize> {
+    let mut grid_column: usize = 0;
+    for (index, cell) in row.cells.iter().enumerate() {
+        if cell.row_span > 1 {
+            return None;
+        }
+        let span: usize = (cell.col_span as usize).max(1);
+        if grid_column == column {
+            return (span == 1).then_some(index);
+        }
+        grid_column += span;
+        if grid_column > column {
+            return None;
+        }
+    }
+    None
+}
+
+/// Put the repeated pivot row labels into the first row of every page after
+/// the first. A label goes only into an empty cell of its own column; it
+/// keeps its own text and alignment but the cell's fill and borders, and its
+/// line is cut at the next cell holding text, as any line is.
+fn fill_page_top_labels(
+    table: &mut Table,
+    body_height_pt: f64,
+    labels: &super::pivot_titles::PageTopLabels,
+) {
+    let Some(starts) = page_start_rows(table, body_height_pt) else {
+        return;
+    };
+    for start in starts {
+        let Some(entries) = labels.get(&start) else {
+            continue;
+        };
+        let mut filled: Vec<usize> = Vec::new();
+        for &(column, source_row) in entries {
+            let Some(source) = table
+                .rows
+                .get(source_row)
+                .and_then(|row| cell_index_at(row, column).map(|index| row.cells[index].clone()))
+            else {
+                continue;
+            };
+            let Some(target_index) = cell_index_at(&table.rows[start], column) else {
+                continue;
+            };
+            let target: &mut TableCell = &mut table.rows[start].cells[target_index];
+            if cell_carries_text(target) || !cell_carries_text(&source) {
+                continue;
+            }
+            *target = TableCell {
+                border: target.border.clone(),
+                background: target.background,
+                background_alpha: target.background_alpha,
+                row_has_thick_bottom: target.row_has_thick_bottom,
+                ..source
+            };
+            filled.push(column);
+        }
+        // A label's line stops at the next cell in its row that holds text.
+        for column in filled {
+            let row: &TableRow = &table.rows[start];
+            let next_text_column: usize = (column + 1..table.column_widths.len())
+                .find(|next| {
+                    cell_index_at(row, *next)
+                        .is_none_or(|index| cell_carries_text(&row.cells[index]))
+                })
+                .unwrap_or(table.column_widths.len());
+            let reach_pt: f64 = table.column_widths[column..next_text_column].iter().sum();
+            if let Some(index) = cell_index_at(row, column) {
+                let cell: &mut TableCell = &mut table.rows[start].cells[index];
+                if let Some(spill_pt) = cell.spill_width.as_mut() {
+                    *spill_pt = spill_pt.min(reach_pt);
+                }
+            }
+        }
     }
 }
 

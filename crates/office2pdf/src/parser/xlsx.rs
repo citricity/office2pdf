@@ -25,6 +25,8 @@ mod indent;
 mod margin_state;
 #[path = "xlsx_paper_state.rs"]
 mod paper_state;
+#[path = "xlsx_pivot_titles.rs"]
+mod pivot_titles;
 #[path = "xlsx_print_headings.rs"]
 mod print_headings;
 #[path = "xlsx_print_options.rs"]
@@ -2356,6 +2358,8 @@ impl Parser for XlsxParser {
         // rather than repeating their formulas (issue #852).
         let defined_names = cond_fmt_raw::extract_defined_names(data);
         let print_setups = fit_to_page::sheets_print_setup(data);
+        // Pivot tables that print their row labels again on every page.
+        let pivot_label_areas = pivot_titles::extract_pivot_label_areas(data);
         let pristine_paper_sheets = paper_state::pristine_paper_sheets(data);
         let declared_print_margins = margin_state::declared_print_margins(data);
         // umya cannot tell an absent `<sheetFormatPr>` from a present one,
@@ -2839,13 +2843,32 @@ impl Parser for XlsxParser {
                         normal_font.as_ref(),
                     );
                 }
+                // The heading gutter adds a row and a column the labels'
+                // positions do not count, so a sheet printing headings
+                // repeats none.
+                let page_top_labels: Option<pivot_titles::PageTopLabels> = pivot_label_areas
+                    .get(&sheet_page.name)
+                    .filter(|_| sheet_row_numbers.is_none())
+                    .map(|areas| {
+                        pivot_titles::page_top_labels(
+                            areas,
+                            (row_start, row_end),
+                            (ctx.col_start, ctx.col_end),
+                            |column, row| {
+                                sheet
+                                    .get_cell((column, row))
+                                    .is_some_and(|cell| !cell.get_value().is_empty())
+                            },
+                        )
+                    });
                 pages.extend(
-                    xlsx_pagination::split_sheet_page_by_width(
+                    xlsx_pagination::split_sheet_page_by_width_with_labels(
                         sheet_page,
                         title_columns,
                         fit,
                         header_footer_scales_with_doc,
                         options.page_column_cap(),
+                        page_top_labels.as_ref(),
                     )
                     .into_pages(&mut warnings)
                     .into_iter()
