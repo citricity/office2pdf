@@ -5403,7 +5403,6 @@ pub(super) fn prepare_sheet_context(
     sparklines: Option<&HashMap<(u32, u32), crate::ir::SparklineInfo>>,
     indexed_colors: Option<&[Option<Color>]>,
     has_sheet_format_properties: bool,
-    has_drawings: bool,
     hidden: HiddenTracks,
     print_full_cell_text: bool,
 ) -> Option<(SheetContext, u32, u32)> {
@@ -5428,11 +5427,10 @@ pub(super) fn prepare_sheet_context(
     if max_col == 0 && print_area.is_none() {
         return None;
     }
-    // A drawing can hang over rows below the last inked cell, and its extent
-    // is only known once the grid is measured, so a sheet with drawings keeps
-    // the dimension's rows. TODO(#2479): bound those rows by the drawings'
-    // bottom edge as well.
-    if print_area.is_none() && !has_drawings {
+    // A drawing can hang over rows below the last inked cell; the printed
+    // range is extended to the drawings once the grid is measured
+    // (`extend_printed_range_to_drawings`, issue #2479).
+    if print_area.is_none() {
         max_row = inferred_printed_max_row(
             sheet,
             theme,

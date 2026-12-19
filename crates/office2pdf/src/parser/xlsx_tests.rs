@@ -5392,3 +5392,54 @@ fn a_merge_spanning_rows_keeps_its_rows_on_the_last_page_column() {
         .collect();
     assert_eq!(rows, vec![3, 3]);
 }
+
+/// A sheet with a drawing ends its printed rows at the later of its last
+/// inked row and the drawing's bottom, as one without drawings ends at the
+/// last inked row: Windows Excel exports of values in rows 1-5 above
+/// number-format-only cells to row 300 print one page with a picture inside
+/// the values' rows, and two with one reaching row 80 (issue #2479). Reading
+/// the dimension printed the style-only rows as blank pages.
+#[test]
+fn a_drawing_bounds_the_printed_rows_with_the_inked_cells() {
+    let printed_rows = |to_row: u32| -> usize {
+        let mut book = umya_spreadsheet::new_file();
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        for row in 1..=5 {
+            sheet
+                .get_cell_mut((1, row))
+                .set_value(format!("value {row}"));
+        }
+        for row in 6..=300 {
+            sheet
+                .get_cell_mut((2, row))
+                .get_style_mut()
+                .get_number_format_mut()
+                .set_format_code("#,##0.00");
+        }
+        let mut cursor = Cursor::new(Vec::new());
+        umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+        let data = splice_picture_drawing(&cursor.into_inner(), &one_pixel_png());
+        let data = rewrite_zip_parts(
+            &data,
+            |name| name == "xl/drawings/drawing1.xml",
+            |xml| {
+                xml.replace(
+                    "<xdr:row>8</xdr:row>",
+                    &format!("<xdr:row>{to_row}</xdr:row>"),
+                )
+            },
+        );
+        let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+        doc.pages
+            .iter()
+            .map(|page| match page {
+                Page::Sheet(sheet_page) => sheet_page.table.rows.len(),
+                _ => 0,
+            })
+            .sum()
+    };
+    // A two-cell anchor reaches the row its `to` corner names (0-based
+    // `to_row`, so 1-based `to_row + 1`), as `anchor_extent` reads it.
+    assert_eq!(printed_rows(3), 5, "a picture inside the values' rows");
+    assert_eq!(printed_rows(80), 81, "a picture reaching below them");
+}
