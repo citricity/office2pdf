@@ -105,95 +105,129 @@ pub(super) fn cell_right_inset_pt(family: &str, size_pt: f64) -> f64 {
     cell_left_inset_pt(family, size_pt)
 }
 
-/// Calibri's advance widths, in screen pixels, at the 15-pixel em GDI sets
-/// 11pt in on a 96-dpi screen, for U+0020 to U+00FF: `GetCharWidth32` on
-/// Windows 11 (the face's hinting moves many of them off its unhinted
-/// advance: its digits are 7 pixels, not 8). Excel autofits a wrapped row on
-/// these widths, so the row takes the lines its text wraps to on screen,
-/// which are often more than it prints (issue #2652).
-const CALIBRI_11_SCREEN_ADVANCES_PX: [u8; 224] = [
-    3, 5, 6, 7, 7, 11, 10, 3, 5, 5, 7, 7, 4, 5, 4, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 4, 4, 7, 7, 7,
-    7, 13, 9, 8, 8, 9, 7, 7, 9, 9, 4, 5, 8, 6, 12, 10, 10, 8, 10, 8, 7, 7, 9, 9, 13, 8, 7, 7, 5, 6,
-    5, 7, 7, 4, 7, 8, 6, 8, 8, 5, 7, 8, 4, 4, 7, 4, 12, 8, 8, 8, 8, 5, 6, 5, 8, 7, 11, 7, 7, 6, 5,
-    7, 5, 7, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8,
-    8, 8, 8, 8, 3, 5, 7, 7, 7, 7, 7, 7, 6, 13, 6, 8, 7, 5, 8, 6, 5, 7, 5, 5, 4, 8, 9, 4, 5, 4, 6,
-    8, 10, 10, 10, 7, 9, 9, 9, 9, 9, 9, 11, 8, 7, 7, 7, 7, 4, 4, 4, 4, 9, 10, 10, 10, 10, 10, 10,
-    7, 10, 9, 9, 9, 9, 7, 8, 8, 7, 7, 7, 7, 7, 7, 12, 6, 8, 8, 8, 8, 3, 3, 3, 3, 8, 8, 8, 8, 8, 8,
-    8, 7, 8, 8, 8, 8, 8, 7, 8, 7,
-];
+#[path = "xlsx_windows_screen_advances.rs"]
+mod screen_advances;
 
-/// The pixels per em GDI sets Calibri 11 in on a 96-dpi screen.
-const CALIBRI_11_SCREEN_PPEM: f64 = 15.0;
+/// Screen pixels of the column width Windows Excel takes off a wrapped
+/// line, per pixel of the same width in Calibri 11's 7-pixel digits (see
+/// [`screen_wrapped_line_count`]).
+const SCREEN_WRAP_SHRINK_PER_CALIBRI_PX: f64 = 1.0 / 33.0;
 
-/// [`CALIBRI_11_SCREEN_ADVANCES_PX`] for bold Calibri.
-const CALIBRI_11_BOLD_SCREEN_ADVANCES_PX: [u8; 224] = [
-    3, 5, 7, 7, 7, 11, 11, 4, 5, 5, 7, 7, 4, 5, 4, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 4, 4, 7, 7, 7,
-    7, 13, 9, 8, 8, 9, 7, 7, 10, 9, 4, 5, 8, 6, 13, 10, 10, 8, 10, 8, 7, 7, 10, 9, 14, 8, 8, 7, 5,
-    6, 5, 7, 7, 5, 7, 8, 6, 8, 8, 5, 7, 8, 4, 4, 7, 4, 12, 8, 8, 8, 8, 5, 6, 5, 8, 7, 11, 7, 7, 6,
-    5, 7, 5, 7, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8,
-    8, 8, 8, 8, 8, 3, 5, 7, 7, 7, 7, 7, 7, 6, 13, 6, 8, 7, 5, 8, 6, 5, 7, 5, 5, 5, 8, 9, 4, 5, 4,
-    7, 8, 10, 10, 11, 7, 9, 9, 9, 9, 9, 9, 12, 8, 7, 7, 7, 7, 4, 4, 4, 4, 10, 10, 10, 10, 10, 10,
-    10, 7, 10, 10, 10, 10, 10, 8, 8, 8, 7, 7, 7, 7, 7, 7, 12, 6, 8, 8, 8, 8, 4, 4, 4, 4, 8, 8, 8,
-    8, 8, 8, 8, 7, 8, 8, 8, 8, 8, 7, 8, 7,
-];
+/// Screen pixels of a 7-pixel-digit column per character of column width.
+const CALIBRI_11_SCREEN_DIGIT_PX: f64 = 7.0;
+
+/// The screen pixels per em GDI sets a face at `size_pt` in on a 96-dpi
+/// screen.
+fn screen_ppem(size_pt: f64) -> f64 {
+    ppem(size_pt, SCREEN_PX_PER_PT)
+}
+
+/// The face GDI draws `family` with, where a workbook names it by an alias
+/// whose Latin glyphs are the face's own.
+fn screen_face(family: &str) -> &str {
+    if family.eq_ignore_ascii_case("Arial CE") {
+        "Arial"
+    } else {
+        family
+    }
+}
+
+/// Each character of `text` in `family` at `size_pt` (bold or not) as it
+/// advances on a 96-dpi Windows screen, in pixels; `None` where the face's
+/// screen advances are not known or a character is not in the face.
+///
+/// GDI's hinted advances (`GetCharWidth32W`) of Arial, Calibri, Segoe UI,
+/// Tahoma, Times New Roman and Verdana are measured at the pixel ems of their
+/// common sizes (see `screen_advances`); past Latin-1 a character takes the
+/// face's advance at the screen em, rounded, which is GDI's own width for 247
+/// of Calibri's 255 Cyrillic glyphs. Excel lays out Aptos Narrow, a cloud
+/// face GDI does not have, at its unhinted advances: those fit 205 of 221
+/// rows of Windows Excel exports of wrapped Aptos Narrow 11 cells, where no
+/// rounding of them fits more.
+fn screen_advances_px(family: &str, size_pt: f64, bold: bool, text: &str) -> Option<Vec<f64>> {
+    let family: &str = screen_face(family);
+    let ppem: f64 = screen_ppem(size_pt);
+    if family.eq_ignore_ascii_case(APTOS_NARROW_FAMILY) {
+        return Some(
+            crate::render::sheet_stand_in_advances::reference_advances_em(family, bold, text)?
+                .into_iter()
+                .map(|advance_em| advance_em * ppem)
+                .collect(),
+        );
+    }
+    let table: &[u8; 224] = screen_advances::SCREEN_ADVANCES
+        .iter()
+        .find(|(face, table_ppem, table_bold, _)| {
+            face.eq_ignore_ascii_case(family)
+                && f64::from(*table_ppem) == ppem
+                && *table_bold == bold
+        })
+        .map(|(_, _, _, table)| table)?;
+    text.chars()
+        .map(
+            |ch| match (ch as usize).checked_sub(0x20).filter(|i| *i < 224) {
+                Some(index) => Some(f64::from(table[index])),
+                None => {
+                    let advance_em: f64 = crate::render::pdf::glyph_advances_em(
+                        family,
+                        bold,
+                        ch.encode_utf8(&mut [0; 4]),
+                    )?
+                    .first()
+                    .copied()?;
+                    Some(round_half_up(advance_em * ppem))
+                }
+            },
+        )
+        .collect()
+}
 
 /// The line count Excel on Windows autofits a wrapped cell's row to, from
 /// its runs laid out on screen in a column `column_px` screen pixels wide,
-/// less `indent_px` of indent; `None` where the screen widths of the cell's
-/// face are not known (only Calibri 11, regular or bold, is measured), the
-/// text holds a tab, or a character the face cannot measure.
+/// less `indent_px` of indent, under a Normal font whose digits are
+/// `normal_digit_px` wide; `None` where the screen widths of a run's face
+/// are not known (see [`screen_advances_px`]), the text holds a tab, or a
+/// character the face cannot measure.
 ///
 /// Excel breaks a line at a space or after a hyphen, and a word wider than
 /// the line starts a line of its own and breaks at the character where the
 /// line fills. A line feed starts a line, and a final one adds an empty line.
-/// On screen a line holds `column_px × 32/33 − 4.5` pixels of text: exact
-/// for every row of Windows Excel exports of 444 wrapped Calibri 11 cells
-/// (sentences, paths and long words) in columns of 59 to 280 pixels, where no
-/// constant inset fits them all.
+/// On screen a line holds the column's pixels less 4.5 and less a 33rd of
+/// the pixels the column would be in Calibri 11's 7-pixel digits: for a
+/// Calibri 11 Normal font `column_px × 32/33 − 4.5`, exact for every row of
+/// Windows Excel exports of 444 wrapped Calibri 11 cells (sentences, paths
+/// and long words) in columns of 59 to 280 pixels, where no constant inset
+/// fits them all. The same rule fits Windows exports of about 1,700 wrapped
+/// cells in eleven other faces and sizes (Arial 8, 9 and 10, Calibri 10 and
+/// 12, Tahoma 8 and 10, Times New Roman 10 bold, Verdana 10, bold Arial and
+/// Calibri 10), under Calibri 11 and under Normal fonts with 6- and 8-pixel
+/// digits, to within a row or two in each 30-row column, where the take-off
+/// follows the column's width in characters and not its pixels.
 pub(super) fn screen_wrapped_line_count(
     runs: &[crate::ir::Run],
     column_px: f64,
     indent_px: f64,
+    normal_digit_px: f64,
 ) -> Option<usize> {
-    let available_px: f64 = column_px * 32.0 / 33.0 - 4.5 - indent_px;
+    let calibri_px: f64 = column_px * CALIBRI_11_SCREEN_DIGIT_PX / normal_digit_px;
+    let available_px: f64 =
+        column_px - calibri_px * SCREEN_WRAP_SHRINK_PER_CALIBRI_PX - 4.5 - indent_px;
     let mut glyphs: Vec<(char, f64)> = Vec::new();
     for run in runs {
         let family: &str = run.style.font_family.as_deref()?;
         let size_pt: f64 = run.style.font_size?;
-        if !family.eq_ignore_ascii_case(DEFAULT_FAMILY) || (size_pt - DEFAULT_SIZE_PT).abs() > 0.01
-        {
+        let bold: bool = run.style.bold == Some(true);
+        if run.text.contains('\t') {
             return None;
         }
-        let table: &[u8; 224] = if run.style.bold == Some(true) {
-            &CALIBRI_11_BOLD_SCREEN_ADVANCES_PX
-        } else {
-            &CALIBRI_11_SCREEN_ADVANCES_PX
-        };
-        let bold: bool = run.style.bold == Some(true);
-        for ch in run.text.chars() {
-            match ch {
-                '\r' => {}
-                '\n' => glyphs.push(('\n', 0.0)),
-                '\t' => return None,
-                _ => {
-                    let width_px: f64 = match (ch as usize).checked_sub(0x20).filter(|i| *i < 224) {
-                        Some(index) => f64::from(table[index]),
-                        // Past Latin-1 the face's advance at the screen em,
-                        // rounded: GDI's own width for 247 of Calibri's 255
-                        // Cyrillic glyphs.
-                        None => {
-                            let advance_em: f64 = crate::render::pdf::glyph_advances_em(
-                                DEFAULT_FAMILY,
-                                bold,
-                                ch.encode_utf8(&mut [0; 4]),
-                            )?
-                            .first()
-                            .copied()?;
-                            round_half_up(advance_em * CALIBRI_11_SCREEN_PPEM)
-                        }
-                    };
-                    glyphs.push((ch, width_px));
-                }
+        let text: String = run.text.chars().filter(|ch| *ch != '\r').collect();
+        let printable: String = text.chars().filter(|ch| *ch != '\n').collect();
+        let mut advances = screen_advances_px(family, size_pt, bold, &printable)?.into_iter();
+        for ch in text.chars() {
+            if ch == '\n' {
+                glyphs.push(('\n', 0.0));
+            } else {
+                glyphs.push((ch, advances.next()?));
             }
         }
     }
@@ -627,6 +661,11 @@ impl WindowsFontMetrics {
         let base: f64 = f64::from(declared_base_chars.unwrap_or(8));
         let padded_px: f64 = base * digit + 2.0 * (digit / 4.0).ceil() + 1.0;
         self.printed_px_pt((padded_px / 8.0).ceil() * 8.0, scale)
+    }
+
+    /// The face's maximum digit width on screen, in pixels (`S`).
+    pub(super) fn screen_digit_px(&self) -> f64 {
+        self.screen_digit_px
     }
 
     /// The face's default row on screen, in points.

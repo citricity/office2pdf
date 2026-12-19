@@ -4361,10 +4361,10 @@ fn windows_wrapped_row_height_pt(
 
 /// The lines each unmerged wrapped cell of `row` takes where Excel on Windows
 /// autofits it, beside the screen row of the font its lines are set in, in
-/// points, or `None` for the Normal font's. A Calibri 11 cell's lines are
-/// counted as Excel sets them on screen (see
-/// [`super::windows_metrics::screen_wrapped_line_count`]); any other cell's
-/// are estimated as they print. `None` when a cell's lines cannot be
+/// points, or `None` for the Normal font's. A cell in a face and size whose
+/// screen advances are measured has its lines counted as Excel sets them on
+/// screen (see [`super::windows_metrics::screen_wrapped_line_count`]); any
+/// other cell's are estimated as they print. `None` when a cell's lines cannot be
 /// counted. The row's cells stand at their grid columns.
 fn wrapped_cell_screen_lines(
     row: &TableRow,
@@ -4404,6 +4404,7 @@ fn wrapped_cell_screen_lines(
                     &paragraph.runs,
                     column_px,
                     indent_px,
+                    metrics.screen_digit_px(),
                 ))
                 .map(|(lines, more)| lines.max(more));
         }

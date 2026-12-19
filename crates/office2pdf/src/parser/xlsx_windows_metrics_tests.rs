@@ -1357,7 +1357,7 @@ fn screen_wrap_counts_excel_autofit_lines() {
         ("ab cd ef gh ij kl mn op qr st", 93.0, 2),
     ] {
         assert_eq!(
-            screen_wrapped_line_count(&calibri_runs(text, false), column_px, 0.0),
+            screen_wrapped_line_count(&calibri_runs(text, false), column_px, 0.0, 7.0),
             Some(excel_lines),
             "{text:?} in {column_px}px"
         );
@@ -1369,14 +1369,154 @@ fn screen_wrap_counts_excel_autofit_lines() {
 #[test]
 fn screen_wrap_is_unknown_for_unmeasured_faces() {
     let mut runs = calibri_runs("alpha beta", false);
-    runs[0].style.font_family = Some("Arial".to_string());
-    assert_eq!(screen_wrapped_line_count(&runs, 64.0, 0.0), None);
+    runs[0].style.font_family = Some("Comic Sans MS".to_string());
+    assert_eq!(screen_wrapped_line_count(&runs, 64.0, 0.0, 7.0), None);
     let mut runs = calibri_runs("alpha beta", false);
-    runs[0].style.font_size = Some(10.0);
-    assert_eq!(screen_wrapped_line_count(&runs, 64.0, 0.0), None);
+    runs[0].style.font_size = Some(13.0);
+    assert_eq!(screen_wrapped_line_count(&runs, 64.0, 0.0, 7.0), None);
     assert_eq!(
-        screen_wrapped_line_count(&calibri_runs("alpha\tbeta", false), 64.0, 0.0),
+        screen_wrapped_line_count(&calibri_runs("alpha\tbeta", false), 64.0, 0.0, 7.0),
         None
+    );
+}
+
+fn face_runs(family: &str, size_pt: f64, bold: bool, text: &str) -> Vec<crate::ir::Run> {
+    let mut runs = calibri_runs(text, bold);
+    runs[0].style.font_family = Some(family.to_string());
+    runs[0].style.font_size = Some(size_pt);
+    runs
+}
+
+/// Other faces wrap on screen on their own GDI advances by Calibri 11's
+/// rule: the counts are those Windows Excel autofits these cells to, set in
+/// each face under a Calibri 11 Normal font in a 59-pixel (8.43-character)
+/// column. Aptos Narrow, which GDI does not have, takes its unhinted
+/// advances at the screen em.
+#[test]
+fn screen_wrap_counts_other_faces_lines() {
+    for (family, size_pt, bold, text, excel_lines) in [
+        (
+            "Tahoma",
+            8.0,
+            false,
+            "oktssKrn V enhdy72iE aREo Gsex2yPf",
+            4,
+        ),
+        ("Arial", 10.0, false, "eGnaqee hxna P anrnAC-urWEd", 4),
+        (
+            "Arial",
+            8.0,
+            false,
+            "t hMo3co7n mdrYI zeroj8Rio ccvd5 erbey;",
+            6,
+        ),
+        (
+            "Arial",
+            9.0,
+            false,
+            "tah Ln 0uO5nHeedH mqgogzlf 7setaE aoa.",
+            6,
+        ),
+        ("Arial", 10.0, true, "oiB 5PptaanDAt nph", 3),
+        (
+            "Calibri",
+            10.0,
+            false,
+            "rHlgY 4sbi5eEl speretndV UFpxY uVyLM",
+            5,
+        ),
+        (
+            "Calibri",
+            10.0,
+            true,
+            "e2h6tni Nqsni9p N6ts6uv3 N-VFu edMiLe466",
+            6,
+        ),
+        ("Calibri", 12.0, false, "ycnca2ela 3rlhba5rwg", 4),
+        (
+            "Times New Roman",
+            10.0,
+            true,
+            "iWeihoCif-ydhhh olau POcla. ioiteh",
+            5,
+        ),
+        ("Verdana", 10.0, false, "sp e d4tnnjmTK W Jd u otlt", 5),
+        ("Tahoma", 10.0, false, "rQiG4h; m)", 2),
+        (
+            "Aptos Narrow",
+            11.0,
+            false,
+            "evSTink nssAeehoT zisknGY idnnroern5",
+            6,
+        ),
+        ("Aptos Narrow", 11.0, false, "ltvitnehw RSlestdn", 4),
+    ] {
+        assert_eq!(
+            screen_wrapped_line_count(&face_runs(family, size_pt, bold, text), 59.0, 0.0, 7.0),
+            Some(excel_lines),
+            "{family} {size_pt} {text:?}"
+        );
+    }
+}
+
+/// The line gives up a 33rd of the column's width in Calibri 11's 7-pixel
+/// digits, whatever the Normal font's: Windows Excel autofits these cells
+/// set in their Normal font (Verdana 10, 8-pixel digits, in a 160-pixel
+/// column; Arial 8, 6-pixel digits, in a 200-pixel one) to these lines,
+/// one fewer and one more than a 33rd of the column's own pixels gives.
+#[test]
+fn screen_wrap_takes_off_the_columns_width_in_characters() {
+    assert_eq!(
+        screen_wrapped_line_count(
+            &face_runs(
+                "Verdana",
+                10.0,
+                false,
+                "x ia5h5 ltii9bw rDtsToe frr hhmtrFj8 Pfy7syo Ng aeueDwEl rB",
+            ),
+            160.0,
+            0.0,
+            8.0,
+        ),
+        Some(3)
+    );
+    assert_eq!(
+        screen_wrapped_line_count(
+            &face_runs("Arial", 8.0, false, "GiReonRI iCfcsEE s1eznh DobmF8hcht;"),
+            200.0,
+            0.0,
+            6.0,
+        ),
+        Some(2)
+    );
+}
+
+/// An Arial 10 Normal font's wrapped auto row takes its screen lines: a
+/// cell Windows Excel prints in a six-line (74.16pt) row of a 59-pixel
+/// (8.43-character) column.
+#[test]
+fn windows_wrapped_arial_auto_row_takes_its_screen_lines() {
+    let wrap_xf: &str = r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>"#;
+    let data = workbook_with_fonts(
+        "Arial",
+        10.0,
+        "",
+        r#"<sheetFormatPr defaultRowHeight="12.75"/><cols><col min="1" max="1" width="8.43" customWidth="1"/></cols>"#,
+        r#"<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>oktssKrn V enhdy72iE aREo Gsex2yPf</t></is></c></row>"#,
+        None,
+        "",
+        wrap_xf,
+        1,
+    );
+    let pages = sheet_pages(&data, Layout::Windows);
+    let row = &pages[0].table.rows[0];
+    assert!(row.height.is_none(), "the row is autofit");
+    let floor: f64 = row
+        .minimum_height
+        .expect("a wrapped Windows auto row has a floor");
+    assert!(
+        (floor - 74.16).abs() < 0.01,
+        "the row floors at {floor}pt, Windows Excel prints 74.16pt"
     );
 }
 
