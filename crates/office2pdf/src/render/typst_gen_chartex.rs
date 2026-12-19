@@ -267,8 +267,11 @@ pub(super) struct Area {
 pub(super) fn generate_chart_ex_plot(out: &mut String, chart: &Chart, frame: Option<(f64, f64)>) {
     let (total_w, total_h): (f64, f64) = frame.unwrap_or((360.0, 216.0));
     let title: Option<&str> = chart.title.as_deref();
+    // Excel insets the plot evenly, except below a title, where it starts a
+    // fixed distance down the chart area whatever the title's size: the
+    // title's band is the rest of that distance.
     let title_h: f64 = if title.is_some() {
-        chart_area_title_h(chart)
+        EX_PLOT_TOP_TITLED_PT - EX_PLOT_INSET_PT
     } else {
         0.0
     };
@@ -284,13 +287,7 @@ pub(super) fn generate_chart_ex_plot(out: &mut String, chart: &Chart, frame: Opt
             fixed: true,
         },
     );
-    // Excel insets the plot evenly, except below a title, where it starts a
-    // fixed distance down the chart area.
-    let top: f64 = if title.is_some() {
-        (EX_PLOT_TOP_TITLED_PT - title_h).max(EX_PLOT_INSET_PT)
-    } else {
-        EX_PLOT_INSET_PT
-    };
+    let top: f64 = EX_PLOT_INSET_PT;
     let mut plot = Area {
         x: EX_PLOT_INSET_PT,
         y: top,

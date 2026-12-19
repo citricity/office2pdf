@@ -244,11 +244,17 @@ fn text_of(tx: &Node, book: &umya_spreadsheet::Spreadsheet) -> Option<String> {
     })
 }
 
+/// The chart title a chartEx part leaves unstyled prints 14pt, regular, in
+/// the grey Office's `tx1` 65% luminance gives, unlike the classic family's
+/// bold default.
+pub(super) const EX_TITLE_TXPR: &str = r#"<c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz="1400" b="0"><a:solidFill><a:srgbClr val="595959"/></a:solidFill></a:defRPr></a:pPr></a:p></c:txPr>"#;
+
 /// A `cx:title` as a `c:title`: its own text, else the "placeholder" Office
 /// prints for a title with none.
 fn title_xml(
     title: Option<&Node>,
     placeholder: &str,
+    default_txpr: &str,
     book: &umya_spreadsheet::Spreadsheet,
 ) -> String {
     let Some(title) = title else {
@@ -270,8 +276,26 @@ fn title_xml(
             (!typed.trim().is_empty()).then_some(typed)
         })
         .unwrap_or_else(|| placeholder.to_string());
+    // The run properties the title states travel with its text: its rich
+    // text's over its `cx:txPr`'s, the paragraph default under the run's.
+    let paragraphs = || {
+        title
+            .path(&["tx", "rich"])
+            .into_iter()
+            .chain(title.child("txPr"))
+            .flat_map(|body| body.children_named("p"))
+    };
+    let def_rpr: String = paragraphs()
+        .find_map(|p| p.path(&["pPr", "defRPr"]))
+        .map(drawingml_xml)
+        .unwrap_or_default();
+    let rpr: String = paragraphs()
+        .flat_map(|p| p.children_named("r"))
+        .find_map(|r| r.child("rPr"))
+        .map(drawingml_xml)
+        .unwrap_or_default();
     format!(
-        r#"<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>{}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>"#,
+        r#"<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:pPr>{def_rpr}</a:pPr><a:r>{rpr}<a:t>{}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/>{default_txpr}</c:title>"#,
         escape(&text)
     )
 }
@@ -405,7 +429,7 @@ fn read_axes(plot_area: &Node, book: &umya_spreadsheet::Spreadsheet) -> Axes {
     for axis in plot_area.children_named("axis") {
         let hidden = axis.attr("hidden").is_some_and(|v| v == "1" || v == "true");
         let shown = !hidden && axis.child("tickLabels").is_some();
-        let title = title_xml(axis.child("title"), "Axis Title", book);
+        let title = title_xml(axis.child("title"), "Axis Title", "", book);
         if let Some(scaling) = axis.child("catScaling") {
             axes.category_title = title;
             axes.category_deleted = !shown;
@@ -528,7 +552,7 @@ pub(super) fn chartex_as_chart_xml(
     };
 
     let axes: Axes = read_axes(plot_area, book);
-    let title: String = title_xml(chart.child("title"), "Chart Title", book);
+    let title: String = title_xml(chart.child("title"), "Chart Title", EX_TITLE_TXPR, book);
     let legend: String = chart
         .child("legend")
         .map(|legend| {

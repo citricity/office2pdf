@@ -693,3 +693,41 @@ fn funnel_chartex_keeps_its_typed_title_fill_and_category_format() {
     assert!(source.contains("1.00E+00"), "{source}");
     assert!(!source.contains("Chart Title"));
 }
+
+/// A chartEx title that states no run properties prints as Excel's chartEx
+/// default, 14pt regular grey, not the classic family's bold black; one that
+/// states its own keeps them.
+#[test]
+fn chartex_title_defaults_to_regular_grey_and_keeps_its_own_run_properties() {
+    let plain = chartex_doc(
+        WATERFALL_CELLS,
+        &chartex_space(
+            r#"<cx:strDim type="cat"><cx:f>Sheet1!$A$2:$A$5</cx:f></cx:strDim><cx:numDim type="val"><cx:f>Sheet1!$B$2:$B$5</cx:f></cx:numDim>"#,
+            "Bridge",
+            &waterfall_series(""),
+            CX_AXES,
+            "",
+        ),
+        &[],
+    );
+    let style = only_chart(&plain).title_text_style;
+    assert_eq!(style.size_pt, Some(14.0));
+    assert_eq!(style.bold, Some(false));
+    assert_eq!(style.color, Some(crate::ir::Color::new(0x59, 0x59, 0x59)));
+    assert!(!rendered(&plain).contains("weight: \"bold\")[Bridge]"));
+    // Laid out as a chartEx: its plot starts where Excel's does, whatever
+    // the title's size.
+    assert!(matches!(
+        &only_chart(&plain).ex_plot,
+        Some(crate::ir::ChartExPlot::AxisMarks(marks)) if marks.is_empty()
+    ));
+
+    let typed = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cx:chartSpace {CX_NS}><cx:chartData><cx:data id="0"><cx:numDim type="val"><cx:f>Sheet1!$A$1:$A$3</cx:f></cx:numDim></cx:data></cx:chartData><cx:chart><cx:title pos="t" align="ctr" overlay="0"><cx:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr/></a:pPr><a:r><a:rPr lang="en-US" sz="1800" b="1"><a:solidFill><a:srgbClr val="C00000"/></a:solidFill></a:rPr><a:t>Typed heading</a:t></a:r></a:p></cx:txPr></cx:title><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="funnel"><cx:dataId val="0"/></cx:series></cx:plotAreaRegion><cx:axis id="0"><cx:catScaling gapWidth="0.06"/><cx:tickLabels/></cx:axis></cx:plotArea></cx:chart></cx:chartSpace>"#
+    );
+    let doc = chartex_doc(&[("A1", "9"), ("A2", "6"), ("A3", "2")], &typed, &[]);
+    let style = only_chart(&doc).title_text_style;
+    assert_eq!(style.size_pt, Some(18.0));
+    assert_eq!(style.bold, Some(true));
+    assert_eq!(style.color, Some(crate::ir::Color::new(0xC0, 0x00, 0x00)));
+}

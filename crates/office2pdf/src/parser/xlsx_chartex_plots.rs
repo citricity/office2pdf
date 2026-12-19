@@ -53,7 +53,12 @@ pub(crate) fn chartex_ex_plot(
             .children_named("data")
             .find(|data| data.attr("id").unwrap_or("0") == id)
     };
-    let title: String = title_xml(chart.child("title"), "Chart Title", book);
+    let title: String = title_xml(
+        chart.child("title"),
+        "Chart Title",
+        super::EX_TITLE_TXPR,
+        book,
+    );
     let legend_pos: Option<&str> = chart
         .child("legend")
         .map(|legend| match legend.attr("pos") {

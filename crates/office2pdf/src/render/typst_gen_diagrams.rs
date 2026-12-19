@@ -4620,7 +4620,11 @@ fn chart_area_title_pt(chart: &Chart) -> f64 {
 /// relationship in between (#706). This changes only title/plot chrome, not
 /// the horizontal automatic axis scale resolved by [`powerpoint_nice_axis`].
 pub(super) fn chart_area_title_h(chart: &Chart) -> f64 {
-    if let Some(band) = powerpoint_column_title_band_pt(chart) {
+    if chart.ex_plot.is_some() {
+        // Excel starts a chartEx plot a fixed distance below a titled chart
+        // area's top, whatever the title's size (#2619).
+        AREA_TITLE_H
+    } else if let Some(band) = powerpoint_column_title_band_pt(chart) {
         band
     } else if chart.title_text_style.size_pt.is_some() {
         CHART_TITLE_BAND_PT + CHART_TITLE_BAND_EM * chart_area_title_pt(chart)

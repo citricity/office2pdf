@@ -559,7 +559,9 @@ pub enum ChartExPlot {
     /// `x` counts category bands from the plot's left edge (band `i` spans
     /// `i..i+1`), `y` is a value on the value axis. A box-and-whisker chart
     /// is its boxes, whiskers, means and outliers over an otherwise empty
-    /// column chart that supplies the axes, gridlines and labels.
+    /// column chart that supplies the axes, gridlines and labels. A chartEx
+    /// chart a classic family draws whole (a waterfall, funnel, histogram or
+    /// pareto) has none, but is still laid out as a chartEx.
     AxisMarks(Vec<ChartMark>),
     /// Nested rectangles, each a node's share of its parent's.
     Treemap(Vec<ChartTreeNode>),
