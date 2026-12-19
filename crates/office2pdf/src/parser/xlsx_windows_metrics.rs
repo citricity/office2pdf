@@ -266,7 +266,7 @@ fn excel_wrapped_line_count(glyphs: &[(char, f64)], available: f64) -> usize {
 }
 
 /// The tallest row Excel stores, in worksheet points.
-const MAX_ROW_HEIGHT_PT: f64 = 409.5;
+pub(super) const MAX_ROW_HEIGHT_PT: f64 = 409.5;
 
 /// The worksheet height of a row a sheet with no `<sheetFormatPr>` does not
 /// write.
@@ -602,12 +602,6 @@ impl WindowsFontMetrics {
     /// inverse of [`Self::column_width_pt`] at a scale of 1.
     pub(super) fn column_px_of_printed_pt(&self, printed_pt: f64) -> f64 {
         (printed_pt * DEVICE_UNITS_PER_PT * self.screen_digit_px / self.printer_digit_units).round()
-    }
-
-    /// The most lines an autofit row holds: Excel caps a row at 409.5
-    /// worksheet points, and an autofit line takes one screen row.
-    pub(super) fn autofit_max_lines(&self) -> usize {
-        ((MAX_ROW_HEIGHT_PT / self.screen_row_pt()).floor() as usize).max(1)
     }
 
     /// Points a column stored `width_chars` wide prints at, before the

@@ -4260,6 +4260,17 @@ fn row_has_custom_height(sheet: &umya_spreadsheet::Worksheet, row_idx: u32) -> b
         .unwrap_or(false)
 }
 
+/// The height Windows Excel prints an auto row whose wrapped text takes more
+/// than one line at, and whether that is Excel's tallest row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct WindowsWrappedRow {
+    /// The row's height in points, its boundary border points included.
+    height_pt: f64,
+    /// Whether the text outgrows Excel's 409.5pt row, which then prints at
+    /// that height and clips the lines it cannot hold.
+    at_tallest_row: bool,
+}
+
 /// The least height Windows Excel prints an auto row whose wrapped text takes
 /// more than one line at: one row track per line. Its exports of wrapped
 /// Calibri 11 cells under a Calibri 11 Normal font print two, three, four and
@@ -4269,15 +4280,17 @@ fn row_has_custom_height(sheet: &umya_spreadsheet::Worksheet, row_idx: u32) -> b
 /// autofits its row to its lines of that font's screen row, printed as any
 /// row height is: four lines of Arial 10, Arial 11, Times New Roman 12 and
 /// Calibri 16 under a Calibri 11 Normal font print 411, 459, 508 and 677
-/// units (68, 76, 84 and 112 screen pixels; issue #2669). Excel for Mac lays
-/// such a row out by its text instead, so `None` there, and where no line
-/// count can be estimated. The row's content still grows it past this.
+/// units (68, 76, 84 and 112 screen pixels; issue #2669). Text taller than
+/// Excel's 409.5pt row stops there, at 3303 units under Calibri 11, whatever
+/// its lines (issue #2671). Excel for Mac lays such a row out by its text instead, so
+/// `None` there, and where no line count can be estimated. The row's
+/// content still grows it past this, except at the tallest row.
 fn windows_wrapped_row_height_pt(
     sheet: &umya_spreadsheet::Worksheet,
     row_idx: u32,
     cells: &[TableCell],
     ctx: &SheetContext,
-) -> Option<f64> {
+) -> Option<WindowsWrappedRow> {
     let normal_font: &NormalFont = ctx
         .normal_font
         .as_ref()
@@ -4304,23 +4317,34 @@ fn windows_wrapped_row_height_pt(
         normal_font,
         ctx.has_sheet_format_properties,
     );
-    let mut tallest_pt: Option<f64> = None;
+    let mut tallest: Option<(f64, f64)> = None;
     for (lines, line_screen_pt) in
         wrapped_cell_screen_lines(&row, row_idx, &table, ctx, normal_font)?
     {
         if lines < 2 {
             continue;
         }
-        // Capped at the lines Excel's tallest row holds.
-        let lines: usize = lines.min(metrics.autofit_max_lines());
+        let screen_pt: f64 = lines as f64 * line_screen_pt.unwrap_or(metrics.screen_row_pt());
         let printed_pt: f64 = match line_screen_pt {
             None => lines as f64 * normal_track_pt,
-            Some(line_screen_pt) => metrics.printed_row_pt(lines as f64 * line_screen_pt, scale),
+            Some(_) => metrics.printed_row_pt(screen_pt, scale),
         };
-        tallest_pt = Some(tallest_pt.map_or(printed_pt, |tallest_pt| tallest_pt.max(printed_pt)));
+        if tallest.is_none_or(|(_, tallest_pt)| printed_pt > tallest_pt) {
+            tallest = Some((screen_pt, printed_pt));
+        }
     }
+    let (screen_pt, printed_pt) = tallest?;
     let boundary_pt: f64 = f64::from(ctx.row_boundary_points.get(&row_idx).copied().unwrap_or(0));
-    Some((tallest_pt? + boundary_pt).max(ctx.grid_row_height_pt(sheet, row_idx, true)))
+    let at_tallest_row: bool = screen_pt > super::windows_metrics::MAX_ROW_HEIGHT_PT + 1e-9;
+    let text_pt: f64 = if at_tallest_row {
+        metrics.printed_row_pt(super::windows_metrics::MAX_ROW_HEIGHT_PT, scale)
+    } else {
+        printed_pt
+    };
+    Some(WindowsWrappedRow {
+        height_pt: (text_pt + boundary_pt).max(ctx.grid_row_height_pt(sheet, row_idx, true)),
+        at_tallest_row,
+    })
 }
 
 /// The lines each unmerged wrapped cell of `row` takes where Excel on Windows
@@ -5385,14 +5409,15 @@ pub(super) fn build_rows_for_range(
 
         // Excel autofits a row with no custom height to the lines its wrapped
         // text takes on screen, even where the text prints on one line.
-        let windows_floor: Option<f64> = (!ctx.hidden.rows.contains(&row_idx)
+        let windows_row: Option<WindowsWrappedRow> = (!ctx.hidden.rows.contains(&row_idx)
             && !row_has_custom_height(sheet, row_idx))
         .then(|| windows_wrapped_row_height_pt(sheet, row_idx, &cells, ctx))
         .flatten();
         let height: Option<f64> = if ctx.hidden.rows.contains(&row_idx) {
             Some(0.0)
-        } else if windows_floor.is_some() {
-            None
+        } else if let Some(windows_row) = windows_row {
+            // Text past Excel's tallest row is clipped there.
+            windows_row.at_tallest_row.then_some(windows_row.height_pt)
         } else {
             match printed_row_height(sheet, row_idx, row_wraps_past_one_line, ctx) {
                 // A row that stores its height keeps it when it holds turned
@@ -5404,7 +5429,10 @@ pub(super) fn build_rows_for_range(
             }
         };
         // Only a floor: a line estimate short of the text must not clip it.
-        let minimum_height: Option<f64> = height.is_none().then_some(windows_floor).flatten();
+        let minimum_height: Option<f64> = height
+            .is_none()
+            .then(|| windows_row.map(|windows_row| windows_row.height_pt))
+            .flatten();
 
         rows.push(TableRow {
             cant_split: false,

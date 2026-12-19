@@ -1525,3 +1525,51 @@ fn windows_wrapped_auto_row_stacks_another_fonts_screen_rows() {
         );
     }
 }
+
+/// Excel stops a row at 409.5 worksheet points: 27 wrapped Calibri 11 lines
+/// autofit to 392.04pt, while 28 or 40 print at the 409.5pt row's 396.36pt
+/// (3303 device units) and the lines past it are clipped (issue #2671).
+#[test]
+fn windows_wrapped_auto_row_stops_at_the_tallest_row() {
+    let wrap_xf: &str = r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>"#;
+    let lines = |count: usize| -> String {
+        (1..=count)
+            .map(|line| format!("c{line}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let rows: String = [27, 28, 40]
+        .iter()
+        .enumerate()
+        .map(|(index, count)| {
+            let row: usize = index + 1;
+            format!(
+                r#"<row r="{row}"><c r="A{row}" s="1" t="inlineStr"><is><t>{}</t></is></c></row>"#,
+                lines(*count)
+            )
+        })
+        .collect();
+    let data = workbook_with_fonts(
+        "Calibri",
+        11.0,
+        "",
+        r#"<sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="30" customWidth="1"/></cols>"#,
+        &rows,
+        None,
+        "",
+        wrap_xf,
+        1,
+    );
+    let pages = sheet_pages(&data, Layout::Windows);
+    let rows = &pages[0].table.rows;
+    assert_eq!(rows[0].height, None, "27 lines autofit");
+    let floor: f64 = rows[0].minimum_height.expect("27 lines have a floor");
+    assert!((floor - 392.04).abs() < 0.01, "27 lines: {floor}pt");
+    for (index, count) in [(1, 28), (2, 40)] {
+        let height: f64 = rows[index]
+            .height
+            .expect("text past the tallest row prints at it");
+        assert!((height - 396.36).abs() < 0.01, "{count} lines: {height}pt");
+        assert_eq!(rows[index].minimum_height, None);
+    }
+}
