@@ -724,26 +724,90 @@ fn the_frame_follows_the_mapping_the_picture_was_painted_under() {
 
 #[test]
 fn text_under_an_unmeasured_mapping_is_left_out_and_the_drawing_kept() {
-    for setup in [
-        // MM_LOMETRIC: logical units grow upwards.
-        (17u32, EmfBuilder::u32s(&[2])),
-        // A world transform scaling by two.
-        (
-            35u32,
-            [2.0f32, 0.0, 0.0, 2.0, 0.0, 0.0]
-                .iter()
-                .flat_map(|v| v.to_le_bytes())
-                .collect(),
-        ),
-    ] {
-        let mut emf = EmfBuilder::new();
-        emf.record(setup.0, &setup.1);
-        emf.grid().font(3, -16, "Arial").text(8, 12, "Unmeasured");
-        let svg = emf.svg();
+    let mut emf = EmfBuilder::new();
+    // MM_LOMETRIC: logical units grow upwards.
+    emf.record(17, &EmfBuilder::u32s(&[2]));
+    emf.grid().font(3, -16, "Arial").text(8, 12, "Unmeasured");
+    let svg = emf.svg();
 
-        assert!(texts(&svg).is_empty(), "{svg}");
-        assert_close(&view_box(&svg), &[0.0, 0.0, 600.0, 160.0]);
-    }
+    assert!(texts(&svg).is_empty(), "{svg}");
+    assert_close(&view_box(&svg), &[0.0, 0.0, 600.0, 160.0]);
+}
+
+fn xform(values: [f32; 6]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+/// The header frame in device units, as the default builder writes it.
+const DEVICE_FRAME: [f64; 4] = [
+    0.0,
+    0.0,
+    15876.0 * 1024.0 / 27100.0 + 1.0,
+    4233.0 * 768.0 / 20300.0 + 1.0,
+];
+
+#[test]
+fn text_under_a_world_transform_is_drawn_through_it_in_the_device_frame() {
+    // GDI maps world coordinates through the world transform before the
+    // window-to-viewport mapping, and Excel prints the text where that puts
+    // it (issue #2504).
+    let mut emf = EmfBuilder::new();
+    emf.record(35, &xform([2.0, 0.0, 0.0, 2.0, 0.0, 0.0])); // EMR_SETWORLDTRANSFORM
+    emf.grid().font(3, -16, "Arial").text(8, 12, "Scaled");
+    let svg = emf.svg();
+
+    assert_eq!(texts(&svg).len(), 1, "{svg}");
+    assert_eq!(text_named(&texts(&svg), "Scaled").number("x"), 8.0);
+    assert!(
+        svg.contains("<g transform=\"matrix(2 0 0 2 0 0)\">\n  <text"),
+        "{svg}"
+    );
+    assert_close(&view_box(&svg), &DEVICE_FRAME);
+}
+
+#[test]
+fn modifying_the_world_transform_composes_it_the_way_gdi_does() {
+    let mut emf = EmfBuilder::new();
+    emf.record(35, &xform([1.0, 0.0, 0.0, 1.0, 10.0, 0.0])); // translate by 10
+    // EMR_MODIFYWORLDTRANSFORM MWT_LEFTMULTIPLY: the new transform applies
+    // first, then the old one.
+    let mut body = xform([2.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
+    body.extend(2u32.to_le_bytes());
+    emf.record(36, &body);
+    emf.font(3, -16, "Arial").text(8, 12, "Left");
+    // MWT_RIGHTMULTIPLY: the old transform first, then the new one.
+    let mut body = xform([1.0, 0.0, 0.0, 1.0, 0.0, 5.0]);
+    body.extend(3u32.to_le_bytes());
+    emf.record(36, &body);
+    emf.text(8, 12, "Right");
+    let svg = emf.svg();
+
+    assert!(
+        svg.contains("<g transform=\"matrix(2 0 0 2 10 0)\">"),
+        "{svg}"
+    );
+    assert!(
+        svg.contains("<g transform=\"matrix(2 0 0 2 10 5)\">"),
+        "{svg}"
+    );
+    assert_eq!(texts(&svg).len(), 2, "{svg}");
+}
+
+#[test]
+fn text_painted_under_a_second_mapping_keeps_its_place_in_the_device_frame() {
+    let mut emf = EmfBuilder::new();
+    emf.grid();
+    emf.record(10, &EmfBuilder::i32s(&[100, 50])); // MM_TEXT window origin
+    emf.font(3, -16, "Arial").text(108, 62, "Moved");
+    let svg = emf.svg();
+
+    // The grid keeps the identity mapping; the text goes through its own.
+    assert!(
+        svg.contains("<g transform=\"matrix(1 0 0 1 -100 -50)\">"),
+        "{svg}"
+    );
+    assert_eq!(texts(&svg).len(), 1, "{svg}");
+    assert_close(&view_box(&svg), &DEVICE_FRAME);
 }
 
 #[test]
