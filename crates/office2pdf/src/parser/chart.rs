@@ -208,6 +208,8 @@ pub(super) fn parse_chart_xml_with_defaults(
     let mut data_table: Option<crate::ir::ChartDataTable> = None;
     // `<c:varyColors val="1"/>` on a bar or column family.
     let mut bar_vary_colors: bool = false;
+    // `<c:pivotSource>`: the chart is a PivotChart.
+    let mut pivot_source: bool = false;
 
     loop {
         match reader.read_event() {
@@ -217,6 +219,9 @@ pub(super) fn parse_chart_xml_with_defaults(
             Ok(Event::Start(ref e)) => {
                 let local = e.local_name();
                 let tag: &[u8] = local.as_ref();
+                if tag == b"pivotSource" {
+                    pivot_source = true;
+                }
                 if tag == b"spPr" && chart_element_ended {
                     (chart_area_fill, chart_area_outline) =
                         parse_chart_area_properties(&mut reader, scheme);
@@ -387,6 +392,10 @@ pub(super) fn parse_chart_xml_with_defaults(
     let chart_type = chart_type?;
     // Excel varies the colours by point only while the chart plots a single
     // series; with two or more the setting has no effect.
+    // An empty PivotChart prints Excel's placeholder; see
+    // `Chart::pivot_placeholder_title`.
+    let pivot_placeholder_title: Option<String> =
+        (pivot_source && series.is_empty()).then(String::new);
     let vary_colors: bool = bar_vary_colors
         && series.len() == 1
         && matches!(chart_type, ChartType::Bar | ChartType::Column);
@@ -500,6 +509,7 @@ pub(super) fn parse_chart_xml_with_defaults(
         },
         category_axis_label_rotation_deg: category_axis.label_rotation_deg,
         vary_colors,
+        pivot_placeholder_title,
         category_axis_title: category_axis.title,
         value_axis_title: value_axis.title,
         category_axis_major_tick_mark: category_axis.major_tick_mark,

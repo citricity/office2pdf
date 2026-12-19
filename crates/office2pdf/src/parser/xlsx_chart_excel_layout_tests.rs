@@ -155,3 +155,38 @@ fn an_axis_crossing_zero_counts_its_unit_from_the_data_span() {
     }
     assert!(!source.contains("[80]"), "the axis stops at 70");
 }
+
+/// A PivotChart whose pivot table has no fields yet holds no series and no
+/// title: Excel prints the chart frame's name and its placeholder message
+/// (issue #2647).
+#[test]
+fn an_empty_pivot_chart_prints_excels_placeholder() {
+    let xml = chart_space(
+        r#"<c:autoTitleDeleted val="0"/>
+<c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>
+  <c:axId val="1"/><c:axId val="2"/></c:barChart>
+  <c:catAx><c:axId val="1"/><c:crossAx val="2"/></c:catAx>
+  <c:valAx><c:axId val="2"/><c:crossAx val="1"/></c:valAx>
+</c:plotArea>
+<c:legend><c:legendPos val="r"/></c:legend>"#,
+    )
+    .replace(
+        "<c:chart>",
+        "<c:pivotSource><c:name>[Book1.xlsx]Sheet1!PivotTable1</c:name><c:fmtId val=\"0\"/></c:pivotSource><c:chart>",
+    );
+    assert_eq!(
+        parsed_chart(&xml).pivot_placeholder_title.as_deref(),
+        Some("Chart 1")
+    );
+    let source = rendered_chart(&xml);
+    assert!(source.contains("[Chart 1]"));
+    assert!(
+        source.contains("To build a PivotChart, choose fields from the PivotChart Field List.")
+    );
+    // An ordinary chart with no series stays a bare chart area.
+    let plain = rendered_chart(
+        &xml.replace("<c:pivotSource>", "<c:x>")
+            .replace("</c:pivotSource>", "</c:x>"),
+    );
+    assert!(!plain.contains("To build a PivotChart"));
+}

@@ -341,7 +341,43 @@ fn generate_empty_sheet_chart(out: &mut String, chart: &Chart, (width, height): 
             fixed: true,
         },
     );
+    if let Some(title) = chart.pivot_placeholder_title.as_deref() {
+        write_pivot_chart_placeholder(out, title, width);
+    }
     write_chart_area_end(out, wraps_title);
+}
+
+/// What Excel prints in a PivotChart that plots no field yet. Its own UI
+/// text, in English Excel; the file holds none of it.
+const PIVOT_CHART_PLACEHOLDER: &str =
+    "To build a PivotChart, choose fields from the PivotChart Field List.";
+
+/// Size Excel sets the empty PivotChart's title and message in, in points.
+const PIVOT_CHART_PLACEHOLDER_PT: f64 = 18.0;
+
+/// An empty PivotChart's placeholder, as Windows Excel prints it: the chart
+/// frame's name in bold over the message, both 18pt and centred, the
+/// message wrapped across the chart (issue #2647).
+fn write_pivot_chart_placeholder(out: &mut String, title: &str, width: f64) {
+    const INSET_PT: f64 = 9.0;
+    let box_w: f64 = (width - 2.0 * INSET_PT).max(0.0);
+    let size: String = format_f64(PIVOT_CHART_PLACEHOLDER_PT);
+    if !title.is_empty() {
+        let _ = writeln!(
+            out,
+            "#place(top + left, dx: {}pt, dy: 9pt, box(width: {}pt)[#align(center)[#text(size: {size}pt, weight: \"bold\")[{}]]])",
+            format_f64(INSET_PT),
+            format_f64(box_w),
+            escape_typst(title)
+        );
+    }
+    let _ = writeln!(
+        out,
+        "#place(top + left, dx: {}pt, dy: 40pt, box(width: {}pt)[#set par(leading: 0.35em); #align(center)[#text(size: {size}pt)[{}]]])",
+        format_f64(INSET_PT),
+        format_f64(box_w),
+        escape_typst(PIVOT_CHART_PLACEHOLDER)
+    );
 }
 
 /// Fallback series palette — the Office 2013+ default accents.

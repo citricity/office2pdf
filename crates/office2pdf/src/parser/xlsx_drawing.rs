@@ -111,7 +111,7 @@ pub(super) fn extract_charts_with_anchors(
             let drawing_rels_xml = read_zip_entry_string(&mut archive, &drawing_rels_path);
             let drawing_rid_targets = parse_rels_targets(&drawing_rels_xml);
 
-            for (geometry, chart_rid) in anchors {
+            for (geometry, chart_rid, frame_name) in anchors {
                 let Some(chart_target) = drawing_rid_targets.get(&chart_rid) else {
                     continue;
                 };
@@ -144,6 +144,9 @@ pub(super) fn extract_charts_with_anchors(
                     chart.theme_accent_colors = theme_accents.clone();
                     chart.host = crate::ir::ChartHost::Spreadsheet;
                     chart.ex_plot = ex_plot;
+                    if let Some(title) = chart.pivot_placeholder_title.as_mut() {
+                        *title = frame_name;
+                    }
                     theme_fonts.resolve_chart_text_fonts(&mut chart);
                     chart.user_shapes = crate::parser::chart_drawing::load_chart_user_shapes(
                         &mut archive,
@@ -272,7 +275,7 @@ pub(super) fn collect_drawing_reachable_chart_paths(data: &[u8]) -> HashSet<Stri
             let drawing_rels_xml = read_zip_entry_string(&mut archive, &drawing_rels_path);
             let drawing_rid_targets = parse_rels_targets(&drawing_rels_xml);
 
-            for (_geometry, chart_rid) in &anchors {
+            for (_geometry, chart_rid, _name) in &anchors {
                 if let Some(chart_target) = drawing_rid_targets.get(chart_rid) {
                     positioned.insert(resolve_relative_xl_path(drawing_dir, chart_target));
                 }
@@ -633,7 +636,7 @@ fn parse_sheet_drawing_rids(sheet_xml: &str) -> Vec<String> {
 /// the chart over the cells at those coordinates and sizes it to them, so the
 /// renderer needs the same geometry a picture anchor already carries (issue
 /// #982).
-pub(super) fn parse_drawing_chart_anchors(xml: &str) -> Vec<(ImageAnchorGeometry, String)> {
+pub(super) fn parse_drawing_chart_anchors(xml: &str) -> Vec<(ImageAnchorGeometry, String, String)> {
     #[derive(Default, Clone, Copy)]
     struct Corner {
         col: u32,
@@ -642,8 +645,10 @@ pub(super) fn parse_drawing_chart_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
         row_off: i64,
     }
 
-    let mut result: Vec<(ImageAnchorGeometry, String)> = Vec::new();
+    let mut result: Vec<(ImageAnchorGeometry, String, String)> = Vec::new();
     let mut reader = quick_xml::Reader::from_str(xml);
+    // The frame's `xdr:cNvPr@name`, which titles an empty PivotChart.
+    let mut frame_name: String = String::new();
 
     let mut in_anchor = false;
     let mut in_graphic_frame = false;
@@ -666,6 +671,7 @@ pub(super) fn parse_drawing_chart_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     to = None;
                     ext_emu = None;
                     chart_rid = None;
+                    frame_name.clear();
                 }
                 b"from" if in_anchor => corner_target = Some(true),
                 b"to" if in_anchor => {
@@ -677,6 +683,9 @@ pub(super) fn parse_drawing_chart_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                 b"row" if corner_target.is_some() => current_field = Some("row"),
                 b"rowOff" if corner_target.is_some() => current_field = Some("rowOff"),
                 b"graphicFrame" if in_anchor => in_graphic_frame = true,
+                b"cNvPr" if in_graphic_frame => {
+                    frame_name = xml_util::get_attr_str(e, b"name").unwrap_or_default();
+                }
                 b"graphicData" if in_graphic_frame => {
                     for attr in e.attributes().flatten() {
                         if attr.key.local_name().as_ref() == b"uri"
@@ -710,6 +719,9 @@ pub(super) fn parse_drawing_chart_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                         }
                     }
                     ext_emu = Some((cx, cy));
+                }
+                if in_graphic_frame && local.as_ref() == b"cNvPr" {
+                    frame_name = xml_util::get_attr_str(e, b"name").unwrap_or_default();
                 }
                 if in_anchor && local.as_ref() == b"pos" && !in_graphic_frame {
                     (from.col_off, from.row_off) = absolute_anchor_pos(e);
@@ -756,6 +768,7 @@ pub(super) fn parse_drawing_chart_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                                 ext_emu,
                             },
                             rid,
+                            std::mem::take(&mut frame_name),
                         ));
                     }
                     in_anchor = false;

@@ -549,6 +549,11 @@ pub struct Chart {
     /// chart plotting one series: Excel colours each point with the next
     /// accent and lists the categories, not the series, in the legend.
     pub vary_colors: bool,
+    /// For a PivotChart (`<c:pivotSource>`) plotting no series, the title
+    /// Excel prints over its placeholder: the chart frame's name, which only
+    /// the loader of the drawing knows (empty until it fills it in). `None`
+    /// for every other chart.
+    pub pivot_placeholder_title: Option<String>,
 }
 
 /// [`Chart::axis_title_styles`].
