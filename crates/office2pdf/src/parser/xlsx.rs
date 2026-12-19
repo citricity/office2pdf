@@ -183,19 +183,23 @@ const MIN_PRINT_FOOTER_MARGIN_IN: f64 = 0.25;
 /// value is carried as stated: the renderer floors it to a whole point of the
 /// sheet's own coordinate space, which a fitted sheet scales, and a margin
 /// floored here on paper could not be re-floored there (issue #1552).
+///
+/// Excel on Windows (`windows`) prints a declared footer margin as stated,
+/// down to 0: the one-factor probes of 0, 0.1 and 0.25in put the footer's
+/// baseline the same distance above the paper's edge less the margin.
 fn sheet_footer_margin_pt(
     sheet: &umya_spreadsheet::Worksheet,
     declared: Option<&margin_state::DeclaredPrintMargins>,
+    windows: bool,
 ) -> f64 {
+    let min_footer_in: f64 = if windows {
+        0.0
+    } else {
+        MIN_PRINT_FOOTER_MARGIN_IN
+    };
     match declared.map(|margins| margins.footer) {
         Some(false) => DEFAULT_PRINT_FOOTER_MARGIN_PT,
-        Some(true) => {
-            sheet
-                .get_page_margins()
-                .get_footer()
-                .max(MIN_PRINT_FOOTER_MARGIN_IN)
-                * 72.0
-        }
+        Some(true) => sheet.get_page_margins().get_footer().max(min_footer_in) * 72.0,
         None => {
             let footer_in: f64 = *sheet.get_page_margins().get_footer();
             if footer_in > 0.0 {
@@ -352,7 +356,8 @@ fn sheet_footer_story(
     warnings: &mut Vec<ConvertWarning>,
 ) -> Option<crate::ir::HeaderFooter> {
     let mut footer = parse_hf_format_string_with_fields(format, fields, normal_font, warnings)?;
-    footer.distance_from_edge = Some(sheet_footer_margin_pt(sheet, declared_margins));
+    let windows: bool = normal_font.is_some_and(xlsx_cells::NormalFont::uses_windows_layout);
+    footer.distance_from_edge = Some(sheet_footer_margin_pt(sheet, declared_margins, windows));
     Some(footer)
 }
 

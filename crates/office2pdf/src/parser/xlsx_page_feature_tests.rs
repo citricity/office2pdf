@@ -910,6 +910,37 @@ fn a_declared_footer_margin_uses_excels_quarter_inch_floor() {
     }
 }
 
+/// Excel on Windows prints a declared footer margin as stated, down to 0:
+/// one-factor probes at 0, 0.1 and 0.25in put the footer's baseline that
+/// much closer to the paper's edge each time. The Mac quarter-inch floor
+/// held it at 0.25in.
+#[test]
+fn a_windows_layout_footer_margin_has_no_quarter_inch_floor() {
+    let parser = XlsxParser;
+    let options = ConvertOptions {
+        layout: crate::config::Layout::Windows,
+        ..ConvertOptions::default()
+    };
+    for (footer_in, expected_pt) in [(0.0, 0.0), (0.1, 7.2), (0.3, 21.6)] {
+        let original = build_xlsx_with_footer_margins("&LSensitivity: Internal", 0.3, 0.75);
+        let data = rewrite_zip_parts(
+            &original,
+            |name| name == "xl/worksheets/sheet1.xml",
+            |xml| xml.replace("footer=\"0.3\"", &format!("footer=\"{footer_in}\"")),
+        );
+        let (document, _) = parser.parse(&data, &options).unwrap();
+        let footer = get_sheet_page(&document, 0)
+            .footer
+            .as_ref()
+            .expect("the sheet states a footer");
+        assert!(
+            (footer.distance_from_edge.expect("margin was parsed") - expected_pt).abs() < 1e-9,
+            "declared footer={footer_in}in: {:?}",
+            footer.distance_from_edge
+        );
+    }
+}
+
 /// Triangulation for the seat: it tracks `@footer`, and nothing else on the
 /// page moves it (issue #1142).
 #[test]
