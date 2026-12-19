@@ -28,6 +28,7 @@ fn series(values: &[f64]) -> ChartSeries {
         line_hidden: false,
         legend_hidden: false,
         outline: None,
+        area_paint: None,
         name: None,
         values: values.to_vec(),
         fill: None,

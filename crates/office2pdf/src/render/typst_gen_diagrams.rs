@@ -7903,12 +7903,21 @@ fn generate_chart_line_plot(
     // plot (issue #552): the value axis' down the left, the category (or X)
     // axis' along the bottom.
     let (title_left, title_bottom): (f64, f64) = axis_title_gutters(chart, frame);
+    // A scatter's own axis pair takes the bands its labels and X title need
+    // (issue #2680).
+    let xy_group: Option<&crate::ir::ChartXyGroup> = chart.axis_details.xy_group.as_ref();
+    let title_bottom: f64 = title_bottom
+        + xy_group
+            .filter(|group| !group.x_axis.deleted && group.x_axis.title.is_some())
+            .map_or(0.0, |_| AXIS_TITLE_H);
     let left_gutter: f64 =
         value_gutter.map_or(VALUE_GAP + GAP, PowerPointValueGutter::total) + title_left;
     let right_gutter: f64 = if secondary_axis_drawn {
         secondary_gutter.map_or(VALUE_GAP + GAP, PowerPointValueGutter::total)
     } else {
-        0.0
+        xy_group
+            .filter(|group| !group.y_axis.deleted && group.y_axis.labels_high)
+            .map_or(0.0, |_| LABEL_OUTSIDE_W + GAP)
     };
     // The box one value tick label is right-aligned in, as `(left, width)`
     // inside the chart frame.
@@ -7967,6 +7976,12 @@ fn generate_chart_line_plot(
         nice_axis(primary_max_value),
         value_run,
     );
+    // A category family whose own value axis is deleted reads against the
+    // scatter's Y axis instead (issue #2680).
+    let scale: ValueScale = match chart.axis_details.xy_group.as_ref() {
+        Some(group) if chart.value_axis_deleted => xy_group_scales(chart, group).1,
+        _ => scale,
+    };
     let secondary_scale: Option<ValueScale> = secondary_axis.map(|_| {
         excel_value_scale_for_axis(
             chart,
@@ -8126,11 +8141,19 @@ fn generate_chart_line_plot(
             // Centring the box on the band keeps the text centred on
             // `point_x(index)` however wide the box grows.
             let band_start: f64 = plot_x + index as f64 * band_w;
+            // A category axis along the top edge labels above the plot.
+            let label_y: f64 = if chart.axis_details.category_axis_on_top {
+                plot_y
+                    - 3.0
+                    - chart_label_box_h(chart_axis_text_pt(chart, chart.category_axis_text_style))
+            } else {
+                category_label_y
+            };
             let _ = writeln!(
                 out,
                 "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt)[#align(center)[#text(size: {}pt{}{category_baseline_attrs})[{}]]])",
                 format_f64(band_start),
-                format_f64(category_label_y),
+                format_f64(label_y),
                 format_f64(band_w),
                 format_f64(chart_axis_text_pt(chart, chart.category_axis_text_style)),
                 chart_category_text_attrs(chart),
@@ -8209,6 +8232,18 @@ fn generate_chart_line_plot(
         );
     }
 
+    // A scatter family's own axis pair, over which the category family is
+    // drawn (issue #2680).
+    if let Some(group) = chart.axis_details.xy_group.as_ref() {
+        write_xy_group_axes(
+            out,
+            chart,
+            group,
+            (plot_x, plot_y, plot_w, plot_h),
+            plot_y + plot_h + 3.0,
+        );
+    }
+
     // Series polylines + markers. A worksheet chart cuts its polylines at the
     // plot rectangle's whole sheet points, as the combo plot of #1745 was
     // measured to; this renderer's own worksheet case is unprobed and follows
@@ -8248,6 +8283,20 @@ fn generate_chart_line_plot(
             );
             continue;
         }
+        // An area series fills down to the category axis under its line,
+        // before the line is drawn over it (issue #2680).
+        if matches!(chart.plot_type_of(s), ChartType::Area) {
+            for points in &paths {
+                if points.len() < 2 {
+                    continue;
+                }
+                write_plotted(
+                    out,
+                    plot_clip,
+                    &area_polygon_markup(points, category_axis_y, &area_fill_paint(s, &color)),
+                );
+            }
+        }
         // A missing cached value breaks the line into separate paths; joining
         // its neighbours would invent a segment across a point Office omits.
         // A series whose `<a:ln>` is `<a:noFill/>` draws its markers only.
@@ -8266,7 +8315,9 @@ fn generate_chart_line_plot(
             );
         }
         // Point markers: the symbol the series names, else the shape cycle.
-        for (x, y) in paths.iter().flatten() {
+        // An area series has none.
+        let marks_points: bool = !matches!(chart.plot_type_of(s), ChartType::Area);
+        for (x, y) in paths.iter().flatten().filter(|_| marks_points) {
             write_series_marker(out, s_index, s, *x, *y, &color, worksheet_markers);
         }
         // Data labels, after every marker of the series so none buries one.
@@ -8318,13 +8369,17 @@ fn generate_chart_line_plot(
     // Legend on the edge `<c:legendPos>` asks for — none when the chart
     // declares no `<c:legend>` (issue #762). Bounded rather than returned
     // early: the markup's closing delimiter is written after this loop.
-    let legend_names: Vec<String> = series
+    // A series whose `c:legendEntry` is deleted takes no slot (issue #2680).
+    let legend_series: Vec<usize> = (0..series.len())
+        .filter(|index| !series[*index].legend_hidden)
+        .collect();
+    let legend_names: Vec<String> = legend_series
         .iter()
-        .enumerate()
-        .map(|(index, s)| {
-            s.name
+        .map(|index| {
+            series[*index]
+                .name
                 .clone()
-                .unwrap_or_else(|| default_series_name(chart, index))
+                .unwrap_or_else(|| default_series_name(chart, *index))
         })
         .collect();
     let entry_widths: Vec<f64> = legend_entry_widths(
@@ -8333,15 +8388,24 @@ fn generate_chart_line_plot(
         LEGEND_KEY_LABEL_GAP_PT,
         &legend_names,
     );
-    let legend_entries: usize = if chart.has_legend { series.len() } else { 0 };
-    for (s_index, s) in series.iter().enumerate().take(legend_entries) {
+    let legend_entries: usize = if chart.has_legend {
+        legend_series.len()
+    } else {
+        0
+    };
+    for (slot, s_index) in legend_series
+        .iter()
+        .copied()
+        .enumerate()
+        .take(legend_entries)
+    {
+        let s: &crate::ir::ChartSeries = &series[s_index];
         let color: String = series_color(s, s_index, 0, &chart.theme_accent_colors);
-        let default_name: String = default_series_name(chart, s_index);
-        let name: &str = s.name.as_deref().unwrap_or(&default_name);
+        let name: &str = &legend_names[slot];
         let (entry_x, entry_y) = legend.entry_origin(
             chart.legend_position,
-            s_index,
-            series.len().max(1),
+            slot,
+            legend_series.len().max(1),
             (
                 plot_x - left_gutter,
                 plot_y,
@@ -8361,7 +8425,22 @@ fn generate_chart_line_plot(
                 horizontal_x_shift: 0.0,
             },
         );
-        let key: String = line_legend_key(s_index, s, &color, chart_legend_text_pt(chart));
+        // An area series' key is a swatch of its fill, as Excel draws it,
+        // set at the end of a line key's width: Excel starts the entry's
+        // text where a line series' would start.
+        let key: String = if matches!(chart.plot_type_of(s), ChartType::Area) {
+            let side: f64 = 0.6 * chart_legend_text_pt(chart);
+            format!(
+                "#box(width: {}pt, height: {}pt)[#align(right)[#box(width: {}pt, height: {}pt, fill: {})]]",
+                format_f64(LEGEND_KEY_LEN_PT),
+                format_f64(side),
+                format_f64(side),
+                format_f64(side),
+                area_fill_paint(s, &color)
+            )
+        } else {
+            line_legend_key(s_index, s, &color, chart_legend_text_pt(chart))
+        };
         let _ = writeln!(
             out,
             "#place(top + left, dx: {}pt, dy: {}pt, box[{key}#h({}pt)#text(size: {}pt{})[{}]])",
@@ -8385,6 +8464,182 @@ fn generate_chart_line_plot(
         title_h,
     );
     write_chart_area_end(out, wraps_title);
+}
+
+/// The paint an area series fills with: its preset pattern, or its colour
+/// at the opacity it states, else its colour.
+fn area_fill_paint(series: &crate::ir::ChartSeries, color: &str) -> String {
+    match series.area_paint {
+        Some(crate::ir::ChartAreaPaint::Pattern(pattern)) => {
+            let mut paint = String::new();
+            super::shapes::write_pattern_fill(&mut paint, &pattern);
+            paint
+        }
+        Some(crate::ir::ChartAreaPaint::Translucent(alpha)) => format!(
+            "{color}.transparentize({}%)",
+            format_f64(((1.0 - alpha) * 1000.0).round().clamp(0.0, 1000.0) / 10.0)
+        ),
+        None => color.to_string(),
+    }
+}
+
+/// A filled polygon under `points`, down to `base_y` at both ends.
+fn area_polygon_markup(points: &[(f64, f64)], base_y: f64, paint: &str) -> String {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else {
+        return String::new();
+    };
+    let coords: String = points
+        .iter()
+        .chain([(last.0, base_y), (first.0, base_y)].iter())
+        .map(|(x, y)| format!("({}pt, {}pt)", format_f64(*x), format_f64(*y)))
+        .collect::<Vec<String>>()
+        .join(", ");
+    format!("#place(top + left, polygon(fill: {paint}, stroke: none, {coords}))")
+}
+
+/// The scale of one axis of a [`crate::ir::ChartXyGroup`]: its stated
+/// bounds and unit, the rest automatic over `values` (zero included).
+fn xy_group_axis_scale(axis: &crate::ir::ChartXyAxis, values: &[f64]) -> ValueScale {
+    let finite = values.iter().copied().filter(|value| value.is_finite());
+    let data_max: f64 = finite.clone().fold(0.0, f64::max);
+    let data_min: f64 = finite.fold(0.0, f64::min);
+    let min: f64 = axis.min.unwrap_or(if data_min < 0.0 {
+        -nice_axis(-data_min).0
+    } else {
+        0.0
+    });
+    let top: f64 = axis.max.unwrap_or(data_max).max(min);
+    let (auto_max, auto_step) = nice_axis((top - min).max(f64::MIN_POSITIVE));
+    let step: f64 = axis
+        .major_unit
+        .filter(|unit| unit.is_finite() && *unit > 0.0)
+        .unwrap_or(auto_step);
+    let max: f64 = axis.max.unwrap_or(min + auto_max);
+    ValueScale {
+        min,
+        max: if max > min { max } else { min + step },
+        step,
+    }
+}
+
+/// The scales of a chart's [`crate::ir::ChartXyGroup`], X then Y.
+///
+/// Where the category family's own value axis is deleted, Windows Excel
+/// plots that family on the scatter's Y axis, whose automatic scale then
+/// covers the family's data as its own deleted axis would have cleared it:
+/// a twentieth above its maximum, before the Y axis clears its own
+/// twentieth. Measured: areas peaking at 72,000 under a scatter at 4,800
+/// run 0..80,000, at 73,500 to 90,000, where either alone stops at 80,000
+/// up to 75,000.
+fn xy_group_scales(chart: &Chart, group: &crate::ir::ChartXyGroup) -> (ValueScale, ValueScale) {
+    let xs: Vec<f64> = group
+        .series
+        .iter()
+        .flat_map(|series| series.x_values.iter().copied())
+        .collect();
+    let mut ys: Vec<f64> = group
+        .series
+        .iter()
+        .flat_map(|series| series.values.iter().copied())
+        .collect();
+    if chart.value_axis_deleted {
+        ys.extend(
+            chart
+                .series
+                .iter()
+                .flat_map(|series| series.present_values())
+                .map(|value| value + value.abs() / AXIS_HEADROOM_DIVISOR),
+        );
+    }
+    (
+        xy_group_axis_scale(&group.x_axis, &xs),
+        xy_group_axis_scale(&group.y_axis, &ys),
+    )
+}
+
+/// Draw a [`crate::ir::ChartXyGroup`]'s axes over the plot: the Y axis'
+/// gridlines and tick labels (right of the plot for `tickLblPos="high"`),
+/// the X axis' tick labels under the plot from `x_label_y`, and its title
+/// under those.
+fn write_xy_group_axes(
+    out: &mut String,
+    chart: &Chart,
+    group: &crate::ir::ChartXyGroup,
+    (plot_x, plot_y, plot_w, plot_h): (f64, f64, f64, f64),
+    x_label_y: f64,
+) {
+    let (x_scale, y_scale) = xy_group_scales(chart, group);
+    let y_axis: &crate::ir::ChartXyAxis = &group.y_axis;
+    let y_size: f64 = chart_axis_text_pt(chart, y_axis.text_style);
+    let y_attrs: String = chart_axis_text_attrs(chart, y_axis.text_style);
+    for tick in y_scale.ticks() {
+        let y: f64 = plot_y + (1.0 - y_scale.fraction(tick)) * plot_h;
+        if let Some(stroke) = y_axis.gridline.and_then(chart_chrome_stroke) {
+            let _ = writeln!(
+                out,
+                "#place(top + left, dx: {}pt, dy: {}pt, line(end: ({}pt, 0pt), stroke: {}))",
+                format_f64(plot_x),
+                format_f64(y),
+                format_f64(plot_w),
+                stroke
+            );
+        }
+        if y_axis.deleted {
+            continue;
+        }
+        let label: String = chart_value_label_formatted(tick, y_axis.number_format.as_deref());
+        let box_h: f64 = chart_label_box_h(y_size);
+        let (dx, align): (f64, &str) = if y_axis.labels_high {
+            (plot_x + plot_w + GAP, "left")
+        } else {
+            (plot_x - GAP - LABEL_OUTSIDE_W, "right")
+        };
+        let _ = writeln!(
+            out,
+            "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align({align} + horizon)[#text(size: {}pt{})[{}]]])",
+            format_f64(dx),
+            format_f64(y - box_h / 2.0),
+            format_f64(LABEL_OUTSIDE_W),
+            format_f64(box_h),
+            format_f64(y_size),
+            y_attrs,
+            escape_typst(&label)
+        );
+    }
+    let x_axis: &crate::ir::ChartXyAxis = &group.x_axis;
+    if x_axis.deleted {
+        return;
+    }
+    let x_size: f64 = chart_axis_text_pt(chart, x_axis.text_style);
+    let x_attrs: String = chart_axis_text_attrs(chart, x_axis.text_style);
+    let ticks: Vec<f64> = x_scale.ticks();
+    let box_w: f64 = (plot_w / ticks.len().max(1) as f64).max(LABEL_OUTSIDE_W);
+    for tick in ticks {
+        let x: f64 = plot_x + x_scale.fraction(tick) * plot_w;
+        let label: String = chart_value_label_formatted(tick, x_axis.number_format.as_deref());
+        let _ = writeln!(
+            out,
+            "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt)[#align(center)[#text(size: {}pt{})[{}]]])",
+            format_f64(x - box_w / 2.0),
+            format_f64(x_label_y),
+            format_f64(box_w),
+            format_f64(x_size),
+            x_attrs,
+            escape_typst(&label)
+        );
+    }
+    if let Some(title) = x_axis.title.as_deref() {
+        let _ = writeln!(
+            out,
+            "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align(center + horizon)[#text({})[{}]]])",
+            format_f64(plot_x),
+            format_f64(x_label_y + chart_label_box_h(x_size)),
+            format_f64(plot_w),
+            format_f64(AXIS_TITLE_H),
+            axis_title_text_args(chart, x_axis.title_style),
+            escape_typst(title)
+        );
+    }
 }
 
 /// Whether the chart part declared `<c:radarChart>`.

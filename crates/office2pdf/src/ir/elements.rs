@@ -576,8 +576,48 @@ pub enum ChartTitleTurn {
     Stacked,
 }
 
-/// [`Chart::axis_details`].
+/// One axis of a [`ChartXyGroup`].
 #[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChartXyAxis {
+    /// `<c:delete val="1"/>`: the axis draws nothing, but still scales.
+    pub deleted: bool,
+    /// `<c:scaling><c:min>`.
+    pub min: Option<f64>,
+    /// `<c:scaling><c:max>`.
+    pub max: Option<f64>,
+    /// `<c:majorUnit>`.
+    pub major_unit: Option<f64>,
+    /// `<c:numFmt formatCode>`, when it is not `General`.
+    pub number_format: Option<String>,
+    /// The axis title's text, run properties and turn.
+    pub title: Option<String>,
+    pub title_style: ChartTextStyle,
+    /// `<c:tickLblPos val="high"/>`: the labels print at the far end of the
+    /// crossing axis (right of the plot for a vertical axis, above it for a
+    /// horizontal one) rather than beside the axis line.
+    pub labels_high: bool,
+    /// `<c:majorGridlines>`: `None` when absent.
+    pub gridline: Option<ChartLine>,
+    /// The tick labels' run properties.
+    pub text_style: ChartTextStyle,
+}
+
+/// A scatter family plotted against a value-axis pair of its own beside a
+/// category family (an area or line chart over categories, with a scatter
+/// on its own X and Y axes laid over it). Excel draws the scatter's axes,
+/// labels and gridlines, while the category family keeps its own scale.
+#[derive(Debug, Clone, Default)]
+pub struct ChartXyGroup {
+    /// The scatter family's series, each with its own `x_values`.
+    pub series: Vec<ChartSeries>,
+    /// The horizontal (X) value axis.
+    pub x_axis: ChartXyAxis,
+    /// The vertical (Y) value axis.
+    pub y_axis: ChartXyAxis,
+}
+
+/// [`Chart::axis_details`].
+#[derive(Debug, Clone, Default)]
 pub struct ChartAxisDetails {
     /// How the value axis' title is set.
     pub value_title_turn: ChartTitleTurn,
@@ -589,6 +629,12 @@ pub struct ChartAxisDetails {
     pub series_axis_title_style: ChartTextStyle,
     /// How that title is set.
     pub series_axis_title_turn: ChartTitleTurn,
+    /// A scatter family on its own value-axis pair beside the category
+    /// family the chart is drawn as (issue #2680).
+    pub xy_group: Option<ChartXyGroup>,
+    /// `<c:catAx><c:axPos val="t"/>`: the category labels print above the
+    /// plot.
+    pub category_axis_on_top: bool,
 }
 
 /// [`Chart::axis_title_styles`].
@@ -1432,9 +1478,22 @@ pub struct ChartSeries {
     /// automatic, colourless or `<a:noFill/>`: the families that read this
     /// draw no outline then, as Excel's own chart styles do.
     pub outline: Option<ChartSeriesOutline>,
+    /// What an area series' `c:spPr` paints its area with beyond a plain
+    /// colour: a stated opacity or a preset pattern (issue #2680). `None`
+    /// paints [`Self::fill`] opaque.
+    pub area_paint: Option<ChartAreaPaint>,
 }
 
 /// A filled series' stated outline: `c:spPr/a:ln` with a solid colour.
+/// [`ChartSeries::area_paint`].
+#[derive(Debug, Clone, Copy)]
+pub enum ChartAreaPaint {
+    /// `<a:solidFill>` whose colour carries `<a:alpha>`, as a 0..1 opacity.
+    Translucent(f64),
+    /// `<a:pattFill>`.
+    Pattern(PatternFill),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChartSeriesOutline {
     /// `<a:ln w>` in points, else Office's 0.75pt default.
@@ -2694,7 +2753,7 @@ impl PatternPreset {
 }
 
 /// A DrawingML preset pattern with foreground and background colors.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct PatternFill {
     pub preset: PatternPreset,
     pub foreground: Color,

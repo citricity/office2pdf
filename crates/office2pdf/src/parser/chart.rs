@@ -179,6 +179,8 @@ pub(super) fn parse_chart_xml_with_defaults(
     let mut series_axis: Option<Axis> = None;
     // The series each family declared, with the `<c:axId>` pair it names.
     let mut family_axis_ids: Vec<(std::ops::Range<usize>, Vec<String>)> = Vec::new();
+    // The series range of the family whose first series named the categories.
+    let mut categories_family: Option<std::ops::Range<usize>> = None;
     // `c:chartSpace/c:spPr` is a *sibling* of `c:chart`, and the schema puts it
     // after it. This loop is flat over every Start event, so without that
     // marker a `c:spPr` belonging to `c:plotArea` would be read as the chart
@@ -274,6 +276,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                         ..Default::default()
                     };
                     let family_first_series: usize = series.len();
+                    let had_categories: bool = !categories.is_empty();
                     parse_chart_series(
                         &mut reader,
                         tag,
@@ -282,6 +285,9 @@ pub(super) fn parse_chart_xml_with_defaults(
                         &mut plot,
                         scheme,
                     );
+                    if !had_categories && !categories.is_empty() {
+                        categories_family = Some(family_first_series..series.len());
+                    }
                     family_axis_ids
                         .push((family_first_series..series.len(), plot.axis_ids.clone()));
                     category_cache_format = category_cache_format.or(plot.category_format.take());
@@ -335,8 +341,12 @@ pub(super) fn parse_chart_xml_with_defaults(
                     {
                         bar_vary_colors = true;
                     }
-                    let yields_to_governing_family: bool =
-                        chart_type.is_some() && matches!(family, ChartType::Scatter);
+                    // A line family laid over an area family is drawn over
+                    // the areas, which keep the plot (issue #2680).
+                    let yields_to_governing_family: bool = (chart_type.is_some()
+                        && matches!(family, ChartType::Scatter))
+                        || (matches!(chart_type, Some(ChartType::Area))
+                            && matches!(family, ChartType::Line));
                     if !matches!(chart_type, Some(ChartType::Bar | ChartType::Column))
                         && !yields_to_governing_family
                     {
@@ -437,6 +447,21 @@ pub(super) fn parse_chart_xml_with_defaults(
         category_axes.push(value_axes.remove(x_index));
     }
 
+    // A scatter family naming two value axes and no category axis, beside a
+    // category family, plots on an axis pair of its own (issue #2680).
+    let xy_family: Option<(std::ops::Range<usize>, Axis, Axis)> = if is_xy {
+        None
+    } else {
+        take_xy_family(&category_axes, &mut value_axes, &mut family_axis_ids)
+    };
+    // The scatter's X values are no categories of the family beside it.
+    if let Some((range, _, _)) = &xy_family
+        && categories_family.as_ref() == Some(range)
+    {
+        categories.clear();
+        category_cache_format = None;
+    }
+
     let AxisGroups {
         category_axis,
         value_axis,
@@ -446,7 +471,17 @@ pub(super) fn parse_chart_xml_with_defaults(
     // Charts may omit <c:cat> entirely; Excel then labels the category axis
     // 1..N (the point count of the longest series).
     if categories.is_empty() {
-        let point_count: usize = series.iter().map(|s| s.values.len()).max().unwrap_or(0);
+        let point_count: usize = series
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| {
+                !xy_family
+                    .as_ref()
+                    .is_some_and(|(range, _, _)| range.contains(index))
+            })
+            .map(|(_, s)| s.values.len())
+            .max()
+            .unwrap_or(0);
         categories = (1..=point_count).map(|i| i.to_string()).collect();
     }
 
@@ -485,6 +520,17 @@ pub(super) fn parse_chart_xml_with_defaults(
             entry.legend_hidden = true;
         }
     }
+
+    // Taken out only now: a deleted legend entry counts the scatter's series
+    // in document order.
+    let xy_group: Option<crate::ir::ChartXyGroup> = xy_family.map(|(range, x_axis, y_axis)| {
+        let range = range.start.min(series.len())..range.end.min(series.len());
+        crate::ir::ChartXyGroup {
+            series: series.drain(range).collect(),
+            x_axis: xy_axis(x_axis),
+            y_axis: xy_axis(y_axis),
+        }
+    });
 
     let value_axis_number_format: Option<String> =
         resolved_value_axis_number_format(grouping, &value_axis);
@@ -575,6 +621,8 @@ pub(super) fn parse_chart_xml_with_defaults(
                     .map(|axis| axis.title_turn)
                     .unwrap_or_default(),
                 series_axis_title: series_axis.and_then(|axis| axis.title),
+                xy_group,
+                category_axis_on_top: category_axis.position.as_deref() == Some("t"),
             }
         },
         secondary_value_axis: secondary_value_axis.map(|axis| ChartSecondaryValueAxis {
@@ -957,6 +1005,76 @@ fn parse_chart_area_properties(
 /// EMU in one point. `a:ln/@w` is in EMU.
 const EMU_PER_POINT: f64 = 12700.0;
 
+/// Take out the scatter family that plots on a value-axis pair of its own
+/// beside the category family that governs the plot: its series' range,
+/// and its X and Y axes (the horizontal one, by `axPos`, else the first it
+/// names, is X). The family leaves `family_axis_ids`, and its axes
+/// `value_axes`, so neither is read as the secondary group.
+fn take_xy_family(
+    category_axes: &[Axis],
+    value_axes: &mut Vec<Axis>,
+    family_axis_ids: &mut Vec<(std::ops::Range<usize>, Vec<String>)>,
+) -> Option<(std::ops::Range<usize>, Axis, Axis)> {
+    let names_category = |ids: &[String]| {
+        ids.iter().any(|id| {
+            category_axes
+                .iter()
+                .any(|axis| axis.id.as_ref() == Some(id))
+        })
+    };
+    if !family_axis_ids
+        .first()
+        .is_some_and(|(_, ids)| names_category(ids))
+    {
+        return None;
+    }
+    let position =
+        |id: &String, axes: &[Axis]| axes.iter().position(|axis| axis.id.as_ref() == Some(id));
+    let family: usize = family_axis_ids.iter().position(|(_, ids)| {
+        !names_category(ids)
+            && ids
+                .iter()
+                .filter(|id| position(id, value_axes).is_some())
+                .count()
+                == 2
+    })?;
+    let (range, ids) = family_axis_ids.remove(family);
+    let named: Vec<&String> = ids
+        .iter()
+        .filter(|id| position(id, value_axes).is_some())
+        .collect();
+    let horizontal = |id: &String| {
+        value_axes
+            .iter()
+            .find(|axis| axis.id.as_ref() == Some(id))
+            .is_some_and(|axis| matches!(axis.position.as_deref(), Some("b" | "t")))
+    };
+    let (x_id, y_id): (String, String) = if horizontal(named[1]) && !horizontal(named[0]) {
+        (named[1].clone(), named[0].clone())
+    } else {
+        (named[0].clone(), named[1].clone())
+    };
+    let x_axis: Axis = value_axes.remove(position(&x_id, value_axes)?);
+    let y_axis: Axis = value_axes.remove(position(&y_id, value_axes)?);
+    Some((range, x_axis, y_axis))
+}
+
+/// What the renderer needs of one axis of a [`crate::ir::ChartXyGroup`].
+fn xy_axis(axis: Axis) -> crate::ir::ChartXyAxis {
+    crate::ir::ChartXyAxis {
+        deleted: axis.deleted,
+        min: axis.min,
+        max: axis.max,
+        major_unit: axis.major_unit,
+        number_format: axis.unlinked_number_format.or(axis.number_format),
+        title: axis.title,
+        title_style: axis.title_style,
+        labels_high: axis.tick_label_position.as_deref() == Some("high"),
+        gridline: axis.gridline,
+        text_style: axis.text_style,
+    }
+}
+
 /// The axes a plot area's families read against, settled by reference.
 struct AxisGroups {
     /// The category axis of the primary group — the one whose furniture is
@@ -1075,6 +1193,8 @@ struct Axis {
     min: Option<f64>,
     /// `<c:scaling><c:max>` — the value this axis ends at.
     max: Option<f64>,
+    /// `<c:tickLblPos val>`: `nextTo`, `high`, `low` or `none`.
+    tick_label_position: Option<String>,
     /// Whether this is a `<c:dateAx>`.
     is_date: bool,
     /// `<c:baseTimeUnit>` of a date axis.
@@ -1239,6 +1359,11 @@ fn parse_axis(reader: &mut Reader<&[u8]>, end_tag: &[u8], scheme: &SchemeColors<
                 if e.local_name().as_ref() == b"axPos" =>
             {
                 axis.position = xml_util::get_attr_str(e, b"val");
+            }
+            Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e))
+                if e.local_name().as_ref() == b"tickLblPos" =>
+            {
+                axis.tick_label_position = xml_util::get_attr_str(e, b"val");
             }
             Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e))
                 if e.local_name().as_ref() == b"numFmt" =>
@@ -1838,6 +1963,7 @@ fn parse_single_series(
     let mut line_geometry = crate::ir::ChartStrokeGeometry::default();
     let mut line_hidden = false;
     let mut outline: Option<crate::ir::ChartSeriesOutline> = None;
+    let mut area_paint: Option<crate::ir::ChartAreaPaint> = None;
     let mut x_values: Vec<f64> = Vec::new();
     let mut bubble_sizes: Vec<f64> = Vec::new();
 
@@ -1864,6 +1990,7 @@ fn parse_single_series(
                     }
                     line_width_pt = line_width_pt.or(properties.line_width_pt);
                     line_hidden = line_hidden || properties.line_suppressed;
+                    area_paint = area_paint.or(properties.area_paint);
                     outline = outline.or(properties
                         .line_color
                         .filter(|_| !properties.line_suppressed)
@@ -1954,6 +2081,7 @@ fn parse_single_series(
             line_hidden,
             legend_hidden: false,
             outline,
+            area_paint,
             name,
             values,
             fill,
@@ -2448,6 +2576,8 @@ struct ShapeProperties {
     line_suppressed: bool,
     /// The colour `<a:ln><a:solidFill>` states, with its opacity.
     line_color: Option<(Color, Option<f64>)>,
+    /// The shape's own fill, where a plain colour does not say it all.
+    area_paint: Option<crate::ir::ChartAreaPaint>,
 }
 
 /// Read only the chart style's direct dataPointLine shape properties. Other
@@ -2586,11 +2716,35 @@ fn parse_shape_properties(
             {
                 properties.line_suppressed = true;
             }
+            Ok(Event::Start(ref e)) if !in_line && e.local_name().as_ref() == b"pattFill" => {
+                let preset: Option<crate::ir::PatternPreset> = xml_util::get_attr_str(e, b"prst")
+                    .as_deref()
+                    .and_then(crate::ir::PatternPreset::from_ooxml);
+                let (foreground, background) = parse_pattern_colors(reader, scheme);
+                if properties.fill_mode == ChartFillMode::Automatic {
+                    properties.fill_mode = ChartFillMode::Explicit;
+                }
+                properties.fill = properties.fill.or(foreground);
+                if let (Some(preset), None) = (preset, &properties.area_paint) {
+                    properties.area_paint =
+                        Some(crate::ir::ChartAreaPaint::Pattern(crate::ir::PatternFill {
+                            preset,
+                            foreground: foreground.unwrap_or_else(Color::black),
+                            background: background.unwrap_or_else(Color::white),
+                        }));
+                }
+            }
             Ok(Event::Start(ref e))
                 if in_solid_fill
                     && matches!(e.local_name().as_ref(), b"srgbClr" | b"schemeClr") =>
             {
                 let parsed = drawingml::parse_color_from_start(reader, e, scheme);
+                if !in_line && properties.fill.is_none() && properties.area_paint.is_none() {
+                    properties.area_paint = parsed
+                        .alpha
+                        .filter(|alpha| *alpha < 1.0)
+                        .map(crate::ir::ChartAreaPaint::Translucent);
+                }
                 properties.fill = properties.fill.or(parsed.color);
                 if in_line && properties.line_color.is_none() {
                     properties.line_color = parsed.color.map(|color| (color, parsed.alpha));
@@ -2616,6 +2770,54 @@ fn parse_shape_properties(
     }
 
     properties
+}
+
+/// The `<a:fgClr>` and `<a:bgClr>` of an `<a:pattFill>` whose start tag was
+/// just read, consuming it.
+fn parse_pattern_colors(
+    reader: &mut Reader<&[u8]>,
+    scheme: &SchemeColors<'_>,
+) -> (Option<Color>, Option<Color>) {
+    let mut foreground: Option<Color> = None;
+    let mut background: Option<Color> = None;
+    let mut in_background: bool = false;
+    loop {
+        let color: Option<Color> = match reader.read_event() {
+            Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
+                b"fgClr" => {
+                    in_background = false;
+                    None
+                }
+                b"bgClr" => {
+                    in_background = true;
+                    None
+                }
+                b"srgbClr" | b"schemeClr" | b"sysClr" => {
+                    drawingml::parse_color_from_start(reader, e, scheme).color
+                }
+                _ => None,
+            },
+            Ok(Event::Empty(ref e))
+                if matches!(
+                    e.local_name().as_ref(),
+                    b"srgbClr" | b"schemeClr" | b"sysClr"
+                ) =>
+            {
+                drawingml::parse_color_from_empty(e, scheme).color
+            }
+            Ok(Event::End(ref e)) if e.local_name().as_ref() == b"pattFill" => break,
+            Ok(Event::Eof) | Err(_) => break,
+            _ => None,
+        };
+        if let Some(color) = color {
+            if in_background {
+                background = background.or(Some(color));
+            } else {
+                foreground = foreground.or(Some(color));
+            }
+        }
+    }
+    (foreground, background)
 }
 
 /// Parse series name from `<c:tx>`.

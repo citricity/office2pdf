@@ -301,3 +301,102 @@ fn a_depth_axis_title_is_drawn_beside_the_plot_not_as_the_chart_title() {
     let source = framed_source(&chart, 300.0, 220.0);
     assert_eq!(source.matches("[Depth]").count(), 1, "{source}");
 }
+
+/// A combo plot area: two area series (one patterned, one translucent) and a
+/// line on a category axis along the top with a deleted value axis, and an
+/// unlined, unmarked scatter on an X/Y value-axis pair of its own whose Y
+/// labels print right of the plot. The legend hides the line and the
+/// scatter.
+fn area_line_scatter_combo_xml() -> String {
+    let points = |values: &[f64]| -> String {
+        let pts: String = values
+            .iter()
+            .enumerate()
+            .map(|(i, v)| format!(r#"<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>"#))
+            .collect();
+        format!(
+            r#"<c:numLit><c:formatCode>General</c:formatCode><c:ptCount val="{}"/>{pts}</c:numLit>"#,
+            values.len()
+        )
+    };
+    let upper: String = points(&[10.0, 20.0, 40.0, 70.0]);
+    let lower: String = points(&[5.0, 10.0, 20.0, 35.0]);
+    format!(
+        r#"<c:chartSpace {CHART_NS}><c:chart><c:autoTitleDeleted val="1"/><c:plotArea><c:layout/><c:areaChart><c:grouping val="standard"/><c:varyColors val="0"/><c:ser><c:idx val="0"/><c:order val="0"/><c:tx><c:v>Upper</c:v></c:tx><c:spPr><a:pattFill prst="ltUpDiag"><a:fgClr><a:srgbClr val="404040"/></a:fgClr><a:bgClr><a:srgbClr val="FFFFFF"/></a:bgClr></a:pattFill><a:ln><a:noFill/></a:ln></c:spPr><c:val>{upper}</c:val></c:ser><c:ser><c:idx val="2"/><c:order val="1"/><c:tx><c:v>Lower</c:v></c:tx><c:spPr><a:solidFill><a:srgbClr val="FFD700"><a:alpha val="80000"/></a:srgbClr></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr><c:val>{lower}</c:val></c:ser><c:axId val="10"/><c:axId val="20"/></c:areaChart><c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/><c:ser><c:idx val="1"/><c:order val="3"/><c:tx><c:v>Edge</c:v></c:tx><c:spPr><a:ln><a:solidFill><a:srgbClr val="404040"/></a:solidFill></a:ln></c:spPr><c:marker><c:symbol val="none"/></c:marker><c:val>{upper}</c:val></c:ser><c:marker val="1"/><c:axId val="10"/><c:axId val="20"/></c:lineChart><c:scatterChart><c:scatterStyle val="lineMarker"/><c:varyColors val="0"/><c:ser><c:idx val="3"/><c:order val="2"/><c:tx><c:v>Sizing</c:v></c:tx><c:spPr><a:ln><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val="none"/></c:marker><c:xVal>{x}</c:xVal><c:yVal>{y}</c:yVal></c:ser><c:axId val="30"/><c:axId val="40"/></c:scatterChart><c:valAx><c:axId val="30"/><c:scaling><c:orientation val="minMax"/><c:max val="30"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:title><c:tx><c:rich><a:bodyPr rot="0" vert="horz"/><a:p><a:r><a:t>Span</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:numFmt formatCode="General" sourceLinked="1"/><c:tickLblPos val="nextTo"/><c:crossAx val="40"/></c:valAx><c:valAx><c:axId val="40"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines/><c:numFmt formatCode="&quot;$&quot;#,##0" sourceLinked="0"/><c:tickLblPos val="high"/><c:crossAx val="30"/></c:valAx><c:valAx><c:axId val="20"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="1"/><c:axPos val="r"/><c:tickLblPos val="nextTo"/><c:crossAx val="10"/><c:crosses val="max"/></c:valAx><c:catAx><c:axId val="10"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="t"/><c:tickLblPos val="nextTo"/><c:crossAx val="20"/></c:catAx></c:plotArea><c:legend><c:legendPos val="b"/><c:legendEntry><c:idx val="2"/><c:delete val="1"/></c:legendEntry><c:legendEntry><c:idx val="3"/><c:delete val="1"/></c:legendEntry><c:overlay val="0"/></c:legend><c:plotVisOnly val="1"/></c:chart></c:chartSpace>"#,
+        x = points(&[0.0, 30.0]),
+        y = points(&[0.0, 50.0]),
+    )
+}
+
+/// The scatter family keeps its own X/Y axis pair beside the area family,
+/// which governs the plot with the line laid over it (issue #2680).
+#[test]
+fn a_scatter_on_its_own_axis_pair_beside_areas_keeps_its_axes_apart() {
+    let chart = chart_from_xml(&area_line_scatter_combo_xml());
+    assert_eq!(chart.chart_type, ChartType::Area);
+    assert_eq!(
+        chart.series.len(),
+        3,
+        "the scatter's series leaves the plot"
+    );
+    assert_eq!(chart.plot_type_of(&chart.series[2]), &ChartType::Line);
+    assert!(chart.secondary_value_axis.is_none());
+    assert!(chart.value_axis_deleted);
+    assert!(chart.axis_details.category_axis_on_top);
+    let group = chart
+        .axis_details
+        .xy_group
+        .as_ref()
+        .expect("the scatter's axis pair");
+    assert_eq!(group.series.len(), 1);
+    assert_eq!(group.x_axis.max, Some(30.0));
+    assert_eq!(group.x_axis.title.as_deref(), Some("Span"));
+    assert!(group.y_axis.labels_high);
+    assert!(group.y_axis.gridline.is_some());
+}
+
+/// Excel fills each area series down to the axis (in its pattern, or its
+/// colour at its opacity), prints the scatter's Y labels right of the plot
+/// in their format with their gridlines (on a scale covering the areas,
+/// whose own axis is deleted), its X labels and title under the plot, and
+/// lists only the legend entries left undeleted (issue #2680).
+#[test]
+fn an_area_combo_fills_its_areas_and_draws_the_scatters_axes() {
+    let chart = chart_from_xml(&area_line_scatter_combo_xml());
+    let source = framed_source(&chart, 400.0, 260.0);
+    let areas: Vec<&str> = source
+        .lines()
+        .filter(|line| line.contains("polygon(fill:"))
+        .collect();
+    assert_eq!(areas.len(), 2, "{source}");
+    assert!(areas[0].contains("tiling("), "the pattern: {}", areas[0]);
+    assert!(
+        areas[1].contains("transparentize(20%)"),
+        "80% opaque: {}",
+        areas[1]
+    );
+    // The areas' own axis is deleted, so they read against the scatter's Y
+    // axis, which covers them cleared by a twentieth: 70 -> 73.5 -> 0..80.
+    assert!(source.contains("[\\$80]"), "the Y labels' format: {source}");
+    assert!(!source.contains("[\\$90]"), "{source}");
+    assert!(
+        source.contains("[30]") && source.contains("[Span]"),
+        "{source}"
+    );
+    let y_label_x: f64 = source
+        .lines()
+        .find(|line| line.ends_with("[\\$0]]])"))
+        .and_then(|line| line.split("dx: ").nth(1))
+        .and_then(|rest| rest.split("pt").next())
+        .and_then(|dx| dx.parse().ok())
+        .expect("a $0 label");
+    assert!(y_label_x > 300.0, "right of the plot: {y_label_x}");
+    assert!(source.contains("[Upper]") && source.contains("[Lower]"));
+    // An area's legend swatch ends where a line key would, so the entry's
+    // text starts where Excel starts it.
+    assert!(
+        source.contains("#box(width: 19.2pt, height: 6pt)[#align(right)[#box(width: 6pt"),
+        "{source}"
+    );
+    assert!(!source.contains("[Edge]") && !source.contains("[Sizing]"));
+}

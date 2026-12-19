@@ -1089,7 +1089,7 @@ fn finalize_shape(
     let effective_pattern_fill: Option<PatternFill> = if shape.use_bg_fill {
         None
     } else {
-        shape.pattern_fill.clone()
+        shape.pattern_fill
     };
     // A `<p:style>` reference colour's `<a:alpha>` travels with the fill that
     // colour paints, the theme gradient included: PowerPoint masks the whole
@@ -1248,7 +1248,7 @@ fn finalize_shape(
                         kind,
                         fill: effective_fill,
                         gradient_fill: effective_gradient_fill.clone(),
-                        pattern_fill: effective_pattern_fill.clone(),
+                        pattern_fill: effective_pattern_fill,
                         stroke: stroke.clone(),
                         rotation_deg: shape.rotation_deg,
                         opacity: effective_opacity,
