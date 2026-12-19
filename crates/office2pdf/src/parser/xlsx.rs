@@ -1781,6 +1781,9 @@ impl XlsxParser {
         }
 
         let mut chart_map = extract_charts_with_anchors(data, &book);
+        for chart in chart_map.values_mut().flatten() {
+            xlsx_drawing::localize_chart_date_formats(&mut chart.chart, options.date_order);
+        }
         let mut image_map = extract_images_with_anchors(data, &mut warnings);
         let hf_sources = HfSources::new(data, options);
         let mut text_box_map = extract_text_boxes_with_anchors(data);
@@ -2376,6 +2379,9 @@ impl Parser for XlsxParser {
 
         // Extract charts with anchor positions per sheet
         let mut chart_map = extract_charts_with_anchors(data, &book);
+        for chart in chart_map.values_mut().flatten() {
+            xlsx_drawing::localize_chart_date_formats(&mut chart.chart, options.date_order);
+        }
         let mut image_map = extract_images_with_anchors(data, &mut warnings);
         let hf_sources = HfSources::new(data, options);
         let mut text_box_map = extract_text_boxes_with_anchors(data);

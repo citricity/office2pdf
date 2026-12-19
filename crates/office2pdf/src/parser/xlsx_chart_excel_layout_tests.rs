@@ -109,3 +109,29 @@ fn varying_colours_needs_the_setting_and_a_single_series() {
     assert!(source.contains("[Amount]") && source.contains("[Budget]"));
 }
 
+/// The Typst source of the worksheet holding `chart_xml`, converted with
+/// `options`.
+fn rendered_chart_with(chart_xml: &str, options: &ConvertOptions) -> String {
+    let workbook = super::chart_text_tests::workbook_with_chart(chart_xml);
+    let (doc, _warnings) = XlsxParser.parse(&workbook, options).unwrap();
+    crate::render::typst_gen::generate_typst(&doc)
+        .unwrap()
+        .source
+}
+
+/// A date axis in built-in format 14, which a chart writes as `m/d/yy`:
+/// UK Excel prints it in its own short-date order, as it does the cells
+/// (issue #2645).
+#[test]
+fn a_short_date_axis_prints_in_the_regional_date_order() {
+    let xml = monthly_line_chart(3, "<a:bodyPr/>").replace(r"mmm\ yyyy", "m/d/yy");
+    let uk = ConvertOptions {
+        date_order: crate::config::DateOrder::Dmy,
+        ..ConvertOptions::default()
+    };
+    let source = rendered_chart_with(&xml, &uk);
+    assert!(source.contains(r"[01\/02\/2020]"), "dd/mm/yyyy under dmy");
+    assert!(!source.contains(r"[2\/1\/20]"));
+    let us = rendered_chart_with(&xml, &ConvertOptions::default());
+    assert!(us.contains(r"[2\/1\/20]"), "mdy keeps the code as written");
+}

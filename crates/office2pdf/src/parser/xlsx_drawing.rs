@@ -2677,3 +2677,43 @@ mod smartart;
 #[cfg(test)]
 #[path = "xlsx_drawing_tests.rs"]
 mod tests;
+
+/// The pattern a chart prints a short-date format code with under
+/// `date_order`, or `None` to keep `code`.
+///
+/// A chart's caches and axes carry built-in format 14 (the short date) and
+/// 22 (short date and time) as the code Excel writes for them, `m/d/yyyy`
+/// or `m/d/yy` (and the schema's `mm-dd-yy`), not as a format id. Excel
+/// prints them in the machine's short-date order, as it does the cells
+/// themselves: UK Excel prints a `m/d/yy` axis as `dd/mm/yyyy`
+/// (issue #2645).
+fn localized_chart_date_format(
+    code: &str,
+    date_order: crate::config::DateOrder,
+) -> Option<&'static str> {
+    let id: u32 = match code.trim() {
+        "m/d/yyyy" | "m/d/yy" | "mm-dd-yy" => 14,
+        "m/d/yyyy h:mm" | "m/d/yy h:mm" => 22,
+        _ => return None,
+    };
+    date_order.short_date_format(id)
+}
+
+/// Print every short-date format code `chart` carries in `date_order`; see
+/// [`localized_chart_date_format`].
+pub(super) fn localize_chart_date_formats(chart: &mut Chart, date_order: crate::config::DateOrder) {
+    let localize = |format: &mut Option<String>| {
+        if let Some(localized) = format
+            .as_deref()
+            .and_then(|code| localized_chart_date_format(code, date_order))
+        {
+            *format = Some(localized.to_string());
+        }
+    };
+    localize(&mut chart.category_axis_number_format);
+    localize(&mut chart.value_axis_number_format);
+    for series in &mut chart.series {
+        localize(&mut series.number_format);
+        localize(&mut series.data_labels.number_format);
+    }
+}
