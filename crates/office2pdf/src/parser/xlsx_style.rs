@@ -409,6 +409,41 @@ pub(super) fn extract_cell_borders(
     })
 }
 
+/// Points wide Windows Excel prints a `hair` rule. Its PDF export strokes
+/// each `hair` side as a solid 0.14pt line (a 0.12pt fill under it), where
+/// Excel for Mac paints the dot-textured 1pt band of issue #619 and a
+/// `dotted` side stays a pattern on both.
+pub(super) const WINDOWS_HAIR_RULE_PT: f64 = 0.14;
+
+/// The cell's borders as the workbook's layout prints them: on Windows
+/// (`windows_layout`), each `hair` side is the solid
+/// [`WINDOWS_HAIR_RULE_PT`] rule Windows Excel draws.
+pub(super) fn extract_printed_cell_borders(
+    cell: &umya_spreadsheet::Cell,
+    theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
+    windows_layout: bool,
+) -> Option<CellBorder> {
+    let mut border: CellBorder = extract_cell_borders(cell, theme)?;
+    if !windows_layout {
+        return Some(border);
+    }
+    let borders = cell.get_style().get_borders()?;
+    for (declared, side) in [
+        (borders.get_top(), &mut border.top),
+        (borders.get_bottom(), &mut border.bottom),
+        (borders.get_left(), &mut border.left),
+        (borders.get_right(), &mut border.right),
+    ] {
+        if declared.get_border_style() == "hair"
+            && let Some(side) = side.as_mut()
+        {
+            side.style = BorderLineStyle::Solid;
+            side.width = WINDOWS_HAIR_RULE_PT;
+        }
+    }
+    Some(border)
+}
+
 /// Extract explicit cell alignment into IR values: (horizontal, vertical).
 /// Excel's "general" horizontal default maps to None (renderer default).
 pub(super) fn extract_cell_alignment(

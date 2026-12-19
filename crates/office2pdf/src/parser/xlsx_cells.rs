@@ -8,7 +8,8 @@ use crate::parser::cond_fmt::build_cond_fmt_overrides;
 
 use super::xlsx_style::{
     apply_rich_run_font, extract_cell_alignment, extract_cell_background, extract_cell_borders,
-    extract_cell_text_style, extract_style_background, resolve_style_color,
+    extract_cell_text_style, extract_printed_cell_borders, extract_style_background,
+    resolve_style_color,
 };
 use crate::ir::{BorderSide, CellBorder, Color, Insets, SheetLineExtent, TableCell, TextStyle};
 
@@ -2378,6 +2379,13 @@ impl HiddenTracks {
 }
 
 impl SheetContext {
+    /// Whether the sheet prints on Windows Excel's layout.
+    pub(super) fn uses_windows_layout(&self) -> bool {
+        self.normal_font
+            .as_ref()
+            .is_some_and(NormalFont::uses_windows_layout)
+    }
+
     /// The printed width of worksheet column `col`: its track inside the
     /// cell window, zero for a hidden column outside it, else the default.
     pub(super) fn column_width_pt(&self, col: u32) -> f64 {
@@ -4664,9 +4672,9 @@ fn merged_range_border(
     let last_col: u32 = col + info.col_span.saturating_sub(1);
     let last_row: u32 = row + info.row_span.saturating_sub(1);
     let side_of = |member_col: u32, member_row: u32| -> Option<CellBorder> {
-        sheet
-            .get_cell((member_col, member_row))
-            .and_then(|cell| extract_cell_borders(cell, ctx.theme.as_ref()))
+        sheet.get_cell((member_col, member_row)).and_then(|cell| {
+            extract_printed_cell_borders(cell, ctx.theme.as_ref(), ctx.uses_windows_layout())
+        })
     };
     let first_along = |cells: &mut dyn Iterator<Item = (u32, u32)>,
                        pick: fn(CellBorder) -> Option<BorderSide>|
@@ -4930,7 +4938,13 @@ pub(super) fn build_rows_for_range(
             // loses every side the range declares elsewhere (issue #939).
             let border = match ctx.merge_tops.get(&(col_idx, row_idx)) {
                 Some(info) => merged_range_border(sheet, ctx, col_idx, row_idx, info),
-                None => umya_cell.and_then(|cell| extract_cell_borders(cell, ctx.theme.as_ref())),
+                None => umya_cell.and_then(|cell| {
+                    extract_printed_cell_borders(
+                        cell,
+                        ctx.theme.as_ref(),
+                        ctx.uses_windows_layout(),
+                    )
+                }),
             };
             let border: Option<CellBorder> = add_table_style_rules(border, ctx, col_idx, row_idx);
 

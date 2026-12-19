@@ -339,6 +339,48 @@ fn test_cell_border_styles() {
     );
 }
 
+/// Windows Excel prints a `hair` side as a solid 0.14pt hairline; Excel for
+/// Mac keeps its dotted 1pt band. A `dotted` side is a pattern on both.
+#[test]
+fn test_hair_border_prints_as_a_solid_hairline_on_windows() {
+    let data = build_xlsx_formatted(|sheet| {
+        let cell = sheet.get_cell_mut("A1");
+        cell.set_value("Hair");
+        let borders = cell.get_style_mut().get_borders_mut();
+        borders
+            .get_top_mut()
+            .set_border_style(umya_spreadsheet::Border::BORDER_HAIR);
+        borders
+            .get_bottom_mut()
+            .set_border_style(umya_spreadsheet::Border::BORDER_DOTTED);
+    });
+    let side = |layout: crate::config::Layout| -> (BorderSide, BorderSide) {
+        let options = ConvertOptions {
+            layout,
+            ..ConvertOptions::default()
+        };
+        let (doc, _warnings) = XlsxParser.parse(&data, &options).unwrap();
+        let border = get_sheet_page(&doc, 0).table.rows[0].cells[0]
+            .border
+            .clone()
+            .expect("Expected border");
+        (border.top.unwrap(), border.bottom.unwrap())
+    };
+
+    let (hair, dotted) = side(crate::config::Layout::Windows);
+    assert_eq!(hair.style, BorderLineStyle::Solid);
+    assert!(
+        (hair.width - 0.14).abs() < 1e-9,
+        "hair width {}",
+        hair.width
+    );
+    assert_eq!(dotted.style, BorderLineStyle::Dotted);
+
+    let (hair, _) = side(crate::config::Layout::Mac);
+    assert_eq!(hair.style, BorderLineStyle::Dotted);
+    assert!((hair.width - 1.0).abs() < 1e-9);
+}
+
 #[test]
 fn test_cell_border_medium_dashed() {
     let data = build_xlsx_formatted(|sheet| {
