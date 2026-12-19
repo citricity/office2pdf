@@ -2457,3 +2457,20 @@ fn a_text_box_with_vertical_text_turns_its_text_a_quarter() {
         "upward text sits at the box's left"
     );
 }
+
+/// Turned text in a box anchored at the centre (`a:bodyPr anchor="ctr"`)
+/// prints its lines centred across the box's width, as Windows Excel does
+/// for `vert` and `vert270` alike. It sat against the box's left or right
+/// edge, as for a top-anchored box.
+#[test]
+fn turned_text_in_a_centre_anchored_box_sits_across_its_middle() {
+    let mut up = make_sheet_text_box(2, 0.0, 120.0);
+    up.text_rotation_deg = Some(-90.0);
+    up.vertical_center = true;
+    let doc = make_doc(vec![sheet_page_with_text_boxes(vec![up])]);
+    let source = generate_typst(&doc).unwrap().source;
+    assert!(
+        source.contains("#place(center + top)[#rotate(-90deg, reflow: true)[#block(width: 112pt)[#set align(start)\n"),
+        "centred across the box: {source}"
+    );
+}

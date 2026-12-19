@@ -2692,13 +2692,20 @@ fn write_placed_sheet_anchor(
             out.push_str(", inset: 4pt)[");
             // Text turned a quarter runs along the box's height; its top
             // faces the box's right edge when it reads down, the left when
-            // it reads up.
+            // it reads up, and its lines sit across the box's middle when
+            // the box anchors its text at the centre (Windows Excel).
             let turned: Option<f64> = text_box.text_rotation_deg.filter(|deg| *deg != 0.0);
             if let Some(degrees) = turned {
                 let _ = writeln!(
                     out,
                     "#place({} + top)[#rotate({}deg, reflow: true)[#block(width: {}pt)[#set align(start)",
-                    if degrees > 0.0 { "right" } else { "left" },
+                    if text_box.vertical_center {
+                        "center"
+                    } else if degrees > 0.0 {
+                        "right"
+                    } else {
+                        "left"
+                    },
                     format_f64(degrees),
                     format_f64((text_box.height - 8.0).max(1.0)),
                 );
