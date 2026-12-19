@@ -539,7 +539,7 @@ fn write_sunburst(out: &mut String, chart: &Chart, nodes: &[ChartTreeNode], plot
     if total <= 0.0 {
         return;
     }
-    let mut labels: Vec<(f64, f64, String)> = Vec::new();
+    let mut labels: Vec<RadialLabel> = Vec::new();
     write_sunburst_level(
         out,
         chart,
@@ -553,10 +553,51 @@ fn write_sunburst(out: &mut String, chart: &Chart, nodes: &[ChartTreeNode], plot
         },
         &mut labels,
     );
-    for (x, y, text) in labels {
-        let w: f64 = approx_text_w(&text, EX_LABEL_PT);
-        write_label(out, x - w / 2.0, y + EX_LABEL_PT * 0.35, &text);
+    for label in labels {
+        // Centred on its segment's middle and turned about that point, the
+        // label wraps in the ring's width.
+        let box_h: f64 = SUNBURST_LABEL_LINES * EX_LABEL_PT * LINE_H_EM;
+        let _ = writeln!(
+            out,
+            "#place(top + left, dx: {}pt, dy: {}pt, rotate({}deg, box(width: {}pt, height: {}pt)[#align(center + horizon)[#text(size: {}pt, fill: white)[{}]]]))",
+            format_f64(label.x - label.width / 2.0),
+            format_f64(label.y - box_h / 2.0),
+            format_f64(label.angle_deg),
+            format_f64(label.width),
+            format_f64(box_h),
+            format_f64(EX_LABEL_PT),
+            escape_typst(&label.text),
+        );
     }
+}
+
+/// A sunburst label: its segment's middle, its turn and the width it wraps
+/// in.
+struct RadialLabel {
+    x: f64,
+    y: f64,
+    angle_deg: f64,
+    width: f64,
+    text: String,
+}
+
+/// The most lines a sunburst label's box holds, and a line's height in ems.
+const SUNBURST_LABEL_LINES: f64 = 3.0;
+const LINE_H_EM: f64 = 1.2;
+/// A sunburst label's inset from each edge of its ring.
+const SUNBURST_LABEL_PAD_PT: f64 = 2.0;
+
+/// The turn, in degrees clockwise, that runs text along the radius at
+/// `angle` (radians, clockwise from three o'clock) and still reads left to
+/// right: labels on the left half are turned half a revolution back.
+fn radial_turn_deg(angle: f64) -> f64 {
+    let mut degrees: f64 = angle.to_degrees().rem_euclid(360.0);
+    if degrees > 90.0 && degrees <= 270.0 {
+        degrees -= 180.0;
+    } else if degrees > 270.0 {
+        degrees -= 360.0;
+    }
+    degrees
 }
 
 #[derive(Clone, Copy)]
@@ -573,7 +614,7 @@ fn write_sunburst_level(
     chart: &Chart,
     nodes: &[ChartTreeNode],
     at: SunburstRing,
-    labels: &mut Vec<(f64, f64, String)>,
+    labels: &mut Vec<RadialLabel>,
 ) {
     let total: f64 = nodes.iter().map(|node| node.value).sum();
     if total <= 0.0 {
@@ -594,14 +635,23 @@ fn write_sunburst_level(
         write_ring_segment(out, at.centre, (inner, outer), start, sweep, &fill);
         let mid_radius: f64 = (inner + outer) / 2.0;
         let mid_angle: f64 = start + sweep / 2.0;
+        // Excel prints a label where its lines, wrapped in the ring's width,
+        // fit across the segment's arc.
+        let width: f64 = (at.ring - 2.0 * SUNBURST_LABEL_PAD_PT).max(1.0);
+        let lines: f64 = (approx_text_w(&node.label, EX_LABEL_PT) / width)
+            .ceil()
+            .max(1.0);
         if !node.label.is_empty()
-            && approx_text_w(&node.label, EX_LABEL_PT) <= (mid_radius * sweep).min(at.ring * 1.6)
+            && lines <= SUNBURST_LABEL_LINES
+            && lines * EX_LABEL_PT * LINE_H_EM <= mid_radius * sweep.abs()
         {
-            labels.push((
-                at.centre.0 + mid_radius * mid_angle.cos(),
-                at.centre.1 + mid_radius * mid_angle.sin(),
-                node.label.clone(),
-            ));
+            labels.push(RadialLabel {
+                x: at.centre.0 + mid_radius * mid_angle.cos(),
+                y: at.centre.1 + mid_radius * mid_angle.sin(),
+                angle_deg: radial_turn_deg(mid_angle),
+                width,
+                text: node.label.clone(),
+            });
         }
         if !node.children.is_empty() {
             write_sunburst_level(

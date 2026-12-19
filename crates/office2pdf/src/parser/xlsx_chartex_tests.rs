@@ -914,3 +914,47 @@ fn funnel_chartex_point_labels_keep_their_own_format_and_visibility() {
     );
     assert!(!source.contains("Leads; 5"));
 }
+
+/// Excel runs a sunburst's labels along the radius, turned to read left to
+/// right: the bottom leaf of the probe reads straight down.
+#[test]
+fn sunburst_chartex_labels_run_along_the_radius() {
+    let source = rendered(&hierarchy_doc("sunburst"));
+    let line = source
+        .lines()
+        .find(|line| line.contains("[Ba]"))
+        .expect("the bottom leaf is labelled");
+    assert!(line.contains("rotate(90deg"), "{line}");
+}
+
+/// Excel orders a level's equal siblings last first: it sorts them smallest
+/// first, in sheet order, and draws that order reversed.
+#[test]
+fn sunburst_chartex_orders_equal_siblings_last_first() {
+    let xml = chartex_space(
+        r#"<cx:strDim type="cat"><cx:f>Sheet1!$A$1:$B$3</cx:f></cx:strDim><cx:numDim type="size"><cx:f>Sheet1!$C$1:$C$3</cx:f></cx:numDim>"#,
+        "Tree",
+        r#"<cx:series layoutId="sunburst"><cx:dataLabels pos="ctr"><cx:visibility seriesName="0" categoryName="1" value="0"/></cx:dataLabels><cx:dataId val="0"/><cx:layoutPr/></cx:series>"#,
+        "",
+        "",
+    );
+    let doc = chartex_doc(
+        &[
+            ("A1", "Top"),
+            ("B1", "x"),
+            ("C1", "3"),
+            ("B2", "y"),
+            ("C2", "4"),
+            ("B3", "z"),
+            ("C3", "4"),
+        ],
+        &xml,
+        &[],
+    );
+    let names: Vec<&str> = tree_nodes(only_chart(&doc))[0]
+        .children
+        .iter()
+        .map(|node| node.name.as_str())
+        .collect();
+    assert_eq!(names, ["z", "y", "x"]);
+}

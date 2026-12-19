@@ -755,7 +755,11 @@ fn finish(nodes: &mut [ChartTreeNode], color: Option<usize>, show_name: bool, sh
             node.value = node.children.iter().map(|child| child.value).sum();
         }
     }
-    nodes.sort_by(|a, b| b.value.total_cmp(&a.value));
+    // Excel sorts a level smallest first, keeping sheet order between equal
+    // siblings, and draws that order reversed: largest first, and equal
+    // siblings last first.
+    nodes.sort_by(|a, b| a.value.total_cmp(&b.value));
+    nodes.reverse();
     for (index, node) in nodes.iter_mut().enumerate() {
         let branch = color.unwrap_or(index);
         node.color_index = branch;
