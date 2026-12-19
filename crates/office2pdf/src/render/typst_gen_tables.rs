@@ -2928,6 +2928,50 @@ pub(super) fn word_story_table_height_pt(
     })
 }
 
+/// The most lines any unmerged wrapped cell of a worksheet `row` sets, at
+/// the widths and insets [`word_story_table_height_pt`] lays it out with:
+/// `0` where no such cell holds text, `None` where a cell's content is not
+/// plain paragraphs. A merged cell does not count, as Excel's AutoFit leaves
+/// merges out (issue #2594).
+pub(super) fn sheet_row_wrapped_line_count(table: &Table, row: &TableRow) -> Option<usize> {
+    let default_cell_padding: Insets = table.default_cell_padding.unwrap_or(Insets {
+        top: 5.0,
+        right: 5.0,
+        bottom: 5.0,
+        left: 5.0,
+    });
+    let mut column: usize = 0;
+    let mut most_lines: usize = 0;
+    for cell in &row.cells {
+        let span: usize = (cell.col_span as usize).max(1);
+        let width_pt: f64 = table.column_widths.get(column..column + span)?.iter().sum();
+        column += span;
+        if !cell.wraps_text || cell.col_span != 1 || cell.row_span != 1 {
+            continue;
+        }
+        let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
+        let text_width_pt: f64 = width_pt - inset.left - inset.right;
+        let mut lines: usize = 0;
+        for block in &cell.content {
+            let Block::Paragraph(paragraph) = block else {
+                return None;
+            };
+            if paragraph.runs.is_empty() {
+                continue;
+            }
+            lines += super::runs_line_count(
+                &paragraph.runs,
+                text_width_pt
+                    - paragraph.style.indent_left.unwrap_or(0.0)
+                    - paragraph.style.indent_right.unwrap_or(0.0),
+                true,
+            );
+        }
+        most_lines = most_lines.max(lines);
+    }
+    Some(most_lines)
+}
+
 /// The height of a story table cell's paragraphs, as
 /// [`word_story_table_height_pt`] measures them in `text_width_pt`.
 fn word_story_cell_content_height_pt(

@@ -4001,6 +4001,72 @@ fn printed_row_height(
     Some(ctx.grid_row_height_pt(sheet, row_idx, true))
 }
 
+/// The least height Windows Excel prints an auto row whose wrapped text takes
+/// more than one line at: one of the row's one-line tracks per line. Its exports
+/// of wrapped Calibri 11 cells under a Calibri 11 Normal font print two,
+/// three, four and five lines at exactly 242, 363, 484 and 605 device units,
+/// with none of the content box's insets added, and a 4-line row prints its
+/// 484 units whether it caches `ht` 30, 90 or nothing (issue #2609). Excel for Mac
+/// lays such a row out by its text instead, so `None` there, and where no
+/// line count can be estimated. The row's content still grows it past this.
+fn windows_wrapped_row_height_pt(
+    sheet: &umya_spreadsheet::Worksheet,
+    row_idx: u32,
+    cells: &[TableCell],
+    ctx: &SheetContext,
+) -> Option<f64> {
+    let normal_font: &NormalFont = ctx
+        .normal_font
+        .as_ref()
+        .filter(|font| font.uses_windows_layout())?;
+    if !wrapped_cells_set_in_normal_font(cells, normal_font) {
+        return None;
+    }
+    let row = TableRow {
+        cells: cells.to_vec(),
+        height: None,
+        minimum_height: None,
+        cant_split: false,
+    };
+    let table = crate::ir::Table {
+        column_widths: ctx.column_widths.clone(),
+        default_cell_padding: Some(default_cell_padding(Some(normal_font))),
+        ..crate::ir::Table::default()
+    };
+    let lines: usize = crate::render::typst_gen::estimated_sheet_row_line_count(&table, &row)?;
+    if lines < 2 {
+        return None;
+    }
+    let boundary_pt: f64 = f64::from(ctx.row_boundary_points.get(&row_idx).copied().unwrap_or(0));
+    let line_track_pt: f64 = ctx.grid_row_height_pt(sheet, row_idx, true) - boundary_pt;
+    Some(lines as f64 * line_track_pt + boundary_pt)
+}
+
+/// Whether every run of the row's wrapped cells is set in the Normal font's
+/// face and size: the only cells whose lines Windows Excel was measured to
+/// stack on the row's own track. A smaller face packs its lines closer (a
+/// real workbook's 9pt notes cache about 12.5pt a line), and that is not
+/// measured, so such a row stays sized by its content.
+fn wrapped_cells_set_in_normal_font(cells: &[TableCell], normal_font: &NormalFont) -> bool {
+    cells
+        .iter()
+        .filter(|cell| cell.wraps_text)
+        .flat_map(|cell| cell.content.iter())
+        .all(|block| match block {
+            Block::Paragraph(paragraph) => paragraph.runs.iter().all(|run| {
+                run.style
+                    .font_size
+                    .is_none_or(|size_pt| (size_pt - normal_font.size_pt).abs() < 0.01)
+                    && run
+                        .style
+                        .font_family
+                        .as_deref()
+                        .is_none_or(|family| family.eq_ignore_ascii_case(&normal_font.family))
+            }),
+            _ => false,
+        })
+}
+
 /// The worksheet height of a row that records none: what Excel recomputes
 /// from the Normal font, or the declared hint where that recompute is
 /// unmeasured.
@@ -4953,12 +5019,17 @@ pub(super) fn build_rows_for_range(
                 height => height.map(|height| height.max(row_turned_text_pt)),
             }
         };
+        // Only a floor: a line estimate short of the text must not clip it.
+        let minimum_height: Option<f64> = height
+            .is_none()
+            .then(|| windows_wrapped_row_height_pt(sheet, row_idx, &cells, ctx))
+            .flatten();
 
         rows.push(TableRow {
             cant_split: false,
             cells,
             height,
-            minimum_height: None,
+            minimum_height,
         });
     }
     rows

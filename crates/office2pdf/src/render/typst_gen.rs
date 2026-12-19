@@ -4246,6 +4246,12 @@ pub(crate) fn estimated_sheet_row_height_pt(table: &Table, row: &TableRow) -> Op
     tables::word_story_table_height_pt(&one_row, None)
 }
 
+/// The most lines an unmerged wrapped cell of a worksheet `row` sets at the
+/// widths of `table`; see [`tables::sheet_row_wrapped_line_count`].
+pub(crate) fn estimated_sheet_row_line_count(table: &Table, row: &TableRow) -> Option<usize> {
+    tables::sheet_row_wrapped_line_count(table, row)
+}
+
 /// How many lines a paragraph's runs take in `available_pt`.
 ///
 /// Its words are laid greedily on the faces' own advances, as a line breaker

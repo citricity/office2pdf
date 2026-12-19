@@ -58,6 +58,25 @@ fn workbook_on_paper(
     extra_xfs: &str,
     paper_size: u32,
 ) -> Vec<u8> {
+    workbook_with_fonts(
+        family, size_pt, "", sheet_head, sheet_data, scale, num_fmts, extra_xfs, paper_size,
+    )
+}
+
+/// [`workbook_on_paper`] with `extra_fonts` after the Normal font, for an
+/// `extra_xfs` style to name by `fontId` from 1.
+#[allow(clippy::too_many_arguments)]
+fn workbook_with_fonts(
+    family: &str,
+    size_pt: f64,
+    extra_fonts: &str,
+    sheet_head: &str,
+    sheet_data: &str,
+    scale: Option<u32>,
+    num_fmts: &str,
+    extra_xfs: &str,
+    paper_size: u32,
+) -> Vec<u8> {
     let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>"#;
     let root_rels = format!(
@@ -75,7 +94,7 @@ fn workbook_on_paper(
         format!("<numFmts>{num_fmts}</numFmts>")
     };
     let styles = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="{MAIN_NS}">{num_fmts_element}<fonts count="1"><font><sz val="{size_pt}"/><name val="{family}"/><family val="2"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>{extra_xfs}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="{MAIN_NS}">{num_fmts_element}<fonts><font><sz val="{size_pt}"/><name val="{family}"/><family val="2"/></font>{extra_fonts}</fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>{extra_xfs}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#
     );
     let scale_attr: String = scale.map_or(String::new(), |scale| format!(r#" scale="{scale}""#));
     let sheet = format!(
@@ -729,6 +748,71 @@ fn windows_a4_row_fit_keeps_the_measured_reserve() {
             .page_count;
         assert_eq!(count, pages, "last row {last_units} units");
     }
+}
+
+/// Windows Excel prints an auto row whose wrapped cell takes `n` lines at
+/// least at `n` of the row's one-line tracks: wrapped, centred Calibri 11 cells in a
+/// 12-character column under a Calibri 11 Normal font print 29.04, 43.56 and
+/// 58.08pt rows (242, 363 and 484 device units) for two, three and four lines,
+/// whatever height the row caches.
+#[test]
+fn windows_wrapped_auto_row_prints_whole_line_tracks() {
+    let styles_xf: &str = r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="center" wrapText="1"/></xf>"#;
+    let mut rows: String = String::new();
+    let texts: [&str; 3] = [
+        "aaaa bbbb cccc dddd",
+        "aaaa bbbb cccc dddd eeee ffff",
+        "aaaa bbbb cccc dddd eeee ffff gggg hhhh",
+    ];
+    for (index, text) in texts.iter().enumerate() {
+        let row: usize = index + 1;
+        rows += &format!(
+            r#"<row r="{row}"><c r="A{row}" s="1" t="inlineStr"><is><t>{text}</t></is></c></row>"#
+        );
+    }
+    rows += r#"<row r="4"><c r="A4" s="2" t="inlineStr"><is><t>aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk</t></is></c></row>"#;
+    let styles_xf: String = format!(
+        r#"{styles_xf}<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" wrapText="1"/></xf>"#
+    );
+    let data = workbook_with_fonts(
+        "Calibri",
+        11.0,
+        r#"<font><sz val="9"/><name val="Calibri"/><family val="2"/></font>"#,
+        r#"<sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="12" customWidth="1"/></cols>"#,
+        &rows,
+        None,
+        "",
+        &styles_xf,
+        1,
+    );
+    let pages = sheet_pages(&data, Layout::Windows);
+    let heights: Vec<Option<f64>> = pages[0]
+        .table
+        .rows
+        .iter()
+        .map(|row| row.minimum_height)
+        .collect();
+    for (row, windows_pt) in [(0, 29.04), (1, 43.56), (2, 58.08)] {
+        assert!(
+            pages[0].table.rows[row].height.is_none(),
+            "its text still grows it"
+        );
+        let height = heights[row].expect("a wrapped Windows auto row has a floor");
+        assert!(
+            (height - windows_pt).abs() < 0.01,
+            "row {} prints {height}pt, Windows Excel {windows_pt}pt",
+            row + 1
+        );
+    }
+    assert!(
+        heights[3].is_none(),
+        "a smaller face's lines are not measured, so its row keeps its content height"
+    );
+    let mac = sheet_pages(&data, Layout::Mac);
+    assert!(
+        mac[0].table.rows[0].height.is_none(),
+        "Mac keeps content-sized rows"
+    );
 }
 
 /// Windows Excel's pen starts `ceil(P / 4) + 3.5` device units right of the
