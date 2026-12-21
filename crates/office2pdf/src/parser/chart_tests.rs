@@ -4347,3 +4347,41 @@ fn test_axis_title_run_properties_are_read() {
     assert_eq!(chart.axis_title_styles.value.bold, Some(true));
     assert_eq!(chart.axis_title_styles.category.size_pt, Some(10.0));
 }
+
+#[test]
+fn a_dark_classic_style_paints_an_unfilled_chart_area_dk1() {
+    // Classic styles 41 to 48 are the dark ones: Windows Excel prints a chart
+    // in one that states no chart-area fill on black (`dk1`).
+    for (style, expected) in [
+        (47, ChartAreaFill::Solid(Color::new(0, 0, 0))),
+        (41, ChartAreaFill::Solid(Color::new(0, 0, 0))),
+        (2, ChartAreaFill::Unspecified),
+        (40, ChartAreaFill::Unspecified),
+    ] {
+        let xml = chart_of_type("barChart", "").replace(
+            "<c:chart>",
+            &format!(r#"<c:style val="{style}"/><c:chart>"#),
+        );
+
+        let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
+
+        assert_eq!(chart.chart_area_fill, expected, "style {style}");
+    }
+}
+
+#[test]
+fn a_dark_classic_style_keeps_a_stated_chart_area_fill() {
+    let xml = chart_of_type("barChart", "")
+        .replace("<c:chart>", r#"<c:style val="42"/><c:chart>"#)
+        .replace(
+            "</c:chartSpace>",
+            r#"<c:spPr><a:solidFill><a:srgbClr val="123456"/></a:solidFill></c:spPr></c:chartSpace>"#,
+        );
+
+    let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
+
+    assert_eq!(
+        chart.chart_area_fill,
+        ChartAreaFill::Solid(Color::new(0x12, 0x34, 0x56))
+    );
+}

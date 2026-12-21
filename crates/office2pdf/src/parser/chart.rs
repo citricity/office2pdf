@@ -532,6 +532,14 @@ pub(super) fn parse_chart_xml_with_defaults(
         }
     });
 
+    // Classic chart styles 41 to 48 are the dark ones: a chart stating no
+    // chart-area fill of its own prints on `dk1` (black on Windows Excel).
+    if chart_area_fill == ChartAreaFill::Unspecified && matches!(style, Some(41..=48)) {
+        chart_area_fill = ChartAreaFill::Solid(
+            drawingml::resolve_scheme_color(scheme, "dk1").unwrap_or(Color::new(0, 0, 0)),
+        );
+    }
+
     let value_axis_number_format: Option<String> =
         resolved_value_axis_number_format(grouping, &value_axis);
     Some(Chart {
