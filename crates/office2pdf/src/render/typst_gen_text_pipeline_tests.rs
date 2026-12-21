@@ -3047,6 +3047,37 @@ fn test_synthetic_oblique_inside_an_eojeol_frame_keeps_the_frame_s_descent() {
     );
 }
 
+/// Windows Excel breaks a wrapped cell's Korean at spaces, keeping each
+/// eojeol that fits the line whole: "한국어 문장을 좁은 칸에" prints
+/// "한국어 문장을 / 좁은 칸에", never splitting "문장을" (issue #2715). Typst
+/// would break between any two syllables, so a sheet wrap frames the eojeols
+/// as other Korean text is framed.
+#[test]
+fn a_windows_sheet_wrap_frames_each_hangul_eojeol_that_fits() {
+    let mut run = italic_run("한국어 문장을", "Malgun Gothic");
+    run.style.italic = None;
+    let source = with_font_search_context(None, || {
+        let mut out = String::new();
+        generate_runs(
+            &mut out,
+            &[run],
+            EojeolWrap::Eojeol {
+                line_box_em: None,
+                measure_pt: Some(70.0),
+                sheet_wrap: true,
+            },
+        );
+        out
+    });
+
+    assert!(
+        source.matches("#box[").count() == 2
+            && source.contains("[한국어]]")
+            && source.contains("[문장을]]"),
+        "each eojeol should be an unbreakable box, got:\n{source}"
+    );
+}
+
 #[test]
 fn test_synthetic_oblique_outside_a_frame_states_no_seat() {
     // Triangulation for the seat: with nothing depending on the box's descent

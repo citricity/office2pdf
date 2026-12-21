@@ -5331,8 +5331,9 @@ pub(super) enum EojeolWrap {
         line_box_em: Option<(f64, f64)>,
         measure_pt: Option<f64>,
         /// A wrapped worksheet cell printed as Excel on Windows prints it:
-        /// no eojeol is framed, and only a word wider than the line is
-        /// broken, at the character where the line fills (issue #2653).
+        /// lines break at spaces, a Hangul eojeol that fits the line is
+        /// framed whole, and only a word wider than the line is broken, at
+        /// the character where the line fills (issues #2653 and #2715).
         sheet_wrap: bool,
     },
 }
@@ -5480,7 +5481,7 @@ fn generate_runs_with_metrics(
     let latin_metric_shell: Option<TextStyle> = overlong_latin_metric_shell(runs);
     let mut units: Vec<WordUnit> = Vec::new();
     for token in split_runs_into_eojeol_tokens(runs) {
-        if !sheet_wrap && is_framed_eojeol(&token, measure_pt) {
+        if is_framed_eojeol(&token, measure_pt) {
             units.push(WordUnit::FramedEojeol(token));
         } else if let Some(chunks) = latin_metric_shell
             .as_ref()
