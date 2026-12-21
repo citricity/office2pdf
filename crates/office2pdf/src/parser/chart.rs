@@ -623,6 +623,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                 series_axis_title: series_axis.and_then(|axis| axis.title),
                 xy_group,
                 category_axis_on_top: category_axis.position.as_deref() == Some("t"),
+                category_points_on_ticks: value_axis.cross_between.as_deref() == Some("midCat"),
             }
         },
         secondary_value_axis: secondary_value_axis.map(|axis| ChartSecondaryValueAxis {
@@ -1195,6 +1196,8 @@ struct Axis {
     max: Option<f64>,
     /// `<c:tickLblPos val>`: `nextTo`, `high`, `low` or `none`.
     tick_label_position: Option<String>,
+    /// `<c:crossBetween val>` on a value axis: `between` or `midCat`.
+    cross_between: Option<String>,
     /// Whether this is a `<c:dateAx>`.
     is_date: bool,
     /// `<c:baseTimeUnit>` of a date axis.
@@ -1364,6 +1367,11 @@ fn parse_axis(reader: &mut Reader<&[u8]>, end_tag: &[u8], scheme: &SchemeColors<
                 if e.local_name().as_ref() == b"tickLblPos" =>
             {
                 axis.tick_label_position = xml_util::get_attr_str(e, b"val");
+            }
+            Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e))
+                if e.local_name().as_ref() == b"crossBetween" =>
+            {
+                axis.cross_between = xml_util::get_attr_str(e, b"val");
             }
             Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e))
                 if e.local_name().as_ref() == b"numFmt" =>

@@ -1181,6 +1181,27 @@ fn test_of_pie_names_the_shape_its_ofpietype_asks_for() {
     }
 }
 
+#[test]
+fn test_a_midcat_value_axis_puts_category_points_on_the_ticks() {
+    for (cross_between, on_ticks) in [("midCat", true), ("between", false)] {
+        let xml = chart_of_type("lineChart", "").replace(
+            "</c:plotArea>",
+            &format!(
+                r#"<c:catAx><c:axId val="1"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx>
+                   <c:valAx><c:axId val="2"/><c:axPos val="l"/><c:crossAx val="1"/>
+                   <c:crossBetween val="{cross_between}"/></c:valAx></c:plotArea>"#
+            ),
+        );
+
+        let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
+
+        assert_eq!(
+            chart.axis_details.category_points_on_ticks, on_ticks,
+            "crossBetween {cross_between}"
+        );
+    }
+}
+
 // ----- Axis titles (issue #552) -----
 
 /// The audited workbook's column chart, with `cat_ax_body` and `val_ax_body`

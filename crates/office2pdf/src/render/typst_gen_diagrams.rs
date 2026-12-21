@@ -8278,17 +8278,31 @@ fn generate_chart_line_plot(
     // 90.91pt apart over a 363.65pt axis, the first of them half a band in
     // (issue #672).
     //
-    // TODO(crossBetween): the element itself is not parsed, so an axis asking
-    // for `midCat` — points on the boundaries, the series spanning the plot
-    // edge to edge — is laid out as `between` as well.
+    // A value axis asking for `midCat` puts the points on the tick marks
+    // instead: the first on the plot's left edge, the last on its right, and
+    // each label centred under its point (Windows Excel).
     //
     // `chart_variant` only routes a chart with two categories or more here, but
     // the band width still has to be safe if that ever changes.
-    let band_w: f64 = plot_w / categories.max(1) as f64;
+    let points_on_ticks: bool =
+        chart.axis_details.category_points_on_ticks && xy_scale.is_none() && categories >= 2;
+    let band_w: f64 = if points_on_ticks {
+        plot_w / (categories - 1) as f64
+    } else {
+        plot_w / categories.max(1) as f64
+    };
+    // Where category `index` stands across the plot.
+    let category_x = |index: usize| -> f64 {
+        if points_on_ticks {
+            plot_x + index as f64 * band_w
+        } else {
+            plot_x + (index as f64 + 0.5) * band_w
+        }
+    };
     let point_x = |series: &crate::ir::ChartSeries, index: usize| -> f64 {
         match xy_scale {
             Some(x_scale) => plot_x + x_scale.fraction(xy_x_value(series, index)) * plot_w,
-            None => plot_x + (index as f64 + 0.5) * band_w,
+            None => category_x(index),
         }
     };
     // Each point is a share of the interval its own axis spans (issue #1374).
@@ -8328,7 +8342,7 @@ fn generate_chart_line_plot(
             }
             let category: &str = &formatted_category;
             if vertical_band.is_some() || crowded.is_some_and(|plan| plan.turned) {
-                let centre_x: f64 = plot_x + (index as f64 + 0.5) * band_w;
+                let centre_x: f64 = category_x(index);
                 if chart.axis_details.category_axis_on_top {
                     write_vertical_category_label_above(out, chart, category, centre_x, plot_y);
                 } else {
@@ -8339,7 +8353,8 @@ fn generate_chart_line_plot(
             // Centring the box on the band keeps the text centred on
             // `point_x(index)` however wide the box grows; a label standing
             // for `step` categories takes all their bands.
-            let band_start: f64 = plot_x + index as f64 * band_w - (step - 1) as f64 * band_w / 2.0;
+            let band_start: f64 =
+                category_x(index) - band_w / 2.0 - (step - 1) as f64 * band_w / 2.0;
             let band_w: f64 = band_w * step as f64;
             // A category axis along the top edge labels above the plot.
             let label_y: f64 = if chart.axis_details.category_axis_on_top {
@@ -8397,7 +8412,13 @@ fn generate_chart_line_plot(
             chart_axis_text_pt(chart, chart.category_axis_text_style),
         )
     {
-        for boundary in 0..=categories {
+        // On the tick marks, the ticks are the points themselves.
+        let boundaries: usize = if points_on_ticks {
+            categories - 1
+        } else {
+            categories
+        };
+        for boundary in 0..=boundaries {
             if let Some(stroke) = category_stroke.as_deref() {
                 write_tick_under_plot(
                     out,

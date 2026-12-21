@@ -635,6 +635,10 @@ pub struct ChartAxisDetails {
     /// `<c:catAx><c:axPos val="t"/>`: the category labels print above the
     /// plot.
     pub category_axis_on_top: bool,
+    /// `<c:valAx><c:crossBetween val="midCat"/>`: a line or area plot puts
+    /// its points on the category tick marks, the first and last on the
+    /// plot's edges, rather than in the middle of each category's band.
+    pub category_points_on_ticks: bool,
 }
 
 /// [`Chart::axis_title_styles`].

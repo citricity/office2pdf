@@ -14530,3 +14530,32 @@ fn axis_titles_print_on_one_line_in_their_own_run_properties() {
         "{category}"
     );
 }
+// ---------------------------------------------------------------------------
+// crossBetween="midCat"
+// ---------------------------------------------------------------------------
+
+/// The x of the first and last vertex of the first series polyline.
+fn first_polyline_span(source: &str) -> (f64, f64) {
+    let line: &str = source
+        .lines()
+        .find(|line| line.contains("curve(stroke:"))
+        .expect("a series polyline");
+    let (points, _) = curve_vertices(line);
+    (points[0].0, points[points.len() - 1].0)
+}
+
+#[test]
+fn a_midcat_line_plot_runs_from_edge_to_edge_of_the_plot() {
+    // Between the ticks, three points span two of three bands; on them, the
+    // same three span the whole plot, half a band further out on each side.
+    let between_chart = line_chart_with_line_widths([None, None]);
+    let mut on_ticks_chart = between_chart.clone();
+    on_ticks_chart.axis_details.category_points_on_ticks = true;
+
+    let (between_first, between_last) = first_polyline_span(&chart_source(between_chart));
+    let (ticks_first, ticks_last) = first_polyline_span(&chart_source(on_ticks_chart));
+
+    let band: f64 = (between_last - between_first) / 2.0;
+    assert!((ticks_first - (between_first - band / 2.0)).abs() < 0.01);
+    assert!((ticks_last - (between_last + band / 2.0)).abs() < 0.01);
+}
