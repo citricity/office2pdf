@@ -1057,3 +1057,15 @@ fn test_ranges_past_the_used_area_count_their_blank_cells() {
         ("_xlfn.XLOOKUP(2,D!E1:E3,D!E6:E9)", "#VALUE!"),
     ]);
 }
+
+/// `AVERAGEIF` and `AVERAGEIFS` divide by the matched cells whose average
+/// range holds a number, as Windows Excel does: text and blanks there are
+/// skipped, and none left is `#DIV/0!`.
+#[test]
+fn test_averageif_divides_by_the_matched_numbers_only() {
+    assert_evaluates(&[
+        (r#"AVERAGEIF(D!F1:F7,"<>b",D!E1:E7)"#, "23"),
+        (r#"AVERAGEIFS(D!E1:E7,D!F1:F7,"<>b")"#, "23"),
+        (r#"AVERAGEIF(D!F1:F3,"<>b",D!E6:E8)"#, "#DIV/0!"),
+    ]);
+}

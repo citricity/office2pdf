@@ -1048,6 +1048,9 @@ fn conditional(name: &str, pairs: &[(&Grid, Criterion)], sum_range: &Grid) -> Va
         .min(full_columns);
     let mut total: f64 = 0.0;
     let mut matched: usize = 0;
+    // The matched cells whose sum range holds a number: what an average
+    // divides by.
+    let mut numbers: usize = 0;
     // Past every grid's clip all the criteria ranges are blank, and so is
     // the sum range: those cells match together or not at all.
     if pairs
@@ -1068,6 +1071,7 @@ fn conditional(name: &str, pairs: &[(&Grid, Criterion)], sum_range: &Grid) -> Va
             }
             matched += 1;
             if let Some(Value::Number(number)) = sum_range.get(row, column) {
+                numbers += 1;
                 total += number;
                 least = Some(least.map_or(*number, |least| least.min(*number)));
                 most = Some(most.map_or(*number, |most| most.max(*number)));
@@ -1080,10 +1084,10 @@ fn conditional(name: &str, pairs: &[(&Grid, Criterion)], sum_range: &Grid) -> Va
         "MINIF" => Value::Number(least.unwrap_or(0.0)),
         "MAXIF" => Value::Number(most.unwrap_or(0.0)),
         _ => {
-            if matched == 0 {
+            if numbers == 0 {
                 Value::Error(XlError::Div0)
             } else {
-                finite(total / matched as f64)
+                finite(total / numbers as f64)
             }
         }
     }
