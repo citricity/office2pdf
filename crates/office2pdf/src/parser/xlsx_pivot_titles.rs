@@ -63,8 +63,10 @@ fn parse_pivot_label_area(xml: &str) -> Option<PivotLabelArea> {
                         if first_data_col < 2 {
                             return None;
                         }
-                        let first_row: u32 = start_row + first_data_row;
-                        let last_col: u32 = (start_col + first_data_col - 1).min(end_col);
+                        // From the file: neither sum may overflow.
+                        let first_row: u32 = start_row.checked_add(first_data_row)?;
+                        let last_col: u32 =
+                            start_col.saturating_add(first_data_col - 1).min(end_col);
                         return (first_row <= end_row && start_col < last_col).then_some(
                             PivotLabelArea {
                                 first_row,
@@ -83,6 +85,10 @@ fn parse_pivot_label_area(xml: &str) -> Option<PivotLabelArea> {
     }
 }
 
+/// A worksheet's last row and column; a reference past them is invalid.
+const MAX_ROW: u32 = 1_048_576;
+const MAX_COLUMN: u32 = 16_384;
+
 /// `(column, row)`, 1-based, of an `A1`-style reference.
 fn cell_reference(reference: &str) -> Option<(u32, u32)> {
     let reference: &str = reference.trim().trim_start_matches('$');
@@ -97,7 +103,7 @@ fn cell_reference(reference: &str) -> Option<(u32, u32)> {
         column * 26 + (ch.to_ascii_uppercase() as u32 - 'A' as u32 + 1)
     });
     let row: u32 = reference[letters..].trim_start_matches('$').parse().ok()?;
-    (row > 0).then_some((column, row))
+    ((1..=MAX_ROW).contains(&row) && (1..=MAX_COLUMN).contains(&column)).then_some((column, row))
 }
 
 /// The repeating pivot label areas of every worksheet in an XLSX package.
@@ -173,7 +179,8 @@ pub(crate) fn page_top_labels(
     for area in areas {
         let width: usize = (area.last_col - area.first_col + 1) as usize;
         let mut last_label_row: Vec<Option<u32>> = vec![None; width];
-        for row in area.first_row..=area.last_row {
+        // Rows past the printed range carry no label anyone sees.
+        for row in area.first_row..=area.last_row.min(row_end) {
             let Some(first) =
                 (0..width).find(|offset| has_label(area.first_col + *offset as u32, row))
             else {

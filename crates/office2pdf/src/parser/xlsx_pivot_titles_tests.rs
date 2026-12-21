@@ -242,3 +242,51 @@ fn a_pivot_not_repeating_its_labels_prints_the_outer_label_once() {
 
     assert_eq!(rows, vec![1]);
 }
+
+/// The location comes from the file: rows past the sheet's last row (or a
+/// `firstDataRow`/`firstDataCol` that would overflow) give no area instead
+/// of overflowing.
+#[test]
+fn a_location_past_the_sheet_or_overflowing_has_no_area() {
+    let with = |reference: &str, data_row: &str, data_col: &str| {
+        area_of(&format!(
+            r#"<pivotTableDefinition itemPrintTitles="1"><location ref="{reference}" firstHeaderRow="1" firstDataRow="{data_row}" firstDataCol="{data_col}"/></pivotTableDefinition>"#
+        ))
+    };
+    assert_eq!(with("A4294967290:H4294967295", "2", "3"), None);
+    assert_eq!(with("A1:H1048577", "2", "3"), None);
+    assert_eq!(with("A1:H40", "4294967295", "3"), None);
+    assert_eq!(
+        with("B1:H40", "2", "4294967295"),
+        Some(PivotLabelArea {
+            first_row: 3,
+            last_row: 40,
+            first_col: 2,
+            last_col: 8,
+        })
+    );
+}
+
+/// Rows of an area past the printed range repeat nothing anyone sees, so
+/// they are not walked: a pivot reaching the sheet's last row costs no more
+/// than the rows that print.
+#[test]
+fn rows_past_the_printed_range_are_not_walked() {
+    let calls = std::cell::Cell::new(0usize);
+    let labels = page_top_labels(
+        &[PivotLabelArea {
+            first_row: 2,
+            last_row: 1_048_576,
+            first_col: 1,
+            last_col: 3,
+        }],
+        (1, 9),
+        (1, 3),
+        |column, row| {
+            calls.set(calls.get() + 1);
+            (column, row) == (1, 2) || (column, row) == (2, 5)
+        },
+    );
+    assert_eq!(labels.get(&4), Some(&vec![(0, 1)]));
+    assert!(calls.get() < 100, "{} label lookups", calls.get());
+}
