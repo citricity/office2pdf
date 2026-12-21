@@ -106,7 +106,7 @@ fn a_part_with_a_wrong_checksum_is_stored_again_with_its_own_bytes() {
     let mut archive = ZipArchive::new(Cursor::new(broken.as_slice())).unwrap();
     let index: usize = archive.index_for_name("xl/worksheets/sheet1.xml").unwrap();
     assert!(
-        fails_its_checksum(&mut archive, index),
+        fails_its_checksum(&mut archive, index, MAX_REPAIRED_PART_BYTES),
         "the checksum is wrong"
     );
 
@@ -144,4 +144,47 @@ fn a_damaged_part_that_is_not_well_formed_xml_is_not_repaired() {
     let broken: Vec<u8> = with_wrong_checksum(damaged, "xl/worksheets/sheet1.xml");
 
     assert!(with_valid_checksums(&broken).is_none());
+}
+
+/// `data` with one more stored entry, `name` holding `bytes`.
+fn with_extra_entry(data: &[u8], name: &str, bytes: &[u8]) -> Vec<u8> {
+    let mut archive = ZipArchive::new(Cursor::new(data)).unwrap();
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        zip.raw_copy_file(archive.by_index_raw(index).unwrap())
+            .unwrap();
+    }
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    zip.start_file(name, options).unwrap();
+    zip.write_all(bytes).unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
+/// Only XML and relationship parts are checked: a binary part (a picture)
+/// is neither decompressed for the check nor a reason to give up on
+/// repairing a damaged worksheet beside it.
+#[test]
+fn only_xml_parts_are_checked_and_repaired() {
+    let workbook: Vec<u8> = with_extra_entry(&stored_workbook(), "xl/media/image1.bin", &[7; 64]);
+    let broken: Vec<u8> = with_wrong_checksum(workbook, "xl/media/image1.bin");
+    let broken: Vec<u8> = with_wrong_checksum(broken, "xl/worksheets/sheet1.xml");
+
+    let repaired: Vec<u8> = with_valid_checksums(&broken).expect("a rewritten package");
+    let mut archive = ZipArchive::new(Cursor::new(repaired.as_slice())).unwrap();
+    let mut text = String::new();
+    archive
+        .by_name("xl/worksheets/sheet1.xml")
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    assert!(text.contains("Checksum survivor"));
+}
+
+/// A damaged part is read into memory to be stored again, so a part past
+/// the size limit is not repaired (the package fails as before).
+#[test]
+fn a_damaged_part_past_the_size_limit_is_not_repaired() {
+    let broken: Vec<u8> = with_wrong_checksum(stored_workbook(), "xl/worksheets/sheet1.xml");
+    assert!(with_valid_checksums_within(&broken, 1 << 20).is_some());
+    assert!(with_valid_checksums_within(&broken, 64).is_none());
 }
