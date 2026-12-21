@@ -60,6 +60,13 @@ fn cell_numeric_value(cell: &umya_spreadsheet::Cell) -> Option<f64> {
     cell.get_value().to_string().parse::<f64>().ok()
 }
 
+/// The number a `cellIs` rule compares a cell as: its value, or 0 for a
+/// blank cell (no value and no formula), as Excel compares a blank in a
+/// rule with a numeric operand. An empty string is text, not a blank.
+fn cell_is_numeric_value(cell: &umya_spreadsheet::Cell) -> Option<f64> {
+    cell_numeric_value(cell).or_else(|| cell.get_cell_value().is_empty().then_some(0.0))
+}
+
 /// Text value of a cell, or `None` when the cell is not a string cell.
 ///
 /// Excel keeps numbers and text as distinct comparison domains: a `cellIs` rule
@@ -316,7 +323,7 @@ fn apply_cell_is_rule(
                     continue;
                 };
                 let matched: bool = match &operand {
-                    CellIsOperand::Number(threshold) => cell_numeric_value(cell)
+                    CellIsOperand::Number(threshold) => cell_is_numeric_value(cell)
                         .is_some_and(|val| evaluate_cell_is_rule(val, operator, *threshold)),
                     CellIsOperand::Text(text) => cell_text_value(cell)
                         .is_some_and(|val| evaluate_cell_is_text_rule(&val, operator, text)),

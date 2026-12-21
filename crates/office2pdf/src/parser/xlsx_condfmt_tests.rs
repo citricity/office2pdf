@@ -1311,3 +1311,52 @@ fn test_cond_fmt_range_rules_mark_the_cells_excel_marks() {
     assert_eq!(marked(3), ["19.00", "17.00"]);
     assert_eq!(marked(4), ["2.00", "2.00"]);
 }
+
+/// Excel compares a blank cell as 0 in a `cellIs` rule with a numeric
+/// operand: `equal 0` paints the blank, formatted cells of its range, as a
+/// Windows Excel export of a checklist column prints them. office2pdf found
+/// no number in a blank cell and left it unpainted.
+#[test]
+fn test_cond_fmt_cell_is_compares_a_blank_cell_as_zero() {
+    let data = build_xlsx_with_cond_fmt(|sheet| {
+        sheet.get_cell_mut("A1").set_value_number(1.0);
+        // A blank cell that carries a format, so the sheet stores it.
+        sheet
+            .get_cell_mut("A2")
+            .get_style_mut()
+            .get_font_mut()
+            .set_bold(true);
+        sheet.get_cell_mut("A3").set_value_number(0.0);
+        sheet.get_cell_mut("A4").set_value("");
+        sheet.get_cell_mut("A5").set_value_number(2.0);
+
+        let mut rule = umya_spreadsheet::ConditionalFormattingRule::default();
+        rule.set_type(umya_spreadsheet::ConditionalFormatValues::CellIs);
+        rule.set_operator(umya_spreadsheet::ConditionalFormattingOperatorValues::Equal);
+        rule.set_priority(1);
+        let mut style = umya_spreadsheet::Style::default();
+        style.set_background_color("FFFF0000");
+        rule.set_style(style);
+        let mut formula = umya_spreadsheet::Formula::default();
+        formula.set_string_value("0");
+        rule.set_formula(formula);
+
+        let mut seq = umya_spreadsheet::SequenceOfReferences::default();
+        seq.set_sqref("A1:A5");
+        let mut cf = umya_spreadsheet::ConditionalFormatting::default();
+        cf.set_sequence_of_references(seq);
+        cf.add_conditional_collection(rule);
+        sheet.set_conditional_formatting_collection(vec![cf]);
+    });
+
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let tp = get_sheet_page(&doc, 0);
+    let red = Some(Color::new(255, 0, 0));
+    assert!(tp.table.rows[0].cells[0].background.is_none(), "1 is not 0");
+    assert_eq!(tp.table.rows[1].cells[0].background, red, "blank is 0");
+    assert_eq!(tp.table.rows[2].cells[0].background, red, "0 is 0");
+    assert!(
+        tp.table.rows[3].cells[0].background.is_none(),
+        "an empty string is text, not a blank"
+    );
+}
