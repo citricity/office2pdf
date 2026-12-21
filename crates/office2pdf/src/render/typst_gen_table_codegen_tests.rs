@@ -2250,6 +2250,46 @@ fn a_row_floor_skips_unwrapped_and_merged_down_cells() {
     assert!(strut < result.find("Wrapped").unwrap(), "{result}");
 }
 
+/// Windows Excel cuts wrapped text that overflows a fixed row 3.5 device
+/// units inside the top gridline and 4.5 inside the bottom one, not on the
+/// gridlines: a line whose ascenders only reach into the bottom 4.5 units
+/// prints nothing there.
+#[test]
+fn a_windows_overflow_clip_cuts_inside_the_gridlines() {
+    let clip_outset = |seats_on_windows_descent: bool| -> String {
+        let table = Table {
+            rows: vec![TableRow {
+                cant_split: false,
+                cells: vec![TableCell {
+                    wraps_text: true,
+                    ..make_text_cell("Wrapped")
+                }],
+                height: Some(24.0),
+                minimum_height: None,
+            }],
+            column_widths: vec![100.0],
+            print_scale: Some(1.0),
+            seats_bottom_aligned_text_on_descender: true,
+            seats_on_windows_descent,
+            ..Table::default()
+        };
+        let doc = make_doc(vec![make_flow_page(vec![Block::Table(table)])]);
+        let result = generate_typst(&doc).unwrap().source;
+        let start: usize = result.find("clip: true, outset: (").expect(&result);
+        let end: usize = start + result[start..].find(')').unwrap();
+        result[start..=end].to_string()
+    };
+    // The default 5pt padding less 0.42pt at the top and 0.54pt at the foot.
+    assert_eq!(
+        clip_outset(true),
+        "clip: true, outset: (top: 4.58pt, bottom: 4.46pt)"
+    );
+    assert_eq!(
+        clip_outset(false),
+        "clip: true, outset: (top: 5pt, bottom: 5pt)"
+    );
+}
+
 /// A table in the document body pins both of its own vertical gaps.
 ///
 /// Word gives a table no spacing of its own, so the paragraph after it starts

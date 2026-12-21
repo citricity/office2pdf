@@ -1832,7 +1832,28 @@ struct WrappedOverflowClip {
     room_pt: f64,
     inset_top_pt: f64,
     inset_bottom_pt: f64,
+    /// How far inside the cell's top and bottom gridlines the cut falls.
+    edge_trim: WrappedOverflowEdgeTrim,
 }
+
+/// How far inside a cell's top and bottom gridlines Excel cuts text that
+/// overflows it, in points.
+#[derive(Clone, Copy)]
+struct WrappedOverflowEdgeTrim {
+    top_pt: f64,
+    bottom_pt: f64,
+}
+
+/// Windows Excel's cut: 3.5 device units below the top gridline and 4.5
+/// above the bottom one (8 units, 0.96pt, short of the track), on paper,
+/// whatever the print scale. Its exports of Calibri, Tahoma and Arial text
+/// overflowing rows of 12.6 to 60pt, at 100% and 70%, all clip there, so a
+/// line whose ascenders reach just past the bottom gridline's 4.5 units
+/// prints nothing.
+const WINDOWS_OVERFLOW_EDGE_TRIM: WrappedOverflowEdgeTrim = WrappedOverflowEdgeTrim {
+    top_pt: 3.5 * 72.0 / 600.0,
+    bottom_pt: 4.5 * 72.0 / 600.0,
+};
 
 /// How far laid-out text may run past its cell before it counts as
 /// overflowing: a line box can outgrow a tight row by a fraction of a point,
@@ -1862,6 +1883,14 @@ fn wrapped_overflow_clip(
         room_pt,
         inset_top_pt: inset.top,
         inset_bottom_pt: inset.bottom,
+        edge_trim: if ctx.table_seats_on_windows_descent {
+            WINDOWS_OVERFLOW_EDGE_TRIM
+        } else {
+            WrappedOverflowEdgeTrim {
+                top_pt: 0.0,
+                bottom_pt: 0.0,
+            }
+        },
     })
 }
 
@@ -1880,8 +1909,8 @@ impl WrappedOverflowClip {
             measure = format_f64(self.measure_pt),
             limit = format_f64(self.track_pt + WRAPPED_OVERFLOW_TOLERANCE_PT),
             room = format_f64(self.room_pt),
-            top = format_f64(self.inset_top_pt),
-            bottom = format_f64(self.inset_bottom_pt),
+            top = format_f64(self.inset_top_pt - self.edge_trim.top_pt),
+            bottom = format_f64(self.inset_bottom_pt - self.edge_trim.bottom_pt),
         );
     }
 }
