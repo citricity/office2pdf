@@ -511,37 +511,65 @@ fn charts_on_page_column(
 trait PagedDrawing: Clone {
     /// The drawing's left edge and width, in sheet points.
     fn horizontal_extent(&self) -> (f64, f64);
-    /// Move the drawing to `x_offset_pt` on its page-column, clipped to
+    /// Move the drawing `shift_pt` across onto its page-column, clipped to
     /// `window` when it crosses the window's edge.
-    fn place_on_page_column(&mut self, x_offset_pt: f64, window: Option<SheetClipWindow>);
+    fn place_on_page_column(&mut self, shift_pt: f64, window: Option<SheetClipWindow>);
 }
 
 impl PagedDrawing for crate::ir::SheetImage {
     fn horizontal_extent(&self) -> (f64, f64) {
         (self.x_offset_pt, self.image.width.unwrap_or(0.0))
     }
-    fn place_on_page_column(&mut self, x_offset_pt: f64, window: Option<SheetClipWindow>) {
-        self.x_offset_pt = x_offset_pt;
+    fn place_on_page_column(&mut self, shift_pt: f64, window: Option<SheetClipWindow>) {
+        self.x_offset_pt += shift_pt;
         self.clip_window = window;
     }
 }
 
+/// The left edge and width of the box around a `width` x `height` frame
+/// at `x_pt`, turned `rotation_deg` about its centre: Excel pages a turned
+/// drawing by the box it fills on the sheet, its anchor box, not by its
+/// unturned frame.
+fn turned_horizontal_extent(
+    x_pt: f64,
+    width: f64,
+    height: f64,
+    rotation_deg: Option<f64>,
+) -> (f64, f64) {
+    let Some(rotation_deg) = rotation_deg.filter(|deg| deg.rem_euclid(180.0) != 0.0) else {
+        return (x_pt, width);
+    };
+    let (sin, cos) = rotation_deg.to_radians().sin_cos();
+    let turned_width: f64 = width * cos.abs() + height * sin.abs();
+    (x_pt + (width - turned_width) / 2.0, turned_width)
+}
+
 impl PagedDrawing for crate::ir::SheetTextBox {
     fn horizontal_extent(&self) -> (f64, f64) {
-        (self.x_offset_pt, self.width)
+        turned_horizontal_extent(
+            self.x_offset_pt,
+            self.width,
+            self.height,
+            self.shape.as_ref().and_then(|shape| shape.rotation_deg),
+        )
     }
-    fn place_on_page_column(&mut self, x_offset_pt: f64, window: Option<SheetClipWindow>) {
-        self.x_offset_pt = x_offset_pt;
+    fn place_on_page_column(&mut self, shift_pt: f64, window: Option<SheetClipWindow>) {
+        self.x_offset_pt += shift_pt;
         self.clip_window = window;
     }
 }
 
 impl PagedDrawing for crate::ir::SheetShape {
     fn horizontal_extent(&self) -> (f64, f64) {
-        (self.x_offset_pt, self.width)
+        turned_horizontal_extent(
+            self.x_offset_pt,
+            self.width,
+            self.height,
+            self.shape.rotation_deg,
+        )
     }
-    fn place_on_page_column(&mut self, x_offset_pt: f64, window: Option<SheetClipWindow>) {
-        self.x_offset_pt = x_offset_pt;
+    fn place_on_page_column(&mut self, shift_pt: f64, window: Option<SheetClipWindow>) {
+        self.x_offset_pt += shift_pt;
         self.clip_window = window;
     }
 }
@@ -577,7 +605,7 @@ fn drawings_on_page_column<T: PagedDrawing>(
             let crosses_edge: bool = x_pt < window_left_pt || x_pt + width_pt > window_right_pt;
             let mut paged: T = drawing.clone();
             paged.place_on_page_column(
-                window.left_pt + (x_pt - window_left_pt),
+                window.left_pt - window_left_pt,
                 crosses_edge.then_some(window),
             );
             Some(paged)

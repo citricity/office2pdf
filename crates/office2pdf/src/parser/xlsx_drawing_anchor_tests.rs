@@ -892,3 +892,34 @@ fn sheet_with_cells_pages_a_drawing_past_the_last_fitting_column() {
     assert_eq!(pages.len(), 2, "the overhang gets a page-column");
     assert!(pages.iter().all(|page| page.images.len() == 1));
 }
+
+/// A text box turned a quarter, its anchor box ending past the last column
+/// that fits the page, pages by its anchor box as a picture does: Excel's
+/// printed range reaches the anchor's last column.
+#[test]
+fn drawing_only_sheet_pages_a_turned_text_box_by_its_anchor_box() {
+    let (column_pt, fitting, printable_pt) = default_column_pitch();
+    let overhang_pt: f64 = (printable_pt - fitting as f64 * column_pt) / 2.0;
+    let from_col: u32 = fitting as u32 - 2;
+    // The box turned back upright: as tall as the anchor is wide, centred on it.
+    let anchor_left_pt: f64 = f64::from(from_col) * column_pt;
+    let anchor_width_pt: f64 = 2.0 * column_pt + overhang_pt;
+    let anchor_height_pt: f64 = 30.0;
+    let centre_pt: f64 = anchor_left_pt + anchor_width_pt / 2.0;
+    let turned_box: String = format!(
+        r#"<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="3" name="TextBox 1"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr><xdr:spPr><a:xfrm rot="5400000"><a:off x="{}" y="{}"/><a:ext cx="{}" cy="{}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="C0E0C0"/></a:solidFill></xdr:spPr><xdr:txBody><a:bodyPr upright="1" anchor="ctr"/><a:p><a:r><a:t>Turned</a:t></a:r></a:p></xdr:txBody></xdr:sp>"#,
+        emu(centre_pt - anchor_height_pt / 2.0),
+        emu(40.0 - anchor_width_pt / 2.0 + anchor_height_pt / 2.0),
+        emu(anchor_height_pt),
+        emu(anchor_width_pt),
+    );
+    let anchors: String = format!(
+        "<xdr:twoCellAnchor>{}<xdr:to><xdr:col>{fitting}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>{turned_box}<xdr:clientData/></xdr:twoCellAnchor>",
+        from_cell(from_col, 2),
+        emu(overhang_pt),
+    );
+    let doc = parse(&with_drawing(&workbook(|_| {}), &anchors));
+    let pages = sheet_pages(&doc);
+    assert_eq!(pages.len(), 2, "the overhang gets a page-column");
+    assert!(pages.iter().all(|page| page.text_boxes.len() == 1));
+}
