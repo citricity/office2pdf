@@ -236,6 +236,17 @@ pub(super) fn call(
 /// does not accept (`jj/mm/aaaa`, a French date written for French Excel)
 /// is `#VALUE!`.
 fn text_function(value: &Value, format: &str, date1904: bool) -> Value {
+    if let Value::Error(error) = value {
+        return Value::Error(*error);
+    }
+    // A bracketed text placeholder is no format code: `TEXT(TRUE,"0;0;0;[@]")`
+    // is `#VALUE!` whatever the value.
+    if sections(format)
+        .iter()
+        .any(|section| has_unquoted_bracket(section, "@"))
+    {
+        return Value::Error(XlError::Value);
+    }
     let number: f64 = match value {
         Value::Error(error) => return Value::Error(*error),
         // A boolean is text to a format's text section: `-@-` prints `-TRUE-`.
@@ -323,6 +334,29 @@ fn text_section(format: &str) -> Option<String> {
         return Some(sections.swap_remove(3));
     }
     (sections.len() == 1 && has_unquoted(&sections[0], '@')).then(|| sections.swap_remove(0))
+}
+
+/// Whether `section` holds the bracketed control `[control]` outside
+/// quotes and escapes.
+fn has_unquoted_bracket(section: &str, control: &str) -> bool {
+    let mut chars = section.chars();
+    let mut quoted: bool = false;
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => quoted = !quoted,
+            '\\' if !quoted => {
+                chars.next();
+            }
+            '[' if !quoted => {
+                let inner: String = chars.by_ref().take_while(|ch| *ch != ']').collect();
+                if inner == control {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn has_unquoted(section: &str, wanted: char) -> bool {

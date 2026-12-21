@@ -524,6 +524,18 @@ fn test_countif_with_an_error_criterion_counts_that_error() {
 }
 
 #[test]
+fn test_text_with_a_bracketed_text_placeholder_is_a_value_error() {
+    // Windows Excel: `[@]` is no format code, whatever the value.
+    let data: String = column_a(&[
+        &formula("A1", r#"TEXT(TRUE,"0;0;0;[@]")"#, "0", None, 0),
+        &formula("A2", r#"TEXT("ab","[@]")"#, "0", None, 0),
+        &formula("A3", r#"TEXT(TRUE,"0;0;0;@")"#, "0", None, 0),
+    ]);
+    let column: Vec<String> = printed_column_a(&workbook(&[("Sheet1", &data)], ""));
+    assert_eq!(column, ["#VALUE!", "#VALUE!", "TRUE"]);
+}
+
+#[test]
 fn test_rounding_and_lookup_functions() {
     let rows: String = [
         r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1" t="inlineStr"><is><t>one</t></is></c></row>"#,
