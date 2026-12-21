@@ -457,6 +457,22 @@ fn test_date_functions_follow_excel_serials() {
 }
 
 #[test]
+fn test_date_counts_its_days_along_excels_1900_calendar() {
+    // Windows Excel: `DATE(1900,2,29)` and `DATE(1900,1,60)` are both the
+    // fictitious 29 February (60), and a day count from January runs on
+    // through it (`DATE(1900,1,22222)` is 22222).
+    let data: String = column_a(&[
+        &formula("A1", "DATE(1900,2,29)", "0", None, 0),
+        &formula("A2", "DATE(1900,1,60)", "0", None, 0),
+        &formula("A3", "DATE(1900,1,22222)", "0", None, 0),
+        &formula("A4", "DATE(1900,3,0)", "0", None, 0),
+        &formula("A5", "DATE(1900,1,59)", "0", None, 0),
+    ]);
+    let column: Vec<String> = printed_column_a(&workbook(&[("Sheet1", &data)], ""));
+    assert_eq!(column, ["60", "60", "22222", "60", "59"]);
+}
+
+#[test]
 fn test_rounding_and_lookup_functions() {
     let rows: String = [
         r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1" t="inlineStr"><is><t>one</t></is></c></row>"#,

@@ -1050,17 +1050,18 @@ pub(super) mod dates {
     pub(in super::super) fn serial(year: i64, month: i64, day: i64, date1904: bool) -> Option<i64> {
         let year: i64 = year + (month - 1).div_euclid(12);
         let month: i64 = (month - 1).rem_euclid(12) + 1;
-        let days: i64 = days_from_civil(year, month, 1) + day - 1;
-        let serial: i64 = if date1904 {
-            days - days_from_civil(1904, 1, 1)
+        // The day counts on from the month's first day along Excel's own
+        // calendar, so in the 1900 system `DATE(1900,2,29)` and
+        // `DATE(1900,1,60)` are serial 60, the fictitious 29 February.
+        let first: i64 = days_from_civil(year, month, 1);
+        let first_serial: i64 = if date1904 {
+            first - days_from_civil(1904, 1, 1)
+        } else if first >= days_from_civil(1900, 3, 1) {
+            first - days_from_civil(1899, 12, 30)
         } else {
-            let march_1900: i64 = days_from_civil(1900, 3, 1);
-            if days >= march_1900 {
-                days - days_from_civil(1899, 12, 30)
-            } else {
-                days - days_from_civil(1899, 12, 31)
-            }
+            first - days_from_civil(1899, 12, 31)
         };
+        let serial: i64 = first_serial + day - 1;
         (0..=2_958_465).contains(&serial).then_some(serial)
     }
 
