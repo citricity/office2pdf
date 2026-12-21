@@ -52,6 +52,8 @@ const CURRENT_EXCEL_CALC_ID: u64 = 191_028;
 
 pub(super) const MAX_COLUMN: u32 = 16_384;
 pub(super) const MAX_ROW: u32 = 1_048_576;
+/// The longest text a cell holds; a longer result is `#VALUE!`.
+pub(super) const MAX_TEXT: usize = 32_767;
 
 /// Formula cells nested deeper than this are left for a later pass, by
 /// when the cells they read have been computed. Keeps the stack shallow on
@@ -1275,6 +1277,9 @@ fn binary(op: BinaryOp, left: &Value, right: &Value) -> Value {
     }
     match op {
         BinaryOp::Concat => match (to_text(left), to_text(right)) {
+            (Ok(a), Ok(b)) if a.chars().count() + b.chars().count() > MAX_TEXT => {
+                Value::Error(XlError::Value)
+            }
             (Ok(a), Ok(b)) => Value::Text(a + &b),
             (Err(error), _) | (_, Err(error)) => Value::Error(error),
         },

@@ -19,8 +19,7 @@ macro_rules! try_xl {
     };
 }
 
-/// The longest text a cell holds; a longer result is `#VALUE!`.
-const MAX_TEXT: usize = 32_767;
+use super::MAX_TEXT;
 
 /// `SUBTOTAL(function, ref, ...)`. It skips cells that hold a `SUBTOTAL` (or
 /// `AGGREGATE`) formula themselves, rows an AutoFilter hides, and, for the

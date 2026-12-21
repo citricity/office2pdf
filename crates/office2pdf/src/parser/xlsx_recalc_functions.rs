@@ -373,21 +373,27 @@ pub(super) fn call(
         }
         "CONCATENATE" | "CONCAT" => {
             need(1, 255)?;
-            let mut text = String::new();
+            // Each part is measured before it is added, so a result past
+            // the cell limit is never built.
+            let mut parts: Vec<String> = Vec::new();
             for argument in &args {
                 match argument {
-                    Arg::Scalar(value) => text.push_str(&try_xl!(to_text(value))),
+                    Arg::Scalar(value) => parts.push(try_xl!(to_text(value))),
                     Arg::Range(grid) if name == "CONCAT" => {
                         for value in &grid.values {
-                            text.push_str(&try_xl!(to_text(value)));
+                            parts.push(try_xl!(to_text(value)));
                         }
                     }
                     Arg::Range(grid) => {
-                        text.push_str(&try_xl!(to_text(&super::intersect(grid, context.cell))));
+                        parts.push(try_xl!(to_text(&super::intersect(grid, context.cell))));
                     }
                 }
             }
-            Value::Text(text)
+            let length: usize = parts.iter().map(|part| part.chars().count()).sum();
+            if length > super::MAX_TEXT {
+                return Ok(Value::Error(XlError::Value));
+            }
+            Value::Text(parts.concat())
         }
         "EFFECT" => {
             need(2, 2)?;

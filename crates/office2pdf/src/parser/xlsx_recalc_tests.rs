@@ -1009,3 +1009,29 @@ fn test_external_references_read_the_external_link_cache() {
     assert_eq!(rows[0][1..3], ["7", "abc"]);
     assert_eq!(rows[1][1..3], ["0", "0"]);
 }
+
+/// A cell holds at most 32,767 characters: `&`, `CONCAT` and `CONCATENATE`
+/// give `#VALUE!` past that, as Windows Excel does.
+#[test]
+fn test_joining_text_past_the_cell_limit_is_a_value_error() {
+    assert_evaluates(&[
+        (r#"LEN(REPT("a",32766)&"b")"#, "32767"),
+        (r#"LEN(REPT("a",32767)&"b")"#, "#VALUE!"),
+        (
+            r#"LEN(_xlfn.CONCAT(REPT("a",20000),REPT("b",12767)))"#,
+            "32767",
+        ),
+        (
+            r#"LEN(_xlfn.CONCAT(REPT("a",20000),REPT("b",20000)))"#,
+            "#VALUE!",
+        ),
+        (
+            r#"LEN(CONCATENATE(REPT("a",20000),REPT("b",20000)))"#,
+            "#VALUE!",
+        ),
+        (
+            r#"LEN(_xlfn.CONCAT(REPT("a",20000),D!F1:F3,REPT("b",12765)))"#,
+            "#VALUE!",
+        ),
+    ]);
+}
