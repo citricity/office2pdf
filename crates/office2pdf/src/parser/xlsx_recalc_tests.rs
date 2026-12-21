@@ -536,6 +536,15 @@ fn test_text_with_a_bracketed_text_placeholder_is_a_value_error() {
 }
 
 #[test]
+fn test_text_reads_decimals_after_a_month_code_in_a_time_format() {
+    // Windows Excel: `TEXT(0.0855,"[m]:mm.0")` is `123:01.2`, the month
+    // then the tenths of the seconds.
+    let data: String = column_a(&[&formula("A1", r#"TEXT(0.0855,"[m]:mm.0")"#, "0", None, 0)]);
+    let column: Vec<String> = printed_column_a(&workbook(&[("Sheet1", &data)], ""));
+    assert_eq!(column, ["123:01.2"]);
+}
+
+#[test]
 fn test_rounding_and_lookup_functions() {
     let rows: String = [
         r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1" t="inlineStr"><is><t>one</t></is></c></row>"#,

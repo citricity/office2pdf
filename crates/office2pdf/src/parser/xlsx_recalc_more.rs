@@ -272,12 +272,14 @@ fn text_function(value: &Value, format: &str, date1904: bool) -> Value {
     if format.is_empty() {
         return Value::Text(String::new());
     }
-    if !is_valid_format(format)
-        || matches!(
-            super::super::format_codes::time_text(number, format, date1904),
-            Some(None)
-        )
-    {
+    // A time format reads by its own rules, decimals after a month code
+    // included (`[m]:mm.0`, issue #2698).
+    match super::super::format_codes::time_text(number, format, date1904) {
+        Some(Some(text)) => return Value::Text(text),
+        Some(None) => return Value::Error(XlError::Value),
+        None => {}
+    }
+    if !is_valid_format(format) {
         return Value::Error(XlError::Value);
     }
     let text: String = super::super::xlsx_cells::format_number_with_code(number, format, date1904);
