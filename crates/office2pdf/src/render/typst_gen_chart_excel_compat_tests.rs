@@ -553,3 +553,33 @@ fn turned_category_labels_do_not_thin_the_value_axis_more_than_flat_ones() {
     let source = framed_source(&chart, 375.75, 156.0);
     assert_eq!(value_ticks(&source, 0, 100, 5), [0, 20, 40, 60, 80]);
 }
+
+/// `<c:tickLblPos val="none"/>` keeps an axis but prints none of its labels:
+/// a bar chart whose value axis states it prints its categories and no
+/// values, and a column chart whose category axis states it prints its
+/// values and no categories.
+#[test]
+fn an_axis_whose_tick_labels_are_positioned_none_prints_no_labels() {
+    let none = r#"<c:tickLblPos val="none"/>"#;
+    let next_to = r#"<c:tickLblPos val="nextTo"/>"#;
+    let mut bar = bar_chart_xml("bar", "clustered", &[&[17.0, 9.0, 12.0]], "");
+    let at: usize = bar.rfind(next_to).expect("the value axis' position");
+    bar.replace_range(at..at + next_to.len(), none);
+    let source = framed_source(&chart_from_xml(&bar), 300.0, 200.0);
+    assert!(
+        !source.contains("[10]") && !source.contains("[0]"),
+        "{source}"
+    );
+    for category in ["[c0]", "[c1]", "[c2]"] {
+        assert!(source.contains(category), "{category}: {source}");
+    }
+
+    let column =
+        bar_chart_xml("col", "clustered", &[&[17.0, 9.0, 12.0]], "").replacen(next_to, none, 1);
+    let source = framed_source(&chart_from_xml(&column), 300.0, 200.0);
+    assert!(source.contains("[10]"), "{source}");
+    assert!(
+        !source.contains("[c0]") && !source.contains("[c2]"),
+        "{source}"
+    );
+}

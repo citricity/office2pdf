@@ -672,6 +672,9 @@ pub(super) fn parse_chart_xml_with_defaults(
                 xy_group,
                 category_axis_on_top: category_axis.position.as_deref() == Some("t"),
                 category_points_on_ticks: value_axis.cross_between.as_deref() == Some("midCat"),
+                value_labels_hidden: value_axis.tick_label_position.as_deref() == Some("none"),
+                category_labels_hidden: category_axis.tick_label_position.as_deref()
+                    == Some("none"),
             }
         },
         secondary_value_axis: secondary_value_axis.map(|axis| ChartSecondaryValueAxis {

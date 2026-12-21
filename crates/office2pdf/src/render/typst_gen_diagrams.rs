@@ -6886,6 +6886,10 @@ fn generate_chart_axis(
     // size and position it has with them drawn. Office reclaims that space.
     let value_axis_drawn: bool = !chart.value_axis_deleted;
     let category_axis_drawn: bool = !chart.category_axis_deleted;
+    // `<c:tickLblPos val="none"/>` keeps the axis but prints no labels.
+    let value_labels_drawn: bool = value_axis_drawn && !chart.axis_details.value_labels_hidden;
+    let category_labels_drawn: bool =
+        category_axis_drawn && !chart.axis_details.category_labels_hidden;
 
     // Gridlines + value tick labels. The gridlines take the line
     // `<c:majorGridlines><c:spPr><a:ln>` declares, if it declares one (#900).
@@ -6914,7 +6918,7 @@ fn generate_chart_axis(
                     stroke
                 );
             }
-            if value_axis_drawn {
+            if value_labels_drawn {
                 let _ = writeln!(
                     out,
                     "#place(top + left, dx: {}pt, dy: {}pt, box(width: 24pt)[#align(center)[#text(size: {}pt{})[{}]]])",
@@ -6943,7 +6947,7 @@ fn generate_chart_axis(
                     stroke
                 );
             }
-            if value_axis_drawn {
+            if value_labels_drawn {
                 let _ = writeln!(
                     out,
                     "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align(right + horizon)[#text(size: {}pt{})[{}]]])",
@@ -7194,7 +7198,7 @@ fn generate_chart_axis(
             }
         }
         // Category label, which goes with the axis it labels.
-        if !category_axis_drawn {
+        if !category_labels_drawn {
             continue;
         }
         if date_labels
@@ -8278,6 +8282,9 @@ fn generate_chart_line_plot(
     // `<c:delete val="1"/>` switches an axis off; see `generate_chart_axis`.
     let value_axis_drawn: bool = !chart.value_axis_deleted;
     let category_axis_drawn: bool = !chart.category_axis_deleted;
+    let value_labels_drawn: bool = value_axis_drawn && !chart.axis_details.value_labels_hidden;
+    let category_labels_drawn: bool =
+        category_axis_drawn && !chart.axis_details.category_labels_hidden;
 
     // Horizontal gridlines + value tick labels, with the line
     // `<c:majorGridlines>` declares when it declares one (#900).
@@ -8295,7 +8302,7 @@ fn generate_chart_line_plot(
                 stroke
             );
         }
-        if value_axis_drawn {
+        if value_labels_drawn {
             let _ = writeln!(
                 out,
                 "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt)[#align(right + horizon)[#text(size: {}pt{})[{}]]])",
@@ -8371,10 +8378,10 @@ fn generate_chart_line_plot(
     // than four times that box wide (issue #1650). The band is the layout and
     // not a floor under it, so a crowded axis narrows the box with it and the
     // label wraps only where the band itself is too narrow.
-    if let (Some(x_scale), true) = (xy_scale, category_axis_drawn) {
+    if let (Some(x_scale), true) = (xy_scale, category_labels_drawn) {
         write_xy_x_tick_labels(out, chart, x_scale, plot_x, plot_w, category_label_y);
     }
-    if category_axis_drawn && xy_scale.is_none() {
+    if category_labels_drawn && xy_scale.is_none() {
         let date_labels: Option<Vec<bool>> = date_axis_labels_shown(chart, plot_w);
         let crowded: Option<CrowdedCategoryLabels> = crowded_plan(plot_w);
         let step: usize = crowded.map_or(1, |plan| plan.step);

@@ -735,6 +735,12 @@ pub struct ChartAxisDetails {
     /// its points on the category tick marks, the first and last on the
     /// plot's edges, rather than in the middle of each category's band.
     pub category_points_on_ticks: bool,
+    /// `<c:valAx><c:tickLblPos val="none"/>`: the value axis is drawn but
+    /// prints no tick labels.
+    pub value_labels_hidden: bool,
+    /// `<c:catAx><c:tickLblPos val="none"/>`: the category axis is drawn but
+    /// prints no labels.
+    pub category_labels_hidden: bool,
 }
 
 /// [`Chart::axis_title_styles`].
