@@ -268,7 +268,11 @@ pub(super) fn call(
             let month: f64 = try_xl!(number(1).ok_or(Stop::Unsupported)?);
             let day: f64 = try_xl!(number(2).ok_or(Stop::Unsupported)?);
             let mut year: i64 = year.trunc() as i64;
-            if (0..1900).contains(&year) {
+            // Excel's years run 0..=9999; 0..1900 count from 1900.
+            if !(0..=9999).contains(&year) {
+                return Ok(Value::Error(XlError::Num));
+            }
+            if year < 1900 {
                 year += 1900;
             }
             match dates::serial(
@@ -302,9 +306,9 @@ pub(super) fn call(
             else {
                 return Ok(Value::Error(XlError::Num));
             };
-            let month: i64 = month + months.trunc() as i64;
+            let month: i64 = month.saturating_add(months.trunc() as i64);
             let serial: Option<i64> = if name == "EOMONTH" {
-                dates::serial(year, month + 1, 0, engine.date1904)
+                dates::serial(year, month.saturating_add(1), 0, engine.date1904)
             } else {
                 let last: i64 = dates::days_in_month(year, month);
                 dates::serial(year, month, day.min(last), engine.date1904)
@@ -1097,15 +1101,27 @@ fn conditional(name: &str, pairs: &[(&Grid, Criterion)], sum_range: &Grid) -> Va
 /// 29 February 1900 and serial 1 is 1 January 1900; in the 1904 system
 /// serial 0 is 1 January 1904.
 pub(super) mod dates {
-    /// Days since 1970-01-01 of a proleptic Gregorian date.
-    fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-        let year: i64 = if month <= 2 { year - 1 } else { year };
-        let era: i64 = year.div_euclid(400);
-        let year_of_era: i64 = year - era * 400;
-        let month_index: i64 = (month + 9) % 12;
-        let day_of_year: i64 = (153 * month_index + 2) / 5 + day - 1;
-        let day_of_era: i64 = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    /// Days since 1970-01-01 of a proleptic Gregorian date. Years and days
+    /// come from the file, so the arithmetic is wide enough for any `i64`
+    /// year a caller passes; [`in_range`] narrows the result.
+    fn days_from_civil(year: i128, month: i128, day: i128) -> i128 {
+        let year: i128 = if month <= 2 { year - 1 } else { year };
+        let era: i128 = year.div_euclid(400);
+        let year_of_era: i128 = year - era * 400;
+        let month_index: i128 = (month + 9) % 12;
+        let day_of_year: i128 = (153 * month_index + 2) / 5 + day - 1;
+        let day_of_era: i128 =
+            year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
         era * 146_097 + day_of_era - 719_468
+    }
+
+    /// Excel's serials run from 0 to 2,958,465 (31 December 9999).
+    const MAX_SERIAL: i64 = 2_958_465;
+
+    fn in_range(serial: i128) -> Option<i64> {
+        (0..=i128::from(MAX_SERIAL))
+            .contains(&serial)
+            .then_some(serial as i64)
     }
 
     fn civil_from_days(days: i64) -> (i64, i64, i64) {
@@ -1135,49 +1151,53 @@ pub(super) mod dates {
     }
 
     pub(in super::super) fn days_in_month(year: i64, month: i64) -> i64 {
-        let year: i64 = year + (month - 1).div_euclid(12);
-        let month: i64 = (month - 1).rem_euclid(12) + 1;
-        let next: i64 = if month == 12 {
+        let (year, month) = (i128::from(year), i128::from(month));
+        let year: i128 = year + (month - 1).div_euclid(12);
+        let month: i128 = (month - 1).rem_euclid(12) + 1;
+        let next: i128 = if month == 12 {
             days_from_civil(year + 1, 1, 1)
         } else {
             days_from_civil(year, month + 1, 1)
         };
-        next - days_from_civil(year, month, 1)
+        // 28 to 31: always fits.
+        (next - days_from_civil(year, month, 1)) as i64
     }
 
     /// The serial of a date whose month and day may overflow, as `DATE`
     /// normalises them. `None` outside Excel's range.
     pub(in super::super) fn serial(year: i64, month: i64, day: i64, date1904: bool) -> Option<i64> {
-        let year: i64 = year + (month - 1).div_euclid(12);
-        let month: i64 = (month - 1).rem_euclid(12) + 1;
+        let (year, month, day) = (i128::from(year), i128::from(month), i128::from(day));
+        let year: i128 = year + (month - 1).div_euclid(12);
+        let month: i128 = (month - 1).rem_euclid(12) + 1;
         // The day counts on from the month's first day along Excel's own
         // calendar, so in the 1900 system `DATE(1900,2,29)` and
         // `DATE(1900,1,60)` are serial 60, the fictitious 29 February.
-        let first: i64 = days_from_civil(year, month, 1);
-        let first_serial: i64 = if date1904 {
+        let first: i128 = days_from_civil(year, month, 1);
+        let first_serial: i128 = if date1904 {
             first - days_from_civil(1904, 1, 1)
         } else if first >= days_from_civil(1900, 3, 1) {
             first - days_from_civil(1899, 12, 30)
         } else {
             first - days_from_civil(1899, 12, 31)
         };
-        let serial: i64 = first_serial + day - 1;
-        (0..=2_958_465).contains(&serial).then_some(serial)
+        in_range(first_serial + day - 1)
     }
 
     /// The date of a serial.
     pub(in super::super) fn civil(serial: i64, date1904: bool) -> Option<(i64, i64, i64)> {
-        if !(0..=2_958_465).contains(&serial) {
+        if !(0..=MAX_SERIAL).contains(&serial) {
             return None;
         }
+        // Days since 1970 of a serial in range: always fits.
+        let days = |epoch: i128| (epoch + i128::from(serial)) as i64;
         if date1904 {
-            return Some(civil_from_days(days_from_civil(1904, 1, 1) + serial));
+            return Some(civil_from_days(days(days_from_civil(1904, 1, 1))));
         }
         match serial {
             0 => Some((1900, 1, 0)),
             60 => Some((1900, 2, 29)),
-            1..=59 => Some(civil_from_days(days_from_civil(1899, 12, 31) + serial)),
-            _ => Some(civil_from_days(days_from_civil(1899, 12, 30) + serial)),
+            1..=59 => Some(civil_from_days(days(days_from_civil(1899, 12, 31)))),
+            _ => Some(civil_from_days(days(days_from_civil(1899, 12, 30)))),
         }
     }
 }

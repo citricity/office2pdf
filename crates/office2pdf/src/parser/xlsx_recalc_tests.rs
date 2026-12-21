@@ -1085,3 +1085,23 @@ fn test_a_very_long_operator_chain_keeps_its_cached_value() {
     assert_eq!(column[1], "200");
     assert_eq!(column[2], "9");
 }
+
+/// `DATE`, `EDATE` and `EOMONTH` take any number from the file. A year
+/// past 9999 (or below 0), or a month or day so large the date leaves
+/// Excel's calendar, is `#NUM!` in Windows Excel, never an overflow.
+#[test]
+fn test_dates_from_huge_numbers_are_num_errors() {
+    assert_evaluates(&[
+        ("DATE(2000,1,1)", "36526"),
+        ("DATE(10000,1,1)", "#NUM!"),
+        ("DATE(10000,-11,1)", "#NUM!"),
+        ("DATE(-1,1,1)", "#NUM!"),
+        ("DATE(2000,1,1E+300)", "#NUM!"),
+        ("DATE(2000,-1E+300,1)", "#NUM!"),
+        ("DATE(2000,1E+300,-1E+300)", "#NUM!"),
+        ("EDATE(1,1E+300)", "#NUM!"),
+        ("EDATE(1,-1E+300)", "#NUM!"),
+        ("EOMONTH(1,-1E+300)", "#NUM!"),
+        ("EOMONTH(1,1E+300)", "#NUM!"),
+    ]);
+}
