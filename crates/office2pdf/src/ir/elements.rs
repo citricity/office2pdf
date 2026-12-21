@@ -574,6 +574,85 @@ pub struct Chart {
     /// the loader of the drawing knows (empty until it fills it in). `None`
     /// for every other chart.
     pub pivot_placeholder_title: Option<String>,
+    /// `<c:ofPieChart>`: a pie whose smaller points are pulled out into a
+    /// second pie or a stacked bar beside it. `None` for every other chart;
+    /// a chart carrying one has [`ChartType::Pie`] as its type.
+    pub of_pie: Option<ChartOfPie>,
+}
+
+/// The second plot of a pie-of-pie or bar-of-pie chart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChartOfPieKind {
+    /// `<c:ofPieType val="pie"/>`, the schema default.
+    Pie,
+    /// `<c:ofPieType val="bar"/>`.
+    Bar,
+}
+
+/// How `<c:splitType>` picks the points that leave the first pie.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChartOfPieSplit {
+    /// `auto`, and a chart stating no split: Excel moves the last third of
+    /// the points, rounded up (4 points move 2, 6 move 2, 9 move 3, 12 move 4
+    /// on Windows Excel exports).
+    Auto,
+    /// `pos`: the last `n` points.
+    Position(usize),
+    /// `val`: every point whose value is below this one.
+    Value(f64),
+    /// `percent`: every point below this share of the total, in percent.
+    Percent(f64),
+    /// `cust`: the points `<c:custSplit>` lists by index.
+    Custom(Vec<usize>),
+}
+
+/// `<c:ofPieChart>`'s own settings (ECMA-376 §21.2.2.126).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartOfPie {
+    pub kind: ChartOfPieKind,
+    pub split: ChartOfPieSplit,
+    /// `<c:gapWidth>`, in percent. Windows Excel spaces the second plot from
+    /// the first by this share of the first pie's radius (half of it for a
+    /// bar), and reads a chart stating none as 100, not the schema's 150.
+    pub gap_width_percent: f64,
+    /// `<c:secondPieSize>`, in percent of the first pie: the second pie's
+    /// diameter, or the bar's height. 75 when absent.
+    pub second_size_percent: f64,
+    /// `<c:serLines>`: the two lines joining the "Other" slice to the second
+    /// plot.
+    pub series_lines: bool,
+}
+
+impl ChartOfPie {
+    /// Which points the second plot draws, one flag per value. A chart whose
+    /// split would leave the first pie with no "Other" share keeps every
+    /// point there.
+    pub fn second_plot_points(&self, values: &[f64]) -> Vec<bool> {
+        let count: usize = values.len();
+        let present = |value: f64| value.is_finite() && value > 0.0;
+        let last = |n: usize| -> Vec<bool> {
+            let n: usize = n.min(count);
+            (0..count).map(|index| index >= count - n).collect()
+        };
+        match &self.split {
+            ChartOfPieSplit::Auto => last(count.div_ceil(3)),
+            ChartOfPieSplit::Position(n) => last(*n),
+            ChartOfPieSplit::Value(limit) => values
+                .iter()
+                .map(|value| present(*value) && *value < *limit)
+                .collect(),
+            ChartOfPieSplit::Percent(limit) => {
+                let total: f64 = values.iter().copied().filter(|value| present(*value)).sum();
+                values
+                    .iter()
+                    .map(|value| present(*value) && total > 0.0 && value / total * 100.0 < *limit)
+                    .collect()
+            }
+            ChartOfPieSplit::Custom(points) => {
+                (0..count).map(|index| points.contains(&index)).collect()
+            }
+        }
+    }
 }
 
 /// How an axis title's text is set, from its `c:tx/c:rich/a:bodyPr`

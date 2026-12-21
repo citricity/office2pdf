@@ -1160,14 +1160,19 @@ fn test_a_non_chart_element_is_still_not_a_chart() {
 }
 
 #[test]
-fn test_of_pie_names_the_shape_its_ofpietype_asks_for() {
-    // One element, two shapes. Without reading `<c:ofPieType>` a bar-of-pie
-    // chart would be labelled as its sibling.
+fn test_of_pie_draws_as_a_pie_with_the_second_plot_its_ofpietype_asks_for() {
+    // One element, two shapes, both a pie with a second plot beside it.
     for (of_pie_type, expected) in [
-        (r#"<c:ofPieType val="bar"/>"#, "Bar of Pie Chart"),
-        (r#"<c:ofPieType val="pie"/>"#, "Pie of Pie Chart"),
+        (
+            r#"<c:ofPieType val="bar"/>"#,
+            crate::ir::ChartOfPieKind::Bar,
+        ),
+        (
+            r#"<c:ofPieType val="pie"/>"#,
+            crate::ir::ChartOfPieKind::Pie,
+        ),
         // ECMA-376 defaults ST_OfPieType to `pie`.
-        ("", "Pie of Pie Chart"),
+        ("", crate::ir::ChartOfPieKind::Pie),
     ] {
         let xml = chart_of_type("ofPieChart", of_pie_type);
 
@@ -1175,10 +1180,96 @@ fn test_of_pie_names_the_shape_its_ofpietype_asks_for() {
 
         assert_eq!(
             chart.chart_type,
-            ChartType::Other(expected.to_string()),
+            ChartType::Pie,
             "ofPieType {of_pie_type:?}"
         );
+        let of_pie = chart.of_pie.expect("an ofPieChart keeps its settings");
+        assert_eq!(of_pie.kind, expected, "ofPieType {of_pie_type:?}");
     }
+}
+
+#[test]
+fn test_of_pie_reads_its_split_gap_size_and_series_lines() {
+    // Office writes these after the series, as it does `<c:gapWidth>`.
+    let xml = chart_of_type("ofPieChart", r#"<c:ofPieType val="pie"/>"#).replace(
+        "</c:ser>",
+        r#"</c:ser><c:gapWidth val="50"/><c:splitType val="val"/><c:splitPos val="4"/>
+           <c:secondPieSize val="60"/><c:serLines/>"#,
+    );
+
+    let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
+
+    assert_eq!(
+        chart.of_pie,
+        Some(crate::ir::ChartOfPie {
+            kind: crate::ir::ChartOfPieKind::Pie,
+            split: crate::ir::ChartOfPieSplit::Value(4.0),
+            gap_width_percent: 50.0,
+            second_size_percent: 60.0,
+            series_lines: true,
+        })
+    );
+}
+
+#[test]
+fn test_of_pie_without_settings_takes_windows_excels_defaults() {
+    // Windows Excel reads an absent gap as 100 (not the schema's 150), an
+    // absent size as 75 and an absent split as its automatic one.
+    let chart = parse_chart_xml(&chart_of_type("ofPieChart", ""), &SchemeColors::empty()).unwrap();
+
+    let of_pie = chart.of_pie.unwrap();
+    assert_eq!(of_pie.split, crate::ir::ChartOfPieSplit::Auto);
+    assert_eq!(of_pie.gap_width_percent, 100.0);
+    assert_eq!(of_pie.second_size_percent, 75.0);
+    assert!(!of_pie.series_lines);
+}
+
+#[test]
+fn test_of_pie_split_picks_the_points_windows_excel_moves() {
+    let of_pie = |split: crate::ir::ChartOfPieSplit| crate::ir::ChartOfPie {
+        kind: crate::ir::ChartOfPieKind::Pie,
+        split,
+        gap_width_percent: 100.0,
+        second_size_percent: 75.0,
+        series_lines: false,
+    };
+    let moved = |of_pie: &crate::ir::ChartOfPie, values: &[f64]| -> Vec<usize> {
+        of_pie
+            .second_plot_points(values)
+            .iter()
+            .enumerate()
+            .filter(|(_, moved)| **moved)
+            .map(|(index, _)| index)
+            .collect()
+    };
+    let auto = of_pie(crate::ir::ChartOfPieSplit::Auto);
+    // The last third, rounded up: 4 move 2, 6 move 2, 9 move 3, 12 move 4.
+    assert_eq!(moved(&auto, &[5.0, 9.0, 3.0, 7.0]), vec![2, 3]);
+    assert_eq!(moved(&auto, &[5.0, 9.0, 3.0, 7.0, 2.0, 4.0]), vec![4, 5]);
+    assert_eq!(moved(&auto, &[1.0; 9]), vec![6, 7, 8]);
+    assert_eq!(moved(&auto, &[1.0; 12]), vec![8, 9, 10, 11]);
+    let values = [5.0, 9.0, 3.0, 7.0, 2.0, 4.0];
+    assert_eq!(
+        moved(&of_pie(crate::ir::ChartOfPieSplit::Position(3)), &values),
+        vec![3, 4, 5]
+    );
+    // Below the value, strictly.
+    assert_eq!(
+        moved(&of_pie(crate::ir::ChartOfPieSplit::Value(4.0)), &values),
+        vec![2, 4]
+    );
+    // Below 10% of the total of 30.
+    assert_eq!(
+        moved(&of_pie(crate::ir::ChartOfPieSplit::Percent(10.0)), &values),
+        vec![4]
+    );
+    assert_eq!(
+        moved(
+            &of_pie(crate::ir::ChartOfPieSplit::Custom(vec![0, 3])),
+            &values
+        ),
+        vec![0, 3]
+    );
 }
 
 #[test]

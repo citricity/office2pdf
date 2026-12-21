@@ -52,12 +52,43 @@ const UNPLOTTED_CHART_LABELS: &[(&[u8], &str)] = &[
     (b"area3DChart", "Area Chart"),
 ];
 
-/// `<c:ofPieChart>` covers two shapes, told apart by `<c:ofPieType>`. ECMA-376
-/// defaults `ST_OfPieType` to `pie`.
-fn of_pie_label(of_pie_type: Option<&str>) -> &'static str {
-    match of_pie_type {
-        Some("bar") => "Bar of Pie Chart",
-        _ => "Pie of Pie Chart",
+/// The settings of a `<c:ofPieChart>` body.
+///
+/// Gap and size follow Windows Excel, which reads a chart stating no
+/// `<c:gapWidth>` as 100 (the schema says 150) and no `<c:secondPieSize>` as
+/// 75. A split position Excel could not use falls back to its automatic split.
+fn of_pie_settings(plot: &PlotAreaProps) -> crate::ir::ChartOfPie {
+    use crate::ir::{ChartOfPieKind, ChartOfPieSplit};
+    let percent = |value: &Option<String>, low: f64, high: f64, default: f64| -> f64 {
+        value
+            .as_deref()
+            .and_then(|value| value.trim().trim_end_matches('%').parse::<f64>().ok())
+            .filter(|value| value.is_finite())
+            .map_or(default, |value| value.clamp(low, high))
+    };
+    let split_pos: Option<f64> = plot
+        .split_pos
+        .as_deref()
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .filter(|value| value.is_finite());
+    let split: ChartOfPieSplit = match (plot.split_type.as_deref(), split_pos) {
+        (Some("pos"), Some(position)) if position >= 1.0 => {
+            ChartOfPieSplit::Position(position as usize)
+        }
+        (Some("val"), Some(limit)) => ChartOfPieSplit::Value(limit),
+        (Some("percent"), Some(limit)) => ChartOfPieSplit::Percent(limit),
+        (Some("cust"), _) => ChartOfPieSplit::Custom(plot.second_pie_points.clone()),
+        _ => ChartOfPieSplit::Auto,
+    };
+    crate::ir::ChartOfPie {
+        kind: match plot.of_pie_type.as_deref() {
+            Some("bar") => ChartOfPieKind::Bar,
+            _ => ChartOfPieKind::Pie,
+        },
+        split,
+        gap_width_percent: percent(&plot.gap_width, 0.0, 500.0, 100.0),
+        second_size_percent: percent(&plot.second_pie_size, 5.0, 200.0, 75.0),
+        series_lines: plot.series_lines,
     }
 }
 
@@ -149,6 +180,7 @@ pub(super) fn parse_chart_xml_with_defaults(
     let mut style = Some(2);
     let mut chart_type = None;
     let mut hole_size_percent: Option<u32> = None;
+    let mut of_pie: Option<crate::ir::ChartOfPie> = None;
     let mut first_slice_angle_deg: Option<u32> = None;
     let mut title = None;
     let mut categories: Vec<String> = Vec::new();
@@ -292,10 +324,11 @@ pub(super) fn parse_chart_xml_with_defaults(
                         .push((family_first_series..series.len(), plot.axis_ids.clone()));
                     category_cache_format = category_cache_format.or(plot.category_format.take());
                     let family: ChartType = match ct {
-                        // `<c:ofPieChart>` names its shape in a child element,
-                        // so the label waits until the body has been read.
+                        // `<c:ofPieChart>` draws as a pie with a second plot
+                        // beside it, which its body describes.
                         ChartType::Other(_) if tag == b"ofPieChart" => {
-                            ChartType::Other(of_pie_label(plot.of_pie_type.as_deref()).to_string())
+                            of_pie = Some(of_pie_settings(&plot));
+                            ChartType::Pie
                         }
                         other => {
                             bar_direction_chart_type(plot.bar_direction.as_deref()).unwrap_or(other)
@@ -369,7 +402,13 @@ pub(super) fn parse_chart_xml_with_defaults(
                     // A combo plot area holds one element per chart family and
                     // only the bar family carries these two, so the family that
                     // declared them keeps them however many follow it.
-                    let (gap_width, overlap) = plot.bar_band_layout();
+                    // `<c:ofPieChart>` writes its own `<c:gapWidth>`, which
+                    // spaces its two plots rather than any bars.
+                    let (gap_width, overlap) = if tag == b"ofPieChart" {
+                        (None, None)
+                    } else {
+                        plot.bar_band_layout()
+                    };
                     gap_width_percent = gap_width_percent.or(gap_width);
                     overlap_percent = overlap_percent.or(overlap);
                 }
@@ -569,6 +608,7 @@ pub(super) fn parse_chart_xml_with_defaults(
         category_axis_label_rotation_deg: category_axis.label_rotation_deg,
         vary_colors,
         pivot_placeholder_title,
+        of_pie,
         category_axis_title: category_axis.title,
         value_axis_title: value_axis.title,
         category_axis_major_tick_mark: category_axis.major_tick_mark,
@@ -1859,6 +1899,14 @@ struct PlotAreaProps {
     radar_style: Option<String>,
     /// `<c:ofPieType>`, exclusive to `<c:ofPieChart>`.
     of_pie_type: Option<String>,
+    /// `<c:splitType>`, `<c:splitPos>`, `<c:secondPieSize>`, the
+    /// `<c:custSplit>` points and `<c:serLines>`, all exclusive to
+    /// `<c:ofPieChart>`.
+    split_type: Option<String>,
+    split_pos: Option<String>,
+    second_pie_size: Option<String>,
+    second_pie_points: Vec<usize>,
+    series_lines: bool,
     /// `<c:gapWidth>`, exclusive to the bar family. Office writes it after the
     /// last `</c:ser>`, so it lands here rather than on a series.
     gap_width: Option<String>,
@@ -1889,6 +1937,13 @@ impl PlotAreaProps {
             b"grouping" => self.grouping = xml_util::get_attr_str(e, b"val"),
             b"radarStyle" => self.radar_style = xml_util::get_attr_str(e, b"val"),
             b"ofPieType" => self.of_pie_type = xml_util::get_attr_str(e, b"val"),
+            b"splitType" => self.split_type = xml_util::get_attr_str(e, b"val"),
+            b"splitPos" => self.split_pos = xml_util::get_attr_str(e, b"val"),
+            b"secondPieSize" => self.second_pie_size = xml_util::get_attr_str(e, b"val"),
+            b"secondPiePt" => self
+                .second_pie_points
+                .extend(xml_util::get_attr_str(e, b"val").and_then(|v| v.parse::<usize>().ok())),
+            b"serLines" => self.series_lines = true,
             b"gapWidth" => self.gap_width = xml_util::get_attr_str(e, b"val"),
             b"overlap" => self.overlap = xml_util::get_attr_str(e, b"val"),
             b"holeSize" => self.hole_size = xml_util::get_attr_str(e, b"val"),

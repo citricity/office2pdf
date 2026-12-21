@@ -463,6 +463,7 @@ fn test_drawings_shift_with_the_inset_grid() {
             category_axis_label_rotation_deg: None,
             vary_colors: false,
             pivot_placeholder_title: None,
+            of_pie: None,
         },
     });
 

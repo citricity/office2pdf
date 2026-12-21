@@ -9269,10 +9269,28 @@ fn generate_chart_pie_plot(out: &mut String, chart: &Chart, frame: Option<(f64, 
         },
     );
 
+    // The box the legend is laid out against: the pie, or a pie-of-pie's
+    // two plots together.
+    let mut legend_content: (f64, f64, f64, f64) =
+        (centre_x - radius, centre_y - radius, diameter, diameter);
+    if let Some(of_pie) = chart.of_pie.as_ref() {
+        let plot: (f64, f64, f64, f64) = (
+            legend.left + inset,
+            legend.top + inset,
+            (total_w - legend.left - legend.right - 2.0 * inset).max(MIN_PLOT_PT),
+            (total_h - legend.top - legend.bottom - 2.0 * inset).max(MIN_PLOT_PT),
+        );
+        legend_content = write_of_pie_plot(out, chart, series, of_pie, plot);
+    }
     // Office sweeps clockwise from the boundary `<c:firstSliceAng>` names,
     // which is twelve o'clock for the chart that declares nothing.
     let mut start: f64 = -std::f64::consts::FRAC_PI_2 + first_slice_offset_radians(chart);
-    for index in 0..series.values.len() {
+    let wedge_count: usize = if chart.of_pie.is_some() {
+        0
+    } else {
+        series.values.len()
+    };
+    for index in 0..wedge_count {
         let Some(value) = series.value_at_point(index) else {
             continue;
         };
@@ -9286,36 +9304,27 @@ fn generate_chart_pie_plot(out: &mut String, chart: &Chart, frame: Option<(f64, 
             &CHART_CATEGORY_COLORS,
             &chart.theme_accent_colors,
         );
+        let bisector: f64 = start + sweep / 2.0;
         match doughnut_inner_radius(chart, radius) {
             Some(inner) => {
                 write_doughnut_segment(out, centre_x, centre_y, radius, inner, start, sweep, &color)
             }
             None => write_pie_wedge(out, centre_x, centre_y, radius, start, sweep, &color),
         }
-        if let Some(label) = data_label_text(chart, series, index, total) {
-            let label_pt: f64 = data_label_text_pt(chart, &series.data_labels);
-            // A wedge label sits on the bisector, two thirds of the way out —
-            // clear of the centre where narrow wedges converge, and inside the
-            // circumference where the fill still backs it.
-            let bisector: f64 = start + sweep / 2.0;
-            let label_radius: f64 = radius * 2.0 / 3.0;
-            // The box is centred on that point, so it is placed from its own
-            // top-left corner.
-            let label_w: f64 = radius;
-            let _ = writeln!(
-                out,
-                "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt)[#align(center)[#text(size: {}pt, weight: \"bold\", fill: {})[{}]]])",
-                format_f64(centre_x + label_radius * bisector.cos() - label_w / 2.0),
-                format_f64(
-                    centre_y + label_radius * bisector.sin()
-                        - data_label_line_h(chart, &series.data_labels) / 2.0
-                ),
-                format_f64(label_w),
-                format_f64(label_pt),
-                chart_data_label_fill(chart),
-                escape_typst(&label)
-            );
-        }
+        // A wedge label sits on the bisector, two thirds of the way out —
+        // clear of the centre where narrow wedges converge, and inside the
+        // circumference where the fill still backs it.
+        write_pie_point_label(
+            out,
+            chart,
+            series,
+            (index, total),
+            (
+                centre_x + radius * 2.0 / 3.0 * bisector.cos(),
+                centre_y + radius * 2.0 / 3.0 * bisector.sin(),
+            ),
+            radius,
+        );
         start += sweep;
     }
 
@@ -9342,7 +9351,7 @@ fn generate_chart_pie_plot(out: &mut String, chart: &Chart, frame: Option<(f64, 
             chart.legend_position,
             index,
             entries,
-            (centre_x - radius, centre_y - radius, diameter, diameter),
+            legend_content,
             LegendEntryLayout {
                 row_h: PIE_LEGEND_ROW_H,
                 widths: &entry_widths,
@@ -9372,6 +9381,245 @@ fn generate_chart_pie_plot(out: &mut String, chart: &Chart, frame: Option<(f64, 
         title_h,
     );
     write_chart_area_end(out, wraps_title);
+}
+
+/// A pie point's data label, centred on `at` in a box `width` wide, or nothing
+/// when the series prints no label for the point. `point` is the point's
+/// index and the total its percentage is of.
+fn write_pie_point_label(
+    out: &mut String,
+    chart: &Chart,
+    series: &crate::ir::ChartSeries,
+    (index, total): (usize, f64),
+    (x, y): (f64, f64),
+    width: f64,
+) {
+    let Some(label) = data_label_text(chart, series, index, total) else {
+        return;
+    };
+    let label_pt: f64 = data_label_text_pt(chart, &series.data_labels);
+    // The box is centred on that point, so it is placed from its own top-left
+    // corner.
+    let _ = writeln!(
+        out,
+        "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt)[#align(center)[#text(size: {}pt, weight: \"bold\", fill: {})[{}]]])",
+        format_f64(x - width / 2.0),
+        format_f64(y - data_label_line_h(chart, &series.data_labels) / 2.0),
+        format_f64(width),
+        format_f64(label_pt),
+        chart_data_label_fill(chart),
+        escape_typst(&label)
+    );
+}
+
+/// Draw a pie-of-pie or bar-of-pie chart inside `plot` and return the box its
+/// two plots fill, for the legend to be laid out against.
+///
+/// Measured on Windows Excel exports of synthetic charts, reading the wedges
+/// back with `mutool draw -F trace`:
+/// - the first pie draws the points that stay, in order, clockwise from the
+///   lower edge of an "Other" slice centred on three o'clock; "Other" is
+///   their sum, coloured as the point after the last one;
+/// - the second pie starts at the same angle and draws its points in order,
+///   clockwise, as shares of "Other"; a bar stacks them top to bottom;
+/// - the second pie's diameter, or the bar's height, is `secondPieSize` of the
+///   first pie's, and a bar is half as wide as it is tall;
+/// - the gap between the two is `gapWidth` percent of the first pie's radius,
+///   or of half of it before a bar;
+/// - the pair is as large as fits the plot area and centred in it.
+fn write_of_pie_plot(
+    out: &mut String,
+    chart: &Chart,
+    series: &crate::ir::ChartSeries,
+    of_pie: &crate::ir::ChartOfPie,
+    (plot_x, plot_y, plot_w, plot_h): (f64, f64, f64, f64),
+) -> (f64, f64, f64, f64) {
+    use crate::ir::ChartOfPieKind;
+    let values: Vec<f64> = (0..series.values.len())
+        .map(|index| {
+            series
+                .value_at_point(index)
+                .filter(|value| *value > 0.0)
+                .unwrap_or(0.0)
+        })
+        .collect();
+    let in_second: Vec<bool> = of_pie.second_plot_points(&series.values);
+    let in_second = |index: usize| in_second.get(index).copied().unwrap_or(false);
+    let total: f64 = values.iter().sum();
+    let other: f64 = (0..values.len())
+        .filter(|index| in_second(*index))
+        .map(|index| values[index])
+        .sum();
+
+    // Every extent below in units of the first pie's radius.
+    let size: f64 = of_pie.second_size_percent / 100.0;
+    let gap: f64 = of_pie.gap_width_percent / 100.0;
+    let (gap_r, second_w_r, second_h_r): (f64, f64, f64) = match of_pie.kind {
+        ChartOfPieKind::Pie => (gap, 2.0 * size, 2.0 * size),
+        ChartOfPieKind::Bar => (gap / 2.0, size, 2.0 * size),
+    };
+    let width_r: f64 = 2.0 + gap_r + second_w_r;
+    let height_r: f64 = second_h_r.max(2.0);
+    let radius: f64 = (plot_w / width_r)
+        .min(plot_h / height_r)
+        .max(MIN_PLOT_PT / 2.0);
+    let left: f64 = plot_x + (plot_w - width_r * radius) / 2.0;
+    let top: f64 = plot_y + (plot_h - height_r * radius) / 2.0;
+    let centre_x: f64 = left + radius;
+    let centre_y: f64 = plot_y + plot_h / 2.0;
+    if total <= 0.0 {
+        return (left, top, width_r * radius, height_r * radius);
+    }
+
+    let half_other: f64 = other / total * std::f64::consts::PI;
+    let mut start: f64 = half_other;
+    for (index, value) in values.iter().copied().enumerate() {
+        if in_second(index) || value <= 0.0 {
+            continue;
+        }
+        let sweep: f64 = value / total * std::f64::consts::TAU;
+        let color: String = category_color(
+            series,
+            index,
+            &CHART_CATEGORY_COLORS,
+            &chart.theme_accent_colors,
+        );
+        write_pie_wedge(out, centre_x, centre_y, radius, start, sweep, &color);
+        let bisector: f64 = start + sweep / 2.0;
+        write_pie_point_label(
+            out,
+            chart,
+            series,
+            (index, total),
+            (
+                centre_x + radius * 2.0 / 3.0 * bisector.cos(),
+                centre_y + radius * 2.0 / 3.0 * bisector.sin(),
+            ),
+            radius,
+        );
+        start += sweep;
+    }
+    if other <= 0.0 {
+        return (left, top, width_r * radius, height_r * radius);
+    }
+    let other_color: String = category_color(
+        series,
+        values.len(),
+        &CHART_CATEGORY_COLORS,
+        &chart.theme_accent_colors,
+    );
+    write_pie_wedge(
+        out,
+        centre_x,
+        centre_y,
+        radius,
+        -half_other,
+        2.0 * half_other,
+        &other_color,
+    );
+
+    let second_left: f64 = centre_x + radius + gap_r * radius;
+    let second_points = (0..values.len()).filter(|index| in_second(*index) && values[*index] > 0.0);
+    // The two ends of each series line on the second plot.
+    let line_ends: ((f64, f64), (f64, f64)) = match of_pie.kind {
+        ChartOfPieKind::Pie => {
+            let second_r: f64 = size * radius;
+            let second_x: f64 = second_left + second_r;
+            let mut start: f64 = half_other;
+            for index in second_points {
+                let sweep: f64 = values[index] / other * std::f64::consts::TAU;
+                let color: String = category_color(
+                    series,
+                    index,
+                    &CHART_CATEGORY_COLORS,
+                    &chart.theme_accent_colors,
+                );
+                write_pie_wedge(out, second_x, centre_y, second_r, start, sweep, &color);
+                let bisector: f64 = start + sweep / 2.0;
+                write_pie_point_label(
+                    out,
+                    chart,
+                    series,
+                    (index, total),
+                    (
+                        second_x + second_r * 2.0 / 3.0 * bisector.cos(),
+                        centre_y + second_r * 2.0 / 3.0 * bisector.sin(),
+                    ),
+                    second_r,
+                );
+                start += sweep;
+            }
+            // Each line runs from an edge of "Other" to where it touches the
+            // second pie.
+            let tangent = |from: (f64, f64), upper: bool| -> (f64, f64) {
+                let (dx, dy) = (from.0 - second_x, from.1 - centre_y);
+                let distance: f64 = dx.hypot(dy).max(second_r);
+                let base: f64 = dy.atan2(dx);
+                let turn: f64 = (second_r / distance).acos();
+                let angle: f64 = if upper { base + turn } else { base - turn };
+                (
+                    second_x + second_r * angle.cos(),
+                    centre_y + second_r * angle.sin(),
+                )
+            };
+            let upper_from: (f64, f64) = (
+                centre_x + radius * half_other.cos(),
+                centre_y - radius * half_other.sin(),
+            );
+            let lower_from: (f64, f64) = (upper_from.0, centre_y + radius * half_other.sin());
+            (tangent(upper_from, true), tangent(lower_from, false))
+        }
+        ChartOfPieKind::Bar => {
+            let bar_h: f64 = 2.0 * size * radius;
+            let bar_w: f64 = size * radius;
+            let bar_top: f64 = centre_y - bar_h / 2.0;
+            let mut y: f64 = bar_top;
+            for index in second_points {
+                let height: f64 = values[index] / other * bar_h;
+                let color: String = category_color(
+                    series,
+                    index,
+                    &CHART_CATEGORY_COLORS,
+                    &chart.theme_accent_colors,
+                );
+                let _ = writeln!(
+                    out,
+                    "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, fill: {color}, stroke: none))",
+                    format_f64(second_left),
+                    format_f64(y),
+                    format_f64(bar_w),
+                    format_f64(height)
+                );
+                write_pie_point_label(
+                    out,
+                    chart,
+                    series,
+                    (index, total),
+                    (second_left + bar_w / 2.0, y + height / 2.0),
+                    bar_w,
+                );
+                y += height;
+            }
+            ((second_left, bar_top), (second_left, bar_top + bar_h))
+        }
+    };
+    if of_pie.series_lines {
+        let edge_x: f64 = centre_x + radius * half_other.cos();
+        for (edge_y, end) in [
+            (centre_y - radius * half_other.sin(), line_ends.0),
+            (centre_y + radius * half_other.sin(), line_ends.1),
+        ] {
+            let _ = writeln!(
+                out,
+                "#place(top + left, line(start: ({}pt, {}pt), end: ({}pt, {}pt), stroke: 1pt + rgb(0, 0, 0)))",
+                format_f64(edge_x),
+                format_f64(edge_y),
+                format_f64(end.0),
+                format_f64(end.1)
+            );
+        }
+    }
+    (left, top, width_r * radius, height_r * radius)
 }
 
 /// `curve.move(first), curve.line(next), ...` tracing an open polyline.

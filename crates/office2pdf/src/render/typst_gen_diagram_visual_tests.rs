@@ -88,6 +88,7 @@ fn test_codegen_chart_bar_visual_bars() {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -194,6 +195,7 @@ fn test_codegen_chart_axis_ticks_and_no_raw_floats() {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -288,6 +290,7 @@ fn test_codegen_chart_pie_draws_a_pie() {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -387,6 +390,7 @@ fn test_codegen_chart_line_trend_indicators() {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -491,6 +495,7 @@ fn empty_line_chart() -> Chart {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -607,6 +612,7 @@ fn an_axis_chart_that_does_not_fit_moves_to_the_next_page_whole() {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     })));
     let doc = make_doc(vec![make_flow_page(content)]);
 
@@ -699,6 +705,7 @@ fn a_bordered_chart_box_that_does_not_fit_moves_to_the_next_page_whole() {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     })));
     let doc = make_doc(vec![make_flow_page(content)]);
 
@@ -958,6 +965,7 @@ fn test_codegen_chart_line_plot() {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -1056,6 +1064,7 @@ fn a_chart_too_tall_for_a_page_still_breaks_rather_than_overflowing() {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     }))])]);
 
     let pages = page_texts(&doc);
@@ -1223,6 +1232,7 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -1431,6 +1441,7 @@ fn legend_chart(position: LegendPosition) -> Chart {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -1670,6 +1681,7 @@ fn a_declared_series_fill_reaches_the_bars() {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     };
 
     let source = chart_source(chart);
@@ -1760,6 +1772,7 @@ fn a_series_without_a_fill_still_takes_the_palette() {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     };
 
     let source = chart_source(chart);
@@ -1848,6 +1861,7 @@ fn per_point_fills_colour_each_bar_separately() {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     };
 
     let source = chart_source(chart);
@@ -1935,6 +1949,7 @@ fn axis_titled_chart(category: Option<&str>, value: Option<&str>) -> Chart {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -2072,6 +2087,7 @@ fn labelled_chart(labels: DataLabels) -> Chart {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -2204,6 +2220,7 @@ fn pie_chart(values: Vec<f64>) -> Chart {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -2425,6 +2442,7 @@ fn test_chart_default_gridline_matches_powerpoint() {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     }))])]);
 
     let source = generate_typst(&doc).unwrap().source;
@@ -2618,6 +2636,7 @@ fn tick_mark_chart(
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -3364,6 +3383,7 @@ fn band_layout_chart(
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -3695,6 +3715,7 @@ fn two_series_bar_chart(theme_accent_colors: Vec<crate::ir::Color>) -> Chart {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -8273,6 +8294,7 @@ fn test_data_table_prints_a_series_number_format() {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     };
     let source = chart_source(chart);
 
@@ -8362,6 +8384,7 @@ fn test_data_table_prints_a_declared_thousands_format() {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     };
     let source = chart_source(chart);
 
@@ -8449,6 +8472,7 @@ fn test_data_table_without_a_number_format_prints_plainly() {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     };
     let source = chart_source(chart);
 
@@ -8535,6 +8559,7 @@ fn test_a_currency_axis_label_is_escaped() {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     };
     let source = chart_source(chart);
 
@@ -8623,6 +8648,7 @@ fn single_series_chart(auto_title_deleted: bool) -> Chart {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -8733,6 +8759,7 @@ fn automatic_title_chart(series_names: &[Option<&str>], auto_title_deleted: bool
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -9820,6 +9847,7 @@ fn combo_budget_chart() -> Chart {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -10105,6 +10133,7 @@ fn combo_line_and_scatter_chart() -> Chart {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -14543,6 +14572,141 @@ fn axis_titles_print_on_one_line_in_their_own_run_properties() {
         "{category}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Pie of pie and bar of pie
+// ---------------------------------------------------------------------------
+
+/// A worksheet pie-of-pie (or bar-of-pie) of six points with no legend: the
+/// last two move to the second plot under Excel's automatic split.
+fn of_pie_chart(kind: crate::ir::ChartOfPieKind, series_lines: bool) -> Chart {
+    let mut chart = quartered_pie_chart(ChartType::Pie);
+    chart.host = crate::ir::ChartHost::Spreadsheet;
+    chart.categories = ["P1", "P2", "P3", "P4", "P5", "P6"]
+        .map(str::to_string)
+        .to_vec();
+    chart.series[0].values = vec![5.0, 9.0, 3.0, 7.0, 2.0, 4.0];
+    chart.of_pie = Some(crate::ir::ChartOfPie {
+        kind,
+        split: crate::ir::ChartOfPieSplit::Auto,
+        gap_width_percent: 100.0,
+        second_size_percent: 75.0,
+        series_lines,
+    });
+    chart
+}
+
+/// The centre and radius of each emitted wedge.
+fn emitted_wedge_circles(source: &str) -> Vec<((f64, f64), f64)> {
+    source
+        .lines()
+        .filter(|line| line.contains("curve(fill:"))
+        .map(|line| {
+            let (points, _) = curve_vertices(line);
+            let centre: (f64, f64) = points[0];
+            let rim: (f64, f64) = points[1];
+            (centre, (rim.0 - centre.0).hypot(rim.1 - centre.1))
+        })
+        .collect()
+}
+
+#[test]
+fn a_pie_of_pie_draws_both_pies_where_windows_excel_does() {
+    // Windows Excel, a 361.2 x 289.56pt worksheet chart with no legend: the
+    // pair spans the chart less 11pt a side, the second pie is 75% of the
+    // first and the gap between them is the first one's radius.
+    let source: String = framed_chart_source(
+        &of_pie_chart(crate::ir::ChartOfPieKind::Pie, false),
+        361.2,
+        289.56,
+    );
+
+    assert!(
+        !source.contains("#table("),
+        "no data-table fallback:\n{source}"
+    );
+    let circles: Vec<((f64, f64), f64)> = emitted_wedge_circles(&source);
+    // Four points stay, "Other" joins them, and two move.
+    assert_eq!(circles.len(), 7, "{source}");
+    let (first_centre, first_r) = circles[0];
+    let (second_centre, second_r) = circles[6];
+    assert!((first_r - 75.38).abs() < 0.01, "first radius {first_r}");
+    assert!(
+        (second_r - 0.75 * first_r).abs() < 0.01,
+        "second radius {second_r}"
+    );
+    assert!(
+        (first_centre.0 - 11.0 - first_r).abs() < 0.01,
+        "{first_centre:?}"
+    );
+    assert!(
+        (second_centre.0 - first_centre.0 - 2.0 * first_r - second_r).abs() < 0.01,
+        "{first_centre:?} {second_centre:?}"
+    );
+    assert!((second_centre.1 - first_centre.1).abs() < 0.01);
+}
+
+#[test]
+fn a_bar_of_pie_stacks_the_moved_points_in_a_half_width_bar() {
+    let source: String = framed_chart_source(
+        &of_pie_chart(crate::ir::ChartOfPieKind::Bar, false),
+        361.2,
+        289.56,
+    );
+
+    let circles: Vec<((f64, f64), f64)> = emitted_wedge_circles(&source);
+    assert_eq!(circles.len(), 5, "only the first plot is a pie:\n{source}");
+    let radius: f64 = circles[0].1;
+    let bars: Vec<&str> = source
+        .lines()
+        .filter(|line| line.contains("rect(width:"))
+        .collect();
+    assert_eq!(bars.len(), 2, "{source}");
+    // The two moved points, 2 and 4, share a bar 75% of the pie's diameter
+    // tall and half that wide.
+    let heights: Vec<f64> = bars
+        .iter()
+        .map(|line| {
+            line.split("height: ")
+                .nth(1)
+                .unwrap()
+                .split("pt")
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
+        })
+        .collect();
+    assert!(
+        (heights.iter().sum::<f64>() - 1.5 * radius).abs() < 0.01,
+        "{heights:?}"
+    );
+    assert!((heights[1] - 2.0 * heights[0]).abs() < 0.01, "{heights:?}");
+    let width: f64 = bars[0]
+        .split("rect(width: ")
+        .nth(1)
+        .unwrap()
+        .split("pt")
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((width - 0.75 * radius).abs() < 0.01, "bar width {width}");
+}
+
+#[test]
+fn a_pie_of_pie_draws_series_lines_only_when_asked() {
+    for series_lines in [false, true] {
+        let source: String = framed_chart_source(
+            &of_pie_chart(crate::ir::ChartOfPieKind::Pie, series_lines),
+            361.2,
+            289.56,
+        );
+        let lines: usize = source.matches("line(start:").count();
+        assert_eq!(lines, if series_lines { 2 } else { 0 }, "{source}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // crossBetween="midCat"
 // ---------------------------------------------------------------------------

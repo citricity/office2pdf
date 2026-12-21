@@ -2168,6 +2168,7 @@ fn sales_bar_chart() -> crate::ir::Chart {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -2478,6 +2479,7 @@ fn sheet_page_with_chart_print_scale(print_scale: f64) -> SheetPage {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     };
 
     SheetPage {
@@ -2583,6 +2585,7 @@ fn test_table_page_with_chart_at_end() {
         category_axis_label_rotation_deg: None,
         vary_colors: false,
         pivot_placeholder_title: None,
+        of_pie: None,
     };
 
     let page = Page::Sheet(SheetPage {
