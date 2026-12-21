@@ -623,22 +623,25 @@ fn xlookup(
     let (Arg::Range(keys), Arg::Range(results)) = (&args[1], &args[2]) else {
         return Err(Stop::Unsupported);
     };
-    if keys.rows != 1 && keys.columns != 1 {
+    // Shapes compare as written, before clipping to the used area: keys
+    // past the clip are blank and never match.
+    let (key_rows, key_columns) = (keys.full_rows(), keys.full_columns());
+    if key_rows != 1 && key_columns != 1 {
         return Ok(Value::Error(XlError::Value));
     }
     let length: usize = keys.values.len();
     // The return array runs the same way as the lookup array; a wider one
     // would spill a row or column, which is not modelled.
-    let vertical: bool = keys.columns == 1 && keys.rows > 1;
-    let (along, across) = if vertical {
-        (results.rows, results.columns)
+    let vertical: bool = key_columns == 1 && key_rows > 1;
+    let (along, across, full_length) = if vertical {
+        (results.full_rows(), results.full_columns(), key_rows)
     } else {
-        (results.columns, results.rows)
+        (results.full_columns(), results.full_rows(), key_columns)
     };
     if across != 1 {
         return Err(Stop::Unsupported);
     }
-    if along != length {
+    if along != full_length {
         return Ok(Value::Error(XlError::Value));
     }
     let mode = |index: usize, default: f64| -> Result<f64, XlError> {
@@ -713,7 +716,11 @@ fn xlookup(
         }
     }
     Ok(match best {
-        Some(position) => results.values[position].clone(),
+        Some(position) => results
+            .values
+            .get(position)
+            .cloned()
+            .unwrap_or(Value::Blank),
         None if given(3) => scalar(3).unwrap_or(Value::Blank),
         None => Value::Error(XlError::Na),
     })

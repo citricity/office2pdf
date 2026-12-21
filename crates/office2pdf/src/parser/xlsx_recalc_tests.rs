@@ -1035,3 +1035,25 @@ fn test_joining_text_past_the_cell_limit_is_a_value_error() {
         ),
     ]);
 }
+
+/// A range past the sheet's used area still names its blank cells: Windows
+/// Excel counts them in `COUNTBLANK` and in criteria that match blanks, and
+/// ranges of one shape pair up cell by cell however far each reaches into
+/// data. (`D`'s used area ends at row 7.)
+#[test]
+fn test_ranges_past_the_used_area_count_their_blank_cells() {
+    assert_evaluates(&[
+        ("COUNTBLANK(D!E1:E10)", "3"),
+        ("COUNTBLANK(D!F1:F10)", "7"),
+        (r#"COUNTIF(D!E1:E10,"")"#, "3"),
+        (r#"COUNTIF(D!F1:F10,"<>b")"#, "9"),
+        (r#"COUNTIF(D!E1:E10,">0")"#, "6"),
+        (r#"COUNTIFS(D!E1:E10,"",D!F1:F10,"")"#, "3"),
+        (r#"COUNTIFS(D!E1:E3,">0",D!E6:E8,"<>z")"#, "3"),
+        (r#"SUMIFS(D!E1:E3,D!E6:E8,"")"#, "3"),
+        (r#"COUNTIFS(D!E1:E3,">0",D!E6:E9,"<>z")"#, "#VALUE!"),
+        ("_xlfn.XLOOKUP(2,D!E1:E3,D!E6:E8)", "5"),
+        (r#"_xlfn.XLOOKUP(3,D!E1:E3,D!E6:E8)&"""#, ""),
+        ("_xlfn.XLOOKUP(2,D!E1:E3,D!E6:E9)", "#VALUE!"),
+    ]);
+}

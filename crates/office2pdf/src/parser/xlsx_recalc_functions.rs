@@ -666,6 +666,9 @@ fn aggregate(name: &str, args: &[Arg]) -> Value {
                     Arg::Range(grid) => &grid.values,
                 };
                 let scalar: bool = matches!(argument, Arg::Scalar(_));
+                if let (Arg::Range(grid), "COUNTBLANK") = (argument, name) {
+                    total += grid.clipped_blanks();
+                }
                 total += values
                     .iter()
                     .filter(|value| match name {
@@ -1022,23 +1025,44 @@ impl Criterion {
 }
 
 fn conditional(name: &str, pairs: &[(&Grid, Criterion)], sum_range: &Grid) -> Value {
-    let (rows, columns) = (pairs[0].0.rows, pairs[0].0.columns);
+    // Shapes compare as written: ranges of one shape may clip to the used
+    // area differently, and a cell past a grid's clip is blank.
+    let (full_rows, full_columns) = (pairs[0].0.full_rows(), pairs[0].0.full_columns());
     if pairs
         .iter()
-        .any(|(grid, _)| grid.rows != rows || grid.columns != columns)
+        .any(|(grid, _)| grid.full_rows() != full_rows || grid.full_columns() != full_columns)
     {
         return Value::Error(XlError::Value);
     }
+    // Every cell any grid, the sum range included, holds is visited.
+    let grids = || pairs.iter().map(|(grid, _)| *grid).chain([sum_range]);
+    let rows: usize = grids()
+        .map(|grid| grid.rows)
+        .max()
+        .unwrap_or(0)
+        .min(full_rows);
+    let columns: usize = grids()
+        .map(|grid| grid.columns)
+        .max()
+        .unwrap_or(0)
+        .min(full_columns);
     let mut total: f64 = 0.0;
     let mut matched: usize = 0;
+    // Past every grid's clip all the criteria ranges are blank, and so is
+    // the sum range: those cells match together or not at all.
+    if pairs
+        .iter()
+        .all(|(_, criterion)| criterion.accepts(&Value::Blank))
+    {
+        matched += (full_rows * full_columns).saturating_sub(rows * columns);
+    }
     // MINIFS and MAXIFS over the matched numbers; none matched gives 0.
     let mut least: Option<f64> = None;
     let mut most: Option<f64> = None;
     for row in 0..rows {
         for column in 0..columns {
             if !pairs.iter().all(|(grid, criterion)| {
-                grid.get(row, column)
-                    .is_some_and(|value| criterion.accepts(value))
+                criterion.accepts(grid.get(row, column).unwrap_or(&Value::Blank))
             }) {
                 continue;
             }

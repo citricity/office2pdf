@@ -123,6 +123,12 @@ impl Grid {
     pub(super) fn full_columns(&self) -> usize {
         (self.end.0.saturating_sub(self.origin.0) as usize + 1).max(self.columns)
     }
+
+    /// The blank cells the reference names past the used area, which the
+    /// grid leaves out.
+    pub(super) fn clipped_blanks(&self) -> usize {
+        (self.full_rows() * self.full_columns()).saturating_sub(self.rows * self.columns)
+    }
 }
 
 /// What the workbook says about calculation.
@@ -994,8 +1000,8 @@ impl Engine {
                 values.push(self.cell_value(sheet, column, row)?);
             }
         }
-        // A whole-column range is taller than the cells it clips to; the
-        // missing tail is blank, which no modelled function counts.
+        // A range past the used area is larger than the cells it clips to;
+        // the missing tail is blank (`Grid::clipped_blanks`).
         Ok(Grid {
             rows,
             columns,
