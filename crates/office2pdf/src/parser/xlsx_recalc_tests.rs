@@ -1069,3 +1069,19 @@ fn test_averageif_divides_by_the_matched_numbers_only() {
         (r#"AVERAGEIF(D!F1:F3,"<>b",D!E6:E8)"#, "#DIV/0!"),
     ]);
 }
+
+/// A chain of binary operators nests one level per operator. Past the
+/// modelled depth (`=A1+...+A1` with 4,000 terms) the cell keeps its cached
+/// value instead of risking the stack; a shorter chain is recalculated.
+#[test]
+fn test_a_very_long_operator_chain_keeps_its_cached_value() {
+    let chain = |terms: usize| vec!["A1"; terms].join("+");
+    let data: String = column_a(&[
+        &number("A1", 1.0),
+        &formula("A2", &chain(200), "0", None, 0),
+        &formula("A3", &chain(4000), "9", None, 0),
+    ]);
+    let column: Vec<String> = printed_column_a(&workbook(&[("Sheet1", &data)], ""));
+    assert_eq!(column[1], "200");
+    assert_eq!(column[2], "9");
+}

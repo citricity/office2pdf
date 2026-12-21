@@ -123,6 +123,7 @@ pub(in super::super) fn parse(formula: &str) -> Option<Expr> {
         tokens: &tokens,
         position: 0,
         depth: 0,
+        operators: 0,
     };
     let expr: Expr = parser.comparison()?;
     (parser.position == tokens.len()).then_some(expr)
@@ -386,10 +387,18 @@ struct Parser<'a> {
     tokens: &'a [Token],
     position: usize,
     depth: usize,
+    /// Binary operators on the path to the expression being parsed: a chain
+    /// `A1+A2+...` nests one level per operator.
+    operators: usize,
 }
 
 /// Nesting beyond this is not modelled (and would only risk the stack).
 const MAX_NESTING: usize = 64;
+
+/// Chained binary operators beyond this are not modelled: `=A1+...+A4000`
+/// would nest 4,000 deep and risk the stack. The cell keeps its cached
+/// value.
+const MAX_OPERATOR_DEPTH: usize = 256;
 
 impl Parser<'_> {
     fn peek(&self) -> Option<&Token> {
@@ -407,13 +416,22 @@ impl Parser<'_> {
         }
     }
 
+    /// Count one more operator of a chain; `None` past the limit.
+    fn chained(&mut self, chain: &mut usize) -> Option<()> {
+        *chain += 1;
+        self.operators += 1;
+        (self.operators <= MAX_OPERATOR_DEPTH).then_some(())
+    }
+
     fn comparison(&mut self) -> Option<Expr> {
         self.depth += 1;
         if self.depth > MAX_NESTING {
             return None;
         }
         let mut left: Expr = self.concat()?;
+        let mut chain: usize = 0;
         while let Some(operator) = self.operator(&["=", "<>", "<", "<=", ">", ">="]) {
+            self.chained(&mut chain)?;
             let right: Expr = self.concat()?;
             let op: BinaryOp = match operator {
                 "=" => BinaryOp::Equal,
@@ -425,22 +443,28 @@ impl Parser<'_> {
             };
             left = Expr::Binary(op, Box::new(left), Box::new(right));
         }
+        self.operators -= chain;
         self.depth -= 1;
         Some(left)
     }
 
     fn concat(&mut self) -> Option<Expr> {
         let mut left: Expr = self.sum()?;
+        let mut chain: usize = 0;
         while self.operator(&["&"]).is_some() {
+            self.chained(&mut chain)?;
             let right: Expr = self.sum()?;
             left = Expr::Binary(BinaryOp::Concat, Box::new(left), Box::new(right));
         }
+        self.operators -= chain;
         Some(left)
     }
 
     fn sum(&mut self) -> Option<Expr> {
         let mut left: Expr = self.product()?;
+        let mut chain: usize = 0;
         while let Some(operator) = self.operator(&["+", "-"]) {
+            self.chained(&mut chain)?;
             let right: Expr = self.product()?;
             let op: BinaryOp = if operator == "+" {
                 BinaryOp::Add
@@ -449,12 +473,15 @@ impl Parser<'_> {
             };
             left = Expr::Binary(op, Box::new(left), Box::new(right));
         }
+        self.operators -= chain;
         Some(left)
     }
 
     fn product(&mut self) -> Option<Expr> {
         let mut left: Expr = self.power()?;
+        let mut chain: usize = 0;
         while let Some(operator) = self.operator(&["*", "/"]) {
+            self.chained(&mut chain)?;
             let right: Expr = self.power()?;
             let op: BinaryOp = if operator == "*" {
                 BinaryOp::Multiply
@@ -463,15 +490,19 @@ impl Parser<'_> {
             };
             left = Expr::Binary(op, Box::new(left), Box::new(right));
         }
+        self.operators -= chain;
         Some(left)
     }
 
     fn power(&mut self) -> Option<Expr> {
         let mut left: Expr = self.unary()?;
+        let mut chain: usize = 0;
         while self.operator(&["^"]).is_some() {
+            self.chained(&mut chain)?;
             let right: Expr = self.unary()?;
             left = Expr::Binary(BinaryOp::Power, Box::new(left), Box::new(right));
         }
+        self.operators -= chain;
         Some(left)
     }
 
