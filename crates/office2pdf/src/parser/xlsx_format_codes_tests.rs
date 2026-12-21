@@ -83,6 +83,58 @@ fn a_negative_time_prints_signed_in_the_1904_date_system() {
         Some(Some("-03:04".to_string()))
     );
     assert_eq!(time_text(-time, "[h]:mm:ss.000", false), Some(None));
-    // `mm` after the elapsed minutes is the month: left to the formatter.
-    assert_eq!(time_text(time, r#"[m]" [min, "mm"]""#, false), None);
+    // `mm` after the elapsed minutes is the month.
+    assert_eq!(
+        time_text(time, r#"[m]" [min, "mm"]""#, false),
+        Some(Some("123 [min, 01]".to_string()))
+    );
+}
+
+#[test]
+fn time_codes_beside_elapsed_ones_read_as_windows_excel_reads_them() {
+    // 2:03:07.2 and 1234 days 13:37:37.92, probed with `TEXT` in Windows
+    // Excel for Microsoft 365 in both date systems.
+    let short: f64 = 0.0855;
+    let long: f64 = 1234.5678;
+    let text = |value: f64, format: &str, date1904: bool| {
+        time_text(value, format, date1904).map(|text| text.unwrap_or_else(|| "#VALUE!".into()))
+    };
+    for date1904 in [false, true] {
+        // A plain `m` or `mm` after the elapsed minutes, or before elapsed
+        // seconds, is the month; the elapsed count ignores the 1904 offset.
+        assert_eq!(text(short, "[m]:mm", date1904).as_deref(), Some("123:01"));
+        assert_eq!(
+            text(long, "[m]:mm", date1904).as_deref(),
+            Some("1777777:05")
+        );
+        assert_eq!(
+            text(short, "[m]:mm.0", date1904).as_deref(),
+            Some("123:01.2")
+        );
+        assert_eq!(
+            text(long, "[h]:mm\" \"yyyy", date1904).as_deref(),
+            Some(if date1904 {
+                "29629:37 1907"
+            } else {
+                "29629:37 1903"
+            })
+        );
+        // An elapsed code after a plain second, minute or month code reads
+        // half a day plus the seconds digits as days.
+        assert_eq!(text(short, "s:[h]", date1904).as_deref(), Some("7:184"));
+        assert_eq!(text(long, "m:[ss]", date1904).as_deref(), Some("5:3319488"));
+        assert_eq!(
+            text(short, "s:m\" @ \"[hh]", date1904).as_deref(),
+            Some("7:3 @ 184")
+        );
+        assert_eq!(text(0.5, "m\" \"[m]", date1904).as_deref(), Some("1 720"));
+        // Elapsed minutes after an hour, elapsed seconds after a minute.
+        assert_eq!(text(short, "h:[mm]", date1904).as_deref(), Some("#VALUE!"));
+        assert_eq!(
+            text(short, "s:m\" \"[s]", date1904).as_deref(),
+            Some("#VALUE!")
+        );
+    }
+    assert_eq!(text(-0.25, "[m]:mm", true).as_deref(), Some("-360:01"));
+    assert_eq!(text(-0.25, "[m]:mm", false).as_deref(), Some("#VALUE!"));
 }

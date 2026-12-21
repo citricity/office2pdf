@@ -292,10 +292,15 @@ enum TimePart {
     Code(char, usize, bool),
     /// Decimal places of the seconds.
     Fraction(usize),
+    /// A date code beside an elapsed one: `m` (the month), `d` (the day)
+    /// or `y` (the year), and its width.
+    Date(char, usize),
 }
 
-/// A one-section format of time codes only (`[h]:m:s.000`, `mm:ss.0`,
-/// `[h]" hrs "mm`), as pieces; `None` for anything else.
+/// A one-section format of time codes (`[h]:m:s.000`, `mm:ss.0`,
+/// `[h]" hrs "mm`), as pieces; `None` for anything else. A format with an
+/// elapsed code may also hold numeric date codes (`[m]:mm` prints the
+/// month after the minutes).
 fn time_parts(format: &str) -> Option<Vec<TimePart>> {
     let chars: Vec<char> = format.chars().collect();
     let mut parts: Vec<TimePart> = Vec::new();
@@ -327,7 +332,11 @@ fn time_parts(format: &str) -> Option<Vec<TimePart>> {
                 parts.push(TimePart::Code(code, control.len(), true));
                 index += close + 2;
             }
-            '.' if matches!(parts.last(), Some(TimePart::Code('s', _, _))) => {
+            '.' if matches!(
+                parts.last(),
+                Some(TimePart::Code('s', _, _) | TimePart::Code('m', _, false))
+            ) =>
+            {
                 let zeros: usize = chars[index + 1..]
                     .iter()
                     .take_while(|ch| **ch == '0')
@@ -338,13 +347,19 @@ fn time_parts(format: &str) -> Option<Vec<TimePart>> {
                 parts.push(TimePart::Fraction(zeros));
                 index += zeros + 1;
             }
-            _ if matches!(ch.to_ascii_lowercase(), 'h' | 'm' | 's') => {
+            _ if matches!(ch.to_ascii_lowercase(), 'h' | 'm' | 's' | 'd' | 'y') => {
                 let code: char = ch.to_ascii_lowercase();
                 let run: usize = chars[index..]
                     .iter()
                     .take_while(|next| next.to_ascii_lowercase() == code)
                     .count();
-                parts.push(TimePart::Code(code, run, false));
+                match code {
+                    'd' if run <= 2 => parts.push(TimePart::Date('d', run)),
+                    'y' => parts.push(TimePart::Date('y', run)),
+                    'd' => return None,
+                    'm' if run > 2 => return None,
+                    _ => parts.push(TimePart::Code(code, run, false)),
+                }
                 index += run;
             }
             ':' | ' ' | '-' | '/' | ',' | '(' | ')' => {
@@ -354,34 +369,86 @@ fn time_parts(format: &str) -> Option<Vec<TimePart>> {
             _ => return None,
         }
     }
+    // A plain `m` is the minute after an hour code or a plain second code,
+    // or before a plain second code, whatever literals stand between;
+    // otherwise it is the month (`[m]:mm` and `mm:[ss]` print the month).
     let codes: Vec<(char, bool)> = parts
         .iter()
         .filter_map(|part| match part {
             TimePart::Code(code, _, elapsed) => Some((*code, *elapsed)),
+            TimePart::Date(code, _) => Some((*code, false)),
             _ => None,
         })
         .collect();
-    // A plain `m` is the minute only after an hour code or before a second
-    // code, whatever literals stand between; otherwise it is the month.
-    let minutes: bool = codes.iter().enumerate().all(|(index, (code, elapsed))| {
-        *code != 'm'
-            || *elapsed
-            || (index > 0 && codes[index - 1].0 == 'h')
-            || codes.get(index + 1).is_some_and(|next| next.0 == 's')
-    });
-    (!codes.is_empty() && minutes).then_some(parts)
+    let mut code_index: usize = 0;
+    for part in &mut parts {
+        let TimePart::Code(code, width, elapsed) = *part else {
+            if matches!(part, TimePart::Date(..)) {
+                code_index += 1;
+            }
+            continue;
+        };
+        let at: usize = code_index;
+        code_index += 1;
+        if code != 'm' || elapsed {
+            continue;
+        }
+        let minute: bool = (at > 0 && matches!(codes[at - 1], ('h', _) | ('s', false)))
+            || codes.get(at + 1).is_some_and(|next| *next == ('s', false));
+        if !minute {
+            *part = TimePart::Date('m', width);
+        }
+    }
+    let has_time: bool = parts.iter().any(|part| matches!(part, TimePart::Code(..)));
+    let has_elapsed: bool = parts
+        .iter()
+        .any(|part| matches!(part, TimePart::Code(_, _, true)));
+    let has_date: bool = parts.iter().any(|part| matches!(part, TimePart::Date(..)));
+    (has_time && (has_elapsed || !has_date)).then_some(parts)
+}
+
+/// The year, month and day Excel shows for whole day serial `days`: the
+/// 1900 system shows serial 0 as 0 January 1900 and serial 60 as the
+/// fictitious 29 February 1900.
+fn civil_date(days: i64, date1904: bool) -> (i64, i64, i64) {
+    let since_epoch: i64 = if date1904 {
+        days - 24_107
+    } else if days <= 31 {
+        return (1900, 1, days);
+    } else if days <= 60 {
+        return (1900, 2, days - 31);
+    } else {
+        days - 25_569
+    };
+    // Howard Hinnant's `civil_from_days`, from 1970-01-01.
+    let z: i64 = since_epoch + 719_468;
+    let era: i64 = z.div_euclid(146_097);
+    let doe: i64 = z - era * 146_097;
+    let yoe: i64 = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy: i64 = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp: i64 = (5 * doy + 2) / 153;
+    let day: i64 = doy - (153 * mp + 2) / 5 + 1;
+    let month: i64 = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year: i64 = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
 }
 
 /// `value` formatted with a time-only format section, which the dependency
 /// misreads (`s` before decimals, `mm` after quoted text), probed with
-/// `TEXT` in Windows Excel (issue #2687). A code of the elapsed unit after
-/// the elapsed one repeats its total (`[s]" "ss` prints 7384 twice).
+/// `TEXT` in Windows Excel (issues #2687 and #2698). A code of the elapsed
+/// unit after the elapsed one repeats its total (`[s]" "ss` prints 7384
+/// twice).
 ///
-/// `Some(None)` where Excel's `TEXT` is `#VALUE!`: an elapsed code after
-/// a minute code, or a negative time in the 1900 date system, unless every
-/// code is the elapsed hours or seconds with no decimals (`[s]`, `[h]" "hh`).
-/// In the 1904 system a negative time prints with a minus sign. `None` for
-/// other formats.
+/// Elapsed codes count from zero in both date systems. An elapsed code
+/// after a plain second or minute code, or after the month, does not count
+/// the time: Windows Excel prints half a day plus the seconds digits read as
+/// days (`s:[h]` prints `7:184` for 2:03:07.2).
+///
+/// `Some(None)` where Excel's `TEXT` is `#VALUE!`: elapsed minutes after an
+/// hour code, elapsed seconds after a minute code, or a negative time in
+/// the 1900 date system, unless every code is the elapsed hours or seconds
+/// with no decimals (`[s]`, `[h]" "hh`). In the 1904 system a negative time
+/// prints with a minus sign. `None` for other formats.
 pub(super) fn time_text(value: f64, format: &str, date1904: bool) -> Option<Option<String>> {
     let parts: Vec<TimePart> = time_parts(format)?;
     if !value.is_finite() {
@@ -391,18 +458,19 @@ pub(super) fn time_text(value: f64, format: &str, date1904: bool) -> Option<Opti
         .iter()
         .filter_map(|part| match part {
             TimePart::Code(code, width, elapsed) => Some((*code, *width, *elapsed)),
+            TimePart::Date(code, width) => Some((code.to_ascii_uppercase(), *width, false)),
             _ => None,
         })
         .collect();
-    // An elapsed code after a minute code is `#VALUE!` (`h:m" "[ss]`); after
-    // other codes it counts its own total (`h" "[s]`).
-    let after_minutes: bool = codes.iter().enumerate().any(|(index, code)| {
+    // `h:[mm]` and `h:m" "[ss]` are `#VALUE!`; `h" "[s]` counts its own
+    // total and `s:m" "[hh]` prints the half-day reading.
+    let invalid: bool = codes.iter().enumerate().any(|(index, code)| {
+        let before = &codes[..index];
         code.2
-            && codes[..index]
-                .iter()
-                .any(|before| before.0 == 'm' && !before.2)
+            && ((code.0 == 'm' && before.iter().any(|before| before.0 == 'h' && !before.2))
+                || (code.0 == 's' && before.iter().any(|before| before.0 == 'm' && !before.2)))
     });
-    if after_minutes {
+    if invalid {
         return Some(None);
     }
     let places: usize = parts
@@ -423,10 +491,18 @@ pub(super) fn time_text(value: f64, format: &str, date1904: bool) -> Option<Opti
     let ticks: f64 = (value.abs() * 86_400.0 * scale).round();
     let fraction: u64 = (ticks % scale) as u64;
     let seconds: u64 = (ticks / scale).floor() as u64;
+    let (year, month, day) = civil_date((seconds / 86_400) as i64, date1904);
+    // The half-day reading of an elapsed code after a plain second, minute
+    // or month code: the seconds past the shown minute, as days, plus half
+    // a day.
+    let exact_seconds: f64 = value.abs() * 86_400.0;
+    let rounded_seconds: f64 = exact_seconds.round();
+    let half_day_reading: f64 = 0.5 + (exact_seconds - 60.0 * (rounded_seconds / 60.0).floor());
     let mut text: String = String::new();
     if value < 0.0 && ticks > 0.0 {
         text.push('-');
     }
+    let mut seen: Vec<(char, bool)> = Vec::new();
     for part in &parts {
         match part {
             TimePart::Literal(literal) => text.push_str(literal),
@@ -434,15 +510,38 @@ pub(super) fn time_text(value: f64, format: &str, date1904: bool) -> Option<Opti
                 text.push('.');
                 text.push_str(&format!("{fraction:0places$}"));
             }
+            TimePart::Date(code, width) => {
+                seen.push((code.to_ascii_uppercase(), false));
+                match code {
+                    'y' if *width <= 2 => text.push_str(&format!("{:02}", year.rem_euclid(100))),
+                    'y' => text.push_str(&format!("{year:04}")),
+                    'm' => text.push_str(&format!("{month:0width$}", width = *width)),
+                    _ => text.push_str(&format!("{day:0width$}", width = *width)),
+                }
+            }
             TimePart::Code(code, width, elapsed) => {
+                let reads_half_day: bool = *elapsed
+                    && seen
+                        .iter()
+                        .any(|(before, elapsed)| !elapsed && matches!(before, 's' | 'm' | 'M'));
+                seen.push((*code, *elapsed));
                 let elapsed: bool = *elapsed || elapsed_unit == Some(*code);
-                let amount: u64 = match (code, elapsed) {
-                    ('h', true) => seconds / 3600,
-                    ('h', false) => seconds / 3600 % 24,
-                    ('m', true) => seconds / 60,
-                    ('m', false) => seconds / 60 % 60,
-                    ('s', true) => seconds,
-                    _ => seconds % 60,
+                let amount: u64 = if reads_half_day {
+                    let per_day: f64 = match code {
+                        'h' => 24.0,
+                        'm' => 1440.0,
+                        _ => 86_400.0,
+                    };
+                    (half_day_reading * per_day).floor().max(0.0) as u64
+                } else {
+                    match (code, elapsed) {
+                        ('h', true) => seconds / 3600,
+                        ('h', false) => seconds / 3600 % 24,
+                        ('m', true) => seconds / 60,
+                        ('m', false) => seconds / 60 % 60,
+                        ('s', true) => seconds,
+                        _ => seconds % 60,
+                    }
                 };
                 let width: usize = (*width).clamp(1, 2).max(if elapsed { *width } else { 1 });
                 text.push_str(&format!("{amount:0width$}"));
