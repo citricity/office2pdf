@@ -494,8 +494,18 @@ pub(super) fn call(
                     table.get(0, position)
                 }
             };
-            let found: Option<usize> =
-                lookup_position(&wanted, keys, key_at, if approximate { 1 } else { 0 });
+            let full_keys: usize = if vertical {
+                table.full_rows()
+            } else {
+                table.full_columns()
+            };
+            let found: Option<usize> = lookup_position(
+                &wanted,
+                keys,
+                full_keys,
+                key_at,
+                if approximate { 1 } else { 0 },
+            );
             match found {
                 Some(position) => {
                     let value: Option<&Value> = if vertical {
@@ -528,9 +538,15 @@ pub(super) fn call(
             } else {
                 0
             };
+            let full_count: usize = if range.rows == 1 {
+                range.full_columns()
+            } else {
+                range.full_rows()
+            };
             match lookup_position(
                 &wanted,
                 range.values.len(),
+                full_count,
                 |position| range.values.get(position),
                 kind,
             ) {
@@ -806,12 +822,14 @@ fn rate(
 }
 
 /// Where `wanted` sits among `count` keys. Kind 0: the first equal key
-/// (text compared without case, `*` and `?` wildcards honoured). Kind 1: the
-/// last key not above it, scanning keys taken as sorted ascending. Kind -1:
-/// the last key not below it, keys taken as sorted descending.
+/// (text compared without case, `*` and `?` wildcards honoured). Kind 1:
+/// Windows Excel's binary search, which on unsorted keys need not find the
+/// last key not above it ([`ascending_search`]). Kind -1: the last key not
+/// below it, keys taken as sorted descending.
 fn lookup_position<'a>(
     wanted: &Value,
     count: usize,
+    full_count: usize,
     key_at: impl Fn(usize) -> Option<&'a Value>,
     kind: i32,
 ) -> Option<usize> {
@@ -824,6 +842,11 @@ fn lookup_position<'a>(
                 | (Value::Bool(_), Value::Bool(_))
         )
     };
+    if kind > 0 {
+        return ascending_search(wanted, count, full_count.max(count), |position| {
+            key_at(position).filter(|key| same_kind(key))
+        });
+    }
     let mut best: Option<usize> = None;
     for position in 0..count {
         let key: &Value = key_at(position)?;
@@ -850,6 +873,45 @@ fn lookup_position<'a>(
             best = Some(position);
         } else {
             break;
+        }
+    }
+    best
+}
+
+/// The approximate match of `VLOOKUP`, `HLOOKUP` and `MATCH(..., 1)` over
+/// `count` keys, as Windows Excel searches them: halve the range at its
+/// middle key (rounded down); a blank or a key of another type gives way to
+/// the next comparable key to its right, and a half with none is dropped;
+/// an equal key is the answer at once; else keep the half that can hold a
+/// larger key not above `wanted`. `comparable` gives a key of `wanted`'s
+/// type among the `stored` keys; the range runs on blank to `count` keys
+/// (the size the reference names, not the used area it was clipped to).
+/// Fitted to 120 probes of `MATCH` over unsorted rows with blanks and mixed
+/// types (issue #2701).
+fn ascending_search<'a>(
+    wanted: &Value,
+    stored: usize,
+    count: usize,
+    comparable: impl Fn(usize) -> Option<&'a Value>,
+) -> Option<usize> {
+    use std::cmp::Ordering;
+    let mut best: Option<usize> = None;
+    let (mut low, mut high): (usize, usize) = (0, count);
+    while low < high {
+        let middle: usize = low + (high - 1 - low) / 2;
+        let Some((position, key)) = (middle..high.min(stored))
+            .find_map(|position| comparable(position).map(|key| (position, key)))
+        else {
+            high = middle;
+            continue;
+        };
+        match compare_values(key, wanted) {
+            Ordering::Equal => return Some(position),
+            Ordering::Less => {
+                best = Some(position);
+                low = position + 1;
+            }
+            Ordering::Greater => high = position,
         }
     }
     best

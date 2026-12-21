@@ -473,6 +473,44 @@ fn test_date_counts_its_days_along_excels_1900_calendar() {
 }
 
 #[test]
+fn test_approximate_lookups_binary_search_unsorted_keys_as_excel_does() {
+    // Probed with `MATCH(wanted, C:L, 1)` in Windows Excel over unsorted
+    // rows of ten cells: Excel halves the range rather than scanning it.
+    let cases: [(&[f64], f64, &str); 4] = [
+        (&[14.0, 2.0, 13.0, 10.0, 15.0, 2.0, 18.0, 10.0], 10.0, "2"),
+        (&[16.0, 16.0, 18.0, 0.0, 18.0, 20.0, 0.0], 1.0, "#N/A"),
+        (&[2.0, 7.0, 3.0, 8.0, 5.0], 8.0, "5"),
+        (&[5.0, 0.0, 1.0, 16.0, 6.0], 16.0, "5"),
+    ];
+    let mut rows: String = String::new();
+    for (index, (keys, wanted, _)) in cases.iter().enumerate() {
+        let row: usize = index + 1;
+        let cells: String = keys
+            .iter()
+            .enumerate()
+            .map(|(column, key)| {
+                let letter: char = (b'C' + column as u8) as char;
+                number(&format!("{letter}{row}"), *key)
+            })
+            .collect();
+        rows.push_str(&format!(
+            r#"<row r="{row}">{}{cells}</row>"#,
+            formula(
+                &format!("A{row}"),
+                &format!("MATCH({wanted},C{row}:L{row},1)"),
+                "0",
+                None,
+                0
+            )
+        ));
+    }
+    let printed_rows: Vec<Vec<String>> = printed(&workbook(&[("Sheet1", &rows)], ""));
+    let found: Vec<&str> = printed_rows.iter().map(|row| row[0].as_str()).collect();
+    let expected: Vec<&str> = cases.iter().map(|case| case.2).collect();
+    assert_eq!(found, expected);
+}
+
+#[test]
 fn test_rounding_and_lookup_functions() {
     let rows: String = [
         r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1" t="inlineStr"><is><t>one</t></is></c></row>"#,

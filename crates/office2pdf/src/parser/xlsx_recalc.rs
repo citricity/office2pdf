@@ -111,6 +111,16 @@ impl Grid {
         (row < self.rows && column < self.columns)
             .then(|| &self.values[row * self.columns + column])
     }
+
+    /// Rows the reference names, before clipping to the used area.
+    pub(super) fn full_rows(&self) -> usize {
+        (self.end.1.saturating_sub(self.origin.1) as usize + 1).max(self.rows)
+    }
+
+    /// Columns the reference names, before clipping to the used area.
+    pub(super) fn full_columns(&self) -> usize {
+        (self.end.0.saturating_sub(self.origin.0) as usize + 1).max(self.columns)
+    }
 }
 
 /// What the workbook says about calculation.
