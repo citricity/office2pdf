@@ -1774,6 +1774,13 @@ pub(super) fn reference_digit_advance_em(family: &str, bold: bool) -> Option<f64
         // inset by a full step against a native Excel for Mac export
         // (issue #1623).
         "cambria" => Some(if bold { 0.59228515625 } else { 0.5537109375 }),
+        // Windows' "Roman" vector font advances every digit by 476/1000em
+        // (GDI's `GetCharWidth32` at 1000 ppem, and the widths Windows
+        // Excel's PDF export writes for it): 48 device units at 12pt on the
+        // 600-dpi grid and 8 screen pixels. No face here carries it, so its
+        // substitute's wider digits made General numbers one digit short
+        // (issue #2706).
+        "roman" => Some(0.476),
         _ => None,
     }
 }

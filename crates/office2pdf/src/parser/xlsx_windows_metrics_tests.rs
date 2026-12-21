@@ -1023,6 +1023,15 @@ fn windows_layout_shortens_general_numbers_in_printer_units() {
     assert_eq!(integers, ["123456", "1E+05", "1E+05", "####"]);
 }
 
+/// Windows' "Roman" vector font, which no bundled face carries, prices its
+/// digits on GDI's own advances: 8, 48 and 476 at 16, 100 and 1000 ppem.
+#[test]
+fn roman_vector_font_digits_take_gdi_advances() {
+    let metrics = font_metrics("Roman", 12.0);
+    assert_eq!(metrics.screen_digit_px, 8.0);
+    assert_eq!(metrics.printer_digit_units, 48.0);
+}
+
 /// At a 92% print scale Windows Excel realises Calibri 11 at 84 device units
 /// and the 71-pixel column at 439, so the date that hashes at 100% fits.
 #[test]
