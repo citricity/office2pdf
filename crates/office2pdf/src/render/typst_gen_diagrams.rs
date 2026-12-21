@@ -9180,18 +9180,28 @@ fn generate_chart_radar_plot(
 /// it is an absolute margin rather than a fraction: over that 3.9x range a
 /// proportional model drifts by more than 17pt.
 ///
-/// Zero for every other host. Excel and Word draw their own automatic pies and
-/// neither margin has been measured, so they keep the plot they drew before
-/// (issue #1425).
-const PPTX_PIE_PLOT_INSET_PT: f64 = 11.0;
+/// Windows Excel keeps the same 11pt: on its exports of synthetic worksheet
+/// pies, 361x290pt and 453x246pt, with and without a right legend, the
+/// height-bound circle is the chart area's height less 22pt, and a
+/// width-bound pie-of-pie spans its width less 11pt on each side.
+///
+/// Zero for Word, whose automatic pie has not been measured, so it keeps the
+/// plot it drew before (issue #1425).
+const PIE_PLOT_INSET_PT: f64 = 11.0;
 
-/// The inset [`PPTX_PIE_PLOT_INSET_PT`] describes, for the chart at hand.
+/// The inset [`PIE_PLOT_INSET_PT`] describes, for the chart at hand.
 ///
 /// A chart whose `c:plotArea/c:layout` states a rectangle is placed by that
 /// rectangle rather than by the automatic rule, so it is left where it was.
 fn automatic_pie_plot_inset_pt(chart: &Chart) -> f64 {
-    if chart.host == crate::ir::ChartHost::Presentation && chart.plot_area_layout.is_none() {
-        PPTX_PIE_PLOT_INSET_PT
+    let measured: bool = matches!(
+        chart.host,
+        crate::ir::ChartHost::Presentation
+            | crate::ir::ChartHost::Spreadsheet
+            | crate::ir::ChartHost::SpreadsheetChartsheet
+    );
+    if measured && chart.plot_area_layout.is_none() {
+        PIE_PLOT_INSET_PT
     } else {
         0.0
     }

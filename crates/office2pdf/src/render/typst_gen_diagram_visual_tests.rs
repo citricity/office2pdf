@@ -13944,24 +13944,37 @@ fn an_automatic_powerpoint_doughnut_insets_its_ring_and_keeps_its_hole() {
 }
 
 #[test]
-fn a_worksheet_pie_keeps_the_plot_size_excel_was_measured_at() {
-    // The 22pt inset is a PowerPoint measurement. Excel's own automatic pie
-    // inset is unmeasured, so a worksheet chart keeps what it drew before.
+fn a_worksheet_pie_reserves_the_plot_inset_windows_excel_keeps() {
+    // Windows Excel exports of synthetic worksheet pies: the height-bound
+    // circle is the chart area's height less 22pt, as on PowerPoint.
     for host in [
         crate::ir::ChartHost::Spreadsheet,
         crate::ir::ChartHost::SpreadsheetChartsheet,
-        crate::ir::ChartHost::WordProcessing,
     ] {
         let mut chart = quartered_pie_chart(ChartType::Pie);
         chart.host = host;
         let source: String = framed_chart_source(&chart, 480.0, 320.0);
         let (_, outer, _) = emitted_ring_geometry(&source);
         assert!(
-            (outer * 2.0 - 320.0).abs() < 0.01,
-            "{host:?}: expected the full 320pt, drew {:.3}pt",
+            (outer * 2.0 - 298.0).abs() < 0.01,
+            "{host:?}: expected a 298pt circle, drew {:.3}pt",
             outer * 2.0
         );
     }
+}
+
+#[test]
+fn a_word_pie_keeps_the_plot_size_it_was_drawn_at() {
+    // Word's own automatic pie inset is unmeasured, so it keeps the full side.
+    let mut chart = quartered_pie_chart(ChartType::Pie);
+    chart.host = crate::ir::ChartHost::WordProcessing;
+    let source: String = framed_chart_source(&chart, 480.0, 320.0);
+    let (_, outer, _) = emitted_ring_geometry(&source);
+    assert!(
+        (outer * 2.0 - 320.0).abs() < 0.01,
+        "expected the full 320pt, drew {:.3}pt",
+        outer * 2.0
+    );
 }
 
 #[test]
