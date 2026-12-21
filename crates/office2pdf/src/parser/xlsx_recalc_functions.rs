@@ -987,6 +987,10 @@ impl Criterion {
                 wildcard_match(pattern, text) == (self.operator == "=")
             }
             (Value::Text(_), _) if self.operator == "<>" => true,
+            // An error criterion (`COUNTIF(A1:A9,1/0)`) counts that error.
+            (Value::Error(wanted), actual) => {
+                matches!(actual, Value::Error(error) if error == wanted)
+            }
             (wanted, actual) => {
                 let comparable: bool = matches!(
                     (wanted, actual),

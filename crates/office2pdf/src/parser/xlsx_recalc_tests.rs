@@ -511,6 +511,19 @@ fn test_approximate_lookups_binary_search_unsorted_keys_as_excel_does() {
 }
 
 #[test]
+fn test_countif_with_an_error_criterion_counts_that_error() {
+    let data: String = column_a(&[
+        &formula("A1", "1/0", "0", None, 0),
+        &formula("A2", "1/0", "0", None, 0),
+        &formula("A3", "NA()", "0", None, 0),
+        &number("A4", 4.0),
+        &formula("A5", "COUNTIF(A1:A4,1/0)", "0", None, 0),
+    ]);
+    let column: Vec<String> = printed_column_a(&workbook(&[("Sheet1", &data)], ""));
+    assert_eq!(column[4], "2");
+}
+
+#[test]
 fn test_rounding_and_lookup_functions() {
     let rows: String = [
         r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1" t="inlineStr"><is><t>one</t></is></c></row>"#,
