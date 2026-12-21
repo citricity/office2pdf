@@ -107,6 +107,9 @@ pub(super) fn referenced_cells(
         return None;
     }
     let sheet = book.get_sheet_by_name(&sheet_name)?;
+    // Nothing past the sheet's highest row holds a cell: a whole-column
+    // reference reads the rows in use.
+    let row_hi = row_hi.min(sheet.get_highest_row().max(row_lo));
     let mut cells = Vec::new();
     for col in col_lo..=col_hi {
         for row in row_lo..=row_hi {
@@ -147,7 +150,8 @@ pub(super) fn cell_position(reference: &str) -> Option<(u32, u32)> {
         acc * 26 + (c.to_ascii_uppercase() as u32 - 'A' as u32 + 1)
     });
     let row: u32 = digits.parse().ok().filter(|row| *row > 0)?;
-    Some((col, row))
+    // Past the worksheet's last row or column is no cell.
+    (row <= 1_048_576 && col <= 16_384).then_some((col, row))
 }
 
 fn build_cache(
@@ -195,4 +199,30 @@ fn escape(text: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A chart over whole columns (`$A$1:$A$1048576`) reads the rows that
+    /// hold cells, not a million blanks; a reference past the sheet's last
+    /// row or column names no cells at all.
+    #[test]
+    fn referenced_rows_stop_at_the_sheet_and_its_last_row() {
+        let mut book = umya_spreadsheet::new_file();
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        for row in 1..=3u32 {
+            sheet
+                .get_cell_mut((1, row))
+                .set_value_number(f64::from(row));
+        }
+        let cells = referenced_cells(&book, "Sheet1!$A$1:$A$1048576").expect("cells");
+        assert_eq!(cells.len(), 3);
+        assert!(cells.iter().all(Option::is_some));
+        assert!(referenced_cells(&book, "Sheet1!$A$1:$A$1048577").is_none());
+        assert!(referenced_cells(&book, "Sheet1!$XFE$1").is_none());
+        let short = referenced_cells(&book, "Sheet1!$A$2:$A$3").expect("cells");
+        assert_eq!(short.len(), 2);
+    }
 }
