@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::ir::{Color, DataBarInfo, IconShading};
-use crate::parser::xlsx::cond_fmt_raw::{RawCondFmtHint, RawCondFmtHints};
+use crate::parser::xlsx::cond_fmt_raw::{RawCondFmtHint, RawCondFmtHints, X14Color, X14Rule};
 use crate::parser::xlsx::xlsx_style::{blend_color, pattern_ink_coverage, resolve_style_color};
 use crate::parser::xlsx::{CellPos, CellRange, parse_cell_ref};
 use crate::parser::xlsx_formula;
@@ -968,6 +968,20 @@ fn apply_expression_rule(
         return;
     };
     let fmt = extract_cond_fmt_style(rule, theme);
+    apply_formula_rule(sheet, formula, &fmt, ranges, defined_names, overrides);
+}
+
+/// Paint `fmt` on every cell of `ranges` where `formula` is true, evaluated
+/// per cell with its relative references rebased from the top-left cell of
+/// its range.
+fn apply_formula_rule(
+    sheet: &umya_spreadsheet::Worksheet,
+    formula: &str,
+    fmt: &CondFmtOverride,
+    ranges: &[CellRange],
+    defined_names: &HashMap<String, String>,
+    overrides: &mut HashMap<CellPos, CondFmtOverride>,
+) {
     if fmt.background.is_none()
         && fmt.font_color.is_none()
         && fmt.bold.is_none()
@@ -1190,6 +1204,123 @@ fn apply_range_rule(
     }
 }
 
+/// A conditional format of the sheet with the ranges it applies to: one umya
+/// read, or one only the worksheet's Excel 2010 extension holds.
+enum SheetRule<'a> {
+    Main(
+        &'a umya_spreadsheet::ConditionalFormattingRule,
+        Vec<CellRange>,
+    ),
+    X14(&'a X14Rule, Vec<CellRange>),
+}
+
+/// The colour an `x14:dxf` names, resolved against the workbook theme.
+fn x14_color(
+    color: &X14Color,
+    theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
+) -> Option<Color> {
+    let mut umya_color = umya_spreadsheet::Color::default();
+    match color {
+        X14Color::Argb(argb) => {
+            umya_color.set_argb(argb.as_str());
+        }
+        X14Color::Theme(index, tint) => {
+            umya_color.set_theme_index(*index);
+            if *tint != 0.0 {
+                umya_color.set_tint(*tint);
+            }
+        }
+    }
+    resolve_style_color(&umya_color, theme)
+}
+
+/// The relative A1 reference of a 1-based cell.
+fn a1_reference((col, row): (u32, u32)) -> String {
+    let mut letters: Vec<u8> = Vec::new();
+    let mut n: u32 = col;
+    while n > 0 {
+        let rem = (n - 1) % 26;
+        letters.push(b'A' + rem as u8);
+        n = (n - 1) / 26;
+    }
+    letters.reverse();
+    format!("{}{row}", String::from_utf8(letters).unwrap_or_default())
+}
+
+/// The formula an extension rule is true by, evaluated like an `expression`
+/// rule's. Excel writes a text rule's whole test as its first formula; a
+/// `cellIs` rule's operands are compared with the range's top-left cell,
+/// which [`apply_formula_rule`] rebases onto each cell.
+///
+/// `None` for a rule naming another sheet (`Sheet2!$A$1`, the usual reason
+/// Excel writes a rule in the extension at all): the evaluator reads only
+/// the rule's own sheet, and would compare with the wrong cell.
+fn x14_rule_formula(rule: &X14Rule, top_left: (u32, u32)) -> Option<String> {
+    if rule.formulas.iter().any(|formula| formula.contains('!')) {
+        return None;
+    }
+    let first: &str = rule.formulas.first()?;
+    if rule.kind != "cellIs" {
+        return Some(first.to_string());
+    }
+    let cell: String = a1_reference(top_left);
+    let compare = |op: &str, operand: &str| format!("{cell}{op}({operand})");
+    Some(match rule.operator.as_deref()? {
+        "equal" => compare("=", first),
+        "notEqual" => compare("<>", first),
+        "greaterThan" => compare(">", first),
+        "greaterThanOrEqual" => compare(">=", first),
+        "lessThan" => compare("<", first),
+        "lessThanOrEqual" => compare("<=", first),
+        "between" => format!(
+            "AND({},{})",
+            compare(">=", first),
+            compare("<=", rule.formulas.get(1)?)
+        ),
+        "notBetween" => format!(
+            "OR({},{})",
+            compare("<", first),
+            compare(">", rule.formulas.get(1)?)
+        ),
+        _ => return None,
+    })
+}
+
+/// Apply one rule only the worksheet's Excel 2010 extension holds: a
+/// formula-decided rule with its differential format inline. umya reads
+/// none of the extension, so these rules printed nothing.
+fn apply_x14_rule(
+    sheet: &umya_spreadsheet::Worksheet,
+    rule: &X14Rule,
+    ranges: &[CellRange],
+    defined_names: &HashMap<String, String>,
+    theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
+    overrides: &mut HashMap<CellPos, CondFmtOverride>,
+) {
+    let fmt = CondFmtOverride {
+        background: rule.fill.as_ref().and_then(|color| x14_color(color, theme)),
+        font_color: rule
+            .font_color
+            .as_ref()
+            .and_then(|color| x14_color(color, theme)),
+        bold: rule.bold,
+        ..CondFmtOverride::default()
+    };
+    for range in ranges {
+        let Some(formula) = x14_rule_formula(rule, (range.start_col, range.start_row)) else {
+            return;
+        };
+        apply_formula_rule(
+            sheet,
+            &formula,
+            &fmt,
+            std::slice::from_ref(range),
+            defined_names,
+            overrides,
+        );
+    }
+}
+
 /// Build a map of conditional formatting overrides for all cells in the sheet.
 pub(crate) fn build_cond_fmt_overrides(
     sheet: &umya_spreadsheet::Worksheet,
@@ -1198,6 +1329,7 @@ pub(crate) fn build_cond_fmt_overrides(
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
 ) -> HashMap<(u32, u32), CondFmtOverride> {
     let mut overrides: HashMap<CellPos, CondFmtOverride> = HashMap::new();
+    let mut ordered: Vec<(i32, SheetRule<'_>)> = Vec::new();
 
     for cf in sheet.get_conditional_formatting_collection() {
         let sqref = cf.get_sequence_of_references().get_sqref();
@@ -1206,15 +1338,36 @@ pub(crate) fn build_cond_fmt_overrides(
             continue;
         }
 
-        // Excel resolves overlapping rules highest priority first — the
-        // smallest `priority` number — and a cell keeps the first fill that
-        // matches. Applying them in document order let a low-priority band
-        // paint over the bar above it (issue #852).
-        let mut rules: Vec<&umya_spreadsheet::ConditionalFormattingRule> =
-            cf.get_conditional_collection().iter().collect();
-        rules.sort_by_key(|rule| std::cmp::Reverse(*rule.get_priority()));
+        for rule in cf.get_conditional_collection() {
+            ordered.push((*rule.get_priority(), SheetRule::Main(rule, ranges.clone())));
+        }
+    }
+    // A rule only the Excel 2010 extension holds shares the main rules'
+    // priorities.
+    for (priority, hint) in raw_hints.into_iter().flatten() {
+        if let Some(rule) = hint.x14_rule.as_ref() {
+            let ranges: Vec<CellRange> = parse_sqref(&rule.sqref);
+            if !ranges.is_empty() {
+                ordered.push((*priority, SheetRule::X14(rule, ranges)));
+            }
+        }
+    }
+    // Excel resolves overlapping rules highest priority first — the
+    // smallest `priority` number, across the sheet — and a cell keeps the
+    // first fill that matches, so the rules apply lowest priority first.
+    // Applying them in document order let a low-priority band paint over
+    // the bar above it (issue #852).
+    ordered.sort_by_key(|(priority, _)| std::cmp::Reverse(*priority));
 
-        for rule in rules {
+    for (_, sheet_rule) in ordered {
+        let (rule, ranges) = match sheet_rule {
+            SheetRule::Main(rule, ranges) => (rule, ranges),
+            SheetRule::X14(rule, ranges) => {
+                apply_x14_rule(sheet, rule, &ranges, defined_names, theme, &mut overrides);
+                continue;
+            }
+        };
+        {
             use umya_spreadsheet::ConditionalFormatValues;
             let raw_hint = raw_hints.and_then(|hints| hints.get(rule.get_priority()));
 

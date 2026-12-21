@@ -1360,3 +1360,59 @@ fn test_cond_fmt_cell_is_compares_a_blank_cell_as_zero() {
         "an empty string is text, not a blank"
     );
 }
+
+/// Rewrite `xl/worksheets/sheet1.xml` with `edit`.
+fn edit_sheet1_xml(xlsx_bytes: &[u8], edit: impl Fn(&str) -> String) -> Vec<u8> {
+    let mut archive =
+        zip::ZipArchive::new(std::io::Cursor::new(xlsx_bytes.to_vec())).expect("read zip");
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i).expect("zip entry");
+        let name: String = file.name().expect("entry name should decode").into_owned();
+        let mut content: Vec<u8> = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut content).expect("read entry");
+        if name == "xl/worksheets/sheet1.xml" {
+            content = edit(&String::from_utf8(content).expect("sheet xml utf8")).into_bytes();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .expect("start entry");
+        std::io::Write::write_all(&mut out, &content).expect("write entry");
+    }
+    out.finish().expect("finish zip").into_inner()
+}
+
+/// Rules Excel writes only in the worksheet's Excel 2010 extension
+/// (`x14:conditionalFormatting`, with the format inline in `x14:dxf`) print
+/// as the main rules do: a `beginsWith` on a quoted text and a `cellIs`
+/// comparing with another cell of the sheet. umya reads none of the
+/// extension, so office2pdf printed neither fill.
+#[test]
+fn test_cond_fmt_rules_in_the_x14_extension_apply() {
+    let data = build_xlsx_with_cond_fmt(|sheet| {
+        sheet.get_cell_mut("A1").set_value("apple pie");
+        sheet.get_cell_mut("A2").set_value("banana");
+        sheet.get_cell_mut("B1").set_value_number(5.0);
+        sheet.get_cell_mut("B2").set_value_number(7.0);
+        sheet.get_cell_mut("C1").set_value_number(7.0);
+    });
+    let extension: &str = r#"<extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:conditionalFormattings>
+<x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="beginsWith" priority="2" operator="beginsWith" id="{00000000-0000-0000-0000-000000000001}"><xm:f>LEFT(A1,LEN("app"))="app"</xm:f><xm:f>"app"</xm:f><x14:dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></x14:dxf></x14:cfRule><xm:sqref>A1:A2</xm:sqref></x14:conditionalFormatting>
+<x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="cellIs" priority="1" operator="equal" id="{00000000-0000-0000-0000-000000000002}"><xm:f>$C$1</xm:f><x14:dxf><font><b/><color rgb="FF0000FF"/></font></x14:dxf></x14:cfRule><xm:sqref>B1:B2</xm:sqref></x14:conditionalFormatting>
+</x14:conditionalFormattings></ext></extLst></worksheet>"#;
+    let data = edit_sheet1_xml(&data, |xml| xml.replace("</worksheet>", extension));
+
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let tp = get_sheet_page(&doc, 0);
+    assert_eq!(
+        tp.table.rows[0].cells[0].background,
+        Some(Color::new(255, 0, 0)),
+        "A1 begins with the text"
+    );
+    assert!(tp.table.rows[1].cells[0].background.is_none());
+    let run_color = |row: usize| match &tp.table.rows[row].cells[1].content[0] {
+        Block::Paragraph(paragraph) => paragraph.runs[0].style.color,
+        _ => None,
+    };
+    assert_eq!(run_color(0), None, "5 is not C1");
+    assert_eq!(run_color(1), Some(Color::new(0, 0, 255)), "7 equals C1");
+}
