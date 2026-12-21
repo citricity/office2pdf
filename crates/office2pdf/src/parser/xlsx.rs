@@ -1756,6 +1756,12 @@ impl XlsxParser {
     /// Each chunk contains a single `SheetPage` with at most `chunk_size` rows.
     /// This allows the caller to compile each chunk independently, bounding peak
     /// memory during Typst compilation.
+    ///
+    /// A pivot table that repeats its row labels on every printed page
+    /// (`itemPrintTitles`) repeats them at the page breaks inside a chunk,
+    /// but not on the first page of a later chunk: the item a chunk
+    /// continues was labelled in an earlier chunk, whose cells it does not
+    /// hold.
     pub fn parse_streaming(
         &self,
         data: &[u8],
@@ -1794,6 +1800,8 @@ impl XlsxParser {
         // rather than repeating their formulas (issue #852).
         let defined_names = cond_fmt_raw::extract_defined_names(data);
         let print_setups = fit_to_page::sheets_print_setup(data);
+        // Pivot tables that print their row labels again on every page.
+        let pivot_label_areas = pivot_titles::extract_pivot_label_areas(data);
         let pristine_paper_sheets = paper_state::pristine_paper_sheets(data);
         let declared_print_margins = margin_state::declared_print_margins(data);
         // umya cannot tell an absent `<sheetFormatPr>` from a present one,
@@ -2213,6 +2221,8 @@ impl XlsxParser {
                     .prints_headings
                     .then(|| (chunk_start..=chunk_end).collect());
                 let mut header_row_count: usize = 0;
+                // Title rows put ahead of a later chunk's own rows.
+                let mut prepended_title_rows: usize = 0;
                 // Rows above the print-title range print once; only the title
                 // rows themselves repeat.
                 let mut non_repeating_header_row_count: usize = 0;
@@ -2222,6 +2232,7 @@ impl XlsxParser {
                     // Later chunks don't contain the title rows — prepend them.
                     let mut title_rows = build_rows_for_range(sheet, &ctx, title_start, title_end);
                     header_row_count = title_rows.len();
+                    prepended_title_rows = title_rows.len();
                     title_rows.append(&mut rows);
                     rows = title_rows;
                     if let Some(numbers) = sheet_row_numbers.as_mut() {
@@ -2316,14 +2327,41 @@ impl XlsxParser {
                         normal_font.as_ref(),
                     );
                 }
+                // As in `parse`, but within the chunk: a label whose item
+                // starts in an earlier chunk is not repeated (see above).
+                let page_top_labels: Option<pivot_titles::PageTopLabels> = pivot_label_areas
+                    .get(&sheet_page.name)
+                    .filter(|_| sheet_row_numbers.is_none())
+                    .map(|areas| {
+                        pivot_titles::page_top_labels(
+                            areas,
+                            (chunk_start, chunk_end),
+                            (ctx.col_start, ctx.col_end),
+                            |column, row| {
+                                sheet
+                                    .get_cell((column, row))
+                                    .is_some_and(|cell| !cell.get_value().is_empty())
+                            },
+                        )
+                        .into_iter()
+                        .map(|(row, entries)| {
+                            let shifted: Vec<(usize, usize)> = entries
+                                .into_iter()
+                                .map(|(column, source)| (column, source + prepended_title_rows))
+                                .collect();
+                            (row + prepended_title_rows, shifted)
+                        })
+                        .collect()
+                    });
                 let doc = Document {
                     metadata: metadata.clone(),
-                    pages: xlsx_pagination::split_sheet_page_by_width(
+                    pages: xlsx_pagination::split_sheet_page_by_width_with_labels(
                         sheet_page,
                         title_columns,
                         fit,
                         header_footer_scales_with_doc,
                         options.page_column_cap(),
+                        page_top_labels.as_ref(),
                     )
                     .into_pages(&mut warnings)
                     .into_iter()

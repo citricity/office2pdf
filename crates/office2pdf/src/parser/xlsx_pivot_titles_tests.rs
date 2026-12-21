@@ -290,3 +290,32 @@ fn rows_past_the_printed_range_are_not_walked() {
     assert_eq!(labels.get(&4), Some(&vec![(0, 1)]));
     assert!(calls.get() < 100, "{} label lookups", calls.get());
 }
+
+/// Streaming conversion repeats a pivot table's row labels at the page
+/// breaks inside a chunk, as `parse` does.
+#[test]
+fn streaming_repeats_the_outer_label_at_page_breaks_inside_a_chunk() {
+    let data: Vec<u8> = pivot_workbook(true);
+    let (expected, _) = rows_reading(&data, "Region North");
+    let (docs, _) = super::super::XlsxParser
+        .parse_streaming(&data, &ConvertOptions::default(), 1_000)
+        .unwrap();
+    assert_eq!(docs.len(), 1, "one chunk");
+    let Page::Sheet(page) = &docs[0].pages[0] else {
+        panic!("a sheet page");
+    };
+    let rows: Vec<usize> = page
+        .table
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| {
+            row.cells
+                .first()
+                .is_some_and(|cell| cell_text(cell) == "Region North")
+        })
+        .map(|(index, _)| index)
+        .collect();
+    assert!(expected.len() >= 3);
+    assert_eq!(rows, expected);
+}
