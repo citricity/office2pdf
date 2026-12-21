@@ -15,6 +15,10 @@ use super::xlsx_drawing::{parse_rels_by_type, read_zip_entry_string, resolve_rel
 use crate::ir::{BorderLineStyle, BorderSide, CellBorder, Color, LineCap, LineJoin};
 use crate::parser::xml_util::get_attr_str;
 
+#[path = "xlsx_table_custom_styles.rs"]
+mod custom_styles;
+use custom_styles::{CustomTableStyles, custom_table_styles};
+
 /// One table's range together with the paint its built-in style lays over it.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct TableStyleRange {
@@ -32,6 +36,10 @@ pub(super) struct TableStyleRange {
     total_row: Option<Color>,
     rule: Option<TableRule>,
     header: Option<HeaderPaint>,
+    /// See [`TableStylePaint::second_stripe`].
+    second_stripe: Option<Color>,
+    /// See [`TableStylePaint::header_bold`].
+    header_bold: Option<bool>,
 }
 
 impl TableStyleRange {
@@ -62,6 +70,8 @@ impl TableStyleRange {
             || self.total_row.is_some()
             || self.rule.is_some()
             || self.header.is_some()
+            || self.second_stripe.is_some()
+            || self.header_bold == Some(true)
     }
 
     /// The fill at `(col, row)`, or `None` where the table paints none.
@@ -88,7 +98,7 @@ impl TableStyleRange {
         if (row - self.first_body_row).is_multiple_of(2) {
             self.stripe.or(self.body)
         } else {
-            self.body
+            self.second_stripe.or(self.body)
         }
     }
 
@@ -162,7 +172,7 @@ impl TableStyleRange {
     /// bolding it into a header that is otherwise unpainted. Every measured
     /// band rules something, so the gate only guards a future one.
     pub(super) fn bolds_header_at(&self, col: u32, row: u32) -> bool {
-        self.rule.is_some() && self.is_header_cell(col, row)
+        self.header_bold.unwrap_or(self.rule.is_some()) && self.is_header_cell(col, row)
     }
 
     /// The ink a header row's runs take, where the style states one.
@@ -195,6 +205,9 @@ struct StylePalette {
     light: Color,
     /// `dk1`, which those same styles rule in.
     dark: Color,
+    /// `lt2` and `dk2`, which only a custom style's colours name.
+    light2: Option<Color>,
+    dark2: Option<Color>,
 }
 
 /// What a built-in table style paints over its range.
@@ -216,6 +229,12 @@ struct TableStylePaint {
     rule: Option<TableRule>,
     /// The header row's own paint, where the style gives it one.
     header: Option<HeaderPaint>,
+    /// The fill of the body rows between the banded ones, where a custom
+    /// style's `secondRowStripe` gives them one (`None`: `body`).
+    second_stripe: Option<Color>,
+    /// Whether the header row prints bold, where a custom style's
+    /// `headerRow` says so (`None`: bold wherever the style rules).
+    header_bold: Option<bool>,
 }
 
 /// A style's rules: one colour, and the extent it draws them over.
@@ -452,6 +471,8 @@ fn built_in_table_style(style_name: &str, palette: &StylePalette) -> Option<Tabl
             return None;
         }
         return Some(TableStylePaint {
+            second_stripe: None,
+            header_bold: None,
             body: None,
             stripe: Some(colors.light_band),
             total_row: None,
@@ -473,6 +494,8 @@ fn built_in_table_style(style_name: &str, palette: &StylePalette) -> Option<Tabl
     };
     match band {
         0 => Some(TableStylePaint {
+            second_stripe: None,
+            header_bold: None,
             body: None,
             stripe: Some(colors.light_band),
             total_row: None,
@@ -483,6 +506,8 @@ fn built_in_table_style(style_name: &str, palette: &StylePalette) -> Option<Tabl
             header: white_header(colors.strong),
         }),
         1 => Some(TableStylePaint {
+            second_stripe: None,
+            header_bold: None,
             body: Some(colors.light_band),
             stripe: Some(colors.dark_band),
             // The native Excel export for issue #1970 shows Medium9's total
@@ -498,6 +523,8 @@ fn built_in_table_style(style_name: &str, palette: &StylePalette) -> Option<Tabl
             header: white_header(colors.strong),
         }),
         2 => Some(TableStylePaint {
+            second_stripe: None,
+            header_bold: None,
             body: None,
             // Band 3 bands in `lt1` shaded 15% under an accent header as well
             // as under a dark one: both measured members print `#D9D9D9`.
@@ -514,6 +541,8 @@ fn built_in_table_style(style_name: &str, palette: &StylePalette) -> Option<Tabl
             header: white_header(colors.strong),
         }),
         3 => Some(TableStylePaint {
+            second_stripe: None,
+            header_bold: None,
             body: Some(colors.light_band),
             stripe: Some(colors.dark_band),
             total_row: None,
@@ -631,7 +660,18 @@ fn hue_level(lower: i32, upper: i32, hue: i32) -> i32 {
 /// `None` when the range is unreadable, or when the style resolves to nothing
 /// the table would print — an unmapped style family, or a mapped one whose
 /// only paint is a stripe the table turned off.
+#[cfg(test)]
 fn parse_table_part(xml: &str, palette: &StylePalette) -> Option<TableStyleRange> {
+    parse_table_part_with(xml, palette, &CustomTableStyles::new())
+}
+
+/// [`parse_table_part`] for a workbook whose `styles.xml` defines the
+/// custom table styles `custom`, which a table names as it names a built-in.
+fn parse_table_part_with(
+    xml: &str,
+    palette: &StylePalette,
+    custom: &CustomTableStyles,
+) -> Option<TableStyleRange> {
     let mut reader = Reader::from_str(xml);
     let mut range: Option<(u32, u32, u32, u32)> = None;
     let mut header_rows: u32 = 0;
@@ -665,9 +705,13 @@ fn parse_table_part(xml: &str, palette: &StylePalette) -> Option<TableStyleRange
                 // header, as the native export of that variant shows.
                 shows_row_stripes =
                     get_attr_str(&element, b"showRowStripes").as_deref() == Some("1");
-                paint = get_attr_str(&element, b"name")
-                    .as_deref()
-                    .and_then(|name| built_in_table_style(name, palette));
+                // A workbook's own style shadows a built-in of the same name.
+                paint = get_attr_str(&element, b"name").as_deref().and_then(|name| {
+                    custom
+                        .get(name)
+                        .copied()
+                        .or_else(|| built_in_table_style(name, palette))
+                });
             }
             _ => {}
         }
@@ -685,9 +729,14 @@ fn parse_table_part(xml: &str, palette: &StylePalette) -> Option<TableStyleRange
     // `showRowStripes` scopes the banded tint alone: a band-2 table with it
     // off keeps the whole-table fill under it, as it keeps its rules.
     let stripe: Option<Color> = paint.stripe.filter(|_| shows_row_stripes && has_body_rows);
+    let second_stripe: Option<Color> = paint
+        .second_stripe
+        .filter(|_| shows_row_stripes && has_body_rows);
     let body: Option<Color> = paint.body.filter(|_| has_body_rows);
     let total_row: Option<Color> = paint.total_row.filter(|_| totals_row_count > 0);
     (stripe.is_some()
+        || second_stripe.is_some()
+        || paint.header_bold == Some(true)
         || body.is_some()
         || total_row.is_some()
         || paint.rule.is_some()
@@ -704,6 +753,8 @@ fn parse_table_part(xml: &str, palette: &StylePalette) -> Option<TableStyleRange
         total_row,
         rule: paint.rule,
         header: paint.header,
+        second_stripe,
+        header_bold: paint.header_bold,
     })
 }
 
@@ -735,6 +786,8 @@ fn style_palette(theme_xml: &str) -> StylePalette {
             .collect(),
         light: scheme.get("lt1").copied().unwrap_or(Color::white()),
         dark: scheme.get("dk1").copied().unwrap_or(Color::black()),
+        light2: scheme.get("lt2").copied(),
+        dark2: scheme.get("dk2").copied(),
     }
 }
 
@@ -754,6 +807,8 @@ pub(super) fn extract_table_styles(data: &[u8]) -> SheetTableStyles {
         .unwrap_or_else(|| "xl/theme/theme1.xml".to_string());
     let theme_xml: String = read_zip_entry_string(&mut archive, &theme_path);
     let palette: StylePalette = style_palette(&theme_xml);
+    let styles_xml: String = read_zip_entry_string(&mut archive, "xl/styles.xml");
+    let custom: CustomTableStyles = custom_table_styles(&styles_xml, &palette);
 
     let mut styles: SheetTableStyles = HashMap::new();
     for (sheet_name, sheet_rid) in super::xlsx_drawing::parse_workbook_sheet_rids(&workbook_xml) {
@@ -774,7 +829,7 @@ pub(super) fn extract_table_styles(data: &[u8]) -> SheetTableStyles {
             if table_xml.is_empty() {
                 continue;
             }
-            if let Some(parsed) = parse_table_part(&table_xml, &palette) {
+            if let Some(parsed) = parse_table_part_with(&table_xml, &palette, &custom) {
                 sheet_styles.push(parsed);
             }
         }
