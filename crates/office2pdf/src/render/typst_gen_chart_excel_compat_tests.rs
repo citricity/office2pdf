@@ -583,3 +583,103 @@ fn an_axis_whose_tick_labels_are_positioned_none_prints_no_labels() {
         "{source}"
     );
 }
+
+/// A two-series worksheet line chart in 10pt Calibri over four points, its
+/// legend named `names` at `legend_pos` (none when empty), its values scaled
+/// by `scale`.
+fn calibri_line_chart_xml(names: [&str; 2], scale: f64, legend_pos: &str) -> String {
+    let series: String = names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let pts: String = (0..4)
+                .map(|i| {
+                    let v: f64 = ((3 * index + 2 * i) % 7 + 1) as f64 * scale;
+                    format!(r#"<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>"#)
+                })
+                .collect();
+            format!(
+                r#"<c:ser><c:idx val="{index}"/><c:order val="{index}"/><c:tx><c:v>{name}</c:v></c:tx><c:marker><c:symbol val="none"/></c:marker><c:val><c:numLit><c:formatCode>General</c:formatCode><c:ptCount val="4"/>{pts}</c:numLit></c:val><c:smooth val="0"/></c:ser>"#
+            )
+        })
+        .collect();
+    let legend: String = if legend_pos.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<c:legend><c:legendPos val="{legend_pos}"/><c:overlay val="0"/></c:legend>"#)
+    };
+    format!(
+        r#"<c:chartSpace {CHART_NS}><c:chart><c:autoTitleDeleted val="0"/><c:plotArea><c:layout/><c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>{series}<c:marker val="1"/><c:axId val="1"/><c:axId val="2"/></c:lineChart><c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:tickLblPos val="nextTo"/><c:crossAx val="2"/><c:crosses val="autoZero"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines/><c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="out"/><c:tickLblPos val="nextTo"/><c:crossAx val="1"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx></c:plotArea>{legend}<c:plotVisOnly val="1"/></c:chart><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr><a:latin typeface="Calibri"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr></c:chartSpace>"#
+    )
+}
+
+/// The left edge and width of the plot `source` draws, from its gridlines.
+fn gridline_extent(source: &str) -> (f64, f64) {
+    let line: &str = source
+        .lines()
+        .find(|line| line.contains("line(end: (") && !line.contains("line(end: (0pt"))
+        .expect("a horizontal gridline");
+    let number = |after: &str| -> f64 {
+        let rest: &str = &line[line.find(after).expect(after) + after.len()..];
+        rest[..rest.find("pt").expect("pt")]
+            .parse()
+            .expect("a number")
+    };
+    (number("dx: "), number("line(end: ("))
+}
+
+/// A worksheet line chart's plot runs from its widest value label to its
+/// right legend, sized to its widest name: Windows Excel puts the plot 15.5pt
+/// plus the widest label in from the chart's left edge, and its right edge
+/// 47.5pt plus the widest name in from the right (a 330pt chart, 10pt
+/// Calibri).
+#[test]
+fn a_worksheet_line_plot_spans_from_its_value_labels_to_its_legend_names() {
+    let plot = |names: [&str; 2], scale: f64| -> (f64, f64) {
+        let chart = chart_from_xml(&calibri_line_chart_xml(names, scale, "r"));
+        let (x, w) = gridline_extent(&framed_source(&chart, 330.0, 216.0));
+        (x, x + w)
+    };
+    let (left, right) = plot(["Ab", "Cd"], 1.0);
+    assert!((left - 20.2).abs() < 1.0, "plot left {left}");
+    assert!((right - 272.0).abs() < 1.5, "plot right {right}");
+    let (_, long_right) = plot(["Abcdefghijklmnop", "Qrstuvwxyzabcdef"], 1.0);
+    assert!((long_right - 208.0).abs() < 2.0, "plot right {long_right}");
+    let (wide_left, _) = plot(["Ab", "Cd"], 10000.0);
+    assert!((wide_left - 40.8).abs() < 1.5, "plot left {wide_left}");
+}
+
+/// Every value label of a worksheet line chart fits the box it is set in,
+/// also where the plot's height thins the unit to one with wider labels than
+/// the automatic one (issue #2714).
+#[test]
+fn a_worksheet_line_chart_value_label_fits_its_box_after_thinning() {
+    for scale in [0.45, 0.5, 0.6, 1.0, 4.5, 450.0] {
+        for height in [150.0, 216.0, 300.0, 400.0, 600.0] {
+            let chart = chart_from_xml(&calibri_line_chart_xml(["Ab", "Cd"], scale, "r"));
+            let source: String = framed_source(&chart, 330.0, height);
+            for line in source
+                .lines()
+                .filter(|line| line.contains("#align(right + horizon)[#text(size: 10pt"))
+            {
+                let width: f64 = {
+                    let rest: &str = &line[line.find("box(width: ").expect("box") + 11..];
+                    rest[..rest.find("pt").expect("pt")]
+                        .parse()
+                        .expect("a width")
+                };
+                let tail: &str = &line[line.rfind(")[").expect("label") + 2..];
+                let label: String = tail[..tail.find(']').expect("end")].replace('\\', "");
+                let needed: f64 = crate::render::typst_gen::diagrams::chart_text_advance_em(
+                    "Calibri", false, &label,
+                )
+                .expect("Calibri")
+                    * 10.0;
+                assert!(
+                    needed <= width + 0.01,
+                    "label {label:?} needs {needed}, box {width} (scale {scale}, height {height})",
+                );
+            }
+        }
+    }
+}

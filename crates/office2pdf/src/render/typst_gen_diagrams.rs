@@ -4456,6 +4456,80 @@ fn turned_category_band_excess_pt(chart: &Chart, frame: Option<(f64, f64)>) -> f
     })
 }
 
+/// The widest name a worksheet line chart's right legend prints, in points,
+/// when the chart is framed and every name can be measured; `None` keeps the
+/// fixed legend band.
+fn excel_line_right_legend_label_pt(chart: &Chart, frame: Option<(f64, f64)>) -> Option<f64> {
+    if chart.host != crate::ir::ChartHost::Spreadsheet
+        || frame.is_none()
+        || !chart.has_legend
+        || !matches!(chart.legend_position, LegendPosition::Right)
+    {
+        return None;
+    }
+    let size_pt: f64 = chart_legend_text_pt(chart);
+    let bold: bool = chart_legend_text_is_bold(chart);
+    let family: &str = chart
+        .text_font_family
+        .as_deref()
+        .unwrap_or(crate::defaults::TYPST_DEFAULT_FONT_FAMILY);
+    chart
+        .series
+        .iter()
+        .enumerate()
+        .filter(|(_, series)| !series.legend_hidden)
+        .map(|(index, series)| {
+            let name: String = series
+                .name
+                .clone()
+                .unwrap_or_else(|| default_series_name(chart, index));
+            chart_text_advance_em(family, bold, &name).map(|advance| advance * size_pt)
+        })
+        .try_fold(0.0_f64, |widest, width| {
+            width.map(|width| widest.max(width))
+        })
+}
+
+/// What a worksheet line chart's right legend takes beside its widest name:
+/// the gap from the plot to the names, and the clearance after them.
+///
+/// Measured on Windows Excel (Microsoft 365) with 10pt Calibri names of 2 to
+/// 16 letters in a 330pt chart: the names start 36.5pt right of the plot and
+/// end 11pt inside the chart's edge, whatever their length.
+const EXCEL_LINE_RIGHT_LEGEND_BAND_PT: f64 = 47.5;
+/// See [`EXCEL_LINE_RIGHT_LEGEND_BAND_PT`].
+const EXCEL_LINE_RIGHT_LEGEND_EDGE_PT: f64 = 11.0;
+
+/// The widest value tick label `scale` prints on a chart's primary axis.
+fn excel_widest_value_label_pt(chart: &Chart, scale: ValueScale) -> Option<f64> {
+    let size_pt: f64 = chart_axis_text_pt(chart, chart.value_axis_text_style);
+    let bold: bool = chart
+        .text_style
+        .resolved_bold(chart.value_axis_text_style)
+        .unwrap_or(false);
+    let family: &str = chart
+        .value_axis_font_family()
+        .unwrap_or(crate::defaults::TYPST_DEFAULT_FONT_FAMILY);
+    scale
+        .ticks()
+        .into_iter()
+        .map(|tick| {
+            let label: String =
+                value_axis_tick_label(chart, tick, chart_value_number_format(chart));
+            chart_text_advance_em(family, bold, &label).map(|advance| advance * size_pt)
+        })
+        .try_fold(0.0_f64, |widest, width| {
+            width.map(|width| widest.max(width))
+        })
+}
+
+/// How far in from a worksheet line chart's edge its value labels start, and
+/// the gap between their right edge and the plot: 6pt and 9.5pt on Windows
+/// Excel for 10pt labels one to five digits wide.
+const EXCEL_LINE_VALUE_LEAD_PT: f64 = 6.0;
+/// See [`EXCEL_LINE_VALUE_LEAD_PT`].
+const EXCEL_LINE_VALUE_LABEL_GAP_PT: f64 = 9.5;
+
 /// Space the axis titles reserve, as `(left, bottom)` in points.
 ///
 /// The value-axis title runs a quarter turn anticlockwise down the left edge,
@@ -8108,8 +8182,14 @@ fn generate_chart_line_plot(
     // line chart's plot 94pt short of its frame with nothing drawn in the gap
     // (issue #1649); the axis, radar and pie renderers already reclaim it
     // (issue #762).
+    // A worksheet chart's right legend is as wide as its widest name.
+    let excel_right_legend_label: Option<f64> = excel_line_right_legend_label_pt(chart, frame);
     let legend: LegendBox = if chart.has_legend {
-        LegendBox::new(chart.legend_position, LINE_LEGEND_ROW_H, LEGEND_W)
+        let mut legend = LegendBox::new(chart.legend_position, LINE_LEGEND_ROW_H, LEGEND_W);
+        if let Some(widest) = excel_right_legend_label {
+            legend.right = widest + EXCEL_LINE_RIGHT_LEGEND_BAND_PT;
+        }
+        legend
     } else {
         LegendBox::hidden()
     };
@@ -8143,8 +8223,47 @@ fn generate_chart_line_plot(
         + xy_group
             .filter(|group| !group.x_axis.deleted && group.x_axis.title.is_some())
             .map_or(0.0, |_| AXIS_TITLE_H);
-    let left_gutter: f64 =
-        value_gutter.map_or(VALUE_GAP + GAP, PowerPointValueGutter::total) + title_left;
+    // A worksheet line plot starts as far in as its widest value label needs.
+    // Only measured beside a right legend for now: without one, office2pdf
+    // still seats the frame a few points left of Excel's, and the narrower
+    // gutter would push labels past the printed area's edge.
+    let excel_value_label_w: Option<f64> = (chart.host == crate::ir::ChartHost::Spreadsheet
+        && excel_right_legend_label.is_some()
+        && measured_chrome
+        && value_gutter.is_none()
+        && xy_scale.is_none()
+        && !chart.value_axis_deleted
+        && !chart.axis_details.value_labels_hidden)
+        .then(|| {
+            // The unit is thinned to the plot's height, which the label
+            // gutter does not change: the run is the frame's height less the
+            // bands below and around the plot.
+            let run: Option<ValueAxisRun> = frame.map(|(_, frame_h)| ValueAxisRun {
+                len_pt: frame_h
+                    - vertical_category_label_band_pt(chart).map_or_else(
+                        || powerpoint_line_category_band_pt(chart).unwrap_or(CAT_GAP),
+                        |_| CAT_GAP,
+                    )
+                    - title_bottom
+                    - legend.top
+                    - legend.bottom,
+                horizontal: false,
+            });
+            excel_widest_value_label_pt(
+                chart,
+                excel_value_scale_for_axis(
+                    chart,
+                    crate::ir::ChartValueAxisRole::Primary,
+                    nice_axis(primary_max_value),
+                    run,
+                ),
+            )
+        })
+        .flatten();
+    let left_gutter: f64 = match excel_value_label_w {
+        Some(label_w) => EXCEL_LINE_VALUE_LEAD_PT + label_w + EXCEL_LINE_VALUE_LABEL_GAP_PT,
+        None => value_gutter.map_or(VALUE_GAP + GAP, PowerPointValueGutter::total),
+    } + title_left;
     let right_gutter: f64 = if secondary_axis_drawn {
         secondary_gutter.map_or(VALUE_GAP + GAP, PowerPointValueGutter::total)
     } else {
@@ -8154,8 +8273,12 @@ fn generate_chart_line_plot(
     };
     // The box one value tick label is right-aligned in, as `(left, width)`
     // inside the chart frame.
-    let (value_label_x, value_label_w): (f64, f64) =
-        value_gutter.map_or((0.0, VALUE_GAP), |gutter| (gutter.label_x, gutter.label_w));
+    let (value_label_x, value_label_w): (f64, f64) = match excel_value_label_w {
+        // The box reaches back to the chart's edge, so a label wider than the
+        // estimate overflows into the lead rather than being cut.
+        Some(label_w) => (0.0, EXCEL_LINE_VALUE_LEAD_PT + label_w),
+        None => value_gutter.map_or((0.0, VALUE_GAP), |gutter| (gutter.label_x, gutter.label_w)),
+    };
     let value_label_x: f64 = value_label_x + title_left;
 
     // A framed chart fills its `<p:graphicFrame>`; a flowed one keeps the
@@ -8697,7 +8820,12 @@ fn generate_chart_line_plot(
             LegendEntryLayout {
                 row_h: LINE_LEGEND_ROW_H,
                 widths: &entry_widths,
-                right_inset: None,
+                right_inset: excel_right_legend_label.map(|widest| {
+                    (
+                        LEGEND_KEY_LEN_PT + LEGEND_KEY_LABEL_GAP_PT + widest,
+                        EXCEL_LINE_RIGHT_LEGEND_EDGE_PT,
+                    )
+                }),
                 side_y_shift: 0.0,
                 horizontal_end_trim: 0.0,
                 horizontal_x_shift: 0.0,
