@@ -9,8 +9,8 @@ use std::fmt::Write as _;
 
 use super::super::chart_cache::{cell_position, referenced_cells};
 use super::{
-    Dimension, Node, chart_area_xml, escape, general, legend_text_xml, parse_tree, read_axes,
-    read_dimension, resolve_name, text_of, title_xml,
+    Dimension, Node, cached_level_points, chart_area_xml, escape, general, legend_text_xml,
+    parse_tree, read_axes, read_dimension, resolve_name, text_of, title_xml,
 };
 use crate::ir::{
     ChartColorRef, ChartExPlot, ChartMapRegion, ChartMark, ChartMarkShape, ChartRegionMap,
@@ -614,24 +614,7 @@ fn category_levels(dim: &Node, book: &umya_spreadsheet::Spreadsheet) -> Vec<Vec<
         return cached
             .iter()
             .rev()
-            .map(|level| {
-                let count: usize = level
-                    .attr("ptCount")
-                    .and_then(|count| count.parse().ok())
-                    .unwrap_or(0);
-                let mut points = vec![String::new(); count];
-                for (position, point) in level.children_named("pt").enumerate() {
-                    let index: usize = point
-                        .attr("idx")
-                        .and_then(|idx| idx.parse().ok())
-                        .unwrap_or(position);
-                    if index >= points.len() {
-                        points.resize(index + 1, String::new());
-                    }
-                    points[index] = point.deep_text();
-                }
-                points
-            })
+            .map(|level| cached_level_points(level, String::new(), Node::deep_text))
             .collect();
     }
     dim.child("f")

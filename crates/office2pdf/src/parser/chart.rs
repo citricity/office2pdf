@@ -3068,7 +3068,7 @@ fn parse_series_text(reader: &mut Reader<&[u8]>) -> Option<String> {
 /// Worksheet-backed Office charts cannot address more than this many rows.
 /// Capping cache expansion prevents a malformed `idx` from allocating an
 /// attacker-sized vector while preserving every valid Excel row index.
-const MAX_CHART_CACHE_POINTS: usize = 1_048_576;
+pub(crate) const MAX_CHART_CACHE_POINTS: usize = 1_048_576;
 
 /// Read a cached point's declared index, falling back to sequence order for a
 /// malformed point that omits the schema-required `idx` attribute.

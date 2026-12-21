@@ -140,26 +140,41 @@ impl Dimension {
     }
 }
 
+/// A cached `cx:lvl`'s points by index. `ptCount` and each `idx` come from
+/// the file, so both are capped at the worksheet row limit, as the classic
+/// chart cache is; a point past it is dropped.
+fn cached_level_points<T: Clone>(level: &Node, missing: T, value: impl Fn(&Node) -> T) -> Vec<T> {
+    use crate::parser::chart::MAX_CHART_CACHE_POINTS;
+    let count: usize = level
+        .attr("ptCount")
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(0)
+        .min(MAX_CHART_CACHE_POINTS);
+    let mut points: Vec<T> = vec![missing.clone(); count];
+    for (position, point) in level.children_named("pt").enumerate() {
+        let index: usize = point
+            .attr("idx")
+            .and_then(|idx| idx.parse().ok())
+            .unwrap_or(position);
+        if index >= MAX_CHART_CACHE_POINTS {
+            continue;
+        }
+        if index >= points.len() {
+            points.resize(index + 1, missing.clone());
+        }
+        points[index] = value(point);
+    }
+    points
+}
+
 /// Read a `cx:strDim`/`cx:numDim`: its leaf `cx:lvl` cache, else the cells
 /// its `cx:f` names.
 fn read_dimension(dim: &Node, book: &umya_spreadsheet::Spreadsheet) -> Dimension {
     if let Some(level) = dim.child("lvl") {
-        let count: usize = level
-            .attr("ptCount")
-            .and_then(|count| count.parse().ok())
-            .unwrap_or(0);
-        let mut points: Vec<Option<(String, String)>> = vec![None; count];
-        for (position, point) in level.children_named("pt").enumerate() {
-            let index: usize = point
-                .attr("idx")
-                .and_then(|idx| idx.parse().ok())
-                .unwrap_or(position);
-            if index >= points.len() {
-                points.resize(index + 1, None);
-            }
+        let points = cached_level_points(level, None, |point| {
             let text = point.deep_text();
-            points[index] = Some((text.clone(), general_text(&text)));
-        }
+            Some((text.clone(), general_text(&text)))
+        });
         return Dimension { points };
     }
     let Some(formula) = dim.child("f").map(|f| f.text.trim().to_string()) else {
