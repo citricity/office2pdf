@@ -48,3 +48,27 @@ fn test_interpolate_color_midpoint() {
     assert_eq!(mid.g, 128);
     assert_eq!(mid.b, 128);
 }
+
+/// Duplicate and unique rules count each value once over the whole range
+/// (rescanning the range per cell was quadratic). Numbers count by value,
+/// -0 together with 0; text never counts as a number.
+#[test]
+fn test_range_value_counts_group_equal_values() {
+    let values = [
+        RangeValue::Number(1.0),
+        RangeValue::Number(-0.0),
+        RangeValue::Number(0.0),
+        RangeValue::Text("1".to_string()),
+        RangeValue::Text("a".to_string()),
+        RangeValue::Text("a".to_string()),
+        RangeValue::Blank,
+        RangeValue::Error,
+    ];
+    let counts = range_value_counts(values.iter());
+    assert_eq!(range_value_count(&counts, &RangeValue::Number(1.0)), 1);
+    assert_eq!(range_value_count(&counts, &RangeValue::Number(0.0)), 2);
+    assert_eq!(range_value_count(&counts, &RangeValue::Text("1".into())), 1);
+    assert_eq!(range_value_count(&counts, &RangeValue::Text("a".into())), 2);
+    assert_eq!(range_value_count(&counts, &RangeValue::Blank), 0);
+    assert_eq!(range_value_count(&counts, &RangeValue::Error), 0);
+}

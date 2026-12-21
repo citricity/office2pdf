@@ -1059,6 +1059,43 @@ enum RangeValue {
     Error,
 }
 
+/// What a duplicate/unique rule counts a value as: numbers by their bits
+/// (with -0 as 0, which `==` treats as equal), text as it is.
+#[derive(PartialEq, Eq, Hash)]
+enum RangeValueKey<'a> {
+    Number(u64),
+    Text(&'a str),
+}
+
+fn range_value_key(value: &RangeValue) -> Option<RangeValueKey<'_>> {
+    match value {
+        RangeValue::Number(number) => {
+            let number = if *number == 0.0 { 0.0 } else { *number };
+            Some(RangeValueKey::Number(number.to_bits()))
+        }
+        RangeValue::Text(text) => Some(RangeValueKey::Text(text)),
+        RangeValue::Blank | RangeValue::Error => None,
+    }
+}
+
+/// How often each number and text occurs in a range, counted once so that a
+/// duplicate/unique rule needs one lookup per cell, not a rescan.
+fn range_value_counts<'a>(
+    values: impl Iterator<Item = &'a RangeValue>,
+) -> HashMap<RangeValueKey<'a>, usize> {
+    let mut counts = HashMap::new();
+    for key in values.filter_map(range_value_key) {
+        *counts.entry(key).or_insert(0) += 1;
+    }
+    counts
+}
+
+fn range_value_count(counts: &HashMap<RangeValueKey<'_>, usize>, value: &RangeValue) -> usize {
+    range_value_key(value)
+        .and_then(|key| counts.get(&key).copied())
+        .unwrap_or(0)
+}
+
 fn range_value(cell: Option<&umya_spreadsheet::Cell>) -> RangeValue {
     let Some(cell) = cell else {
         return RangeValue::Blank;
@@ -1178,17 +1215,12 @@ fn apply_range_rule(
         }
         ConditionalFormatValues::DuplicateValues | ConditionalFormatValues::UniqueValues => {
             let duplicates = *rule.get_type() == ConditionalFormatValues::DuplicateValues;
-            let counted: Vec<RangeValue> = cells
-                .iter()
-                .map(|(_, value)| value.clone())
-                .filter(|value| matches!(value, RangeValue::Number(_) | RangeValue::Text(_)))
-                .collect();
+            let counts = range_value_counts(cells.iter().map(|(_, value)| value));
             Box::new(move |value| {
                 if !matches!(value, RangeValue::Number(_) | RangeValue::Text(_)) {
                     return false;
                 }
-                let seen = counted.iter().filter(|other| *other == value).count();
-                (seen > 1) == duplicates
+                (range_value_count(&counts, value) > 1) == duplicates
             })
         }
         ConditionalFormatValues::ContainsBlanks => Box::new(|value| *value == RangeValue::Blank),
