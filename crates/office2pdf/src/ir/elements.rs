@@ -1484,6 +1484,26 @@ pub struct ChartStrokeGeometry {
     pub miter_limit: Option<f64>,
 }
 
+/// `<c:explosion>` on a pie series and on its `<c:dPt>` points, as fractions
+/// of the radius.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChartExplosion {
+    /// The series' own `<c:explosion>`: every slice pulled out this far.
+    pub series: f64,
+    /// A point's `<c:dPt><c:explosion>`, by point index.
+    pub points: Vec<(usize, f64)>,
+}
+
+impl ChartExplosion {
+    /// The explosion one point is drawn with: its own, else the series'.
+    pub fn for_point(&self, index: usize) -> f64 {
+        self.points
+            .iter()
+            .find(|(point, _)| *point == index)
+            .map_or(self.series, |(_, explosion)| *explosion)
+    }
+}
+
 /// A data series within a chart.
 #[derive(Debug, Clone)]
 pub struct ChartSeries {
@@ -1561,6 +1581,8 @@ pub struct ChartSeries {
     /// Series cap/join geometry after local properties override chart-style
     /// defaults, shared by the plotted line and legend.
     pub line_geometry: ChartStrokeGeometry,
+    /// How far a pie series' slices are pulled out of the pie.
+    pub explosion: ChartExplosion,
     /// A scatter or bubble series' X values (`<c:xVal>`), one per point.
     /// Empty for every other family, and for a scatter series whose X values
     /// are text, which Excel plots at 1, 2, 3, ...

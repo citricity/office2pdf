@@ -2108,6 +2108,7 @@ fn parse_single_series(
     let mut area_paint: Option<crate::ir::ChartAreaPaint> = None;
     let mut x_values: Vec<f64> = Vec::new();
     let mut bubble_sizes: Vec<f64> = Vec::new();
+    let mut explosion: crate::ir::ChartExplosion = crate::ir::ChartExplosion::default();
 
     loop {
         match reader.read_event() {
@@ -2150,8 +2151,14 @@ fn parse_single_series(
                         .or(properties.line_geometry.miter_limit);
                 }
                 b"dPt" => {
-                    if let Some((index, color, mode)) = parse_data_point(reader, scheme) {
-                        point_fills.insert(index, (color, mode));
+                    let point = parse_data_point(reader, scheme);
+                    if let Some(index) = point.index {
+                        if let Some(point_explosion) = point.explosion {
+                            explosion.points.push((index, point_explosion));
+                        }
+                        if point.has_shape {
+                            point_fills.insert(index, (point.fill, point.fill_mode));
+                        }
                     }
                 }
                 // Consumed whole for the same reason as `<c:dLbls>`: the
@@ -2180,6 +2187,9 @@ fn parse_single_series(
                 }
                 _ => {}
             },
+            Ok(Event::Empty(ref e)) if e.local_name().as_ref() == b"explosion" => {
+                explosion.series = explosion_fraction(e).unwrap_or(0.0);
+            }
             Ok(Event::End(ref e)) if e.local_name().as_ref() == b"ser" => break,
             Ok(Event::Eof) | Err(_) => break,
             _ => {}
@@ -2240,6 +2250,7 @@ fn parse_single_series(
             marker_style,
             line_width_pt,
             line_geometry,
+            explosion,
         },
         (categories, category_format),
     )
@@ -2579,18 +2590,38 @@ fn marker_symbol_for(value: &str) -> Option<MarkerSymbol> {
     }
 }
 
-/// A point with no shape properties inherits the series fill unchanged.
-fn parse_data_point(
-    reader: &mut Reader<&[u8]>,
-    scheme: &SchemeColors<'_>,
-) -> Option<(usize, Option<Color>, ChartFillMode)> {
+/// What one `<c:dPt>` states.
+struct DataPoint {
+    index: Option<usize>,
+    /// Whether it carries an `<c:spPr>`. A point with no shape properties
+    /// inherits the series fill unchanged.
+    has_shape: bool,
+    fill: Option<Color>,
+    fill_mode: ChartFillMode,
+    /// `<c:explosion>`, as a fraction of the radius.
+    explosion: Option<f64>,
+}
+
+/// `<c:explosion val>` (a percentage of the radius) as a fraction.
+fn explosion_fraction(e: &quick_xml::events::BytesStart) -> Option<f64> {
+    xml_util::get_attr_str(e, b"val")
+        .and_then(|val| val.parse::<f64>().ok())
+        .filter(|val| val.is_finite())
+        .map(|val| val.clamp(0.0, 400.0) / 100.0)
+}
+
+fn parse_data_point(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> DataPoint {
     let mut index: Option<usize> = None;
     let mut has_shape = false;
     let mut fill: Option<Color> = None;
     let mut fill_mode = ChartFillMode::Automatic;
+    let mut explosion: Option<f64> = None;
 
     loop {
         match reader.read_event() {
+            Ok(Event::Empty(ref e)) if e.local_name().as_ref() == b"explosion" => {
+                explosion = explosion_fraction(e);
+            }
             Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"spPr" => {
                 has_shape = true;
                 let properties = parse_shape_properties(reader, b"spPr", scheme);
@@ -2614,7 +2645,13 @@ fn parse_data_point(
         }
     }
 
-    has_shape.then_some((index?, fill, fill_mode))
+    DataPoint {
+        index,
+        has_shape,
+        fill,
+        fill_mode,
+        explosion,
+    }
 }
 
 /// Read an `<a:ln>` nested anywhere up to `end_tag` into the stroke it states.

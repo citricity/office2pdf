@@ -1273,6 +1273,23 @@ fn test_of_pie_split_picks_the_points_windows_excel_moves() {
 }
 
 #[test]
+fn test_pie_explosion_is_read_for_the_series_and_its_points() {
+    let xml = chart_of_type("pieChart", "").replace(
+        r#"<c:idx val="0"/>"#,
+        r#"<c:idx val="0"/><c:explosion val="10"/>
+           <c:dPt><c:idx val="1"/><c:bubble3D val="0"/><c:explosion val="28"/></c:dPt>"#,
+    );
+
+    let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
+
+    let explosion = &chart.series[0].explosion;
+    assert_eq!(explosion.series, 0.1);
+    assert_eq!(explosion.points, vec![(1, 0.28)]);
+    assert_eq!(explosion.for_point(0), 0.1);
+    assert_eq!(explosion.for_point(1), 0.28);
+}
+
+#[test]
 fn test_a_midcat_value_axis_puts_category_points_on_the_ticks() {
     for (cross_between, on_ticks) in [("midCat", true), ("between", false)] {
         let xml = chart_of_type("lineChart", "").replace(

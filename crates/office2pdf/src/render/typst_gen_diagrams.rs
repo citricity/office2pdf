@@ -9290,6 +9290,24 @@ fn generate_chart_pie_plot(out: &mut String, chart: &Chart, frame: Option<(f64, 
     } else {
         series.values.len()
     };
+    let is_doughnut: bool = matches!(chart.chart_type, ChartType::Doughnut);
+    // A series-wide `<c:explosion>` shrinks the pie so that every slice,
+    // pulled out by that share of the smaller radius, still fits (Windows
+    // Excel: 10% and 50% give radii of 1/1.1 and 1/1.5 of the unexploded one).
+    let series_explosion: f64 = if is_doughnut {
+        0.0
+    } else {
+        series.explosion.series
+    };
+    let radius: f64 = radius / (1.0 + series_explosion);
+    // The box an exploded slice is kept inside: the chart area less the
+    // legend's band, with half a point to spare.
+    let slice_bounds: (f64, f64, f64, f64) = (
+        legend.left + 0.5,
+        legend.top + 0.5,
+        total_w - legend.right - 0.5,
+        total_h - legend.bottom - 0.5,
+    );
     for index in 0..wedge_count {
         let Some(value) = series.value_at_point(index) else {
             continue;
@@ -9305,6 +9323,16 @@ fn generate_chart_pie_plot(out: &mut String, chart: &Chart, frame: Option<(f64, 
             &chart.theme_accent_colors,
         );
         let bisector: f64 = start + sweep / 2.0;
+        let (centre_x, centre_y): (f64, f64) = if is_doughnut {
+            (centre_x, centre_y)
+        } else {
+            exploded_slice_centre(
+                (centre_x, centre_y, radius),
+                (start, sweep),
+                (series.explosion.for_point(index), series_explosion),
+                slice_bounds,
+            )
+        };
         match doughnut_inner_radius(chart, radius) {
             Some(inner) => {
                 write_doughnut_segment(out, centre_x, centre_y, radius, inner, start, sweep, &color)
@@ -9381,6 +9409,59 @@ fn generate_chart_pie_plot(out: &mut String, chart: &Chart, frame: Option<(f64, 
         title_h,
     );
     write_chart_area_end(out, wraps_title);
+}
+
+/// Where a pie slice's own centre lands once its explosion pulls it out
+/// along its bisector.
+///
+/// A slice exploded by the series as a whole moves `explosion` times the
+/// (already shrunk) radius. A point exploded beyond that moves as far as its
+/// explosion asks, but Windows Excel does not shrink the pie for it: the
+/// slice stops where it would leave the chart area (`bounds`, left, top,
+/// right, bottom). On its exports a point exploded by 25%, 50% or 100% moved
+/// the same 0.11 radius, which put the slice's edge within about half a
+/// point of the chart's.
+fn exploded_slice_centre(
+    (centre_x, centre_y, radius): (f64, f64, f64),
+    (start, sweep): (f64, f64),
+    (explosion, series_explosion): (f64, f64),
+    (left, top, right, bottom): (f64, f64, f64, f64),
+) -> (f64, f64) {
+    if explosion <= 0.0 {
+        return (centre_x, centre_y);
+    }
+    let bisector: f64 = start + sweep / 2.0;
+    let (ux, uy) = (bisector.cos(), bisector.sin());
+    let mut distance: f64 = explosion * radius;
+    if explosion > series_explosion {
+        // The slice's extent: its centre, both ends of its arc and every
+        // quarter-turn the arc passes.
+        let mut points: Vec<(f64, f64)> = vec![(0.0, 0.0)];
+        let end: f64 = start + sweep;
+        points.push((radius * start.cos(), radius * start.sin()));
+        points.push((radius * end.cos(), radius * end.sin()));
+        let quarter: f64 = std::f64::consts::FRAC_PI_2;
+        let mut turn: f64 = (start / quarter).ceil() * quarter;
+        while turn < end {
+            points.push((radius * turn.cos(), radius * turn.sin()));
+            turn += quarter;
+        }
+        for (px, py) in points {
+            let (x, y) = (centre_x + px, centre_y + py);
+            if ux > 1e-9 {
+                distance = distance.min(((right - x) / ux).max(0.0));
+            } else if ux < -1e-9 {
+                distance = distance.min(((left - x) / ux).max(0.0));
+            }
+            if uy > 1e-9 {
+                distance = distance.min(((bottom - y) / uy).max(0.0));
+            } else if uy < -1e-9 {
+                distance = distance.min(((top - y) / uy).max(0.0));
+            }
+        }
+        distance = distance.max(series_explosion * radius);
+    }
+    (centre_x + distance * ux, centre_y + distance * uy)
 }
 
 /// A pie point's data label, centred on `at` in a box `width` wide, or nothing

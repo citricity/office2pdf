@@ -43,6 +43,7 @@ fn series(values: &[f64]) -> ChartSeries {
         marker_style: Default::default(),
         line_width_pt: None,
         line_geometry: Default::default(),
+        explosion: Default::default(),
     }
 }
 

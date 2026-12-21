@@ -43,6 +43,7 @@ fn test_codegen_chart_bar_visual_bars() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -150,6 +151,7 @@ fn test_codegen_chart_axis_ticks_and_no_raw_floats() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -245,6 +247,7 @@ fn test_codegen_chart_pie_draws_a_pie() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -345,6 +348,7 @@ fn test_codegen_chart_line_trend_indicators() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -567,6 +571,7 @@ fn an_axis_chart_that_does_not_fit_moves_to_the_next_page_whole() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -660,6 +665,7 @@ fn a_bordered_chart_box_that_does_not_fit_moves_to_the_next_page_whole() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -897,6 +903,7 @@ fn test_codegen_chart_line_plot() {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
             ChartSeries {
                 x_values: Vec::new(),
@@ -919,6 +926,7 @@ fn test_codegen_chart_line_plot() {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
         ],
         grouping: ChartGrouping::Clustered,
@@ -1019,6 +1027,7 @@ fn a_chart_too_tall_for_a_page_still_breaks_rather_than_overflowing() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -1117,6 +1126,7 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
             ChartSeries {
                 x_values: Vec::new(),
@@ -1139,6 +1149,7 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
             ChartSeries {
                 x_values: Vec::new(),
@@ -1161,6 +1172,7 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
             ChartSeries {
                 x_values: Vec::new(),
@@ -1183,6 +1195,7 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
         ],
         grouping,
@@ -1373,6 +1386,7 @@ fn legend_chart(position: LegendPosition) -> Chart {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
             ChartSeries {
                 x_values: Vec::new(),
@@ -1395,6 +1409,7 @@ fn legend_chart(position: LegendPosition) -> Chart {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
         ],
         grouping: ChartGrouping::Stacked,
@@ -1636,6 +1651,7 @@ fn a_declared_series_fill_reaches_the_bars() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -1727,6 +1743,7 @@ fn a_series_without_a_fill_still_takes_the_palette() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -1816,6 +1833,7 @@ fn per_point_fills_colour_each_bar_separately() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -1904,6 +1922,7 @@ fn axis_titled_chart(category: Option<&str>, value: Option<&str>) -> Chart {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -2042,6 +2061,7 @@ fn labelled_chart(labels: DataLabels) -> Chart {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Stacked,
         legend_position: LegendPosition::Right,
@@ -2175,6 +2195,7 @@ fn pie_chart(values: Vec<f64>) -> Chart {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -2397,6 +2418,7 @@ fn test_chart_default_gridline_matches_powerpoint() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -2591,6 +2613,7 @@ fn tick_mark_chart(
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -3337,6 +3360,7 @@ fn band_layout_chart(
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             })
             .collect(),
         grouping,
@@ -3647,6 +3671,7 @@ fn two_series_bar_chart(theme_accent_colors: Vec<crate::ir::Color>) -> Chart {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
             ChartSeries {
                 x_values: Vec::new(),
@@ -3669,6 +3694,7 @@ fn two_series_bar_chart(theme_accent_colors: Vec<crate::ir::Color>) -> Chart {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
         ],
         grouping: ChartGrouping::Clustered,
@@ -8249,6 +8275,7 @@ fn test_data_table_prints_a_series_number_format() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -8339,6 +8366,7 @@ fn test_data_table_prints_a_declared_thousands_format() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -8427,6 +8455,7 @@ fn test_data_table_without_a_number_format_prints_plainly() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -8514,6 +8543,7 @@ fn test_a_currency_axis_label_is_escaped() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -8603,6 +8633,7 @@ fn single_series_chart(auto_title_deleted: bool) -> Chart {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -8713,6 +8744,7 @@ fn automatic_title_chart(series_names: &[Option<&str>], auto_title_deleted: bool
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             })
             .collect(),
         grouping: ChartGrouping::Clustered,
@@ -9767,6 +9799,7 @@ fn combo_budget_chart() -> Chart {
         marker_style: Default::default(),
         line_width_pt: None,
         line_geometry: Default::default(),
+        explosion: Default::default(),
     };
     Chart {
         chart_type: ChartType::Column,
@@ -9798,6 +9831,7 @@ fn combo_budget_chart() -> Chart {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
         ],
         grouping: ChartGrouping::Stacked,
@@ -10065,6 +10099,7 @@ fn combo_line_and_scatter_chart() -> Chart {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
             ChartSeries {
                 x_values: Vec::new(),
@@ -10087,6 +10122,7 @@ fn combo_line_and_scatter_chart() -> Chart {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
         ],
         grouping: ChartGrouping::Clustered,
@@ -14705,6 +14741,51 @@ fn a_pie_of_pie_draws_series_lines_only_when_asked() {
         let lines: usize = source.matches("line(start:").count();
         assert_eq!(lines, if series_lines { 2 } else { 0 }, "{source}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Exploded pies
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_series_explosion_shrinks_the_pie_and_pulls_every_slice_out() {
+    // Windows Excel: a series exploded by 50% draws at 1/1.5 of the radius and
+    // moves every slice out by half of that.
+    let mut chart = quartered_pie_chart(ChartType::Pie);
+    chart.host = crate::ir::ChartHost::Spreadsheet;
+    chart.series[0].explosion.series = 0.5;
+    let source: String = framed_chart_source(&chart, 480.0, 320.0);
+
+    let circles: Vec<((f64, f64), f64)> = emitted_wedge_circles(&source);
+    let expected_r: f64 = 298.0 / 2.0 / 1.5;
+    for (centre, radius) in &circles {
+        assert!((radius - expected_r).abs() < 0.01, "radius {radius}");
+        let moved: f64 = (centre.0 - 240.0).hypot(centre.1 - 160.0);
+        assert!((moved - 0.5 * expected_r).abs() < 0.01, "moved {moved}");
+    }
+}
+
+#[test]
+fn an_exploded_point_stops_at_the_chart_area_edge() {
+    // Windows Excel keeps the pie's size for a point's own explosion and stops
+    // the slice within half a point of the chart area: 25% of a 149pt radius
+    // would carry this quarter 26pt down and right, past the 11pt band below.
+    let mut chart = quartered_pie_chart(ChartType::Pie);
+    chart.host = crate::ir::ChartHost::Spreadsheet;
+    chart.series[0].explosion.points = vec![(1, 0.25)];
+    let source: String = framed_chart_source(&chart, 480.0, 320.0);
+
+    let circles: Vec<((f64, f64), f64)> = emitted_wedge_circles(&source);
+    assert!((circles[0].1 - 149.0).abs() < 0.01);
+    assert!((circles[0].0.0 - 240.0).abs() < 0.01 && (circles[0].0.1 - 160.0).abs() < 0.01);
+    let (moved_x, moved_y) = circles[1].0;
+    // The quarter from three to six o'clock moves along 45 degrees until its
+    // bottom reaches 0.5pt above the frame's edge.
+    assert!((moved_y - (320.0 - 0.5 - 149.0)).abs() < 0.01, "{moved_y}");
+    assert!(
+        (moved_x - 240.0 - (moved_y - 160.0)).abs() < 0.01,
+        "{moved_x}"
+    );
 }
 
 // ---------------------------------------------------------------------------
