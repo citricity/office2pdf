@@ -160,6 +160,37 @@ fn automatic_axis_titles_print_the_placeholder() {
     );
 }
 
+/// An axis title turned by other than a quarter prints nothing in Windows
+/// Excel: the automatic placeholder whose `c:txPr` turns it 20 degrees, and a
+/// title of its own turned -45. A quarter turn still prints.
+#[test]
+fn an_obliquely_turned_axis_title_prints_nothing() {
+    let xml = chart_space(
+        r#"<c:autoTitleDeleted val="1"/>
+<c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>
+  <c:ser><c:idx val="0"/><c:order val="0"/>
+    <c:cat><c:strRef><c:f>Sheet1!$A$2:$A$3</c:f><c:strCache><c:ptCount val="2"/><c:pt idx="0"><c:v>North</c:v></c:pt><c:pt idx="1"><c:v>South</c:v></c:pt></c:strCache></c:strRef></c:cat>
+    <c:val><c:numRef><c:f>Sheet1!$B$2:$B$3</c:f><c:numCache><c:ptCount val="2"/><c:pt idx="0"><c:v>3</c:v></c:pt><c:pt idx="1"><c:v>5</c:v></c:pt></c:numCache></c:numRef></c:val>
+  </c:ser>
+  <c:axId val="1"/><c:axId val="2"/></c:barChart>
+  <c:catAx><c:axId val="1"/><c:title><c:tx><c:rich><a:bodyPr rot="-2700000"/><a:p><a:r><a:t>Region</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:crossAx val="2"/></c:catAx>
+  <c:valAx><c:axId val="2"/><c:title><c:overlay val="0"/><c:txPr><a:bodyPr rot="1200000" vert="horz"/><a:lstStyle/><a:p><a:pPr><a:defRPr/></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr></c:title><c:crossAx val="1"/></c:valAx>
+</c:plotArea>"#,
+    );
+    let source = rendered_chart(&xml);
+    assert!(!source.contains("Axis Title"), "{source}");
+    assert!(!source.contains("Region"), "{source}");
+
+    let upright = xml
+        .replace(r#"rot="-2700000""#, r#"rot="-5400000""#)
+        .replace(r#"rot="1200000""#, r#"rot="5400000""#);
+    let source = rendered_chart(&upright);
+    assert!(
+        source.contains("Axis Title") && source.contains("Region"),
+        "{source}"
+    );
+}
+
 /// A line chart over a `c:dateAx` whose categories are date serials: Excel
 /// prints them through the axis' number format.
 #[test]

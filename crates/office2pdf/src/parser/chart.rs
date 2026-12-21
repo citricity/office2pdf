@@ -1412,6 +1412,7 @@ fn parse_axis(reader: &mut Reader<&[u8]>, end_tag: &[u8], scheme: &SchemeColors<
                 let (text, names_own_text, style, _, turn) = parse_chart_title(reader, scheme);
                 let text =
                     text.or_else(|| (!names_own_text).then(|| AUTOMATIC_AXIS_TITLE.to_string()));
+                let text: Option<String> = text.filter(|_| !title_turn_is_oblique(turn));
                 if axis.title.is_none() {
                     axis.title_style = style;
                     axis.title_turn = turn;
@@ -1760,6 +1761,13 @@ fn parse_chart_rich_text(
     (text, paragraph.overridden_by(run), turn)
 }
 
+/// Whether a title is turned by other than a quarter: Windows Excel prints
+/// no axis title stating such a turn (20 or -45 degrees, `a:bodyPr rot`),
+/// whether its text is its own or the automatic "Axis Title".
+fn title_turn_is_oblique(turn: ChartTitleTurn) -> bool {
+    matches!(turn, ChartTitleTurn::Turned(deg) if deg != 0.0 && deg.abs() != 90.0)
+}
+
 /// How a title's `a:bodyPr` sets its text: `vert="wordArtVert"` stacks the
 /// letters, `vert="vert"`/`"vert270"` turn the text a quarter either way, and
 /// otherwise a stated `rot` turns it (`0` lies flat). Office's
@@ -1821,6 +1829,7 @@ fn parse_chart_title(
     let mut rich_style: ChartTextStyle = ChartTextStyle::default();
     let mut layout: Option<ChartTitleLayout> = None;
     let mut turn: ChartTitleTurn = ChartTitleTurn::Automatic;
+    let mut tx_pr_rotation_deg: Option<f64> = None;
     let mut depth = 1u32;
 
     loop {
@@ -1832,7 +1841,9 @@ fn parse_chart_title(
                 } else if local.as_ref() == b"txPr" {
                     // Consumes through `</c:txPr>`, so the reader comes back on
                     // the title's next sibling.
-                    tx_pr_style = parse_chart_text_style(reader, scheme);
+                    let (_, style, body) = parse_chart_text_properties(reader, scheme);
+                    tx_pr_style = style;
+                    tx_pr_rotation_deg = body.rotation_deg;
                 } else if local.as_ref() == b"layout" {
                     layout = parse_title_layout(reader);
                 } else if local.as_ref() == b"tx" {
@@ -1874,6 +1885,14 @@ fn parse_chart_title(
         }
     }
 
+    // An automatic title takes its turn from its `c:txPr`. Only an oblique
+    // one is carried over, for [`title_turn_is_oblique`]: a quarter turn or
+    // none there keeps the layout automatic titles have always had.
+    if turn == ChartTitleTurn::Automatic
+        && let Some(deg) = tx_pr_rotation_deg.filter(|deg| *deg != 0.0 && deg.abs() != 90.0)
+    {
+        turn = ChartTitleTurn::Turned(deg);
+    }
     let trimmed = text.trim().to_string();
     let title: Option<String> = if trimmed.is_empty() {
         None
