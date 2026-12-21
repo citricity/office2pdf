@@ -2227,6 +2227,11 @@ pub struct DataBarInfo {
     pub color: Color,
     /// Fill percentage in percentage points from 0.0 to 100.0.
     pub fill_pct: f64,
+    /// A solid bar (`x14:dataBar gradient="0"`) rather than Excel's default
+    /// fade to white.
+    pub solid: bool,
+    /// The bar's outline (`x14:dataBar border="1"`), where it has one.
+    pub border: Option<Color>,
 }
 
 /// A line sparkline painted inside a spreadsheet cell.

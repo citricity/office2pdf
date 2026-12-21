@@ -465,6 +465,10 @@ fn apply_data_bar_rule(
     // width (spec defaults 10/90), so the minimum still shows a short bar.
     let min_length: f64 = f64::from(raw_hint.and_then(|hint| hint.min_length).unwrap_or(10));
     let max_length: f64 = f64::from(raw_hint.and_then(|hint| hint.max_length).unwrap_or(90));
+    let solid: bool = raw_hint.is_some_and(|hint| hint.data_bar_solid);
+    let border: Option<Color> = raw_hint
+        .and_then(|hint| hint.data_bar_border_argb.as_deref())
+        .and_then(parse_argb_color);
 
     for range in ranges {
         for row in range.start_row..=range.end_row {
@@ -482,6 +486,8 @@ fn apply_data_bar_rule(
                     entry.data_bar = Some(DataBarInfo {
                         color: bar_color,
                         fill_pct: pct,
+                        solid,
+                        border,
                     });
                 }
             }

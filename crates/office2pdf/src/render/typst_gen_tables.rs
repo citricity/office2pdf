@@ -732,6 +732,10 @@ fn row_font_size_pt(row: &TableRow) -> f64 {
 /// print a 10 pt bar in every 14 pt row, which is 2 pt of clearance per side.
 const DATA_BAR_VERTICAL_INSET_PT: f64 = 2.0;
 
+/// The outline of a data bar with `border="1"`: one 96-dpi screen pixel,
+/// Excel's bar border (unmeasured against a print).
+const DATA_BAR_BORDER_PT: f64 = 0.75;
+
 /// Floor for rows shorter than the inset, so a bar never vanishes or inverts.
 const DATA_BAR_MIN_HEIGHT_PT: f64 = 1.0;
 
@@ -1242,14 +1246,33 @@ fn generate_table_cell(
             // that for single-line numeric cells, less the same inset.
             None => format!("1.2em - {}pt", format_f64(2.0 * DATA_BAR_VERTICAL_INSET_PT)),
         };
+        // A solid bar (`gradient="0"`) fills flat in its colour; an outlined
+        // one (`border="1"`) is stroked at one printer-pixel width.
+        let fill: String = if db.solid {
+            rgb(&db.color)
+        } else {
+            format!(
+                "gradient.linear({}, {}.lighten(83%), space: rgb)",
+                rgb(&db.color),
+                rgb(&db.color)
+            )
+        };
+        let stroke: String = db
+            .border
+            .map(|color| {
+                format!(
+                    ", stroke: {}pt + {}",
+                    format_f64(DATA_BAR_BORDER_PT),
+                    rgb(&color)
+                )
+            })
+            .unwrap_or_default();
         let _ = write!(
             out,
-            "#place(left + horizon, dx: {}pt, box(width: {}, height: {}, fill: gradient.linear({}, {}.lighten(83%), space: rgb)))",
+            "#place(left + horizon, dx: {}pt, box(width: {}, height: {}, fill: {fill}{stroke}))",
             format_geometry(bar_dx),
             bar_width,
             bar_height,
-            rgb(&db.color),
-            rgb(&db.color),
         );
     }
 

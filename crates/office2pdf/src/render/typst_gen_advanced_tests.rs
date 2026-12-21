@@ -20,6 +20,8 @@ fn test_data_bar_codegen() {
         data_bar: Some(DataBarInfo {
             color: Color::new(0x63, 0x8E, 0xC6),
             fill_pct: 50.0,
+            solid: false,
+            border: None,
         }),
         ..TableCell::default()
     };
@@ -128,6 +130,8 @@ fn test_data_bar_fixed_row_height_codegen() {
         data_bar: Some(DataBarInfo {
             color: Color::new(0x63, 0x8E, 0xC6),
             fill_pct: 75.0,
+            solid: false,
+            border: None,
         }),
         ..TableCell::default()
     };
@@ -1417,6 +1421,8 @@ fn test_data_bar_is_inset_from_the_row_edges() {
         data_bar: Some(DataBarInfo {
             color: Color::new(0x63, 0x8E, 0xC6),
             fill_pct: 24.0,
+            solid: false,
+            border: None,
         }),
         ..TableCell::default()
     };
@@ -1472,6 +1478,8 @@ fn test_data_bar_in_a_short_row_keeps_a_visible_height() {
         data_bar: Some(DataBarInfo {
             color: Color::new(0x63, 0x8E, 0xC6),
             fill_pct: 50.0,
+            solid: false,
+            border: None,
         }),
         ..TableCell::default()
     };
@@ -2473,4 +2481,71 @@ fn turned_text_in_a_centre_anchored_box_sits_across_its_middle() {
         source.contains("#place(center + top)[#rotate(-90deg, reflow: true)[#block(width: 112pt)[#set align(start)\n"),
         "centred across the box: {source}"
     );
+}
+
+/// A solid (`gradient="0"`) data bar fills flat in its colour and an
+/// outlined (`border="1"`) one is stroked, as Windows Excel prints them.
+#[test]
+fn test_solid_outlined_data_bar_codegen() {
+    use crate::ir::DataBarInfo;
+
+    let cell = TableCell {
+        content: vec![Block::Paragraph(Paragraph {
+            style: ParagraphStyle::default(),
+            runs: vec![Run {
+                text: "50".to_string(),
+                style: TextStyle::default(),
+                href: None,
+                footnote: None,
+                inline_box: None,
+            }],
+        })],
+        data_bar: Some(DataBarInfo {
+            color: Color::new(0x63, 0x8E, 0xC6),
+            fill_pct: 50.0,
+            solid: true,
+            border: Some(Color::new(0x12, 0x34, 0x56)),
+        }),
+        ..TableCell::default()
+    };
+    let table = Table {
+        rows: vec![TableRow {
+            cant_split: false,
+            minimum_height: None,
+            cells: vec![cell],
+            height: None,
+        }],
+        column_widths: vec![100.0],
+        default_cell_padding: Some(Insets {
+            top: 1.0,
+            right: 3.0,
+            bottom: 1.5,
+            left: 3.0,
+        }),
+        ..Table::default()
+    };
+    let page = Page::Sheet(SheetPage {
+        name: "Sheet1".to_string(),
+        size: PageSize::default(),
+        margins: Margins::default(),
+        table,
+        header: None,
+        footer: None,
+        header_footer_variants: None,
+        charts: vec![],
+        images: Vec::new(),
+        text_boxes: Vec::new(),
+        shapes: Vec::new(),
+        paper_map: None,
+    });
+    let doc = make_doc(vec![page]);
+    let output = generate_typst(&doc).unwrap();
+    assert!(
+        output
+            .source
+            .contains("fill: rgb(99, 142, 198), stroke: 0.75pt + rgb(18, 52, 86))"),
+        "a flat, stroked bar. Got: {}",
+        output.source,
+    );
+    assert!(!output.source.contains("gradient.linear(rgb(99, 142, 198)"));
 }
