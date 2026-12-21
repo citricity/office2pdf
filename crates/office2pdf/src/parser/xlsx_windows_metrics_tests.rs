@@ -1800,6 +1800,46 @@ fn windows_fit_to_height_counts_wrapped_row_floors() {
     );
 }
 
+/// A wrapped auto row that outgrows Excel's tallest row prints at that
+/// height (409.5pt, 3303 device units under Calibri 11), and the sheet is
+/// fitted to its pages for that height too: three such rows take 1189pt, so
+/// Letter's 684pt fits them at 57%. Rows stopped at the tallest row counted at
+/// their grid tracks alone, so the sheet was left unscaled and ran onto
+/// three pages.
+#[test]
+fn windows_fit_to_height_counts_rows_at_the_tallest_row() {
+    let lines: String = (1..=40)
+        .map(|line| format!("line {line}"))
+        .collect::<Vec<String>>()
+        .join("\n");
+    let rows: String = (1..=3)
+        .map(|row| {
+            format!(
+                "<row r=\"{row}\"><c r=\"A{row}\" s=\"1\" t=\"inlineStr\"><is><t>{lines}</t></is></c></row>"
+            )
+        })
+        .collect();
+    let xfs: &str = r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>"#;
+    let data = workbook_with_fonts(
+        "Calibri",
+        11.0,
+        "",
+        r#"<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="30" customWidth="1"/></cols>"#,
+        &rows,
+        None,
+        "",
+        xfs,
+        1,
+    );
+    let pages = sheet_pages(&data, Layout::Windows);
+    assert_eq!(pages.len(), 1, "the fitted rows print on one page");
+    let scale: f64 = pages[0]
+        .table
+        .print_scale
+        .expect("the sheet is scaled to fit");
+    assert!((scale - 0.57).abs() < 1e-9, "fitted at {scale}");
+}
+
 /// A wrapped cell turned straight up (`textRotation="90"`) wraps along its
 /// row, as Windows Excel prints it: an auto row grows to the turned line up
 /// to Excel's tallest row (409.5pt, printed 396pt) and the rest wraps onto

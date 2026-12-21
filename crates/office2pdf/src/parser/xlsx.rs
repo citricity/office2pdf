@@ -636,7 +636,9 @@ fn printed_sheet_height_pt(
 /// pages by the rows it autofits, so a wrapped auto row counts at its floor
 /// (issue #2669). Without it a sheet of wrapped rows in a cell font other than
 /// the Normal font's was scaled for rows shorter than it prints and spilled
-/// past the pages it is fitted to.
+/// past the pages it is fitted to. On Windows a row whose text outgrows
+/// Excel's tallest row states that height instead of a floor, and counts at
+/// it, as does any row printed taller than its track.
 fn wrapped_row_floor_excess_pt(
     sheet: &umya_spreadsheet::Worksheet,
     rows: &[crate::ir::TableRow],
@@ -646,7 +648,9 @@ fn wrapped_row_floor_excess_pt(
     (row_start..)
         .zip(rows)
         .filter_map(|(row_idx, row)| {
-            let floor: f64 = row.minimum_height?;
+            let floor: f64 = row
+                .minimum_height
+                .or(row.height.filter(|_| ctx.uses_windows_layout()))?;
             Some((floor - ctx.printed_row_track_pt(sheet, row_idx, false)).max(0.0))
         })
         .sum()
