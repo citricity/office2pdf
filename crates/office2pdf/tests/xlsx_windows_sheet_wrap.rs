@@ -10,7 +10,7 @@ mod common;
 
 use std::io::{Cursor, Write};
 
-use office2pdf::config::{ConvertOptions, Format, Layout};
+use office2pdf::config::{ConvertOptions, Format, Layout, XlsxUiScript};
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -25,8 +25,21 @@ fn workbook(cells: &[&str]) -> Vec<u8> {
 /// [`workbook`] with the cells' `alignment` attributes and the rows' own
 /// attributes.
 fn workbook_aligned(cells: &[&str], alignment: &str, row_attributes: &str) -> Vec<u8> {
+    workbook_styled(cells, alignment, row_attributes, "", "13.333333333333")
+}
+
+/// [`workbook_aligned`] with extra elements in the Calibri 11 font (a
+/// `<scheme val="minor"/>`) and column A `width` characters wide. The
+/// package has no theme part.
+fn workbook_styled(
+    cells: &[&str],
+    alignment: &str,
+    row_attributes: &str,
+    font_extra: &str,
+    width: &str,
+) -> Vec<u8> {
     let styles = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="{MAIN}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment {alignment}/></xf></cellXfs></styleSheet>"#
+        r#"<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="{MAIN}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/>{font_extra}</font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment {alignment}/></xf></cellXfs></styleSheet>"#
     );
     let rows: String = cells
         .iter()
@@ -37,7 +50,7 @@ fn workbook_aligned(cells: &[&str], alignment: &str, row_attributes: &str) -> Ve
         })
         .collect();
     let sheet = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="{MAIN}" xmlns:r="{REL}"><sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="13.333333333333" customWidth="1"/></cols><sheetData>{rows}</sheetData><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><pageSetup paperSize="1" orientation="portrait"/></worksheet>"#
+        r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="{MAIN}" xmlns:r="{REL}"><sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="{width}" customWidth="1"/></cols><sheetData>{rows}</sheetData><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><pageSetup paperSize="1" orientation="portrait"/></worksheet>"#
     );
     let parts: [(&str, String); 6] = [
         (
@@ -77,12 +90,18 @@ fn workbook_aligned(cells: &[&str], alignment: &str, row_attributes: &str) -> Ve
 /// The printed lines of the workbook's one page, top to bottom, or `None`
 /// where `pdftotext` is not installed.
 fn printed_lines(xlsx: &[u8], name: &str) -> Option<Vec<String>> {
+    printed_lines_with(xlsx, name, XlsxUiScript::default())
+}
+
+/// [`printed_lines`] for an Excel whose user interface is `ui_script`.
+fn printed_lines_with(xlsx: &[u8], name: &str, ui_script: XlsxUiScript) -> Option<Vec<String>> {
     if !common::is_pdftotext_available() {
         eprintln!("skipping: pdftotext is not installed");
         return None;
     }
     let options = ConvertOptions {
         layout: Layout::Windows,
+        xlsx_ui_script: ui_script,
         ..ConvertOptions::default()
     };
     let result = office2pdf::convert_bytes(xlsx, Format::Xlsx, &options)
@@ -146,5 +165,37 @@ fn windows_turned_wrapped_cell_keeps_its_long_word_whole() {
             .iter()
             .any(|line| line.contains("qwertyuiopasdfghjklzxcvbnmqwertyuiop")),
         "the word was broken: {lines:?}"
+    );
+}
+
+/// A theme-less package's minor-scheme font prints in Aptos Narrow on
+/// Windows Excel (issue #2640); a long word breaks where an Aptos Narrow line
+/// fills, though a stand-in face paints it (issue #2716). Windows Excel's
+/// lines for a 27.78-character column.
+#[test]
+fn windows_theme_less_wrapped_cell_breaks_a_long_word_on_aptos_narrow_advances() {
+    let Some(lines) = printed_lines_with(
+        &workbook_styled(
+            &[
+                "sfeed/nuer/eehseo/lhel/ommu/lus/oel/istdt/ilyatulwantl/lema/ydhihuhnio/poeli/rnvhicetrsa",
+            ],
+            r#"wrapText="1" vertical="top""#,
+            "",
+            r#"<scheme val="minor"/>"#,
+            "27.777777777778",
+        ),
+        "theme_less_long_word",
+        XlsxUiScript::Latin,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        lines,
+        [
+            "sfeed/nuer/eehseo/lhel/ommu/lus",
+            "/oel/istdt/ilyatulwantl/lema/ydhih",
+            "uhnio/poeli/rnvhicetrsa"
+        ],
+        "Windows Excel's lines"
     );
 }

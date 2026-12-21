@@ -5680,15 +5680,24 @@ fn split_overlong_latin_token(
         let is_bold = effective_font_weight(&piece.run.style)
             .is_some_and(|weight| weight != "regular" && weight != "light");
         let grid_scale: Option<f64> = sheet_wrap.then(sheet_advance_grid_scale).flatten();
+        let painted_em: Vec<f64> = crate::render::pdf::glyph_advances_em_with_typst_fallback(
+            &family_chain,
+            is_bold,
+            &piece.run.text,
+        )?;
+        // A sheet run painted by a stand-in reserves the named face's
+        // advances (Aptos Narrow for a theme-less workbook), so its line
+        // fills, and breaks, where Excel's does (issue #2716).
+        let advances_em: Vec<f64> = if sheet_wrap {
+            stand_in_reserved_advances_em(&piece.run.style, &piece.run.text, &painted_em)
+        } else {
+            painted_em
+        };
         let glyphs: Vec<(char, f64)> = piece
             .run
             .text
             .chars()
-            .zip(crate::render::pdf::glyph_advances_em_with_typst_fallback(
-                &family_chain,
-                is_bold,
-                &piece.run.text,
-            )?)
+            .zip(advances_em)
             .map(|(character, advance_em)| {
                 let advance_pt: f64 = match grid_scale {
                     Some(scale) => {
