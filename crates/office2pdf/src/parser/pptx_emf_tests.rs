@@ -254,8 +254,33 @@ impl EmfBuilder {
     /// `EMR_STRETCHDIBITS` of [`Self::two_pixel_dib`] onto `rect`.
     fn stretch_dibits(&mut self, rect: [i32; 4], rop: u32) -> &mut Self {
         let [left, top, right, bottom] = rect;
+        self.stretch_dibits_from([left, top, right - left, bottom - top], [0, 0, 2, 1], rop)
+    }
+
+    /// `EMR_STRETCHDIBITS` of [`Self::two_pixel_dib`]'s `source`
+    /// rectangle (`[x, y, width, height]`) onto `destination`, given as
+    /// the record's own fields, unchecked.
+    fn stretch_dibits_from(
+        &mut self,
+        destination: [i32; 4],
+        source: [i32; 4],
+        rop: u32,
+    ) -> &mut Self {
+        let [left, top, width, height] = destination;
+        let [source_x, source_y, source_width, source_height] = source;
         let (header, bits) = Self::two_pixel_dib();
-        let mut body = Self::i32s(&[left, top, right, bottom, left, top, 0, 0, 2, 1]);
+        let mut body = Self::i32s(&[
+            0,
+            0,
+            0,
+            0,
+            left,
+            top,
+            source_x,
+            source_y,
+            source_width,
+            source_height,
+        ]);
         let header_offset: u32 = 8 + body.len() as u32 + 32;
         body.extend(Self::u32s(&[
             header_offset,
@@ -265,7 +290,7 @@ impl EmfBuilder {
             0,
             rop,
         ]));
-        body.extend(Self::i32s(&[right - left, bottom - top]));
+        body.extend(Self::i32s(&[width, height]));
         body.extend(header);
         body.extend(bits);
         self.record(81, &body)
@@ -1170,4 +1195,25 @@ fn system_metrics_put_arial_on_its_hhea_ascender_plus_gap() {
         text_named(&texts(&svg), "Supplier").number("y"),
         12.0 + (16.0 * above).round()
     );
+}
+
+/// A stretched bitmap's fields come from the file: a source rectangle or a
+/// mirrored destination at the edge of the 32-bit range paints or is
+/// skipped, never overflows.
+#[test]
+fn stretched_bitmaps_at_the_edge_of_the_coordinate_range_do_not_overflow() {
+    let mut emf = EmfBuilder::new();
+    emf.stretch_dibits_from([0, 0, 10, 10], [0, i32::MIN, 2, 1], SRCCOPY);
+    emf.stretch_dibits_from([0, 0, 10, 10], [0, 0, 2, i32::MIN], SRCCOPY);
+    emf.stretch_dibits_from(
+        [i32::MAX - 5, i32::MAX - 5, -10, -10],
+        [0, 0, 2, 1],
+        SRCCOPY,
+    );
+    let painted = images(&emf.svg());
+    let mirrored = painted
+        .iter()
+        .find(|image| image.number("x") == f64::from(i32::MAX - 15))
+        .expect("the mirrored bitmap paints");
+    assert_eq!(mirrored.number("width"), 10.0);
 }

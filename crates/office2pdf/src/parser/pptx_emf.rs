@@ -752,8 +752,11 @@ impl EmfSvgConverter {
             .map(|bytes| i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
             .unwrap_or(0);
         // A bottom-up bitmap (positive height) counts `ySrc` from its bottom.
+        // The fields come from the file: saturate rather than overflow.
         let top = if bitmap_height > 0 {
-            bitmap_height - source_y - source_height
+            bitmap_height
+                .saturating_sub(source_y)
+                .saturating_sub(source_height)
         } else {
             source_y
         };
@@ -835,8 +838,17 @@ impl EmfSvgConverter {
             (false, false) => String::new(),
             (mirror_x, mirror_y) => format!(
                 " transform=\"translate({} {}) scale({} {})\"",
-                if mirror_x { x.min(x1) + x.max(x1) } else { 0 },
-                if mirror_y { y.min(y1) + y.max(y1) } else { 0 },
+                // Two `i32`s from the file: their sum needs 64 bits.
+                if mirror_x {
+                    i64::from(x.min(x1)) + i64::from(x.max(x1))
+                } else {
+                    0
+                },
+                if mirror_y {
+                    i64::from(y.min(y1)) + i64::from(y.max(y1))
+                } else {
+                    0
+                },
                 if mirror_x { -1 } else { 1 },
                 if mirror_y { -1 } else { 1 },
             ),
