@@ -14831,6 +14831,8 @@ fn a_chart_area_gradient_paints_from_its_end_stops() {
         end: crate::ir::Color::new(0x26, 0x26, 0x26),
         radial: true,
         angle_deg: 0.0,
+        stop_positions: (0.0, 1.0),
+        stop_opacities: (1.0, 1.0),
     });
     let source: String = framed_chart_source(&chart, 480.0, 320.0);
     assert!(
@@ -14843,10 +14845,39 @@ fn a_chart_area_gradient_paints_from_its_end_stops() {
         end: crate::ir::Color::new(255, 255, 255),
         radial: false,
         angle_deg: 90.0,
+        stop_positions: (0.0, 1.0),
+        stop_opacities: (1.0, 1.0),
     });
     let source: String = framed_chart_source(&chart, 480.0, 320.0);
     assert!(
         source.contains("gradient.linear(rgb(0, 0, 0), rgb(255, 255, 255), angle: 90deg)"),
         "{source}"
     );
+}
+
+#[test]
+fn a_translucent_chart_area_gradient_stays_translucent() {
+    // PowerPoint paints a 30% alpha chart-area gradient as a faint wash over
+    // the slide; drawn opaque it covered the whole chart.
+    let mut chart = quartered_pie_chart(ChartType::Pie);
+    chart.host = crate::ir::ChartHost::Presentation;
+    chart.chart_area_fill = crate::ir::ChartAreaFill::Gradient(crate::ir::ChartAreaGradient {
+        start: crate::ir::Color::new(255, 255, 0),
+        end: crate::ir::Color::new(65, 105, 225),
+        radial: false,
+        angle_deg: 60.0,
+        stop_positions: (0.2, 1.0),
+        stop_opacities: (0.3, 0.3),
+    });
+    let source: String = framed_chart_source(&chart, 480.0, 320.0);
+    assert!(
+        source.contains(
+            "gradient.linear((rgb(255, 255, 0, 77), 0%), (rgb(255, 255, 0, 77), 20%), \
+             (rgb(65, 105, 225, 77), 100%), (rgb(65, 105, 225, 77), 100%), angle: 60deg)"
+        ),
+        "{source}"
+    );
+    // Typst refuses stops that do not start at 0%; the chart must compile.
+    crate::render::pdf::compile_to_pdf(&source, &[], None, &[], false, false)
+        .expect("the gradient compiles");
 }

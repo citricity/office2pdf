@@ -4515,6 +4515,31 @@ fn a_chart_space_gradient_keeps_its_end_stops_and_shape() {
             end: Color::new(0x26, 0x26, 0x26),
             radial: true,
             angle_deg: 0.0,
+            stop_positions: (0.0, 1.0),
+            stop_opacities: (1.0, 1.0),
         })
     );
+}
+
+#[test]
+fn a_chart_space_gradient_keeps_its_stops_alpha_and_positions() {
+    let chart = parse_chart_xml(
+        &chart_space_with(
+            r#"<c:spPr><a:gradFill><a:gsLst>
+                 <a:gs pos="20000"><a:srgbClr val="FFFF00"><a:alpha val="30000"/></a:srgbClr></a:gs>
+                 <a:gs pos="100000"><a:srgbClr val="4169E1"><a:alpha val="30000"/></a:srgbClr></a:gs>
+               </a:gsLst><a:lin ang="3600000"/></a:gradFill>
+               <a:ln w="0"><a:noFill/></a:ln></c:spPr>"#,
+        ),
+        &SchemeColors::empty(),
+    )
+    .expect("chart parses");
+
+    let ChartAreaFill::Gradient(gradient) = chart.chart_area_fill else {
+        panic!("expected a gradient, got {:?}", chart.chart_area_fill);
+    };
+    assert_eq!(gradient.stop_positions, (0.2, 1.0));
+    assert!((gradient.stop_opacities.0 - 0.3).abs() < 1e-9);
+    assert!((gradient.stop_opacities.1 - 0.3).abs() < 1e-9);
+    assert!((gradient.angle_deg - 60.0).abs() < 1e-9);
 }

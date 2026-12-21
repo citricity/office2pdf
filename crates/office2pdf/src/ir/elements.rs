@@ -305,6 +305,11 @@ pub struct ChartAreaGradient {
     pub radial: bool,
     /// `<a:lin ang>` in degrees clockwise of left-to-right; 0 when absent.
     pub angle_deg: f64,
+    /// Where the start and end stops sit along the gradient (`<a:gs pos>`,
+    /// 0 to 1): the colour is flat before the first and after the last.
+    pub stop_positions: (f64, f64),
+    /// Each end stop's opacity, from its colour's `<a:alpha>` (0 to 1).
+    pub stop_opacities: (f64, f64),
 }
 
 /// The Office application and surface a chart came from.

@@ -961,6 +961,12 @@ fn read_def_rpr_into(element: &quick_xml::events::BytesStart<'_>, style: &mut Ch
 /// A top-level fill paints the whole chart, while a fill nested in `a:ln`
 /// colours only the outline. Keeping those contexts separate prevents the
 /// line colour from becoming the background when no area fill exists (#1217).
+/// A gradient stop's opacity from its colour's `<a:alpha>`: opaque when
+/// absent. PowerPoint paints a 30% `alpha` chart area as a faint wash.
+fn gradient_opacity(alpha: Option<f64>) -> f64 {
+    alpha.map_or(1.0, |alpha| alpha.clamp(0.0, 1.0))
+}
+
 /// The outline's absent / no-fill / explicit states remain as defined in #637.
 fn parse_chart_area_properties(
     reader: &mut Reader<&[u8]>,
@@ -978,7 +984,7 @@ fn parse_chart_area_properties(
     // from the centre, and its angle.
     let mut in_area_gradient: bool = false;
     let mut gradient_stop: Option<f64> = None;
-    let mut gradient_stops: Vec<(f64, Color)> = Vec::new();
+    let mut gradient_stops: Vec<(f64, Color, f64)> = Vec::new();
     let mut gradient_radial: bool = false;
     let mut gradient_angle_deg: f64 = 0.0;
 
@@ -1017,11 +1023,9 @@ fn parse_chart_area_properties(
                         b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
                     ) =>
             {
-                if let (Some(pos), Some(color)) = (
-                    gradient_stop,
-                    drawingml::parse_color_from_start(reader, e, scheme).color,
-                ) {
-                    gradient_stops.push((pos, color));
+                let parsed = drawingml::parse_color_from_start(reader, e, scheme);
+                if let (Some(pos), Some(color)) = (gradient_stop, parsed.color) {
+                    gradient_stops.push((pos, color, gradient_opacity(parsed.alpha)));
                 }
             }
             Ok(Event::Empty(ref e))
@@ -1031,11 +1035,9 @@ fn parse_chart_area_properties(
                         b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
                     ) =>
             {
-                if let (Some(pos), Some(color)) = (
-                    gradient_stop,
-                    drawingml::parse_color_from_empty(e, scheme).color,
-                ) {
-                    gradient_stops.push((pos, color));
+                let parsed = drawingml::parse_color_from_empty(e, scheme);
+                if let (Some(pos), Some(color)) = (gradient_stop, parsed.color) {
+                    gradient_stops.push((pos, color, gradient_opacity(parsed.alpha)));
                 }
             }
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e))
@@ -1108,6 +1110,8 @@ fn parse_chart_area_properties(
             end: last.1,
             radial: gradient_radial,
             angle_deg: gradient_angle_deg,
+            stop_positions: (first.0.clamp(0.0, 1.0), last.0.clamp(0.0, 1.0)),
+            stop_opacities: (first.2, last.2),
         });
     }
 

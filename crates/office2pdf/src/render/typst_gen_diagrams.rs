@@ -1473,13 +1473,34 @@ fn chart_area_fill(fill: &ChartAreaFill) -> String {
         // and a linear one along its angle; both are drawn from their end
         // stops.
         ChartAreaFill::Gradient(gradient) => {
-            let start: String = rgb(&gradient.start);
-            let end: String = rgb(&gradient.end);
-            if gradient.radial {
-                format!("gradient.radial({start}, {end})")
+            // A stop's `<a:alpha>` and its `pos` are kept: PowerPoint paints
+            // a translucent gradient as a wash over the slide, not opaque.
+            let stop = |color: &Color, opacity: f64| -> String {
+                if opacity >= 1.0 {
+                    rgb(color)
+                } else {
+                    rgb_with_alpha(color, (opacity * 255.0).round() as u8)
+                }
+            };
+            let start: String = stop(&gradient.start, gradient.stop_opacities.0);
+            let end: String = stop(&gradient.end, gradient.stop_opacities.1);
+            let (from, to) = gradient.stop_positions;
+            // Typst's stops must run from 0% to 100%: the colour is flat
+            // before the first stated stop and after the last.
+            let stops: String = if from <= 0.0 && to >= 1.0 || from >= to {
+                format!("{start}, {end}")
             } else {
                 format!(
-                    "gradient.linear({start}, {end}, angle: {}deg)",
+                    "({start}, 0%), ({start}, {}%), ({end}, {}%), ({end}, 100%)",
+                    format_f64(from * 100.0),
+                    format_f64(to * 100.0)
+                )
+            };
+            if gradient.radial {
+                format!("gradient.radial({stops})")
+            } else {
+                format!(
+                    "gradient.linear({stops}, angle: {}deg)",
                     format_f64(gradient.angle_deg)
                 )
             }
