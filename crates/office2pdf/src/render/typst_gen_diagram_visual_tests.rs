@@ -14559,3 +14559,36 @@ fn a_midcat_line_plot_runs_from_edge_to_edge_of_the_plot() {
     assert!((ticks_first - (between_first - band / 2.0)).abs() < 0.01);
     assert!((ticks_last - (between_last + band / 2.0)).abs() < 0.01);
 }
+
+// ---------------------------------------------------------------------------
+// Chart-area gradients
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_chart_area_gradient_paints_from_its_end_stops() {
+    let mut chart = quartered_pie_chart(ChartType::Pie);
+    chart.host = crate::ir::ChartHost::Spreadsheet;
+    chart.chart_area_fill = crate::ir::ChartAreaFill::Gradient(crate::ir::ChartAreaGradient {
+        start: crate::ir::Color::new(0x59, 0x59, 0x59),
+        end: crate::ir::Color::new(0x26, 0x26, 0x26),
+        radial: true,
+        angle_deg: 0.0,
+    });
+    let source: String = framed_chart_source(&chart, 480.0, 320.0);
+    assert!(
+        source.contains("gradient.radial(rgb(89, 89, 89), rgb(38, 38, 38))"),
+        "{source}"
+    );
+
+    chart.chart_area_fill = crate::ir::ChartAreaFill::Gradient(crate::ir::ChartAreaGradient {
+        start: crate::ir::Color::new(0, 0, 0),
+        end: crate::ir::Color::new(255, 255, 255),
+        radial: false,
+        angle_deg: 90.0,
+    });
+    let source: String = framed_chart_source(&chart, 480.0, 320.0);
+    assert!(
+        source.contains("gradient.linear(rgb(0, 0, 0), rgb(255, 255, 255), angle: 90deg)"),
+        "{source}"
+    );
+}

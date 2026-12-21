@@ -931,9 +931,70 @@ fn parse_chart_area_properties(
     let mut line_color: Option<Color> = None;
     let mut in_area_solid_fill: bool = false;
     let mut in_line_solid_fill: bool = false;
+    // A top-level `<a:gradFill>`: its stops by position, whether it runs
+    // from the centre, and its angle.
+    let mut in_area_gradient: bool = false;
+    let mut gradient_stop: Option<f64> = None;
+    let mut gradient_stops: Vec<(f64, Color)> = Vec::new();
+    let mut gradient_radial: bool = false;
+    let mut gradient_angle_deg: f64 = 0.0;
 
     loop {
         match reader.read_event() {
+            Ok(Event::Start(ref e)) if !in_line && e.local_name().as_ref() == b"gradFill" => {
+                in_area_gradient = true;
+            }
+            Ok(Event::End(ref e)) if e.local_name().as_ref() == b"gradFill" => {
+                in_area_gradient = false;
+            }
+            Ok(Event::Start(ref e)) if in_area_gradient && e.local_name().as_ref() == b"gs" => {
+                gradient_stop = xml_util::get_attr_str(e, b"pos")
+                    .and_then(|pos| pos.parse::<f64>().ok())
+                    .map(|pos| pos / 100_000.0);
+            }
+            Ok(Event::End(ref e)) if e.local_name().as_ref() == b"gs" => {
+                gradient_stop = None;
+            }
+            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e))
+                if in_area_gradient && e.local_name().as_ref() == b"lin" =>
+            {
+                gradient_angle_deg = xml_util::get_attr_str(e, b"ang")
+                    .and_then(|ang| ang.parse::<f64>().ok())
+                    .map_or(0.0, |ang| ang / 60_000.0);
+            }
+            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e))
+                if in_area_gradient && e.local_name().as_ref() == b"path" =>
+            {
+                gradient_radial = true;
+            }
+            Ok(Event::Start(ref e))
+                if gradient_stop.is_some()
+                    && matches!(
+                        e.local_name().as_ref(),
+                        b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
+                    ) =>
+            {
+                if let (Some(pos), Some(color)) = (
+                    gradient_stop,
+                    drawingml::parse_color_from_start(reader, e, scheme).color,
+                ) {
+                    gradient_stops.push((pos, color));
+                }
+            }
+            Ok(Event::Empty(ref e))
+                if gradient_stop.is_some()
+                    && matches!(
+                        e.local_name().as_ref(),
+                        b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
+                    ) =>
+            {
+                if let (Some(pos), Some(color)) = (
+                    gradient_stop,
+                    drawingml::parse_color_from_empty(e, scheme).color,
+                ) {
+                    gradient_stops.push((pos, color));
+                }
+            }
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e))
                 if e.local_name().as_ref() == b"ln" =>
             {
@@ -995,6 +1056,16 @@ fn parse_chart_area_properties(
             Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }
+    }
+
+    gradient_stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if let (Some(first), Some(last)) = (gradient_stops.first(), gradient_stops.last()) {
+        fill = ChartAreaFill::Gradient(crate::ir::ChartAreaGradient {
+            start: first.1,
+            end: last.1,
+            radial: gradient_radial,
+            angle_deg: gradient_angle_deg,
+        });
     }
 
     let outline: ChartAreaOutline = if !saw_line {

@@ -1469,6 +1469,21 @@ fn chart_area_fill(fill: &ChartAreaFill) -> String {
     match fill {
         ChartAreaFill::Unspecified | ChartAreaFill::Transparent => "none".to_string(),
         ChartAreaFill::Solid(color) => format!("rgb({}, {}, {})", color.r, color.g, color.b),
+        // Windows Excel paints a `path` gradient out from the chart's centre
+        // and a linear one along its angle; both are drawn from their end
+        // stops.
+        ChartAreaFill::Gradient(gradient) => {
+            let start: String = rgb(&gradient.start);
+            let end: String = rgb(&gradient.end);
+            if gradient.radial {
+                format!("gradient.radial({start}, {end})")
+            } else {
+                format!(
+                    "gradient.linear({start}, {end}, angle: {}deg)",
+                    format_f64(gradient.angle_deg)
+                )
+            }
+        }
     }
 }
 

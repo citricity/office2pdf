@@ -4385,3 +4385,28 @@ fn a_dark_classic_style_keeps_a_stated_chart_area_fill() {
         ChartAreaFill::Solid(Color::new(0x12, 0x34, 0x56))
     );
 }
+
+#[test]
+fn a_chart_space_gradient_keeps_its_end_stops_and_shape() {
+    let chart = parse_chart_xml(
+        &chart_space_with(
+            r#"<c:spPr><a:gradFill rotWithShape="1"><a:gsLst>
+                 <a:gs pos="100000"><a:srgbClr val="262626"/></a:gs>
+                 <a:gs pos="0"><a:srgbClr val="595959"/></a:gs>
+               </a:gsLst><a:path path="circle"><a:fillToRect l="50000" t="50000" r="50000" b="50000"/></a:path></a:gradFill>
+               <a:ln><a:noFill/></a:ln></c:spPr>"#,
+        ),
+        &SchemeColors::empty(),
+    )
+    .expect("chart parses");
+
+    assert_eq!(
+        chart.chart_area_fill,
+        ChartAreaFill::Gradient(crate::ir::ChartAreaGradient {
+            start: Color::new(0x59, 0x59, 0x59),
+            end: Color::new(0x26, 0x26, 0x26),
+            radial: true,
+            angle_deg: 0.0,
+        })
+    );
+}

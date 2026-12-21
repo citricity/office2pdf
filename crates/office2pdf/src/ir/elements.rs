@@ -288,6 +288,23 @@ pub enum ChartAreaFill {
     Transparent,
     /// A top-level `<a:solidFill>` with a literal or theme-resolved colour.
     Solid(Color),
+    /// A top-level `<a:gradFill>`, kept as its first and last stops.
+    Gradient(ChartAreaGradient),
+}
+
+/// The ends of a chart area's `<a:gradFill>`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChartAreaGradient {
+    /// The colour at the gradient's start: the left of an unturned linear
+    /// gradient, the centre of a `path` one.
+    pub start: Color,
+    /// The colour at its end.
+    pub end: Color,
+    /// `<a:path>` (`circle`, `rect` or `shape`): the colours run from the
+    /// centre out, rather than along a line.
+    pub radial: bool,
+    /// `<a:lin ang>` in degrees clockwise of left-to-right; 0 when absent.
+    pub angle_deg: f64,
 }
 
 /// The Office application and surface a chart came from.
