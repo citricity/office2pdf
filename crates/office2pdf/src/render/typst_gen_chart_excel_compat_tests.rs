@@ -481,3 +481,75 @@ fn a_crowded_line_category_axis_labels_every_nth_category() {
         12
     );
 }
+
+/// A titled line chart with a bottom legend over four categories whose
+/// labels are turned a quarter, its value axis set at 9pt.
+fn turned_label_line_chart_xml(values: &[f64]) -> String {
+    let names = ["Alphaa", "Bravooo", "Charlieee", "Deltaaaa"];
+    let cats: String = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| format!(r#"<c:pt idx="{i}"><c:v>{name}</c:v></c:pt>"#))
+        .collect();
+    let vals: String = values
+        .iter()
+        .enumerate()
+        .map(|(i, v)| format!(r#"<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>"#))
+        .collect();
+    let txpr = |rot: &str| {
+        format!(
+            r#"<c:txPr><a:bodyPr rot="{rot}"/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900"/></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>"#
+        )
+    };
+    format!(
+        r#"<c:chartSpace {CHART_NS}><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:p><a:pPr><a:defRPr sz="1400"/></a:pPr><a:r><a:t>Series</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:autoTitleDeleted val="0"/><c:plotArea><c:layout/><c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/><c:ser><c:idx val="0"/><c:order val="0"/><c:tx><c:v>Series</c:v></c:tx><c:marker><c:symbol val="none"/></c:marker><c:cat><c:strLit><c:ptCount val="4"/>{cats}</c:strLit></c:cat><c:val><c:numLit><c:formatCode>General</c:formatCode><c:ptCount val="4"/>{vals}</c:numLit></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart><c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/>{cat_txpr}<c:crossAx val="2"/><c:crossesAt val="-50"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines/><c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/>{val_txpr}<c:crossAx val="1"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx></c:plotArea><c:legend><c:legendPos val="b"/><c:overlay val="0"/>{leg_txpr}</c:legend><c:plotVisOnly val="1"/></c:chart></c:chartSpace>"#,
+        cat_txpr = txpr("-5400000"),
+        val_txpr = txpr("-60000000"),
+        leg_txpr = txpr("0"),
+    )
+}
+
+/// The value tick labels `source` prints between `low` and `high`.
+fn value_ticks(source: &str, low: i32, high: i32, step: i32) -> Vec<i32> {
+    let labels: Vec<&str> = source
+        .lines()
+        .filter(|line| line.contains("align(right"))
+        .collect();
+    (low..=high)
+        .step_by(step as usize)
+        .filter(|tick| {
+            let label: String = format!("[{tick}]]").replace('-', "\\-");
+            labels.iter().any(|line| line.contains(&label))
+        })
+        .collect()
+}
+
+/// Excel's label-density rule reads the plot as if its category labels were
+/// flat, and counts the intervals the cleared data spans rather than the
+/// rounded-out axis: a 375pt-wide chart over -29..58 with quarter-turned
+/// labels keeps -40..70 by tens at 216pt and at 201pt, and goes by twenties at
+/// 186pt (Windows Excel, Microsoft 365).
+#[test]
+fn turned_category_labels_do_not_thin_the_value_axis_more_than_flat_ones() {
+    let chart = chart_from_xml(&turned_label_line_chart_xml(&[-29.0, 10.0, 58.0, -20.0]));
+    let tens: Vec<i32> = (-4..=7).map(|tick| tick * 10).collect();
+    for height in [216.0, 201.0] {
+        let source = framed_source(&chart, 375.75, height);
+        assert_eq!(value_ticks(&source, -100, 100, 5), tens, "at {height}pt");
+    }
+    let source = framed_source(&chart, 375.75, 186.0);
+    assert_eq!(
+        value_ticks(&source, -100, 100, 5),
+        [-40, -20, 0, 20, 40, 60, 80]
+    );
+    // 5..58 clears to 60.9, which takes seven tens: 0..70 at 171pt, but by
+    // twenties at 156pt.
+    let chart = chart_from_xml(&turned_label_line_chart_xml(&[5.0, 10.0, 58.0, 20.0]));
+    let source = framed_source(&chart, 375.75, 171.0);
+    assert_eq!(
+        value_ticks(&source, 0, 100, 5),
+        [0, 10, 20, 30, 40, 50, 60, 70]
+    );
+    let source = framed_source(&chart, 375.75, 156.0);
+    assert_eq!(value_ticks(&source, 0, 100, 5), [0, 20, 40, 60, 80]);
+}

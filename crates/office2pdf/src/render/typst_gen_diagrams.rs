@@ -3272,6 +3272,11 @@ fn thins_value_axis_for_length(chart: &Chart) -> bool {
 /// horizontal one the labelled extent, the plot plus half of each end label,
 /// needs `3.78 * size` per interval and `0.2 * size` besides, whatever the
 /// labels' widths (`0%` and `0.00%` labels change at the same chart widths).
+///
+/// Up a vertical axis the length is the plot's as if its category labels
+/// were flat: labels turned a quarter take a deeper band under the plot, but
+/// Excel thins the axis no further for it (a 216pt line chart with turned
+/// labels keeps eleven tens, #2672 follow-up).
 fn value_axis_labels_fit(
     run: ValueAxisRun,
     intervals: f64,
@@ -3348,11 +3353,16 @@ fn thinned_for_label_density(
             * size_pt
     };
     let (low, high) = cleared;
+    // The rule counts the whole units the cleared data's span takes, not the
+    // axis rounded out at both ends: -30.45..62.35 by tens counts 10, though
+    // the axis runs -40..70 (11), and 0..60.9 by tens counts 7.
+    let spanned: f64 = stated_max.unwrap_or(high) - stated_min.unwrap_or(low);
     let mut current: ValueScale = scale;
     while current.step.is_finite() && current.step > 0.0 && current.max > current.min {
         let intervals: f64 = ((current.max - current.min) / current.step).round();
+        let counted: f64 = (spanned / current.step - 1e-9).ceil().clamp(1.0, intervals);
         let half_ends: f64 = (label_w(current.min) + label_w(current.max)) / 2.0;
-        if intervals <= 1.0 || value_axis_labels_fit(run, intervals, size_pt, half_ends) {
+        if intervals <= 1.0 || value_axis_labels_fit(run, counted, size_pt, half_ends) {
             break;
         }
         let step: f64 = next_major_unit(current.step);
@@ -4371,14 +4381,8 @@ fn axis_label_gutters(chart: &Chart, frame: Option<(f64, f64)>) -> (f64, f64) {
             band
         } else if chart_category_labels_rotated(chart, frame) {
             chart_category_rotated_gutter_pt(chart)
-        } else if chart.host == crate::ir::ChartHost::Spreadsheet
-            && (chart.text_style.size_pt.is_some()
-                || chart.category_axis_text_style.size_pt.is_some())
-        {
-            let size_pt: f64 = chart_axis_text_pt(chart, chart.category_axis_text_style);
-            EXCEL_COLUMN_BOTTOM_EDGE_PAD_PT
-                + EXCEL_COLUMN_CATEGORY_BAND_AT_NINE_PT
-                + EXCEL_COLUMN_CATEGORY_BAND_GROWTH_EM * (size_pt - 9.0)
+        } else if let Some(band) = excel_flat_category_band_pt(chart) {
+            band
         } else if powerpoint_column_chrome(chart)
             && (chart.text_style.size_pt.is_some()
                 || chart.category_axis_text_style.size_pt.is_some())
@@ -4423,6 +4427,33 @@ fn axis_label_gutters(chart: &Chart, frame: Option<(f64, f64)>) -> (f64, f64) {
             category_band + title_bottom,
         )
     }
+}
+
+/// The band a worksheet column plot's flat category labels take under it,
+/// when the chart states a text size; `None` otherwise.
+fn excel_flat_category_band_pt(chart: &Chart) -> Option<f64> {
+    (chart.host == crate::ir::ChartHost::Spreadsheet
+        && (chart.text_style.size_pt.is_some() || chart.category_axis_text_style.size_pt.is_some()))
+    .then(|| {
+        let size_pt: f64 = chart_axis_text_pt(chart, chart.category_axis_text_style);
+        EXCEL_COLUMN_BOTTOM_EDGE_PAD_PT
+            + EXCEL_COLUMN_CATEGORY_BAND_AT_NINE_PT
+            + EXCEL_COLUMN_CATEGORY_BAND_GROWTH_EM * (size_pt - 9.0)
+    })
+}
+
+/// How much deeper than flat labels' band the turned category labels' band
+/// under a column plot is: the length Excel's label-density rule still counts
+/// as the value axis' ([`value_axis_labels_fit`]). Zero for flat labels.
+fn turned_category_band_excess_pt(chart: &Chart, frame: Option<(f64, f64)>) -> f64 {
+    let turned: Option<f64> = vertical_category_label_band_pt(chart).or_else(|| {
+        chart_category_labels_rotated(chart, frame).then(|| chart_category_rotated_gutter_pt(chart))
+    });
+    turned.map_or(0.0, |band| {
+        let flat: f64 =
+            excel_flat_category_band_pt(chart).unwrap_or_else(|| chart_category_band_pt(chart));
+        (band - flat).max(0.0)
+    })
 }
 
 /// Space the axis titles reserve, as `(left, bottom)` in points.
@@ -6787,7 +6818,11 @@ fn generate_chart_axis(
     // scale, which reaches below zero only when the data does (issue #1184).
     // Excel thins an automatic unit to what the plot's length can label.
     let value_run: Option<ValueAxisRun> = Some(ValueAxisRun {
-        len_pt: if horizontal { plot_w } else { plot_h },
+        len_pt: if horizontal {
+            plot_w
+        } else {
+            plot_h + turned_category_band_excess_pt(chart, frame)
+        },
         horizontal,
     });
     let scale: ValueScale = excel_value_scale_for_axis(
@@ -8178,7 +8213,7 @@ fn generate_chart_line_plot(
     let plot_dx: f64 = plot_x - automatic_plot_x;
     // Excel thins an automatic unit to what the plot's height can label.
     let value_run: Option<ValueAxisRun> = Some(ValueAxisRun {
-        len_pt: plot_h,
+        len_pt: plot_h + vertical_band.map_or(0.0, |band| (band - CAT_GAP).max(0.0)),
         horizontal: false,
     });
     let scale: ValueScale = excel_value_scale_for_axis(
