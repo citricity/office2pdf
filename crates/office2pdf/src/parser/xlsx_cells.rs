@@ -60,8 +60,15 @@ pub(super) fn formatted_cell_value(
     // Date codes the dependency does not know are written as ones it does.
     let known_codes: Option<Cow<'_, str>> =
         format_code.map(super::format_codes::with_known_date_codes);
-    let rewritten: bool = matches!(known_codes, Some(Cow::Owned(_)));
-    let format_code: Option<&str> = known_codes.as_deref();
+    // Month and weekday names of the locale a `[$-LCID]` prefix names.
+    let localized: Option<String> = match (cell.get_value_number(), known_codes.as_deref()) {
+        (Some(value), Some(code)) => {
+            super::format_codes::with_locale_date_names(value, code, display.date1904)
+        }
+        _ => None,
+    };
+    let rewritten: bool = matches!(known_codes, Some(Cow::Owned(_))) || localized.is_some();
+    let format_code: Option<&str> = localized.as_deref().or(known_codes.as_deref());
     if let (Some(value), Some(code)) = (cell.get_value_number(), format_code)
         && let Some(text) = super::format_codes::irregular_decimal_text(value, code)
             .or_else(|| super::format_codes::grouped_percent_text(value, code))
@@ -123,7 +130,9 @@ pub(super) fn formatted_cell_value(
 /// it: what the worksheet function `TEXT` returns.
 pub(super) fn format_number_with_code(value: f64, format_code: &str, date1904: bool) -> String {
     let format_code: Cow<'_, str> = super::format_codes::with_known_date_codes(format_code);
-    let format_code: &str = &format_code;
+    let localized: Option<String> =
+        super::format_codes::with_locale_date_names(value, &format_code, date1904);
+    let format_code: &str = localized.as_deref().unwrap_or(&format_code);
     if super::format_codes::fails_its_only_condition(value, format_code) {
         return format_number_with_code(value, "General", date1904);
     }

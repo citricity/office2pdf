@@ -3526,3 +3526,37 @@ fn chinese_numeral_general_prints_chinese_numerals() {
 fn optional_digit_format_prints_nothing_for_zero() {
     assert_eq!(printed_with_format("##", &[0.0, 7.0]), ["", "7"]);
 }
+
+#[test]
+fn a_locale_prefix_prints_that_locales_month_and_weekday_names() {
+    // 2025-01-15 (a Wednesday) and 2025-03-15 (a Saturday), as Windows
+    // Excel prints them under the Czech and Hungarian locale prefixes.
+    let dates: [f64; 2] = [45672.0, 45731.0];
+    assert_eq!(
+        printed_with_format("[$-405]d mmmm yyyy", &dates),
+        ["15 leden 2025", "15 březen 2025"]
+    );
+    assert_eq!(printed_with_format("[$-405]mmm", &dates), ["I", "III"]);
+    assert_eq!(
+        printed_with_format("[$-40E]yyyy. mmm d., dddd", &dates),
+        ["2025. jan. 15., szerda", "2025. márc. 15., szombat"]
+    );
+    assert_eq!(
+        printed_with_format("[$-416]ddd mmmmm", &dates),
+        ["qua j", "sáb m"]
+    );
+    // A locale this table lacks keeps the English names.
+    assert_eq!(
+        printed_with_format("[$-409]mmmm", &dates),
+        ["January", "March"]
+    );
+}
+
+#[test]
+fn a_locale_prefix_names_the_right_day_in_the_1904_date_system() {
+    // Serial 0 of the 1904 system is Friday 1 January 1904.
+    assert_eq!(
+        format_number_with_code(0.0, "[$-407]dddd d. mmmm", true),
+        "Freitag 1. Januar"
+    );
+}

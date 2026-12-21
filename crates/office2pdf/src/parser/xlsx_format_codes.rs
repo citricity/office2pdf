@@ -93,6 +93,98 @@ pub(super) fn with_known_date_codes(format: &str) -> Cow<'_, str> {
     Cow::Owned(rewritten)
 }
 
+#[path = "xlsx_format_locale_names.rs"]
+mod locale_names;
+
+/// The locale a format's `[$-LCID]` or `[$symbol-LCID]` prefix names: the
+/// low 16 bits of its hexadecimal tag (the bits above pick a calendar or
+/// numeral system).
+fn format_lcid(format: &str) -> Option<u32> {
+    let mut rest: &str = format;
+    while let Some(start) = rest.find("[$") {
+        let after: &str = &rest[start + 2..];
+        let end: usize = after.find(']')?;
+        let tag: &str = &after[..end];
+        if let Some((_, hex)) = tag.rsplit_once('-')
+            && let Ok(lcid) = u32::from_str_radix(hex, 16)
+        {
+            return Some(lcid & 0xFFFF);
+        }
+        rest = &after[end..];
+    }
+    None
+}
+
+/// The month (0 for January) and weekday (0 for Sunday) Excel shows for
+/// date serial `value`.
+fn month_and_weekday(value: f64, date1904: bool) -> Option<(usize, usize)> {
+    if !value.is_finite() || !(0.0..2_958_466.0).contains(&value) {
+        return None;
+    }
+    let serial: i64 = (value + 0.5 / 86_400.0).floor() as i64;
+    let weekday: i64 = if date1904 {
+        (serial + 1461).rem_euclid(7)
+    } else {
+        (serial - 1).rem_euclid(7)
+    };
+    let (_, month, _) = civil_date(serial, date1904);
+    Some(((month - 1) as usize, weekday as usize))
+}
+
+/// `format` with its month and weekday names (`mmm`, `mmmm`, `mmmmm`,
+/// `ddd`, `dddd`) written as the quoted names of the locale its `[$-LCID]`
+/// prefix names, for date serial `value`: Windows Excel prints a Czech
+/// `[$-405]mmmm` as `leden`, where the formatting dependency prints the
+/// English `January`. `None` when the format names no tabled locale or
+/// holds no names.
+pub(super) fn with_locale_date_names(value: f64, format: &str, date1904: bool) -> Option<String> {
+    let lcid: u32 = format_lcid(format)?;
+    let names = locale_names::LOCALES
+        .iter()
+        .find(|names| names.lcid == lcid)?;
+    let (month, weekday) = month_and_weekday(value, date1904)?;
+    let positions: Vec<(usize, char)> = code_positions(format);
+    let mut replacements: Vec<(usize, usize, String)> = Vec::new();
+    let mut index: usize = 0;
+    while index < positions.len() {
+        let ch: char = positions[index].1.to_ascii_lowercase();
+        let mut end: usize = index + 1;
+        while end < positions.len()
+            && positions[end].1.to_ascii_lowercase() == ch
+            && positions[end].0 == positions[end - 1].0 + 1
+        {
+            end += 1;
+        }
+        let run: usize = end - index;
+        let name: Option<String> = match (ch, run) {
+            ('m', 3) => Some(names.months_short[month].to_string()),
+            ('m', 5) => names.months_long[month].chars().next().map(String::from),
+            ('m', 4..) => Some(names.months_long[month].to_string()),
+            ('d', 3) => Some(names.days_short[weekday].to_string()),
+            ('d', 4..) => Some(names.days_long[weekday].to_string()),
+            _ => None,
+        };
+        if let Some(name) = name {
+            let start_byte: usize = positions[index].0;
+            let end_byte: usize = positions[end - 1].0 + 1;
+            replacements.push((start_byte, end_byte, format!("\"{name}\"")));
+        }
+        index = end;
+    }
+    if replacements.is_empty() {
+        return None;
+    }
+    let mut rewritten: String = String::with_capacity(format.len() + 16);
+    let mut last: usize = 0;
+    for (start, end, text) in replacements {
+        rewritten.push_str(&format[last..start]);
+        rewritten.push_str(&text);
+        last = end;
+    }
+    rewritten.push_str(&format[last..]);
+    Some(rewritten)
+}
+
 /// `value`'s plain decimal digits rounded half away from zero to `places`
 /// decimals: the integer digits and exactly `places` fractional digits.
 fn rounded_digits(value: f64, places: usize) -> (String, String) {
