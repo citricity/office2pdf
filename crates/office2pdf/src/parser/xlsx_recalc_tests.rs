@@ -1129,3 +1129,24 @@ fn test_wildcards_match_in_linear_time() {
     assert!(!wildcard_match(&pattern, &text));
     assert!(wildcard_match(&pattern, &(text + "b")));
 }
+
+/// `SUBSTITUTE` past the cell text limit is `#VALUE!`, and the result's
+/// length is known before it is built: a text of 20,000 `a`s with each
+/// replaced by 1,000 characters (20 million) is refused, not built.
+#[test]
+fn test_substitute_past_the_cell_limit_is_a_value_error() {
+    assert_evaluates(&[
+        (r#"LEN(SUBSTITUTE(REPT("a",16383),"a","bb"))"#, "32766"),
+        (r#"LEN(SUBSTITUTE(REPT("a",16384),"a","bb"))"#, "#VALUE!"),
+        (r#"LEN(SUBSTITUTE(REPT("a",32767),"a","bb",2))"#, "#VALUE!"),
+        (r#"LEN(SUBSTITUTE(REPT("a",32766),"a","bb",2))"#, "32767"),
+        (
+            r#"LEN(SUBSTITUTE(REPT("a",20000),"a",REPT("b",1000)))"#,
+            "#VALUE!",
+        ),
+    ]);
+    assert_eq!(
+        super::more::substitute_length(20_000, 20_000, 1, 1_000),
+        20_000_000
+    );
+}

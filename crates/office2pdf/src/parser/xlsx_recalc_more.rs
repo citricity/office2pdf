@@ -515,23 +515,38 @@ fn substitute(text: &str, old: &str, new: &str, instance: Option<f64>) -> Value 
     if old.is_empty() {
         return Value::Text(text.to_string());
     }
-    let result: String = match instance {
-        None => text.replace(old, new),
-        Some(instance) => {
-            let wanted: usize = instance as usize;
-            match text.match_indices(old).nth(wanted - 1) {
-                Some((start, _)) => {
-                    format!("{}{new}{}", &text[..start], &text[start + old.len()..])
-                }
-                None => text.to_string(),
-            }
-        }
+    // The result's length is worked out first, so a result past the cell
+    // limit is never built.
+    let (text_length, old_length, new_length) = (
+        text.chars().count(),
+        old.chars().count(),
+        new.chars().count(),
+    );
+    let replaced: usize = match instance {
+        None => text.matches(old).count(),
+        Some(instance) => usize::from(text.match_indices(old).nth(instance as usize - 1).is_some()),
     };
-    if result.chars().count() > MAX_TEXT {
-        Value::Error(XlError::Value)
-    } else {
-        Value::Text(result)
+    if substitute_length(text_length, replaced, old_length, new_length) > MAX_TEXT {
+        return Value::Error(XlError::Value);
     }
+    Value::Text(match instance {
+        None => text.replace(old, new),
+        Some(instance) => match text.match_indices(old).nth(instance as usize - 1) {
+            Some((start, _)) => format!("{}{new}{}", &text[..start], &text[start + old.len()..]),
+            None => text.to_string(),
+        },
+    })
+}
+
+/// The length, in characters, of `text_length` characters with `replaced`
+/// runs of `old_length` each replaced by `new_length` (saturating).
+pub(super) fn substitute_length(
+    text_length: usize,
+    replaced: usize,
+    old_length: usize,
+    new_length: usize,
+) -> usize {
+    (text_length - replaced * old_length).saturating_add(replaced.saturating_mul(new_length))
 }
 
 /// `TIMEVALUE`: the time of day a text names, as a fraction of a day. A
