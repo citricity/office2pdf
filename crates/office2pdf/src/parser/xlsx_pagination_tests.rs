@@ -2940,6 +2940,52 @@ fn test_auto_row_takes_one_height_on_every_page_column() {
     assert_eq!(pages[1].table.rows[1].height, Some(15.0));
 }
 
+/// A row's own floor, Windows Excel's autofit of its wrapped lines, holds on
+/// every page-column. Slicing the sheet dropped it and kept only the shared
+/// content estimate, which a merge down rows leaves out: such a header row
+/// printed at one line on the page-columns without its tallest cell.
+#[test]
+fn test_a_rows_own_floor_holds_on_every_page_column() {
+    let merged_down = TableCell {
+        row_span: 2,
+        ..calibri_cell("Merged")
+    };
+    let page = make_page(
+        vec![150.0, 150.0, 150.0, 150.0],
+        vec![
+            TableRow {
+                cant_split: false,
+                minimum_height: Some(300.0),
+                cells: vec![
+                    calibri_cell("A"),
+                    merged_down,
+                    calibri_cell("C"),
+                    calibri_cell("D"),
+                ],
+                height: None,
+            },
+            TableRow {
+                cant_split: false,
+                minimum_height: None,
+                cells: vec![calibri_cell("A2"), calibri_cell("C2"), calibri_cell("D2")],
+                height: Some(15.0),
+            },
+        ],
+    );
+    let pages = split_sheet_page_by_width(
+        page,
+        None,
+        SheetFit::default(),
+        true,
+        Some(crate::config::DEFAULT_MAX_PAGE_COLUMNS),
+    )
+    .pages;
+    assert_eq!(pages.len(), 2);
+    for page in &pages {
+        assert_eq!(page.table.rows[0].minimum_height, Some(300.0));
+    }
+}
+
 #[test]
 fn test_auto_row_floor_counts_a_crlf_line_break_once() {
     // A cell typed on Windows stores its line breaks as CR LF. Excel draws

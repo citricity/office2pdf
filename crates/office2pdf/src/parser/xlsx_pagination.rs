@@ -1330,7 +1330,9 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
 
         rows.push(TableRow {
             cant_split: false,
-            minimum_height: None,
+            // The row's own floor (Windows Excel's autofit of its wrapped
+            // lines) belongs to the whole row, so every page-column keeps it.
+            minimum_height: row.minimum_height,
             cells,
             height: row.height,
         });
