@@ -1440,15 +1440,17 @@ fn split_drawing_only_page_across(
     let right_extent: f64 = image_extents
         .chain(chart_extents)
         .fold(frame_right_pt, f64::max);
-    if right_extent <= printable_width {
-        return unsplit(page);
-    }
+    // A drawing ending within the printable width can still cross the edge
+    // of the last column that fits it, and so reach a second page-column.
     let mut lefts: Vec<f64> = page_row_tops_pt(column_tracks_pt, printable_width, right_extent);
     // Past the columns priced, page-columns are a printable width each.
     while let Some(&last) = lefts.last()
         && last + printable_width < right_extent
     {
         lefts.push(last + printable_width);
+    }
+    if lefts.len() <= 1 {
+        return unsplit(page);
     }
     let (group_count, clipped_page_columns) = cap_page_columns(lefts.len(), max_page_columns);
 

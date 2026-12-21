@@ -827,3 +827,68 @@ fn an_add_in_frame_on_a_drawing_only_sheet_pages_by_its_frame() {
         .sum();
     assert_eq!(icons, 1, "only the icon prints");
 }
+
+// ----- A drawing crossing the last column that fits the page -----
+
+/// A picture from column B, the default column width it starts at, and how
+/// many default columns fit the printable width.
+fn default_column_pitch() -> (f64, usize, f64) {
+    let doc = parse(&with_drawing(
+        &workbook(|_| {}),
+        &two_cell_picture((1, 1), (2, 2)),
+    ));
+    let page = sheet_pages(&doc)[0];
+    let column_pt: f64 = page.images[0].x_offset_pt;
+    let printable_pt: f64 = page.size.width - page.margins.left - page.margins.right;
+    let fitting: usize = (printable_pt / column_pt).floor() as usize;
+    (column_pt, fitting, printable_pt)
+}
+
+/// A picture ending inside the first column that no longer fits the page,
+/// though short of the printable width, as two-cell anchor XML.
+fn picture_past_last_fitting_column(from_row: u32, to_row: u32) -> String {
+    let (column_pt, fitting, printable_pt) = default_column_pitch();
+    let overhang_pt: f64 = (printable_pt - fitting as f64 * column_pt) / 2.0;
+    assert!(
+        overhang_pt > 1.0,
+        "room between the last column and the edge"
+    );
+    format!(
+        "<xdr:twoCellAnchor>{}<xdr:to><xdr:col>{fitting}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{to_row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>{PICTURE}<xdr:clientData/></xdr:twoCellAnchor>",
+        from_cell(fitting as u32 - 3, from_row),
+        emu(overhang_pt),
+    )
+}
+
+/// A drawing-only sheet whose picture ends in the column past the last one
+/// that fits the page prints a second page-column for that part, even
+/// though the picture ends within the printable width: Excel ends a
+/// page-column at the last column that fits, and the drawing reaches the
+/// next. office2pdf compared the drawing with the printable width alone.
+#[test]
+fn drawing_only_sheet_pages_a_drawing_past_the_last_fitting_column() {
+    let doc = parse(&with_drawing(
+        &workbook(|_| {}),
+        &picture_past_last_fitting_column(2, 8),
+    ));
+    let pages = sheet_pages(&doc);
+    assert_eq!(pages.len(), 2, "the overhang gets a page-column");
+    assert!(pages.iter().all(|page| page.images.len() == 1));
+    assert!(
+        pages[1].images[0].x_offset_pt < 0.0,
+        "continued from the left"
+    );
+}
+
+/// The same on a sheet with cells: the printed range reaches the picture's
+/// last column, so that column prints on a second page-column.
+#[test]
+fn sheet_with_cells_pages_a_drawing_past_the_last_fitting_column() {
+    let doc = parse(&with_drawing(
+        &workbook(three_row_sheet),
+        &picture_past_last_fitting_column(2, 8),
+    ));
+    let pages = sheet_pages(&doc);
+    assert_eq!(pages.len(), 2, "the overhang gets a page-column");
+    assert!(pages.iter().all(|page| page.images.len() == 1));
+}
