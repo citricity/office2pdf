@@ -2199,6 +2199,57 @@ fn a_row_minimum_height_emits_a_strut_rather_than_a_fixed_row() {
     assert!(!result.contains("rows: (110.75pt"), "{result}");
 }
 
+/// An unwrapped cell places its line out of flow, and a merge down rows holds
+/// a strut across all of them, so the floor strut goes to the first cell of
+/// the row alone laid out in flow: a page-column starting with either printed
+/// a wrapped row at its own content's height, while the next page-column kept
+/// Excel's height.
+#[test]
+fn a_row_floor_skips_unwrapped_and_merged_down_cells() {
+    let spilling = TableCell {
+        spill_width: Some(100.0),
+        ..make_text_cell("Unwrapped")
+    };
+    let merged_down = TableCell {
+        row_span: 2,
+        ..make_text_cell("Merged")
+    };
+    let table = Table {
+        rows: vec![
+            TableRow {
+                cant_split: false,
+                cells: vec![spilling, merged_down, make_text_cell("Wrapped")],
+                height: None,
+                minimum_height: Some(110.75),
+            },
+            TableRow {
+                cant_split: false,
+                cells: vec![make_text_cell("Below"), make_text_cell("Below")],
+                height: None,
+                minimum_height: None,
+            },
+        ],
+        column_widths: vec![100.0, 100.0, 100.0],
+        ..Table::default()
+    };
+    let doc = make_doc(vec![make_flow_page(vec![Block::Table(table)])]);
+    let result = generate_typst(&doc).unwrap().source;
+
+    assert_eq!(
+        result
+            .matches(
+                "#grid(columns: (0pt, 1fr), rows: (auto,), box(width: 0pt, height: 100.75pt), ["
+            )
+            .count(),
+        1,
+        "{result}"
+    );
+    // It sits in the wrapped cell, after the merged one.
+    let strut: usize = result.find("height: 100.75pt").unwrap();
+    assert!(result.find("Merged").unwrap() < strut, "{result}");
+    assert!(strut < result.find("Wrapped").unwrap(), "{result}");
+}
+
 /// A table in the document body pins both of its own vertical gaps.
 ///
 /// Word gives a table no spacing of its own, so the paragraph after it starts

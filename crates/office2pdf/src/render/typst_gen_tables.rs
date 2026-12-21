@@ -409,6 +409,17 @@ fn generate_table_rows(
             && ctx.table_depth == 1
             && !row.cant_split
             && row.minimum_height.is_none();
+        // The cell that carries the row's floor strut: the first one of this
+        // row alone that is laid out in flow. An unwrapped cell's line is
+        // placed out of flow beside a strut of its own line's height, and a
+        // merge down rows holds the strut across all of them, so a floor
+        // given to either was lost: a page-column starting with one printed
+        // the row at its content's height while the next kept the floor.
+        let floor_cell_index: Option<usize> = row.minimum_height.and_then(|_| {
+            row.cells.iter().position(|cell| {
+                cell.col_span != 0 && cell.row_span == 1 && cell.spill_width.is_none()
+            })
+        });
         let mut col_pos: usize = 0;
         for (cell_index, cell) in row.cells.iter().enumerate() {
             if cell.col_span == 0 || cell.row_span == 0 {
@@ -508,7 +519,8 @@ fn generate_table_rows(
                 // The floor belongs to the row, and a Typst table row is as
                 // tall as its tallest cell, so one strut carries it. Putting
                 // it in every cell would only repeat the same constraint.
-                row.minimum_height.filter(|_| cell_index == 0),
+                row.minimum_height
+                    .filter(|_| floor_cell_index == Some(cell_index)),
                 row_shared_line.as_ref(),
                 row_may_split,
                 ctx,
