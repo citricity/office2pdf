@@ -930,22 +930,63 @@ fn ascending_search<'a>(
     best
 }
 
-/// Excel's criteria wildcards: `*` any run, `?` one character, `~` escapes.
+/// Excel's criteria wildcards: `*` any run, `?` one character, `~` escapes
+/// the next character (a trailing `~` is itself). Matched with one pointer
+/// into each side and the last `*` to fall back to, so the time is linear in
+/// the text for each star rather than exponential.
 pub(super) fn wildcard_match(pattern: &str, text: &str) -> bool {
-    let pattern: Vec<char> = pattern.to_lowercase().chars().collect();
+    #[derive(PartialEq)]
+    enum Token {
+        Star,
+        Any,
+        Literal(char),
+    }
+    let mut tokens: Vec<Token> = Vec::new();
+    let mut chars = pattern
+        .to_lowercase()
+        .chars()
+        .collect::<Vec<char>>()
+        .into_iter();
+    while let Some(ch) = chars.next() {
+        tokens.push(match ch {
+            '*' => Token::Star,
+            '?' => Token::Any,
+            '~' => Token::Literal(chars.next().unwrap_or('~')),
+            other => Token::Literal(other),
+        });
+    }
     let text: Vec<char> = text.to_lowercase().chars().collect();
-    fn matches(pattern: &[char], text: &[char]) -> bool {
-        match pattern.first() {
-            None => text.is_empty(),
-            Some('*') => (0..=text.len()).any(|skip| matches(&pattern[1..], &text[skip..])),
-            Some('?') => !text.is_empty() && matches(&pattern[1..], &text[1..]),
-            Some('~') if pattern.len() > 1 => {
-                text.first() == Some(&pattern[1]) && matches(&pattern[2..], &text[1..])
+    let (mut at_pattern, mut at_text) = (0usize, 0usize);
+    // The last star seen, and the text position it now stands for.
+    let mut fallback: Option<(usize, usize)> = None;
+    while at_text < text.len() {
+        match tokens.get(at_pattern) {
+            Some(Token::Any) => {
+                at_pattern += 1;
+                at_text += 1;
             }
-            Some(ch) => text.first() == Some(ch) && matches(&pattern[1..], &text[1..]),
+            Some(Token::Literal(ch)) if *ch == text[at_text] => {
+                at_pattern += 1;
+                at_text += 1;
+            }
+            Some(Token::Star) => {
+                fallback = Some((at_pattern, at_text));
+                at_pattern += 1;
+            }
+            _ => match fallback {
+                // Let the star take one more character and retry.
+                Some((star, taken)) => {
+                    fallback = Some((star, taken + 1));
+                    at_pattern = star + 1;
+                    at_text = taken + 1;
+                }
+                None => return false,
+            },
         }
     }
-    matches(&pattern, &text)
+    tokens[at_pattern..]
+        .iter()
+        .all(|token| *token == Token::Star)
 }
 
 /// A `COUNTIF`-style criterion.

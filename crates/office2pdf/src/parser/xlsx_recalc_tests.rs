@@ -1105,3 +1105,27 @@ fn test_dates_from_huge_numbers_are_num_errors() {
         ("EOMONTH(1,1E+300)", "#NUM!"),
     ]);
 }
+
+/// Excel's criteria wildcards, `*`, `?` and `~` escapes, matched in linear
+/// time: a pattern of many stars against a long text that fails at its end
+/// no longer backtracks exponentially.
+#[test]
+fn test_wildcards_match_in_linear_time() {
+    use super::functions::wildcard_match;
+    assert!(wildcard_match("a?c", "ABC"));
+    assert!(!wildcard_match("a?c", "ac"));
+    assert!(wildcard_match("a*", "a"));
+    assert!(wildcard_match("*b*", "abc"));
+    assert!(!wildcard_match("*b", "abc"));
+    assert!(wildcard_match("~*", "*"));
+    assert!(!wildcard_match("~*", "x"));
+    assert!(wildcard_match("~?x", "?x"));
+    assert!(!wildcard_match("~?x", "ax"));
+    assert!(wildcard_match("a~", "a~"));
+    assert!(wildcard_match("~~", "~"));
+    assert!(wildcard_match("**", ""));
+    let pattern: String = "*a".repeat(30) + "*b";
+    let text: String = "a".repeat(5_000);
+    assert!(!wildcard_match(&pattern, &text));
+    assert!(wildcard_match(&pattern, &(text + "b")));
+}
