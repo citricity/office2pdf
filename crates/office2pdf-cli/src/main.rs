@@ -196,6 +196,12 @@ struct Cli {
     #[arg(long = "font-path")]
     font_path: Vec<PathBuf>,
 
+    /// Read every installed font on each run. Default: what each font
+    /// declares is saved in the user's cache directory (or the file
+    /// OFFICE2PDF_FONT_INDEX names) and only new or changed fonts are read
+    #[arg(long)]
+    no_font_index: bool,
+
     /// Force landscape orientation
     #[arg(long)]
     landscape: bool,
@@ -445,8 +451,25 @@ fn build_convert_options(
     }
 }
 
+/// The file the saved font index is kept in: none with `--no-font-index`,
+/// else the file `OFFICE2PDF_FONT_INDEX` names, else the user's cache
+/// directory.
+fn font_index_file(no_font_index: bool, named: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    if no_font_index {
+        return None;
+    }
+    match named.filter(|named| !named.is_empty()) {
+        Some(named) => Some(PathBuf::from(named)),
+        None => office2pdf::default_font_index_file(),
+    }
+}
+
 fn run() -> Result<()> {
     let cli = Cli::parse();
+    office2pdf::set_font_index_file(font_index_file(
+        cli.no_font_index,
+        std::env::var_os("OFFICE2PDF_FONT_INDEX"),
+    ));
 
     // Handle subcommands
     if let Some(cmd) = cli.command {

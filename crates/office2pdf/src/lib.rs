@@ -64,6 +64,26 @@ pub mod internal {
     pub use crate::render::typst_gen::{TypstOutput, generate_typst};
 }
 
+/// Keep a saved index of the installed fonts in the file at `location`, so
+/// later runs read only fonts that are new or changed (`None`, the default:
+/// keep no index).
+///
+/// Call this before the first conversion: the index is loaded when fonts are
+/// first scanned. It never changes which fonts are used, and a missing,
+/// damaged or unwritable index only costs the time it would have saved.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_font_index_file(location: Option<std::path::PathBuf>) {
+    render::pdf::set_font_index_location(location);
+}
+
+/// Where [`set_font_index_file`] callers conventionally keep the index:
+/// `office2pdf/font-index.tsv` in the user's cache directory. `None` when the
+/// environment names no home.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn default_font_index_file() -> Option<std::path::PathBuf> {
+    render::font_index::default_location()
+}
+
 use config::{ConvertOptions, Format};
 use error::{ConvertError, ConvertResult};
 #[path = "lib_pipeline.rs"]

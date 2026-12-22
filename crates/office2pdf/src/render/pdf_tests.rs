@@ -2484,3 +2484,204 @@ fn test_font_feature_caller_fonts_compile_without_discovered_fonts() {
     let text = pdf_extract::extract_text_from_mem(&pdf).unwrap();
     assert!(text.contains("Office report: Revenue 2026"));
 }
+
+/// One conversion searches fonts for the font context, for measuring and for
+/// the compiler. Each search used to rescan every installed font.
+#[test]
+fn the_systems_fonts_are_scanned_once_however_many_searches_include_them() {
+    let first = discover_fonts(&[], true, false);
+    let second = discover_font_book(&[], true, false);
+
+    assert_eq!(
+        SYSTEM_FONT_SCANS.load(std::sync::atomic::Ordering::Relaxed),
+        1,
+        "every search shares one scan of the system's fonts"
+    );
+    assert_eq!(
+        first.0.families().count(),
+        second.families().count(),
+        "both searches index the same families"
+    );
+}
+
+/// Set a file's or directory's modified time, as if it last changed `age_secs` ago.
+#[cfg(unix)]
+fn age(path: &std::path::Path, age_secs: u64) {
+    std::fs::File::open(path)
+        .and_then(|handle| {
+            handle.set_modified(SystemTime::now() - std::time::Duration::from_secs(age_secs))
+        })
+        .expect("the modified time is set");
+}
+
+/// Write a font that, like its directory, last changed `age_secs` ago.
+#[cfg(unix)]
+fn write_aged_font(path: &std::path::Path, bytes: &[u8], age_secs: u64) {
+    std::fs::write(path, bytes).unwrap();
+    age(path, age_secs);
+    age(path.parent().unwrap(), age_secs);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_settled_font_directory_is_scanned_once_until_a_font_is_added() {
+    let dir = TempFontDir::new("settled-scan");
+    write_aged_font(
+        &dir.path.join("NotoSerif-Regular.ttf"),
+        &tracked_noto_serif_bytes(),
+        3600,
+    );
+
+    let first = directory_faces(&dir.path);
+    let second = directory_faces(&dir.path);
+    assert_eq!(first.len(), 1);
+    assert!(
+        Arc::ptr_eq(&first, &second),
+        "an unchanged directory is not scanned again"
+    );
+
+    write_aged_font(
+        &dir.path.join("Selawik-Regular.ttf"),
+        include_bytes!("../../fonts/Selawik-Regular.ttf"),
+        1800,
+    );
+    assert_eq!(
+        directory_faces(&dir.path).len(),
+        2,
+        "the added font is found"
+    );
+}
+
+/// Replacing a font's file leaves its directory's own modified time alone.
+#[cfg(unix)]
+#[test]
+fn a_font_replaced_in_place_is_scanned_again() {
+    let dir = TempFontDir::new("replaced-scan");
+    let font = dir.path.join("Body.ttf");
+    write_aged_font(&font, &tracked_noto_serif_bytes(), 3600);
+    assert_eq!(directory_faces(&dir.path)[0].info.family, "Noto Serif");
+
+    std::fs::write(&font, include_bytes!("../../fonts/Selawik-Regular.ttf")).unwrap();
+    age(&font, 1800);
+    age(&dir.path, 3600);
+
+    assert_eq!(directory_faces(&dir.path)[0].info.family, "Selawik");
+}
+
+/// The scan descends into subdirectories, whose changes leave the top
+/// directory's own modified time alone.
+#[cfg(unix)]
+#[test]
+fn a_font_added_in_a_subdirectory_is_found() {
+    let dir = TempFontDir::new("nested-scan");
+    let nested = dir.path.join("more");
+    std::fs::create_dir_all(&nested).unwrap();
+    write_aged_font(
+        &dir.path.join("NotoSerif-Regular.ttf"),
+        &tracked_noto_serif_bytes(),
+        3600,
+    );
+    age(&nested, 3600);
+    age(&dir.path, 3600);
+    assert_eq!(directory_faces(&dir.path).len(), 1);
+
+    write_aged_font(
+        &nested.join("Selawik-Regular.ttf"),
+        include_bytes!("../../fonts/Selawik-Regular.ttf"),
+        1800,
+    );
+    age(&dir.path, 3600);
+
+    assert_eq!(directory_faces(&dir.path).len(), 2);
+}
+
+/// A font written just after a scan can keep the modified time the scan saw
+/// on a file system with a coarse clock, so a directory changed moments ago
+/// is never served from an earlier scan.
+#[test]
+fn a_font_directory_changed_moments_ago_is_scanned_every_time() {
+    let dir = TempFontDir::new("fresh-scan");
+    let font = dir.path.join("NotoSerif-Regular.ttf");
+    std::fs::write(&font, tracked_noto_serif_bytes()).unwrap();
+    // However slowly this test runs, the font never looks settled.
+    std::fs::File::options()
+        .write(true)
+        .open(&font)
+        .and_then(|file| {
+            file.set_modified(SystemTime::now() + std::time::Duration::from_secs(3600))
+        })
+        .unwrap();
+
+    let first = directory_faces(&dir.path);
+    let second = directory_faces(&dir.path);
+    assert_eq!(first.len(), 1);
+    assert_eq!(second.len(), 1);
+    assert!(
+        !Arc::ptr_eq(&first, &second),
+        "a directory still settling is scanned again"
+    );
+}
+
+/// A document's embedded fonts sit in a directory of their own for one
+/// conversion; a later document must never be handed them.
+#[cfg(unix)]
+#[test]
+fn a_transient_font_directory_is_scanned_every_time_while_it_is_marked() {
+    let dir = TempFontDir::new("transient-scan");
+    write_aged_font(
+        &dir.path.join("NotoSerif-Regular.ttf"),
+        &tracked_noto_serif_bytes(),
+        3600,
+    );
+    let canonical = std::fs::canonicalize(&dir.path).unwrap();
+
+    let marked = transient_font_dir(&dir.path);
+    for path in [&dir.path, &canonical] {
+        let first = directory_faces(path);
+        let second = directory_faces(path);
+        assert_eq!(first.len(), 1);
+        assert!(
+            !Arc::ptr_eq(&first, &second),
+            "a marked directory is scanned again, under either spelling"
+        );
+    }
+
+    drop(marked);
+    assert!(
+        Arc::ptr_eq(&directory_faces(&dir.path), &directory_faces(&dir.path)),
+        "once unmarked it is a font directory like any other"
+    );
+}
+
+/// The compiler keeps the font set it built for a list of directories. A
+/// directory found changed must not leave it shaping with the old faces
+/// while the font context already lists the new ones.
+#[cfg(unix)]
+#[test]
+fn a_changed_font_directory_rebuilds_the_font_set_kept_for_the_compiler() {
+    let dir = TempFontDir::new("kept-font-set");
+    write_aged_font(
+        &dir.path.join("NotoSerif-Regular.ttf"),
+        &tracked_noto_serif_bytes(),
+        3600,
+    );
+    let paths: Vec<PathBuf> = vec![dir.path.clone()];
+    let before = get_fonts_for_extra_paths(&paths);
+    assert!(before.book.contains_family("noto serif"));
+    assert!(!before.book.contains_family("selawik"));
+
+    write_aged_font(
+        &dir.path.join("Selawik-Regular.ttf"),
+        include_bytes!("../../fonts/Selawik-Regular.ttf"),
+        1800,
+    );
+    // Each conversion's font context searches the directory first.
+    discover_font_book(&paths, false, false);
+
+    assert!(
+        get_fonts_for_extra_paths(&paths)
+            .book
+            .contains_family("selawik"),
+        "the compiler's font set holds the added font"
+    );
+}

@@ -3,6 +3,8 @@ mod excel_fill_paint;
 mod excel_glyph_pacing;
 mod excel_paper_map;
 pub mod font_context;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod font_index;
 pub mod font_kern;
 pub mod font_subst;
 pub mod pdf;

@@ -42,15 +42,6 @@ struct FontSlot {
 }
 
 impl FontSlot {
-    #[cfg(not(target_arch = "wasm32"))]
-    fn on_disk(found: typst_kit::fonts::FontPath) -> Self {
-        Self {
-            path: Some(found.path),
-            index: found.index,
-            font: OnceLock::new(),
-        }
-    }
-
     #[cfg(any(feature = "embedded-fonts", target_arch = "wasm32"))]
     fn loaded(font: Font) -> Self {
         Self {
@@ -77,6 +68,288 @@ impl FontSlot {
     }
 }
 
+/// One face a font scan found: where it is and what it declares.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+struct ScannedFace {
+    path: PathBuf,
+    index: u32,
+    info: typst::text::FontInfo,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ScannedFace {
+    fn collect(found: Vec<super::font_index::FoundFace>) -> Vec<Self> {
+        found
+            .into_iter()
+            .map(|found| Self {
+                path: found.path,
+                index: found.index,
+                info: found.info,
+            })
+            .collect()
+    }
+
+    fn slot(&self) -> FontSlot {
+        FontSlot {
+            path: Some(self.path.clone()),
+            index: self.index,
+            font: OnceLock::new(),
+        }
+    }
+}
+
+/// Where the saved font index is kept, when the caller has asked for one.
+#[cfg(not(target_arch = "wasm32"))]
+static FONT_INDEX_LOCATION: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Keep the font index at `location` (`None`: keep none, the default).
+///
+/// The index is loaded at the first font scan, so this only takes effect
+/// when called before the first conversion.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn set_font_index_location(location: Option<PathBuf>) {
+    *FONT_INDEX_LOCATION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = location;
+}
+
+/// Directories holding one document's fonts for one conversion.
+#[cfg(not(target_arch = "wasm32"))]
+static TRANSIENT_FONT_DIRS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Mark `dir` as holding fonts for one conversion only, until the returned
+/// guard is dropped: its faces are read every time and never saved, in this
+/// process or in the font index.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn transient_font_dir(dir: &std::path::Path) -> TransientFontDir {
+    // A search path reaches the scan canonicalized, so both spellings count.
+    let mut paths: Vec<PathBuf> = vec![dir.to_path_buf()];
+    if let Ok(canonical) = std::fs::canonicalize(dir)
+        && canonical != dir
+    {
+        paths.push(canonical);
+    }
+    TRANSIENT_FONT_DIRS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .extend(paths.iter().cloned());
+    TransientFontDir { paths }
+}
+
+/// Keeps a directory marked by [`transient_font_dir`].
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct TransientFontDir {
+    paths: Vec<PathBuf>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for TransientFontDir {
+    fn drop(&mut self) {
+        let mut marked = TRANSIENT_FONT_DIRS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for path in &self.paths {
+            if let Some(position) = marked.iter().position(|marked| marked == path) {
+                marked.swap_remove(position);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn is_transient_font_dir(dir: &std::path::Path) -> bool {
+    TRANSIENT_FONT_DIRS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|marked| marked == dir)
+}
+
+/// Scan the fonts `load` lists, through the saved index when one is kept and
+/// `use_index` allows it.
+///
+/// A panic while one scan held the index must not fail every later
+/// conversion, so a poisoned lock is taken as it is: the index only ever
+/// holds whole entries.
+#[cfg(not(target_arch = "wasm32"))]
+fn scan_faces(use_index: bool, load: impl FnOnce(&mut fontdb::Database)) -> Vec<ScannedFace> {
+    static INDEX: OnceLock<Option<Mutex<super::font_index::FontIndex>>> = OnceLock::new();
+    if !use_index {
+        return ScannedFace::collect(super::font_index::scan(None, load));
+    }
+    let index = INDEX.get_or_init(|| {
+        let location: Option<PathBuf> = FONT_INDEX_LOCATION
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        location.map(|location| Mutex::new(super::font_index::FontIndex::load(&location)))
+    });
+    let mut index = index.as_ref().map(|index| {
+        index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    });
+    ScannedFace::collect(super::font_index::scan(index.as_deref_mut(), load))
+}
+
+/// How many times this process has scanned the system's fonts.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) static SYSTEM_FONT_SCANS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// The system's faces, scanned once per process.
+///
+/// One conversion searches fonts several times with different leading
+/// directories (the font context, the measuring passes, the compiler). Each
+/// search used to rescan every installed font, which costs far more than the
+/// rest of the search on a host with many fonts.
+#[cfg(not(target_arch = "wasm32"))]
+fn system_faces() -> &'static [ScannedFace] {
+    static FACES: OnceLock<Vec<ScannedFace>> = OnceLock::new();
+    FACES.get_or_init(|| {
+        #[cfg(test)]
+        SYSTEM_FONT_SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let start = std::time::Instant::now();
+        let faces: Vec<ScannedFace> = scan_faces(true, super::font_index::load_system_fonts);
+        tracing::debug!(
+            face_count = faces.len(),
+            elapsed_ms = start.elapsed().as_millis() as u64,
+            "scanned system fonts"
+        );
+        faces
+    })
+}
+
+/// A font directory's faces as of the state the scan saw.
+#[cfg(not(target_arch = "wasm32"))]
+struct DirectoryScan {
+    state: u64,
+    faces: Arc<Vec<ScannedFace>>,
+}
+
+/// How long a directory must have been unchanged before its scan is kept.
+///
+/// A file system stamps a change with a coarse clock, so a font changed just
+/// after a scan can leave its modified time as the scan saw it. Past this
+/// margin, a later change always moves the time.
+#[cfg(not(target_arch = "wasm32"))]
+const SETTLED_DIRECTORY_AGE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Raised whenever a font directory is found changed, or still settling.
+///
+/// A font set built from directories ([`get_fonts_for_extra_paths`]) is kept
+/// for later compilations; one built under an earlier count may hold faces a
+/// directory no longer has, so it is rebuilt.
+#[cfg(not(target_arch = "wasm32"))]
+static FONT_DIRECTORY_CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How deep [`directory_state`] follows subdirectories before giving up.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_FONT_DIRECTORY_DEPTH: usize = 16;
+
+/// A digest of the name, size and modified time of everything under `dir`,
+/// or `None` when any of it cannot be read, lies deeper than
+/// [`MAX_FONT_DIRECTORY_DEPTH`], or changed within [`SETTLED_DIRECTORY_AGE`].
+///
+/// Listing a directory costs far less than reading its fonts, and unlike the
+/// directory's own modified time it also moves when a font is replaced in
+/// place or changed in a subdirectory, which the scan descends into.
+#[cfg(not(target_arch = "wasm32"))]
+fn directory_state(dir: &std::path::Path) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+
+    fn visit(
+        dir: &std::path::Path,
+        depth: usize,
+        entries: &mut Vec<(PathBuf, u64, std::time::SystemTime)>,
+    ) -> Option<()> {
+        if depth > MAX_FONT_DIRECTORY_DEPTH {
+            return None;
+        }
+        for entry in std::fs::read_dir(dir).ok()? {
+            let path: PathBuf = entry.ok()?.path();
+            // Follows links, as the scan does.
+            let metadata = std::fs::metadata(&path).ok()?;
+            entries.push((path.clone(), metadata.len(), metadata.modified().ok()?));
+            if metadata.is_dir() {
+                visit(&path, depth + 1, entries)?;
+            }
+        }
+        Some(())
+    }
+
+    let mut entries: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    let metadata = std::fs::metadata(dir).ok()?;
+    entries.push((dir.to_path_buf(), 0, metadata.modified().ok()?));
+    visit(dir, 0, &mut entries)?;
+    let settled: bool = entries.iter().all(|(_, _, modified)| {
+        modified
+            .elapsed()
+            .is_ok_and(|age| age >= SETTLED_DIRECTORY_AGE)
+    });
+    if !settled {
+        return None;
+    }
+    // The order a directory lists its entries in is not fixed.
+    entries.sort();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    entries.hash(&mut hasher);
+    Some(hasher.finish())
+}
+
+/// The faces in `dir`, rescanned only when [`directory_state`] has changed
+/// since the last scan.
+///
+/// The same directories lead several searches in one conversion (the Office
+/// bundle, the caller's font paths). A directory with no settled state is
+/// scanned every time. So is one marked by [`transient_font_dir`], such as
+/// the one holding a document's embedded fonts, and its faces stay out of
+/// the saved font index too.
+#[cfg(not(target_arch = "wasm32"))]
+fn directory_faces(dir: &std::path::Path) -> Arc<Vec<ScannedFace>> {
+    static SCANS: OnceLock<Mutex<HashMap<PathBuf, DirectoryScan>>> = OnceLock::new();
+    if is_transient_font_dir(dir) {
+        return Arc::new(scan_faces(false, |database| database.load_fonts_dir(dir)));
+    }
+    let scans = SCANS.get_or_init(|| Mutex::new(HashMap::new()));
+    let Some(state) = directory_state(dir) else {
+        scans
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(dir);
+        FONT_DIRECTORY_CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return Arc::new(scan_faces(true, |database| database.load_fonts_dir(dir)));
+    };
+    let earlier_state: Option<u64> = {
+        let scans = scans
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match scans.get(dir) {
+            Some(scan) if scan.state == state => return Arc::clone(&scan.faces),
+            Some(scan) => Some(scan.state),
+            None => None,
+        }
+    };
+    if earlier_state.is_some() {
+        FONT_DIRECTORY_CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    let faces: Arc<Vec<ScannedFace>> =
+        Arc::new(scan_faces(true, |database| database.load_fonts_dir(dir)));
+    scans
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(
+            dir.to_path_buf(),
+            DirectoryScan {
+                state,
+                faces: Arc::clone(&faces),
+            },
+        );
+    faces
+}
+
 /// Faces in the priority order typst-kit 0.14's `FontSearcher` gave them:
 /// `font_dirs` in order, then the system's fonts, then typst's embedded ones.
 /// typst-kit 0.15 hands out the three sources as separate iterators.
@@ -89,15 +362,15 @@ fn discover_fonts(
     let mut infos: Vec<typst::text::FontInfo> = Vec::new();
     let mut fonts: Vec<FontSlot> = Vec::new();
     for dir in font_dirs {
-        for (found, info) in typst_kit::fonts::scan(dir) {
-            infos.push(info);
-            fonts.push(FontSlot::on_disk(found));
+        for face in directory_faces(dir).iter() {
+            infos.push(face.info.clone());
+            fonts.push(face.slot());
         }
     }
     if include_system_fonts {
-        for (found, info) in typst_kit::fonts::system() {
-            infos.push(info);
-            fonts.push(FontSlot::on_disk(found));
+        for face in system_faces() {
+            infos.push(face.info.clone());
+            fonts.push(face.slot());
         }
     }
     if include_embedded_fonts {
@@ -279,9 +552,13 @@ impl FallbackFontData {
 #[cfg(not(target_arch = "wasm32"))]
 static SYSTEM_FONTS: OnceLock<CachedFontData> = OnceLock::new();
 
+/// A font set and the [`FONT_DIRECTORY_CHANGES`] count it was built under.
+#[cfg(not(target_arch = "wasm32"))]
+type KeptFontSet = (u64, Arc<CachedFontData>);
+
 /// Cached font data for resolved extra font path sets.
 #[cfg(not(target_arch = "wasm32"))]
-static EXTRA_FONT_PATHS_CACHE: OnceLock<Mutex<HashMap<Vec<PathBuf>, Arc<CachedFontData>>>> =
+static EXTRA_FONT_PATHS_CACHE: OnceLock<Mutex<HashMap<Vec<PathBuf>, KeptFontSet>>> =
     OnceLock::new();
 
 /// Cached embedded-only fonts (no system font search). Used on WASM
@@ -364,11 +641,16 @@ fn get_system_fonts() -> &'static CachedFontData {
 #[cfg(not(target_arch = "wasm32"))]
 fn get_fonts_for_extra_paths(font_paths: &[PathBuf]) -> Arc<CachedFontData> {
     let cache = EXTRA_FONT_PATHS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    // Read before the scan: a change found meanwhile leaves this entry behind
+    // the count, so the next call rebuilds it.
+    let changes: u64 = FONT_DIRECTORY_CHANGES.load(std::sync::atomic::Ordering::Relaxed);
     {
         let cache_guard = cache
             .lock()
             .expect("font cache mutex should not be poisoned");
-        if let Some(cached) = cache_guard.get(font_paths) {
+        if let Some((built_at, cached)) = cache_guard.get(font_paths)
+            && *built_at == changes
+        {
             return Arc::clone(cached);
         }
     }
@@ -379,13 +661,11 @@ fn get_fonts_for_extra_paths(font_paths: &[PathBuf]) -> Arc<CachedFontData> {
         fonts,
     });
 
-    let mut cache_guard = cache
+    cache
         .lock()
-        .expect("font cache mutex should not be poisoned");
-    let entry = cache_guard
-        .entry(font_paths.to_vec())
-        .or_insert_with(|| Arc::clone(&cached));
-    Arc::clone(entry)
+        .expect("font cache mutex should not be poisoned")
+        .insert(font_paths.to_vec(), (changes, Arc::clone(&cached)));
+    cached
 }
 
 /// Get or initialize cached embedded-only fonts.

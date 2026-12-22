@@ -60,6 +60,11 @@ wasm-bindgen = { version = "0.2", optional = true }
 ts-rs = { version = "12", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The saved font index lists fonts itself, as typst-kit's scan does with
+# these same crates at these versions, so that it can skip reading faces it
+# already knows (render::font_index).
+fontdb = { version = "0.23", default-features = false, features = ["fs"] }
+dirs = "6"
 # Draws blurred shadows ahead of the PDF writer, whose own SVG conversion
 # already builds this crate at this version (through krilla-svg).
 resvg = { version = "0.47", default-features = false }

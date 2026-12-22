@@ -729,3 +729,32 @@ fn test_cli_date_order_defaults_to_mdy_and_parses() {
 
     assert!(Cli::try_parse_from(["office2pdf", "--date-order", "dym", "dates.xlsx"]).is_err());
 }
+
+#[test]
+fn the_font_index_is_kept_in_the_cache_directory_unless_named_or_refused() {
+    let named = std::ffi::OsString::from("/var/cache/fonts.tsv");
+
+    assert_eq!(
+        font_index_file(false, Some(named.clone())),
+        Some(PathBuf::from("/var/cache/fonts.tsv")),
+        "OFFICE2PDF_FONT_INDEX names the file"
+    );
+    assert_eq!(
+        font_index_file(false, None),
+        office2pdf::default_font_index_file(),
+        "the default is the user's cache directory"
+    );
+    assert_eq!(
+        font_index_file(false, Some(std::ffi::OsString::new())),
+        office2pdf::default_font_index_file(),
+        "an empty name is no name"
+    );
+    assert_eq!(font_index_file(true, Some(named)), None);
+}
+
+#[test]
+fn no_font_index_is_a_flag() {
+    let cli = Cli::parse_from(["office2pdf", "--no-font-index", "in.docx"]);
+    assert!(cli.no_font_index);
+    assert!(!Cli::parse_from(["office2pdf", "in.docx"]).no_font_index);
+}
