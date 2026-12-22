@@ -101,6 +101,9 @@ impl EmbeddedFontData {
 pub(crate) struct EmbeddedFontDir {
     path: PathBuf,
     font_count: usize,
+    /// Keeps these fonts out of the font scan's caches and the saved index:
+    /// they belong to this document alone.
+    _transient: crate::render::pdf::TransientFontDir,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -191,6 +194,7 @@ pub(crate) fn extract_embedded_fonts(
     );
 
     Some(EmbeddedFontDir {
+        _transient: crate::render::pdf::transient_font_dir(&temp_dir),
         path: temp_dir,
         font_count,
     })

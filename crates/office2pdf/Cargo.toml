@@ -59,6 +59,13 @@ tracing = "0.1"
 wasm-bindgen = { version = "0.2", optional = true }
 ts-rs = { version = "12", optional = true }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The saved font index lists fonts itself, as typst-kit's scan does with
+# these same crates at these versions, so that it can skip reading faces it
+# already knows (render::font_index).
+fontdb = { version = "0.23", default-features = false, features = ["fs"] }
+dirs = "6"
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Browsers cannot discover system fonts; preserve their built-in fallback set.
 typst-kit = { version = "0.15", default-features = false, features = ["embedded-fonts"] }

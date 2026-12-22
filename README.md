@@ -165,6 +165,22 @@ whose contents depend on previously opened documents. Pass such a cache (or any
 other custom font directory) explicitly with `--font-path` or
 `ConvertOptions::font_paths` when that host-specific behavior is intentional.
 
+#### Font index
+
+Reading what every installed font declares (family, style, character coverage)
+is the slowest part of a small conversion on a host with many fonts. The CLI
+saves it in `office2pdf/font-index.tsv` under the user's cache directory
+(`~/Library/Caches` on macOS, `$XDG_CACHE_HOME` or `~/.cache` on Linux,
+`%LOCALAPPDATA%` on Windows), or in the file `OFFICE2PDF_FONT_INDEX` names.
+The fonts are still listed on every run and compared by size and modified
+time, so a font that is installed, replaced or removed is noticed on the next
+run, and the index never changes which fonts are used. A missing, damaged or
+unwritable index is ignored. Fonts embedded in a document are never saved,
+nor is a font changed within the last two seconds. Pass `--no-font-index` to
+keep no index. To ship a ready index in a container image, run one conversion
+as the runtime user during the build. Library callers opt in with
+`office2pdf::set_font_index_file`, before the first conversion.
+
 XLSX theme fonts (`<scheme val="minor"/>`, as Excel writes the default font)
 resolve through the theme face for the script of Excel's user interface. The
 default reproduces an Excel with a Korean UI, used for the converter's historical
@@ -312,6 +328,7 @@ Native Rust callers can use the same per-conversion path through
 | `--slides <RANGE>` | PPTX slide range by source ordinal (e.g. `1-5` or `3`); hidden slides are omitted unless opted in |
 | `--include-hidden-slides` | Include PPTX slides marked `show="0"` or `show="false"` (default: omitted) |
 | `--font-path <DIR>` | Additional font directory override (repeatable) |
+| `--no-font-index` | Read every installed font on each run (default: a saved font index is kept, see [Font index](#font-index)) |
 
 ## Supported Formats
 
