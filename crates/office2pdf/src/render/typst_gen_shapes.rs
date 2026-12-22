@@ -703,13 +703,17 @@ fn write_crisp_path_stroke_shadow(
 }
 
 /// Write one filtered SVG whose alpha is the silhouette convolved with a
-/// Gaussian. Typst (0.14 and 0.15 alike) rasterises SVG filters at four samples per output
-/// point, so the PDF receives a continuous 288-DPI ramp instead of one flat
-/// alpha plateau per duplicate (issue #1309).
+/// Gaussian. The filter is drawn at four samples per point, so the PDF
+/// receives a continuous 288-DPI ramp instead of one flat alpha plateau per
+/// duplicate (issue #1309). A native PDF compilation draws it ahead of the
+/// PDF writer (`render::shadow_raster`), which is why a blurred shadow's
+/// asset takes the `.shadow` extension; elsewhere Typst's PDF writer
+/// (0.14 and 0.15 alike) draws the SVG's filter itself at the same density.
 ///
 /// The silhouette is what the shape paints, each paint at its own alpha
 /// (`source`), composited inside the group before the filter sees it. A crisp
-/// shadow (`blurRad` 0) takes the same SVG without the filter.
+/// shadow (`blurRad` 0) takes the same SVG without the filter, as a plain
+/// `.svg` asset.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn write_blurred_shadow_asset(
     out: &mut String,
@@ -817,15 +821,27 @@ pub(super) fn write_blurred_shadow_asset(
     svg.push_str(&body);
     svg.push_str("</g></svg>");
 
-    let path: String = ctx.add_generated_svg(svg.into_bytes());
+    // A drawn bitmap is a whole number of samples each way, so its shape can
+    // differ slightly from the box's. Typst's default fit would grow it past
+    // the box to keep that shape; stretching seats it on the box exactly, as
+    // the SVG sits.
+    let (path, fit): (String, &str) = if sigma > 0.0 {
+        (
+            ctx.add_blurred_shadow_svg(svg.into_bytes()),
+            ", fit: \"stretch\"",
+        )
+    } else {
+        (ctx.add_generated_svg(svg.into_bytes()), "")
+    };
     let _ = writeln!(
         out,
-        "#place(top + left, dx: {}pt, dy: {}pt)[#pdf.artifact(image(\"{}\", width: {}pt, height: {}pt))]",
+        "#place(top + left, dx: {}pt, dy: {}pt)[#pdf.artifact(image(\"{}\", width: {}pt, height: {}pt{}))]",
         format_f64(offset.0 - padding),
         format_f64(offset.1 - padding),
         path,
         format_f64(asset_width),
         format_f64(asset_height),
+        fit,
     );
 }
 
