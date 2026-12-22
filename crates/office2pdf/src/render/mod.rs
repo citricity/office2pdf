@@ -9,6 +9,8 @@ pub mod font_kern;
 pub mod font_subst;
 pub mod pdf;
 mod powerpoint_line_paint;
+#[cfg(not(target_arch = "wasm32"))]
+mod shadow_raster;
 mod sheet_blank_pages;
 pub(crate) mod sheet_stand_in_advances;
 pub mod typst_gen;

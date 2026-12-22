@@ -2484,6 +2484,7 @@ dependencies = [
  "pdf-extract",
  "png",
  "quick-xml 0.41.0",
+ "resvg",
  "serde",
  "serde_json",
  "thiserror 2.0.18",

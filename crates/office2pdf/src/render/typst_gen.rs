@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt::Write;
 use std::io::Cursor;
 
@@ -68,6 +69,14 @@ pub(crate) use self::text::{
     EAST_ASIAN_AUTO_SPACE_EM, EAST_ASIAN_AUTO_SPACE_GLYPH, EAST_ASIAN_JUSTIFIED_GAP_CEILING_EM,
     EAST_ASIAN_JUSTIFIED_GAP_RATIO_TERM_PERCENT,
 };
+
+/// The extension codegen gives a blurred shadow's SVG asset.
+///
+/// Typst reads an image's format from a known extension before it looks at
+/// the data. This one is unknown to it, so the same markup takes the SVG when
+/// a compilation only lays pages out, and the bitmap drawn ahead of the PDF
+/// writer (`render::shadow_raster`) when it writes a PDF.
+pub(crate) const BLURRED_SHADOW_EXTENSION: &str = "shadow";
 
 /// An image asset to be embedded in the Typst compilation.
 #[derive(Debug, Clone)]
@@ -169,6 +178,8 @@ struct GenCtx {
     flow_previous_after_spacing: f64,
     block_depth: usize,
     images: Vec<ImageAsset>,
+    /// The asset path of each blurred shadow SVG written so far.
+    blurred_shadow_paths: HashMap<Vec<u8>, String>,
     next_image_id: usize,
     next_text_box_id: usize,
     /// Whether generated table cells belong to their enclosing top-aligned floating text box.
@@ -382,6 +393,7 @@ impl GenCtx {
             flow_previous_after_spacing: 0.0,
             block_depth: 0,
             images: Vec::new(),
+            blurred_shadow_paths: HashMap::new(),
             next_image_id: 0,
             next_text_box_id: 0,
             in_top_aligned_floating_text_box: false,
@@ -453,6 +465,24 @@ impl GenCtx {
         let id = self.next_image_id;
         self.next_image_id += 1;
         let path = format!("img-{id}.svg");
+        self.images.push(ImageAsset {
+            path: path.clone(),
+            data,
+        });
+        path
+    }
+
+    /// A blurred shadow's SVG, under the extension that lets a PDF compilation
+    /// swap in the drawn bitmap (`render::shadow_raster`). The same shadow
+    /// cast twice shares one asset, so it is drawn and embedded once.
+    fn add_blurred_shadow_svg(&mut self, data: Vec<u8>) -> String {
+        if let Some(path) = self.blurred_shadow_paths.get(&data) {
+            return path.clone();
+        }
+        let id = self.next_image_id;
+        self.next_image_id += 1;
+        let path = format!("img-{id}.{BLURRED_SHADOW_EXTENSION}");
+        self.blurred_shadow_paths.insert(data.clone(), path.clone());
         self.images.push(ImageAsset {
             path: path.clone(),
             data,
@@ -2970,9 +3000,9 @@ fn generate_fixed_element(
                 let dx = shadow.distance * dir_rad.cos();
                 let dy = shadow.distance * dir_rad.sin();
                 if shadow.blur_radius > 0.0 {
-                    // SVG filters are rasterised by Typst at four samples per
-                    // output point, giving pictures the same continuous
-                    // Gaussian ramp as geometric shapes (issue #1309).
+                    // The SVG's filter is drawn at four samples per point
+                    // (`write_blurred_shadow_asset`), giving pictures the same
+                    // continuous Gaussian ramp as geometric shapes (issue #1309).
                     shapes::write_blurred_shadow_asset(
                         out,
                         ctx,
