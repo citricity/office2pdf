@@ -110,19 +110,22 @@ pub(crate) fn extract_row_boundary_points(data: &[u8]) -> SheetRowBoundaryPoints
     result
 }
 
-/// 1-indexed rows, by worksheet name, whose own style (`s` with
-/// `customFormat`) comes with no `spans` attribute.
+/// 1-indexed rows, by worksheet name, whose `s` adds no printed row: it
+/// comes without `spans`, or without the `customFormat` that applies it.
 pub(crate) type SheetUnspannedStyleRows = HashMap<String, HashSet<u32>>;
 
-/// The rows of one worksheet that carry a row style but no `spans`.
+/// The rows of one worksheet whose row style does not extend the print.
 ///
 /// Windows Excel prints a filled row style's row only when the `<row>`
 /// declares the columns its cells span: a self-closing `<row s="2"
 /// customFormat="1"/>` with a solid fill past the last inked cell adds no
 /// printed row, while the same row with `spans="1:5"` extends the printed
-/// rows to it (Windows Excel exports of synthetic workbooks).
+/// rows to it. Without `customFormat` the style is not the row's at all, and
+/// `spans` changes nothing. A `<row>` with no `r` is the one after the row
+/// before it. (All from Windows Excel exports of synthetic workbooks.)
 fn parse_worksheet_unspanned_style_rows(xml: &str) -> HashSet<u32> {
     let mut rows: HashSet<u32> = HashSet::new();
+    let mut last_row: u32 = 0;
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     loop {
@@ -130,15 +133,13 @@ fn parse_worksheet_unspanned_style_rows(xml: &str) -> HashSet<u32> {
             Ok(Event::Start(element) | Event::Empty(element))
                 if element.local_name().as_ref() == b"row" =>
             {
-                if attr_value(&reader, &element, b"s").is_none()
-                    || attr_value(&reader, &element, b"spans").is_some()
-                {
-                    continue;
-                }
-                if let Some(row_idx) =
-                    attr_value(&reader, &element, b"r").and_then(|value| value.parse::<u32>().ok())
-                {
-                    rows.insert(row_idx);
+                last_row = attr_value(&reader, &element, b"r")
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .unwrap_or(last_row.saturating_add(1));
+                let extends: bool = attr_is_true(&reader, &element, b"customFormat")
+                    && attr_value(&reader, &element, b"spans").is_some();
+                if attr_value(&reader, &element, b"s").is_some() && !extends {
+                    rows.insert(last_row);
                 }
             }
             Ok(Event::Eof) | Err(_) => break,
@@ -192,6 +193,25 @@ mod tests {
         );
 
         assert_eq!(points, HashMap::from([(1, 1), (2, 2)]));
+    }
+
+    /// Probed on Windows Excel: only a row that applies its style and declares
+    /// its `spans` extends the print, whether or not the rows are numbered.
+    #[test]
+    fn only_an_applied_and_spanned_row_style_extends_the_print() {
+        let rows = parse_worksheet_unspanned_style_rows(
+            r#"<worksheet><sheetData>
+                <row r="3" s="1" customFormat="1" spans="1:5"/>
+                <row r="4" s="1" spans="1:5"/>
+                <row r="5" s="1" customFormat="1"/>
+                <row r="6" s="1"/>
+                <row spans="1:5"/>
+                <row s="1" customFormat="1"/>
+                <row s="1" customFormat="true" spans="1:5"/>
+            </sheetData></worksheet>"#,
+        );
+
+        assert_eq!(rows, HashSet::from([4, 5, 6, 8]));
     }
 
     #[test]
