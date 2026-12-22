@@ -1150,3 +1150,35 @@ fn test_substitute_past_the_cell_limit_is_a_value_error() {
         20_000_000
     );
 }
+
+/// The cell limit is 32,767 UTF-16 units, as Excel counts text: a character
+/// outside the BMP takes two, and one that is two bytes of UTF-8 takes one.
+#[test]
+fn test_the_cell_limit_counts_utf16_units() {
+    assert_evaluates(&[
+        (r#"LEN(REPT("é",32767))"#, "32767"),
+        (r#"LEN(REPT("😀",16383))"#, "32766"),
+        (r#"LEN(REPT("😀",16384))"#, "#VALUE!"),
+        (r#"LEN(REPT("😀",16383)&"ab")"#, "#VALUE!"),
+        (r#"LEN(_xlfn.CONCAT(REPT("😀",16383),"ab"))"#, "#VALUE!"),
+        (
+            r#"LEN(_xlfn.TEXTJOIN("",TRUE,REPT("😀",16383),"ab"))"#,
+            "#VALUE!",
+        ),
+        (r#"LEN(SUBSTITUTE(REPT("a",32766),"a","😀b",1))"#, "#VALUE!"),
+    ]);
+}
+
+/// A whole sheet names 2^34 cells, more than a 32-bit `usize` holds: the
+/// count is a `u64`, so a 32-bit WASM build neither wraps nor panics.
+#[test]
+fn test_a_whole_sheet_of_blank_cells_is_counted_in_64_bits() {
+    let grid = recalc::Grid {
+        rows: 1,
+        columns: 1,
+        values: vec![recalc::Value::Number(1.0)],
+        origin: (1, 1),
+        end: (16_384, 1_048_576),
+    };
+    assert_eq!(grid.clipped_blanks(), (1_u64 << 34) - 1);
+}

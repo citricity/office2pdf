@@ -370,7 +370,7 @@ pub(super) fn call(
             need(2, 2)?;
             let text: String = try_xl!(to_text(&scalar(0).ok_or(Stop::Unsupported)?));
             let times: f64 = try_xl!(number(1).ok_or(Stop::Unsupported)?);
-            if times < 0.0 || text.len() as f64 * times > 32_767.0 {
+            if times < 0.0 || super::text_length(&text) as f64 * times > super::MAX_TEXT as f64 {
                 return Ok(Value::Error(XlError::Value));
             }
             Value::Text(text.repeat(times as usize))
@@ -393,7 +393,7 @@ pub(super) fn call(
                     }
                 }
             }
-            let length: usize = parts.iter().map(|part| part.chars().count()).sum();
+            let length: usize = parts.iter().map(|part| super::text_length(part)).sum();
             if length > super::MAX_TEXT {
                 return Ok(Value::Error(XlError::Value));
             }
@@ -663,7 +663,7 @@ fn numbers_in(args: &[Arg]) -> Result<Vec<f64>, XlError> {
 fn aggregate(name: &str, args: &[Arg]) -> Value {
     match name {
         "COUNT" | "COUNTA" | "COUNTBLANK" => {
-            let mut total: usize = 0;
+            let mut total: u64 = 0;
             for argument in args {
                 let values: &[Value] = match argument {
                     Arg::Scalar(value) => std::slice::from_ref(value),
@@ -691,7 +691,7 @@ fn aggregate(name: &str, args: &[Arg]) -> Value {
                                 || matches!(value, Value::Text(text) if text.is_empty())
                         }
                     })
-                    .count();
+                    .count() as u64;
             }
             Value::Number(total as f64)
         }
@@ -1092,7 +1092,7 @@ fn conditional(name: &str, pairs: &[(&Grid, Criterion)], sum_range: &Grid) -> Va
         .unwrap_or(0)
         .min(full_columns);
     let mut total: f64 = 0.0;
-    let mut matched: usize = 0;
+    let mut matched: u64 = 0;
     // The matched cells whose sum range holds a number: what an average
     // divides by.
     let mut numbers: usize = 0;
@@ -1102,7 +1102,8 @@ fn conditional(name: &str, pairs: &[(&Grid, Criterion)], sum_range: &Grid) -> Va
         .iter()
         .all(|(_, criterion)| criterion.accepts(&Value::Blank))
     {
-        matched += (full_rows * full_columns).saturating_sub(rows * columns);
+        matched += super::cell_count(full_rows, full_columns)
+            .saturating_sub(super::cell_count(rows, columns));
     }
     // MINIFS and MAXIFS over the matched numbers; none matched gives 0.
     let mut least: Option<f64> = None;

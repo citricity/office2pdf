@@ -19,7 +19,7 @@ macro_rules! try_xl {
     };
 }
 
-use super::MAX_TEXT;
+use super::{MAX_TEXT, text_length};
 
 /// `SUBTOTAL(function, ref, ...)`. It skips cells that hold a `SUBTOTAL` (or
 /// `AGGREGATE`) formula themselves, rows an AutoFilter hides, and, for the
@@ -194,7 +194,7 @@ pub(super) fn call(
                 }
             }
             let joined: String = parts.join(&delimiter);
-            if joined.chars().count() > MAX_TEXT {
+            if text_length(&joined) > MAX_TEXT {
                 Value::Error(XlError::Value)
             } else {
                 Value::Text(joined)
@@ -517,16 +517,13 @@ fn substitute(text: &str, old: &str, new: &str, instance: Option<f64>) -> Value 
     }
     // The result's length is worked out first, so a result past the cell
     // limit is never built.
-    let (text_length, old_length, new_length) = (
-        text.chars().count(),
-        old.chars().count(),
-        new.chars().count(),
-    );
+    let (whole_length, old_length, new_length) =
+        (text_length(text), text_length(old), text_length(new));
     let replaced: usize = match instance {
         None => text.matches(old).count(),
         Some(instance) => usize::from(text.match_indices(old).nth(instance as usize - 1).is_some()),
     };
-    if substitute_length(text_length, replaced, old_length, new_length) > MAX_TEXT {
+    if substitute_length(whole_length, replaced, old_length, new_length) > MAX_TEXT {
         return Value::Error(XlError::Value);
     }
     Value::Text(match instance {
@@ -538,7 +535,7 @@ fn substitute(text: &str, old: &str, new: &str, instance: Option<f64>) -> Value 
     })
 }
 
-/// The length, in characters, of `text_length` characters with `replaced`
+/// The length, in UTF-16 units, of `text_length` units with `replaced`
 /// runs of `old_length` each replaced by `new_length` (saturating).
 pub(super) fn substitute_length(
     text_length: usize,

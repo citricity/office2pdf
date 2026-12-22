@@ -125,10 +125,23 @@ impl Grid {
     }
 
     /// The blank cells the reference names past the used area, which the
-    /// grid leaves out.
-    pub(super) fn clipped_blanks(&self) -> usize {
-        (self.full_rows() * self.full_columns()).saturating_sub(self.rows * self.columns)
+    /// grid leaves out. A whole sheet names 2^34 cells, past a 32-bit
+    /// `usize` (WASM), so cells are counted in `u64`.
+    pub(super) fn clipped_blanks(&self) -> u64 {
+        cell_count(self.full_rows(), self.full_columns())
+            .saturating_sub(cell_count(self.rows, self.columns))
     }
+}
+
+/// The cells of a `rows` by `columns` rectangle.
+pub(super) fn cell_count(rows: usize, columns: usize) -> u64 {
+    rows as u64 * columns as u64
+}
+
+/// The length of `text` as Excel measures it against [`MAX_TEXT`]: in
+/// UTF-16 units, so a character outside the BMP counts twice.
+pub(super) fn text_length(text: &str) -> usize {
+    text.encode_utf16().count()
 }
 
 /// What the workbook says about calculation.
@@ -1283,7 +1296,7 @@ fn binary(op: BinaryOp, left: &Value, right: &Value) -> Value {
     }
     match op {
         BinaryOp::Concat => match (to_text(left), to_text(right)) {
-            (Ok(a), Ok(b)) if a.chars().count() + b.chars().count() > MAX_TEXT => {
+            (Ok(a), Ok(b)) if text_length(&a) + text_length(&b) > MAX_TEXT => {
                 Value::Error(XlError::Value)
             }
             (Ok(a), Ok(b)) => Value::Text(a + &b),
