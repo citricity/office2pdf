@@ -606,6 +606,10 @@ fn column_letters(mut col: u32) -> String {
     letters.iter().rev().collect()
 }
 
+/// The most category levels a hierarchy keeps, outermost first. Each is one
+/// level of the [`ChartTreeNode`] tree, which is built and drawn recursively.
+const MAX_HIERARCHY_LEVELS: usize = 64;
+
 /// A hierarchical `cx:strDim`'s levels, outermost first, one entry per point.
 fn category_levels(dim: &Node, book: &umya_spreadsheet::Spreadsheet) -> Vec<Vec<String>> {
     let cached: Vec<&Node> = dim.children_named("lvl").collect();
@@ -614,12 +618,16 @@ fn category_levels(dim: &Node, book: &umya_spreadsheet::Spreadsheet) -> Vec<Vec<
         return cached
             .iter()
             .rev()
+            .take(MAX_HIERARCHY_LEVELS)
             .map(|level| cached_level_points(level, String::new(), Node::deep_text))
             .collect();
     }
-    dim.child("f")
+    let mut levels = dim
+        .child("f")
         .and_then(|f| columns_of(book, f.text.trim()))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    levels.truncate(MAX_HIERARCHY_LEVELS);
+    levels
 }
 
 /// The tree a treemap or sunburst draws, largest node first at every level.

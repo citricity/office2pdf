@@ -62,6 +62,11 @@ impl Node {
     }
 }
 
+/// The deepest element nesting a chartEx part may have. The walks over a
+/// [`Node`] tree, and its drop, recurse once per level, so a part nested
+/// deeper than any real chart is refused rather than overflowing the stack.
+const MAX_XML_DEPTH: usize = 128;
+
 fn parse_tree(xml: &str) -> Option<Node> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_str(xml);
@@ -85,6 +90,10 @@ fn parse_tree(xml: &str) -> Option<Node> {
     loop {
         match reader.read_event() {
             Ok(Event::Start(ref e)) => {
+                // `stack` starts with one node that is no element.
+                if stack.len() > MAX_XML_DEPTH {
+                    return None;
+                }
                 stack.push(open(e));
             }
             Ok(Event::Empty(ref e)) => {

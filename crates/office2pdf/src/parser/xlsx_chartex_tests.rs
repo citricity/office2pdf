@@ -963,3 +963,31 @@ fn sunburst_chartex_orders_equal_siblings_last_first() {
         .collect();
     assert_eq!(names, ["z", "y", "x"]);
 }
+
+/// A chartEx part nested far deeper than any real one is refused: the walks
+/// over its tree recurse once per level and would overflow the stack.
+#[test]
+fn a_very_deeply_nested_chartex_part_does_not_overflow_the_stack() {
+    let depth = 200_000;
+    let title = format!("{}t{}", "<cx:x>".repeat(depth), "</cx:x>".repeat(depth));
+    let xml = chartex_space("", &title, &waterfall_series(""), "", "");
+    let doc = chartex_doc(&[("A1", "1")], &xml, &[]);
+    assert!(!doc.pages.is_empty());
+}
+
+/// A hierarchy's tree is one level deep per cached `cx:lvl`, so the levels
+/// are capped too.
+#[test]
+fn a_hierarchy_with_very_many_levels_does_not_overflow_the_stack() {
+    let levels: String = r#"<cx:lvl ptCount="1"><cx:pt idx="0">n</cx:pt></cx:lvl>"#.repeat(50_000);
+    let data = format!(
+        r#"<cx:strDim type="cat">{levels}</cx:strDim><cx:numDim type="size"><cx:lvl ptCount="1"><cx:pt idx="0">5</cx:pt></cx:lvl></cx:numDim>"#
+    );
+    let series = r#"<cx:series layoutId="sunburst"><cx:dataId val="0"/><cx:layoutPr/></cx:series>"#;
+    let doc = chartex_doc(
+        &[("A1", "1")],
+        &chartex_space(&data, "t", series, "", ""),
+        &[],
+    );
+    assert!(!rendered(&doc).is_empty());
+}
