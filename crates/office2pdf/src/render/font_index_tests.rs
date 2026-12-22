@@ -203,15 +203,35 @@ fn a_removed_font_is_no_longer_found_and_leaves_the_index() {
     assert_eq!(families(&faces), ["Noto Serif"]);
     assert_eq!(read, 0);
 
-    // The next save drops the missing file's faces.
+    // Nothing was read, yet the run saved the index without the missing file.
+    let saved: String = std::fs::read_to_string(&index_file).unwrap();
+    assert!(!saved.contains("Selawik-Regular.ttf"), "{saved}");
+    assert!(saved.contains("NotoSerif-Regular.ttf"), "{saved}");
+}
+
+#[test]
+fn a_changed_font_replaces_the_index_already_saved() {
+    let fonts = TempDir::new("resaved");
+    let cache = TempDir::new("cache");
+    let index_file = cache.path.join("font-index.tsv");
     write_settled_font(
-        &fonts.path.join("Other.ttf"),
-        &tracked_font("Selawik-Bold.ttf"),
+        &fonts.path.join("NotoSerif-Regular.ttf"),
+        &tracked_font("NotoSerif-Regular.ttf"),
+        3600,
+    );
+    run(&index_file, &fonts.path);
+    let first: String = std::fs::read_to_string(&index_file).unwrap();
+
+    write_settled_font(
+        &fonts.path.join("Selawik-Regular.ttf"),
+        &tracked_font("Selawik-Regular.ttf"),
         1800,
     );
     run(&index_file, &fonts.path);
-    let saved: String = std::fs::read_to_string(&index_file).unwrap();
-    assert!(!saved.contains("Selawik-Regular.ttf"), "{saved}");
+
+    let second: String = std::fs::read_to_string(&index_file).unwrap();
+    assert_ne!(first, second, "the save replaced the existing index");
+    assert!(second.contains("Selawik-Regular.ttf"), "{second}");
 }
 
 #[test]

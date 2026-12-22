@@ -2652,3 +2652,36 @@ fn a_transient_font_directory_is_scanned_every_time_while_it_is_marked() {
         "once unmarked it is a font directory like any other"
     );
 }
+
+/// The compiler keeps the font set it built for a list of directories. A
+/// directory found changed must not leave it shaping with the old faces
+/// while the font context already lists the new ones.
+#[cfg(unix)]
+#[test]
+fn a_changed_font_directory_rebuilds_the_font_set_kept_for_the_compiler() {
+    let dir = TempFontDir::new("kept-font-set");
+    write_aged_font(
+        &dir.path.join("NotoSerif-Regular.ttf"),
+        &tracked_noto_serif_bytes(),
+        3600,
+    );
+    let paths: Vec<PathBuf> = vec![dir.path.clone()];
+    let before = get_fonts_for_extra_paths(&paths);
+    assert!(before.book.contains_family("noto serif"));
+    assert!(!before.book.contains_family("selawik"));
+
+    write_aged_font(
+        &dir.path.join("Selawik-Regular.ttf"),
+        include_bytes!("../../fonts/Selawik-Regular.ttf"),
+        1800,
+    );
+    // Each conversion's font context searches the directory first.
+    discover_font_book(&paths, false, false);
+
+    assert!(
+        get_fonts_for_extra_paths(&paths)
+            .book
+            .contains_family("selawik"),
+        "the compiler's font set holds the added font"
+    );
+}

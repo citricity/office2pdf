@@ -236,6 +236,14 @@ struct DirectoryScan {
 #[cfg(not(target_arch = "wasm32"))]
 const SETTLED_DIRECTORY_AGE: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// Raised whenever a font directory is found changed, or still settling.
+///
+/// A font set built from directories ([`get_fonts_for_extra_paths`]) is kept
+/// for later compilations; one built under an earlier count may hold faces a
+/// directory no longer has, so it is rebuilt.
+#[cfg(not(target_arch = "wasm32"))]
+static FONT_DIRECTORY_CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// How deep [`directory_state`] follows subdirectories before giving up.
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_FONT_DIRECTORY_DEPTH: usize = 16;
@@ -310,15 +318,21 @@ fn directory_faces(dir: &std::path::Path) -> Arc<Vec<ScannedFace>> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(dir);
+        FONT_DIRECTORY_CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         return Arc::new(scan_faces(true, |database| database.load_fonts_dir(dir)));
     };
-    if let Some(scan) = scans
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(dir)
-        && scan.state == state
-    {
-        return Arc::clone(&scan.faces);
+    let earlier_state: Option<u64> = {
+        let scans = scans
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match scans.get(dir) {
+            Some(scan) if scan.state == state => return Arc::clone(&scan.faces),
+            Some(scan) => Some(scan.state),
+            None => None,
+        }
+    };
+    if earlier_state.is_some() {
+        FONT_DIRECTORY_CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     let faces: Arc<Vec<ScannedFace>> =
@@ -538,9 +552,13 @@ impl FallbackFontData {
 #[cfg(not(target_arch = "wasm32"))]
 static SYSTEM_FONTS: OnceLock<CachedFontData> = OnceLock::new();
 
+/// A font set and the [`FONT_DIRECTORY_CHANGES`] count it was built under.
+#[cfg(not(target_arch = "wasm32"))]
+type KeptFontSet = (u64, Arc<CachedFontData>);
+
 /// Cached font data for resolved extra font path sets.
 #[cfg(not(target_arch = "wasm32"))]
-static EXTRA_FONT_PATHS_CACHE: OnceLock<Mutex<HashMap<Vec<PathBuf>, Arc<CachedFontData>>>> =
+static EXTRA_FONT_PATHS_CACHE: OnceLock<Mutex<HashMap<Vec<PathBuf>, KeptFontSet>>> =
     OnceLock::new();
 
 /// Cached embedded-only fonts (no system font search). Used on WASM
@@ -623,11 +641,16 @@ fn get_system_fonts() -> &'static CachedFontData {
 #[cfg(not(target_arch = "wasm32"))]
 fn get_fonts_for_extra_paths(font_paths: &[PathBuf]) -> Arc<CachedFontData> {
     let cache = EXTRA_FONT_PATHS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    // Read before the scan: a change found meanwhile leaves this entry behind
+    // the count, so the next call rebuilds it.
+    let changes: u64 = FONT_DIRECTORY_CHANGES.load(std::sync::atomic::Ordering::Relaxed);
     {
         let cache_guard = cache
             .lock()
             .expect("font cache mutex should not be poisoned");
-        if let Some(cached) = cache_guard.get(font_paths) {
+        if let Some((built_at, cached)) = cache_guard.get(font_paths)
+            && *built_at == changes
+        {
             return Arc::clone(cached);
         }
     }
@@ -638,13 +661,11 @@ fn get_fonts_for_extra_paths(font_paths: &[PathBuf]) -> Arc<CachedFontData> {
         fonts,
     });
 
-    let mut cache_guard = cache
+    cache
         .lock()
-        .expect("font cache mutex should not be poisoned");
-    let entry = cache_guard
-        .entry(font_paths.to_vec())
-        .or_insert_with(|| Arc::clone(&cached));
-    Arc::clone(entry)
+        .expect("font cache mutex should not be poisoned")
+        .insert(font_paths.to_vec(), (changes, Arc::clone(&cached)));
+    cached
 }
 
 /// Get or initialize cached embedded-only fonts.

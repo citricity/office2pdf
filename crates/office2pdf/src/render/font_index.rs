@@ -79,16 +79,27 @@ pub(crate) struct FontIndex {
 
 impl FontIndex {
     /// The index saved at `location`, empty when there is none to trust.
+    ///
+    /// A font file that is gone is dropped here, and the index counts as
+    /// changed, so a run that only finds fonts removed still saves without
+    /// them. A scan asks only about the fonts it lists, so nothing else
+    /// would notice.
     pub(crate) fn load(location: &Path) -> Self {
-        let files: HashMap<PathBuf, IndexedFile> = std::fs::read_to_string(location)
+        let mut files: HashMap<PathBuf, IndexedFile> = std::fs::read_to_string(location)
             .ok()
             .and_then(|text| parse(&text))
             .unwrap_or_default();
-        tracing::debug!(file_count = files.len(), "loaded the saved font index");
+        let saved: usize = files.len();
+        files.retain(|path, _| path.exists());
+        tracing::debug!(
+            file_count = files.len(),
+            removed_count = saved - files.len(),
+            "loaded the saved font index"
+        );
         Self {
             location: location.to_path_buf(),
+            changed: files.len() != saved,
             files,
-            changed: false,
             #[cfg(test)]
             faces_read: 0,
         }
@@ -143,14 +154,13 @@ impl FontIndex {
         info
     }
 
-    /// Write the index back if this run read any face, leaving out files that
-    /// no longer exist. A failure is logged and otherwise ignored.
+    /// Write the index back if this run read any face or found a font file
+    /// gone. A failure is logged and otherwise ignored.
     pub(crate) fn save_if_changed(&mut self) {
         if !self.changed {
             return;
         }
         self.changed = false;
-        self.files.retain(|path, _| path.exists());
         if let Err(error) = self.save() {
             tracing::debug!(%error, "could not save the font index");
         }
@@ -187,6 +197,9 @@ impl FontIndex {
         let temporary = PathBuf::from(temporary);
         let written: std::io::Result<()> = std::fs::File::create(&temporary)
             .and_then(|mut file| file.write_all(text.as_bytes()))
+            // `rename` replaces an existing index on every platform. On
+            // Windows it can fail while another run has the index open; that
+            // run's save or the next one's then stands.
             .and_then(|()| std::fs::rename(&temporary, &self.location));
         if written.is_err() {
             let _ = std::fs::remove_file(&temporary);
