@@ -1769,6 +1769,55 @@ fn test_gradient_unsorted_stops_rendered_in_sorted_order() {
 }
 
 #[test]
+fn the_same_blurred_shadow_cast_twice_shares_one_asset() {
+    // A deck often repeats one shape, and each blurred shadow is a bitmap to
+    // draw and embed. The shadow's SVG does not hold where it is placed, so
+    // two shapes casting the same shadow can place one asset twice.
+    use crate::ir::Shadow;
+
+    let elem = FixedElement {
+        x: 10.0,
+        y: 20.0,
+        width: 200.0,
+        height: 150.0,
+        kind: FixedElementKind::Shape(Shape {
+            kind: ShapeKind::Rectangle,
+            fill: Some(Color::new(255, 0, 0)),
+            gradient_fill: None,
+            pattern_fill: None,
+            stroke: None,
+            rotation_deg: None,
+            opacity: None,
+            stroke_opacity: None,
+            shadow: Some(Shadow {
+                blur_radius: 8.0,
+                distance: 3.0,
+                direction: 45.0,
+                color: Color::new(0, 0, 0),
+                opacity: 0.5,
+            }),
+            top_bevel: None,
+        }),
+    };
+    let mut moved = elem.clone();
+    moved.x += 200.0;
+    let doc = make_doc(vec![make_fixed_page(720.0, 540.0, vec![elem, moved])]);
+    let output = generate_typst(&doc).unwrap();
+
+    assert_eq!(
+        output.images.len(),
+        1,
+        "two shapes casting the same shadow share its asset"
+    );
+    assert_eq!(
+        output.source.matches(&output.images[0].path).count(),
+        2,
+        "both shapes place the shared asset: {}",
+        output.source
+    );
+}
+
+#[test]
 fn test_shape_shadow_blur_uses_one_continuous_gaussian_asset() {
     // A stack of flat-alpha copies quantises the falloff at every ring
     // boundary. The native PowerPoint export instead carries one continuous
@@ -1809,7 +1858,11 @@ fn test_shape_shadow_blur_uses_one_continuous_gaussian_asset() {
         "one blurred shadow must produce one continuous asset"
     );
     let asset = &output.images[0];
-    assert!(asset.path.ends_with(".svg"), "asset path: {}", asset.path);
+    assert!(
+        asset.path.ends_with(".shadow"),
+        "a blurred shadow is named for drawing ahead of the PDF writer: {}",
+        asset.path
+    );
     let svg = std::str::from_utf8(&asset.data).expect("shadow asset must be SVG");
     assert!(
         svg.contains("<feGaussianBlur") && svg.contains("stdDeviation=\"2.666666"),

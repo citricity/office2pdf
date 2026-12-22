@@ -1224,7 +1224,7 @@ fn a_blurred_picture_uses_one_filtered_frame_asset() {
     let shadow = output
         .images
         .iter()
-        .find(|image| image.path.ends_with(".svg"))
+        .find(|image| image.path.ends_with(".shadow"))
         .expect("one generated shadow SVG");
     let svg = std::str::from_utf8(&shadow.data).unwrap();
     assert!(
