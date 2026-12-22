@@ -111,3 +111,57 @@ fn a_shadow_longer_than_the_sample_limit_is_drawn_coarser() {
     let (width, height, _) = decode(images["img-0.shadow"].as_slice());
     assert_eq!((width, height), (5000, 80));
 }
+
+/// Shadows just under any one size limit, drawn eight at a time, could
+/// together take several hundred megabytes; the budget counts them together.
+#[test]
+fn shadows_wait_until_their_working_memory_fits_beside_the_others() {
+    let budget = MemoryBudget::new(100);
+    let running = AtomicUsize::new(0);
+    let most_at_once = AtomicUsize::new(0);
+
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                let _held = budget.hold(40);
+                let now: usize = running.fetch_add(1, Ordering::SeqCst) + 1;
+                most_at_once.fetch_max(now, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                running.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+    });
+
+    // On a busy machine fewer may overlap, but never more.
+    assert!(
+        most_at_once.load(Ordering::SeqCst) <= 2,
+        "two holds of 40 fit in 100 and a third does not"
+    );
+    assert_eq!(
+        *budget.in_use.lock().unwrap(),
+        0,
+        "everything is given back"
+    );
+}
+
+#[test]
+fn a_shadow_over_the_whole_budget_is_drawn_alone_rather_than_never() {
+    let budget = MemoryBudget::new(100);
+    let running = AtomicUsize::new(0);
+    let most_at_once = AtomicUsize::new(0);
+
+    std::thread::scope(|scope| {
+        for bytes in [250, 250, 30] {
+            let (budget, running, most_at_once) = (&budget, &running, &most_at_once);
+            scope.spawn(move || {
+                let _held = budget.hold(bytes);
+                let now: usize = running.fetch_add(1, Ordering::SeqCst) + 1;
+                most_at_once.fetch_max(now, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                running.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+    });
+
+    assert_eq!(most_at_once.load(Ordering::SeqCst), 1);
+}

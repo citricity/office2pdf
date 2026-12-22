@@ -7,8 +7,8 @@
 //! first, several at a time, leaves the writer to place finished images.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
 
 use resvg::{tiny_skia, usvg};
 use typst::foundations::Bytes;
@@ -27,12 +27,72 @@ const SAMPLES_PER_POINT: f32 = 4.0;
 /// coarser, as the PDF writer does.
 const MAX_SIDE_SAMPLES: f32 = 5000.0;
 
-/// A bitmap past this many samples is drawn with no other large one beside
-/// it: each takes four bytes a sample and the filter works on copies.
-const LARGE_BITMAP_SAMPLES: u64 = 4_000_000;
+/// Working memory one sample needs while its shadow is drawn: the bitmap, the
+/// filter's copies of it and the straight-alpha copy that is encoded, at four
+/// bytes each.
+const WORKING_BYTES_PER_SAMPLE: u64 = 16;
+
+/// The working memory shadows drawn at the same time may take between them.
+/// A shadow needing more than this by itself is drawn alone.
+const WORKING_MEMORY_BUDGET: u64 = 192 * 1024 * 1024;
 
 /// The most shadows drawn at once.
 const MAX_WORKERS: usize = 8;
+
+/// Shares [`WORKING_MEMORY_BUDGET`] between the workers.
+struct MemoryBudget {
+    limit: u64,
+    in_use: Mutex<u64>,
+    released: Condvar,
+}
+
+impl MemoryBudget {
+    fn new(limit: u64) -> Self {
+        Self {
+            limit,
+            in_use: Mutex::new(0),
+            released: Condvar::new(),
+        }
+    }
+
+    /// Wait until `bytes` fit beside what other workers hold, then hold them
+    /// until the guard is dropped. A request over the whole limit is granted
+    /// once nothing else is held, so it runs alone and never waits for ever.
+    fn hold(&self, bytes: u64) -> HeldMemory<'_> {
+        let mut in_use = self
+            .in_use
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *in_use > 0 && *in_use + bytes > self.limit {
+            in_use = self
+                .released
+                .wait(in_use)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        *in_use += bytes;
+        HeldMemory {
+            budget: self,
+            bytes,
+        }
+    }
+}
+
+/// Part of a [`MemoryBudget`], given back when dropped.
+struct HeldMemory<'a> {
+    budget: &'a MemoryBudget,
+    bytes: u64,
+}
+
+impl Drop for HeldMemory<'_> {
+    fn drop(&mut self) {
+        *self
+            .budget
+            .in_use
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) -= self.bytes;
+        self.budget.released.notify_all();
+    }
+}
 
 /// Whether `path` names a blurred shadow asset.
 fn is_blurred_shadow(path: &str) -> bool {
@@ -77,13 +137,12 @@ fn draw_all(sources: &[&[u8]]) -> Vec<Option<Vec<u8>>> {
         .map_or(1, std::num::NonZero::get)
         .min(MAX_WORKERS)
         .min(sources.len());
+    let budget = MemoryBudget::new(WORKING_MEMORY_BUDGET);
     if workers <= 1 {
-        let large = Mutex::new(());
-        return sources.iter().map(|svg| draw(svg, &large)).collect();
+        return sources.iter().map(|svg| draw(svg, &budget)).collect();
     }
 
     let next = AtomicUsize::new(0);
-    let large = Mutex::new(());
     let results: Mutex<Vec<Option<Vec<u8>>>> = Mutex::new(vec![None; sources.len()]);
     std::thread::scope(|scope| {
         for _ in 0..workers {
@@ -93,7 +152,7 @@ fn draw_all(sources: &[&[u8]]) -> Vec<Option<Vec<u8>>> {
                     let Some(svg) = sources.get(index) else {
                         break;
                     };
-                    let png: Option<Vec<u8>> = draw(svg, &large);
+                    let png: Option<Vec<u8>> = draw(svg, &budget);
                     results
                         .lock()
                         .expect("a shadow worker should not panic holding the results")[index] =
@@ -108,7 +167,7 @@ fn draw_all(sources: &[&[u8]]) -> Vec<Option<Vec<u8>>> {
 }
 
 /// Draw one shadow SVG to a PNG at [`SAMPLES_PER_POINT`].
-fn draw(svg: &[u8], large: &Mutex<()>) -> Option<Vec<u8>> {
+fn draw(svg: &[u8], budget: &MemoryBudget) -> Option<Vec<u8>> {
     let tree = usvg::Tree::from_data(svg, &usvg::Options::default()).ok()?;
     let size = tree.size();
     let scale: f32 = SAMPLES_PER_POINT
@@ -116,12 +175,8 @@ fn draw(svg: &[u8], large: &Mutex<()>) -> Option<Vec<u8>> {
         .min(MAX_SIDE_SAMPLES / size.height());
     let width: u32 = (size.width() * scale).round() as u32;
     let height: u32 = (size.height() * scale).round() as u32;
-    let _one_large_at_a_time =
-        (u64::from(width) * u64::from(height) > LARGE_BITMAP_SAMPLES).then(|| {
-            large
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-        });
+    let _working_memory: HeldMemory<'_> =
+        budget.hold(u64::from(width) * u64::from(height) * WORKING_BYTES_PER_SAMPLE);
 
     let mut pixmap = tiny_skia::Pixmap::new(width, height)?;
     resvg::render(
