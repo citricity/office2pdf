@@ -1,5 +1,25 @@
 use super::*;
 
+/// Fill a differential format as Excel writes one: the colour is `bgColor`.
+/// (umya's `set_background_color` states only `fgColor`, as a cell's style
+/// does, and Windows Excel prints nothing for that in a `dxf`.)
+fn set_dxf_fill(style: &mut umya_spreadsheet::Style, argb: &str) {
+    style
+        .get_fill_mut()
+        .get_pattern_fill_mut()
+        .get_background_color_mut()
+        .set_argb(argb);
+}
+
+/// A rule whose fill states only its `fgColor` paints nothing, solid or not,
+/// as Windows Excel prints it.
+#[test]
+fn test_cond_fmt_fill_with_only_a_foreground_paints_nothing() {
+    let mut style = umya_spreadsheet::Style::default();
+    style.set_background_color("FFFF0000");
+    assert_eq!(crate::parser::cond_fmt::dxf_fill_color(&style, None), None);
+}
+
 fn build_xlsx_with_cond_fmt(setup: impl FnOnce(&mut umya_spreadsheet::Worksheet)) -> Vec<u8> {
     let mut book = umya_spreadsheet::new_file();
     {
@@ -24,7 +44,7 @@ fn test_cond_fmt_greater_than_background() {
         rule.set_operator(umya_spreadsheet::ConditionalFormattingOperatorValues::GreaterThan);
         rule.set_priority(1);
         let mut style = umya_spreadsheet::Style::default();
-        style.set_background_color("FFFF0000");
+        set_dxf_fill(&mut style, "FFFF0000");
         rule.set_style(style);
         let mut formula = umya_spreadsheet::Formula::default();
         formula.set_string_value("50");
@@ -147,7 +167,7 @@ fn test_cond_fmt_between() {
         rule.set_operator(umya_spreadsheet::ConditionalFormattingOperatorValues::Between);
         rule.set_priority(1);
         let mut style = umya_spreadsheet::Style::default();
-        style.set_background_color("FF00FF00");
+        set_dxf_fill(&mut style, "FF00FF00");
         rule.set_style(style);
         let mut formula = umya_spreadsheet::Formula::default();
         formula.set_string_value("10");
@@ -270,7 +290,7 @@ fn test_cond_fmt_non_numeric_cell_skipped() {
         rule.set_operator(umya_spreadsheet::ConditionalFormattingOperatorValues::GreaterThan);
         rule.set_priority(1);
         let mut style = umya_spreadsheet::Style::default();
-        style.set_background_color("FFFF0000");
+        set_dxf_fill(&mut style, "FFFF0000");
         rule.set_style(style);
         let mut formula = umya_spreadsheet::Formula::default();
         formula.set_string_value("50");
@@ -664,7 +684,7 @@ fn test_cond_fmt_contains_text_background() {
         rule.set_text("Grain");
         rule.set_priority(1);
         let mut style = umya_spreadsheet::Style::default();
-        style.set_background_color("FFFFE699");
+        set_dxf_fill(&mut style, "FFFFE699");
         rule.set_style(style);
 
         let mut cf = umya_spreadsheet::ConditionalFormatting::default();
@@ -860,7 +880,7 @@ fn test_cond_fmt_cell_is_equal_text_applies_differential_style() {
         rule.set_operator(umya_spreadsheet::ConditionalFormattingOperatorValues::Equal);
         rule.set_priority(1);
         let mut style = umya_spreadsheet::Style::default();
-        style.set_background_color("FFFFC7CE");
+        set_dxf_fill(&mut style, "FFFFC7CE");
         style.get_font_mut().set_bold(true);
         style.get_font_mut().get_color_mut().set_argb("FF9C0006");
         rule.set_style(style);
@@ -916,7 +936,7 @@ fn test_cond_fmt_cell_is_text_equality_is_case_insensitive() {
         rule.set_operator(umya_spreadsheet::ConditionalFormattingOperatorValues::Equal);
         rule.set_priority(1);
         let mut style = umya_spreadsheet::Style::default();
-        style.set_background_color("FF00FF00");
+        set_dxf_fill(&mut style, "FF00FF00");
         rule.set_style(style);
         let mut formula = umya_spreadsheet::Formula::default();
         formula.set_string_value("\"reorder\"");
@@ -954,7 +974,7 @@ fn test_cond_fmt_cell_is_not_equal_text() {
         rule.set_operator(umya_spreadsheet::ConditionalFormattingOperatorValues::NotEqual);
         rule.set_priority(1);
         let mut style = umya_spreadsheet::Style::default();
-        style.set_background_color("FF0000FF");
+        set_dxf_fill(&mut style, "FF0000FF");
         rule.set_style(style);
         let mut formula = umya_spreadsheet::Formula::default();
         formula.set_string_value("\"OK\"");
@@ -996,7 +1016,7 @@ fn test_cond_fmt_cell_is_text_operand_does_not_affect_numeric_cells() {
         rule.set_operator(umya_spreadsheet::ConditionalFormattingOperatorValues::Equal);
         rule.set_priority(1);
         let mut style = umya_spreadsheet::Style::default();
-        style.set_background_color("FFFF00FF");
+        set_dxf_fill(&mut style, "FFFF00FF");
         rule.set_style(style);
         let mut formula = umya_spreadsheet::Formula::default();
         formula.set_string_value("\"5\"");
@@ -1335,7 +1355,7 @@ fn test_cond_fmt_cell_is_compares_a_blank_cell_as_zero() {
         rule.set_operator(umya_spreadsheet::ConditionalFormattingOperatorValues::Equal);
         rule.set_priority(1);
         let mut style = umya_spreadsheet::Style::default();
-        style.set_background_color("FFFF0000");
+        set_dxf_fill(&mut style, "FFFF0000");
         rule.set_style(style);
         let mut formula = umya_spreadsheet::Formula::default();
         formula.set_string_value("0");

@@ -8,12 +8,14 @@
 //! table unpainted.
 
 use std::collections::HashMap;
+use std::str::FromStr;
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
 use super::{HeaderPaint, RuleExtent, StylePalette, TableRule, TableStylePaint, tint};
 use crate::ir::Color;
+use crate::parser::xlsx::xlsx_style::{blend_color, pattern_ink_coverage};
 use crate::parser::xml_util::get_attr_str;
 
 /// The paint of every custom table style, by name.
@@ -80,6 +82,25 @@ fn side_width(style: Option<&str>) -> Option<f64> {
     }
 }
 
+/// The colour a differential format's pattern fill paints, as Windows Excel
+/// prints it: `none` paints nothing; a solid fill, or one that names no
+/// pattern, paints `bgColor` and never `fgColor`; a hatch is `fgColor` ink
+/// over `bgColor`, blended at the hatch's coverage.
+fn dxf_fill(pattern: Option<&str>, fg: Option<Color>, bg: Option<Color>) -> Option<Color> {
+    use umya_spreadsheet::PatternValues;
+    let coverage: f64 = match pattern.map(PatternValues::from_str) {
+        Some(Ok(PatternValues::None)) => return None,
+        Some(Ok(hatch)) => pattern_ink_coverage(&hatch),
+        Some(Err(_)) | None => 1.0,
+    };
+    match fg {
+        Some(ink) if coverage < 1.0 => {
+            Some(blend_color(bg.unwrap_or(Color::white()), ink, coverage))
+        }
+        _ => bg,
+    }
+}
+
 /// Every `<dxf>` of `styles.xml`, in order, so a `dxfId` indexes it.
 fn parse_dxfs(styles_xml: &str, palette: &StylePalette) -> Vec<DxfPaint> {
     #[derive(Clone, Copy, PartialEq)]
@@ -94,8 +115,8 @@ fn parse_dxfs(styles_xml: &str, palette: &StylePalette) -> Vec<DxfPaint> {
     let mut in_dxfs = false;
     let mut current: Option<DxfPaint> = None;
     let mut part = Part::None;
-    // The fill's colours: a differential format states its fill in
-    // `bgColor`, solid or not, and may leave `fgColor` automatic.
+    // The fill's pattern and colours, for `dxf_fill`.
+    let mut pattern: Option<String> = None;
     let mut fg: Option<Color> = None;
     let mut bg: Option<Color> = None;
     let mut side: Option<(Vec<u8>, Option<f64>)> = None;
@@ -116,7 +137,7 @@ fn parse_dxfs(styles_xml: &str, palette: &StylePalette) -> Vec<DxfPaint> {
                     b"font" | b"border" => part = Part::None,
                     b"fill" => {
                         if let Some(paint) = current.as_mut() {
-                            paint.fill = bg.or(fg);
+                            paint.fill = dxf_fill(pattern.as_deref(), fg, bg);
                         }
                         part = Part::None;
                     }
@@ -146,7 +167,10 @@ fn parse_dxfs(styles_xml: &str, palette: &StylePalette) -> Vec<DxfPaint> {
             b"font" if !empty => part = Part::Font,
             b"fill" if !empty => {
                 part = Part::Fill;
-                (fg, bg) = (None, None);
+                (pattern, fg, bg) = (None, None, None);
+            }
+            b"patternFill" if part == Part::Fill => {
+                pattern = get_attr_str(&element, b"patternType");
             }
             b"border" if !empty => part = Part::Border,
             b"b" if part == Part::Font => {

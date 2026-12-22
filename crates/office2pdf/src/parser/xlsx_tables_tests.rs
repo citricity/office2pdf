@@ -861,3 +861,43 @@ fn an_unknown_table_style_name_paints_nothing() {
     let custom = custom_table_styles(CUSTOM_STYLES_XML, &palette);
     assert!(parse_table_part_with(&probe_table("Custom 2"), &palette, &custom).is_none());
 }
+
+/// The fill Windows Excel prints for a custom table style's differential
+/// format, probed with a red `fgColor` and a blue `bgColor`: `none` and a
+/// lone `fgColor` print nothing, a solid or unnamed pattern prints
+/// `bgColor`, and a hatch mixes the two.
+#[test]
+fn a_custom_table_style_fill_follows_its_pattern() {
+    let palette = palette();
+    let fill = |pattern: &str, colors: &str| {
+        let from =
+            r#"<dxf><fill><patternFill><bgColor rgb="FFFFEEDD"/></patternFill></fill></dxf>"#;
+        assert!(CUSTOM_STYLES_XML.contains(from));
+        let xml = CUSTOM_STYLES_XML.replace(
+            from,
+            &format!("<dxf><fill><patternFill{pattern}>{colors}</patternFill></fill></dxf>"),
+        );
+        let custom = custom_table_styles(&xml, &palette);
+        let table: &str = r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+            id="1" name="T" displayName="T" ref="A1:B6" totalsRowCount="1">
+            <tableStyleInfo name="Custom 1" showRowStripes="1" showColumnStripes="0"/></table>"#;
+        parse_table_part_with(table, &palette, &custom)
+            .expect("the custom style paints")
+            .fill_at(1, 6)
+    };
+    let (red, blue) = (
+        r#"<fgColor rgb="FFFF0000"/>"#,
+        r#"<bgColor rgb="FF0000FF"/>"#,
+    );
+    let both = format!("{red}{blue}");
+    let blue_only = Some(Color::new(0, 0, 0xff));
+    assert_eq!(fill(r#" patternType="solid""#, &both), blue_only);
+    assert_eq!(fill("", &both), blue_only);
+    assert_eq!(fill(r#" patternType="none""#, &both), None);
+    assert_eq!(fill(r#" patternType="solid""#, red), None);
+    assert_eq!(fill("", red), None);
+    assert_eq!(
+        fill(r#" patternType="mediumGray""#, &both),
+        Some(Color::new(0x80, 0, 0x80))
+    );
+}

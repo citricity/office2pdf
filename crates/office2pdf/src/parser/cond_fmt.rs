@@ -175,14 +175,10 @@ fn extract_cond_fmt_style(
         // hands back the `fgColor` whatever the `patternType` is, which for a
         // hatch is the ink rather than what the cell prints — the Gantt
         // legend's `lightUp` bars came out solid dark purple instead of the
-        // quarter-strength lilac beside them (issues #926, #852). It stays as
-        // the fallback for a style that carries a colour but no `<fill>` at
-        // all, which is the shape umya builds from `set_background_color`.
-        result.background = dxf_fill_color(style, theme).or_else(|| {
-            style
-                .get_background_color()
-                .and_then(|color| resolve_style_color(color, theme))
-        });
+        // quarter-strength lilac beside them (issues #926, #852). It is no
+        // fallback either: Windows Excel paints nothing for a solid fill
+        // that states only its `fgColor`.
+        result.background = dxf_fill_color(style, theme);
         result.number_format = style
             .get_number_format()
             .map(|number_format| number_format.get_format_code().to_string());
@@ -917,7 +913,7 @@ fn icon_set_glyphs(set_type: &str, band_count: usize) -> Vec<IconBand> {
 /// they resolve against the workbook scheme; reading the bare ARGB found
 /// nothing at all and every conditional fill in the Gantt template of #841 was
 /// dropped (issues #853, #852).
-fn dxf_fill_color(
+pub(crate) fn dxf_fill_color(
     style: &umya_spreadsheet::Style,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
 ) -> Option<Color> {
