@@ -5286,11 +5286,13 @@ fn the_contoso_slide_number_lands_on_its_native_origin() {
 
 /// Where the rotated-box probes below seat their element on the slide. Off
 /// both the slide's midlines, so a pivot on the box centre and a pivot on the
-/// slide centre cannot coincide.
+/// slide centre cannot coincide, and far enough in that every turn keeps the
+/// text on the slide: text turned off the page prints nothing, and no run of
+/// it is left in the PDF to measure.
 #[cfg(not(target_arch = "wasm32"))]
 const TURNED_BOX_X_PT: f64 = 120.0;
 #[cfg(not(target_arch = "wasm32"))]
-const TURNED_BOX_Y_PT: f64 = 40.0;
+const TURNED_BOX_Y_PT: f64 = 140.0;
 
 /// One text box on a 960 x 540pt slide, with `apply` free to turn it.
 #[cfg(not(target_arch = "wasm32"))]
@@ -6104,7 +6106,10 @@ fn the_reported_zero_height_frame_centres_its_block_on_the_frame() {
         text_box.vertical_align = vertical_align;
 
         let source = generate_typst(&anchored_document).unwrap();
-        let runs = crate::render::pdf::compiled_text_runs(&source.source, 0).unwrap();
+        // The bottom anchor seats this zero-height frame's block above the
+        // slide, where it prints nothing; its seat is what is measured.
+        let runs =
+            crate::render::pdf::compiled_text_runs_including_clipped(&source.source, 0).unwrap();
         runs.iter()
             .filter(|run| run.text == "Footnote")
             .map(|run| run.baseline_pt)

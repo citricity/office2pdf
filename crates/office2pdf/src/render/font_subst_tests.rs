@@ -1654,13 +1654,22 @@ fn test_document_requests_font_families_true_for_a_chart_only_document() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     };
 
     let doc = Document {

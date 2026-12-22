@@ -21,6 +21,13 @@ use super::xlsx_drawing::{
 pub(super) struct ChartsheetPrintSetup {
     pub(super) size: PageSize,
     pub(super) margins: Margins,
+    /// The header and footer format strings the one printed page uses: the
+    /// first-page pair under `differentFirst`, else the odd pair (issue #2636).
+    pub(super) header: Option<String>,
+    pub(super) footer: Option<String>,
+    /// `pageMargins/@header` and `@footer`, in points.
+    pub(super) header_margin_pt: f64,
+    pub(super) footer_margin_pt: f64,
 }
 
 /// Where a chartsheet's chart prints, relative to the printable area's
@@ -125,13 +132,39 @@ pub(super) fn parse_chartsheet_print_setup(xml: &str) -> ChartsheetPrintSetup {
     // exports 595x842 on the same machine and printer.
     let mut landscape: bool = true;
     let mut margins: Margins = super::DEFAULT_PRINT_MARGINS;
+    let mut header_margin_pt: f64 = super::DEFAULT_PRINT_HEADER_MARGIN_PT;
+    let mut footer_margin_pt: f64 = super::DEFAULT_PRINT_FOOTER_MARGIN_PT;
+    let mut different_first: bool = false;
+    // Format strings by element: oddHeader, oddFooter, firstHeader, firstFooter.
+    let mut stories: HashMap<Vec<u8>, String> = HashMap::new();
 
     let mut reader = quick_xml::Reader::from_str(xml);
     loop {
         match reader.read_event() {
             Ok(quick_xml::events::Event::Start(ref element))
+                if matches!(
+                    element.local_name().as_ref(),
+                    b"oddHeader" | b"oddFooter" | b"firstHeader" | b"firstFooter"
+                ) =>
+            {
+                let tag: Vec<u8> = element.name().as_ref().to_vec();
+                let key: Vec<u8> = element.local_name().as_ref().to_vec();
+                if let Ok(raw) = reader.read_text(quick_xml::name::QName(&tag))
+                    && let Ok(raw) = raw.decode()
+                    && let Ok(text) = quick_xml::escape::unescape(&raw)
+                {
+                    stories.insert(key, text.into_owned());
+                }
+            }
+            Ok(quick_xml::events::Event::Start(ref element))
             | Ok(quick_xml::events::Event::Empty(ref element)) => {
                 match element.local_name().as_ref() {
+                    b"headerFooter" => {
+                        different_first = element.attributes().flatten().any(|attr| {
+                            attr.key.local_name().as_ref() == b"differentFirst"
+                                && matches!(attr.value.as_ref(), b"1" | b"true")
+                        });
+                    }
                     b"pageSetup" => {
                         for attr in element.attributes().flatten() {
                             let Ok(value) = attr.normalized_value(OOXML_XML_VERSION) else {
@@ -159,6 +192,8 @@ pub(super) fn parse_chartsheet_print_setup(xml: &str) -> ChartsheetPrintSetup {
                                 b"right" => margins.right = points,
                                 b"top" => margins.top = points,
                                 b"bottom" => margins.bottom = points,
+                                b"header" => header_margin_pt = points,
+                                b"footer" => footer_margin_pt = points,
                                 _ => {}
                             }
                         }
@@ -180,7 +215,20 @@ pub(super) fn parse_chartsheet_print_setup(xml: &str) -> ChartsheetPrintSetup {
     } else {
         portrait
     };
-    ChartsheetPrintSetup { size, margins }
+    // A chartsheet prints one page, which is its first.
+    let (header_key, footer_key): (&[u8], &[u8]) = if different_first {
+        (b"firstHeader", b"firstFooter")
+    } else {
+        (b"oddHeader", b"oddFooter")
+    };
+    ChartsheetPrintSetup {
+        size,
+        margins,
+        header: stories.remove(header_key),
+        footer: stories.remove(footer_key),
+        header_margin_pt,
+        footer_margin_pt,
+    }
 }
 
 #[cfg(test)]

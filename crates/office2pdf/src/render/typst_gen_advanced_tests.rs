@@ -20,6 +20,8 @@ fn test_data_bar_codegen() {
         data_bar: Some(DataBarInfo {
             color: Color::new(0x63, 0x8E, 0xC6),
             fill_pct: 50.0,
+            solid: false,
+            border: None,
         }),
         ..TableCell::default()
     };
@@ -46,6 +48,7 @@ fn test_data_bar_codegen() {
         table,
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -127,6 +130,8 @@ fn test_data_bar_fixed_row_height_codegen() {
         data_bar: Some(DataBarInfo {
             color: Color::new(0x63, 0x8E, 0xC6),
             fill_pct: 75.0,
+            solid: false,
+            border: None,
         }),
         ..TableCell::default()
     };
@@ -147,6 +152,7 @@ fn test_data_bar_fixed_row_height_codegen() {
         table,
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -203,6 +209,7 @@ fn test_icon_text_codegen() {
         table,
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -1019,6 +1026,7 @@ fn test_spill_continuation_redraws_the_line_shifted_left_and_clipped_at_the_grid
             }],
         })],
         spill_width: Some(40.0),
+        spill_reach_left_pt: None,
         spill_continuation_offset_pt: Some(150.0),
         ..TableCell::default()
     };
@@ -1039,6 +1047,7 @@ fn test_spill_continuation_redraws_the_line_shifted_left_and_clipped_at_the_grid
         table,
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -1055,6 +1064,71 @@ fn test_spill_continuation_redraws_the_line_shifted_left_and_clipped_at_the_grid
         ),
         "a continuation must open its clip on the gridline and shift the line back by \
          the width already printed. Got: {}",
+        output.source
+    );
+}
+
+#[test]
+fn test_merge_part_lays_its_line_out_across_the_whole_merge() {
+    // The second page-column's 100pt part of a 300pt centred merge that
+    // began 200pt to its left. The clip box opens on the part's gridline and
+    // runs its width; inside, the line is centred in a 300pt box (the whole
+    // merge) moved back by the 200pt already printed (issue #631).
+    let cell = TableCell {
+        content: vec![Block::Paragraph(Paragraph {
+            style: ParagraphStyle {
+                alignment: Some(Alignment::Center),
+                ..ParagraphStyle::default()
+            },
+            runs: vec![Run {
+                text: "A centred merged title".to_string(),
+                style: TextStyle::default(),
+                href: None,
+                footnote: None,
+                inline_box: None,
+            }],
+        })],
+        col_span: 1,
+        spill_width: Some(100.0),
+        merge_window: Some(crate::ir::SheetMergeWindow {
+            offset_pt: 200.0,
+            width_pt: 300.0,
+        }),
+        ..TableCell::default()
+    };
+    let table = Table {
+        rows: vec![TableRow {
+            cant_split: false,
+            minimum_height: None,
+            cells: vec![cell],
+            height: None,
+        }],
+        column_widths: vec![100.0],
+        ..Table::default()
+    };
+    let page = Page::Sheet(SheetPage {
+        name: "Sheet1".to_string(),
+        size: PageSize::default(),
+        margins: Margins::default(),
+        table,
+        header: None,
+        footer: None,
+        header_footer_variants: None,
+        charts: vec![],
+        images: Vec::new(),
+        text_boxes: Vec::new(),
+        shapes: Vec::new(),
+        paper_map: None,
+    });
+    let output = generate_typst(&make_doc(vec![page])).unwrap();
+    assert!(
+        output.source.contains(
+            "place(left + horizon, dx: -5pt, dy: 0pt, box(width: 100pt, height: 1.3em, clip: true)\
+             [#move(dx: -200pt)[#box(width: 300pt, height: 1.3em)[#place(center + top, dx: 0pt)\
+             [#box(width: measure(o2p-spill).width)[#o2p-spill]]]]])"
+        ),
+        "a merge part must centre its line in the whole merge and clip it to the part. \
+         Got: {}",
         output.source
     );
 }
@@ -1092,6 +1166,7 @@ fn test_spill_width_codegen() {
         table,
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -1146,6 +1221,7 @@ fn test_table_default_vertical_align_codegen() {
         table,
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -1251,6 +1327,7 @@ fn test_non_repeating_header_rows_emit_a_separate_header_block() {
         table,
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -1310,6 +1387,7 @@ fn test_header_without_non_repeating_rows_stays_a_single_block() {
         table,
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -1343,6 +1421,8 @@ fn test_data_bar_is_inset_from_the_row_edges() {
         data_bar: Some(DataBarInfo {
             color: Color::new(0x63, 0x8E, 0xC6),
             fill_pct: 24.0,
+            solid: false,
+            border: None,
         }),
         ..TableCell::default()
     };
@@ -1363,6 +1443,7 @@ fn test_data_bar_is_inset_from_the_row_edges() {
         table,
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -1397,6 +1478,8 @@ fn test_data_bar_in_a_short_row_keeps_a_visible_height() {
         data_bar: Some(DataBarInfo {
             color: Color::new(0x63, 0x8E, 0xC6),
             fill_pct: 50.0,
+            solid: false,
+            border: None,
         }),
         ..TableCell::default()
     };
@@ -1417,6 +1500,7 @@ fn test_data_bar_in_a_short_row_keeps_a_visible_height() {
         table,
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -1468,6 +1552,7 @@ fn icon_sheet(cell: TableCell) -> Page {
         },
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -2157,6 +2242,9 @@ fn make_sheet_text_box(anchor_row: u32, x_offset_pt: f64, height: f64) -> crate:
         fill: None,
         border: None,
         vertical_center: false,
+        clip_window: None,
+        shape: None,
+        text_rotation_deg: None,
     }
 }
 
@@ -2177,6 +2265,7 @@ fn sheet_page_with_text_boxes(text_boxes: Vec<crate::ir::SheetTextBox>) -> Page 
         },
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes,
@@ -2354,4 +2443,109 @@ fn test_single_subpath_shape_still_closes_its_outline() {
 
     assert_eq!(source.matches("curve.move(").count(), 1);
     assert!(source.contains("curve.close()"), "got {source}");
+}
+
+/// A text box whose `a:bodyPr vert` turns its text a quarter prints the
+/// text along the box's height: `vert` reads down from the top right,
+/// `vert270` up from the bottom left (Windows Excel). It printed upright.
+#[test]
+fn a_text_box_with_vertical_text_turns_its_text_a_quarter() {
+    let mut down = make_sheet_text_box(2, 0.0, 120.0);
+    down.text_rotation_deg = Some(90.0);
+    let mut up = make_sheet_text_box(2, 200.0, 120.0);
+    up.text_rotation_deg = Some(-90.0);
+    let doc = make_doc(vec![sheet_page_with_text_boxes(vec![down, up])]);
+    let source = generate_typst(&doc).unwrap().source;
+    assert!(
+        source.contains("#place(right + top)[#rotate(90deg, reflow: true)[#block(width: 112pt)[#set align(start)\n"),
+        "downward text sits at the box's right, as long as the box is tall: {source}"
+    );
+    assert!(
+        source.contains("#place(left + top)[#rotate(-90deg, reflow: true)[#block(width: 112pt)[#set align(start)\n"),
+        "upward text sits at the box's left"
+    );
+}
+
+/// Turned text in a box anchored at the centre (`a:bodyPr anchor="ctr"`)
+/// prints its lines centred across the box's width, as Windows Excel does
+/// for `vert` and `vert270` alike. It sat against the box's left or right
+/// edge, as for a top-anchored box.
+#[test]
+fn turned_text_in_a_centre_anchored_box_sits_across_its_middle() {
+    let mut up = make_sheet_text_box(2, 0.0, 120.0);
+    up.text_rotation_deg = Some(-90.0);
+    up.vertical_center = true;
+    let doc = make_doc(vec![sheet_page_with_text_boxes(vec![up])]);
+    let source = generate_typst(&doc).unwrap().source;
+    assert!(
+        source.contains("#place(center + top)[#rotate(-90deg, reflow: true)[#block(width: 112pt)[#set align(start)\n"),
+        "centred across the box: {source}"
+    );
+}
+
+/// A solid (`gradient="0"`) data bar fills flat in its colour and an
+/// outlined (`border="1"`) one is stroked, as Windows Excel prints them.
+#[test]
+fn test_solid_outlined_data_bar_codegen() {
+    use crate::ir::DataBarInfo;
+
+    let cell = TableCell {
+        content: vec![Block::Paragraph(Paragraph {
+            style: ParagraphStyle::default(),
+            runs: vec![Run {
+                text: "50".to_string(),
+                style: TextStyle::default(),
+                href: None,
+                footnote: None,
+                inline_box: None,
+            }],
+        })],
+        data_bar: Some(DataBarInfo {
+            color: Color::new(0x63, 0x8E, 0xC6),
+            fill_pct: 50.0,
+            solid: true,
+            border: Some(Color::new(0x12, 0x34, 0x56)),
+        }),
+        ..TableCell::default()
+    };
+    let table = Table {
+        rows: vec![TableRow {
+            cant_split: false,
+            minimum_height: None,
+            cells: vec![cell],
+            height: None,
+        }],
+        column_widths: vec![100.0],
+        default_cell_padding: Some(Insets {
+            top: 1.0,
+            right: 3.0,
+            bottom: 1.5,
+            left: 3.0,
+        }),
+        ..Table::default()
+    };
+    let page = Page::Sheet(SheetPage {
+        name: "Sheet1".to_string(),
+        size: PageSize::default(),
+        margins: Margins::default(),
+        table,
+        header: None,
+        footer: None,
+        header_footer_variants: None,
+        charts: vec![],
+        images: Vec::new(),
+        text_boxes: Vec::new(),
+        shapes: Vec::new(),
+        paper_map: None,
+    });
+    let doc = make_doc(vec![page]);
+    let output = generate_typst(&doc).unwrap();
+    assert!(
+        output
+            .source
+            .contains("fill: rgb(99, 142, 198), stroke: 0.75pt + rgb(18, 52, 86))"),
+        "a flat, stroked bar. Got: {}",
+        output.source,
+    );
+    assert!(!output.source.contains("gradient.linear(rgb(99, 142, 198)"));
 }

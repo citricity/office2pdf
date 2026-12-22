@@ -648,7 +648,7 @@ fn structure_any_sheets_chart_legend_carries_its_own_run_properties() {
         .source;
     let entries: Vec<&str> = source
         .lines()
-        .filter(|line| line.contains("[Series 1]") || line.contains("[Series 2]"))
+        .filter(|line| line.contains("[Series1]") || line.contains("[Series2]"))
         .collect();
 
     assert_eq!(entries.len(), 2, "both legend entries are emitted");
@@ -3062,16 +3062,16 @@ fn unsupported_xlsx_chart_reports_data_table_fallback() {
         "xl/charts/chart1.xml",
         |_xml| {
             r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
-          <c:chart><c:plotArea><c:scatterChart><c:scatterStyle val="lineMarker"/>
+          <c:chart><c:plotArea><c:surfaceChart>
             <c:ser><c:idx val="0"/><c:order val="0"/>
-              <c:xVal><c:numLit><c:formatCode>General</c:formatCode><c:ptCount val="2"/>
+              <c:cat><c:numLit><c:formatCode>General</c:formatCode><c:ptCount val="2"/>
                 <c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1"><c:v>20</c:v></c:pt>
-              </c:numLit></c:xVal>
-              <c:yVal><c:numLit><c:formatCode>General</c:formatCode><c:ptCount val="2"/>
+              </c:numLit></c:cat>
+              <c:val><c:numLit><c:formatCode>General</c:formatCode><c:ptCount val="2"/>
                 <c:pt idx="0"><c:v>100</c:v></c:pt><c:pt idx="1"><c:v>200</c:v></c:pt>
-              </c:numLit></c:yVal>
+              </c:numLit></c:val>
             </c:ser>
-          </c:scatterChart></c:plotArea></c:chart>
+          </c:surfaceChart></c:plotArea></c:chart>
         </c:chartSpace>"#
                 .to_string()
         },
@@ -3087,13 +3087,10 @@ fn unsupported_xlsx_chart_reports_data_table_fallback() {
         .flatten()
         .collect();
     assert!(!charts.is_empty());
-    assert!(
-        charts
-            .iter()
-            .all(|chart| chart.chart.chart_type == office2pdf::ir::ChartType::Scatter)
-    );
+    assert!(charts.iter().all(|chart| chart.chart.chart_type
+        == office2pdf::ir::ChartType::Other("Surface Chart".to_string())));
     let generated = generate_typst(&document).unwrap();
-    assert!(generated.source.contains("Scatter Chart"));
+    assert!(generated.source.contains("Surface Chart"));
     let (_, warnings) = XlsxParser
         .parse_streaming(&data, &ConvertOptions::default(), 1000)
         .unwrap();
@@ -3109,7 +3106,7 @@ fn unsupported_xlsx_chart_reports_data_table_fallback() {
         office2pdf::config::Format::Xlsx,
         &ConvertOptions::default(),
     )
-    .expect("an unsupported scatter chart should still convert using its table");
+    .expect("an unsupported surface chart should still convert using its table");
     assert!(result.pdf.starts_with(b"%PDF"));
     assert!(
         result.warnings.iter().any(|warning| matches!(
@@ -3137,7 +3134,9 @@ fn empty_xlsx_chart_frame_does_not_report_data_table_fallback() {
     );
     let (document, warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
     let generated = generate_typst(&document).unwrap();
-    assert!(generated.source.contains("Column Chart"));
+    // Excel prints an empty chart as its bare chart area, with no
+    // placeholder naming the chart type (#2599).
+    assert!(!generated.source.contains("Column Chart"));
     assert!(
         !warnings.iter().any(|warning| matches!(
             warning, office2pdf::error::ConvertWarning::FallbackUsed { format, to, .. }

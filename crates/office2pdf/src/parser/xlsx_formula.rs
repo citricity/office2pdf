@@ -28,6 +28,9 @@ pub(super) enum Value {
     /// An empty cell. Excel reads it as 0 in arithmetic and as `""` in a text
     /// comparison, which is why it is not simply `Number(0.0)`.
     Blank,
+    /// An error value (`#VALUE!` from a `SEARCH` that finds nothing), which
+    /// only `ISERROR` turns into something a rule can test.
+    Error,
 }
 
 impl Value {
@@ -38,6 +41,7 @@ impl Value {
             Self::Blank => Some(0.0),
             // Excel does coerce a numeric string in arithmetic.
             Self::Text(text) => text.trim().parse::<f64>().ok(),
+            Self::Error => None,
         }
     }
 
@@ -46,7 +50,7 @@ impl Value {
         match self {
             Self::Bool(flag) => *flag,
             Self::Number(number) => *number != 0.0,
-            Self::Blank => false,
+            Self::Blank | Self::Error => false,
             Self::Text(text) => text.eq_ignore_ascii_case("true"),
         }
     }
@@ -402,6 +406,7 @@ fn display(value: &Value) -> String {
         Value::Bool(flag) => if *flag { "TRUE" } else { "FALSE" }.to_string(),
         Value::Text(text) => text.clone(),
         Value::Blank => String::new(),
+        Value::Error => "#VALUE!".to_string(),
     }
 }
 
@@ -424,7 +429,49 @@ fn compare(left: &Value, right: &Value, operator: &str) -> Option<bool> {
 
 fn call(name: &str, arguments: &[Value], ctx: &EvalContext<'_>) -> Option<Value> {
     let numbers = || -> Option<Vec<f64>> { arguments.iter().map(Value::as_number).collect() };
-    match name.to_ascii_uppercase().as_str() {
+    let upper: String = name.to_ascii_uppercase();
+    // An error argument makes the call an error, `ISERROR` apart.
+    if upper != "ISERROR" && arguments.contains(&Value::Error) {
+        return Some(Value::Error);
+    }
+    // The character count argument of `LEFT` and `RIGHT` (default 1).
+    let count = || -> Option<usize> {
+        let count: f64 = arguments.get(1).map_or(Some(1.0), Value::as_number)?;
+        (count >= 0.0).then_some(count.floor() as usize)
+    };
+    match upper.as_str() {
+        "ISERROR" => Some(Value::Bool(*arguments.first()? == Value::Error)),
+        "LEN" => Some(Value::Number(
+            display(arguments.first()?).chars().count() as f64
+        )),
+        "LEFT" => {
+            let text: String = display(arguments.first()?);
+            Some(Value::Text(text.chars().take(count()?).collect()))
+        }
+        "RIGHT" => {
+            let chars: Vec<char> = display(arguments.first()?).chars().collect();
+            let start: usize = chars.len().saturating_sub(count()?);
+            Some(Value::Text(chars[start..].iter().collect()))
+        }
+        // Case-insensitive, as Excel's; its `?`/`*` wildcards are not modelled,
+        // so a pattern holding one answers nothing.
+        "SEARCH" => {
+            let needle: String = display(arguments.first()?).to_lowercase();
+            if needle.contains(['?', '*', '~']) || arguments.len() > 2 {
+                return None;
+            }
+            let haystack: Vec<char> = display(arguments.get(1)?).to_lowercase().chars().collect();
+            let needle: Vec<char> = needle.chars().collect();
+            if needle.is_empty() {
+                return Some(Value::Number(1.0));
+            }
+            Some(
+                haystack
+                    .windows(needle.len())
+                    .position(|window| window == needle.as_slice())
+                    .map_or(Value::Error, |index| Value::Number(index as f64 + 1.0)),
+            )
+        }
         "COLUMN" => Some(Value::Number(f64::from(ctx.cell.0))),
         "ROW" => Some(Value::Number(f64::from(ctx.cell.1))),
         "MOD" => {

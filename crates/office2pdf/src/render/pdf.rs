@@ -601,6 +601,13 @@ pub(crate) fn compile_page_count_with_fonts(
 /// own codegen marker and leaves every other frame alone, so their order only
 /// has to be the same wherever a compiled document is inspected or exported.
 fn apply_completed_frame_passes(document: &mut PagedDocument) {
+    apply_completed_frame_passes_with(document, true);
+}
+
+/// [`apply_completed_frame_passes`], optionally keeping the glyphs no clip
+/// lets show, for tests that measure where a run was laid out rather than
+/// what prints.
+fn apply_completed_frame_passes_with(document: &mut PagedDocument, drop_clipped_glyphs: bool) {
     // typst 0.15 hands pages out read-only, so the edited pages make a new
     // document, whose introspector is rebuilt from them.
     let mut pages: Vec<Page> = document.pages().to_vec();
@@ -610,6 +617,11 @@ fn apply_completed_frame_passes(document: &mut PagedDocument) {
     super::word_justified_gap_phases::spread_justified_gaps_as_word_does(&mut pages);
     // After the passes that work in the page's own coordinates.
     super::excel_paper_map::map_marked_pages(&mut pages);
+    // Once every glyph sits where it paints, and before the blank-page check,
+    // so a page whose only text was clipped out of sight counts as blank.
+    if drop_clipped_glyphs {
+        super::clipped_text::drop_clipped_glyphs(&mut pages);
+    }
     // Last: it only removes pages, and only those codegen marked.
     super::sheet_blank_pages::drop_blank_sheet_pages(&mut pages);
     let info: typst::model::DocumentInfo = typst::model::Document::info(document).clone();
@@ -753,7 +765,7 @@ pub(crate) fn compiled_text_runs(
     typst_source: &str,
     page_index: usize,
 ) -> Result<Vec<PlacedTextRun>, ConvertError> {
-    compiled_text_runs_with_line_seating(typst_source, page_index, true, &[], &[])
+    compiled_text_runs_with_line_seating(typst_source, page_index, true, true, &[], &[])
 }
 
 /// Inspect placement for markup that references embedded image assets.
@@ -763,7 +775,7 @@ pub(crate) fn compiled_text_runs_with_images(
     images: &[ImageAsset],
     page_index: usize,
 ) -> Result<Vec<PlacedTextRun>, ConvertError> {
-    compiled_text_runs_with_line_seating(typst_source, page_index, true, &[], images)
+    compiled_text_runs_with_line_seating(typst_source, page_index, true, true, &[], images)
 }
 
 /// Inspect placement with caller-provided faces, independent of host fonts.
@@ -773,7 +785,7 @@ pub(crate) fn compiled_text_runs_with_fonts(
     page_index: usize,
     fonts: &[Font],
 ) -> Result<Vec<PlacedTextRun>, ConvertError> {
-    compiled_text_runs_with_line_seating(typst_source, page_index, true, fonts, &[])
+    compiled_text_runs_with_line_seating(typst_source, page_index, true, true, fonts, &[])
 }
 
 /// Inspect placement for markup that uses both caller-provided faces and
@@ -785,7 +797,17 @@ pub(crate) fn compiled_text_runs_with_fonts_and_images(
     page_index: usize,
     fonts: &[Font],
 ) -> Result<Vec<PlacedTextRun>, ConvertError> {
-    compiled_text_runs_with_line_seating(typst_source, page_index, true, fonts, images)
+    compiled_text_runs_with_line_seating(typst_source, page_index, true, true, fonts, images)
+}
+
+/// [`compiled_text_runs`], keeping runs no clip lets show (the page included),
+/// for tests that measure where a run was laid out rather than what prints.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn compiled_text_runs_including_clipped(
+    typst_source: &str,
+    page_index: usize,
+) -> Result<Vec<PlacedTextRun>, ConvertError> {
+    compiled_text_runs_with_line_seating(typst_source, page_index, true, false, &[], &[])
 }
 
 /// Inspect Typst's fractional line advances before the completed-frame pass.
@@ -795,7 +817,7 @@ pub(crate) fn compiled_text_runs_before_line_seating(
     typst_source: &str,
     page_index: usize,
 ) -> Result<Vec<PlacedTextRun>, ConvertError> {
-    compiled_text_runs_with_line_seating(typst_source, page_index, false, &[], &[])
+    compiled_text_runs_with_line_seating(typst_source, page_index, false, false, &[], &[])
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -803,6 +825,7 @@ fn compiled_text_runs_with_line_seating(
     typst_source: &str,
     page_index: usize,
     apply_line_seating: bool,
+    drop_clipped_glyphs: bool,
     fonts: &[Font],
     images: &[ImageAsset],
 ) -> Result<Vec<PlacedTextRun>, ConvertError> {
@@ -863,7 +886,7 @@ fn compiled_text_runs_with_line_seating(
         ConvertError::Render(format!("Typst compilation failed: {}", messages.join("; ")))
     })?;
     if apply_line_seating {
-        apply_completed_frame_passes(&mut document);
+        apply_completed_frame_passes_with(&mut document, drop_clipped_glyphs);
     }
     let page = document.pages().get(page_index).ok_or_else(|| {
         ConvertError::Render(format!(
@@ -3052,6 +3075,13 @@ fn powerpoint_family_metrics_em(family: &str) -> Option<(f64, f64)> {
 #[cfg(target_arch = "wasm32")]
 fn powerpoint_family_metrics_em(family: &str) -> Option<(f64, f64)> {
     best_face(family).map(|font| powerpoint_face_metrics_em(&font))
+}
+
+/// The OS/2 `usWinAscent` and `usWinDescent` of the face resolved for
+/// `family`, as positive em fractions (hhea's pair for a face without OS/2).
+/// Excel on Windows seats sheet cell text on this pair (issue #2517).
+pub(crate) fn font_windows_metrics_em(family: &str) -> Option<(f64, f64)> {
+    powerpoint_family_metrics_em(family)
 }
 
 /// [`powerpoint_line_box_split_em`] for the best face resolved for `family`.

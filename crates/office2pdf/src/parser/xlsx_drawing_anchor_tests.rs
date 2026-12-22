@@ -1,0 +1,925 @@
+//! Worksheet drawings Excel prints where office2pdf used to lose them:
+//! absolute anchors, picture-filled shapes, drawings past the first
+//! page-column, and drawings past the last printed cell.
+
+use super::*;
+use crate::ir::*;
+
+const EMU_PER_PT: f64 = 12_700.0;
+
+const DRAWING_NS: &str = r#"xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+
+fn one_pixel_png() -> Vec<u8> {
+    let image = image::DynamicImage::new_rgba8(1, 1);
+    let mut encoded = Cursor::new(Vec::new());
+    image
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .expect("1x1 PNG encodes");
+    encoded.into_inner()
+}
+
+/// A workbook whose first sheet `edit` fills, written by umya.
+fn workbook(edit: impl FnOnce(&mut umya_spreadsheet::Worksheet)) -> Vec<u8> {
+    let mut book = umya_spreadsheet::new_file();
+    edit(book.get_sheet_mut(&0).unwrap());
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    cursor.into_inner()
+}
+
+/// Splice a drawing holding `anchors` (the children of `xdr:wsDr`) into the
+/// workbook's first sheet. `rId1` in the drawing names a 1x1 PNG.
+fn with_drawing(data: &[u8], anchors: &str) -> Vec<u8> {
+    let drawing_xml: String = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><xdr:wsDr {DRAWING_NS}>{anchors}</xdr:wsDr>"#
+    );
+    const DRAWING_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/></Relationships>"#;
+    const SHEET_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdDrawing1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#;
+    let mut archive = zip::ZipArchive::new(Cursor::new(data)).expect("readable zip");
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut has_sheet_rels = false;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).expect("readable entry");
+        let name = entry.name().expect("entry name should decode").into_owned();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut bytes).expect("readable entry body");
+        let text = || String::from_utf8(bytes.clone()).expect("part is utf-8");
+        match name.as_str() {
+            "xl/worksheets/sheet1.xml" => {
+                bytes = text()
+                    .replace(
+                        "</worksheet>",
+                        r#"<drawing r:id="rIdDrawing1"/></worksheet>"#,
+                    )
+                    .into_bytes();
+            }
+            "xl/worksheets/_rels/sheet1.xml.rels" => {
+                has_sheet_rels = true;
+                bytes = text()
+                    .replace(
+                        "</Relationships>",
+                        r#"<Relationship Id="rIdDrawing1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#,
+                    )
+                    .into_bytes();
+            }
+            "[Content_Types].xml" => {
+                bytes = text()
+                    .replace(
+                        "</Types>",
+                        r#"<Default Extension="png" ContentType="image/png"/><Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>"#,
+                    )
+                    .into_bytes();
+            }
+            _ => {}
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .expect("writable entry");
+        std::io::Write::write_all(&mut out, &bytes).expect("writable entry body");
+    }
+    if !has_sheet_rels {
+        out.start_file(
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .expect("writable sheet rels");
+        std::io::Write::write_all(&mut out, SHEET_RELS.as_bytes()).expect("writable sheet rels");
+    }
+    let png: Vec<u8> = one_pixel_png();
+    for (path, body) in [
+        ("xl/drawings/drawing1.xml", drawing_xml.as_bytes()),
+        (
+            "xl/drawings/_rels/drawing1.xml.rels",
+            DRAWING_RELS.as_bytes(),
+        ),
+        ("xl/media/image1.png", png.as_slice()),
+    ] {
+        out.start_file(path, zip::write::SimpleFileOptions::default())
+            .expect("writable drawing part");
+        std::io::Write::write_all(&mut out, body).expect("writable drawing part body");
+    }
+    out.finish().expect("finished zip").into_inner()
+}
+
+fn emu(pt: f64) -> i64 {
+    (pt * EMU_PER_PT).round() as i64
+}
+
+fn from_cell(col: u32, row: u32) -> String {
+    format!(
+        "<xdr:from><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>"
+    )
+}
+
+fn to_cell(col: u32, row: u32) -> String {
+    format!(
+        "<xdr:to><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>"
+    )
+}
+
+/// A picture element (`xdr:pic`) embedding `rId1`.
+const PICTURE: &str = r#"<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="Picture 1"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>"#;
+
+/// A text box shape holding `text`.
+fn text_box(text: &str) -> String {
+    format!(
+        r#"<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="3" name="TextBox 1"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr><xdr:txBody><a:bodyPr/><a:p><a:r><a:t>{text}</a:t></a:r></a:p></xdr:txBody></xdr:sp>"#
+    )
+}
+
+fn sheet_pages(doc: &Document) -> Vec<&SheetPage> {
+    doc.pages
+        .iter()
+        .map(|page| match page {
+            Page::Sheet(sheet) => sheet,
+            _ => panic!("expected sheet pages"),
+        })
+        .collect()
+}
+
+fn parse(data: &[u8]) -> Document {
+    XlsxParser
+        .parse(data, &ConvertOptions::default())
+        .expect("workbook parses")
+        .0
+}
+
+fn close(actual: f64, expected: f64) -> bool {
+    (actual - expected).abs() < 0.01
+}
+
+// ----- absoluteAnchor (round 1, #21) -----
+
+/// An `xdr:absoluteAnchor` places its drawing at `xdr:pos` from the sheet
+/// origin. Reading only `from` cells drew the picture and the text box at A1.
+#[test]
+fn absolute_anchor_places_picture_and_text_box_at_their_position() {
+    let pos = |x: f64, y: f64| format!(r#"<xdr:pos x="{}" y="{}"/>"#, emu(x), emu(y));
+    let ext = |cx: f64, cy: f64| format!(r#"<xdr:ext cx="{}" cy="{}"/>"#, emu(cx), emu(cy));
+    let anchors: String = format!(
+        "<xdr:absoluteAnchor>{}{}{PICTURE}<xdr:clientData/></xdr:absoluteAnchor>\
+         <xdr:absoluteAnchor>{}{}{}<xdr:clientData/></xdr:absoluteAnchor>",
+        pos(150.0, 80.0),
+        ext(120.0, 60.0),
+        pos(40.0, 200.0),
+        ext(90.0, 30.0),
+        text_box("Note"),
+    );
+    let data = with_drawing(
+        &workbook(|sheet| {
+            sheet.get_cell_mut("A1").set_value("Data");
+        }),
+        &anchors,
+    );
+    let doc = parse(&data);
+    let page = sheet_pages(&doc)[0];
+
+    let image = &page.images[0];
+    assert!(close(image.x_offset_pt, 150.0), "x {}", image.x_offset_pt);
+    assert!(close(image.y_offset_pt, 80.0), "y {}", image.y_offset_pt);
+    assert!(close(image.image.width.unwrap(), 120.0));
+    assert!(close(image.image.height.unwrap(), 60.0));
+
+    let text_box = &page.text_boxes[0];
+    assert!(
+        close(text_box.x_offset_pt, 40.0),
+        "x {}",
+        text_box.x_offset_pt
+    );
+    assert!(
+        close(text_box.y_offset_pt, 200.0),
+        "y {}",
+        text_box.y_offset_pt
+    );
+}
+
+// ----- Picture-filled shapes (round 1, #21) -----
+
+/// A shape whose `spPr` fills it with a picture (`a:blipFill`) prints the
+/// picture over its anchor, as Excel does. The picture reader took only
+/// `xdr:pic`, so the shape printed nothing.
+#[test]
+fn picture_filled_shape_prints_its_picture() {
+    let shape: &str = r#"<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="4" name="Rectangle 1"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></xdr:spPr></xdr:sp>"#;
+    // The same anchor holding an `xdr:pic` is the reference placement.
+    let placed = |element: &str| {
+        let anchors: String = format!(
+            "<xdr:twoCellAnchor>{}{}{element}<xdr:clientData/></xdr:twoCellAnchor>",
+            from_cell(1, 1),
+            to_cell(3, 5),
+        );
+        let data = with_drawing(
+            &workbook(|sheet| {
+                sheet.get_cell_mut("A1").set_value("Data");
+            }),
+            &anchors,
+        );
+        sheet_pages(&parse(&data))[0].images.clone()
+    };
+    let images = placed(shape);
+    assert_eq!(images.len(), 1, "the shape's picture fill prints");
+    let reference = &placed(PICTURE)[0];
+    let image = &images[0];
+    assert!(image.x_offset_pt > 0.0, "placed at B, not at A1");
+    assert!(close(image.x_offset_pt, reference.x_offset_pt));
+    assert!(close(image.y_offset_pt, reference.y_offset_pt));
+    assert_eq!(image.image.width, reference.image.width);
+    assert_eq!(image.image.height, reference.image.height);
+}
+
+/// A shape with a solid fill has no picture to print.
+#[test]
+fn solid_filled_shape_prints_no_picture() {
+    let shape: &str = r#"<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="4" name="Rectangle 1"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></xdr:spPr></xdr:sp>"#;
+    let anchors: String = format!(
+        "<xdr:twoCellAnchor>{}{}{shape}<xdr:clientData/></xdr:twoCellAnchor>",
+        from_cell(1, 1),
+        to_cell(3, 5),
+    );
+    let data = with_drawing(
+        &workbook(|sheet| {
+            sheet.get_cell_mut("A1").set_value("Data");
+        }),
+        &anchors,
+    );
+    assert!(sheet_pages(&parse(&data))[0].images.is_empty());
+}
+
+// ----- The printed range reaches the drawings (issue #2519) -----
+
+/// Cells A1:B3, like the issue's repro workbooks.
+fn three_row_sheet(sheet: &mut umya_spreadsheet::Worksheet) {
+    for (cell, value) in [
+        ("A1", "Item"),
+        ("B1", "Count"),
+        ("A2", "First"),
+        ("B2", "1"),
+        ("A3", "Second"),
+        ("B3", "2"),
+    ] {
+        sheet.get_cell_mut(cell).set_value(value);
+    }
+}
+
+/// `data` with printed gridlines, so every page-column of the printed range
+/// prints even where it holds no cell ink.
+fn with_gridlines(data: &[u8]) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(data)).expect("readable zip");
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).expect("readable entry");
+        let name = entry.name().expect("entry name should decode").into_owned();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut bytes).expect("readable entry body");
+        if name == "xl/worksheets/sheet1.xml" {
+            bytes = String::from_utf8(bytes)
+                .expect("sheet is utf-8")
+                .replace(
+                    "<pageMargins",
+                    r#"<printOptions gridLines="1"/><pageMargins"#,
+                )
+                .into_bytes();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .expect("writable entry");
+        std::io::Write::write_all(&mut out, &bytes).expect("writable entry body");
+    }
+    out.finish().expect("finished zip").into_inner()
+}
+
+/// Every printed column of the first page-row, across its page-columns.
+fn printed_column_widths(doc: &Document) -> Vec<f64> {
+    let pages = sheet_pages(doc);
+    pages
+        .iter()
+        .flat_map(|page| page.table.column_widths.iter().copied())
+        .collect()
+}
+
+fn two_cell_picture(from: (u32, u32), to: (u32, u32)) -> String {
+    format!(
+        "<xdr:twoCellAnchor>{}{}{PICTURE}<xdr:clientData/></xdr:twoCellAnchor>",
+        from_cell(from.0, from.1),
+        to_cell(to.0, to.1),
+    )
+}
+
+/// A picture anchored M3:P13, right of the last printed column B: Excel
+/// prints columns A:P, so the picture gets the page-columns it needs.
+#[test]
+fn printed_columns_reach_a_two_cell_picture_right_of_the_cells() {
+    let data = with_drawing(
+        &workbook(three_row_sheet),
+        &two_cell_picture((12, 2), (15, 12)),
+    );
+    let doc = parse(&with_gridlines(&data));
+    assert_eq!(printed_column_widths(&doc).len(), 16, "A:P print");
+    assert!(sheet_pages(&doc).len() > 1);
+}
+
+/// A one-cell anchor reaches the column its extent ends in, measured on the
+/// printed columns from its `from` corner.
+#[test]
+fn printed_columns_reach_a_one_cell_picture_by_its_extent() {
+    let extent_pt: f64 = 4.8 * 72.0;
+    let anchors: String = format!(
+        r#"<xdr:oneCellAnchor>{}<xdr:ext cx="{}" cy="{}"/>{PICTURE}<xdr:clientData/></xdr:oneCellAnchor>"#,
+        from_cell(11, 0),
+        emu(extent_pt),
+        emu(2.9 * 72.0),
+    );
+    let doc = parse(&with_gridlines(&with_drawing(
+        &workbook(three_row_sheet),
+        &anchors,
+    )));
+    let widths: Vec<f64> = printed_column_widths(&doc);
+    let right_pt: f64 = widths[..11].iter().sum::<f64>() + extent_pt;
+    let mut edge_pt: f64 = 0.0;
+    let holding: usize = widths
+        .iter()
+        .position(|width| {
+            edge_pt += width;
+            edge_pt > right_pt
+        })
+        .expect("the printed columns reach the picture's right edge")
+        + 1;
+    assert_eq!(widths.len(), holding, "the range ends at that column");
+    assert!(widths.len() > 12);
+}
+
+/// A text box anchored B61:F65, below the last printed row 3: Excel prints
+/// rows 1:66.
+#[test]
+fn printed_rows_reach_a_text_box_below_the_cells() {
+    let anchors: String = format!(
+        "<xdr:twoCellAnchor>{}{}{}<xdr:clientData/></xdr:twoCellAnchor>",
+        from_cell(1, 60),
+        to_cell(5, 65),
+        text_box("Below"),
+    );
+    let doc = parse(&with_drawing(&workbook(three_row_sheet), &anchors));
+    assert_eq!(sheet_pages(&doc)[0].table.rows.len(), 66);
+}
+
+/// A print area bounds what prints, drawings included.
+#[test]
+fn a_print_area_keeps_its_range_with_a_drawing_outside_it() {
+    let data = with_drawing(
+        &workbook(|sheet| {
+            three_row_sheet(sheet);
+            sheet
+                .add_defined_name("_xlnm.Print_Area", "Sheet1!$A$1:$B$3")
+                .unwrap();
+        }),
+        &two_cell_picture((12, 40), (15, 50)),
+    );
+    let doc = parse(&data);
+    assert_eq!(printed_column_widths(&doc).len(), 2);
+    assert_eq!(sheet_pages(&doc)[0].table.rows.len(), 3);
+}
+
+/// A sheet holding only a picture far below the first page prints it on
+/// the page-row it reaches, measured from that page's top, as Excel pages a
+/// drawing-only sheet down its rows.
+#[test]
+fn drawing_only_sheet_pages_down_to_its_drawings() {
+    let doc = parse(&with_drawing(
+        &workbook(|_| {}),
+        &two_cell_picture((1, 100), (3, 104)),
+    ));
+    let pages = sheet_pages(&doc);
+    assert!(pages.len() > 1, "the picture's page-row prints");
+    let with_picture: Vec<&&SheetPage> = pages.iter().filter(|p| !p.images.is_empty()).collect();
+    assert_eq!(with_picture.len(), 1);
+    let page = with_picture[0];
+    let printable_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
+    let image = &page.images[0];
+    assert!(
+        image.y_offset_pt >= 0.0 && image.y_offset_pt < printable_pt,
+        "y {} on a {printable_pt}pt page",
+        image.y_offset_pt
+    );
+}
+
+/// A drawing crossing a page-row's bottom edge prints on both page-rows.
+#[test]
+fn drawing_only_sheet_continues_a_drawing_across_a_page_row() {
+    let doc = parse(&with_drawing(
+        &workbook(|_| {}),
+        &two_cell_picture((1, 30), (3, 70)),
+    ));
+    let pages = sheet_pages(&doc);
+    assert_eq!(pages.len(), 2);
+    assert!(pages.iter().all(|page| page.images.len() == 1));
+    assert!(pages[1].images[0].y_offset_pt < 0.0, "continued from above");
+}
+
+// ----- Drawings past the first page-column -----
+
+/// Numbers in A1:J20, wide enough to print over two page-columns.
+fn two_page_column_sheet(sheet: &mut umya_spreadsheet::Worksheet) {
+    for row in 1..=20u32 {
+        for col in 1..=10u32 {
+            sheet
+                .get_cell_mut((col, row))
+                .set_value_number(f64::from(row * 10 + col));
+        }
+    }
+}
+
+/// A picture wholly in the second page-column prints there, and a text box
+/// crossing the page-column edge prints on both, clipped to each window, as
+/// Excel prints them. Every picture, text box and shape stayed on the first
+/// page-column, painted past its right edge.
+#[test]
+fn drawings_print_on_the_page_columns_they_reach() {
+    let anchors: String = format!(
+        "{}<xdr:twoCellAnchor>{}{}{}<xdr:clientData/></xdr:twoCellAnchor>",
+        two_cell_picture((11, 4), (16, 21)),
+        from_cell(5, 24),
+        to_cell(12, 30),
+        text_box("Crossing"),
+    );
+    let doc = parse(&with_drawing(&workbook(two_page_column_sheet), &anchors));
+    let pages = sheet_pages(&doc);
+    assert_eq!(pages.len(), 2);
+    let first_width: f64 = pages[0].table.column_widths.iter().sum();
+
+    assert!(pages[0].images.is_empty(), "the picture is not on page 1");
+    assert_eq!(pages[1].images.len(), 1, "the picture prints on page 2");
+    let image = &pages[1].images[0];
+    assert!(image.x_offset_pt >= 0.0);
+    assert!(image.clip_window.is_none(), "it fits its page-column");
+
+    let on_first = &pages[0].text_boxes[0];
+    let continued = &pages[1].text_boxes[0];
+    assert!(on_first.x_offset_pt + on_first.width > first_width);
+    assert!(on_first.clip_window.is_some());
+    assert!(
+        close(continued.x_offset_pt, on_first.x_offset_pt - first_width),
+        "continued shifted left by the first page-column's width"
+    );
+    assert!(continued.clip_window.is_some());
+}
+
+/// A page-column holding only a picture still prints.
+#[test]
+fn a_last_page_column_holding_only_a_picture_prints() {
+    let data = with_drawing(
+        &workbook(three_row_sheet),
+        &two_cell_picture((12, 2), (15, 12)),
+    );
+    let pages_doc = parse(&data);
+    let pages = sheet_pages(&pages_doc);
+    assert!(pages.len() > 1);
+    assert!(!pages.last().unwrap().images.is_empty());
+}
+
+// ----- Drawings below the first page of a sheet with cells -----
+
+/// The text of each page `data` converts to.
+fn page_texts(data: &[u8]) -> Vec<String> {
+    let result = crate::convert_bytes(
+        data,
+        crate::config::Format::Xlsx,
+        &ConvertOptions::default(),
+    )
+    .expect("workbook converts");
+    pdf_extract::extract_text_from_mem_by_pages(&result.pdf).expect("PDF text extracts")
+}
+
+/// A text box anchored B61:F65, below the rows the first page holds, prints
+/// on the page that holds those rows, as Excel prints it. The drawing layer
+/// painted every drawing on the sheet's first page only, so it fell off
+/// that page's bottom edge and the page added for its rows came out blank.
+#[test]
+fn a_drawing_below_the_first_page_prints_on_the_page_holding_its_rows() {
+    let anchors: String = format!(
+        "<xdr:twoCellAnchor>{}{}{}<xdr:clientData/></xdr:twoCellAnchor>",
+        from_cell(1, 60),
+        to_cell(5, 65),
+        text_box("Lowermost"),
+    );
+    let pages = page_texts(&with_drawing(&workbook(three_row_sheet), &anchors));
+    assert_eq!(pages.len(), 2);
+    assert!(!pages[0].contains("Lowermost"));
+    assert!(pages[1].contains("Lowermost"), "page 2: {:?}", pages[1]);
+}
+
+/// A drawing crossing a page break prints on both pages, clipped at the
+/// break and continued below it.
+#[test]
+fn a_drawing_crossing_a_page_break_continues_on_the_next_page() {
+    // Rows 30 to 70 cross the first page's bottom whatever the row pitch.
+    let anchors: String = format!(
+        "<xdr:twoCellAnchor>{}{}{}<xdr:clientData/></xdr:twoCellAnchor>",
+        from_cell(1, 29),
+        to_cell(5, 70),
+        text_box("Spanning"),
+    );
+    let data = with_drawing(&workbook(three_row_sheet), &anchors);
+    let doc = parse(&data);
+    let page = sheet_pages(&doc)[0];
+    let printable_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
+    let text_box = &page.text_boxes[0];
+    assert!(text_box.y_offset_pt < printable_pt);
+    assert!(text_box.y_offset_pt + text_box.height > printable_pt);
+
+    let typst = crate::render::typst_gen::generate_typst(&doc)
+        .expect("typst generates")
+        .source;
+    assert!(typst.contains("-rows-t>"), "the grid's rows carry markers");
+    assert!(typst.contains("-rows-b>"));
+    let pages = page_texts(&data);
+    assert_eq!(pages.len(), 2);
+    assert!(
+        pages[0].contains("Spanning"),
+        "the box's text sits on page 1"
+    );
+}
+
+// ----- turned pictures (round 3) -----
+
+/// A picture whose `a:xfrm` turns it by `rot` sixty-thousandths of a degree.
+fn turned_picture(from: (u32, u32), to: (u32, u32), rot: i64) -> String {
+    format!(
+        r#"<xdr:twoCellAnchor editAs="oneCell">{}{}<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="Picture 1"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm rot="{rot}"><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:twoCellAnchor>"#,
+        from_cell(from.0, from.1),
+        to_cell(to.0, to.1),
+    )
+}
+
+/// Excel turns a picture by its `a:xfrm rot` about the anchor box's centre
+/// (Windows Excel, a 30 degree picture). It printed upright.
+#[test]
+fn a_turned_picture_prints_turned_in_its_anchor_box() {
+    let upright = with_drawing(
+        &workbook(three_row_sheet),
+        &two_cell_picture((3, 2), (6, 8)),
+    );
+    let turned = with_drawing(
+        &workbook(three_row_sheet),
+        &turned_picture((3, 2), (6, 8), 30 * 60_000),
+    );
+    let upright_image = sheet_pages(&parse(&upright))[0].images[0].clone();
+    let image = sheet_pages(&parse(&turned))[0].images[0].clone();
+    assert_eq!(image.image.rotation_deg, Some(30.0));
+    assert!(close(
+        image.image.width.unwrap(),
+        upright_image.image.width.unwrap()
+    ));
+    assert!(close(
+        image.image.height.unwrap(),
+        upright_image.image.height.unwrap()
+    ));
+    assert!(close(image.x_offset_pt, upright_image.x_offset_pt));
+    assert!(close(image.y_offset_pt, upright_image.y_offset_pt));
+}
+
+/// A picture turned 90 degrees is anchored by the box it fills once turned:
+/// Excel lays it out with the anchor's sides swapped about the anchor's
+/// centre and then turns it, so it fills the anchor (Windows Excel).
+#[test]
+fn a_quarter_turned_picture_fills_its_anchor_with_its_sides_swapped() {
+    let upright = with_drawing(
+        &workbook(three_row_sheet),
+        &two_cell_picture((3, 2), (5, 12)),
+    );
+    let turned = with_drawing(
+        &workbook(three_row_sheet),
+        &turned_picture((3, 2), (5, 12), 90 * 60_000),
+    );
+    let box_image = sheet_pages(&parse(&upright))[0].images[0].clone();
+    let image = sheet_pages(&parse(&turned))[0].images[0].clone();
+    let (w, h) = (
+        box_image.image.width.unwrap(),
+        box_image.image.height.unwrap(),
+    );
+    assert!(h > w, "the anchor box is tall");
+    assert!(
+        close(image.image.width.unwrap(), h),
+        "laid out as wide as the box is tall"
+    );
+    assert!(close(image.image.height.unwrap(), w));
+    let centre_x = image.x_offset_pt + image.image.width.unwrap() / 2.0;
+    let centre_y = image.y_offset_pt + image.image.height.unwrap() / 2.0;
+    assert!(close(centre_x, box_image.x_offset_pt + w / 2.0));
+    assert!(close(centre_y, box_image.y_offset_pt + h / 2.0));
+}
+
+/// Excel's printed range reaches the corners of a turned picture, not just
+/// its anchor box (Windows Excel prints the extra page-column): a tall
+/// picture over D3:E20 turned 40 degrees reaches past column F.
+#[test]
+fn printed_columns_reach_a_turned_pictures_corners() {
+    let upright = with_drawing(
+        &workbook(three_row_sheet),
+        &two_cell_picture((3, 2), (5, 20)),
+    );
+    let turned = with_drawing(
+        &workbook(three_row_sheet),
+        &turned_picture((3, 2), (5, 20), 40 * 60_000),
+    );
+    let upright_cols = printed_column_widths(&parse(&with_gridlines(&upright))).len();
+    let turned_cols = printed_column_widths(&parse(&with_gridlines(&turned))).len();
+    assert_eq!(upright_cols, 6, "A:F hold the anchor box");
+    assert!(
+        turned_cols > upright_cols,
+        "the turned corners reach past F ({turned_cols} columns)"
+    );
+}
+
+// ----- Office add-in frames (round 3) -----
+
+/// An Office add-in frame: an `mc:Choice Requires="we"` graphic frame with
+/// a picture in its `mc:Fallback`.
+fn add_in_frame(from: (u32, u32), to: (u32, u32)) -> String {
+    format!(
+        r#"<xdr:twoCellAnchor>{}{}<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:we="http://schemas.microsoft.com/office/webextensions/webextension/2010/11" Requires="we"><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="WebExtension 1"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/webextensions/webextension/2010/11"><we:webextensionref r:id="rId9"/></a:graphicData></a:graphic></xdr:graphicFrame></mc:Choice><mc:Fallback><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="WebExtension 1"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic></mc:Fallback></mc:AlternateContent><xdr:clientData/></xdr:twoCellAnchor>"#,
+        from_cell(from.0, from.1),
+        to_cell(to.0, to.1),
+    )
+}
+
+/// Windows Excel prints an Office add-in frame as an 11.52pt icon at the
+/// frame's centre, whatever the frame's size, not its fallback picture
+/// stretched over the frame. The frame still reaches its cells.
+#[test]
+fn an_add_in_frame_prints_a_small_icon_at_its_centre() {
+    let frame = with_drawing(
+        &workbook(three_row_sheet),
+        &two_cell_picture((1, 10), (9, 40)),
+    );
+    let add_in = with_drawing(&workbook(three_row_sheet), &add_in_frame((1, 10), (9, 40)));
+    let frame_image = sheet_pages(&parse(&frame))[0].images[0].clone();
+    let image = sheet_pages(&parse(&add_in))[0].images[0].clone();
+    assert!(close(image.image.width.unwrap(), 11.52));
+    assert!(close(image.image.height.unwrap(), 11.52));
+    let frame_centre_x = frame_image.x_offset_pt + frame_image.image.width.unwrap() / 2.0;
+    let frame_centre_y = frame_image.y_offset_pt + frame_image.image.height.unwrap() / 2.0;
+    assert!(close(image.x_offset_pt + 5.76, frame_centre_x));
+    assert!(close(image.y_offset_pt + 5.76, frame_centre_y));
+    assert_eq!(
+        printed_column_widths(&parse(&with_gridlines(&add_in))).len(),
+        printed_column_widths(&parse(&with_gridlines(&frame))).len(),
+        "the frame's columns print as a picture's would"
+    );
+}
+
+// ----- Vertical text in text boxes (round 3) -----
+
+/// A text box's `a:bodyPr vert` turns its text a quarter: `vert` and
+/// `eaVert` read down, `vert270` up. It was not read, so the text printed
+/// upright.
+#[test]
+fn a_text_boxs_vertical_text_is_read() {
+    let anchors: String = ["vert", "eaVert", "vert270", "horz"]
+        .iter()
+        .enumerate()
+        .map(|(index, vert)| {
+            let col = 1 + 2 * index as u32;
+            format!(
+                "<xdr:twoCellAnchor>{}{}{}<xdr:clientData/></xdr:twoCellAnchor>",
+                from_cell(col, 1),
+                to_cell(col + 1, 8),
+                text_box("Note").replace("<a:bodyPr/>", &format!(r#"<a:bodyPr vert="{vert}"/>"#)),
+            )
+        })
+        .collect();
+    let data = with_drawing(
+        &workbook(|sheet| {
+            sheet.get_cell_mut("A1").set_value("Data");
+        }),
+        &anchors,
+    );
+    let doc = parse(&data);
+    let turns: Vec<Option<f64>> = sheet_pages(&doc)[0]
+        .text_boxes
+        .iter()
+        .map(|text_box| text_box.text_rotation_deg)
+        .collect();
+    assert_eq!(turns, vec![Some(90.0), Some(90.0), Some(-90.0), None]);
+}
+
+// ----- Turned shapes (round 4) -----
+
+/// A filled preset shape whose `a:xfrm` turns it by `rot` sixty-thousandths
+/// of a degree, with an empty `a:ext` as Excel sometimes saves it.
+fn turned_shape(from: (u32, u32), to: (u32, u32), rot: i64) -> String {
+    format!(
+        r#"<xdr:twoCellAnchor>{}{}<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="4" name="Arrow 1"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm rot="{rot}"><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm><a:prstGeom prst="downArrow"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="4472C4"/></a:solidFill></xdr:spPr></xdr:sp><xdr:clientData/></xdr:twoCellAnchor>"#,
+        from_cell(from.0, from.1),
+        to_cell(to.0, to.1),
+    )
+}
+
+/// A shape turned 45 to 135 degrees (or 225 to 315) is anchored by the box
+/// it fills once turned, as a picture is: Excel lays the shape out with the
+/// anchor's sides swapped about the anchor's centre, then turns it (Windows
+/// Excel: a down arrow turned 270 degrees over a wide anchor prints as a
+/// right arrow filling it). The shape was laid out in the anchor box itself,
+/// so it printed turned across it, tall and narrow.
+#[test]
+fn a_quarter_turned_shape_fills_its_anchor_with_its_sides_swapped() {
+    let anchors: String = [0, 270, 30, 100]
+        .into_iter()
+        .map(|degrees| turned_shape((1, 1), (9, 4), degrees * 60_000))
+        .collect();
+    let data = with_drawing(
+        &workbook(|sheet| {
+            sheet.get_cell_mut("A1").set_value("Data");
+        }),
+        &anchors,
+    );
+    let doc = parse(&data);
+    let boxes = &sheet_pages(&doc)[0].text_boxes;
+    assert_eq!(boxes.len(), 4);
+    let upright = &boxes[0];
+    let (w, h) = (upright.width, upright.height);
+    assert!(w > h, "the anchor box is wide");
+    for (index, swapped) in [(1, true), (2, false), (3, true)] {
+        let turned = &boxes[index];
+        let (tw, th) = if swapped { (h, w) } else { (w, h) };
+        assert!(
+            close(turned.width, tw) && close(turned.height, th),
+            "box {index}: {} x {}",
+            turned.width,
+            turned.height
+        );
+        let centre_x = turned.x_offset_pt + turned.width / 2.0;
+        let centre_y = turned.y_offset_pt + turned.height / 2.0;
+        assert!(
+            close(centre_x, upright.x_offset_pt + w / 2.0),
+            "box {index}"
+        );
+        assert!(
+            close(centre_y, upright.y_offset_pt + h / 2.0),
+            "box {index}"
+        );
+    }
+}
+
+// ----- Text boxes on a scaled sheet (round 4) -----
+
+/// Excel prints a sheet's drawings at the sheet's print scale, text boxes
+/// and shapes as well as pictures and charts: on a sheet printed at 50% a
+/// text box comes down to half its size, half its distance from the sheet's
+/// corner, and its text to half its size (Windows Excel). The text box
+/// printed at full size where the full-size sheet would put it.
+#[test]
+fn a_text_box_shrinks_with_its_scaled_sheet() {
+    let anchors: String = format!(
+        "<xdr:twoCellAnchor>{}{}{}<xdr:clientData/></xdr:twoCellAnchor>",
+        from_cell(2, 4),
+        to_cell(5, 10),
+        text_box("Note").replace("<a:r>", r#"<a:r><a:rPr sz="1200"/>"#),
+    );
+    let placed = |scale: u32| {
+        let data = with_drawing(
+            &workbook(|sheet| {
+                sheet.get_cell_mut("A1").set_value("Data");
+                sheet.get_page_setup_mut().set_scale(scale);
+            }),
+            &anchors,
+        );
+        let doc = parse(&data);
+        sheet_pages(&doc)[0].text_boxes[0].clone()
+    };
+    let full = placed(100);
+    let half = placed(50);
+    assert!(
+        close(half.x_offset_pt, full.x_offset_pt / 2.0),
+        "{}",
+        half.x_offset_pt
+    );
+    assert!(
+        close(half.y_offset_pt, full.y_offset_pt / 2.0),
+        "{}",
+        half.y_offset_pt
+    );
+    assert!(close(half.width, full.width / 2.0), "{}", half.width);
+    assert!(close(half.height, full.height / 2.0), "{}", half.height);
+    let size = |text_box: &crate::ir::SheetTextBox| text_box.paragraphs[0].runs[0].style.font_size;
+    assert_eq!(size(&full), Some(12.0));
+    assert_eq!(size(&half), Some(6.0));
+}
+
+/// Windows Excel pages a sheet holding only an Office add-in frame by the
+/// frame's cells, as it would a picture there, though it prints only the
+/// small icon: a frame reaching past the first page-column prints a second,
+/// blank page. Paging by the icon alone printed one page.
+#[test]
+fn an_add_in_frame_on_a_drawing_only_sheet_pages_by_its_frame() {
+    let picture = parse(&with_drawing(
+        &workbook(|_| {}),
+        &two_cell_picture((3, 5), (12, 33)),
+    ));
+    let add_in = parse(&with_drawing(
+        &workbook(|_| {}),
+        &add_in_frame((3, 5), (12, 33)),
+    ));
+    assert_eq!(sheet_pages(&picture).len(), 2, "the frame spans two pages");
+    assert_eq!(sheet_pages(&add_in).len(), sheet_pages(&picture).len());
+    let icons: usize = sheet_pages(&add_in)
+        .iter()
+        .map(|page| page.images.len())
+        .sum();
+    assert_eq!(icons, 1, "only the icon prints");
+}
+
+// ----- A drawing crossing the last column that fits the page -----
+
+/// A picture from column B, the default column width it starts at, and how
+/// many default columns fit the printable width.
+fn default_column_pitch() -> (f64, usize, f64) {
+    let doc = parse(&with_drawing(
+        &workbook(|_| {}),
+        &two_cell_picture((1, 1), (2, 2)),
+    ));
+    let page = sheet_pages(&doc)[0];
+    let column_pt: f64 = page.images[0].x_offset_pt;
+    let printable_pt: f64 = page.size.width - page.margins.left - page.margins.right;
+    let fitting: usize = (printable_pt / column_pt).floor() as usize;
+    (column_pt, fitting, printable_pt)
+}
+
+/// A picture ending inside the first column that no longer fits the page,
+/// though short of the printable width, as two-cell anchor XML.
+fn picture_past_last_fitting_column(from_row: u32, to_row: u32) -> String {
+    let (column_pt, fitting, printable_pt) = default_column_pitch();
+    let overhang_pt: f64 = (printable_pt - fitting as f64 * column_pt) / 2.0;
+    assert!(
+        overhang_pt > 1.0,
+        "room between the last column and the edge"
+    );
+    format!(
+        "<xdr:twoCellAnchor>{}<xdr:to><xdr:col>{fitting}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{to_row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>{PICTURE}<xdr:clientData/></xdr:twoCellAnchor>",
+        from_cell(fitting as u32 - 3, from_row),
+        emu(overhang_pt),
+    )
+}
+
+/// A drawing-only sheet whose picture ends in the column past the last one
+/// that fits the page prints a second page-column for that part, even
+/// though the picture ends within the printable width: Excel ends a
+/// page-column at the last column that fits, and the drawing reaches the
+/// next. office2pdf compared the drawing with the printable width alone.
+#[test]
+fn drawing_only_sheet_pages_a_drawing_past_the_last_fitting_column() {
+    let doc = parse(&with_drawing(
+        &workbook(|_| {}),
+        &picture_past_last_fitting_column(2, 8),
+    ));
+    let pages = sheet_pages(&doc);
+    assert_eq!(pages.len(), 2, "the overhang gets a page-column");
+    assert!(pages.iter().all(|page| page.images.len() == 1));
+    assert!(
+        pages[1].images[0].x_offset_pt < 0.0,
+        "continued from the left"
+    );
+}
+
+/// The same on a sheet with cells: the printed range reaches the picture's
+/// last column, so that column prints on a second page-column.
+#[test]
+fn sheet_with_cells_pages_a_drawing_past_the_last_fitting_column() {
+    let doc = parse(&with_drawing(
+        &workbook(three_row_sheet),
+        &picture_past_last_fitting_column(2, 8),
+    ));
+    let pages = sheet_pages(&doc);
+    assert_eq!(pages.len(), 2, "the overhang gets a page-column");
+    assert!(pages.iter().all(|page| page.images.len() == 1));
+}
+
+/// A text box turned a quarter, its anchor box ending past the last column
+/// that fits the page, pages by its anchor box as a picture does: Excel's
+/// printed range reaches the anchor's last column.
+#[test]
+fn drawing_only_sheet_pages_a_turned_text_box_by_its_anchor_box() {
+    let (column_pt, fitting, printable_pt) = default_column_pitch();
+    let overhang_pt: f64 = (printable_pt - fitting as f64 * column_pt) / 2.0;
+    let from_col: u32 = fitting as u32 - 2;
+    // The box turned back upright: as tall as the anchor is wide, centred on it.
+    let anchor_left_pt: f64 = f64::from(from_col) * column_pt;
+    let anchor_width_pt: f64 = 2.0 * column_pt + overhang_pt;
+    let anchor_height_pt: f64 = 30.0;
+    let centre_pt: f64 = anchor_left_pt + anchor_width_pt / 2.0;
+    let turned_box: String = format!(
+        r#"<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="3" name="TextBox 1"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr><xdr:spPr><a:xfrm rot="5400000"><a:off x="{}" y="{}"/><a:ext cx="{}" cy="{}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="C0E0C0"/></a:solidFill></xdr:spPr><xdr:txBody><a:bodyPr upright="1" anchor="ctr"/><a:p><a:r><a:t>Turned</a:t></a:r></a:p></xdr:txBody></xdr:sp>"#,
+        emu(centre_pt - anchor_height_pt / 2.0),
+        emu(40.0 - anchor_width_pt / 2.0 + anchor_height_pt / 2.0),
+        emu(anchor_height_pt),
+        emu(anchor_width_pt),
+    );
+    let anchors: String = format!(
+        "<xdr:twoCellAnchor>{}<xdr:to><xdr:col>{fitting}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>{turned_box}<xdr:clientData/></xdr:twoCellAnchor>",
+        from_cell(from_col, 2),
+        emu(overhang_pt),
+    );
+    let doc = parse(&with_drawing(&workbook(|_| {}), &anchors));
+    let pages = sheet_pages(&doc);
+    assert_eq!(pages.len(), 2, "the overhang gets a page-column");
+    assert!(pages.iter().all(|page| page.text_boxes.len() == 1));
+}

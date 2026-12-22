@@ -286,6 +286,7 @@ fn make_sheet_page(name: &str, width: f64, height: f64, margins: Margins, table:
         table,
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -345,6 +346,9 @@ mod horizontal_rule_tests;
 
 #[path = "typst_gen_diagram_visual_tests.rs"]
 mod diagram_visual_tests;
+
+#[path = "typst_gen_chart_excel_compat_tests.rs"]
+mod chart_excel_compat_tests;
 
 #[path = "typst_gen_advanced_tests.rs"]
 mod advanced_tests;
@@ -1558,5 +1562,35 @@ fn a_latin_line_set_in_a_cjk_face_keeps_the_east_asian_line_box() {
         line_box("Action Items", "Arial"),
         Some(latin),
         "an Arial line must not take the CJK face's line box"
+    );
+}
+
+/// A word wider than the line is broken across lines, as Excel, Word and
+/// the renderer all break it: a 216-character path with no spaces in a
+/// narrow wrapped cell takes several lines, not one. Counting it as one line
+/// sized a sheet row that holds it far shorter than Excel prints it.
+#[test]
+fn test_a_word_wider_than_the_line_counts_every_line_it_breaks_onto() {
+    let run = |text: &str| Run {
+        text: text.to_string(),
+        style: TextStyle {
+            font_family: Some("Libertinus Serif".to_string()),
+            font_size: Some(10.0),
+            ..TextStyle::default()
+        },
+        href: None,
+        footnote: None,
+        inline_box: None,
+    };
+    let word: String = "abcdefghij".repeat(20);
+    let word_pt: f64 = crate::render::pdf::text_advance_em("Libertinus Serif", false, &word)
+        .expect("bundled face")
+        * 10.0;
+    let available_pt: f64 = word_pt / 4.5;
+    assert_eq!(runs_line_count(&[run(&word)], available_pt, true), 5);
+    // After a short word, the long one starts a line of its own.
+    assert_eq!(
+        runs_line_count(&[run(&format!("ab {word}"))], available_pt, true),
+        6
     );
 }

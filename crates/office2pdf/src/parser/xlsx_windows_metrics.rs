@@ -1,0 +1,1005 @@
+//! Column widths and row heights as Excel for Microsoft 365 on Windows prints
+//! them (`Layout::Windows`, issue #2517).
+//!
+//! Excel on Windows lays a printed sheet out on the printer's own grid, 600
+//! device units to the inch (0.12pt each), and derives both tracks from the
+//! workbook's Normal font twice: once at screen resolution (96 dpi), where
+//! the stored widths and heights are defined, and once at printer
+//! resolution. Measured on one-factor synthetic workbooks exported with
+//! `ExportAsFixedFormat` from Excel for Microsoft 365 on Windows, nine faces
+//! at eight sizes each (Letter, 100%, no `<cols>` beyond the probe columns):
+//!
+//! - A column `w` characters wide is
+//!   `floor((floor(256w) + floor(128/S)) × S / 256)` screen pixels, with `S` the Normal font's maximum digit width in screen
+//!   pixels, and prints at `round(pixels × P / S)` device units, with `P` the
+//!   same digit width in device units. A default column (no `<col>`, no
+//!   `defaultColWidth`) is `baseColWidth × S` pixels plus the
+//!   `2 × ceil(S / 4) + 1` pixel padding, rounded up to a multiple of 8
+//!   pixels; with no `<sheetFormatPr>` the base is 8, as when the element is
+//!   present without the attribute (Excel for Mac uses 10 there).
+//! - A row prints at `floor(h × R / H + 0.1)` device units, where `h` is its
+//!   worksheet height in points, `H` the Normal font's own default row on
+//!   screen (in points) and `R` that row in device units. A row with no
+//!   custom height prints exactly `R`, or the scaled screen row of a taller
+//!   cell font; Excel recomputes such a row even when it caches an `ht`.
+//!
+//! `S`, `P`, `H` and `R` come from [`MEASURED`] where the face and size were
+//! measured, else from the face's digit advance and line pitch.
+
+use super::xlsx_cells::NormalFont;
+
+/// Device units per point on the 600-dpi grid Excel prints a sheet on.
+const DEVICE_UNITS_PER_PT: f64 = 600.0 / 72.0;
+
+/// Screen pixels per point at the 96-dpi resolution stored widths refer to.
+const SCREEN_PX_PER_PT: f64 = 96.0 / 72.0;
+
+/// Excel's own default Normal font, used when a workbook has no readable one.
+const DEFAULT_FAMILY: &str = "Calibri";
+const DEFAULT_SIZE_PT: f64 = 11.0;
+
+/// How far inside the stated left and top margins Windows Excel starts the
+/// grid: 4.5 device units. Its first gridline prints at 50.94 x 54.54 under
+/// 0.7in and 0.75in margins, at every print scale measured (50-150%), so the
+/// inset is paper space, not sheet space.
+const GRID_INSET_PT: f64 = 0.54;
+
+/// The room Windows Excel keeps past the grid's far edges, beyond the grid
+/// inset at the near ones: 3 device units. On A4 (4961 x 7016 units) at 0.7in
+/// side margins, columns totalling 4113 units stay on the page and 4114 move
+/// to the next; at 1in top and bottom margins, rows totalling 5808 units stay
+/// and 5809 move. Both leave the inset and this room 7-8 units together (the
+/// Letter probe's 4246 and 4253 of 4260 agree), so 4.5 + 3 sits inside both
+/// bounds (issue #2609).
+const GRID_FRAME_PT: f64 = 0.36;
+
+/// The page box Windows Excel prints metric paper (ISO A and the rest) on,
+/// for the worksheet `paperSize` `code`: the paper's millimetre size rounded
+/// to whole device units of the 600-dpi grid. Its A4 exports are 595.32 x 841.92pt (4961 x
+/// 7016 units), A3 841.92 x 1190.52pt and A6 297.6 x 419.52pt, where Excel
+/// for Mac prints on whole points (595 x 842pt for A4, issue #1730). The
+/// 0.32pt of A4 width decides whether a sheet's last column fits. `None` for
+/// paper this does not cover, which keeps the shared box.
+pub(super) fn iso_paper_box(code: u32) -> Option<crate::ir::PageSize> {
+    let (width_mm, height_mm): (f64, f64) = match code {
+        8 => (297.0, 420.0),      // A3
+        9 | 10 => (210.0, 297.0), // A4 / A4 Small
+        11 => (148.0, 210.0),     // A5
+        // The other metric papers (A6's export is 297.6 x 419.52pt).
+        _ => super::metric_paper_mm(code)?,
+    };
+    let device_pt = |mm: f64| (mm / 25.4 * 600.0).round() / DEVICE_UNITS_PER_PT;
+    Some(crate::ir::PageSize {
+        width: device_pt(width_mm),
+        height: device_pt(height_mm),
+    })
+}
+
+/// The margins a sheet prints its grid inside on Windows: the stated
+/// margins, not floored to whole points as Excel for Mac lays them out, with
+/// the grid inset at the near edges and the frame's room at the far ones.
+pub(super) fn grid_margins(stated: crate::ir::Margins) -> crate::ir::Margins {
+    crate::ir::Margins {
+        top: stated.top + GRID_INSET_PT,
+        bottom: stated.bottom + GRID_FRAME_PT,
+        left: stated.left + GRID_INSET_PT,
+        right: stated.right + GRID_FRAME_PT,
+    }
+}
+
+/// Points Excel on Windows starts a left-aligned cell's pen right of the
+/// column's left gridline: a quarter of the cell font's printed digit width,
+/// rounded up, plus 3.5 device units. Exact at every face and size of the
+/// metric sweep (86 Normal fonts, issue #2517).
+pub(super) fn cell_left_inset_pt(family: &str, size_pt: f64) -> f64 {
+    let metrics: WindowsFontMetrics = font_metrics(family, size_pt);
+    ((metrics.printer_digit_units / 4.0).ceil() + 3.5) / DEVICE_UNITS_PER_PT
+}
+
+/// Points Excel on Windows ends a right-aligned cell's text left of the
+/// column's right gridline: the left inset's rule, which Calibri 8/11/24,
+/// Arial 10 and Aptos 11 probes bear out to 1.4 device units (Arial 36 ends
+/// 3 units nearer the gridline). Excel for Mac's right side is a whole point
+/// narrower than its left; Windows's is not.
+pub(super) fn cell_right_inset_pt(family: &str, size_pt: f64) -> f64 {
+    cell_left_inset_pt(family, size_pt)
+}
+
+#[path = "xlsx_windows_screen_advances.rs"]
+mod screen_advances;
+
+/// Screen pixels of the column width Windows Excel takes off a wrapped
+/// line, per pixel of the same width in Calibri 11's 7-pixel digits (see
+/// [`screen_wrapped_line_count`]).
+const SCREEN_WRAP_SHRINK_PER_CALIBRI_PX: f64 = 1.0 / 33.0;
+
+/// Screen pixels of a 7-pixel-digit column per character of column width.
+const CALIBRI_11_SCREEN_DIGIT_PX: f64 = 7.0;
+
+/// The screen pixels per em GDI sets a face at `size_pt` in on a 96-dpi
+/// screen.
+fn screen_ppem(size_pt: f64) -> f64 {
+    ppem(size_pt, SCREEN_PX_PER_PT)
+}
+
+/// The face GDI draws `family` with, where a workbook names it by an alias
+/// whose Latin glyphs are the face's own.
+fn screen_face(family: &str) -> &str {
+    if family.eq_ignore_ascii_case("Arial CE") {
+        "Arial"
+    } else {
+        family
+    }
+}
+
+/// Each character of `text` in `family` at `size_pt` (bold or not) as it
+/// advances on a 96-dpi Windows screen, in pixels; `None` where the face's
+/// screen advances are not known or a character is not in the face.
+///
+/// GDI's hinted advances (`GetCharWidth32W`) of Arial, Calibri, Segoe UI,
+/// Tahoma, Times New Roman and Verdana are measured at the pixel ems of their
+/// common sizes (see `screen_advances`); past Latin-1 a character takes the
+/// face's advance at the screen em, rounded, which is GDI's own width for 247
+/// of Calibri's 255 Cyrillic glyphs. Excel lays out Aptos Narrow, a cloud
+/// face GDI does not have, at its unhinted advances: those fit 205 of 221
+/// rows of Windows Excel exports of wrapped Aptos Narrow 11 cells, where no
+/// rounding of them fits more.
+fn screen_advances_px(family: &str, size_pt: f64, bold: bool, text: &str) -> Option<Vec<f64>> {
+    let family: &str = screen_face(family);
+    let ppem: f64 = screen_ppem(size_pt);
+    if family.eq_ignore_ascii_case(APTOS_NARROW_FAMILY) {
+        return Some(
+            crate::render::sheet_stand_in_advances::reference_advances_em(family, bold, text)?
+                .into_iter()
+                .map(|advance_em| advance_em * ppem)
+                .collect(),
+        );
+    }
+    let table: &[u8; 224] = screen_advances::SCREEN_ADVANCES
+        .iter()
+        .find(|(face, table_ppem, table_bold, _)| {
+            face.eq_ignore_ascii_case(family)
+                && f64::from(*table_ppem) == ppem
+                && *table_bold == bold
+        })
+        .map(|(_, _, _, table)| table)?;
+    text.chars()
+        .map(
+            |ch| match (ch as usize).checked_sub(0x20).filter(|i| *i < 224) {
+                Some(index) => Some(f64::from(table[index])),
+                None => {
+                    let advance_em: f64 = crate::render::pdf::glyph_advances_em(
+                        family,
+                        bold,
+                        ch.encode_utf8(&mut [0; 4]),
+                    )?
+                    .first()
+                    .copied()?;
+                    Some(round_half_up(advance_em * ppem))
+                }
+            },
+        )
+        .collect()
+}
+
+/// The line count Excel on Windows autofits a wrapped cell's row to, from
+/// its runs laid out on screen in a column `column_px` screen pixels wide,
+/// less `indent_px` of indent, under a Normal font whose digits are
+/// `normal_digit_px` wide; `None` where the screen widths of a run's face
+/// are not known (see [`screen_advances_px`]), the text holds a tab, or a
+/// character the face cannot measure.
+///
+/// Excel breaks a line at a space or after a hyphen, and a word wider than
+/// the line starts a line of its own and breaks at the character where the
+/// line fills. A line feed starts a line, and a final one adds an empty line.
+/// On screen a line holds the column's pixels less 4.5 and less a 33rd of
+/// the pixels the column would be in Calibri 11's 7-pixel digits: for a
+/// Calibri 11 Normal font `column_px × 32/33 − 4.5`, exact for every row of
+/// Windows Excel exports of 444 wrapped Calibri 11 cells (sentences, paths
+/// and long words) in columns of 59 to 280 pixels, where no constant inset
+/// fits them all. The same rule fits Windows exports of about 1,700 wrapped
+/// cells in eleven other faces and sizes (Arial 8, 9 and 10, Calibri 10 and
+/// 12, Tahoma 8 and 10, Times New Roman 10 bold, Verdana 10, bold Arial and
+/// Calibri 10), under Calibri 11 and under Normal fonts with 6- and 8-pixel
+/// digits, to within a row or two in each 30-row column, where the take-off
+/// follows the column's width in characters and not its pixels.
+pub(super) fn screen_wrapped_line_count(
+    runs: &[crate::ir::Run],
+    column_px: f64,
+    indent_px: f64,
+    normal_digit_px: f64,
+) -> Option<usize> {
+    let calibri_px: f64 = column_px * CALIBRI_11_SCREEN_DIGIT_PX / normal_digit_px;
+    let available_px: f64 =
+        column_px - calibri_px * SCREEN_WRAP_SHRINK_PER_CALIBRI_PX - 4.5 - indent_px;
+    let mut glyphs: Vec<(char, f64)> = Vec::new();
+    for run in runs {
+        let family: &str = run.style.font_family.as_deref()?;
+        let size_pt: f64 = run.style.font_size?;
+        let bold: bool = run.style.bold == Some(true);
+        if run.text.contains('\t') {
+            return None;
+        }
+        let text: String = run.text.chars().filter(|ch| *ch != '\r').collect();
+        let printable: String = text.chars().filter(|ch| *ch != '\n').collect();
+        let mut advances = screen_advances_px(family, size_pt, bold, &printable)?.into_iter();
+        for ch in text.chars() {
+            if ch == '\n' {
+                glyphs.push(('\n', 0.0));
+            } else {
+                glyphs.push((ch, advances.next()?));
+            }
+        }
+    }
+    Some(
+        glyphs
+            .split(|(ch, _)| *ch == '\n')
+            .map(|line| excel_wrapped_line_count(line, available_px))
+            .sum(),
+    )
+}
+
+/// How many lines Excel breaks one paragraph of measured glyphs into at
+/// `available` (see [`screen_wrapped_line_count`]). Spaces at a break hang
+/// past the line; an empty paragraph is one line.
+fn excel_wrapped_line_count(glyphs: &[(char, f64)], available: f64) -> usize {
+    let mut lines: usize = 1;
+    let mut line_width: f64 = 0.0;
+    let mut line_is_empty: bool = true;
+    let mut opens_paragraph: bool = true;
+    let mut index: usize = 0;
+    while index < glyphs.len() {
+        let mut space_width: f64 = 0.0;
+        while index < glyphs.len() && glyphs[index].0 == ' ' {
+            space_width += glyphs[index].1;
+            index += 1;
+        }
+        let start: usize = index;
+        while index < glyphs.len() && glyphs[index].0 != ' ' {
+            index += 1;
+            if glyphs[index - 1].0 == '-' {
+                break;
+            }
+        }
+        let word: &[(char, f64)] = &glyphs[start..index];
+        if word.is_empty() {
+            continue;
+        }
+        let word_width: f64 = word.iter().map(|(_, width)| width).sum();
+        let lead: f64 = if line_is_empty && !opens_paragraph {
+            0.0
+        } else {
+            space_width
+        };
+        opens_paragraph = false;
+        if line_width + lead + word_width <= available {
+            line_width += lead + word_width;
+            line_is_empty = false;
+            continue;
+        }
+        if !line_is_empty {
+            lines += 1;
+            line_width = 0.0;
+        }
+        if word_width <= available {
+            line_width = word_width;
+            line_is_empty = false;
+            continue;
+        }
+        for (_, width) in word {
+            if line_width > 0.0 && line_width + width > available {
+                lines += 1;
+                line_width = *width;
+            } else {
+                line_width += width;
+            }
+        }
+        line_is_empty = false;
+    }
+    lines
+}
+
+/// The tallest row Excel stores, in worksheet points.
+pub(super) const MAX_ROW_HEIGHT_PT: f64 = 409.5;
+
+/// The worksheet height of a row a sheet with no `<sheetFormatPr>` does not
+/// write.
+const MISSING_FORMAT_ROW_HEIGHT_PT: f64 = 15.0;
+
+/// Calibri's line pitch (`usWinAscent + usWinDescent`, 2500/2048em): the
+/// fallback when a face's own metrics cannot be read.
+const CALIBRI_PITCH_EM: f64 = 2500.0 / 2048.0;
+
+/// One face at one size, as Excel on Windows measures it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct WindowsFontMetrics {
+    /// Maximum digit width in screen pixels (`S`).
+    screen_digit_px: f64,
+    /// Maximum digit width in printer device units (`P`).
+    printer_digit_units: f64,
+    /// The face's default row on screen, in pixels (`H` × 4/3).
+    screen_row_px: f64,
+    /// The face's default row in printer device units (`R`).
+    printer_row_units: f64,
+}
+
+/// `(size, S, P, screen row px, printer row units)` per face, read off the
+/// gridlines of Windows Excel exports of one-factor synthetic workbooks
+/// (issue #2517). Each workbook's Normal font is the face at that size; its
+/// columns are 1, 8.43, 2.5 and 13.57 characters wide plus default ones, and
+/// its rows are three automatic, three `ht="15"` and three `ht="30"` custom
+/// rows. Calibri, Arial and Aptos are measured at 7-36pt, the other faces at
+/// 8-20pt. `P` and `R` are exact device-unit counts; `S` and the screen row
+/// are the only values consistent with every measured column and row. Where
+/// a large face pushed the probe columns onto a second page (Calibri 36,
+/// Arial and Aptos 28 and 36), `S` is the digit-advance rule's, which every
+/// other measured size of those faces bears out.
+type MeasuredSizes = &'static [(f64, u16, u16, u16, u16)];
+const MEASURED: &[(&str, MeasuredSizes)] = &[
+    (
+        "Aptos",
+        &[
+            (7.0, 5, 31, 12, 84),
+            (8.0, 6, 36, 15, 95),
+            (9.0, 6, 40, 16, 106),
+            (10.0, 7, 44, 18, 116),
+            (11.0, 8, 49, 20, 127),
+            (12.0, 9, 53, 21, 137),
+            (13.0, 9, 58, 23, 148),
+            (14.0, 10, 62, 25, 159),
+            (16.0, 11, 71, 28, 180),
+            (18.0, 13, 80, 32, 201),
+            (20.0, 14, 89, 35, 225),
+            (22.0, 15, 98, 38, 245),
+            (24.0, 17, 107, 42, 267),
+            (28.0, 20, 124, 48, 309),
+            (36.0, 26, 160, 62, 396),
+        ],
+    ),
+    (
+        "Arial",
+        &[
+            (7.0, 5, 32, 12, 76),
+            (8.0, 6, 37, 15, 85),
+            (9.0, 7, 42, 16, 93),
+            (10.0, 7, 46, 17, 103),
+            (11.0, 8, 51, 19, 114),
+            (12.0, 9, 56, 20, 123),
+            (13.0, 9, 60, 22, 132),
+            (14.0, 11, 65, 24, 143),
+            (16.0, 12, 74, 27, 161),
+            (18.0, 13, 83, 31, 181),
+            (20.0, 15, 93, 34, 200),
+            (22.0, 16, 102, 36, 218),
+            (24.0, 18, 111, 40, 238),
+            (28.0, 21, 130, 46, 275),
+            (36.0, 27, 167, 59, 354),
+        ],
+    ),
+    (
+        "Calibri",
+        &[
+            (7.0, 5, 29, 12, 79),
+            (8.0, 6, 34, 15, 90),
+            (9.0, 6, 38, 16, 99),
+            (10.0, 7, 42, 17, 109),
+            (11.0, 7, 47, 20, 121),
+            (12.0, 8, 51, 21, 130),
+            (13.0, 9, 55, 23, 140),
+            (14.0, 10, 59, 25, 150),
+            (16.0, 11, 67, 28, 171),
+            (18.0, 12, 76, 31, 191),
+            (20.0, 14, 85, 35, 212),
+            (22.0, 15, 93, 38, 231),
+            (24.0, 16, 101, 42, 252),
+            (28.0, 19, 118, 48, 293),
+            (36.0, 24, 152, 62, 375),
+        ],
+    ),
+    (
+        "Cambria",
+        &[
+            (8.0, 6, 37, 14, 87),
+            (9.0, 7, 42, 16, 96),
+            (10.0, 7, 46, 17, 105),
+            (11.0, 8, 51, 19, 115),
+            (12.0, 9, 55, 21, 125),
+            (14.0, 11, 65, 24, 145),
+            (16.0, 12, 74, 27, 164),
+            (20.0, 15, 92, 34, 204),
+        ],
+    ),
+    (
+        "Courier New",
+        &[
+            (8.0, 7, 40, 15, 79),
+            (9.0, 7, 45, 16, 88),
+            (10.0, 8, 50, 18, 96),
+            (11.0, 9, 55, 20, 107),
+            (12.0, 10, 60, 21, 115),
+            (14.0, 11, 70, 25, 133),
+            (16.0, 13, 80, 28, 151),
+            (20.0, 16, 100, 35, 187),
+        ],
+    ),
+    (
+        "Segoe UI",
+        &[
+            (8.0, 6, 36, 14, 102),
+            (9.0, 6, 40, 16, 114),
+            (10.0, 7, 45, 19, 124),
+            (11.0, 8, 50, 22, 138),
+            (12.0, 9, 54, 23, 148),
+            (14.0, 10, 63, 27, 171),
+            (16.0, 11, 72, 34, 192),
+            (20.0, 15, 90, 41, 241),
+        ],
+    ),
+    (
+        "Tahoma",
+        &[
+            (8.0, 6, 37, 14, 89),
+            (9.0, 7, 41, 15, 98),
+            (10.0, 7, 45, 17, 108),
+            (11.0, 8, 50, 19, 119),
+            (12.0, 9, 55, 20, 129),
+            (14.0, 10, 64, 24, 149),
+            (16.0, 11, 73, 26, 168),
+            (20.0, 15, 91, 34, 209),
+        ],
+    ),
+    (
+        "Times New Roman",
+        &[
+            (8.0, 6, 34, 15, 87),
+            (9.0, 6, 38, 16, 96),
+            (10.0, 6, 42, 17, 106),
+            (11.0, 7, 46, 20, 116),
+            (12.0, 8, 50, 21, 126),
+            (14.0, 9, 59, 25, 145),
+            (16.0, 11, 67, 27, 165),
+            (20.0, 14, 84, 35, 203),
+        ],
+    ),
+    (
+        "Verdana",
+        &[
+            (8.0, 7, 43, 14, 88),
+            (9.0, 8, 48, 15, 100),
+            (10.0, 8, 53, 17, 108),
+            (11.0, 10, 58, 19, 122),
+            (12.0, 10, 64, 20, 129),
+            (14.0, 12, 74, 24, 150),
+            (16.0, 13, 85, 26, 169),
+            (20.0, 17, 106, 33, 210),
+        ],
+    ),
+];
+
+/// The metrics of the Normal font, or of Excel's default Calibri 11 when the
+/// workbook has none Excel could read.
+///
+/// On the chartsheet print grid (`NormalFont::chartsheet_print_grid`) the
+/// screen pixels stay the font's, but each prints at the device units of
+/// that grid: measured with Arial 10, Calibri 11, Times New Roman 12 and
+/// Verdana 10 Normal fonts, every column printed `px × 47/7` units and every
+/// row, custom or not, `px × 127/20` (issue #2617).
+pub(super) fn normal_font_metrics(normal_font: Option<&NormalFont>) -> WindowsFontMetrics {
+    let metrics: WindowsFontMetrics = match normal_font {
+        Some(font) => font_metrics(font.resolved_family(), font.size_pt),
+        None => font_metrics(DEFAULT_FAMILY, DEFAULT_SIZE_PT),
+    };
+    if !normal_font.is_some_and(|font| font.chartsheet_print_grid) {
+        return metrics;
+    }
+    WindowsFontMetrics {
+        printer_digit_units: metrics.screen_digit_px * CHARTSHEET_GRID_COLUMN_UNITS_PER_PX,
+        printer_row_units: metrics.screen_row_px * CHARTSHEET_GRID_ROW_UNITS_PER_PX,
+        ..metrics
+    }
+}
+
+/// Device units per screen pixel of a column on the chartsheet print grid.
+const CHARTSHEET_GRID_COLUMN_UNITS_PER_PX: f64 = 47.0 / 7.0;
+
+/// Device units per screen pixel of a row on the chartsheet print grid.
+const CHARTSHEET_GRID_ROW_UNITS_PER_PX: f64 = 127.0 / 20.0;
+
+/// The metrics of `family` at `size_pt`: measured where [`MEASURED`] lists
+/// them, else derived from the face's digit advance and line pitch.
+pub(super) fn font_metrics(family: &str, size_pt: f64) -> WindowsFontMetrics {
+    let measured = MEASURED
+        .iter()
+        .find(|(face, _)| face.eq_ignore_ascii_case(family))
+        .and_then(|(_, sizes)| {
+            sizes
+                .iter()
+                .find(|(size, ..)| (size - size_pt).abs() < 0.01)
+        });
+    if let Some(&(_, screen_digit_px, printer_digit_units, screen_row_px, printer_row_units)) =
+        measured
+    {
+        return WindowsFontMetrics {
+            screen_digit_px: f64::from(screen_digit_px),
+            printer_digit_units: f64::from(printer_digit_units),
+            screen_row_px: f64::from(screen_row_px),
+            printer_row_units: f64::from(printer_row_units),
+        };
+    }
+    let derived: WindowsFontMetrics = derived_font_metrics(family, size_pt);
+    // Aptos Narrow prints its rows on Aptos's track: Windows Excel exports of
+    // Aptos Narrow 8-20pt Normal fonts space their rows exactly as Aptos's
+    // measured ones. Its digits are narrower, so only the rows are taken.
+    if family.eq_ignore_ascii_case(APTOS_NARROW_FAMILY)
+        && let Some(aptos) =
+            MEASURED
+                .iter()
+                .find(|(face, _)| *face == "Aptos")
+                .and_then(|(_, sizes)| {
+                    sizes
+                        .iter()
+                        .find(|(size, ..)| (size - size_pt).abs() < 0.01)
+                })
+    {
+        return WindowsFontMetrics {
+            screen_row_px: f64::from(aptos.3),
+            printer_row_units: f64::from(aptos.4),
+            ..derived
+        };
+    }
+    derived
+}
+
+/// The Normal font of new workbooks in current Excel.
+const APTOS_NARROW_FAMILY: &str = "Aptos Narrow";
+
+/// Integer pixels per em at `per_pt` pixels per point, as GDI rounds a font
+/// size to its device.
+fn ppem(size_pt: f64, per_pt: f64) -> f64 {
+    round_half_up(size_pt * per_pt)
+}
+
+fn round_half_up(value: f64) -> f64 {
+    (value + 0.5).floor()
+}
+
+/// An estimate for faces and sizes [`MEASURED`] does not list. The digit
+/// widths are the face's digit advance at the integer ppem of each device,
+/// rounded: that reproduces every measured `P`, and every measured `S` but
+/// four the faces' hinting moves (Calibri 11, Times New Roman 10, 11 and
+/// 14). The rows are the face's line pitch at each device's ppem plus 2
+/// screen pixels and 8 device units: within a pixel and a unit or two of most
+/// measured rows, but no closed rule reproduces them all (Times New Roman and
+/// Courier New sit 5-10 units off), which is why the measured table exists.
+fn derived_font_metrics(family: &str, size_pt: f64) -> WindowsFontMetrics {
+    let digit_em: f64 = super::xlsx_cells::digit_advance_em(family, false);
+    let pitch_em: f64 = crate::render::pdf::font_line_metrics_em(family)
+        .map(|(_, _, pitch)| pitch)
+        .filter(|pitch| *pitch > 0.0)
+        .unwrap_or(CALIBRI_PITCH_EM);
+    let screen_ppem: f64 = ppem(size_pt, SCREEN_PX_PER_PT);
+    let printer_ppem: f64 = ppem(size_pt, DEVICE_UNITS_PER_PT);
+    WindowsFontMetrics {
+        screen_digit_px: round_half_up(digit_em * screen_ppem).max(1.0),
+        printer_digit_units: round_half_up(digit_em * printer_ppem).max(1.0),
+        screen_row_px: round_half_up(pitch_em * screen_ppem) + 2.0,
+        printer_row_units: round_half_up(pitch_em * printer_ppem) + 8.0,
+    }
+}
+
+/// The print scale (`pageSetup@scale`, as a fraction) Excel rounds a sheet's
+/// tracks at, or 1 where the sheet declares none or an out-of-range one.
+///
+/// Excel scales each track's 100% device-unit count and rounds it to a whole
+/// device unit, halves up: measured at 50, 75 and 150% on a Calibri 11 sheet,
+/// a 121-unit row prints 61, 91 and 182 units and a 47-unit column 24, 35 and
+/// 71. The converter applies the scale to the whole page afterwards, so the
+/// track is returned at 100% with that rounding folded in. A sheet fitted to
+/// pages prints at a scale computed later; it keeps its declared one here.
+pub(super) fn sheet_print_scale(sheet: &umya_spreadsheet::Worksheet) -> f64 {
+    let percent: u32 = *sheet.get_page_setup().get_scale();
+    if (10..=400).contains(&percent) {
+        f64::from(percent) / 100.0
+    } else {
+        1.0
+    }
+}
+
+/// Points, at 100%, of a track `units` device units long at 100% once Excel
+/// has rounded it at `scale`.
+fn units_at_scale_pt(units: f64, scale: f64) -> f64 {
+    if (scale - 1.0).abs() < f64::EPSILON {
+        return units / DEVICE_UNITS_PER_PT;
+    }
+    round_half_up(units * scale) / scale / DEVICE_UNITS_PER_PT
+}
+
+impl WindowsFontMetrics {
+    /// Screen pixels of a column stored `width_chars` wide (ECMA-376
+    /// §18.3.1.13's pixel conversion).
+    fn column_px(&self, width_chars: f64) -> f64 {
+        let digit: f64 = self.screen_digit_px;
+        // The width is held in 1/256 characters first: 13.57 at a 15px digit
+        // prints 203px, where the unrounded conversion gives 204.
+        (((256.0 * width_chars + 1e-9).floor() + (128.0 / digit).floor()) * digit / 256.0).floor()
+    }
+
+    /// Points a column of `px` screen pixels prints at.
+    fn printed_px_pt(&self, px: f64, scale: f64) -> f64 {
+        units_at_scale_pt(
+            round_half_up(px * self.printer_digit_units / self.screen_digit_px),
+            scale,
+        )
+    }
+
+    /// Screen pixels of a column that prints `printed_pt` wide at 100%: the
+    /// inverse of [`Self::column_width_pt`] at a scale of 1.
+    pub(super) fn column_px_of_printed_pt(&self, printed_pt: f64) -> f64 {
+        (printed_pt * DEVICE_UNITS_PER_PT * self.screen_digit_px / self.printer_digit_units).round()
+    }
+
+    /// Points a column stored `width_chars` wide prints at, before the
+    /// sheet's print `scale` (see [`sheet_print_scale`]) shrinks it.
+    pub(super) fn column_width_pt(&self, width_chars: f64, scale: f64) -> f64 {
+        self.printed_px_pt(self.column_px(width_chars), scale)
+    }
+
+    /// Points a column with no `<col>` entry prints at. A declared
+    /// `defaultColWidth` prints like a stored width; otherwise the base
+    /// (`baseColWidth`, else 8, with or without `<sheetFormatPr>`) gets the
+    /// padding and is rounded up to a multiple of 8 pixels.
+    pub(super) fn default_column_width_pt(
+        &self,
+        declared_width_chars: Option<f64>,
+        declared_base_chars: Option<u32>,
+        scale: f64,
+    ) -> f64 {
+        if let Some(width_chars) = declared_width_chars {
+            return self.column_width_pt(width_chars, scale);
+        }
+        let digit: f64 = self.screen_digit_px;
+        let base: f64 = f64::from(declared_base_chars.unwrap_or(8));
+        let padded_px: f64 = base * digit + 2.0 * (digit / 4.0).ceil() + 1.0;
+        self.printed_px_pt((padded_px / 8.0).ceil() * 8.0, scale)
+    }
+
+    /// The face's maximum digit width on screen, in pixels (`S`).
+    pub(super) fn screen_digit_px(&self) -> f64 {
+        self.screen_digit_px
+    }
+
+    /// The face's default row on screen, in points.
+    pub(super) fn screen_row_pt(&self) -> f64 {
+        self.screen_row_px * 0.75
+    }
+
+    /// Points a row of worksheet height `height_pt` prints at under this
+    /// Normal font, before the sheet's print `scale` shrinks it.
+    pub(super) fn printed_row_pt(&self, height_pt: f64, scale: f64) -> f64 {
+        let units: f64 = (height_pt * self.printer_row_units / self.screen_row_pt() + 0.1).floor();
+        units_at_scale_pt(units.max(1.0), scale)
+    }
+
+    /// Points a row Excel sizes itself prints at under this Normal font when
+    /// nothing in it is taller than the Normal font.
+    pub(super) fn printed_auto_row_pt(&self, scale: f64) -> f64 {
+        // Whole units: only the chartsheet print grid's are not already.
+        units_at_scale_pt(round_half_up(self.printer_row_units), scale)
+    }
+}
+
+/// Points, at 100%, Excel on Windows advances each line of a cell set in
+/// `family` at `size_pt`: one automatic row of that face and size on the
+/// printer (`R`). Measured on wrapped cells of four lines each: Calibri 11
+/// lines advance 121 device units (14.52pt), Arial 10 103, Arial 11 114,
+/// Calibri 16 171 and Times New Roman 12 126, whatever the Normal font, as
+/// in [`MEASURED`] (issue #2669).
+pub(crate) fn windows_sheet_line_track_pt(family: &str, size_pt: f64) -> f64 {
+    font_metrics(family, size_pt).printer_row_units / DEVICE_UNITS_PER_PT
+}
+
+/// The printed height of `row_idx` under Windows metrics, before any
+/// row-boundary border points: a custom height scaled to the printer, else
+/// the row Excel sizes from the tallest font its cells hold, the Normal font
+/// at least. A sheet whose default height is custom keeps that height for
+/// rows that declare none.
+pub(super) fn printed_row_height_pt(
+    sheet: &umya_spreadsheet::Worksheet,
+    row_idx: u32,
+    normal_font: &NormalFont,
+    has_sheet_format_properties: bool,
+) -> f64 {
+    row_height_pt(
+        sheet,
+        row_idx,
+        normal_font,
+        has_sheet_format_properties,
+        true,
+    )
+}
+
+/// [`printed_row_height_pt`] as if the row held only Normal-font cells: the
+/// one-line track a wrapped Normal-font cell stacks its lines on, whatever
+/// taller font another cell of the row uses.
+pub(super) fn printed_normal_row_height_pt(
+    sheet: &umya_spreadsheet::Worksheet,
+    row_idx: u32,
+    normal_font: &NormalFont,
+    has_sheet_format_properties: bool,
+) -> f64 {
+    row_height_pt(
+        sheet,
+        row_idx,
+        normal_font,
+        has_sheet_format_properties,
+        false,
+    )
+}
+
+/// The printed height of the `ht` a row stores, whether or not it is
+/// `customHeight`; `None` for a row that stores none.
+pub(super) fn printed_stored_row_height_pt(
+    sheet: &umya_spreadsheet::Worksheet,
+    row_idx: u32,
+    normal_font: &NormalFont,
+) -> Option<f64> {
+    let stored_pt: f64 = *sheet.get_row_dimension(&row_idx)?.get_height();
+    (stored_pt > 0.0).then(|| {
+        normal_font_metrics(Some(normal_font)).printed_row_pt(stored_pt, sheet_print_scale(sheet))
+    })
+}
+
+/// The printed height of Excel's tallest row (409.5 worksheet points), which
+/// no autofit grows a row past.
+pub(super) fn printed_max_row_height_pt(
+    sheet: &umya_spreadsheet::Worksheet,
+    normal_font: &NormalFont,
+) -> f64 {
+    normal_font_metrics(Some(normal_font))
+        .printed_row_pt(MAX_ROW_HEIGHT_PT, sheet_print_scale(sheet))
+}
+
+fn row_height_pt(
+    sheet: &umya_spreadsheet::Worksheet,
+    row_idx: u32,
+    normal_font: &NormalFont,
+    has_sheet_format_properties: bool,
+    sized_by_cell_fonts: bool,
+) -> f64 {
+    let metrics: WindowsFontMetrics = normal_font_metrics(Some(normal_font));
+    let scale: f64 = sheet_print_scale(sheet);
+    let dimension: Option<&umya_spreadsheet::structs::Row> = sheet.get_row_dimension(&row_idx);
+    if let Some(row) = dimension
+        && *row.get_custom_height()
+        && *row.get_height() > 0.0
+    {
+        return metrics.printed_row_pt(*row.get_height(), scale);
+    }
+    // A row the sheet does not write at all, on a sheet with no
+    // `<sheetFormatPr>`, prints at the 15pt the element would default to,
+    // scaled like any height; with the element, it is sized like a written
+    // row (`<row>` with no cells included). Measured on Arial 10 and Calibri
+    // 14 sheets: 121 and 120 units against their 103 and 150-unit rows.
+    if dimension.is_none() && !has_sheet_format_properties {
+        return metrics.printed_row_pt(MISSING_FORMAT_ROW_HEIGHT_PT, scale);
+    }
+    let format = sheet.get_sheet_format_properties();
+    if *format.get_custom_height() && *format.get_default_row_height() > 0.0 {
+        return metrics.printed_row_pt(*format.get_default_row_height(), scale);
+    }
+    if !sized_by_cell_fonts {
+        return metrics.printed_auto_row_pt(scale);
+    }
+    let tallest_cell_row_pt: Option<f64> = sheet
+        .get_collection_by_row(&row_idx)
+        .into_iter()
+        .flat_map(|cell| cell_screen_rows_pt(cell, normal_font))
+        .max_by(f64::total_cmp);
+    match tallest_cell_row_pt {
+        Some(row_pt) if row_pt > metrics.screen_row_pt() => metrics.printed_row_pt(row_pt, scale),
+        _ => metrics.printed_auto_row_pt(scale),
+    }
+}
+
+/// The screen rows, in points, the fonts of `cell` ask of its row: its own
+/// font's, and each superscript or subscript run's of a rich-text value.
+fn cell_screen_rows_pt(cell: &umya_spreadsheet::Cell, normal_font: &NormalFont) -> Vec<f64> {
+    let mut rows_pt: Vec<f64> = cell
+        .get_style()
+        .get_font()
+        .and_then(|cell_font| cell_font_screen_row_pt(cell_font, Some(normal_font)))
+        .into_iter()
+        .collect();
+    if let Some(rich_text) = cell.get_cell_value().get_raw_value().get_rich_text() {
+        rows_pt.extend(
+            rich_text
+                .get_rich_text_elements()
+                .iter()
+                .filter_map(|element| element.get_run_properties())
+                .filter(|run_font| {
+                    *run_font.get_vertical_text_alignment().get_val()
+                        != umya_spreadsheet::VerticalAlignmentRunValues::Baseline
+                })
+                .filter_map(|run_font| cell_font_screen_row_pt(run_font, Some(normal_font))),
+        );
+    }
+    rows_pt
+}
+
+/// The screen pixels Windows Excel adds to a row for a superscript and a
+/// subscript in `family`, at any size: Calibri 11 and 16 rows of 20 and 28
+/// pixels take 23 and 31 with a superscript and 24 and 32 with a subscript,
+/// Arial 10's 17 take 19 and 21, and Times New Roman 12's 21 take 25 either
+/// way, in a cell font or a rich-text run alike (issue #2679). Other faces
+/// take Calibri's.
+fn script_extra_screen_px(family: &str) -> (f64, f64) {
+    if family.eq_ignore_ascii_case("Arial") {
+        (2.0, 4.0)
+    } else if family.eq_ignore_ascii_case("Times New Roman") {
+        (4.0, 4.0)
+    } else {
+        (3.0, 4.0)
+    }
+}
+
+/// The default screen row of the face a cell font resolves to, at its size:
+/// a scheme font through the Normal font's theme faces, a font naming no
+/// family through the Normal font's face. A superscript or subscript font
+/// takes the pixels Excel adds for it ([`script_extra_screen_px`]).
+fn cell_font_screen_row_pt(
+    cell_font: &umya_spreadsheet::structs::Font,
+    normal_font: Option<&NormalFont>,
+) -> Option<f64> {
+    let size_pt: f64 = *cell_font.get_size();
+    if size_pt <= 0.0 {
+        return None;
+    }
+    let theme_face: Option<&str> = normal_font.and_then(|font| {
+        super::xlsx_cells::ThemeFontSlot::parse(cell_font.get_scheme())
+            .and_then(|slot| font.theme_ui_script_faces.face(slot))
+    });
+    let family: &str = match theme_face {
+        Some(face) => face,
+        None if cell_font.get_name().is_empty() => normal_font
+            .map(NormalFont::resolved_family)
+            .unwrap_or(DEFAULT_FAMILY),
+        None => cell_font.get_name(),
+    };
+    let (superscript_px, subscript_px) = script_extra_screen_px(family);
+    let script_px: f64 = match cell_font.get_vertical_text_alignment().get_val() {
+        umya_spreadsheet::VerticalAlignmentRunValues::Superscript => superscript_px,
+        umya_spreadsheet::VerticalAlignmentRunValues::Subscript => subscript_px,
+        umya_spreadsheet::VerticalAlignmentRunValues::Baseline => 0.0,
+    };
+    Some(font_metrics(family, size_pt).screen_row_pt() + script_px / SCREEN_PX_PER_PT)
+}
+
+#[cfg(test)]
+#[path = "xlsx_windows_metrics_tests.rs"]
+mod tests;
+
+/// Device units Excel on Windows advances `text` by in the cell font
+/// (`family`, `size_pt`, `bold`): each glyph's advance at the printer's
+/// integer ppem, rounded to a whole unit (issue #2517). Measured on Windows
+/// exports of numbers and dates in columns one screen pixel apart: Calibri 11
+/// prints its digits 47, its slash 36 and its comma 23 units wide, and those
+/// sums decide every fit the probes show.
+fn printed_text_units(family: &str, size_pt: f64, bold: bool, text: &str) -> f64 {
+    let printer_ppem: f64 = ppem(size_pt, DEVICE_UNITS_PER_PT);
+    match crate::render::pdf::glyph_advances_em(family, bold, text) {
+        Some(advances) => advances
+            .into_iter()
+            .map(|advance| round_half_up(advance * printer_ppem))
+            .sum(),
+        None => {
+            super::xlsx_cells::estimate_line_width_pt(text, Some(family), size_pt)
+                * DEVICE_UNITS_PER_PT
+        }
+    }
+}
+
+/// What Excel on Windows prints for a number whose formatted text may not fit
+/// its cell (issue #2517).
+///
+/// Excel decides in printer device units, against the column's printed
+/// width less both cell insets plus one unit: a Calibri 11 column of 40
+/// screen pixels (269 units) holds five digits (235 units, insets 31) and
+/// one of 39 pixels (262 units) does not. General prices every character
+/// but the sign at the cell font's digit width, as on the Mac, shortening the
+/// number until it fits; only when no shortened form fits that way does the
+/// shortest one get its own glyph widths (`1E+05` fits 232 units of Calibri
+/// 11, five digits do not). A number that cannot fit prints as many whole
+/// hashes as the same room holds. Measured on Calibri 10 and 11, Arial 10
+/// and 12 and Aptos 11 Normal fonts, cell fonts of 9 and 14pt included, in
+/// 81 columns 20-100 pixels wide: 7290 cells, all reproduced but a bold
+/// Aptos date (its bold digits are narrower in Excel than Aptos Bold's).
+///
+/// A sheet printed below 100% decides at the scaled size: Excel realises the
+/// font at the printer's ppem for that size (an A4 sheet mapped onto Letter
+/// at 92% prints Calibri 11 at 84 units, 10.08pt), so a date hashed at 100%
+/// can fit the shrunk column.
+pub(super) struct WindowsNumericFit<'a> {
+    pub(super) family: &'a str,
+    pub(super) size_pt: f64,
+    pub(super) bold: bool,
+    /// The cell's width at 100%, in points.
+    pub(super) cell_width_pt: f64,
+    /// The cell's indent at 100%, in points.
+    pub(super) indent_pt: f64,
+    /// The scale the sheet prints at (see [`sheet_text_scale`]).
+    pub(super) scale: f64,
+}
+
+impl WindowsNumericFit<'_> {
+    fn scaled_size_pt(&self) -> f64 {
+        self.size_pt * self.scale
+    }
+
+    fn digit_units(&self) -> f64 {
+        font_metrics(self.family, self.scaled_size_pt()).printer_digit_units
+    }
+
+    pub(super) fn room_units(&self) -> f64 {
+        let column: f64 = round_half_up(self.cell_width_pt * DEVICE_UNITS_PER_PT * self.scale);
+        let insets: f64 = 2.0 * ((self.digit_units() / 4.0).ceil() + 3.5);
+        let indent: f64 = (self.indent_pt * DEVICE_UNITS_PER_PT * self.scale).round();
+        column - insets - indent + 1.0
+    }
+
+    pub(super) fn units(&self, text: &str) -> f64 {
+        printed_text_units(self.family, self.scaled_size_pt(), self.bold, text)
+    }
+
+    /// Whether `text`, glyph by glyph, fits the room.
+    pub(super) fn fits(&self, text: &str) -> bool {
+        self.units(text) <= self.room_units()
+    }
+
+    /// Whether a General string fits with every character but a leading
+    /// minus priced as a digit.
+    fn fits_general(&self, text: &str) -> bool {
+        let (sign, body) = match text.strip_prefix('-') {
+            Some(body) => (self.units("-"), body),
+            None => (0.0, text),
+        };
+        sign + body.chars().count() as f64 * self.digit_units() <= self.room_units()
+    }
+
+    /// The hashes Excel fills the cell with: as many whole `#` advances as
+    /// the room holds, one at least.
+    pub(super) fn hash_fill(&self) -> String {
+        let hash: f64 = self.units("#").max(1.0);
+        let count: usize = (self.room_units() / hash).floor().max(1.0) as usize;
+        "#".repeat(count)
+    }
+
+    /// The General form of `value` Excel prints in place of `formatted`, or
+    /// `None` when `formatted` fits.
+    pub(super) fn general(&self, formatted: &str, value: f64) -> Option<String> {
+        if self.fits_general(formatted) {
+            return None;
+        }
+        let shorter: Vec<String> = (1..formatted.chars().count())
+            .rev()
+            .filter_map(|chars| {
+                umya_spreadsheet::helper::number_format::format_general(value, chars)
+            })
+            .collect();
+        if let Some(text) = shorter.iter().find(|text| self.fits_general(text)) {
+            return Some(text.clone());
+        }
+        let shortest = shorter.last().filter(|text| self.fits(text));
+        Some(shortest.cloned().unwrap_or_else(|| self.hash_fill()))
+    }
+}
+
+/// The scale Excel on Windows realises a sheet's cell fonts at when it
+/// prints: the declared print scale (see [`sheet_print_scale`]) times the
+/// A4-to-Letter mapping's, where one applies. A sheet fitted to pages keeps
+/// its declared scale here, as its fitted one is worked out later.
+pub(super) fn sheet_text_scale(
+    sheet: &umya_spreadsheet::Worksheet,
+    paper_map: Option<&crate::ir::PaperMap>,
+) -> f64 {
+    sheet_print_scale(sheet) * paper_map.map_or(1.0, |map| map.scale)
+}

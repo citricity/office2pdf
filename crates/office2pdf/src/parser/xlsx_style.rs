@@ -21,10 +21,58 @@ pub(crate) fn resolve_style_color(
     color: &umya_spreadsheet::Color,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
 ) -> Option<Color> {
+    if let Some(color) = workbook_palette_color(color) {
+        return Some(color);
+    }
     match theme {
         Some(theme) => parse_argb_color(&color.get_argb_with_theme(theme)),
         None => parse_argb_color(color.get_argb()),
     }
+}
+
+thread_local! {
+    /// The `<colors><indexedColors>` table of the workbook being parsed.
+    static WORKBOOK_PALETTE: std::cell::RefCell<Option<Vec<Option<Color>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Installs a workbook's own indexed palette for [`resolve_style_color`]
+/// while it lives, and restores the previous one when dropped.
+///
+/// umya resolves `indexed="N"` through the default palette only, so a
+/// workbook that redefines its palette had its fills, fonts and borders
+/// painted in the default colours: a light grey fill came out dark magenta
+/// (issue #2603).
+pub(crate) struct WorkbookPaletteGuard(Option<Vec<Option<Color>>>);
+
+impl WorkbookPaletteGuard {
+    pub(crate) fn install(palette: Option<Vec<Option<Color>>>) -> Self {
+        Self(WORKBOOK_PALETTE.with(|slot| slot.replace(palette)))
+    }
+}
+
+impl Drop for WorkbookPaletteGuard {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        WORKBOOK_PALETTE.with(|slot| *slot.borrow_mut() = previous);
+    }
+}
+
+/// `color`'s entry in the installed workbook palette, if it names one.
+///
+/// umya reports an unset index as 0, so index 0 (black in every palette Excel
+/// writes) is left to umya; an index past the table (64 and 65 are the system
+/// foreground and background) is too.
+fn workbook_palette_color(color: &umya_spreadsheet::Color) -> Option<Color> {
+    let index = *color.get_indexed() as usize;
+    if index == 0 {
+        return None;
+    }
+    WORKBOOK_PALETTE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .and_then(|palette| palette.get(index).copied().flatten())
+    })
 }
 
 /// Map an Excel border style name to its printed band width in points.
@@ -359,6 +407,41 @@ pub(super) fn extract_cell_borders(
         left,
         right,
     })
+}
+
+/// Points wide Windows Excel prints a `hair` rule. Its PDF export strokes
+/// each `hair` side as a solid 0.14pt line (a 0.12pt fill under it), where
+/// Excel for Mac paints the dot-textured 1pt band of issue #619 and a
+/// `dotted` side stays a pattern on both.
+pub(super) const WINDOWS_HAIR_RULE_PT: f64 = 0.14;
+
+/// The cell's borders as the workbook's layout prints them: on Windows
+/// (`windows_layout`), each `hair` side is the solid
+/// [`WINDOWS_HAIR_RULE_PT`] rule Windows Excel draws.
+pub(super) fn extract_printed_cell_borders(
+    cell: &umya_spreadsheet::Cell,
+    theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
+    windows_layout: bool,
+) -> Option<CellBorder> {
+    let mut border: CellBorder = extract_cell_borders(cell, theme)?;
+    if !windows_layout {
+        return Some(border);
+    }
+    let borders = cell.get_style().get_borders()?;
+    for (declared, side) in [
+        (borders.get_top(), &mut border.top),
+        (borders.get_bottom(), &mut border.bottom),
+        (borders.get_left(), &mut border.left),
+        (borders.get_right(), &mut border.right),
+    ] {
+        if declared.get_border_style() == "hair"
+            && let Some(side) = side.as_mut()
+        {
+            side.style = BorderLineStyle::Solid;
+            side.width = WINDOWS_HAIR_RULE_PT;
+        }
+    }
+    Some(border)
 }
 
 /// Extract explicit cell alignment into IR values: (horizontal, vertical).

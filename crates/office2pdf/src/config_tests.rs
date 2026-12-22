@@ -314,6 +314,19 @@ fn test_xlsx_ui_script_parse() {
 }
 
 #[test]
+fn test_layout_parse() {
+    assert_eq!(Layout::parse("mac").unwrap(), Layout::Mac);
+    assert_eq!(Layout::parse("Windows").unwrap(), Layout::Windows);
+    let error: String = Layout::parse("auto").unwrap_err();
+    assert!(error.contains("mac, windows"), "{error}");
+}
+
+#[test]
+fn test_convert_options_layout_defaults_to_mac() {
+    assert_eq!(ConvertOptions::default().layout, Layout::Mac);
+}
+
+#[test]
 fn test_convert_options_xlsx_ui_script_defaults_to_hangul() {
     assert_eq!(
         ConvertOptions::default().xlsx_ui_script,
@@ -384,4 +397,56 @@ fn test_hidden_rows_and_columns_are_left_out_by_default() {
     let options = ConvertOptions::default();
     assert!(!options.include_hidden_rows);
     assert!(!options.include_hidden_columns);
+}
+
+#[test]
+fn test_unwrapped_cell_text_is_cut_as_excel_prints_by_default() {
+    assert!(!ConvertOptions::default().print_full_cell_text);
+}
+
+#[test]
+fn test_date_order_parse_and_short_date_formats() {
+    assert_eq!(DateOrder::parse("dmy").unwrap(), DateOrder::Dmy);
+    assert_eq!(DateOrder::parse("YMD").unwrap(), DateOrder::Ymd);
+    assert_eq!(DateOrder::parse("mdy").unwrap(), DateOrder::Mdy);
+    let error: String = DateOrder::parse("dym").unwrap_err();
+    assert!(error.contains("mdy, dmy, ymd"), "{error}");
+    assert_eq!(ConvertOptions::default().date_order, DateOrder::Mdy);
+    assert_eq!(DateOrder::Dmy.short_date_format(14), Some("dd/mm/yyyy"));
+    assert_eq!(
+        DateOrder::Ymd.short_date_format(22),
+        Some("yyyy-mm-dd hh:mm")
+    );
+    assert_eq!(DateOrder::Dmy.short_date_format(17), None);
+    assert_eq!(DateOrder::Mdy.short_date_format(14), None);
+}
+
+#[test]
+fn test_dmy_order_prints_the_uk_forms_of_built_ins_15_16_20_and_21() {
+    // UK English Excel for Windows pads the day and the hour of these four.
+    assert_eq!(DateOrder::Dmy.short_date_format(15), Some("dd-mmm-yy"));
+    assert_eq!(DateOrder::Dmy.short_date_format(16), Some("dd-mmm"));
+    assert_eq!(DateOrder::Dmy.short_date_format(20), Some("hh:mm"));
+    assert_eq!(DateOrder::Dmy.short_date_format(21), Some("hh:mm:ss"));
+    assert_eq!(DateOrder::Mdy.short_date_format(15), None);
+    assert_eq!(DateOrder::Ymd.short_date_format(15), None);
+}
+
+#[test]
+fn test_system_long_date_and_time_follow_the_regional_order() {
+    assert_eq!(
+        DateOrder::Dmy.system_format("[$-F800]dddd, mmmm dd, yyyy"),
+        Some("dd mmmm yyyy")
+    );
+    assert_eq!(
+        DateOrder::Mdy.system_format("[$-f800]dd mmmm yyyy"),
+        Some("dddd, mmmm d, yyyy")
+    );
+    assert_eq!(
+        DateOrder::Dmy.system_format("[$-F400]h:mm"),
+        Some("hh:mm:ss")
+    );
+    assert_eq!(DateOrder::Ymd.system_format("[$-F800]dd mmmm yyyy"), None);
+    assert_eq!(DateOrder::Dmy.system_format("[$-809]dd mmmm yyyy"), None);
+    assert_eq!(DateOrder::Dmy.system_format("dd"), None);
 }

@@ -29,12 +29,15 @@ fn cell(text: &str) -> TableCell {
         icon_color: None,
         icon_shading: None,
         spill_width: None,
+        spill_reach_left_pt: None,
         spill_continuation_offset_pt: None,
+        merge_window: None,
         spill_line_extent: None,
         vertical_align: None,
         padding: None,
         row_has_thick_bottom: false,
         wraps_text: false,
+        text_rotation_deg: None,
     }
 }
 
@@ -88,14 +91,17 @@ fn make_page(column_widths: Vec<f64>, rows: Vec<TableRow>) -> SheetPage {
             default_vertical_align: None,
             seats_bottom_aligned_text_on_descender: false,
             bottom_aligned_descent_floor_pt: 0.0,
+            seats_on_windows_descent: false,
             border_paint_model: TableBorderPaintModel::CenteredStroke,
             prints_gridlines: false,
             prints_headings: false,
             centers_between_print_margins: false,
+            centers_vertically_between_print_margins: false,
             print_scale: None,
         },
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -141,13 +147,22 @@ fn bar_chart() -> crate::ir::Chart {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -201,6 +216,43 @@ fn test_wide_sheet_splits_into_column_groups() {
     assert_eq!(cell_text(&pages[0].table.rows[0].cells[0]), "A");
     assert_eq!(cell_text(&pages[1].table.rows[0].cells[0]), "C");
     assert_eq!(cell_text(&pages[2].table.rows[0].cells[0]), "E");
+}
+
+/// One column wider than the page prints alone on its page-column, clipped
+/// at the page edge; it does not widen every other page-column to its own
+/// width. Packing every group against the widest column crammed columns
+/// past the paper's edge, where they were never printed.
+#[test]
+fn test_a_column_wider_than_the_page_does_not_widen_the_other_page_columns() {
+    // Printable width 400pt: 150 + 150 fit, the 900pt column prints alone,
+    // then 150 + 150 again.
+    let page = make_page(
+        vec![150.0, 150.0, 150.0, 900.0, 150.0, 150.0],
+        vec![TableRow {
+            cant_split: false,
+            minimum_height: None,
+            cells: vec![
+                cell("A"),
+                cell("B"),
+                cell("C"),
+                cell("D"),
+                cell("E"),
+                cell("F"),
+            ],
+            height: None,
+        }],
+    );
+    let pages = split_sheet_page_by_width(page, None, SheetFit::default(), true, None).pages;
+    let firsts: Vec<String> = pages
+        .iter()
+        .map(|page| cell_text(&page.table.rows[0].cells[0]))
+        .collect();
+    assert_eq!(firsts, ["A", "C", "D", "E"]);
+    let widths: Vec<usize> = pages
+        .iter()
+        .map(|page| page.table.column_widths.len())
+        .collect();
+    assert_eq!(widths, [2, 1, 1, 2]);
 }
 
 #[test]
@@ -275,8 +327,91 @@ fn test_merge_spill_width_is_clamped_to_the_column_group() {
 
     // Page 1 keeps two of the four merged columns, so the line may run 300pt.
     assert_eq!(pages[0].table.rows[0].cells[0].spill_width, Some(300.0));
-    // The continuation carries no content, so it claims no spill either.
-    assert_eq!(pages[1].table.rows[0].cells[0].spill_width, None);
+    // The continuation prints the rest of the line within its own 300pt.
+    assert_eq!(pages[1].table.rows[0].cells[0].spill_width, Some(300.0));
+}
+
+#[test]
+fn test_merge_line_crossing_the_boundary_prints_on_every_part() {
+    // Columns 0-1 on page 1, columns 2-3 on page 2; the merge spans columns
+    // 1-3 and its unwrapped line spills across all 450pt of it. Excel lays
+    // the line out across the whole merge and prints each page-column's part
+    // of it; the continuation used to be blanked, losing the tail (#631).
+    let merged = TableCell {
+        col_span: 3,
+        spill_width: Some(450.0),
+        ..cell("MERGED")
+    };
+    let page = make_page(
+        vec![150.0, 150.0, 150.0, 150.0],
+        vec![TableRow {
+            cant_split: false,
+            minimum_height: None,
+            cells: vec![cell("A"), merged],
+            height: None,
+        }],
+    );
+    let pages = split_sheet_page_by_width(
+        page,
+        None,
+        SheetFit::default(),
+        true,
+        Some(crate::config::DEFAULT_MAX_PAGE_COLUMNS),
+    )
+    .pages;
+    assert_eq!(pages.len(), 2);
+
+    let first_part = &pages[0].table.rows[0].cells[1];
+    assert_eq!(cell_text(first_part), "MERGED");
+    assert_eq!(first_part.spill_width, Some(150.0));
+    assert_eq!(
+        first_part.merge_window,
+        Some(SheetMergeWindow {
+            offset_pt: 0.0,
+            width_pt: 450.0,
+        })
+    );
+
+    let second_part = &pages[1].table.rows[0].cells[0];
+    assert_eq!(cell_text(second_part), "MERGED");
+    assert_eq!(second_part.col_span, 2);
+    assert_eq!(second_part.spill_width, Some(300.0));
+    assert_eq!(
+        second_part.merge_window,
+        Some(SheetMergeWindow {
+            offset_pt: 150.0,
+            width_pt: 450.0,
+        })
+    );
+    assert_eq!(second_part.spill_continuation_offset_pt, None);
+}
+
+#[test]
+fn test_merge_inside_one_page_column_takes_no_window() {
+    let merged = TableCell {
+        col_span: 2,
+        spill_width: Some(300.0),
+        ..cell("MERGED")
+    };
+    let page = make_page(
+        vec![150.0, 150.0, 150.0, 150.0],
+        vec![TableRow {
+            cant_split: false,
+            minimum_height: None,
+            cells: vec![merged, cell("C"), cell("D")],
+            height: None,
+        }],
+    );
+    let pages = split_sheet_page_by_width(
+        page,
+        None,
+        SheetFit::default(),
+        true,
+        Some(crate::config::DEFAULT_MAX_PAGE_COLUMNS),
+    )
+    .pages;
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[0].table.rows[0].cells[0].merge_window, None);
 }
 
 #[test]
@@ -933,6 +1068,7 @@ fn test_fit_to_width_scales_an_anchored_line_shape_with_the_grid() {
             shadow: None,
             top_bevel: None,
         },
+        clip_window: None,
     }];
 
     let pages = split_sheet_page_by_width(
@@ -1573,7 +1709,7 @@ fn sheet_image(x: f64, width: f64) -> crate::ir::SheetImage {
             flip_h: false,
             flip_v: false,
         },
-        clip_width_pt: None,
+        clip_window: None,
     }
 }
 
@@ -1593,13 +1729,25 @@ fn a_drawing_past_the_printable_edge_adds_a_page_column() {
     assert_eq!(pages[0].images.len(), 2);
     assert_eq!(pages[0].images[0].x_offset_pt, 10.0);
     assert_eq!(pages[0].images[1].x_offset_pt, 350.0);
-    assert_eq!(pages[0].images[1].clip_width_pt, Some(400.0));
+    assert_eq!(
+        pages[0].images[1].clip_window,
+        Some(crate::ir::SheetClipWindow {
+            left_pt: 0.0,
+            width_pt: 400.0
+        })
+    );
 
     // The crossing image continues on the second page-column, shifted left
     // by one printable width and clipped to the same window.
     assert_eq!(pages[1].images.len(), 1);
     assert_eq!(pages[1].images[0].x_offset_pt, -50.0);
-    assert_eq!(pages[1].images[0].clip_width_pt, Some(400.0));
+    assert_eq!(
+        pages[1].images[0].clip_window,
+        Some(crate::ir::SheetClipWindow {
+            left_pt: 0.0,
+            width_pt: 400.0
+        })
+    );
 }
 
 #[test]
@@ -1639,7 +1787,7 @@ fn drawings_inside_the_printable_width_keep_one_page() {
     let pages = split_drawing_only_page(page, Some(crate::config::DEFAULT_MAX_PAGE_COLUMNS)).pages;
     assert_eq!(pages.len(), 1);
     assert_eq!(
-        pages[0].images[0].clip_width_pt, None,
+        pages[0].images[0].clip_window, None,
         "an unsplit page draws its images exactly as before"
     );
 }
@@ -1811,11 +1959,80 @@ fn test_a_page_column_before_the_last_keeps_its_trailing_rows() {
     );
 }
 
-/// Printed gridlines and headings paint every row of the range, and no probe
-/// has measured whether Excel still ends the sequence early then; the
-/// page-column keeps its rows.
+/// Repeated print-title rows paint every page of a page-column, so a last
+/// page-column whose only ink is in those rows prints on every page-row, as
+/// Windows Excel prints a sheet whose title rows reach past the first
+/// page-column while its data rows do not. Ending that page-column at the
+/// titles printed it once instead of on every page-row.
 #[test]
-fn test_printed_gridlines_keep_the_trailing_strip_rows() {
+fn test_ink_in_repeated_title_rows_keeps_every_row_of_the_last_page_column() {
+    let mut title = row_with_first_cell("Title", None, 4);
+    title.cells[2] = cell("Heading on the strip");
+    let mut page = make_page(
+        vec![150.0, 150.0, 150.0, 150.0],
+        vec![
+            title,
+            row_with_first_cell("Short", None, 4),
+            row_with_first_cell("Short", None, 4),
+            row_with_first_cell("Short", None, 4),
+        ],
+    );
+    page.table.header_row_count = 1;
+    let pages = split_sheet_page_by_width(
+        page,
+        None,
+        SheetFit::default(),
+        true,
+        Some(crate::config::DEFAULT_MAX_PAGE_COLUMNS),
+    )
+    .pages;
+    assert_eq!(pages.len(), 2);
+    assert_eq!(
+        pages[1].table.rows.len(),
+        4,
+        "the repeated title row paints the strip on every page-row"
+    );
+}
+
+/// Rows above the print titles print once, so ink there alone still ends
+/// the last page-column at its last inked row.
+#[test]
+fn test_ink_in_non_repeating_header_rows_still_ends_the_last_page_column() {
+    let mut once = row_with_first_cell("Printed once", None, 4);
+    once.cells[2] = cell("Heading on the strip");
+    let mut page = make_page(
+        vec![150.0, 150.0, 150.0, 150.0],
+        vec![
+            once,
+            row_with_first_cell("Title", None, 4),
+            row_with_first_cell("Short", None, 4),
+            row_with_first_cell("Short", None, 4),
+        ],
+    );
+    page.table.non_repeating_header_row_count = 1;
+    page.table.header_row_count = 1;
+    let pages = split_sheet_page_by_width(
+        page,
+        None,
+        SheetFit::default(),
+        true,
+        Some(crate::config::DEFAULT_MAX_PAGE_COLUMNS),
+    )
+    .pages;
+    assert_eq!(pages.len(), 2);
+    assert_eq!(
+        pages[1].table.rows.len(),
+        1,
+        "the strip ends at the row printed once"
+    );
+}
+
+/// Printed gridlines and headings paint every row of the range, but Excel
+/// still ends the last page-column at its last inked row: a Windows Excel
+/// export printing both puts a spilled line's third page-column on its first
+/// page-row alone, as it does without them.
+#[test]
+fn test_printed_gridlines_still_end_the_trailing_strip_at_its_last_inked_row() {
     for (label, gridlines, headings) in [("gridlines", true, false), ("headings", false, true)] {
         let mut page = make_page(
             vec![150.0, 150.0, 150.0, 150.0],
@@ -1837,8 +2054,8 @@ fn test_printed_gridlines_keep_the_trailing_strip_rows() {
         assert_eq!(pages.len(), 2);
         assert_eq!(
             pages[1].table.rows.len(),
-            2,
-            "printed {label} keep the trailing strip row"
+            1,
+            "printed {label} do not keep the trailing strip's blank row"
         );
     }
 }
@@ -2651,4 +2868,220 @@ fn a_sheet_that_fits_the_cap_does_not_warn() {
         split_sheet_page_by_width(twenty_column_page(), None, SheetFit::default(), true, None);
     split.into_pages(&mut warnings);
     assert!(warnings.is_empty());
+}
+
+/// A cell set in a face whose metrics resolve, so auto row heights can be
+/// estimated.
+fn calibri_cell(text: &str) -> TableCell {
+    let mut cell = cell(text);
+    if let Some(Block::Paragraph(paragraph)) = cell.content.first_mut() {
+        for run in &mut paragraph.runs {
+            run.style.font_family = Some("Calibri".to_string());
+            run.style.font_size = Some(11.0);
+        }
+    }
+    cell.wraps_text = true;
+    cell
+}
+
+#[test]
+fn test_auto_row_takes_one_height_on_every_page_column() {
+    // Columns 0-1 print on page 1, columns 2-3 on page 2. The row has no
+    // fixed height and only column 2 holds text that wraps over many lines.
+    // Excel gives the row that height on both page-columns; each
+    // page-column's table used to size the row from its own cells, so page 1
+    // packed it at one line and the rows no longer lined up.
+    let long_text: String = (1..=60).map(|n| format!("word{n} ")).collect();
+    let page = make_page(
+        vec![150.0, 150.0, 150.0, 150.0],
+        vec![
+            TableRow {
+                cant_split: false,
+                minimum_height: None,
+                cells: vec![
+                    calibri_cell("A"),
+                    calibri_cell("B"),
+                    calibri_cell(&long_text),
+                    calibri_cell("D"),
+                ],
+                height: None,
+            },
+            TableRow {
+                cant_split: false,
+                minimum_height: None,
+                cells: vec![
+                    calibri_cell("A2"),
+                    calibri_cell("B2"),
+                    calibri_cell("C2"),
+                    calibri_cell("D2"),
+                ],
+                height: Some(15.0),
+            },
+        ],
+    );
+    let pages = split_sheet_page_by_width(
+        page,
+        None,
+        SheetFit::default(),
+        true,
+        Some(crate::config::DEFAULT_MAX_PAGE_COLUMNS),
+    )
+    .pages;
+    assert_eq!(pages.len(), 2);
+    let first = pages[0].table.rows[0].minimum_height.expect("page 1 floor");
+    let second = pages[1].table.rows[0].minimum_height.expect("page 2 floor");
+    assert_eq!(first, second, "one height on both page-columns");
+    assert!(
+        first > 5.0 * 11.0,
+        "the floor carries the wrapped cell's lines, got {first}pt"
+    );
+    // A fixed row keeps its height and takes no floor.
+    assert_eq!(pages[0].table.rows[1].minimum_height, None);
+    assert_eq!(pages[1].table.rows[1].height, Some(15.0));
+}
+
+/// A row's own floor, Windows Excel's autofit of its wrapped lines, holds on
+/// every page-column. Slicing the sheet dropped it and kept only the shared
+/// content estimate, which a merge down rows leaves out: such a header row
+/// printed at one line on the page-columns without its tallest cell.
+#[test]
+fn test_a_rows_own_floor_holds_on_every_page_column() {
+    let merged_down = TableCell {
+        row_span: 2,
+        ..calibri_cell("Merged")
+    };
+    let page = make_page(
+        vec![150.0, 150.0, 150.0, 150.0],
+        vec![
+            TableRow {
+                cant_split: false,
+                minimum_height: Some(300.0),
+                cells: vec![
+                    calibri_cell("A"),
+                    merged_down,
+                    calibri_cell("C"),
+                    calibri_cell("D"),
+                ],
+                height: None,
+            },
+            TableRow {
+                cant_split: false,
+                minimum_height: None,
+                cells: vec![calibri_cell("A2"), calibri_cell("C2"), calibri_cell("D2")],
+                height: Some(15.0),
+            },
+        ],
+    );
+    let pages = split_sheet_page_by_width(
+        page,
+        None,
+        SheetFit::default(),
+        true,
+        Some(crate::config::DEFAULT_MAX_PAGE_COLUMNS),
+    )
+    .pages;
+    assert_eq!(pages.len(), 2);
+    for page in &pages {
+        assert_eq!(page.table.rows[0].minimum_height, Some(300.0));
+    }
+}
+
+#[test]
+fn test_auto_row_floor_counts_a_crlf_line_break_once() {
+    // A cell typed on Windows stores its line breaks as CR LF. Excel draws
+    // each pair as one break, so four short lines make a four-line row; the
+    // shared row floor counted the CR and the LF as a break each, sized the
+    // row at seven lines and pushed rows onto extra pages.
+    let crlf_page = |text: &str| {
+        make_page(
+            vec![300.0, 300.0],
+            vec![TableRow {
+                cant_split: false,
+                minimum_height: None,
+                cells: vec![calibri_cell(text), calibri_cell("B")],
+                height: None,
+            }],
+        )
+    };
+    let floor = |text: &str| {
+        split_sheet_page_by_width(
+            crlf_page(text),
+            None,
+            SheetFit::default(),
+            true,
+            Some(crate::config::DEFAULT_MAX_PAGE_COLUMNS),
+        )
+        .pages[0]
+            .table
+            .rows[0]
+            .minimum_height
+            .expect("floor")
+    };
+    assert_eq!(
+        floor("one\r\ntwo\r\nthree\r\nfour"),
+        floor("one\ntwo\nthree\nfour"),
+        "a CR LF pair breaks one line"
+    );
+}
+
+#[test]
+fn a_drawing_only_sheet_breaks_its_page_columns_at_column_edges() {
+    // Printable width 400pt over 90pt columns: four columns (360pt) fit, so
+    // Excel ends the first page-column at the fifth column's left edge, as
+    // on a sheet of cells, not 400pt in. A chart from 380pt to 760pt then
+    // starts 20pt into the second page-column and runs onto a third, which
+    // starts at 720pt where the 400pt windows would have fitted it on two.
+    let mut page = make_page(Vec::new(), Vec::new());
+    page.charts = vec![placed_chart(380.0, 380.0)];
+    let columns: Vec<f64> = vec![90.0; 9];
+    let pages = split_drawing_only_sheet(
+        page,
+        Some(crate::config::DEFAULT_MAX_PAGE_COLUMNS),
+        &columns,
+        &[],
+        (0.0, 0.0),
+    )
+    .pages;
+    assert_eq!(pages.len(), 3);
+    assert!(chart_placements(&pages[0]).is_empty());
+    let second = chart_placements(&pages[1]);
+    assert_eq!(second[0].x_offset_pt, 20.0);
+    assert_eq!(
+        second[0].clip_window,
+        Some(crate::ir::SheetClipWindow {
+            left_pt: 0.0,
+            width_pt: 360.0,
+        }),
+        "the page-column ends at its last whole column"
+    );
+    assert_eq!(chart_placements(&pages[2])[0].x_offset_pt, -340.0);
+}
+
+#[test]
+fn test_fit_to_two_pages_wide_shrinks_until_the_column_breaks_fit() {
+    // Three 300pt columns on a 400pt printable width: an even split of the
+    // 900pt over two pages is 88%, where each column is 264pt and only one
+    // fits a page, so three page-columns would print. Excel shrinks further,
+    // to the largest percent that breaks the columns onto two pages (66%:
+    // two 198pt columns fill 396pt).
+    let page = make_page(
+        vec![300.0, 300.0, 300.0],
+        vec![TableRow {
+            cant_split: false,
+            minimum_height: None,
+            cells: vec![cell("a"), cell("b"), cell("c")],
+            height: Some(20.0),
+        }],
+    );
+    let pages = split_sheet_page_by_width(
+        page,
+        None,
+        fit_to_width(2),
+        true,
+        Some(crate::config::DEFAULT_MAX_PAGE_COLUMNS),
+    )
+    .pages;
+    assert_eq!(pages.len(), 2);
+    let width: f64 = pages[0].table.column_widths[0];
+    assert!((width - 198.0).abs() < 1e-9, "{width}");
 }

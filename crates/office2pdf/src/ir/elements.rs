@@ -288,6 +288,28 @@ pub enum ChartAreaFill {
     Transparent,
     /// A top-level `<a:solidFill>` with a literal or theme-resolved colour.
     Solid(Color),
+    /// A top-level `<a:gradFill>`, kept as its first and last stops.
+    Gradient(ChartAreaGradient),
+}
+
+/// The ends of a chart area's `<a:gradFill>`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChartAreaGradient {
+    /// The colour at the gradient's start: the left of an unturned linear
+    /// gradient, the centre of a `path` one.
+    pub start: Color,
+    /// The colour at its end.
+    pub end: Color,
+    /// `<a:path>` (`circle`, `rect` or `shape`): the colours run from the
+    /// centre out, rather than along a line.
+    pub radial: bool,
+    /// `<a:lin ang>` in degrees clockwise of left-to-right; 0 when absent.
+    pub angle_deg: f64,
+    /// Where the start and end stops sit along the gradient (`<a:gs pos>`,
+    /// 0 to 1): the colour is flat before the first and after the last.
+    pub stop_positions: (f64, f64),
+    /// Each end stop's opacity, from its colour's `<a:alpha>` (0 to 1).
+    pub stop_opacities: (f64, f64),
 }
 
 /// The Office application and surface a chart came from.
@@ -317,12 +339,40 @@ pub enum ChartHost {
     WordProcessing,
 }
 
+/// A time unit of a date axis, from `<c:baseTimeUnit>` / `<c:majorTimeUnit>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChartTimeUnit {
+    Days,
+    Months,
+    Years,
+}
+
+/// How a `<c:dateAx>` spreads its categories over time.
+///
+/// Excel gives a date axis one slot per base time unit between its first and
+/// last date, whether or not a point falls in it, and labels it every major
+/// unit from the first slot; the series' points sit in the slots of their
+/// dates, and a line runs straight across the slots between them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartDateAxis {
+    /// `<c:baseTimeUnit>`, or the unit Excel picks from the dates.
+    pub base: ChartTimeUnit,
+    /// `<c:majorUnit>` with `<c:majorTimeUnit>` (the base unit when absent).
+    /// `None` leaves the label interval to the automatic choice.
+    pub major: Option<(u32, ChartTimeUnit)>,
+    /// The date serial each category slot stands for, one per category.
+    pub slots: Vec<f64>,
+}
+
 /// The label the parser gives a `<c:radarChart>`.
 ///
 /// The radar family has no `ChartType` variant of its own, so the parser and
 /// the renderer agree through this one string rather than repeating the
 /// literal (issue #679).
 pub const RADAR_CHART_LABEL: &str = "Radar Chart";
+
+/// The label the parser gives a `<c:bubbleChart>`, which the XY plot draws.
+pub const BUBBLE_CHART_LABEL: &str = "Bubble Chart";
 
 /// A chart extracted from an embedded chart object.
 #[derive(Debug, Clone)]
@@ -457,6 +507,11 @@ pub struct Chart {
     /// `<c:catAx><c:numFmt formatCode>` formats numeric category labels.
     /// Empty formatted labels retain their category slot and axis band.
     pub category_axis_number_format: Option<String>,
+    /// A `<c:dateAx>` category axis laid out on its time scale: `categories`
+    /// are then one slot per base time unit from the axis' first date to its
+    /// last, and the series values sit in their dates' slots. `None` for every
+    /// other category axis.
+    pub date_axis: Option<ChartDateAxis>,
     /// `<c:valAx><c:numFmt formatCode>` — how the value axis prints its tick
     /// labels. Outranks a series' cache format for the axis (issue #865).
     pub value_axis_number_format: Option<String>,
@@ -467,6 +522,9 @@ pub struct Chart {
     /// `<c:valAx>` no family references: an axis nothing is read against is
     /// not drawn.
     pub secondary_value_axis: Option<ChartSecondaryValueAxis>,
+    /// How the axis titles are set, and the axes beyond the category and
+    /// value pair. See [`ChartAxisDetails`].
+    pub axis_details: ChartAxisDetails,
     /// `<c:autoTitleDeleted val="1"/>` — the chart declines the automatic
     /// title Office would otherwise supply: its single series' name, or the
     /// placeholder printed when nothing names one (issues #883 and #1146).
@@ -497,6 +555,342 @@ pub struct Chart {
     /// cannot settle, since the relationship it names is resolved by whichever
     /// package holds it, exactly as [`Chart::theme_accent_colors`] is.
     pub user_shapes: Vec<ChartUserShape>,
+    /// What an Office 2016 chartEx layout draws that no classic family can:
+    /// a box-and-whisker plot's boxes, a treemap, a sunburst or a region map.
+    /// `None` for every classic chart.
+    pub ex_plot: Option<ChartExPlot>,
+    /// `<c:plotArea><c:dTable>`: the grid of values Excel prints under the
+    /// plot in place of the category labels. `None` when the chart has none.
+    pub data_table: Option<ChartDataTable>,
+    /// The run properties of the category and value axis titles: their
+    /// `c:tx/c:rich` over their `c:txPr`.
+    pub axis_title_styles: ChartAxisTitleStyles,
+    /// `c:catAx/c:txPr/a:bodyPr@rot` (or `c:dateAx`'s), in degrees, when it
+    /// states a turn Excel draws: `-90` reads the labels bottom to top.
+    /// `None` for the automatic placement, which is also what Office's
+    /// `-60000000` sentinel asks for.
+    pub category_axis_label_rotation_deg: Option<f64>,
+    /// `<c:varyColors val="1"/>` on the classic bar or column family of a
+    /// chart plotting one series: Excel colours each point with the next
+    /// accent and lists the categories, not the series, in the legend.
+    pub vary_colors: bool,
+    /// For a PivotChart (`<c:pivotSource>`) plotting no series, the title
+    /// Excel prints over its placeholder: the chart frame's name, which only
+    /// the loader of the drawing knows (empty until it fills it in). `None`
+    /// for every other chart.
+    pub pivot_placeholder_title: Option<String>,
+    /// `<c:ofPieChart>`: a pie whose smaller points are pulled out into a
+    /// second pie or a stacked bar beside it. `None` for every other chart;
+    /// a chart carrying one has [`ChartType::Pie`] as its type.
+    pub of_pie: Option<ChartOfPie>,
+}
+
+/// The second plot of a pie-of-pie or bar-of-pie chart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChartOfPieKind {
+    /// `<c:ofPieType val="pie"/>`, the schema default.
+    Pie,
+    /// `<c:ofPieType val="bar"/>`.
+    Bar,
+}
+
+/// How `<c:splitType>` picks the points that leave the first pie.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChartOfPieSplit {
+    /// `auto`, and a chart stating no split: Excel moves the last third of
+    /// the points, rounded up (4 points move 2, 6 move 2, 9 move 3, 12 move 4
+    /// on Windows Excel exports).
+    Auto,
+    /// `pos`: the last `n` points.
+    Position(usize),
+    /// `val`: every point whose value is below this one.
+    Value(f64),
+    /// `percent`: every point below this share of the total, in percent.
+    Percent(f64),
+    /// `cust`: the points `<c:custSplit>` lists by index.
+    Custom(Vec<usize>),
+}
+
+/// `<c:ofPieChart>`'s own settings (ECMA-376 §21.2.2.126).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartOfPie {
+    pub kind: ChartOfPieKind,
+    pub split: ChartOfPieSplit,
+    /// `<c:gapWidth>`, in percent. Windows Excel spaces the second plot from
+    /// the first by this share of the first pie's radius (half of it for a
+    /// bar), and reads a chart stating none as 100, not the schema's 150.
+    pub gap_width_percent: f64,
+    /// `<c:secondPieSize>`, in percent of the first pie: the second pie's
+    /// diameter, or the bar's height. 75 when absent.
+    pub second_size_percent: f64,
+    /// `<c:serLines>`: the two lines joining the "Other" slice to the second
+    /// plot.
+    pub series_lines: bool,
+}
+
+impl ChartOfPie {
+    /// Which points the second plot draws, one flag per value. A chart whose
+    /// split would leave the first pie with no "Other" share keeps every
+    /// point there.
+    pub fn second_plot_points(&self, values: &[f64]) -> Vec<bool> {
+        let count: usize = values.len();
+        let present = |value: f64| value.is_finite() && value > 0.0;
+        let last = |n: usize| -> Vec<bool> {
+            let n: usize = n.min(count);
+            (0..count).map(|index| index >= count - n).collect()
+        };
+        match &self.split {
+            ChartOfPieSplit::Auto => last(count.div_ceil(3)),
+            ChartOfPieSplit::Position(n) => last(*n),
+            ChartOfPieSplit::Value(limit) => values
+                .iter()
+                .map(|value| present(*value) && *value < *limit)
+                .collect(),
+            ChartOfPieSplit::Percent(limit) => {
+                let total: f64 = values.iter().copied().filter(|value| present(*value)).sum();
+                values
+                    .iter()
+                    .map(|value| present(*value) && total > 0.0 && value / total * 100.0 < *limit)
+                    .collect()
+            }
+            ChartOfPieSplit::Custom(points) => {
+                (0..count).map(|index| points.contains(&index)).collect()
+            }
+        }
+    }
+}
+
+/// How an axis title's text is set, from its `c:tx/c:rich/a:bodyPr`
+/// (`rot` in 60,000ths of a degree, and `vert`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum ChartTitleTurn {
+    /// Nothing stated: a vertical axis' title reads upwards, a horizontal
+    /// one's lies flat.
+    #[default]
+    Automatic,
+    /// `rot="0"`: flat, whichever axis it names.
+    Flat,
+    /// Turned by this many degrees, clockwise (`rot="-5400000"` is -90:
+    /// reading upwards).
+    Turned(f64),
+    /// `vert="wordArtVert"`: upright letters stacked one under another.
+    Stacked,
+}
+
+/// One axis of a [`ChartXyGroup`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChartXyAxis {
+    /// `<c:delete val="1"/>`: the axis draws nothing, but still scales.
+    pub deleted: bool,
+    /// `<c:scaling><c:min>`.
+    pub min: Option<f64>,
+    /// `<c:scaling><c:max>`.
+    pub max: Option<f64>,
+    /// `<c:majorUnit>`.
+    pub major_unit: Option<f64>,
+    /// `<c:numFmt formatCode>`, when it is not `General`.
+    pub number_format: Option<String>,
+    /// The axis title's text, run properties and turn.
+    pub title: Option<String>,
+    pub title_style: ChartTextStyle,
+    /// `<c:tickLblPos val="high"/>`: the labels print at the far end of the
+    /// crossing axis (right of the plot for a vertical axis, above it for a
+    /// horizontal one) rather than beside the axis line.
+    pub labels_high: bool,
+    /// `<c:majorGridlines>`: `None` when absent.
+    pub gridline: Option<ChartLine>,
+    /// The tick labels' run properties.
+    pub text_style: ChartTextStyle,
+}
+
+/// A scatter family plotted against a value-axis pair of its own beside a
+/// category family (an area or line chart over categories, with a scatter
+/// on its own X and Y axes laid over it). Excel draws the scatter's axes,
+/// labels and gridlines, while the category family keeps its own scale.
+#[derive(Debug, Clone, Default)]
+pub struct ChartXyGroup {
+    /// The scatter family's series, each with its own `x_values`.
+    pub series: Vec<ChartSeries>,
+    /// The horizontal (X) value axis.
+    pub x_axis: ChartXyAxis,
+    /// The vertical (Y) value axis.
+    pub y_axis: ChartXyAxis,
+}
+
+/// [`Chart::axis_details`].
+#[derive(Debug, Clone, Default)]
+pub struct ChartAxisDetails {
+    /// How the value axis' title is set.
+    pub value_title_turn: ChartTitleTurn,
+    /// How the category axis' title is set.
+    pub category_title_turn: ChartTitleTurn,
+    /// A 3-D chart's depth axis (`c:serAx`) title, when the axis is drawn.
+    pub series_axis_title: Option<String>,
+    /// That title's run properties.
+    pub series_axis_title_style: ChartTextStyle,
+    /// How that title is set.
+    pub series_axis_title_turn: ChartTitleTurn,
+    /// A scatter family on its own value-axis pair beside the category
+    /// family the chart is drawn as (issue #2680).
+    pub xy_group: Option<ChartXyGroup>,
+    /// `<c:catAx><c:axPos val="t"/>`: the category labels print above the
+    /// plot.
+    pub category_axis_on_top: bool,
+    /// `<c:valAx><c:crossBetween val="midCat"/>`: a line or area plot puts
+    /// its points on the category tick marks, the first and last on the
+    /// plot's edges, rather than in the middle of each category's band.
+    pub category_points_on_ticks: bool,
+    /// `<c:valAx><c:tickLblPos val="none"/>`: the value axis is drawn but
+    /// prints no tick labels.
+    pub value_labels_hidden: bool,
+    /// `<c:catAx><c:tickLblPos val="none"/>`: the category axis is drawn but
+    /// prints no labels.
+    pub category_labels_hidden: bool,
+}
+
+/// [`Chart::axis_title_styles`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ChartAxisTitleStyles {
+    pub category: ChartTextStyle,
+    pub value: ChartTextStyle,
+}
+
+/// What a chart's `<c:dTable>` switches on (ECMA-376 §21.2.2.54).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChartDataTable {
+    /// `<c:showHorzBorder>`: rules between the rows.
+    pub horizontal_borders: bool,
+    /// `<c:showVertBorder>`: rules between the columns.
+    pub vertical_borders: bool,
+    /// `<c:showOutline>`: the table's outer border.
+    pub outline: bool,
+    /// `<c:showKeys>`: each row's legend key before the series name.
+    pub keys: bool,
+}
+
+/// The plot of a chartEx layout the classic families cannot draw.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChartExPlot {
+    /// Marks laid over a column chart's axis plot, in its data coordinates:
+    /// `x` counts category bands from the plot's left edge (band `i` spans
+    /// `i..i+1`), `y` is a value on the value axis. A box-and-whisker chart
+    /// is its boxes, whiskers, means and outliers over an otherwise empty
+    /// column chart that supplies the axes, gridlines and labels. A chartEx
+    /// chart a classic family draws whole (a waterfall, funnel, histogram or
+    /// pareto) has none, but is still laid out as a chartEx.
+    AxisMarks(Vec<ChartMark>),
+    /// Nested rectangles, each a node's share of its parent's.
+    Treemap(Vec<ChartTreeNode>),
+    /// Concentric rings, each a node's share of its parent's sweep.
+    Sunburst(Vec<ChartTreeNode>),
+    /// A filled map: the regions Excel cached with the chart, shaded on a
+    /// colour scale, with that scale as legend and the map credits.
+    RegionMap(ChartRegionMap),
+}
+
+/// One shape of [`ChartExPlot::AxisMarks`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartMark {
+    pub shape: ChartMarkShape,
+    /// The shape's fill; for text, its colour. `None` leaves it unfilled.
+    pub fill: Option<ChartColorRef>,
+    /// The outline (or line) colour; `None` draws none.
+    pub stroke: Option<ChartColorRef>,
+    /// The outline's width in points.
+    pub stroke_width_pt: f64,
+}
+
+/// A colour a chartEx mark names: a theme accent by index (cycled) at a
+/// luminance modulation (`1.0` is the accent itself, `0.75` Excel's darker
+/// outline shade), or a stated colour.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChartColorRef {
+    Accent { index: usize, lum_mod: f64 },
+    Rgb(Color),
+}
+
+/// Geometry of a [`ChartMark`], in the plot's data coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChartMarkShape {
+    Rect {
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+    },
+    Line {
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+    },
+    /// An `x` marker `size_pt` across, centred on the point.
+    Cross {
+        x: f64,
+        y: f64,
+        size_pt: f64,
+    },
+    /// A round marker `size_pt` across, centred on the point.
+    Circle {
+        x: f64,
+        y: f64,
+        size_pt: f64,
+    },
+    /// Text whose left edge is `dx_pt` points right of `x`, vertically
+    /// centred on `y`.
+    Label {
+        x: f64,
+        y: f64,
+        dx_pt: f64,
+        text: String,
+    },
+}
+
+/// One node of a treemap or sunburst: a category at one level.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartTreeNode {
+    /// The category name at this level.
+    pub name: String,
+    /// What the node's data label prints; empty when it prints none.
+    pub label: String,
+    /// The node's size: its own value for a leaf, its children's sum
+    /// otherwise.
+    pub value: f64,
+    /// The accent the node's top-level branch takes.
+    pub color_index: usize,
+    pub children: Vec<ChartTreeNode>,
+}
+
+/// A filled map: the regions Excel cached with the chart, each shaded by its
+/// value on a two-colour scale, with the scale as legend.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ChartRegionMap {
+    pub regions: Vec<ChartMapRegion>,
+    /// The series name, printed above the colour scale.
+    pub series_name: Option<String>,
+    /// The colour scale's ends: the lowest and highest value, and how each
+    /// prints.
+    pub scale_min: Option<(f64, String)>,
+    pub scale_max: Option<(f64, String)>,
+    /// Whether the chart declares a legend (the colour scale).
+    pub has_legend: bool,
+    /// `cx:geography@attribution`, e.g. "Powered by Bing".
+    pub attribution: Option<String>,
+    /// The data providers the cached map data credits, printed after a
+    /// copyright sign.
+    pub copyrights: Vec<String>,
+}
+
+/// One region of a [`ChartRegionMap`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ChartMapRegion {
+    /// The region's outlines, each a ring of `(longitude, latitude)` degrees.
+    pub rings: Vec<Vec<(f64, f64)>>,
+    /// The region's value, if the data names it; unvalued regions are drawn
+    /// as background.
+    pub value: Option<f64>,
+    /// The label Excel prints over a valued region where it fits.
+    pub label: Option<String>,
 }
 
 /// The top-left title-box anchor stated by
@@ -869,6 +1263,15 @@ pub enum DataLabelPosition {
     InsideEnd,
     /// `inBase` — inside it, against the baseline.
     InsideBase,
+    /// `l` — left of a line or scatter point.
+    Left,
+    /// `r` — right of a line or scatter point, where Excel puts a line
+    /// chart's labels by default.
+    Right,
+    /// `t` — above a line or scatter point.
+    Above,
+    /// `b` — below a line or scatter point.
+    Below,
 }
 
 /// What a chart's data labels print, from `<c:dLbls>`.
@@ -903,6 +1306,36 @@ pub struct DataLabels {
     /// grouping's default, so the two cannot be told apart by value alone —
     /// `ctr` is both a legal statement and the stacked default.
     pub position_stated: bool,
+    /// Per-point `<c:dLbl>` overrides, in the order the part lists them.
+    pub points: Vec<PointDataLabel>,
+}
+
+/// One point's own `<c:dLbl>`: what it changes about the series' labels for
+/// the point at `index`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PointDataLabel {
+    /// `<c:idx>` — the point it applies to.
+    pub index: usize,
+    /// `<c:delete val="1"/>` — the point prints no label.
+    pub deleted: bool,
+    /// `<c:tx><c:rich>` — custom text that replaces the generated label.
+    pub text: Option<Vec<DataLabelRun>>,
+    /// The point's own `showVal`, `showCatName`, `showSerName`, and
+    /// `showPercent`, where it states them.
+    pub show_value: Option<bool>,
+    pub show_category: Option<bool>,
+    pub show_series: Option<bool>,
+    pub show_percent: Option<bool>,
+}
+
+/// A piece of a custom data label's text.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DataLabelRun {
+    /// Literal text.
+    Text(String),
+    /// An `<a:fld type>` field (`VALUE`, `SERIESNAME`, `CATEGORYNAME`,
+    /// `PERCENTAGE`, ...), which prints the point's own value of it.
+    Field(String),
 }
 
 impl Default for DataLabels {
@@ -917,6 +1350,7 @@ impl Default for DataLabels {
             text_style: ChartTextStyle::default(),
             position: DataLabelPosition::Center,
             position_stated: false,
+            points: Vec::new(),
         }
     }
 }
@@ -925,6 +1359,14 @@ impl DataLabels {
     /// Whether anything at all is printed.
     pub fn is_empty(&self) -> bool {
         !(self.show_value || self.show_category || self.show_series || self.show_percent)
+            && self.points.iter().all(|point| {
+                point.deleted
+                    || (point.text.is_none()
+                        && !point.show_value.unwrap_or(false)
+                        && !point.show_category.unwrap_or(false)
+                        && !point.show_series.unwrap_or(false)
+                        && !point.show_percent.unwrap_or(false))
+            })
     }
 }
 
@@ -1053,6 +1495,26 @@ pub struct ChartStrokeGeometry {
     pub miter_limit: Option<f64>,
 }
 
+/// `<c:explosion>` on a pie series and on its `<c:dPt>` points, as fractions
+/// of the radius.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChartExplosion {
+    /// The series' own `<c:explosion>`: every slice pulled out this far.
+    pub series: f64,
+    /// A point's `<c:dPt><c:explosion>`, by point index.
+    pub points: Vec<(usize, f64)>,
+}
+
+impl ChartExplosion {
+    /// The explosion one point is drawn with: its own, else the series'.
+    pub fn for_point(&self, index: usize) -> f64 {
+        self.points
+            .iter()
+            .find(|(point, _)| *point == index)
+            .map_or(self.series, |(_, explosion)| *explosion)
+    }
+}
+
 /// A data series within a chart.
 #[derive(Debug, Clone)]
 pub struct ChartSeries {
@@ -1130,6 +1592,48 @@ pub struct ChartSeries {
     /// Series cap/join geometry after local properties override chart-style
     /// defaults, shared by the plotted line and legend.
     pub line_geometry: ChartStrokeGeometry,
+    /// How far a pie series' slices are pulled out of the pie.
+    pub explosion: ChartExplosion,
+    /// A scatter or bubble series' X values (`<c:xVal>`), one per point.
+    /// Empty for every other family, and for a scatter series whose X values
+    /// are text, which Excel plots at 1, 2, 3, ...
+    pub x_values: Vec<f64>,
+    /// A bubble series' `<c:bubbleSize>` values, one per point.
+    pub bubble_sizes: Vec<f64>,
+    /// `<c:spPr><a:ln><a:noFill/>`: the series draws no line between its
+    /// points, only markers (Excel's "scatter with only markers").
+    pub line_hidden: bool,
+    /// `<c:legend><c:legendEntry><c:delete val="1"/>`: the legend leaves
+    /// this series out.
+    pub legend_hidden: bool,
+    /// The outline a filled series (a bar, a column, a funnel stage) states
+    /// in `<c:spPr><a:ln>` with a colour of its own. `None` where the line is
+    /// automatic, colourless or `<a:noFill/>`: the families that read this
+    /// draw no outline then, as Excel's own chart styles do.
+    pub outline: Option<ChartSeriesOutline>,
+    /// What an area series' `c:spPr` paints its area with beyond a plain
+    /// colour: a stated opacity or a preset pattern (issue #2680). `None`
+    /// paints [`Self::fill`] opaque.
+    pub area_paint: Option<ChartAreaPaint>,
+}
+
+/// A filled series' stated outline: `c:spPr/a:ln` with a solid colour.
+/// [`ChartSeries::area_paint`].
+#[derive(Debug, Clone, Copy)]
+pub enum ChartAreaPaint {
+    /// `<a:solidFill>` whose colour carries `<a:alpha>`, as a 0..1 opacity.
+    Translucent(f64),
+    /// `<a:pattFill>`.
+    Pattern(PatternFill),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChartSeriesOutline {
+    /// `<a:ln w>` in points, else Office's 0.75pt default.
+    pub width_pt: f64,
+    pub color: Color,
+    /// Opacity from `<a:alpha>`; `None` is opaque.
+    pub alpha: Option<f64>,
 }
 
 impl ChartSeries {
@@ -1607,6 +2111,11 @@ pub struct Table {
     /// row-track mappings do not change that split. Zero for Word and
     /// PowerPoint tables, which take no descender seat at all.
     pub bottom_aligned_descent_floor_pt: f64,
+    /// When true, a bottom-aligned cell rests its baseline where Excel on
+    /// Windows prints it: the face's descent at printer resolution plus 6.5
+    /// device units above the row's bottom boundary, with no inset or floor
+    /// (issue #2517). Set only by XLSX sheets parsed for `Layout::Windows`.
+    pub seats_on_windows_descent: bool,
     /// How borders are painted relative to the nominal grid boundary.
     pub border_paint_model: TableBorderPaintModel,
     /// When true, `<printOptions gridLines="1"/>` asks Excel to print its
@@ -1635,6 +2144,10 @@ pub struct Table {
     /// as Excel prints it. Word/PowerPoint place a table box with
     /// [`Self::alignment`] instead.
     pub centers_between_print_margins: bool,
+    /// When true, `<printOptions verticalCentered="1"/>` centres the sheet's
+    /// printed grid between the top and bottom print margins. Codegen centres
+    /// a grid that fits on one page; a taller one prints from the top margin.
+    pub centers_vertically_between_print_margins: bool,
     /// The fit-to-page scale a sheet's sizes have **already** been multiplied
     /// by, where one applies (issues #1163, #1238). `None` on an unscaled
     /// sheet and on every Word/PowerPoint table.
@@ -1725,6 +2238,11 @@ pub struct DataBarInfo {
     pub color: Color,
     /// Fill percentage in percentage points from 0.0 to 100.0.
     pub fill_pct: f64,
+    /// A solid bar (`x14:dataBar gradient="0"`) rather than Excel's default
+    /// fade to white.
+    pub solid: bool,
+    /// The bar's outline (`x14:dataBar border="1"`), where it has one.
+    pub border: Option<Color>,
 }
 
 /// A line sparkline painted inside a spreadsheet cell.
@@ -1832,9 +2350,18 @@ pub struct TableCell {
     /// Excel never moves a `wrapText="false"` cell's text to a second line, so
     /// this is what varies instead of the line count. A general/left cell paints
     /// on across consecutive empty columns to its right, giving its own column
-    /// plus those; a centred or right-aligned cell, and any cell whose neighbour
-    /// is occupied, gets its own column width alone and is clipped at its edge.
+    /// plus those. A right-aligned text cell paints leftwards across empty
+    /// columns the same way, and a centred one both ways (see
+    /// [`Self::spill_reach_left_pt`]). A cell whose neighbour is occupied stops
+    /// at that neighbour's gridline.
     pub spill_width: Option<f64>,
+    /// For a centred cell whose line paints past its own column: how far, in
+    /// points, the clip box reaches left of the cell's own left gridline. The
+    /// rest of `spill_width` past the cell's own width lies to its right. The
+    /// line stays centred on the cell; the two reaches differ only where an
+    /// occupied neighbour or the sheet's first printed column cuts one side
+    /// short. `None` on every other cell.
+    pub spill_reach_left_pt: Option<f64>,
     /// How far left of this cell's own gridline, in points, the unwrapped line
     /// it continues began. Set only on the first cell of a page-column that
     /// carries the tail of a spill started on an earlier page-column: Excel
@@ -1842,6 +2369,11 @@ pub struct TableCell {
     /// printed, and clips it at the page-column's edge (issue #1381). `None`
     /// on every cell that paints its own line.
     pub spill_continuation_offset_pt: Option<f64>,
+    /// Set on each page-column's part of a merged cell whose unwrapped line
+    /// crosses a page-column boundary: where this part sits in the whole
+    /// merge. The renderer lays the line out across the whole merge, as
+    /// Excel does, and prints the part that falls in this cell (issue #631).
+    pub merge_window: Option<SheetMergeWindow>,
     /// How far the unwrapped line itself extends, in points, from the cell's
     /// own left gridline to the end of its text, inset included. Set together
     /// with `spill_width`, which is the *reach* the line may paint across —
@@ -1868,6 +2400,11 @@ pub struct TableCell {
     /// whose text fits leaves no other trace of it. Never set on
     /// Word/PowerPoint cells.
     pub wraps_text: bool,
+    /// A worksheet cell's text turned by its `textRotation`, in degrees
+    /// anticlockwise (Excel's 1-90 turn the text up, 91-180 down as -1 to
+    /// -90). The text is set on one line and turned with the row sized to
+    /// fit. Never set on Word/PowerPoint cells.
+    pub text_rotation_deg: Option<f64>,
 }
 
 impl Default for TableCell {
@@ -1885,12 +2422,15 @@ impl Default for TableCell {
             icon_color: None,
             icon_shading: None,
             spill_width: None,
+            spill_reach_left_pt: None,
             spill_continuation_offset_pt: None,
+            merge_window: None,
             spill_line_extent: None,
             vertical_align: None,
             padding: None,
             row_has_thick_bottom: false,
             wraps_text: false,
+            text_rotation_deg: None,
         }
     }
 }
@@ -2019,6 +2559,16 @@ pub enum ImageOutlineGeometry {
     Path {
         subpaths: Vec<Subpath>,
     },
+}
+
+/// One page-column's part of a merged cell that crosses a page-column
+/// boundary.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SheetMergeWindow {
+    /// Width of the merge before this part, in points.
+    pub offset_pt: f64,
+    /// Width of the whole merge, in points.
+    pub width_pt: f64,
 }
 
 /// Image data.
@@ -2341,7 +2891,7 @@ impl PatternPreset {
 }
 
 /// A DrawingML preset pattern with foreground and background colors.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct PatternFill {
     pub preset: PatternPreset,
     pub foreground: Color,

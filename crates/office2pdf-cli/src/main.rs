@@ -4,7 +4,9 @@ use std::process;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use office2pdf::config::{ConvertOptions, PaperSize, PdfStandard, SlideRange, XlsxUiScript};
+use office2pdf::config::{
+    ConvertOptions, DateOrder, Layout, PaperSize, PdfStandard, SlideRange, XlsxUiScript,
+};
 use office2pdf::pdf_ops;
 
 #[cfg(feature = "server")]
@@ -80,6 +82,19 @@ struct Cli {
     #[arg(long, value_parser = XlsxUiScript::parse)]
     xlsx_ui_script: Option<XlsxUiScript>,
 
+    /// Day, month and year order of XLSX short dates (built-in formats 14
+    /// and 22), which Excel takes from the regional settings: mdy
+    /// (m/d/yyyy), dmy (dd/mm/yyyy, and built-ins 15, 16, 20 and 21 and the
+    /// [$-F800]/[$-F400] system long date and time as UK Excel prints them)
+    /// or ymd (yyyy-mm-dd). Default: mdy
+    #[arg(long, value_parser = DateOrder::parse, value_name = "ORDER")]
+    date_order: Option<DateOrder>,
+    /// Platform whose Excel layout XLSX output reproduces (mac, windows):
+    /// windows lays out the grid (column widths, row heights, margins) and
+    /// cell text as Excel on Windows prints them. Default: mac
+    #[arg(long, value_parser = Layout::parse)]
+    layout: Option<Layout>,
+
     /// Most pages one XLSX sheet prints across; columns past them are clipped,
     /// with a warning. 0 prints every column (a cell far to the right can then
     /// add thousands of pages). Default: 12
@@ -99,6 +114,11 @@ struct Cli {
     /// are kept. Excel prints them.
     #[arg(long)]
     skip_empty_columns: bool,
+
+    /// Print XLSX formula results as the file caches them. Default: formulas
+    /// are recalculated as Excel does when it opens a workbook to print it.
+    #[arg(long)]
+    keep_cached_values: bool,
     /// Print XLSX rows the workbook hides, AutoFilter-hidden rows among them;
     /// default: omitted, as Excel and LibreOffice print
     #[arg(long)]
@@ -108,6 +128,29 @@ struct Cli {
     /// LibreOffice print
     #[arg(long)]
     include_hidden_columns: bool,
+
+    /// Print the whole text of an XLSX cell that does not wrap; default: only
+    /// the first 1,024 characters of each text run, as Excel prints (UTF-16
+    /// code units, so an emoji counts two). Wrapped cells print whole either
+    /// way
+    #[arg(long)]
+    print_full_cell_text: bool,
+
+    /// Let the XLSX header/footer field &Z print the input file's folder.
+    /// Default: &Z prints nothing, so the PDF never shows where the input
+    /// lives on this machine
+    #[arg(long)]
+    allow_folder_printing: bool,
+
+    /// Text the XLSX header/footer field &D (print date) prints, such as
+    /// 18/12/2026; Excel prints the date of printing. Default: nothing
+    #[arg(long, value_name = "TEXT")]
+    xlsx_print_date: Option<String>,
+
+    /// Text the XLSX header/footer field &T (print time) prints, such as
+    /// 13:13; Excel prints the time of printing. Default: nothing
+    #[arg(long, value_name = "TEXT")]
+    xlsx_print_time: Option<String>,
 
     /// PPTX slide range by original one-based source position (e.g. "1-5" or "3").
     /// Hidden slides stay omitted unless --include-hidden-slides is set.
@@ -371,10 +414,13 @@ fn build_convert_options(
     ConvertOptions {
         sheet_names: cli.sheets.clone(),
         xlsx_ui_script: cli.xlsx_ui_script.unwrap_or_default(),
+        date_order: cli.date_order.unwrap_or_default(),
+        layout: cli.layout.unwrap_or_default(),
         slide_range,
         include_hidden_slides: cli.include_hidden_slides,
         include_hidden_rows: cli.include_hidden_rows,
         include_hidden_columns: cli.include_hidden_columns,
+        print_full_cell_text: cli.print_full_cell_text,
         pdf_standard,
         paper_size,
         default_paper_size: cli.default_paper.clone(),
@@ -390,6 +436,12 @@ fn build_convert_options(
         max_page_columns: cli.max_page_columns,
         skip_empty_pages: cli.skip_empty_pages,
         skip_empty_columns: cli.skip_empty_columns,
+        keep_cached_values: cli.keep_cached_values,
+        // Each input's own path, filled in per file by `convert_with_options`.
+        source_path: None,
+        allow_folder_printing: cli.allow_folder_printing,
+        xlsx_print_date: cli.xlsx_print_date.clone(),
+        xlsx_print_time: cli.xlsx_print_time.clone(),
     }
 }
 

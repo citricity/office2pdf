@@ -1,5 +1,6 @@
-use crate::config::XlsxUiScript;
+use crate::config::{Layout, XlsxUiScript};
 use crate::parser::xml_util::OOXML_XML_VERSION;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use crate::ir::{Block, Paragraph, ParagraphStyle, Run, TableRow};
@@ -7,7 +8,8 @@ use crate::parser::cond_fmt::build_cond_fmt_overrides;
 
 use super::xlsx_style::{
     apply_rich_run_font, extract_cell_alignment, extract_cell_background, extract_cell_borders,
-    extract_cell_text_style, extract_style_background, resolve_style_color,
+    extract_cell_text_style, extract_printed_cell_borders, extract_style_background,
+    resolve_style_color,
 };
 use crate::ir::{BorderSide, CellBorder, Color, Insets, SheetLineExtent, TableCell, TextStyle};
 
@@ -27,33 +29,294 @@ const MAX_XLSX_COLUMNS: u32 = 16384;
 /// For a single-section format, Excel prefixes a negative sign to the whole
 /// formatted result. `umya-spreadsheet` places that sign beside the digits,
 /// after a leading quoted literal (issue #1925).
-fn formatted_cell_value(cell: &umya_spreadsheet::Cell) -> String {
+///
+/// `display` carries the settings that change a number's text: a workbook on
+/// the 1904 date system counts its date serials from 1904, and the short-date
+/// built-ins (14 and 22) follow the requested regional date order.
+pub(super) fn formatted_cell_value(
+    cell: &umya_spreadsheet::Cell,
+    display: NumberDisplay,
+    conditional_format: Option<&str>,
+) -> String {
+    let number_format = cell.get_style().get_number_format();
+    // The short-date built-ins follow the regional date order (issue #2561).
+    let short_date: Option<&str> = number_format.and_then(|number_format| {
+        display
+            .date_order
+            .short_date_format(*number_format.get_number_format_id())
+    });
+    // So do the system long date and time, `[$-F800]` and `[$-F400]`.
+    let short_date: Option<&str> = short_date.or_else(|| {
+        number_format.and_then(|number_format| {
+            display
+                .date_order
+                .system_format(number_format.get_format_code())
+        })
+    });
+    // A matching conditional format's number format wins (issue #2563).
+    let replaced: Option<&str> = conditional_format.or(short_date);
+    let format_code: Option<&str> =
+        replaced.or_else(|| number_format.map(|number_format| number_format.get_format_code()));
+    // Date codes the dependency does not know are written as ones it does.
+    let known_codes: Option<Cow<'_, str>> =
+        format_code.map(super::format_codes::with_known_date_codes);
+    // Month and weekday names of the locale a `[$-LCID]` prefix names.
+    let localized: Option<String> = match (cell.get_value_number(), known_codes.as_deref()) {
+        (Some(value), Some(code)) => {
+            super::format_codes::with_locale_date_names(value, code, display.date1904)
+        }
+        _ => None,
+    };
+    let rewritten: bool = matches!(known_codes, Some(Cow::Owned(_))) || localized.is_some();
+    let format_code: Option<&str> = localized.as_deref().or(known_codes.as_deref());
+    if let (Some(value), Some(code)) = (cell.get_value_number(), format_code)
+        && let Some(text) = super::format_codes::irregular_decimal_text(value, code)
+            .or_else(|| super::format_codes::grouped_percent_text(value, code))
+            .or_else(|| super::format_codes::time_text(value, code, display.date1904).flatten())
+    {
+        return text;
+    }
+    if let (Some(value), Some(code)) = (cell.get_value_number(), format_code)
+        && super::format_codes::fails_its_only_condition(value, code)
+    {
+        return format_number_with_code(value, "General", display.date1904);
+    }
     if cell.get_value_number().is_some_and(|value| value == 0.0)
-        && let Some(number_format) = cell.get_style().get_number_format()
-        && let Some(literal) = literal_zero_section_text(number_format.get_format_code())
+        && let Some(literal) = format_code.and_then(literal_zero_section_text)
     {
         return literal;
     }
 
-    let formatted: String = cell.get_formatted_value();
     if let Some(value) = cell.get_value_number()
-        && let Some(number_format) = cell.get_style().get_number_format()
-        && let Some(corrected) = single_section_negative_sign_before_literal(
-            &formatted,
-            number_format.get_format_code(),
-            value,
-        )
+        && let Some(text) = format_code.and_then(|code| chinese_numeral_general_text(code, value))
+    {
+        return text;
+    }
+    if let Some(value) = cell.get_value_number()
+        && format_code.is_some_and(|code| prints_nothing_for(code, value))
+    {
+        return String::new();
+    }
+
+    let shifts_date = |code: &str| display.date1904 && is_date_time_format(code);
+    let formatted: String = match (cell.get_value_number(), format_code) {
+        (Some(value), Some(code)) if replaced.is_some() || rewritten || shifts_date(code) => {
+            let value = if shifts_date(code) {
+                value + DATE1904_OFFSET_DAYS
+            } else {
+                value
+            };
+            umya_spreadsheet::helper::number_format::to_formatted_string(value.to_string(), code)
+        }
+        _ => cell.get_formatted_value(),
+    };
+    if let Some(value) = cell.get_value_number()
+        && let Some(code) = format_code
+        && let Some(corrected) =
+            single_section_negative_sign_before_literal(&formatted, code, value)
     {
         return corrected;
     }
     if let Some(value) = cell.get_value_number()
-        && let Some(number_format) = cell.get_style().get_number_format()
-        && let Some(corrected) =
-            selected_section_leading_literal(&formatted, number_format.get_format_code(), value)
+        && let Some(code) = format_code
+        && let Some(corrected) = selected_section_leading_literal(&formatted, code, value)
     {
         return corrected;
     }
     formatted
+}
+
+/// `value` formatted with `format_code` as a cell showing it would print
+/// it: what the worksheet function `TEXT` returns.
+pub(super) fn format_number_with_code(value: f64, format_code: &str, date1904: bool) -> String {
+    let format_code: Cow<'_, str> = super::format_codes::with_known_date_codes(format_code);
+    let localized: Option<String> =
+        super::format_codes::with_locale_date_names(value, &format_code, date1904);
+    let format_code: &str = localized.as_deref().unwrap_or(&format_code);
+    if super::format_codes::fails_its_only_condition(value, format_code) {
+        return format_number_with_code(value, "General", date1904);
+    }
+    if let Some(Some(text)) = super::format_codes::time_text(value, format_code, date1904) {
+        return text;
+    }
+    if let Some(text) = super::format_codes::irregular_decimal_text(value, format_code)
+        .or_else(|| super::format_codes::grouped_percent_text(value, format_code))
+    {
+        return text;
+    }
+    if let Some(text) = chinese_numeral_general_text(format_code, value) {
+        return text;
+    }
+    if prints_nothing_for(format_code, value) {
+        return String::new();
+    }
+    if value == 0.0
+        && let Some(literal) = literal_zero_section_text(format_code)
+    {
+        return literal;
+    }
+    let shifted: f64 = if date1904 && is_date_time_format(format_code) {
+        value + DATE1904_OFFSET_DAYS
+    } else {
+        value
+    };
+    let formatted: String = umya_spreadsheet::helper::number_format::to_formatted_string(
+        shifted.to_string(),
+        format_code,
+    );
+    if super::format_codes::keeps_blank_integer_space(value, format_code)
+        && !formatted.starts_with(' ')
+    {
+        return format!(" {formatted}");
+    }
+    if let Some(corrected) =
+        single_section_negative_sign_before_literal(&formatted, format_code, value)
+    {
+        return corrected;
+    }
+    if let Some(corrected) = selected_section_leading_literal(&formatted, format_code, value) {
+        return corrected;
+    }
+    formatted
+}
+
+/// A section of optional digits only (`#`, `##`, `#,##`) prints nothing
+/// for a value that rounds to zero: Excel shows an empty cell, and
+/// `TEXT(0,"##")` is `""`.
+fn prints_nothing_for(format_code: &str, value: f64) -> bool {
+    value.abs() < 0.5
+        && selected_number_format_section(format_code, value).is_some_and(|section| {
+            !section.is_empty() && section.chars().all(|ch| ch == '#' || ch == ',')
+        })
+}
+
+/// `[DBNum1]General` (with an optional `[$-804]`-style locale): the number
+/// in Chinese numerals, as Excel prints it. Probed with Excel for Microsoft
+/// 365 on Windows: 0 prints `○`, 105 `一百○五`, 10 `一十`, 20304
+/// `二万○三百○四`, 100000000 `一亿`, 3.14 `三.一四`, -56 `-五十六`.
+fn chinese_numeral_general_text(format_code: &str, value: f64) -> Option<String> {
+    let mut rest: &str = format_code.trim();
+    let mut numerals: bool = false;
+    while let Some(open) = rest.strip_prefix('[') {
+        let (control, after) = open.split_once(']')?;
+        if control.eq_ignore_ascii_case("DBNum1") {
+            numerals = true;
+        } else if !control.starts_with("$-") {
+            return None;
+        }
+        rest = after;
+    }
+    if !numerals || !rest.eq_ignore_ascii_case("General") || !value.is_finite() {
+        return None;
+    }
+    let general: String =
+        umya_spreadsheet::helper::number_format::to_formatted_string(value.to_string(), "General");
+    if general.contains(['E', 'e']) {
+        return None;
+    }
+    let (sign, digits) = match general.strip_prefix('-') {
+        Some(digits) => ("-", digits),
+        None => ("", general.as_str()),
+    };
+    let (integer, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    if !integer.bytes().all(|byte| byte.is_ascii_digit())
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let mut text: String = sign.to_string();
+    text.push_str(&chinese_integer(integer)?);
+    if !fraction.is_empty() {
+        text.push('.');
+        text.extend(
+            fraction
+                .bytes()
+                .map(|byte| CHINESE_DIGITS[usize::from(byte - b'0')]),
+        );
+    }
+    Some(text)
+}
+
+const CHINESE_DIGITS: [char; 10] = ['○', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+
+/// An integer's digits in Chinese numerals: four-digit groups joined by
+/// 万 and 亿, 千/百/十 inside a group, one ○ for each run of zeros
+/// followed by a non-zero digit, and no trailing zeros.
+fn chinese_integer(digits: &str) -> Option<String> {
+    let digits: &str = digits.trim_start_matches('0');
+    if digits.is_empty() {
+        return Some(CHINESE_DIGITS[0].to_string());
+    }
+    // Excel's General shows at most 11 digits; past 千亿 is not modelled.
+    if digits.len() > 12 {
+        return None;
+    }
+    const UNITS: [&str; 4] = ["", "十", "百", "千"];
+    const GROUPS: [&str; 4] = ["", "万", "亿", "万"];
+    let values: Vec<usize> = digits
+        .bytes()
+        .map(|byte| usize::from(byte - b'0'))
+        .collect();
+    let count: usize = values.len();
+    let mut text = String::new();
+    let mut pending_zero: bool = false;
+    let mut group_has_digit: bool = false;
+    for (index, digit) in values.iter().enumerate() {
+        let place: usize = count - 1 - index;
+        if *digit == 0 {
+            pending_zero = true;
+        } else {
+            if pending_zero && !text.is_empty() {
+                text.push(CHINESE_DIGITS[0]);
+            }
+            pending_zero = false;
+            text.push(CHINESE_DIGITS[*digit]);
+            text.push_str(UNITS[place % 4]);
+            group_has_digit = true;
+        }
+        if place.is_multiple_of(4) && place > 0 {
+            if group_has_digit {
+                text.push_str(GROUPS[place / 4]);
+            }
+            group_has_digit = false;
+        }
+    }
+    Some(text)
+}
+
+/// Days from the 1900 date system's serial 0 to the 1904 system's.
+const DATE1904_OFFSET_DAYS: f64 = 1462.0;
+
+/// Workbook-wide settings that change how a cell's number displays.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct NumberDisplay {
+    /// The workbook counts date serials from 1904-01-01
+    /// (`<workbookPr date1904="1"/>`), so a date's serial is 1,462 days
+    /// short of the 1900 system's (issue #2558).
+    pub(super) date1904: bool,
+    /// The day, month and year order of the short-date built-ins
+    /// (`ConvertOptions::date_order`).
+    pub(super) date_order: crate::config::DateOrder,
+}
+
+impl NumberDisplay {
+    pub(super) fn new(
+        book: &umya_spreadsheet::Spreadsheet,
+        options: &crate::config::ConvertOptions,
+    ) -> Self {
+        Self {
+            date1904: book.get_date1904(),
+            date_order: options.date_order,
+        }
+    }
+}
+
+/// Whether a number format shows a date or time (a `d`, `m`, `y`, `h` or
+/// `s` outside quotes), the test the umya fork's formatter uses.
+fn is_date_time_format(format_code: &str) -> bool {
+    umya_spreadsheet::helper::number_format::DATE_TIME_REGEX
+        .is_match(format_code)
+        .unwrap_or(false)
 }
 
 /// Split a number format into its one-to-four value sections.
@@ -394,9 +657,10 @@ fn excel_numeric_text_width_pt(
     )
 }
 
-/// Replacement hashes for a fixed-format numeric value that does not fit its
-/// usable cell width. `General` and text formats stay on Excel's adaptive/text
-/// behavior rather than this fixed-format gate.
+/// Replacement text for a numeric value that does not fit its usable cell
+/// width: hashes for a fixed format, and for `General` the shorter form Excel
+/// picks (fewer decimals, then scientific notation, then hashes). A number
+/// never spills into the next cell. Text formats are left alone.
 #[allow(clippy::too_many_arguments)]
 fn numeric_overflow_replacement(
     formatted: &str,
@@ -408,26 +672,113 @@ fn numeric_overflow_replacement(
     cell_padding: Insets,
     indent_pt: f64,
 ) -> Option<String> {
-    if formatted.is_empty()
-        || format_code.eq_ignore_ascii_case(umya_spreadsheet::NumberingFormat::FORMAT_GENERAL)
-        || format_code == umya_spreadsheet::NumberingFormat::FORMAT_TEXT
-    {
+    if formatted.is_empty() || format_code == umya_spreadsheet::NumberingFormat::FORMAT_TEXT {
         return None;
     }
-    let section = selected_number_format_section(format_code, value)?;
-    let mut measured = formatted.to_string();
-    measured.push_str(&number_format_skip_width_glyphs(section));
     let usable_width_pt =
         (cell_width_pt - cell_padding.left - cell_padding.right - indent_pt).max(0.0);
-    if excel_numeric_text_width_pt(&measured, style, normal_font) <= usable_width_pt {
+    let fits =
+        |text: &str| excel_numeric_text_width_pt(text, style, normal_font) <= usable_width_pt;
+    let hash_fill = || {
+        // Native Excel fills the same usable box with whole hash advances: the
+        // 35pt issue cell therefore holds five 6pt hashes, not a clipped value.
+        let hash_width_pt = excel_numeric_text_width_pt("#", style, normal_font).max(0.01);
+        let count = (usable_width_pt / hash_width_pt).floor().max(1.0) as usize;
+        "#".repeat(count)
+    };
+    if format_code.eq_ignore_ascii_case(umya_spreadsheet::NumberingFormat::FORMAT_GENERAL) {
+        // Excel's General shortens a number to the column (issue #2549). It
+        // prices every character but the sign as a digit, the point and the
+        // `E` included: a native export prints 7 characters in a default 8.43
+        // column, 5 in a 6 and 3 in a 4, and the leading minus sign of
+        // `-0.33333` costs only its own width.
+        let digit_pt = excel_numeric_text_width_pt("0", style, normal_font);
+        let minus_pt = excel_numeric_text_width_pt("-", style, normal_font);
+        let fits_general = |text: &str| {
+            let (sign_pt, digits) = match text.strip_prefix('-') {
+                Some(rest) => (minus_pt, rest),
+                None => (0.0, text),
+            };
+            let width_pt = sign_pt + digits.chars().count() as f64 * digit_pt;
+            width_pt <= usable_width_pt + 0.01
+        };
+        if fits_general(formatted) {
+            return None;
+        }
+        let longest = formatted.chars().count();
+        let fitted = (1..longest)
+            .rev()
+            .filter_map(|chars| {
+                umya_spreadsheet::helper::number_format::format_general(value, chars)
+            })
+            .find(|text| fits_general(text));
+        return Some(fitted.unwrap_or_else(hash_fill));
+    }
+    // A formatter that already gave up (a date serial past 9999-12-31, say)
+    // returns a "#" fill, which Excel widens to the cell like any overflow.
+    let already_filled = formatted.chars().all(|ch| ch == '#');
+    if !already_filled {
+        let section = selected_number_format_section(format_code, value)?;
+        let mut measured = formatted.to_string();
+        measured.push_str(&number_format_skip_width_glyphs(section));
+        if fits(&measured) {
+            return None;
+        }
+    }
+    Some(hash_fill())
+}
+
+/// [`numeric_overflow_replacement`] as Excel on Windows decides it, in
+/// printer device units (issue #2517).
+fn windows_numeric_overflow_replacement(
+    formatted: &str,
+    value: f64,
+    format_code: &str,
+    style: &TextStyle,
+    normal_font: Option<&NormalFont>,
+    (cell_width_pt, indent_pt, scale): (f64, f64, f64),
+) -> Option<String> {
+    if formatted.is_empty() || format_code == umya_spreadsheet::NumberingFormat::FORMAT_TEXT {
         return None;
     }
+    let fit = windows_numeric_fit(style, normal_font, (cell_width_pt, indent_pt, scale));
+    if format_code.eq_ignore_ascii_case(umya_spreadsheet::NumberingFormat::FORMAT_GENERAL) {
+        return fit.general(formatted, value);
+    }
+    let already_filled = formatted.chars().all(|ch| ch == '#');
+    if !already_filled {
+        let section = selected_number_format_section(format_code, value)?;
+        let mut measured = formatted.to_string();
+        measured.push_str(&number_format_skip_width_glyphs(section));
+        if fit.fits(&measured) {
+            return None;
+        }
+    }
+    Some(fit.hash_fill())
+}
 
-    // Native Excel fills the same usable box with whole hash advances: the
-    // 35pt issue cell therefore holds five 6pt hashes, not a clipped value.
-    let hash_width_pt = excel_numeric_text_width_pt("#", style, normal_font).max(0.01);
-    let count = (usable_width_pt / hash_width_pt).floor().max(1.0) as usize;
-    Some("#".repeat(count))
+/// How Excel on Windows prices whether a number in `style` fits a cell
+/// `cell_width_pt` wide with `indent_pt` of indent, printed at `scale`.
+fn windows_numeric_fit<'a>(
+    style: &'a TextStyle,
+    normal_font: Option<&'a NormalFont>,
+    (cell_width_pt, indent_pt, scale): (f64, f64, f64),
+) -> super::windows_metrics::WindowsNumericFit<'a> {
+    super::windows_metrics::WindowsNumericFit {
+        family: style
+            .font_family
+            .as_deref()
+            .or_else(|| normal_font.map(NormalFont::resolved_family))
+            .unwrap_or("Calibri"),
+        size_pt: style
+            .font_size
+            .or_else(|| normal_font.map(|font| font.size_pt))
+            .unwrap_or(11.0),
+        bold: style.bold.unwrap_or(false),
+        cell_width_pt,
+        indent_pt,
+        scale,
+    }
 }
 
 /// Decode a conventional three- or four-section format's zero section when it
@@ -739,18 +1090,35 @@ fn round_half_up_pt(value: f64) -> f64 {
 /// exporting identically, while editing the first `<font>` moved every track.
 ///
 /// `ui_script` is the user-interface script of the Excel being reproduced; it
-/// picks the theme face a `<scheme>` font resolves to.
+/// picks the theme face a `<scheme>` font resolves to. `layout` is the
+/// platform whose Excel prices the tracks; on [`Layout::Windows`] a workbook
+/// with no readable font still gets Windows Excel's Calibri 11, so its
+/// tracks follow the Windows metrics too (issue #2517).
 pub(super) fn extract_normal_font(
     data: &[u8],
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     ui_script: XlsxUiScript,
+    layout: Layout,
+) -> Option<NormalFont> {
+    let font = read_normal_font(data, theme, ui_script, layout);
+    match layout {
+        Layout::Mac => font,
+        Layout::Windows => Some(font.unwrap_or_else(NormalFont::windows_default)),
+    }
+}
+
+fn read_normal_font(
+    data: &[u8],
+    theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
+    ui_script: XlsxUiScript,
+    layout: Layout,
 ) -> Option<NormalFont> {
     use quick_xml::events::Event;
     use std::io::Read;
 
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data)).ok()?;
     let theme_ui_script_faces: ThemeUiScriptFaces =
-        read_theme_ui_script_faces(&mut archive, ui_script);
+        read_theme_ui_script_faces(&mut archive, ui_script, layout);
     let mut file = archive.by_name("xl/styles.xml").ok()?;
     let mut xml = String::new();
     file.read_to_string(&mut xml).ok()?;
@@ -767,7 +1135,9 @@ pub(super) fn extract_normal_font(
                 in_first_font = true;
             }
             Ok(Event::End(ref e)) if e.local_name().as_ref() == b"font" => break,
-            Ok(Event::Empty(ref e)) if in_first_font => {
+            // Some writers close every element with an end tag
+            // (`<sz val="11"></sz>`); the start tag carries the same value.
+            Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e)) if in_first_font => {
                 let val = e
                     .try_get_attribute("val")
                     .ok()
@@ -807,6 +1177,9 @@ pub(super) fn extract_normal_font(
         color: font_color,
         theme_scheme,
         theme_ui_script_faces,
+        layout,
+        // Set per sheet, by `NormalFont::for_sheet`.
+        chartsheet_print_grid: false,
     })
 }
 
@@ -937,6 +1310,9 @@ impl ThemeFontSlot {
 /// than always using its declared family, which is what makes the same Calibri
 /// lay out, paint and price its columns against different faces in different
 /// workbooks (issues #1094, #1380, #1711).
+/// The minor face of Windows Excel's built-in Office theme.
+const WINDOWS_BUILTIN_MINOR_FACE: &str = "Aptos Narrow";
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct ThemeUiScriptFaces {
     pub(super) major: Option<String>,
@@ -944,6 +1320,19 @@ pub(super) struct ThemeUiScriptFaces {
 }
 
 impl ThemeUiScriptFaces {
+    /// The faces a Latin-UI Windows Excel (Microsoft 365) gives a package with
+    /// no theme part: its built-in Office theme's minor face, Aptos Narrow.
+    /// Exports of Calibri and Arial minor Normal fonts print exactly as an
+    /// Aptos Narrow one (face, 15.24pt rows, column grid), while a major
+    /// scheme font keeps its declared face, so only the minor slot is filled
+    /// (issue #2640).
+    fn windows_builtin_latin() -> Self {
+        Self {
+            major: None,
+            minor: Some(WINDOWS_BUILTIN_MINOR_FACE.to_string()),
+        }
+    }
+
     /// The UI-script face of `slot`, when the theme names one.
     pub(super) fn face(&self, slot: ThemeFontSlot) -> Option<&str> {
         match slot {
@@ -955,12 +1344,27 @@ impl ThemeUiScriptFaces {
 
 /// Read each scheme's face for `ui_script`: for Hangul its Hang face, falling
 /// back to its nonempty East Asian face; for Latin its nonempty Latin face.
+///
+/// A package with no theme part gets Excel's built-in theme on a Latin-UI
+/// Windows Excel; see [`ThemeUiScriptFaces::windows_builtin_latin`].
 fn read_theme_ui_script_faces(
     archive: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>,
     ui_script: XlsxUiScript,
+    layout: Layout,
 ) -> ThemeUiScriptFaces {
     use quick_xml::events::Event;
     use std::io::Read;
+
+    let no_theme_faces =
+        |archive: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>| match (ui_script, layout) {
+            (XlsxUiScript::Latin, Layout::Windows)
+                if !read_default_theme_version(archive)
+                    .is_some_and(|version| version < FIRST_APTOS_NARROW_THEME_VERSION) =>
+            {
+                ThemeUiScriptFaces::windows_builtin_latin()
+            }
+            _ => ThemeUiScriptFaces::default(),
+        };
 
     // Some exported packages retain obsolete theme parts. The workbook
     // relationship is authoritative; archive order is only a malformed-
@@ -976,7 +1380,7 @@ fn read_theme_ui_script_faces(
             .map(|name| name.into_owned()),
     };
     let Some(part): Option<String> = part else {
-        return ThemeUiScriptFaces::default();
+        return no_theme_faces(archive);
     };
     let mut xml = String::new();
     if archive
@@ -1056,6 +1460,49 @@ fn read_theme_ui_script_faces(
 }
 
 /// Resolve the theme part selected by the workbook's internal relationship.
+/// The first `workbookPr@defaultThemeVersion` whose theme-less package
+/// Windows Excel gives its current built-in theme (minor face Aptos Narrow):
+/// 153222, Office 2013's. A package stating an earlier version, such as
+/// Office 2007's 123820 or Office 2010's 124226, gets that version's Office
+/// theme instead, whose minor face is Calibri, so its minor fonts keep their
+/// declared face. Measured on theme-less Calibri 11 minor workbooks: 124226
+/// prints 14.52pt Calibri rows, 153222 and 164011 15.24pt Aptos Narrow ones,
+/// as does a package that states no version (issue #2640).
+const FIRST_APTOS_NARROW_THEME_VERSION: u32 = 153_222;
+
+/// The workbook's `workbookPr@defaultThemeVersion`, when it states one.
+fn read_default_theme_version(
+    archive: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>,
+) -> Option<u32> {
+    use quick_xml::events::Event;
+    use std::io::Read;
+
+    let mut xml = String::new();
+    archive
+        .by_name("xl/workbook.xml")
+        .ok()?
+        .read_to_string(&mut xml)
+        .ok()?;
+    let mut reader = quick_xml::Reader::from_str(&xml);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref element) | Event::Empty(ref element))
+                if element.local_name().as_ref() == b"workbookPr" =>
+            {
+                return relationship_attribute(element, "defaultThemeVersion")?
+                    .trim()
+                    .parse()
+                    .ok();
+            }
+            Ok(Event::Start(ref element)) if element.local_name().as_ref() == b"sheets" => {
+                return None;
+            }
+            Ok(Event::Eof) | Err(_) => return None,
+            _ => {}
+        }
+    }
+}
+
 fn read_related_theme_part_name(
     archive: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>,
 ) -> Option<String> {
@@ -1192,9 +1639,55 @@ pub(super) struct NormalFont {
     /// resolves such a font through (issues #1094, #1711), including cell
     /// fonts carrying a `<scheme>` of their own.
     pub(super) theme_ui_script_faces: ThemeUiScriptFaces,
+    /// The platform whose Excel prices this workbook's columns and rows
+    /// (issue #2517). It rides on the Normal font because every column and
+    /// row metric is derived from that font.
+    pub(super) layout: Layout,
+    /// Whether, under the Windows layout, this sheet prints its grid on the
+    /// tracks Excel gives a worksheet with no `<pageSetup>` in a workbook
+    /// that holds a chartsheet (issue #2617): columns at Calibri 11's 47
+    /// device units per 7 pixels and rows at 127 units per 20 pixels,
+    /// whatever the Normal font. Set per sheet by [`Self::for_sheet`].
+    pub(super) chartsheet_print_grid: bool,
 }
 
 impl NormalFont {
+    /// This font as `sheet_name` prints it: on the chartsheet print grid
+    /// when the workbook holds a chartsheet, the sheet writes no
+    /// `<pageSetup>` and the layout is Windows.
+    pub(super) fn for_sheet(
+        &self,
+        workbook_has_chartsheet: bool,
+        page_setup_less_sheets: &std::collections::HashSet<String>,
+        sheet_name: &str,
+    ) -> Self {
+        Self {
+            chartsheet_print_grid: self.uses_windows_layout()
+                && workbook_has_chartsheet
+                && page_setup_less_sheets.contains(sheet_name),
+            ..self.clone()
+        }
+    }
+
+    /// Excel on Windows's own default Normal font, Calibri 11, for a
+    /// workbook with no readable one: the Windows metrics are priced on it.
+    pub(super) fn windows_default() -> Self {
+        Self {
+            family: "Calibri".to_string(),
+            size_pt: 11.0,
+            color: None,
+            theme_scheme: None,
+            theme_ui_script_faces: ThemeUiScriptFaces::default(),
+            layout: Layout::Windows,
+            chartsheet_print_grid: false,
+        }
+    }
+
+    /// Whether this workbook is priced on Windows Excel's metrics.
+    pub(super) fn uses_windows_layout(&self) -> bool {
+        self.layout == Layout::Windows
+    }
+
     /// Whether the font defers its face to a theme font scheme at all.
     pub(super) fn uses_theme_scheme(&self) -> bool {
         self.theme_scheme.is_some()
@@ -1281,6 +1774,13 @@ pub(super) fn reference_digit_advance_em(family: &str, bold: bool) -> Option<f64
         // inset by a full step against a native Excel for Mac export
         // (issue #1623).
         "cambria" => Some(if bold { 0.59228515625 } else { 0.5537109375 }),
+        // Windows' "Roman" vector font advances every digit by 476/1000em
+        // (GDI's `GetCharWidth32` at 1000 ppem, and the widths Windows
+        // Excel's PDF export writes for it): 48 device units at 12pt on the
+        // 600-dpi grid and 8 screen pixels. No face here carries it, so its
+        // substitute's wider digits made General numbers one digit short
+        // (issue #2706).
+        "roman" => Some(0.476),
         _ => None,
     }
 }
@@ -1289,12 +1789,10 @@ pub(super) fn reference_digit_advance_em(family: &str, bold: bool) -> Option<f64
 /// weight: the reference table first, then the live face, then Excel's
 /// default Normal font.
 ///
-/// Shared by the column metric and the single-line width estimate, but not
-/// necessarily at the same `bold`: [`estimate_line_width_pt`] always passes
-/// `false`, since a single-line width estimate does not model bold's effect
-/// on digit advance, while the per-cell inset callers below pass the cell's
-/// real weight. Both callers still resolve the same family through the same
-/// lookup order.
+/// Shared by the column metric and the single-line width estimate, each at
+/// its own `bold`: the estimate passes its run's weight, and the per-cell
+/// inset callers below the cell's. Both resolve the same family through the
+/// same lookup order.
 pub(super) fn digit_advance_em(family: &str, bold: bool) -> f64 {
     reference_digit_advance_em(family, bold)
         .or_else(|| crate::render::pdf::max_digit_advance_em(family, bold))
@@ -1419,6 +1917,14 @@ fn styled_cell_padding(style: &TextStyle, normal_font: Option<&NormalFont>) -> I
         .or_else(|| normal_font.map(|font| font.size_pt))
         .unwrap_or(11.0);
     let bold: bool = style.bold.unwrap_or(false);
+    if normal_font.is_some_and(NormalFont::uses_windows_layout) {
+        let left: f64 = super::windows_metrics::cell_left_inset_pt(family, size_pt);
+        return Insets {
+            left,
+            right: super::windows_metrics::cell_right_inset_pt(family, size_pt),
+            ..XLSX_CELL_PADDING
+        };
+    }
     Insets {
         left: cell_left_inset_pt(family, size_pt, bold),
         right: cell_right_inset_pt(family, size_pt, bold),
@@ -1889,6 +2395,19 @@ pub(super) struct SheetContext {
     pub(super) indent_unit_pt: f64,
     /// The rows and columns the sheet hides and the caller leaves out.
     pub(super) hidden: HiddenTracks,
+    /// Print the whole text of a cell that does not wrap, rather than the
+    /// first 1,024 UTF-16 code units of each run that Excel prints
+    /// (`ConvertOptions::print_full_cell_text`, issue #2578).
+    pub(super) print_full_cell_text: bool,
+    /// Workbook settings that change how numbers display.
+    pub(super) number_display: NumberDisplay,
+    /// Whether the worksheet writes `<sheetFormatPr>` at all, which umya
+    /// cannot tell (issue #1656). Excel on Windows prints a row the sheet
+    /// does not write at 15pt when the element is missing (issue #2517).
+    pub(super) has_sheet_format_properties: bool,
+    /// The scale Excel on Windows realises this sheet's cell fonts at when
+    /// it decides whether a number fits (issue #2517); 1 elsewhere.
+    pub(super) windows_text_scale: f64,
 }
 
 /// The 1-based rows and columns a sheet hides (`<row hidden="1">`,
@@ -1938,6 +2457,13 @@ impl HiddenTracks {
 }
 
 impl SheetContext {
+    /// Whether the sheet prints on Windows Excel's layout.
+    pub(super) fn uses_windows_layout(&self) -> bool {
+        self.normal_font
+            .as_ref()
+            .is_some_and(NormalFont::uses_windows_layout)
+    }
+
     /// The printed width of worksheet column `col`: its track inside the
     /// cell window, zero for a hidden column outside it, else the default.
     pub(super) fn column_width_pt(&self, col: u32) -> f64 {
@@ -1951,6 +2477,29 @@ impl SheetContext {
         } else {
             self.default_column_width_pt
         }
+    }
+
+    /// Widen the printed columns to end at `col_end`, pricing the added
+    /// columns as [`prepare_sheet_context`] prices the sheet's own. Nothing
+    /// changes when the range already reaches it.
+    pub(super) fn extend_columns_to(&mut self, sheet: &umya_spreadsheet::Worksheet, col_end: u32) {
+        if col_end <= self.col_end {
+            return;
+        }
+        let unit_pt: f64 = resolve_column_unit_pt(sheet, self.normal_font.as_ref());
+        for col in (self.col_end + 1)..=col_end {
+            let width_pt: f64 = if self.hidden.columns.contains(&col) {
+                0.0
+            } else {
+                sheet
+                    .get_column_dimension_by_number(&col)
+                    .map(|c| column_width_to_pt(*c.get_width(), unit_pt))
+                    .unwrap_or(self.default_column_width_pt)
+            };
+            self.column_widths.push(width_pt);
+        }
+        self.col_end = col_end;
+        self.num_cols = self.column_widths.len();
     }
 
     /// Whether the cell at `(col, row)` prints nothing: every row or every
@@ -1978,13 +2527,35 @@ impl SheetContext {
         if self.hidden.rows.contains(&row) {
             return 0.0;
         }
-        printed_grid_row_height_pt(
-            sheet,
-            row,
-            self.normal_font.as_ref(),
-            Some(&self.row_boundary_points),
-            round_up_near_whole_point,
-        )
+        self.grid_row_height_pt(sheet, row, round_up_near_whole_point)
+    }
+
+    /// The printed height of `row`'s grid track on the workbook's layout:
+    /// Excel on Windows's printer-scaled track (issue #2517), else the
+    /// Excel-for-Mac track of [`printed_grid_row_height_pt`].
+    fn grid_row_height_pt(
+        &self,
+        sheet: &umya_spreadsheet::Worksheet,
+        row: u32,
+        round_up_near_whole_point: bool,
+    ) -> f64 {
+        match self.normal_font.as_ref() {
+            Some(font) if font.uses_windows_layout() => {
+                super::windows_metrics::printed_row_height_pt(
+                    sheet,
+                    row,
+                    font,
+                    self.has_sheet_format_properties,
+                ) + f64::from(self.row_boundary_points.get(&row).copied().unwrap_or(0))
+            }
+            _ => printed_grid_row_height_pt(
+                sheet,
+                row,
+                self.normal_font.as_ref(),
+                Some(&self.row_boundary_points),
+                round_up_near_whole_point,
+            ),
+        }
     }
 
     /// Points the cell at `(col, row)` insets its text by for its alignment
@@ -2273,6 +2844,13 @@ fn measured_run_width_pt(run: &Run, normal_font: Option<&NormalFont>) -> Option<
         .or_else(|| normal_font.map(|font| font.size_pt))
         .unwrap_or(11.0);
     let bold: bool = style.bold.unwrap_or(false);
+    // Excel on Windows paces each glyph on a 600-dpi device unit, not a whole
+    // point (issue #2591).
+    let grid_pt: f64 = if normal_font.is_some_and(NormalFont::uses_windows_layout) {
+        WINDOWS_ADVANCE_GRID_PT
+    } else {
+        1.0
+    };
     // A run that carries a separate East Asian family is measured on the face
     // its glyphs actually come from; the Latin one reports nothing for them.
     let advances: Vec<f64> = crate::render::pdf::glyph_advances_em(family, bold, &run.text)
@@ -2285,10 +2863,14 @@ fn measured_run_width_pt(run: &Run, normal_font: Option<&NormalFont>) -> Option<
     Some(
         advances
             .into_iter()
-            .map(|advance_em| round_half_up_pt(advance_em * size_pt))
+            .map(|advance_em| (advance_em * size_pt / grid_pt).round() * grid_pt)
             .sum(),
     )
 }
+
+/// One device unit of Excel on Windows' 600-dpi print, in points: the
+/// quantum its sheet glyph advances round to (issue #2591).
+const WINDOWS_ADVANCE_GRID_PT: f64 = 72.0 / 600.0;
 
 /// The width the widest unwrapped line of `cell` needs, in points: its runs
 /// (rich text keeps each run's own font and size) plus the cell's padding
@@ -2303,36 +2885,74 @@ pub(super) fn cell_line_width_pt(
     let theme = ctx.theme.as_ref();
     let normal_font = ctx.normal_font.as_ref();
     let style: TextStyle = extract_cell_text_style(cell, normal_font, theme);
-    let runs: Vec<Run> = match cell.get_cell_value().get_raw_value().get_rich_text() {
-        Some(rich_text) => rich_text
-            .get_rich_text_elements()
-            .iter()
-            .filter(|element| !element.get_text().is_empty())
-            .map(|element| Run {
-                text: element.get_text().to_string(),
-                style: element
-                    .get_run_properties()
-                    .map(|font| apply_rich_run_font(&style, font, theme, normal_font))
-                    .unwrap_or_else(|| style.clone()),
-                href: None,
-                footnote: None,
-                inline_box: None,
-            })
-            .collect(),
-        None => vec![Run {
-            text: cell.get_cell_value().get_value().to_string(),
-            style: style.clone(),
-            href: None,
-            footnote: None,
-            inline_box: None,
-        }],
-    };
+    let runs: Vec<Run> = cell_printed_runs(
+        cell,
+        &cell.get_cell_value().get_value(),
+        &style,
+        theme,
+        normal_font,
+        ctx.print_full_cell_text,
+    );
     let whole: f64 = widest_logical_line_pt(&runs);
     if whole <= 0.0 {
         return None;
     }
     let padding: Insets = styled_cell_padding(&style, normal_font);
     Some(whole + padding.left + padding.right + ctx.cell_indent_pt(col, row))
+}
+
+/// The runs `cell` prints, for measuring its line before the sheet is laid
+/// out: one per rich-text run in that run's own font (bold, family and size),
+/// else `text`, the cell's displayed value, in the cell's `style`. A cell
+/// that does not wrap keeps only the head Excel prints of each run (issue
+/// #2578, unless `print_full_cell_text`) and prints its line breaks on its
+/// one line ([`unwrapped_line_text`]).
+fn cell_printed_runs(
+    cell: &umya_spreadsheet::Cell,
+    text: &str,
+    style: &TextStyle,
+    theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
+    normal_font: Option<&NormalFont>,
+    print_full_cell_text: bool,
+) -> Vec<Run> {
+    let wraps: bool = cell_wraps_text(Some(cell));
+    let cuts: bool = cuts_cell_text(Some(cell), print_full_cell_text);
+    let printed = |text: &str| -> String {
+        let text: &str = if cuts {
+            unwrapped_run_printed_text(text)
+        } else {
+            text
+        };
+        if wraps {
+            text.to_string()
+        } else {
+            unwrapped_line_text(text)
+        }
+    };
+    let run = |text: String, style: TextStyle| Run {
+        text,
+        style,
+        href: None,
+        footnote: None,
+        inline_box: None,
+    };
+    match cell.get_cell_value().get_raw_value().get_rich_text() {
+        Some(rich_text) => rich_text
+            .get_rich_text_elements()
+            .iter()
+            .filter(|element| !element.get_text().is_empty())
+            .map(|element| {
+                run(
+                    printed(element.get_text()),
+                    element
+                        .get_run_properties()
+                        .map(|font| apply_rich_run_font(style, font, theme, normal_font))
+                        .unwrap_or_else(|| style.clone()),
+                )
+            })
+            .collect(),
+        None => vec![run(printed(text), style.clone())],
+    }
 }
 
 /// The width of the widest line of `runs`, in points. A line runs from one
@@ -2343,13 +2963,11 @@ fn widest_logical_line_pt(runs: &[Run]) -> f64 {
     let mut widest: f64 = 0.0;
     let mut line: f64 = 0.0;
     for run in runs {
-        let family: Option<&str> = run.style.font_family.as_deref();
-        let size_pt: f64 = run.style.font_size.unwrap_or(11.0);
         let mut pieces = run.text.split('\n').peekable();
         while let Some(piece) = pieces.next() {
             let ends_line: bool = pieces.peek().is_some();
             let piece: &str = if ends_line { piece.trim_end() } else { piece };
-            line += estimate_line_width_pt(piece, family, size_pt);
+            line += estimate_run_text_width_pt(piece, &run.style);
             if ends_line {
                 widest = widest.max(line);
                 line = 0.0;
@@ -2360,17 +2978,21 @@ fn widest_logical_line_pt(runs: &[Run]) -> f64 {
 }
 
 /// Single-line text width estimate in points, summed over the runs' own
-/// families and sizes.
+/// families, sizes and weights.
 fn estimate_text_width_pt(runs: &[Run]) -> f64 {
     runs.iter()
-        .map(|run| {
-            estimate_line_width_pt(
-                &run.text,
-                run.style.font_family.as_deref(),
-                run.style.font_size.unwrap_or(11.0),
-            )
-        })
+        .map(|run| estimate_run_text_width_pt(&run.text, &run.style))
         .sum()
+}
+
+/// [`estimate_styled_line_width_pt`] for `text` set in `style`.
+fn estimate_run_text_width_pt(text: &str, style: &TextStyle) -> f64 {
+    estimate_styled_line_width_pt(
+        text,
+        style.font_family.as_deref(),
+        style.font_size.unwrap_or(11.0),
+        style.bold.unwrap_or(false),
+    )
 }
 
 /// The single-run form of [`estimate_text_width_pt`], for callers that have a
@@ -2385,18 +3007,30 @@ fn estimate_text_width_pt(runs: &[Run]) -> f64 {
 /// nothing. A cell naming no family uses Excel's default Normal font, the same
 /// last resort [`column_unit_pt`] takes.
 pub(super) fn estimate_line_width_pt(text: &str, family: Option<&str>, font_size: f64) -> f64 {
+    estimate_styled_line_width_pt(text, family, font_size, false)
+}
+
+/// [`estimate_line_width_pt`] at a weight: a bold run is priced on the bold
+/// face, whose glyphs are wider in most families. Pricing it on the regular
+/// face left a long bold line's reach short, so Excel printed page-columns
+/// past the ones office2pdf printed.
+fn estimate_styled_line_width_pt(
+    text: &str,
+    family: Option<&str>,
+    font_size: f64,
+    bold: bool,
+) -> f64 {
     let resolved_family: &str = family.unwrap_or("Calibri");
-    if let Some(advances_em) = crate::render::pdf::glyph_advances_em(resolved_family, false, text) {
+    if let Some(advances_em) = crate::render::pdf::glyph_advances_em(resolved_family, bold, text) {
         return advances_em
             .into_iter()
             .map(|advance_em| advance_em * font_size)
             .sum();
     }
 
-    // A single-line width estimate, not the cell inset: bold's effect on
-    // digit advance (issue #1623) is not modelled here.
+    // A single-line width estimate, not the cell inset.
     let digit_advance_em: f64 = family.map_or(CALIBRI_DIGIT_ADVANCE_EM, |family| {
-        digit_advance_em(family, false)
+        digit_advance_em(family, bold)
     });
     text.chars()
         .map(|c| match c {
@@ -2414,6 +3048,117 @@ fn cell_wraps_text(umya_cell: Option<&umya_spreadsheet::Cell>) -> bool {
     umya_cell
         .and_then(|cell| cell.get_style().get_alignment())
         .is_some_and(|alignment| *alignment.get_wrap_text())
+}
+
+/// Whether a worksheet cell shrinks its text to fit its width: Excel's
+/// `shrinkToFit="1"` alignment flag on a cell that does not wrap
+/// (`wrapText` wins when both are set).
+fn cell_shrinks_to_fit(umya_cell: Option<&umya_spreadsheet::Cell>) -> bool {
+    umya_cell
+        .and_then(|cell| cell.get_style().get_alignment())
+        .is_some_and(|alignment| *alignment.get_shrink_to_fit() && !*alignment.get_wrap_text())
+}
+
+/// The step Excel rounds a shrink-to-fit cell's font size down to: one
+/// 600-dpi device unit, in points. Measured on Excel for Microsoft 365 on
+/// Windows: Calibri 11 text of 20, 40 and 80 characters in a 12-character
+/// column prints at 5.52, 2.64 and 1.44pt.
+const SHRINK_TO_FIT_SIZE_STEP_PT: f64 = 72.0 / 600.0;
+
+/// Shrink `runs`, one unwrapped line, to fit `available_pt`, as Excel prints
+/// a `shrinkToFit` cell: every run's size scales by the same factor, the
+/// available width over the line's, rounded down to
+/// [`SHRINK_TO_FIT_SIZE_STEP_PT`]. A line that already fits keeps its size.
+///
+/// `priced` is the line's width and the room it has, in any one unit, where
+/// the caller prices them as Excel decides the fit (a Windows-layout number,
+/// in printer units); otherwise the line is measured against `available_pt`.
+fn shrink_runs_to_fit(
+    runs: &mut [Run],
+    normal_font: Option<&NormalFont>,
+    available_pt: f64,
+    priced: Option<(f64, f64)>,
+) {
+    let (natural_pt, available_pt): (f64, f64) = priced.unwrap_or_else(|| {
+        (
+            measured_text_width_pt(runs, normal_font)
+                .unwrap_or_else(|| estimate_text_width_pt(runs)),
+            available_pt,
+        )
+    });
+    if natural_pt <= available_pt || natural_pt <= 0.0 {
+        return;
+    }
+    let full_sizes: Vec<f64> = runs
+        .iter()
+        .map(|run| {
+            run.style
+                .font_size
+                .or_else(|| normal_font.map(|font| font.size_pt))
+                .unwrap_or(11.0)
+        })
+        .collect();
+    // One factor for the whole line, priced at its full size: rounding each
+    // glyph to the pacing grid again at the shrunk size would overstate a
+    // tiny font's line (a whole point swamps a 2pt glyph).
+    let ratio: f64 = (available_pt.max(0.0) / natural_pt).min(1.0);
+    for (run, full_pt) in runs.iter_mut().zip(full_sizes) {
+        let shrunk_pt: f64 =
+            (full_pt * ratio / SHRINK_TO_FIT_SIZE_STEP_PT).floor() * SHRINK_TO_FIT_SIZE_STEP_PT;
+        run.style.font_size = Some(shrunk_pt.max(SHRINK_TO_FIT_SIZE_STEP_PT));
+    }
+}
+
+/// The most UTF-16 code units of one text run that Excel prints in a cell
+/// that does not wrap (issue #2578).
+const UNWRAPPED_RUN_PRINT_LIMIT_UTF16: usize = 1024;
+
+/// The part of `text`, one run of a cell that does not wrap, that Excel
+/// prints: its first 1,024 UTF-16 code units. Measured against Excel on
+/// Windows and Mac, which cut alike:
+///
+/// - the count is in UTF-16 code units, so a character outside the Basic
+///   Multilingual Plane (an emoji) takes two, and an accented letter one;
+/// - a line feed counts like any other character;
+/// - each run of a rich-text value is cut on its own (two runs of 1,500 print
+///   1,024 each; runs of 600 and 1,000 print whole);
+/// - a plain value, a shared string, a formula's string result and a merged
+///   cell's value are one run, cut the same way;
+/// - a cell that wraps prints its whole text, whatever its length.
+///
+/// A character whose two code units straddle the limit is left out whole.
+pub(super) fn unwrapped_run_printed_text(text: &str) -> &str {
+    let mut units: usize = 0;
+    for (index, ch) in text.char_indices() {
+        units += ch.len_utf16();
+        if units > UNWRAPPED_RUN_PRINT_LIMIT_UTF16 {
+            return &text[..index];
+        }
+    }
+    text
+}
+
+/// `text`, from a cell that does not wrap, as the one line Excel prints it
+/// on: each line break (`\n`, `\r\n` or `\r`) becomes a space.
+///
+/// Excel never breaks such a cell's line, line feeds included: a synthetic
+/// cell of 30 lines of 99 digits prints as one line spilling across 13
+/// Letter pages on Windows, as many as 1,024 digits without line feeds do.
+/// Each line feed is drawn there as a space glyph of no width, so the text
+/// layer keeps the words on either side apart. A plain space keeps them
+/// apart here too, at the cost of a space's advance per line break.
+pub(super) fn unwrapped_line_text(text: &str) -> String {
+    if !text.contains(['\n', '\r']) {
+        return text.to_string();
+    }
+    text.replace("\r\n", " ").replace(['\n', '\r'], " ")
+}
+
+/// Whether Excel cuts the runs of `umya_cell` to
+/// [`unwrapped_run_printed_text`]: it does not wrap, and the caller has not
+/// asked for the whole text (`ConvertOptions::print_full_cell_text`).
+fn cuts_cell_text(umya_cell: Option<&umya_spreadsheet::Cell>, print_full_cell_text: bool) -> bool {
+    !print_full_cell_text && !cell_wraps_text(umya_cell)
 }
 
 /// The width an unwrapped cell's single line may paint across, or `None` when
@@ -2441,16 +3186,13 @@ fn compute_spill_width(
     col_span: u32,
     umya_cell: Option<&umya_spreadsheet::Cell>,
     cell_padding: Insets,
-) -> Option<f64> {
+) -> Option<SpillReach> {
     if runs.is_empty() {
         return None;
     }
-    // Explicit wrapText wraps inside the cell instead.
+    // Explicit wrapText wraps inside the cell instead. An unwrapped cell's
+    // line breaks were already set on its one line (`unwrapped_line_text`).
     if cell_wraps_text(umya_cell) {
-        return None;
-    }
-    // Embedded line breaks always wrap.
-    if runs.iter().any(|run| run.text.contains('\n')) {
         return None;
     }
 
@@ -2473,10 +3215,16 @@ fn compute_spill_width(
                     .unwrap_or(0.0)
             })
             .sum();
-        return Some(merged_width);
+        return Some(SpillReach::own(merged_width));
     }
 
     let own_width: f64 = *ctx.column_widths.get((col_idx - ctx.col_start) as usize)?;
+    // A shrink-to-fit cell's line was already sized to its own width, and it
+    // never spills: it keeps one line clipped at its own edge, even where
+    // pacing its tiny glyphs on whole points (the Mac layout) widens it.
+    if cell_shrinks_to_fit(umya_cell) {
+        return Some(SpillReach::own(own_width));
+    }
     // Leave room for the horizontal cell inset. Passed in rather than written
     // out, so the threshold cannot drift from the padding the cell is actually
     // laid out with (it did when the sides moved to 3pt for issue #657), and
@@ -2490,29 +3238,42 @@ fn compute_spill_width(
         return None;
     }
 
-    // Only a general/left cell paints on into what lies to its right. A centred
-    // or right-aligned one is clipped at its own edge — but still on one line.
+    // A general/left cell paints on into what lies to its right. A centred
+    // text cell paints both ways and a right-aligned one leftwards, each
+    // across empty cells only (see `centred_or_right_spill`); a number never
+    // spills. Either way the line stays one line.
     let spills_right: bool = matches!(cell_alignment, None | Some(crate::ir::Alignment::Left));
     if !spills_right {
-        return Some(own_width);
+        let is_number: bool = umya_cell.is_some_and(|cell| cell.get_value_number().is_some());
+        // Rotated or stacked text runs along the column, not across it, so
+        // Excel never spills it sideways.
+        let is_rotated: bool = umya_cell
+            .and_then(|cell| cell.get_style().get_alignment())
+            .is_some_and(|alignment| *alignment.get_text_rotation() != 0);
+        return Some(match cell_alignment {
+            Some(alignment @ (crate::ir::Alignment::Center | crate::ir::Alignment::Right))
+                if !is_number && !is_rotated =>
+            {
+                let needed_width: f64 = estimate_text_width_pt(runs) + horizontal_inset;
+                centred_or_right_spill(
+                    sheet,
+                    ctx,
+                    col_idx,
+                    row_idx,
+                    alignment,
+                    own_width,
+                    needed_width,
+                )
+            }
+            _ => SpillReach::own(own_width),
+        });
     }
 
     let mut total_width: f64 = own_width;
     let mut has_empty_neighbor = false;
     let mut blocked = false;
     for neighbor_col in (col_idx + 1)..=ctx.col_end {
-        // Merged regions block the spill like occupied cells do.
-        if ctx.merge_skips.contains(&(neighbor_col, row_idx))
-            || ctx.merge_tops.contains_key(&(neighbor_col, row_idx))
-        {
-            blocked = true;
-            break;
-        }
-        let neighbor_is_empty: bool = sheet
-            .get_cell((neighbor_col, row_idx))
-            .map(|cell| formatted_cell_value(cell).is_empty())
-            .unwrap_or(true);
-        if !neighbor_is_empty {
+        if spill_blocked_at(sheet, ctx, neighbor_col, row_idx) {
             blocked = true;
             break;
         }
@@ -2537,9 +3298,128 @@ fn compute_spill_width(
     // Nowhere to spill: the line is clipped at the cell's own edge rather than
     // wrapped onto a second line, which is what Excel prints.
     if !has_empty_neighbor {
-        return Some(own_width);
+        return Some(SpillReach::own(own_width));
     }
-    Some(total_width)
+    Some(SpillReach {
+        width_pt: total_width,
+        left_pt: None,
+    })
+}
+
+/// The clip box of an unwrapped line: its width, and for a centred line how
+/// far it reaches left of the cell's own left gridline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SpillReach {
+    width_pt: f64,
+    left_pt: Option<f64>,
+}
+
+impl SpillReach {
+    fn own(own_width: f64) -> Self {
+        Self {
+            width_pt: own_width,
+            left_pt: None,
+        }
+    }
+}
+
+/// Whether the cell at `(col, row)` stops a line spilling into it: it holds
+/// a value, or belongs to a merged region.
+fn spill_blocked_at(
+    sheet: &umya_spreadsheet::Worksheet,
+    ctx: &SheetContext,
+    col: u32,
+    row: u32,
+) -> bool {
+    if ctx.merge_skips.contains(&(col, row)) || ctx.merge_tops.contains_key(&(col, row)) {
+        return true;
+    }
+    sheet
+        .get_cell((col, row))
+        .is_some_and(|cell| !cell_is_blank_for_spill(cell, ctx.number_display))
+}
+
+/// The reach of a centred or right-aligned text line wider than its cell.
+///
+/// Probed against Windows Excel (Microsoft 365): a centred line stays centred
+/// on its own cell and paints across the empty cells on each side, each side
+/// stopping on its own at the first occupied cell's gridline; what falls left
+/// of the sheet's first printed column is cut there. A right-aligned line
+/// paints leftwards across empty cells the same way. The reach covers whole
+/// columns, as a general/left spill's does, so the clip falls on a gridline
+/// or past the text's end.
+fn centred_or_right_spill(
+    sheet: &umya_spreadsheet::Worksheet,
+    ctx: &SheetContext,
+    col_idx: u32,
+    row_idx: u32,
+    alignment: crate::ir::Alignment,
+    own_width: f64,
+    needed_width: f64,
+) -> SpillReach {
+    let column_width = |col: u32| -> f64 {
+        ctx.column_widths
+            .get((col - ctx.col_start) as usize)
+            .copied()
+            .unwrap_or(0.0)
+    };
+    let excess: f64 = (needed_width - own_width).max(0.0);
+    let side_need: f64 = match alignment {
+        crate::ir::Alignment::Center => excess / 2.0,
+        _ => excess,
+    };
+    // Whole empty columns to the left, up to what the line needs there.
+    let mut left: f64 = 0.0;
+    let mut col: u32 = col_idx;
+    while left < side_need && col > ctx.col_start {
+        col -= 1;
+        if spill_blocked_at(sheet, ctx, col, row_idx) {
+            break;
+        }
+        left += column_width(col);
+    }
+    if !matches!(alignment, crate::ir::Alignment::Center) {
+        return SpillReach::own(own_width + left);
+    }
+    // To the right, past the used range too: the page edge cuts the rest.
+    let mut right: f64 = 0.0;
+    let mut col: u32 = col_idx;
+    let mut blocked: bool = false;
+    while right < side_need && col < ctx.col_end {
+        col += 1;
+        if spill_blocked_at(sheet, ctx, col, row_idx) {
+            blocked = true;
+            break;
+        }
+        right += column_width(col);
+    }
+    if !blocked && right < side_need {
+        right = side_need;
+    }
+    SpillReach {
+        width_pt: own_width + left + right,
+        left_pt: Some(left),
+    }
+}
+
+/// Whether `cell` is blank, so a neighbour's unwrapped text may paint across it.
+///
+/// Excel lets a line through only a cell that holds no value. One that holds
+/// the empty string — a shared or inline `<t/>`, or a formula whose result is
+/// `""` — prints nothing but still stops the line at its own column edge, as
+/// any other value does.
+fn cell_is_blank_for_spill(cell: &umya_spreadsheet::Cell, number_display: NumberDisplay) -> bool {
+    let value = cell.get_cell_value();
+    if value.is_formula() {
+        return false;
+    }
+    match value.get_raw_value() {
+        umya_spreadsheet::CellRawValue::Empty => true,
+        umya_spreadsheet::CellRawValue::String(_) | umya_spreadsheet::CellRawValue::RichText(_) => {
+            false
+        }
+        _ => formatted_cell_value(cell, number_display, None).is_empty(),
+    }
 }
 
 /// The stored-value fallback when the sheet declares no `defaultRowHeight`.
@@ -3394,20 +4274,229 @@ fn printed_row_height(
     row_wraps_past_one_line: bool,
     ctx: &SheetContext,
 ) -> Option<f64> {
-    let is_custom_height: bool = sheet
-        .get_row_dimension(&row_idx)
-        .map(|row| *row.get_custom_height())
-        .unwrap_or(false);
-    if !is_custom_height && row_wraps_past_one_line {
+    if !row_has_custom_height(sheet, row_idx) && row_wraps_past_one_line {
         return None;
     }
-    Some(printed_grid_row_height_pt(
+    Some(ctx.grid_row_height_pt(sheet, row_idx, true))
+}
+
+/// Whether the row stores `customHeight`, which Excel never autofits.
+fn row_has_custom_height(sheet: &umya_spreadsheet::Worksheet, row_idx: u32) -> bool {
+    sheet
+        .get_row_dimension(&row_idx)
+        .map(|row| *row.get_custom_height())
+        .unwrap_or(false)
+}
+
+/// The height Windows Excel prints an auto row whose wrapped text takes more
+/// than one line at, and whether that is Excel's tallest row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct WindowsWrappedRow {
+    /// The row's height in points, its boundary border points included.
+    height_pt: f64,
+    /// Whether the text outgrows Excel's 409.5pt row, which then prints at
+    /// that height and clips the lines it cannot hold.
+    at_tallest_row: bool,
+}
+
+/// The least height Windows Excel prints an auto row whose wrapped text takes
+/// more than one line at: one row track per line. Its exports of wrapped
+/// Calibri 11 cells under a Calibri 11 Normal font print two, three, four and
+/// five lines at exactly 242, 363, 484 and 605 device units, with none of the
+/// content box's insets added, and a 4-line row prints its 484 units whether
+/// it caches `ht` 30, 90 or nothing (issue #2609). A cell in another font
+/// autofits its row to its lines of that font's screen row, printed as any
+/// row height is: four lines of Arial 10, Arial 11, Times New Roman 12 and
+/// Calibri 16 under a Calibri 11 Normal font print 411, 459, 508 and 677
+/// units (68, 76, 84 and 112 screen pixels; issue #2669). Text taller than
+/// Excel's 409.5pt row stops there, at 3303 units under Calibri 11, whatever
+/// its lines (issue #2671). Excel for Mac lays such a row out by its text instead, so
+/// `None` there, and where no line count can be estimated. The row's
+/// content still grows it past this, except at the tallest row.
+fn windows_wrapped_row_height_pt(
+    sheet: &umya_spreadsheet::Worksheet,
+    row_idx: u32,
+    cells: &[TableCell],
+    ctx: &SheetContext,
+) -> Option<WindowsWrappedRow> {
+    let normal_font: &NormalFont = ctx
+        .normal_font
+        .as_ref()
+        .filter(|font| font.uses_windows_layout())?;
+    let row = TableRow {
+        cells: cells_on_grid(cells, row_idx, ctx),
+        height: None,
+        minimum_height: None,
+        cant_split: false,
+    };
+    let table = crate::ir::Table {
+        column_widths: ctx.column_widths.clone(),
+        default_cell_padding: Some(default_cell_padding(Some(normal_font))),
+        ..crate::ir::Table::default()
+    };
+    let metrics = super::windows_metrics::normal_font_metrics(Some(normal_font));
+    let scale: f64 = super::windows_metrics::sheet_print_scale(sheet);
+    // The lines of a Normal-font cell stack on the Normal font's own track:
+    // a taller font in another cell of the row sizes that cell's one line,
+    // not each of these.
+    let normal_track_pt: f64 = super::windows_metrics::printed_normal_row_height_pt(
         sheet,
         row_idx,
-        ctx.normal_font.as_ref(),
-        Some(&ctx.row_boundary_points),
-        true,
-    ))
+        normal_font,
+        ctx.has_sheet_format_properties,
+    );
+    let mut tallest: Option<(f64, f64)> = None;
+    for (lines, line_screen_pt) in
+        wrapped_cell_screen_lines(sheet, &row, row_idx, &table, ctx, normal_font)?
+    {
+        if lines < 2 {
+            continue;
+        }
+        let screen_pt: f64 = lines as f64 * line_screen_pt.unwrap_or(metrics.screen_row_pt());
+        let printed_pt: f64 = match line_screen_pt {
+            None => lines as f64 * normal_track_pt,
+            Some(_) => metrics.printed_row_pt(screen_pt, scale),
+        };
+        if tallest.is_none_or(|(_, tallest_pt)| printed_pt > tallest_pt) {
+            tallest = Some((screen_pt, printed_pt));
+        }
+    }
+    let (screen_pt, printed_pt) = tallest?;
+    let boundary_pt: f64 = f64::from(ctx.row_boundary_points.get(&row_idx).copied().unwrap_or(0));
+    let at_tallest_row: bool = screen_pt > super::windows_metrics::MAX_ROW_HEIGHT_PT + 1e-9;
+    let text_pt: f64 = if at_tallest_row {
+        metrics.printed_row_pt(super::windows_metrics::MAX_ROW_HEIGHT_PT, scale)
+    } else {
+        printed_pt
+    };
+    Some(WindowsWrappedRow {
+        height_pt: (text_pt + boundary_pt).max(ctx.grid_row_height_pt(sheet, row_idx, true)),
+        at_tallest_row,
+    })
+}
+
+/// The lines each unmerged wrapped cell of `row` takes where Excel on Windows
+/// autofits it, beside the screen row of the font its lines are set in, in
+/// points, or `None` for the Normal font's. A cell in a face and size whose
+/// screen advances are measured has its lines counted as Excel sets them on
+/// screen (see [`super::windows_metrics::screen_wrapped_line_count`]); any
+/// other cell's are estimated as they print. `None` when a cell's lines cannot be
+/// counted. The row's cells stand at their grid columns.
+fn wrapped_cell_screen_lines(
+    sheet: &umya_spreadsheet::Worksheet,
+    row: &TableRow,
+    row_idx: u32,
+    table: &crate::ir::Table,
+    ctx: &SheetContext,
+    normal_font: &NormalFont,
+) -> Option<Vec<(usize, Option<f64>)>> {
+    let metrics = super::windows_metrics::normal_font_metrics(Some(normal_font));
+    let mut result: Vec<(usize, Option<f64>)> = Vec::new();
+    let mut column: usize = 0;
+    for (index, cell) in row.cells.iter().enumerate() {
+        let span: usize = (cell.col_span as usize).max(1);
+        let col_idx: u32 = ctx.col_start + column as u32;
+        column += span;
+        // Turned text wraps along its row, which the turned-text height
+        // sizes.
+        if !cell.wraps_text
+            || cell.col_span != 1
+            || cell.row_span != 1
+            || cell.text_rotation_deg.is_some()
+        {
+            continue;
+        }
+        // Excel never wraps a number or a date: it takes one line, which
+        // sets no floor.
+        if sheet
+            .get_cell((col_idx, row_idx))
+            .is_some_and(|umya_cell| umya_cell.get_value_number().is_some())
+        {
+            continue;
+        }
+        let column_px: f64 = metrics.column_px_of_printed_pt(*ctx.column_widths.get(column - 1)?);
+        let indent_px: f64 = ctx.cell_indent_pt(col_idx, row_idx) * 4.0 / 3.0;
+        let mut screen_lines: Option<usize> = Some(0);
+        for block in &cell.content {
+            let Block::Paragraph(paragraph) = block else {
+                return None;
+            };
+            if paragraph.runs.is_empty() {
+                continue;
+            }
+            screen_lines = screen_lines
+                .zip(super::windows_metrics::screen_wrapped_line_count(
+                    &paragraph.runs,
+                    column_px,
+                    indent_px,
+                    metrics.screen_digit_px(),
+                ))
+                .map(|(lines, more)| lines.max(more));
+        }
+        let lines: usize = match screen_lines {
+            Some(lines) => lines,
+            None => {
+                let mut alone: TableRow = row.clone();
+                for (other, other_cell) in alone.cells.iter_mut().enumerate() {
+                    if other != index {
+                        other_cell.wraps_text = false;
+                    }
+                }
+                crate::render::typst_gen::estimated_sheet_row_line_count(table, &alone)?
+            }
+        };
+        result.push((lines, cell_line_screen_row_pt(cell, normal_font)));
+    }
+    Some(result)
+}
+
+/// The screen row, in points, of the tallest font `cell`'s runs are set in,
+/// or `None` when they are all in the Normal font.
+fn cell_line_screen_row_pt(cell: &TableCell, normal_font: &NormalFont) -> Option<f64> {
+    cell.content
+        .iter()
+        .filter_map(|block| match block {
+            Block::Paragraph(paragraph) => Some(paragraph.runs.iter()),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|run| {
+            let size_pt: f64 = run.style.font_size.unwrap_or(normal_font.size_pt);
+            let family: &str = run
+                .style
+                .font_family
+                .as_deref()
+                .unwrap_or(normal_font.resolved_family());
+            let in_normal_font: bool = (size_pt - normal_font.size_pt).abs() < 0.01
+                && (family.eq_ignore_ascii_case(&normal_font.family)
+                    || family.eq_ignore_ascii_case(normal_font.resolved_family()));
+            (!in_normal_font)
+                .then(|| super::windows_metrics::font_metrics(family, size_pt).screen_row_pt())
+        })
+        .max_by(f64::total_cmp)
+}
+
+/// A row's cells with an empty cell at every position a merge from a row
+/// above covers, where the row holds none: without them, each later cell was
+/// measured one column early.
+fn cells_on_grid(cells: &[TableCell], row_idx: u32, ctx: &SheetContext) -> Vec<TableCell> {
+    let mut result: Vec<TableCell> = Vec::with_capacity(cells.len());
+    let mut own = cells.iter();
+    let mut col_idx: u32 = ctx.col_start;
+    while col_idx <= ctx.col_end {
+        if ctx.merge_skips.contains(&(col_idx, row_idx)) {
+            result.push(TableCell::default());
+            col_idx += 1;
+            continue;
+        }
+        let Some(cell) = own.next() else {
+            break;
+        };
+        col_idx += cell.col_span.max(1);
+        result.push(cell.clone());
+    }
+    result.extend(own.cloned());
+    result
 }
 
 /// The worksheet height of a row that records none: what Excel recomputes
@@ -3723,9 +4812,9 @@ fn merged_range_border(
     let last_col: u32 = col + info.col_span.saturating_sub(1);
     let last_row: u32 = row + info.row_span.saturating_sub(1);
     let side_of = |member_col: u32, member_row: u32| -> Option<CellBorder> {
-        sheet
-            .get_cell((member_col, member_row))
-            .and_then(|cell| extract_cell_borders(cell, ctx.theme.as_ref()))
+        sheet.get_cell((member_col, member_row)).and_then(|cell| {
+            extract_printed_cell_borders(cell, ctx.theme.as_ref(), ctx.uses_windows_layout())
+        })
     };
     let first_along = |cells: &mut dyn Iterator<Item = (u32, u32)>,
                        pick: fn(CellBorder) -> Option<BorderSide>|
@@ -3797,6 +4886,68 @@ fn cell_font_repeats_default_dark_ink(cell: &umya_spreadsheet::Cell) -> bool {
         && color.get_tint().abs() < f64::EPSILON
 }
 
+/// A cell's `textRotation`: 1-90 turns the text up (anticlockwise), 91-180
+/// turns it down by 1-90 degrees, and 255 stacks its letters one per line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CellRotation {
+    None,
+    Turned(f64),
+    Stacked,
+}
+
+impl CellRotation {
+    fn of(text_rotation: u32) -> Self {
+        match text_rotation {
+            1..=90 => Self::Turned(f64::from(text_rotation)),
+            91..=180 => Self::Turned(-f64::from(text_rotation - 90)),
+            255 => Self::Stacked,
+            _ => Self::None,
+        }
+    }
+
+    /// The row height the text needs: a turned line rises by its width times
+    /// the sine of the turn, plus its line height times the cosine, and a
+    /// stacked one takes a line per letter (Windows Excel prints a stack of
+    /// ten letters 152.4pt tall in a 15.24pt-row sheet).
+    fn printed_height_pt(self, text_width_pt: f64, letters: usize, line_pt: f64) -> f64 {
+        const ROTATED_TEXT_ROW_MARGIN_PT: f64 = 4.0;
+        match self {
+            Self::None => 0.0,
+            Self::Turned(degrees) => {
+                let radians: f64 = degrees.to_radians();
+                text_width_pt * radians.sin().abs()
+                    + line_pt * radians.cos().abs()
+                    + ROTATED_TEXT_ROW_MARGIN_PT
+            }
+            Self::Stacked => line_pt * letters as f64,
+        }
+    }
+}
+
+/// Whether the row stores a height of its own (`ht`), which is Excel's fit.
+fn row_stores_height(sheet: &umya_spreadsheet::Worksheet, row_idx: u32) -> bool {
+    sheet
+        .get_row_dimension(&row_idx)
+        .is_some_and(|row| *row.get_height() > 0.0)
+}
+
+/// Set a stacked cell's letters one per line, as Excel prints vertical text.
+fn stack_run_text(runs: &mut [Run]) {
+    let total: usize = runs.iter().map(|run| run.text.chars().count()).sum();
+    let mut seen: usize = 0;
+    for run in runs.iter_mut() {
+        let mut stacked = String::with_capacity(run.text.len() * 2);
+        for ch in run.text.chars() {
+            seen += 1;
+            stacked.push(ch);
+            if seen < total {
+                stacked.push('\n');
+            }
+        }
+        run.text = stacked;
+    }
+}
+
 /// Build TableRows for a range of rows in a sheet.
 pub(super) fn build_rows_for_range(
     sheet: &umya_spreadsheet::Worksheet,
@@ -3809,6 +4960,10 @@ pub(super) fn build_rows_for_range(
     for row_idx in row_start..=row_end {
         let mut cells = Vec::with_capacity(ctx.num_cols);
         let mut row_wraps_past_one_line = false;
+        // The height turned or stacked text needs; Excel grows an auto row
+        // to it.
+        let mut row_turned_text_pt: f64 = 0.0;
+        let mut row_has_turned_text: bool = false;
         // A row-level `customFormat` style paints the row's cell-less grid
         // positions too — Excel fills the whole printed band, including
         // spill-reached columns holding no `<c>` element (issue #718).
@@ -3836,7 +4991,15 @@ pub(super) fn build_rows_for_range(
             // umya-spreadsheet tuple is (column, row), both 1-indexed
             let umya_cell = sheet.get_cell((col_idx, row_idx));
             let cell_indent_pt: f64 = ctx.cell_indent_pt(col_idx, row_idx);
-            let mut value = umya_cell.map(formatted_cell_value).unwrap_or_default();
+            let conditional_number_format: Option<&str> = ctx
+                .cond_fmt_overrides
+                .get(&(col_idx, row_idx))
+                .and_then(|ovr| ovr.number_format.as_deref());
+            let mut value = umya_cell
+                .map(|cell| {
+                    formatted_cell_value(cell, ctx.number_display, conditional_number_format)
+                })
+                .unwrap_or_default();
             if let Some(cell) = umya_cell
                 && let Some(number_format) = cell.get_style().get_number_format()
                 && uses_native_arabic_digits(number_format.get_format_code())
@@ -3915,7 +5078,13 @@ pub(super) fn build_rows_for_range(
             // loses every side the range declares elsewhere (issue #939).
             let border = match ctx.merge_tops.get(&(col_idx, row_idx)) {
                 Some(info) => merged_range_border(sheet, ctx, col_idx, row_idx, info),
-                None => umya_cell.and_then(|cell| extract_cell_borders(cell, ctx.theme.as_ref())),
+                None => umya_cell.and_then(|cell| {
+                    extract_printed_cell_borders(
+                        cell,
+                        ctx.theme.as_ref(),
+                        ctx.uses_windows_layout(),
+                    )
+                }),
             };
             let border: Option<CellBorder> = add_table_style_rules(border, ctx, col_idx, row_idx);
 
@@ -3980,6 +5149,21 @@ pub(super) fn build_rows_for_range(
                     inline_box: None,
                 }]
             };
+            // Excel prints only the head of each run of a cell that does not
+            // wrap (issue #2578).
+            if cuts_cell_text(umya_cell, ctx.print_full_cell_text) {
+                for run in &mut runs {
+                    let printed: usize = unwrapped_run_printed_text(&run.text).len();
+                    run.text.truncate(printed);
+                }
+                runs.retain(|run| !run.text.is_empty());
+            }
+            // Nor does such a cell break its line at a line feed.
+            if !cell_wraps_text(umya_cell) {
+                for run in &mut runs {
+                    run.text = unwrapped_line_text(&run.text);
+                }
+            }
 
             // Excel's "general" horizontal alignment follows the text
             // direction: cells whose text starts with a right-to-left script
@@ -3991,11 +5175,8 @@ pub(super) fn build_rows_for_range(
                     .filter(|is_rtl| *is_rtl)
                     .map(|_| crate::ir::Alignment::Right)
             });
-            let paragraph_alignment = cell_alignment.or_else(|| {
-                umya_cell
-                    .and_then(|cell| cell.get_value_number())
-                    .map(|_| crate::ir::Alignment::Right)
-            });
+            let paragraph_alignment =
+                cell_alignment.or_else(|| umya_cell.and_then(general_value_alignment));
 
             let (col_span, row_span) = if let Some(info) = ctx.merge_tops.get(&(col_idx, row_idx)) {
                 (info.col_span, info.row_span)
@@ -4007,9 +5188,15 @@ pub(super) fn build_rows_for_range(
             let mut sheet_number_format_accounting_leading_reserved_glyphs: Option<String> = None;
             if let Some(cell) = umya_cell
                 && let Some(number) = cell.get_value_number()
-                && let Some(number_format) = cell.get_style().get_number_format()
             {
-                let format_code: &str = number_format.get_format_code();
+                // A cell without a number format shows General; a matching
+                // conditional format's number format replaces the cell's.
+                let format_code: &str = conditional_number_format.unwrap_or_else(|| {
+                    cell.get_style().get_number_format().map_or(
+                        umya_spreadsheet::NumberingFormat::FORMAT_GENERAL,
+                        |format| format.get_format_code(),
+                    )
+                });
                 let cell_width_pt: f64 = (col_idx..col_idx + col_span)
                     .filter_map(|col| {
                         ctx.column_widths
@@ -4017,16 +5204,38 @@ pub(super) fn build_rows_for_range(
                             .copied()
                     })
                     .sum();
-                let overflow_replacement = numeric_overflow_replacement(
-                    &value,
-                    number,
-                    format_code,
-                    &text_style,
-                    ctx.normal_font.as_ref(),
-                    cell_width_pt,
-                    cell_padding,
-                    cell_indent_pt,
-                );
+                let overflow_replacement = if ctx
+                    .normal_font
+                    .as_ref()
+                    .is_some_and(NormalFont::uses_windows_layout)
+                {
+                    windows_numeric_overflow_replacement(
+                        &value,
+                        number,
+                        format_code,
+                        &text_style,
+                        ctx.normal_font.as_ref(),
+                        (cell_width_pt, cell_indent_pt, ctx.windows_text_scale),
+                    )
+                } else {
+                    numeric_overflow_replacement(
+                        &value,
+                        number,
+                        format_code,
+                        &text_style,
+                        ctx.normal_font.as_ref(),
+                        cell_width_pt,
+                        cell_padding,
+                        cell_indent_pt,
+                    )
+                };
+                // A shrink-to-fit cell prints a fixed format's number smaller
+                // rather than as hashes; General still shortens first.
+                let overflow_replacement = overflow_replacement.filter(|replacement| {
+                    !(cell_shrinks_to_fit(umya_cell)
+                        && replacement.chars().all(|ch| ch == '#')
+                        && !value.chars().all(|ch| ch == '#'))
+                });
                 if let Some(replacement) = &overflow_replacement
                     && let Some(run) = runs.first_mut()
                 {
@@ -4057,7 +5266,103 @@ pub(super) fn build_rows_for_range(
                 }
             }
 
-            let spill_width: Option<f64> = compute_spill_width(
+            // Turned or stacked text (`textRotation`) prints on its own line,
+            // turned, in a row Excel sizes to fit it, and never spills.
+            let rotation: CellRotation = umya_cell
+                .and_then(|cell| cell.get_style().get_alignment())
+                .map_or(CellRotation::None, |alignment| {
+                    CellRotation::of(*alignment.get_text_rotation())
+                });
+            let rotated: bool = rotation != CellRotation::None && !runs.is_empty();
+            // Excel grows only a row that stores no height of its own (a
+            // stored `ht` is already Excel's fit), and its AutoFit ignores
+            // merged cells.
+            row_has_turned_text |= rotated;
+            if rotated
+                && !row_stores_height(sheet, row_idx)
+                && !cell_sits_in_a_merged_range(sheet, col_idx, row_idx)
+            {
+                let line_pt: f64 = ctx.grid_row_height_pt(sheet, row_idx, true);
+                let mut turned_pt: f64 = rotation.printed_height_pt(
+                    estimate_text_width_pt(&runs),
+                    runs.iter().map(|run| run.text.chars().count()).sum(),
+                    line_pt,
+                );
+                // Windows Excel grows the row to its tallest, 409.5pt, and
+                // wraps the rest of a wrapped turned line along it.
+                if let Some(normal_font) = ctx
+                    .normal_font
+                    .as_ref()
+                    .filter(|font| font.uses_windows_layout())
+                {
+                    turned_pt = turned_pt.min(super::windows_metrics::printed_max_row_height_pt(
+                        sheet,
+                        normal_font,
+                    ));
+                }
+                row_turned_text_pt = row_turned_text_pt.max(turned_pt);
+            } else if rotated
+                && !cell_sits_in_a_merged_range(sheet, col_idx, row_idx)
+                && let Some(normal_font) = ctx
+                    .normal_font
+                    .as_ref()
+                    .filter(|font| font.uses_windows_layout())
+            {
+                // The Windows layout sizes an auto row from its fonts, not its
+                // stored `ht`, but the `ht` of a row holding turned text is
+                // Excel's fit of it: a row turned text had grown printed one
+                // line tall, its turned lines wrapped at that height.
+                if let Some(stored_pt) = super::windows_metrics::printed_stored_row_height_pt(
+                    sheet,
+                    row_idx,
+                    normal_font,
+                ) {
+                    row_turned_text_pt = row_turned_text_pt.max(stored_pt);
+                }
+            }
+            if rotation == CellRotation::Stacked {
+                stack_run_text(&mut runs);
+            }
+            // A shrink-to-fit cell prints its one line small enough to fit
+            // its own width; the spill below keeps it there.
+            if !rotated && cell_shrinks_to_fit(umya_cell) {
+                let span_width_pt: f64 = (col_idx..col_idx + col_span)
+                    .filter_map(|col| {
+                        ctx.column_widths
+                            .get((col - ctx.col_start) as usize)
+                            .copied()
+                    })
+                    .sum();
+                // Excel on Windows decides whether a number fits in printer
+                // units (issue #2517), and shrinks it by that same measure.
+                let priced: Option<(f64, f64)> = umya_cell
+                    .and_then(umya_spreadsheet::Cell::get_value_number)
+                    .filter(|_| {
+                        ctx.normal_font
+                            .as_ref()
+                            .is_some_and(NormalFont::uses_windows_layout)
+                    })
+                    .map(|_| {
+                        let fit = windows_numeric_fit(
+                            &text_style,
+                            ctx.normal_font.as_ref(),
+                            (span_width_pt, cell_indent_pt, ctx.windows_text_scale),
+                        );
+                        let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+                        (fit.units(&text), fit.room_units())
+                    });
+                shrink_runs_to_fit(
+                    &mut runs,
+                    ctx.normal_font.as_ref(),
+                    span_width_pt
+                        - cell_padding.left
+                        - cell_padding.right
+                        - ctx.cell_indent_pt(col_idx, row_idx),
+                    priced,
+                );
+            }
+
+            let spill_reach: Option<SpillReach> = compute_spill_width(
                 sheet,
                 ctx,
                 col_idx,
@@ -4068,10 +5373,15 @@ pub(super) fn build_rows_for_range(
                 umya_cell,
                 cell_padding,
             );
+            let spill_width: Option<f64> = spill_reach.map(|reach| reach.width_pt);
+            let spill_reach_left_pt: Option<f64> = spill_reach
+                .and_then(|reach| reach.left_pt)
+                .filter(|_| !rotated);
             // The line's own extent from the cell's left gridline, so
             // pagination can tell a line that crosses a page-column boundary
             // from one that merely has the reach to (issue #1714), priced on
             // the advance grid Excel paces the line with (issue #1659).
+            let spill_width: Option<f64> = spill_width.filter(|_| !rotated);
             let spill_line_extent: Option<SheetLineExtent> = spill_width.map(|_| {
                 sheet_line_extent(
                     &runs,
@@ -4080,15 +5390,22 @@ pub(super) fn build_rows_for_range(
                 )
             });
 
-            row_wraps_past_one_line |= cell_wraps_past_one_line(
-                ctx,
-                col_idx,
-                row_idx,
-                col_span,
-                &runs,
-                umya_cell,
-                cell_padding,
-            );
+            // Excel's row autofit passes over merged cells: a merge's wrapped
+            // text keeps whatever rows it covers and is cut at their edge.
+            let is_merged: bool = col_span > 1 || row_span > 1;
+            // Turned text wraps along the row, not across the column, so it
+            // is no reason to autofit the row to wrapped lines.
+            row_wraps_past_one_line |= !is_merged
+                && !rotated
+                && cell_wraps_past_one_line(
+                    ctx,
+                    col_idx,
+                    row_idx,
+                    col_span,
+                    &runs,
+                    umya_cell,
+                    cell_padding,
+                );
 
             let content = if runs.is_empty() {
                 Vec::new()
@@ -4148,25 +5465,53 @@ pub(super) fn build_rows_for_range(
                 icon_color,
                 icon_shading,
                 spill_width,
+                spill_reach_left_pt,
                 spill_continuation_offset_pt: None,
+                merge_window: None,
                 spill_line_extent,
                 vertical_align: cell_vertical_align,
                 row_has_thick_bottom,
                 wraps_text: cell_wraps_text(umya_cell),
+                text_rotation_deg: match rotation {
+                    CellRotation::Turned(degrees) if rotated => Some(degrees),
+                    _ => None,
+                },
             });
         }
 
+        // Excel autofits a row with no custom height to the lines its wrapped
+        // text takes on screen, even where the text prints on one line.
+        let windows_row: Option<WindowsWrappedRow> = (!ctx.hidden.rows.contains(&row_idx)
+            && !row_has_custom_height(sheet, row_idx))
+        .then(|| windows_wrapped_row_height_pt(sheet, row_idx, &cells, ctx))
+        .flatten();
         let height: Option<f64> = if ctx.hidden.rows.contains(&row_idx) {
             Some(0.0)
+        } else if let Some(windows_row) = windows_row {
+            // Text past Excel's tallest row is clipped there.
+            windows_row.at_tallest_row.then_some(windows_row.height_pt)
         } else {
-            printed_row_height(sheet, row_idx, row_wraps_past_one_line, ctx)
+            match printed_row_height(sheet, row_idx, row_wraps_past_one_line, ctx) {
+                // A row that stores its height keeps it when it holds turned
+                // text, which would otherwise grow an auto row past Excel's.
+                None if row_has_turned_text && row_stores_height(sheet, row_idx) => Some(
+                    ctx.grid_row_height_pt(sheet, row_idx, true)
+                        .max(row_turned_text_pt),
+                ),
+                height => height.map(|height| height.max(row_turned_text_pt)),
+            }
         };
+        // Only a floor: a line estimate short of the text must not clip it.
+        let minimum_height: Option<f64> = height
+            .is_none()
+            .then(|| windows_row.map(|windows_row| windows_row.height_pt))
+            .flatten();
 
         rows.push(TableRow {
             cant_split: false,
             cells,
             height,
-            minimum_height: None,
+            minimum_height,
         });
     }
     rows
@@ -4190,6 +5535,67 @@ pub(super) fn resolve_column_unit_pt(
         // fonts do not participate in column pricing at all (issue #366).
         .map(|font| column_unit_pt(font.resolved_family(), font.size_pt, false))
         .unwrap_or_else(|| sheet_column_unit_pt(sheet))
+}
+
+/// How one sheet's columns are priced: Excel for Mac's whole-point unit, or
+/// Excel on Windows's pixel and printer digit widths (issue #2517).
+pub(super) enum ColumnPricing {
+    Mac {
+        unit_pt: f64,
+    },
+    Windows {
+        metrics: super::windows_metrics::WindowsFontMetrics,
+        scale: f64,
+    },
+}
+
+impl ColumnPricing {
+    /// The pricing the workbook's layout gives `sheet`.
+    pub(super) fn of(
+        sheet: &umya_spreadsheet::Worksheet,
+        normal_font: Option<&NormalFont>,
+    ) -> Self {
+        match normal_font {
+            Some(font) if font.uses_windows_layout() => Self::Windows {
+                metrics: super::windows_metrics::normal_font_metrics(Some(font)),
+                scale: super::windows_metrics::sheet_print_scale(sheet),
+            },
+            _ => Self::Mac {
+                unit_pt: resolve_column_unit_pt(sheet, normal_font),
+            },
+        }
+    }
+
+    /// Points a column stored `width_chars` wide prints at.
+    pub(super) fn width_pt(&self, width_chars: f64) -> f64 {
+        match self {
+            Self::Mac { unit_pt } => column_width_to_pt(width_chars, *unit_pt),
+            Self::Windows { metrics, scale } => metrics.column_width_pt(width_chars, *scale),
+        }
+    }
+
+    /// Points a column with no `<col>` entry prints at.
+    pub(super) fn default_width_pt(
+        &self,
+        sheet: &umya_spreadsheet::Worksheet,
+        has_sheet_format_properties: bool,
+    ) -> f64 {
+        match self {
+            Self::Mac { unit_pt } => default_column_width_pt(
+                declared_default_column_width(sheet),
+                base_column_width_chars(
+                    declared_base_column_width(sheet),
+                    has_sheet_format_properties,
+                ),
+                *unit_pt,
+            ),
+            Self::Windows { metrics, scale } => metrics.default_column_width_pt(
+                declared_default_column_width(sheet),
+                declared_base_column_width(sheet),
+                *scale,
+            ),
+        }
+    }
 }
 
 /// Last column that contributes visible sheet ink before text overflow.
@@ -4249,11 +5655,14 @@ fn inferred_printed_max_col(
 ///
 /// A formula counts even when its cached result is empty: Excel's export of a
 /// 400-row `=IF(A1="","",A1)` column over five values prints all 400 rows.
+/// So does a row whose own style fills it: Windows Excel prints filled stripe
+/// rows below the last inked cell.
 fn inferred_printed_max_row(
     sheet: &umya_spreadsheet::Worksheet,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     table_styles: &[crate::parser::xlsx::tables::TableStyleRange],
     cond_fmt_overrides: &HashMap<(u32, u32), crate::parser::cond_fmt::CondFmtOverride>,
+    unspanned_style_rows: Option<&std::collections::HashSet<u32>>,
 ) -> u32 {
     let cell_max: u32 = sheet
         .get_cell_collection()
@@ -4265,6 +5674,18 @@ fn inferred_printed_max_row(
                 || extract_cell_borders(cell, theme).is_some()
         })
         .map(|cell| *cell.get_coordinate().get_row_num())
+        .max()
+        .unwrap_or(0);
+    // A row style's fill paints the row's cell-less positions (see
+    // `build_rows_for_range`), so a filled row is ink with no cell in it,
+    // but Windows Excel only counts it when the `<row>` declares its
+    // `spans` ([`super::row_boundaries::extract_unspanned_style_rows`]).
+    let row_style_max: u32 = sheet
+        .get_row_dimensions()
+        .iter()
+        .filter(|row| !unspanned_style_rows.is_some_and(|rows| rows.contains(row.get_row_num())))
+        .filter(|row| extract_style_background(row.get_style(), theme).is_some())
+        .map(|row| *row.get_row_num())
         .max()
         .unwrap_or(0);
     let table_max: u32 = table_styles
@@ -4281,7 +5702,10 @@ fn inferred_printed_max_row(
         .max()
         .unwrap_or(0);
 
-    cell_max.max(table_max).max(conditional_max)
+    cell_max
+        .max(row_style_max)
+        .max(table_max)
+        .max(conditional_max)
 }
 
 /// The last printed column once unwrapped text overflow is honoured.
@@ -4308,9 +5732,10 @@ fn spill_reach_max_col(
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     merge_tops: &HashMap<(u32, u32), MergeInfo>,
     merge_skips: &HashSet<(u32, u32)>,
-    unit_pt: f64,
+    pricing: &ColumnPricing,
     default_width_pt: f64,
     hidden: &HiddenTracks,
+    print_full_cell_text: bool,
 ) -> u32 {
     let column_width_pt = |col: u32| -> f64 {
         if hidden.columns.contains(&col) {
@@ -4318,7 +5743,7 @@ fn spill_reach_max_col(
         }
         sheet
             .get_column_dimension_by_number(&col)
-            .map(|c| column_width_to_pt(*c.get_width(), unit_pt))
+            .map(|c| pricing.width_pt(*c.get_width()))
             .unwrap_or(default_width_pt)
     };
 
@@ -4351,16 +5776,30 @@ fn spill_reach_max_col(
         {
             continue;
         }
-        let text: String = formatted_cell_value(cell);
-        if text.is_empty() || text.contains('\n') {
-            continue;
-        }
+        // Before the context exists; the workbook settings change a date's
+        // digits, not whether a number spills.
+        let text: String = formatted_cell_value(cell, NumberDisplay::default(), None);
         let has_wrap_text: bool = cell
             .get_style()
             .get_alignment()
             .map(|alignment| *alignment.get_wrap_text())
             .unwrap_or(false);
-        if has_wrap_text {
+        if has_wrap_text || cell_shrinks_to_fit(Some(cell)) {
+            continue;
+        }
+        // Only the head Excel prints of each run reaches across (issue #2578),
+        // each run in its own font.
+        let style: TextStyle = extract_cell_text_style(cell, normal_font, theme);
+        let runs: Vec<Run> = cell_printed_runs(
+            cell,
+            &text,
+            &style,
+            theme,
+            normal_font,
+            print_full_cell_text,
+        );
+        let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+        if text.is_empty() {
             continue;
         }
         // The same alignment resolution the cell loop applies: explicit
@@ -4374,7 +5813,7 @@ fn spill_reach_max_col(
                     .filter(|is_rtl| *is_rtl)
                     .map(|_| crate::ir::Alignment::Right)
             })
-            .or_else(|| cell.get_value_number().map(|_| crate::ir::Alignment::Right));
+            .or_else(|| general_value_alignment(cell));
         if !matches!(alignment, None | Some(crate::ir::Alignment::Left)) {
             continue;
         }
@@ -4386,12 +5825,7 @@ fn spill_reach_max_col(
             continue;
         }
 
-        let style: TextStyle = extract_cell_text_style(cell, normal_font, theme);
-        let estimate: f64 = estimate_line_width_pt(
-            &text,
-            style.font_family.as_deref(),
-            style.font_size.unwrap_or(11.0),
-        );
+        let estimate: f64 = estimate_text_width_pt(&runs);
         let own_width: f64 = column_width_pt(col);
         let cell_padding: Insets = styled_cell_padding(&style, normal_font);
         let horizontal_inset: f64 = cell_padding.left + cell_padding.right;
@@ -4424,18 +5858,33 @@ pub(super) fn prepare_sheet_context(
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     cell_indents: Option<&super::indent::CellIndentLevels>,
     row_boundary_points: Option<&super::row_boundaries::RowBoundaryPoints>,
+    unspanned_style_rows: Option<&std::collections::HashSet<u32>>,
     sparklines: Option<&HashMap<(u32, u32), crate::ir::SparklineInfo>>,
     indexed_colors: Option<&[Option<Color>]>,
     has_sheet_format_properties: bool,
-    has_drawings: bool,
     hidden: HiddenTracks,
+    print_full_cell_text: bool,
 ) -> Option<(SheetContext, u32, u32)> {
     let (worksheet_max_col, mut max_row) = sheet.get_highest_column_and_row();
     let sparklines = sparklines.cloned().unwrap_or_default();
     let sparkline_max_col = sparklines.keys().map(|(col, _)| *col).max().unwrap_or(0);
     let sparkline_max_row = sparklines.keys().map(|(_, row)| *row).max().unwrap_or(0);
     max_row = max_row.max(sparkline_max_row);
-    if (worksheet_max_col == 0 && sparkline_max_col == 0) || max_row == 0 {
+    // A merged range prints even with nothing in it: Windows Excel prints a
+    // sheet holding only an empty merge as a blank page, and an empty merge
+    // past the last value widens or lengthens the printed range.
+    let (merge_max_col, merge_max_row): (u32, u32) =
+        sheet
+            .get_merge_cells()
+            .iter()
+            .fold((0, 0), |(col, row), range| {
+                (
+                    col.max(range.get_coordinate_end_col().map_or(0, |c| *c.get_num())),
+                    row.max(range.get_coordinate_end_row().map_or(0, |r| *r.get_num())),
+                )
+            });
+    let merge_only: bool = merge_max_col > 0 && merge_max_row > 0;
+    if !merge_only && ((worksheet_max_col == 0 && sparkline_max_col == 0) || max_row == 0) {
         return None;
     }
 
@@ -4447,38 +5896,31 @@ pub(super) fn prepare_sheet_context(
     } else {
         inferred_printed_max_col(sheet, theme, &table_styles, &cond_fmt_overrides)
     }
-    .max(sparkline_max_col);
+    .max(sparkline_max_col)
+    .max(merge_max_col);
     if max_col == 0 && print_area.is_none() {
         return None;
     }
-    // A drawing can hang over rows below the last inked cell, and its extent
-    // is only known once the grid is measured, so a sheet with drawings keeps
-    // the dimension's rows. TODO(#2479): bound those rows by the drawings'
-    // bottom edge as well.
-    if print_area.is_none() && !has_drawings {
-        max_row = inferred_printed_max_row(sheet, theme, &table_styles, &cond_fmt_overrides)
-            .max(sparkline_max_row);
+    // A drawing can hang over rows below the last inked cell; the printed
+    // range is extended to the drawings once the grid is measured
+    // (`extend_printed_range_to_drawings`, issue #2479).
+    if print_area.is_none() {
+        max_row = inferred_printed_max_row(
+            sheet,
+            theme,
+            &table_styles,
+            &cond_fmt_overrides,
+            unspanned_style_rows,
+        )
+        .max(sparkline_max_row);
     }
 
     // Expand grid to include the extent of all merged ranges
-    for range in sheet.get_merge_cells() {
-        if let Some(c) = range.get_coordinate_end_col() {
-            max_col = max_col.max(*c.get_num());
-        }
-        if let Some(r) = range.get_coordinate_end_row() {
-            max_row = max_row.max(*r.get_num());
-        }
-    }
+    max_col = max_col.max(merge_max_col);
+    max_row = max_row.max(merge_max_row);
 
-    let unit_pt: f64 = resolve_column_unit_pt(sheet, normal_font);
-    let default_width_pt: f64 = default_column_width_pt(
-        declared_default_column_width(sheet),
-        base_column_width_chars(
-            declared_base_column_width(sheet),
-            has_sheet_format_properties,
-        ),
-        unit_pt,
-    );
+    let pricing: ColumnPricing = ColumnPricing::of(sheet, normal_font);
+    let default_width_pt: f64 = pricing.default_width_pt(sheet, has_sheet_format_properties);
     let cell_indents: super::indent::CellIndentLevels = cell_indents.cloned().unwrap_or_default();
     let row_boundary_points: super::row_boundaries::RowBoundaryPoints =
         row_boundary_points.cloned().unwrap_or_default();
@@ -4499,9 +5941,10 @@ pub(super) fn prepare_sheet_context(
             theme,
             &merge_tops,
             &merge_skips,
-            unit_pt,
+            &pricing,
             default_width_pt,
             &hidden,
+            print_full_cell_text,
         );
         (1, max_col, 1, max_row)
     };
@@ -4513,7 +5956,7 @@ pub(super) fn prepare_sheet_context(
             }
             sheet
                 .get_column_dimension_by_number(&col)
-                .map(|c| column_width_to_pt(*c.get_width(), unit_pt))
+                .map(|c| pricing.width_pt(*c.get_width()))
                 .unwrap_or(default_width_pt)
         })
         .collect();
@@ -4538,10 +5981,25 @@ pub(super) fn prepare_sheet_context(
             row_boundary_points,
             indent_unit_pt,
             hidden,
+            print_full_cell_text,
+            number_display: NumberDisplay::default(),
+            has_sheet_format_properties,
+            windows_text_scale: 1.0,
         },
         row_start,
         row_end,
     ))
+}
+
+/// Where Excel's "general" horizontal alignment puts a cell's value by its
+/// type: numbers right, logical and error values centred, text left (`None`).
+fn general_value_alignment(cell: &umya_spreadsheet::Cell) -> Option<crate::ir::Alignment> {
+    match cell.get_raw_value() {
+        umya_spreadsheet::CellRawValue::Bool(_) | umya_spreadsheet::CellRawValue::Error(_) => {
+            Some(crate::ir::Alignment::Center)
+        }
+        _ => cell.get_value_number().map(|_| crate::ir::Alignment::Right),
+    }
 }
 
 #[cfg(test)]
@@ -4691,6 +6149,23 @@ mod number_format_tests {
             ),
             None,
         );
+    }
+
+    /// A date serial past 9999-12-31 comes back from the formatter as a "#"
+    /// fill; Excel fills the whole usable width with it (issue #2536).
+    #[test]
+    fn an_out_of_range_date_fill_is_widened_to_the_cell() {
+        let style = issue_1263_style();
+        let padding = issue_1263_padding();
+        let narrow = numeric_overflow_replacement(
+            "########", 3e6, "m/d/yy", &style, None, 40.0, padding, 0.0,
+        );
+        assert_eq!(narrow, Some("#####".to_string()));
+        let wide = numeric_overflow_replacement(
+            "########", 3e6, "m/d/yy", &style, None, 120.0, padding, 0.0,
+        )
+        .expect("a fill in a wide cell is still a fill");
+        assert!(wide.len() > 8, "{wide}");
     }
 
     #[test]

@@ -23,6 +23,12 @@ fn test_codegen_chart_bar_visual_bars() {
         title: Some("Sales Report".to_string()),
         categories: vec!["Q1".to_string(), "Q2".to_string()],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
+            legend_hidden: false,
+            outline: None,
+            area_paint: None,
             name: Some("Revenue".to_string()),
             values: vec![100.0, 250.0],
             fill: None,
@@ -37,6 +43,7 @@ fn test_codegen_chart_bar_visual_bars() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -67,13 +74,22 @@ fn test_codegen_chart_bar_visual_bars() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -115,6 +131,12 @@ fn test_codegen_chart_axis_ticks_and_no_raw_floats() {
         title: Some("My Bar Chart".to_string()),
         categories: vec!["1st Qtr".to_string(), "2nd Qtr".to_string()],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
+            legend_hidden: false,
+            outline: None,
+            area_paint: None,
             name: Some("Sales".to_string()),
             values: vec![8.200000000000001, 3.2],
             fill: None,
@@ -129,6 +151,7 @@ fn test_codegen_chart_axis_ticks_and_no_raw_floats() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -159,13 +182,22 @@ fn test_codegen_chart_axis_ticks_and_no_raw_floats() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -195,6 +227,12 @@ fn test_codegen_chart_pie_draws_a_pie() {
         title: Some("Market Share".to_string()),
         categories: vec!["A".to_string(), "B".to_string()],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
+            legend_hidden: false,
+            outline: None,
+            area_paint: None,
             name: None,
             values: vec![60.0, 40.0],
             fill: None,
@@ -209,6 +247,7 @@ fn test_codegen_chart_pie_draws_a_pie() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -239,13 +278,22 @@ fn test_codegen_chart_pie_draws_a_pie() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -280,6 +328,12 @@ fn test_codegen_chart_line_trend_indicators() {
         title: Some("Trends".to_string()),
         categories: vec!["Jan".to_string(), "Feb".to_string(), "Mar".to_string()],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
+            legend_hidden: false,
+            outline: None,
+            area_paint: None,
             name: Some("Sales".to_string()),
             values: vec![10.0, 20.0, 15.0],
             fill: None,
@@ -294,6 +348,7 @@ fn test_codegen_chart_line_trend_indicators() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -324,13 +379,22 @@ fn test_codegen_chart_line_trend_indicators() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -355,7 +419,36 @@ fn test_codegen_chart_line_trend_indicators() {
 
 #[test]
 fn test_codegen_chart_empty_series() {
-    let doc = make_doc(vec![make_flow_page(vec![Block::Chart(Box::new(Chart {
+    let doc = make_doc(vec![make_flow_page(vec![Block::Chart(Box::new(
+        empty_line_chart(),
+    ))])]);
+
+    let output = generate_typst(&doc).unwrap();
+    assert!(
+        output.source.contains("Line Chart"),
+        "Expected line chart label, got:\n{}",
+        output.source
+    );
+}
+
+/// Excel prints a chart with no series as its chart area alone: the outline,
+/// but no "Line Chart" placeholder, data table or title, at the frame's full
+/// size. Windows Excel leaves out even a title the chart states (one-factor
+/// probe: the same chart prints its title once it has a series).
+#[test]
+fn an_excel_chart_with_no_series_prints_its_bare_chart_area() {
+    let chart = Chart {
+        host: crate::ir::ChartHost::SpreadsheetChartsheet,
+        ..empty_line_chart()
+    };
+    let source = framed_chart_source(&chart, 683.0, 496.0);
+    assert!(!source.contains("Line Chart"), "{source}");
+    assert!(!source.contains("Empty"), "no title: {source}");
+    assert!(source.contains("width: 683pt, height: 496pt"), "{source}");
+}
+
+fn empty_line_chart() -> Chart {
+    Chart {
         chart_type: ChartType::Line,
         hole_size_percent: None,
         first_slice_angle_deg: None,
@@ -391,21 +484,23 @@ fn test_codegen_chart_empty_series() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
-    }))])]);
-
-    let output = generate_typst(&doc).unwrap();
-    assert!(
-        output.source.contains("Line Chart"),
-        "Expected line chart label, got:\n{}",
-        output.source
-    );
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
+    }
 }
 
 /// Render `doc` and return the visible text of each PDF page separately.
@@ -456,6 +551,12 @@ fn an_axis_chart_that_does_not_fit_moves_to_the_next_page_whole() {
             "Southgate".to_string(),
         ],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
+            legend_hidden: false,
+            outline: None,
+            area_paint: None,
             name: Some("Units".to_string()),
             values: vec![23334.0, 8331.0, 2727.0],
             fill: None,
@@ -470,6 +571,7 @@ fn an_axis_chart_that_does_not_fit_moves_to_the_next_page_whole() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -500,13 +602,22 @@ fn an_axis_chart_that_does_not_fit_moves_to_the_next_page_whole() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     })));
     let doc = make_doc(vec![make_flow_page(content)]);
 
@@ -534,6 +645,12 @@ fn a_bordered_chart_box_that_does_not_fit_moves_to_the_next_page_whole() {
         title: Some("Fixture Documents by Format".to_string()),
         categories: vec!["DOCX".to_string(), "PPTX".to_string(), "XLSX".to_string()],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
+            legend_hidden: false,
+            outline: None,
+            area_paint: None,
             name: None,
             values: vec![115.0, 92.0, 138.0],
             fill: None,
@@ -548,6 +665,7 @@ fn a_bordered_chart_box_that_does_not_fit_moves_to_the_next_page_whole() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -578,13 +696,22 @@ fn a_bordered_chart_box_that_does_not_fit_moves_to_the_next_page_whole() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     })));
     let doc = make_doc(vec![make_flow_page(content)]);
 
@@ -756,6 +883,12 @@ fn test_codegen_chart_line_plot() {
         categories: vec!["1".to_string(), "2".to_string(), "3".to_string()],
         series: vec![
             ChartSeries {
+                x_values: Vec::new(),
+                bubble_sizes: Vec::new(),
+                line_hidden: false,
+                legend_hidden: false,
+                outline: None,
+                area_paint: None,
                 name: Some("A".to_string()),
                 values: vec![1.0, 2.0, 3.0],
                 fill: None,
@@ -770,8 +903,15 @@ fn test_codegen_chart_line_plot() {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
             ChartSeries {
+                x_values: Vec::new(),
+                bubble_sizes: Vec::new(),
+                line_hidden: false,
+                legend_hidden: false,
+                outline: None,
+                area_paint: None,
                 name: Some("B".to_string()),
                 values: vec![10.0, 9.0, 14.0],
                 fill: None,
@@ -786,6 +926,7 @@ fn test_codegen_chart_line_plot() {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
         ],
         grouping: ChartGrouping::Clustered,
@@ -817,13 +958,22 @@ fn test_codegen_chart_line_plot() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     }))])]);
 
     let output = generate_typst(&doc).unwrap();
@@ -849,13 +999,20 @@ fn a_chart_too_tall_for_a_page_still_breaks_rather_than_overflowing() {
     // Typst runs it off the page edge and the overflow is never drawn. Such a
     // chart stays breakable so every row survives.
     let categories: Vec<String> = (1..=60).map(|i| format!("Category{i:03}")).collect();
+    // A family with no plot of its own, so the chart takes the data table.
     let doc = make_doc(vec![make_flow_page(vec![Block::Chart(Box::new(Chart {
-        chart_type: ChartType::Scatter,
+        chart_type: ChartType::Other("Stock Chart".to_string()),
         hole_size_percent: None,
         first_slice_angle_deg: None,
         title: Some("Sixty Sample Sites".to_string()),
         categories: categories.clone(),
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
+            legend_hidden: false,
+            outline: None,
+            area_paint: None,
             name: Some("Reading".to_string()),
             values: (1..=60).map(|value| value as f64).collect(),
             fill: None,
@@ -870,6 +1027,7 @@ fn a_chart_too_tall_for_a_page_still_breaks_rather_than_overflowing() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -900,13 +1058,22 @@ fn a_chart_too_tall_for_a_page_still_breaks_rather_than_overflowing() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     }))])]);
 
     let pages = page_texts(&doc);
@@ -939,6 +1106,12 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
         categories: vec!["DOCX".to_string(), "PPTX".to_string(), "XLSX".to_string()],
         series: vec![
             ChartSeries {
+                x_values: Vec::new(),
+                bubble_sizes: Vec::new(),
+                line_hidden: false,
+                legend_hidden: false,
+                outline: None,
+                area_paint: None,
                 name: Some("Text".to_string()),
                 values: vec![4.0, 2.0, 2.0],
                 fill: None,
@@ -953,8 +1126,15 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
             ChartSeries {
+                x_values: Vec::new(),
+                bubble_sizes: Vec::new(),
+                line_hidden: false,
+                legend_hidden: false,
+                outline: None,
+                area_paint: None,
                 name: Some("Tables".to_string()),
                 values: vec![1.0, 1.0, 1.0],
                 fill: None,
@@ -969,8 +1149,15 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
             ChartSeries {
+                x_values: Vec::new(),
+                bubble_sizes: Vec::new(),
+                line_hidden: false,
+                legend_hidden: false,
+                outline: None,
+                area_paint: None,
                 name: Some("Graphics".to_string()),
                 values: vec![2.0, 4.0, 0.0],
                 fill: None,
@@ -985,8 +1172,15 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
             ChartSeries {
+                x_values: Vec::new(),
+                bubble_sizes: Vec::new(),
+                line_hidden: false,
+                legend_hidden: false,
+                outline: None,
+                area_paint: None,
                 name: Some("Structure".to_string()),
                 values: vec![2.0, 2.0, 3.0],
                 fill: None,
@@ -1001,6 +1195,7 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
         ],
         grouping,
@@ -1035,13 +1230,22 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -1140,13 +1344,15 @@ fn a_stacked_column_draws_one_bar_per_category() {
 fn a_percent_stacked_column_normalises_every_stack() {
     // XLSX totals 6 against DOCX's 9, but both fill the plot completely.
     let source = chart_source(stacked_support_chart(ChartGrouping::PercentStacked));
-    let ticks = emitted_axis_ticks(&source);
+    // Its ticks print as percentages, 0% to 100%, as Excel prints them.
+    let ticks: Vec<f64> = emitted_axis_ticks(&source.replace("%]", "]"));
 
     let axis_max: f64 = ticks.iter().copied().fold(0.0, f64::max);
     assert!(
         (axis_max - 100.0).abs() < f64::EPSILON,
-        "a percent-stacked axis runs to 100, got {axis_max} from {ticks:?}"
+        "a percent-stacked axis runs to 100%, got {axis_max} from {ticks:?}"
     );
+    assert!(source.contains("[100%]"), "the top tick prints 100%");
 }
 
 // ----- Legend position (issue #546) -----
@@ -1160,6 +1366,12 @@ fn legend_chart(position: LegendPosition) -> Chart {
         categories: vec!["DOCX".to_string(), "PPTX".to_string(), "XLSX".to_string()],
         series: vec![
             ChartSeries {
+                x_values: Vec::new(),
+                bubble_sizes: Vec::new(),
+                line_hidden: false,
+                legend_hidden: false,
+                outline: None,
+                area_paint: None,
                 name: Some("Text".to_string()),
                 values: vec![4.0, 2.0, 2.0],
                 fill: None,
@@ -1174,8 +1386,15 @@ fn legend_chart(position: LegendPosition) -> Chart {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
             ChartSeries {
+                x_values: Vec::new(),
+                bubble_sizes: Vec::new(),
+                line_hidden: false,
+                legend_hidden: false,
+                outline: None,
+                area_paint: None,
                 name: Some("Tables".to_string()),
                 values: vec![1.0, 1.0, 1.0],
                 fill: None,
@@ -1190,6 +1409,7 @@ fn legend_chart(position: LegendPosition) -> Chart {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
         ],
         grouping: ChartGrouping::Stacked,
@@ -1221,13 +1441,22 @@ fn legend_chart(position: LegendPosition) -> Chart {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -1402,6 +1631,12 @@ fn a_declared_series_fill_reaches_the_bars() {
         title: Some("Production LOC by layer".to_string()),
         categories: vec!["parser".to_string(), "render".to_string()],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
+            legend_hidden: false,
+            outline: None,
+            area_paint: None,
             name: Some("LOC".to_string()),
             values: vec![23334.0, 8331.0],
             fill: Some(Color::new(0x4f, 0x81, 0xbd)),
@@ -1416,6 +1651,7 @@ fn a_declared_series_fill_reaches_the_bars() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -1446,13 +1682,22 @@ fn a_declared_series_fill_reaches_the_bars() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     };
 
     let source = chart_source(chart);
@@ -1478,6 +1723,12 @@ fn a_series_without_a_fill_still_takes_the_palette() {
         title: None,
         categories: vec!["parser".to_string(), "render".to_string()],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
+            legend_hidden: false,
+            outline: None,
+            area_paint: None,
             name: Some("LOC".to_string()),
             values: vec![23334.0, 8331.0],
             fill: None,
@@ -1492,6 +1743,7 @@ fn a_series_without_a_fill_still_takes_the_palette() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -1522,13 +1774,22 @@ fn a_series_without_a_fill_still_takes_the_palette() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     };
 
     let source = chart_source(chart);
@@ -1548,6 +1809,12 @@ fn per_point_fills_colour_each_bar_separately() {
         title: None,
         categories: vec!["DOCX".to_string(), "PPTX".to_string(), "XLSX".to_string()],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
+            legend_hidden: false,
+            outline: None,
+            area_paint: None,
             name: Some("Fixtures".to_string()),
             values: vec![115.0, 92.0, 138.0],
             fill: Some(Color::new(0x11, 0x11, 0x11)),
@@ -1566,6 +1833,7 @@ fn per_point_fills_colour_each_bar_separately() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -1596,13 +1864,22 @@ fn per_point_fills_colour_each_bar_separately() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     };
 
     let source = chart_source(chart);
@@ -1625,6 +1902,12 @@ fn axis_titled_chart(category: Option<&str>, value: Option<&str>) -> Chart {
         title: Some("Production LOC by layer".to_string()),
         categories: vec!["parser".to_string(), "render".to_string()],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
+            legend_hidden: false,
+            outline: None,
+            area_paint: None,
             name: Some("LOC".to_string()),
             values: vec![23334.0, 8331.0],
             fill: None,
@@ -1639,6 +1922,7 @@ fn axis_titled_chart(category: Option<&str>, value: Option<&str>) -> Chart {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -1669,13 +1953,22 @@ fn axis_titled_chart(category: Option<&str>, value: Option<&str>) -> Chart {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -1748,6 +2041,12 @@ fn labelled_chart(labels: DataLabels) -> Chart {
         title: None,
         categories: vec!["DOCX".to_string(), "PPTX".to_string()],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
+            legend_hidden: false,
+            outline: None,
+            area_paint: None,
             name: Some("Text".to_string()),
             values: vec![4.0, 2.0],
             fill: None,
@@ -1762,6 +2061,7 @@ fn labelled_chart(labels: DataLabels) -> Chart {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Stacked,
         legend_position: LegendPosition::Right,
@@ -1792,13 +2092,22 @@ fn labelled_chart(labels: DataLabels) -> Chart {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -1866,6 +2175,12 @@ fn pie_chart(values: Vec<f64>) -> Chart {
         title: Some("Fixture documents by format".to_string()),
         categories: vec!["DOCX".to_string(), "PPTX".to_string(), "XLSX".to_string()],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
+            legend_hidden: false,
+            outline: None,
+            area_paint: None,
             name: None,
             values,
             fill: None,
@@ -1880,6 +2195,7 @@ fn pie_chart(values: Vec<f64>) -> Chart {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -1910,13 +2226,22 @@ fn pie_chart(values: Vec<f64>) -> Chart {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -2073,6 +2398,12 @@ fn test_chart_default_gridline_matches_powerpoint() {
         title: None,
         categories: vec!["Q1".to_string(), "Q2".to_string()],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
+            legend_hidden: false,
+            outline: None,
+            area_paint: None,
             name: Some("Revenue".to_string()),
             values: vec![100.0, 250.0],
             fill: None,
@@ -2087,6 +2418,7 @@ fn test_chart_default_gridline_matches_powerpoint() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -2117,13 +2449,22 @@ fn test_chart_default_gridline_matches_powerpoint() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     }))])]);
 
     let source = generate_typst(&doc).unwrap().source;
@@ -2252,6 +2593,12 @@ fn tick_mark_chart(
         title: Some("Weekly Throughput".to_string()),
         categories: TICK_MARK_CATEGORIES.map(str::to_string).to_vec(),
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
+            legend_hidden: false,
+            outline: None,
+            area_paint: None,
             name: Some("Builds".to_string()),
             values: vec![4.0, 8.0, 6.0],
             fill: None,
@@ -2266,6 +2613,7 @@ fn tick_mark_chart(
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -2296,13 +2644,22 @@ fn tick_mark_chart(
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -2983,6 +3340,12 @@ fn band_layout_chart(
             .take(series_count)
             .enumerate()
             .map(|(index, values)| ChartSeries {
+                x_values: Vec::new(),
+                bubble_sizes: Vec::new(),
+                line_hidden: false,
+                legend_hidden: false,
+                outline: None,
+                area_paint: None,
                 name: Some(format!("Line {index}")),
                 values: values.to_vec(),
                 fill: None,
@@ -2997,6 +3360,7 @@ fn band_layout_chart(
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             })
             .collect(),
         grouping,
@@ -3028,13 +3392,22 @@ fn band_layout_chart(
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -3278,6 +3651,12 @@ fn two_series_bar_chart(theme_accent_colors: Vec<crate::ir::Color>) -> Chart {
         categories: vec!["Q1".to_string()],
         series: vec![
             ChartSeries {
+                x_values: Vec::new(),
+                bubble_sizes: Vec::new(),
+                line_hidden: false,
+                legend_hidden: false,
+                outline: None,
+                area_paint: None,
                 name: Some("Revenue".to_string()),
                 values: vec![100.0],
                 fill: None,
@@ -3292,8 +3671,15 @@ fn two_series_bar_chart(theme_accent_colors: Vec<crate::ir::Color>) -> Chart {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
             ChartSeries {
+                x_values: Vec::new(),
+                bubble_sizes: Vec::new(),
+                line_hidden: false,
+                legend_hidden: false,
+                outline: None,
+                area_paint: None,
                 name: Some("Cost".to_string()),
                 values: vec![60.0],
                 fill: None,
@@ -3308,6 +3694,7 @@ fn two_series_bar_chart(theme_accent_colors: Vec<crate::ir::Color>) -> Chart {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
         ],
         grouping: ChartGrouping::Clustered,
@@ -3339,13 +3726,22 @@ fn two_series_bar_chart(theme_accent_colors: Vec<crate::ir::Color>) -> Chart {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -6127,6 +6523,7 @@ fn anchored_excel_gift_chart_source(chart: Chart, chart_space_frame_top: f64) ->
         table: make_simple_table(vec![vec![""]]),
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![crate::ir::SheetChart {
             anchor_row: 3,
             placement: Some(crate::ir::SheetChartPlacement {
@@ -7430,12 +7827,15 @@ fn a_slide_bar_chart_uses_powerpoints_measured_auto_scale() {
     );
 }
 
+/// Excel keeps its own rule rather than PowerPoint's: the 1-2-5 unit the
+/// data asks for (1, over 0..9), coarsened until its 18pt labels fit the
+/// plot's width, about 3.78 em per interval on Windows Excel.
 #[test]
-fn a_workbook_bar_chart_keeps_excels_measured_auto_scale() {
+fn a_workbook_bar_chart_thins_excels_auto_scale_for_its_large_labels() {
     let source = chart_source(auto_scaled_bar_chart_on(crate::ir::ChartHost::Spreadsheet));
     assert_eq!(
         emitted_axis_ticks_at_size(&source, 18.0),
-        vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+        vec![0.0, 5.0, 10.0]
     );
 }
 
@@ -7855,6 +8255,12 @@ fn test_data_table_prints_a_series_number_format() {
         title: None,
         categories: vec!["Q1".to_string(), "Q2".to_string()],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
+            legend_hidden: false,
+            outline: None,
+            area_paint: None,
             name: Some("Rate".to_string()),
             values: vec![0.024, 0.689],
             fill: None,
@@ -7869,6 +8275,7 @@ fn test_data_table_prints_a_series_number_format() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -7899,13 +8306,22 @@ fn test_data_table_prints_a_series_number_format() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     };
     let source = chart_source(chart);
 
@@ -7930,6 +8346,12 @@ fn test_data_table_prints_a_declared_thousands_format() {
         title: None,
         categories: vec!["Q1".to_string()],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
+            legend_hidden: false,
+            outline: None,
+            area_paint: None,
             name: Some("Revenue".to_string()),
             values: vec![1234567.0],
             fill: None,
@@ -7944,6 +8366,7 @@ fn test_data_table_prints_a_declared_thousands_format() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -7974,13 +8397,22 @@ fn test_data_table_prints_a_declared_thousands_format() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     };
     let source = chart_source(chart);
 
@@ -8003,6 +8435,12 @@ fn test_data_table_without_a_number_format_prints_plainly() {
         title: None,
         categories: vec!["Q1".to_string()],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
+            legend_hidden: false,
+            outline: None,
+            area_paint: None,
             name: Some("Rate".to_string()),
             values: vec![0.024],
             fill: None,
@@ -8017,6 +8455,7 @@ fn test_data_table_without_a_number_format_prints_plainly() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -8047,13 +8486,22 @@ fn test_data_table_without_a_number_format_prints_plainly() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     };
     let source = chart_source(chart);
 
@@ -8075,6 +8523,12 @@ fn test_a_currency_axis_label_is_escaped() {
         title: None,
         categories: vec!["Q1".to_string()],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
+            legend_hidden: false,
+            outline: None,
+            area_paint: None,
             name: Some("Spend".to_string()),
             values: vec![1200.0],
             fill: None,
@@ -8089,6 +8543,7 @@ fn test_a_currency_axis_label_is_escaped() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -8119,13 +8574,22 @@ fn test_a_currency_axis_label_is_escaped() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: Some("\"$\"#,##0".to_string()),
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     };
     let source = chart_source(chart);
 
@@ -8149,6 +8613,12 @@ fn single_series_chart(auto_title_deleted: bool) -> Chart {
         title: None,
         categories: vec!["Q1".to_string()],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
+            legend_hidden: false,
+            outline: None,
+            area_paint: None,
             name: Some("Serie 1".to_string()),
             values: vec![1.0],
             fill: None,
@@ -8163,6 +8633,7 @@ fn single_series_chart(auto_title_deleted: bool) -> Chart {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -8193,13 +8664,22 @@ fn single_series_chart(auto_title_deleted: bool) -> Chart {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -8244,6 +8724,12 @@ fn automatic_title_chart(series_names: &[Option<&str>], auto_title_deleted: bool
         series: series_names
             .iter()
             .map(|name| ChartSeries {
+                x_values: Vec::new(),
+                bubble_sizes: Vec::new(),
+                line_hidden: false,
+                legend_hidden: false,
+                outline: None,
+                area_paint: None,
                 name: name.map(str::to_string),
                 values: vec![1.0, 3.0, 5.0],
                 fill: None,
@@ -8258,6 +8744,7 @@ fn automatic_title_chart(series_names: &[Option<&str>], auto_title_deleted: bool
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             })
             .collect(),
         grouping: ChartGrouping::Clustered,
@@ -8289,13 +8776,22 @@ fn automatic_title_chart(series_names: &[Option<&str>], auto_title_deleted: bool
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted,
         has_automatic_title: true,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -9283,6 +9779,12 @@ fn a_data_label_declaring_no_size_falls_back_to_the_chart_space() {
 /// column heights alone.
 fn combo_budget_chart() -> Chart {
     let budget = |name: &str, values: Vec<f64>| ChartSeries {
+        x_values: Vec::new(),
+        bubble_sizes: Vec::new(),
+        line_hidden: false,
+        legend_hidden: false,
+        outline: None,
+        area_paint: None,
         name: Some(name.to_string()),
         values,
         fill: None,
@@ -9297,6 +9799,7 @@ fn combo_budget_chart() -> Chart {
         marker_style: Default::default(),
         line_width_pt: None,
         line_geometry: Default::default(),
+        explosion: Default::default(),
     };
     Chart {
         chart_type: ChartType::Column,
@@ -9308,6 +9811,12 @@ fn combo_budget_chart() -> Chart {
             budget("Birthday Budget", vec![0.0, 50.0]),
             budget("Holiday Budget", vec![0.0, 100.0]),
             ChartSeries {
+                x_values: Vec::new(),
+                bubble_sizes: Vec::new(),
+                line_hidden: false,
+                legend_hidden: false,
+                outline: None,
+                area_paint: None,
                 name: Some("Amount Spent".to_string()),
                 values: vec![25.0, 75.0],
                 fill: None,
@@ -9322,6 +9831,7 @@ fn combo_budget_chart() -> Chart {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
         ],
         grouping: ChartGrouping::Stacked,
@@ -9356,13 +9866,22 @@ fn combo_budget_chart() -> Chart {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: true,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -9560,6 +10079,12 @@ fn combo_line_and_scatter_chart() -> Chart {
         categories: vec!["jan".to_string(), "feb".to_string(), "mar".to_string()],
         series: vec![
             ChartSeries {
+                x_values: Vec::new(),
+                bubble_sizes: Vec::new(),
+                line_hidden: false,
+                legend_hidden: false,
+                outline: None,
+                area_paint: None,
                 name: Some("Cash Flow".to_string()),
                 values: vec![169.0, 69.0, 192.0],
                 fill: None,
@@ -9574,8 +10099,15 @@ fn combo_line_and_scatter_chart() -> Chart {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
             ChartSeries {
+                x_values: Vec::new(),
+                bubble_sizes: Vec::new(),
+                line_hidden: false,
+                legend_hidden: false,
+                outline: None,
+                area_paint: None,
                 name: Some("Positive Selected Period".to_string()),
                 values: vec![169.0],
                 fill: None,
@@ -9590,6 +10122,7 @@ fn combo_line_and_scatter_chart() -> Chart {
                 marker_style: Default::default(),
                 line_width_pt: None,
                 line_geometry: Default::default(),
+                explosion: Default::default(),
             },
         ],
         grouping: ChartGrouping::Clustered,
@@ -9621,13 +10154,22 @@ fn combo_line_and_scatter_chart() -> Chart {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: true,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -12482,9 +13024,10 @@ fn a_worksheet_bar_chart_at_an_unmeasured_size_keeps_every_labels_centred_seat()
 
 #[test]
 fn declared_marker_paint_reaches_plot_and_legend_across_chart_families() {
+    // An area series carries no markers (`CT_AreaSer` has no `c:marker`), so
+    // the area family is not among these (issue #2680).
     for kind in [
         ChartType::Line,
-        ChartType::Area,
         ChartType::Column,
         ChartType::Other(crate::ir::RADAR_CHART_LABEL.to_string()),
     ] {
@@ -12808,6 +13351,8 @@ fn declared_series_stroke_geometry_reaches_plots_and_legends() {
                 columns.name = Some("Columns".to_string());
                 columns.values = vec![12.0, 18.0, 9.0];
                 columns.line_width_pt = None;
+                // The columns state no outline of their own (#2673).
+                columns.outline = None;
                 columns.plot_type = None;
                 chart.series.insert(0, columns);
             }
@@ -13326,6 +13871,9 @@ fn quartered_pie_chart(chart_type: ChartType) -> Chart {
     chart.series.truncate(1);
     chart.series[0].values = vec![25.0, 25.0, 25.0, 25.0];
     chart.series[0].data_labels = DataLabels::default();
+    // These probes measure the plot alone, read relative to the content box;
+    // a lone named series would otherwise title the chart (issue #883).
+    chart.auto_title_deleted = true;
     chart
 }
 
@@ -13461,24 +14009,37 @@ fn an_automatic_powerpoint_doughnut_insets_its_ring_and_keeps_its_hole() {
 }
 
 #[test]
-fn a_worksheet_pie_keeps_the_plot_size_excel_was_measured_at() {
-    // The 22pt inset is a PowerPoint measurement. Excel's own automatic pie
-    // inset is unmeasured, so a worksheet chart keeps what it drew before.
+fn a_worksheet_pie_reserves_the_plot_inset_windows_excel_keeps() {
+    // Windows Excel exports of synthetic worksheet pies: the height-bound
+    // circle is the chart area's height less 22pt, as on PowerPoint.
     for host in [
         crate::ir::ChartHost::Spreadsheet,
         crate::ir::ChartHost::SpreadsheetChartsheet,
-        crate::ir::ChartHost::WordProcessing,
     ] {
         let mut chart = quartered_pie_chart(ChartType::Pie);
         chart.host = host;
         let source: String = framed_chart_source(&chart, 480.0, 320.0);
         let (_, outer, _) = emitted_ring_geometry(&source);
         assert!(
-            (outer * 2.0 - 320.0).abs() < 0.01,
-            "{host:?}: expected the full 320pt, drew {:.3}pt",
+            (outer * 2.0 - 298.0).abs() < 0.01,
+            "{host:?}: expected a 298pt circle, drew {:.3}pt",
             outer * 2.0
         );
     }
+}
+
+#[test]
+fn a_word_pie_keeps_the_plot_size_it_was_drawn_at() {
+    // Word's own automatic pie inset is unmeasured, so it keeps the full side.
+    let mut chart = quartered_pie_chart(ChartType::Pie);
+    chart.host = crate::ir::ChartHost::WordProcessing;
+    let source: String = framed_chart_source(&chart, 480.0, 320.0);
+    let (_, outer, _) = emitted_ring_geometry(&source);
+    assert!(
+        (outer * 2.0 - 320.0).abs() < 0.01,
+        "expected the full 320pt, drew {:.3}pt",
+        outer * 2.0
+    );
 }
 
 #[test]
@@ -13663,6 +14224,9 @@ fn probe_line_chart(size_pt: f64) -> Chart {
     chart.value_axis_number_format = None;
     chart.text_font_family = Some("Calibri".to_string());
     chart.text_style.size_pt = Some(size_pt);
+    // The plot is read relative to the content box below any title, so the
+    // probe keeps the one-series automatic title out of it (issue #883).
+    chart.auto_title_deleted = true;
     chart
 }
 
@@ -13906,4 +14470,414 @@ fn axis_labels_keep_their_declared_opacity() {
             "alpha {declared} must not move the chart's geometry or strings"
         );
     }
+}
+
+/// A worksheet column chart with a `c:dTable` prints the table under its
+/// plot: the categories in a header row instead of axis labels, then each
+/// series' name and its value in every category's column.
+#[test]
+fn a_data_table_prints_series_names_and_values_under_the_plot() {
+    let mut chart = two_series_bar_chart(Vec::new());
+    chart.chart_type = ChartType::Column;
+    chart.host = crate::ir::ChartHost::Spreadsheet;
+    chart.categories = vec!["North".to_string(), "South".to_string()];
+    chart.series[0].values = vec![12.5, 7.0];
+    chart.series[1].values = vec![3.0, 4.25];
+    chart.has_legend = true;
+    chart.legend_position = crate::ir::LegendPosition::Bottom;
+    let plain = framed_chart_source(&chart, 360.0, 216.0);
+    assert!(!plain.contains("[12.5]"), "no table without c:dTable");
+    chart.data_table = Some(crate::ir::ChartDataTable {
+        horizontal_borders: true,
+        vertical_borders: true,
+        outline: true,
+        keys: true,
+    });
+    let source = framed_chart_source(&chart, 360.0, 216.0);
+    for value in ["[12.5]", "[7]", "[3]", "[4.25]"] {
+        assert!(source.contains(value), "{value} should print:\n{source}");
+    }
+    for name in &chart.series {
+        let name = name.name.as_deref().unwrap();
+        assert!(source.contains(&format!("[{name}]")), "{name}:\n{source}");
+    }
+    // Each category prints once, in the header row.
+    assert_eq!(source.matches("[North]").count(), 1, "{source}");
+    // A bottom legend prints under the table, not over its rows.
+    let pt_after = |line: &str, key: &str| -> Option<f64> {
+        let rest = &line[line.find(key)? + key.len()..];
+        rest[..rest.find("pt")?].parse::<f64>().ok()
+    };
+    let table_bottom: f64 = source
+        .lines()
+        .filter(|line| line.contains("[4.25]"))
+        .filter_map(|line| Some(pt_after(line, "dy: ")? + pt_after(line, "height: ")?))
+        .fold(f64::MIN, f64::max);
+    let name = chart.series[1].name.as_deref().unwrap();
+    let legend: f64 = source
+        .lines()
+        .filter(|line| line.contains(&format!("[{name}]")))
+        .filter_map(|line| pt_after(line, "dy: "))
+        .fold(f64::MIN, f64::max);
+    assert!(
+        legend >= table_bottom,
+        "legend at {legend}, table bottom at {table_bottom}"
+    );
+}
+
+/// A line chart on a `<c:dateAx>` with five monthly points over 21 months.
+fn monthly_date_axis_chart_xml() -> String {
+    // 2019-03-03, 2019-04-19, 2019-06-05, 2020-02-11, 2020-12-10.
+    let dates = [43527, 43574, 43621, 43872, 44175];
+    let cat: String = dates
+        .iter()
+        .enumerate()
+        .map(|(i, d)| format!("<c:pt idx=\"{i}\"><c:v>{d}</c:v></c:pt>"))
+        .collect();
+    let val: String = (0..5)
+        .map(|i| format!("<c:pt idx=\"{i}\"><c:v>{}</c:v></c:pt>", i * 3 + 2))
+        .collect();
+    format!(
+        r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:autoTitleDeleted val="1"/><c:plotArea><c:lineChart><c:grouping val="standard"/><c:ser><c:idx val="0"/><c:order val="0"/><c:cat><c:numRef><c:numCache><c:formatCode>yyyy\-mm\-dd</c:formatCode><c:ptCount val="5"/>{cat}</c:numCache></c:numRef></c:cat><c:val><c:numRef><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="5"/>{val}</c:numCache></c:numRef></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart><c:dateAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:numFmt formatCode="yyyy\-mm\-dd" sourceLinked="0"/><c:crossAx val="2"/><c:auto val="1"/><c:baseTimeUnit val="months"/></c:dateAx><c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#
+    )
+}
+
+#[test]
+fn a_date_axis_labels_every_month_between_its_dates_and_joins_the_line() {
+    let colors = std::collections::HashMap::new();
+    let aliases = std::collections::HashMap::new();
+    let scheme = crate::parser::drawingml::SchemeColors {
+        colors: &colors,
+        aliases: &aliases,
+    };
+    let chart = crate::parser::chart::parse_chart_xml(&monthly_date_axis_chart_xml(), &scheme)
+        .expect("chart");
+    assert_eq!(chart.categories.len(), 22);
+    // Windows Excel: an axis room for every label prints all 22 months, each
+    // on its first day, not the five dates.
+    let wide = framed_chart_source(&chart, 520.0, 260.0);
+    let months: Vec<&str> = wide
+        .lines()
+        .filter(|line| line.contains("-01]") && line.contains("[20"))
+        .collect();
+    assert_eq!(months.len(), 22, "{wide}");
+    assert!(months[2].contains(r"[2019\-05\-01]"), "{}", months[2]);
+    // One polyline through all five points: the empty months do not break it.
+    assert_eq!(wide.matches("curve(stroke:").count(), 1, "{wide}");
+    // A narrow axis labels every second month.
+    let narrow = framed_chart_source(&chart, 220.0, 200.0);
+    let shown = narrow
+        .lines()
+        .filter(|line| line.contains("-01]") && line.contains("[20"))
+        .count();
+    assert_eq!(shown, 11, "{narrow}");
+}
+
+/// A value axis title prints on one line, turned a quarter, in the run
+/// properties it states; it used to wrap a word to a line in its 15pt band
+/// and always print 9pt bold.
+#[test]
+fn axis_titles_print_on_one_line_in_their_own_run_properties() {
+    let mut chart = stacked_support_chart(ChartGrouping::Clustered);
+    chart.value_axis_title = Some("Hours spent on it".to_string());
+    chart.category_axis_title = Some("Month".to_string());
+    chart.axis_title_styles.value = crate::ir::ChartTextStyle {
+        size_pt: Some(10.0),
+        bold: Some(false),
+        color: Some(Color::new(0x59, 0x59, 0x59)),
+        ..Default::default()
+    };
+    let source = chart_source(chart);
+    let value = source
+        .lines()
+        .find(|line| line.contains("[Hours spent on it]"))
+        .unwrap();
+    assert!(
+        value.contains("rotate(-90deg, reflow: false)[#box(width:"),
+        "{value}"
+    );
+    assert!(value.contains("size: 10pt"), "{value}");
+    assert!(!value.contains("bold"), "{value}");
+    assert!(value.contains("rgb(89, 89, 89)"), "{value}");
+    let category = source
+        .lines()
+        .find(|line| line.contains("[Month]"))
+        .unwrap();
+    assert!(
+        category.contains("size: 9pt, weight: \"bold\""),
+        "{category}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Pie of pie and bar of pie
+// ---------------------------------------------------------------------------
+
+/// A worksheet pie-of-pie (or bar-of-pie) of six points with no legend: the
+/// last two move to the second plot under Excel's automatic split.
+fn of_pie_chart(kind: crate::ir::ChartOfPieKind, series_lines: bool) -> Chart {
+    let mut chart = quartered_pie_chart(ChartType::Pie);
+    chart.host = crate::ir::ChartHost::Spreadsheet;
+    chart.categories = ["P1", "P2", "P3", "P4", "P5", "P6"]
+        .map(str::to_string)
+        .to_vec();
+    chart.series[0].values = vec![5.0, 9.0, 3.0, 7.0, 2.0, 4.0];
+    chart.of_pie = Some(crate::ir::ChartOfPie {
+        kind,
+        split: crate::ir::ChartOfPieSplit::Auto,
+        gap_width_percent: 100.0,
+        second_size_percent: 75.0,
+        series_lines,
+    });
+    chart
+}
+
+/// The centre and radius of each emitted wedge.
+fn emitted_wedge_circles(source: &str) -> Vec<((f64, f64), f64)> {
+    source
+        .lines()
+        .filter(|line| line.contains("curve(fill:"))
+        .map(|line| {
+            let (points, _) = curve_vertices(line);
+            let centre: (f64, f64) = points[0];
+            let rim: (f64, f64) = points[1];
+            (centre, (rim.0 - centre.0).hypot(rim.1 - centre.1))
+        })
+        .collect()
+}
+
+#[test]
+fn a_pie_of_pie_draws_both_pies_where_windows_excel_does() {
+    // Windows Excel, a 361.2 x 289.56pt worksheet chart with no legend: the
+    // pair spans the chart less 11pt a side, the second pie is 75% of the
+    // first and the gap between them is the first one's radius.
+    let source: String = framed_chart_source(
+        &of_pie_chart(crate::ir::ChartOfPieKind::Pie, false),
+        361.2,
+        289.56,
+    );
+
+    assert!(
+        !source.contains("#table("),
+        "no data-table fallback:\n{source}"
+    );
+    let circles: Vec<((f64, f64), f64)> = emitted_wedge_circles(&source);
+    // Four points stay, "Other" joins them, and two move.
+    assert_eq!(circles.len(), 7, "{source}");
+    let (first_centre, first_r) = circles[0];
+    let (second_centre, second_r) = circles[6];
+    assert!((first_r - 75.38).abs() < 0.01, "first radius {first_r}");
+    assert!(
+        (second_r - 0.75 * first_r).abs() < 0.01,
+        "second radius {second_r}"
+    );
+    assert!(
+        (first_centre.0 - 11.0 - first_r).abs() < 0.01,
+        "{first_centre:?}"
+    );
+    assert!(
+        (second_centre.0 - first_centre.0 - 2.0 * first_r - second_r).abs() < 0.01,
+        "{first_centre:?} {second_centre:?}"
+    );
+    assert!((second_centre.1 - first_centre.1).abs() < 0.01);
+}
+
+#[test]
+fn a_bar_of_pie_stacks_the_moved_points_in_a_half_width_bar() {
+    let source: String = framed_chart_source(
+        &of_pie_chart(crate::ir::ChartOfPieKind::Bar, false),
+        361.2,
+        289.56,
+    );
+
+    let circles: Vec<((f64, f64), f64)> = emitted_wedge_circles(&source);
+    assert_eq!(circles.len(), 5, "only the first plot is a pie:\n{source}");
+    let radius: f64 = circles[0].1;
+    let bars: Vec<&str> = source
+        .lines()
+        .filter(|line| line.contains("rect(width:"))
+        .collect();
+    assert_eq!(bars.len(), 2, "{source}");
+    // The two moved points, 2 and 4, share a bar 75% of the pie's diameter
+    // tall and half that wide.
+    let heights: Vec<f64> = bars
+        .iter()
+        .map(|line| {
+            line.split("height: ")
+                .nth(1)
+                .unwrap()
+                .split("pt")
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
+        })
+        .collect();
+    assert!(
+        (heights.iter().sum::<f64>() - 1.5 * radius).abs() < 0.01,
+        "{heights:?}"
+    );
+    assert!((heights[1] - 2.0 * heights[0]).abs() < 0.01, "{heights:?}");
+    let width: f64 = bars[0]
+        .split("rect(width: ")
+        .nth(1)
+        .unwrap()
+        .split("pt")
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((width - 0.75 * radius).abs() < 0.01, "bar width {width}");
+}
+
+#[test]
+fn a_pie_of_pie_draws_series_lines_only_when_asked() {
+    for series_lines in [false, true] {
+        let source: String = framed_chart_source(
+            &of_pie_chart(crate::ir::ChartOfPieKind::Pie, series_lines),
+            361.2,
+            289.56,
+        );
+        let lines: usize = source.matches("line(start:").count();
+        assert_eq!(lines, if series_lines { 2 } else { 0 }, "{source}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Exploded pies
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_series_explosion_shrinks_the_pie_and_pulls_every_slice_out() {
+    // Windows Excel: a series exploded by 50% draws at 1/1.5 of the radius and
+    // moves every slice out by half of that.
+    let mut chart = quartered_pie_chart(ChartType::Pie);
+    chart.host = crate::ir::ChartHost::Spreadsheet;
+    chart.series[0].explosion.series = 0.5;
+    let source: String = framed_chart_source(&chart, 480.0, 320.0);
+
+    let circles: Vec<((f64, f64), f64)> = emitted_wedge_circles(&source);
+    let expected_r: f64 = 298.0 / 2.0 / 1.5;
+    for (centre, radius) in &circles {
+        assert!((radius - expected_r).abs() < 0.01, "radius {radius}");
+        let moved: f64 = (centre.0 - 240.0).hypot(centre.1 - 160.0);
+        assert!((moved - 0.5 * expected_r).abs() < 0.01, "moved {moved}");
+    }
+}
+
+#[test]
+fn an_exploded_point_stops_at_the_chart_area_edge() {
+    // Windows Excel keeps the pie's size for a point's own explosion and stops
+    // the slice within half a point of the chart area: 25% of a 149pt radius
+    // would carry this quarter 26pt down and right, past the 11pt band below.
+    let mut chart = quartered_pie_chart(ChartType::Pie);
+    chart.host = crate::ir::ChartHost::Spreadsheet;
+    chart.series[0].explosion.points = vec![(1, 0.25)];
+    let source: String = framed_chart_source(&chart, 480.0, 320.0);
+
+    let circles: Vec<((f64, f64), f64)> = emitted_wedge_circles(&source);
+    assert!((circles[0].1 - 149.0).abs() < 0.01);
+    assert!((circles[0].0.0 - 240.0).abs() < 0.01 && (circles[0].0.1 - 160.0).abs() < 0.01);
+    let (moved_x, moved_y) = circles[1].0;
+    // The quarter from three to six o'clock moves along 45 degrees until its
+    // bottom reaches 0.5pt above the frame's edge.
+    assert!((moved_y - (320.0 - 0.5 - 149.0)).abs() < 0.01, "{moved_y}");
+    assert!(
+        (moved_x - 240.0 - (moved_y - 160.0)).abs() < 0.01,
+        "{moved_x}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// crossBetween="midCat"
+// ---------------------------------------------------------------------------
+
+/// The x of the first and last vertex of the first series polyline.
+fn first_polyline_span(source: &str) -> (f64, f64) {
+    let line: &str = source
+        .lines()
+        .find(|line| line.contains("curve(stroke:"))
+        .expect("a series polyline");
+    let (points, _) = curve_vertices(line);
+    (points[0].0, points[points.len() - 1].0)
+}
+
+#[test]
+fn a_midcat_line_plot_runs_from_edge_to_edge_of_the_plot() {
+    // Between the ticks, three points span two of three bands; on them, the
+    // same three span the whole plot, half a band further out on each side.
+    let between_chart = line_chart_with_line_widths([None, None]);
+    let mut on_ticks_chart = between_chart.clone();
+    on_ticks_chart.axis_details.category_points_on_ticks = true;
+
+    let (between_first, between_last) = first_polyline_span(&chart_source(between_chart));
+    let (ticks_first, ticks_last) = first_polyline_span(&chart_source(on_ticks_chart));
+
+    let band: f64 = (between_last - between_first) / 2.0;
+    assert!((ticks_first - (between_first - band / 2.0)).abs() < 0.01);
+    assert!((ticks_last - (between_last + band / 2.0)).abs() < 0.01);
+}
+
+// ---------------------------------------------------------------------------
+// Chart-area gradients
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_chart_area_gradient_paints_from_its_end_stops() {
+    let mut chart = quartered_pie_chart(ChartType::Pie);
+    chart.host = crate::ir::ChartHost::Spreadsheet;
+    chart.chart_area_fill = crate::ir::ChartAreaFill::Gradient(crate::ir::ChartAreaGradient {
+        start: crate::ir::Color::new(0x59, 0x59, 0x59),
+        end: crate::ir::Color::new(0x26, 0x26, 0x26),
+        radial: true,
+        angle_deg: 0.0,
+        stop_positions: (0.0, 1.0),
+        stop_opacities: (1.0, 1.0),
+    });
+    let source: String = framed_chart_source(&chart, 480.0, 320.0);
+    assert!(
+        source.contains("gradient.radial(rgb(89, 89, 89), rgb(38, 38, 38))"),
+        "{source}"
+    );
+
+    chart.chart_area_fill = crate::ir::ChartAreaFill::Gradient(crate::ir::ChartAreaGradient {
+        start: crate::ir::Color::new(0, 0, 0),
+        end: crate::ir::Color::new(255, 255, 255),
+        radial: false,
+        angle_deg: 90.0,
+        stop_positions: (0.0, 1.0),
+        stop_opacities: (1.0, 1.0),
+    });
+    let source: String = framed_chart_source(&chart, 480.0, 320.0);
+    assert!(
+        source.contains("gradient.linear(rgb(0, 0, 0), rgb(255, 255, 255), angle: 90deg)"),
+        "{source}"
+    );
+}
+
+#[test]
+fn a_translucent_chart_area_gradient_stays_translucent() {
+    // PowerPoint paints a 30% alpha chart-area gradient as a faint wash over
+    // the slide; drawn opaque it covered the whole chart.
+    let mut chart = quartered_pie_chart(ChartType::Pie);
+    chart.host = crate::ir::ChartHost::Presentation;
+    chart.chart_area_fill = crate::ir::ChartAreaFill::Gradient(crate::ir::ChartAreaGradient {
+        start: crate::ir::Color::new(255, 255, 0),
+        end: crate::ir::Color::new(65, 105, 225),
+        radial: false,
+        angle_deg: 60.0,
+        stop_positions: (0.2, 1.0),
+        stop_opacities: (0.3, 0.3),
+    });
+    let source: String = framed_chart_source(&chart, 480.0, 320.0);
+    assert!(
+        source.contains(
+            "gradient.linear((rgb(255, 255, 0, 77), 0%), (rgb(255, 255, 0, 77), 20%), \
+             (rgb(65, 105, 225, 77), 100%), (rgb(65, 105, 225, 77), 100%), angle: 60deg)"
+        ),
+        "{source}"
+    );
+    // Typst refuses stops that do not start at 0%; the chart must compile.
+    crate::render::pdf::compile_to_pdf(&source, &[], None, &[], false, false)
+        .expect("the gradient compiles");
 }

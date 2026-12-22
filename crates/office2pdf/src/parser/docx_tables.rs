@@ -323,10 +323,12 @@ fn convert_table_with_context(
         // Word GT has not verified descender seating for bottom cells (#618).
         seats_bottom_aligned_text_on_descender: false,
         bottom_aligned_descent_floor_pt: 0.0,
+        seats_on_windows_descent: false,
         border_paint_model: TableBorderPaintModel::WordPositiveAxisBands,
         prints_gridlines: false,
         prints_headings: false,
         centers_between_print_margins: false,
+        centers_vertically_between_print_margins: false,
         print_scale: None,
     }
 }
@@ -1102,12 +1104,15 @@ fn resolve_vmerge_and_build_rows(raw_rows: &[RawRow]) -> Vec<TableRow> {
                         icon_color: None,
                         icon_shading: None,
                         spill_width: None,
+                        spill_reach_left_pt: None,
                         spill_continuation_offset_pt: None,
+                        merge_window: None,
                         spill_line_extent: None,
                         vertical_align: raw_cell.vertical_align,
                         padding: raw_cell.padding,
                         row_has_thick_bottom: false,
                         wraps_text: false,
+                        text_rotation_deg: None,
                     });
                 }
                 _ => {
@@ -1124,12 +1129,15 @@ fn resolve_vmerge_and_build_rows(raw_rows: &[RawRow]) -> Vec<TableRow> {
                         icon_color: None,
                         icon_shading: None,
                         spill_width: None,
+                        spill_reach_left_pt: None,
                         spill_continuation_offset_pt: None,
+                        merge_window: None,
                         spill_line_extent: None,
                         vertical_align: raw_cell.vertical_align,
                         padding: raw_cell.padding,
                         row_has_thick_bottom: false,
                         wraps_text: false,
+                        text_rotation_deg: None,
                     });
                 }
             }

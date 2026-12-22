@@ -290,6 +290,35 @@ fn test_grouping_percent_stacked_is_read() {
     assert_eq!(chart.grouping, ChartGrouping::PercentStacked);
 }
 
+/// A 100% stacked chart's value axis prints `0%` unless it states a format
+/// of its own; a clustered chart keeps its linked axis format.
+#[test]
+fn test_percent_stacked_value_axis_prints_percent_unless_unlinked() {
+    let axis_format = |grouping: &str, num_fmt: &str| -> Option<String> {
+        let xml = bar_chart_xml(&format!(
+            r#"<c:barDir val="col"/><c:grouping val="{grouping}"/>"#
+        ))
+        .replace(
+            "</c:barChart>",
+            &format!(
+                r#"</c:barChart><c:valAx><c:axId val="2"/>{num_fmt}<c:crossAx val="1"/></c:valAx>"#
+            ),
+        );
+        parse_chart_xml(&xml, &SchemeColors::empty())
+            .unwrap()
+            .value_axis_number_format
+    };
+    let linked = r#"<c:numFmt formatCode="0.0%" sourceLinked="1"/>"#;
+    let unlinked = r#"<c:numFmt formatCode="0.00" sourceLinked="0"/>"#;
+    assert_eq!(axis_format("percentStacked", linked).as_deref(), Some("0%"));
+    assert_eq!(axis_format("percentStacked", "").as_deref(), Some("0%"));
+    assert_eq!(
+        axis_format("percentStacked", unlinked).as_deref(),
+        Some("0.00")
+    );
+    assert_eq!(axis_format("clustered", linked).as_deref(), Some("0.0%"));
+}
+
 #[test]
 fn test_grouping_clustered_is_read() {
     let xml = bar_chart_xml(r#"<c:barDir val="col"/><c:grouping val="clustered"/>"#);
@@ -1131,14 +1160,19 @@ fn test_a_non_chart_element_is_still_not_a_chart() {
 }
 
 #[test]
-fn test_of_pie_names_the_shape_its_ofpietype_asks_for() {
-    // One element, two shapes. Without reading `<c:ofPieType>` a bar-of-pie
-    // chart would be labelled as its sibling.
+fn test_of_pie_draws_as_a_pie_with_the_second_plot_its_ofpietype_asks_for() {
+    // One element, two shapes, both a pie with a second plot beside it.
     for (of_pie_type, expected) in [
-        (r#"<c:ofPieType val="bar"/>"#, "Bar of Pie Chart"),
-        (r#"<c:ofPieType val="pie"/>"#, "Pie of Pie Chart"),
+        (
+            r#"<c:ofPieType val="bar"/>"#,
+            crate::ir::ChartOfPieKind::Bar,
+        ),
+        (
+            r#"<c:ofPieType val="pie"/>"#,
+            crate::ir::ChartOfPieKind::Pie,
+        ),
         // ECMA-376 defaults ST_OfPieType to `pie`.
-        ("", "Pie of Pie Chart"),
+        ("", crate::ir::ChartOfPieKind::Pie),
     ] {
         let xml = chart_of_type("ofPieChart", of_pie_type);
 
@@ -1146,8 +1180,132 @@ fn test_of_pie_names_the_shape_its_ofpietype_asks_for() {
 
         assert_eq!(
             chart.chart_type,
-            ChartType::Other(expected.to_string()),
+            ChartType::Pie,
             "ofPieType {of_pie_type:?}"
+        );
+        let of_pie = chart.of_pie.expect("an ofPieChart keeps its settings");
+        assert_eq!(of_pie.kind, expected, "ofPieType {of_pie_type:?}");
+    }
+}
+
+#[test]
+fn test_of_pie_reads_its_split_gap_size_and_series_lines() {
+    // Office writes these after the series, as it does `<c:gapWidth>`.
+    let xml = chart_of_type("ofPieChart", r#"<c:ofPieType val="pie"/>"#).replace(
+        "</c:ser>",
+        r#"</c:ser><c:gapWidth val="50"/><c:splitType val="val"/><c:splitPos val="4"/>
+           <c:secondPieSize val="60"/><c:serLines/>"#,
+    );
+
+    let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
+
+    assert_eq!(
+        chart.of_pie,
+        Some(crate::ir::ChartOfPie {
+            kind: crate::ir::ChartOfPieKind::Pie,
+            split: crate::ir::ChartOfPieSplit::Value(4.0),
+            gap_width_percent: 50.0,
+            second_size_percent: 60.0,
+            series_lines: true,
+        })
+    );
+}
+
+#[test]
+fn test_of_pie_without_settings_takes_windows_excels_defaults() {
+    // Windows Excel reads an absent gap as 100 (not the schema's 150), an
+    // absent size as 75 and an absent split as its automatic one.
+    let chart = parse_chart_xml(&chart_of_type("ofPieChart", ""), &SchemeColors::empty()).unwrap();
+
+    let of_pie = chart.of_pie.unwrap();
+    assert_eq!(of_pie.split, crate::ir::ChartOfPieSplit::Auto);
+    assert_eq!(of_pie.gap_width_percent, 100.0);
+    assert_eq!(of_pie.second_size_percent, 75.0);
+    assert!(!of_pie.series_lines);
+}
+
+#[test]
+fn test_of_pie_split_picks_the_points_windows_excel_moves() {
+    let of_pie = |split: crate::ir::ChartOfPieSplit| crate::ir::ChartOfPie {
+        kind: crate::ir::ChartOfPieKind::Pie,
+        split,
+        gap_width_percent: 100.0,
+        second_size_percent: 75.0,
+        series_lines: false,
+    };
+    let moved = |of_pie: &crate::ir::ChartOfPie, values: &[f64]| -> Vec<usize> {
+        of_pie
+            .second_plot_points(values)
+            .iter()
+            .enumerate()
+            .filter(|(_, moved)| **moved)
+            .map(|(index, _)| index)
+            .collect()
+    };
+    let auto = of_pie(crate::ir::ChartOfPieSplit::Auto);
+    // The last third, rounded up: 4 move 2, 6 move 2, 9 move 3, 12 move 4.
+    assert_eq!(moved(&auto, &[5.0, 9.0, 3.0, 7.0]), vec![2, 3]);
+    assert_eq!(moved(&auto, &[5.0, 9.0, 3.0, 7.0, 2.0, 4.0]), vec![4, 5]);
+    assert_eq!(moved(&auto, &[1.0; 9]), vec![6, 7, 8]);
+    assert_eq!(moved(&auto, &[1.0; 12]), vec![8, 9, 10, 11]);
+    let values = [5.0, 9.0, 3.0, 7.0, 2.0, 4.0];
+    assert_eq!(
+        moved(&of_pie(crate::ir::ChartOfPieSplit::Position(3)), &values),
+        vec![3, 4, 5]
+    );
+    // Below the value, strictly.
+    assert_eq!(
+        moved(&of_pie(crate::ir::ChartOfPieSplit::Value(4.0)), &values),
+        vec![2, 4]
+    );
+    // Below 10% of the total of 30.
+    assert_eq!(
+        moved(&of_pie(crate::ir::ChartOfPieSplit::Percent(10.0)), &values),
+        vec![4]
+    );
+    assert_eq!(
+        moved(
+            &of_pie(crate::ir::ChartOfPieSplit::Custom(vec![0, 3])),
+            &values
+        ),
+        vec![0, 3]
+    );
+}
+
+#[test]
+fn test_pie_explosion_is_read_for_the_series_and_its_points() {
+    let xml = chart_of_type("pieChart", "").replace(
+        r#"<c:idx val="0"/>"#,
+        r#"<c:idx val="0"/><c:explosion val="10"/>
+           <c:dPt><c:idx val="1"/><c:bubble3D val="0"/><c:explosion val="28"/></c:dPt>"#,
+    );
+
+    let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
+
+    let explosion = &chart.series[0].explosion;
+    assert_eq!(explosion.series, 0.1);
+    assert_eq!(explosion.points, vec![(1, 0.28)]);
+    assert_eq!(explosion.for_point(0), 0.1);
+    assert_eq!(explosion.for_point(1), 0.28);
+}
+
+#[test]
+fn test_a_midcat_value_axis_puts_category_points_on_the_ticks() {
+    for (cross_between, on_ticks) in [("midCat", true), ("between", false)] {
+        let xml = chart_of_type("lineChart", "").replace(
+            "</c:plotArea>",
+            &format!(
+                r#"<c:catAx><c:axId val="1"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx>
+                   <c:valAx><c:axId val="2"/><c:axPos val="l"/><c:crossAx val="1"/>
+                   <c:crossBetween val="{cross_between}"/></c:valAx></c:plotArea>"#
+            ),
+        );
+
+        let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
+
+        assert_eq!(
+            chart.axis_details.category_points_on_ticks, on_ticks,
+            "crossBetween {cross_between}"
         );
     }
 }
@@ -1445,7 +1603,8 @@ fn test_data_labels_do_not_disturb_the_series_fill() {
 fn test_a_per_point_label_override_is_not_the_series_default() {
     // `CT_DLbls` is `dLbl*` then the group-level settings, and `<c:dLbl>`
     // repeats the same element names. A block carrying only a per-point
-    // override must leave the series printing nothing.
+    // override must leave the series' own settings off: the override is kept
+    // for its point alone.
     let xml = chart_with_data_labels(
         r#"<c:dLbls><c:dLbl><c:idx val="0"/><c:showVal val="1"/><c:showCatName val="1"/></c:dLbl></c:dLbls>"#,
     );
@@ -1456,9 +1615,11 @@ fn test_a_per_point_label_override_is_not_the_series_default() {
         .data_labels;
 
     assert!(
-        labels.is_empty(),
+        !(labels.show_value || labels.show_category),
         "one point's override is not the series default: {labels:?}"
     );
+    assert_eq!(labels.points.len(), 1);
+    assert_eq!(labels.points[0].show_value, Some(true));
 }
 
 #[test]
@@ -4282,4 +4443,103 @@ fn axis_text_opacity_resolves_with_the_colour_that_wins() {
         (Some(Color::new(0, 41, 46)), Some(0.7)),
         "an element stating no colour inherits both halves of the chart space's"
     );
+}
+
+#[test]
+fn test_axis_title_run_properties_are_read() {
+    let xml = chart_with_axes(&axis_title("계층", "0"), &axis_title("LOC", "-5400000"));
+
+    let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
+
+    assert_eq!(chart.axis_title_styles.value.size_pt, Some(10.0));
+    assert_eq!(chart.axis_title_styles.value.bold, Some(true));
+    assert_eq!(chart.axis_title_styles.category.size_pt, Some(10.0));
+}
+
+#[test]
+fn a_dark_classic_style_paints_an_unfilled_chart_area_dk1() {
+    // Classic styles 41 to 48 are the dark ones: Windows Excel prints a chart
+    // in one that states no chart-area fill on black (`dk1`).
+    for (style, expected) in [
+        (47, ChartAreaFill::Solid(Color::new(0, 0, 0))),
+        (41, ChartAreaFill::Solid(Color::new(0, 0, 0))),
+        (2, ChartAreaFill::Unspecified),
+        (40, ChartAreaFill::Unspecified),
+    ] {
+        let xml = chart_of_type("barChart", "").replace(
+            "<c:chart>",
+            &format!(r#"<c:style val="{style}"/><c:chart>"#),
+        );
+
+        let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
+
+        assert_eq!(chart.chart_area_fill, expected, "style {style}");
+    }
+}
+
+#[test]
+fn a_dark_classic_style_keeps_a_stated_chart_area_fill() {
+    let xml = chart_of_type("barChart", "")
+        .replace("<c:chart>", r#"<c:style val="42"/><c:chart>"#)
+        .replace(
+            "</c:chartSpace>",
+            r#"<c:spPr><a:solidFill><a:srgbClr val="123456"/></a:solidFill></c:spPr></c:chartSpace>"#,
+        );
+
+    let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
+
+    assert_eq!(
+        chart.chart_area_fill,
+        ChartAreaFill::Solid(Color::new(0x12, 0x34, 0x56))
+    );
+}
+
+#[test]
+fn a_chart_space_gradient_keeps_its_end_stops_and_shape() {
+    let chart = parse_chart_xml(
+        &chart_space_with(
+            r#"<c:spPr><a:gradFill rotWithShape="1"><a:gsLst>
+                 <a:gs pos="100000"><a:srgbClr val="262626"/></a:gs>
+                 <a:gs pos="0"><a:srgbClr val="595959"/></a:gs>
+               </a:gsLst><a:path path="circle"><a:fillToRect l="50000" t="50000" r="50000" b="50000"/></a:path></a:gradFill>
+               <a:ln><a:noFill/></a:ln></c:spPr>"#,
+        ),
+        &SchemeColors::empty(),
+    )
+    .expect("chart parses");
+
+    assert_eq!(
+        chart.chart_area_fill,
+        ChartAreaFill::Gradient(crate::ir::ChartAreaGradient {
+            start: Color::new(0x59, 0x59, 0x59),
+            end: Color::new(0x26, 0x26, 0x26),
+            radial: true,
+            angle_deg: 0.0,
+            stop_positions: (0.0, 1.0),
+            stop_opacities: (1.0, 1.0),
+        })
+    );
+}
+
+#[test]
+fn a_chart_space_gradient_keeps_its_stops_alpha_and_positions() {
+    let chart = parse_chart_xml(
+        &chart_space_with(
+            r#"<c:spPr><a:gradFill><a:gsLst>
+                 <a:gs pos="20000"><a:srgbClr val="FFFF00"><a:alpha val="30000"/></a:srgbClr></a:gs>
+                 <a:gs pos="100000"><a:srgbClr val="4169E1"><a:alpha val="30000"/></a:srgbClr></a:gs>
+               </a:gsLst><a:lin ang="3600000"/></a:gradFill>
+               <a:ln w="0"><a:noFill/></a:ln></c:spPr>"#,
+        ),
+        &SchemeColors::empty(),
+    )
+    .expect("chart parses");
+
+    let ChartAreaFill::Gradient(gradient) = chart.chart_area_fill else {
+        panic!("expected a gradient, got {:?}", chart.chart_area_fill);
+    };
+    assert_eq!(gradient.stop_positions, (0.2, 1.0));
+    assert!((gradient.stop_opacities.0 - 0.3).abs() < 1e-9);
+    assert!((gradient.stop_opacities.1 - 0.3).abs() < 1e-9);
+    assert!((gradient.angle_deg - 60.0).abs() < 1e-9);
 }

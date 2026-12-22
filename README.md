@@ -13,7 +13,7 @@ No LibreOffice, no Chromium, no Docker — just a single binary powered by [Typs
 
 - **DOCX** — paragraphs, inline formatting (bold/italic/underline/color), tables (including floating tables), Word body-flow inline text boxes with paragraphs/tables/pictures, images, drawing shapes, ordered/nested lists, syntax-highlighted code, headers/footers, page setup
 - **PPTX** — slides, text boxes, shapes, tables (with theme-based table styles), images, slide masters, speaker notes, gradient backgrounds, shadow/reflection effects, clickable hyperlinks (URLs and slide jumps on text runs and shapes, including those inherited from layouts and masters); hidden slides are omitted by default and can be included explicitly
-- **XLSX** — sheets (hidden ones skipped, as Excel does), chartsheets (one page-sized chart each), cell formatting including accounting currency alignment, merged cells, column widths, row heights, print scaling, Excel tables (built-in style banding, header/foot rules, bold header), conditional formatting (DataBar, IconSet, and formula rules)
+- **XLSX** — sheets (hidden ones skipped, as Excel does), chartsheets (one page-sized chart each, with its header and footer), cell formatting including accounting currency alignment, merged cells, column widths, row heights, print scaling, Excel tables (built-in style banding, header/foot rules, bold header), conditional formatting (DataBar, IconSet, and formula rules), formula results recalculated as Excel recalculates them on open when another program last saved the workbook
 - **PDF/A** — archival-compliant output via `--pdf-a` (PDF/A-2b) or `--pdf-a=<LEVEL>` for PDF/A-1, -2, -3 and -4 levels (`ConvertOptions::pdf_standard` in the library)
 - **Embedded font extraction** — fonts embedded in PPTX/DOCX are automatically extracted, deobfuscated, and used during conversion
 - **macOS Office font auto-discovery** — PowerPoint/Word/Excel bundled fonts are searched automatically; mutable per-user Office cloud caches require an explicit font path
@@ -140,11 +140,14 @@ office2pdf slides.pptx --paper a4 --landscape
 office2pdf slides.pptx --include-hidden-slides
 office2pdf spreadsheet.xlsx --sheets "Sheet1,Summary"
 office2pdf spreadsheet.xlsx --xlsx-ui-script latin
+office2pdf spreadsheet.xlsx --date-order dmy
+office2pdf spreadsheet.xlsx --layout windows
 office2pdf spreadsheet.xlsx --default-paper letter
 office2pdf spreadsheet.xlsx --default-paper letter --map-paper
 office2pdf wide-sheet.xlsx --max-page-columns 0
 office2pdf wide-sheet.xlsx --max-page-columns 0 --skip-empty-pages --skip-empty-columns
 office2pdf filtered.xlsx --include-hidden-rows --include-hidden-columns
+office2pdf long-text.xlsx --print-full-cell-text
 office2pdf document.docx --pdf-a
 office2pdf document.docx --pdf-a=a-3b
 office2pdf report.docx --font-path /usr/share/fonts/custom
@@ -168,6 +171,29 @@ default reproduces an Excel with a Korean UI, used for the converter's historica
 reference exports; pass `--xlsx-ui-script latin`
 (`ConvertOptions::xlsx_ui_script = XlsxUiScript::Latin`) to reproduce an
 English, Danish, German or other Latin-script Excel.
+
+XLSX short dates (built-in number formats 14 and 22) have no pattern of their
+own: Excel prints them in the date order of the machine's regional settings.
+The default reproduces US English (`m/d/yyyy`); pass `--date-order dmy`
+(`ConvertOptions::date_order = DateOrder::Dmy`) for `dd/mm/yyyy` as a UK
+English machine prints, or `--date-order ymd` for `yyyy-mm-dd`. `dmy` also
+prints built-ins 15, 16, 20 and 21 as UK Excel does (`dd-mmm-yy`, `dd-mmm`,
+`hh:mm`, `hh:mm:ss`). A format tagged `[$-F800]` or `[$-F400]` asks for the
+system's long date or long time, which Excel prints in the regional pattern
+whatever follows the tag: `dddd, mmmm d, yyyy` and `h:mm:ss AM/PM` by default,
+`dd mmmm yyyy` and `hh:mm:ss` under `dmy` (`ymd` keeps the stored pattern).
+Other dates with an explicit pattern print as they are written.
+
+XLSX column widths and row heights follow Excel for Mac by default. Excel on
+Windows prints the same workbook on other metrics: it prices columns on the
+Normal font's digit width in screen pixels and again at printer resolution,
+and prints rows at their worksheet height scaled to the printer, so a Calibri
+11 sheet's default rows print at 14.52pt rather than 14pt and its page breaks
+move. Pass `--layout windows` (`ConvertOptions::layout = Layout::Windows`,
+server `?layout=windows`) to reproduce Excel on Windows: column widths, row
+heights, where the grid starts inside the margins (and so what fits on a
+page), and where cell text sits in its cell change; everything else keeps the
+default calibration.
 
 An XLSX sheet with no print settings of its own (neither `<pageSetup>` nor
 `<pageMargins>`) prints on Excel's application paper, which follows the default
@@ -270,11 +296,19 @@ Native Rust callers can use the same per-conversion path through
 | `--pdf-a[=<LEVEL>]` | Produce PDF/A compliant output: PDF/A-2b, or `a-1b`, `a-1a`, `a-2b`, `a-2u`, `a-2a`, `a-3b`, `a-3u`, `a-3a`, `a-4`, `a-4f`, `a-4e`; the accessible levels (`a-1a`, `a-2a`, `a-3a`) also tag the PDF, and the PDF/A-4 levels cannot be combined with `--pdf-ua` |
 | `--sheets <NAMES>` | XLSX sheet filter (comma-separated); the only way to print a hidden sheet |
 | `--xlsx-ui-script <SCRIPT>` | UI script of the Excel to reproduce: `hangul` (default) or `latin`; picks the theme face for theme (scheme) fonts |
+| `--date-order <ORDER>` | Day, month and year order of XLSX short dates (built-in formats 14 and 22): `mdy` (default, `m/d/yyyy`), `dmy` (`dd/mm/yyyy`; also built-ins 15, 16, 20 and 21 and the `[$-F800]`/`[$-F400]` system long date and time as UK Excel prints them) or `ymd` (`yyyy-mm-dd`) |
+
+| `--layout <LAYOUT>` | Platform whose Excel layout XLSX output reproduces: `mac` (default) or `windows`; `windows` lays out the grid (column widths, row heights, margins) and cell text as Excel on Windows prints them |
 | `--max-page-columns <N>` | Most pages one XLSX sheet prints across (default 12); columns past them are clipped, with a warning. `0` prints every column, so a cell far to the right can add thousands of pages |
 | `--skip-empty-pages` | Leave out XLSX pages with nothing printed on them (a header or footer alone does not count); Excel prints them. Header/footer page numbers still count them; ignored with `--tagged`/`--pdf-ua` and the accessible `--pdf-a` levels (`a-1a`, `a-2a`, `a-3a`) |
 | `--skip-empty-columns` | Collapse runs of XLSX columns that are empty on every row and at least a page wide, so far-off content moves next to the rest; narrower gaps, such as spacer columns, are kept (a sheet printing its row and column headings keeps every column); Excel prints them |
+| `--keep-cached-values` | Print XLSX formula results as the file caches them (default: formulas are recalculated as Excel does when it opens a workbook to print it) |
 | `--include-hidden-rows` | Print XLSX rows the workbook hides, AutoFilter-hidden rows among them (default: left out, as Excel and LibreOffice print) |
 | `--include-hidden-columns` | Print XLSX columns the workbook hides (default: left out) |
+| `--print-full-cell-text` | Print the whole text of an XLSX cell that does not wrap (default: the first 1,024 UTF-16 code units of each text run, as Excel on Windows and Mac prints; an emoji counts two). A cell that wraps prints its whole text either way |
+| `--xlsx-print-date <TEXT>` | Text the XLSX header/footer field `&D` (print date) prints; Excel prints the date of printing (default: nothing). `&F` prints the input's file name |
+| `--allow-folder-printing` | Let the XLSX header/footer field `&Z` print the input file's folder; without it `&Z` prints nothing, so the PDF never shows where the input lives on the converting machine |
+| `--xlsx-print-time <TEXT>` | Text the XLSX header/footer field `&T` (print time) prints (default: nothing) |
 | `--slides <RANGE>` | PPTX slide range by source ordinal (e.g. `1-5` or `3`); hidden slides are omitted unless opted in |
 | `--include-hidden-slides` | Include PPTX slides marked `show="0"` or `show="false"` (default: omitted) |
 | `--font-path <DIR>` | Additional font directory override (repeatable) |

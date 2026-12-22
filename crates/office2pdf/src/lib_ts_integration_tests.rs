@@ -1,6 +1,8 @@
 use ts_rs::TS;
 
-use crate::config::{ConvertOptions, Format, PaperSize, PdfStandard, SlideRange, XlsxUiScript};
+use crate::config::{
+    ConvertOptions, DateOrder, Format, Layout, PaperSize, PdfStandard, SlideRange, XlsxUiScript,
+};
 use crate::error::{ConvertMetrics, ConvertWarning};
 
 fn cfg_for_bindings() -> ts_rs::Config {
@@ -19,6 +21,8 @@ fn test_export_all_types_to_bindings() {
     PdfStandard::export_all(&cfg).unwrap();
     SlideRange::export_all(&cfg).unwrap();
     XlsxUiScript::export_all(&cfg).unwrap();
+    DateOrder::export_all(&cfg).unwrap();
+    Layout::export_all(&cfg).unwrap();
     ConvertOptions::export_all(&cfg).unwrap();
     ConvertWarning::export_all(&cfg).unwrap();
     ConvertMetrics::export_all(&cfg).unwrap();
@@ -28,6 +32,8 @@ fn test_export_all_types_to_bindings() {
     assert!(bindings_dir.join("PdfStandard.ts").exists());
     assert!(bindings_dir.join("SlideRange.ts").exists());
     assert!(bindings_dir.join("XlsxUiScript.ts").exists());
+    assert!(bindings_dir.join("DateOrder.ts").exists());
+    assert!(bindings_dir.join("Layout.ts").exists());
     assert!(bindings_dir.join("ConvertOptions.ts").exists());
     assert!(bindings_dir.join("ConvertWarning.ts").exists());
     assert!(bindings_dir.join("ConvertMetrics.ts").exists());

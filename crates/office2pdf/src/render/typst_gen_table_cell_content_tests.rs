@@ -4748,6 +4748,7 @@ fn substituted_sheet_face_keeps_the_declared_excel_wrapped_advance() {
         None,
         Some(1.0),
         false,
+        false,
     )
     .expect("the embedded painted face has line metrics");
     let emitted_advance_pt: f64 =
@@ -6261,6 +6262,49 @@ fn tight_merged_expense_labels_keep_native_baselines() {
             (matching[0].baseline_pt - native_baseline).abs() < 0.01,
             "{label}: native {native_baseline}pt, output {}pt",
             matching[0].baseline_pt
+        );
+    }
+}
+
+/// Excel on Windows's bottom, top and centred seats for one line, against
+/// the device-unit (0.12pt) positions its `ExportAsFixedFormat` exports print
+/// for one-factor probe cells (issue #2517).
+#[test]
+fn test_windows_sheet_cell_seats_match_windows_excel() {
+    const UNIT_PT: f64 = 0.12;
+    for (family, size_pt, windows_units) in [
+        ("Calibri", 11.0, 30.5),
+        ("Calibri", 36.0, 87.5),
+        ("Arial", 10.0, 24.7),
+        ("Arial", 36.0, 69.5),
+        ("Aptos", 11.0, 31.5),
+        ("Aptos", 36.0, 90.5),
+    ] {
+        let seat_pt: f64 = windows_sheet_cell_descent_pt(family, 0.2, size_pt);
+        assert!(
+            (seat_pt - windows_units * UNIT_PT).abs() <= 0.25,
+            "{family} {size_pt} bottom seat {seat_pt:.3}pt, Windows {:.3}pt",
+            windows_units * UNIT_PT
+        );
+    }
+    for (family, size_pt, track_units, top_units, centre_units) in [
+        ("Calibri", 11.0, 322.0, 91.5, 191.5),
+        ("Calibri", 8.0, 319.2, 67.7, 181.7),
+        ("Arial", 10.0, 322.0, 80.5, 189.5),
+        ("Aptos", 11.0, 338.0, 96.5, 201.5),
+    ] {
+        let track_pt: f64 = track_units * UNIT_PT;
+        let top_pt: f64 =
+            windows_sheet_cell_baseline_from_top_pt(family, 0.2, size_pt, track_pt, false);
+        let centre_pt: f64 =
+            windows_sheet_cell_baseline_from_top_pt(family, 0.2, size_pt, track_pt, true);
+        assert!(
+            (top_pt - top_units * UNIT_PT).abs() <= 0.25,
+            "{family} {size_pt} top seat {top_pt:.3}pt"
+        );
+        assert!(
+            (centre_pt - centre_units * UNIT_PT).abs() <= 0.25,
+            "{family} {size_pt} centred seat {centre_pt:.3}pt"
         );
     }
 }

@@ -229,3 +229,37 @@ fn the_gantt_bar_rules_paint_the_task_span() {
     assert!(truth("H$4=period_selected", 8), "column H is period 1");
     assert!(!truth("H$4=period_selected", 9), "column I is period 2");
 }
+
+/// The text tests Excel writes for `beginsWith`, `endsWith`,
+/// `containsText` and `notContainsText` rules: `LEFT`/`RIGHT` against `LEN`,
+/// and `ISERROR(SEARCH(...))`, case-insensitive.
+#[test]
+fn text_rule_functions() {
+    let names = empty_names();
+    let sheet = |column: u32, _row: u32| match column {
+        1 => Value::Text("Apple pie".to_string()),
+        _ => Value::Text("PIE".to_string()),
+    };
+    let ctx = context((1, 1), &names, &sheet);
+    let truth = |formula: &str| evaluate(formula, &ctx);
+    assert_eq!(
+        truth(r#"LEFT(A1,LEN("app"))="app""#),
+        Some(Value::Bool(true))
+    );
+    assert_eq!(truth("RIGHT(A1,LEN(B1))=B1"), Some(Value::Bool(true)));
+    assert_eq!(
+        truth("NOT(ISERROR(SEARCH(B1,A1)))"),
+        Some(Value::Bool(true))
+    );
+    assert_eq!(
+        truth(r#"ISERROR(SEARCH("pear",A1))"#),
+        Some(Value::Bool(true))
+    );
+    assert_eq!(truth(r#"SEARCH("pie",A1)"#), Some(Value::Number(7.0)));
+    assert_eq!(truth(r#"NOT(SEARCH("pear",A1))"#), Some(Value::Error));
+    assert_eq!(
+        truth(r#"SEARCH("p?e",A1)"#),
+        None,
+        "wildcards are not modelled"
+    );
+}

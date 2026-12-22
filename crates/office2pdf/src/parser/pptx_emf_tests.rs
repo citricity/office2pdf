@@ -242,6 +242,91 @@ impl EmfBuilder {
         self.record(76, &body)
     }
 
+    /// A 2x1 24-bit bottom-up DIB, red then blue, as `BITMAPINFOHEADER`
+    /// and bits.
+    fn two_pixel_dib() -> (Vec<u8>, Vec<u8>) {
+        let mut header = Self::u32s(&[40, 2, 1]);
+        header.extend([1, 0, 24, 0]);
+        header.extend(Self::u32s(&[0, 8, 0, 0, 0, 0]));
+        (header, vec![0, 0, 0xFF, 0xFF, 0, 0, 0, 0])
+    }
+
+    /// `EMR_STRETCHDIBITS` of [`Self::two_pixel_dib`] onto `rect`.
+    fn stretch_dibits(&mut self, rect: [i32; 4], rop: u32) -> &mut Self {
+        let [left, top, right, bottom] = rect;
+        self.stretch_dibits_from([left, top, right - left, bottom - top], [0, 0, 2, 1], rop)
+    }
+
+    /// `EMR_STRETCHDIBITS` of [`Self::two_pixel_dib`]'s `source`
+    /// rectangle (`[x, y, width, height]`) onto `destination`, given as
+    /// the record's own fields, unchecked.
+    fn stretch_dibits_from(
+        &mut self,
+        destination: [i32; 4],
+        source: [i32; 4],
+        rop: u32,
+    ) -> &mut Self {
+        let [left, top, width, height] = destination;
+        let [source_x, source_y, source_width, source_height] = source;
+        let (header, bits) = Self::two_pixel_dib();
+        let mut body = Self::i32s(&[
+            0,
+            0,
+            0,
+            0,
+            left,
+            top,
+            source_x,
+            source_y,
+            source_width,
+            source_height,
+        ]);
+        let header_offset: u32 = 8 + body.len() as u32 + 32;
+        body.extend(Self::u32s(&[
+            header_offset,
+            header.len() as u32,
+            header_offset + header.len() as u32,
+            bits.len() as u32,
+            0,
+            rop,
+        ]));
+        body.extend(Self::i32s(&[width, height]));
+        body.extend(header);
+        body.extend(bits);
+        self.record(81, &body)
+    }
+
+    /// `EMR_ALPHABLEND` of a 1x1 32-bit DIB with premultiplied alpha 0x80
+    /// (white at half strength) onto `rect`.
+    fn alpha_blend(&mut self, rect: [i32; 4]) -> &mut Self {
+        let [left, top, right, bottom] = rect;
+        let mut body = Self::i32s(&[
+            left,
+            top,
+            right,
+            bottom,
+            left,
+            top,
+            right - left,
+            bottom - top,
+        ]);
+        // AC_SRC_OVER, no flags, constant alpha 255, AC_SRC_ALPHA.
+        body.extend([0, 0, 0xFF, 0x01]);
+        body.extend(Self::i32s(&[0, 0]));
+        for value in [1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0] {
+            body.extend(value.to_le_bytes());
+        }
+        body.extend(Self::u32s(&[0, 0]));
+        let header_offset: u32 = 8 + body.len() as u32 + 24;
+        body.extend(Self::u32s(&[header_offset, 40, header_offset + 40, 4]));
+        body.extend(Self::i32s(&[1, 1]));
+        body.extend(Self::u32s(&[40, 1, 1]));
+        body.extend([1, 0, 32, 0]);
+        body.extend(Self::u32s(&[0, 4, 0, 0, 0, 0]));
+        body.extend([0x80, 0x80, 0x80, 0x80]);
+        self.record(114, &body)
+    }
+
     fn rectangle(&mut self, rect: [i32; 4]) -> &mut Self {
         self.record(43, &Self::i32s(&rect))
     }
@@ -724,26 +809,90 @@ fn the_frame_follows_the_mapping_the_picture_was_painted_under() {
 
 #[test]
 fn text_under_an_unmeasured_mapping_is_left_out_and_the_drawing_kept() {
-    for setup in [
-        // MM_LOMETRIC: logical units grow upwards.
-        (17u32, EmfBuilder::u32s(&[2])),
-        // A world transform scaling by two.
-        (
-            35u32,
-            [2.0f32, 0.0, 0.0, 2.0, 0.0, 0.0]
-                .iter()
-                .flat_map(|v| v.to_le_bytes())
-                .collect(),
-        ),
-    ] {
-        let mut emf = EmfBuilder::new();
-        emf.record(setup.0, &setup.1);
-        emf.grid().font(3, -16, "Arial").text(8, 12, "Unmeasured");
-        let svg = emf.svg();
+    let mut emf = EmfBuilder::new();
+    // MM_LOMETRIC: logical units grow upwards.
+    emf.record(17, &EmfBuilder::u32s(&[2]));
+    emf.grid().font(3, -16, "Arial").text(8, 12, "Unmeasured");
+    let svg = emf.svg();
 
-        assert!(texts(&svg).is_empty(), "{svg}");
-        assert_close(&view_box(&svg), &[0.0, 0.0, 600.0, 160.0]);
-    }
+    assert!(texts(&svg).is_empty(), "{svg}");
+    assert_close(&view_box(&svg), &[0.0, 0.0, 600.0, 160.0]);
+}
+
+fn xform(values: [f32; 6]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+/// The header frame in device units, as the default builder writes it.
+const DEVICE_FRAME: [f64; 4] = [
+    0.0,
+    0.0,
+    15876.0 * 1024.0 / 27100.0 + 1.0,
+    4233.0 * 768.0 / 20300.0 + 1.0,
+];
+
+#[test]
+fn text_under_a_world_transform_is_drawn_through_it_in_the_device_frame() {
+    // GDI maps world coordinates through the world transform before the
+    // window-to-viewport mapping, and Excel prints the text where that puts
+    // it (issue #2504).
+    let mut emf = EmfBuilder::new();
+    emf.record(35, &xform([2.0, 0.0, 0.0, 2.0, 0.0, 0.0])); // EMR_SETWORLDTRANSFORM
+    emf.grid().font(3, -16, "Arial").text(8, 12, "Scaled");
+    let svg = emf.svg();
+
+    assert_eq!(texts(&svg).len(), 1, "{svg}");
+    assert_eq!(text_named(&texts(&svg), "Scaled").number("x"), 8.0);
+    assert!(
+        svg.contains("<g transform=\"matrix(2 0 0 2 0 0)\">\n  <text"),
+        "{svg}"
+    );
+    assert_close(&view_box(&svg), &DEVICE_FRAME);
+}
+
+#[test]
+fn modifying_the_world_transform_composes_it_the_way_gdi_does() {
+    let mut emf = EmfBuilder::new();
+    emf.record(35, &xform([1.0, 0.0, 0.0, 1.0, 10.0, 0.0])); // translate by 10
+    // EMR_MODIFYWORLDTRANSFORM MWT_LEFTMULTIPLY: the new transform applies
+    // first, then the old one.
+    let mut body = xform([2.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
+    body.extend(2u32.to_le_bytes());
+    emf.record(36, &body);
+    emf.font(3, -16, "Arial").text(8, 12, "Left");
+    // MWT_RIGHTMULTIPLY: the old transform first, then the new one.
+    let mut body = xform([1.0, 0.0, 0.0, 1.0, 0.0, 5.0]);
+    body.extend(3u32.to_le_bytes());
+    emf.record(36, &body);
+    emf.text(8, 12, "Right");
+    let svg = emf.svg();
+
+    assert!(
+        svg.contains("<g transform=\"matrix(2 0 0 2 10 0)\">"),
+        "{svg}"
+    );
+    assert!(
+        svg.contains("<g transform=\"matrix(2 0 0 2 10 5)\">"),
+        "{svg}"
+    );
+    assert_eq!(texts(&svg).len(), 2, "{svg}");
+}
+
+#[test]
+fn text_painted_under_a_second_mapping_keeps_its_place_in_the_device_frame() {
+    let mut emf = EmfBuilder::new();
+    emf.grid();
+    emf.record(10, &EmfBuilder::i32s(&[100, 50])); // MM_TEXT window origin
+    emf.font(3, -16, "Arial").text(108, 62, "Moved");
+    let svg = emf.svg();
+
+    // The grid keeps the identity mapping; the text goes through its own.
+    assert!(
+        svg.contains("<g transform=\"matrix(1 0 0 1 -100 -50)\">"),
+        "{svg}"
+    );
+    assert_eq!(texts(&svg).len(), 1, "{svg}");
+    assert_close(&view_box(&svg), &DEVICE_FRAME);
 }
 
 #[test]
@@ -829,7 +978,7 @@ fn a_face_without_metrics_seats_text_on_its_em_box() {
 }
 
 #[test]
-fn pattern_blits_fill_their_rectangles_and_bitmap_blits_are_skipped() {
+fn pattern_blits_fill_their_rectangles_and_bitmap_blits_paint_their_bitmaps() {
     let mut emf = EmfBuilder::new();
     emf.brush(1, 0x00F0_B080).select(1);
     emf.blit([0, 0, 600, 40], PATCOPY, false);
@@ -858,6 +1007,78 @@ fn pattern_blits_fill_their_rectangles_and_bitmap_blits_are_skipped() {
                 "#ffffff".to_string()
             ),
         ]
+    );
+    let image = images(&svg)
+        .pop()
+        .expect("the bitmap blit paints its bitmap");
+    assert_eq!(
+        ["x", "y", "width", "height"].map(|name| image.number(name)),
+        [200.0, 40.0, 100.0, 40.0]
+    );
+}
+
+fn images(svg: &str) -> Vec<Node> {
+    nodes(svg)
+        .into_iter()
+        .filter(|node| node.name == "image")
+        .collect()
+}
+
+/// The pixels of an `<image>`'s PNG data URI.
+fn image_pixels(image: &Node) -> image::RgbaImage {
+    let uri = image.attr("href");
+    let encoded = uri
+        .strip_prefix("data:image/png;base64,")
+        .expect("a PNG data URI");
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut acc: u32 = 0;
+    let mut bits: u32 = 0;
+    for c in encoded.bytes().filter(|c| *c != b'=') {
+        let value = alphabet.iter().position(|a| *a == c).expect("base64") as u32;
+        acc = (acc << 6) | value;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((acc >> bits) as u8);
+        }
+    }
+    image::load_from_memory(&bytes).expect("PNG").to_rgba8()
+}
+
+/// A bitmap a metafile stretches onto a rectangle (a pasted picture, a
+/// signature, an OLE object's preview) paints there, left to right as its
+/// bottom-up rows say; it was dropped (issue #2364). A copy with another
+/// raster operation is still left out.
+#[test]
+fn stretched_bitmaps_paint_their_destination() {
+    let mut emf = EmfBuilder::new();
+    emf.stretch_dibits([10, 20, 110, 70], SRCCOPY);
+    emf.stretch_dibits([0, 0, 10, 10], 0x0088_00C6);
+    let svg = emf.svg();
+    let painted = images(&svg);
+    assert_eq!(painted.len(), 1, "only the plain copy paints");
+    assert_eq!(
+        ["x", "y", "width", "height"].map(|name| painted[0].number(name)),
+        [10.0, 20.0, 100.0, 50.0]
+    );
+    let pixels = image_pixels(&painted[0]);
+    assert_eq!(pixels.dimensions(), (2, 1));
+    assert_eq!(pixels.get_pixel(0, 0).0, [255, 0, 0, 255]);
+    assert_eq!(pixels.get_pixel(1, 0).0, [0, 0, 255, 255]);
+}
+
+/// An alpha blend paints its bitmap with the bitmap's own alpha, the
+/// premultiplied colour undone.
+#[test]
+fn alpha_blends_keep_their_bitmaps_alpha() {
+    let mut emf = EmfBuilder::new();
+    emf.alpha_blend([0, 0, 40, 40]);
+    let painted = images(&emf.svg());
+    assert_eq!(painted.len(), 1);
+    assert_eq!(
+        image_pixels(&painted[0]).get_pixel(0, 0).0,
+        [255, 255, 255, 128]
     );
 }
 
@@ -974,4 +1195,25 @@ fn system_metrics_put_arial_on_its_hhea_ascender_plus_gap() {
         text_named(&texts(&svg), "Supplier").number("y"),
         12.0 + (16.0 * above).round()
     );
+}
+
+/// A stretched bitmap's fields come from the file: a source rectangle or a
+/// mirrored destination at the edge of the 32-bit range paints or is
+/// skipped, never overflows.
+#[test]
+fn stretched_bitmaps_at_the_edge_of_the_coordinate_range_do_not_overflow() {
+    let mut emf = EmfBuilder::new();
+    emf.stretch_dibits_from([0, 0, 10, 10], [0, i32::MIN, 2, 1], SRCCOPY);
+    emf.stretch_dibits_from([0, 0, 10, 10], [0, 0, 2, i32::MIN], SRCCOPY);
+    emf.stretch_dibits_from(
+        [i32::MAX - 5, i32::MAX - 5, -10, -10],
+        [0, 0, 2, 1],
+        SRCCOPY,
+    );
+    let painted = images(&emf.svg());
+    let mirrored = painted
+        .iter()
+        .find(|image| image.number("x") == f64::from(i32::MAX - 15))
+        .expect("the mirrored bitmap paints");
+    assert_eq!(mirrored.number("width"), 10.0);
 }

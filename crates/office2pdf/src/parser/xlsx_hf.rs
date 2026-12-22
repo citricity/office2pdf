@@ -1,7 +1,8 @@
 use super::xlsx_cells::NormalFont;
 use crate::error::ConvertWarning;
 use crate::ir::{
-    Alignment, Color, HFInline, HeaderFooter, HeaderFooterParagraph, ParagraphStyle, Run, TextStyle,
+    Alignment, Color, HFInline, HeaderFooter, HeaderFooterParagraph, ImageData, ParagraphStyle,
+    Run, TextStyle,
 };
 use crate::parser::xml_util::parse_hex_color;
 
@@ -69,6 +70,29 @@ fn open_segment(section: &mut Vec<HfSegment>, mut style: HfSegment) {
 /// survive `build_segment_elements`' catch-all and reach the renderer.
 const LINE_BREAK_SENTINEL: char = '\x03';
 
+/// Sentinel standing for an `&G` picture inside a section.
+const PICTURE_SENTINEL: char = '\x04';
+const PICTURE_SENTINEL_STR: &str = "\x04";
+
+/// What a header/footer string's fields print beyond the workbook's own text.
+///
+/// `None` leaves a field empty, with a warning naming it.
+#[derive(Clone, Copy, Default)]
+pub(super) struct HfFields<'a> {
+    /// `&A`: the worksheet name.
+    pub(super) sheet_name: &'a str,
+    /// `&F`: the workbook's file name.
+    pub(super) file_name: Option<&'a str>,
+    /// `&Z`: the folder the workbook is in, ending in a path separator.
+    pub(super) folder_path: Option<&'a str>,
+    /// `&D`: the print date.
+    pub(super) print_date: Option<&'a str>,
+    /// `&T`: the print time.
+    pub(super) print_time: Option<&'a str>,
+    /// `&G`: the picture of the left, centre and right section.
+    pub(super) pictures: [Option<&'a ImageData>; 3],
+}
+
 /// Decode ECMA-376's `_xHHHH_` escapes (§22.9.2.19, `ST_Xstring`), the form a
 /// spreadsheet string uses for a character it cannot carry directly.
 ///
@@ -128,19 +152,35 @@ fn xstring_escape_at(chars: &[char], index: usize) -> Option<char> {
 /// 11pt in black (issue #1210). `None` when `xl/styles.xml` could not be read,
 /// which leaves the style unstated rather than inventing one.
 ///
-/// Codes naming data this parser does not hold now warn instead of vanishing
-/// (issue #690). `&F` and `&Z` want the workbook's file name and path, which
-/// never reach `Parser::parse` — it takes bytes. `&D` and `&T` are Excel's
-/// *print* date and time, which a deterministic converter has no defensible
-/// value for. `&G` is a picture.
+/// Codes naming data this parser does not hold print nothing here and warn
+/// (issue #690): `&F`, `&Z`, `&D`, `&T` and `&G`. See
+/// [`parse_hf_format_string_with_fields`] for the parse that fills them.
 ///
 /// Returns `None` if the format string is empty.
+#[cfg(test)]
 pub(super) fn parse_hf_format_string(
     format_str: &str,
     sheet_name: &str,
     normal_font: Option<&NormalFont>,
     warnings: &mut Vec<ConvertWarning>,
 ) -> Option<HeaderFooter> {
+    let fields = HfFields {
+        sheet_name,
+        ..HfFields::default()
+    };
+    parse_hf_format_string_with_fields(format_str, &fields, normal_font, warnings)
+}
+
+/// Parse an Excel header/footer format string, as `parse_hf_format_string`
+/// does, with the values `fields` gives the codes that name more than the
+/// sheet: `&F`, `&Z`, `&D`, `&T` and `&G`.
+pub(super) fn parse_hf_format_string_with_fields(
+    format_str: &str,
+    fields: &HfFields<'_>,
+    normal_font: Option<&NormalFont>,
+    warnings: &mut Vec<ConvertWarning>,
+) -> Option<HeaderFooter> {
+    let sheet_name: &str = fields.sheet_name;
     // `ST_Xstring` escapes ride the whole string, under the `&` codes, so they
     // come off first — a decoded `_x000D_` then reaches the walk below as the
     // line break Excel means by it rather than as seven characters
@@ -169,6 +209,8 @@ pub(super) fn parse_hf_format_string(
     let mut center: Vec<HfSegment> = vec![opening_segment()];
     let mut right: Vec<HfSegment> = vec![opening_segment()];
     let mut current = &mut center; // Default section is center if no &L/&C/&R prefix
+    // Which of `fields.pictures` an `&G` in the current section prints.
+    let mut section_index: usize = 1;
 
     let chars: Vec<char> = s.chars().collect();
     let mut i = 0;
@@ -177,14 +219,17 @@ pub(super) fn parse_hf_format_string(
             match chars[i + 1] {
                 'L' => {
                     current = &mut left;
+                    section_index = 0;
                     i += 2;
                 }
                 'C' => {
                     current = &mut center;
+                    section_index = 1;
                     i += 2;
                 }
                 'R' => {
                     current = &mut right;
+                    section_index = 2;
                     i += 2;
                 }
                 'B' => {
@@ -279,25 +324,38 @@ pub(super) fn parse_hf_format_string(
                     push_str(current, sheet_name);
                     i += 2;
                 }
-                'F' | 'Z' | 'D' | 'T' | 'G' => {
-                    // Codes that name text Excel prints but this parser cannot
-                    // produce. Report them rather than dropping them silently,
-                    // so a missing header is traceable to its cause.
-                    let described = match chars[i + 1] {
-                        // `Parser::parse` takes bytes; no source path reaches it.
-                        'F' => "&F (file name)",
-                        'Z' => "&Z (file path)",
-                        // Excel's *print* date/time. A converter that must be
-                        // deterministic — byte-identical output for identical
-                        // input — has no defensible value to substitute.
-                        'D' => "&D (print date)",
-                        'T' => "&T (print time)",
-                        _ => "&G (picture)",
+                code @ ('F' | 'Z' | 'D' | 'T' | 'G') => {
+                    // Excel prints the workbook's file name (`&F`, without its
+                    // extension, as Windows Excel shows it) and folder (`&Z`),
+                    // the print date and time (`&D`, `&T`) and the section's
+                    // picture (`&G`). A value the caller did not supply prints
+                    // nothing and is reported, so a missing header is
+                    // traceable to its cause.
+                    let value: Option<&str> = match code {
+                        'F' => fields.file_name,
+                        'Z' => fields.folder_path,
+                        'D' => fields.print_date,
+                        'T' => fields.print_time,
+                        _ => fields.pictures[section_index]
+                            .is_some()
+                            .then_some(PICTURE_SENTINEL_STR),
                     };
-                    warnings.push(ConvertWarning::UnsupportedElement {
-                        format: "XLSX".to_string(),
-                        element: format!("header/footer field code {described}"),
-                    });
+                    match value {
+                        Some(value) => push_str(current, value),
+                        None => {
+                            let described = match code {
+                                'F' => "&F (file name)",
+                                'Z' => "&Z (file path)",
+                                'D' => "&D (print date)",
+                                'T' => "&T (print time)",
+                                _ => "&G (picture)",
+                            };
+                            warnings.push(ConvertWarning::UnsupportedElement {
+                                format: "XLSX".to_string(),
+                                element: format!("header/footer field code {described}"),
+                            });
+                        }
+                    }
                     i += 2;
                 }
                 _ => {
@@ -339,12 +397,12 @@ pub(super) fn parse_hf_format_string(
 
     // Build paragraph for each non-empty section
     let sections = [
-        (&left, Alignment::Left),
-        (&center, Alignment::Center),
-        (&right, Alignment::Right),
+        (&left, Alignment::Left, fields.pictures[0]),
+        (&center, Alignment::Center, fields.pictures[1]),
+        (&right, Alignment::Right, fields.pictures[2]),
     ];
 
-    for (text, alignment) in &sections {
+    for (text, alignment, picture) in &sections {
         if text.iter().all(|segment| segment.text.is_empty()) {
             continue;
         }
@@ -356,7 +414,7 @@ pub(super) fn parse_hf_format_string(
         let lines: Vec<Vec<HfSegment>> = split_section_lines(text);
         let sheet_section_is_rich: bool = section_is_rich(&lines);
         for line in &lines {
-            let elements = build_hf_elements(line);
+            let elements = build_hf_elements_with_picture(line, *picture);
             if !elements.is_empty() {
                 paragraphs.push(HeaderFooterParagraph {
                     style: ParagraphStyle {
@@ -433,22 +491,46 @@ fn split_section_lines(section: &[HfSegment]) -> Vec<Vec<HfSegment>> {
     lines
 }
 
-/// Build HFInline elements from a section string, replacing sentinel chars.
-pub(super) fn build_hf_elements(section: &[HfSegment]) -> Vec<HFInline> {
+/// Build HFInline elements from a section string, replacing sentinel chars
+/// and printing `picture` where the section names `&G`.
+fn build_hf_elements_with_picture(
+    section: &[HfSegment],
+    picture: Option<&ImageData>,
+) -> Vec<HFInline> {
     let mut elements = Vec::new();
     for segment in section {
         let style: TextStyle = segment.text_style();
-        build_segment_elements(&mut elements, &segment.text, &style);
+        build_segment_elements(&mut elements, &segment.text, &style, picture);
     }
     elements
 }
 
-/// Turn one segment's text into runs, expanding the page-number sentinels.
-fn build_segment_elements(elements: &mut Vec<HFInline>, section: &str, style: &TextStyle) {
+/// Turn one segment's text into runs, expanding the page-number and picture
+/// sentinels.
+fn build_segment_elements(
+    elements: &mut Vec<HFInline>,
+    section: &str,
+    style: &TextStyle,
+    picture: Option<&ImageData>,
+) {
     let mut current_text = String::new();
 
     for ch in section.chars() {
         match ch {
+            PICTURE_SENTINEL => {
+                if !current_text.is_empty() {
+                    elements.push(HFInline::Run(Run {
+                        text: std::mem::take(&mut current_text),
+                        style: style.clone(),
+                        href: None,
+                        footnote: None,
+                        inline_box: None,
+                    }));
+                }
+                if let Some(picture) = picture {
+                    elements.push(HFInline::Image(picture.clone()));
+                }
+            }
             '\x01' => {
                 // Page number sentinel
                 if !current_text.is_empty() {

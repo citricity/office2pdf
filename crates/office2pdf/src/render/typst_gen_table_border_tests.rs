@@ -1602,6 +1602,7 @@ fn test_word_auto_row_vertical_bands_use_blank_paragraph_mark_metrics() {
         None,
         None,
         false,
+        false,
     ) else {
         return; // no font book available (e.g. exotic CI sandbox)
     };
@@ -1722,6 +1723,7 @@ fn test_boundary_band_auto_row_verticals_paint_concrete_twin_bands() {
         // `boundary_band_table` leaves the spreadsheet marker off, which is
         // what the codegen passes for this table.
         None,
+        false,
         false,
     ) else {
         return; // no font book available (e.g. exotic CI sandbox)
@@ -2663,6 +2665,7 @@ fn later_cell_fills_own_shared_boundaries_without_losing_outer_extensions() {
                 table,
                 header: None,
                 footer: None,
+                header_footer_variants: None,
                 charts: Vec::new(),
                 images: Vec::new(),
                 text_boxes: Vec::new(),
@@ -3114,6 +3117,7 @@ fn page_fills_lose_one_sheet_point_on_the_top_and_left_grid_edges() {
                     table,
                     header: None,
                     footer: None,
+                    header_footer_variants: None,
                     charts: Vec::new(),
                     images: Vec::new(),
                     text_boxes: Vec::new(),

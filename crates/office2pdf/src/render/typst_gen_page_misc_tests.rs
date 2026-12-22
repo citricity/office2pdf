@@ -714,6 +714,7 @@ fn test_table_page_with_header() {
             }],
         }),
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -726,6 +727,63 @@ fn test_table_page_with_header() {
     assert!(output.source.contains("My Header"));
 }
 
+/// A plain sheet page with an optional header reading `text`.
+fn sheet_page_with_header(name: &str, text: Option<&str>) -> Page {
+    Page::Sheet(SheetPage {
+        name: name.to_string(),
+        size: PageSize::default(),
+        margins: Margins::default(),
+        table: make_simple_table(vec![vec!["A"]]),
+        header: text.map(|text| HeaderFooter {
+            shapes: Vec::new(),
+            distance_from_edge: None,
+            sheet_print_scale: None,
+            paragraphs: vec![HeaderFooterParagraph {
+                style: ParagraphStyle::default(),
+                elements: vec![HFInline::Run(Run {
+                    text: text.to_string(),
+                    style: TextStyle::default(),
+                    href: None,
+                    footnote: None,
+                    inline_box: None,
+                })],
+                border: None,
+                border_space: None,
+                sheet_section_is_rich: false,
+                frame: None,
+            }],
+        }),
+        footer: None,
+        header_footer_variants: None,
+        charts: vec![],
+        images: Vec::new(),
+        text_boxes: Vec::new(),
+        shapes: Vec::new(),
+        paper_map: None,
+    })
+}
+
+#[test]
+fn a_sheet_page_without_a_header_clears_the_previous_sheets() {
+    // `#set page` outlives its page, so the second sheet has to state that
+    // it prints no header or footer, or it repeats the first one's (#2636).
+    let doc = make_doc(vec![
+        sheet_page_with_header("Sheet1", Some("My Header")),
+        sheet_page_with_header("Sheet2", None),
+    ]);
+    let output = generate_typst(&doc).unwrap();
+    let setups: Vec<&str> = output
+        .source
+        .lines()
+        .filter(|line| line.starts_with("#set page(width:"))
+        .collect();
+    let last: &str = setups.last().expect("the second sheet sets its page");
+    assert!(last.contains("header: none"), "{last}");
+    assert!(last.contains("footer: none"), "{last}");
+    let first: &str = setups.first().expect("the first sheet sets its page");
+    assert!(first.contains("footer: none"), "{first}");
+}
+
 #[test]
 fn test_table_page_with_page_number_footer() {
     let page = Page::Sheet(SheetPage {
@@ -734,6 +792,7 @@ fn test_table_page_with_page_number_footer() {
         margins: Margins::default(),
         table: make_simple_table(vec![vec!["A"]]),
         header: None,
+        header_footer_variants: None,
         footer: Some(HeaderFooter {
             shapes: Vec::new(),
             distance_from_edge: None,
@@ -844,6 +903,7 @@ fn sheet_page_with_footer_sections(
         },
         table: make_simple_table(vec![vec!["A"]]),
         header: None,
+        header_footer_variants: None,
         footer: Some(HeaderFooter {
             shapes: Vec::new(),
             distance_from_edge: footer_margin_pt,
@@ -2015,6 +2075,7 @@ fn test_table_page_no_header_footer() {
         table: make_simple_table(vec![vec!["A"]]),
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -2023,8 +2084,11 @@ fn test_table_page_no_header_footer() {
     });
     let doc = make_doc(vec![page]);
     let output = generate_typst(&doc).unwrap();
-    assert!(!output.source.contains("header:"));
-    assert!(!output.source.contains("footer:"));
+    // The page states it prints neither, so no earlier page's carries over.
+    assert!(output.source.contains("header: none, footer: none"));
+    assert!(!output.source.contains("header: ["));
+    assert!(!output.source.contains("footer: ["));
+    assert!(!output.source.contains("footer: context"));
 }
 
 /// The single-series `Sales` bar chart the anchored-chart render tests float
@@ -2039,6 +2103,12 @@ fn sales_bar_chart() -> crate::ir::Chart {
         title: Some("Sales".to_string()),
         categories: vec!["Q1".to_string(), "Q2".to_string()],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
+            legend_hidden: false,
+            outline: None,
+            area_paint: None,
             name: Some("Revenue".to_string()),
             values: vec![100.0, 200.0],
             fill: None,
@@ -2053,6 +2123,7 @@ fn sales_bar_chart() -> crate::ir::Chart {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -2083,13 +2154,22 @@ fn sales_bar_chart() -> crate::ir::Chart {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     }
 }
 
@@ -2110,6 +2190,7 @@ fn test_table_page_with_anchored_chart_overlays_the_grid() {
         ]),
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![crate::ir::SheetChart {
             anchor_row: 3,
             placement: Some(crate::ir::SheetChartPlacement {
@@ -2181,6 +2262,7 @@ fn test_a_chart_continued_onto_a_page_column_is_clipped_to_its_window() {
         table: make_simple_table(vec![vec!["Row 1"], vec!["Row 2"]]),
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![crate::ir::SheetChart {
             anchor_row: 1,
             placement: Some(crate::ir::SheetChartPlacement {
@@ -2236,6 +2318,7 @@ fn test_a_chart_continued_after_repeated_title_columns_starts_its_window_there()
         table: make_simple_table(vec![vec!["Row 1"], vec!["Row 2"]]),
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![crate::ir::SheetChart {
             anchor_row: 1,
             placement: Some(crate::ir::SheetChartPlacement {
@@ -2332,6 +2415,12 @@ fn sheet_page_with_chart_print_scale(print_scale: f64) -> SheetPage {
         title: Some("Sales".to_string()),
         categories: vec!["Q1".to_string(), "Q2".to_string()],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
+            legend_hidden: false,
+            outline: None,
+            area_paint: None,
             name: Some("Revenue".to_string()),
             values: vec![100.0, 200.0],
             fill: None,
@@ -2346,6 +2435,7 @@ fn sheet_page_with_chart_print_scale(print_scale: f64) -> SheetPage {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -2376,13 +2466,22 @@ fn sheet_page_with_chart_print_scale(print_scale: f64) -> SheetPage {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     };
 
     SheetPage {
@@ -2392,6 +2491,7 @@ fn sheet_page_with_chart_print_scale(print_scale: f64) -> SheetPage {
         table: make_simple_table(vec![vec!["Row 1"], vec!["Row 2"]]),
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![crate::ir::SheetChart {
             anchor_row: 3,
             placement: Some(crate::ir::SheetChartPlacement {
@@ -2422,6 +2522,12 @@ fn test_table_page_with_chart_at_end() {
         title: Some("Pie".to_string()),
         categories: vec!["A".to_string()],
         series: vec![ChartSeries {
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            line_hidden: false,
+            legend_hidden: false,
+            outline: None,
+            area_paint: None,
             name: None,
             values: vec![100.0],
             fill: None,
@@ -2436,6 +2542,7 @@ fn test_table_page_with_chart_at_end() {
             marker_style: Default::default(),
             line_width_pt: None,
             line_geometry: Default::default(),
+            explosion: Default::default(),
         }],
         grouping: ChartGrouping::Clustered,
         legend_position: LegendPosition::Right,
@@ -2466,13 +2573,22 @@ fn test_table_page_with_chart_at_end() {
         category_axis_text_style: crate::ir::ChartTextStyle::default(),
         value_axis_text_style: crate::ir::ChartTextStyle::default(),
         category_axis_number_format: None,
+        date_axis: None,
         value_axis_number_format: None,
         secondary_value_axis: None,
+        axis_details: Default::default(),
         auto_title_deleted: false,
         has_automatic_title: false,
         title_layout: None,
         plot_area_layout: None,
         user_shapes: Vec::new(),
+        ex_plot: None,
+        data_table: None,
+        axis_title_styles: Default::default(),
+        category_axis_label_rotation_deg: None,
+        vary_colors: false,
+        pivot_placeholder_title: None,
+        of_pie: None,
     };
 
     let page = Page::Sheet(SheetPage {
@@ -2482,6 +2598,7 @@ fn test_table_page_with_chart_at_end() {
         table: make_simple_table(vec![vec!["Data"]]),
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![crate::ir::SheetChart {
             anchor_row: u32::MAX,
             placement: None,
@@ -7651,10 +7768,12 @@ fn centered_sheet_page(centers: bool, column_widths: Vec<f64>) -> Page {
             }],
             column_widths,
             centers_between_print_margins: centers,
+            centers_vertically_between_print_margins: false,
             ..Table::default()
         },
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -7829,6 +7948,9 @@ fn test_centered_sheet_moves_its_drawings_with_the_grid() {
         fill: None,
         border: None,
         vertical_center: false,
+        clip_window: None,
+        shape: None,
+        text_rotation_deg: None,
     });
     let source = generate_typst(&make_doc(vec![Page::Sheet(sheet)]))
         .unwrap()
@@ -7888,6 +8010,7 @@ fn test_sheet_line_shape_paints_as_a_stroked_line_in_the_drawing_layer() {
             shadow: None,
             top_bevel: None,
         },
+        clip_window: None,
     });
     let source = generate_typst(&make_doc(vec![Page::Sheet(sheet)]))
         .unwrap()
@@ -7954,12 +8077,13 @@ fn sheet_with_a_picture_over_a_filled_panel() -> Page {
         },
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: Vec::new(),
         images: vec![SheetImage {
             anchor_row: 1,
             x_offset_pt: 20.0,
             y_offset_pt: 10.0,
-            clip_width_pt: None,
+            clip_window: None,
             image: ImageData {
                 data: PIXEL_PNG.to_vec(),
                 format: ImageFormat::Png,
@@ -8151,6 +8275,7 @@ fn gift_drawing_origin_probe_with_chart(
         }],
         column_widths: vec![if scale == 1.0 { 1_070.0 } else { 1_078.3 }],
         centers_between_print_margins: true,
+        centers_vertically_between_print_margins: false,
         print_scale: (fitted_grid && scale < 1.0).then_some(scale),
         ..Table::default()
     };
@@ -9006,4 +9131,307 @@ fn drawn_footer_lines_stack_words_boxes_gaps_and_empty_lines_up_from_the_anchor(
         };
         assert_probe_baselines(name, &got, &word, carries_before);
     }
+}
+
+#[test]
+fn test_shaped_sheet_text_box_draws_its_outline_and_turns_with_its_text() {
+    // Excel draws a rotated arrow shape as a turned arrow with its label
+    // turned with it, not as an upright filled box.
+    let Page::Sheet(mut sheet) = centered_sheet_page(false, vec![60.0; 5]) else {
+        unreachable!("centered_sheet_page builds a sheet page")
+    };
+    sheet.text_boxes.push(crate::ir::SheetTextBox {
+        anchor_row: 1,
+        x_offset_pt: 10.0,
+        y_offset_pt: 0.0,
+        width: 80.0,
+        height: 20.0,
+        paragraphs: vec![Paragraph {
+            style: ParagraphStyle::default(),
+            runs: vec![Run {
+                text: "label".to_string(),
+                style: TextStyle::default(),
+                href: None,
+                footnote: None,
+                inline_box: None,
+            }],
+        }],
+        fill: None,
+        border: None,
+        vertical_center: false,
+        clip_window: None,
+        shape: Some(crate::ir::Shape {
+            kind: crate::ir::ShapeKind::Ellipse,
+            fill: Some(crate::ir::Color::new(255, 0, 0)),
+            gradient_fill: None,
+            pattern_fill: None,
+            stroke: None,
+            rotation_deg: Some(30.0),
+            opacity: None,
+            stroke_opacity: None,
+            shadow: None,
+            top_bevel: None,
+        }),
+        text_rotation_deg: None,
+    });
+    let source = generate_typst(&make_doc(vec![Page::Sheet(sheet)]))
+        .unwrap()
+        .source;
+    let rotate = source
+        .find("#rotate(30deg, reflow: false)[")
+        .expect("turned together");
+    let ellipse = source[rotate..]
+        .find("ellipse(")
+        .expect("the outline is drawn");
+    let label = source[rotate..].find("label").expect("the text follows");
+    assert!(ellipse < label, "outline under the text: {source}");
+}
+
+/// A turned worksheet picture is drawn turned about its own centre, like a
+/// slide picture: the frame keeps its size and the turn pivots on its corner
+/// with a `#move` carrying the centre back (Excel turns it inside its
+/// anchor box).
+#[test]
+fn a_turned_sheet_picture_turns_about_its_centre() {
+    let mut page = sheet_with_a_picture_over_a_filled_panel();
+    let Page::Sheet(sheet) = &mut page else {
+        unreachable!()
+    };
+    sheet.images[0].image.rotation_deg = Some(30.0);
+    let doc = make_doc(vec![page]);
+    let output = generate_typst(&doc).unwrap();
+    assert!(
+        output.source.contains("#rotate(30deg, origin: top + left)"),
+        "the picture is turned: {}",
+        output.source
+    );
+    let (dx, dy) = super::centre_pivot_shift(120.0, 90.0, 30.0, false, false);
+    assert!(output.source.contains(&format!(
+        "#move(dx: {}pt, dy: {}pt)",
+        super::format_f64(dx),
+        super::format_f64(dy)
+    )));
+}
+
+/// A footer on a sheet with no bottom margin still stands on its band above
+/// the paper's edge: Windows Excel prints a 0in footer margin's baseline
+/// about 5pt above the edge whatever the bottom margin. With no band to span
+/// below the margin line the footer fell back to Typst's own descent and
+/// printed below the paper.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_sheet_footer_over_no_bottom_margin_is_seated_above_the_edge() {
+    let source = generate_typst(&make_doc(vec![sheet_page_with_footer_sections(
+        PageSize::default(),
+        0.0,
+        Some(0.0),
+        None,
+        vec![(
+            Alignment::Center,
+            false,
+            vec![hf_run("Footer", Some("Arial"), 8.0)],
+        )],
+    )]))
+    .expect("document should generate")
+    .source;
+    assert!(
+        source.contains("block(width: 100%, height: 0pt)[#set text(bottom-edge: "),
+        "seated from the margin line: {source}"
+    );
+    assert!(
+        source.contains("#place(bottom, dy: -2pt, block(width: 100%)["),
+        "the 2pt band above the paper's edge: {source}"
+    );
+}
+
+/// On the Windows layout a sheet header hangs from the paper's top edge at
+/// its header margin, each section's first baseline the face's
+/// `usWinAscent` and a point below it (Windows Excel one-factor probes,
+/// Calibri and Arial, 8 to 20pt, header margins of 0 to 0.5in). It sat on
+/// the top margin line, lower the deeper that margin, every section on one
+/// baseline.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_windows_layout_sheet_header_hangs_from_its_header_margin() {
+    let Page::Sheet(mut page) = sheet_page_with_footer_sections(
+        PageSize::default(),
+        54.0,
+        Some(21.6),
+        None,
+        vec![(
+            Alignment::Center,
+            false,
+            vec![hf_run("Header", Some("Calibri"), 11.0)],
+        )],
+    ) else {
+        unreachable!()
+    };
+    let mut header = page.footer.take().expect("the story");
+    header.distance_from_edge = Some(7.2);
+    page.header = Some(header);
+    let generate = |page: &SheetPage| {
+        generate_typst(&make_doc(vec![Page::Sheet(page.clone())]))
+            .expect("document should generate")
+            .source
+    };
+    let hang = "#place(top + left, dy: 7.2pt)[#block(width: 100%)[#set text(top-edge: 0.9521484375em + 1pt); ";
+    assert!(
+        !generate(&page).contains(hang),
+        "the Mac layout keeps its header"
+    );
+    page.table.seats_on_windows_descent = true;
+    let source = generate(&page);
+    assert!(source.contains(hang), "hung from the margin: {source}");
+}
+
+#[test]
+fn a_sheet_sets_cjk_and_latin_text_without_a_gap() {
+    // Excel prints `12时30分00秒` as one word; Typst would space the scripts.
+    let doc = make_doc(vec![sheet_page_with_header("Sheet1", None)]);
+    let output = generate_typst(&doc).unwrap();
+    assert!(
+        output.source.contains("#set text(cjk-latin-spacing: none)"),
+        "{}",
+        output.source
+    );
+}
+
+/// Excel centres an A4 sheet its A4/Letter mapping shrinks onto Letter
+/// between the shrunk left margin and Letter's right edge less the sheet's
+/// right margin, right of the page's middle. Windows Excel's exports of a
+/// centred three-column probe (0.7in sides) put its grid's left edge at
+/// 241.85pt at 92% and of the same probe with 0.25in sides at 243.17pt.
+#[test]
+fn a_mapped_centred_sheet_centres_against_letters_right_margin() {
+    for (side_pt, excel_left_pt) in [(50.4, 241.85), (18.0, 243.17)] {
+        let mut sheet = sheet_page_with_chart_print_scale(1.0);
+        sheet.size = PageSize {
+            width: 595.32,
+            height: 841.92,
+        };
+        sheet.margins = Margins {
+            top: 54.0,
+            bottom: 54.0,
+            left: side_pt,
+            right: side_pt,
+        };
+        sheet.table.column_widths = vec![170.0 / 3.0; 3];
+        sheet.table.centers_between_print_margins = true;
+        sheet.paper_map = Some(PaperMap {
+            paper: PageSize {
+                width: 612.0,
+                height: 792.0,
+            },
+            scale: 0.92,
+        });
+        let options = ConvertOptions {
+            map_paper_size: true,
+            ..ConvertOptions::default()
+        };
+        let size = sheet.size;
+        let inset = horizontal_centering_inset_pt(&sheet, &size, &options)
+            .expect("a narrow centred grid is inset");
+        let dx: f64 = (612.0 - 0.92 * 595.32) / 2.0;
+        let left_pt: f64 = dx + 0.92 * (side_pt + inset);
+        assert!(
+            (left_pt - excel_left_pt).abs() < 0.3,
+            "{side_pt}pt sides: grid at {left_pt}pt, Excel {excel_left_pt}pt"
+        );
+    }
+}
+
+/// Windows Excel centres a `verticalCentered` sheet that fits one page
+/// between its top and bottom margins. Its export of a ten-row probe on
+/// Letter with 0.6in/1.4in top/bottom margins fills the grid from 290.57pt.
+#[test]
+fn a_vertically_centred_sheet_centres_between_its_top_and_bottom_margins() {
+    let mut sheet = sheet_page_with_chart_print_scale(1.0);
+    sheet.size = PageSize {
+        width: 612.0,
+        height: 792.0,
+    };
+    sheet.margins = Margins {
+        top: 43.2,
+        bottom: 100.8,
+        left: 54.0,
+        right: 54.0,
+    };
+    sheet.table.rows = (0..10)
+        .map(|_| TableRow {
+            cells: Vec::new(),
+            height: Some(15.254),
+            minimum_height: None,
+            cant_split: false,
+        })
+        .collect();
+    sheet.table.centers_vertically_between_print_margins = true;
+    let size = sheet.size;
+    let inset = vertical_centering_inset_pt(&sheet, &size, &ConvertOptions::default())
+        .expect("a short centred grid is lowered");
+    let top_pt: f64 = 43.2 + inset;
+    assert!((top_pt - 290.57).abs() < 0.5, "grid at {top_pt}pt");
+
+    // A grid taller than the page prints from the top margin.
+    sheet.table.rows[0].height = Some(700.0);
+    assert_eq!(
+        vertical_centering_inset_pt(&sheet, &size, &ConvertOptions::default()),
+        None
+    );
+    sheet.table.centers_vertically_between_print_margins = false;
+    sheet.table.rows[0].height = Some(15.254);
+    assert_eq!(
+        vertical_centering_inset_pt(&sheet, &size, &ConvertOptions::default()),
+        None
+    );
+}
+
+/// An A4 landscape sheet that the A4/Letter mapping shrinks onto Letter
+/// centres between the shrunk top margin and Letter's bottom edge less the
+/// sheet's own bottom margin. Windows Excel's export of the ten-row probe
+/// with 0.5in/1.5in top/bottom margins fills its grid from 212.45pt.
+#[test]
+fn a_mapped_vertically_centred_sheet_centres_against_letters_bottom_margin() {
+    let mut sheet = sheet_page_with_chart_print_scale(1.0);
+    sheet.size = PageSize {
+        width: 841.92,
+        height: 595.32,
+    };
+    sheet.margins = Margins {
+        top: 36.0,
+        bottom: 108.0,
+        left: 54.0,
+        right: 54.0,
+    };
+    sheet.table.rows = (0..10)
+        .map(|_| TableRow {
+            cells: Vec::new(),
+            height: Some(15.254),
+            minimum_height: None,
+            cant_split: false,
+        })
+        .collect();
+    sheet.table.centers_vertically_between_print_margins = true;
+    let scale: f64 = 0.9213;
+    sheet.paper_map = Some(PaperMap {
+        paper: PageSize {
+            width: 792.0,
+            height: 612.0,
+        },
+        scale,
+    });
+    let options = ConvertOptions {
+        map_paper_size: true,
+        ..ConvertOptions::default()
+    };
+    let size = sheet.size;
+    let inset = vertical_centering_inset_pt(&sheet, &size, &options)
+        .expect("a short centred grid is lowered");
+    let mapping = crate::render::excel_paper_map::mapping(
+        (size.width, size.height),
+        (792.0, 612.0),
+        &sheet.margins,
+        scale,
+    );
+    let top_pt: f64 = mapping.dy + scale * (36.0 + inset);
+    assert!((top_pt - 212.45).abs() < 0.5, "grid at {top_pt}pt");
 }

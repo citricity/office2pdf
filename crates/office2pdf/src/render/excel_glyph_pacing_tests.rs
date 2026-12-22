@@ -33,12 +33,17 @@ const INSTALLED_FACE_SHEETS: [&str; 3] = [
 ];
 
 fn sheet_source(fixture: &str) -> String {
+    sheet_source_with(fixture, &crate::ConvertOptions::default())
+}
+
+/// [`sheet_source`] parsed with `options`.
+fn sheet_source_with(fixture: &str, options: &crate::ConvertOptions) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/xlsx")
         .join(fixture);
     let data = std::fs::read(path).expect("fixture should be available");
     let (document, _) = XlsxParser
-        .parse(&data, &crate::ConvertOptions::default())
+        .parse(&data, options)
         .expect("fixture should parse");
     generate_typst(&document)
         .expect("fixture should generate Typst")
@@ -56,11 +61,18 @@ fn paced_runs(runs: Vec<PlacedGlyphRun>) -> Vec<PlacedGlyphRun> {
 /// The glyph origins of `run` that do not sit on a whole point of a sheet
 /// printed at `scale`, as `(index, origin)`.
 fn origins_off_grid(run: &PlacedGlyphRun, scale: f64) -> Vec<(usize, f64)> {
+    origins_off_step(run, scale, 1.0)
+}
+
+/// The glyph origins of `run` that do not sit on a multiple of `step_pt`
+/// sheet points of a sheet printed at `scale`, as `(index, origin)`.
+fn origins_off_step(run: &PlacedGlyphRun, scale: f64, step_pt: f64) -> Vec<(usize, f64)> {
     run.glyph_origins_pt()
         .into_iter()
-        .map(|origin| origin / scale)
+        .map(|origin| origin / scale / step_pt)
         .enumerate()
-        .filter(|(_, origin)| (origin - origin.round()).abs() > GRID_TOLERANCE_PT)
+        .filter(|(_, units)| (units - units.round()).abs() * step_pt > GRID_TOLERANCE_PT)
+        .map(|(index, units)| (index, units * step_pt))
         .collect()
 }
 
@@ -68,11 +80,17 @@ fn origins_off_grid(run: &PlacedGlyphRun, scale: f64) -> Vec<(usize, f64)> {
 /// label, whose trailing field is the print scale, holding one run spaced by
 /// `tracking_pt` with the shaper's own kerning and ligatures off.
 fn sheet_cell_source(tracking_pt: f64, scale: f64) -> String {
+    sheet_cell_source_with_id(tracking_pt, scale, "0")
+}
+
+/// [`sheet_cell_source`] with the label's table id spelt out, so a test can
+/// mark the grid as Excel on Windows' (a trailing `w`).
+fn sheet_cell_source_with_id(tracking_pt: f64, scale: f64, id: &str) -> String {
     format!(
         "#set page(width: 500pt, height: 120pt, margin: 10pt)\n\
          #table(stroke: none, columns: (400pt))[\
          #text(size: {MEASURED_SIZE_PT}pt, tracking: {tracking_pt}pt, kerning: false, \
-         ligatures: false)[{MEASURED_LINE}]]<{SHEET_TABLE_LABEL_PREFIX}0-{scale}>\n"
+         ligatures: false)[{MEASURED_LINE}]]<{SHEET_TABLE_LABEL_PREFIX}{id}-{scale}>\n"
     )
 }
 
@@ -84,8 +102,16 @@ fn sheet_cell_source(tracking_pt: f64, scale: f64) -> String {
 /// the face that actually shaped the run is what makes these tests say the
 /// same thing on every host, whatever face it resolves.
 fn reserved_tracking_pt(natural_pt: &[f64], scale: f64) -> f64 {
+    reserved_tracking_on_step_pt(natural_pt, scale, 1.0)
+}
+
+/// [`reserved_tracking_pt`] on a grid of `step_pt` sheet points.
+fn reserved_tracking_on_step_pt(natural_pt: &[f64], scale: f64, step_pt: f64) -> f64 {
     let gaps: &[f64] = natural_pt.split_last().expect("at least two glyphs").1;
-    let quantized_pt: f64 = gaps.iter().map(|pt| (pt / scale).round() * scale).sum();
+    let quantized_pt: f64 = gaps
+        .iter()
+        .map(|pt| (pt / scale / step_pt).round() * step_pt * scale)
+        .sum();
     let natural_sum_pt: f64 = gaps.iter().sum();
     (quantized_pt - natural_sum_pt) / gaps.len() as f64
 }
@@ -134,6 +160,73 @@ fn a_reserved_sheet_run_seats_every_glyph_on_the_grid() {
         "the pass moved the run's origin from {} to {}",
         reserved.left_pt,
         paced.left_pt
+    );
+}
+
+/// Excel on Windows prints at 600 dpi and advances each sheet glyph by a
+/// whole device unit, 0.12pt, not a whole point (issue #2591). A grid whose
+/// label carries the Windows mark is paced on that unit: every origin sits on
+/// it, and the run is not forced onto whole points, which is what glued words
+/// across cell boundaries in the text layer. A `--layout windows` sheet is
+/// the one that carries the mark; the default layout does not.
+#[test]
+fn a_windows_layout_sheet_paces_on_device_units() {
+    const DEVICE_UNIT_PT: f64 = 72.0 / 600.0;
+    let windows_id: String = format!("0{}", super::WINDOWS_GRID_LABEL_MARK);
+    let natural: PlacedGlyphRun =
+        compiled_cell_run(&sheet_cell_source_with_id(0.0, 1.0, &windows_id), false);
+    assert!(
+        origins_off_step(&natural, 1.0, DEVICE_UNIT_PT).len() > 10,
+        "the face's own advances must sit off the device grid for this to test anything: {:?}",
+        natural.advances_pt
+    );
+
+    let source: String = sheet_cell_source_with_id(
+        reserved_tracking_on_step_pt(&natural.advances_pt, 1.0, DEVICE_UNIT_PT),
+        1.0,
+        &windows_id,
+    );
+    let paced: PlacedGlyphRun = compiled_cell_run(&source, true);
+    let off_device_grid: Vec<(usize, f64)> = origins_off_step(&paced, 1.0, DEVICE_UNIT_PT);
+    assert!(
+        off_device_grid.is_empty(),
+        "the run places glyphs off the 600-dpi grid: {off_device_grid:?} (advances {:?})",
+        paced.advances_pt
+    );
+    assert!(
+        !origins_off_grid(&paced, 1.0).is_empty(),
+        "a Windows grid must not pace on whole points: {:?}",
+        paced.advances_pt
+    );
+    let reserved: PlacedGlyphRun = compiled_cell_run(&source, false);
+    assert!(
+        (reserved.width_pt() - paced.width_pt()).abs() < EPSILON_PT,
+        "the pass changed the run's width from {} to {}",
+        reserved.width_pt(),
+        paced.width_pt()
+    );
+
+    let marked = |layout: crate::config::Layout| -> bool {
+        let source: String = sheet_source_with(
+            "customers_overflow_strip.xlsx",
+            &crate::ConvertOptions {
+                layout,
+                ..crate::ConvertOptions::default()
+            },
+        );
+        source
+            .split(&format!("<{SHEET_TABLE_LABEL_PREFIX}"))
+            .skip(1)
+            .filter_map(|label| label.split_once('-'))
+            .any(|(id, _)| id.ends_with(super::WINDOWS_GRID_LABEL_MARK))
+    };
+    assert!(
+        marked(crate::config::Layout::Windows),
+        "a --layout windows sheet must mark its grid as Windows'"
+    );
+    assert!(
+        !marked(crate::config::Layout::Mac),
+        "the default layout must keep the whole-point grid"
     );
 }
 

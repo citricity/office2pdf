@@ -66,6 +66,14 @@ const POWERPOINT_ADVANCE_GRID_PT: f64 = 0.125;
 /// whole points.
 const SHEET_ADVANCE_GRID_PT: f64 = 1.0;
 
+/// Excel on Windows prints a sheet at printer resolution, 600 dpi, and
+/// advances each glyph by its font advance rounded to a whole device unit,
+/// not a whole point (issue #2591). Measured on Excel for Microsoft 365
+/// exports through a 600-dpi driver: 52 of 61 Calibri 12 advances of one
+/// line, and 36 of 48 of another sheet's Calibri 11, sat on the rounded
+/// device unit, the rest one unit off (hinting) or at a cell boundary.
+pub(super) const WINDOWS_SHEET_ADVANCE_GRID_PT: f64 = 72.0 / 600.0;
+
 /// Native Excel PDF positions resolve on a 1/300-inch grid. A symmetric
 /// multi-row centre gives an unmatched half-grid to the lower half, as the
 /// two-line merged title in issue #1497 isolates.
@@ -2244,6 +2252,10 @@ pub(super) fn sheet_row_line_advance_pt(
     Some(advance_em * font_size_pt)
 }
 
+/// The top and bottom insets of a sheet cell's box together, in points
+/// (`parser::xlsx_cells::XLSX_CELL_PADDING`, 1 + 1.5).
+const WINDOWS_SHEET_CELL_VERTICAL_INSETS_PT: f64 = 2.5;
+
 /// The baseline-to-baseline advance Excel gives a sheet cell's lines when it
 /// sets more than one — a wrapped cell, or one carrying its own line breaks —
 /// for a face and size the sweep below measured (issue #1163).
@@ -2377,6 +2389,9 @@ pub(super) struct SheetCellSeat {
     /// The gap the bottom seat keeps under the baseline however small the
     /// font, in points — this workbook's floor (issues #1097, #1199).
     pub descent_floor_pt: f64,
+    /// Whether the bottom seat is Excel on Windows's (issue #2517), which
+    /// [`windows_sheet_cell_descent_pt`] prices instead of the Mac seat.
+    pub seats_on_windows_descent: bool,
     /// Whether the cell spans several columns. Excel assigns an odd point of
     /// vertical centring slack to the opposite half for a horizontal merge
     /// (issue #1242).
@@ -2593,6 +2608,118 @@ pub(super) fn sheet_cell_descent_pt(
         * scale
 }
 
+/// The windows-layout descent seat's constant: 6.5 printer device units
+/// (600 dpi) above the face's own descent.
+const WINDOWS_SHEET_CELL_SEAT_GAP_PT: f64 = 6.5 * 72.0 / 600.0;
+
+/// How far above its row's bottom boundary Excel on Windows prints a
+/// bottom-aligned cell's baseline, in points (issue #2517): the face's
+/// `OS/2` `usWinDescent` at the printed size plus 6.5 device units, with no
+/// whole-point rounding and no workbook floor.
+///
+/// Read off Windows Excel `ExportAsFixedFormat` exports of one-factor probes,
+/// one Normal font per workbook: Calibri, Arial and Aptos at 7-36pt and
+/// Cambria, Tahoma and Verdana at 8-20pt all land within 0.25pt of it
+/// (Tahoma 9 at 0.30pt). Times New Roman (up to 0.32pt low) and Courier
+/// New (up to 0.62pt high) fit it less well. `font_size_pt` is the printed
+/// size, so a print scale already folded into it scales the descent; the
+/// device-unit gap is paper space and does not scale.
+///
+/// Every measured face's `usWinDescent` equals its `hhea` descent except
+/// Aptos's, which `descender_em` would otherwise carry.
+pub(super) fn windows_sheet_cell_descent_pt(
+    family: &str,
+    descender_em: f64,
+    font_size_pt: f64,
+) -> f64 {
+    let (_, win_descent_em) = windows_line_metrics_em(family, descender_em);
+    win_descent_em * font_size_pt + WINDOWS_SHEET_CELL_SEAT_GAP_PT
+}
+
+/// The `usWinAscent`/`usWinDescent` pair, in 2048ths of an em, of the
+/// Windows copies of the faces the issue #2517 probes measured. Pinned
+/// because the converting machine may paint a substitute whose own pair
+/// differs (Aptos and Segoe UI were up to 4pt off through theirs). Segoe
+/// UI's descent is the value its eight probe sizes fit best (to 0.32pt),
+/// not a table read: no single descent fits it closer.
+const WINDOWS_REFERENCE_LINE_METRICS: &[(&str, f64, f64)] = &[
+    ("calibri", 1950.0, 550.0),
+    ("arial", 1854.0, 434.0),
+    ("aptos", 2068.0, 563.0),
+    ("times new roman", 1825.0, 443.0),
+    ("verdana", 2059.0, 430.0),
+    ("tahoma", 2049.0, 423.0),
+    ("cambria", 1946.0, 455.0),
+    ("courier new", 1705.0, 615.0),
+    ("segoe ui", 2210.0, 640.0),
+];
+
+/// The face's `usWin*` ascent and descent, in em: the pinned Windows pair
+/// for a measured face, else the resolved face's own, else `descender_em`
+/// and its complement when no face of `family` resolves.
+fn windows_line_metrics_em(family: &str, descender_em: f64) -> (f64, f64) {
+    let key: String = family.to_ascii_lowercase();
+    if let Some(&(_, ascent, descent)) = WINDOWS_REFERENCE_LINE_METRICS
+        .iter()
+        .find(|(name, _, _)| *name == key)
+    {
+        return (ascent / 2048.0, descent / 2048.0);
+    }
+    crate::render::pdf::font_windows_metrics_em(family)
+        .unwrap_or((1.0 - descender_em, descender_em))
+}
+
+/// How far below a worksheet header margin Excel on Windows prints a header
+/// section's first baseline, in em of the section's size, plus
+/// [`WINDOWS_SHEET_HEADER_GAP_PT`]: the first metric run's `usWinAscent`.
+///
+/// Read off Windows Excel exports of one-factor probes (header margins of
+/// 0, 0.05, 0.1, 0.25, 0.3 and 0.5in; Calibri and Arial at 8, 11, 14 and
+/// 20pt, one size per section): each section's baseline sits its own
+/// `usWinAscent` plus about a point below the margin, whatever the top
+/// margin, within 0.65pt.
+pub(super) fn windows_sheet_header_ascent_em(runs: &[Run]) -> Option<f64> {
+    let family: &str = east_asian_aware_metric_family(runs)?;
+    let descender_em: f64 = crate::render::pdf::font_line_metrics_em(family)
+        .map_or(0.25, |(_, descent_em, _)| descent_em);
+    Some(windows_line_metrics_em(family, descender_em).0)
+}
+
+/// The sheet points Excel on Windows leaves between a header margin and the
+/// top of its sections' `usWinAscent` (see [`windows_sheet_header_ascent_em`]).
+pub(super) const WINDOWS_SHEET_HEADER_GAP_PT: f64 = 1.0;
+
+/// The windows-layout top seat's constant: 4.2 device units below the face's
+/// `usWinAscent` (issue #2517).
+const WINDOWS_SHEET_CELL_TOP_GAP_PT: f64 = 4.2 * 72.0 / 600.0;
+
+/// The windows-layout centred seat's constant: 1 device unit above the
+/// centre of the `usWin*` line box (issue #2517).
+const WINDOWS_SHEET_CELL_CENTRE_LIFT_PT: f64 = 72.0 / 600.0;
+
+/// Where Excel on Windows prints a top-aligned (`centre: false`) or
+/// vertically centred (`centre: true`) single line, as an offset below the
+/// track's top boundary (issue #2517). Read off Windows Excel exports of
+/// Calibri 8/11/24, Arial 10 and Aptos 11 cells in automatic and 40pt rows:
+/// the top seat is `usWinAscent` plus 4.2 device units, within 0.14pt; the
+/// centred seat puts the `usWin*` box's centre on the track's, one device
+/// unit high, within 0.08pt.
+pub(super) fn windows_sheet_cell_baseline_from_top_pt(
+    family: &str,
+    descender_em: f64,
+    font_size_pt: f64,
+    track_pt: f64,
+    centre: bool,
+) -> f64 {
+    let (ascent_em, descent_em) = windows_line_metrics_em(family, descender_em);
+    if centre {
+        track_pt / 2.0 + (ascent_em - descent_em) * font_size_pt / 2.0
+            - WINDOWS_SHEET_CELL_CENTRE_LIFT_PT
+    } else {
+        ascent_em * font_size_pt + WINDOWS_SHEET_CELL_TOP_GAP_PT
+    }
+}
+
 /// The sheet points Excel lifts a bottom-aligned line by when its worksheet
 /// row carries `thickBot="1"`, printed through the sheet's fit scale
 /// (issue #1545).
@@ -2792,6 +2919,7 @@ pub(super) fn word_cell_line_box_settings(
     sheet_row_line: Option<&SheetRowLine>,
     sheet_seat: Option<SheetCellSeat>,
     sheet_print_scale: Option<f64>,
+    windows_sheet_lines: bool,
     in_top_aligned_floating_text_box: bool,
 ) -> Option<String> {
     let line_box: CellLineBox = word_cell_line_box(
@@ -2804,6 +2932,7 @@ pub(super) fn word_cell_line_box_settings(
         sheet_row_line,
         sheet_seat,
         sheet_print_scale,
+        windows_sheet_lines,
         in_top_aligned_floating_text_box,
     )?;
     Some(format!(
@@ -2835,6 +2964,7 @@ pub(super) fn word_cell_line_box(
     sheet_row_line: Option<&SheetRowLine>,
     sheet_seat: Option<SheetCellSeat>,
     sheet_print_scale: Option<f64>,
+    windows_sheet_lines: bool,
     in_top_aligned_floating_text_box: bool,
 ) -> Option<CellLineBox> {
     if style.line_box.is_some() {
@@ -2862,6 +2992,11 @@ pub(super) fn word_cell_line_box(
     };
     let (ascender_em, descender_em, word_pitch_em) =
         word_line_metrics_em(family, row_east_asian.takes_east_asian_metrics)?;
+    // Excel on Windows seats a line on its declared face's own metrics, not
+    // on the substitute office2pdf may paint it with (issue #2517).
+    let windows_seat_family: Option<&str> = sheet_seat
+        .filter(|seat| seat.seats_on_windows_descent)
+        .and_then(|_| sheet_cell_declared_metric_family(runs));
     let metric_em: f64 = ascender_em + descender_em;
     if metric_em <= 0.0 || word_pitch_em <= 0.0 {
         return None;
@@ -3051,13 +3186,21 @@ pub(super) fn word_cell_line_box(
                 seat.descent_floor_pt
             };
             let descent_pt: f64 =
-                sheet_cell_descent_pt(
-                    family,
-                    descender_em,
-                    font_size,
-                    sheet_print_scale,
-                    descent_floor_pt,
-                ) + sheet_cell_thick_bottom_lift_pt(seat.row_has_thick_bottom, sheet_print_scale)
+                if seat.seats_on_windows_descent {
+                    windows_sheet_cell_descent_pt(
+                        windows_seat_family.unwrap_or(family),
+                        descender_em,
+                        font_size,
+                    )
+                } else {
+                    sheet_cell_descent_pt(
+                        family,
+                        descender_em,
+                        font_size,
+                        sheet_print_scale,
+                        descent_floor_pt,
+                    )
+                } + sheet_cell_thick_bottom_lift_pt(seat.row_has_thick_bottom, sheet_print_scale)
                     - seat.inset_bottom_pt;
             // A seat inside the inset needs the baseline *below* the content
             // box, which Typst's clamped `bottom-edge` cannot place; keep the
@@ -3078,11 +3221,17 @@ pub(super) fn word_cell_line_box(
             // ascent, so the two differ by up to half a sheet point either
             // way; the inset plus the continuous ascent is not it
             // (issue #1606).
-            let baseline_pt: f64 = sheet_cell_top_baseline_from_track_top_pt(
-                ascender_em,
-                font_size,
-                sheet_print_scale,
-            );
+            let baseline_pt: f64 = if seat.seats_on_windows_descent {
+                windows_sheet_cell_baseline_from_top_pt(
+                    windows_seat_family.unwrap_or(family),
+                    descender_em,
+                    font_size,
+                    seat.track_pt,
+                    false,
+                )
+            } else {
+                sheet_cell_top_baseline_from_track_top_pt(ascender_em, font_size, sheet_print_scale)
+            };
             let seated_top_em: f64 = (baseline_pt - seat.inset_top_pt) / font_size;
             if seated_top_em > 0.0 {
                 (seated_top_em, advance_em - seated_top_em, leading_pt)
@@ -3101,15 +3250,25 @@ pub(super) fn word_cell_line_box(
             // where Word wants it; Excel rounds the gap into whole points on
             // its own, so split it back out here (issue #1161).
             let line_gap_em: f64 = crate::render::pdf::font_line_gap_em(family).unwrap_or(0.0);
-            let baseline_pt: f64 = sheet_cell_baseline_from_track_top_pt(
-                seat.track_pt,
-                ascender_em - line_gap_em,
-                descender_em,
-                line_gap_em,
-                font_size,
-                seat.is_horizontally_merged,
-                sheet_print_scale,
-            ) + if seat.is_centered_multi_row {
+            let baseline_pt: f64 = if seat.seats_on_windows_descent {
+                windows_sheet_cell_baseline_from_top_pt(
+                    windows_seat_family.unwrap_or(family),
+                    descender_em,
+                    font_size,
+                    seat.track_pt,
+                    true,
+                )
+            } else {
+                sheet_cell_baseline_from_track_top_pt(
+                    seat.track_pt,
+                    ascender_em - line_gap_em,
+                    descender_em,
+                    line_gap_em,
+                    font_size,
+                    seat.is_horizontally_merged,
+                    sheet_print_scale,
+                )
+            } + if seat.is_centered_multi_row {
                 SHEET_PDF_POSITION_GRID_PT / 2.0
             } else {
                 0.0
@@ -3148,17 +3307,51 @@ pub(super) fn word_cell_line_box(
     // Excel evaluates that advance at the size the cell *declares* and prints
     // it through the sheet's `fitToWidth` scale, which the parser has already
     // folded into `font_size`; the scaled advance is no whole number of points.
+    //
+    // Excel on Windows advances a cell's lines by its face's own printed row
+    // track instead, the height one line of that face and size gives an
+    // automatic row: 14.52pt for Calibri 11, 12.36pt for Arial 10, 20.52pt
+    // for Calibri 16, where Excel for Mac's pitch is 14, 13 and 20pt
+    // (issue #2669).
     let leading_pt: f64 = match sheet_print_scale
         .filter(|scale| *scale > 0.0)
         .and_then(|scale| {
-            sheet_wrapped_line_advance_pt(
-                declared_sheet_family.unwrap_or(family),
-                font_size / scale,
-            )
-            .map(|advance_pt| advance_pt * scale)
+            let declared_family: &str = declared_sheet_family.unwrap_or(family);
+            let declared_size_pt: f64 = font_size / scale;
+            if windows_sheet_lines {
+                Some(
+                    crate::parser::xlsx::windows_sheet_line_track_pt(
+                        declared_family,
+                        declared_size_pt,
+                    ) * scale,
+                )
+            } else {
+                sheet_wrapped_line_advance_pt(declared_family, declared_size_pt)
+                    .map(|advance_pt| advance_pt * scale)
+            }
         }) {
         Some(advance_pt) => advance_pt - (top_em + bottom_em) * font_size,
         None => leading_pt,
+    };
+    // In an automatic Windows row, Excel stacks the lines with nothing below
+    // the last one: a row of n lines is exactly n line advances tall, with
+    // the first line where a one-line row seats it. Typst adds the cell's
+    // vertical insets around the box, so the box ends that much above its
+    // advance; the difference rides as leading and the pitch is unchanged.
+    // That also seats a bottom-aligned line, and centres a block, where
+    // Excel prints them (issue #2669).
+    let (bottom_em, leading_pt): (f64, f64) = match sheet_print_scale {
+        Some(scale) if windows_sheet_lines && sheet_seat.is_none() && !seats_text_on_descender => {
+            let advance_pt: f64 = (top_em + bottom_em) * font_size + leading_pt;
+            let bottom_pt: f64 =
+                (advance_pt - top_em * font_size - WINDOWS_SHEET_CELL_VERTICAL_INSETS_PT * scale)
+                    .clamp(0.0, bottom_em * font_size);
+            (
+                bottom_pt / font_size,
+                advance_pt - top_em * font_size - bottom_pt,
+            )
+        }
+        _ => (bottom_em, leading_pt),
     };
     Some(CellLineBox {
         top_em,
@@ -5137,6 +5330,11 @@ pub(super) enum EojeolWrap {
     Eojeol {
         line_box_em: Option<(f64, f64)>,
         measure_pt: Option<f64>,
+        /// A wrapped worksheet cell printed as Excel on Windows prints it:
+        /// lines break at spaces, a Hangul eojeol that fits the line is
+        /// framed whole, and only a word wider than the line is broken, at
+        /// the character where the line fills (issues #2653 and #2715).
+        sheet_wrap: bool,
     },
 }
 
@@ -5187,6 +5385,41 @@ pub(super) fn paragraph_eojeol_wrap(
     line_box_em: Option<(f64, f64)>,
     container_measure_pt: Option<f64>,
 ) -> EojeolWrap {
+    paragraph_eojeol_wrap_in(
+        breaks_hangul_at_eojeol,
+        false,
+        style,
+        line_box_em,
+        container_measure_pt,
+    )
+}
+
+/// [`paragraph_eojeol_wrap`], or with `breaks_overlong_sheet_words` the wrap
+/// of a wrapped worksheet cell on Excel for Windows' print grid.
+///
+/// Windows Excel prints a word wider than its cell's line on a line of its
+/// own and breaks it at the character where the line fills; it breaks a line
+/// nowhere else but at a space or after a hyphen, so a path's slashes are not
+/// break points. Typst keeps such a word whole, or breaks it at a slash, so
+/// the word ran out of its column or broke elsewhere (issue #2653).
+pub(super) fn paragraph_eojeol_wrap_in(
+    breaks_hangul_at_eojeol: bool,
+    breaks_overlong_sheet_words: bool,
+    style: &ParagraphStyle,
+    line_box_em: Option<(f64, f64)>,
+    container_measure_pt: Option<f64>,
+) -> EojeolWrap {
+    if breaks_overlong_sheet_words {
+        return EojeolWrap::Eojeol {
+            line_box_em,
+            measure_pt: container_measure_pt
+                .map(|measure| {
+                    measure - style.indent_left.unwrap_or(0.0) - style.indent_right.unwrap_or(0.0)
+                })
+                .filter(|measure| *measure > 0.0),
+            sheet_wrap: true,
+        };
+    }
     // `w:wordWrap w:val="0"` asks for character-level breaking outright, and
     // it wins over the style chain, so it is checked before anything the
     // paragraph inherits (issue #730).
@@ -5207,6 +5440,7 @@ pub(super) fn paragraph_eojeol_wrap(
     EojeolWrap::Eojeol {
         line_box_em,
         measure_pt,
+        sheet_wrap: false,
     }
 }
 
@@ -5226,6 +5460,7 @@ fn generate_runs_with_metrics(
     let EojeolWrap::Eojeol {
         line_box_em,
         measure_pt,
+        sheet_wrap,
     } = eojeol_wrap.without_eojeol_frames_if(runs.iter().any(|run| run.inline_box.is_some()))
     else {
         for (index, run) in runs.iter().enumerate() {
@@ -5250,7 +5485,7 @@ fn generate_runs_with_metrics(
             units.push(WordUnit::FramedEojeol(token));
         } else if let Some(chunks) = latin_metric_shell
             .as_ref()
-            .and_then(|_| split_overlong_latin_token(&token, measure_pt))
+            .and_then(|_| split_overlong_latin_token(&token, measure_pt, sheet_wrap))
         {
             units.push(WordUnit::OverlongLatin(chunks));
         } else if let Some(WordUnit::Plain(unframed)) = units.last_mut() {
@@ -5289,7 +5524,17 @@ fn generate_runs_with_metrics(
             }
             WordUnit::OverlongLatin(chunks) => {
                 for (index, chunk) in chunks.iter().enumerate() {
-                    write_eojeol_pieces(out, chunk, None, run_line_metrics);
+                    if sheet_wrap {
+                        // A chunk is measured on Excel's printer advances,
+                        // which can come out a fraction of a point wider than
+                        // Typst's; a frame keeps Typst from breaking it again
+                        // at a slash inside it.
+                        let seat_bottom_pt = write_eojeol_frame_open(out, chunk, line_box_em);
+                        write_eojeol_pieces(out, chunk, seat_bottom_pt, run_line_metrics);
+                        write_eojeol_frame_close(out, line_box_em);
+                    } else {
+                        write_eojeol_pieces(out, chunk, None, run_line_metrics);
+                    }
                     if index + 1 < chunks.len() {
                         // The boundary was already measured against the real
                         // line, so force it without adding a character to the
@@ -5387,9 +5632,16 @@ struct EojeolPiece {
 /// Each returned chunk preserves the original run indices, styles and links.
 /// [`generate_runs_with_metrics`] places a markup line break between chunks,
 /// so no hidden character reaches the PDF text layer.
+///
+/// With `sheet_wrap` (a wrapped worksheet cell, see
+/// [`paragraph_eojeol_wrap_in`]) the glyphs are measured on the sheet's
+/// advance grid, as Typst lays them out there, and a word whose
+/// hyphen-separated parts each fit is left to break after its hyphens, as
+/// Excel breaks it.
 fn split_overlong_latin_token(
     token: &[EojeolPiece],
     measure_pt: Option<f64>,
+    sheet_wrap: bool,
 ) -> Option<Vec<Vec<EojeolPiece>>> {
     let measure_pt = measure_pt.filter(|measure| *measure > 0.0)?;
     if token.iter().any(|piece| {
@@ -5427,21 +5679,48 @@ fn split_overlong_latin_token(
         let font_size_pt = piece.run.style.font_size?;
         let is_bold = effective_font_weight(&piece.run.style)
             .is_some_and(|weight| weight != "regular" && weight != "light");
+        let grid_scale: Option<f64> = sheet_wrap.then(sheet_advance_grid_scale).flatten();
+        let painted_em: Vec<f64> = crate::render::pdf::glyph_advances_em_with_typst_fallback(
+            &family_chain,
+            is_bold,
+            &piece.run.text,
+        )?;
+        // A sheet run painted by a stand-in reserves the named face's
+        // advances (Aptos Narrow for a theme-less workbook), so its line
+        // fills, and breaks, where Excel's does (issue #2716).
+        let advances_em: Vec<f64> = if sheet_wrap {
+            stand_in_reserved_advances_em(&piece.run.style, &piece.run.text, &painted_em)
+        } else {
+            painted_em
+        };
         let glyphs: Vec<(char, f64)> = piece
             .run
             .text
             .chars()
-            .zip(crate::render::pdf::glyph_advances_em_with_typst_fallback(
-                &family_chain,
-                is_bold,
-                &piece.run.text,
-            )?)
-            .map(|(character, advance_em)| (character, advance_em * font_size_pt))
+            .zip(advances_em)
+            .map(|(character, advance_em)| {
+                let advance_pt: f64 = match grid_scale {
+                    Some(scale) => {
+                        windows_printer_advance_pt(advance_em, font_size_pt / scale) * scale
+                    }
+                    None => advance_em * font_size_pt,
+                };
+                (character, advance_pt)
+            })
             .collect();
         token_advance_pt += glyphs.iter().map(|(_, advance_pt)| advance_pt).sum::<f64>();
         measured_pieces.push((piece, glyphs));
     }
+    // Excel fits a sheet line one device unit past the cell's insets, as it
+    // fits a number (see `WindowsNumericFit`).
+    let measure_pt: f64 = match sheet_wrap.then(sheet_advance_grid_scale).flatten() {
+        Some(scale) => measure_pt + WINDOWS_SHEET_ADVANCE_GRID_PT * scale,
+        None => measure_pt,
+    };
     if token_advance_pt <= measure_pt {
+        return None;
+    }
+    if sheet_wrap && hyphen_parts_fit(&measured_pieces, measure_pt) {
         return None;
     }
 
@@ -5476,6 +5755,33 @@ fn split_overlong_latin_token(
     }
 
     (chunks.len() > 1).then_some(chunks)
+}
+
+/// Points Excel on Windows advances a glyph of `advance_em` by at `size_pt`:
+/// the advance at the printer's integer ppem, rounded to a whole device unit
+/// (`printed_text_units` in the XLSX parser).
+fn windows_printer_advance_pt(advance_em: f64, size_pt: f64) -> f64 {
+    let printer_ppem: f64 = (size_pt / WINDOWS_SHEET_ADVANCE_GRID_PT + 0.5).floor();
+    (advance_em * printer_ppem + 0.5).floor() * WINDOWS_SHEET_ADVANCE_GRID_PT
+}
+
+/// Whether every part of a word that ends at a hyphen, or at the word's end,
+/// fits `measure_pt`: such a word breaks after its hyphens, as Excel breaks
+/// it, and needs no break inside a part. A word without a hyphen is one part.
+fn hyphen_parts_fit(measured_pieces: &[(&EojeolPiece, Vec<(char, f64)>)], measure_pt: f64) -> bool {
+    let mut part_pt: f64 = 0.0;
+    let mut has_hyphen: bool = false;
+    for (character, advance_pt) in measured_pieces.iter().flat_map(|(_, glyphs)| glyphs) {
+        part_pt += advance_pt;
+        if part_pt > measure_pt {
+            return false;
+        }
+        if *character == '-' {
+            has_hyphen = true;
+            part_pt = 0.0;
+        }
+    }
+    has_hyphen
 }
 
 fn push_overlong_character(chunk: &mut Vec<EojeolPiece>, source: &EojeolPiece, character: char) {
@@ -7288,6 +7594,11 @@ thread_local! {
     /// unscaled sheet or inside a drawing that is scaled as a whole.
     static SHEET_ADVANCE_GRID_SCALE: std::cell::Cell<Option<f64>> =
         const { std::cell::Cell::new(None) };
+    /// The sheet-space quantum sheet glyph advances round to: Excel for
+    /// Mac's whole point, or [`WINDOWS_SHEET_ADVANCE_GRID_PT`] inside a
+    /// Windows-layout sheet. See [`with_windows_sheet_advance_grid`].
+    static SHEET_ADVANCE_GRID_STEP: std::cell::Cell<f64> =
+        const { std::cell::Cell::new(SHEET_ADVANCE_GRID_PT) };
     /// Whether the document being generated is laid out by Word's pre-2013
     /// engine, whose East Asian justification never compresses a line to fit
     /// one more token. See [`with_legacy_word_justification`].
@@ -7373,6 +7684,34 @@ pub(super) fn with_sheet_advance_grid<T>(
     })
 }
 
+/// Run `operation` with sheet glyph advances rounding to Excel on Windows'
+/// device unit ([`WINDOWS_SHEET_ADVANCE_GRID_PT`]) when `windows`, else to
+/// the whole point, restoring the enclosing step even when generation panics.
+pub(super) fn with_windows_sheet_advance_grid<T>(
+    windows: bool,
+    operation: impl FnOnce() -> T,
+) -> T {
+    let step: f64 = if windows {
+        WINDOWS_SHEET_ADVANCE_GRID_PT
+    } else {
+        SHEET_ADVANCE_GRID_PT
+    };
+    SHEET_ADVANCE_GRID_STEP.with(|grid| {
+        let previous: f64 = grid.replace(step);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation));
+        grid.set(previous);
+        match result {
+            Ok(value) => value,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
+}
+
+/// The quantum sheet glyph advances currently round to, in sheet points.
+pub(super) fn sheet_advance_grid_step_pt() -> f64 {
+    SHEET_ADVANCE_GRID_STEP.with(std::cell::Cell::get)
+}
+
 /// Whether codegen is currently inside a sheet's grid — [`with_sheet_advance_grid`]'s
 /// active scope. Excel's own text engine facts (like issue #1627's Hangul
 /// substitution weight) must not leak onto DOCX/PPTX tables, which share the
@@ -7415,22 +7754,40 @@ pub(super) fn sheet_advance_grid_scale() -> Option<f64> {
 fn sheet_advance_grid_tracking_pt(style: &TextStyle, text: &str) -> Option<f64> {
     let scale: f64 = sheet_advance_grid_scale()?;
     let size_pt: f64 = style.font_size.filter(|size| *size > 0.0)?;
-    let sheet_size_pt: f64 = size_pt / scale;
     let advances_em: Vec<f64> = sheet_advance_grid_glyph_advances_em(style, text)?;
-    let gap_advances_em: &[f64] = advances_em.split_last()?.1;
-    if gap_advances_em.is_empty() {
+    // A stand-in painting the named face reserves the named face's width.
+    let reserved_advances_em: Vec<f64> = stand_in_reserved_advances_em(style, text, &advances_em);
+    reservation_tracking_pt(
+        &advances_em,
+        &reserved_advances_em,
+        size_pt,
+        scale,
+        sheet_advance_grid_step_pt(),
+    )
+}
+
+/// The uniform spacing that makes a run painted on `painted_em` span the
+/// gaps of `reserved_em` rounded to `step_pt` in sheet space; see
+/// [`sheet_advance_grid_tracking_pt`].
+fn reservation_tracking_pt(
+    painted_em: &[f64],
+    reserved_em: &[f64],
+    size_pt: f64,
+    scale: f64,
+    step_pt: f64,
+) -> Option<f64> {
+    let gap_advances_em: &[f64] = painted_em.split_last()?.1;
+    if gap_advances_em.is_empty() || reserved_em.len() != painted_em.len() {
         return None;
     }
-
+    let sheet_size_pt: f64 = size_pt / scale;
     let natural_pt: f64 = gap_advances_em
         .iter()
         .map(|advance| advance * size_pt)
         .sum();
-    let quantized_pt: f64 = gap_advances_em
+    let quantized_pt: f64 = reserved_em[..gap_advances_em.len()]
         .iter()
-        .map(|advance| {
-            round_half_up_to_grid(advance * sheet_size_pt, SHEET_ADVANCE_GRID_PT) * scale
-        })
+        .map(|advance| round_half_up_to_grid(advance * sheet_size_pt, step_pt) * scale)
         .sum();
     let gaps: f64 = gap_advances_em.len() as f64;
     let tracking_pt: f64 = (quantized_pt - natural_pt) / gaps;
@@ -7493,8 +7850,10 @@ pub(super) fn sheet_trailing_advance_space_pt(style: &ParagraphStyle, runs: &[Ru
     let sheet_size_pt: f64 = size_pt / scale;
     let advances_em: Vec<f64> = sheet_advance_grid_glyph_advances_em(&run.style, shaped)?;
     let natural_pt: f64 = advances_em.last()? * size_pt;
-    let rounded_pt: f64 =
-        round_half_up_to_grid(advances_em.last()? * sheet_size_pt, SHEET_ADVANCE_GRID_PT) * scale;
+    let rounded_pt: f64 = round_half_up_to_grid(
+        advances_em.last()? * sheet_size_pt,
+        sheet_advance_grid_step_pt(),
+    ) * scale;
     let mut space_pt: f64 = rounded_pt - natural_pt;
 
     if let Some(reserved_glyphs) = style.sheet_number_format_reserved_glyphs.as_deref()
@@ -7504,7 +7863,7 @@ pub(super) fn sheet_trailing_advance_space_pt(style: &ParagraphStyle, runs: &[Ru
         space_pt += reserved_advances_em
             .iter()
             .map(|advance| {
-                round_half_up_to_grid(advance * sheet_size_pt, SHEET_ADVANCE_GRID_PT) * scale
+                round_half_up_to_grid(advance * sheet_size_pt, sheet_advance_grid_step_pt()) * scale
             })
             .sum::<f64>();
     }
@@ -7526,7 +7885,7 @@ pub(super) fn sheet_number_format_reserved_width_pt(
         advances_em
             .iter()
             .map(|advance| {
-                round_half_up_to_grid(advance * sheet_size_pt, SHEET_ADVANCE_GRID_PT) * scale
+                round_half_up_to_grid(advance * sheet_size_pt, sheet_advance_grid_step_pt()) * scale
             })
             .sum(),
     )
@@ -7537,10 +7896,20 @@ pub(super) fn sheet_number_format_reserved_width_pt(
 /// flag.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct SheetCellBox {
+    /// The box the cell's text is laid out in: the columns it spans, or the
+    /// whole merge for one part of a wrapped merge split across page-columns.
     pub(super) width_pt: f64,
+    /// The columns the cell spans on this page, gridline to gridline.
+    pub(super) part_width_pt: f64,
     pub(super) inset_left_pt: f64,
     pub(super) inset_right_pt: f64,
     pub(super) wraps_text: bool,
+    /// Whether the cell's text is turned (`textRotation`), so it prints on
+    /// one turned line and its width is not the line's measure.
+    pub(super) turned: bool,
+    /// The measure a wrapped cell turned straight up or down wraps at: its
+    /// row's height less the cell's top and bottom insets.
+    pub(super) turned_line_measure_pt: Option<f64>,
 }
 
 /// How far a centred sheet line has to move from Typst's exact centring to
@@ -7610,7 +7979,7 @@ pub(super) fn centered_sheet_line_start_shift_pt(
         let advances_em: Vec<f64> = sheet_advance_grid_glyph_advances_em(&run.style, shaped)?;
         let (last_advance_em, gap_advances_em) = advances_em.split_last()?;
         let rounded_sheet_pt = |advance_em: &f64| -> f64 {
-            round_half_up_to_grid(advance_em * sheet_size_pt, SHEET_ADVANCE_GRID_PT)
+            round_half_up_to_grid(advance_em * sheet_size_pt, sheet_advance_grid_step_pt())
         };
         let gaps_sheet_pt: f64 = gap_advances_em.iter().map(rounded_sheet_pt).sum();
         whole_point_width_sheet_pt += gaps_sheet_pt + rounded_sheet_pt(last_advance_em);
@@ -7633,6 +8002,30 @@ pub(super) fn centered_sheet_line_start_shift_pt(
     (shift_pt.abs() > 1e-9).then_some(shift_pt)
 }
 
+/// The advances a sheet run reserves: those of the face it names where the
+/// converter holds that face's reference advances and paints the run with a
+/// stand-in, else the painted face's own `painted_em`.
+///
+/// Windows Excel lays a cell out on the named face's advances. A stand-in
+/// with wider glyphs (Calibri or Carlito for Aptos Narrow, Noto Sans for
+/// Aptos) otherwise wrapped and spilled the run at its own width: across the
+/// theme-less corpus workbooks, words that fit Excel's cells broke or ran
+/// into the next cell (issue #2640). Spreading the difference over the run's
+/// gaps keeps the stand-in's glyph shapes and puts each origin where the
+/// named face's would be. Where the named face itself paints, its measured
+/// advances already equal the reference ones and nothing changes.
+fn stand_in_reserved_advances_em(style: &TextStyle, text: &str, painted_em: &[f64]) -> Vec<f64> {
+    let bold: bool = matches!(style.bold, Some(true));
+    style
+        .font_family
+        .as_deref()
+        .and_then(|family| {
+            crate::render::sheet_stand_in_advances::reference_advances_em(family, bold, text)
+        })
+        .filter(|reference_em| reference_em.len() == painted_em.len())
+        .unwrap_or_else(|| painted_em.to_vec())
+}
+
 fn sheet_advance_grid_glyph_advances_em(style: &TextStyle, text: &str) -> Option<Vec<f64>> {
     let bold: bool = matches!(style.bold, Some(true));
     let family: &str = style.font_family.as_deref()?;
@@ -7640,7 +8033,17 @@ fn sheet_advance_grid_glyph_advances_em(style: &TextStyle, text: &str) -> Option
     // that carries a separate East Asian family is measured on the face its
     // glyphs will actually come from — the Latin one has no glyph for them and
     // reports nothing.
-    crate::render::pdf::glyph_advances_em(family, bold, text).or_else(|| {
+    // Measure the face that paints the run, which is not the named one where
+    // the font policy keeps an incidental host copy out of the paint chain
+    // (Aptos, issue #1463): measured on the named face, an Aptos Narrow run
+    // painted in Calibri was reserved at Aptos Narrow's width and overran it
+    // (issue #2640).
+    let painted: String = crate::render::font_subst::painted_family_for_text(
+        family,
+        style.east_asian_font_family.as_deref(),
+        text,
+    );
+    crate::render::pdf::glyph_advances_em(&painted, bold, text).or_else(|| {
         let east_asian: &str = style.east_asian_font_family.as_deref()?;
         (!east_asian.eq_ignore_ascii_case(family))
             .then(|| crate::render::pdf::glyph_advances_em(east_asian, bold, text))
@@ -8014,3 +8417,7 @@ fn escape_typst_string(text: &str) -> String {
 fn first_run_family(runs: &[Run]) -> Option<&str> {
     runs.iter().find_map(|run| run.style.font_family.as_deref())
 }
+
+#[cfg(test)]
+#[path = "typst_gen_text_stand_in_tests.rs"]
+mod stand_in_tests;

@@ -339,6 +339,48 @@ fn test_cell_border_styles() {
     );
 }
 
+/// Windows Excel prints a `hair` side as a solid 0.14pt hairline; Excel for
+/// Mac keeps its dotted 1pt band. A `dotted` side is a pattern on both.
+#[test]
+fn test_hair_border_prints_as_a_solid_hairline_on_windows() {
+    let data = build_xlsx_formatted(|sheet| {
+        let cell = sheet.get_cell_mut("A1");
+        cell.set_value("Hair");
+        let borders = cell.get_style_mut().get_borders_mut();
+        borders
+            .get_top_mut()
+            .set_border_style(umya_spreadsheet::Border::BORDER_HAIR);
+        borders
+            .get_bottom_mut()
+            .set_border_style(umya_spreadsheet::Border::BORDER_DOTTED);
+    });
+    let side = |layout: crate::config::Layout| -> (BorderSide, BorderSide) {
+        let options = ConvertOptions {
+            layout,
+            ..ConvertOptions::default()
+        };
+        let (doc, _warnings) = XlsxParser.parse(&data, &options).unwrap();
+        let border = get_sheet_page(&doc, 0).table.rows[0].cells[0]
+            .border
+            .clone()
+            .expect("Expected border");
+        (border.top.unwrap(), border.bottom.unwrap())
+    };
+
+    let (hair, dotted) = side(crate::config::Layout::Windows);
+    assert_eq!(hair.style, BorderLineStyle::Solid);
+    assert!(
+        (hair.width - 0.14).abs() < 1e-9,
+        "hair width {}",
+        hair.width
+    );
+    assert_eq!(dotted.style, BorderLineStyle::Dotted);
+
+    let (hair, _) = side(crate::config::Layout::Mac);
+    assert_eq!(hair.style, BorderLineStyle::Dotted);
+    assert!((hair.width - 1.0).abs() < 1e-9);
+}
+
 #[test]
 fn test_cell_border_medium_dashed() {
     let data = build_xlsx_formatted(|sheet| {
@@ -919,6 +961,53 @@ fn indexed_number_format_color_uses_a_custom_workbook_palette() {
     );
 }
 
+/// A workbook's own indexed palette also colours fills and fonts that name an
+/// indexed colour: Excel paints `fgColor indexed="10"` with the workbook's
+/// tenth entry, not the default palette's red (issue #2603).
+#[test]
+fn indexed_fill_and_font_colours_use_a_custom_workbook_palette() {
+    let data = build_xlsx_formatted(|sheet| {
+        sheet.get_cell_mut("A1").set_value("x");
+        let style = sheet.get_cell_mut("A1").get_style_mut();
+        style
+            .get_fill_mut()
+            .get_pattern_fill_mut()
+            .set_pattern_type(umya_spreadsheet::PatternValues::Solid)
+            .get_foreground_color_mut()
+            .set_indexed(10);
+        style.get_font_mut().get_color_mut().set_indexed(12);
+    });
+    let data = rewrite_zip_parts(
+        &data,
+        |name| name == "xl/styles.xml",
+        |xml| {
+            let indexed_colors: String = (0..64)
+                .map(|index| {
+                    let argb = match index {
+                        10 => "FFE8E8E8",
+                        12 => "FF123456",
+                        _ => "FF000000",
+                    };
+                    format!("<rgbColor rgb=\"{argb}\"/>")
+                })
+                .collect();
+            let colors =
+                format!("<colors><indexedColors>{indexed_colors}</indexedColors></colors>");
+            let end = xml
+                .find("</styleSheet>")
+                .expect("styles.xml closes its root element");
+            format!("{}{colors}{}", &xml[..end], &xml[end..])
+        },
+    );
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let rows = &get_sheet_page(&doc, 0).table.rows;
+    assert_eq!(rows[0].cells[0].background, Some(Color::new(232, 232, 232)));
+    assert_eq!(
+        first_run_style(&rows[0].cells[0]).color,
+        Some(Color::new(18, 52, 86))
+    );
+}
+
 /// Only the section Excel selects contributes its colour: the same
 /// `0.00;[Red]0.00` that reddens a negative value leaves a positive one on the
 /// ink a control cell under a colourless `0.00` prints (issue #1776).
@@ -1491,10 +1580,13 @@ fn test_centered_overflowing_cell_clips_instead_of_wrapping() {
 }
 
 /// Triangulation: right alignment behaves the same as centre, so the rule is
-/// "unwrapped never wraps" rather than a special case for one alignment.
+/// "unwrapped never wraps" rather than a special case for one alignment. A1
+/// is occupied because a right-aligned line spills leftwards into an empty
+/// one (issue #2522).
 #[test]
 fn test_right_aligned_overflowing_cell_clips_instead_of_wrapping() {
     let data = build_xlsx_formatted(|sheet| {
+        sheet.get_cell_mut("A1").set_value("왼쪽");
         let cell = sheet.get_cell_mut("B1");
         cell.set_value("전 직원 통일 방식으로 운영 시, 최소 주 2회 이상의 수업을 제공");
         cell.get_style_mut()
@@ -1513,6 +1605,62 @@ fn test_right_aligned_overflowing_cell_clips_instead_of_wrapping() {
     assert!(
         (spill_width - own_width).abs() < 0.5,
         "a right-aligned cell clips at its own {own_width}pt, got {spill_width}pt"
+    );
+}
+
+/// A right-aligned line wider than its cell paints leftwards across the
+/// empty cell before it, and a centred one both ways, as Windows Excel prints
+/// them (issue #2522).
+#[test]
+fn test_right_aligned_and_centred_lines_spill_into_empty_neighbours() {
+    let text = "전 직원 통일 방식으로 운영 시, 최소 주 2회 이상의 수업을 제공";
+    for (horizontal, expect_left) in [
+        (umya_spreadsheet::HorizontalAlignmentValues::Right, false),
+        (umya_spreadsheet::HorizontalAlignmentValues::Center, true),
+    ] {
+        let data = build_xlsx_formatted(|sheet| {
+            let cell = sheet.get_cell_mut("B1");
+            cell.set_value(text);
+            cell.get_style_mut()
+                .get_alignment_mut()
+                .set_horizontal(horizontal.clone());
+            sheet.get_cell_mut("C1").set_value("오른쪽");
+        });
+        let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+        let tp = get_sheet_page(&doc, 0);
+        let widths = &tp.table.column_widths;
+        let cell = &tp.table.rows[0].cells[1];
+        let spill_width = cell.spill_width.expect("the line overruns its cell");
+        assert!(
+            (spill_width - (widths[0] + widths[1])).abs() < 0.5,
+            "{horizontal:?}: the line reaches across A, got {spill_width}pt"
+        );
+        assert_eq!(
+            cell.spill_reach_left_pt.is_some(),
+            expect_left,
+            "{horizontal:?}"
+        );
+    }
+}
+
+/// Rotated text runs along its column, so a rotated centred cell does not
+/// spill into its empty neighbours (issue #2522).
+#[test]
+fn test_rotated_centred_cell_does_not_spill() {
+    let data = build_xlsx_formatted(|sheet| {
+        let cell = sheet.get_cell_mut("B1");
+        cell.set_value("전 직원 통일 방식으로 운영 시, 최소 주 2회 이상의 수업을 제공");
+        let alignment = cell.get_style_mut().get_alignment_mut();
+        alignment.set_horizontal(umya_spreadsheet::HorizontalAlignmentValues::Center);
+        alignment.set_text_rotation(90);
+    });
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let tp = get_sheet_page(&doc, 0);
+    let cell = &tp.table.rows[0].cells[1];
+    assert_eq!(cell.spill_reach_left_pt, None);
+    assert!(
+        cell.spill_width
+            .is_none_or(|width| (width - tp.table.column_widths[1]).abs() < 0.5)
     );
 }
 
@@ -2157,6 +2305,47 @@ fn test_rtl_text_right_aligns_under_general_alignment() {
     );
     assert_eq!(alignment_of(1), Some(crate::ir::Alignment::Right));
     assert_eq!(alignment_of(2), None, "Latin text keeps the default");
+}
+
+#[test]
+fn test_general_alignment_centres_booleans_and_errors() {
+    // Excel's "general" horizontal alignment centres logical and error
+    // values, right-aligns numbers and left-aligns text.
+    let data = build_xlsx_formatted(|sheet| {
+        sheet.get_cell_mut("A1").set_value_bool(true);
+        sheet.get_cell_mut("A2").set_error("#REF!");
+        sheet.get_cell_mut("A3").set_value_number(1.0);
+        sheet.get_cell_mut("A4").set_value("text");
+        let cell = sheet.get_cell_mut("A5");
+        cell.set_error("#N/A");
+        cell.get_style_mut()
+            .get_alignment_mut()
+            .set_horizontal(umya_spreadsheet::HorizontalAlignmentValues::Left);
+    });
+    let parser = XlsxParser;
+    let (doc, _warnings) = parser.parse(&data, &ConvertOptions::default()).unwrap();
+    let tp = get_sheet_page(&doc, 0);
+    let alignment_of = |row: usize| match &tp.table.rows[row].cells[0].content[0] {
+        Block::Paragraph(p) => p.style.alignment,
+        _ => panic!("expected paragraph"),
+    };
+    assert_eq!(
+        alignment_of(0),
+        Some(crate::ir::Alignment::Center),
+        "TRUE centres"
+    );
+    assert_eq!(
+        alignment_of(1),
+        Some(crate::ir::Alignment::Center),
+        "#REF! centres"
+    );
+    assert_eq!(alignment_of(2), Some(crate::ir::Alignment::Right));
+    assert_eq!(alignment_of(3), None);
+    assert_eq!(
+        alignment_of(4),
+        Some(crate::ir::Alignment::Left),
+        "an explicit alignment wins"
+    );
 }
 
 #[test]
@@ -2836,6 +3025,37 @@ fn test_a_merged_wrapped_cell_takes_no_wrap_point() {
     assert_eq!(get_sheet_page(&doc, 0).table.rows[0].height, Some(14.0));
 }
 
+/// Excel's row autofit passes over merged cells, so a merge whose wrapped
+/// text needs several lines does not size its rows to that text: a Windows
+/// Excel export of a sheet with a four-line label merged down two rows prints
+/// both rows at their own track, the label cut at the merge's edge. Sizing the
+/// row by the merge's content made those rows taller than Excel's and pushed
+/// later rows onto extra pages.
+#[test]
+fn test_a_merged_cell_needing_several_lines_leaves_its_rows_on_their_track() {
+    for merge in ["A1:B1", "A1:A2"] {
+        let mut book = umya_spreadsheet::new_file();
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        let cell = sheet.get_cell_mut("A1");
+        cell.set_value("A label long enough to wrap onto four or more lines in its merge");
+        cell.get_style_mut().get_alignment_mut().set_wrap_text(true);
+        sheet.get_cell_mut("C1").set_value("short");
+        sheet.get_cell_mut("C2").set_value("short");
+        sheet.add_merge_cells(merge);
+        let mut cursor = Cursor::new(Vec::new());
+        umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+        let (doc, _warnings) = XlsxParser
+            .parse(&cursor.into_inner(), &ConvertOptions::default())
+            .unwrap();
+        let rows = &get_sheet_page(&doc, 0).table.rows;
+        assert!(
+            rows[0].height.is_some(),
+            "{merge}: the merge's text does not size row 1"
+        );
+        assert_eq!(rows[0].height, rows[1].height, "{merge}");
+    }
+}
+
 /// A `customHeight` track is the user's, not Excel's recompute: the payroll
 /// mock's row 9 carries `ht=15 customHeight="true"` and prints 14.00pt.
 #[test]
@@ -2916,5 +3136,427 @@ fn test_the_quotation_mocks_rows_take_the_lift_only_where_a_wrapped_cell_sits_un
         &heights[10..13],
         &[Some(14.0); 3],
         "rows 11-13, got {heights:?}"
+    );
+}
+
+/// Windows Excel shortens a General number to its column: fewer decimals,
+/// then scientific notation, then a `#` fill, and never spills it into the
+/// next cell. Expected text is from a native Excel for Microsoft 365 export
+/// of the same synthetic values in Calibri 11 (issue #2549).
+#[test]
+fn general_numbers_shorten_to_fit_their_column() {
+    let widths = [30.0, 8.43, 6.0, 4.0];
+    let cases: [(f64, [&str; 4]); 8] = [
+        (1.0 / 3.0, ["0.333333333", "0.33333", "0.333", "0.3"]),
+        (123456789012.0, ["1.23457E+11", "1.2E+11", "1E+11", "###"]),
+        (12345678.0, ["12345678", "1.2E+07", "1E+07", "###"]),
+        (1.2345678e-05, ["1.23457E-05", "1.2E-05", "1E-05", "0"]),
+        (0.00012345678, ["0.000123457", "0.00012", "1E-04", "0"]),
+        (1234.5678, ["1234.5678", "1234.57", "1235", "###"]),
+        (99999.99999999, ["100000", "100000", "1E+05", "###"]),
+        (-1.0 / 3.0, ["-0.333333333", "-0.33333", "-0.33", "-0"]),
+    ];
+    let mut book = umya_spreadsheet::new_file();
+    {
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        for (col, width) in widths.iter().enumerate() {
+            sheet
+                .get_column_dimension_by_number_mut(&(col as u32 + 1))
+                .set_width(*width);
+        }
+        for (row, (value, _)) in cases.iter().enumerate() {
+            for col in 0..widths.len() {
+                sheet
+                    .get_cell_mut((col as u32 + 1, row as u32 + 1))
+                    .set_value_number(*value);
+            }
+        }
+    }
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    let options = ConvertOptions {
+        xlsx_ui_script: XlsxUiScript::Latin,
+        ..ConvertOptions::default()
+    };
+    let (doc, _warnings) = XlsxParser.parse(&cursor.into_inner(), &options).unwrap();
+    let page = get_sheet_page(&doc, 0);
+    let mut mismatches = Vec::new();
+    for (row, (value, expected)) in cases.iter().enumerate() {
+        for (col, want) in expected.iter().enumerate() {
+            let got = cell_text(&page.table.rows[row].cells[col]);
+            if got != *want {
+                mismatches.push(format!(
+                    "{value} at width {}: {got} (Excel {want})",
+                    widths[col]
+                ));
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
+}
+
+/// A workbook on the 1904 date system counts serials from 1904-01-01:
+/// 43538 is 15 March 2023 there, not 14 March 2019 (issue #2558). Numbers
+/// that are not dates keep their value.
+#[test]
+fn dates_in_a_1904_workbook_count_from_1904() {
+    let mut book = umya_spreadsheet::new_file();
+    book.set_date1904(true);
+    {
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        sheet.get_column_dimension_mut("A").set_width(20.0);
+        let date = sheet.get_cell_mut("A1");
+        date.set_value_number(43538);
+        date.get_style_mut()
+            .get_number_format_mut()
+            .set_format_code("d mmm yyyy");
+        let number = sheet.get_cell_mut("A2");
+        number.set_value_number(43538);
+        number
+            .get_style_mut()
+            .get_number_format_mut()
+            .set_format_code("#,##0");
+    }
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    let (doc, _warnings) = XlsxParser
+        .parse(&cursor.into_inner(), &ConvertOptions::default())
+        .unwrap();
+    let page = get_sheet_page(&doc, 0);
+    assert_eq!(cell_text(&page.table.rows[0].cells[0]), "15 Mar 2023");
+    assert_eq!(cell_text(&page.table.rows[1].cells[0]), "43,538");
+}
+
+/// Built-in formats 14 and 22 print in the requested regional date order;
+/// the default keeps the US order, and an explicit pattern is untouched
+/// (issue #2561).
+#[test]
+fn short_date_builtins_follow_the_date_order_option() {
+    let mut book = umya_spreadsheet::new_file();
+    {
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        sheet.get_column_dimension_mut("A").set_width(20.0);
+        for (row, id, code) in [(1, 14, None), (2, 22, None), (3, 164, Some("mm/dd/yyyy"))] {
+            let cell = sheet.get_cell_mut((1, row));
+            cell.set_value_number(45000.25);
+            let number_format = cell.get_style_mut().get_number_format_mut();
+            match code {
+                Some(code) => number_format.set_format_code(code),
+                None => number_format.set_number_format_id(id),
+            };
+        }
+    }
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    let data = cursor.into_inner();
+    let texts = |date_order: crate::config::DateOrder| -> Vec<String> {
+        let options = ConvertOptions {
+            date_order,
+            ..ConvertOptions::default()
+        };
+        let (doc, _warnings) = XlsxParser.parse(&data, &options).unwrap();
+        let page = get_sheet_page(&doc, 0);
+        (0..3)
+            .map(|row| cell_text(&page.table.rows[row].cells[0]))
+            .collect()
+    };
+    use crate::config::DateOrder;
+    assert_eq!(
+        texts(DateOrder::default()),
+        ["3/15/2023", "3/15/2023 6:00", "03/15/2023"]
+    );
+    assert_eq!(
+        texts(DateOrder::Dmy),
+        ["15/03/2023", "15/03/2023 06:00", "03/15/2023"]
+    );
+    assert_eq!(
+        texts(DateOrder::Ymd),
+        ["2023-03-15", "2023-03-15 06:00", "03/15/2023"]
+    );
+}
+
+/// Excel's `textRotation` turns a cell's text: 1-90 up (anticlockwise),
+/// 91-180 down, and 255 stacks it a letter per line. The row grows to hold
+/// the turned text and the text never spills. It printed flat.
+#[test]
+fn turned_and_stacked_cell_text_is_read() {
+    let data = build_xlsx_formatted(|sheet| {
+        for (cell, rotation) in [("A1", 90), ("B1", 135), ("C1", 255), ("D1", 0)] {
+            let cell = sheet.get_cell_mut(cell);
+            cell.set_value("Turn me round please");
+            cell.get_style_mut()
+                .get_alignment_mut()
+                .set_text_rotation(rotation);
+        }
+    });
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let tp = get_sheet_page(&doc, 0);
+    let cells = &tp.table.rows[0].cells;
+    assert_eq!(cells[0].text_rotation_deg, Some(90.0));
+    assert_eq!(cells[1].text_rotation_deg, Some(-45.0));
+    assert_eq!(cells[2].text_rotation_deg, None);
+    assert_eq!(cells[3].text_rotation_deg, None);
+    let stacked: String = match &cells[2].content[0] {
+        Block::Paragraph(paragraph) => paragraph.runs.iter().map(|run| run.text.as_str()).collect(),
+        other => panic!("expected a paragraph, got {other:?}"),
+    };
+    assert!(
+        stacked.starts_with("T\nu\nr\nn\n"),
+        "stacked text is one letter a line"
+    );
+    assert!(cells[..3].iter().all(|cell| cell.spill_width.is_none()));
+    let height: f64 = tp.table.rows[0].height.expect("a fixed row");
+    assert!(
+        height > 19.0 * 12.0,
+        "the row grows to hold the 20 stacked letters, got {height}pt"
+    );
+}
+
+/// Excel grows only a row that stores no height for turned text: a stored
+/// `ht` is already its fit, and its AutoFit ignores merged cells.
+#[test]
+fn turned_text_keeps_a_stored_row_height_and_ignores_merges() {
+    let data = build_xlsx_formatted(|sheet| {
+        for cell in ["A1", "A3"] {
+            let cell = sheet.get_cell_mut(cell);
+            cell.set_value("Turn me round please");
+            cell.get_style_mut()
+                .get_alignment_mut()
+                .set_text_rotation(90);
+        }
+        sheet
+            .get_row_dimension_mut(&1)
+            .set_height(30.0)
+            .set_custom_height(false);
+        sheet.add_merge_cells("A3:A4");
+    });
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let tp = get_sheet_page(&doc, 0);
+    let heights: Vec<f64> = tp.table.rows[..3]
+        .iter()
+        .map(|row| row.height.unwrap_or(0.0))
+        .collect();
+    assert!(
+        heights.iter().all(|height| *height <= 30.0),
+        "rows kept: {heights:?}"
+    );
+}
+
+/// A wrapping row that stores its height keeps it when it holds turned
+/// text: Excel prints the stored height, and an auto row grew to the
+/// turned line's length.
+#[test]
+fn a_wrapping_row_with_turned_text_keeps_its_stored_height() {
+    let data = build_xlsx_formatted(|sheet| {
+        let turned = sheet.get_cell_mut("A1");
+        turned.set_value("A long label turned up the row");
+        turned
+            .get_style_mut()
+            .get_alignment_mut()
+            .set_text_rotation(90);
+        let wrapped = sheet.get_cell_mut("B1");
+        wrapped.set_value("Some wrapped words that run across two lines here");
+        wrapped
+            .get_style_mut()
+            .get_alignment_mut()
+            .set_wrap_text(true);
+        sheet
+            .get_row_dimension_mut(&1)
+            .set_height(42.0)
+            .set_custom_height(false);
+    });
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let height: Option<f64> = get_sheet_page(&doc, 0).table.rows[0].height;
+    assert!(
+        height.is_some_and(|height| height <= 42.0),
+        "the stored height holds, got {height:?}"
+    );
+}
+
+/// Under the UK date order, built-ins 15, 16, 20 and 21 pad the day and the
+/// hour as UK English Excel for Windows prints them; the US order keeps the
+/// patterns the format table states.
+#[test]
+fn dmy_date_order_prints_uk_forms_of_builtins_15_16_20_and_21() {
+    let mut book = umya_spreadsheet::new_file();
+    {
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        sheet.get_column_dimension_mut("A").set_width(20.0);
+        for (row, id) in [(1, 15), (2, 16), (3, 20), (4, 21), (5, 17)] {
+            let cell = sheet.get_cell_mut((1, row));
+            // 6 March 2024, 01:15:36.
+            cell.set_value_number(45357.0525);
+            cell.get_style_mut()
+                .get_number_format_mut()
+                .set_number_format_id(id);
+        }
+    }
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    let data = cursor.into_inner();
+    let texts = |date_order: crate::config::DateOrder| -> Vec<String> {
+        let options = ConvertOptions {
+            date_order,
+            ..ConvertOptions::default()
+        };
+        let (doc, _warnings) = XlsxParser.parse(&data, &options).unwrap();
+        let page = get_sheet_page(&doc, 0);
+        (0..5)
+            .map(|row| cell_text(&page.table.rows[row].cells[0]))
+            .collect()
+    };
+    use crate::config::DateOrder;
+    assert_eq!(
+        texts(DateOrder::Dmy),
+        ["06-Mar-24", "06-Mar", "01:15", "01:15:36", "Mar-24"]
+    );
+    assert_eq!(
+        texts(DateOrder::default()),
+        ["6-Mar-24", "6-Mar", "1:15", "1:15:36", "Mar-24"]
+    );
+}
+
+/// `[$-F800]` and `[$-F400]` ask for the system's long date and long time:
+/// Windows Excel prints the regional pattern, not the code stored after the
+/// tag (UK English: `dd mmmm yyyy` and `hh:mm:ss`; US English:
+/// `dddd, mmmm d, yyyy` and `h:mm:ss AM/PM`).
+#[test]
+fn system_long_date_and_time_follow_the_date_order() {
+    let mut book = umya_spreadsheet::new_file();
+    {
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        sheet.get_column_dimension_mut("A").set_width(40.0);
+        for (row, code) in [
+            (1, r"[$-F800]dddd\,\ mmmm\ dd\,\ yyyy"),
+            (2, r"[$-F400]h:mm:ss\ AM/PM"),
+            (3, r"[$-809]dd\ mmmm\ yyyy"),
+        ] {
+            let cell = sheet.get_cell_mut((1, row));
+            // 5 March 2010, 13:05:09.
+            cell.set_value_number(40242.0 + (13.0 * 3600.0 + 5.0 * 60.0 + 9.0) / 86400.0);
+            cell.get_style_mut()
+                .get_number_format_mut()
+                .set_format_code(code);
+        }
+    }
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    let data = cursor.into_inner();
+    let texts = |date_order: crate::config::DateOrder| -> Vec<String> {
+        let options = ConvertOptions {
+            date_order,
+            ..ConvertOptions::default()
+        };
+        let (doc, _warnings) = XlsxParser.parse(&data, &options).unwrap();
+        let page = get_sheet_page(&doc, 0);
+        (0..3)
+            .map(|row| cell_text(&page.table.rows[row].cells[0]))
+            .collect()
+    };
+    use crate::config::DateOrder;
+    assert_eq!(
+        texts(DateOrder::Dmy),
+        ["05 March 2010", "13:05:09", "05 March 2010"]
+    );
+    assert_eq!(
+        texts(DateOrder::Mdy),
+        ["Friday, March 5, 2010", "1:05:09 PM", "05 March 2010"]
+    );
+}
+
+/// The printed text of numbers in column A, each formatted with `format`.
+fn printed_with_format(format: &str, values: &[f64]) -> Vec<String> {
+    let data = build_xlsx_formatted(|sheet| {
+        sheet.get_column_dimension_by_number_mut(&1).set_width(40.0);
+        for (index, value) in values.iter().enumerate() {
+            let cell = sheet.get_cell_mut((1, index as u32 + 1));
+            cell.set_value_number(*value);
+            cell.get_style_mut()
+                .get_number_format_mut()
+                .set_format_code(format);
+        }
+    });
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let page = get_sheet_page(&doc, 0);
+    (0..values.len())
+        .map(|row| cell_text(&page.table.rows[row].cells[0]))
+        .collect()
+}
+
+#[test]
+fn chinese_numeral_general_prints_chinese_numerals() {
+    // Probed with Excel for Microsoft 365 on Windows (3.14 printed `三.一四`).
+    let printed: Vec<String> = printed_with_format(
+        "[DBNum1][$-804]General",
+        &[
+            0.0,
+            12.0,
+            105.0,
+            1234.0,
+            20304.0,
+            2.71,
+            -56.0,
+            10010.0,
+            1234567.0,
+            100000000.0,
+            10.0,
+            110.0,
+        ],
+    );
+    assert_eq!(
+        printed,
+        [
+            "○",
+            "一十二",
+            "一百○五",
+            "一千二百三十四",
+            "二万○三百○四",
+            "二.七一",
+            "-五十六",
+            "一万○一十",
+            "一百二十三万四千五百六十七",
+            "一亿",
+            "一十",
+            "一百一十"
+        ]
+    );
+}
+
+#[test]
+fn optional_digit_format_prints_nothing_for_zero() {
+    assert_eq!(printed_with_format("##", &[0.0, 7.0]), ["", "7"]);
+}
+
+#[test]
+fn a_locale_prefix_prints_that_locales_month_and_weekday_names() {
+    // 2025-01-15 (a Wednesday) and 2025-03-15 (a Saturday), as Windows
+    // Excel prints them under the Czech and Hungarian locale prefixes.
+    let dates: [f64; 2] = [45672.0, 45731.0];
+    assert_eq!(
+        printed_with_format("[$-405]d mmmm yyyy", &dates),
+        ["15 leden 2025", "15 březen 2025"]
+    );
+    assert_eq!(printed_with_format("[$-405]mmm", &dates), ["I", "III"]);
+    assert_eq!(
+        printed_with_format("[$-40E]yyyy. mmm d., dddd", &dates),
+        ["2025. jan. 15., szerda", "2025. márc. 15., szombat"]
+    );
+    assert_eq!(
+        printed_with_format("[$-416]ddd mmmmm", &dates),
+        ["qua j", "sáb m"]
+    );
+    // A locale this table lacks keeps the English names.
+    assert_eq!(
+        printed_with_format("[$-409]mmmm", &dates),
+        ["January", "March"]
+    );
+}
+
+#[test]
+fn a_locale_prefix_names_the_right_day_in_the_1904_date_system() {
+    // Serial 0 of the 1904 system is Friday 1 January 1904.
+    assert_eq!(
+        format_number_with_code(0.0, "[$-407]dddd d. mmmm", true),
+        "Freitag 1. Januar"
     );
 }

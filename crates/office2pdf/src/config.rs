@@ -215,6 +215,116 @@ impl XlsxUiScript {
     }
 }
 
+/// The order of day, month and year in an XLSX cell's short date.
+///
+/// Built-in number formats 14 (short date) and 22 (short date and time)
+/// carry no pattern of their own: Excel prints them in the short-date order
+/// of the machine's regional settings. A US machine prints `m/d/yyyy`, a UK
+/// one `dd/mm/yyyy`. A UK machine also pads the day of built-ins 15 and 16
+/// (`dd-mmm-yy`, `dd-mmm`) and the hour of 20 and 21 (`hh:mm`, `hh:mm:ss`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+pub enum DateOrder {
+    /// Month first, as US English Windows: `m/d/yyyy` and `m/d/yyyy h:mm`.
+    #[default]
+    Mdy,
+    /// Day first, as UK English Windows: `dd/mm/yyyy` and
+    /// `dd/mm/yyyy hh:mm`, with built-ins 15, 16, 20 and 21 as UK Excel
+    /// prints them (`dd-mmm-yy`, `dd-mmm`, `hh:mm`, `hh:mm:ss`).
+    Dmy,
+    /// Year first, as ISO 8601: `yyyy-mm-dd` and `yyyy-mm-dd hh:mm`.
+    Ymd,
+}
+
+impl DateOrder {
+    /// Parse a date order (case-insensitive): "mdy", "dmy" or "ymd".
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "mdy" => Ok(Self::Mdy),
+            "dmy" => Ok(Self::Dmy),
+            "ymd" => Ok(Self::Ymd),
+            _ => Err(format!(
+                "unknown date order: {s}; expected one of: mdy, dmy, ymd"
+            )),
+        }
+    }
+
+    /// The pattern Excel prints built-in number format `id` with in this
+    /// order, for the locale-dependent built-ins: the short dates (14 and
+    /// 22), and under [`DateOrder::Dmy`] also the UK forms of 15, 16, 20 and
+    /// 21, measured on UK English Excel for Windows (a US machine prints
+    /// `d-mmm-yy`, `d-mmm`, `h:mm` and `h:mm:ss`). `None` for every other
+    /// format, and for [`DateOrder::Mdy`], whose patterns the workbook reader
+    /// already supplies.
+    pub fn short_date_format(self, id: u32) -> Option<&'static str> {
+        match (self, id) {
+            (Self::Mdy, _) => None,
+            (Self::Dmy, 14) => Some("dd/mm/yyyy"),
+            (Self::Dmy, 15) => Some("dd-mmm-yy"),
+            (Self::Dmy, 16) => Some("dd-mmm"),
+            (Self::Dmy, 20) => Some("hh:mm"),
+            (Self::Dmy, 21) => Some("hh:mm:ss"),
+            (Self::Dmy, 22) => Some("dd/mm/yyyy hh:mm"),
+            (Self::Ymd, 14) => Some("yyyy-mm-dd"),
+            (Self::Ymd, 22) => Some("yyyy-mm-dd hh:mm"),
+            _ => None,
+        }
+    }
+
+    /// The pattern Excel prints a format that asks for the system's own long
+    /// date (`[$-F800]`) or long time (`[$-F400]`) with: Windows' regional
+    /// pattern, not the code stored after the tag. US English Windows writes
+    /// `dddd, mmmm d, yyyy` and `h:mm:ss AM/PM`, UK English `dd mmmm yyyy`
+    /// and `hh:mm:ss`. `None` for any other format, and for
+    /// [`DateOrder::Ymd`], which names no regional long forms.
+    pub fn system_format(self, code: &str) -> Option<&'static str> {
+        let tag: &str = code.get(..8)?;
+        let long_date: bool = tag.eq_ignore_ascii_case("[$-F800]");
+        let long_time: bool = tag.eq_ignore_ascii_case("[$-F400]");
+        match (self, long_date, long_time) {
+            (Self::Mdy, true, _) => Some("dddd, mmmm d, yyyy"),
+            (Self::Mdy, _, true) => Some("h:mm:ss AM/PM"),
+            (Self::Dmy, true, _) => Some("dd mmmm yyyy"),
+            (Self::Dmy, _, true) => Some("hh:mm:ss"),
+            _ => None,
+        }
+    }
+}
+
+/// Which platform's Office layout rules a conversion reproduces (issue #2517).
+///
+/// Excel for Mac and Excel on Windows print the same workbook on different
+/// column widths and row heights, so their page breaks differ. Only XLSX
+/// sheets follow this today (track sizes, the grid's place inside the
+/// margins, and cell text insets and baselines); every other measurement
+/// keeps the Mac calibration whichever layout is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+pub enum Layout {
+    /// Excel for Mac, the converter's historical calibration.
+    #[default]
+    Mac,
+    /// Excel for Microsoft 365 on Windows: columns priced on the Normal
+    /// font's digit width at screen and printer resolution, rows printed at
+    /// their worksheet height scaled to the printer, the grid inset inside
+    /// the margins and cell text seated on the faces' `usWin*` metrics, as
+    /// `ExportAsFixedFormat` prints them.
+    Windows,
+}
+
+impl Layout {
+    /// Parse a layout name (case-insensitive): "mac" or "windows".
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "mac" => Ok(Self::Mac),
+            "windows" => Ok(Self::Windows),
+            _ => Err(format!(
+                "unknown layout: {s}; expected one of: mac, windows"
+            )),
+        }
+    }
+}
+
 /// Options controlling the conversion process.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
@@ -229,6 +339,19 @@ pub struct ConvertOptions {
     /// [`XlsxUiScript::Hangul`]; use [`XlsxUiScript::Latin`] for workbooks
     /// printed from an English, Danish, German or other Latin-script Excel.
     pub xlsx_ui_script: XlsxUiScript,
+    /// The day, month and year order of XLSX short dates (built-in number
+    /// formats 14 and 22), which Excel takes from the machine's regional
+    /// settings. Defaults to [`DateOrder::Mdy`] (`m/d/yyyy`, US English);
+    /// [`DateOrder::Dmy`] prints `dd/mm/yyyy` (and built-ins 15, 16, 20 and
+    /// 21 in their UK forms) and [`DateOrder::Ymd`] `yyyy-mm-dd`. The system
+    /// long date and time (`[$-F800]`, `[$-F400]`) print in the regional
+    /// pattern too (US `dddd, mmmm d, yyyy`, UK `dd mmmm yyyy`). Dates with
+    /// an explicit pattern are not affected.
+    pub date_order: DateOrder,
+    /// The platform whose Office layout rules the conversion reproduces.
+    /// Defaults to [`Layout::Mac`]; [`Layout::Windows`] prices XLSX column
+    /// widths and row heights as Excel on Windows prints them.
+    pub layout: Layout,
     /// Print XLSX rows the workbook hides (`<row hidden="1">`), rows an
     /// AutoFilter hides among them. Defaults to `false`, matching Excel and
     /// LibreOffice: a hidden row prints at zero height with nothing in it.
@@ -237,6 +360,12 @@ pub struct ConvertOptions {
     /// `false`, matching Excel and LibreOffice: a hidden column prints at zero
     /// width with nothing in it.
     pub include_hidden_columns: bool,
+    /// Print the whole text of an XLSX cell that does not wrap. Defaults to
+    /// `false`, matching Excel on Windows and Mac: such a cell prints only the
+    /// first 1,024 UTF-16 code units of each text run (a rich-text value cuts
+    /// each run on its own), however far the line would reach. A cell that
+    /// wraps prints its whole text either way.
+    pub print_full_cell_text: bool,
     /// Filter PPTX slides by range (1-indexed). If `None`, all visible slides
     /// are included unless `include_hidden_slides` is enabled.
     pub slide_range: Option<SlideRange>,
@@ -322,6 +451,34 @@ pub struct ConvertOptions {
     /// prints these columns, so the layout differs from Excel's. Off by
     /// default.
     pub skip_empty_columns: bool,
+    /// Print each XLSX formula cell's cached result as the file stores it.
+    /// By default office2pdf recalculates formulas as Excel does when it
+    /// opens a workbook to print it (every formula of a workbook no Excel
+    /// calculation stamped, and any formula with no cached result; issue
+    /// #2623), so the printed values can differ from the stored ones. Off
+    /// by default.
+    pub keep_cached_values: bool,
+    /// The path of the file being converted. XLSX header and footer fields
+    /// print from it as Excel prints the workbook's own: `&F` the file name
+    /// (without its extension, as Windows Excel shows it) and, only with
+    /// [`ConvertOptions::allow_folder_printing`], `&Z` its folder.
+    /// [`crate::convert`] and [`crate::convert_with_options`] fill it in from
+    /// their path when it is `None`; with bytes alone both fields print
+    /// nothing.
+    #[cfg_attr(feature = "typescript", ts(type = "string | null"))]
+    pub source_path: Option<std::path::PathBuf>,
+    /// Let the XLSX header and footer field `&Z` print the folder of
+    /// [`ConvertOptions::source_path`]. Off by default, so a conversion never
+    /// writes where its input lives on the converting machine (a server's
+    /// working folder, say) into the PDF; `&Z` then prints nothing.
+    pub allow_folder_printing: bool,
+    /// What the XLSX header and footer field `&D` (print date) prints. Excel
+    /// prints the date of printing in the system's short date format; `None`
+    /// prints nothing, which keeps the output the same from run to run.
+    pub xlsx_print_date: Option<String>,
+    /// What the XLSX header and footer field `&T` (print time) prints. Excel
+    /// prints the time of printing; `None` prints nothing.
+    pub xlsx_print_time: Option<String>,
 }
 
 /// The default of [`ConvertOptions::max_page_columns`]: page-columns one XLSX

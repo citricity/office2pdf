@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::ir::{Color, DataBarInfo, IconShading};
-use crate::parser::xlsx::cond_fmt_raw::{RawCondFmtHint, RawCondFmtHints};
+use crate::parser::xlsx::cond_fmt_raw::{RawCondFmtHint, RawCondFmtHints, X14Color, X14Rule};
 use crate::parser::xlsx::xlsx_style::{blend_color, pattern_ink_coverage, resolve_style_color};
 use crate::parser::xlsx::{CellPos, CellRange, parse_cell_ref};
 use crate::parser::xlsx_formula;
@@ -17,6 +17,9 @@ pub(crate) struct CondFmtOverride {
     pub icon_text: Option<String>,
     pub icon_color: Option<Color>,
     pub icon_shading: Option<IconShading>,
+    /// The number format a matching rule's dxf sets (`<dxf><numFmt>`), which
+    /// Excel shows the value in instead of the cell's own (issue #2563).
+    pub number_format: Option<String>,
 }
 
 /// Parse an sqref string (e.g., "A1:C10" or "A1") into a list of CellRanges.
@@ -55,6 +58,13 @@ fn cell_numeric_value(cell: &umya_spreadsheet::Cell) -> Option<f64> {
         return Some(v);
     }
     cell.get_value().to_string().parse::<f64>().ok()
+}
+
+/// The number a `cellIs` rule compares a cell as: its value, or 0 for a
+/// blank cell (no value and no formula), as Excel compares a blank in a
+/// rule with a numeric operand. An empty string is text, not a blank.
+fn cell_is_numeric_value(cell: &umya_spreadsheet::Cell) -> Option<f64> {
+    cell_numeric_value(cell).or_else(|| cell.get_cell_value().is_empty().then_some(0.0))
 }
 
 /// Text value of a cell, or `None` when the cell is not a string cell.
@@ -165,14 +175,13 @@ fn extract_cond_fmt_style(
         // hands back the `fgColor` whatever the `patternType` is, which for a
         // hatch is the ink rather than what the cell prints — the Gantt
         // legend's `lightUp` bars came out solid dark purple instead of the
-        // quarter-strength lilac beside them (issues #926, #852). It stays as
-        // the fallback for a style that carries a colour but no `<fill>` at
-        // all, which is the shape umya builds from `set_background_color`.
-        result.background = dxf_fill_color(style, theme).or_else(|| {
-            style
-                .get_background_color()
-                .and_then(|color| resolve_style_color(color, theme))
-        });
+        // quarter-strength lilac beside them (issues #926, #852). It is no
+        // fallback either: Windows Excel paints nothing for a solid fill
+        // that states only its `fgColor`.
+        result.background = dxf_fill_color(style, theme);
+        result.number_format = style
+            .get_number_format()
+            .map(|number_format| number_format.get_format_code().to_string());
         if let Some(font) = style.get_font() {
             if *font.get_bold() {
                 result.bold = Some(true);
@@ -281,6 +290,9 @@ fn apply_text_rule(
                     if fmt.bold.is_some() {
                         entry.bold = fmt.bold;
                     }
+                    if fmt.number_format.is_some() {
+                        entry.number_format = fmt.number_format.clone();
+                    }
                 }
             }
         }
@@ -307,7 +319,7 @@ fn apply_cell_is_rule(
                     continue;
                 };
                 let matched: bool = match &operand {
-                    CellIsOperand::Number(threshold) => cell_numeric_value(cell)
+                    CellIsOperand::Number(threshold) => cell_is_numeric_value(cell)
                         .is_some_and(|val| evaluate_cell_is_rule(val, operator, *threshold)),
                     CellIsOperand::Text(text) => cell_text_value(cell)
                         .is_some_and(|val| evaluate_cell_is_text_rule(&val, operator, text)),
@@ -322,6 +334,9 @@ fn apply_cell_is_rule(
                     }
                     if fmt.bold.is_some() {
                         entry.bold = fmt.bold;
+                    }
+                    if fmt.number_format.is_some() {
+                        entry.number_format = fmt.number_format.clone();
                     }
                 }
             }
@@ -446,6 +461,10 @@ fn apply_data_bar_rule(
     // width (spec defaults 10/90), so the minimum still shows a short bar.
     let min_length: f64 = f64::from(raw_hint.and_then(|hint| hint.min_length).unwrap_or(10));
     let max_length: f64 = f64::from(raw_hint.and_then(|hint| hint.max_length).unwrap_or(90));
+    let solid: bool = raw_hint.is_some_and(|hint| hint.data_bar_solid);
+    let border: Option<Color> = raw_hint
+        .and_then(|hint| hint.data_bar_border_argb.as_deref())
+        .and_then(parse_argb_color);
 
     for range in ranges {
         for row in range.start_row..=range.end_row {
@@ -463,6 +482,8 @@ fn apply_data_bar_rule(
                     entry.data_bar = Some(DataBarInfo {
                         color: bar_color,
                         fill_pct: pct,
+                        solid,
+                        border,
                     });
                 }
             }
@@ -892,7 +913,7 @@ fn icon_set_glyphs(set_type: &str, band_count: usize) -> Vec<IconBand> {
 /// they resolve against the workbook scheme; reading the bare ARGB found
 /// nothing at all and every conditional fill in the Gantt template of #841 was
 /// dropped (issues #853, #852).
-fn dxf_fill_color(
+pub(crate) fn dxf_fill_color(
     style: &umya_spreadsheet::Style,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
 ) -> Option<Color> {
@@ -943,7 +964,25 @@ fn apply_expression_rule(
         return;
     };
     let fmt = extract_cond_fmt_style(rule, theme);
-    if fmt.background.is_none() && fmt.font_color.is_none() && fmt.bold.is_none() {
+    apply_formula_rule(sheet, formula, &fmt, ranges, defined_names, overrides);
+}
+
+/// Paint `fmt` on every cell of `ranges` where `formula` is true, evaluated
+/// per cell with its relative references rebased from the top-left cell of
+/// its range.
+fn apply_formula_rule(
+    sheet: &umya_spreadsheet::Worksheet,
+    formula: &str,
+    fmt: &CondFmtOverride,
+    ranges: &[CellRange],
+    defined_names: &HashMap<String, String>,
+    overrides: &mut HashMap<CellPos, CondFmtOverride>,
+) {
+    if fmt.background.is_none()
+        && fmt.font_color.is_none()
+        && fmt.bold.is_none()
+        && fmt.number_format.is_none()
+    {
         return;
     }
     let value_at = |column: u32, row: u32| -> xlsx_formula::Value {
@@ -982,8 +1021,331 @@ fn apply_expression_rule(
                 if fmt.bold.is_some() {
                     entry.bold = fmt.bold;
                 }
+                if fmt.number_format.is_some() {
+                    entry.number_format = fmt.number_format.clone();
+                }
             }
         }
+    }
+}
+
+/// Merge a matching rule's dxf into a cell's override.
+fn merge_override(entry: &mut CondFmtOverride, fmt: &CondFmtOverride) {
+    if fmt.background.is_some() {
+        entry.background = fmt.background;
+    }
+    if fmt.font_color.is_some() {
+        entry.font_color = fmt.font_color;
+    }
+    if fmt.bold.is_some() {
+        entry.bold = fmt.bold;
+    }
+    if fmt.number_format.is_some() {
+        entry.number_format = fmt.number_format.clone();
+    }
+}
+
+/// What a cell holds, as the range rules compare it.
+#[derive(Clone, PartialEq)]
+enum RangeValue {
+    Blank,
+    Number(f64),
+    /// Lower-cased: Excel's duplicate test ignores case.
+    Text(String),
+    Error,
+}
+
+/// What a duplicate/unique rule counts a value as: numbers by their bits
+/// (with -0 as 0, which `==` treats as equal), text as it is.
+#[derive(PartialEq, Eq, Hash)]
+enum RangeValueKey<'a> {
+    Number(u64),
+    Text(&'a str),
+}
+
+fn range_value_key(value: &RangeValue) -> Option<RangeValueKey<'_>> {
+    match value {
+        RangeValue::Number(number) => {
+            let number = if *number == 0.0 { 0.0 } else { *number };
+            Some(RangeValueKey::Number(number.to_bits()))
+        }
+        RangeValue::Text(text) => Some(RangeValueKey::Text(text)),
+        RangeValue::Blank | RangeValue::Error => None,
+    }
+}
+
+/// How often each number and text occurs in a range, counted once so that a
+/// duplicate/unique rule needs one lookup per cell, not a rescan.
+fn range_value_counts<'a>(
+    values: impl Iterator<Item = &'a RangeValue>,
+) -> HashMap<RangeValueKey<'a>, usize> {
+    let mut counts = HashMap::new();
+    for key in values.filter_map(range_value_key) {
+        *counts.entry(key).or_insert(0) += 1;
+    }
+    counts
+}
+
+fn range_value_count(counts: &HashMap<RangeValueKey<'_>, usize>, value: &RangeValue) -> usize {
+    range_value_key(value)
+        .and_then(|key| counts.get(&key).copied())
+        .unwrap_or(0)
+}
+
+fn range_value(cell: Option<&umya_spreadsheet::Cell>) -> RangeValue {
+    let Some(cell) = cell else {
+        return RangeValue::Blank;
+    };
+    if cell.get_data_type() == "e" {
+        return RangeValue::Error;
+    }
+    if cell.get_data_type() != "s"
+        && let Some(number) = cell_numeric_value(cell)
+    {
+        return RangeValue::Number(number);
+    }
+    let text = cell.get_value().to_string();
+    if text.trim().is_empty() {
+        RangeValue::Blank
+    } else {
+        RangeValue::Text(text.to_lowercase())
+    }
+}
+
+/// Rules that judge each cell against the whole range: top/bottom N (or N
+/// percent), above/below the average (optionally by N standard deviations),
+/// duplicate and unique values, blanks and errors. Measured on a Windows
+/// Excel export (2026-12-18): "top 10 %" of 21 values marks 2 (the count is
+/// floored), "bottom 15 %" 3; the standard deviation is the population one;
+/// a blank is an absent cell or white space only; duplicates compare numbers
+/// and text separately.
+fn apply_range_rule(
+    sheet: &umya_spreadsheet::Worksheet,
+    rule: &umya_spreadsheet::ConditionalFormattingRule,
+    ranges: &[CellRange],
+    theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
+    raw_hint: Option<&RawCondFmtHint>,
+    overrides: &mut HashMap<CellPos, CondFmtOverride>,
+) {
+    use umya_spreadsheet::ConditionalFormatValues;
+    let fmt = extract_cond_fmt_style(rule, theme);
+    if fmt.background.is_none()
+        && fmt.font_color.is_none()
+        && fmt.bold.is_none()
+        && fmt.number_format.is_none()
+    {
+        return;
+    }
+    // A whole-column reference covers a million rows; nothing past the
+    // sheet's used range prints.
+    let (max_col, max_row) = sheet.get_highest_column_and_row();
+    let mut cells: Vec<(CellPos, RangeValue)> = Vec::new();
+    for range in ranges {
+        for row in range.start_row..=range.end_row.min(max_row.max(range.start_row)) {
+            for col in range.start_col..=range.end_col.min(max_col.max(range.start_col)) {
+                cells.push(((col, row), range_value(sheet.get_cell((col, row)))));
+            }
+        }
+    }
+    let numbers: Vec<f64> = cells
+        .iter()
+        .filter_map(|(_, value)| match value {
+            RangeValue::Number(number) => Some(*number),
+            _ => None,
+        })
+        .collect();
+
+    let matches: Box<dyn Fn(&RangeValue) -> bool> = match rule.get_type() {
+        ConditionalFormatValues::Top10 => {
+            if numbers.is_empty() {
+                return;
+            }
+            let rank = (*rule.get_rank()).max(1) as usize;
+            let count = if *rule.get_percent() {
+                (numbers.len() * rank.min(100) / 100).max(1)
+            } else {
+                rank
+            }
+            .min(numbers.len());
+            let bottom = *rule.get_bottom();
+            let mut sorted = numbers.clone();
+            sorted.sort_by(f64::total_cmp);
+            if !bottom {
+                sorted.reverse();
+            }
+            let threshold = sorted[count - 1];
+            Box::new(move |value| match value {
+                RangeValue::Number(number) if bottom => *number <= threshold,
+                RangeValue::Number(number) => *number >= threshold,
+                _ => false,
+            })
+        }
+        ConditionalFormatValues::AboveAverage => {
+            if numbers.is_empty() {
+                return;
+            }
+            let mean = numbers.iter().sum::<f64>() / numbers.len() as f64;
+            let deviations = f64::from((*rule.get_std_dev()).max(0));
+            let spread = if deviations > 0.0 {
+                let variance =
+                    numbers.iter().map(|n| (n - mean).powi(2)).sum::<f64>() / numbers.len() as f64;
+                deviations * variance.sqrt()
+            } else {
+                0.0
+            };
+            // `aboveAverage` defaults to true; umya reports an absent
+            // attribute as false, so the raw attribute decides.
+            let above = raw_hint.and_then(|hint| hint.above_average).unwrap_or(true);
+            let equal = *rule.get_equal_average();
+            Box::new(move |value| match value {
+                RangeValue::Number(number) if above => {
+                    let threshold = mean + spread;
+                    *number > threshold || (equal && *number == threshold)
+                }
+                RangeValue::Number(number) => {
+                    let threshold = mean - spread;
+                    *number < threshold || (equal && *number == threshold)
+                }
+                _ => false,
+            })
+        }
+        ConditionalFormatValues::DuplicateValues | ConditionalFormatValues::UniqueValues => {
+            let duplicates = *rule.get_type() == ConditionalFormatValues::DuplicateValues;
+            let counts = range_value_counts(cells.iter().map(|(_, value)| value));
+            Box::new(move |value| {
+                if !matches!(value, RangeValue::Number(_) | RangeValue::Text(_)) {
+                    return false;
+                }
+                (range_value_count(&counts, value) > 1) == duplicates
+            })
+        }
+        ConditionalFormatValues::ContainsBlanks => Box::new(|value| *value == RangeValue::Blank),
+        ConditionalFormatValues::NotContainsBlanks => Box::new(|value| *value != RangeValue::Blank),
+        ConditionalFormatValues::ContainsErrors => Box::new(|value| *value == RangeValue::Error),
+        ConditionalFormatValues::NotContainsErrors => Box::new(|value| *value != RangeValue::Error),
+        _ => return,
+    };
+    for (position, value) in &cells {
+        if matches(value) {
+            merge_override(overrides.entry(*position).or_default(), &fmt);
+        }
+    }
+}
+
+/// A conditional format of the sheet with the ranges it applies to: one umya
+/// read, or one only the worksheet's Excel 2010 extension holds.
+enum SheetRule<'a> {
+    Main(
+        &'a umya_spreadsheet::ConditionalFormattingRule,
+        Vec<CellRange>,
+    ),
+    X14(&'a X14Rule, Vec<CellRange>),
+}
+
+/// The colour an `x14:dxf` names, resolved against the workbook theme.
+fn x14_color(
+    color: &X14Color,
+    theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
+) -> Option<Color> {
+    let mut umya_color = umya_spreadsheet::Color::default();
+    match color {
+        X14Color::Argb(argb) => {
+            umya_color.set_argb(argb.as_str());
+        }
+        X14Color::Theme(index, tint) => {
+            umya_color.set_theme_index(*index);
+            if *tint != 0.0 {
+                umya_color.set_tint(*tint);
+            }
+        }
+    }
+    resolve_style_color(&umya_color, theme)
+}
+
+/// The relative A1 reference of a 1-based cell.
+fn a1_reference((col, row): (u32, u32)) -> String {
+    let mut letters: Vec<u8> = Vec::new();
+    let mut n: u32 = col;
+    while n > 0 {
+        let rem = (n - 1) % 26;
+        letters.push(b'A' + rem as u8);
+        n = (n - 1) / 26;
+    }
+    letters.reverse();
+    format!("{}{row}", String::from_utf8(letters).unwrap_or_default())
+}
+
+/// The formula an extension rule is true by, evaluated like an `expression`
+/// rule's. Excel writes a text rule's whole test as its first formula; a
+/// `cellIs` rule's operands are compared with the range's top-left cell,
+/// which [`apply_formula_rule`] rebases onto each cell.
+///
+/// `None` for a rule naming another sheet (`Sheet2!$A$1`, the usual reason
+/// Excel writes a rule in the extension at all): the evaluator reads only
+/// the rule's own sheet, and would compare with the wrong cell.
+fn x14_rule_formula(rule: &X14Rule, top_left: (u32, u32)) -> Option<String> {
+    if rule.formulas.iter().any(|formula| formula.contains('!')) {
+        return None;
+    }
+    let first: &str = rule.formulas.first()?;
+    if rule.kind != "cellIs" {
+        return Some(first.to_string());
+    }
+    let cell: String = a1_reference(top_left);
+    let compare = |op: &str, operand: &str| format!("{cell}{op}({operand})");
+    Some(match rule.operator.as_deref()? {
+        "equal" => compare("=", first),
+        "notEqual" => compare("<>", first),
+        "greaterThan" => compare(">", first),
+        "greaterThanOrEqual" => compare(">=", first),
+        "lessThan" => compare("<", first),
+        "lessThanOrEqual" => compare("<=", first),
+        "between" => format!(
+            "AND({},{})",
+            compare(">=", first),
+            compare("<=", rule.formulas.get(1)?)
+        ),
+        "notBetween" => format!(
+            "OR({},{})",
+            compare("<", first),
+            compare(">", rule.formulas.get(1)?)
+        ),
+        _ => return None,
+    })
+}
+
+/// Apply one rule only the worksheet's Excel 2010 extension holds: a
+/// formula-decided rule with its differential format inline. umya reads
+/// none of the extension, so these rules printed nothing.
+fn apply_x14_rule(
+    sheet: &umya_spreadsheet::Worksheet,
+    rule: &X14Rule,
+    ranges: &[CellRange],
+    defined_names: &HashMap<String, String>,
+    theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
+    overrides: &mut HashMap<CellPos, CondFmtOverride>,
+) {
+    let fmt = CondFmtOverride {
+        background: rule.fill.as_ref().and_then(|color| x14_color(color, theme)),
+        font_color: rule
+            .font_color
+            .as_ref()
+            .and_then(|color| x14_color(color, theme)),
+        bold: rule.bold,
+        ..CondFmtOverride::default()
+    };
+    for range in ranges {
+        let Some(formula) = x14_rule_formula(rule, (range.start_col, range.start_row)) else {
+            return;
+        };
+        apply_formula_rule(
+            sheet,
+            &formula,
+            &fmt,
+            std::slice::from_ref(range),
+            defined_names,
+            overrides,
+        );
     }
 }
 
@@ -995,6 +1357,7 @@ pub(crate) fn build_cond_fmt_overrides(
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
 ) -> HashMap<(u32, u32), CondFmtOverride> {
     let mut overrides: HashMap<CellPos, CondFmtOverride> = HashMap::new();
+    let mut ordered: Vec<(i32, SheetRule<'_>)> = Vec::new();
 
     for cf in sheet.get_conditional_formatting_collection() {
         let sqref = cf.get_sequence_of_references().get_sqref();
@@ -1003,15 +1366,36 @@ pub(crate) fn build_cond_fmt_overrides(
             continue;
         }
 
-        // Excel resolves overlapping rules highest priority first — the
-        // smallest `priority` number — and a cell keeps the first fill that
-        // matches. Applying them in document order let a low-priority band
-        // paint over the bar above it (issue #852).
-        let mut rules: Vec<&umya_spreadsheet::ConditionalFormattingRule> =
-            cf.get_conditional_collection().iter().collect();
-        rules.sort_by_key(|rule| std::cmp::Reverse(*rule.get_priority()));
+        for rule in cf.get_conditional_collection() {
+            ordered.push((*rule.get_priority(), SheetRule::Main(rule, ranges.clone())));
+        }
+    }
+    // A rule only the Excel 2010 extension holds shares the main rules'
+    // priorities.
+    for (priority, hint) in raw_hints.into_iter().flatten() {
+        if let Some(rule) = hint.x14_rule.as_ref() {
+            let ranges: Vec<CellRange> = parse_sqref(&rule.sqref);
+            if !ranges.is_empty() {
+                ordered.push((*priority, SheetRule::X14(rule, ranges)));
+            }
+        }
+    }
+    // Excel resolves overlapping rules highest priority first — the
+    // smallest `priority` number, across the sheet — and a cell keeps the
+    // first fill that matches, so the rules apply lowest priority first.
+    // Applying them in document order let a low-priority band paint over
+    // the bar above it (issue #852).
+    ordered.sort_by_key(|(priority, _)| std::cmp::Reverse(*priority));
 
-        for rule in rules {
+    for (_, sheet_rule) in ordered {
+        let (rule, ranges) = match sheet_rule {
+            SheetRule::Main(rule, ranges) => (rule, ranges),
+            SheetRule::X14(rule, ranges) => {
+                apply_x14_rule(sheet, rule, &ranges, defined_names, theme, &mut overrides);
+                continue;
+            }
+        };
+        {
             use umya_spreadsheet::ConditionalFormatValues;
             let raw_hint = raw_hints.and_then(|hints| hints.get(rule.get_priority()));
 
@@ -1033,6 +1417,16 @@ pub(crate) fn build_cond_fmt_overrides(
                 }
                 ConditionalFormatValues::IconSet => {
                     apply_icon_set_rule(sheet, rule, &ranges, &mut overrides, raw_hint);
+                }
+                ConditionalFormatValues::Top10
+                | ConditionalFormatValues::AboveAverage
+                | ConditionalFormatValues::DuplicateValues
+                | ConditionalFormatValues::UniqueValues
+                | ConditionalFormatValues::ContainsBlanks
+                | ConditionalFormatValues::NotContainsBlanks
+                | ConditionalFormatValues::ContainsErrors
+                | ConditionalFormatValues::NotContainsErrors => {
+                    apply_range_rule(sheet, rule, &ranges, theme, raw_hint, &mut overrides);
                 }
                 ConditionalFormatValues::Expression => {
                     apply_expression_rule(

@@ -2124,11 +2124,8 @@ fn collect_document_font_requests(doc: &Document) -> BTreeSet<FontRequest> {
                 }
             }
             Page::Sheet(page) => {
-                if let Some(header) = &page.header {
-                    collect_header_footer_fonts(header, &mut fonts);
-                }
-                if let Some(footer) = &page.footer {
-                    collect_header_footer_fonts(footer, &mut fonts);
+                for story in page.header_footer_stories() {
+                    collect_header_footer_fonts(story, &mut fonts);
                 }
                 collect_table_fonts(&page.table, &mut fonts);
                 for text_box in &page.text_boxes {
@@ -2204,13 +2201,8 @@ pub(crate) fn document_requests_font_families(doc: &Document) -> bool {
             | FixedElementKind::SmartArt(_) => false,
         }),
         Page::Sheet(page) => {
-            page.header
-                .as_ref()
-                .is_some_and(header_footer_requests_font_family)
-                || page
-                    .footer
-                    .as_ref()
-                    .is_some_and(header_footer_requests_font_family)
+            page.header_footer_stories()
+                .any(header_footer_requests_font_family)
                 || table_requests_font_family(&page.table)
                 // Worksheet drawings carry their own runs; a workbook whose
                 // only font request comes from a shape label still needs the

@@ -13,20 +13,30 @@ pub(crate) mod cond_fmt_raw;
 
 #[path = "xlsx_chartsheet.rs"]
 mod chartsheet;
+#[path = "xlsx_drawing_extent.rs"]
+mod drawing_extent;
 #[path = "xlsx_empty_columns.rs"]
 mod empty_columns;
 #[path = "xlsx_fit_to_page.rs"]
 mod fit_to_page;
+#[path = "xlsx_format_codes.rs"]
+mod format_codes;
 #[path = "xlsx_indent.rs"]
 mod indent;
 #[path = "xlsx_margin_state.rs"]
 mod margin_state;
+#[path = "xlsx_package_crc.rs"]
+mod package_crc;
 #[path = "xlsx_paper_state.rs"]
 mod paper_state;
+#[path = "xlsx_pivot_titles.rs"]
+mod pivot_titles;
 #[path = "xlsx_print_headings.rs"]
 mod print_headings;
 #[path = "xlsx_print_options.rs"]
 mod print_options;
+#[path = "xlsx_recalc.rs"]
+mod recalc;
 #[path = "xlsx_row_boundaries.rs"]
 mod row_boundaries;
 #[path = "xlsx_shared_strings.rs"]
@@ -37,12 +47,16 @@ mod sheet_format;
 mod sparklines;
 #[path = "xlsx_tables.rs"]
 mod tables;
+#[path = "xlsx_windows_metrics.rs"]
+mod windows_metrics;
 #[path = "xlsx_cells.rs"]
 mod xlsx_cells;
 #[path = "xlsx_drawing.rs"]
 pub(in crate::parser) mod xlsx_drawing;
 #[path = "xlsx_hf.rs"]
 mod xlsx_hf;
+#[path = "xlsx_hf_pictures.rs"]
+mod xlsx_hf_pictures;
 #[path = "xlsx_pagination.rs"]
 mod xlsx_pagination;
 #[path = "xlsx_style.rs"]
@@ -51,8 +65,10 @@ pub(crate) mod xlsx_style;
 use self::xlsx_cells::*;
 use self::xlsx_drawing::*;
 use self::xlsx_hf::*;
+use self::xlsx_hf_pictures::{HfStory, HfVariant};
 
 // Share cell addressing with conditional formatting and literal formats with charts.
+pub(crate) use self::windows_metrics::windows_sheet_line_track_pt;
 pub(crate) use self::xlsx_cells::{CellPos, CellRange, literal_number_format_text, parse_cell_ref};
 
 /// Parser for XLSX (Office Open XML Excel) spreadsheets.
@@ -98,8 +114,12 @@ const DEFAULT_PRINT_MARGINS: Margins = Margins {
 fn sheet_print_margins(
     sheet: &umya_spreadsheet::Worksheet,
     declared: Option<&margin_state::DeclaredPrintMargins>,
+    layout: crate::config::Layout,
 ) -> Margins {
     let stated: Margins = sheet_stated_margins(sheet, declared);
+    if layout == crate::config::Layout::Windows {
+        return windows_metrics::grid_margins(stated);
+    }
     Margins {
         top: stated.top.floor(),
         bottom: stated.bottom.floor(),
@@ -172,19 +192,23 @@ const MIN_PRINT_FOOTER_MARGIN_IN: f64 = 0.25;
 /// value is carried as stated: the renderer floors it to a whole point of the
 /// sheet's own coordinate space, which a fitted sheet scales, and a margin
 /// floored here on paper could not be re-floored there (issue #1552).
+///
+/// Excel on Windows (`windows`) prints a declared footer margin as stated,
+/// down to 0: the one-factor probes of 0, 0.1 and 0.25in put the footer's
+/// baseline the same distance above the paper's edge less the margin.
 fn sheet_footer_margin_pt(
     sheet: &umya_spreadsheet::Worksheet,
     declared: Option<&margin_state::DeclaredPrintMargins>,
+    windows: bool,
 ) -> f64 {
+    let min_footer_in: f64 = if windows {
+        0.0
+    } else {
+        MIN_PRINT_FOOTER_MARGIN_IN
+    };
     match declared.map(|margins| margins.footer) {
         Some(false) => DEFAULT_PRINT_FOOTER_MARGIN_PT,
-        Some(true) => {
-            sheet
-                .get_page_margins()
-                .get_footer()
-                .max(MIN_PRINT_FOOTER_MARGIN_IN)
-                * 72.0
-        }
+        Some(true) => sheet.get_page_margins().get_footer().max(min_footer_in) * 72.0,
         None => {
             let footer_in: f64 = *sheet.get_page_margins().get_footer();
             if footer_in > 0.0 {
@@ -211,6 +235,70 @@ fn sheet_header_margin_pt(
     }
 }
 
+/// What a workbook's header and footer fields print beyond the workbook's
+/// text: the file's name and folder (`&F`, `&Z`) from
+/// `ConvertOptions::source_path` (the folder only with
+/// `ConvertOptions::allow_folder_printing`), the caller's print date and time (`&D`,
+/// `&T`), and each sheet's section pictures (`&G`).
+#[derive(Default)]
+struct HfSources {
+    file_name: Option<String>,
+    folder_path: Option<String>,
+    print_date: Option<String>,
+    print_time: Option<String>,
+    pictures: std::collections::HashMap<String, xlsx_hf_pictures::SheetHfPictures>,
+}
+
+impl HfSources {
+    fn new(data: &[u8], options: &ConvertOptions) -> Self {
+        let source_path: Option<&std::path::Path> = options.source_path.as_deref();
+        Self {
+            file_name: source_path
+                .and_then(|path| path.file_stem())
+                .map(|stem| stem.to_string_lossy().into_owned()),
+            folder_path: source_path
+                .filter(|_| options.allow_folder_printing)
+                .and_then(source_folder_path),
+            print_date: options.xlsx_print_date.clone(),
+            print_time: options.xlsx_print_time.clone(),
+            pictures: xlsx_hf_pictures::extract_header_footer_pictures(data),
+        }
+    }
+
+    fn fields<'a>(
+        &'a self,
+        sheet_name: &'a str,
+        story: HfStory,
+        variant: HfVariant,
+    ) -> HfFields<'a> {
+        HfFields {
+            sheet_name,
+            file_name: self.file_name.as_deref(),
+            folder_path: self.folder_path.as_deref(),
+            print_date: self.print_date.as_deref(),
+            print_time: self.print_time.as_deref(),
+            pictures: xlsx_hf_pictures::story_pictures(
+                self.pictures.get(sheet_name),
+                story,
+                variant,
+            ),
+        }
+    }
+}
+
+/// The folder `&Z` prints for a source file: its absolute parent folder,
+/// ending in a separator as Excel prints it.
+fn source_folder_path(path: &std::path::Path) -> Option<String> {
+    let absolute: std::path::PathBuf =
+        std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let folder: &std::path::Path = absolute.parent()?;
+    let mut text: String = folder.to_string_lossy().into_owned();
+    if !text.ends_with(std::path::MAIN_SEPARATOR) {
+        text.push(std::path::MAIN_SEPARATOR);
+    }
+    Some(text)
+}
+
 /// Parse a sheet's odd header, recording the header margin it hangs from.
 ///
 /// The margin only places the header on a page Excel maps onto other paper
@@ -221,16 +309,17 @@ fn sheet_print_header(
     sheet_name: &str,
     declared_margins: Option<&margin_state::DeclaredPrintMargins>,
     normal_font: Option<&xlsx_cells::NormalFont>,
+    sources: &HfSources,
     warnings: &mut Vec<ConvertWarning>,
 ) -> Option<crate::ir::HeaderFooter> {
-    let mut header = parse_hf_format_string(
+    sheet_header_story(
         sheet.get_header_footer().get_odd_header().get_value(),
-        sheet_name,
+        sheet,
+        &sources.fields(sheet_name, HfStory::Header, HfVariant::Odd),
+        declared_margins,
         normal_font,
         warnings,
-    )?;
-    header.distance_from_edge = Some(sheet_header_margin_pt(sheet, declared_margins));
-    Some(header)
+    )
 }
 
 /// Parse a sheet's odd footer and seat it on the page's bottom edge.
@@ -239,16 +328,97 @@ fn sheet_print_footer(
     sheet_name: &str,
     declared_margins: Option<&margin_state::DeclaredPrintMargins>,
     normal_font: Option<&xlsx_cells::NormalFont>,
+    sources: &HfSources,
     warnings: &mut Vec<ConvertWarning>,
 ) -> Option<crate::ir::HeaderFooter> {
-    let mut footer = parse_hf_format_string(
+    sheet_footer_story(
         sheet.get_header_footer().get_odd_footer().get_value(),
-        sheet_name,
+        sheet,
+        &sources.fields(sheet_name, HfStory::Footer, HfVariant::Odd),
+        declared_margins,
         normal_font,
         warnings,
-    )?;
-    footer.distance_from_edge = Some(sheet_footer_margin_pt(sheet, declared_margins));
+    )
+}
+
+/// Parse one header format string of the sheet, hung from its header margin.
+fn sheet_header_story(
+    format: &str,
+    sheet: &umya_spreadsheet::Worksheet,
+    fields: &HfFields<'_>,
+    declared_margins: Option<&margin_state::DeclaredPrintMargins>,
+    normal_font: Option<&xlsx_cells::NormalFont>,
+    warnings: &mut Vec<ConvertWarning>,
+) -> Option<crate::ir::HeaderFooter> {
+    let mut header = parse_hf_format_string_with_fields(format, fields, normal_font, warnings)?;
+    header.distance_from_edge = Some(sheet_header_margin_pt(sheet, declared_margins));
+    Some(header)
+}
+
+/// Parse one footer format string of the sheet, seated on its footer margin.
+fn sheet_footer_story(
+    format: &str,
+    sheet: &umya_spreadsheet::Worksheet,
+    fields: &HfFields<'_>,
+    declared_margins: Option<&margin_state::DeclaredPrintMargins>,
+    normal_font: Option<&xlsx_cells::NormalFont>,
+    warnings: &mut Vec<ConvertWarning>,
+) -> Option<crate::ir::HeaderFooter> {
+    let mut footer = parse_hf_format_string_with_fields(format, fields, normal_font, warnings)?;
+    let windows: bool = normal_font.is_some_and(xlsx_cells::NormalFont::uses_windows_layout);
+    footer.distance_from_edge = Some(sheet_footer_margin_pt(sheet, declared_margins, windows));
     Some(footer)
+}
+
+/// The first-page and even-page headers and footers a sheet asks for with
+/// `differentFirst` and `differentOddEven`; `None` when it sets neither.
+///
+/// A flag set with its variant left empty still applies: Excel prints no
+/// header on those pages rather than the odd one.
+fn sheet_header_footer_variants(
+    sheet: &umya_spreadsheet::Worksheet,
+    sheet_name: &str,
+    declared_margins: Option<&margin_state::DeclaredPrintMargins>,
+    normal_font: Option<&xlsx_cells::NormalFont>,
+    sources: &HfSources,
+    warnings: &mut Vec<ConvertWarning>,
+) -> Option<Box<crate::ir::SheetHeaderFooterVariants>> {
+    let header_footer = sheet.get_header_footer();
+    let mut marginals =
+        |header: &str, footer: &str, variant: HfVariant| crate::ir::SheetMarginals {
+            header: sheet_header_story(
+                header,
+                sheet,
+                &sources.fields(sheet_name, HfStory::Header, variant),
+                declared_margins,
+                normal_font,
+                warnings,
+            ),
+            footer: sheet_footer_story(
+                footer,
+                sheet,
+                &sources.fields(sheet_name, HfStory::Footer, variant),
+                declared_margins,
+                normal_font,
+                warnings,
+            ),
+        };
+    let first = header_footer.get_different_first().then(|| {
+        marginals(
+            header_footer.get_first_header().get_value(),
+            header_footer.get_first_footer().get_value(),
+            HfVariant::First,
+        )
+    });
+    let even = header_footer.get_different_odd_even().then(|| {
+        marginals(
+            header_footer.get_even_header().get_value(),
+            header_footer.get_even_footer().get_value(),
+            HfVariant::Even,
+        )
+    });
+    (first.is_some() || even.is_some())
+        .then(|| Box::new(crate::ir::SheetHeaderFooterVariants { first, even }))
 }
 
 /// Map an OOXML worksheet paper-size code to portrait dimensions in points.
@@ -270,6 +440,17 @@ fn sheet_print_footer(
 /// seated every bottom- or right-anchored mark, the footer included, up to
 /// 0.45pt off (issue #1730). The JIS B rows have no native export to confirm
 /// the same rounding and keep their exact sizes.
+/// [`worksheet_paper_size`] as `layout` prints it: Windows Excel puts ISO A
+/// paper on its device-unit box ([`windows_metrics::iso_paper_box`]).
+fn layout_paper_size(code: u32, layout: crate::config::Layout) -> PageSize {
+    if layout == crate::config::Layout::Windows
+        && let Some(size) = windows_metrics::iso_paper_box(code)
+    {
+        return size;
+    }
+    worksheet_paper_size(code)
+}
+
 fn worksheet_paper_size(code: u32) -> PageSize {
     let (width, height) = match code {
         0 => (612.0, 792.0),      // `paperSize` omitted — schema default
@@ -284,9 +465,106 @@ fn worksheet_paper_size(code: u32) -> PageSize {
         11 => (420.0, 595.0),     // A5
         12 => (728.50, 1031.81),  // B4 (JIS)
         13 => (515.91, 728.50),   // B5 (JIS)
-        _ => return PageSize::default(),
+        _ => match other_paper_size(code) {
+            Some(size) => size,
+            None => return PageSize::default(),
+        },
     };
     PageSize { width, height }
+}
+
+/// Portrait size in points of the less common Windows paper codes
+/// (`DMPAPER_*`) that Excel writes into `paperSize`, beyond the ones
+/// [`worksheet_paper_size`] spells out. Before these were known, a sheet on A6
+/// or Legal Extra printed on A4 instead (issue #2595). The rotated and
+/// transverse codes are left out: they describe how the driver feeds the
+/// sheet, not a paper size Excel's export reproduces. Metric paper keeps its
+/// exact size to the hundredth of a point, like the JIS B rows; under
+/// `--layout windows` it takes Windows Excel's device-unit box instead
+/// ([`windows_metrics::iso_paper_box`]).
+fn other_paper_size(code: u32) -> Option<(f64, f64)> {
+    if let Some((width_mm, height_mm)) = metric_paper_mm(code) {
+        let pt = |mm: f64| (mm * 72.0 / 25.4 * 100.0).round() / 100.0;
+        return Some((pt(width_mm), pt(height_mm)));
+    }
+    let (width_in, height_in): (f64, f64) = match code {
+        14 => (8.5, 13.0),    // Folio
+        16 => (10.0, 14.0),   // 10 x 14 in
+        17 => (11.0, 17.0),   // 11 x 17 in
+        18 => (8.5, 11.0),    // Note
+        19 => (3.875, 8.875), // Envelope #9
+        20 => (4.125, 9.5),   // Envelope #10
+        21 => (4.5, 10.375),  // Envelope #11
+        22 => (4.75, 11.0),   // Envelope #12
+        23 => (5.0, 11.5),    // Envelope #14
+        24 => (17.0, 22.0),   // C sheet
+        25 => (22.0, 34.0),   // D sheet
+        26 => (34.0, 44.0),   // E sheet
+        37 => (3.875, 7.5),   // Monarch envelope
+        38 => (3.625, 6.5),   // 6 3/4 envelope
+        39 => (14.875, 11.0), // US standard fanfold
+        40 => (8.5, 12.0),    // German standard fanfold
+        41 => (8.5, 13.0),    // German legal fanfold
+        44 => (9.0, 11.0),    // 9 x 11 in
+        45 => (10.0, 11.0),   // 10 x 11 in
+        46 => (15.0, 11.0),   // 15 x 11 in
+        50 => (9.5, 12.0),    // Letter Extra
+        51 => (9.5, 15.0),    // Legal Extra
+        52 => (11.69, 18.0),  // Tabloid Extra
+        59 => (8.5, 12.69),   // Letter Plus
+        90 => (12.0, 11.0),   // 12 x 11 in
+        _ => return None,
+    };
+    Some((width_in * 72.0, height_in * 72.0))
+}
+
+/// Portrait size in millimetres of the metric papers among
+/// [`other_paper_size`]'s codes.
+fn metric_paper_mm(code: u32) -> Option<(f64, f64)> {
+    Some(match code {
+        15 => (215.0, 275.0),      // Quarto
+        27 => (110.0, 220.0),      // Envelope DL
+        28 => (162.0, 229.0),      // Envelope C5
+        29 => (324.0, 458.0),      // Envelope C3
+        30 => (229.0, 324.0),      // Envelope C4
+        31 => (114.0, 162.0),      // Envelope C6
+        32 => (114.0, 229.0),      // Envelope C65
+        33 | 42 => (250.0, 353.0), // Envelope B4 / ISO B4
+        34 => (176.0, 250.0),      // Envelope B5
+        35 => (176.0, 125.0),      // Envelope B6
+        36 => (110.0, 230.0),      // Italy envelope
+        43 => (100.0, 148.0),      // Japanese postcard
+        47 => (220.0, 220.0),      // Invitation envelope
+        53 => (236.0, 322.0),      // A4 Extra
+        57 => (227.0, 356.0),      // Super A
+        58 => (305.0, 487.0),      // Super B
+        60 => (210.0, 330.0),      // A4 Plus
+        63 => (322.0, 445.0),      // A3 Extra
+        64 => (174.0, 235.0),      // A5 Extra
+        65 => (201.0, 276.0),      // B5 (ISO) Extra
+        66 => (420.0, 594.0),      // A2
+        69 => (200.0, 148.0),      // Japanese double postcard
+        70 => (105.0, 148.0),      // A6
+        71 => (240.0, 332.0),      // Japanese envelope Kaku #2
+        72 => (216.0, 277.0),      // Japanese envelope Kaku #3
+        73 => (120.0, 235.0),      // Japanese envelope Chou #3
+        74 => (90.0, 205.0),       // Japanese envelope Chou #4
+        88 => (128.0, 182.0),      // B6 (JIS)
+        91 => (105.0, 235.0),      // Japanese envelope You #4
+        93 => (146.0, 215.0),      // PRC 16K
+        94 | 95 => (97.0, 151.0),  // PRC 32K / 32K Big
+        96 => (102.0, 165.0),      // PRC envelope #1
+        97 => (102.0, 176.0),      // PRC envelope #2
+        98 => (125.0, 176.0),      // PRC envelope #3
+        99 => (110.0, 208.0),      // PRC envelope #4
+        100 => (110.0, 220.0),     // PRC envelope #5
+        101 => (120.0, 230.0),     // PRC envelope #6
+        102 => (160.0, 230.0),     // PRC envelope #7
+        103 => (120.0, 309.0),     // PRC envelope #8
+        104 => (229.0, 324.0),     // PRC envelope #9
+        105 => (324.0, 458.0),     // PRC envelope #10
+        _ => return None,
+    })
 }
 
 /// Select the worksheet's fit-to-page bounds, or its explicit print percentage.
@@ -337,30 +615,6 @@ fn sheet_fit(
     fit
 }
 
-/// Whether any worksheet drawing anchors to the sheet: a chart, picture,
-/// text box or line shape. Such a sheet keeps its dimension's rows, because a
-/// drawing can hang below the last inked cell (issue #2475).
-fn sheet_has_drawings(
-    sheet_name: &str,
-    charts: &std::collections::HashMap<String, Vec<RawChartAnchor>>,
-    images: &std::collections::HashMap<String, Vec<RawImageAnchor>>,
-    text_boxes: &std::collections::HashMap<String, Vec<RawTextBoxAnchor>>,
-    line_shapes: &std::collections::HashMap<String, Vec<RawLineAnchor>>,
-) -> bool {
-    charts
-        .get(sheet_name)
-        .is_some_and(|anchors| !anchors.is_empty())
-        || images
-            .get(sheet_name)
-            .is_some_and(|anchors| !anchors.is_empty())
-        || text_boxes
-            .get(sheet_name)
-            .is_some_and(|anchors| !anchors.is_empty())
-        || line_shapes
-            .get(sheet_name)
-            .is_some_and(|anchors| !anchors.is_empty())
-}
-
 /// Row-height sum used to choose the sheet's fit-to-page scale.
 ///
 /// Keep the existing aggregation policy (`false`) while #1632 corrects the
@@ -374,6 +628,31 @@ fn printed_sheet_height_pt(
 ) -> f64 {
     (row_start..=row_end)
         .map(|row| ctx.printed_row_track_pt(sheet, row, false))
+        .sum()
+}
+
+/// How much taller than their grid tracks the floors of `rows` (built from
+/// worksheet row `row_start` on) make them: Windows Excel fits a sheet to its
+/// pages by the rows it autofits, so a wrapped auto row counts at its floor
+/// (issue #2669). Without it a sheet of wrapped rows in a cell font other than
+/// the Normal font's was scaled for rows shorter than it prints and spilled
+/// past the pages it is fitted to. On Windows a row whose text outgrows
+/// Excel's tallest row states that height instead of a floor, and counts at
+/// it, as does any row printed taller than its track.
+fn wrapped_row_floor_excess_pt(
+    sheet: &umya_spreadsheet::Worksheet,
+    rows: &[crate::ir::TableRow],
+    row_start: u32,
+    ctx: &SheetContext,
+) -> f64 {
+    (row_start..)
+        .zip(rows)
+        .filter_map(|(row_idx, row)| {
+            let floor: f64 = row
+                .minimum_height
+                .or(row.height.filter(|_| ctx.uses_windows_layout()))?;
+            Some((floor - ctx.printed_row_track_pt(sheet, row_idx, false)).max(0.0))
+        })
         .sum()
 }
 
@@ -452,10 +731,15 @@ fn empty_workbook_page(
     Some(SheetPage {
         name: sheet.get_name().to_string(),
         size: sheet_size,
-        margins: sheet_print_margins(sheet, declared_print_margins.get(sheet.get_name())),
+        margins: sheet_print_margins(
+            sheet,
+            declared_print_margins.get(sheet.get_name()),
+            options.layout,
+        ),
         table: Table::default(),
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: Vec::new(),
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -479,6 +763,7 @@ fn blank_application_page(options: &ConvertOptions) -> Option<SheetPage> {
         table: Table::default(),
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: Vec::new(),
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -489,11 +774,12 @@ fn blank_application_page(options: &ConvertOptions) -> Option<SheetPage> {
 
 /// Excel's application paper, which a sheet with no print state prints on:
 /// the caller's `default_paper_size`, else A4 as on the reference machine
-/// (issue #1382). Named papers use the same whole-point boxes as a declared
-/// `paperSize` (issue #1730).
+/// (issue #1382). Named papers use the same boxes as a declared `paperSize`:
+/// whole points (issue #1730), or Windows Excel's device-unit box for ISO A
+/// paper under `--layout windows`.
 fn application_paper(options: &ConvertOptions) -> PageSize {
     match &options.default_paper_size {
-        None | Some(PaperSize::A4) => worksheet_paper_size(9),
+        None | Some(PaperSize::A4) => layout_paper_size(9, options.layout),
         Some(PaperSize::Letter) => worksheet_paper_size(1),
         Some(PaperSize::Legal) => worksheet_paper_size(5),
         Some(PaperSize::Custom { width, height }) => PageSize {
@@ -507,8 +793,8 @@ fn application_paper(options: &ConvertOptions) -> PageSize {
 /// Excel's A4/Letter mapping moves it there (`SheetPage::paper_map`).
 ///
 /// A sheet with no paper state follows Excel's application paper, A4 on the
-/// reference machine (issue #1382), which Excel prints on the same whole-point
-/// box as a declared A4.
+/// reference machine (issue #1382), which Excel prints on the same box as a
+/// declared A4.
 ///
 /// With `map_paper_size` and a Letter application paper, Excel's "Scale
 /// content for A4 or 8.5 x 11" paper sizes" moves a sheet declaring A4
@@ -536,10 +822,14 @@ fn sheet_paper(
 ) -> (PageSize, Option<PaperMap>) {
     let page_setup = sheet.get_page_setup();
     let paper_size_code: u32 = *page_setup.get_paper_size();
-    let size: PageSize = if paper_size_code == 0 && uses_application_paper {
+    // `DMPAPER_USER` names no paper of its own: Windows Excel prints such a
+    // sheet on its application paper, like one that declares none.
+    let size: PageSize = if (paper_size_code == 0 && uses_application_paper)
+        || paper_size_code == USER_DEFINED_PAPER_CODE
+    {
         application_paper(options)
     } else {
-        worksheet_paper_size(paper_size_code)
+        layout_paper_size(paper_size_code, options.layout)
     };
     let orient = |size: PageSize| -> PageSize {
         if matches!(
@@ -563,11 +853,18 @@ fn sheet_paper(
         return (letter, None);
     }
     let a4: PageSize = orient(size);
+    // The mapping's constants were fitted against the whole-point A4 box,
+    // so the scale is worked out from it whichever box the page uses.
+    let fitted_a4: PageSize = orient(worksheet_paper_size(paper_size_code));
     let margins: Margins = sheet_stated_margins(sheet, declared_margins);
-    let scale: f64 = if a4.width > a4.height {
-        mapped_scale(a4.width, letter.width, margins.left + margins.right)
+    let scale: f64 = if fitted_a4.width > fitted_a4.height {
+        mapped_scale(fitted_a4.width, letter.width, margins.left + margins.right)
     } else {
-        mapped_scale(a4.height, letter.height, margins.top + margins.bottom)
+        mapped_scale(
+            fitted_a4.height,
+            letter.height,
+            margins.top + margins.bottom,
+        )
     };
     (
         a4,
@@ -605,6 +902,10 @@ fn mapped_scale(source: f64, target: f64, margins: f64) -> f64 {
     // being floored a point below it.
     ((ratio * 100.0 + 1e-9).floor() / 100.0).clamp(0.10, 1.0)
 }
+
+/// `paperSize` code `DMPAPER_USER`: a user-defined size the code does not
+/// carry, which Excel replaces with its application paper.
+const USER_DEFINED_PAPER_CODE: u32 = 256;
 
 /// `paperSize` code for A4, the only declared paper Excel's mapping moves.
 const MAPPED_A4_PAPER_CODE: u32 = 9;
@@ -705,7 +1006,7 @@ fn sheet_collapse_threshold_pt(
         declared_margins,
         options,
     );
-    let margins: Margins = sheet_print_margins(sheet, declared_margins);
+    let margins: Margins = sheet_print_margins(sheet, declared_margins, options.layout);
     collapse_threshold_pt(size.width - margins.left - margins.right, setup)
 }
 
@@ -817,13 +1118,31 @@ fn anchored_image(
     // vertical origin is the summed height of every row above the anchor
     // row plus its `xdr:rowOff` - the same geometry the width and height
     // already use (issue #474).
-    let y_offset_pt: f64 = (0..anchor.from_row).map(row_height_at).sum::<f64>()
+    let mut y_offset_pt: f64 = (0..anchor.from_row).map(row_height_at).sum::<f64>()
         + anchor.from_row_off_emu as f64 / EMU_PER_PT;
+    let mut x_offset_pt: f64 = x_offset_pt;
+    let (mut width, mut height): (f64, f64) = (width, height);
+    // A picture turned a quarter (45 to 135 degrees, or 225 to 315) is
+    // anchored by its turned box: Excel lays the picture out with the
+    // anchor's width and height swapped about the anchor's centre, then
+    // turns it.
+    // An Office add-in frame prints as a small icon at its centre.
+    if let Some(icon_pt) = anchor.icon_pt {
+        x_offset_pt += (width - icon_pt) / 2.0;
+        y_offset_pt += (height - icon_pt) / 2.0;
+        (width, height) = (icon_pt, icon_pt);
+    }
+    let turn = anchor.turn;
+    if turn.swaps_anchor_box() {
+        x_offset_pt += (width - height) / 2.0;
+        y_offset_pt += (height - width) / 2.0;
+        std::mem::swap(&mut width, &mut height);
+    }
 
     let image = ImageData {
-        rotation_deg: None,
-        flip_h: false,
-        flip_v: false,
+        rotation_deg: (turn.rotation_deg.rem_euclid(360.0) != 0.0).then_some(turn.rotation_deg),
+        flip_h: turn.flip_h,
+        flip_v: turn.flip_v,
         data: anchor.data,
         format: anchor.format,
         width: Some(width),
@@ -843,8 +1162,47 @@ fn anchored_image(
         x_offset_pt,
         y_offset_pt,
         image,
-        clip_width_pt: None,
+        clip_window: None,
     }
+}
+
+/// The right and bottom edge, in sheet points, of the frames of the pictures
+/// that print as an icon smaller than their frame (Office add-ins): Excel
+/// pages a drawing-only sheet by the frame (`split_drawing_only_sheet`).
+fn icon_frame_reach_pt(
+    anchors: Option<&[xlsx_drawing::RawImageAnchor]>,
+    sheet: &umya_spreadsheet::Worksheet,
+    ctx: &SheetContext,
+) -> (f64, f64) {
+    anchors
+        .unwrap_or_default()
+        .iter()
+        .filter(|anchor| anchor.icon_pt.is_some())
+        .map(|anchor| {
+            let frame = anchored_image(
+                xlsx_drawing::RawImageAnchor {
+                    from_row: anchor.from_row,
+                    from_col: anchor.from_col,
+                    from_col_off_emu: anchor.from_col_off_emu,
+                    from_row_off_emu: anchor.from_row_off_emu,
+                    to: anchor.to,
+                    ext_emu: anchor.ext_emu,
+                    data: Vec::new(),
+                    format: anchor.format,
+                    turn: anchor.turn,
+                    icon_pt: None,
+                },
+                sheet,
+                ctx,
+            );
+            (
+                frame.x_offset_pt + frame.image.width.unwrap_or(0.0),
+                frame.y_offset_pt + frame.image.height.unwrap_or(0.0),
+            )
+        })
+        .fold((0.0, 0.0), |(right, bottom), (x, y)| {
+            (f64::max(right, x), f64::max(bottom, y))
+        })
 }
 
 /// Context stand-in for sheets with no used cells, so drawing anchors can
@@ -869,15 +1227,8 @@ fn empty_sheet_context(
     has_sheet_format_properties: bool,
     hidden: HiddenTracks,
 ) -> SheetContext {
-    let unit_pt: f64 = resolve_column_unit_pt(sheet, normal_font);
-    let default_width_pt: f64 = default_column_width_pt(
-        declared_default_column_width(sheet),
-        base_column_width_chars(
-            declared_base_column_width(sheet),
-            has_sheet_format_properties,
-        ),
-        unit_pt,
-    );
+    let pricing: ColumnPricing = ColumnPricing::of(sheet, normal_font);
+    let default_width_pt: f64 = pricing.default_width_pt(sheet, has_sheet_format_properties);
 
     // A sheet with no used cells can still declare `<cols>`, and a drawing
     // anchored to those columns is placed against their widths. Leaving the
@@ -905,7 +1256,7 @@ fn empty_sheet_context(
             }
             sheet
                 .get_column_dimension_by_number(&col)
-                .map(|column| column_width_to_pt(*column.get_width(), unit_pt))
+                .map(|column| pricing.width_pt(*column.get_width()))
                 .unwrap_or(default_width_pt)
         })
         .collect();
@@ -930,15 +1281,62 @@ fn empty_sheet_context(
         row_boundary_points: row_boundary_points.cloned().unwrap_or_default(),
         indent_unit_pt: resolve_indent_unit_pt(normal_font),
         hidden,
+        // No cell prints text on a sheet without used cells.
+        print_full_cell_text: false,
+        number_display: NumberDisplay::default(),
+        has_sheet_format_properties,
+        windows_text_scale: 1.0,
+    }
+}
+
+/// Scale every stated font size of `paragraphs` by `scale`, for text drawn
+/// at a diagram's fitted size.
+fn scale_paragraph_text(paragraphs: &mut [crate::ir::Paragraph], scale: f64) {
+    if (scale - 1.0).abs() < 1e-9 {
+        return;
+    }
+    for paragraph in paragraphs {
+        for run in &mut paragraph.runs {
+            if let Some(size) = run.style.font_size.as_mut() {
+                *size *= scale;
+            }
+        }
+    }
+}
+
+/// Keep a legacy form control's anchor offsets inside their cells, as Excel
+/// does: an `x:Anchor` offset past its row's height or its column's width
+/// stops at the cell's far edge (Windows Excel).
+fn clamp_offsets_to_their_cells(
+    geometry: &mut xlsx_drawing::ImageAnchorGeometry,
+    sheet: &umya_spreadsheet::Worksheet,
+    ctx: &SheetContext,
+) {
+    const EMU_PER_PT: f64 = 12_700.0;
+    let col_emu = |col: u32| (ctx.column_width_pt(col + 1) * EMU_PER_PT).round() as i64;
+    let row_emu =
+        |row: u32| (ctx.printed_row_track_pt(sheet, row + 1, false) * EMU_PER_PT).round() as i64;
+    geometry.from_col_off_emu = geometry
+        .from_col_off_emu
+        .clamp(0, col_emu(geometry.from_col));
+    geometry.from_row_off_emu = geometry
+        .from_row_off_emu
+        .clamp(0, row_emu(geometry.from_row));
+    if let Some((col, col_off, row, row_off)) = geometry.to.as_mut() {
+        *col_off = (*col_off).clamp(0, col_emu(*col));
+        *row_off = (*row_off).clamp(0, row_emu(*row));
     }
 }
 
 /// Convert a raw text-box anchor into a render-ready box, sized like images.
 fn anchored_text_box(
-    anchor: xlsx_drawing::RawTextBoxAnchor,
+    mut anchor: xlsx_drawing::RawTextBoxAnchor,
     sheet: &umya_spreadsheet::Worksheet,
     ctx: &SheetContext,
 ) -> crate::ir::SheetTextBox {
+    if anchor.control_label_inset_pt.is_some() {
+        clamp_offsets_to_their_cells(&mut anchor.geometry, sheet, ctx);
+    }
     let placed = anchored_image(
         xlsx_drawing::RawImageAnchor {
             from_row: anchor.geometry.from_row,
@@ -949,20 +1347,84 @@ fn anchored_text_box(
             ext_emu: anchor.geometry.ext_emu,
             data: Vec::new(),
             format: crate::ir::ImageFormat::Png,
+            turn: Default::default(),
+            icon_pt: None,
         },
         sheet,
         ctx,
     );
+    let mut x_offset_pt: f64 = placed.x_offset_pt;
+    let mut y_offset_pt: f64 = placed.y_offset_pt;
+    let mut width: f64 = placed.image.width.unwrap_or(100.0);
+    let mut height: f64 = placed.image.height.unwrap_or(50.0);
+    // A piece of a SmartArt diagram, fitted to the diagram's frame with its
+    // text scaled alike.
+    let mut paragraphs = anchor.paragraphs;
+    if let Some(part) = anchor.diagram {
+        let ((x, y, w, h), scale) = part.place((x_offset_pt, y_offset_pt, width, height));
+        (x_offset_pt, y_offset_pt, width, height) = (x, y, w, h);
+        scale_paragraph_text(&mut paragraphs, scale);
+    }
+    // A check box's or option button's label starts after its mark.
+    if let Some(inset_pt) = anchor.control_label_inset_pt {
+        x_offset_pt += inset_pt;
+        width = (width - inset_pt).max(1.0);
+    }
+    // A shape inside a group takes its own part of the group's anchor.
+    if let Some((x, y, w, h)) = anchor.frame {
+        x_offset_pt += x * width;
+        y_offset_pt += y * height;
+        width *= w;
+        height *= h;
+    } else if anchor
+        .shape_geometry
+        .as_ref()
+        .is_some_and(|geometry| xlsx_drawing::turn_swaps_anchor_box(geometry.rotation_deg))
+    {
+        // A shape turned a quarter is anchored by the box it fills once
+        // turned, as a picture is: lay it out with the anchor's sides swapped
+        // about the anchor's centre, then turn it. A grouped shape's frame
+        // is its own, unturned (Windows Excel).
+        x_offset_pt += (width - height) / 2.0;
+        y_offset_pt += (height - width) / 2.0;
+        std::mem::swap(&mut width, &mut height);
+    }
+    // Excel draws the shape's preset outline, turned and mirrored as its
+    // `a:xfrm` says, and turns its text with it (issue #2580).
+    let shape: Option<crate::ir::Shape> = anchor.shape_geometry.map(|geometry| crate::ir::Shape {
+        kind: crate::parser::pptx::shapes::prst_to_shape_kind(
+            &geometry.preset,
+            width,
+            height,
+            geometry.flip_h,
+            geometry.flip_v,
+            crate::ir::ArrowHead::None,
+            crate::ir::ArrowHead::None,
+            &geometry.adjust,
+        ),
+        fill: anchor.fill,
+        gradient_fill: None,
+        pattern_fill: None,
+        stroke: anchor.border.clone(),
+        rotation_deg: (geometry.rotation_deg != 0.0).then_some(geometry.rotation_deg),
+        opacity: None,
+        stroke_opacity: None,
+        shadow: None,
+        top_bevel: None,
+    });
     crate::ir::SheetTextBox {
         anchor_row: placed.anchor_row,
-        x_offset_pt: placed.x_offset_pt,
-        y_offset_pt: placed.y_offset_pt,
-        width: placed.image.width.unwrap_or(100.0),
-        height: placed.image.height.unwrap_or(50.0),
-        paragraphs: anchor.paragraphs,
-        fill: anchor.fill,
-        border: anchor.border,
+        x_offset_pt,
+        y_offset_pt,
+        width,
+        height,
+        paragraphs,
+        fill: if shape.is_some() { None } else { anchor.fill },
+        border: if shape.is_some() { None } else { anchor.border },
         vertical_center: anchor.vertical_center,
+        clip_window: None,
+        shape,
+        text_rotation_deg: anchor.text_rotation_deg,
     }
 }
 
@@ -970,11 +1432,15 @@ fn anchored_text_box(
 /// like images. The line runs corner to corner of its anchor, mirrored by
 /// the `a:xfrm` flips; a zero-width anchor is a vertical rule (issue #1566).
 fn anchored_line_shape(
-    anchor: xlsx_drawing::RawLineAnchor,
+    mut anchor: xlsx_drawing::RawLineAnchor,
     sheet: &umya_spreadsheet::Worksheet,
     ctx: &SheetContext,
 ) -> crate::ir::SheetShape {
     use crate::ir::{ArrowHead, Shape, ShapeKind};
+
+    if anchor.control_mark.is_some() {
+        clamp_offsets_to_their_cells(&mut anchor.geometry, sheet, ctx);
+    }
 
     let placed = anchored_image(
         xlsx_drawing::RawImageAnchor {
@@ -986,10 +1452,69 @@ fn anchored_line_shape(
             ext_emu: anchor.geometry.ext_emu,
             data: Vec::new(),
             format: crate::ir::ImageFormat::Png,
+            turn: Default::default(),
+            icon_pt: None,
         },
         sheet,
         ctx,
     );
+    // A form control's mark: a square at the box's left, centred down it.
+    if let (Some(shape), Some(mark)) = (anchor.shape.clone(), anchor.control_mark) {
+        let box_height: f64 = placed.image.height.unwrap_or(mark.size_pt);
+        return crate::ir::SheetShape {
+            anchor_row: placed.anchor_row,
+            x_offset_pt: placed.x_offset_pt + mark.left_pt,
+            y_offset_pt: placed.y_offset_pt + (box_height - mark.size_pt) / 2.0,
+            width: mark.size_pt,
+            height: mark.size_pt,
+            shape,
+            clip_window: None,
+        };
+    }
+    // A piece of a SmartArt diagram, fitted to the diagram's frame.
+    if let (Some(mut shape), Some(part)) = (anchor.shape.clone(), anchor.diagram) {
+        let frame = (
+            placed.x_offset_pt,
+            placed.y_offset_pt,
+            placed.image.width.unwrap_or(1.0),
+            placed.image.height.unwrap_or(1.0),
+        );
+        let ((x, y, width, height), scale) = part.place(frame);
+        match &mut shape.kind {
+            ShapeKind::Line { x1, y1, x2, y2, .. } => {
+                for value in [x1, y1, x2, y2] {
+                    *value *= scale;
+                }
+            }
+            ShapeKind::Polyline { points, .. } => {
+                for (px, py) in points.iter_mut() {
+                    *px *= scale;
+                    *py *= scale;
+                }
+            }
+            _ => {}
+        }
+        return crate::ir::SheetShape {
+            anchor_row: placed.anchor_row,
+            x_offset_pt: x,
+            y_offset_pt: y,
+            width,
+            height,
+            shape,
+            clip_window: None,
+        };
+    }
+    if let Some(shape) = anchor.shape {
+        return crate::ir::SheetShape {
+            anchor_row: placed.anchor_row,
+            x_offset_pt: placed.x_offset_pt,
+            y_offset_pt: placed.y_offset_pt,
+            width: placed.image.width.unwrap_or(1.0),
+            height: placed.image.height.unwrap_or(1.0),
+            shape,
+            clip_window: None,
+        };
+    }
     // `anchored_image` floors each extent at 1pt so a picture always has a
     // box; a line's collapsed axis is a real zero.
     let (width, height): (f64, f64) = line_anchor_extent(&anchor.geometry, &placed.image);
@@ -1028,6 +1553,7 @@ fn anchored_line_shape(
             shadow: None,
             top_bevel: None,
         },
+        clip_window: None,
     }
 }
 
@@ -1087,6 +1613,8 @@ fn anchored_chart(
             ext_emu: geometry.ext_emu,
             data: Vec::new(),
             format: crate::ir::ImageFormat::Png,
+            turn: Default::default(),
+            icon_pt: None,
         },
         sheet,
         ctx,
@@ -1119,13 +1647,41 @@ fn anchored_chart(
 /// explicit error term rather than a fitted page constant (issues #1147 and
 /// #1221).
 ///
-/// A chartsheet has no header or footer of its own in any audited package, and
-/// no cells at all, so the page carries an empty grid.
+/// A chartsheet has no cells at all, so the page carries an empty grid. Its
+/// header and footer print as a worksheet's do (issue #2636).
 fn chartsheet_page(
     sheet_name: String,
     setup: &chartsheet::ChartsheetPrintSetup,
     raw_charts: Vec<xlsx_drawing::RawChartAnchor>,
+    marginals: ChartsheetMarginals<'_>,
 ) -> SheetPage {
+    let ChartsheetMarginals {
+        sources,
+        normal_font,
+        warnings,
+    } = marginals;
+    let story = |format: Option<&String>,
+                 story: HfStory,
+                 distance: f64,
+                 warnings: &mut Vec<ConvertWarning>| {
+        let fields = sources.fields(&sheet_name, story, HfVariant::Odd);
+        let mut parsed =
+            parse_hf_format_string_with_fields(format?, &fields, normal_font, warnings)?;
+        parsed.distance_from_edge = Some(distance);
+        Some(parsed)
+    };
+    let header = story(
+        setup.header.as_ref(),
+        HfStory::Header,
+        setup.header_margin_pt,
+        warnings,
+    );
+    let footer = story(
+        setup.footer.as_ref(),
+        HfStory::Footer,
+        setup.footer_margin_pt,
+        warnings,
+    );
     let chart_box: chartsheet::ChartsheetChartBox = chartsheet::printed_chart_box(setup);
     let charts: Vec<crate::ir::SheetChart> = raw_charts
         .into_iter()
@@ -1151,14 +1707,22 @@ fn chartsheet_page(
         size: setup.size,
         margins: setup.margins,
         table: Table::default(),
-        header: None,
-        footer: None,
+        header,
+        footer,
+        header_footer_variants: None,
         charts,
         images: Vec::new(),
         text_boxes: Vec::new(),
         shapes: Vec::new(),
         paper_map: None,
     }
+}
+
+/// What a chartsheet's header and footer are built from.
+struct ChartsheetMarginals<'a> {
+    sources: &'a HfSources,
+    normal_font: Option<&'a xlsx_cells::NormalFont>,
+    warnings: &'a mut Vec<ConvertWarning>,
 }
 
 // Excel's worksheet limits, independent of the document's declared dimension.
@@ -1192,17 +1756,33 @@ impl XlsxParser {
     /// Each chunk contains a single `SheetPage` with at most `chunk_size` rows.
     /// This allows the caller to compile each chunk independently, bounding peak
     /// memory during Typst compilation.
+    ///
+    /// A pivot table that repeats its row labels on every printed page
+    /// (`itemPrintTitles`) repeats them at the page breaks inside a chunk,
+    /// but not on the first page of a later chunk: the item a chunk
+    /// continues was labelled in an earlier chunk, whose cells it does not
+    /// hold.
     pub fn parse_streaming(
         &self,
         data: &[u8],
         options: &ConvertOptions,
         chunk_size: usize,
     ) -> Result<(Vec<Document>, Vec<ConvertWarning>), ConvertError> {
+        // Excel prints parts whose stored checksum is wrong (issue #2670).
+        let repaired: Option<Vec<u8>> = package_crc::with_valid_checksums(data);
+        let data: &[u8] = repaired.as_deref().unwrap_or(data);
         shared_strings::validate_shared_string_lengths(data)?;
         let cursor = Cursor::new(data);
-        let book = umya_spreadsheet::reader::xlsx::read_reader(cursor, true).map_err(|e| {
+        let mut book = umya_spreadsheet::reader::xlsx::read_reader(cursor, true).map_err(|e| {
             crate::parser::parse_err(format!("Failed to parse XLSX (umya-spreadsheet): {e}"))
         })?;
+        // Excel prints what it recalculates on open, not the cached results
+        // (issue #2623), unless asked to print the cached ones.
+        if !options.keep_cached_values {
+            recalc::recalculate(&mut book, data);
+        }
+        let book = book;
+        let _palette = xlsx_style::WorkbookPaletteGuard::install(extract_indexed_colors(data));
         validate_xlsx_cell_bounds(&book)?;
 
         let metadata = extract_xlsx_metadata(&book);
@@ -1215,10 +1795,13 @@ impl XlsxParser {
         // crates.io umya v2 drops `thickTop`, so read both row-boundary flags
         // from the package as one printed-track input (issue #1228).
         let row_boundary_points = row_boundaries::extract_row_boundary_points(data);
+        let unspanned_style_rows = row_boundaries::extract_unspanned_style_rows(data);
         // A `cfRule type="expression"` names the workbook's defined names
         // rather than repeating their formulas (issue #852).
         let defined_names = cond_fmt_raw::extract_defined_names(data);
         let print_setups = fit_to_page::sheets_print_setup(data);
+        // Pivot tables that print their row labels again on every page.
+        let pivot_label_areas = pivot_titles::extract_pivot_label_areas(data);
         let pristine_paper_sheets = paper_state::pristine_paper_sheets(data);
         let declared_print_margins = margin_state::declared_print_margins(data);
         // umya cannot tell an absent `<sheetFormatPr>` from a present one,
@@ -1226,10 +1809,16 @@ impl XlsxParser {
         let format_properties_less_sheets = sheet_format::sheets_without_format_properties(data);
         let print_options_by_sheet = print_options::sheets_print_options(data);
         let mut table_styles = tables::extract_table_styles(data);
-        let normal_font = extract_normal_font(data, Some(book.get_theme()), options.xlsx_ui_script);
+        let workbook_normal_font = extract_normal_font(
+            data,
+            Some(book.get_theme()),
+            options.xlsx_ui_script,
+            options.layout,
+        );
         let indexed_colors = extract_indexed_colors(data);
 
         let chartsheet_setups = chartsheet::chartsheet_print_setups(data);
+        let page_setup_less_sheets = paper_state::sheets_without_page_setup(data);
         let mut warnings = Vec::new();
         if options.skip_empty_pages && !options.drops_blank_sheet_pages() {
             warnings.push(ConvertWarning::PartialElement {
@@ -1242,14 +1831,27 @@ impl XlsxParser {
             });
         }
 
-        let mut chart_map = extract_charts_with_anchors(data);
+        let mut chart_map = extract_charts_with_anchors(data, &book);
+        for chart in chart_map.values_mut().flatten() {
+            xlsx_drawing::localize_chart_date_formats(&mut chart.chart, options.date_order);
+        }
         let mut image_map = extract_images_with_anchors(data, &mut warnings);
+        let hf_sources = HfSources::new(data, options);
         let mut text_box_map = extract_text_boxes_with_anchors(data);
         let mut line_shape_map = extract_line_shapes_with_anchors(data);
 
         let mut chunks = Vec::new();
 
         for sheet in book.get_sheet_collection() {
+            // A worksheet may print on other tracks than the workbook's
+            // Normal font gives it (issue #2617).
+            let normal_font: Option<NormalFont> = workbook_normal_font.as_ref().map(|font| {
+                font.for_sheet(
+                    !chartsheet_setups.is_empty(),
+                    &page_setup_less_sheets,
+                    sheet.get_name(),
+                )
+            });
             // Sheets the caller excluded by name, and hidden ones nobody
             // asked for, contribute nothing.
             if !sheet_prints(sheet, options) {
@@ -1267,7 +1869,16 @@ impl XlsxParser {
                 let raw_charts = chart_map.remove(&sheet_name).unwrap_or_default();
                 chunks.push(Document {
                     metadata: metadata.clone(),
-                    pages: vec![Page::Sheet(chartsheet_page(sheet_name, setup, raw_charts))],
+                    pages: vec![Page::Sheet(chartsheet_page(
+                        sheet_name,
+                        setup,
+                        raw_charts,
+                        ChartsheetMarginals {
+                            sources: &hf_sources,
+                            normal_font: normal_font.as_ref(),
+                            warnings: &mut warnings,
+                        },
+                    ))],
                     styles: StyleSheet::default(),
                 });
                 continue;
@@ -1287,17 +1898,12 @@ impl XlsxParser {
                 Some(book.get_theme()),
                 cell_indents.get(sheet.get_name()),
                 row_boundary_points.get(sheet.get_name()),
+                unspanned_style_rows.get(sheet.get_name()),
                 sparklines_by_sheet.get(sheet.get_name()),
                 indexed_colors.as_deref(),
                 !format_properties_less_sheets.contains(sheet.get_name()),
-                sheet_has_drawings(
-                    sheet.get_name(),
-                    &chart_map,
-                    &image_map,
-                    &text_box_map,
-                    &line_shape_map,
-                ),
                 hidden.clone(),
+                options.print_full_cell_text,
             ) else {
                 // A sheet without used cells can still carry drawings; give
                 // its images a page instead of dropping them.
@@ -1340,6 +1946,21 @@ impl XlsxParser {
                             raw_line_shapes.as_ref(),
                         );
                     }
+                    // The rows the drawings reach, for paging the sheet down
+                    // them (issue #2519).
+                    let anchor_corners = drawing_extent::sheet_anchor_corners(
+                        raw_charts.as_ref(),
+                        raw_images.as_ref(),
+                        raw_text_boxes.as_ref(),
+                        raw_line_shapes.as_ref(),
+                    );
+                    let row_tracks_pt: Vec<f64> =
+                        drawing_extent::drawing_row_tracks_pt(&stub_ctx, sheet, &anchor_corners);
+                    // And the columns, for paging it across them.
+                    let column_tracks_pt: Vec<f64> =
+                        drawing_extent::drawing_column_tracks_pt(&stub_ctx, sheet, &anchor_corners);
+                    let frame_reach_pt: (f64, f64) =
+                        icon_frame_reach_pt(raw_images.as_deref(), sheet, &stub_ctx);
                     let images: Vec<crate::ir::SheetImage> = raw_images
                         .unwrap_or_default()
                         .into_iter()
@@ -1374,21 +1995,51 @@ impl XlsxParser {
                         || !shapes.is_empty()
                         || !charts.is_empty()
                     {
+                        // Excel prints the header and footer on a sheet that
+                        // holds only drawings, as on any other.
+                        let header = sheet_print_header(
+                            sheet,
+                            &sheet_name,
+                            declared_print_margins.get(&sheet_name),
+                            normal_font.as_ref(),
+                            &hf_sources,
+                            &mut warnings,
+                        );
+                        let footer = sheet_print_footer(
+                            sheet,
+                            &sheet_name,
+                            declared_print_margins.get(&sheet_name),
+                            normal_font.as_ref(),
+                            &hf_sources,
+                            &mut warnings,
+                        );
+                        let header_footer_variants = sheet_header_footer_variants(
+                            sheet,
+                            &sheet_name,
+                            declared_print_margins.get(&sheet_name),
+                            normal_font.as_ref(),
+                            &hf_sources,
+                            &mut warnings,
+                        );
                         chunks.push(Document {
                             metadata: metadata.clone(),
                             // Drawings past the printable width split into
-                            // page-columns as Excel prints them (issue #713).
-                            pages: xlsx_pagination::split_drawing_only_page(
+                            // page-columns as Excel prints them (issue #713),
+                            // and each page-column into the page-rows its
+                            // drawings reach (issue #2519).
+                            pages: xlsx_pagination::split_drawing_only_sheet(
                                 SheetPage {
                                     name: sheet_name,
                                     size: sheet_size,
                                     margins: sheet_print_margins(
                                         sheet,
                                         declared_print_margins.get(sheet.get_name()),
+                                        options.layout,
                                     ),
                                     table: Table::default(),
-                                    header: None,
-                                    footer: None,
+                                    header,
+                                    footer,
+                                    header_footer_variants,
                                     charts,
                                     images,
                                     text_boxes,
@@ -1396,6 +2047,9 @@ impl XlsxParser {
                                     paper_map,
                                 },
                                 options.page_column_cap(),
+                                &column_tracks_pt,
+                                &row_tracks_pt,
+                                frame_reach_pt,
                             )
                             .into_pages(&mut warnings)
                             .into_iter()
@@ -1407,6 +2061,36 @@ impl XlsxParser {
                 }
                 continue;
             };
+            ctx.number_display = NumberDisplay::new(&book, options);
+            if options.layout == crate::config::Layout::Windows {
+                let (_, paper_map) = sheet_paper(
+                    sheet,
+                    pristine_paper_sheets.contains(sheet.get_name()),
+                    print_setups
+                        .get(sheet.get_name())
+                        .is_some_and(|setup| setup.fits_to_page || setup.declines_printer_defaults),
+                    declared_print_margins.get(sheet.get_name()),
+                    options,
+                );
+                ctx.windows_text_scale =
+                    windows_metrics::sheet_text_scale(sheet, paper_map.as_ref());
+            }
+            // Without a print area the printed range reaches the drawings
+            // too (issue #2519).
+            let mut row_end: u32 = row_end;
+            if find_print_area(sheet).is_none() {
+                drawing_extent::extend_printed_range_to_drawings(
+                    &mut ctx,
+                    &mut row_end,
+                    sheet,
+                    &drawing_extent::sheet_anchor_corners(
+                        chart_map.get(sheet.get_name()),
+                        image_map.get(sheet.get_name()),
+                        text_box_map.get(sheet.get_name()),
+                        line_shape_map.get(sheet.get_name()),
+                    ),
+                );
+            }
 
             if options.skip_empty_columns {
                 collapse_empty_columns(
@@ -1442,6 +2126,7 @@ impl XlsxParser {
                 &sheet_name,
                 declared_print_margins.get(&sheet_name),
                 normal_font.as_ref(),
+                &hf_sources,
                 &mut warnings,
             );
             let sheet_footer = sheet_print_footer(
@@ -1449,6 +2134,15 @@ impl XlsxParser {
                 &sheet_name,
                 declared_print_margins.get(&sheet_name),
                 normal_font.as_ref(),
+                &hf_sources,
+                &mut warnings,
+            );
+            let sheet_header_footer_variants = sheet_header_footer_variants(
+                sheet,
+                &sheet_name,
+                declared_print_margins.get(&sheet_name),
+                normal_font.as_ref(),
+                &hf_sources,
                 &mut warnings,
             );
 
@@ -1527,6 +2221,8 @@ impl XlsxParser {
                     .prints_headings
                     .then(|| (chunk_start..=chunk_end).collect());
                 let mut header_row_count: usize = 0;
+                // Title rows put ahead of a later chunk's own rows.
+                let mut prepended_title_rows: usize = 0;
                 // Rows above the print-title range print once; only the title
                 // rows themselves repeat.
                 let mut non_repeating_header_row_count: usize = 0;
@@ -1536,6 +2232,7 @@ impl XlsxParser {
                     // Later chunks don't contain the title rows — prepend them.
                     let mut title_rows = build_rows_for_range(sheet, &ctx, title_start, title_end);
                     header_row_count = title_rows.len();
+                    prepended_title_rows = title_rows.len();
                     title_rows.append(&mut rows);
                     rows = title_rows;
                     if let Some(numbers) = sheet_row_numbers.as_mut() {
@@ -1567,6 +2264,7 @@ impl XlsxParser {
                     margins: sheet_print_margins(
                         sheet,
                         declared_print_margins.get(sheet.get_name()),
+                        options.layout,
                     ),
                     table: Table {
                         rows,
@@ -1583,14 +2281,21 @@ impl XlsxParser {
                         bottom_aligned_descent_floor_pt: bottom_aligned_descent_floor_pt(
                             ctx.normal_font.as_ref(),
                         ),
+                        seats_on_windows_descent: ctx
+                            .normal_font
+                            .as_ref()
+                            .is_some_and(xlsx_cells::NormalFont::uses_windows_layout),
                         border_paint_model: TableBorderPaintModel::ExcelBoundaryBands,
                         prints_gridlines: sheet_print_options.prints_gridlines,
                         prints_headings: false,
                         centers_between_print_margins: sheet_print_options.centers_horizontally,
+                        centers_vertically_between_print_margins: sheet_print_options
+                            .centers_vertically,
                         print_scale: None,
                     },
                     header: sheet_header.clone(),
                     footer: sheet_footer.clone(),
+                    header_footer_variants: sheet_header_footer_variants.clone(),
                     charts: if first_chunk {
                         std::mem::take(&mut sheet_charts)
                     } else {
@@ -1622,14 +2327,41 @@ impl XlsxParser {
                         normal_font.as_ref(),
                     );
                 }
+                // As in `parse`, but within the chunk: a label whose item
+                // starts in an earlier chunk is not repeated (see above).
+                let page_top_labels: Option<pivot_titles::PageTopLabels> = pivot_label_areas
+                    .get(&sheet_page.name)
+                    .filter(|_| sheet_row_numbers.is_none())
+                    .map(|areas| {
+                        pivot_titles::page_top_labels(
+                            areas,
+                            (chunk_start, chunk_end),
+                            (ctx.col_start, ctx.col_end),
+                            |column, row| {
+                                sheet
+                                    .get_cell((column, row))
+                                    .is_some_and(|cell| !cell.get_value().is_empty())
+                            },
+                        )
+                        .into_iter()
+                        .map(|(row, entries)| {
+                            let shifted: Vec<(usize, usize)> = entries
+                                .into_iter()
+                                .map(|(column, source)| (column, source + prepended_title_rows))
+                                .collect();
+                            (row + prepended_title_rows, shifted)
+                        })
+                        .collect()
+                    });
                 let doc = Document {
                     metadata: metadata.clone(),
-                    pages: xlsx_pagination::split_sheet_page_by_width(
+                    pages: xlsx_pagination::split_sheet_page_by_width_with_labels(
                         sheet_page,
                         title_columns,
                         fit,
                         header_footer_scales_with_doc,
                         options.page_column_cap(),
+                        page_top_labels.as_ref(),
                     )
                     .into_pages(&mut warnings)
                     .into_iter()
@@ -1669,11 +2401,21 @@ impl Parser for XlsxParser {
         data: &[u8],
         options: &ConvertOptions,
     ) -> Result<(Document, Vec<ConvertWarning>), ConvertError> {
+        // Excel prints parts whose stored checksum is wrong (issue #2670).
+        let repaired: Option<Vec<u8>> = package_crc::with_valid_checksums(data);
+        let data: &[u8] = repaired.as_deref().unwrap_or(data);
         shared_strings::validate_shared_string_lengths(data)?;
         let cursor = Cursor::new(data);
-        let book = umya_spreadsheet::reader::xlsx::read_reader(cursor, true).map_err(|e| {
+        let mut book = umya_spreadsheet::reader::xlsx::read_reader(cursor, true).map_err(|e| {
             crate::parser::parse_err(format!("Failed to parse XLSX (umya-spreadsheet): {e}"))
         })?;
+        // Excel prints what it recalculates on open, not the cached results
+        // (issue #2623), unless asked to print the cached ones.
+        if !options.keep_cached_values {
+            recalc::recalculate(&mut book, data);
+        }
+        let book = book;
+        let _palette = xlsx_style::WorkbookPaletteGuard::install(extract_indexed_colors(data));
         validate_xlsx_cell_bounds(&book)?;
 
         // Extract metadata from umya-spreadsheet properties
@@ -1687,10 +2429,13 @@ impl Parser for XlsxParser {
         // crates.io umya v2 drops `thickTop`, so read both row-boundary flags
         // from the package as one printed-track input (issue #1228).
         let row_boundary_points = row_boundaries::extract_row_boundary_points(data);
+        let unspanned_style_rows = row_boundaries::extract_unspanned_style_rows(data);
         // A `cfRule type="expression"` names the workbook's defined names
         // rather than repeating their formulas (issue #852).
         let defined_names = cond_fmt_raw::extract_defined_names(data);
         let print_setups = fit_to_page::sheets_print_setup(data);
+        // Pivot tables that print their row labels again on every page.
+        let pivot_label_areas = pivot_titles::extract_pivot_label_areas(data);
         let pristine_paper_sheets = paper_state::pristine_paper_sheets(data);
         let declared_print_margins = margin_state::declared_print_margins(data);
         // umya cannot tell an absent `<sheetFormatPr>` from a present one,
@@ -1698,10 +2443,16 @@ impl Parser for XlsxParser {
         let format_properties_less_sheets = sheet_format::sheets_without_format_properties(data);
         let print_options_by_sheet = print_options::sheets_print_options(data);
         let mut table_styles = tables::extract_table_styles(data);
-        let normal_font = extract_normal_font(data, Some(book.get_theme()), options.xlsx_ui_script);
+        let workbook_normal_font = extract_normal_font(
+            data,
+            Some(book.get_theme()),
+            options.xlsx_ui_script,
+            options.layout,
+        );
         let indexed_colors = extract_indexed_colors(data);
 
         let chartsheet_setups = chartsheet::chartsheet_print_setups(data);
+        let page_setup_less_sheets = paper_state::sheets_without_page_setup(data);
         let mut warnings = Vec::new();
         if options.skip_empty_pages && !options.drops_blank_sheet_pages() {
             warnings.push(ConvertWarning::PartialElement {
@@ -1715,8 +2466,12 @@ impl Parser for XlsxParser {
         }
 
         // Extract charts with anchor positions per sheet
-        let mut chart_map = extract_charts_with_anchors(data);
+        let mut chart_map = extract_charts_with_anchors(data, &book);
+        for chart in chart_map.values_mut().flatten() {
+            xlsx_drawing::localize_chart_date_formats(&mut chart.chart, options.date_order);
+        }
         let mut image_map = extract_images_with_anchors(data, &mut warnings);
+        let hf_sources = HfSources::new(data, options);
         let mut text_box_map = extract_text_boxes_with_anchors(data);
         let mut line_shape_map = extract_line_shapes_with_anchors(data);
 
@@ -1724,6 +2479,15 @@ impl Parser for XlsxParser {
         let mut pages = Vec::with_capacity(sheet_count);
 
         for sheet in book.get_sheet_collection() {
+            // A worksheet may print on other tracks than the workbook's
+            // Normal font gives it (issue #2617).
+            let normal_font: Option<NormalFont> = workbook_normal_font.as_ref().map(|font| {
+                font.for_sheet(
+                    !chartsheet_setups.is_empty(),
+                    &page_setup_less_sheets,
+                    sheet.get_name(),
+                )
+            });
             // Sheets the caller excluded by name, and hidden ones nobody
             // asked for, contribute nothing.
             if !sheet_prints(sheet, options) {
@@ -1739,7 +2503,16 @@ impl Parser for XlsxParser {
             if let Some(setup) = chartsheet_setups.get(sheet.get_name()) {
                 let sheet_name = sheet.get_name().to_string();
                 let raw_charts = chart_map.remove(&sheet_name).unwrap_or_default();
-                pages.push(Page::Sheet(chartsheet_page(sheet_name, setup, raw_charts)));
+                pages.push(Page::Sheet(chartsheet_page(
+                    sheet_name,
+                    setup,
+                    raw_charts,
+                    ChartsheetMarginals {
+                        sources: &hf_sources,
+                        normal_font: normal_font.as_ref(),
+                        warnings: &mut warnings,
+                    },
+                )));
                 continue;
             }
 
@@ -1757,17 +2530,12 @@ impl Parser for XlsxParser {
                 Some(book.get_theme()),
                 cell_indents.get(sheet.get_name()),
                 row_boundary_points.get(sheet.get_name()),
+                unspanned_style_rows.get(sheet.get_name()),
                 sparklines_by_sheet.get(sheet.get_name()),
                 indexed_colors.as_deref(),
                 !format_properties_less_sheets.contains(sheet.get_name()),
-                sheet_has_drawings(
-                    sheet.get_name(),
-                    &chart_map,
-                    &image_map,
-                    &text_box_map,
-                    &line_shape_map,
-                ),
                 hidden.clone(),
+                options.print_full_cell_text,
             ) else {
                 // A sheet without used cells can still carry drawings; give
                 // its images a page instead of dropping them.
@@ -1810,6 +2578,21 @@ impl Parser for XlsxParser {
                             raw_line_shapes.as_ref(),
                         );
                     }
+                    // The rows the drawings reach, for paging the sheet down
+                    // them (issue #2519).
+                    let anchor_corners = drawing_extent::sheet_anchor_corners(
+                        raw_charts.as_ref(),
+                        raw_images.as_ref(),
+                        raw_text_boxes.as_ref(),
+                        raw_line_shapes.as_ref(),
+                    );
+                    let row_tracks_pt: Vec<f64> =
+                        drawing_extent::drawing_row_tracks_pt(&stub_ctx, sheet, &anchor_corners);
+                    // And the columns, for paging it across them.
+                    let column_tracks_pt: Vec<f64> =
+                        drawing_extent::drawing_column_tracks_pt(&stub_ctx, sheet, &anchor_corners);
+                    let frame_reach_pt: (f64, f64) =
+                        icon_frame_reach_pt(raw_images.as_deref(), sheet, &stub_ctx);
                     let images: Vec<crate::ir::SheetImage> = raw_images
                         .unwrap_or_default()
                         .into_iter()
@@ -1844,20 +2627,48 @@ impl Parser for XlsxParser {
                         || !shapes.is_empty()
                         || !charts.is_empty()
                     {
+                        // Excel prints the header and footer on a sheet that
+                        // holds only drawings, as on any other.
+                        let header = sheet_print_header(
+                            sheet,
+                            &sheet_name,
+                            declared_print_margins.get(&sheet_name),
+                            normal_font.as_ref(),
+                            &hf_sources,
+                            &mut warnings,
+                        );
+                        let footer = sheet_print_footer(
+                            sheet,
+                            &sheet_name,
+                            declared_print_margins.get(&sheet_name),
+                            normal_font.as_ref(),
+                            &hf_sources,
+                            &mut warnings,
+                        );
+                        let header_footer_variants = sheet_header_footer_variants(
+                            sheet,
+                            &sheet_name,
+                            declared_print_margins.get(&sheet_name),
+                            normal_font.as_ref(),
+                            &hf_sources,
+                            &mut warnings,
+                        );
                         // Drawings past the printable width split into
                         // page-columns as Excel prints them (issue #713).
                         pages.extend(
-                            xlsx_pagination::split_drawing_only_page(
+                            xlsx_pagination::split_drawing_only_sheet(
                                 SheetPage {
                                     name: sheet_name,
                                     size: sheet_size,
                                     margins: sheet_print_margins(
                                         sheet,
                                         declared_print_margins.get(sheet.get_name()),
+                                        options.layout,
                                     ),
                                     table: Table::default(),
-                                    header: None,
-                                    footer: None,
+                                    header,
+                                    footer,
+                                    header_footer_variants,
                                     charts,
                                     images,
                                     text_boxes,
@@ -1865,6 +2676,9 @@ impl Parser for XlsxParser {
                                     paper_map,
                                 },
                                 options.page_column_cap(),
+                                &column_tracks_pt,
+                                &row_tracks_pt,
+                                frame_reach_pt,
                             )
                             .into_pages(&mut warnings)
                             .into_iter()
@@ -1874,6 +2688,36 @@ impl Parser for XlsxParser {
                 }
                 continue;
             };
+            ctx.number_display = NumberDisplay::new(&book, options);
+            if options.layout == crate::config::Layout::Windows {
+                let (_, paper_map) = sheet_paper(
+                    sheet,
+                    pristine_paper_sheets.contains(sheet.get_name()),
+                    print_setups
+                        .get(sheet.get_name())
+                        .is_some_and(|setup| setup.fits_to_page || setup.declines_printer_defaults),
+                    declared_print_margins.get(sheet.get_name()),
+                    options,
+                );
+                ctx.windows_text_scale =
+                    windows_metrics::sheet_text_scale(sheet, paper_map.as_ref());
+            }
+            // Without a print area the printed range reaches the drawings
+            // too (issue #2519).
+            let mut row_end: u32 = row_end;
+            if find_print_area(sheet).is_none() {
+                drawing_extent::extend_printed_range_to_drawings(
+                    &mut ctx,
+                    &mut row_end,
+                    sheet,
+                    &drawing_extent::sheet_anchor_corners(
+                        chart_map.get(sheet.get_name()),
+                        image_map.get(sheet.get_name()),
+                        text_box_map.get(sheet.get_name()),
+                        line_shape_map.get(sheet.get_name()),
+                    ),
+                );
+            }
 
             if options.skip_empty_columns {
                 collapse_empty_columns(
@@ -1911,13 +2755,16 @@ impl Parser for XlsxParser {
                     title_column_indices(print_titles, &ctx),
                     sheet_print_options.prints_headings,
                 );
-            let fit: xlsx_pagination::SheetFit = sheet_fit(
+            let mut fit: xlsx_pagination::SheetFit = sheet_fit(
                 sheet,
                 sheet.get_name(),
                 &print_setups,
                 (row_start, row_end),
                 &ctx,
             );
+            if fit.pages_tall.is_some() {
+                fit.sheet_height_pt += wrapped_row_floor_excess_pt(sheet, &rows, row_start, &ctx);
+            }
             let header_footer_scales_with_doc: bool =
                 sheet_header_footer_scales_with_doc(sheet.get_name(), &print_setups);
             // Only the rows named by `_xlnm.Print_Titles` repeat on later
@@ -1944,6 +2791,7 @@ impl Parser for XlsxParser {
                 &sheet_name,
                 declared_print_margins.get(&sheet_name),
                 normal_font.as_ref(),
+                &hf_sources,
                 &mut warnings,
             );
             let sheet_footer = sheet_print_footer(
@@ -1951,6 +2799,15 @@ impl Parser for XlsxParser {
                 &sheet_name,
                 declared_print_margins.get(&sheet_name),
                 normal_font.as_ref(),
+                &hf_sources,
+                &mut warnings,
+            );
+            let sheet_header_footer_variants = sheet_header_footer_variants(
+                sheet,
+                &sheet_name,
+                declared_print_margins.get(&sheet_name),
+                normal_font.as_ref(),
+                &hf_sources,
                 &mut warnings,
             );
 
@@ -2021,6 +2878,7 @@ impl Parser for XlsxParser {
                     margins: sheet_print_margins(
                         sheet,
                         declared_print_margins.get(sheet.get_name()),
+                        options.layout,
                     ),
                     table: Table {
                         rows,
@@ -2037,14 +2895,21 @@ impl Parser for XlsxParser {
                         bottom_aligned_descent_floor_pt: bottom_aligned_descent_floor_pt(
                             ctx.normal_font.as_ref(),
                         ),
+                        seats_on_windows_descent: ctx
+                            .normal_font
+                            .as_ref()
+                            .is_some_and(xlsx_cells::NormalFont::uses_windows_layout),
                         border_paint_model: TableBorderPaintModel::ExcelBoundaryBands,
                         prints_gridlines: sheet_print_options.prints_gridlines,
                         prints_headings: false,
                         centers_between_print_margins: sheet_print_options.centers_horizontally,
+                        centers_vertically_between_print_margins: sheet_print_options
+                            .centers_vertically,
                         print_scale: None,
                     },
                     header: sheet_header.clone(),
                     footer: sheet_footer.clone(),
+                    header_footer_variants: sheet_header_footer_variants.clone(),
                     charts: sheet_charts,
                     images: sheet_images,
                     text_boxes: sheet_text_boxes,
@@ -2059,13 +2924,32 @@ impl Parser for XlsxParser {
                         normal_font.as_ref(),
                     );
                 }
+                // The heading gutter adds a row and a column the labels'
+                // positions do not count, so a sheet printing headings
+                // repeats none.
+                let page_top_labels: Option<pivot_titles::PageTopLabels> = pivot_label_areas
+                    .get(&sheet_page.name)
+                    .filter(|_| sheet_row_numbers.is_none())
+                    .map(|areas| {
+                        pivot_titles::page_top_labels(
+                            areas,
+                            (row_start, row_end),
+                            (ctx.col_start, ctx.col_end),
+                            |column, row| {
+                                sheet
+                                    .get_cell((column, row))
+                                    .is_some_and(|cell| !cell.get_value().is_empty())
+                            },
+                        )
+                    });
                 pages.extend(
-                    xlsx_pagination::split_sheet_page_by_width(
+                    xlsx_pagination::split_sheet_page_by_width_with_labels(
                         sheet_page,
                         title_columns,
                         fit,
                         header_footer_scales_with_doc,
                         options.page_column_cap(),
+                        page_top_labels.as_ref(),
                     )
                     .into_pages(&mut warnings)
                     .into_iter()
@@ -2159,6 +3043,7 @@ impl Parser for XlsxParser {
                         margins: sheet_print_margins(
                             sheet,
                             declared_print_margins.get(sheet.get_name()),
+                            options.layout,
                         ),
                         table: Table {
                             rows: segment,
@@ -2175,14 +3060,21 @@ impl Parser for XlsxParser {
                             bottom_aligned_descent_floor_pt: bottom_aligned_descent_floor_pt(
                                 ctx.normal_font.as_ref(),
                             ),
+                            seats_on_windows_descent: ctx
+                                .normal_font
+                                .as_ref()
+                                .is_some_and(xlsx_cells::NormalFont::uses_windows_layout),
                             border_paint_model: TableBorderPaintModel::ExcelBoundaryBands,
                             prints_gridlines: sheet_print_options.prints_gridlines,
                             prints_headings: false,
                             centers_between_print_margins: sheet_print_options.centers_horizontally,
+                            centers_vertically_between_print_margins: sheet_print_options
+                                .centers_vertically,
                             print_scale: None,
                         },
                         header: sheet_header.clone(),
                         footer: sheet_footer.clone(),
+                        header_footer_variants: sheet_header_footer_variants.clone(),
                         charts: if first_segment {
                             std::mem::take(&mut sheet_charts)
                         } else {
@@ -2277,3 +3169,7 @@ fn extract_xlsx_metadata(book: &umya_spreadsheet::Spreadsheet) -> Metadata {
 #[cfg(test)]
 #[path = "xlsx_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "xlsx_drawing_anchor_tests.rs"]
+mod drawing_anchor_tests;

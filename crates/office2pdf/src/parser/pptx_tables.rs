@@ -494,10 +494,12 @@ impl<'a> PptxTableParser<'a> {
             // cells (#618).
             seats_bottom_aligned_text_on_descender: false,
             bottom_aligned_descent_floor_pt: 0.0,
+            seats_on_windows_descent: false,
             border_paint_model: TableBorderPaintModel::CenteredStroke,
             prints_gridlines: false,
             prints_headings: false,
             centers_between_print_margins: false,
+            centers_vertically_between_print_margins: false,
             print_scale: None,
         };
         table_styles::apply_table_style(&mut table, &self.table_props, self.table_styles);
@@ -573,12 +575,15 @@ impl<'a> PptxTableParser<'a> {
             icon_color: None,
             icon_shading: None,
             spill_width: None,
+            spill_reach_left_pt: None,
             spill_continuation_offset_pt: None,
+            merge_window: None,
             spill_line_extent: None,
             vertical_align: self.cell_vertical_align.take(),
             padding: self.cell_padding.take(),
             row_has_thick_bottom: false,
             wraps_text: false,
+            text_rotation_deg: None,
         });
         self.row_no_fill_cells.push(self.cell_fill_suppressed);
         self.row_suppressed_cell_borders

@@ -5,7 +5,7 @@ use std::io::Read;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct RawCondFmtHint {
     pub(crate) min_length: Option<u32>,
     pub(crate) max_length: Option<u32>,
@@ -18,6 +18,177 @@ pub(crate) struct RawCondFmtHint {
     /// models one formula per rule; an `expression` rule needs the text as
     /// written, entities and all, so it is read here (issue #852).
     pub(crate) formulas: Vec<String>,
+    /// The rule's `aboveAverage` attribute, whose default is true; umya
+    /// reports an absent one as false.
+    pub(crate) above_average: Option<bool>,
+    /// The data bar's Excel 2010 extension (`x14:dataBar`, joined to the
+    /// rule by its `x14:id`): whether it is solid (`gradient="0"`) and the
+    /// ARGB of its outline (`border="1"` with `x14:borderColor`).
+    pub(crate) data_bar_solid: bool,
+    pub(crate) data_bar_border_argb: Option<String>,
+    /// A rule written only in the worksheet's Excel 2010 extension
+    /// (`x14:conditionalFormatting`), which umya does not read. Excel writes
+    /// a rule there when its formulas name another sheet or a cell rather
+    /// than a constant; its priority shares the main rules' numbering.
+    pub(crate) x14_rule: Option<X14Rule>,
+}
+
+/// One `x14:cfRule` of a type that formats by a formula, with its range and
+/// the differential format it carries inline (`x14:dxf`).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct X14Rule {
+    pub(crate) kind: String,
+    pub(crate) operator: Option<String>,
+    /// The rule's `xm:f` formulas, in document order, unescaped.
+    pub(crate) formulas: Vec<String>,
+    /// The `xm:sqref` the rule applies to.
+    pub(crate) sqref: String,
+    pub(crate) fill: Option<X14Color>,
+    pub(crate) font_color: Option<X14Color>,
+    pub(crate) bold: Option<bool>,
+}
+
+/// A colour of an `x14:dxf`: an ARGB, or a theme slot with its tint.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum X14Color {
+    Argb(String),
+    Theme(u32, f64),
+}
+
+/// The rule types read from the extension: those Excel decides by formula.
+const X14_FORMULA_RULE_TYPES: &[&str] = &[
+    "cellIs",
+    "expression",
+    "beginsWith",
+    "endsWith",
+    "containsText",
+    "notContainsText",
+];
+
+fn x14_color(reader: &Reader<&[u8]>, element: &BytesStart<'_>) -> Option<X14Color> {
+    if let Some(argb) = attr_value(reader, element, b"rgb") {
+        return Some(X14Color::Argb(argb));
+    }
+    let theme: u32 = attr_value(reader, element, b"theme")?.parse().ok()?;
+    let tint: f64 = attr_value(reader, element, b"tint")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0.0);
+    Some(X14Color::Theme(theme, tint))
+}
+
+/// Every formula-decided rule of the worksheet's `x14:conditionalFormattings`
+/// extension, keyed by priority.
+fn parse_x14_formula_rules(xml: &str) -> Vec<(i32, X14Rule)> {
+    let mut rules: Vec<(i32, X14Rule)> = Vec::new();
+    let Some(start) = xml.find("x14:conditionalFormattings") else {
+        return rules;
+    };
+    let mut reader = Reader::from_str(&xml[start.saturating_sub(1)..]);
+    // The rules of the `x14:conditionalFormatting` being read, which its
+    // `xm:sqref`, written after them, completes.
+    let mut pending: Vec<(i32, X14Rule)> = Vec::new();
+    let mut current: Option<(i32, X14Rule)> = None;
+    let mut in_font = false;
+    let mut in_fill = false;
+    let mut fill_fg: Option<X14Color> = None;
+    let mut fill_bg: Option<X14Color> = None;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(element)) => match element.name().as_ref() {
+                b"x14:cfRule" => {
+                    let kind = attr_value(&reader, &element, b"type").unwrap_or_default();
+                    let priority = attr_value(&reader, &element, b"priority")
+                        .and_then(|value| value.parse::<i32>().ok());
+                    current = priority
+                        .filter(|_| X14_FORMULA_RULE_TYPES.contains(&kind.as_str()))
+                        .map(|priority| {
+                            (
+                                priority,
+                                X14Rule {
+                                    kind,
+                                    operator: attr_value(&reader, &element, b"operator"),
+                                    ..X14Rule::default()
+                                },
+                            )
+                        });
+                }
+                b"xm:f" => {
+                    let name = element.name().to_owned();
+                    if let Ok(raw) = reader.read_text(quick_xml::name::QName(name.as_ref()))
+                        && let Ok(raw) = raw.decode()
+                        && let Ok(formula) = quick_xml::escape::unescape(&raw)
+                        && let Some((_, rule)) = current.as_mut()
+                    {
+                        rule.formulas.push(formula.into_owned());
+                    }
+                }
+                b"xm:sqref" => {
+                    let name = element.name().to_owned();
+                    if let Ok(raw) = reader.read_text(quick_xml::name::QName(name.as_ref()))
+                        && let Ok(raw) = raw.decode()
+                    {
+                        for (priority, mut rule) in pending.drain(..) {
+                            rule.sqref = raw.trim().to_string();
+                            rules.push((priority, rule));
+                        }
+                    }
+                }
+                b"font" => in_font = current.is_some(),
+                b"fill" => {
+                    in_fill = current.is_some();
+                    (fill_fg, fill_bg) = (None, None);
+                }
+                _ => {}
+            },
+            Ok(Event::Empty(element)) => {
+                let Some((_, rule)) = current.as_mut() else {
+                    continue;
+                };
+                match element.local_name().as_ref() {
+                    b"b" if in_font => {
+                        rule.bold = Some(!matches!(
+                            attr_value(&reader, &element, b"val").as_deref(),
+                            Some("0" | "false")
+                        ));
+                    }
+                    b"color" if in_font => rule.font_color = x14_color(&reader, &element),
+                    b"fgColor" if in_fill => fill_fg = x14_color(&reader, &element),
+                    b"bgColor" if in_fill => fill_bg = x14_color(&reader, &element),
+                    _ => {}
+                }
+            }
+            Ok(Event::End(element)) => match element.name().as_ref() {
+                b"x14:cfRule" => {
+                    if let Some(rule) = current.take() {
+                        pending.push(rule);
+                    }
+                    in_font = false;
+                    in_fill = false;
+                }
+                b"font" => in_font = false,
+                b"fill" => {
+                    if let Some((_, rule)) = current.as_mut() {
+                        // A differential format states its fill in `bgColor`.
+                        rule.fill = fill_bg.take().or(fill_fg.take());
+                    }
+                    in_fill = false;
+                }
+                b"x14:conditionalFormattings" => break,
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    rules
+}
+
+/// What an `x14:cfRule type="dataBar"` adds to the rule that names its id.
+#[derive(Debug, Default)]
+struct X14DataBar {
+    solid: bool,
+    border: bool,
+    border_argb: Option<String>,
 }
 
 pub(crate) type RawCondFmtHints = HashMap<i32, RawCondFmtHint>;
@@ -161,9 +332,27 @@ pub(super) fn worksheets_map<T>(
     extracted
 }
 
+fn record_above_average(
+    reader: &Reader<&[u8]>,
+    element: &BytesStart<'_>,
+    priority: Option<i32>,
+    hints: &mut RawCondFmtHints,
+) {
+    if let (Some(priority), Some(value)) = (priority, attr_value(reader, element, b"aboveAverage"))
+    {
+        hints.entry(priority).or_default().above_average =
+            Some(matches!(value.as_str(), "1" | "true"));
+    }
+}
+
 pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
-    let mut hints = HashMap::new();
+    let mut hints: RawCondFmtHints = HashMap::new();
     let mut current_priority = None;
+    // A main rule's `x14:id`, by priority, and each x14 data bar by its id.
+    let mut x14_ids: Vec<(i32, String)> = Vec::new();
+    let mut x14_bars: HashMap<String, X14DataBar> = HashMap::new();
+    let mut x14_rule_id: Option<String> = None;
+
     // Only cfvos nested inside an <iconSet> belong to the icon-set hint;
     // dataBar/colorScale cfvos must not leak in (issue #406).
     let mut in_icon_set = false;
@@ -175,6 +364,16 @@ pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
             Ok(Event::Start(element)) if element.local_name().as_ref() == b"cfRule" => {
                 current_priority = attr_value(&reader, &element, b"priority")
                     .and_then(|value| value.parse::<i32>().ok());
+                x14_rule_id = (element.name().prefix().is_some()
+                    && attr_value(&reader, &element, b"type").as_deref() == Some("dataBar"))
+                .then(|| attr_value(&reader, &element, b"id"))
+                .flatten();
+                record_above_average(&reader, &element, current_priority, &mut hints);
+            }
+            Ok(Event::Empty(element)) if element.local_name().as_ref() == b"cfRule" => {
+                let priority = attr_value(&reader, &element, b"priority")
+                    .and_then(|value| value.parse::<i32>().ok());
+                record_above_average(&reader, &element, priority, &mut hints);
             }
             Ok(Event::Start(element)) if element.local_name().as_ref() == b"formula" => {
                 let name = element.name().to_owned();
@@ -186,18 +385,46 @@ pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
                 {
                     hints
                         .entry(priority)
-                        .or_insert_with(RawCondFmtHint::default)
+                        .or_default()
                         .formulas
                         .push(formula.into_owned());
+                }
+            }
+            Ok(Event::Start(element)) if element.name().as_ref() == b"x14:id" => {
+                let name = element.name().to_owned();
+                if let (Some(priority), Ok(raw)) = (
+                    current_priority,
+                    reader.read_text(quick_xml::name::QName(name.as_ref())),
+                ) && let Ok(raw) = raw.decode()
+                {
+                    x14_ids.push((priority, raw.trim().to_string()));
+                }
+            }
+            Ok(Event::Start(element) | Event::Empty(element))
+                if x14_rule_id.is_some() && element.local_name().as_ref() == b"dataBar" =>
+            {
+                if let Some(id) = x14_rule_id.clone() {
+                    let flag = |name: &[u8], default: bool| {
+                        attr_value(&reader, &element, name)
+                            .map_or(default, |value| matches!(value.as_str(), "1" | "true"))
+                    };
+                    let bar = x14_bars.entry(id).or_default();
+                    bar.solid = !flag(b"gradient", true);
+                    bar.border = flag(b"border", false);
+                }
+            }
+            Ok(Event::Start(element) | Event::Empty(element))
+                if x14_rule_id.is_some() && element.local_name().as_ref() == b"borderColor" =>
+            {
+                if let Some(bar) = x14_rule_id.as_ref().and_then(|id| x14_bars.get_mut(id)) {
+                    bar.border_argb = attr_value(&reader, &element, b"rgb");
                 }
             }
             Ok(Event::Start(element) | Event::Empty(element))
                 if element.local_name().as_ref() == b"dataBar" =>
             {
                 if let Some(priority) = current_priority {
-                    let hint = hints
-                        .entry(priority)
-                        .or_insert_with(RawCondFmtHint::default);
+                    let hint = hints.entry(priority).or_default();
                     hint.min_length = attr_value(&reader, &element, b"minLength")
                         .and_then(|value| value.parse::<u32>().ok());
                     hint.max_length = attr_value(&reader, &element, b"maxLength")
@@ -207,17 +434,13 @@ pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
             Ok(Event::Start(element)) if element.local_name().as_ref() == b"iconSet" => {
                 in_icon_set = true;
                 if let Some(priority) = current_priority {
-                    let hint = hints
-                        .entry(priority)
-                        .or_insert_with(RawCondFmtHint::default);
+                    let hint = hints.entry(priority).or_default();
                     hint.icon_set_type = attr_value(&reader, &element, b"iconSet");
                 }
             }
             Ok(Event::Empty(element)) if element.local_name().as_ref() == b"iconSet" => {
                 if let Some(priority) = current_priority {
-                    let hint = hints
-                        .entry(priority)
-                        .or_insert_with(RawCondFmtHint::default);
+                    let hint = hints.entry(priority).or_default();
                     hint.icon_set_type = attr_value(&reader, &element, b"iconSet");
                 }
             }
@@ -232,7 +455,7 @@ pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
                 {
                     hints
                         .entry(priority)
-                        .or_insert_with(RawCondFmtHint::default)
+                        .or_default()
                         .icon_cfvos
                         .push((kind, value));
                 }
@@ -242,11 +465,22 @@ pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
             }
             Ok(Event::End(element)) if element.local_name().as_ref() == b"cfRule" => {
                 current_priority = None;
+                x14_rule_id = None;
                 in_icon_set = false;
             }
             Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }
+    }
+    for (priority, id) in x14_ids {
+        if let Some(bar) = x14_bars.get(&id) {
+            let hint = hints.entry(priority).or_default();
+            hint.data_bar_solid = bar.solid;
+            hint.data_bar_border_argb = bar.border.then(|| bar.border_argb.clone()).flatten();
+        }
+    }
+    for (priority, rule) in parse_x14_formula_rules(xml) {
+        hints.entry(priority).or_default().x14_rule = Some(rule);
     }
 
     hints
@@ -334,6 +568,45 @@ pub(crate) fn extract_defined_names(data: &[u8]) -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A data bar's Excel 2010 extension, joined to its rule by `x14:id`,
+    /// says whether the bar is solid and what outlines it. Windows Excel
+    /// prints a `gradient="0"` bar flat in its colour; office2pdf faded
+    /// every bar to white.
+    #[test]
+    fn worksheet_hints_join_the_x14_data_bar_by_its_id() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">
+  <conditionalFormatting sqref="A1:A3">
+    <cfRule type="dataBar" priority="1">
+      <dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar>
+      <extLst><ext uri="{B025F937-C7B1-47D3-B67F-A62EFF666E3E}"><x14:id>{AAAA}</x14:id></ext></extLst>
+    </cfRule>
+    <cfRule type="dataBar" priority="2">
+      <dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF63BE7B"/></dataBar>
+      <extLst><ext uri="{B025F937-C7B1-47D3-B67F-A62EFF666E3E}"><x14:id>{BBBB}</x14:id></ext></extLst>
+    </cfRule>
+  </conditionalFormatting>
+  <extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}"><x14:conditionalFormattings>
+    <x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">
+      <x14:cfRule type="dataBar" id="{AAAA}"><x14:dataBar minLength="0" maxLength="100" gradient="0"><x14:cfvo type="autoMin"/><x14:cfvo type="autoMax"/><x14:negativeFillColor rgb="FFFF0000"/><x14:axisColor rgb="FF000000"/></x14:dataBar></x14:cfRule>
+      <xm:sqref>A1:A3</xm:sqref>
+    </x14:conditionalFormatting>
+    <x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">
+      <x14:cfRule type="dataBar" id="{BBBB}"><x14:dataBar minLength="0" maxLength="100" border="1"><x14:cfvo type="autoMin"/><x14:cfvo type="autoMax"/><x14:borderColor rgb="FF123456"/></x14:dataBar></x14:cfRule>
+      <xm:sqref>B1:B3</xm:sqref>
+    </x14:conditionalFormatting>
+  </x14:conditionalFormattings></ext></extLst>
+</worksheet>"#;
+
+        let hints = parse_worksheet_hints(xml);
+        let solid = hints.get(&1).expect("rule 1");
+        assert!(solid.data_bar_solid);
+        assert_eq!(solid.data_bar_border_argb, None);
+        let outlined = hints.get(&2).expect("rule 2");
+        assert!(!outlined.data_bar_solid, "gradient defaults on");
+        assert_eq!(outlined.data_bar_border_argb.as_deref(), Some("FF123456"));
+    }
 
     #[test]
     fn worksheet_hints_preserve_data_bar_lengths_and_icon_set_type() {

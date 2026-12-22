@@ -586,6 +586,26 @@ fn test_cli_xlsx_ui_script_flag_sets_option() {
 }
 
 #[test]
+fn test_cli_layout_defaults_to_mac() {
+    let cli = Cli::try_parse_from(["office2pdf", "prices.xlsx"]).unwrap();
+    let options = build_convert_options(&cli, None, None, None);
+    assert_eq!(options.layout, Layout::Mac);
+}
+
+#[test]
+fn test_cli_layout_flag_sets_option() {
+    let cli = Cli::try_parse_from(["office2pdf", "--layout", "windows", "prices.xlsx"]).unwrap();
+    let options = build_convert_options(&cli, None, None, None);
+    assert_eq!(options.layout, Layout::Windows);
+}
+
+#[test]
+fn test_cli_layout_rejects_an_unknown_platform() {
+    let result = Cli::try_parse_from(["office2pdf", "--layout", "linux", "prices.xlsx"]);
+    assert!(result.is_err());
+}
+
+#[test]
 fn test_cli_max_page_columns_defaults_to_none() {
     let cli = Cli::try_parse_from(["office2pdf", "wide.xlsx"]).unwrap();
     let options = build_convert_options(&cli, None, None, None);
@@ -619,6 +639,14 @@ fn test_cli_skip_flags_set_options() {
     let options = build_convert_options(&cli, None, None, None);
     assert!(options.skip_empty_pages);
     assert!(options.skip_empty_columns);
+}
+
+#[test]
+fn test_cli_keep_cached_values_flag() {
+    let cli = Cli::try_parse_from(["office2pdf", "book.xlsx"]).unwrap();
+    assert!(!build_convert_options(&cli, None, None, None).keep_cached_values);
+    let cli = Cli::try_parse_from(["office2pdf", "--keep-cached-values", "book.xlsx"]).unwrap();
+    assert!(build_convert_options(&cli, None, None, None).keep_cached_values);
 }
 
 #[test]
@@ -679,4 +707,25 @@ fn test_cli_hidden_track_flags_set_options() {
     let options = build_convert_options(&cli, None, None, None);
     assert!(options.include_hidden_rows);
     assert!(options.include_hidden_columns);
+}
+
+#[test]
+fn test_cli_print_full_cell_text_is_off_by_default_and_opts_in() {
+    let cli = Cli::try_parse_from(["office2pdf", "long.xlsx"]).unwrap();
+    assert!(!build_convert_options(&cli, None, None, None).print_full_cell_text);
+    let cli = Cli::try_parse_from(["office2pdf", "--print-full-cell-text", "long.xlsx"]).unwrap();
+    assert!(build_convert_options(&cli, None, None, None).print_full_cell_text);
+}
+
+#[test]
+fn test_cli_date_order_defaults_to_mdy_and_parses() {
+    let cli = Cli::try_parse_from(["office2pdf", "dates.xlsx"]).unwrap();
+    let options = build_convert_options(&cli, None, None, None);
+    assert_eq!(options.date_order, office2pdf::config::DateOrder::Mdy);
+
+    let cli = Cli::try_parse_from(["office2pdf", "--date-order", "DMY", "dates.xlsx"]).unwrap();
+    let options = build_convert_options(&cli, None, None, None);
+    assert_eq!(options.date_order, office2pdf::config::DateOrder::Dmy);
+
+    assert!(Cli::try_parse_from(["office2pdf", "--date-order", "dym", "dates.xlsx"]).is_err());
 }

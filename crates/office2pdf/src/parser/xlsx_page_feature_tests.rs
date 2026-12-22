@@ -561,8 +561,8 @@ fn test_sheet_name_code_composes_with_text_and_other_fields() {
 /// Codes naming data the parser does not hold are reported rather than
 /// silently discarded by a catch-all (issue #690).
 ///
-/// `&F`/`&Z` need the source path, which never reaches `Parser::parse`; `&D`
-/// and `&T` are Excel's print date/time; `&G` is a picture.
+/// Without a source path, print date and time or a section picture, `&F`,
+/// `&Z`, `&D`, `&T` and `&G` have nothing to print.
 #[test]
 fn test_unresolvable_field_codes_warn_instead_of_vanishing() {
     for (code, description) in [
@@ -906,6 +906,37 @@ fn a_declared_footer_margin_uses_excels_quarter_inch_floor() {
                 .abs()
                 < 1e-9,
             "streaming declared footer={footer_in}in"
+        );
+    }
+}
+
+/// Excel on Windows prints a declared footer margin as stated, down to 0:
+/// one-factor probes at 0, 0.1 and 0.25in put the footer's baseline that
+/// much closer to the paper's edge each time. The Mac quarter-inch floor
+/// held it at 0.25in.
+#[test]
+fn a_windows_layout_footer_margin_has_no_quarter_inch_floor() {
+    let parser = XlsxParser;
+    let options = ConvertOptions {
+        layout: crate::config::Layout::Windows,
+        ..ConvertOptions::default()
+    };
+    for (footer_in, expected_pt) in [(0.0, 0.0), (0.1, 7.2), (0.3, 21.6)] {
+        let original = build_xlsx_with_footer_margins("&LSensitivity: Internal", 0.3, 0.75);
+        let data = rewrite_zip_parts(
+            &original,
+            |name| name == "xl/worksheets/sheet1.xml",
+            |xml| xml.replace("footer=\"0.3\"", &format!("footer=\"{footer_in}\"")),
+        );
+        let (document, _) = parser.parse(&data, &options).unwrap();
+        let footer = get_sheet_page(&document, 0)
+            .footer
+            .as_ref()
+            .expect("the sheet states a footer");
+        assert!(
+            (footer.distance_from_edge.expect("margin was parsed") - expected_pt).abs() < 1e-9,
+            "declared footer={footer_in}in: {:?}",
+            footer.distance_from_edge
         );
     }
 }
@@ -1285,6 +1316,8 @@ fn a_header_footer_run_before_any_font_code_takes_the_resolved_normal_face() {
         size_pt: 12.0,
         color: None,
         theme_scheme: Some(ThemeFontSlot::Minor),
+        layout: crate::config::Layout::Mac,
+        chartsheet_print_grid: false,
         theme_ui_script_faces: ThemeUiScriptFaces {
             minor: Some("맑은 고딕".to_string()),
             major: None,
@@ -1316,6 +1349,8 @@ fn a_header_footer_run_before_any_font_code_takes_the_normal_font() {
         size_pt: 11.0,
         color: Some(Color::new(0x44, 0x54, 0x6A)),
         theme_scheme: None,
+        layout: crate::config::Layout::Mac,
+        chartsheet_print_grid: false,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
     let hf = parse_hf_format_string(
@@ -2166,13 +2201,19 @@ fn test_a_picture_right_of_a_collapsed_run_moves_with_its_columns() {
         xml.replace("<xdr:col>2</xdr:col>", "<xdr:col>60</xdr:col>")
             .replace("<xdr:col>5</xdr:col>", "<xdr:col>63</xdr:col>")
     });
+    // The picture's sheet x: its offset on the page-column that prints its
+    // left edge, plus the width of the page-columns before that one.
     let picture_x = |options: &ConvertOptions| -> f64 {
         let (doc, _) = XlsxParser.parse(&data, options).unwrap();
-        let page = get_sheet_page(&doc, 0);
-        page.images
-            .first()
-            .expect("the picture is placed")
-            .x_offset_pt
+        let mut window_left_pt: f64 = 0.0;
+        for index in 0..doc.pages.len() {
+            let page = get_sheet_page(&doc, index);
+            if let Some(image) = page.images.iter().find(|image| image.x_offset_pt >= 0.0) {
+                return window_left_pt + image.x_offset_pt;
+            }
+            window_left_pt += page.table.column_widths.iter().sum::<f64>();
+        }
+        panic!("the picture is placed");
     };
     let collapsed_width: f64 = {
         let (doc, _) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
@@ -2554,4 +2595,246 @@ fn test_a_page_break_segment_of_hidden_rows_prints_no_page() {
     };
     let (all, _) = XlsxParser.parse(&data, &options).unwrap();
     assert_eq!(all.pages.len(), 3);
+}
+
+// ----- First-page and even-page headers and footers -----
+
+/// A one-sheet workbook of `rows` rows (`row1`, `row2`, …) whose header and
+/// footer `edit` sets.
+fn build_xlsx_with_header_footer(
+    rows: u32,
+    edit: impl FnOnce(&mut umya_spreadsheet::HeaderFooter),
+) -> Vec<u8> {
+    let mut book = umya_spreadsheet::new_file();
+    {
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        for row in 1..=rows {
+            sheet
+                .get_cell_mut(format!("A{row}"))
+                .set_value(format!("row{row}"));
+        }
+        edit(sheet.get_header_footer_mut());
+    }
+    let mut buf = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut buf).unwrap();
+    buf.into_inner()
+}
+
+/// The marginal words each of the first `pages` compiled pages prints: every
+/// run whose text ends in `HDR` or `FTR`, in page order.
+#[cfg(not(target_arch = "wasm32"))]
+fn marginal_words_by_page(data: &[u8], pages: usize) -> Vec<Vec<String>> {
+    let (doc, _warnings) = XlsxParser.parse(data, &ConvertOptions::default()).unwrap();
+    let output = crate::render::typst_gen::generate_typst(&doc).unwrap();
+    (0..pages)
+        .map(|page_index| {
+            crate::render::pdf::compiled_text_runs(&output.source, page_index)
+                .unwrap_or_else(|error| panic!("compile failed: {error}"))
+                .into_iter()
+                .flat_map(|run| {
+                    run.text
+                        .split_whitespace()
+                        .filter(|word| word.ends_with("HDR") || word.ends_with("FTR"))
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// With `differentFirst` and `differentOddEven`, Windows Excel prints the
+/// first header and footer on page 1, the even ones on page 2 and the odd ones
+/// on page 3. umya read only the odd pair, so every page printed it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn first_and_even_headers_and_footers_print_on_their_pages() {
+    let data = build_xlsx_with_header_footer(130, |header_footer| {
+        header_footer.set_different_first(true);
+        header_footer.set_different_odd_even(true);
+        header_footer.get_odd_header_mut().set_value("&CODDHDR");
+        header_footer.get_odd_footer_mut().set_value("&CODDFTR");
+        header_footer.get_even_header_mut().set_value("&CEVENHDR");
+        header_footer.get_even_footer_mut().set_value("&CEVENFTR");
+        header_footer.get_first_header_mut().set_value("&CFIRSTHDR");
+        header_footer.get_first_footer_mut().set_value("&CFIRSTFTR");
+    });
+    let words = marginal_words_by_page(&data, 3);
+    assert_eq!(words[0], ["FIRSTHDR", "FIRSTFTR"]);
+    assert_eq!(words[1], ["EVENHDR", "EVENFTR"]);
+    assert_eq!(words[2], ["ODDHDR", "ODDFTR"]);
+}
+
+/// A flag whose variant is empty leaves those pages without a header or
+/// footer: Windows Excel printed no footer on page 1 of a `differentFirst`
+/// sheet with only a first header, and the odd header on the other pages.
+/// Variants the flags don't select are ignored.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_empty_selected_variant_prints_nothing_and_unselected_ones_are_ignored() {
+    let data = build_xlsx_with_header_footer(130, |header_footer| {
+        header_footer.set_different_first(true);
+        header_footer.get_odd_header_mut().set_value("&CODDHDR");
+        header_footer.get_odd_footer_mut().set_value("&CODDFTR");
+        header_footer.get_first_header_mut().set_value("&CFIRSTHDR");
+        header_footer.get_even_header_mut().set_value("&CEVENHDR");
+    });
+    let words = marginal_words_by_page(&data, 3);
+    assert_eq!(words[0], ["FIRSTHDR"]);
+    assert_eq!(words[1], ["ODDHDR", "ODDFTR"]);
+    assert_eq!(words[2], ["ODDHDR", "ODDFTR"]);
+}
+
+// ----- Header/footer fields &F, &Z, &D, &T and &G -----
+
+/// Windows Excel printed `F=in Z=C:\…\office-export\ D=18/12/2026 T=13:13`
+/// for `&LF=&F &CZ=&Z &RD=&D T=&T` on a workbook named `in.xlsx`: the file
+/// name without its extension, the folder with a trailing separator, and the
+/// print date and time. They used to print nothing.
+#[test]
+fn file_name_folder_date_and_time_fields_print_from_the_options() {
+    let data = build_xlsx_with_header("&LF=&F &CZ=&Z &RD=&D T=&T");
+    let folder = std::env::temp_dir().join("o2p-hf-fields");
+    let options = ConvertOptions {
+        source_path: Some(folder.join("Report.v2.xlsx")),
+        allow_folder_printing: true,
+        xlsx_print_date: Some("18/12/2026".to_string()),
+        xlsx_print_time: Some("13:13".to_string()),
+        ..ConvertOptions::default()
+    };
+    let (doc, warnings) = XlsxParser.parse(&data, &options).unwrap();
+    let header = get_sheet_page(&doc, 0).header.as_ref().expect("header");
+    let mut expected_folder = folder.to_string_lossy().into_owned();
+    expected_folder.push(std::path::MAIN_SEPARATOR);
+    assert_eq!(
+        hf_section_texts(header),
+        [
+            "F=Report.v2 ".to_string(),
+            format!("Z={expected_folder} "),
+            "D=18/12/2026 T=13:13".to_string(),
+        ]
+    );
+    assert!(
+        !warnings
+            .iter()
+            .any(|warning| format!("{warning:?}").contains("header/footer field code")),
+        "resolved fields must not warn: {warnings:?}"
+    );
+}
+
+#[test]
+fn the_folder_field_prints_nothing_unless_allowed() {
+    let data = build_xlsx_with_header("&LF=&F &CZ=&Z");
+    let options = ConvertOptions {
+        source_path: Some(std::env::temp_dir().join("o2p-hf-folder").join("Book.xlsx")),
+        ..ConvertOptions::default()
+    };
+    let (doc, _) = XlsxParser.parse(&data, &options).unwrap();
+    let header = get_sheet_page(&doc, 0).header.as_ref().expect("header");
+    assert_eq!(
+        hf_section_texts(header),
+        ["F=Book ".to_string(), "Z=".to_string()]
+    );
+}
+
+/// Splice a header/footer VML part holding one picture, shape `shape_id`,
+/// 36pt x 18pt, into a workbook's first sheet.
+fn splice_header_footer_picture(data: &[u8], shape_id: &str) -> Vec<u8> {
+    let vml: String = format!(
+        r##"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"><v:shape id="{shape_id}" o:spid="_x0000_s1025" type="#_x0000_t75" style='position:absolute;margin-left:0;margin-top:0;width:36pt;height:18pt;z-index:1'><v:imagedata o:relid="rId1" o:title="pic"/></v:shape></xml>"##
+    );
+    const VML_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/hfimage1.png"/></Relationships>"#;
+    const SHEET_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdHf1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing" Target="../drawings/vmlDrawingHF1.vml"/></Relationships>"#;
+    let png: Vec<u8> = {
+        let image = image::DynamicImage::new_rgba8(2, 1);
+        let mut encoded = Cursor::new(Vec::new());
+        image
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .expect("PNG encodes");
+        encoded.into_inner()
+    };
+    let mut archive = zip::ZipArchive::new(Cursor::new(data)).expect("readable zip");
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).expect("readable entry");
+        let name = entry.name().expect("entry name").into_owned();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut bytes).expect("readable entry body");
+        if name == "xl/worksheets/sheet1.xml" {
+            let xml = String::from_utf8(bytes).expect("sheet1.xml is utf-8");
+            bytes = xml
+                .replace(
+                    "</worksheet>",
+                    r#"<legacyDrawingHF r:id="rIdHf1"/></worksheet>"#,
+                )
+                .into_bytes();
+        }
+        assert_ne!(name, "xl/worksheets/_rels/sheet1.xml.rels");
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .expect("writable entry");
+        std::io::Write::write_all(&mut out, &bytes).expect("writable entry body");
+    }
+    for (path, body) in [
+        ("xl/worksheets/_rels/sheet1.xml.rels", SHEET_RELS.as_bytes()),
+        ("xl/drawings/vmlDrawingHF1.vml", vml.as_bytes()),
+        (
+            "xl/drawings/_rels/vmlDrawingHF1.vml.rels",
+            VML_RELS.as_bytes(),
+        ),
+        ("xl/media/hfimage1.png", png.as_slice()),
+    ] {
+        out.start_file(path, zip::write::SimpleFileOptions::default())
+            .expect("writable part");
+        std::io::Write::write_all(&mut out, body).expect("writable part body");
+    }
+    out.finish().expect("finished zip").into_inner()
+}
+
+/// `&G` prints the picture the sheet's header/footer VML holds for that
+/// section (shape `CH` for the header's centre section), at the VML size.
+#[test]
+fn a_picture_field_prints_the_section_picture() {
+    let data = splice_header_footer_picture(&build_xlsx_with_header("&LLeft&CLogo &G"), "CH");
+    let (doc, warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let header = get_sheet_page(&doc, 0).header.as_ref().expect("header");
+    let center = header
+        .paragraphs
+        .iter()
+        .find(|paragraph| paragraph.style.alignment == Some(Alignment::Center))
+        .expect("centre section");
+    let pictures: Vec<&ImageData> = center
+        .elements
+        .iter()
+        .filter_map(|element| match element {
+            HFInline::Image(image) => Some(image),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pictures.len(), 1, "{:?}", center.elements);
+    assert_eq!(pictures[0].width, Some(36.0));
+    assert_eq!(pictures[0].height, Some(18.0));
+    assert!(
+        !warnings
+            .iter()
+            .any(|warning| format!("{warning:?}").contains("&G")),
+        "{warnings:?}"
+    );
+}
+
+/// A picture belongs to one section and one story: the footer's `&G` finds
+/// nothing in a header picture, and warns.
+#[test]
+fn a_picture_field_ignores_another_sections_picture() {
+    let data = splice_header_footer_picture(&build_xlsx_with_footer("&C&G"), "CH");
+    let (doc, warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let page = get_sheet_page(&doc, 0);
+    assert!(page.footer.is_none(), "{:?}", page.footer);
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| format!("{warning:?}").contains("&G (picture)")),
+        "{warnings:?}"
+    );
 }

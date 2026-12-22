@@ -1002,8 +1002,13 @@ fn test_extract_normal_font_reads_first_styles_font() {
     umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
     let data = cursor.into_inner();
 
-    let normal_font = extract_normal_font(&data, Some(book.get_theme()), XlsxUiScript::Hangul)
-        .expect("styles.xml has a Normal font");
+    let normal_font = extract_normal_font(
+        &data,
+        Some(book.get_theme()),
+        XlsxUiScript::Hangul,
+        crate::config::Layout::Mac,
+    )
+    .expect("styles.xml has a Normal font");
     assert_eq!(normal_font.family, "Calibri");
     assert_eq!(normal_font.size_pt, 11.0);
 }
@@ -1019,11 +1024,39 @@ fn test_extract_normal_font_resolves_its_theme_colour() {
     let book = umya_spreadsheet::reader::xlsx::read_reader(Cursor::new(&data), true)
         .expect("readable workbook");
 
-    let normal_font = extract_normal_font(&data, Some(book.get_theme()), XlsxUiScript::Hangul)
-        .expect("styles.xml has a Normal font");
+    let normal_font = extract_normal_font(
+        &data,
+        Some(book.get_theme()),
+        XlsxUiScript::Hangul,
+        crate::config::Layout::Mac,
+    )
+    .expect("styles.xml has a Normal font");
     assert_eq!(normal_font.family, "Segoe UI");
     assert_eq!(normal_font.size_pt, 10.0);
     assert_eq!(normal_font.color, Some(Color::new(0x44, 0x54, 0x6A)));
+}
+
+/// Some writers close every element with an end tag, `<sz val="9"></sz>`
+/// included; Excel reads that as the empty element it is.
+#[test]
+fn test_extract_normal_font_reads_children_written_with_end_tags() {
+    let data = build_xlsx_with_normal_font("Calibri", 11.0);
+    let data = rewrite_first_styles_font_element(
+        &data,
+        r#"<font><sz val="9"></sz><name val="Verdana"></name></font>"#,
+    );
+    let book = umya_spreadsheet::reader::xlsx::read_reader(Cursor::new(&data), true)
+        .expect("readable workbook");
+
+    let normal_font = extract_normal_font(
+        &data,
+        Some(book.get_theme()),
+        XlsxUiScript::Hangul,
+        crate::config::Layout::Mac,
+    )
+    .expect("styles.xml has a Normal font");
+    assert_eq!(normal_font.family, "Verdana");
+    assert_eq!(normal_font.size_pt, 9.0);
 }
 
 #[test]
@@ -1139,6 +1172,38 @@ fn test_pristine_worksheet_uses_the_default_paper_size() {
                 sheet.size
             );
         }
+    }
+}
+
+/// `paperSize="256"` (`DMPAPER_USER`) names no paper of its own: Windows
+/// Excel prints the sheet on its application paper, Letter on a US setup,
+/// where the unknown code fell back to A4.
+#[test]
+fn test_user_defined_paper_size_prints_on_the_application_paper() {
+    let mut book = umya_spreadsheet::new_file();
+    {
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        sheet.get_cell_mut("A1").set_value("Test");
+        sheet.get_page_setup_mut().set_paper_size(256);
+    }
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    let data = cursor.into_inner();
+    for (paper, expected) in [
+        (crate::config::PaperSize::Letter, (612.0, 792.0)),
+        (crate::config::PaperSize::Legal, (612.0, 1008.0)),
+    ] {
+        let options = ConvertOptions {
+            default_paper_size: Some(paper.clone()),
+            ..ConvertOptions::default()
+        };
+        let (doc, _warnings) = XlsxParser.parse(&data, &options).unwrap();
+        let page = get_sheet_page(&doc, 0);
+        assert!(
+            (page.size.width, page.size.height) == expected,
+            "expected {paper:?} {expected:?}, got {:?}",
+            page.size
+        );
     }
 }
 
@@ -1284,6 +1349,47 @@ fn test_map_paper_size_lays_a_fitted_a4_sheet_out_on_letter() {
     assert_eq!(
         first_page_paper(&data, &letter_paper_mapping()),
         ((612.0, 792.0), None)
+    );
+}
+
+/// Less common Windows paper codes print on their own paper, not on A4: A6
+/// (Excel's export: 297.6 x 419.52pt), A2 and Legal Extra.
+#[test]
+fn test_less_common_paper_codes_keep_their_paper() {
+    for (print_xml, expected) in [
+        (r#"<pageSetup paperSize="70"/>"#, (297.64, 419.53)),
+        (
+            r#"<pageSetup paperSize="70" orientation="landscape"/>"#,
+            (419.53, 297.64),
+        ),
+        (r#"<pageSetup paperSize="66"/>"#, (1190.55, 1683.78)),
+        (r#"<pageSetup paperSize="51"/>"#, (684.0, 1080.0)),
+    ] {
+        let data = build_xlsx_with_print_state("", &format!("{PRINT_MARGINS}{print_xml}"));
+        assert_eq!(
+            first_page_paper(&data, &ConvertOptions::default()).0,
+            expected,
+            "{print_xml}"
+        );
+    }
+}
+
+/// Under `--layout windows` the metric papers take Windows Excel's
+/// device-unit box, as ISO A does: its A6 export is 297.6 x 419.52pt.
+#[test]
+fn test_less_common_metric_paper_takes_the_windows_device_box() {
+    let data = build_xlsx_with_print_state(
+        "",
+        &format!(r#"{PRINT_MARGINS}<pageSetup paperSize="70"/>"#),
+    );
+    let options = ConvertOptions {
+        layout: crate::config::Layout::Windows,
+        ..ConvertOptions::default()
+    };
+    let (width, height) = first_page_paper(&data, &options).0;
+    assert!(
+        (width - 297.6).abs() < 1e-9 && (height - 419.52).abs() < 1e-9,
+        "got {width} x {height}"
     );
 }
 
@@ -1616,6 +1722,57 @@ fn test_empty_sheet_alongside_a_used_sheet_adds_no_page() {
     assert_eq!(get_sheet_page(&doc, 0).name, "Data");
 }
 
+/// A sheet holding nothing but an empty merge still prints, as a blank page:
+/// Windows Excel's export of a three-sheet workbook whose middle sheet has
+/// only `A1:E1` merged is three pages, the second one blank.
+#[test]
+fn test_sheet_with_only_an_empty_merge_prints_a_page() {
+    let mut book = umya_spreadsheet::new_file();
+    book.get_sheet_mut(&0)
+        .unwrap()
+        .get_cell_mut("A1")
+        .set_value("First");
+    book.new_sheet("Merged").unwrap();
+    book.get_sheet_by_name_mut("Merged")
+        .unwrap()
+        .add_merge_cells("A1:E1");
+    book.new_sheet("Last").unwrap();
+    book.get_sheet_by_name_mut("Last")
+        .unwrap()
+        .get_cell_mut("A1")
+        .set_value("Last");
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+
+    let (doc, _warnings) = XlsxParser
+        .parse(&cursor.into_inner(), &ConvertOptions::default())
+        .unwrap();
+
+    assert_eq!(doc.pages.len(), 3, "the merge-only sheet prints its page");
+    assert_eq!(get_sheet_page(&doc, 1).name, "Merged");
+}
+
+/// An empty merge past a sheet's last value prints the page-column it falls
+/// on: Excel's export of a sheet with text in `A1` and only `P1:Q1` merged
+/// beyond it is two pages, the second blank.
+#[test]
+fn test_an_empty_merge_on_a_later_page_column_prints_that_page_column() {
+    let mut book = umya_spreadsheet::new_file();
+    {
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        sheet.get_cell_mut("A1").set_value("First");
+        sheet.add_merge_cells("P1:Q1");
+    }
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+
+    let (doc, _warnings) = XlsxParser
+        .parse(&cursor.into_inner(), &ConvertOptions::default())
+        .unwrap();
+
+    assert_eq!(doc.pages.len(), 2, "the merge's page-column prints");
+}
+
 // ----- Table structure tests -----
 
 #[test]
@@ -1710,8 +1867,26 @@ mod cell_inset_tests;
 #[path = "xlsx_chart_tests.rs"]
 mod chart_tests;
 
+#[path = "xlsx_chartex_tests.rs"]
+mod chartex_tests;
+
+#[path = "xlsx_chart_text_tests.rs"]
+mod chart_text_tests;
+
+#[path = "xlsx_chart_excel_layout_tests.rs"]
+mod chart_excel_layout_tests;
+
 #[path = "xlsx_streaming_tests.rs"]
 mod streaming_tests;
+
+#[path = "xlsx_cell_text_limit_tests.rs"]
+mod cell_text_limit_tests;
+
+#[path = "xlsx_empty_string_spill_tests.rs"]
+mod empty_string_spill_tests;
+
+#[path = "xlsx_shrink_to_fit_tests.rs"]
+mod shrink_to_fit_tests;
 
 /// The style of the first run of the first cell a parsed workbook produces.
 fn first_cell_text_style(data: &[u8]) -> crate::ir::TextStyle {
@@ -1777,9 +1952,13 @@ fn a_theme_scheme_normal_font_paints_and_prices_columns_in_the_ui_script_face() 
     ));
     let book = umya_spreadsheet::reader::xlsx::read_reader(Cursor::new(data), true)
         .expect("the customer fixture should load");
-    let normal_font: NormalFont =
-        extract_normal_font(data, Some(book.get_theme()), XlsxUiScript::Hangul)
-            .expect("a Normal font");
+    let normal_font: NormalFont = extract_normal_font(
+        data,
+        Some(book.get_theme()),
+        XlsxUiScript::Hangul,
+        crate::config::Layout::Mac,
+    )
+    .expect("a Normal font");
 
     assert_eq!(normal_font.family, "Calibri", "the declared name is kept");
     assert_eq!(normal_font.size_pt, 12.0);
@@ -1818,9 +1997,13 @@ fn a_theme_scheme_normal_font_resolves_through_the_theme_it_ships_with() {
             let book =
                 umya_spreadsheet::reader::xlsx::read_reader(Cursor::new(data.as_slice()), true)
                     .expect("the built workbook should load");
-            let normal_font: NormalFont =
-                extract_normal_font(data, Some(book.get_theme()), XlsxUiScript::Hangul)
-                    .expect("a Normal font");
+            let normal_font: NormalFont = extract_normal_font(
+                data,
+                Some(book.get_theme()),
+                XlsxUiScript::Hangul,
+                crate::config::Layout::Mac,
+            )
+            .expect("a Normal font");
             assert_eq!(normal_font.family, "Calibri", "Calibri {size_pt}");
             assert_eq!(
                 normal_font.resolved_family(),
@@ -1859,9 +2042,13 @@ fn a_theme_scheme_normal_font_falls_back_to_the_east_asian_theme_face() {
     ] {
         let book = umya_spreadsheet::reader::xlsx::read_reader(Cursor::new(data.as_slice()), true)
             .expect("the built workbook should load");
-        let normal_font: NormalFont =
-            extract_normal_font(data, Some(book.get_theme()), XlsxUiScript::Hangul)
-                .expect("a Normal font");
+        let normal_font: NormalFont = extract_normal_font(
+            data,
+            Some(book.get_theme()),
+            XlsxUiScript::Hangul,
+            crate::config::Layout::Mac,
+        )
+        .expect("a Normal font");
 
         assert_eq!(normal_font.resolved_family(), expected_face);
         assert_eq!(
@@ -1885,9 +2072,13 @@ fn a_theme_scheme_font_uses_the_theme_named_by_the_workbook_relationship() {
     let data: Vec<u8> = prepend_zip_part(&active_theme, "xl/theme/theme.xml", &stale_theme_xml);
     let book = umya_spreadsheet::reader::xlsx::read_reader(Cursor::new(data.as_slice()), true)
         .expect("the built workbook should load");
-    let normal_font: NormalFont =
-        extract_normal_font(&data, Some(book.get_theme()), XlsxUiScript::Hangul)
-            .expect("a Normal font");
+    let normal_font: NormalFont = extract_normal_font(
+        &data,
+        Some(book.get_theme()),
+        XlsxUiScript::Hangul,
+        crate::config::Layout::Mac,
+    )
+    .expect("a Normal font");
 
     assert_eq!(normal_font.resolved_family(), "Arial");
     assert_eq!(
@@ -2428,6 +2619,52 @@ fn test_drawing_only_sheet_resolves_anchors_with_normal_font_metric() {
     }
 }
 
+/// The text of a header or footer's runs, every section concatenated.
+fn header_footer_run_text(story: &HeaderFooter) -> String {
+    story
+        .paragraphs
+        .iter()
+        .flat_map(|paragraph| paragraph.elements.iter())
+        .filter_map(|element| match element {
+            HFInline::Run(run) => Some(run.text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Excel prints a sheet's header and footer on a sheet that holds only
+/// drawings, as on any other; the drawing-only branch dropped both, in the
+/// whole-document and the streaming parser alike.
+#[test]
+fn test_drawing_only_sheet_prints_its_header_and_footer() {
+    let mut book = umya_spreadsheet::new_file();
+    {
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        let header_footer = sheet.get_header_footer_mut();
+        header_footer.get_odd_header_mut().set_value("&CHEADWORD");
+        header_footer
+            .get_odd_footer_mut()
+            .set_value("&CFOOTWORD &P");
+    }
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    let data = splice_picture_drawing(&cursor.into_inner(), &one_pixel_png());
+
+    let assert_marginals = |page: &SheetPage| {
+        assert_eq!(page.images.len(), 1, "the sheet is drawing-only");
+        let header = page.header.as_ref().expect("the header prints");
+        assert_eq!(header_footer_run_text(header), "HEADWORD");
+        let footer = page.footer.as_ref().expect("the footer prints");
+        assert_eq!(header_footer_run_text(footer), "FOOTWORD ");
+    };
+    let (doc, _) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    assert_marginals(get_sheet_page(&doc, 0));
+    let (chunks, _) = XlsxParser
+        .parse_streaming(&data, &ConvertOptions::default(), 100)
+        .unwrap();
+    assert_marginals(get_sheet_page(&chunks[0], 0));
+}
+
 // ----- Drawings over hidden columns (issue #2527) -----
 
 /// The picture anchored C1:F9 of `splice_picture_drawing`, on a sheet that
@@ -2521,6 +2758,8 @@ fn overrun_sweep_picture_width_pt(
         size_pt: 11.0,
         color: None,
         theme_scheme: None,
+        layout: crate::config::Layout::Mac,
+        chartsheet_print_grid: false,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
     let ctx: SheetContext = empty_sheet_context(
@@ -2541,6 +2780,8 @@ fn overrun_sweep_picture_width_pt(
             ext_emu: None,
             data: Vec::new(),
             format: crate::ir::ImageFormat::Png,
+            turn: Default::default(),
+            icon_pt: None,
         },
         sheet,
         &ctx,
@@ -2629,6 +2870,8 @@ fn test_empty_sheet_context_derives_metric_from_normal_font() {
         size_pt: 11.0,
         color: None,
         theme_scheme: None,
+        layout: crate::config::Layout::Mac,
+        chartsheet_print_grid: false,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
     let calibri_ctx = empty_sheet_context(
@@ -2652,6 +2895,8 @@ fn test_empty_sheet_context_derives_metric_from_normal_font() {
         size_pt: 8.0,
         color: None,
         theme_scheme: None,
+        layout: crate::config::Layout::Mac,
+        chartsheet_print_grid: false,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
     assert_eq!(resolve_column_unit_pt(sheet, Some(&calibri_8)), 4.0);
@@ -2855,6 +3100,8 @@ fn test_empty_sheet_context_reads_declared_column_widths() {
         size_pt: 11.0,
         color: None,
         theme_scheme: None,
+        layout: crate::config::Layout::Mac,
+        chartsheet_print_grid: false,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
 
@@ -2903,6 +3150,8 @@ fn theme_scheme_normal_font(size_pt: f64) -> NormalFont {
         size_pt,
         color: None,
         theme_scheme: Some(ThemeFontSlot::Minor),
+        layout: crate::config::Layout::Mac,
+        chartsheet_print_grid: false,
         theme_ui_script_faces: office_theme_ui_script_faces(),
     }
 }
@@ -3007,6 +3256,8 @@ fn substituted_face_normal_font(family: &str, size_pt: f64) -> NormalFont {
         size_pt,
         color: None,
         theme_scheme: None,
+        layout: crate::config::Layout::Mac,
+        chartsheet_print_grid: false,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     }
 }
@@ -3483,6 +3734,8 @@ fn bare_theme_trebuchet_normal_font() -> NormalFont {
         size_pt: 10.0,
         color: None,
         theme_scheme: Some(ThemeFontSlot::Minor),
+        layout: crate::config::Layout::Mac,
+        chartsheet_print_grid: false,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     }
 }
@@ -3915,6 +4168,8 @@ fn named_face_printed_grid_measurements_are_not_extrapolated() {
         size_pt: 12.0,
         color: None,
         theme_scheme: Some(ThemeFontSlot::Minor),
+        layout: crate::config::Layout::Mac,
+        chartsheet_print_grid: false,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
     assert_eq!(
@@ -4309,6 +4564,112 @@ fn style_only_trailing_rows_do_not_extend_the_printed_rows() {
             .sum();
         assert_eq!(printed_rows, expected_rows, "{case}");
     }
+}
+
+/// A sheet with values in A1:A3, filled row styles on rows 10, 20 and 30
+/// (no `<c>` in them) and a bold, unfilled row style on row 40, each styled
+/// `<row>` rewritten by `row_tag` (which gets the tag without its `>`).
+fn row_style_stripes_workbook(row_tag: impl Fn(&str) -> String) -> Vec<u8> {
+    let mut book = umya_spreadsheet::new_file();
+    let sheet = book.get_sheet_mut(&0).unwrap();
+    for row in 1..=3 {
+        sheet
+            .get_cell_mut((1, row))
+            .set_value(format!("value {row}"));
+    }
+    for row in [10, 20, 30] {
+        sheet
+            .get_row_dimension_mut(&row)
+            .get_style_mut()
+            .set_background_color("FF000080");
+    }
+    // A row style with no fill paints nothing and adds no row.
+    sheet
+        .get_row_dimension_mut(&40)
+        .get_style_mut()
+        .get_font_mut()
+        .set_bold(true);
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    rewrite_zip_parts(
+        &cursor.into_inner(),
+        |name| name == "xl/worksheets/sheet1.xml",
+        |xml| {
+            let mut out = String::new();
+            let mut rest = xml;
+            while let Some(start) = rest.find("<row ") {
+                out.push_str(&rest[..start]);
+                let end = start + rest[start..].find('>').expect("closed row tag");
+                let tag = &rest[start..end];
+                let (tag, close) = match tag.strip_suffix('/') {
+                    Some(open) => (open, "/"),
+                    None => (tag, ""),
+                };
+                if tag.contains(" s=\"") {
+                    out.push_str(&row_tag(tag));
+                } else {
+                    out.push_str(tag);
+                }
+                out.push_str(close);
+                rest = &rest[end..];
+            }
+            out.push_str(rest);
+            out
+        },
+    )
+}
+
+/// The rows a workbook prints, over all its pages.
+fn printed_rows(data: &[u8]) -> Vec<TableRow> {
+    let (doc, _warnings) = XlsxParser.parse(data, &ConvertOptions::default()).unwrap();
+    doc.pages
+        .iter()
+        .filter_map(|page| match page {
+            Page::Sheet(sheet_page) => Some(sheet_page.table.rows.iter().cloned()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// Drop a row tag's `spans` attribute.
+fn without_spans(tag: &str) -> String {
+    match tag.find(" spans=\"") {
+        Some(start) => {
+            let value_end = start + " spans=\"".len();
+            let end = value_end + tag[value_end..].find('"').expect("closed value") + 1;
+            format!("{}{}", &tag[..start], &tag[end..])
+        }
+        None => tag.to_string(),
+    }
+}
+
+/// A row whose own style (`<row s=".." customFormat="1"/>`) fills it paints
+/// that fill across the row with no `<c>` element at all, and when the row
+/// declares the columns it spans, Windows Excel prints the sheet down to
+/// the last such stripe. Counting only cells ended the printed rows at the
+/// last filled cell, so the stripes below never printed.
+#[test]
+fn a_row_style_fill_below_the_cells_extends_the_printed_rows() {
+    let rows = printed_rows(&row_style_stripes_workbook(|tag| {
+        format!("{} spans=\"1:5\"", without_spans(tag))
+    }));
+    assert_eq!(
+        rows.len(),
+        30,
+        "the printed rows end at the last filled row"
+    );
+    assert_eq!(rows[29].cells[0].background, Some(Color::new(0, 0, 128)));
+}
+
+/// The same stripes written without `spans`, as many workbooks write a
+/// self-closing styled row, add no printed row: Windows Excel ends the
+/// printed rows at the last inked cell (exports of synthetic workbooks with
+/// red, white and theme-white stripes, with and without custom heights).
+#[test]
+fn a_row_style_fill_on_a_row_without_spans_adds_no_printed_row() {
+    let rows = printed_rows(&row_style_stripes_workbook(without_spans));
+    assert_eq!(rows.len(), 3, "the printed rows end at the last value");
 }
 
 /// An explicit print area is exact: it prints its blank rows too.
@@ -4838,8 +5199,14 @@ fn xlsx_accepts_a_shared_string_at_excels_cell_character_limit() {
     // round it away: the part is longer than the limit in bytes, which forces
     // the scanner to count characters per item rather than trust the size.
     let data = build_xlsx_with_shared_string_of(32_767);
+    // The whole string reaches the cell; Excel prints only its head unless
+    // asked for the rest (issue #2578).
+    let full_text = ConvertOptions {
+        print_full_cell_text: true,
+        ..ConvertOptions::default()
+    };
     let (document, _warnings) = XlsxParser
-        .parse(&data, &ConvertOptions::default())
+        .parse(&data, &full_text)
         .expect("the limit itself converts");
     let sheet = get_sheet_page(&document, 0);
     assert_eq!(
@@ -4971,4 +5338,194 @@ fn test_map_paper_size_lays_a_sheet_declining_printer_defaults_out_on_letter() {
         first_page_paper(&data, &letter_paper_mapping()),
         ((612.0, 792.0), None)
     );
+}
+
+/// A workbook whose column B holds a title, merged down rows 1-40 when
+/// `merged`, beside a narrow column C and a wider column D whose wrapped
+/// cells each take two lines; the sheet prints over two page-columns, so
+/// its auto rows take shared height floors.
+fn wrapped_cells_beside_a_tall_merge(merged: bool) -> Vec<u8> {
+    let mut book = umya_spreadsheet::new_file();
+    let sheet = book.get_sheet_mut(&0).unwrap();
+    sheet.get_column_dimension_mut("B").set_width(39.0);
+    sheet.get_column_dimension_mut("C").set_width(2.66);
+    sheet.get_column_dimension_mut("D").set_width(38.66);
+    sheet.get_cell_mut("B1").set_value("merged title");
+    if merged {
+        sheet.add_merge_cells("B1:B40");
+    }
+    for row in 1..=40 {
+        let cell = sheet.get_cell_mut((4, row));
+        cell.set_value("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda");
+        cell.get_style_mut().get_alignment_mut().set_wrap_text(true);
+    }
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    cursor.into_inner()
+}
+
+/// The rows under a vertical merge hold no cell where the merge covers
+/// them, so a wrapped cell right of it was measured at the width of the
+/// column before its own: each D cell here was wrapped at narrow column C's
+/// width, word by word, and its row floored many lines tall. Its rows now
+/// stand as tall as without the merge.
+#[test]
+fn a_wrapped_cell_right_of_a_vertical_merge_is_measured_at_its_own_column() {
+    for layout in [crate::config::Layout::Mac, crate::config::Layout::Windows] {
+        let options = ConvertOptions {
+            layout,
+            ..ConvertOptions::default()
+        };
+        let floors = |merged: bool| -> (usize, Vec<Option<f64>>) {
+            let (doc, _warnings) = XlsxParser
+                .parse(&wrapped_cells_beside_a_tall_merge(merged), &options)
+                .unwrap();
+            let pages: Vec<&SheetPage> = doc
+                .pages
+                .iter()
+                .filter_map(|page| match page {
+                    Page::Sheet(sheet_page) => Some(sheet_page),
+                    _ => None,
+                })
+                .collect();
+            let floors = pages
+                .iter()
+                .flat_map(|page| page.table.rows.iter().skip(1))
+                .map(|row| row.minimum_height)
+                .collect();
+            (pages.len(), floors)
+        };
+        assert_eq!(floors(true), floors(false), "{layout:?}");
+    }
+}
+
+/// An unwrapped cell prints its text on one line, spilling into empty
+/// neighbours or cut at the next cell, however long it is. The auto-row
+/// floor a sheet over several page-columns shares across them wrapped it at
+/// its column's width as if it wrapped: a long unwrapped phrase beside a
+/// wrapped cell floored its row several lines taller than the wrapped
+/// cell needs. Its rows now stand as tall as with the phrase short.
+#[test]
+fn an_unwrapped_cell_adds_no_lines_to_a_shared_row_floor() {
+    let workbook = |phrase: &str| -> Vec<u8> {
+        let mut book = umya_spreadsheet::new_file();
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        for row in 1..=10 {
+            let wrapped = sheet.get_cell_mut((1, row));
+            wrapped.set_value("alpha beta gamma delta");
+            wrapped
+                .get_style_mut()
+                .get_alignment_mut()
+                .set_wrap_text(true);
+            sheet.get_cell_mut((2, row)).set_value(phrase);
+            sheet.get_cell_mut((3, row)).set_value("next");
+            // Far enough right for a second page-column.
+            sheet.get_cell_mut((16, row)).set_value("far");
+        }
+        let mut cursor = Cursor::new(Vec::new());
+        umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+        cursor.into_inner()
+    };
+    let floors = |data: &[u8]| -> Vec<Option<f64>> {
+        let (doc, _warnings) = XlsxParser.parse(data, &ConvertOptions::default()).unwrap();
+        doc.pages
+            .iter()
+            .filter_map(|page| match page {
+                Page::Sheet(sheet_page) => Some(sheet_page),
+                _ => None,
+            })
+            .flat_map(|page| page.table.rows.iter().map(|row| row.minimum_height))
+            .collect()
+    };
+    let short = floors(&workbook("short"));
+    let long = floors(&workbook(
+        "an unwrapped phrase far longer than its column, cut at the next cell",
+    ));
+    assert!(
+        short.iter().any(Option::is_some),
+        "the rows take shared floors"
+    );
+    assert_eq!(long, short);
+}
+
+/// A merge spanning rows paints down all its rows, so the last page-column
+/// keeps them: a wrapped three-line merge H1:M3 crossing the page-column
+/// boundary kept only its first row on the second page, which clipped its
+/// part there to one line. Windows Excel prints all three rows, and every
+/// line's part, on both page-columns.
+#[test]
+fn a_merge_spanning_rows_keeps_its_rows_on_the_last_page_column() {
+    let mut book = umya_spreadsheet::new_file();
+    let sheet = book.get_sheet_mut(&0).unwrap();
+    let cell = sheet.get_cell_mut("H1");
+    cell.set_value("one\ntwo\nthree");
+    let alignment = cell.get_style_mut().get_alignment_mut();
+    alignment.set_wrap_text(true);
+    alignment.set_horizontal(umya_spreadsheet::HorizontalAlignmentValues::Center);
+    sheet.add_merge_cells("H1:M3");
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    let (doc, _warnings) = XlsxParser
+        .parse(&cursor.into_inner(), &ConvertOptions::default())
+        .unwrap();
+    let rows: Vec<usize> = doc
+        .pages
+        .iter()
+        .filter_map(|page| match page {
+            Page::Sheet(sheet_page) => Some(sheet_page.table.rows.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rows, vec![3, 3]);
+}
+
+/// A sheet with a drawing ends its printed rows at the later of its last
+/// inked row and the drawing's bottom, as one without drawings ends at the
+/// last inked row: Windows Excel exports of values in rows 1-5 above
+/// number-format-only cells to row 300 print one page with a picture inside
+/// the values' rows, and two with one reaching row 80 (issue #2479). Reading
+/// the dimension printed the style-only rows as blank pages.
+#[test]
+fn a_drawing_bounds_the_printed_rows_with_the_inked_cells() {
+    let printed_rows = |to_row: u32| -> usize {
+        let mut book = umya_spreadsheet::new_file();
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        for row in 1..=5 {
+            sheet
+                .get_cell_mut((1, row))
+                .set_value(format!("value {row}"));
+        }
+        for row in 6..=300 {
+            sheet
+                .get_cell_mut((2, row))
+                .get_style_mut()
+                .get_number_format_mut()
+                .set_format_code("#,##0.00");
+        }
+        let mut cursor = Cursor::new(Vec::new());
+        umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+        let data = splice_picture_drawing(&cursor.into_inner(), &one_pixel_png());
+        let data = rewrite_zip_parts(
+            &data,
+            |name| name == "xl/drawings/drawing1.xml",
+            |xml| {
+                xml.replace(
+                    "<xdr:row>8</xdr:row>",
+                    &format!("<xdr:row>{to_row}</xdr:row>"),
+                )
+            },
+        );
+        let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+        doc.pages
+            .iter()
+            .map(|page| match page {
+                Page::Sheet(sheet_page) => sheet_page.table.rows.len(),
+                _ => 0,
+            })
+            .sum()
+    };
+    // A two-cell anchor reaches the row its `to` corner names (0-based
+    // `to_row`, so 1-based `to_row + 1`), as `anchor_extent` reads it.
+    assert_eq!(printed_rows(3), 5, "a picture inside the values' rows");
+    assert_eq!(printed_rows(80), 81, "a picture reaching below them");
 }

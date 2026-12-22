@@ -15,10 +15,12 @@ pub(super) fn generate_table(
     let enclosing_seats_on_descender: bool = ctx.table_seats_bottom_aligned_text_on_descender;
     let enclosing_box_is_aligned: bool = ctx.table_box_is_aligned;
     let enclosing_descent_floor_pt: f64 = ctx.table_bottom_aligned_descent_floor_pt;
+    let enclosing_windows_descent: bool = ctx.table_seats_on_windows_descent;
     let enclosing_print_scale: Option<f64> = ctx.table_print_scale;
     ctx.table_default_vertical_align = table.default_vertical_align;
     ctx.table_seats_bottom_aligned_text_on_descender = table.seats_bottom_aligned_text_on_descender;
     ctx.table_bottom_aligned_descent_floor_pt = table.bottom_aligned_descent_floor_pt;
+    ctx.table_seats_on_windows_descent = table.seats_on_windows_descent;
     ctx.table_print_scale = table.print_scale;
     // `w:tblPr/w:jc` places the table box on the page and says nothing about
     // the text inside it, but Typst inherits `align` into the cells. The cells
@@ -45,6 +47,7 @@ pub(super) fn generate_table(
     ctx.table_default_vertical_align = enclosing_default_vertical_align;
     ctx.table_seats_bottom_aligned_text_on_descender = enclosing_seats_on_descender;
     ctx.table_bottom_aligned_descent_floor_pt = enclosing_descent_floor_pt;
+    ctx.table_seats_on_windows_descent = enclosing_windows_descent;
     ctx.table_print_scale = enclosing_print_scale;
     ctx.table_box_is_aligned = enclosing_box_is_aligned;
     ctx.table_depth -= 1;
@@ -64,12 +67,24 @@ fn generate_table_inner(
                 .sheet_print_scale()
                 .filter(|s| *s > 0.0 && *s < 1.0)
                 .unwrap_or(1.0);
+            // A `w` after the id tells the glyph pacing pass this grid paces
+            // on Excel on Windows' device unit rather than the whole point.
+            let windows_grid: &str = if super::text::sheet_advance_grid_step_pt()
+                == super::text::WINDOWS_SHEET_ADVANCE_GRID_PT
+            {
+                crate::render::excel_glyph_pacing::WINDOWS_GRID_LABEL_MARK
+            } else {
+                ""
+            };
             format!(
-                "{}{id}-{}",
+                "{}{id}{windows_grid}-{}",
                 crate::render::excel_fill_paint::SHEET_TABLE_LABEL_PREFIX,
                 format_f64(scale)
             )
         });
+    // Only this table's own body rows carry a sheet grid's row markers; a
+    // table nested in one of its cells must not.
+    let row_markers: Option<super::SheetRowMarkers> = ctx.sheet_row_markers.take();
     out.push_str("#table(\n");
 
     // Only explicitly set borders render: Excel does not print gridlines,
@@ -257,6 +272,7 @@ fn generate_table_inner(
         out.push_str("  ),\n");
     }
 
+    ctx.sheet_row_markers = row_markers;
     generate_table_rows(
         out,
         &table.rows[title_start + header_row_count..],
@@ -321,7 +337,18 @@ fn generate_table_rows(
     // A nested table decides its own rows; restore the enclosing row's answer
     // so the outer cells that follow keep sharing their baseline.
     let enclosing_row_east_asian: RowEastAsianMetrics = ctx.row_east_asian;
+    let row_markers: Option<super::SheetRowMarkers> = ctx.sheet_row_markers.take();
     for (row_index, row) in rows.iter().enumerate() {
+        // A marked row carries its markers in its first cell spanning that
+        // row alone, whose box is the row's own top and bottom.
+        let mut marker_cell: Option<usize> = row_markers
+            .as_ref()
+            .filter(|markers| row_index < markers.marked_rows)
+            .and_then(|_| {
+                row.cells
+                    .iter()
+                    .position(|cell| cell.row_span == 1 && cell.col_span > 0)
+            });
         for rs in rowspan_remaining.iter_mut() {
             if *rs > 0 {
                 *rs -= 1;
@@ -382,6 +409,17 @@ fn generate_table_rows(
             && ctx.table_depth == 1
             && !row.cant_split
             && row.minimum_height.is_none();
+        // The cell that carries the row's floor strut: the first one of this
+        // row alone that is laid out in flow. An unwrapped cell's line is
+        // placed out of flow beside a strut of its own line's height, and a
+        // merge down rows holds the strut across all of them, so a floor
+        // given to either was lost: a page-column starting with one printed
+        // the row at its content's height while the next kept the floor.
+        let floor_cell_index: Option<usize> = row.minimum_height.and_then(|_| {
+            row.cells.iter().position(|cell| {
+                cell.col_span != 0 && cell.row_span == 1 && cell.spill_width.is_none()
+            })
+        });
         let mut col_pos: usize = 0;
         for (cell_index, cell) in row.cells.iter().enumerate() {
             if cell.col_span == 0 || cell.row_span == 0 {
@@ -429,17 +467,45 @@ fn generate_table_rows(
                     .skip(col_pos)
                     .take(clamped_colspan as usize)
                     .sum();
+                // A wrapped merge's part wraps at the whole merge's width
+                // (see `write_wrapped_merge_part`).
+                let wrap_width_pt: f64 = match cell.merge_window {
+                    Some(window) if cell.spill_width.is_none() => window.width_pt,
+                    _ => span_width_pt,
+                };
                 ctx.available_measure_pt =
-                    Some(span_width_pt - inset.left - inset.right).filter(|measure| *measure > 0.0);
+                    Some(wrap_width_pt - inset.left - inset.right).filter(|measure| *measure > 0.0);
                 // Excel seats a centred line on the gridline-to-gridline box,
                 // so the box keeps the inset both sides rather than the
                 // measure alone (issue #1600).
                 ctx.sheet_cell_box = ctx.sheet_print_scale().map(|_| SheetCellBox {
-                    width_pt: span_width_pt,
+                    width_pt: wrap_width_pt,
+                    part_width_pt: span_width_pt,
                     inset_left_pt: inset.left,
                     inset_right_pt: inset.right,
                     wraps_text: cell.wraps_text,
+                    turned: cell.text_rotation_deg.is_some(),
+                    turned_line_measure_pt: cell
+                        .text_rotation_deg
+                        // A merge down rows has no one row's height to
+                        // wrap along, so it keeps its one turned line.
+                        .filter(|degrees| {
+                            cell.wraps_text
+                                && cell.row_span <= 1
+                                && (degrees.abs() - 90.0).abs() < 0.01
+                        })
+                        .and(
+                            row.height
+                                .filter(|_| fixed_row_heights)
+                                .or(row.minimum_height),
+                        )
+                        .map(|height| height - inset.top - inset.bottom)
+                        .filter(|measure| *measure > 0.0),
                 });
+            }
+            if marker_cell == Some(cell_index) {
+                marker_cell = None;
+                ctx.cell_row_marker = row_markers.as_ref().map(|markers| markers.label.clone());
             }
             generate_table_cell(
                 out,
@@ -453,7 +519,8 @@ fn generate_table_rows(
                 // The floor belongs to the row, and a Typst table row is as
                 // tall as its tallest cell, so one strut carries it. Putting
                 // it in every cell would only repeat the same constraint.
-                row.minimum_height.filter(|_| cell_index == 0),
+                row.minimum_height
+                    .filter(|_| floor_cell_index == Some(cell_index)),
                 row_shared_line.as_ref(),
                 row_may_split,
                 ctx,
@@ -664,6 +731,10 @@ fn row_font_size_pt(row: &TableRow) -> f64 {
 /// row's top and bottom edges. Native Excel PDF exports of the business corpus
 /// print a 10 pt bar in every 14 pt row, which is 2 pt of clearance per side.
 const DATA_BAR_VERTICAL_INSET_PT: f64 = 2.0;
+
+/// The outline of a data bar with `border="1"`: one 96-dpi screen pixel,
+/// Excel's bar border (unmeasured against a print).
+const DATA_BAR_BORDER_PT: f64 = 0.75;
 
 /// Floor for rows shorter than the inset, so a bar never vanishes or inverts.
 const DATA_BAR_MIN_HEIGHT_PT: f64 = 1.0;
@@ -1035,6 +1106,7 @@ fn generate_table_cell(
                 inset_top_pt: inset.top,
                 inset_bottom_pt: inset.bottom,
                 descent_floor_pt: ctx.table_bottom_aligned_descent_floor_pt,
+                seats_on_windows_descent: ctx.table_seats_on_windows_descent,
                 is_horizontally_merged: cell.col_span > 1,
                 is_centered_multi_row: cell.row_span > 1
                     && effective_vertical_align == Some(CellVerticalAlign::Center),
@@ -1079,6 +1151,19 @@ fn generate_table_cell(
     // (issue #843).
     if ctx.table_box_is_aligned {
         out.push_str("#set align(start)\n");
+    }
+
+    // A sheet grid's row markers: zero-size, at the row's top and bottom
+    // edges (the cell's box less its inset), so the drawing layer can find
+    // where each printed page's rows lie (issue #2519).
+    if let Some(label) = ctx.cell_row_marker.take() {
+        let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
+        let _ = write!(
+            out,
+            "#place(top + left, dy: {}pt)[#metadata(none)<{label}-t>]#place(bottom + left, dy: {}pt)[#metadata(none)<{label}-b>]",
+            format_f64(-inset.top),
+            format_f64(inset.bottom),
+        );
     }
 
     if let Some(band) = &boundary_band {
@@ -1161,14 +1246,33 @@ fn generate_table_cell(
             // that for single-line numeric cells, less the same inset.
             None => format!("1.2em - {}pt", format_f64(2.0 * DATA_BAR_VERTICAL_INSET_PT)),
         };
+        // A solid bar (`gradient="0"`) fills flat in its colour; an outlined
+        // one (`border="1"`) is stroked at one printer-pixel width.
+        let fill: String = if db.solid {
+            rgb(&db.color)
+        } else {
+            format!(
+                "gradient.linear({}, {}.lighten(83%), space: rgb)",
+                rgb(&db.color),
+                rgb(&db.color)
+            )
+        };
+        let stroke: String = db
+            .border
+            .map(|color| {
+                format!(
+                    ", stroke: {}pt + {}",
+                    format_f64(DATA_BAR_BORDER_PT),
+                    rgb(&color)
+                )
+            })
+            .unwrap_or_default();
         let _ = write!(
             out,
-            "#place(left + horizon, dx: {}pt, box(width: {}, height: {}, fill: gradient.linear({}, {}.lighten(83%), space: rgb)))",
+            "#place(left + horizon, dx: {}pt, box(width: {}, height: {}, fill: {fill}{stroke}))",
             format_geometry(bar_dx),
             bar_width,
             bar_height,
-            rgb(&db.color),
-            rgb(&db.color),
         );
     }
 
@@ -1334,7 +1438,37 @@ fn generate_table_cell(
         // that gridline rather than on the inset content edge, and the line
         // inside is moved back by the width already printed (issue #1381).
         let continuation_offset_pt: Option<f64> = cell.spill_continuation_offset_pt;
-        let clip_width_pt: f64 = match continuation_offset_pt {
+        // One page-column's part of a merge whose line crosses a page-column
+        // boundary: the line is laid out across the whole merge, moved back
+        // by the merge's width before this part, and clipped at this part's
+        // gridlines (issue #631).
+        let merge_window: Option<crate::ir::SheetMergeWindow> = cell.merge_window;
+        let opens_on_gridline: bool = continuation_offset_pt.is_some() || merge_window.is_some();
+        let anchor = if merge_window.is_some() {
+            "left"
+        } else {
+            anchor
+        };
+        // A centred line whose two reaches differ (an occupied neighbour or
+        // the sheet's first column cuts one side short): the clip box, centred
+        // on the cell, moves toward the longer side by half the difference,
+        // and the line inside moves back, so it stays centred on the cell.
+        let centre_shift_pt: f64 = match (
+            cell.spill_reach_left_pt,
+            merge_window,
+            continuation_offset_pt,
+            horizontal_alignment,
+        ) {
+            (Some(left_pt), None, None, Some(Alignment::Center)) => ctx
+                .sheet_cell_box
+                .map(|cell_box| {
+                    let right_pt: f64 = spill_width - cell_box.part_width_pt - left_pt;
+                    (right_pt - left_pt) / 2.0
+                })
+                .unwrap_or(0.0),
+            _ => 0.0,
+        };
+        let clip_width_pt: f64 = match continuation_offset_pt.or(merge_window.map(|_| 0.0)) {
             Some(_) => spill_width,
             None => (spill_width
                 - match horizontal_alignment {
@@ -1398,27 +1532,54 @@ fn generate_table_cell(
         // The single-line box, moved back inside the clip for a continuation:
         // the box's clip cuts the moved ink at the gridline, where the
         // page-column edge is, without the move touching layout.
-        let single_line: String = match continuation_offset_pt {
-            Some(offset_pt) => format!(
+        let single_line: String = match (merge_window, continuation_offset_pt) {
+            (Some(window), _) => {
+                // Seat the line in the whole merge as its alignment puts it,
+                // inside the insets, then move the merge back by the width
+                // already printed before this part.
+                let (merge_anchor, merge_dx) = match horizontal_alignment {
+                    Some(Alignment::Center) => {
+                        ("center", (spill_inset.left - spill_inset.right) / 2.0)
+                    }
+                    Some(Alignment::Right) => ("right", -spill_inset.right),
+                    _ => ("left", spill_inset.left),
+                };
+                format!(
+                    "#move(dx: {}pt)[#box(width: {}pt, height: {height})[#place({merge_anchor} + top, dx: {}pt)[#box(width: measure(o2p-spill).width)[#o2p-spill]]]]",
+                    format_geometry(-window.offset_pt),
+                    format_f64(window.width_pt),
+                    format_geometry(merge_dx),
+                )
+            }
+            (None, Some(offset_pt)) => format!(
                 "#move(dx: {}pt)[#box(width: measure(o2p-spill).width)[#o2p-spill]]",
                 format_geometry(spill_inset.left - offset_pt)
             ),
-            None => "#box(width: measure(o2p-spill).width)[#o2p-spill]".to_string(),
+            (None, None) if centre_shift_pt != 0.0 => format!(
+                "#move(dx: {}pt)[#box(width: measure(o2p-spill).width)[#o2p-spill]]",
+                format_geometry(-centre_shift_pt)
+            ),
+            (None, None) => "#box(width: measure(o2p-spill).width)[#o2p-spill]".to_string(),
         };
         // Translate the placed line itself. Wrapping this whole `#context`
         // in `#move` changes the measurement region that `place(center)`
         // resolves against and can move a wide title off the page (#1493).
         // A continuation's clip box also steps back over the left inset so it
         // opens on the gridline.
-        let placement_shift: Option<(f64, f64)> = match (content_shift, continuation_offset_pt) {
-            (Some((dx, dy)), Some(_)) => Some((dx - spill_inset.left, dy)),
-            (Some(shift), None) => Some(shift),
-            (None, Some(_)) => Some((-spill_inset.left, 0.0)),
-            (None, None) => None,
+        let placement_shift: Option<(f64, f64)> = match (content_shift, opens_on_gridline) {
+            // A merge part's line is already seated across the whole merge,
+            // so only a vertical seat carries over.
+            (Some((_, dy)), true) if merge_window.is_some() => Some((-spill_inset.left, dy)),
+            (Some((dx, dy)), true) => Some((dx - spill_inset.left, dy)),
+            (Some(shift), false) => Some(shift),
+            (None, true) => Some((-spill_inset.left, 0.0)),
+            (None, false) => None,
         };
         let placement_shift: Option<(f64, f64)> = match placement_shift {
-            Some((dx, dy)) => Some((dx, dy + seat_shortfall_pt)),
-            None if seat_shortfall_pt > 0.0 => Some((0.0, seat_shortfall_pt)),
+            Some((dx, dy)) => Some((dx + centre_shift_pt, dy + seat_shortfall_pt)),
+            None if seat_shortfall_pt > 0.0 || centre_shift_pt != 0.0 => {
+                Some((centre_shift_pt, seat_shortfall_pt))
+            }
             None => None,
         };
         // The spill width is an estimate, so a continuation is emitted for
@@ -1472,7 +1633,107 @@ fn generate_table_cell(
                 format_f64(height)
             );
         }
-        generate_sheet_cell_content(out, &cell.content, ctx, seat_shortfall_pt)?;
+        let merge_part: Option<WrappedMergePart> =
+            wrapped_merge_part(cell, default_cell_padding, ctx);
+        let mut body = String::new();
+        match wrapped_overflow_clip(
+            cell,
+            row_height,
+            cell_track_height,
+            default_cell_padding,
+            ctx,
+        )
+        // Turned text is placed along its row, not wrapped down the column.
+        .filter(|_| strut_height_pt.is_none() && cell.text_rotation_deg.is_none())
+        {
+            Some(clip) => {
+                let mut clipped = String::new();
+                generate_sheet_cell_content(&mut clipped, &cell.content, ctx, seat_shortfall_pt)?;
+                clip.write(&mut body, &clipped);
+            }
+            None => match cell.text_rotation_deg {
+                // Excel turns the cell's one line, the row sized to hold
+                // it; `textRotation` counts anticlockwise. Text turned
+                // straight up keeps its glyphs' feet on the cell's right
+                // edge, as text turned down keeps them on its left.
+                Some(degrees) => {
+                    // Placed, the turned text takes no height in the row:
+                    // Excel prints a row at its stored height (an auto row
+                    // is sized to the text by the parser), and a cell taller
+                    // than its fixed track pushed the table onto new pages.
+                    // Text turned straight up keeps its glyphs' feet on the
+                    // cell's right edge, as text turned down keeps them on
+                    // its left.
+                    let vertical: &str = match cell.vertical_align {
+                        Some(CellVerticalAlign::Top) => "top",
+                        Some(CellVerticalAlign::Center) => "horizon",
+                        _ => "bottom",
+                    };
+                    let measure_pt: Option<f64> = ctx
+                        .sheet_cell_box
+                        .as_ref()
+                        .and_then(|cell_box| cell_box.turned_line_measure_pt);
+                    let horizontal: &str = match measure_pt.and(first_paragraph_alignment(cell)) {
+                        Some(Alignment::Left) => "left",
+                        Some(Alignment::Center) => "center",
+                        Some(Alignment::Right) => "right",
+                        _ if degrees >= 90.0 => "right",
+                        _ => "left",
+                    };
+                    // A wrapped cell turned straight up or down wraps along
+                    // its row, as Windows Excel prints it, its lines set
+                    // along the row by the cell's vertical alignment. Excel
+                    // shows only the lines that fit across the cell and cuts
+                    // the rest at its edge (they had run over the next
+                    // column), so the turned box is the cell's own size and
+                    // its lines sit across it as the cell's horizontal
+                    // alignment puts them: before turning, the box's top is
+                    // the cell's left for text turned up and its right for
+                    // text turned down.
+                    let measure: String = match (measure_pt, ctx.available_measure_pt) {
+                        (Some(along), Some(across)) => {
+                            let across_align: &str = match first_paragraph_alignment(cell) {
+                                Some(Alignment::Center) => "horizon",
+                                Some(Alignment::Left) if degrees > 0.0 => "top",
+                                Some(Alignment::Right) if degrees < 0.0 => "top",
+                                _ => "bottom",
+                            };
+                            format!(
+                                "(width: {}pt, height: {}pt, clip: true)[#align({across_align})",
+                                format_f64(along),
+                                format_f64(across)
+                            )
+                        }
+                        (Some(along), None) => format!("(width: {}pt)", format_f64(along)),
+                        _ => String::new(),
+                    };
+                    let clipped: bool = measure.contains("clip: true");
+                    let _ = write!(
+                        body,
+                        "#place({vertical} + {horizontal})[#rotate({}deg, reflow: true)[#box{measure}[",
+                        format_f64(-degrees)
+                    );
+                    match measure_pt {
+                        Some(_) => {
+                            let along_row: Vec<Block> = turned_lines_along_row(cell, degrees);
+                            generate_sheet_cell_content(&mut body, &along_row, ctx, 0.0)?;
+                        }
+                        None => generate_sheet_cell_content(&mut body, &cell.content, ctx, 0.0)?,
+                    }
+                    body.push_str("]]]");
+                    if clipped {
+                        body.push(']');
+                    }
+                }
+                None => {
+                    generate_sheet_cell_content(&mut body, &cell.content, ctx, seat_shortfall_pt)?
+                }
+            },
+        }
+        match merge_part {
+            Some(part) => part.write(out, &body),
+            None => out.push_str(&body),
+        }
         if strut_height_pt.is_some() {
             out.push_str("])");
         }
@@ -1486,6 +1747,195 @@ fn generate_table_cell(
     ctx.cell_sheet_seat = enclosing_cell_sheet_seat;
     out.push_str("],\n");
     Ok(())
+}
+
+/// The horizontal alignment a cell's first paragraph states.
+fn first_paragraph_alignment(cell: &TableCell) -> Option<Alignment> {
+    cell.content.iter().find_map(|block| match block {
+        Block::Paragraph(paragraph) => paragraph.style.alignment,
+        _ => None,
+    })
+}
+
+/// A wrapped cell turned straight up or down with each paragraph aligned
+/// along the row: Windows Excel ends each line of a top-aligned cell turned
+/// up at the top of the row and starts it at the bottom of a bottom-aligned
+/// one (the other way round turned down), so in the turned paragraph's own
+/// frame a top-aligned line turned up is right-aligned. The cell's own
+/// horizontal alignment places the turned lines across its column instead.
+fn turned_lines_along_row(cell: &TableCell, degrees: f64) -> Vec<Block> {
+    let toward_top: Option<bool> = match cell.vertical_align {
+        Some(CellVerticalAlign::Top) => Some(true),
+        Some(CellVerticalAlign::Center) => None,
+        _ => Some(false),
+    };
+    let alignment: Alignment = match toward_top {
+        None => Alignment::Center,
+        Some(toward_top) if toward_top == (degrees > 0.0) => Alignment::Right,
+        Some(_) => Alignment::Left,
+    };
+    cell.content
+        .iter()
+        .map(|block| match block {
+            Block::Paragraph(paragraph) => {
+                let mut paragraph = paragraph.clone();
+                paragraph.style.alignment = Some(alignment);
+                Block::Paragraph(paragraph)
+            }
+            other => other.clone(),
+        })
+        .collect()
+}
+
+/// One page-column's part of a wrapped merge that crosses a page-column
+/// boundary (see `slice_table_columns`).
+///
+/// Excel wraps the merge's text at the whole merge's width and prints, on
+/// each page-column, the part of every line that falls between that part's
+/// gridlines. The body is laid out at the merge's measure, moved back by the
+/// width of the merge before this part, and clipped at the part's gridlines.
+struct WrappedMergePart {
+    /// The merge's width less its insets: where the text wraps.
+    measure_pt: f64,
+    /// This part's width, gridline to gridline.
+    part_width_pt: f64,
+    /// The width of the merge before this part.
+    offset_pt: f64,
+    /// The left inset, which puts the content box inside the left gridline.
+    inset_left_pt: f64,
+}
+
+fn wrapped_merge_part(
+    cell: &TableCell,
+    default_cell_padding: Insets,
+    ctx: &GenCtx,
+) -> Option<WrappedMergePart> {
+    if cell.spill_width.is_some() {
+        return None;
+    }
+    let window: crate::ir::SheetMergeWindow = cell.merge_window?;
+    let part_width_pt: f64 = ctx.sheet_cell_box.as_ref()?.part_width_pt;
+    let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
+    Some(WrappedMergePart {
+        measure_pt: (window.width_pt - inset.left - inset.right).max(0.0),
+        part_width_pt,
+        offset_pt: window.offset_pt,
+        inset_left_pt: inset.left,
+    })
+}
+
+impl WrappedMergePart {
+    /// Write `body` laid out across the whole merge and cut to this part.
+    /// `align(left, ..)` keeps a centred cell from centring the over-wide
+    /// box in the part; the text's own alignment applies inside the merge.
+    fn write(&self, out: &mut String, body: &str) {
+        let _ = write!(
+            out,
+            "#align(left)[#move(dx: {}pt)[#box(width: {}pt, clip: true)[#move(dx: {}pt)[#box(width: {}pt)[{body}]]]]]",
+            format_geometry(-self.inset_left_pt),
+            format_f64(self.part_width_pt),
+            format_geometry(self.inset_left_pt - self.offset_pt),
+            format_f64(self.measure_pt),
+        );
+    }
+}
+
+/// The clip Excel puts on a wrapped sheet cell in a row of fixed height.
+///
+/// Windows Excel prints wrapped text that is taller than its cell from the
+/// cell's top, whatever its vertical alignment, and cuts it at the cell's
+/// gridlines; nothing runs over the rows below. Typst lets the content of a
+/// fixed-height row overflow it, which printed every line over the next rows.
+struct WrappedOverflowClip {
+    /// The width the cell's text wraps at.
+    measure_pt: f64,
+    /// The cell's height, gridline to gridline.
+    track_pt: f64,
+    /// The height inside the cell's insets, where its content box sits.
+    room_pt: f64,
+    inset_top_pt: f64,
+    inset_bottom_pt: f64,
+    /// How far inside the cell's top and bottom gridlines the cut falls.
+    edge_trim: WrappedOverflowEdgeTrim,
+}
+
+/// How far inside a cell's top and bottom gridlines Excel cuts text that
+/// overflows it, in points.
+#[derive(Clone, Copy)]
+struct WrappedOverflowEdgeTrim {
+    top_pt: f64,
+    bottom_pt: f64,
+}
+
+/// Windows Excel's cut: 3.5 device units below the top gridline and 4.5
+/// above the bottom one (8 units, 0.96pt, short of the track), on paper,
+/// whatever the print scale. Its exports of Calibri, Tahoma and Arial text
+/// overflowing rows of 12.6 to 60pt, at 100% and 70%, all clip there, so a
+/// line whose ascenders reach just past the bottom gridline's 4.5 units
+/// prints nothing.
+const WINDOWS_OVERFLOW_EDGE_TRIM: WrappedOverflowEdgeTrim = WrappedOverflowEdgeTrim {
+    top_pt: 3.5 * 72.0 / 600.0,
+    bottom_pt: 4.5 * 72.0 / 600.0,
+};
+
+/// How far laid-out text may run past its cell before it counts as
+/// overflowing: a line box can outgrow a tight row by a fraction of a point,
+/// and such a cell keeps its own seat.
+const WRAPPED_OVERFLOW_TOLERANCE_PT: f64 = 0.5;
+
+fn wrapped_overflow_clip(
+    cell: &TableCell,
+    row_height: Option<f64>,
+    cell_track_height: Option<f64>,
+    default_cell_padding: Insets,
+    ctx: &GenCtx,
+) -> Option<WrappedOverflowClip> {
+    if !cell.wraps_text || ctx.sheet_print_scale().is_none() || cell.spill_width.is_some() {
+        return None;
+    }
+    // A merge down auto rows has no track: its anchor row's height is only
+    // the first of the rows it fills, and clipping there hid its later lines
+    // (issue #2662).
+    let track_pt: f64 = cell_track_height.or(row_height.filter(|_| cell.row_span <= 1))?;
+    let measure_pt: f64 = ctx.available_measure_pt?;
+    let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
+    let room_pt: f64 = (track_pt - inset.top - inset.bottom).max(0.0);
+    Some(WrappedOverflowClip {
+        measure_pt,
+        track_pt,
+        room_pt,
+        inset_top_pt: inset.top,
+        inset_bottom_pt: inset.bottom,
+        edge_trim: if ctx.table_seats_on_windows_descent {
+            WINDOWS_OVERFLOW_EDGE_TRIM
+        } else {
+            WrappedOverflowEdgeTrim {
+                top_pt: 0.0,
+                bottom_pt: 0.0,
+            }
+        },
+    })
+}
+
+impl WrappedOverflowClip {
+    /// Write `body` so that, laid out taller than the cell, it starts at the
+    /// cell's top and is cut at its gridlines; one that fits is left as it is.
+    /// Whether it fits is only known once Typst has wrapped it. The cell's own
+    /// vertical alignment would otherwise seat the body inside the box, which
+    /// would show its middle or last lines instead.
+    fn write(&self, out: &mut String, body: &str) {
+        let _ = write!(
+            out,
+            "#context {{ let body = [{body}]; if measure(width: {measure}pt, body).height > {limit}pt \
+             {{ box(width: {measure}pt, height: {room}pt, clip: true, \
+             outset: (top: {top}pt, bottom: {bottom}pt), align(top, body)) }} else {{ body }} }}",
+            measure = format_f64(self.measure_pt),
+            limit = format_f64(self.track_pt + WRAPPED_OVERFLOW_TOLERANCE_PT),
+            room = format_f64(self.room_pt),
+            top = format_f64(self.inset_top_pt - self.edge_trim.top_pt),
+            bottom = format_f64(self.inset_bottom_pt - self.edge_trim.bottom_pt),
+        );
+    }
 }
 
 /// Excel renders an x14 line sparkline to an opaque cell-sized bitmap before
@@ -1733,6 +2183,7 @@ fn spill_line_box_height_pt(cell: &TableCell, ctx: &GenCtx) -> Option<f64> {
         ctx.cell_sheet_row_line.as_ref(),
         ctx.cell_sheet_seat,
         ctx.sheet_print_scale(),
+        ctx.table_seats_on_windows_descent,
         ctx.in_top_aligned_floating_text_box,
     )?;
     Some((line_box.top_em + line_box.bottom_em) * line_box.font_size_pt)
@@ -2567,6 +3018,7 @@ fn auto_row_frame_height_estimate_pt(
                 None,
                 None,
                 ctx.sheet_print_scale(),
+                ctx.table_seats_on_windows_descent,
                 ctx.in_top_aligned_floating_text_box,
             )?;
             let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
@@ -2595,9 +3047,13 @@ fn auto_row_frame_height_estimate_pt(
 /// picture or text box in a run, a nested table or a drawing — or a face does
 /// not resolve, so the story's reservation leaves the table out rather than
 /// grow on a guess.
+///
+/// With `sheet_cells`, the table is a worksheet's: a cell that does not wrap
+/// prints each paragraph on one line, however long, as Excel prints it.
 pub(super) fn word_story_table_height_pt(
     table: &Table,
     line_grid_pitch: Option<f64>,
+    sheet_cells: bool,
 ) -> Option<f64> {
     if table
         .rows
@@ -2632,9 +3088,15 @@ pub(super) fn word_story_table_height_pt(
                         table.column_widths.get(column..column + span)?.iter().sum();
                     column += span;
                     let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
+                    // An unwrapped sheet cell's lines never break.
+                    let text_width_pt: f64 = if sheet_cells && !cell.wraps_text {
+                        f64::INFINITY
+                    } else {
+                        width_pt - inset.left - inset.right
+                    };
                     let content_pt: f64 = word_story_cell_content_height_pt(
                         cell,
-                        width_pt - inset.left - inset.right,
+                        text_width_pt,
                         line_grid_pitch,
                         row_east_asian,
                         table.default_vertical_align,
@@ -2646,6 +3108,50 @@ pub(super) fn word_story_table_height_pt(
         };
         Some(height_pt + row_pt)
     })
+}
+
+/// The most lines any unmerged wrapped cell of a worksheet `row` sets, at
+/// the widths and insets [`word_story_table_height_pt`] lays it out with:
+/// `0` where no such cell holds text, `None` where a cell's content is not
+/// plain paragraphs. A merged cell does not count, as Excel's AutoFit leaves
+/// merges out (issue #2594).
+pub(super) fn sheet_row_wrapped_line_count(table: &Table, row: &TableRow) -> Option<usize> {
+    let default_cell_padding: Insets = table.default_cell_padding.unwrap_or(Insets {
+        top: 5.0,
+        right: 5.0,
+        bottom: 5.0,
+        left: 5.0,
+    });
+    let mut column: usize = 0;
+    let mut most_lines: usize = 0;
+    for cell in &row.cells {
+        let span: usize = (cell.col_span as usize).max(1);
+        let width_pt: f64 = table.column_widths.get(column..column + span)?.iter().sum();
+        column += span;
+        if !cell.wraps_text || cell.col_span != 1 || cell.row_span != 1 {
+            continue;
+        }
+        let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
+        let text_width_pt: f64 = width_pt - inset.left - inset.right;
+        let mut lines: usize = 0;
+        for block in &cell.content {
+            let Block::Paragraph(paragraph) = block else {
+                return None;
+            };
+            if paragraph.runs.is_empty() {
+                continue;
+            }
+            lines += super::runs_line_count(
+                &paragraph.runs,
+                text_width_pt
+                    - paragraph.style.indent_left.unwrap_or(0.0)
+                    - paragraph.style.indent_right.unwrap_or(0.0),
+                true,
+            );
+        }
+        most_lines = most_lines.max(lines);
+    }
+    Some(most_lines)
 }
 
 /// The height of a story table cell's paragraphs, as
@@ -2689,8 +3195,11 @@ fn word_story_cell_content_height_pt(
             None,
             None,
             false,
+            false,
         )?;
-        let lines: usize = if paragraph.runs.is_empty() {
+        // An infinite width is an unwrapped sheet cell's: one line, its
+        // line feeds included, as Excel prints it.
+        let lines: usize = if paragraph.runs.is_empty() || text_width_pt.is_infinite() {
             1
         } else {
             super::runs_line_count(
@@ -2698,6 +3207,7 @@ fn word_story_cell_content_height_pt(
                 text_width_pt
                     - paragraph.style.indent_left.unwrap_or(0.0)
                     - paragraph.style.indent_right.unwrap_or(0.0),
+                true,
             )
         };
         let line_pt: f64 = (line_box.top_em + line_box.bottom_em) * line_box.font_size_pt;
@@ -3447,6 +3957,7 @@ fn sheet_cell_seat_shortfall_pt(blocks: &[Block], ctx: &GenCtx) -> f64 {
                 ctx.cell_sheet_row_line.as_ref(),
                 ctx.cell_sheet_seat,
                 ctx.sheet_print_scale(),
+                ctx.table_seats_on_windows_descent,
                 ctx.in_top_aligned_floating_text_box,
             )
         })
@@ -3610,6 +4121,7 @@ fn cell_paragraph_context<'a>(
         sheet_row_line: ctx.cell_sheet_row_line.clone(),
         sheet_seat: ctx.cell_sheet_seat,
         sheet_print_scale: ctx.sheet_print_scale(),
+        windows_sheet_lines: ctx.table_seats_on_windows_descent,
         in_spill_cell: ctx.in_spill_cell,
         uses_powerpoint_line_box: ctx.table_uses_powerpoint_line_box,
         stacks_multiple_blocks,
@@ -3632,6 +4144,10 @@ fn cell_paragraph_context<'a>(
             .then(|| empty_cell_paragraph_sibling_metric_runs(blocks, index))
             .flatten(),
         breaks_hangul_at_eojeol: ctx.breaks_hangul_at_eojeol,
+        breaks_overlong_sheet_words: ctx.table_seats_on_windows_descent
+            && ctx
+                .sheet_cell_box
+                .is_some_and(|cell_box| cell_box.wraps_text && !cell_box.turned),
         available_measure_pt: ctx.available_measure_pt,
         sheet_cell_box: ctx.sheet_cell_box,
         in_top_aligned_floating_text_box: ctx.in_top_aligned_floating_text_box,
@@ -3682,6 +4198,7 @@ fn cell_paragraph_anchor_offset_pt(paragraph: &Paragraph, cell: &CellParagraphCt
         cell.sheet_row_line.as_ref(),
         cell.sheet_seat,
         cell.sheet_print_scale,
+        cell.windows_sheet_lines,
         cell.in_top_aligned_floating_text_box,
     )
     .map_or(space_before_pt, |line_box| {
@@ -3709,6 +4226,9 @@ struct CellParagraphCtx<'a> {
     /// (#1238) at the cell's declared size before scaling them. `None` off a
     /// sheet; the marker is the same one the descender seat keys on.
     sheet_print_scale: Option<f64>,
+    /// Whether the cell is a Windows-layout sheet's, whose lines advance on
+    /// their face's printed row track rather than on Excel for Mac's pitch.
+    windows_sheet_lines: bool,
     /// Whether this paragraph's enclosing floating text box is top-aligned;
     /// line-box code applies its measured seat only to expanded exact lines in top-aligned cells.
     in_top_aligned_floating_text_box: bool,
@@ -3738,6 +4258,9 @@ struct CellParagraphCtx<'a> {
     /// break only at eojeol boundaries (issue #626). False for a slide or a
     /// sheet, which keep the engine's syllable breaking.
     breaks_hangul_at_eojeol: bool,
+    /// Whether this is a wrapped worksheet cell on Excel for Windows' print
+    /// grid, whose overlong words break at a character (issue #2653).
+    breaks_overlong_sheet_words: bool,
     /// Whether this cell paces its lines on PowerPoint's flat 1.2em line
     /// instead of Word's hhea one — true inside a slide's `<a:tbl>`
     /// (issue #663).
@@ -3928,6 +4451,7 @@ fn generate_cell_paragraph(
             cell.sheet_row_line.as_ref(),
             cell.sheet_seat,
             cell.sheet_print_scale,
+            cell.windows_sheet_lines,
             cell.in_top_aligned_floating_text_box,
         )
     };
@@ -3946,6 +4470,7 @@ fn generate_cell_paragraph(
         cell.sheet_row_line.as_ref(),
         cell.sheet_seat,
         cell.sheet_print_scale,
+        cell.windows_sheet_lines,
         cell.in_top_aligned_floating_text_box,
     );
     let cell_line_box_em: Option<(f64, f64)> = word_line_box
@@ -3991,6 +4516,7 @@ fn generate_cell_paragraph(
                     cell.sheet_row_line.as_ref(),
                     cell.sheet_seat,
                     cell.sheet_print_scale,
+                    cell.windows_sheet_lines,
                     cell.in_top_aligned_floating_text_box,
                 )
                 .map(|line_box| (line_box.top_em + line_box.bottom_em) * line_box.font_size_pt)
@@ -4020,6 +4546,7 @@ fn generate_cell_paragraph(
                     cell.sheet_row_line.as_ref(),
                     cell.sheet_seat,
                     cell.sheet_print_scale,
+                    cell.windows_sheet_lines,
                     cell.in_top_aligned_floating_text_box,
                 )
             })
@@ -4138,8 +4665,9 @@ fn generate_cell_paragraph(
             let eojeol_wrap = if cell.in_spill_cell {
                 EojeolWrap::Syllable
             } else {
-                paragraph_eojeol_wrap(
+                paragraph_eojeol_wrap_in(
                     cell.breaks_hangul_at_eojeol,
+                    cell.breaks_overlong_sheet_words,
                     style,
                     cell_line_box_em,
                     cell.available_measure_pt,
@@ -4190,6 +4718,33 @@ fn generate_cell_paragraph(
                 )?;
                 if let Some(space_pt) = sheet_trailing_advance_space_pt(style, &para.runs) {
                     let _ = write!(out, "#h({}pt)", format_geometry(space_pt));
+                }
+                // Windows Excel keeps the empty line a wrapped cell's final
+                // line feed opens, and aligns the cell's lines with it: a
+                // bottom-aligned `alpha beta` and line feed prints on the
+                // upper of its two lines, a centred one half a line higher.
+                // Typst drops a paragraph's empty last line, so hold it with
+                // a word joiner, which paints nothing (issue #2642).
+                if cell.breaks_overlong_sheet_words
+                    && let Some(last) = para.runs.last()
+                    && last.text.ends_with('\n')
+                {
+                    let strut: Run = Run {
+                        text: "\u{2060}".to_string(),
+                        style: last.style.clone(),
+                        href: None,
+                        footnote: None,
+                        inline_box: None,
+                    };
+                    generate_runs_with_tabs_context(
+                        out,
+                        std::slice::from_ref(&strut),
+                        None,
+                        paragraph_default_tab_width_pt(style, cell.default_tab_width_pt),
+                        eojeol_wrap,
+                        exact_line_ascent_pt,
+                        ctx,
+                    )?;
                 }
             }
         }
@@ -4267,6 +4822,7 @@ fn centered_sheet_odd_line_seat(
         cell.sheet_row_line.as_ref(),
         cell.sheet_seat,
         cell.sheet_print_scale,
+        cell.windows_sheet_lines,
         cell.in_top_aligned_floating_text_box,
     )?;
     let line_advance_pt: f64 =

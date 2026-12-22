@@ -43,6 +43,13 @@ use super::excel_fill_paint::SHEET_TABLE_LABEL_PREFIX;
 /// the same one).
 const SHEET_ADVANCE_GRID_PT: f64 = 1.0;
 
+/// Excel on Windows' grid: one 600-dpi device unit (issue #2591).
+const WINDOWS_SHEET_ADVANCE_GRID_PT: f64 = 72.0 / 600.0;
+
+/// What codegen writes after a sheet table label's id when the grid paces on
+/// [`WINDOWS_SHEET_ADVANCE_GRID_PT`].
+pub(super) const WINDOWS_GRID_LABEL_MARK: &str = "w";
+
 /// How far a glyph's placed advance may sit from `natural + tracking` and
 /// still count as the uniform correction codegen emitted. A kerned pair or a
 /// source-stated letter spacing breaks that uniformity, and such a run is
@@ -81,16 +88,27 @@ pub(super) fn pace_sheet_glyphs_on_whole_points(pages: &mut [Page]) {
 /// Pagination only ever scales a sheet *down* to fit — `fit_page_to_pages`
 /// returns the page unchanged at 1.0 or above — so the label's `(0, 1)`
 /// filter carries every scale a sheet can print at.
-fn sheet_table_scale(content: &Content) -> Option<f64> {
+fn sheet_table_scale(content: &Content) -> Option<SheetGrid> {
     content.to_packed::<TableElem>()?;
     let label: String = content.label()?.resolve().to_string();
-    let scale: f64 = label
+    let (id, scale) = label
         .strip_prefix(SHEET_TABLE_LABEL_PREFIX)?
-        .rsplit('-')
-        .next()?
-        .parse()
-        .ok()?;
-    (scale.is_finite() && scale > 0.0).then_some(scale)
+        .rsplit_once('-')?;
+    let scale: f64 = scale.parse().ok()?;
+    let step_pt: f64 = if id.ends_with(WINDOWS_GRID_LABEL_MARK) {
+        WINDOWS_SHEET_ADVANCE_GRID_PT
+    } else {
+        SHEET_ADVANCE_GRID_PT
+    };
+    (scale.is_finite() && scale > 0.0).then_some(SheetGrid { scale, step_pt })
+}
+
+/// The grid one sheet table's glyphs pace on: its print scale, and the
+/// sheet-space quantum each advance rounds to.
+#[derive(Clone, Copy)]
+struct SheetGrid {
+    scale: f64,
+    step_pt: f64,
 }
 
 fn carries_sheet_table(frame: &Frame) -> bool {
@@ -106,17 +124,17 @@ fn carries_sheet_table(frame: &Frame) -> bool {
 /// groups below the table's start tag, and may inline a single-item frame
 /// into its parent, so the scope has to be carried down rather than looked
 /// up per frame.
-fn pace_frame(frame: &mut Frame, inherited: Option<f64>) {
+fn pace_frame(frame: &mut Frame, inherited: Option<SheetGrid>) {
     let mut items: Vec<(Point, FrameItem)> = frame.items().cloned().collect();
     // Sheet grids never nest, so one open table is all a frame can hold.
     let mut open: Option<typst::introspection::Location> = None;
-    let mut active: Option<f64> = inherited;
+    let mut active: Option<SheetGrid> = inherited;
     for (_, item) in &mut items {
         match item {
             FrameItem::Group(group) => pace_frame(&mut group.frame, active),
             FrameItem::Text(text) => {
-                if let Some(scale) = active {
-                    pace_run(text, scale);
+                if let Some(grid) = active {
+                    pace_run(text, grid);
                 }
             }
             FrameItem::Tag(Tag::End(location, ..)) => {
@@ -126,9 +144,9 @@ fn pace_frame(frame: &mut Frame, inherited: Option<f64>) {
                 }
             }
             FrameItem::Tag(Tag::Start(content, _)) => {
-                if let Some(scale) = sheet_table_scale(content) {
+                if let Some(grid) = sheet_table_scale(content) {
                     open = content.location();
-                    active = Some(scale);
+                    active = Some(grid);
                 }
             }
             _ => {}
@@ -141,7 +159,8 @@ fn pace_frame(frame: &mut Frame, inherited: Option<f64>) {
 /// Seat `text`'s glyph origins on the grid without changing its width, or
 /// leave the run exactly as placed when its gaps carry no reservation to
 /// redistribute.
-fn pace_run(text: &mut TextItem, scale: f64) {
+fn pace_run(text: &mut TextItem, grid: SheetGrid) {
+    let SheetGrid { scale, step_pt } = grid;
     let size: Abs = text.size;
     if size <= Abs::zero() || text.glyphs.len() < 2 {
         return;
@@ -186,9 +205,7 @@ fn pace_run(text: &mut TextItem, scale: f64) {
     // from.
     let paced_pt: Vec<f64> = gap_natural
         .iter()
-        .map(|natural_pt: &f64| {
-            round_half_up_to_grid(natural_pt / scale, SHEET_ADVANCE_GRID_PT) * scale
-        })
+        .map(|natural_pt: &f64| round_half_up_to_grid(natural_pt / scale, step_pt) * scale)
         .collect();
 
     // Redistribution is free only where those rounded advances are what the

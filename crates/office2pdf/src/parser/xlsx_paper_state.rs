@@ -14,6 +14,17 @@ pub(crate) fn pristine_paper_sheets(data: &[u8]) -> HashSet<String> {
     worksheets_where(data, worksheet_has_pristine_paper_state)
 }
 
+/// Worksheet names whose package parts write no sheet-level `<pageSetup>`.
+///
+/// In a workbook that also holds a chartsheet, Excel on Windows prints such a
+/// worksheet's grid on other track metrics (see
+/// `NormalFont::chartsheet_print_grid`). A malformed part is not reported.
+pub(crate) fn sheets_without_page_setup(data: &[u8]) -> HashSet<String> {
+    worksheets_where(data, |worksheet_xml| {
+        worksheet_has_direct_child(worksheet_xml, &[b"pageSetup"]) == Some(false)
+    })
+}
+
 /// Whether one worksheet has neither sheet-level paper-state element.
 ///
 /// Only direct children of `<worksheet>` count. Saved custom views can nest

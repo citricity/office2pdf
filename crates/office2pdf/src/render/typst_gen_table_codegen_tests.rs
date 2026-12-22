@@ -74,10 +74,12 @@ fn test_table_with_default_cell_padding() {
         default_vertical_align: None,
         seats_bottom_aligned_text_on_descender: false,
         bottom_aligned_descent_floor_pt: 0.0,
+        seats_on_windows_descent: false,
         border_paint_model: TableBorderPaintModel::CenteredStroke,
         prints_gridlines: false,
         prints_headings: false,
         centers_between_print_margins: false,
+        centers_vertically_between_print_margins: false,
         print_scale: None,
     };
     let doc = make_doc(vec![make_flow_page(vec![Block::Table(table)])]);
@@ -131,10 +133,12 @@ fn test_table_cell_with_padding_override() {
         default_vertical_align: None,
         seats_bottom_aligned_text_on_descender: false,
         bottom_aligned_descent_floor_pt: 0.0,
+        seats_on_windows_descent: false,
         border_paint_model: TableBorderPaintModel::CenteredStroke,
         prints_gridlines: false,
         prints_headings: false,
         centers_between_print_margins: false,
+        centers_vertically_between_print_margins: false,
         print_scale: None,
     };
     let doc = make_doc(vec![make_flow_page(vec![Block::Table(table)])]);
@@ -164,10 +168,12 @@ fn test_table_alignment_center_wraps_table() {
         default_vertical_align: None,
         seats_bottom_aligned_text_on_descender: false,
         bottom_aligned_descent_floor_pt: 0.0,
+        seats_on_windows_descent: false,
         border_paint_model: TableBorderPaintModel::CenteredStroke,
         prints_gridlines: false,
         prints_headings: false,
         centers_between_print_margins: false,
+        centers_vertically_between_print_margins: false,
         print_scale: None,
     };
     let doc = make_doc(vec![make_flow_page(vec![Block::Table(table)])]);
@@ -1071,10 +1077,12 @@ fn bottom_aligned_spill_cell_anchors_its_line_box_at_the_bottom() {
         default_vertical_align: Some(CellVerticalAlign::Bottom),
         seats_bottom_aligned_text_on_descender: true,
         bottom_aligned_descent_floor_pt: 0.0,
+        seats_on_windows_descent: false,
         border_paint_model: TableBorderPaintModel::CenteredStroke,
         prints_gridlines: false,
         prints_headings: false,
         centers_between_print_margins: false,
+        centers_vertically_between_print_margins: false,
         ..Table::default()
     };
     let doc = make_doc(vec![make_flow_page(vec![Block::Table(table)])]);
@@ -1145,10 +1153,12 @@ fn center_aligned_spill_cell_sizes_its_clip_box_from_its_own_font() {
             default_vertical_align: Some(CellVerticalAlign::Bottom),
             seats_bottom_aligned_text_on_descender: true,
             bottom_aligned_descent_floor_pt: 0.0,
+            seats_on_windows_descent: false,
             border_paint_model: TableBorderPaintModel::CenteredStroke,
             prints_gridlines: false,
             prints_headings: false,
             centers_between_print_margins: false,
+            centers_vertically_between_print_margins: false,
             ..Table::default()
         };
         let doc = make_doc(vec![make_flow_page(vec![Block::Table(table)])]);
@@ -1243,6 +1253,7 @@ fn a_spill_clip_box_stops_at_the_cell_edge_its_anchor_faces() {
             prints_gridlines: false,
             prints_headings: false,
             centers_between_print_margins: false,
+            centers_vertically_between_print_margins: false,
             ..Table::default()
         };
         let doc = make_doc(vec![make_flow_page(vec![Block::Table(table)])]);
@@ -2034,6 +2045,7 @@ fn spill_cell_text_is_not_wrapped_by_its_clip_box() {
         prints_gridlines: false,
         prints_headings: false,
         centers_between_print_margins: false,
+        centers_vertically_between_print_margins: false,
         ..Table::default()
     };
     let doc = make_doc(vec![make_flow_page(vec![Block::Table(table)])]);
@@ -2158,10 +2170,12 @@ fn a_row_minimum_height_emits_a_strut_rather_than_a_fixed_row() {
         default_vertical_align: None,
         seats_bottom_aligned_text_on_descender: false,
         bottom_aligned_descent_floor_pt: 0.0,
+        seats_on_windows_descent: false,
         border_paint_model: TableBorderPaintModel::CenteredStroke,
         prints_gridlines: false,
         prints_headings: false,
         centers_between_print_margins: false,
+        centers_vertically_between_print_margins: false,
         print_scale: None,
     };
     let doc = make_doc(vec![make_flow_page(vec![Block::Table(table)])]);
@@ -2183,6 +2197,97 @@ fn a_row_minimum_height_emits_a_strut_rather_than_a_fixed_row() {
     // The floor must not become a stated row length, which would pin the row
     // and stop it growing for taller content.
     assert!(!result.contains("rows: (110.75pt"), "{result}");
+}
+
+/// An unwrapped cell places its line out of flow, and a merge down rows holds
+/// a strut across all of them, so the floor strut goes to the first cell of
+/// the row alone laid out in flow: a page-column starting with either printed
+/// a wrapped row at its own content's height, while the next page-column kept
+/// Excel's height.
+#[test]
+fn a_row_floor_skips_unwrapped_and_merged_down_cells() {
+    let spilling = TableCell {
+        spill_width: Some(100.0),
+        ..make_text_cell("Unwrapped")
+    };
+    let merged_down = TableCell {
+        row_span: 2,
+        ..make_text_cell("Merged")
+    };
+    let table = Table {
+        rows: vec![
+            TableRow {
+                cant_split: false,
+                cells: vec![spilling, merged_down, make_text_cell("Wrapped")],
+                height: None,
+                minimum_height: Some(110.75),
+            },
+            TableRow {
+                cant_split: false,
+                cells: vec![make_text_cell("Below"), make_text_cell("Below")],
+                height: None,
+                minimum_height: None,
+            },
+        ],
+        column_widths: vec![100.0, 100.0, 100.0],
+        ..Table::default()
+    };
+    let doc = make_doc(vec![make_flow_page(vec![Block::Table(table)])]);
+    let result = generate_typst(&doc).unwrap().source;
+
+    assert_eq!(
+        result
+            .matches(
+                "#grid(columns: (0pt, 1fr), rows: (auto,), box(width: 0pt, height: 100.75pt), ["
+            )
+            .count(),
+        1,
+        "{result}"
+    );
+    // It sits in the wrapped cell, after the merged one.
+    let strut: usize = result.find("height: 100.75pt").unwrap();
+    assert!(result.find("Merged").unwrap() < strut, "{result}");
+    assert!(strut < result.find("Wrapped").unwrap(), "{result}");
+}
+
+/// Windows Excel cuts wrapped text that overflows a fixed row 3.5 device
+/// units inside the top gridline and 4.5 inside the bottom one, not on the
+/// gridlines: a line whose ascenders only reach into the bottom 4.5 units
+/// prints nothing there.
+#[test]
+fn a_windows_overflow_clip_cuts_inside_the_gridlines() {
+    let clip_outset = |seats_on_windows_descent: bool| -> String {
+        let table = Table {
+            rows: vec![TableRow {
+                cant_split: false,
+                cells: vec![TableCell {
+                    wraps_text: true,
+                    ..make_text_cell("Wrapped")
+                }],
+                height: Some(24.0),
+                minimum_height: None,
+            }],
+            column_widths: vec![100.0],
+            print_scale: Some(1.0),
+            seats_bottom_aligned_text_on_descender: true,
+            seats_on_windows_descent,
+            ..Table::default()
+        };
+        let doc = make_doc(vec![make_flow_page(vec![Block::Table(table)])]);
+        let result = generate_typst(&doc).unwrap().source;
+        let start: usize = result.find("clip: true, outset: (").expect(&result);
+        let end: usize = start + result[start..].find(')').unwrap();
+        result[start..=end].to_string()
+    };
+    // The default 5pt padding less 0.42pt at the top and 0.54pt at the foot.
+    assert_eq!(
+        clip_outset(true),
+        "clip: true, outset: (top: 4.58pt, bottom: 4.46pt)"
+    );
+    assert_eq!(
+        clip_outset(false),
+        "clip: true, outset: (top: 5pt, bottom: 5pt)"
+    );
 }
 
 /// A table in the document body pins both of its own vertical gaps.

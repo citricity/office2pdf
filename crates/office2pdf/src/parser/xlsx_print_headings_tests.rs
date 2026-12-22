@@ -62,6 +62,7 @@ fn make_page(column_widths: Vec<f64>, rows: Vec<TableRow>) -> SheetPage {
         },
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -226,6 +227,8 @@ fn test_heading_text_uses_the_workbook_normal_font_and_center_alignment() {
         size_pt: 10.0,
         color: None,
         theme_scheme: None,
+        layout: crate::config::Layout::Mac,
+        chartsheet_print_grid: false,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
     augment_page_with_print_headings(&mut page, &[337], 1, Some(&verdana));
@@ -266,6 +269,8 @@ fn test_heading_cells_paint_in_the_resolved_normal_face() {
         size_pt: 12.0,
         color: None,
         theme_scheme: Some(ThemeFontSlot::Minor),
+        layout: crate::config::Layout::Mac,
+        chartsheet_print_grid: false,
         theme_ui_script_faces: ThemeUiScriptFaces {
             minor: Some("맑은 고딕".to_string()),
             major: None,
@@ -363,7 +368,7 @@ fn test_drawings_shift_with_the_inset_grid() {
         anchor_row: 1,
         x_offset_pt: 10.0,
         y_offset_pt: 5.0,
-        clip_width_pt: None,
+        clip_window: None,
         image: crate::ir::ImageData {
             rotation_deg: None,
             flip_h: false,
@@ -393,6 +398,9 @@ fn test_drawings_shift_with_the_inset_grid() {
         fill: None,
         border: None,
         vertical_center: false,
+        clip_window: None,
+        shape: None,
+        text_rotation_deg: None,
     });
     page.charts.push(crate::ir::SheetChart {
         anchor_row: 2,
@@ -440,13 +448,22 @@ fn test_drawings_shift_with_the_inset_grid() {
             category_axis_text_style: crate::ir::ChartTextStyle::default(),
             value_axis_text_style: crate::ir::ChartTextStyle::default(),
             category_axis_number_format: None,
+            date_axis: None,
             value_axis_number_format: None,
             secondary_value_axis: None,
+            axis_details: Default::default(),
             auto_title_deleted: false,
             has_automatic_title: false,
             title_layout: None,
             plot_area_layout: None,
             user_shapes: Vec::new(),
+            ex_plot: None,
+            data_table: None,
+            axis_title_styles: Default::default(),
+            category_axis_label_rotation_deg: None,
+            vary_colors: false,
+            pivot_placeholder_title: None,
+            of_pie: None,
         },
     });
 

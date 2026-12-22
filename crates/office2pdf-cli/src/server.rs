@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::Result;
-use office2pdf::config::{ConvertOptions, Format, PaperSize};
+use office2pdf::config::{ConvertOptions, Format, Layout, PaperSize};
 
 use crate::metrics::{self, MetricsStore};
 
@@ -202,6 +202,13 @@ fn handle_convert_inner(
             format_label: format_label.clone(),
             error_type: "invalid_request".to_string(),
         })?);
+    }
+    if let Some(layout) = query.get("layout") {
+        options.layout = Layout::parse(layout).map_err(|e| ConvertFailure {
+            message: e.to_string(),
+            format_label: format_label.clone(),
+            error_type: "invalid_request".to_string(),
+        })?;
     }
     if let Some(map) = query.get("map_paper")
         && (map == "true" || map == "1")

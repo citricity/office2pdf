@@ -14,8 +14,8 @@
 
 use crate::error::ConvertWarning;
 use crate::ir::{
-    Block, HFInline, HeaderFooter, SheetChart, SheetClipWindow, SheetPage, Table, TableCell,
-    TableRow,
+    Block, HFInline, HeaderFooter, SheetChart, SheetClipWindow, SheetMergeWindow, SheetPage, Table,
+    TableCell, TableRow,
 };
 
 /// The pages one sheet page splits into across its width, and how many
@@ -111,7 +111,34 @@ pub(super) fn split_sheet_page_by_width(
     header_footer_scales_with_doc: bool,
     max_page_columns: Option<usize>,
 ) -> ColumnSplit {
-    let page: SheetPage = fit_page_to_pages(page, fit, header_footer_scales_with_doc);
+    split_sheet_page_by_width_with_labels(
+        page,
+        title_columns,
+        fit,
+        header_footer_scales_with_doc,
+        max_page_columns,
+        None,
+    )
+}
+
+/// [`split_sheet_page_by_width`] for a sheet whose pivot tables repeat their
+/// row labels at the top of each printed page (see
+/// [`super::pivot_titles`]): once the sheet is scaled, the labels go into
+/// the first row of every page after the first.
+pub(super) fn split_sheet_page_by_width_with_labels(
+    page: SheetPage,
+    title_columns: Option<(usize, usize)>,
+    fit: SheetFit,
+    header_footer_scales_with_doc: bool,
+    max_page_columns: Option<usize>,
+    page_top_labels: Option<&super::pivot_titles::PageTopLabels>,
+) -> ColumnSplit {
+    let mut page: SheetPage = fit_page_to_pages(page, fit, header_footer_scales_with_doc);
+    if let Some(labels) = page_top_labels.filter(|labels| !labels.is_empty()) {
+        let body_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
+        fill_page_top_labels(&mut page.table, body_height_pt, labels);
+    }
+    let page: SheetPage = page;
     let printable_width: f64 = page.size.width - page.margins.left - page.margins.right;
     let total_width: f64 = page.table.column_widths.iter().sum();
     if total_width <= printable_width || page.table.column_widths.len() <= 1 {
@@ -133,9 +160,12 @@ pub(super) fn split_sheet_page_by_width(
     let title_width: f64 = title_columns
         .map(|(start, end)| page.table.column_widths[start..end].iter().sum())
         .unwrap_or(0.0);
-    let widest_column: f64 = page.table.column_widths.iter().cloned().fold(0.0, f64::max);
-    let first_group_packing_width: f64 = printable_width.max(widest_column);
-    let overflow_packing_width: f64 = (printable_width - title_width).max(widest_column);
+    // A column wider than the page needs no room made for it: `column_groups`
+    // puts it on a page-column of its own, clipped at the page edge as Excel
+    // prints it. Packing every group against it instead filled each page with
+    // columns well past the paper's edge.
+    let first_group_packing_width: f64 = printable_width;
+    let overflow_packing_width: f64 = (printable_width - title_width).max(0.0);
 
     let mut groups: Vec<(usize, usize)> = column_groups(
         &page.table.column_widths,
@@ -165,7 +195,7 @@ pub(super) fn split_sheet_page_by_width(
             chart.placement.is_some_and(|placement| {
                 placement.x_offset_pt + placement.width * placement.print_scale > clip_edge_pt
             })
-        });
+        }) || drawings_reach_past(&page, clip_edge_pt);
         let grid_printed: bool = page.table.prints_gridlines || page.table.prints_headings;
         if !cells_inked && !charts_inked && !grid_printed {
             clipped_page_columns = 0;
@@ -176,17 +206,29 @@ pub(super) fn split_sheet_page_by_width(
         }
     }
 
-    let title_table: Option<Table> =
-        title_columns.map(|(start, end)| slice_table_columns(&page.table, start, end).table);
+    // A row sized by its content is sized by the whole row, not by each
+    // page-column's part of it: Excel gives it one height across the sheet.
+    let body_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
+    let row_floors: Vec<Option<f64>> = shared_auto_row_heights(&page.table, body_height_pt);
+
+    let title_table: Option<Table> = title_columns.map(|(start, end)| {
+        let mut table = slice_table_columns(&page.table, start, end).table;
+        apply_row_floors(&mut table, &row_floors);
+        table
+    });
 
     let mut result: Vec<SheetPage> = Vec::with_capacity(groups.len());
     let mut last_group_inked_row_count: usize = 0;
+    let mut last_group_titles_inked: bool = false;
     for (index, &(start, end)) in groups.iter().enumerate() {
         let ColumnGroupSlice {
             mut table,
             inked_row_count,
+            repeated_titles_inked,
         } = slice_table_columns(&page.table, start, end);
+        apply_row_floors(&mut table, &row_floors);
         last_group_inked_row_count = inked_row_count;
+        last_group_titles_inked = repeated_titles_inked;
         // Excel repeats title columns on pages that no longer show them.
         let mut repeated_title_width_pt: f64 = 0.0;
         if let (Some(title_table), Some((title_start, _))) = (title_table.as_ref(), title_columns)
@@ -209,32 +251,212 @@ pub(super) fn split_sheet_page_by_width(
             table,
             header: page.header.clone(),
             footer: page.footer.clone(),
+            header_footer_variants: page.header_footer_variants.clone(),
             charts: charts_on_page_column(&page.charts, window_left_pt, window, index == 0),
-            // Images, text boxes and shapes anchor to rows of the first
-            // column group only.
-            images: if index == 0 {
-                page.images.clone()
-            } else {
-                Vec::new()
-            },
-            text_boxes: if index == 0 {
-                page.text_boxes.clone()
-            } else {
-                Vec::new()
-            },
-            shapes: if index == 0 {
-                page.shapes.clone()
-            } else {
-                Vec::new()
-            },
+            images: drawings_on_page_column(&page.images, window_left_pt, window),
+            text_boxes: drawings_on_page_column(&page.text_boxes, window_left_pt, window),
+            shapes: drawings_on_page_column(&page.shapes, window_left_pt, window),
             paper_map: page.paper_map,
         });
     }
-    end_sequence_at_last_inked_row(&mut result, last_group_inked_row_count);
+    if !last_group_titles_inked {
+        end_sequence_at_last_inked_row(&mut result, last_group_inked_row_count);
+    }
     ColumnSplit {
         pages: result,
         clipped_page_columns,
         max_page_columns,
+    }
+}
+
+/// The rows that start a printed page after the first, as the renderer
+/// breaks the table: a row moves to the next page when it would cross the
+/// body's foot, and every later page opens with the repeated title rows.
+/// `None` when a row's height is left to its content, which this cannot
+/// foresee.
+fn page_start_rows(table: &Table, body_height_pt: f64) -> Option<Vec<usize>> {
+    // Typst compares lengths with a small tolerance; a row that ends within
+    // it of the foot still fits.
+    const FIT_TOLERANCE_PT: f64 = 1e-4;
+    let heights: Vec<f64> = table
+        .rows
+        .iter()
+        .map(|row| row.height.or(row.minimum_height))
+        .collect::<Option<Vec<f64>>>()?;
+    let lead: usize = table.non_repeating_header_row_count.min(heights.len());
+    let titles_end: usize = (lead + table.header_row_count).min(heights.len());
+    let titles_pt: f64 = heights[lead..titles_end].iter().sum();
+    let mut used_pt: f64 = heights[..titles_end].iter().sum();
+    let mut rows_on_page: usize = 0;
+    let mut starts: Vec<usize> = Vec::new();
+    for (index, height_pt) in heights.iter().enumerate().skip(titles_end) {
+        if rows_on_page > 0 && used_pt + height_pt > body_height_pt + FIT_TOLERANCE_PT {
+            starts.push(index);
+            used_pt = titles_pt;
+            rows_on_page = 0;
+        }
+        used_pt += height_pt;
+        rows_on_page += 1;
+    }
+    Some(starts)
+}
+
+/// The index in `row.cells` of the cell at grid column `column`, when the
+/// row lays its cells out one per column up to there.
+fn cell_index_at(row: &TableRow, column: usize) -> Option<usize> {
+    let mut grid_column: usize = 0;
+    for (index, cell) in row.cells.iter().enumerate() {
+        if cell.row_span > 1 {
+            return None;
+        }
+        let span: usize = (cell.col_span as usize).max(1);
+        if grid_column == column {
+            return (span == 1).then_some(index);
+        }
+        grid_column += span;
+        if grid_column > column {
+            return None;
+        }
+    }
+    None
+}
+
+/// Put the repeated pivot row labels into the first row of every page after
+/// the first. A label goes only into an empty cell of its own column; it
+/// keeps its own text and alignment but the cell's fill and borders, and its
+/// line is cut at the next cell holding text, as any line is.
+fn fill_page_top_labels(
+    table: &mut Table,
+    body_height_pt: f64,
+    labels: &super::pivot_titles::PageTopLabels,
+) {
+    let Some(starts) = page_start_rows(table, body_height_pt) else {
+        return;
+    };
+    for start in starts {
+        let Some(entries) = labels.get(&start) else {
+            continue;
+        };
+        let mut filled: Vec<usize> = Vec::new();
+        for &(column, source_row) in entries {
+            let Some(source) = table
+                .rows
+                .get(source_row)
+                .and_then(|row| cell_index_at(row, column).map(|index| row.cells[index].clone()))
+            else {
+                continue;
+            };
+            let Some(target_index) = cell_index_at(&table.rows[start], column) else {
+                continue;
+            };
+            let target: &mut TableCell = &mut table.rows[start].cells[target_index];
+            if cell_carries_text(target) || !cell_carries_text(&source) {
+                continue;
+            }
+            *target = TableCell {
+                border: target.border.clone(),
+                background: target.background,
+                background_alpha: target.background_alpha,
+                row_has_thick_bottom: target.row_has_thick_bottom,
+                ..source
+            };
+            filled.push(column);
+        }
+        // A label's line stops at the next cell in its row that holds text.
+        for column in filled {
+            let row: &TableRow = &table.rows[start];
+            let next_text_column: usize = (column + 1..table.column_widths.len())
+                .find(|next| {
+                    cell_index_at(row, *next)
+                        .is_none_or(|index| cell_carries_text(&row.cells[index]))
+                })
+                .unwrap_or(table.column_widths.len());
+            let reach_pt: f64 = table.column_widths[column..next_text_column].iter().sum();
+            if let Some(index) = cell_index_at(row, column) {
+                let cell: &mut TableCell = &mut table.rows[start].cells[index];
+                if let Some(spill_pt) = cell.spill_width.as_mut() {
+                    *spill_pt = spill_pt.min(reach_pt);
+                }
+            }
+        }
+    }
+}
+
+/// The height each auto-sized row (one with no fixed `height`) needs for the
+/// content of the whole row, for every page-column to print it at.
+///
+/// Each page-column's table is laid out on its own, so a row sized by its
+/// content took the height of that page-column's part of the row only: a
+/// page-column without the row's tall wrapped cell packed it at one line, and
+/// the same row stood at a different height on every page-column. Excel gives
+/// the row one height across the sheet. `None` keeps a row as it was: a fixed
+/// row, a row whose height cannot be estimated, and one needing more than a
+/// page body (a floor cannot split across pages).
+fn shared_auto_row_heights(table: &Table, body_height_pt: f64) -> Vec<Option<f64>> {
+    rows_on_grid(table)
+        .iter()
+        .map(|row| {
+            if row.height.is_some() {
+                return None;
+            }
+            crate::render::typst_gen::estimated_sheet_row_height_pt(table, row)
+                .filter(|height_pt| *height_pt > 0.0 && *height_pt < body_height_pt)
+        })
+        .collect()
+}
+
+/// The table's rows with an empty cell at every grid position a merge from
+/// a row above covers.
+///
+/// Such a position holds no cell in its own row, so a row measured on its
+/// own put each later cell one column early: a wrapped cell right of a
+/// vertical merge was wrapped at the previous column's width.
+fn rows_on_grid(table: &Table) -> Vec<TableRow> {
+    let column_count: usize = table.column_widths.len();
+    // The row index each column stays covered up to (exclusive).
+    let mut covered_until: Vec<usize> = vec![0; column_count];
+    table
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(row_index, row)| {
+            let mut cells: Vec<TableCell> = Vec::with_capacity(row.cells.len());
+            let mut own = row.cells.iter();
+            let mut column: usize = 0;
+            while column < column_count {
+                if covered_until[column] > row_index {
+                    cells.push(TableCell::default());
+                    column += 1;
+                    continue;
+                }
+                let Some(cell) = own.next() else {
+                    break;
+                };
+                let span: usize = (cell.col_span as usize).max(1);
+                if cell.row_span > 1 {
+                    for covered in covered_until.iter_mut().skip(column).take(span) {
+                        *covered = row_index + cell.row_span as usize;
+                    }
+                }
+                cells.push(cell.clone());
+                column += span;
+            }
+            cells.extend(own.cloned());
+            TableRow {
+                cells,
+                ..row.clone()
+            }
+        })
+        .collect()
+}
+
+/// Give each row of one page-column's table its shared height as a floor:
+/// its own content still grows it past that.
+fn apply_row_floors(table: &mut Table, row_floors: &[Option<f64>]) {
+    for (row, floor) in table.rows.iter_mut().zip(row_floors) {
+        if let Some(floor) = floor {
+            row.minimum_height = Some(row.minimum_height.map_or(*floor, |own| own.max(*floor)));
+        }
     }
 }
 
@@ -284,16 +506,141 @@ fn charts_on_page_column(
         .collect()
 }
 
+/// A picture, text box or shape that width pagination places on the
+/// page-columns it reaches.
+trait PagedDrawing: Clone {
+    /// The drawing's left edge and width, in sheet points.
+    fn horizontal_extent(&self) -> (f64, f64);
+    /// Move the drawing `shift_pt` across onto its page-column, clipped to
+    /// `window` when it crosses the window's edge.
+    fn place_on_page_column(&mut self, shift_pt: f64, window: Option<SheetClipWindow>);
+}
+
+impl PagedDrawing for crate::ir::SheetImage {
+    fn horizontal_extent(&self) -> (f64, f64) {
+        (self.x_offset_pt, self.image.width.unwrap_or(0.0))
+    }
+    fn place_on_page_column(&mut self, shift_pt: f64, window: Option<SheetClipWindow>) {
+        self.x_offset_pt += shift_pt;
+        self.clip_window = window;
+    }
+}
+
+/// The left edge and width of the box around a `width` x `height` frame
+/// at `x_pt`, turned `rotation_deg` about its centre: Excel pages a turned
+/// drawing by the box it fills on the sheet, its anchor box, not by its
+/// unturned frame.
+fn turned_horizontal_extent(
+    x_pt: f64,
+    width: f64,
+    height: f64,
+    rotation_deg: Option<f64>,
+) -> (f64, f64) {
+    let Some(rotation_deg) = rotation_deg.filter(|deg| deg.rem_euclid(180.0) != 0.0) else {
+        return (x_pt, width);
+    };
+    let (sin, cos) = rotation_deg.to_radians().sin_cos();
+    let turned_width: f64 = width * cos.abs() + height * sin.abs();
+    (x_pt + (width - turned_width) / 2.0, turned_width)
+}
+
+impl PagedDrawing for crate::ir::SheetTextBox {
+    fn horizontal_extent(&self) -> (f64, f64) {
+        turned_horizontal_extent(
+            self.x_offset_pt,
+            self.width,
+            self.height,
+            self.shape.as_ref().and_then(|shape| shape.rotation_deg),
+        )
+    }
+    fn place_on_page_column(&mut self, shift_pt: f64, window: Option<SheetClipWindow>) {
+        self.x_offset_pt += shift_pt;
+        self.clip_window = window;
+    }
+}
+
+impl PagedDrawing for crate::ir::SheetShape {
+    fn horizontal_extent(&self) -> (f64, f64) {
+        turned_horizontal_extent(
+            self.x_offset_pt,
+            self.width,
+            self.height,
+            self.shape.rotation_deg,
+        )
+    }
+    fn place_on_page_column(&mut self, shift_pt: f64, window: Option<SheetClipWindow>) {
+        self.x_offset_pt += shift_pt;
+        self.clip_window = window;
+    }
+}
+
+/// The pictures, text boxes or shapes one page-column prints: every one that
+/// reaches into its window, moved onto the page, and clipped to the window
+/// when it crosses an edge of it.
+///
+/// Excel prints these drawings on the page-columns they reach, as it does
+/// charts ([`charts_on_page_column`]). Keeping them all on the first
+/// page-column painted a picture past that page's right margin and never
+/// printed one lying wholly in a later page-column. A vertical line (zero
+/// width) belongs to the window its x falls in. `window_left_pt` and
+/// `window` are as for [`charts_on_page_column`].
+fn drawings_on_page_column<T: PagedDrawing>(
+    drawings: &[T],
+    window_left_pt: f64,
+    window: SheetClipWindow,
+) -> Vec<T> {
+    let window_right_pt: f64 = window_left_pt + window.width_pt;
+    drawings
+        .iter()
+        .filter_map(|drawing| {
+            let (x_pt, width_pt) = drawing.horizontal_extent();
+            let reaches_window: bool = if width_pt > 0.0 {
+                x_pt + width_pt > window_left_pt && x_pt < window_right_pt
+            } else {
+                x_pt >= window_left_pt && x_pt < window_right_pt
+            };
+            if !reaches_window {
+                return None;
+            }
+            let crosses_edge: bool = x_pt < window_left_pt || x_pt + width_pt > window_right_pt;
+            let mut paged: T = drawing.clone();
+            paged.place_on_page_column(
+                window.left_pt - window_left_pt,
+                crosses_edge.then_some(window),
+            );
+            Some(paged)
+        })
+        .collect()
+}
+
+/// Whether a picture, text box or shape paints past `edge_pt` (sheet
+/// points).
+fn drawings_reach_past(page: &SheetPage, edge_pt: f64) -> bool {
+    let reaches = |(x_pt, width_pt): (f64, f64)| x_pt + width_pt > edge_pt;
+    page.images
+        .iter()
+        .map(PagedDrawing::horizontal_extent)
+        .chain(page.text_boxes.iter().map(PagedDrawing::horizontal_extent))
+        .chain(page.shapes.iter().map(PagedDrawing::horizontal_extent))
+        .any(reaches)
+}
+
 /// Shrink a worksheet shape whole: its anchor offset and extent, the line
 /// geometry inside that extent, and its stroke width.
 fn scale_sheet_shape(sheet_shape: &mut crate::ir::SheetShape, scale: f64) {
-    use crate::ir::ShapeKind;
-
     sheet_shape.x_offset_pt *= scale;
     sheet_shape.y_offset_pt *= scale;
     sheet_shape.width *= scale;
     sheet_shape.height *= scale;
-    match &mut sheet_shape.shape.kind {
+    scale_shape_geometry(&mut sheet_shape.shape, scale);
+}
+
+/// Scale a drawing shape's own coordinates and stroke, for a shape whose
+/// extent is scaled by its caller.
+fn scale_shape_geometry(shape: &mut crate::ir::Shape, scale: f64) {
+    use crate::ir::ShapeKind;
+
+    match &mut shape.kind {
         ShapeKind::Line { x1, y1, x2, y2, .. } => {
             *x1 *= scale;
             *y1 *= scale;
@@ -313,8 +660,34 @@ fn scale_sheet_shape(sheet_shape: &mut crate::ir::SheetShape, scale: f64) {
         | ShapeKind::Polygon { .. }
         | ShapeKind::Path { .. } => {}
     }
-    if let Some(stroke) = sheet_shape.shape.stroke.as_mut() {
+    if let Some(stroke) = shape.stroke.as_mut() {
         stroke.width *= scale;
+    }
+}
+
+/// The size Excel prints a text-box run that states none at: the drawing
+/// default of 11pt.
+const TEXT_BOX_DEFAULT_FONT_SIZE_PT: f64 = 11.0;
+
+/// Shrink a text box or shape with its scaled sheet: its place, its box,
+/// its outline and its text, as Excel prints every drawing at the sheet's
+/// print scale.
+fn scale_sheet_text_box(text_box: &mut crate::ir::SheetTextBox, scale: f64) {
+    text_box.x_offset_pt *= scale;
+    text_box.y_offset_pt *= scale;
+    text_box.width *= scale;
+    text_box.height *= scale;
+    if let Some(border) = text_box.border.as_mut() {
+        border.width *= scale;
+    }
+    if let Some(shape) = text_box.shape.as_mut() {
+        scale_shape_geometry(shape, scale);
+    }
+    for paragraph in &mut text_box.paragraphs {
+        for run in &mut paragraph.runs {
+            let size: f64 = run.style.font_size.unwrap_or(TEXT_BOX_DEFAULT_FONT_SIZE_PT);
+            run.style.font_size = Some(size * scale);
+        }
     }
 }
 
@@ -352,11 +725,20 @@ fn cell_carries_ink(cell: &TableCell) -> bool {
 /// This trims only the last page-column's own blank tail. Without a print
 /// area or drawings, rows below the sheet's last inked row are already
 /// outside the printed range, whatever prints (`inferred_printed_max_row`,
-/// issue #2475). Printed gridlines and headings paint every row of the range,
-/// and no probe has measured whether Excel still ends a page-column's tail
-/// early then, so such a sheet keeps the rest of its rows here. A last
+/// issue #2475). Printed gridlines and headings paint every row of the range
+/// but do not count: on a Windows Excel export of a sheet printing both, a
+/// row-42 line spilling onto a third page-column prints that page-column on
+/// its first page-row alone, where the second page-column prints on every
+/// page-row, exactly as without them. A last
 /// page-column that carries a chart continuation and no inked cell keeps its
-/// rows too: the chart is ink and the tile prints.
+/// rows too: the chart is ink and the tile prints, and so does one carrying
+/// a picture, text box or shape.
+///
+/// Its caller skips this altogether when the last page-column's repeated
+/// print-title rows carry ink: they print on every page-row, so every page
+/// of that page-column paints. A Windows Excel export of a sheet whose title
+/// rows reach a second page-column and whose data rows do not prints that
+/// page-column on every page-row, titles only.
 fn end_sequence_at_last_inked_row(pages: &mut Vec<SheetPage>, last_inked_row_count: usize) {
     if pages.len() <= 1 {
         return;
@@ -364,13 +746,14 @@ fn end_sequence_at_last_inked_row(pages: &mut Vec<SheetPage>, last_inked_row_cou
     let Some(last) = pages.last_mut() else {
         return;
     };
-    if last.table.prints_gridlines || last.table.prints_headings {
-        return;
-    }
     if last_inked_row_count == 0 {
-        // A chart continued onto this page-column paints there even though
-        // no cell does, so the tile still prints (issue #1598).
-        if last.charts.is_empty() {
+        // A drawing continued onto this page-column paints there even
+        // though no cell does, so the tile still prints (issue #1598).
+        if last.charts.is_empty()
+            && last.images.is_empty()
+            && last.text_boxes.is_empty()
+            && last.shapes.is_empty()
+        {
             pages.pop();
         }
         return;
@@ -433,7 +816,14 @@ fn fit_page_to_pages(
     let total_width: f64 = page.table.column_widths.iter().sum();
     let printable_height: f64 = page.size.height - page.margins.top - page.margins.bottom;
     let Some(scale) = [
-        fit_scale(fit.pages_wide, printable_width, total_width),
+        fit_scale(fit.pages_wide, printable_width, total_width).map(|scale| {
+            fit_scale_to_column_breaks(
+                scale,
+                fit.pages_wide.unwrap_or(1),
+                &page.table.column_widths,
+                printable_width,
+            )
+        }),
         fit_scale(fit.pages_tall, printable_height, fit.sheet_height_pt),
     ]
     .into_iter()
@@ -472,6 +862,36 @@ fn fit_scale(pages: Option<u32>, printable_pt: f64, total_pt: f64) -> Option<f64
     Some((exact_scale * 100.0).floor() / 100.0)
 }
 
+/// The largest whole percent, from `scale` down, at which the columns pack
+/// into `pages` page-columns.
+///
+/// [`fit_scale`] divides the total width evenly, but a page-column breaks
+/// only between columns, so on more than one page wide the last columns of
+/// each page-column can fall short and spill onto a page-column past the
+/// bound. Excel shrinks further until they fit: a sheet fitted to two pages
+/// wide prints on two page-columns. Excel's 10% floor still applies.
+fn fit_scale_to_column_breaks(
+    scale: f64,
+    pages: u32,
+    column_widths: &[f64],
+    printable_width: f64,
+) -> f64 {
+    let floor_percent: u32 = *super::fit_to_page::PRINT_PERCENTAGE_RANGE.start();
+    let mut percent: u32 = (scale * 100.0).round() as u32;
+    while percent > floor_percent && percent < 100 {
+        let factor: f64 = f64::from(percent) / 100.0;
+        let scaled: Vec<f64> = column_widths.iter().map(|width| width * factor).collect();
+        if column_groups(&scaled, printable_width, printable_width).len() <= pages as usize {
+            break;
+        }
+        percent -= 1;
+    }
+    if percent >= 100 {
+        return scale;
+    }
+    f64::from(percent) / 100.0
+}
+
 /// Multiply a sheet's widths, heights, type sizes, cell padding, and anchored
 /// drawings by `scale`.
 ///
@@ -489,10 +909,7 @@ fn scale_sheet_page(
     header_footer_scales_with_doc: bool,
 ) -> SheetPage {
     if header_footer_scales_with_doc {
-        for header_footer in [page.header.as_mut(), page.footer.as_mut()]
-            .into_iter()
-            .flatten()
-        {
+        for header_footer in page.header_footer_stories_mut() {
             scale_header_footer_with_sheet(header_footer, scale);
         }
     }
@@ -557,9 +974,20 @@ fn scale_sheet_page(
     for sheet_shape in &mut page.shapes {
         scale_sheet_shape(sheet_shape, scale);
     }
+    // A text box or shape is anchored to the same columns and rows, and
+    // Excel prints it at the sheet's scale with its text: left at full size,
+    // a fitted sheet's labels sat where the unscaled grid would put them.
+    for text_box in &mut page.text_boxes {
+        scale_sheet_text_box(text_box, scale);
+    }
     for row in &mut page.table.rows {
         if let Some(height) = row.height.as_mut() {
             *height *= scale;
+        }
+        // An auto row's floor — the height Windows Excel autofits its wrapped
+        // lines to — is a row height like any other and shrinks with it.
+        if let Some(floor) = row.minimum_height.as_mut() {
+            *floor *= scale;
         }
         for cell in &mut row.cells {
             if let Some(padding) = cell.padding.as_mut() {
@@ -638,7 +1066,7 @@ fn prepend_title_columns(title_table: &Table, group_table: Table) -> Table {
             cells.extend(group_row.cells);
             TableRow {
                 cant_split: false,
-                minimum_height: None,
+                minimum_height: group_row.minimum_height,
                 cells,
                 height: group_row.height,
             }
@@ -707,14 +1135,19 @@ struct SpillContinuation<'a> {
 /// synthetic table — is taken to fill its reach.
 ///
 /// A merged cell's spill is the merge's own width, so it never reaches past
-/// the merge and never continues this way; the straddling merge is handled
-/// by [`slice_table_columns`]'s blanking branch instead.
+/// the merge and never continues this way; [`slice_table_columns`] gives each
+/// part of a straddling merge a [`SheetMergeWindow`] instead.
 fn spill_continuation_past<'a>(
     cell: &'a TableCell,
     cell_start: usize,
     boundary: usize,
     column_widths: &[f64],
 ) -> Option<SpillContinuation<'a>> {
+    // Only a line painting rightwards from its own left edge continues this
+    // way; a centred or right-aligned line is cut at the page-column edge.
+    if paints_from_the_right(cell) {
+        return None;
+    }
     let spill_width: f64 = cell.spill_width?;
     let offset_pt: f64 = column_widths[cell_start..boundary].iter().sum();
     let remaining_pt: f64 = spill_width - offset_pt;
@@ -725,6 +1158,21 @@ fn spill_continuation_past<'a>(
         source: cell,
         offset_pt,
         remaining_pt,
+    })
+}
+
+/// Whether a cell's unwrapped line is anchored on its right or centre, so its
+/// spill reaches left of the cell (`spill_reach_left_pt` for a centred one).
+fn paints_from_the_right(cell: &TableCell) -> bool {
+    cell.content.iter().any(|block| {
+        matches!(
+            block,
+            Block::Paragraph(paragraph)
+                if matches!(
+                    paragraph.style.alignment,
+                    Some(crate::ir::Alignment::Center | crate::ir::Alignment::Right)
+                )
+        )
     })
 }
 
@@ -739,7 +1187,7 @@ fn cell_carries_text(cell: &TableCell) -> bool {
 
 /// Build a table containing only columns `[start, end)`, truncating cell
 /// spans at the group boundary. A merged cell that starts before the group
-/// keeps its geometry (background/border) but blanks its content.
+/// keeps its geometry (background/border); its content is described below.
 ///
 /// An unmerged cell whose unwrapped line spills past the boundary is printed
 /// again on this page-column: Excel redraws the whole line in the group's
@@ -751,12 +1199,15 @@ fn cell_carries_text(cell: &TableCell) -> bool {
 /// inset and vertical seat so its baseline matches; the fill and border are
 /// the strip cell's own.
 ///
-/// The merge blanking is a stopgap, not a match for how a spreadsheet
-/// application prints the continuation. A LibreOffice render of
+/// A merged cell whose unwrapped line crosses the boundary prints its line on
+/// every page-column it spans, laid out across the whole merge (its
+/// alignment included) and cut at each part's edges; each part carries a
+/// [`SheetMergeWindow`]. A LibreOffice render of
 /// `tests/fixtures/xlsx/merged_row_overflows_page_column.xlsx` redraws the
-/// merge's line on the following page-column at a negative x so its tail lands
-/// there, rather than leaving the cell empty (#631); no native Excel export
-/// of a straddling merge has been measured yet.
+/// merge's line on the following page-column at a negative x so its tail
+/// lands there (#631). A wrapped merge is wrapped at the whole merge's width
+/// and each part prints the share of its lines that falls there, the same
+/// way.
 fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSlice {
     let column_count: usize = table.column_widths.len();
     // Tracks rows still covered by a row-spanning cell, per column.
@@ -765,7 +1216,10 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
 
     let mut rows: Vec<TableRow> = Vec::with_capacity(table.rows.len());
     let mut inked_row_count: usize = 0;
-    for row in &table.rows {
+    let mut repeated_titles_inked: bool = false;
+    let repeated_titles = table.non_repeating_header_row_count
+        ..table.non_repeating_header_row_count + table.header_row_count;
+    for (row_index, row) in table.rows.iter().enumerate() {
         let mut column_cursor: usize = 0;
         let mut cells: Vec<TableCell> = Vec::new();
         let mut row_paints: bool = false;
@@ -773,6 +1227,9 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
         // earlier page-column. Only a row's last text before the boundary can
         // reach it: any later text or merge blocks the spill first.
         let mut pending_continuation: Option<SpillContinuation<'_>> = None;
+        // One past the last row a painting cell here spans down to: a merge
+        // paints on through every row it covers.
+        let mut row_ink_reach: usize = 0;
 
         for cell in &row.cells {
             while column_cursor < column_count && rowspan_remaining[column_cursor] > 0 {
@@ -808,8 +1265,32 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
             if overlap_start < overlap_end {
                 let mut sliced: TableCell = cell.clone();
                 sliced.col_span = (overlap_end - overlap_start) as u32;
-                if cell_start < start {
-                    // Continuation of a merge that began on an earlier page.
+                let straddles: bool = cell_start < start || cell_end > end;
+                if straddles && span > 1 && sliced.spill_width.is_some() {
+                    // A merge whose unwrapped line crosses a page-column
+                    // boundary: Excel lays the line out across the whole
+                    // merge and prints on each page-column the part that
+                    // falls there, so each part carries where it sits in
+                    // the merge (issue #631).
+                    let part_width: f64 =
+                        table.column_widths[overlap_start..overlap_end].iter().sum();
+                    sliced.spill_width = Some(part_width);
+                    sliced.merge_window = Some(SheetMergeWindow {
+                        offset_pt: table.column_widths[cell_start..overlap_start].iter().sum(),
+                        width_pt: table.column_widths[cell_start..cell_end].iter().sum(),
+                    });
+                } else if straddles && span > 1 && cell.wraps_text {
+                    // A wrapped merge crossing a page-column boundary: Excel
+                    // wraps the text at the whole merge's width and prints on
+                    // each page-column the part of every line that falls
+                    // there, so each part keeps the text and its window.
+                    sliced.merge_window = Some(SheetMergeWindow {
+                        offset_pt: table.column_widths[cell_start..overlap_start].iter().sum(),
+                        width_pt: table.column_widths[cell_start..cell_end].iter().sum(),
+                    });
+                } else if cell_start < start {
+                    // Continuation of a merge that began on an earlier page
+                    // and prints nothing of its own past the boundary.
                     sliced.content = Vec::new();
                     sliced.spill_width = None;
                 } else if let Some(spill) = sliced.spill_width {
@@ -817,14 +1298,33 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
                     // it can reach far past the columns this page actually
                     // carries — on a sheet wide enough to split, past the paper
                     // edge, losing the ink entirely (#631). Clamp it to what
-                    // remains of the group from this cell's left edge.
-                    let available: f64 = table.column_widths[overlap_start..end].iter().sum();
-                    sliced.spill_width = Some(spill.min(available));
+                    // the group holds on the side(s) the line paints toward.
+                    let own: f64 = table.column_widths[cell_start..cell_end].iter().sum();
+                    let before: f64 = table.column_widths[start..cell_start.max(start)]
+                        .iter()
+                        .sum();
+                    let after: f64 = table.column_widths[cell_end.min(end)..end].iter().sum();
+                    if let Some(left) = sliced.spill_reach_left_pt {
+                        let right: f64 = (spill - own - left).max(0.0);
+                        let left: f64 = left.min(before);
+                        sliced.spill_reach_left_pt = Some(left);
+                        sliced.spill_width = Some(own + left + right.min(after));
+                    } else if paints_from_the_right(&sliced) {
+                        sliced.spill_width = Some(spill.min(own + before));
+                    } else {
+                        let available: f64 = table.column_widths[overlap_start..end].iter().sum();
+                        sliced.spill_width = Some(spill.min(available));
+                    }
                 }
                 // A straddling merge paints on here even with its content
                 // blanked: the merge's line continues on this page-column in
-                // a spreadsheet application (#631).
-                let mut cell_paints: bool = cell_start < start || cell_carries_ink(&sliced);
+                // a spreadsheet application (#631). Any merge prints, empty
+                // and unstyled too: Windows Excel prints the page an empty
+                // merge alone falls on.
+                let mut cell_paints: bool = cell_start < start
+                    || span > 1
+                    || cell.row_span > 1
+                    || cell_carries_ink(&sliced);
                 if cell_start == start
                     && span == 1
                     && cell.row_span <= 1
@@ -839,6 +1339,9 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
                     cell_paints = true;
                 }
                 row_paints |= cell_paints;
+                if cell_paints {
+                    row_ink_reach = row_ink_reach.max(row_index + cell.row_span.max(1) as usize);
+                }
                 cells.push(sliced);
             }
 
@@ -855,14 +1358,18 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
 
         rows.push(TableRow {
             cant_split: false,
-            minimum_height: None,
+            // The row's own floor (Windows Excel's autofit of its wrapped
+            // lines) belongs to the whole row, so every page-column keeps it.
+            minimum_height: row.minimum_height,
             cells,
             height: row.height,
         });
         if row_paints {
-            inked_row_count = rows.len();
+            inked_row_count = inked_row_count.max(row_ink_reach);
+            repeated_titles_inked |= repeated_titles.contains(&row_index);
         }
     }
+    let inked_row_count: usize = inked_row_count.min(rows.len());
 
     let table = Table {
         rows,
@@ -875,15 +1382,18 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
         default_vertical_align: table.default_vertical_align,
         seats_bottom_aligned_text_on_descender: table.seats_bottom_aligned_text_on_descender,
         bottom_aligned_descent_floor_pt: table.bottom_aligned_descent_floor_pt,
+        seats_on_windows_descent: table.seats_on_windows_descent,
         border_paint_model: table.border_paint_model,
         prints_gridlines: table.prints_gridlines,
         prints_headings: table.prints_headings,
         centers_between_print_margins: table.centers_between_print_margins,
+        centers_vertically_between_print_margins: table.centers_vertically_between_print_margins,
         print_scale: table.print_scale,
     };
     ColumnGroupSlice {
         table,
         inked_row_count,
+        repeated_titles_inked,
     }
 }
 
@@ -894,6 +1404,8 @@ struct ColumnGroupSlice {
     /// line, a fill, a border, a decoration, or a straddling merge; zero
     /// when nothing in the group paints.
     inked_row_count: usize,
+    /// Whether a repeated print-title row paints anything in the group.
+    repeated_titles_inked: bool,
 }
 
 /// Split a drawing-only sheet into page-columns at printable-width
@@ -907,19 +1419,30 @@ struct ColumnGroupSlice {
 /// [`split_sheet_page_by_width`] has no column widths to split on; the
 /// drawings' extents drive the paging instead.
 ///
-/// Every image on a split page carries [`crate::ir::SheetImage::clip_width_pt`]
-/// so the renderer clips it to its page-column window; a continued copy also
-/// carries a negative `x_offset_pt`. Charts follow the same windows through
-/// [`charts_on_page_column`], so their extents drive the paging too; text
-/// boxes and shapes stay on the first page-column, like the column splitter
-/// keeps them on its first group, so they neither add page-columns nor count
-/// toward the cap.
+/// Every drawing follows the page-column windows it reaches: pictures, text
+/// boxes and shapes through [`drawings_on_page_column`], charts through
+/// [`charts_on_page_column`]. A drawing crossing a window edge is clipped
+/// there, and a continued copy carries a negative `x_offset_pt`. All their
+/// extents drive the paging.
 ///
 /// `max_page_columns` caps the page-columns as for
 /// [`split_sheet_page_by_width`]; past it, the drawings' parts are not printed.
-pub(super) fn split_drawing_only_page(
+#[cfg(test)]
+fn split_drawing_only_page(page: SheetPage, max_page_columns: Option<usize>) -> ColumnSplit {
+    split_drawing_only_page_across(page, max_page_columns, &[], 0.0)
+}
+
+/// [`split_drawing_only_page`] on the sheet's own columns: each page-column
+/// ends at the last column that fits the printable width, as Excel pages a
+/// sheet of cells, so a drawing past it continues on the next page-column
+/// from that column's left edge. `column_tracks_pt` holds the printed width
+/// of each column from column 1; past its last column, and with no columns
+/// at all, page-columns are a printable width each.
+fn split_drawing_only_page_across(
     page: SheetPage,
     max_page_columns: Option<usize>,
+    column_tracks_pt: &[f64],
+    frame_right_pt: f64,
 ) -> ColumnSplit {
     let unsplit = |page: SheetPage| ColumnSplit {
         pages: vec![page],
@@ -933,51 +1456,47 @@ pub(super) fn split_drawing_only_page(
     let image_extents = page
         .images
         .iter()
-        .map(|image| image.x_offset_pt + image.image.width.unwrap_or(0.0));
+        .map(PagedDrawing::horizontal_extent)
+        .chain(page.text_boxes.iter().map(PagedDrawing::horizontal_extent))
+        .chain(page.shapes.iter().map(PagedDrawing::horizontal_extent))
+        .map(|(x_pt, width_pt)| x_pt + width_pt);
     let chart_extents = page.charts.iter().filter_map(|chart| {
         chart
             .placement
             .map(|placement| placement.x_offset_pt + placement.width * placement.print_scale)
     });
-    let right_extent: f64 = image_extents.chain(chart_extents).fold(0.0, f64::max);
-    if right_extent <= printable_width {
+    let right_extent: f64 = image_extents
+        .chain(chart_extents)
+        .fold(frame_right_pt, f64::max);
+    // A drawing ending within the printable width can still cross the edge
+    // of the last column that fits it, and so reach a second page-column.
+    let mut lefts: Vec<f64> = page_row_tops_pt(column_tracks_pt, printable_width, right_extent);
+    // Past the columns priced, page-columns are a printable width each.
+    while let Some(&last) = lefts.last()
+        && last + printable_width < right_extent
+    {
+        lefts.push(last + printable_width);
+    }
+    if lefts.len() <= 1 {
         return unsplit(page);
     }
-    let needed_groups: usize = ((right_extent / printable_width).ceil() as usize).max(2);
-    let (group_count, clipped_page_columns) = cap_page_columns(needed_groups, max_page_columns);
+    let (group_count, clipped_page_columns) = cap_page_columns(lefts.len(), max_page_columns);
 
     let pages: Vec<SheetPage> = (0..group_count)
         .map(|group| {
-            let window_left: f64 = group as f64 * printable_width;
+            let window_left: f64 = lefts[group];
+            let window_width: f64 = lefts.get(group + 1).map_or(printable_width, |next| {
+                (next - window_left).min(printable_width)
+            });
+            let window = SheetClipWindow {
+                left_pt: 0.0,
+                width_pt: window_width,
+            };
             let mut paged: SheetPage = page.clone();
-            paged.images = page
-                .images
-                .iter()
-                .filter(|image| {
-                    let width: f64 = image.image.width.unwrap_or(0.0);
-                    image.x_offset_pt + width > window_left
-                        && image.x_offset_pt < window_left + printable_width
-                })
-                .map(|image| {
-                    let mut paged_image = image.clone();
-                    paged_image.x_offset_pt -= window_left;
-                    paged_image.clip_width_pt = Some(printable_width);
-                    paged_image
-                })
-                .collect();
-            paged.charts = charts_on_page_column(
-                &page.charts,
-                window_left,
-                SheetClipWindow {
-                    left_pt: 0.0,
-                    width_pt: printable_width,
-                },
-                group == 0,
-            );
-            if group > 0 {
-                paged.text_boxes = Vec::new();
-                paged.shapes = Vec::new();
-            }
+            paged.images = drawings_on_page_column(&page.images, window_left, window);
+            paged.text_boxes = drawings_on_page_column(&page.text_boxes, window_left, window);
+            paged.shapes = drawings_on_page_column(&page.shapes, window_left, window);
+            paged.charts = charts_on_page_column(&page.charts, window_left, window, group == 0);
             paged
         })
         .collect();
@@ -986,6 +1505,157 @@ pub(super) fn split_drawing_only_page(
         clipped_page_columns,
         max_page_columns,
     }
+}
+
+/// [`split_drawing_only_page`], then each page-column split down its rows:
+/// the pages of a sheet holding only drawings, printed down, then over, as
+/// Excel prints them.
+///
+/// `row_tracks_pt` holds the printed height of each row from row 1 down to
+/// the last row a drawing reaches. Excel ends a page at the last row that
+/// fits the printable height, so a page-row ends on a row boundary, and a
+/// drawing crossing it is continued on the next page-row, shifted up by the
+/// height already printed. Paging across alone painted every drawing below
+/// the first page's printable height off the paper (issue #2519).
+///
+/// `frame_reach_pt` is the right and bottom edge, in sheet points, of any
+/// drawing frame that prints smaller than its frame (an Office add-in's
+/// icon): Excel pages the sheet by the frame, not by what prints in it.
+pub(super) fn split_drawing_only_sheet(
+    page: SheetPage,
+    max_page_columns: Option<usize>,
+    column_tracks_pt: &[f64],
+    row_tracks_pt: &[f64],
+    frame_reach_pt: (f64, f64),
+) -> ColumnSplit {
+    let across: ColumnSplit =
+        split_drawing_only_page_across(page, max_page_columns, column_tracks_pt, frame_reach_pt.0);
+    ColumnSplit {
+        pages: across
+            .pages
+            .into_iter()
+            .flat_map(|page| split_drawing_only_page_down(page, row_tracks_pt, frame_reach_pt.1))
+            .collect(),
+        ..across
+    }
+}
+
+/// Where each page-row of a drawing-only sheet starts, in sheet points: the
+/// first at the sheet's top, every later one at the row boundary after the
+/// last row that fits `printable_height_pt` (a row taller than that page
+/// fills one alone), until `bottom_pt` is reached.
+fn page_row_tops_pt(row_tracks_pt: &[f64], printable_height_pt: f64, bottom_pt: f64) -> Vec<f64> {
+    let mut tops: Vec<f64> = vec![0.0];
+    let mut page_top_pt: f64 = 0.0;
+    let mut row_top_pt: f64 = 0.0;
+    for &track_pt in row_tracks_pt {
+        if row_top_pt >= bottom_pt {
+            break;
+        }
+        if row_top_pt > page_top_pt && row_top_pt + track_pt - page_top_pt > printable_height_pt {
+            page_top_pt = row_top_pt;
+            tops.push(page_top_pt);
+        }
+        row_top_pt += track_pt;
+    }
+    tops
+}
+
+/// One drawing-only page-column split into the page-rows its drawings
+/// reach. A drawing goes on every page-row it reaches, its `y_offset_pt`
+/// measured from that page-row's top; the renderer clips a drawing-only page
+/// at its printable bottom edge. A chart no drawing anchors stays on the
+/// first page-row.
+fn split_drawing_only_page_down(
+    page: SheetPage,
+    row_tracks_pt: &[f64],
+    frame_bottom_pt: f64,
+) -> Vec<SheetPage> {
+    let printable_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
+    let chart_extent = |chart: &SheetChart| {
+        chart.placement.map(|placement| {
+            (
+                placement.y_offset_pt,
+                placement.height * placement.print_scale,
+            )
+        })
+    };
+    let extents: Vec<(f64, f64)> = page
+        .images
+        .iter()
+        .map(|image| (image.y_offset_pt, image.image.height.unwrap_or(0.0)))
+        .chain(
+            page.text_boxes
+                .iter()
+                .map(|text_box| (text_box.y_offset_pt, text_box.height)),
+        )
+        .chain(
+            page.shapes
+                .iter()
+                .map(|shape| (shape.y_offset_pt, shape.height)),
+        )
+        .chain(page.charts.iter().filter_map(chart_extent))
+        .collect();
+    let bottom_pt: f64 = extents
+        .iter()
+        .map(|(y_pt, height_pt)| y_pt + height_pt)
+        .fold(frame_bottom_pt, f64::max);
+    if printable_height_pt <= 0.0 || bottom_pt <= printable_height_pt {
+        return vec![page];
+    }
+    let tops: Vec<f64> = page_row_tops_pt(row_tracks_pt, printable_height_pt, bottom_pt);
+    if tops.len() <= 1 {
+        return vec![page];
+    }
+    let reaches = |(y_pt, height_pt): (f64, f64), top_pt: f64, end_pt: f64| {
+        if height_pt > 0.0 {
+            y_pt + height_pt > top_pt && y_pt < end_pt
+        } else {
+            y_pt >= top_pt && y_pt < end_pt
+        }
+    };
+    tops.iter()
+        .enumerate()
+        .map(|(index, &top_pt)| {
+            let end_pt: f64 = tops.get(index + 1).copied().unwrap_or(f64::INFINITY);
+            let mut paged: SheetPage = page.clone();
+            paged.images.retain(|image| {
+                reaches(
+                    (image.y_offset_pt, image.image.height.unwrap_or(0.0)),
+                    top_pt,
+                    end_pt,
+                )
+            });
+            paged
+                .images
+                .iter_mut()
+                .for_each(|image| image.y_offset_pt -= top_pt);
+            paged.text_boxes.retain(|text_box| {
+                reaches((text_box.y_offset_pt, text_box.height), top_pt, end_pt)
+            });
+            paged
+                .text_boxes
+                .iter_mut()
+                .for_each(|text_box| text_box.y_offset_pt -= top_pt);
+            paged
+                .shapes
+                .retain(|shape| reaches((shape.y_offset_pt, shape.height), top_pt, end_pt));
+            paged
+                .shapes
+                .iter_mut()
+                .for_each(|shape| shape.y_offset_pt -= top_pt);
+            paged.charts.retain(|chart| match chart_extent(chart) {
+                Some(extent) => reaches(extent, top_pt, end_pt),
+                None => index == 0,
+            });
+            for chart in &mut paged.charts {
+                if let Some(placement) = chart.placement.as_mut() {
+                    placement.y_offset_pt -= top_pt;
+                }
+            }
+            paged
+        })
+        .collect()
 }
 
 #[cfg(test)]

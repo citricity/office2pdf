@@ -14,6 +14,8 @@ fn palette() -> StylePalette {
         ],
         light: Color::white(),
         dark: Color::black(),
+        light2: None,
+        dark2: None,
     }
 }
 
@@ -510,6 +512,8 @@ fn medium_band_one_opens_on_the_dark_style() {
     assert_eq!(
         built_in_table_style("TableStyleMedium1", &palette()),
         Some(TableStylePaint {
+            second_stripe: None,
+            header_bold: None,
             body: None,
             stripe: Some(Color::new(0xd9, 0xd9, 0xd9)),
             total_row: None,
@@ -627,6 +631,8 @@ fn light_band_one_walks_the_accents_like_medium_does() {
     assert_eq!(
         built_in_table_style("TableStyleLight1", &palette()),
         Some(TableStylePaint {
+            second_stripe: None,
+            header_bold: None,
             body: None,
             stripe: Some(Color::new(0xd9, 0xd9, 0xd9)),
             total_row: None,
@@ -646,6 +652,8 @@ fn light_band_one_walks_the_accents_like_medium_does() {
         assert_eq!(
             built_in_table_style(style, &palette()),
             Some(TableStylePaint {
+                second_stripe: None,
+                header_bold: None,
                 body: None,
                 stripe: Some(tint(accent, 0.8)),
                 total_row: None,
@@ -785,4 +793,111 @@ fn a_table_without_a_header_row_stripes_from_its_first_row() {
         "row 2 is the first body row"
     );
     assert!(stripes.fill_at(2, 3).is_none());
+}
+
+/// A `styles.xml` defining one custom table style, `Custom 1`: a thin
+/// accent-1 frame and row rules over the whole table, a solid accent-1
+/// header in white bold, a first row stripe shaded off accent 6 and a
+/// filled totals row.
+const CUSTOM_STYLES_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <dxfs count="4">
+    <dxf><fill><patternFill><bgColor theme="9" tint="-0.25"/></patternFill></fill></dxf>
+    <dxf><font><b/><color theme="0"/></font><fill><patternFill patternType="solid"><fgColor theme="4"/><bgColor theme="4"/></patternFill></fill></dxf>
+    <dxf><font><color theme="1"/></font><border><left style="thin"><color rgb="FF112233"/></left><right style="thin"><color rgb="FF112233"/></right><top style="thin"><color rgb="FF112233"/></top><bottom style="thin"><color rgb="FF112233"/></bottom><horizontal style="thin"><color rgb="FF112233"/></horizontal></border></dxf>
+    <dxf><fill><patternFill><bgColor rgb="FFFFEEDD"/></patternFill></fill></dxf>
+  </dxfs>
+  <tableStyles count="1" defaultTableStyle="TableStyleMedium2" defaultPivotStyle="PivotStyleLight16">
+    <tableStyle name="Custom 1" pivot="0" count="4">
+      <tableStyleElement type="wholeTable" dxfId="2"/>
+      <tableStyleElement type="headerRow" dxfId="1"/>
+      <tableStyleElement type="totalRow" dxfId="3"/>
+      <tableStyleElement type="firstRowStripe" dxfId="0"/>
+    </tableStyle>
+  </tableStyles>
+</styleSheet>"#;
+
+/// A table naming a custom table style prints that style's paint: the
+/// header filled in accent 1 with white bold runs, the first stripe in
+/// accent 6 shaded 25%, the totals row filled, and the whole table ruled
+/// in its frame colour, as Windows Excel prints it. office2pdf knew only the
+/// built-in names, so such a table printed unpainted.
+#[test]
+fn a_custom_table_style_paints_its_table() {
+    let palette = palette();
+    let custom = custom_table_styles(CUSTOM_STYLES_XML, &palette);
+    let table: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1"
+               name="T" displayName="T" ref="A1:B6" totalsRowCount="1">
+          <tableStyleInfo name="Custom 1" showRowStripes="1" showColumnStripes="0"/>
+        </table>"#;
+    let style = parse_table_part_with(table, &palette, &custom).expect("the custom style paints");
+    let accent1 = palette.accents[0];
+    let stripe = tint(palette.accents[5], -0.25);
+    assert_eq!(style.fill_at(1, 1), Some(accent1), "header fill");
+    assert_eq!(style.header_text_color_at(1, 1), Some(Color::white()));
+    assert!(style.bolds_header_at(1, 1));
+    assert_eq!(
+        (2..=5).map(|row| style.fill_at(1, row)).collect::<Vec<_>>(),
+        vec![Some(stripe), None, Some(stripe), None],
+        "first row stripe on alternate body rows"
+    );
+    assert_eq!(style.fill_at(1, 6), Some(Color::new(0xff, 0xee, 0xdd)));
+    let frame = Some((Color::new(0x11, 0x22, 0x33), 1.0));
+    let border = style.border_at(1, 3).expect("the table is ruled");
+    assert_eq!(ruled(&border.bottom), frame, "between body rows");
+    assert_eq!(ruled(&border.left), frame, "left edge");
+    assert!(
+        style.border_at(2, 3).is_some_and(|b| b.left.is_none()),
+        "no vertical between columns"
+    );
+}
+
+/// A custom style shadows a built-in one of the same name, and a name that
+/// is neither prints nothing.
+#[test]
+fn an_unknown_table_style_name_paints_nothing() {
+    let palette = palette();
+    let custom = custom_table_styles(CUSTOM_STYLES_XML, &palette);
+    assert!(parse_table_part_with(&probe_table("Custom 2"), &palette, &custom).is_none());
+}
+
+/// The fill Windows Excel prints for a custom table style's differential
+/// format, probed with a red `fgColor` and a blue `bgColor`: `none` and a
+/// lone `fgColor` print nothing, a solid or unnamed pattern prints
+/// `bgColor`, and a hatch mixes the two.
+#[test]
+fn a_custom_table_style_fill_follows_its_pattern() {
+    let palette = palette();
+    let fill = |pattern: &str, colors: &str| {
+        let from =
+            r#"<dxf><fill><patternFill><bgColor rgb="FFFFEEDD"/></patternFill></fill></dxf>"#;
+        assert!(CUSTOM_STYLES_XML.contains(from));
+        let xml = CUSTOM_STYLES_XML.replace(
+            from,
+            &format!("<dxf><fill><patternFill{pattern}>{colors}</patternFill></fill></dxf>"),
+        );
+        let custom = custom_table_styles(&xml, &palette);
+        let table: &str = r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+            id="1" name="T" displayName="T" ref="A1:B6" totalsRowCount="1">
+            <tableStyleInfo name="Custom 1" showRowStripes="1" showColumnStripes="0"/></table>"#;
+        parse_table_part_with(table, &palette, &custom)
+            .expect("the custom style paints")
+            .fill_at(1, 6)
+    };
+    let (red, blue) = (
+        r#"<fgColor rgb="FFFF0000"/>"#,
+        r#"<bgColor rgb="FF0000FF"/>"#,
+    );
+    let both = format!("{red}{blue}");
+    let blue_only = Some(Color::new(0, 0, 0xff));
+    assert_eq!(fill(r#" patternType="solid""#, &both), blue_only);
+    assert_eq!(fill("", &both), blue_only);
+    assert_eq!(fill(r#" patternType="none""#, &both), None);
+    assert_eq!(fill(r#" patternType="solid""#, red), None);
+    assert_eq!(fill("", red), None);
+    assert_eq!(
+        fill(r#" patternType="mediumGray""#, &both),
+        Some(Color::new(0x80, 0, 0x80))
+    );
 }

@@ -408,6 +408,66 @@ pub(crate) fn apply_image_alpha(data: &[u8], alpha: f64) -> Option<(Vec<u8>, Ima
     Some((out.into_inner(), ImageFormat::Png))
 }
 
+/// A blip's `<a:clrChange>`: every pixel of the `from` colour is drawn as
+/// `to`, whose alpha (0-255) is usually 0, making that colour transparent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ImageColorChange {
+    pub(crate) from: Color,
+    pub(crate) to: Color,
+    pub(crate) to_alpha: u8,
+}
+
+/// The RGB of a DrawingML colour element Excel writes inside `a:clrFrom` and
+/// `a:clrTo`: `a:srgbClr`, `a:sysClr` (its `lastClr`), or `a:prstClr` with
+/// one of the basic preset names. Scheme colours need the theme and are not
+/// read here.
+pub(crate) fn plain_color_element(element: &BytesStart<'_>) -> Option<Color> {
+    match element.local_name().as_ref() {
+        b"srgbClr" => get_attr_str(element, b"val").and_then(|hex| parse_hex_color(&hex)),
+        b"sysClr" => get_attr_str(element, b"lastClr").and_then(|hex| parse_hex_color(&hex)),
+        b"prstClr" => {
+            let (r, g, b) = match get_attr_str(element, b"val")?.as_str() {
+                "black" => (0, 0, 0),
+                "white" => (255, 255, 255),
+                "red" => (255, 0, 0),
+                "lime" => (0, 255, 0),
+                "green" => (0, 128, 0),
+                "blue" => (0, 0, 255),
+                "yellow" => (255, 255, 0),
+                "cyan" | "aqua" => (0, 255, 255),
+                "magenta" | "fuchsia" => (255, 0, 255),
+                "gray" | "grey" => (128, 128, 128),
+                "silver" => (192, 192, 192),
+                _ => return None,
+            };
+            Some(Color::new(r, g, b))
+        }
+        _ => None,
+    }
+}
+
+/// Draw every pixel of `change.from`'s colour as `change.to`, and re-encode
+/// as PNG, the way Office applies a picture's `<a:clrChange>` (commonly
+/// "set transparent colour"). An image the decoder cannot read is `None`.
+pub(crate) fn apply_image_color_change(
+    data: &[u8],
+    change: ImageColorChange,
+) -> Option<(Vec<u8>, ImageFormat)> {
+    let decoded = image::load_from_memory(data).ok()?;
+    let mut rgba = decoded.into_rgba8();
+    let from = [change.from.r, change.from.g, change.from.b];
+    for pixel in rgba.pixels_mut() {
+        if pixel.0[0..3] == from {
+            *pixel = image::Rgba([change.to.r, change.to.g, change.to.b, change.to_alpha]);
+        }
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(rgba)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .ok()?;
+    Some((out.into_inner(), ImageFormat::Png))
+}
+
 /// Convert an image's RGB channels to luma while leaving alpha unchanged.
 ///
 /// DrawingML's `<a:grayscl>` effect has no direct equivalent in Typst, so it

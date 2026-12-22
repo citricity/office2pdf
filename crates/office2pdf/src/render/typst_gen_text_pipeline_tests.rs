@@ -324,6 +324,7 @@ fn test_generate_table_page_empty_rows() {
         },
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -3033,6 +3034,7 @@ fn test_synthetic_oblique_inside_an_eojeol_frame_keeps_the_frame_s_descent() {
             EojeolWrap::Eojeol {
                 line_box_em: Some((1.28789, 0.44121)),
                 measure_pt: Some(400.0),
+                sheet_wrap: false,
             },
         );
         out
@@ -3042,6 +3044,37 @@ fn test_synthetic_oblique_inside_an_eojeol_frame_keeps_the_frame_s_descent() {
     assert!(
         source.contains("#box(inset: (bottom: 6.17694pt), skew("),
         "a framed slant box must claim the frame's own descent, got:\n{source}"
+    );
+}
+
+/// Windows Excel breaks a wrapped cell's Korean at spaces, keeping each
+/// eojeol that fits the line whole: "한국어 문장을 좁은 칸에" prints
+/// "한국어 문장을 / 좁은 칸에", never splitting "문장을" (issue #2715). Typst
+/// would break between any two syllables, so a sheet wrap frames the eojeols
+/// as other Korean text is framed.
+#[test]
+fn a_windows_sheet_wrap_frames_each_hangul_eojeol_that_fits() {
+    let mut run = italic_run("한국어 문장을", "Malgun Gothic");
+    run.style.italic = None;
+    let source = with_font_search_context(None, || {
+        let mut out = String::new();
+        generate_runs(
+            &mut out,
+            &[run],
+            EojeolWrap::Eojeol {
+                line_box_em: None,
+                measure_pt: Some(70.0),
+                sheet_wrap: true,
+            },
+        );
+        out
+    });
+
+    assert!(
+        source.matches("#box[").count() == 2
+            && source.contains("[한국어]]")
+            && source.contains("[문장을]]"),
+        "each eojeol should be an unbreakable box, got:\n{source}"
     );
 }
 
@@ -3222,6 +3255,7 @@ fn sheet_page_with_aligned_cell(
         },
         header: None,
         footer: None,
+        header_footer_variants: None,
         charts: vec![],
         images: Vec::new(),
         text_boxes: Vec::new(),
@@ -4549,5 +4583,37 @@ fn test_consecutive_page_breaks_inside_columns_match_the_plain_page() {
         source.matches("#columns(2, gutter: 36pt)").count(),
         2,
         "only the two non-empty slices carry a column wrapper: {source}"
+    );
+}
+
+/// A cell with `textRotation` prints its text turned, anticlockwise, laid
+/// out flat and then turned so the row can grow to hold it.
+#[test]
+fn a_turned_cell_prints_its_text_turned() {
+    let mut page = sheet_page_with_cell("Turned", TextStyle::default());
+    if let Page::Sheet(sheet) = &mut page {
+        sheet.table.rows[0].cells[0].text_rotation_deg = Some(90.0);
+    }
+    let source = generate_typst(&make_doc(vec![page])).unwrap().source;
+    assert!(
+        source.contains("#place(bottom + right)[#rotate(-90deg, reflow: true)[#box["),
+        "the cell text is turned up, at the cell's bottom right: {source}"
+    );
+}
+
+/// Turned text takes no height in its row, so a row of fixed height
+/// keeps it: a cell taller than its fixed track pushed the table onto
+/// extra pages.
+#[test]
+fn turned_text_takes_no_height_in_its_row() {
+    let mut page = sheet_page_with_cell("Turned", TextStyle::default());
+    if let Page::Sheet(sheet) = &mut page {
+        sheet.table.rows[0].height = Some(20.0);
+        sheet.table.rows[0].cells[0].text_rotation_deg = Some(-90.0);
+    }
+    let source = generate_typst(&make_doc(vec![page])).unwrap().source;
+    assert!(
+        source.contains("#place(bottom + left)[#rotate(90deg, reflow: true)[#box["),
+        "text turned down is placed at the cell's bottom left: {source}"
     );
 }

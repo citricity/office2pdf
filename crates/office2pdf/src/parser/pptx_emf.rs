@@ -4,6 +4,9 @@ use std::fmt::Write;
 #[path = "pptx_emf_text.rs"]
 mod text;
 
+#[path = "pptx_emf_bitmap.rs"]
+mod bitmap;
+
 const EMR_HEADER: u32 = 1;
 const EMR_SETWINDOWEXTEX: u32 = 9;
 const EMR_SETWINDOWORGEX: u32 = 10;
@@ -37,6 +40,9 @@ const EMR_POLYBEZIERTO16: u32 = 88;
 const EMR_POLYPOLYLINE16: u32 = 90;
 const EMR_POLYPOLYGON16: u32 = 91;
 const EMR_BITBLT: u32 = 76;
+const EMR_STRETCHBLT: u32 = 77;
+const EMR_STRETCHDIBITS: u32 = 81;
+const EMR_ALPHABLEND: u32 = 114;
 const EMR_EXTCREATEFONTINDIRECTW: u32 = 82;
 const EMR_EXTTEXTOUTW: u32 = 84;
 const EMR_EXTCREATEPEN: u32 = 95;
@@ -52,12 +58,19 @@ const ALTERNATE_FILL_MODE: u32 = 1;
 const MM_TEXT: u32 = 1;
 const MM_ANISOTROPIC: u32 = 8;
 const MWT_IDENTITY: u32 = 1;
+const MWT_LEFTMULTIPLY: u32 = 2;
+const MWT_RIGHTMULTIPLY: u32 = 3;
+const MWT_SET: u32 = 4;
 const NULL_BRUSH_STOCK_OBJECT: u32 = 0x8000_0005;
 const NULL_PEN_STOCK_OBJECT: u32 = 0x8000_0008;
 /// Raster operations that paint without a source bitmap.
 const ROP_PATCOPY: u32 = 0x00F0_0021;
 const ROP_BLACKNESS: u32 = 0x0000_0042;
 const ROP_WHITENESS: u32 = 0x00FF_0062;
+/// The raster operation that copies a source bitmap as it is.
+const ROP_SRCCOPY: u32 = 0x00CC_0020;
+/// `BLENDFUNCTION.AlphaFormat`: the source bitmap carries per-pixel alpha.
+const AC_SRC_ALPHA: u8 = 0x01;
 
 #[derive(Clone)]
 enum EmfObject {
@@ -177,7 +190,58 @@ impl Default for Mapping {
     }
 }
 
+/// An affine transform as SVG's `matrix(a b c d e f)` writes it:
+/// `x' = a·x + c·y + e`, `y' = b·x + d·y + f`. An EMF `XFORM`'s `eM11`,
+/// `eM12`, `eM21`, `eM22`, `eDx`, `eDy` are `a` to `f` in that order.
+type Matrix = [f64; 6];
+
+const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+/// The transform that applies `first`, then `then`.
+fn compose(first: Matrix, then: Matrix) -> Matrix {
+    let [a1, b1, c1, d1, e1, f1] = first;
+    let [a2, b2, c2, d2, e2, f2] = then;
+    [
+        a1 * a2 + b1 * c2,
+        a1 * b2 + b1 * d2,
+        c1 * a2 + d1 * c2,
+        c1 * b2 + d1 * d2,
+        e1 * a2 + f1 * c2 + e2,
+        e1 * b2 + f1 * d2 + f2,
+    ]
+}
+
 impl Mapping {
+    /// The logical-to-device transform, for the two modes
+    /// [`Self::device_to_logical`] handles; `None` for the others.
+    fn logical_to_device(&self) -> Option<Matrix> {
+        let (window_x, window_y) = self.window_origin;
+        let (viewport_x, viewport_y) = self.viewport_origin;
+        let (scale_x, scale_y) = match self.mode {
+            MM_TEXT => (1.0, 1.0),
+            MM_ANISOTROPIC => {
+                let (window_cx, window_cy) = self.window_extent;
+                let (viewport_cx, viewport_cy) = self.viewport_extent;
+                if window_cx == 0 || window_cy == 0 || viewport_cx == 0 || viewport_cy == 0 {
+                    return None;
+                }
+                (
+                    f64::from(viewport_cx) / f64::from(window_cx),
+                    f64::from(viewport_cy) / f64::from(window_cy),
+                )
+            }
+            _ => return None,
+        };
+        Some([
+            scale_x,
+            0.0,
+            0.0,
+            scale_y,
+            f64::from(viewport_x) - f64::from(window_x) * scale_x,
+            f64::from(viewport_y) - f64::from(window_y) * scale_y,
+        ])
+    }
+
     /// The logical point a device point maps from, for the two modes whose
     /// picture placement was measured natively; `None` for the others.
     fn device_to_logical(&self, x: f64, y: f64) -> Option<(f64, f64)> {
@@ -219,13 +283,15 @@ struct DcState {
     fill_rule: FillRule,
     current_point: Option<Point>,
     mapping: Mapping,
-    world_transform: bool,
+    world: Matrix,
 }
 
 enum SvgElement {
     Path(SvgPathElement),
     /// Pre-rendered text markup. Text does not grow the picture's bounds.
     Text(String),
+    /// A blitted bitmap's `<image>` markup; its destination grows the bounds.
+    Image(String),
 }
 
 struct SvgPathElement {
@@ -253,8 +319,11 @@ struct EmfSvgConverter {
     /// The header's frame in device units, right and bottom one unit out.
     frame_device: Option<[f64; 4]>,
     mapping: Mapping,
-    /// Whether a non-identity world transform is in force.
-    world_transform: bool,
+    /// The world transform in force (`EMR_SETWORLDTRANSFORM`).
+    world: Matrix,
+    /// For each element, the world-to-device transform it was painted under;
+    /// `None` under a map mode without one.
+    element_transforms: Vec<Option<Matrix>>,
     /// The mapping everything so far was painted under.
     paint_mapping: Option<Mapping>,
     /// Set once something is painted under a second mapping or a world
@@ -281,7 +350,8 @@ impl EmfSvgConverter {
             skipped_bitmap_records: 0,
             frame_device: None,
             mapping: Mapping::default(),
-            world_transform: false,
+            world: IDENTITY,
+            element_transforms: Vec::new(),
             paint_mapping: None,
             placement_unverified: false,
             saved_states: Vec::new(),
@@ -328,13 +398,18 @@ impl EmfSvgConverter {
             EMR_SETWINDOWORGEX => self.mapping.window_origin = read_pair(body)?,
             EMR_SETVIEWPORTEXTEX => self.mapping.viewport_extent = read_pair(body)?,
             EMR_SETVIEWPORTORGEX => self.mapping.viewport_origin = read_pair(body)?,
-            EMR_SETWORLDTRANSFORM => self.world_transform = !is_identity_xform(body)?,
+            EMR_SETWORLDTRANSFORM => self.world = read_xform(body)?,
             EMR_MODIFYWORLDTRANSFORM => {
-                if read_u32(body, 24)? == MWT_IDENTITY {
-                    self.world_transform = false;
-                } else if !is_identity_xform(body)? {
-                    self.world_transform = true;
-                }
+                let xform: Matrix = read_xform(body)?;
+                self.world = match read_u32(body, 24)? {
+                    MWT_IDENTITY => IDENTITY,
+                    // GDI's row-vector product `xform · world`: the new
+                    // transform applies first.
+                    MWT_LEFTMULTIPLY => compose(xform, self.world),
+                    MWT_RIGHTMULTIPLY => compose(self.world, xform),
+                    MWT_SET => xform,
+                    _ => self.world,
+                };
             }
             EMR_SETPOLYFILLMODE => {
                 let mode: u32 = read_u32(body, 0)?;
@@ -455,6 +530,8 @@ impl EmfSvgConverter {
                 self.emit_shape(&corners, self.current_fill(), true);
             }
             EMR_BITBLT => self.handle_bitblt(body)?,
+            EMR_STRETCHBLT | EMR_ALPHABLEND => self.handle_stretch_blt(record_type, body)?,
+            EMR_STRETCHDIBITS => self.handle_stretch_dibits(body)?,
             EMR_SETTEXTALIGN => self.text.align = read_u32(body, 0)?,
             EMR_SETTEXTCOLOR => self.text.color = RgbColor::from_colorref(read_u32(body, 0)?),
             EMR_SETBKCOLOR => {
@@ -498,7 +575,7 @@ impl EmfSvgConverter {
             fill_rule: self.fill_rule,
             current_point: self.current_point,
             mapping: self.mapping,
-            world_transform: self.world_transform,
+            world: self.world,
         }
     }
 
@@ -522,13 +599,18 @@ impl EmfSvgConverter {
         self.fill_rule = state.fill_rule;
         self.current_point = state.current_point;
         self.mapping = state.mapping;
-        self.world_transform = state.world_transform;
+        self.world = state.world;
     }
 
     fn push_element(&mut self, element: SvgElement) {
-        if self.world_transform {
+        if self.world != IDENTITY {
             self.placement_unverified = true;
         }
+        self.element_transforms.push(
+            self.mapping
+                .logical_to_device()
+                .map(|mapping| compose(self.world, mapping)),
+        );
         match self.paint_mapping {
             None => self.paint_mapping = Some(self.mapping),
             Some(mapping) if mapping != self.mapping => self.placement_unverified = true,
@@ -584,7 +666,14 @@ impl EmfSvgConverter {
         let bitmap_header_size: u32 = read_u32(body, 80).unwrap_or(0);
         let bitmap_size: u32 = read_u32(body, 88).unwrap_or(0);
         if bitmap_header_size != 0 || bitmap_size != 0 {
-            self.skipped_bitmap_records += 1;
+            // A blit with a source copies its bitmap onto the destination,
+            // pixel for pixel.
+            if rop == ROP_SRCCOPY {
+                let source = (read_i32(body, 36)?, read_i32(body, 40)?, width, height);
+                self.emit_bitmap(body, 76, [x, y, width, height], Some(source), false, 255);
+            } else {
+                self.skipped_bitmap_records += 1;
+            }
             return Some(());
         }
 
@@ -600,6 +689,177 @@ impl EmfSvgConverter {
             self.emit_fill(&corners, color);
         }
         Some(())
+    }
+
+    /// `EMR_STRETCHBLT` and `EMR_ALPHABLEND`: a source bitmap stretched onto
+    /// the destination rectangle. A stretch blit draws only a plain copy
+    /// (`SRCCOPY`); an alpha blend draws its bitmap's own alpha, scaled by
+    /// the blend's constant alpha.
+    fn handle_stretch_blt(&mut self, record_type: u32, body: &[u8]) -> Option<()> {
+        let destination = [
+            read_i32(body, 16)?,
+            read_i32(body, 20)?,
+            read_i32(body, 24)?,
+            read_i32(body, 28)?,
+        ];
+        let blend: u32 = read_u32(body, 32)?;
+        let source = (
+            read_i32(body, 36)?,
+            read_i32(body, 40)?,
+            read_i32(body, 92)?,
+            read_i32(body, 96)?,
+        );
+        let (per_pixel_alpha, constant_alpha) = if record_type == EMR_ALPHABLEND {
+            // BLENDFUNCTION: BlendOp, BlendFlags, SourceConstantAlpha,
+            // AlphaFormat.
+            let bytes = blend.to_le_bytes();
+            (bytes[3] & AC_SRC_ALPHA != 0, bytes[2])
+        } else if blend == ROP_SRCCOPY {
+            (false, 255)
+        } else {
+            self.skipped_bitmap_records += 1;
+            return Some(());
+        };
+        if read_u32(body, 80).unwrap_or(0) == 0 {
+            return Some(());
+        }
+        self.emit_bitmap(
+            body,
+            76,
+            destination,
+            Some(source),
+            per_pixel_alpha,
+            constant_alpha,
+        );
+        Some(())
+    }
+
+    /// `EMR_STRETCHDIBITS`: a bitmap stretched onto the destination
+    /// rectangle, its source rectangle counted from the bitmap's bottom-left
+    /// as a bottom-up DIB's rows are.
+    fn handle_stretch_dibits(&mut self, body: &[u8]) -> Option<()> {
+        let (x, y) = (read_i32(body, 16)?, read_i32(body, 20)?);
+        let (source_x, source_y) = (read_i32(body, 24)?, read_i32(body, 28)?);
+        let (source_width, source_height) = (read_i32(body, 32)?, read_i32(body, 36)?);
+        let rop: u32 = read_u32(body, 60)?;
+        let (width, height) = (read_i32(body, 64)?, read_i32(body, 68)?);
+        if rop != ROP_SRCCOPY {
+            self.skipped_bitmap_records += 1;
+            return Some(());
+        }
+        let bitmap_height: i32 = read_u32(body, 40)
+            .and_then(|bmi| body.get(bmi.checked_sub(8)? as usize + 8..)?.get(..4))
+            .map(|bytes| i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+            .unwrap_or(0);
+        // A bottom-up bitmap (positive height) counts `ySrc` from its bottom.
+        // The fields come from the file: saturate rather than overflow.
+        let top = if bitmap_height > 0 {
+            bitmap_height
+                .saturating_sub(source_y)
+                .saturating_sub(source_height)
+        } else {
+            source_y
+        };
+        self.emit_bitmap_at(
+            body,
+            [40, 44, 48, 52],
+            [x, y, width, height],
+            Some((source_x, top, source_width, source_height)),
+            false,
+            255,
+        );
+        Some(())
+    }
+
+    /// [`Self::emit_bitmap_at`] for the blit records, whose `offBmiSrc`,
+    /// `cbBmiSrc`, `offBitsSrc` and `cbBitsSrc` follow one another from
+    /// `fields` in the body.
+    fn emit_bitmap(
+        &mut self,
+        body: &[u8],
+        fields: usize,
+        destination: [i32; 4],
+        source: Option<(i32, i32, i32, i32)>,
+        per_pixel_alpha: bool,
+        constant_alpha: u8,
+    ) {
+        self.emit_bitmap_at(
+            body,
+            [fields, fields + 4, fields + 8, fields + 12],
+            destination,
+            source,
+            per_pixel_alpha,
+            constant_alpha,
+        );
+    }
+
+    /// Paint the bitmap whose location the body holds at `fields`
+    /// (`offBmiSrc`, `cbBmiSrc`, `offBitsSrc`, `cbBitsSrc`, offsets counted
+    /// from the record's start) over the destination `[x, y, width,
+    /// height]`. A bitmap that cannot be read is skipped.
+    fn emit_bitmap_at(
+        &mut self,
+        body: &[u8],
+        fields: [usize; 4],
+        destination: [i32; 4],
+        source: Option<(i32, i32, i32, i32)>,
+        per_pixel_alpha: bool,
+        constant_alpha: u8,
+    ) {
+        let read = |at: usize| read_u32(body, at).map(|value| value as usize);
+        let dib = (|| {
+            Some(bitmap::DibSource {
+                bmi_offset: read(fields[0])?.checked_sub(8)?,
+                bmi_size: read(fields[1])?,
+                bits_offset: read(fields[2])?.checked_sub(8)?,
+                bits_size: read(fields[3])?,
+                source,
+                per_pixel_alpha,
+                constant_alpha,
+            })
+        })();
+        let [x, y, width, height] = destination;
+        let Some(uri) = dib.and_then(|dib| bitmap::dib_data_uri(body, &dib)) else {
+            self.skipped_bitmap_records += 1;
+            return;
+        };
+        if width == 0 || height == 0 {
+            return;
+        }
+        let (x1, y1) = (x.saturating_add(width), y.saturating_add(height));
+        self.bounds.include_points(&rectangle_corners(
+            x.min(x1),
+            y.min(y1),
+            x.max(x1),
+            y.max(y1),
+        ));
+        // A negative extent mirrors the bitmap about its destination.
+        let flip = match (width < 0, height < 0) {
+            (false, false) => String::new(),
+            (mirror_x, mirror_y) => format!(
+                " transform=\"translate({} {}) scale({} {})\"",
+                // Two `i32`s from the file: their sum needs 64 bits.
+                if mirror_x {
+                    i64::from(x.min(x1)) + i64::from(x.max(x1))
+                } else {
+                    0
+                },
+                if mirror_y {
+                    i64::from(y.min(y1)) + i64::from(y.max(y1))
+                } else {
+                    0
+                },
+                if mirror_x { -1 } else { 1 },
+                if mirror_y { -1 } else { 1 },
+            ),
+        };
+        self.push_element(SvgElement::Image(format!(
+            "  <image x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\"{flip} href=\"{uri}\"/>\n",
+            x.min(x1),
+            y.min(y1),
+            width.unsigned_abs(),
+            height.unsigned_abs(),
+        )));
     }
 
     fn emit_fill(&mut self, points: &[Point], color: RgbColor) {
@@ -820,10 +1080,18 @@ impl EmfSvgConverter {
         } else {
             None
         };
-        if text_records > 0 && frame.is_none() {
-            // TODO(#2504): under a mapping or world transform whose placement
-            // was not measured, text would land in a box guessed from the
-            // drawing; keep the drawing alone.
+        // Painted under a world transform or more than one mapping, the
+        // picture is drawn in device units, each element through the
+        // transform it was painted under, and the header frame, already in
+        // device units, fills the picture box as before (issue #2504).
+        let device_frame: Option<[f64; 4]> = if text_records > 0 && frame.is_none() {
+            self.device_frame_box()
+        } else {
+            None
+        };
+        if text_records > 0 && frame.is_none() && device_frame.is_none() {
+            // Under a map mode whose placement was not measured, text would
+            // land in a box guessed from the drawing; keep the drawing alone.
             self.elements
                 .retain(|element| !matches!(element, SvgElement::Text(_)));
         }
@@ -838,7 +1106,7 @@ impl EmfSvgConverter {
         if self.elements.is_empty() {
             return None;
         }
-        let view_box: [String; 4] = match frame {
+        let view_box: [String; 4] = match frame.or(device_frame) {
             Some(frame) => frame.map(format_number),
             None if self.bounds.is_empty => return None,
             None => [
@@ -855,39 +1123,70 @@ impl EmfSvgConverter {
             "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{} {} {} {}\">",
             view_box[0], view_box[1], view_box[2], view_box[3]
         );
-        for element in self.elements {
-            let element = match element {
-                SvgElement::Path(path) => path,
-                SvgElement::Text(markup) => {
-                    svg.push_str(&markup);
-                    continue;
-                }
-            };
-            svg.push_str("  <path d=\"");
-            svg.push_str(&element.data);
-            svg.push('"');
-            match element.fill {
-                Some(fill) => {
-                    let _ = write!(svg, " fill=\"{}\"", fill.as_svg_hex());
-                    if matches!(element.fill_rule, FillRule::EvenOdd) {
-                        svg.push_str(" fill-rule=\"evenodd\"");
-                    }
-                }
-                None => svg.push_str(" fill=\"none\""),
-            }
-            if let Some(stroke) = element.stroke {
-                let _ = write!(svg, " stroke=\"{}\"", stroke.as_svg_hex());
-                let _ = write!(
+        let transforms: Vec<Option<Matrix>> = if device_frame.is_some() {
+            std::mem::take(&mut self.element_transforms)
+        } else {
+            Vec::new()
+        };
+        for (index, element) in self.elements.into_iter().enumerate() {
+            let transform: Option<Matrix> = transforms
+                .get(index)
+                .copied()
+                .flatten()
+                .filter(|transform| *transform != IDENTITY);
+            if let Some(matrix) = transform {
+                let _ = writeln!(
                     svg,
-                    " stroke-width=\"{}\"",
-                    element.stroke_width.unwrap_or(1)
+                    "<g transform=\"matrix({})\">",
+                    matrix.map(format_number).join(" ")
                 );
             }
-            svg.push_str("/>\n");
+            match element {
+                SvgElement::Path(path) => write_path(&mut svg, &path),
+                SvgElement::Text(markup) | SvgElement::Image(markup) => svg.push_str(&markup),
+            }
+            if transform.is_some() {
+                svg.push_str("</g>\n");
+            }
         }
         svg.push_str("</svg>\n");
         Some(svg.into_bytes())
     }
+
+    /// The header frame in device units as a view box, for a picture whose
+    /// every element has a device transform; `None` otherwise.
+    fn device_frame_box(&self) -> Option<[f64; 4]> {
+        if self.element_transforms.iter().any(Option::is_none) {
+            return None;
+        }
+        let [left, top, right, bottom] = self.frame_device?;
+        (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
+    }
+}
+
+/// Write one path element.
+fn write_path(svg: &mut String, element: &SvgPathElement) {
+    svg.push_str("  <path d=\"");
+    svg.push_str(&element.data);
+    svg.push('"');
+    match element.fill {
+        Some(fill) => {
+            let _ = write!(svg, " fill=\"{}\"", fill.as_svg_hex());
+            if matches!(element.fill_rule, FillRule::EvenOdd) {
+                svg.push_str(" fill-rule=\"evenodd\"");
+            }
+        }
+        None => svg.push_str(" fill=\"none\""),
+    }
+    if let Some(stroke) = element.stroke {
+        let _ = write!(svg, " stroke=\"{}\"", stroke.as_svg_hex());
+        let _ = write!(
+            svg,
+            " stroke-width=\"{}\"",
+            element.stroke_width.unwrap_or(1)
+        );
+    }
+    svg.push_str("/>\n");
 }
 
 /// The header's `rclFrame` (0.01 mm) in device units, with the right and
@@ -946,12 +1245,17 @@ fn header_micrometers(body: &[u8]) -> Option<(f64, f64)> {
 }
 
 /// Whether an `XForm` (six `f32`s) is the identity.
-fn is_identity_xform(body: &[u8]) -> Option<bool> {
-    let mut values = [0.0f32; 6];
+/// An `XFORM` (six little-endian `f32`s) as a [`Matrix`].
+fn read_xform(body: &[u8]) -> Option<Matrix> {
+    let mut values: Matrix = IDENTITY;
     for (index, value) in values.iter_mut().enumerate() {
-        *value = f32::from_le_bytes(body.get(index * 4..index * 4 + 4)?.try_into().ok()?);
+        let raw: f32 = f32::from_le_bytes(body.get(index * 4..index * 4 + 4)?.try_into().ok()?);
+        *value = f64::from(raw);
     }
-    Some(values == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+    values
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some(values)
 }
 
 fn read_pair(body: &[u8]) -> Option<(i32, i32)> {

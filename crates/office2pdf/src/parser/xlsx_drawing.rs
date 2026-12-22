@@ -8,6 +8,11 @@ use crate::parser::chart_style::parse_chart_with_style;
 use crate::parser::drawingml::ThemeFontScheme;
 use crate::parser::xml_util;
 
+#[path = "xlsx_chart_cache.rs"]
+mod chart_cache;
+#[path = "xlsx_chartex.rs"]
+mod chartex;
+
 /// A chart from a worksheet drawing, in raw drawing coordinates.
 pub(super) struct RawChartAnchor {
     /// The anchor's geometry, or `None` for a chart no drawing references —
@@ -22,7 +27,13 @@ pub(super) struct RawChartAnchor {
 /// carries that anchor's geometry, so it can be overlaid on the grid at
 /// absolute worksheet coordinates the way pictures are (issue #982). A chart
 /// no drawing references carries none and is placed after the sheet's rows.
-pub(super) fn extract_charts_with_anchors(data: &[u8]) -> HashMap<String, Vec<RawChartAnchor>> {
+///
+/// A series reference with no cache is filled from `book`'s cells first, as
+/// Excel reads such a chart's data from the cells.
+pub(super) fn extract_charts_with_anchors(
+    data: &[u8],
+    book: &umya_spreadsheet::Spreadsheet,
+) -> HashMap<String, Vec<RawChartAnchor>> {
     let Ok(mut archive) = crate::parser::open_zip(data) else {
         return HashMap::new();
     };
@@ -80,7 +91,9 @@ pub(super) fn extract_charts_with_anchors(data: &[u8]) -> HashMap<String, Vec<Ra
         for drawing_target in &drawing_targets {
             // Resolve the drawing relative to the sheet's own directory
             let drawing_path = resolve_relative_xl_path(&sheet_dir, drawing_target);
-            let drawing_xml = read_zip_entry_string(&mut archive, &drawing_path);
+            // A chart set not to print is left out; the chartEx Choice stays.
+            let drawing_xml =
+                drop_unprinted_anchors(read_zip_entry_string(&mut archive, &drawing_path));
             if drawing_xml.is_empty() {
                 continue;
             }
@@ -98,17 +111,42 @@ pub(super) fn extract_charts_with_anchors(data: &[u8]) -> HashMap<String, Vec<Ra
             let drawing_rels_xml = read_zip_entry_string(&mut archive, &drawing_rels_path);
             let drawing_rid_targets = parse_rels_targets(&drawing_rels_xml);
 
-            for (geometry, chart_rid) in anchors {
+            for (geometry, chart_rid, frame_name) in anchors {
                 let Some(chart_target) = drawing_rid_targets.get(&chart_rid) else {
                     continue;
                 };
                 let chart_path = resolve_relative_xl_path(drawing_dir, chart_target);
-                let chart_xml = read_zip_entry_string(&mut archive, &chart_path);
+                let mut chart_xml = read_zip_entry_string(&mut archive, &chart_path);
+                if let Some(filled) = chart_cache::fill_missing_chart_caches(&chart_xml, book) {
+                    chart_xml = filled;
+                }
+                // A chartEx part (waterfall, funnel, histogram, pareto) is
+                // read as the classic chart it draws as; a box-and-whisker,
+                // treemap, sunburst or region map as a shell around a plot
+                // only the renderer's chartEx support draws.
+                let mut ex_plot: Option<crate::ir::ChartExPlot> = None;
+                if chart_xml.contains("schemas.microsoft.com/office/drawing/2014/chartex") {
+                    if let Some(translated) = chartex::chartex_as_chart_xml(&chart_xml, book) {
+                        chart_xml = translated;
+                        // Nothing to draw over the classic plot, but the
+                        // renderer lays it out as Excel lays out a chartEx.
+                        ex_plot = Some(crate::ir::ChartExPlot::AxisMarks(Vec::new()));
+                    } else if let Some((shell, plot)) = chartex::chartex_ex_plot(&chart_xml, book) {
+                        chart_xml = shell;
+                        ex_plot = Some(plot);
+                    } else {
+                        continue;
+                    }
+                }
                 if let Some(mut chart) =
                     parse_chart_with_style(&mut archive, &chart_path, &chart_xml, &scheme)
                 {
                     chart.theme_accent_colors = theme_accents.clone();
                     chart.host = crate::ir::ChartHost::Spreadsheet;
+                    chart.ex_plot = ex_plot;
+                    if let Some(title) = chart.pivot_placeholder_title.as_mut() {
+                        *title = frame_name;
+                    }
                     theme_fonts.resolve_chart_text_fonts(&mut chart);
                     chart.user_shapes = crate::parser::chart_drawing::load_chart_user_shapes(
                         &mut archive,
@@ -237,7 +275,7 @@ pub(super) fn collect_drawing_reachable_chart_paths(data: &[u8]) -> HashSet<Stri
             let drawing_rels_xml = read_zip_entry_string(&mut archive, &drawing_rels_path);
             let drawing_rid_targets = parse_rels_targets(&drawing_rels_xml);
 
-            for (_geometry, chart_rid) in &anchors {
+            for (_geometry, chart_rid, _name) in &anchors {
                 if let Some(chart_target) = drawing_rid_targets.get(chart_rid) {
                     positioned.insert(resolve_relative_xl_path(drawing_dir, chart_target));
                 }
@@ -248,12 +286,167 @@ pub(super) fn collect_drawing_reachable_chart_paths(data: &[u8]) -> HashSet<Stri
     positioned
 }
 
+/// Read a worksheet drawing part for its pictures, text boxes and shapes.
+///
+/// An Office 2016 chartEx chart (waterfall, funnel, histogram, pareto,
+/// box-and-whisker, treemap, sunburst, region map) is written as an
+/// `mc:AlternateContent` whose `mc:Choice` holds the chart frame and whose
+/// `mc:Fallback` holds a text box saying the chart isn't available in this
+/// version of Excel. Excel prints the chart, never that text box, so the
+/// Fallback is dropped here; the chart itself is read from the Choice.
+///
+/// Objects the user set not to print are dropped too ([`drop_unprinted_anchors`]).
+fn read_drawing_part(archive: &mut zip::ZipArchive<Cursor<&[u8]>>, path: &str) -> String {
+    drop_unprinted_anchors(drop_chartex_fallbacks(read_zip_entry_string(archive, path)))
+}
+
+/// Remove each anchor whose `<xdr:clientData fPrintsWithSheet="0"/>` says
+/// its object does not print: Excel's "Print object" box unticked. Excel
+/// shows the object on screen and leaves it out of every printout and PDF
+/// export, whatever it holds (a shape, text box, picture, chart or group).
+pub(super) fn drop_unprinted_anchors(xml: String) -> String {
+    use quick_xml::events::Event;
+    if !xml.contains("fPrintsWithSheet") {
+        return xml;
+    }
+    let is_anchor = |name: &[u8]| {
+        matches!(
+            name,
+            b"twoCellAnchor" | b"oneCellAnchor" | b"absoluteAnchor"
+        )
+    };
+    let mut reader = quick_xml::Reader::from_str(&xml);
+    // The open anchor: where it starts, and whether its client data
+    // declines printing. Anchors don't nest.
+    let mut anchor: Option<(usize, bool)> = None;
+    let mut removed: Vec<(usize, usize)> = Vec::new();
+    loop {
+        let start = reader.buffer_position() as usize;
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) if is_anchor(e.local_name().as_ref()) => {
+                anchor = Some((start, false));
+            }
+            Ok(Event::Start(ref e) | Event::Empty(ref e))
+                if e.local_name().as_ref() == b"clientData" =>
+            {
+                let unprinted: bool = xml_util::get_attr_str(e, b"fPrintsWithSheet")
+                    .is_some_and(|value| value == "0" || value.eq_ignore_ascii_case("false"));
+                if let Some((_, declines)) = anchor.as_mut() {
+                    *declines |= unprinted;
+                }
+            }
+            Ok(Event::End(ref e)) if is_anchor(e.local_name().as_ref()) => {
+                if let Some((anchor_start, true)) = anchor.take() {
+                    removed.push((anchor_start, reader.buffer_position() as usize));
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => return xml,
+            _ => {}
+        }
+    }
+    if removed.is_empty() {
+        return xml;
+    }
+    let mut kept = String::with_capacity(xml.len());
+    let mut from = 0usize;
+    for (start, end) in removed {
+        kept.push_str(&xml[from..start]);
+        from = end;
+    }
+    kept.push_str(&xml[from..]);
+    kept
+}
+
+/// Remove the `mc:Fallback` of each `mc:AlternateContent` whose `mc:Choice`
+/// holds a chartEx graphic frame. Other alternate content is left alone.
+pub(super) fn drop_chartex_fallbacks(xml: String) -> String {
+    use quick_xml::events::Event;
+    if !xml.contains("chartex") || !xml.contains("AlternateContent") {
+        return xml;
+    }
+    #[derive(Default)]
+    struct Scope {
+        in_choice: bool,
+        choice_is_chartex: bool,
+        fallback_start: Option<usize>,
+    }
+    let mut reader = quick_xml::Reader::from_str(&xml);
+    let mut scopes: Vec<Scope> = Vec::new();
+    let mut removed: Vec<(usize, usize)> = Vec::new();
+    loop {
+        let start = reader.buffer_position() as usize;
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
+                b"AlternateContent" => scopes.push(Scope::default()),
+                b"Choice" => {
+                    if let Some(scope) = scopes.last_mut() {
+                        scope.in_choice = true;
+                    }
+                }
+                b"Fallback" => {
+                    if let Some(scope) = scopes.last_mut()
+                        && scope.choice_is_chartex
+                        && scope.fallback_start.is_none()
+                    {
+                        scope.fallback_start = Some(start);
+                    }
+                }
+                b"graphicData" => {
+                    if xml_util::get_attr_str(e, b"uri").is_some_and(|uri| uri.contains("chartex"))
+                        && let Some(scope) = scopes.last_mut()
+                        && scope.in_choice
+                    {
+                        scope.choice_is_chartex = true;
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::End(ref e)) => match e.local_name().as_ref() {
+                b"AlternateContent" => {
+                    scopes.pop();
+                }
+                b"Choice" => {
+                    if let Some(scope) = scopes.last_mut() {
+                        scope.in_choice = false;
+                    }
+                }
+                b"Fallback" => {
+                    if let Some(scope) = scopes.last_mut()
+                        && let Some(fallback_start) = scope.fallback_start.take()
+                    {
+                        removed.push((fallback_start, reader.buffer_position() as usize));
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) => break,
+            Err(_) => return xml,
+            _ => {}
+        }
+    }
+    if removed.is_empty() {
+        return xml;
+    }
+    let mut kept = String::with_capacity(xml.len());
+    let mut from = 0usize;
+    for (start, end) in removed {
+        kept.push_str(&xml[from..start]);
+        from = end;
+    }
+    kept.push_str(&xml[from..]);
+    kept
+}
+
 /// Read a ZIP entry as a string. Returns empty string if not found.
 pub(super) fn read_zip_entry_string(
     archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
     path: &str,
 ) -> String {
-    let Ok(mut entry) = archive.by_name(path) else {
+    let Some(index) = part_index(archive, path) else {
+        return String::new();
+    };
+    let Ok(mut entry) = archive.by_index(index) else {
         return String::new();
     };
     let mut xml = String::new();
@@ -446,7 +639,7 @@ fn parse_sheet_drawing_rids(sheet_xml: &str) -> Vec<String> {
 /// the chart over the cells at those coordinates and sizes it to them, so the
 /// renderer needs the same geometry a picture anchor already carries (issue
 /// #982).
-pub(super) fn parse_drawing_chart_anchors(xml: &str) -> Vec<(ImageAnchorGeometry, String)> {
+pub(super) fn parse_drawing_chart_anchors(xml: &str) -> Vec<(ImageAnchorGeometry, String, String)> {
     #[derive(Default, Clone, Copy)]
     struct Corner {
         col: u32,
@@ -455,8 +648,10 @@ pub(super) fn parse_drawing_chart_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
         row_off: i64,
     }
 
-    let mut result: Vec<(ImageAnchorGeometry, String)> = Vec::new();
+    let mut result: Vec<(ImageAnchorGeometry, String, String)> = Vec::new();
     let mut reader = quick_xml::Reader::from_str(xml);
+    // The frame's `xdr:cNvPr@name`, which titles an empty PivotChart.
+    let mut frame_name: String = String::new();
 
     let mut in_anchor = false;
     let mut in_graphic_frame = false;
@@ -479,6 +674,7 @@ pub(super) fn parse_drawing_chart_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     to = None;
                     ext_emu = None;
                     chart_rid = None;
+                    frame_name.clear();
                 }
                 b"from" if in_anchor => corner_target = Some(true),
                 b"to" if in_anchor => {
@@ -490,6 +686,9 @@ pub(super) fn parse_drawing_chart_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                 b"row" if corner_target.is_some() => current_field = Some("row"),
                 b"rowOff" if corner_target.is_some() => current_field = Some("rowOff"),
                 b"graphicFrame" if in_anchor => in_graphic_frame = true,
+                b"cNvPr" if in_graphic_frame => {
+                    frame_name = xml_util::get_attr_str(e, b"name").unwrap_or_default();
+                }
                 b"graphicData" if in_graphic_frame => {
                     for attr in e.attributes().flatten() {
                         if attr.key.local_name().as_ref() == b"uri"
@@ -524,21 +723,11 @@ pub(super) fn parse_drawing_chart_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     }
                     ext_emu = Some((cx, cy));
                 }
+                if in_graphic_frame && local.as_ref() == b"cNvPr" {
+                    frame_name = xml_util::get_attr_str(e, b"name").unwrap_or_default();
+                }
                 if in_anchor && local.as_ref() == b"pos" && !in_graphic_frame {
-                    // An absoluteAnchor measures from the sheet origin, which
-                    // is column 0 / row 0 plus the position as the offset.
-                    for attr in e.attributes().flatten() {
-                        let value: i64 = attr
-                            .normalized_value(OOXML_XML_VERSION)
-                            .ok()
-                            .and_then(|v| v.parse().ok())
-                            .unwrap_or(0);
-                        match attr.key.local_name().as_ref() {
-                            b"x" => from.col_off = value,
-                            b"y" => from.row_off = value,
-                            _ => {}
-                        }
-                    }
+                    (from.col_off, from.row_off) = absolute_anchor_pos(e);
                 }
                 if in_chart_graphic_data && local.as_ref() == b"chart" {
                     for attr in e.attributes().flatten() {
@@ -582,6 +771,7 @@ pub(super) fn parse_drawing_chart_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                                 ext_emu,
                             },
                             rid,
+                            std::mem::take(&mut frame_name),
                         ));
                     }
                     in_anchor = false;
@@ -619,6 +809,58 @@ pub(super) struct RawImageAnchor {
     pub(super) ext_emu: Option<(i64, i64)>,
     pub(super) data: Vec<u8>,
     pub(super) format: crate::ir::ImageFormat,
+    /// The picture's `a:xfrm` rotation and flips.
+    pub(super) turn: PictureTurn,
+    /// Print the picture as a square icon this many points wide at the
+    /// centre of its anchor box, as Excel prints an Office add-in frame.
+    pub(super) icon_pt: Option<f64>,
+}
+
+/// The side of the icon Windows Excel prints at the centre of an Office
+/// add-in (web extension) frame, in points, in place of the add-in.
+pub(super) const WEB_EXTENSION_ICON_PT: f64 = 11.52;
+
+/// A picture's `a:xfrm` rotation (degrees clockwise, about its centre) and
+/// flips. Excel draws the picture turned inside its anchor box.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct PictureTurn {
+    pub(super) rotation_deg: f64,
+    pub(super) flip_h: bool,
+    pub(super) flip_v: bool,
+}
+
+impl PictureTurn {
+    /// Whether the anchor holds the picture's box turned a quarter: Office
+    /// anchors a shape turned 45 to 135 degrees (or 225 to 315) by the box
+    /// it fills once turned, with its width and height swapped.
+    pub(super) fn swaps_anchor_box(&self) -> bool {
+        turn_swaps_anchor_box(self.rotation_deg)
+    }
+}
+
+/// The quarter turn that keeps an upright (`a:bodyPr upright="1"`) shape's
+/// text level while the shape turns a quarter: Excel prints the text
+/// unturned, laid out across the box the turned shape fills, so it is laid
+/// along the unturned box's height and turned back by the shape's turn.
+/// `None` for a shape that is not upright or not turned a quarter; a shape
+/// turned by another angle keeps its text turned with it.
+fn upright_counter_turn_deg(upright: bool, rotation_deg: f64) -> Option<f64> {
+    (upright && turn_swaps_anchor_box(rotation_deg)).then(|| {
+        if rotation_deg.rem_euclid(360.0) < 180.0 {
+            -90.0
+        } else {
+            90.0
+        }
+    })
+}
+
+/// Whether a drawing object turned `rotation_deg` clockwise is anchored by
+/// its box turned a quarter: Office anchors an object turned 45 to 135
+/// degrees (or 225 to 315) by the box it fills once turned, with its width
+/// and height swapped about the box's centre.
+pub(super) fn turn_swaps_anchor_box(rotation_deg: f64) -> bool {
+    let degrees = rotation_deg.rem_euclid(180.0);
+    (45.0..135.0).contains(&degrees)
 }
 
 /// Extract anchored pictures per sheet from worksheet drawings.
@@ -651,9 +893,25 @@ pub(super) fn extract_images_with_anchors(
             continue;
         }
 
+        // OLE objects and ActiveX controls print as their preview pictures,
+        // which no `<xdr:pic>` carries.
+        let previews = objects::object_preview_images(
+            &mut archive,
+            &sheet_xml,
+            &sheet_rels_xml,
+            &sheet_dir,
+            warnings,
+        );
+        if !previews.is_empty() {
+            result
+                .entry(sheet_name.clone())
+                .or_default()
+                .extend(previews);
+        }
+
         for drawing_target in &sheet_drawing_targets(&sheet_xml, &sheet_rels_xml) {
             let drawing_path = resolve_relative_xl_path(&sheet_dir, drawing_target);
-            let drawing_xml = read_zip_entry_string(&mut archive, &drawing_path);
+            let drawing_xml = read_drawing_part(&mut archive, &drawing_path);
             if drawing_xml.is_empty() {
                 continue;
             }
@@ -691,6 +949,15 @@ pub(super) fn extract_images_with_anchors(
                 // the worksheet at that strength. Typst has no per-image
                 // opacity, so the factor is baked into the pixels the way the
                 // pptx picture path already bakes it (issue #1103).
+                // `<a:clrChange>` (Office's "set transparent colour") draws
+                // one colour of the picture as another, usually clear.
+                let (data, format) = match blip.color_change {
+                    Some(change) => {
+                        crate::parser::drawingml::apply_image_color_change(&data, change)
+                            .unwrap_or((data, format))
+                    }
+                    None => (data, format),
+                };
                 let (data, format) = match blip.alpha {
                     Some(alpha) if alpha < 1.0 => {
                         crate::parser::drawingml::apply_image_alpha(&data, alpha)
@@ -710,6 +977,8 @@ pub(super) fn extract_images_with_anchors(
                         ext_emu: geometry.ext_emu,
                         data,
                         format,
+                        turn: blip.turn,
+                        icon_pt: blip.web_extension.then_some(WEB_EXTENSION_ICON_PT),
                     });
             }
         }
@@ -718,12 +987,34 @@ pub(super) fn extract_images_with_anchors(
     result
 }
 
-fn read_zip_entry_bytes<R: std::io::Read + std::io::Seek>(
+/// The archive index of the part named `path`.
+///
+/// OPC part names compare case-insensitively (ECMA-376 Part 2, 9.1.1.1.2),
+/// and Excel opens a package whose relationship names `Sheet1.xml` while
+/// its relationships part is stored as `sheet1.xml.rels`. An exact match is
+/// tried first; only a miss scans for the name in another case
+/// (issue #2654).
+pub(super) fn part_index<R: std::io::Read + std::io::Seek>(
+    archive: &zip::ZipArchive<R>,
+    path: &str,
+) -> Option<usize> {
+    archive.index_for_name(path).or_else(|| {
+        let name: String = archive
+            .file_names()
+            .flatten()
+            .find(|name| name.eq_ignore_ascii_case(path))?
+            .into_owned();
+        archive.index_for_name(&name)
+    })
+}
+
+pub(super) fn read_zip_entry_bytes<R: std::io::Read + std::io::Seek>(
     archive: &mut zip::ZipArchive<R>,
     path: &str,
 ) -> Option<Vec<u8>> {
     use std::io::Read;
-    let mut file = archive.by_name(path).ok()?;
+    let index: usize = part_index(archive, path)?;
+    let mut file = archive.by_index(index).ok()?;
     let mut buffer = Vec::new();
     file.read_to_end(&mut buffer).ok()?;
     Some(buffer)
@@ -731,7 +1022,10 @@ fn read_zip_entry_bytes<R: std::io::Read + std::io::Seek>(
 
 /// Map media bytes to a renderable (data, format) pair; metafiles are
 /// converted to SVG.
-fn decode_media(path: &str, bytes: Vec<u8>) -> Option<(Vec<u8>, crate::ir::ImageFormat)> {
+pub(super) fn decode_media(
+    path: &str,
+    bytes: Vec<u8>,
+) -> Option<(Vec<u8>, crate::ir::ImageFormat)> {
     use crate::ir::ImageFormat;
     let extension: String = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match extension.as_str() {
@@ -745,7 +1039,31 @@ fn decode_media(path: &str, bytes: Vec<u8>) -> Option<(Vec<u8>, crate::ir::Image
     }
 }
 
+/// An `xdr:absoluteAnchor`'s `<xdr:pos x y>` in EMUs from the sheet origin.
+///
+/// Such an anchor has no `from` cell, so it is recorded as column 0 / row 0
+/// with the position as the offsets, and every reader that resolves a `from`
+/// corner places it where Excel does. Ignoring `pos` drew an absolutely
+/// anchored picture at A1.
+fn absolute_anchor_pos(element: &quick_xml::events::BytesStart<'_>) -> (i64, i64) {
+    let (mut x, mut y): (i64, i64) = (0, 0);
+    for attr in element.attributes().flatten() {
+        let value: i64 = attr
+            .normalized_value(OOXML_XML_VERSION)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        match attr.key.local_name().as_ref() {
+            b"x" => x = value,
+            b"y" => y = value,
+            _ => {}
+        }
+    }
+    (x, y)
+}
+
 /// Geometry captured from a single pic anchor before media resolution.
+#[derive(Clone)]
 pub(super) struct ImageAnchorGeometry {
     pub(super) from_row: u32,
     pub(super) from_col: u32,
@@ -763,6 +1081,13 @@ pub(super) struct PictureBlip {
     /// `<a:alphaModFix amt>` as a 0.0-1.0 factor, when the picture carries a
     /// transparency effect.
     pub(super) alpha: Option<f64>,
+    /// `<a:clrChange>`: a colour Excel draws as another, usually transparent.
+    pub(super) color_change: Option<crate::parser::drawingml::ImageColorChange>,
+    /// The picture's `a:xfrm` rotation and flips.
+    pub(super) turn: PictureTurn,
+    /// The picture is the `mc:Fallback` of an Office add-in (web extension)
+    /// frame, which Excel prints as a small icon.
+    pub(super) web_extension: bool,
 }
 
 /// Relationship id in an `<a:blip>`'s `r:embed`, if it carries one.
@@ -783,8 +1108,37 @@ fn blip_embed_rid(element: &quick_xml::events::BytesStart<'_>) -> Option<String>
     })
 }
 
-/// Parse `<xdr:pic>` anchors from a worksheet drawing: anchor geometry plus
-/// the picture's blip.
+/// Record a colour, or the `a:alpha` of the target colour, met inside an
+/// `a:clrChange`'s `a:clrFrom` (`slot` true) or `a:clrTo`.
+fn read_clr_change_color(
+    e: &quick_xml::events::BytesStart<'_>,
+    slot: Option<bool>,
+    from: &mut Option<crate::ir::Color>,
+    to: &mut Option<(crate::ir::Color, u8)>,
+) {
+    if e.local_name().as_ref() == b"alpha" {
+        if slot == Some(false)
+            && let Some((_, alpha)) = to.as_mut()
+            && let Some(amount) = xml_util::get_attr_i64(e, b"val")
+        {
+            *alpha = (amount as f64 / 100_000.0 * 255.0)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+        return;
+    }
+    let Some(color) = crate::parser::drawingml::plain_color_element(e) else {
+        return;
+    };
+    match slot {
+        Some(true) => *from = Some(color),
+        Some(false) => *to = Some((color, 255)),
+        None => {}
+    }
+}
+
+/// Parse `<xdr:pic>` anchors, and shapes filled with a picture, from a
+/// worksheet drawing: anchor geometry plus the picture's blip.
 pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry, PictureBlip)> {
     #[derive(Default, Clone, Copy)]
     struct Corner {
@@ -812,6 +1166,14 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
     // rule `blip_embed_rid` follows for `r:embed`.
     let mut in_blip = false;
     let mut ext_lst_depth: u32 = 0;
+    // `<a:clrChange>`: which side is open (true = `clrFrom`), and the colours
+    // and target alpha read so far.
+    let mut clr_slot: Option<bool> = None;
+    let mut clr_from: Option<crate::ir::Color> = None;
+    let mut clr_to: Option<(crate::ir::Color, u8)> = None;
+    let mut color_change: Option<crate::parser::drawingml::ImageColorChange> = None;
+    let mut turn = PictureTurn::default();
+    let mut web_extension = false;
 
     loop {
         match reader.read_event() {
@@ -824,6 +1186,9 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     ext_emu = None;
                     blip_rid = None;
                     blip_alpha = None;
+                    color_change = None;
+                    turn = PictureTurn::default();
+                    web_extension = false;
                 }
                 b"from" if in_anchor => corner_target = Some(true),
                 b"to" if in_anchor => {
@@ -834,7 +1199,11 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                 b"colOff" if corner_target.is_some() => current_field = Some("colOff"),
                 b"row" if corner_target.is_some() => current_field = Some("row"),
                 b"rowOff" if corner_target.is_some() => current_field = Some("rowOff"),
-                b"pic" if in_anchor => in_pic = true,
+                // A shape filled with a picture (`xdr:sp` whose `spPr` holds
+                // an `a:blipFill`) prints that picture over its anchor, as a
+                // `xdr:pic` does; one with any other fill carries no blip and
+                // is left to the text-box and line readers.
+                b"pic" | b"sp" if in_anchor => in_pic = true,
                 // A picture carrying an alpha or recolour effect spells its
                 // blip as a start element with children (issue #1066).
                 b"blip" if in_pic => {
@@ -851,6 +1220,35 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     if let Some(alpha) = crate::parser::drawingml::parse_alpha_mod_fix(e) {
                         blip_alpha = Some(alpha);
                     }
+                }
+                // The picture's own `a:xfrm` (in its `spPr`): Excel turns the
+                // picture about its centre inside the anchor box.
+                b"xfrm" if in_pic => {
+                    let (rotation_deg, flip_h, flip_v) = xfrm_rotation_and_flips(e);
+                    turn = PictureTurn {
+                        rotation_deg,
+                        flip_h,
+                        flip_v,
+                    };
+                }
+                b"clrChange" if in_blip && ext_lst_depth == 0 => {
+                    clr_from = None;
+                    clr_to = None;
+                }
+                // An Office add-in frame (`mc:Choice Requires="we"`): Excel
+                // prints its own small add-in icon at the frame's centre, not
+                // the `mc:Fallback` picture over the whole frame.
+                b"graphicData" if in_anchor => {
+                    if xml_util::get_attr_str(e, b"uri")
+                        .is_some_and(|uri| uri.contains("/webextensions/"))
+                    {
+                        web_extension = true;
+                    }
+                }
+                b"clrFrom" if in_blip && ext_lst_depth == 0 => clr_slot = Some(true),
+                b"clrTo" if in_blip && ext_lst_depth == 0 => clr_slot = Some(false),
+                _ if clr_slot.is_some() => {
+                    read_clr_change_color(e, clr_slot, &mut clr_from, &mut clr_to)
                 }
                 _ => {}
             },
@@ -875,6 +1273,9 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     }
                     ext_emu = Some((cx, cy));
                 }
+                if in_anchor && local.as_ref() == b"pos" && !in_pic {
+                    (from.col_off, from.row_off) = absolute_anchor_pos(e);
+                }
                 if in_pic
                     && local.as_ref() == b"blip"
                     && let Some(rid) = blip_embed_rid(e)
@@ -889,6 +1290,9 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     && let Some(alpha) = crate::parser::drawingml::parse_alpha_mod_fix(e)
                 {
                     blip_alpha = Some(alpha);
+                }
+                if clr_slot.is_some() {
+                    read_clr_change_color(e, clr_slot, &mut clr_from, &mut clr_to);
                 }
             }
             Ok(quick_xml::events::Event::Text(ref t)) => {
@@ -925,6 +1329,9 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                             PictureBlip {
                                 rid,
                                 alpha: blip_alpha.take(),
+                                color_change: color_change.take(),
+                                turn,
+                                web_extension,
                             },
                         ));
                     }
@@ -933,6 +1340,13 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     corner_target = None;
                 }
                 b"blip" => in_blip = false,
+                b"clrFrom" | b"clrTo" => clr_slot = None,
+                b"clrChange" if in_blip => {
+                    if let (Some(from), Some((to, to_alpha))) = (clr_from.take(), clr_to.take()) {
+                        color_change =
+                            Some(crate::parser::drawingml::ImageColorChange { from, to, to_alpha });
+                    }
+                }
                 b"extLst" if ext_lst_depth > 0 => ext_lst_depth -= 1,
                 b"from" | b"to" => corner_target = None,
                 b"col" | b"colOff" | b"row" | b"rowOff" => current_field = None,
@@ -956,6 +1370,142 @@ pub(super) struct RawTextBoxAnchor {
     pub(super) fill: Option<crate::ir::Color>,
     pub(super) border: Option<crate::ir::BorderSide>,
     pub(super) vertical_center: bool,
+    /// The preset outline, rotation and flips of a shape that is not a
+    /// plain upright rectangle; `None` draws the box (issue #2580).
+    pub(super) shape_geometry: Option<ShapeGeometry>,
+    /// The part of the anchor's box the shape takes, as fractions
+    /// `(x, y, width, height)`, for a shape inside a group; `None` for the
+    /// whole box.
+    pub(super) frame: Option<(f64, f64, f64, f64)>,
+    /// The label of a legacy (VML) form control: Excel keeps its anchor's
+    /// offsets inside their cells, and starts the label this many points in,
+    /// after a check box's or option button's mark.
+    pub(super) control_label_inset_pt: Option<f64>,
+    /// A piece of a SmartArt diagram's cached drawing, placed in the
+    /// diagram frame that `geometry` anchors.
+    pub(super) diagram: Option<DiagramPart>,
+    /// The text turned a quarter by `a:bodyPr vert` (90 clockwise, -90
+    /// anticlockwise), within the upright box.
+    pub(super) text_rotation_deg: Option<f64>,
+    /// The VML shape number of the legacy form control this box stands for
+    /// (a drawing twin's `a14:compatExt spid`, or the VML label's own).
+    pub(super) control_spid: Option<String>,
+}
+
+/// A piece of a SmartArt diagram's cached drawing: its box within the
+/// cache, and the size the cache was drawn for, in points. Excel fits the
+/// diagram to its frame: scaled alike both ways, text included, and centred.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct DiagramPart {
+    pub(super) cache_width: f64,
+    pub(super) cache_height: f64,
+    pub(super) x: f64,
+    pub(super) y: f64,
+    pub(super) width: f64,
+    pub(super) height: f64,
+}
+
+impl DiagramPart {
+    /// The piece's box `(x, y, width, height)` in a frame at `frame`, and the
+    /// scale the diagram is drawn at.
+    pub(super) fn place(&self, frame: (f64, f64, f64, f64)) -> ((f64, f64, f64, f64), f64) {
+        let (frame_x, frame_y, frame_w, frame_h) = frame;
+        let scale = if self.cache_width > 0.0 && self.cache_height > 0.0 {
+            (frame_w / self.cache_width).min(frame_h / self.cache_height)
+        } else {
+            1.0
+        };
+        let left = frame_x + (frame_w - self.cache_width * scale) / 2.0;
+        let top = frame_y + (frame_h - self.cache_height * scale) / 2.0;
+        (
+            (
+                left + self.x * scale,
+                top + self.y * scale,
+                self.width * scale,
+                self.height * scale,
+            ),
+            scale,
+        )
+    }
+}
+
+/// A worksheet shape's `a:prstGeom` and `a:xfrm` transform.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct ShapeGeometry {
+    pub(super) preset: String,
+    pub(super) adjust: Vec<f64>,
+    pub(super) rotation_deg: f64,
+    pub(super) flip_h: bool,
+    pub(super) flip_v: bool,
+}
+
+/// An `a:xfrm` frame in EMU: a group's own `off`/`ext` and the child
+/// coordinate space (`chOff`/`chExt`) its shapes are placed in.
+#[derive(Debug, Clone, Copy, Default)]
+struct GroupFrame {
+    hidden: bool,
+    off: (i64, i64),
+    ext: (i64, i64),
+    child_off: (i64, i64),
+    child_ext: (i64, i64),
+}
+
+/// `a:xfrm`'s rotation in degrees (clockwise) and its flips.
+fn xfrm_rotation_and_flips(e: &quick_xml::events::BytesStart) -> (f64, bool, bool) {
+    let rotation: f64 = xml_util::get_attr_str(e, b"rot")
+        .and_then(|value| value.parse::<f64>().ok())
+        .map_or(0.0, |rot| rot / 60_000.0);
+    let flag = |name: &[u8]| {
+        xml_util::get_attr_str(e, name).is_some_and(|value| value == "1" || value == "true")
+    };
+    (rotation, flag(b"flipH"), flag(b"flipV"))
+}
+
+/// The `(x, y)` or `(cx, cy)` pair of an `a:off`, `a:ext`, `a:chOff` or
+/// `a:chExt` element.
+fn emu_pair(e: &quick_xml::events::BytesStart, local: &[u8]) -> (i64, i64) {
+    let (first, second): (&[u8], &[u8]) = if matches!(local, b"ext" | b"chExt") {
+        (b"cx", b"cy")
+    } else {
+        (b"x", b"y")
+    };
+    let read = |name: &[u8]| {
+        xml_util::get_attr_str(e, name)
+            .and_then(|value| value.parse::<i64>().ok())
+            .unwrap_or(0)
+    };
+    (read(first), read(second))
+}
+
+/// Where a grouped shape sits in its anchor's box, as fractions of it: its
+/// frame mapped through each enclosing group's child space, innermost
+/// first, onto the outermost group's frame, which the anchor spans. `None`
+/// for a shape in no group, or a group frame too degenerate to map.
+fn group_relative_frame(groups: &[GroupFrame], shape: &GroupFrame) -> Option<(f64, f64, f64, f64)> {
+    let outermost: &GroupFrame = groups.first()?;
+    let (mut x, mut y) = (shape.off.0 as f64, shape.off.1 as f64);
+    let (mut cx, mut cy) = (shape.ext.0 as f64, shape.ext.1 as f64);
+    for group in groups.iter().rev() {
+        if group.child_ext.0 <= 0 || group.child_ext.1 <= 0 {
+            return None;
+        }
+        let sx: f64 = group.ext.0 as f64 / group.child_ext.0 as f64;
+        let sy: f64 = group.ext.1 as f64 / group.child_ext.1 as f64;
+        x = group.off.0 as f64 + (x - group.child_off.0 as f64) * sx;
+        y = group.off.1 as f64 + (y - group.child_off.1 as f64) * sy;
+        cx *= sx;
+        cy *= sy;
+    }
+    let (width, height) = (outermost.ext.0 as f64, outermost.ext.1 as f64);
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    Some((
+        (x - outermost.off.0 as f64) / width,
+        (y - outermost.off.1 as f64) / height,
+        cx / width,
+        cy / height,
+    ))
 }
 
 /// Extract anchored text boxes per sheet from worksheet drawings.
@@ -972,6 +1522,7 @@ pub(super) fn extract_text_boxes_with_anchors(
     let rid_to_target = parse_rels_targets(&workbook_rels_xml);
     let (theme_colors, theme_fonts, theme_line_styles) =
         workbook_theme(&mut archive, &workbook_rels_xml);
+    let theme_xml = smartart::workbook_theme_xml(&mut archive, &workbook_rels_xml);
 
     let mut result: HashMap<String, Vec<RawTextBoxAnchor>> = HashMap::new();
 
@@ -988,19 +1539,50 @@ pub(super) fn extract_text_boxes_with_anchors(
 
         for drawing_target in &sheet_drawing_targets(&sheet_xml, &sheet_rels_xml) {
             let drawing_path = resolve_relative_xl_path(&sheet_dir, drawing_target);
-            let drawing_xml = read_zip_entry_string(&mut archive, &drawing_path);
+            let drawing_xml = read_drawing_part(&mut archive, &drawing_path);
             if drawing_xml.is_empty() {
                 continue;
             }
-            let boxes = parse_drawing_text_boxes_with_theme_lines(
+            let mut boxes = parse_drawing_text_boxes_with_theme_lines(
                 &drawing_xml,
                 &theme_colors,
                 &theme_fonts,
                 &theme_line_styles,
             );
+            objects::drop_ole_object_twins(&sheet_xml, &mut boxes);
             if !boxes.is_empty() {
                 result.entry(sheet_name.clone()).or_default().extend(boxes);
             }
+            let diagram_text =
+                smartart::drawing_smartart(&mut archive, &drawing_path, &drawing_xml, &theme_xml)
+                    .text_boxes;
+            if !diagram_text.is_empty() {
+                result
+                    .entry(sheet_name.clone())
+                    .or_default()
+                    .extend(diagram_text);
+            }
+        }
+
+        // Legacy form controls whose label only the VML part holds, and
+        // the check boxes' and option buttons' labels, which Excel prints
+        // from the control itself whatever their drawing twin says.
+        let labels = objects::vml_control_label_text_boxes(
+            &mut archive,
+            &sheet_xml,
+            &sheet_rels_xml,
+            &sheet_dir,
+        );
+        if !labels.is_empty() {
+            let boxes = result.entry(sheet_name.clone()).or_default();
+            boxes.retain(|text_box| {
+                text_box.control_spid.as_ref().is_none_or(|spid| {
+                    !labels
+                        .iter()
+                        .any(|label| label.control_spid.as_ref() == Some(spid))
+                })
+            });
+            boxes.extend(labels);
         }
     }
 
@@ -1140,7 +1722,46 @@ fn parse_drawing_text_boxes_with_theme_lines(
     let mut border_cap: Option<LineCap> = None;
     let mut border_join: Option<LineJoin> = None;
     let mut line_reference_index: Option<usize> = None;
+    // The shape's own `a:spPr` fill and `a:ln` fill, when it states one
+    // (`a:noFill` included): only without them does `xdr:style` stand in.
+    let mut states_shape_fill = false;
+    let mut line_states_no_fill = false;
+    let mut line_states_width = false;
+    let mut in_fill_reference = false;
+    let mut in_line_reference = false;
+    let mut style_fill: Option<crate::ir::Color> = None;
+    let mut style_line_color: Option<crate::ir::Color> = None;
     let mut vertical_center = false;
+    // `a:bodyPr vert`: text turned a quarter clockwise (`vert`, `eaVert`)
+    // or anticlockwise (`vert270`).
+    let mut text_rotation_deg: Option<f64> = None;
+    // `a:bodyPr upright`: the text stays upright while the shape turns.
+    let mut upright = false;
+    // The shape's own geometry: `a:prstGeom`, its adjust values, and
+    // `a:xfrm`'s rotation, flips and frame (issue #2580).
+    let mut preset: Option<String> = None;
+    let mut adjust: Vec<f64> = Vec::new();
+    let mut in_preset = false;
+    let mut rotation_deg: f64 = 0.0;
+    let mut flip_h = false;
+    let mut flip_v = false;
+    let mut in_sp_xfrm = false;
+    let mut sp_frame = GroupFrame::default();
+    // The `xdr:grpSp`s around the shape, outermost first, each mapping its
+    // children's coordinates onto its own frame.
+    let mut groups: Vec<GroupFrame> = Vec::new();
+    let mut in_group_xfrm = false;
+    let mut in_group_properties = false;
+    // `cNvPr hidden="1"` on the shape, or on any group around it: Excel
+    // does not print it.
+    let mut sp_hidden = false;
+    // `a14:compatExt`: the shape stands for a legacy form control, which
+    // Excel prints though the shape itself is marked hidden.
+    let mut sp_control = false;
+    // The VML shape number the control twin names (`spid="_x0000_s1025"`).
+    let mut sp_control_spid: Option<String> = None;
+    let mut hidden_groups: usize = 0;
+    let mut in_group_names = false;
     loop {
         match reader.read_event() {
             Ok(quick_xml::events::Event::Start(ref e)) => {
@@ -1159,7 +1780,16 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         border_cap = None;
                         border_join = None;
                         line_reference_index = None;
+                        states_shape_fill = false;
+                        line_states_no_fill = false;
+                        line_states_width = false;
+                        in_fill_reference = false;
+                        in_line_reference = false;
+                        style_fill = None;
+                        style_line_color = None;
                         vertical_center = false;
+                        text_rotation_deg = None;
+                        upright = false;
                     }
                     b"from" if in_anchor => corner_target = Some(true),
                     b"to" if in_anchor => {
@@ -1170,9 +1800,76 @@ fn parse_drawing_text_boxes_with_theme_lines(
                     b"colOff" if corner_target.is_some() => current_field = Some("colOff"),
                     b"row" if corner_target.is_some() => current_field = Some("row"),
                     b"rowOff" if corner_target.is_some() => current_field = Some("rowOff"),
-                    b"sp" if in_anchor => in_sp = true,
+                    b"sp" if in_anchor => {
+                        // A group holds several shapes in one anchor; each
+                        // starts with no paint, text or geometry of its own.
+                        in_sp = true;
+                        paragraphs.clear();
+                        fill = None;
+                        border_color = None;
+                        border_width = 0.75;
+                        border_cap = None;
+                        border_join = None;
+                        line_reference_index = None;
+                        states_shape_fill = false;
+                        line_states_no_fill = false;
+                        line_states_width = false;
+                        in_fill_reference = false;
+                        in_line_reference = false;
+                        style_fill = None;
+                        style_line_color = None;
+                        vertical_center = false;
+                        text_rotation_deg = None;
+                        upright = false;
+                        preset = None;
+                        adjust.clear();
+                        rotation_deg = 0.0;
+                        flip_h = false;
+                        flip_v = false;
+                        sp_frame = GroupFrame::default();
+                        sp_hidden = false;
+                        sp_control = false;
+                        sp_control_spid = None;
+                    }
+                    b"grpSp" if in_anchor && !in_sp => groups.push(GroupFrame::default()),
+                    b"grpSpPr" if in_anchor && !in_sp => in_group_properties = true,
+                    b"nvGrpSpPr" if in_anchor && !in_sp => in_group_names = true,
+                    b"cNvPr" if in_sp => {
+                        sp_hidden = xml_util::get_attr_str(e, b"hidden")
+                            .is_some_and(|value| value == "1" || value == "true");
+                    }
+                    b"cNvPr" if in_group_names => {
+                        if xml_util::get_attr_str(e, b"hidden")
+                            .is_some_and(|value| value == "1" || value == "true")
+                            && let Some(group) = groups.last_mut()
+                            && !group.hidden
+                        {
+                            group.hidden = true;
+                            hidden_groups += 1;
+                        }
+                    }
+                    b"xfrm" if in_group_properties => in_group_xfrm = true,
+                    b"xfrm" if in_sp && !in_tx_body => {
+                        in_sp_xfrm = true;
+                        (rotation_deg, flip_h, flip_v) = xfrm_rotation_and_flips(e);
+                    }
+                    b"prstGeom" if in_sp && !in_tx_body => {
+                        in_preset = true;
+                        preset = xml_util::get_attr_str(e, b"prst");
+                    }
                     b"txBody" if in_sp => in_tx_body = true,
-                    b"solidFill" if in_sp && !in_tx_body && !in_line => in_sp_fill = true,
+                    b"solidFill" if in_sp && !in_tx_body && !in_line => {
+                        in_sp_fill = true;
+                        states_shape_fill = true;
+                    }
+                    b"gradFill" | b"pattFill" | b"blipFill" if in_sp && !in_tx_body && !in_line => {
+                        states_shape_fill = true;
+                    }
+                    b"fillRef" if in_sp && !in_tx_body => {
+                        in_fill_reference = xml_util::get_attr_str(e, b"idx")
+                            .and_then(|value| value.parse::<usize>().ok())
+                            .is_some_and(|index| index > 0);
+                    }
                     b"ln" if in_sp && !in_tx_body => {
                         in_line = true;
                         border_cap = drawingml::line_cap(e).or(border_cap);
@@ -1182,6 +1879,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                                 && let Ok(w) = v.parse::<f64>()
                             {
                                 border_width = w / 12_700.0;
+                                line_states_width = true;
                             }
                         }
                     }
@@ -1189,6 +1887,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         line_reference_index = xml_util::get_attr_str(e, b"idx")
                             .and_then(|value| value.parse::<usize>().ok())
                             .filter(|index| *index > 0);
+                        in_line_reference = line_reference_index.is_some();
                     }
                     b"round" | b"bevel" | b"miter" if in_line => {
                         border_join = crate::parser::pptx::drawingml_line_join(local.as_ref())
@@ -1228,6 +1927,10 @@ fn parse_drawing_text_boxes_with_theme_lines(
                             if border_color.is_none() {
                                 border_color = color;
                             }
+                        } else if in_fill_reference {
+                            style_fill = style_fill.or(color);
+                        } else if in_line_reference {
+                            style_line_color = style_line_color.or(color);
                         } else if in_sp_fill && fill.is_none() {
                             fill = color;
                         }
@@ -1238,7 +1941,64 @@ fn parse_drawing_text_boxes_with_theme_lines(
             Ok(quick_xml::events::Event::Empty(ref e)) => {
                 let local = e.local_name();
                 match local.as_ref() {
+                    b"prstGeom" if in_sp && !in_tx_body => {
+                        preset = xml_util::get_attr_str(e, b"prst");
+                    }
+                    b"cNvPr" if in_sp => {
+                        sp_hidden = xml_util::get_attr_str(e, b"hidden")
+                            .is_some_and(|value| value == "1" || value == "true");
+                    }
+                    b"cNvPr" if in_group_names => {
+                        if xml_util::get_attr_str(e, b"hidden")
+                            .is_some_and(|value| value == "1" || value == "true")
+                            && let Some(group) = groups.last_mut()
+                            && !group.hidden
+                        {
+                            group.hidden = true;
+                            hidden_groups += 1;
+                        }
+                    }
+                    b"compatExt" if in_sp => {
+                        sp_control = true;
+                        sp_control_spid = xml_util::get_attr_str(e, b"spid")
+                            .and_then(|spid| spid.strip_prefix("_x0000_s").map(str::to_string));
+                    }
+                    b"gd" if in_preset => {
+                        if let Some(value) = xml_util::get_attr_str(e, b"fmla")
+                            .and_then(|formula| formula.strip_prefix("val ")?.trim().parse().ok())
+                        {
+                            adjust.push(value);
+                        }
+                    }
+                    b"xfrm" if in_sp && !in_tx_body => {
+                        (rotation_deg, flip_h, flip_v) = xfrm_rotation_and_flips(e);
+                    }
+                    b"off" | b"ext" | b"chOff" | b"chExt" if in_sp_xfrm || in_group_xfrm => {
+                        let pair = emu_pair(e, local.as_ref());
+                        let frame: &mut GroupFrame = if in_sp_xfrm {
+                            &mut sp_frame
+                        } else {
+                            groups.last_mut().expect("a group frame on grpSp")
+                        };
+                        match local.as_ref() {
+                            b"off" => frame.off = pair,
+                            b"ext" => frame.ext = pair,
+                            b"chOff" => frame.child_off = pair,
+                            _ => frame.child_ext = pair,
+                        }
+                    }
+                    b"noFill" if in_sp && !in_tx_body && in_line => line_states_no_fill = true,
+                    b"noFill" if in_sp && !in_tx_body && !in_fill_reference => {
+                        states_shape_fill = true;
+                    }
                     b"bodyPr" if in_tx_body || in_sp => {
+                        text_rotation_deg = match xml_util::get_attr_str(e, b"vert").as_deref() {
+                            Some("vert" | "eaVert") => Some(90.0),
+                            Some("vert270") => Some(-90.0),
+                            _ => None,
+                        };
+                        upright = xml_util::get_attr_str(e, b"upright")
+                            .is_some_and(|value| value == "1" || value == "true");
                         for attr in e.attributes().flatten() {
                             if attr.key.local_name().as_ref() == b"anchor"
                                 && attr.normalized_value(OOXML_XML_VERSION).ok().as_deref()
@@ -1262,6 +2022,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                             && let Ok(emu) = width.parse::<f64>()
                         {
                             border_width = emu / 12_700.0;
+                            line_states_width = true;
                         }
                     }
                     b"lnRef" if in_sp && !in_tx_body => {
@@ -1299,11 +2060,18 @@ fn parse_drawing_text_boxes_with_theme_lines(
                             if border_color.is_none() {
                                 border_color = color;
                             }
+                        } else if in_fill_reference {
+                            style_fill = style_fill.or(color);
+                        } else if in_line_reference {
+                            style_line_color = style_line_color.or(color);
                         } else if in_sp_fill && fill.is_none() {
                             fill = color;
                         }
                     }
-                    b"ext" if in_anchor && !in_sp && to.is_none() => {
+                    b"pos" if in_anchor && !in_sp => {
+                        (from.col_off, from.row_off) = absolute_anchor_pos(e);
+                    }
+                    b"ext" if in_anchor && !in_sp && !in_group_xfrm && to.is_none() => {
                         let mut cx: i64 = 0;
                         let mut cy: i64 = 0;
                         for attr in e.attributes().flatten() {
@@ -1363,8 +2131,36 @@ fn parse_drawing_text_boxes_with_theme_lines(
             Ok(quick_xml::events::Event::End(ref e)) => {
                 let local = e.local_name();
                 match local.as_ref() {
-                    b"twoCellAnchor" | b"oneCellAnchor" | b"absoluteAnchor" => {
-                        if in_sp && !paragraphs.is_empty() {
+                    b"sp" if in_sp => {
+                        let geometric: bool = preset
+                            .as_deref()
+                            .is_some_and(|preset| preset != "rect" && !is_line_preset(preset))
+                            || rotation_deg != 0.0;
+                        // A shape that states no fill or line of its own
+                        // takes them from its `xdr:style` references, as
+                        // Excel draws a shape inserted with the default
+                        // style: `a:fillRef`'s colour, and `a:lnRef`'s at
+                        // the theme line's width.
+                        if !states_shape_fill {
+                            fill = fill.or(style_fill);
+                        }
+                        if border_color.is_none() && !line_states_no_fill {
+                            border_color = style_line_color;
+                            if !line_states_width
+                                && let Some(style) = line_reference_index
+                                    .and_then(|index| index.checked_sub(1))
+                                    .and_then(|index| theme_line_styles.get(index))
+                                && style.width_emu > 0
+                            {
+                                border_width = style.width_emu as f64 / 12_700.0;
+                            }
+                        }
+                        // A shape with no text still prints its paint; a
+                        // straight line is the line parser's.
+                        let paints: bool = !preset.as_deref().is_some_and(is_line_preset)
+                            && (fill.is_some() || border_color.is_some());
+                        let hidden: bool = (sp_hidden && !sp_control) || hidden_groups > 0;
+                        if !hidden && (!paragraphs.is_empty() || paints) {
                             result.push(RawTextBoxAnchor {
                                 geometry: ImageAnchorGeometry {
                                     from_row: from.row,
@@ -1398,10 +2194,39 @@ fn parse_drawing_text_boxes_with_theme_lines(
                                         .unwrap_or(LineCap::Flat),
                                 }),
                                 vertical_center,
+                                shape_geometry: geometric.then(|| ShapeGeometry {
+                                    preset: preset.clone().unwrap_or_else(|| "rect".to_string()),
+                                    adjust: adjust.clone(),
+                                    rotation_deg,
+                                    flip_h,
+                                    flip_v,
+                                }),
+                                frame: group_relative_frame(&groups, &sp_frame),
+                                control_label_inset_pt: None,
+                                diagram: None,
+                                text_rotation_deg: text_rotation_deg
+                                    .or_else(|| upright_counter_turn_deg(upright, rotation_deg)),
+                                control_spid: sp_control_spid.clone(),
                             });
                         }
+                        in_sp = false;
+                    }
+                    b"prstGeom" => in_preset = false,
+                    b"xfrm" => {
+                        in_sp_xfrm = false;
+                        in_group_xfrm = false;
+                    }
+                    b"grpSp" => {
+                        if groups.pop().is_some_and(|group| group.hidden) {
+                            hidden_groups -= 1;
+                        }
+                    }
+                    b"grpSpPr" => in_group_properties = false,
+                    b"nvGrpSpPr" => in_group_names = false,
+                    b"twoCellAnchor" | b"oneCellAnchor" | b"absoluteAnchor" => {
                         in_anchor = false;
                         in_sp = false;
+                        groups.clear();
                         corner_target = None;
                     }
                     b"from" | b"to" => corner_target = None,
@@ -1409,6 +2234,8 @@ fn parse_drawing_text_boxes_with_theme_lines(
                     b"txBody" => in_tx_body = false,
                     b"solidFill" => in_sp_fill = false,
                     b"ln" => in_line = false,
+                    b"fillRef" => in_fill_reference = false,
+                    b"lnRef" => in_line_reference = false,
                     b"p" => {
                         if let Some(para) = current_para.take() {
                             paragraphs.push(para);
@@ -1441,6 +2268,23 @@ pub(super) struct RawLineAnchor {
     pub(super) flip_h: bool,
     /// `a:xfrm flipV`: the line runs from the anchor's bottom edge to its top.
     pub(super) flip_v: bool,
+    /// A finished shape drawn over the anchor's box instead of the line, for
+    /// the outlines of a SmartArt diagram's cached drawing.
+    pub(super) shape: Option<crate::ir::Shape>,
+    /// Draw `shape` in a square at the left of a legacy form control's box
+    /// instead of over the whole box: its mark (check box or option button).
+    pub(super) control_mark: Option<ControlMarkPlace>,
+    /// A piece of a SmartArt diagram, placed in the frame `geometry` anchors.
+    pub(super) diagram: Option<DiagramPart>,
+}
+
+/// Where a legacy form control's mark sits in its box: a `size_pt` square
+/// `left_pt` in from the box's left edge, centred down the box. Excel keeps
+/// the control's anchor offsets inside their cells.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct ControlMarkPlace {
+    pub(super) left_pt: f64,
+    pub(super) size_pt: f64,
 }
 
 /// Extract anchored line shapes per sheet from worksheet drawings.
@@ -1455,6 +2299,7 @@ pub(super) fn extract_line_shapes_with_anchors(data: &[u8]) -> HashMap<String, V
     let rid_to_target = parse_rels_targets(&workbook_rels_xml);
     let (theme_colors, _theme_fonts, theme_line_styles) =
         workbook_theme(&mut archive, &workbook_rels_xml);
+    let theme_xml = smartart::workbook_theme_xml(&mut archive, &workbook_rels_xml);
 
     let mut result: HashMap<String, Vec<RawLineAnchor>> = HashMap::new();
 
@@ -1471,7 +2316,7 @@ pub(super) fn extract_line_shapes_with_anchors(data: &[u8]) -> HashMap<String, V
 
         for drawing_target in &sheet_drawing_targets(&sheet_xml, &sheet_rels_xml) {
             let drawing_path = resolve_relative_xl_path(&sheet_dir, drawing_target);
-            let drawing_xml = read_zip_entry_string(&mut archive, &drawing_path);
+            let drawing_xml = read_drawing_part(&mut archive, &drawing_path);
             if drawing_xml.is_empty() {
                 continue;
             }
@@ -1483,6 +2328,20 @@ pub(super) fn extract_line_shapes_with_anchors(data: &[u8]) -> HashMap<String, V
             if !lines.is_empty() {
                 result.entry(sheet_name.clone()).or_default().extend(lines);
             }
+            let diagram_shapes =
+                smartart::drawing_smartart(&mut archive, &drawing_path, &drawing_xml, &theme_xml)
+                    .shapes;
+            if !diagram_shapes.is_empty() {
+                result
+                    .entry(sheet_name.clone())
+                    .or_default()
+                    .extend(diagram_shapes);
+            }
+        }
+        let marks =
+            objects::vml_control_marks(&mut archive, &sheet_xml, &sheet_rels_xml, &sheet_dir);
+        if !marks.is_empty() {
+            result.entry(sheet_name.clone()).or_default().extend(marks);
         }
     }
 
@@ -1704,6 +2563,9 @@ fn parse_drawing_line_shapes_with_theme_lines(
                             pending.style_color = color;
                         }
                     }
+                    b"pos" if in_anchor && !in_shape => {
+                        (from.col_off, from.row_off) = absolute_anchor_pos(e);
+                    }
                     b"ext" if in_anchor && !in_shape && to.is_none() => {
                         let mut cx: i64 = 0;
                         let mut cy: i64 = 0;
@@ -1793,6 +2655,9 @@ fn parse_drawing_line_shapes_with_theme_lines(
                                 },
                                 flip_h: pending.flip_h,
                                 flip_v: pending.flip_v,
+                                shape: None,
+                                control_mark: None,
+                                diagram: None,
                             });
                         }
                         in_anchor = false;
@@ -1843,6 +2708,51 @@ fn workbook_theme(
     )
 }
 
+#[path = "xlsx_objects.rs"]
+mod objects;
+#[path = "xlsx_smartart.rs"]
+mod smartart;
+
 #[cfg(test)]
 #[path = "xlsx_drawing_tests.rs"]
 mod tests;
+
+/// The pattern a chart prints a short-date format code with under
+/// `date_order`, or `None` to keep `code`.
+///
+/// A chart's caches and axes carry built-in format 14 (the short date) and
+/// 22 (short date and time) as the code Excel writes for them, `m/d/yyyy`
+/// or `m/d/yy` (and the schema's `mm-dd-yy`), not as a format id. Excel
+/// prints them in the machine's short-date order, as it does the cells
+/// themselves: UK Excel prints a `m/d/yy` axis as `dd/mm/yyyy`
+/// (issue #2645).
+fn localized_chart_date_format(
+    code: &str,
+    date_order: crate::config::DateOrder,
+) -> Option<&'static str> {
+    let id: u32 = match code.trim() {
+        "m/d/yyyy" | "m/d/yy" | "mm-dd-yy" => 14,
+        "m/d/yyyy h:mm" | "m/d/yy h:mm" => 22,
+        _ => return None,
+    };
+    date_order.short_date_format(id)
+}
+
+/// Print every short-date format code `chart` carries in `date_order`; see
+/// [`localized_chart_date_format`].
+pub(super) fn localize_chart_date_formats(chart: &mut Chart, date_order: crate::config::DateOrder) {
+    let localize = |format: &mut Option<String>| {
+        if let Some(localized) = format
+            .as_deref()
+            .and_then(|code| localized_chart_date_format(code, date_order))
+        {
+            *format = Some(localized.to_string());
+        }
+    };
+    localize(&mut chart.category_axis_number_format);
+    localize(&mut chart.value_axis_number_format);
+    for series in &mut chart.series {
+        localize(&mut series.number_format);
+        localize(&mut series.data_labels.number_format);
+    }
+}

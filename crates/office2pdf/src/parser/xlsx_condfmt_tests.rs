@@ -1,5 +1,25 @@
 use super::*;
 
+/// Fill a differential format as Excel writes one: the colour is `bgColor`.
+/// (umya's `set_background_color` states only `fgColor`, as a cell's style
+/// does, and Windows Excel prints nothing for that in a `dxf`.)
+fn set_dxf_fill(style: &mut umya_spreadsheet::Style, argb: &str) {
+    style
+        .get_fill_mut()
+        .get_pattern_fill_mut()
+        .get_background_color_mut()
+        .set_argb(argb);
+}
+
+/// A rule whose fill states only its `fgColor` paints nothing, solid or not,
+/// as Windows Excel prints it.
+#[test]
+fn test_cond_fmt_fill_with_only_a_foreground_paints_nothing() {
+    let mut style = umya_spreadsheet::Style::default();
+    style.set_background_color("FFFF0000");
+    assert_eq!(crate::parser::cond_fmt::dxf_fill_color(&style, None), None);
+}
+
 fn build_xlsx_with_cond_fmt(setup: impl FnOnce(&mut umya_spreadsheet::Worksheet)) -> Vec<u8> {
     let mut book = umya_spreadsheet::new_file();
     {
@@ -24,7 +44,7 @@ fn test_cond_fmt_greater_than_background() {
         rule.set_operator(umya_spreadsheet::ConditionalFormattingOperatorValues::GreaterThan);
         rule.set_priority(1);
         let mut style = umya_spreadsheet::Style::default();
-        style.set_background_color("FFFF0000");
+        set_dxf_fill(&mut style, "FFFF0000");
         rule.set_style(style);
         let mut formula = umya_spreadsheet::Formula::default();
         formula.set_string_value("50");
@@ -147,7 +167,7 @@ fn test_cond_fmt_between() {
         rule.set_operator(umya_spreadsheet::ConditionalFormattingOperatorValues::Between);
         rule.set_priority(1);
         let mut style = umya_spreadsheet::Style::default();
-        style.set_background_color("FF00FF00");
+        set_dxf_fill(&mut style, "FF00FF00");
         rule.set_style(style);
         let mut formula = umya_spreadsheet::Formula::default();
         formula.set_string_value("10");
@@ -270,7 +290,7 @@ fn test_cond_fmt_non_numeric_cell_skipped() {
         rule.set_operator(umya_spreadsheet::ConditionalFormattingOperatorValues::GreaterThan);
         rule.set_priority(1);
         let mut style = umya_spreadsheet::Style::default();
-        style.set_background_color("FFFF0000");
+        set_dxf_fill(&mut style, "FFFF0000");
         rule.set_style(style);
         let mut formula = umya_spreadsheet::Formula::default();
         formula.set_string_value("50");
@@ -664,7 +684,7 @@ fn test_cond_fmt_contains_text_background() {
         rule.set_text("Grain");
         rule.set_priority(1);
         let mut style = umya_spreadsheet::Style::default();
-        style.set_background_color("FFFFE699");
+        set_dxf_fill(&mut style, "FFFFE699");
         rule.set_style(style);
 
         let mut cf = umya_spreadsheet::ConditionalFormatting::default();
@@ -860,7 +880,7 @@ fn test_cond_fmt_cell_is_equal_text_applies_differential_style() {
         rule.set_operator(umya_spreadsheet::ConditionalFormattingOperatorValues::Equal);
         rule.set_priority(1);
         let mut style = umya_spreadsheet::Style::default();
-        style.set_background_color("FFFFC7CE");
+        set_dxf_fill(&mut style, "FFFFC7CE");
         style.get_font_mut().set_bold(true);
         style.get_font_mut().get_color_mut().set_argb("FF9C0006");
         rule.set_style(style);
@@ -916,7 +936,7 @@ fn test_cond_fmt_cell_is_text_equality_is_case_insensitive() {
         rule.set_operator(umya_spreadsheet::ConditionalFormattingOperatorValues::Equal);
         rule.set_priority(1);
         let mut style = umya_spreadsheet::Style::default();
-        style.set_background_color("FF00FF00");
+        set_dxf_fill(&mut style, "FF00FF00");
         rule.set_style(style);
         let mut formula = umya_spreadsheet::Formula::default();
         formula.set_string_value("\"reorder\"");
@@ -954,7 +974,7 @@ fn test_cond_fmt_cell_is_not_equal_text() {
         rule.set_operator(umya_spreadsheet::ConditionalFormattingOperatorValues::NotEqual);
         rule.set_priority(1);
         let mut style = umya_spreadsheet::Style::default();
-        style.set_background_color("FF0000FF");
+        set_dxf_fill(&mut style, "FF0000FF");
         rule.set_style(style);
         let mut formula = umya_spreadsheet::Formula::default();
         formula.set_string_value("\"OK\"");
@@ -996,7 +1016,7 @@ fn test_cond_fmt_cell_is_text_operand_does_not_affect_numeric_cells() {
         rule.set_operator(umya_spreadsheet::ConditionalFormattingOperatorValues::Equal);
         rule.set_priority(1);
         let mut style = umya_spreadsheet::Style::default();
-        style.set_background_color("FFFF00FF");
+        set_dxf_fill(&mut style, "FFFF00FF");
         rule.set_style(style);
         let mut formula = umya_spreadsheet::Formula::default();
         formula.set_string_value("\"5\"");
@@ -1177,4 +1197,242 @@ fn test_arrow_icons_do_not_take_the_traffic_light_palette() {
         light_colors.contains(&Some(Color::new(98, 193, 122))),
         "traffic lights keep their measured green, got {light_colors:?}"
     );
+}
+
+/// A matching rule's dxf number format replaces the cell's own: Excel shows
+/// -2000 under a `<0` rule with `0.00E+00` as `-2.00E+03`, and a value the
+/// rule does not match keeps the cell's format (issue #2563).
+#[test]
+fn test_cond_fmt_number_format_replaces_the_cells() {
+    let data = build_xlsx_with_cond_fmt(|sheet| {
+        sheet.get_column_dimension_mut("A").set_width(20.0);
+        for (coordinate, value) in [("A1", -2000.0), ("A2", 2000.0)] {
+            let cell = sheet.get_cell_mut(coordinate);
+            cell.set_value_number(value);
+            cell.get_style_mut()
+                .get_number_format_mut()
+                .set_format_code("#,##0");
+        }
+
+        let mut rule = umya_spreadsheet::ConditionalFormattingRule::default();
+        rule.set_type(umya_spreadsheet::ConditionalFormatValues::CellIs);
+        rule.set_operator(umya_spreadsheet::ConditionalFormattingOperatorValues::LessThan);
+        rule.set_priority(1);
+        let mut style = umya_spreadsheet::Style::default();
+        style.get_number_format_mut().set_format_code("0.00E+00");
+        rule.set_style(style);
+        let mut formula = umya_spreadsheet::Formula::default();
+        formula.set_string_value("0");
+        rule.set_formula(formula);
+
+        let mut seq = umya_spreadsheet::SequenceOfReferences::default();
+        seq.set_sqref("A1:A2");
+        let mut cf = umya_spreadsheet::ConditionalFormatting::default();
+        cf.set_sequence_of_references(seq);
+        cf.add_conditional_collection(rule);
+        sheet.set_conditional_formatting_collection(vec![cf]);
+    });
+
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let tp = get_sheet_page(&doc, 0);
+    assert_eq!(cell_text(&tp.table.rows[0].cells[0]), "-2.00E+03");
+    assert_eq!(cell_text(&tp.table.rows[1].cells[0]), "2,000");
+}
+
+/// Rules that rank a cell within its range (top/bottom N or N %, above or
+/// below the average, duplicate and unique values) were never applied. A
+/// Windows Excel export of the same rules over 1..=21 marks the top 5
+/// (17..21), the top 10 % (20, 21: the count is floored), the values above
+/// the average 11 (12..21), those at least 1 population standard deviation
+/// above it, and the duplicates.
+#[test]
+fn test_cond_fmt_range_rules_mark_the_cells_excel_marks() {
+    use umya_spreadsheet::ConditionalFormatValues as Kind;
+    let rule = |kind: Kind,
+                priority: i32,
+                edit: &dyn Fn(&mut umya_spreadsheet::ConditionalFormattingRule)| {
+        let mut rule = umya_spreadsheet::ConditionalFormattingRule::default();
+        rule.set_type(kind);
+        rule.set_priority(priority);
+        let mut style = umya_spreadsheet::Style::default();
+        style.get_number_format_mut().set_format_code("0.00");
+        rule.set_style(style);
+        edit(&mut rule);
+        rule
+    };
+    let data = build_xlsx_with_cond_fmt(|sheet| {
+        for row in 1..=21u32 {
+            for col in 1..=3u32 {
+                sheet
+                    .get_cell_mut((col, row))
+                    .set_value_number(f64::from(row));
+            }
+        }
+        for (row, value) in [0.0, 8.0, 19.0, 5.0, 10.0, 17.0].into_iter().enumerate() {
+            sheet
+                .get_cell_mut((4, row as u32 + 1))
+                .set_value_number(value);
+        }
+        for (row, value) in [1.0, 2.0, 2.0, 3.0].into_iter().enumerate() {
+            sheet
+                .get_cell_mut((5, row as u32 + 1))
+                .set_value_number(value);
+        }
+        let rules = [
+            (
+                "A1:A21",
+                rule(Kind::Top10, 1, &|r| {
+                    r.set_rank(5);
+                }),
+            ),
+            (
+                "B1:B21",
+                rule(Kind::Top10, 2, &|r| {
+                    r.set_rank(10).set_percent(true);
+                }),
+            ),
+            ("C1:C21", rule(Kind::AboveAverage, 3, &|_| {})),
+            (
+                "D1:D6",
+                rule(Kind::AboveAverage, 4, &|r| {
+                    r.set_std_dev(1);
+                }),
+            ),
+            ("E1:E4", rule(Kind::DuplicateValues, 5, &|_| {})),
+        ];
+        let collection: Vec<umya_spreadsheet::ConditionalFormatting> = rules
+            .into_iter()
+            .map(|(sqref, rule)| {
+                let mut seq = umya_spreadsheet::SequenceOfReferences::default();
+                seq.set_sqref(sqref);
+                let mut cf = umya_spreadsheet::ConditionalFormatting::default();
+                cf.set_sequence_of_references(seq);
+                cf.add_conditional_collection(rule);
+                cf
+            })
+            .collect();
+        sheet.set_conditional_formatting_collection(collection);
+    });
+
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let tp = get_sheet_page(&doc, 0);
+    let marked = |col: usize| -> Vec<String> {
+        tp.table
+            .rows
+            .iter()
+            .filter_map(|row| row.cells.get(col).map(cell_text))
+            .filter(|text| text.contains('.'))
+            .collect()
+    };
+    assert_eq!(marked(0), ["17.00", "18.00", "19.00", "20.00", "21.00"]);
+    assert_eq!(marked(1), ["20.00", "21.00"]);
+    assert_eq!(marked(2).len(), 10, "12..=21 are above the average 11");
+    assert_eq!(marked(2)[0], "12.00");
+    assert_eq!(marked(3), ["19.00", "17.00"]);
+    assert_eq!(marked(4), ["2.00", "2.00"]);
+}
+
+/// Excel compares a blank cell as 0 in a `cellIs` rule with a numeric
+/// operand: `equal 0` paints the blank, formatted cells of its range, as a
+/// Windows Excel export of a checklist column prints them. office2pdf found
+/// no number in a blank cell and left it unpainted.
+#[test]
+fn test_cond_fmt_cell_is_compares_a_blank_cell_as_zero() {
+    let data = build_xlsx_with_cond_fmt(|sheet| {
+        sheet.get_cell_mut("A1").set_value_number(1.0);
+        // A blank cell that carries a format, so the sheet stores it.
+        sheet
+            .get_cell_mut("A2")
+            .get_style_mut()
+            .get_font_mut()
+            .set_bold(true);
+        sheet.get_cell_mut("A3").set_value_number(0.0);
+        sheet.get_cell_mut("A4").set_value("");
+        sheet.get_cell_mut("A5").set_value_number(2.0);
+
+        let mut rule = umya_spreadsheet::ConditionalFormattingRule::default();
+        rule.set_type(umya_spreadsheet::ConditionalFormatValues::CellIs);
+        rule.set_operator(umya_spreadsheet::ConditionalFormattingOperatorValues::Equal);
+        rule.set_priority(1);
+        let mut style = umya_spreadsheet::Style::default();
+        set_dxf_fill(&mut style, "FFFF0000");
+        rule.set_style(style);
+        let mut formula = umya_spreadsheet::Formula::default();
+        formula.set_string_value("0");
+        rule.set_formula(formula);
+
+        let mut seq = umya_spreadsheet::SequenceOfReferences::default();
+        seq.set_sqref("A1:A5");
+        let mut cf = umya_spreadsheet::ConditionalFormatting::default();
+        cf.set_sequence_of_references(seq);
+        cf.add_conditional_collection(rule);
+        sheet.set_conditional_formatting_collection(vec![cf]);
+    });
+
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let tp = get_sheet_page(&doc, 0);
+    let red = Some(Color::new(255, 0, 0));
+    assert!(tp.table.rows[0].cells[0].background.is_none(), "1 is not 0");
+    assert_eq!(tp.table.rows[1].cells[0].background, red, "blank is 0");
+    assert_eq!(tp.table.rows[2].cells[0].background, red, "0 is 0");
+    assert!(
+        tp.table.rows[3].cells[0].background.is_none(),
+        "an empty string is text, not a blank"
+    );
+}
+
+/// Rewrite `xl/worksheets/sheet1.xml` with `edit`.
+fn edit_sheet1_xml(xlsx_bytes: &[u8], edit: impl Fn(&str) -> String) -> Vec<u8> {
+    let mut archive =
+        zip::ZipArchive::new(std::io::Cursor::new(xlsx_bytes.to_vec())).expect("read zip");
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i).expect("zip entry");
+        let name: String = file.name().expect("entry name should decode").into_owned();
+        let mut content: Vec<u8> = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut content).expect("read entry");
+        if name == "xl/worksheets/sheet1.xml" {
+            content = edit(&String::from_utf8(content).expect("sheet xml utf8")).into_bytes();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .expect("start entry");
+        std::io::Write::write_all(&mut out, &content).expect("write entry");
+    }
+    out.finish().expect("finish zip").into_inner()
+}
+
+/// Rules Excel writes only in the worksheet's Excel 2010 extension
+/// (`x14:conditionalFormatting`, with the format inline in `x14:dxf`) print
+/// as the main rules do: a `beginsWith` on a quoted text and a `cellIs`
+/// comparing with another cell of the sheet. umya reads none of the
+/// extension, so office2pdf printed neither fill.
+#[test]
+fn test_cond_fmt_rules_in_the_x14_extension_apply() {
+    let data = build_xlsx_with_cond_fmt(|sheet| {
+        sheet.get_cell_mut("A1").set_value("apple pie");
+        sheet.get_cell_mut("A2").set_value("banana");
+        sheet.get_cell_mut("B1").set_value_number(5.0);
+        sheet.get_cell_mut("B2").set_value_number(7.0);
+        sheet.get_cell_mut("C1").set_value_number(7.0);
+    });
+    let extension: &str = r#"<extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:conditionalFormattings>
+<x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="beginsWith" priority="2" operator="beginsWith" id="{00000000-0000-0000-0000-000000000001}"><xm:f>LEFT(A1,LEN("app"))="app"</xm:f><xm:f>"app"</xm:f><x14:dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></x14:dxf></x14:cfRule><xm:sqref>A1:A2</xm:sqref></x14:conditionalFormatting>
+<x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="cellIs" priority="1" operator="equal" id="{00000000-0000-0000-0000-000000000002}"><xm:f>$C$1</xm:f><x14:dxf><font><b/><color rgb="FF0000FF"/></font></x14:dxf></x14:cfRule><xm:sqref>B1:B2</xm:sqref></x14:conditionalFormatting>
+</x14:conditionalFormattings></ext></extLst></worksheet>"#;
+    let data = edit_sheet1_xml(&data, |xml| xml.replace("</worksheet>", extension));
+
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let tp = get_sheet_page(&doc, 0);
+    assert_eq!(
+        tp.table.rows[0].cells[0].background,
+        Some(Color::new(255, 0, 0)),
+        "A1 begins with the text"
+    );
+    assert!(tp.table.rows[1].cells[0].background.is_none());
+    let run_color = |row: usize| match &tp.table.rows[row].cells[1].content[0] {
+        Block::Paragraph(paragraph) => paragraph.runs[0].style.color,
+        _ => None,
+    };
+    assert_eq!(run_color(0), None, "5 is not C1");
+    assert_eq!(run_color(1), Some(Color::new(0, 0, 255)), "7 equals C1");
 }

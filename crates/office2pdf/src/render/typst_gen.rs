@@ -184,6 +184,12 @@ struct GenCtx {
     /// label, because the layer is a page foreground that has to recognise
     /// its own sheet's first printed page (issue #1168).
     next_sheet_drawing_layer_id: usize,
+    /// Row markers the next sheet grid's body rows carry, so its drawing
+    /// layer can find the sheet rows each printed page holds (issue #2519).
+    /// Taken by the grid's table, so a table nested in a cell never sees it.
+    sheet_row_markers: Option<SheetRowMarkers>,
+    /// The row-marker label the next cell written carries.
+    cell_row_marker: Option<String>,
     next_excel_fill_id: usize,
     table_depth: usize,
     /// The table being written is a block of a breakable section body, so
@@ -218,6 +224,9 @@ struct GenCtx {
     /// bottom boundary ([`Table::bottom_aligned_descent_floor_pt`], issues
     /// #1097 and #1199).
     table_bottom_aligned_descent_floor_pt: f64,
+    /// Whether that seat is Excel on Windows's instead
+    /// ([`Table::seats_on_windows_descent`], issue #2517).
+    table_seats_on_windows_descent: bool,
     /// The fit-to-page scale already folded into this table's sizes, from
     /// [`Table::print_scale`]. `None` on an unscaled sheet and off a sheet
     /// entirely; [`GenCtx::sheet_print_scale`] resolves the two apart.
@@ -379,6 +388,8 @@ impl GenCtx {
             prefer_sibling_metrics_for_empty_cell_paragraphs: false,
             hf_lines_are_word_boxes: false,
             next_sheet_drawing_layer_id: 0,
+            sheet_row_markers: None,
+            cell_row_marker: None,
             next_excel_fill_id: 0,
             table_depth: 0,
             table_rows_may_split: false,
@@ -392,6 +403,7 @@ impl GenCtx {
             table_box_is_aligned: false,
             table_seats_bottom_aligned_text_on_descender: false,
             table_bottom_aligned_descent_floor_pt: 0.0,
+            table_seats_on_windows_descent: false,
             table_print_scale: None,
             cell_seats_text_on_descender: false,
             cell_vertical_align: None,
@@ -771,6 +783,9 @@ fn generate_pages(doc: &Document, options: &ConvertOptions) -> Result<TypstOutpu
         .and_then(|text| text.ligatures)
     {
         write_document_ligature_state(&mut out, ligatures);
+    }
+    if doc.pages.iter().any(|page| matches!(page, Page::Sheet(_))) {
+        write_spreadsheet_cjk_latin_spacing(&mut out);
     }
     if doc.pages.iter().any(|page| matches!(page, Page::Fixed(_))) {
         write_powerpoint_ligature_state(&mut out);
@@ -1903,7 +1918,10 @@ fn generate_table_page(
     // that flow and carries it in its own offsets instead.
     // The page margins themselves stay put: the header and footer keep their
     // own alignment, which the centering does not touch.
-    let centering_inset_pt: Option<f64> = horizontal_centering_inset_pt(page, &size);
+    let centering_inset_pt: Option<f64> = horizontal_centering_inset_pt(page, &size, options);
+    // `verticalCentered` lowers the grid and its drawings alike.
+    let vertical_centering_inset_pt: Option<f64> =
+        vertical_centering_inset_pt(page, &size, options);
 
     // Excel paints a fitted sheet against a paper box constructed in declared
     // sheet space and then scaled. The offset applies to its grid and cell
@@ -1921,7 +1939,13 @@ fn generate_table_page(
     // below, have had the print scale folded into their sizes by the parser
     // and need that factor to recover the same coordinate system (#1238).
     let drawings: Option<SheetDrawingLayer> = with_sheet_advance_grid(Some(1.0), || {
-        sheet_drawing_layer(page, centering_inset_pt, paint_offset_pt, ctx)
+        sheet_drawing_layer(
+            page,
+            centering_inset_pt,
+            vertical_centering_inset_pt,
+            paint_offset_pt,
+            ctx,
+        )
     });
 
     write_table_page_setup(
@@ -1985,12 +2009,20 @@ fn generate_table_page(
     if let Some(inset_pt) = centering_inset_pt {
         let _ = writeln!(out, "#pad(left: {}pt)[", format_f64(inset_pt));
     }
+    if let Some(inset_pt) = vertical_centering_inset_pt {
+        let _ = writeln!(out, "#pad(top: {}pt)[", format_f64(inset_pt));
+    }
 
     if drawings.is_none() && page.charts.is_empty() {
-        with_sheet_advance_grid(Some(page.table.print_scale.unwrap_or(1.0)), || {
-            generate_table(out, &page.table, ctx)
+        with_windows_sheet_advance_grid(page.table.seats_on_windows_descent, || {
+            with_sheet_advance_grid(Some(page.table.print_scale.unwrap_or(1.0)), || {
+                generate_table(out, &page.table, ctx)
+            })
         })?;
     } else {
+        ctx.sheet_row_markers = drawings
+            .as_ref()
+            .and_then(|layer| layer.row_markers.clone());
         generate_sheet_grid(
             out,
             &page.table,
@@ -1998,8 +2030,12 @@ fn generate_table_page(
             drawings.as_ref().map(|layer| layer.marker.as_str()),
             ctx,
         )?;
+        ctx.sheet_row_markers = None;
     }
 
+    if vertical_centering_inset_pt.is_some() {
+        out.push_str("\n]\n");
+    }
     if centering_inset_pt.is_some() {
         out.push_str("\n]\n");
     }
@@ -2030,6 +2066,11 @@ fn scaled_sheet_paint_offset_pt(
     size: &PageSize,
     physical_centering_inset_pt: Option<f64>,
 ) -> Option<(f64, f64)> {
+    // Excel on Windows starts the grid at the same paper offset at every
+    // print scale (issue #2517); the sheet-space snap is Excel for Mac's.
+    if page.table.seats_on_windows_descent {
+        return None;
+    }
     let scale: f64 = page
         .table
         .print_scale
@@ -2096,18 +2137,133 @@ const HORIZONTAL_CENTERING_BIAS_PT: f64 = 1.0;
 
 /// Points to inset the printed sheet from its left margin, or `None` when the
 /// sheet is not centred or its grid already fills the printable width.
-fn horizontal_centering_inset_pt(page: &SheetPage, size: &PageSize) -> Option<f64> {
+fn horizontal_centering_inset_pt(
+    page: &SheetPage,
+    size: &PageSize,
+    options: &ConvertOptions,
+) -> Option<f64> {
     if !page.table.centers_between_print_margins {
         return None;
     }
-    let printable_width_pt: f64 = size.width - page.margins.left - page.margins.right;
     let grid_width_pt: f64 = page.table.column_widths.iter().sum();
+    if let Some(right_pt) = mapped_centring_right_pt(page, size, options) {
+        // Centred exactly: the whole-point floor below is Excel for Mac's.
+        let inset_pt: f64 = (right_pt - page.margins.left - grid_width_pt) / 2.0;
+        return (inset_pt > 0.0).then_some(inset_pt);
+    }
+    let printable_width_pt: f64 = size.width - page.margins.left - page.margins.right;
     let centre_pt: f64 = page.margins.left + (printable_width_pt - grid_width_pt) / 2.0;
     // The epsilon keeps float noise on an exact whole-point centre from
     // flooring it a whole point left.
     let grid_left_pt: f64 = (centre_pt + 1e-9).floor() - HORIZONTAL_CENTERING_BIAS_PT;
     let inset_pt: f64 = grid_left_pt - page.margins.left;
     (inset_pt > 0.0).then_some(inset_pt)
+}
+
+/// The right edge, in the page's own points, that Excel centres a portrait
+/// A4 sheet against once its A4/Letter mapping shrinks it onto Letter
+/// (`SheetPage::paper_map`); `None` for a page that is not mapped.
+///
+/// Excel centres the shrunk grid between the shrunk page's left margin and
+/// the Letter paper's right edge less the sheet's own, unshrunk, right
+/// margin, so a centred sheet lands right of the page's middle. Native
+/// Windows exports of centred probe sheets on Letter fit this within 0.5pt:
+/// left and right margins of 0, 0.25, 0.7, 1 and 1.5in, top and bottom
+/// margins giving mapped scales of 85 to 92%, and one to eight columns; the
+/// uncentred controls print where the mapping alone puts them. The grid is
+/// centred exactly there, without the whole-point floor of an unmapped page.
+fn mapped_centring_right_pt(
+    page: &SheetPage,
+    size: &PageSize,
+    options: &ConvertOptions,
+) -> Option<f64> {
+    if !options.map_paper_size {
+        return None;
+    }
+    let map = page.paper_map.as_ref()?;
+    if map.paper.width > map.paper.height || map.scale <= 0.0 {
+        return None;
+    }
+    let mapping = super::excel_paper_map::mapping(
+        (size.width, size.height),
+        (map.paper.width, map.paper.height),
+        &page.margins,
+        map.scale,
+    );
+    Some((map.paper.width - page.margins.right - mapping.dx) / mapping.scale)
+}
+
+/// Points to lower the printed sheet below its top margin, or `None` when the
+/// sheet is not centred vertically, its height is unknown, or it does not fit
+/// on one page.
+///
+/// Windows Excel exports of `verticalCentered` probe sheets centre the grid
+/// between the top and bottom margins: Letter portrait and landscape, top and
+/// bottom margins of 0.6/1.4in and 1.4/0.6in, and at 60%. A sheet running onto
+/// a second page centres each page by its own rows, which a grid laid out
+/// as one flow cannot follow, so only a grid that fits one page is centred.
+/// On an A4 sheet mapped onto Letter (`SheetPage::paper_map`) the shrunk grid
+/// centres between the shrunk page's top margin and the Letter paper's bottom
+/// edge less the sheet's own, unshrunk, bottom margin — the rule
+/// [`mapped_centring_right_pt`] follows across, here in both orientations
+/// (probes at top/bottom margins of 0.5/1.5in, 1.5/0.5in, 1in and 0).
+fn vertical_centering_inset_pt(
+    page: &SheetPage,
+    size: &PageSize,
+    options: &ConvertOptions,
+) -> Option<f64> {
+    if !page.table.centers_vertically_between_print_margins || page.table.rows.is_empty() {
+        return None;
+    }
+    let grid_height_pt: f64 = printed_grid_height_pt(&page.table)?;
+    let bottom_pt: f64 =
+        mapped_centring_bottom_pt(page, size, options).unwrap_or(size.height - page.margins.bottom);
+    let inset_pt: f64 = (bottom_pt - page.margins.top - grid_height_pt) / 2.0;
+    (inset_pt > 0.0).then_some(inset_pt)
+}
+
+/// The height a sheet's rows print at: each row's own height, or for an auto
+/// row the larger of its floor and the height its content is estimated to
+/// take; `None` when an auto row's content cannot be estimated.
+fn printed_grid_height_pt(table: &Table) -> Option<f64> {
+    table
+        .rows
+        .iter()
+        .map(|row| match row.height {
+            Some(height) => Some(height),
+            None => {
+                let estimate: Option<f64> = estimated_sheet_row_height_pt(table, row);
+                match (estimate, row.minimum_height) {
+                    (Some(estimate), floor) => Some(estimate.max(floor.unwrap_or(0.0))),
+                    (None, floor) => floor,
+                }
+            }
+        })
+        .sum()
+}
+
+/// The bottom edge, in the page's own points, that Excel centres a sheet
+/// against vertically once its A4/Letter mapping shrinks it onto Letter;
+/// `None` for a page that is not mapped. See [`vertical_centering_inset_pt`].
+fn mapped_centring_bottom_pt(
+    page: &SheetPage,
+    size: &PageSize,
+    options: &ConvertOptions,
+) -> Option<f64> {
+    if !options.map_paper_size {
+        return None;
+    }
+    let map = page.paper_map.as_ref()?;
+    if map.scale <= 0.0 {
+        return None;
+    }
+    let mapping = super::excel_paper_map::mapping(
+        (size.width, size.height),
+        (map.paper.width, map.paper.height),
+        &page.margins,
+        map.scale,
+    );
+    Some((map.paper.height - page.margins.bottom - mapping.dy) / mapping.scale)
 }
 
 /// A drawing overlaid on a sheet at its anchor's absolute coordinates.
@@ -2143,8 +2299,10 @@ fn generate_sheet_grid(
     // declared sheet-space advance grid only while rendering the grid. A flow
     // chart below it keeps declared chart sizes and must not inherit the cell
     // scale (issue #1238), just like the floating drawing layer above.
-    with_sheet_advance_grid(Some(table.print_scale.unwrap_or(1.0)), || {
-        generate_table(out, table, ctx)
+    with_windows_sheet_advance_grid(table.seats_on_windows_descent, || {
+        with_sheet_advance_grid(Some(table.print_scale.unwrap_or(1.0)), || {
+            generate_table(out, table, ctx)
+        })
     })?;
     out.push('\n');
 
@@ -2158,10 +2316,24 @@ fn generate_sheet_grid(
     Ok(())
 }
 
+/// Markers a sheet grid's body rows carry, so its drawing layer can find the
+/// sheet rows each printed page holds (issue #2519).
+#[derive(Debug, Clone)]
+pub(super) struct SheetRowMarkers {
+    /// The label stem: a row's top marker is `<{label}-t>`, its bottom
+    /// marker `<{label}-b>`.
+    pub(super) label: String,
+    /// How many body rows, from the first, carry markers.
+    pub(super) marked_rows: usize,
+}
+
 /// A sheet's floating drawings, as the two pieces of markup that place them.
 struct SheetDrawingLayer {
     /// The `#set page(foreground: …)` value that paints them.
     foreground: String,
+    /// The markers the grid's rows carry when the drawings continue past
+    /// the sheet's first page.
+    row_markers: Option<SheetRowMarkers>,
     /// The zero-height, labelled block the foreground recognises the sheet's
     /// first printed page by. Emitted at the top of the sheet's content.
     marker: String,
@@ -2196,6 +2368,7 @@ struct SheetDrawingLayer {
 fn sheet_drawing_layer(
     page: &SheetPage,
     centering_inset_pt: Option<f64>,
+    vertical_centering_inset_pt: Option<f64>,
     paint_offset_pt: Option<(f64, f64)>,
     ctx: &mut GenCtx,
 ) -> Option<SheetDrawingLayer> {
@@ -2228,20 +2401,47 @@ fn sheet_drawing_layer(
     // 0.82 and needed a calibration that broke at 100% (issue #1607).
     let (paint_dx_pt, paint_dy_pt) = paint_offset_pt.unwrap_or((0.0, 0.0));
     let left_pt: f64 = page.margins.left + centering_inset_pt.unwrap_or(0.0) + paint_dx_pt;
-    let top_pt: f64 = page.margins.top + paint_dy_pt;
+    let top_pt: f64 = page.margins.top + vertical_centering_inset_pt.unwrap_or(0.0) + paint_dy_pt;
+
+    let row_markers: Option<SheetRowMarkers> = sheet_row_markers(page, &label);
 
     let mut foreground = String::new();
     // Typst has no z-index, so the page a foreground belongs to is decided by
     // introspection: the marker's own page against the one being painted.
-    let _ = write!(
-        foreground,
-        "context {{ let marker = query(<{label}>); \
-         if marker.len() != 0 and marker.first().location().page() == here().page() ["
-    );
+    if let Some(markers) = row_markers.as_ref() {
+        write_paged_drawing_layer_open(&mut foreground, &label, &markers.label, page, top_pt);
+    } else {
+        let _ = write!(
+            foreground,
+            "context {{ let marker = query(<{label}>); \
+             if marker.len() != 0 and marker.first().location().page() == here().page() ["
+        );
+    }
+    // A sheet holding only drawings is paged down its rows, and Excel clips
+    // each page's drawings at the printable bottom edge, continuing them on
+    // the next page-row (issue #2519). A grid sheet's drawings are left
+    // unclipped as before.
+    let clips_to_printable_height: bool = page.table.rows.is_empty();
+    if clips_to_printable_height {
+        let _ = write!(
+            foreground,
+            "#place(top + left, dy: {}pt)[#box(width: {}pt, height: {}pt, clip: true)[#place(top + left, dy: {}pt)[",
+            format_f64(page.margins.top),
+            format_f64(page.size.width),
+            format_f64((page.size.height - page.margins.top - page.margins.bottom).max(0.0)),
+            format_f64(-page.margins.top),
+        );
+    }
     for sheet_chart in placed_charts {
         let placement = sheet_chart
             .placement
             .expect("only placed charts reach the drawing layer");
+        open_band_guard(
+            &mut foreground,
+            row_markers.is_some(),
+            placement.y_offset_pt,
+            placement.height * placement.print_scale,
+        );
         write_placed_sheet_drawing(
             &mut foreground,
             &SheetAnchor::Chart {
@@ -2250,54 +2450,249 @@ fn sheet_drawing_layer(
             },
             left_pt,
             top_pt + placement.y_offset_pt,
+            page.size.height,
             ctx,
         );
+        close_band_guard(&mut foreground, row_markers.is_some());
     }
     for sheet_image in &page.images {
+        open_band_guard(
+            &mut foreground,
+            row_markers.is_some(),
+            sheet_image.y_offset_pt,
+            sheet_image.image.height.unwrap_or(0.0),
+        );
         write_placed_sheet_drawing(
             &mut foreground,
             &SheetAnchor::Image(sheet_image),
             left_pt,
             top_pt + sheet_image.y_offset_pt,
+            page.size.height,
             ctx,
         );
+        close_band_guard(&mut foreground, row_markers.is_some());
     }
     for text_box in &page.text_boxes {
+        open_band_guard(
+            &mut foreground,
+            row_markers.is_some(),
+            text_box.y_offset_pt,
+            text_box.height,
+        );
         write_placed_sheet_drawing(
             &mut foreground,
             &SheetAnchor::TextBox(text_box),
             left_pt,
             top_pt + text_box.y_offset_pt,
+            page.size.height,
             ctx,
         );
+        close_band_guard(&mut foreground, row_markers.is_some());
     }
     for sheet_shape in &page.shapes {
+        open_band_guard(
+            &mut foreground,
+            row_markers.is_some(),
+            sheet_shape.y_offset_pt,
+            sheet_shape.height,
+        );
         write_placed_sheet_drawing(
             &mut foreground,
             &SheetAnchor::Shape(sheet_shape),
             left_pt,
             top_pt + sheet_shape.y_offset_pt,
+            page.size.height,
             ctx,
         );
+        close_band_guard(&mut foreground, row_markers.is_some());
     }
-    foreground.push_str("] }");
+    if clips_to_printable_height {
+        foreground.push_str("]]]");
+    }
+    if row_markers.is_some() {
+        foreground.push_str("]]] } } }");
+    } else {
+        foreground.push_str("] }");
+    }
 
-    Some(SheetDrawingLayer { foreground, marker })
+    Some(SheetDrawingLayer {
+        foreground,
+        marker,
+        row_markers,
+    })
 }
+
+/// The row markers a sheet grid carries so its drawings can continue down
+/// the pages, when a drawing reaches below the first page's printable
+/// height; `None` otherwise, which keeps the one-page layer.
+///
+/// Every body row down to the lowest drawing's row is marked, counting rows
+/// whose height the parser leaves to their content as zero so that none
+/// short of the drawing is missed. A row marked past it costs a query entry
+/// and nothing else.
+fn sheet_row_markers(page: &SheetPage, layer_label: &str) -> Option<SheetRowMarkers> {
+    if page.table.rows.is_empty() {
+        return None;
+    }
+    let drawing_bottom_pt: f64 = page
+        .images
+        .iter()
+        .map(|image| image.y_offset_pt + image.image.height.unwrap_or(0.0))
+        .chain(
+            page.text_boxes
+                .iter()
+                .map(|text_box| text_box.y_offset_pt + text_box.height),
+        )
+        .chain(
+            page.shapes
+                .iter()
+                .map(|shape| shape.y_offset_pt + shape.height),
+        )
+        .chain(page.charts.iter().filter_map(|chart| {
+            chart
+                .placement
+                .map(|placement| placement.y_offset_pt + placement.height * placement.print_scale)
+        }))
+        .fold(0.0, f64::max);
+    let printable_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
+    if drawing_bottom_pt <= printable_height_pt {
+        return None;
+    }
+    let mut row_top_pt: f64 = 0.0;
+    let mut marked_rows: usize = page.table.rows.len();
+    for (index, row) in page.table.rows.iter().enumerate() {
+        if row_top_pt > drawing_bottom_pt {
+            marked_rows = index + 1;
+            break;
+        }
+        row_top_pt += row.height.unwrap_or(0.0);
+    }
+    Some(SheetRowMarkers {
+        label: format!("{layer_label}-rows"),
+        marked_rows,
+    })
+}
+
+/// On a layer that pages its drawings down the sheet, lay a drawing out only
+/// on the pages whose row band it reaches (`y_pt` and `height_pt` in sheet
+/// points from the content origin). Clipping alone would leave a drawing's
+/// text in every page's content, unseen but still extractable.
+fn open_band_guard(out: &mut String, paged: bool, y_pt: f64, height_pt: f64) {
+    if paged {
+        let _ = write!(
+            out,
+            "#if in-band({}, {}) [",
+            format_f64(y_pt),
+            format_f64(height_pt.max(0.01)),
+        );
+    }
+}
+
+/// Close [`open_band_guard`].
+fn close_band_guard(out: &mut String, paged: bool) {
+    if paged {
+        out.push(']');
+    }
+}
+
+/// Open a drawing layer that paints on every page of its sheet, each page
+/// showing the band of sheet rows it holds (issue #2519).
+///
+/// Excel prints a drawing on the pages its rows print on: a drawing below
+/// the first page's rows prints on a later page, and one crossing a page
+/// break is clipped there and continued on the next page. The layer is a
+/// page foreground that cannot see the table's page breaks, so each body row
+/// carries two zero-size markers, at its top and bottom edges. On each page
+/// from the sheet's first, the band is the marked rows it holds: from the
+/// first row's top (the sheet's content origin on the first page, so title
+/// and heading rows above it count) to the last row's bottom. The band is
+/// clipped, and the drawings, placed in sheet coordinates from the content
+/// origin as on a one-page sheet, are moved up by the height of the bands on
+/// the pages before. Repeated print-title rows are header rows, which carry
+/// no markers, so on later pages the band starts below them.
+fn write_paged_drawing_layer_open(
+    out: &mut String,
+    label: &str,
+    rows_label: &str,
+    page: &SheetPage,
+    top_pt: f64,
+) {
+    let top: String = format!("{}pt", format_f64(top_pt));
+    let _ = write!(
+        out,
+        "context {{ let marker = query(<{label}>); \
+         if marker.len() != 0 {{ \
+         let first = marker.first().location().page(); \
+         let tops = query(<{rows_label}-t>).map(m => m.location().position()); \
+         let bottoms = query(<{rows_label}-b>).map(m => m.location().position()); \
+         let band(q) = {{ \
+         let t = tops.filter(p => p.page == q).map(p => p.y); \
+         let b = bottoms.filter(p => p.page == q).map(p => p.y); \
+         if b.len() == 0 {{ none }} \
+         else if q == first {{ ({top}, calc.max(..b)) }} \
+         else if t.len() == 0 {{ none }} \
+         else {{ (calc.min(..t), calc.max(..b)) }} }}; \
+         let here-band = if here().page() >= first {{ band(here().page()) }} else {{ none }}; \
+         if here-band != none and here-band.at(1) > here-band.at(0) {{ \
+         let printed = range(first, here().page()).map(band).filter(b => b != none) \
+         .map(b => b.at(1) - b.at(0)).sum(default: 0pt); \
+         let in-band(y, h) = y + h > printed.pt() \
+         and y < (printed + here-band.at(1) - here-band.at(0)).pt(); \
+         place(top + left, dy: here-band.at(0))[#box(width: {width}pt, \
+         height: here-band.at(1) - here-band.at(0), clip: true)[#place(top + left, \
+         dy: -printed - {top})[",
+        width = format_f64(page.size.width),
+    );
+}
+
+/// How far a page-column clip box reaches above a picture, text box or
+/// shape, so the half of an outline stroked outside its top edge still
+/// paints.
+const SHEET_DRAWING_CLIP_BLEED_PT: f64 = 12.0;
 
 /// Place one drawing at `dy` from the page top, inside the drawing layer's
 /// markup block. `left_pt` is what the drawing's own horizontal offset is
 /// measured from.
+///
+/// A picture, text box or shape that carries a page-column window from width
+/// pagination is clipped to that window, as Excel clips a drawing at the
+/// printed edge of each tile it crosses; a continued copy starts left of the
+/// window. The clip box needs explicit sides because an inner `place`
+/// occupies nothing, and it reaches the page bottom so it bounds the drawing
+/// horizontally only. A chart clips itself (issue #1598).
 fn write_placed_sheet_drawing(
     out: &mut String,
     anchor: &SheetAnchor,
     left_pt: f64,
     dy_pt: f64,
+    page_height_pt: f64,
     ctx: &mut GenCtx,
 ) {
-    let _ = write!(out, "#place(top + left, dy: {}pt)[", format_f64(dy_pt));
-    write_placed_sheet_anchor(out, anchor, left_pt, dy_pt, ctx);
-    out.push(']');
+    let clip_window: Option<crate::ir::SheetClipWindow> = match anchor {
+        SheetAnchor::Chart { .. } => None,
+        SheetAnchor::Image(sheet_image) => sheet_image.clip_window,
+        SheetAnchor::TextBox(text_box) => text_box.clip_window,
+        SheetAnchor::Shape(sheet_shape) => sheet_shape.clip_window,
+    };
+    let Some(window) = clip_window else {
+        let _ = write!(out, "#place(top + left, dy: {}pt)[", format_f64(dy_pt));
+        write_placed_sheet_anchor(out, anchor, left_pt, dy_pt, ctx);
+        out.push(']');
+        return;
+    };
+    let _ = write!(
+        out,
+        "#place(top + left, dx: {}pt, dy: {}pt)[#box(width: {}pt, height: {}pt, clip: true)[#place(top + left, dy: {}pt)[",
+        format_f64(left_pt + window.left_pt),
+        format_f64(dy_pt - SHEET_DRAWING_CLIP_BLEED_PT),
+        format_f64(window.width_pt),
+        format_f64(page_height_pt + SHEET_DRAWING_CLIP_BLEED_PT),
+        format_f64(SHEET_DRAWING_CLIP_BLEED_PT),
+    );
+    // Inside the box, the drawing's offset is measured from the window's
+    // left edge.
+    write_placed_sheet_anchor(out, anchor, -window.left_pt, dy_pt, ctx);
+    out.push_str("]]]");
 }
 
 /// Place one drawing at its horizontal offset, inside the vertical `#place`
@@ -2384,8 +2779,36 @@ fn write_placed_sheet_anchor(
         SheetAnchor::TextBox(text_box) => {
             let _ = write!(
                 out,
-                "#place(top + left, dx: {}pt)[#box(width: {}pt, height: {}pt",
+                "#place(top + left, dx: {}pt)[",
                 format_f64(left_pt + text_box.x_offset_pt),
+            );
+            // A shaped box draws its outline behind the text, and turns
+            // both together about the box's centre (issue #2580).
+            let rotation: Option<f64> = text_box
+                .shape
+                .as_ref()
+                .and_then(|shape| shape.rotation_deg)
+                .filter(|degrees| *degrees != 0.0);
+            if let Some(degrees) = rotation {
+                let _ = write!(out, "#rotate({}deg, reflow: false)[", format_f64(degrees));
+            }
+            if let Some(shape) = &text_box.shape {
+                let upright = crate::ir::Shape {
+                    rotation_deg: None,
+                    ..shape.clone()
+                };
+                let _ = write!(
+                    out,
+                    "#box(width: {}pt, height: {}pt)[#place(top + left)[",
+                    format_f64(text_box.width),
+                    format_f64(text_box.height),
+                );
+                generate_shape(out, &upright, text_box.width, text_box.height, ctx);
+                out.push_str("]#place(top + left)[");
+            }
+            let _ = write!(
+                out,
+                "#box(width: {}pt, height: {}pt",
                 format_f64(text_box.width),
                 format_f64(text_box.height),
             );
@@ -2401,16 +2824,46 @@ fn write_placed_sheet_anchor(
                 );
             }
             out.push_str(", inset: 4pt)[");
-            if text_box.vertical_center {
+            // Text turned a quarter runs along the box's height; its top
+            // faces the box's right edge when it reads down, the left when
+            // it reads up, and its lines sit across the box's middle when
+            // the box anchors its text at the centre (Windows Excel).
+            let turned: Option<f64> = text_box.text_rotation_deg.filter(|deg| *deg != 0.0);
+            if let Some(degrees) = turned {
+                let _ = writeln!(
+                    out,
+                    "#place({} + top)[#rotate({}deg, reflow: true)[#block(width: {}pt)[#set align(start)",
+                    if text_box.vertical_center {
+                        "center"
+                    } else if degrees > 0.0 {
+                        "right"
+                    } else {
+                        "left"
+                    },
+                    format_f64(degrees),
+                    format_f64((text_box.height - 8.0).max(1.0)),
+                );
+            }
+            if text_box.vertical_center && turned.is_none() {
                 out.push_str("#align(horizon)[");
             }
             for paragraph in &text_box.paragraphs {
                 let _ = generate_block(out, &Block::Paragraph(paragraph.clone()), ctx);
             }
-            if text_box.vertical_center {
+            if text_box.vertical_center && turned.is_none() {
                 out.push(']');
             }
-            out.push_str("]]");
+            if turned.is_some() {
+                out.push_str("]]]");
+            }
+            out.push(']');
+            if text_box.shape.is_some() {
+                out.push_str("]]");
+            }
+            if rotation.is_some() {
+                out.push(']');
+            }
+            out.push(']');
         }
         SheetAnchor::Shape(sheet_shape) => {
             // The shape's own geometry is relative to its anchor corner, so
@@ -2431,37 +2884,64 @@ fn write_placed_sheet_anchor(
             out.push(']');
         }
         SheetAnchor::Image(sheet_image) => {
-            // A page-column window from drawing-width pagination: the image
-            // clips at the printable edge and a continued copy starts at a
-            // negative offset, as Excel prints it (issue #713). The clip box
-            // needs the image's own size — an inner `place` occupies nothing,
-            // so an auto-sized box would collapse and clip everything away.
-            let clip = sheet_image
-                .clip_width_pt
-                .zip(sheet_image.image.height)
-                .filter(|_| sheet_image.image.width.is_some());
-            if let Some((clip_width, image_height)) = clip {
-                let _ = write!(
-                    out,
-                    "#place(top + left, dx: {}pt)[#box(width: {}pt, height: {}pt, clip: true)[#place(top + left, dx: {}pt)[",
-                    format_f64(left_pt),
-                    format_f64(clip_width),
-                    format_f64(image_height),
-                    format_f64(sheet_image.x_offset_pt),
-                );
-                generate_image(out, &sheet_image.image, ctx);
-                out.push_str("]]]");
-            } else {
-                let _ = write!(
-                    out,
-                    "#place(top + left, dx: {}pt)[",
-                    format_f64(left_pt + sheet_image.x_offset_pt),
-                );
-                generate_image(out, &sheet_image.image, ctx);
-                out.push(']');
-            }
+            let _ = write!(
+                out,
+                "#place(top + left, dx: {}pt)[",
+                format_f64(left_pt + sheet_image.x_offset_pt),
+            );
+            generate_turned_sheet_image(out, &sheet_image.image, ctx);
+            out.push(']');
         }
     }
+}
+
+/// A worksheet picture, turned and mirrored about its centre as its
+/// `a:xfrm` says. As for slide pictures, the turn pivots on the box's own
+/// top-left corner and an enclosing `#move` carries it back to the centre,
+/// so no clamp of the frame can move the pivot (issue #1032).
+fn generate_turned_sheet_image(out: &mut String, img: &ImageData, ctx: &mut GenCtx) {
+    let rotation = img.rotation_deg.filter(|deg| *deg != 0.0);
+    let flipped = img.flip_h || img.flip_v;
+    let (Some(width), Some(height)) = (img.width, img.height) else {
+        generate_image(out, img, ctx);
+        return;
+    };
+    if rotation.is_none() && !flipped {
+        generate_image(out, img, ctx);
+        return;
+    }
+    let (dx, dy): (f64, f64) = centre_pivot_shift(
+        width,
+        height,
+        rotation.unwrap_or(0.0),
+        img.flip_h,
+        img.flip_v,
+    );
+    let _ = write!(
+        out,
+        "#move(dx: {}pt, dy: {}pt)[",
+        format_f64(dx),
+        format_f64(dy)
+    );
+    if let Some(deg) = rotation {
+        let _ = write!(out, "#rotate({}deg, origin: top + left)[", format_f64(deg));
+    }
+    if flipped {
+        let _ = write!(
+            out,
+            "#scale(x: {}, y: {}, origin: top + left)[",
+            if img.flip_h { "-100%" } else { "100%" },
+            if img.flip_v { "-100%" } else { "100%" },
+        );
+    }
+    generate_image(out, img, ctx);
+    if flipped {
+        out.push(']');
+    }
+    if rotation.is_some() {
+        out.push(']');
+    }
+    out.push(']');
 }
 
 fn generate_fixed_element(
@@ -3129,6 +3609,22 @@ fn write_page_setup(out: &mut String, size: &PageSize, margins: &Margins) {
     let _ = writeln!(
         out,
         "#set page(width: {}pt, height: {}pt, margin: (top: {}pt, bottom: {}pt, left: {}pt, right: {}pt))",
+        format_f64(size.width),
+        format_f64(size.height),
+        format_f64(margins.top),
+        format_f64(margins.bottom),
+        format_f64(margins.left),
+        format_f64(margins.right),
+    );
+}
+
+/// [`write_page_setup`] for a sheet page that prints no header or footer: it
+/// clears the ones an earlier sheet page set, since `#set page` outlives the
+/// page (issue #2636).
+fn write_page_setup_without_marginals(out: &mut String, size: &PageSize, margins: &Margins) {
+    let _ = writeln!(
+        out,
+        "#set page(width: {}pt, height: {}pt, margin: (top: {}pt, bottom: {}pt, left: {}pt, right: {}pt), header: none, footer: none)",
         format_f64(size.width),
         format_f64(size.height),
         format_f64(margins.top),
@@ -3885,17 +4381,45 @@ fn hf_paragraph_line_count(paragraph: &crate::ir::HeaderFooterParagraph, width_p
     let available_pt: f64 = width_pt
         - paragraph.style.indent_left.unwrap_or(0.0)
         - paragraph.style.indent_right.unwrap_or(0.0);
-    runs_line_count(&hf_paragraph_metric_runs(paragraph), available_pt)
+    runs_line_count(&hf_paragraph_metric_runs(paragraph), available_pt, false)
+}
+
+/// The height an auto-sized worksheet row needs for its content, estimated
+/// from its cells' wrapped lines at the widths of the whole sheet, or `None`
+/// where a cell's face does not resolve or a cell spans rows.
+///
+/// Column pagination gives the row this height on every page-column, so a
+/// row prints as tall on the page-column without its wrapped cell as on the
+/// one with it, as Excel prints it.
+pub(crate) fn estimated_sheet_row_height_pt(table: &Table, row: &TableRow) -> Option<f64> {
+    let one_row = Table {
+        rows: vec![row.clone()],
+        column_widths: table.column_widths.clone(),
+        default_cell_padding: table.default_cell_padding,
+        seats_bottom_aligned_text_on_descender: table.seats_bottom_aligned_text_on_descender,
+        default_vertical_align: table.default_vertical_align,
+        ..Table::default()
+    };
+    tables::word_story_table_height_pt(&one_row, None, true)
+}
+
+/// The most lines an unmerged wrapped cell of a worksheet `row` sets at the
+/// widths of `table`; see [`tables::sheet_row_wrapped_line_count`].
+pub(crate) fn estimated_sheet_row_line_count(table: &Table, row: &TableRow) -> Option<usize> {
+    tables::sheet_row_wrapped_line_count(table, row)
 }
 
 /// How many lines a paragraph's runs take in `available_pt`.
 ///
 /// Its words are laid greedily on the faces' own advances, as a line breaker
-/// fills them, and a hard break starts a line. Kerning is ignored, which the
+/// fills them, and a hard break starts a line. With `break_long_words`, a word
+/// wider than the line breaks across as many lines as it fills, as Excel and
+/// Word break one in a table cell; without it (a header or footer line, which
+/// the renderer lets overflow) it takes one line. Kerning is ignored, which the
 /// one-line-per-paragraph estimate this replaced ignored as well. A paragraph
 /// that cannot be measured — a run without a face, a tab, a face that does
 /// not resolve — counts one line, so the margin never grows on a guess.
-fn runs_line_count(runs: &[Run], available_pt: f64) -> usize {
+fn runs_line_count(runs: &[Run], available_pt: f64, break_long_words: bool) -> usize {
     if available_pt <= 0.0 || runs.iter().any(|run| run.text.contains('\t')) {
         return 1;
     }
@@ -3903,6 +4427,17 @@ fn runs_line_count(runs: &[Run], available_pt: f64) -> usize {
     let mut line_width_pt: f64 = 0.0;
     let mut pending_word_pt: f64 = 0.0;
     let place_word = |word_pt: f64, line_width: &mut f64, line_count: &mut usize| {
+        // A word wider than the line starts a line of its own and is broken
+        // across as many lines as it fills.
+        if break_long_words && word_pt > available_pt {
+            if *line_width > 0.0 {
+                *line_count += 1;
+            }
+            let full_lines: f64 = (word_pt / available_pt).ceil() - 1.0;
+            *line_count += full_lines as usize;
+            *line_width = word_pt - full_lines * available_pt;
+            return;
+        }
         if word_pt > 0.0 && *line_width > 0.0 && *line_width + word_pt > available_pt {
             *line_count += 1;
             *line_width = word_pt;
@@ -3931,9 +4466,16 @@ fn runs_line_count(runs: &[Run], available_pt: f64) -> usize {
             };
             Some(crate::render::pdf::text_advance_em(family, is_bold, &text)? * font_size_pt)
         };
+        // A CR LF pair is one hard break, as Excel and Word draw it: a cell
+        // typed on Windows stores its line breaks that way.
+        let text: std::borrow::Cow<'_, str> = if run.text.contains("\r\n") {
+            run.text.replace("\r\n", "\n").into()
+        } else {
+            run.text.as_str().into()
+        };
         // OOXML may split a word into runs even when its formatting is
         // unchanged. Only an actual space or hard break ends the word.
-        for piece in run.text.split_inclusive([' ', '\n', '\r', '\u{000B}']) {
+        for piece in text.split_inclusive([' ', '\n', '\r', '\u{000B}']) {
             let word: &str = piece.trim_end_matches([' ', '\n', '\r', '\u{000B}']);
             let Some(fragment_pt) = advance_pt(word) else {
                 return 1;
@@ -3996,7 +4538,7 @@ fn hf_story_tables_height_pt(header: &HeaderFooter, line_grid_pitch: Option<f64>
         .filter_map(|shape| match &shape.content {
             HeaderFooterShapeContent::Table(table) => {
                 let height_pt: Option<f64> =
-                    tables::word_story_table_height_pt(table, line_grid_pitch);
+                    tables::word_story_table_height_pt(table, line_grid_pitch, false);
                 if height_pt.is_none() {
                     tracing::debug!(
                         rows = table.rows.len(),
@@ -5328,12 +5870,32 @@ fn write_table_page_setup(
     drawing_foreground: Option<&str>,
     marks_marginals: bool,
 ) {
-    if page.header.is_none()
-        && page.footer.is_none()
+    let variants: Option<&crate::ir::SheetHeaderFooterVariants> =
+        page.header_footer_variants.as_deref();
+    let first: Option<&crate::ir::SheetMarginals> = variants.and_then(|v| v.first.as_ref());
+    let even: Option<&crate::ir::SheetMarginals> = variants.and_then(|v| v.even.as_ref());
+    let header_stories: Vec<&HeaderFooter> = [
+        page.header.as_ref(),
+        first.and_then(|m| m.header.as_ref()),
+        even.and_then(|m| m.header.as_ref()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let footer_stories: Vec<&HeaderFooter> = [
+        page.footer.as_ref(),
+        first.and_then(|m| m.footer.as_ref()),
+        even.and_then(|m| m.footer.as_ref()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if header_stories.is_empty()
+        && footer_stories.is_empty()
         && drawing_foreground.is_none()
         && !marks_marginals
     {
-        write_page_setup(out, size, &page.margins);
+        write_page_setup_without_marginals(out, size, &page.margins);
         return;
     }
     let shift = page.paper_map.map(|PaperMap { paper, scale }| {
@@ -5347,13 +5909,13 @@ fn write_table_page_setup(
             (size.width, size.height),
             (paper.width, paper.height),
             page.margins.right,
-            page.header
-                .as_ref()
-                .and_then(|header| header.distance_from_edge)
+            header_stories
+                .iter()
+                .find_map(|header| header.distance_from_edge)
                 .unwrap_or(0.0),
-            page.footer
-                .as_ref()
-                .and_then(|footer| footer.distance_from_edge)
+            footer_stories
+                .iter()
+                .find_map(|footer| footer.distance_from_edge)
                 .unwrap_or(0.0),
         )
     });
@@ -5386,106 +5948,52 @@ fn write_table_page_setup(
         (String::new(), String::new())
     };
 
-    if let Some(header) = &page.header {
+    // `#set page` outlives the page, so a sheet without a header or footer
+    // states so; it would otherwise print the previous sheet's (issue #2636).
+    if header_stories.is_empty() {
+        out.push_str(", header: none");
+    }
+    if footer_stories.is_empty() {
+        out.push_str(", footer: none");
+    }
+    if !header_stories.is_empty() {
         out.push_str(", header: ");
         out.push_str(&marginal_open);
-        if hf_needs_context(header) {
-            out.push_str("context [");
-        } else {
-            out.push('[');
-        }
-        generate_sheet_hf_content(
+        let windows: bool = page.table.seats_on_windows_descent;
+        let mut write_header = |out: &mut String, header: &HeaderFooter| {
+            write_sheet_header_value(out, header, size, &page.margins, ctx, header_shift, windows);
+        };
+        write_sheet_marginal_by_page(
             out,
-            header,
-            size,
-            &page.margins,
-            ctx,
-            true,
-            SheetHfPlacement {
-                seat: None,
-                paper_map_shift: header_shift,
-            },
+            page.header.as_ref(),
+            first.map(|m| m.header.as_ref()),
+            even.map(|m| m.header.as_ref()),
+            &mut write_header,
         );
-        out.push(']');
         out.push_str(&marginal_close);
     }
 
-    if let Some(footer) = &page.footer {
-        let seat = sheet_footer_seat(footer, page.margins.bottom);
-        if seat.is_some() {
+    if !footer_stories.is_empty() {
+        // A seated footer hangs from the page's bottom edge by itself, so the
+        // page reserves no descent below it.
+        if footer_stories
+            .iter()
+            .any(|footer| sheet_footer_seat(footer, page.margins.bottom).is_some())
+        {
             out.push_str(", footer-descent: 0pt");
         }
         out.push_str(", footer: ");
         out.push_str(&marginal_open);
-        if let Some(seat) = seat {
-            if hf_needs_context(footer) {
-                out.push_str("context ");
-            }
-            let _ = write!(
-                out,
-                "block(width: 100%, height: {}pt)[#set text(bottom-edge: {}); #place(bottom, block(width: 100%)[",
-                format_f64(seat.band_pt),
-                seat.story_bottom_edge(),
-            );
-            generate_sheet_hf_content(
-                out,
-                footer,
-                size,
-                &page.margins,
-                ctx,
-                false,
-                SheetHfPlacement {
-                    seat: Some(&seat),
-                    paper_map_shift: footer_shift,
-                },
-            );
-            out.push_str("])]");
-        } else if hf_needs_stack_offset(footer) {
-            out.push_str("context { let footer_content = block(width: 100%)[");
-            generate_sheet_hf_content(
-                out,
-                footer,
-                size,
-                &page.margins,
-                ctx,
-                false,
-                SheetHfPlacement {
-                    seat: None,
-                    paper_map_shift: footer_shift,
-                },
-            );
-            out.push_str("]; move(dy: -measure(footer_content).height / 2)[#footer_content] }");
-        } else if hf_needs_context(footer) {
-            out.push_str("context [");
-            generate_sheet_hf_content(
-                out,
-                footer,
-                size,
-                &page.margins,
-                ctx,
-                false,
-                SheetHfPlacement {
-                    seat: None,
-                    paper_map_shift: footer_shift,
-                },
-            );
-            out.push(']');
-        } else {
-            out.push('[');
-            generate_sheet_hf_content(
-                out,
-                footer,
-                size,
-                &page.margins,
-                ctx,
-                false,
-                SheetHfPlacement {
-                    seat: None,
-                    paper_map_shift: footer_shift,
-                },
-            );
-            out.push(']');
-        }
+        let mut write_footer = |out: &mut String, footer: &HeaderFooter| {
+            write_sheet_footer_value(out, footer, size, &page.margins, ctx, footer_shift);
+        };
+        write_sheet_marginal_by_page(
+            out,
+            page.footer.as_ref(),
+            first.map(|m| m.footer.as_ref()),
+            even.map(|m| m.footer.as_ref()),
+            &mut write_footer,
+        );
         out.push_str(&marginal_close);
     }
 
@@ -5512,6 +6020,176 @@ fn write_table_page_setup(
     }
 
     out.push_str(")\n");
+}
+
+/// Write a sheet's header or footer value for `#set page`, choosing per page
+/// among its variants (`differentFirst`, `differentOddEven`).
+///
+/// `first` and `even` are `Some` when the sheet sets the flag, holding the
+/// variant's story or `None` when the variant is empty: that page then prints
+/// nothing, not the odd story. With neither flag the odd story is written as
+/// before. The page counter is the one `&P` prints, so the first page is page
+/// one of the document and the even pages are the ones `&P` numbers even.
+fn write_sheet_marginal_by_page(
+    out: &mut String,
+    odd: Option<&HeaderFooter>,
+    first: Option<Option<&HeaderFooter>>,
+    even: Option<Option<&HeaderFooter>>,
+    write_story: &mut dyn FnMut(&mut String, &HeaderFooter),
+) {
+    let mut write_branch = |out: &mut String, story: Option<&HeaderFooter>| match story {
+        Some(story) => write_story(out, story),
+        None => out.push_str("[]"),
+    };
+    if first.is_none() && even.is_none() {
+        write_branch(out, odd);
+        return;
+    }
+    out.push_str("context { let o2p-hf-page = counter(page).get().first(); ");
+    if let Some(first) = first {
+        out.push_str("if o2p-hf-page == 1 { ");
+        write_branch(out, first);
+        out.push_str(" } else ");
+    }
+    if let Some(even) = even {
+        out.push_str("if calc.even(o2p-hf-page) { ");
+        write_branch(out, even);
+        out.push_str(" } else ");
+    }
+    out.push_str("{ ");
+    write_branch(out, odd);
+    out.push_str(" } }");
+}
+
+/// One sheet header story as a `#set page(header: …)` value.
+fn write_sheet_header_value(
+    out: &mut String,
+    header: &HeaderFooter,
+    size: &PageSize,
+    margins: &Margins,
+    ctx: &mut GenCtx,
+    header_shift: Option<(f64, f64)>,
+    windows: bool,
+) {
+    if hf_needs_context(header) {
+        out.push_str("context [");
+    } else {
+        out.push('[');
+    }
+    let hang: Option<SheetHeaderHang> = windows.then(|| sheet_header_hang(header)).flatten();
+    if let Some(hang) = &hang {
+        let _ = write!(
+            out,
+            "#place(top + left, dy: {}pt)[#block(width: 100%)[#set text(top-edge: {}em + {}pt); ",
+            format_f64(hang.margin_pt),
+            format_f64(hang.ascent_em),
+            format_f64(hang.gap_pt),
+        );
+    }
+    generate_sheet_hf_content(
+        out,
+        header,
+        size,
+        margins,
+        ctx,
+        true,
+        SheetHfPlacement {
+            seat: None,
+            paper_map_shift: header_shift,
+        },
+    );
+    if hang.is_some() {
+        out.push_str("]]");
+    }
+    out.push(']');
+}
+
+/// Where Excel on Windows hangs a worksheet header: from the paper's top edge
+/// at the header margin, each section's first baseline its own `usWinAscent`
+/// and about a sheet point below it, whatever the top margin. Typst's own
+/// header sits on the top margin line instead, so a header printed lower
+/// the deeper the top margin, and all its sections on one baseline.
+struct SheetHeaderHang {
+    margin_pt: f64,
+    ascent_em: f64,
+    gap_pt: f64,
+}
+
+/// The [`SheetHeaderHang`] of a header whose margin and first face are known.
+fn sheet_header_hang(header: &HeaderFooter) -> Option<SheetHeaderHang> {
+    let margin_pt: f64 = header.distance_from_edge?;
+    let scale: f64 = header
+        .sheet_print_scale
+        .filter(|scale| *scale > 0.0)
+        .unwrap_or(1.0);
+    let runs: Vec<Run> = header
+        .paragraphs
+        .iter()
+        .flat_map(hf_paragraph_metric_runs)
+        .collect();
+    let ascent_em: f64 = text::windows_sheet_header_ascent_em(&runs)?;
+    Some(SheetHeaderHang {
+        margin_pt,
+        ascent_em,
+        gap_pt: round_to_hundredths(text::WINDOWS_SHEET_HEADER_GAP_PT * scale),
+    })
+}
+
+/// One sheet footer story as a `#set page(footer: …)` value.
+fn write_sheet_footer_value(
+    out: &mut String,
+    footer: &HeaderFooter,
+    size: &PageSize,
+    margins: &Margins,
+    ctx: &mut GenCtx,
+    footer_shift: Option<(f64, f64)>,
+) {
+    let placement = |seat| SheetHfPlacement {
+        seat,
+        paper_map_shift: footer_shift,
+    };
+    if let Some(seat) = sheet_footer_seat(footer, margins.bottom) {
+        if hf_needs_context(footer) {
+            out.push_str("context ");
+        }
+        if seat.band_pt > 0.0 {
+            let _ = write!(
+                out,
+                "block(width: 100%, height: {}pt)[#set text(bottom-edge: {}); #place(bottom, block(width: 100%)[",
+                format_f64(seat.band_pt),
+                seat.story_bottom_edge(),
+            );
+        } else {
+            let _ = write!(
+                out,
+                "block(width: 100%, height: 0pt)[#set text(bottom-edge: {}); #place(bottom, dy: {}pt, block(width: 100%)[",
+                seat.story_bottom_edge(),
+                format_f64(seat.band_pt),
+            );
+        }
+        generate_sheet_hf_content(
+            out,
+            footer,
+            size,
+            margins,
+            ctx,
+            false,
+            placement(Some(&seat)),
+        );
+        out.push_str("])]");
+    } else if hf_needs_stack_offset(footer) {
+        out.push_str("context { let footer_content = block(width: 100%)[");
+        generate_sheet_hf_content(out, footer, size, margins, ctx, false, placement(None));
+        out.push_str("]; move(dy: -measure(footer_content).height / 2)[#footer_content] }");
+    } else if hf_needs_context(footer) {
+        out.push_str("context [");
+        generate_sheet_hf_content(out, footer, size, margins, ctx, false, placement(None));
+        out.push(']');
+    } else {
+        out.push('[');
+        generate_sheet_hf_content(out, footer, size, margins, ctx, false, placement(None));
+        out.push(']');
+    }
 }
 
 /// Where a worksheet header/footer goes beyond its page's margins.
@@ -5734,9 +6412,11 @@ impl SheetFooterSeat {
 ///
 /// `footer-descent: 0pt` pins Typst's footer origin on the bottom margin line
 /// and a block spanning the band's remainder ends where Excel's band does;
-/// each section then states its own `bottom-edge`. `None` leaves the story on
-/// Typst's own descent: either the margin is unknown, or it reaches past the
-/// bottom margin and there is no band to span.
+/// each section then states its own `bottom-edge`. A band reaching above the
+/// bottom margin line (a narrow bottom margin) is seated from that line
+/// upwards; it fell back to Typst's own descent, which put the footer below
+/// the paper's edge on a sheet with no bottom margin. `None` leaves the story
+/// on Typst's own descent when the margin is unknown.
 fn sheet_footer_seat(footer: &HeaderFooter, bottom_margin_pt: f64) -> Option<SheetFooterSeat> {
     let footer_margin_pt: f64 = footer.distance_from_edge?;
     let scale: f64 = footer
@@ -5747,10 +6427,10 @@ fn sheet_footer_seat(footer: &HeaderFooter, bottom_margin_pt: f64) -> Option<She
     // a whole number of sheet points must not floor to the one below it.
     let band_sheet_pt: f64 = (footer_margin_pt / scale + 1e-9).floor() + SHEET_FOOTER_BAND_INSET_PT;
     // Keep float noise (54 - 23.000000000000004) out of the emitted source.
+    // A footer band below the bottom margin line spans down from it; one
+    // above that line (a bottom margin narrower than the footer's band, down
+    // to 0) is a negative span, seated from the line upwards.
     let band_pt: f64 = round_to_hundredths(bottom_margin_pt - band_sheet_pt * scale);
-    if band_pt <= 0.0 {
-        return None;
-    }
     let section_lift_pt: Vec<Option<f64>> = footer
         .paragraphs
         .iter()
@@ -7000,6 +7680,13 @@ fn write_page_format_state(out: &mut String) {
          link(target, it.indented(it.prefix(), \
          it.body() + box(width: 1fr, repeat[.]) + shown)) }}"
     );
+}
+
+/// Print a spreadsheet's mixed CJK and Latin text without the gap Typst puts
+/// between the two scripts by default. Excel sets the characters of a cell
+/// side by side: `h"时"mm"分"ss"秒"` prints `12时30分00秒` as one word.
+fn write_spreadsheet_cjk_latin_spacing(out: &mut String) {
+    out.push_str("#set text(cjk-latin-spacing: none)\n");
 }
 
 /// State the language the document's text is written in.

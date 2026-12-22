@@ -269,6 +269,10 @@ pub struct SheetPage {
     pub table: super::elements::Table,
     pub header: Option<super::elements::HeaderFooter>,
     pub footer: Option<super::elements::HeaderFooter>,
+    /// The first-page and even-page headers and footers Excel prints in place
+    /// of `header` and `footer` (`differentFirst`, `differentOddEven`).
+    /// `None` when the sheet sets neither flag.
+    pub header_footer_variants: Option<Box<SheetHeaderFooterVariants>>,
     /// Charts drawn on this sheet.
     pub charts: Vec<SheetChart>,
     /// Drawing images anchored within this sheet.
@@ -282,6 +286,69 @@ pub struct SheetPage {
     /// The page is laid out on `size` and shrunk onto this paper afterwards
     /// (`render::excel_paper_map`). `None` prints on `size`.
     pub paper_map: Option<PaperMap>,
+}
+
+impl SheetPage {
+    /// Every header and footer story the page may print: `header`, `footer`
+    /// and their first-page and even-page variants.
+    pub fn header_footer_stories(&self) -> impl Iterator<Item = &super::elements::HeaderFooter> {
+        let variants = self.header_footer_variants.as_deref();
+        let first = variants.and_then(|variants| variants.first.as_ref());
+        let even = variants.and_then(|variants| variants.even.as_ref());
+        [self.header.as_ref(), self.footer.as_ref()]
+            .into_iter()
+            .chain(first.into_iter().flat_map(SheetMarginals::stories))
+            .chain(even.into_iter().flat_map(SheetMarginals::stories))
+            .flatten()
+    }
+
+    /// Mutable access to every story of [`Self::header_footer_stories`].
+    pub fn header_footer_stories_mut(
+        &mut self,
+    ) -> impl Iterator<Item = &mut super::elements::HeaderFooter> {
+        let (first, even) = match self.header_footer_variants.as_deref_mut() {
+            Some(variants) => (variants.first.as_mut(), variants.even.as_mut()),
+            None => (None, None),
+        };
+        [self.header.as_mut(), self.footer.as_mut()]
+            .into_iter()
+            .chain(first.into_iter().flat_map(SheetMarginals::stories_mut))
+            .chain(even.into_iter().flat_map(SheetMarginals::stories_mut))
+            .flatten()
+    }
+}
+
+/// Excel's header and footer variants for some pages of a sheet.
+///
+/// A page uses the first variant that applies to it: `first` on the first
+/// page of the document, then `even` on an even-numbered page, otherwise the
+/// sheet page's own `header` and `footer`. Excel numbers the pages of a
+/// workbook export on from sheet to sheet, so a later sheet's first page is
+/// not "first" (native Windows Excel export, `differentFirst` on the second
+/// of two sheets).
+#[derive(Debug, Clone, Default)]
+pub struct SheetHeaderFooterVariants {
+    /// With `differentFirst`: the first page's header and footer.
+    pub first: Option<SheetMarginals>,
+    /// With `differentOddEven`: the even pages' header and footer.
+    pub even: Option<SheetMarginals>,
+}
+
+/// One header and footer pair; either may be absent (prints nothing).
+#[derive(Debug, Clone, Default)]
+pub struct SheetMarginals {
+    pub header: Option<super::elements::HeaderFooter>,
+    pub footer: Option<super::elements::HeaderFooter>,
+}
+
+impl SheetMarginals {
+    fn stories(&self) -> [Option<&super::elements::HeaderFooter>; 2] {
+        [self.header.as_ref(), self.footer.as_ref()]
+    }
+
+    fn stories_mut(&mut self) -> [Option<&mut super::elements::HeaderFooter>; 2] {
+        [self.header.as_mut(), self.footer.as_mut()]
+    }
 }
 
 /// A worksheet drawing shape anchored to a sheet row: a DrawingML
@@ -303,6 +370,9 @@ pub struct SheetShape {
     /// The geometry and paint, with line coordinates in points relative to
     /// the anchor's top-left corner.
     pub shape: super::elements::Shape,
+    /// The page-column window the shape is clipped to, as for
+    /// [`SheetImage::clip_window`]. `None` draws it unclipped.
+    pub clip_window: Option<SheetClipWindow>,
 }
 
 /// A chart drawn on a worksheet.
@@ -394,6 +464,16 @@ pub struct SheetTextBox {
     pub border: Option<super::elements::BorderSide>,
     /// bodyPr anchor="ctr": center text vertically inside the box.
     pub vertical_center: bool,
+    /// The page-column window the box is clipped to, as for
+    /// [`SheetImage::clip_window`]. `None` draws it unclipped.
+    pub clip_window: Option<SheetClipWindow>,
+    /// The outline drawn behind the text in place of `fill` and `border`,
+    /// for a shape that is not an upright rectangle. Its `rotation_deg`
+    /// turns the outline and the text together about the box's centre.
+    pub shape: Option<super::elements::Shape>,
+    /// The text turned a quarter inside the upright box (`a:bodyPr vert`):
+    /// 90 reads down (clockwise), -90 reads up.
+    pub text_rotation_deg: Option<f64>,
 }
 
 /// A worksheet drawing image anchored to a sheet row.
@@ -409,14 +489,12 @@ pub struct SheetImage {
     /// coordinates rather than placing them between rows (issue #474).
     pub y_offset_pt: f64,
     pub image: super::elements::ImageData,
-    /// Width of the page-column window this image is clipped to, from the
-    /// page's content left edge. Set by drawing-width pagination: Excel clips
-    /// a drawing at the printable edge and continues it on the next
-    /// page-column, so a paged copy may also carry a negative `x_offset_pt`
-    /// (issue #713). `None` draws the image unclipped — and so does `Some`
-    /// when the image lacks a known width or height, since the renderer's
-    /// clip box needs the image's own size.
-    pub clip_width_pt: Option<f64>,
+    /// The page-column window this image is clipped to. Set by width
+    /// pagination: Excel clips a drawing at the printed edge of the tile it
+    /// crosses and continues it on the next page-column, so a paged copy may
+    /// also start left of its window (issue #713). `None` draws the image
+    /// unclipped.
+    pub clip_window: Option<SheetClipWindow>,
 }
 
 #[cfg(test)]
