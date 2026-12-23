@@ -2599,14 +2599,16 @@ fn test_non_solid_pattern_fill_blends_foreground_over_background() {
 
 /// Triangulation for #926: a different pattern with a different coverage, and
 /// a stated background, so neither a fixed quarter nor a white background can
-/// pass. `mediumGray` covers half the cell, so `000000` over `FFFFFF` is the
-/// mid-grey `808080`, and `darkGray` covers three quarters of it.
+/// pass. In Excel's tiles `darkGray` covers half the cell, so `000000` over
+/// `FFFFFF` is the mid-grey `808080`, and `mediumGray` a quarter.
 #[test]
 fn test_pattern_fill_coverage_follows_the_pattern_type() {
     for (pattern, expected) in [
-        (umya_spreadsheet::PatternValues::MediumGray, 0x80_u8),
-        (umya_spreadsheet::PatternValues::DarkGray, 0x40_u8),
-        (umya_spreadsheet::PatternValues::Gray125, 0xE0_u8),
+        (umya_spreadsheet::PatternValues::MediumGray, 0xBF_u8),
+        (umya_spreadsheet::PatternValues::DarkGray, 0x80_u8),
+        (umya_spreadsheet::PatternValues::LightGray, 0xDF_u8),
+        (umya_spreadsheet::PatternValues::Gray125, 0xEF_u8),
+        (umya_spreadsheet::PatternValues::LightTrellis, 0x8F_u8),
     ] {
         let data = build_xlsx_formatted(|sheet| {
             sheet.get_cell_mut("A1").set_value("Swatch");

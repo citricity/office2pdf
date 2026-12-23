@@ -278,33 +278,29 @@ pub(super) fn apply_rich_run_font(
 /// Excel tiles each `patternType` as an 8x8 hatch of `fgColor` over
 /// `bgColor`. Rendering the hatch itself needs a fill value a cell background
 /// cannot carry yet (it is a flat [`Color`]), so the two colours are composited
-/// at the pattern's coverage — which is what the reference renderer does, and
-/// what the #926 measurement pins down.
+/// at the pattern's coverage.
 ///
-/// Measured on a one-factor probe: one cell per `patternType`, `fgColor`
-/// `FF000000` over `bgColor` `FFFFFFFF`, exported by LibreOffice 24.2 and read
-/// back as the mean grey of the swatch interior at 300 DPI. Every value came
-/// back as an exact 8-bit quantisation of the fraction below (`0.2471` is
-/// `1 - 192/255`, `0.4980` is `1 - 128/255`).
+/// Counted off the 8x8 tiles in a Windows Excel export of one cell per
+/// `patternType`, black over white. The names do not give the values away:
+/// the plain greys are each half of what LibreOffice prints (`darkGray` is a
+/// half in Excel, three quarters there), `darkGrid` covers a half rather than
+/// the three quarters a union of two dark line families would, and
+/// `lightTrellis` covers as much as `lightGrid`.
 ///
 /// `lightUp`'s quarter is independently confirmed against the #841 Gantt
 /// template, where `735773` over an omitted background prints `DCD5DC` — a
 /// quarter of the way from white on all three channels, to within one level.
-///
-/// Two values do not follow from the names: `darkGrid` covers a half, not the
-/// three quarters a union of two dark line families would, and `lightTrellis`
-/// covers three eighths rather than `lightGrid`'s seven sixteenths.
 pub(crate) fn pattern_ink_coverage(pattern: &umya_spreadsheet::PatternValues) -> f64 {
     use umya_spreadsheet::PatternValues::*;
     match pattern {
         Solid => 1.0,
-        DarkGray | DarkTrellis => 0.75,
-        MediumGray | DarkHorizontal | DarkVertical | DarkDown | DarkUp | DarkGrid => 0.5,
-        LightGrid => 0.4375,
-        LightTrellis => 0.375,
-        LightGray | LightHorizontal | LightVertical | LightDown | LightUp => 0.25,
-        Gray125 => 0.125,
-        Gray0625 => 0.0625,
+        DarkTrellis => 0.75,
+        DarkGray | DarkHorizontal | DarkVertical | DarkDown | DarkUp | DarkGrid => 0.5,
+        LightGrid | LightTrellis => 0.4375,
+        MediumGray | LightHorizontal | LightVertical | LightDown | LightUp => 0.25,
+        LightGray => 0.125,
+        Gray125 => 0.0625,
+        Gray0625 => 0.03125,
         None => 0.0,
     }
 }

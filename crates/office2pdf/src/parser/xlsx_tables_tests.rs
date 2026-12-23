@@ -911,6 +911,6 @@ fn a_custom_table_style_fill_follows_its_pattern() {
     assert_eq!(fill("", red), None);
     assert_eq!(
         fill(r#" patternType="mediumGray""#, &both),
-        Some(Color::new(0x80, 0, 0x80))
+        Some(Color::new(0x40, 0, 0xbf))
     );
 }
