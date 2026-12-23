@@ -5100,9 +5100,10 @@ pub(super) fn build_rows_for_range(
                 if ovr.font_color.is_some() {
                     text_style.color = ovr.font_color;
                 }
-                if let Some(bold) = ovr.bold {
-                    text_style.bold = Some(bold);
-                }
+                text_style.bold = ovr.bold.or(text_style.bold);
+                text_style.italic = ovr.italic.or(text_style.italic);
+                text_style.underline = ovr.underline.or(text_style.underline);
+                text_style.strikethrough = ovr.strikethrough.or(text_style.strikethrough);
                 data_bar = ovr.data_bar.clone();
                 icon_text = ovr.icon_text.clone();
                 icon_color = ovr.icon_color;

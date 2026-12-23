@@ -1573,6 +1573,66 @@ fn test_cond_fmt_text_rules_ignore_case() {
     );
 }
 
+/// `stopIfTrue` keeps every lower rule off a cell it matches, colour scales
+/// included; without it a lower rule still adds what the higher one leaves
+/// open. Windows Excel prints 3 plain red here in A and red on a blue-bold
+/// run in B.
+#[test]
+fn test_cond_fmt_stop_if_true_keeps_lower_rules_off() {
+    let data = build_xlsx_with_cond_fmt(|sheet| {
+        for row in 1..=3 {
+            for column in 1..=3 {
+                sheet
+                    .get_cell_mut((column, row))
+                    .set_value_number(f64::from(row));
+            }
+        }
+    });
+    let above = |priority: u32, dxf: u32, floor: u32, extra: &str| {
+        format!(
+            r#"<cfRule type="cellIs" dxfId="{dxf}" priority="{priority}" operator="greaterThan"{extra}><formula>{floor}</formula></cfRule>"#
+        )
+    };
+    let stop: &str = r#" stopIfTrue="1""#;
+    let scale: &str = r#"<cfRule type="colorScale" priority="6"><colorScale><cfvo type="min"/><cfvo type="max"/><color rgb="FF00FF00"/><color rgb="FF0000FF"/></colorScale></cfRule>"#;
+    let rules: String = [
+        ("A1:A3", above(1, 0, 2, stop) + &above(2, 1, 1, "")),
+        ("B1:B3", above(3, 0, 2, "") + &above(4, 1, 1, "")),
+        ("C1:C3", above(5, 1, 2, stop) + scale),
+    ]
+    .iter()
+    .map(|(range, rules)| {
+        format!(r#"<conditionalFormatting sqref="{range}">{rules}</conditionalFormatting>"#)
+    })
+    .collect();
+    let data = edit_sheet1_xml(&data, |xml| {
+        xml.replacen("</sheetData>", &format!("</sheetData>{rules}"), 1)
+    });
+    let traits: &str = r#"<dxf><font><b/><i/><u/><strike/></font></dxf>"#;
+    let data = with_dxfs(&data, &format!("{RED_FILL_DXF}{traits}"));
+
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let rows = &get_sheet_page(&doc, 0).table.rows;
+    let style = |column: usize, row: usize| first_run_style(&rows[row - 1].cells[column - 1]);
+    let bold = |column: usize, row: usize| style(column, row).bold == Some(true);
+    assert_eq!([1, 2, 3].map(|row| bold(1, row)), [false, true, false]);
+    assert_eq!([1, 2, 3].map(|row| bold(2, row)), [false, true, true]);
+    let dressed = style(2, 3);
+    assert_eq!(dressed.italic, Some(true));
+    assert_eq!(dressed.underline, Some(true));
+    assert_eq!(dressed.strikethrough, Some(true));
+    let scaled = [1, 2, 3].map(|row| rows[row - 1].cells[2].background.is_some());
+    assert_eq!(scaled, [true, true, false]);
+}
+
+/// The style of a cell's first run.
+fn first_run_style(cell: &TableCell) -> TextStyle {
+    match &cell.content[0] {
+        Block::Paragraph(paragraph) => paragraph.runs[0].style.clone(),
+        other => panic!("expected a paragraph, got {other:?}"),
+    }
+}
+
 /// A Gantt chart's bars are `expression` rules naming the workbook's defined
 /// names, whose relative references move with the cell and which name one
 /// another (issue #852).

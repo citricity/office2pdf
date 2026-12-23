@@ -13,6 +13,9 @@ pub(crate) struct CondFmtOverride {
     pub background: Option<Color>,
     pub font_color: Option<Color>,
     pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: Option<bool>,
+    pub strikethrough: Option<bool>,
     pub data_bar: Option<DataBarInfo>,
     pub icon_text: Option<String>,
     pub icon_color: Option<Color>,
@@ -20,6 +23,22 @@ pub(crate) struct CondFmtOverride {
     /// The number format a matching rule's dxf sets (`<dxf><numFmt>`), which
     /// Excel shows the value in instead of the cell's own (issue #2563).
     pub number_format: Option<String>,
+    /// The rule carries `stopIfTrue`: no rule below it formats the cell.
+    stops: bool,
+}
+
+impl CondFmtOverride {
+    /// Whether applying it changes a cell at all.
+    fn is_empty(&self) -> bool {
+        !self.stops
+            && self.background.is_none()
+            && self.font_color.is_none()
+            && self.bold.is_none()
+            && self.italic.is_none()
+            && self.underline.is_none()
+            && self.strikethrough.is_none()
+            && self.number_format.is_none()
+    }
 }
 
 /// Parse an sqref string (e.g., "A1:C10" or "A1") into a list of CellRanges.
@@ -65,7 +84,10 @@ fn extract_cond_fmt_style(
     rule: &umya_spreadsheet::ConditionalFormattingRule,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
 ) -> CondFmtOverride {
-    let mut result = CondFmtOverride::default();
+    let mut result = CondFmtOverride {
+        stops: *rule.get_stop_if_true(),
+        ..CondFmtOverride::default()
+    };
 
     if let Some(style) = rule.get_style() {
         // The pattern fill is read first and directly: `Style::get_background_color`
@@ -80,9 +102,14 @@ fn extract_cond_fmt_style(
             .get_number_format()
             .map(|number_format| number_format.get_format_code().to_string());
         if let Some(font) = style.get_font() {
-            if *font.get_bold() {
-                result.bold = Some(true);
-            }
+            // umya reads an absent trait as false, which must not unset the
+            // cell's own.
+            result.bold = font.get_bold().then_some(true);
+            result.italic = font.get_italic().then_some(true);
+            result.strikethrough = font.get_strikethrough().then_some(true);
+            result.underline = (*font.get_font_underline().get_val()
+                != umya_spreadsheet::UnderlineValues::None)
+                .then_some(true);
             let color_argb = font.get_color().get_argb();
             if !color_argb.is_empty() && color_argb != "FF000000" {
                 result.font_color = parse_argb_color(color_argb);
@@ -859,11 +886,7 @@ fn apply_formula_rule(
     formulas: &RuleFormulas<'_>,
     overrides: &mut HashMap<CellPos, CondFmtOverride>,
 ) {
-    if fmt.background.is_none()
-        && fmt.font_color.is_none()
-        && fmt.bold.is_none()
-        && fmt.number_format.is_none()
-    {
+    if fmt.is_empty() {
         return;
     }
     // A whole-column reference covers a million rows; nothing past the
@@ -878,35 +901,24 @@ fn apply_formula_rule(
                 if !formulas.is_true(sheet.get_name(), formula, base, (col, row)) {
                     continue;
                 }
-                let entry = overrides.entry((col, row)).or_default();
-                if fmt.background.is_some() {
-                    entry.background = fmt.background;
-                }
-                if fmt.font_color.is_some() {
-                    entry.font_color = fmt.font_color;
-                }
-                if fmt.bold.is_some() {
-                    entry.bold = fmt.bold;
-                }
-                if fmt.number_format.is_some() {
-                    entry.number_format = fmt.number_format.clone();
-                }
+                merge_override(overrides.entry((col, row)).or_default(), fmt);
             }
         }
     }
 }
 
-/// Merge a matching rule's dxf into a cell's override.
+/// Merge a matching rule's dxf into a cell's override. The rules come lowest
+/// priority first, so one that stops the others drops what they gave.
 fn merge_override(entry: &mut CondFmtOverride, fmt: &CondFmtOverride) {
-    if fmt.background.is_some() {
-        entry.background = fmt.background;
+    if fmt.stops {
+        *entry = CondFmtOverride::default();
     }
-    if fmt.font_color.is_some() {
-        entry.font_color = fmt.font_color;
-    }
-    if fmt.bold.is_some() {
-        entry.bold = fmt.bold;
-    }
+    entry.background = fmt.background.or(entry.background);
+    entry.font_color = fmt.font_color.or(entry.font_color);
+    entry.bold = fmt.bold.or(entry.bold);
+    entry.italic = fmt.italic.or(entry.italic);
+    entry.underline = fmt.underline.or(entry.underline);
+    entry.strikethrough = fmt.strikethrough.or(entry.strikethrough);
     if fmt.number_format.is_some() {
         entry.number_format = fmt.number_format.clone();
     }
@@ -996,11 +1008,7 @@ fn apply_range_rule(
 ) {
     use umya_spreadsheet::ConditionalFormatValues;
     let fmt = extract_cond_fmt_style(rule, theme);
-    if fmt.background.is_none()
-        && fmt.font_color.is_none()
-        && fmt.bold.is_none()
-        && fmt.number_format.is_none()
-    {
+    if fmt.is_empty() {
         return;
     }
     // A whole-column reference covers a million rows; nothing past the
@@ -1203,6 +1211,10 @@ fn apply_x14_rule(
             .as_ref()
             .and_then(|color| x14_color(color, theme)),
         bold: rule.bold,
+        italic: rule.italic,
+        underline: rule.underline,
+        strikethrough: rule.strikethrough,
+        stops: rule.stops,
         ..CondFmtOverride::default()
     };
     if let Some(formula) = formula_base(ranges).and_then(|base| x14_rule_formula(rule, base)) {

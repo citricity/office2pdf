@@ -46,6 +46,11 @@ pub(crate) struct X14Rule {
     pub(crate) fill: Option<X14Color>,
     pub(crate) font_color: Option<X14Color>,
     pub(crate) bold: Option<bool>,
+    pub(crate) italic: Option<bool>,
+    pub(crate) underline: Option<bool>,
+    pub(crate) strikethrough: Option<bool>,
+    /// `stopIfTrue`: no rule below it formats a cell it matches.
+    pub(crate) stops: bool,
 }
 
 /// A colour of an `x14:dxf`: an ARGB, or a theme slot with its tint.
@@ -107,6 +112,10 @@ fn parse_x14_formula_rules(xml: &str) -> Vec<(i32, X14Rule)> {
                                 X14Rule {
                                     kind,
                                     operator: attr_value(&reader, &element, b"operator"),
+                                    stops: matches!(
+                                        attr_value(&reader, &element, b"stopIfTrue").as_deref(),
+                                        Some("1" | "true")
+                                    ),
                                     ..X14Rule::default()
                                 },
                             )
@@ -144,13 +153,17 @@ fn parse_x14_formula_rules(xml: &str) -> Vec<(i32, X14Rule)> {
                 let Some((_, rule)) = current.as_mut() else {
                     continue;
                 };
+                let trait_on = || {
+                    Some(!matches!(
+                        attr_value(&reader, &element, b"val").as_deref(),
+                        Some("0" | "false" | "none")
+                    ))
+                };
                 match element.local_name().as_ref() {
-                    b"b" if in_font => {
-                        rule.bold = Some(!matches!(
-                            attr_value(&reader, &element, b"val").as_deref(),
-                            Some("0" | "false")
-                        ));
-                    }
+                    b"b" if in_font => rule.bold = trait_on(),
+                    b"i" if in_font => rule.italic = trait_on(),
+                    b"u" if in_font => rule.underline = trait_on(),
+                    b"strike" if in_font => rule.strikethrough = trait_on(),
                     b"color" if in_font => rule.font_color = x14_color(&reader, &element),
                     b"fgColor" if in_fill => fill_fg = x14_color(&reader, &element),
                     b"bgColor" if in_fill => fill_bg = x14_color(&reader, &element),
