@@ -2694,7 +2694,7 @@ impl LegendBox {
 /// column", and the series total for a pie, where it answers "how much of the
 /// whole". Measuring a pie against its category would call every slice 100%,
 /// since a pie has one series.
-fn data_label_text(
+pub(super) fn data_label_text(
     chart: &Chart,
     series: &crate::ir::ChartSeries,
     category_index: usize,
@@ -2726,7 +2726,13 @@ fn data_label_text(
         } else {
             value / percent_base * 100.0
         };
-        format!("{}%", chart_value_label(percent.round()))
+        // The labels' own percent format gives the decimals.
+        match labels.number_format.as_deref() {
+            Some(format) if format.contains('%') => {
+                chart_data_label_text(percent / 100.0, Some(format))
+            }
+            _ => format!("{}%", chart_value_label(percent.round())),
+        }
     };
     if let Some(runs) = point.and_then(|point| point.text.as_ref()) {
         let text: String = runs

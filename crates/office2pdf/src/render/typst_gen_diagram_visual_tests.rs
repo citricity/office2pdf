@@ -2271,6 +2271,23 @@ fn the_enabled_parts_are_joined_by_the_separator() {
     );
 }
 
+/// A percent takes the decimals of the labels' own format.
+#[test]
+fn percent_labels_print_in_the_labels_format() {
+    let label = |format: Option<&str>| {
+        let mut chart = labelled_chart(DataLabels {
+            show_percent: true,
+            number_format: format.map(str::to_string),
+            ..DataLabels::default()
+        });
+        chart.series[0].values[0] = 1.0;
+        crate::render::typst_gen::diagrams::data_label_text(&chart, &chart.series[0], 0, 3.0)
+    };
+    assert_eq!(label(None).as_deref(), Some("33%"));
+    assert_eq!(label(Some("0.0%")).as_deref(), Some("33.3%"));
+    assert_eq!(label(Some("0.00")).as_deref(), Some("33%"));
+}
+
 #[test]
 fn percent_labels_are_a_share_of_the_category() {
     let source = chart_source(labelled_chart(DataLabels {
