@@ -7960,6 +7960,7 @@ fn test_centered_sheet_moves_its_drawings_with_the_grid() {
         fill: None,
         border: None,
         vertical_center: false,
+        body: None,
         clip_window: None,
         shape: None,
         text_rotation_deg: None,
@@ -9175,6 +9176,7 @@ fn test_shaped_sheet_text_box_draws_its_outline_and_turns_with_its_text() {
         fill: None,
         border: None,
         vertical_center: false,
+        body: None,
         clip_window: None,
         shape: Some(crate::ir::Shape {
             kind: crate::ir::ShapeKind::Ellipse,

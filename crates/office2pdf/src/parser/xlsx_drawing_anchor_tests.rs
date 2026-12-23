@@ -1344,3 +1344,149 @@ fn a_drawing_ending_on_a_page_edge_prints_its_column_beside_cells() {
     assert_eq!(pages_to(2 * fitting - 1), 2);
     assert_eq!(pages_to(2 * fitting), 3);
 }
+
+// ----- How a shape seats its text -----
+
+/// A 120pt by `height` rectangle at 100pt, 100pt holding `paragraphs` under
+/// `<a:bodyPr {body}/>`, as Excel on Windows prints it.
+fn printed_shape(height: f64, preset: &str, body: &str, paragraphs: &str) -> String {
+    let anchors: String = format!(
+        r#"<xdr:absoluteAnchor><xdr:pos x="{at}" y="{at}"/><xdr:ext cx="{}" cy="{}"/><xdr:sp><xdr:nvSpPr><xdr:cNvPr id="3" name="Shape 1"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:prstGeom prst="{preset}"><a:avLst/></a:prstGeom></xdr:spPr><xdr:txBody><a:bodyPr {body}/>{paragraphs}</xdr:txBody></xdr:sp><xdr:clientData/></xdr:absoluteAnchor>"#,
+        emu(120.0),
+        emu(height),
+        at = emu(100.0),
+    );
+    let doc = parse_windows(&with_drawing(&workbook(|_| {}), &anchors));
+    crate::render::typst_gen::generate_typst(&doc)
+        .expect("markup")
+        .source
+}
+
+/// The text runs a shape prints, each with its left edge and baseline, in
+/// points from the shape's top left corner.
+fn printed_text(source: &str) -> Vec<(String, f64, f64)> {
+    crate::render::pdf::compiled_glyph_runs(source, 0, true)
+        .expect("markup compiles")
+        .into_iter()
+        .map(|run| {
+            // The stated margins: 0.7in and 0.75in.
+            (run.text, run.left_pt - 150.4, run.baseline_pt - 154.0)
+        })
+        .collect()
+}
+
+fn text_paragraph(text: &str) -> String {
+    format!(r#"<a:p><a:r><a:rPr sz="1100"/><a:t>{text}</a:t></a:r></a:p>"#)
+}
+
+/// Whether `runs` holds `text` at `(left, baseline)`, within a tenth of a
+/// point.
+fn prints_at(runs: &[(String, f64, f64)], text: &str, left: f64, baseline: f64) -> bool {
+    runs.iter().any(|(run, x, y)| {
+        run.trim() == text && (x - left).abs() < 0.1 && (y - baseline).abs() < 0.1
+    })
+}
+
+/// Calibri 11's ascent and line, as Excel on Windows prints them.
+const ASCENT_PT: f64 = 10.47;
+const LINE_PT: f64 = 13.43;
+
+/// A shape's text starts 7.2pt in and 3.6pt down when `a:bodyPr` states no
+/// insets, at the insets it states otherwise (none, or an attribute alone),
+/// and within an ellipse's or rounded rectangle's own text rectangle
+/// (Windows Excel). It started 4pt in and down everywhere.
+#[test]
+fn a_shapes_text_starts_at_its_stated_insets() {
+    let first_line = |preset: &str, body: &str| {
+        let runs = printed_text(&printed_shape(60.0, preset, body, &text_paragraph("Text")));
+        assert_eq!(runs.len(), 1);
+        (runs[0].1, runs[0].2 - ASCENT_PT)
+    };
+    let near = |(left, top): (f64, f64), expected: (f64, f64)| {
+        assert!(
+            (left - expected.0).abs() < 0.1 && (top - expected.1).abs() < 0.1,
+            "{left}, {top} against {expected:?}"
+        );
+    };
+    near(first_line("rect", ""), (7.2, 3.6));
+    near(
+        first_line("rect", r#"lIns="0" tIns="0" rIns="0" bIns="0""#),
+        (0.0, 0.0),
+    );
+    near(first_line("rect", r#"tIns="127000""#), (7.2, 10.0));
+    near(first_line("ellipse", ""), (24.77, 12.39));
+    near(first_line("roundRect", ""), (10.13, 6.53));
+}
+
+/// `anchor="b"` rests the last line on the bottom inset; it was read as the
+/// top. `a:bodyPr` counts the same when it holds `a:spAutoFit`.
+#[test]
+fn a_shapes_text_seats_at_the_edge_it_is_anchored_to() {
+    let baseline =
+        |body: &str| printed_text(&printed_shape(60.0, "rect", body, &text_paragraph("Text")))[0].2;
+    let bottom = 60.0 - 3.6 - LINE_PT + ASCENT_PT;
+    assert!((baseline(r#"anchor="b""#) - bottom).abs() < 0.1);
+    let centre = (60.0 - LINE_PT) / 2.0 + ASCENT_PT;
+    assert!((baseline(r#"anchor="ctr""#) - centre).abs() < 0.1);
+    let anchors = r#"<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="3" name="S"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr/><xdr:txBody><a:bodyPr anchor="ctr"><a:spAutoFit/></a:bodyPr><a:p><a:r><a:t>T</a:t></a:r></a:p></xdr:txBody></xdr:sp>"#;
+    let anchors = format!(
+        "<xdr:twoCellAnchor>{}{}{anchors}<xdr:clientData/></xdr:twoCellAnchor>",
+        from_cell(0, 0),
+        to_cell(3, 3)
+    );
+    let doc = parse_windows(&with_drawing(&workbook(|_| {}), &anchors));
+    assert!(sheet_pages(&doc)[0].text_boxes[0].vertical_center);
+}
+
+/// `vertOverflow="clip"` prints only the lines that fit whole inside the
+/// insets, always the first, and seats those as if the rest did not exist.
+/// Three 13.43pt lines need 47.5pt of box and two 34.1pt: at 34pt one
+/// prints, at 36pt two, at 48pt all three (Windows Excel). Without it every
+/// line prints.
+#[test]
+fn a_clipping_shape_prints_only_the_lines_that_fit_whole() {
+    let paragraphs = ["one", "two", "three"].map(text_paragraph).concat();
+    let printed =
+        |height: f64, body: &str| printed_text(&printed_shape(height, "rect", body, &paragraphs));
+    let clip = r#"vertOverflow="clip""#;
+    for (height, lines) in [(10.0, 1), (34.0, 1), (36.0, 2), (46.0, 2), (48.0, 3)] {
+        assert_eq!(printed(height, clip).len(), lines, "{height}pt high");
+    }
+    assert_eq!(printed(34.0, r#"vertOverflow="overflow""#).len(), 3);
+
+    let centred = printed(40.0, r#"vertOverflow="clip" anchor="ctr""#);
+    let top = (40.0 - 2.0 * LINE_PT) / 2.0 + ASCENT_PT;
+    assert!(prints_at(&centred, "one", 7.2, top), "{centred:?}");
+    assert!(prints_at(&centred, "two", 7.2, top + LINE_PT));
+
+    // The lines of one wrapped paragraph count alike.
+    let wrapped = printed_shape(
+        40.0,
+        "rect",
+        r#"vertOverflow="clip" anchor="ctr""#,
+        &text_paragraph(&"word ".repeat(40)),
+    );
+    assert!(
+        (printed_text(&wrapped)[0].2 - top).abs() < 0.1,
+        "seated as two lines"
+    );
+}
+
+/// `wrap="none"` keeps a paragraph on one line however wide: it runs past
+/// the shape on the right, or on both sides when centred.
+#[test]
+fn a_shape_that_does_not_wrap_keeps_its_line_whole() {
+    let long = "a line of text much wider than its shape";
+    let runs = |body: &str, properties: &str| {
+        let paragraph =
+            format!(r#"<a:p>{properties}<a:r><a:rPr sz="1100"/><a:t>{long}</a:t></a:r></a:p>"#);
+        printed_text(&printed_shape(60.0, "rect", body, &paragraph))
+    };
+    assert!(runs("", "").len() > 1, "wraps by default");
+    let left = runs(r#"wrap="none""#, "");
+    assert_eq!(left.len(), 1);
+    assert!((left[0].1 - 7.2).abs() < 0.1);
+    let centred = runs(r#"wrap="none""#, r#"<a:pPr algn="ctr"/>"#);
+    assert_eq!(centred.len(), 1);
+    assert!(centred[0].1 < 0.0, "past the left edge: {}", centred[0].1);
+}

@@ -144,6 +144,7 @@ fn place_element(
                         text_box.vertical_align,
                         TextBoxVerticalAlign::Center
                     ),
+                    body: None,
                     shape_geometry: None,
                     frame: None,
                     control_label_inset_pt: None,

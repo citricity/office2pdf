@@ -1469,6 +1469,9 @@ pub(super) struct RawTextBoxAnchor {
     pub(super) fill: Option<crate::ir::Color>,
     pub(super) border: Option<crate::ir::BorderSide>,
     pub(super) vertical_center: bool,
+    /// The shape's `a:bodyPr`, its insets those within the text rectangle;
+    /// `None` for a legacy control's label or a diagram's piece.
+    pub(super) body: Option<crate::ir::SheetTextBody>,
     /// The preset outline, rotation and flips of a shape that is not a
     /// plain upright rectangle; `None` draws the box (issue #2580).
     pub(super) shape_geometry: Option<ShapeGeometry>,
@@ -1489,6 +1492,28 @@ pub(super) struct RawTextBoxAnchor {
     /// The VML shape number of the legacy form control this box stands for
     /// (a drawing twin's `a14:compatExt spid`, or the VML label's own).
     pub(super) control_spid: Option<String>,
+}
+
+/// How far inside a `width` by `height` shape its text rectangle lies, at
+/// the sides and above and below: past an ellipse's bulge or a rounded
+/// rectangle's corners, as their preset definitions state. The body's own
+/// insets apply within it. Other outlines keep the whole box.
+pub(super) fn text_rectangle_inset(
+    geometry: &ShapeGeometry,
+    width: f64,
+    height: f64,
+) -> (f64, f64) {
+    // 1 - cos(45 degrees): how deep a quarter arc cuts at its middle.
+    let arc_depth: f64 = 1.0 - std::f64::consts::FRAC_1_SQRT_2;
+    match geometry.preset.as_str() {
+        "ellipse" => (width / 2.0 * arc_depth, height / 2.0 * arc_depth),
+        "roundRect" => {
+            let corner = geometry.adjust.first().copied().unwrap_or(16_667.0);
+            let radius = width.min(height) * corner.clamp(0.0, 50_000.0) / 100_000.0;
+            (radius * arc_depth, radius * arc_depth)
+        }
+        _ => (0.0, 0.0),
+    }
 }
 
 /// A piece of a SmartArt diagram's cached drawing: its box within the
@@ -1771,6 +1796,43 @@ pub(super) fn parse_drawing_text_boxes(
     parse_drawing_text_boxes_with_theme_lines(xml, theme_colors, theme_fonts, &[])
 }
 
+/// What `a:bodyPr` says of a shape's text: how it is seated, whether it is
+/// centred down the box, its quarter turn, and whether it stays upright.
+fn body_properties(
+    element: &quick_xml::events::BytesStart<'_>,
+) -> (crate::ir::SheetTextBody, bool, Option<f64>, bool) {
+    let attribute = |name: &[u8]| xml_util::get_attr_str(element, name);
+    let anchor = attribute(b"anchor");
+    let mut body = crate::ir::SheetTextBody {
+        seats_at_bottom: anchor.as_deref() == Some("b"),
+        keeps_lines_whole: attribute(b"wrap").as_deref() == Some("none"),
+        drops_lines_past_bottom: attribute(b"vertOverflow").as_deref() == Some("clip"),
+        ..Default::default()
+    };
+    for (name, inset) in [
+        (b"lIns", &mut body.insets.left),
+        (b"tIns", &mut body.insets.top),
+        (b"rIns", &mut body.insets.right),
+        (b"bIns", &mut body.insets.bottom),
+    ] {
+        if let Some(emu) = attribute(name).and_then(|value| value.parse::<f64>().ok()) {
+            *inset = emu / 12_700.0;
+        }
+    }
+    let text_rotation_deg = match attribute(b"vert").as_deref() {
+        Some("vert" | "eaVert") => Some(90.0),
+        Some("vert270") => Some(-90.0),
+        _ => None,
+    };
+    let upright = attribute(b"upright").is_some_and(|value| value == "1" || value == "true");
+    (
+        body,
+        anchor.as_deref() == Some("ctr"),
+        text_rotation_deg,
+        upright,
+    )
+}
+
 fn parse_drawing_text_boxes_with_theme_lines(
     xml: &str,
     theme_colors: &HashMap<String, crate::ir::Color>,
@@ -1832,6 +1894,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
     let mut style_fill: Option<crate::ir::Color> = None;
     let mut style_line_color: Option<crate::ir::Color> = None;
     let mut vertical_center = false;
+    let mut body = crate::ir::SheetTextBody::default();
     // `a:bodyPr vert`: text turned a quarter clockwise (`vert`, `eaVert`)
     // or anticlockwise (`vert270`).
     let mut text_rotation_deg: Option<f64> = None;
@@ -1919,6 +1982,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         style_fill = None;
                         style_line_color = None;
                         vertical_center = false;
+                        body = crate::ir::SheetTextBody::default();
                         text_rotation_deg = None;
                         upright = false;
                         preset = None;
@@ -1958,6 +2022,11 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         preset = xml_util::get_attr_str(e, b"prst");
                     }
                     b"txBody" if in_sp => in_tx_body = true,
+                    b"bodyPr" if in_tx_body => {
+                        (body, vertical_center, text_rotation_deg, upright) = body_properties(e);
+                    }
+                    // Excel sized the shape to its text, so all of it fits.
+                    b"spAutoFit" if in_tx_body => body.drops_lines_past_bottom = false,
                     b"solidFill" if in_sp && !in_tx_body && !in_line => {
                         in_sp_fill = true;
                         states_shape_fill = true;
@@ -2092,22 +2161,9 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         states_shape_fill = true;
                     }
                     b"bodyPr" if in_tx_body || in_sp => {
-                        text_rotation_deg = match xml_util::get_attr_str(e, b"vert").as_deref() {
-                            Some("vert" | "eaVert") => Some(90.0),
-                            Some("vert270") => Some(-90.0),
-                            _ => None,
-                        };
-                        upright = xml_util::get_attr_str(e, b"upright")
-                            .is_some_and(|value| value == "1" || value == "true");
-                        for attr in e.attributes().flatten() {
-                            if attr.key.local_name().as_ref() == b"anchor"
-                                && attr.normalized_value(OOXML_XML_VERSION).ok().as_deref()
-                                    == Some("ctr")
-                            {
-                                vertical_center = true;
-                            }
-                        }
+                        (body, vertical_center, text_rotation_deg, upright) = body_properties(e);
                     }
+                    b"spAutoFit" if in_tx_body => body.drops_lines_past_bottom = false,
                     b"latin" if in_run => {
                         if let Some(typeface) = xml_util::get_attr_str(e, b"typeface")
                             && let Some(family) = theme_fonts.resolve_typeface(&typeface)
@@ -2296,6 +2352,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                                         .unwrap_or(LineCap::Flat),
                                 }),
                                 vertical_center,
+                                body: Some(body),
                                 shape_geometry: geometric.then(|| ShapeGeometry {
                                     preset: preset.clone().unwrap_or_else(|| "rect".to_string()),
                                     adjust: adjust.clone(),

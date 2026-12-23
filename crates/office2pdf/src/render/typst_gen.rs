@@ -2934,39 +2934,7 @@ fn write_placed_sheet_anchor(
                     rgb(&border.color),
                 );
             }
-            out.push_str(", inset: 4pt)[");
-            // Text turned a quarter runs along the box's height; its top
-            // faces the box's right edge when it reads down, the left when
-            // it reads up, and its lines sit across the box's middle when
-            // the box anchors its text at the centre (Windows Excel).
-            let turned: Option<f64> = text_box.text_rotation_deg.filter(|deg| *deg != 0.0);
-            if let Some(degrees) = turned {
-                let _ = writeln!(
-                    out,
-                    "#place({} + top)[#rotate({}deg, reflow: true)[#block(width: {}pt)[#set align(start)",
-                    if text_box.vertical_center {
-                        "center"
-                    } else if degrees > 0.0 {
-                        "right"
-                    } else {
-                        "left"
-                    },
-                    format_f64(degrees),
-                    format_f64((text_box.height - 8.0).max(1.0)),
-                );
-            }
-            if text_box.vertical_center && turned.is_none() {
-                out.push_str("#align(horizon)[");
-            }
-            for paragraph in &text_box.paragraphs {
-                let _ = generate_block(out, &Block::Paragraph(paragraph.clone()), ctx);
-            }
-            if text_box.vertical_center && turned.is_none() {
-                out.push(']');
-            }
-            if turned.is_some() {
-                out.push_str("]]]");
-            }
+            write_sheet_text_body(out, text_box, ctx);
             out.push(']');
             if text_box.shape.is_some() {
                 out.push_str("]]");
@@ -3004,6 +2972,132 @@ fn write_placed_sheet_anchor(
             out.push(']');
         }
     }
+}
+
+/// The inset and content of an open worksheet text box, up to its closing
+/// bracket.
+fn write_sheet_text_body(out: &mut String, text_box: &crate::ir::SheetTextBox, ctx: &mut GenCtx) {
+    let insets: crate::ir::Insets = text_box.body.map_or(
+        crate::ir::Insets {
+            top: 4.0,
+            right: 4.0,
+            bottom: 4.0,
+            left: 4.0,
+        },
+        |body| body.insets,
+    );
+    let _ = write!(
+        out,
+        ", inset: (top: {}pt, right: {}pt, bottom: {}pt, left: {}pt))[",
+        format_f64(insets.top),
+        format_f64(insets.right),
+        format_f64(insets.bottom),
+        format_f64(insets.left),
+    );
+    let seats_at_bottom: bool = text_box.body.is_some_and(|body| body.seats_at_bottom);
+    // Text turned a quarter runs along the box's height; its top faces the
+    // box's right edge when it reads down, the left when it reads up, and its
+    // lines sit across the box's middle when the box anchors its text at the
+    // centre (Windows Excel).
+    let turned: Option<f64> = text_box.text_rotation_deg.filter(|deg| *deg != 0.0);
+    if let Some(degrees) = turned {
+        let _ = writeln!(
+            out,
+            "#place({} + top)[#rotate({}deg, reflow: true)[#block(width: {}pt)[#set align(start)",
+            if text_box.vertical_center {
+                "center"
+            } else if (degrees > 0.0) != seats_at_bottom {
+                "right"
+            } else {
+                "left"
+            },
+            format_f64(degrees),
+            format_f64((text_box.height - insets.top - insets.bottom).max(1.0)),
+        );
+        for paragraph in &text_box.paragraphs {
+            let _ = generate_block(out, &Block::Paragraph(paragraph.clone()), ctx);
+        }
+        out.push_str("]]]");
+        return;
+    }
+    let seat: Option<&str> = if text_box.vertical_center {
+        Some("horizon")
+    } else if seats_at_bottom {
+        Some("bottom")
+    } else {
+        None
+    };
+    if let Some(seat) = seat {
+        let _ = write!(out, "#align({seat})[");
+    }
+    let keeps_lines_whole: bool = text_box.body.is_some_and(|body| body.keeps_lines_whole);
+    let mut paragraphs: Vec<String> = Vec::with_capacity(text_box.paragraphs.len());
+    for paragraph in &text_box.paragraphs {
+        let mut markup = String::new();
+        // A line kept whole runs past the box on the side its alignment
+        // leaves free, or on both when it is centred.
+        let overhang: Option<&str> = keeps_lines_whole.then_some(match paragraph.style.alignment {
+            Some(Alignment::Center) => "left: -1000pt, right: -1000pt",
+            Some(Alignment::Right) => "left: -1000pt",
+            _ => "right: -1000pt",
+        });
+        if let Some(overhang) = overhang {
+            let _ = write!(markup, "#pad({overhang})[");
+        }
+        let _ = generate_block(&mut markup, &Block::Paragraph(paragraph.clone()), ctx);
+        if overhang.is_some() {
+            markup.push(']');
+        }
+        paragraphs.push(markup);
+    }
+    let drops_lines: bool = !paragraphs.is_empty()
+        && text_box
+            .body
+            .is_some_and(|body| body.drops_lines_past_bottom);
+    if drops_lines {
+        write_lines_that_fit(
+            out,
+            &paragraphs,
+            text_box.width - insets.left - insets.right,
+            text_box.height - insets.top - insets.bottom,
+        );
+    } else {
+        for markup in &paragraphs {
+            out.push_str(markup);
+        }
+    }
+    if seat.is_some() {
+        out.push(']');
+    }
+}
+
+/// Print only the lines of `paragraphs` that fit whole in `width_pt` by
+/// `height_pt`, and always the first, as Excel on Windows does for
+/// `vertOverflow="clip"`; what is left is then seated as if the rest did not
+/// exist. A paragraph measured unwrapped is one line high.
+fn write_lines_that_fit(out: &mut String, paragraphs: &[String], width_pt: f64, height_pt: f64) {
+    out.push_str("#context { let kept = (); let room = ");
+    let _ = write!(
+        out,
+        "{}pt; for (index, lines) in (",
+        format_f64(height_pt.max(0.0))
+    );
+    for markup in paragraphs {
+        let _ = write!(out, "[{markup}],");
+    }
+    let _ = write!(
+        out,
+        ").enumerate() {{ \
+         let height = measure(width: {}pt, lines).height; \
+         if height <= room {{ kept.push(lines); room -= height; continue }}; \
+         let line = calc.max(measure(width: 100000pt, lines).height, 0.01pt); \
+         let count = calc.max(calc.floor(room / line), if index == 0 {{ 1 }} else {{ 0 }}); \
+         if count > 0 {{ kept.push(block(width: 100%, height: calc.min(count * line, height), \
+         clip: true, spacing: 0pt, align(top, lines))) }}; \
+         break }}; \
+         kept.join() }}",
+        format_f64(width_pt.max(1.0)),
+    );
 }
 
 /// A worksheet picture, turned and mirrored about its centre as its

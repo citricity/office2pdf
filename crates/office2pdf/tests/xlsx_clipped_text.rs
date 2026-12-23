@@ -202,9 +202,11 @@ fn spilled_text_continued_onto_the_next_page_column_reads_each_word_where_it_sho
 
 #[test]
 fn a_text_box_across_a_page_column_edge_reads_each_word_where_it_shows() {
+    // The insets keep every word clear of the edge: one cut by it reads on
+    // both pages.
     let text = words("Boxw", 16);
     let shape = format!(
-        r#"<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="4" name="TextBox 1"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr><xdr:txBody><a:bodyPr wrap="square"/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="1400"/><a:t>{}</a:t></a:r></a:p></xdr:txBody></xdr:sp>"#,
+        r#"<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="4" name="TextBox 1"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr><xdr:txBody><a:bodyPr wrap="square" lIns="50800" rIns="50800"/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="1400"/><a:t>{}</a:t></a:r></a:p></xdr:txBody></xdr:sp>"#,
         text.join(" ")
     );
     // C2:F9 spans the edge between page-columns 1 and 2.

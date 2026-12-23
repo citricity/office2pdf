@@ -1461,6 +1461,19 @@ fn anchored_text_box(
         y_offset_pt += (height - width) / 2.0;
         std::mem::swap(&mut width, &mut height);
     }
+    let body: Option<crate::ir::SheetTextBody> = anchor.body.map(|mut body| {
+        let (across, down) = anchor
+            .shape_geometry
+            .as_ref()
+            .map_or((0.0, 0.0), |geometry| {
+                xlsx_drawing::text_rectangle_inset(geometry, width, height)
+            });
+        body.insets.left += across;
+        body.insets.right += across;
+        body.insets.top += down;
+        body.insets.bottom += down;
+        body
+    });
     // Excel draws the shape's preset outline, turned and mirrored as its
     // `a:xfrm` says, and turns its text with it (issue #2580).
     let shape: Option<crate::ir::Shape> = anchor.shape_geometry.map(|geometry| crate::ir::Shape {
@@ -1494,6 +1507,7 @@ fn anchored_text_box(
         fill: if shape.is_some() { None } else { anchor.fill },
         border: if shape.is_some() { None } else { anchor.border },
         vertical_center: anchor.vertical_center,
+        body,
         clip_window: None,
         shape,
         text_rotation_deg: anchor.text_rotation_deg,

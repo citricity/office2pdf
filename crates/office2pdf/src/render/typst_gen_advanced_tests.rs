@@ -2222,6 +2222,7 @@ fn make_sheet_text_box(anchor_row: u32, x_offset_pt: f64, height: f64) -> crate:
         fill: None,
         border: None,
         vertical_center: false,
+        body: None,
         clip_window: None,
         shape: None,
         text_rotation_deg: None,

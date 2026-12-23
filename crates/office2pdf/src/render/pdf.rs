@@ -1282,6 +1282,8 @@ pub(crate) fn compiled_image_bounds(
 pub(crate) struct PlacedGlyphRun {
     /// Distance from the page's left edge to the run's origin, in points.
     pub left_pt: f64,
+    /// Distance from the page's top edge to the run's baseline, in points.
+    pub baseline_pt: f64,
     pub text: String,
     /// The advance each glyph takes, in points and in layout order. The
     /// run's glyph origins are this list's running sums from `left_pt`.
@@ -1331,6 +1333,7 @@ pub(crate) fn compiled_glyph_runs(
                 }
                 FrameItem::Text(text) => out.push(PlacedGlyphRun {
                     left_pt: at.tx.to_pt(),
+                    baseline_pt: at.ty.to_pt(),
                     text: text.text.to_string(),
                     advances_pt: text
                         .glyphs

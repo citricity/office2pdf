@@ -1176,6 +1176,12 @@ fn scale_sheet_text_box(text_box: &mut crate::ir::SheetTextBox, scale: f64) {
     scale_clip_window(&mut text_box.clip_window, scale);
     text_box.width *= scale;
     text_box.height *= scale;
+    if let Some(body) = text_box.body.as_mut() {
+        body.insets.top *= scale;
+        body.insets.right *= scale;
+        body.insets.bottom *= scale;
+        body.insets.left *= scale;
+    }
     if let Some(border) = text_box.border.as_mut() {
         border.width *= scale;
     }
