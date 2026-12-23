@@ -134,7 +134,7 @@ fn refreshed_reference(
         .map(|cell| {
             let cell = cell.as_ref()?;
             if !numeric {
-                return Some(cell.formatted.clone());
+                return Some(cell.formatted.chars().take(LONGEST_TEXT).collect());
             }
             match cell.raw.trim().parse::<f64>() {
                 Ok(value) if value.is_finite() => Some(cell.raw.trim().to_string()),
@@ -387,6 +387,11 @@ pub(super) fn referenced_cells(
     referenced_range(book, formula).map(|range| range.cells)
 }
 
+/// A sheet's last row.
+const LAST_ROW: u32 = 1_048_576;
+/// The longest text a chart takes from a cell.
+const LONGEST_TEXT: usize = 255;
+
 fn referenced_range(
     book: &umya_spreadsheet::Spreadsheet,
     formula: &str,
@@ -413,9 +418,14 @@ fn referenced_range(
     }
     let sheet = book.get_sheet_by_name(&sheet_name)?;
     // Nothing past the sheet's highest row holds a cell: a whole-column
-    // reference reads the rows in use.
-    let row_hi = row_hi.min(sheet.get_highest_row().max(row_lo));
-    // A series that runs on into its table's totals row stops short of it.
+    // reference reads the rows in use. A shorter one plots its blank rows.
+    let row_hi = if row_hi >= LAST_ROW {
+        row_hi.min(sheet.get_highest_row().max(row_lo))
+    } else {
+        row_hi
+    };
+    // A series that ends on its table's totals row stops short of it. One
+    // that runs on past the table plots it.
     let ends_in_totals = sheet.get_tables().iter().any(|table| {
         let (start, end) = table.get_area();
         *table.get_totals_row_count() > 0
@@ -602,5 +612,21 @@ mod tests {
         book.get_sheet_mut(&0).unwrap().add_table(table);
         let fresh = refresh_chart_caches(CHART, &book).expect("a new cache");
         assert!(fresh.contains(r#"<c:ptCount val="2"/>"#), "{fresh}");
+        // A series that runs on past the table plots the row, and the blank
+        // one after it.
+        let past = CHART.replace("$B$2:$B$4", "$B$2:$B$5");
+        let fresh = refresh_chart_caches(&past, &book).expect("a new cache");
+        assert!(fresh.contains(r#"<c:ptCount val="4"/>"#), "{fresh}");
+        assert!(fresh.contains(r#"<c:pt idx="2"><c:v>3</c:v>"#), "{fresh}");
+    }
+
+    /// Excel takes the first 255 characters of a cell's text.
+    #[test]
+    fn a_long_name_is_cut() {
+        let mut book = book();
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        sheet.get_cell_mut((2, 1)).set_value_string("n".repeat(300));
+        let fresh = refresh_chart_caches(CHART, &book).expect("a new cache");
+        assert!(fresh.contains(&format!("<c:v>{}</c:v>", "n".repeat(255))));
     }
 }
