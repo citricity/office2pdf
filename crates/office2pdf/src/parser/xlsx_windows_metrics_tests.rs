@@ -2360,3 +2360,45 @@ fn windows_thick_boundaries_add_a_pixel_to_their_own_row() {
         .collect();
     assert_eq!(units, [127.0, 121.0, 127.0, 133.0, 121.0]);
 }
+
+/// Bold faces take their own screen row, for one line and for each wrapped
+/// one: Arial 11 bold is 20 pixels where the regular face is 19, and Times New
+/// Roman 11 bold 19 where the regular is 20. Under Calibri 7 (12 pixels, 79
+/// device units) Windows Excel prints 131 and 125 units, and 263 and 250 for
+/// two lines (issue #2740).
+#[test]
+fn windows_rows_take_the_bold_faces_height() {
+    let units = |family: &str, bold: &str| -> Vec<f64> {
+        let cell = |reference: &str, style: u32, text: &str| {
+            format!(
+                r#"<c r="{reference}" s="{style}" t="inlineStr"><is><t xml:space="preserve">{text}</t></is></c>"#
+            )
+        };
+        let data = workbook_with_fonts(
+            "Calibri",
+            7.0,
+            &format!(r#"<font>{bold}<sz val="11"/><name val="{family}"/><family val="2"/></font>"#),
+            r#"<sheetFormatPr defaultRowHeight="9"/>"#,
+            &format!(
+                r#"<row r="1">{}</row><row r="2">{}</row>"#,
+                cell("A1", 1, "x"),
+                cell("A2", 2, "x&#10;x")
+            ),
+            None,
+            "",
+            r#"<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="top"/></xf><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>"#,
+            1,
+        );
+        sheet_pages(&data, Layout::Windows)[0]
+            .table
+            .rows
+            .iter()
+            .filter_map(|row| row.height.or(row.minimum_height))
+            .map(|height_pt| (height_pt * DEVICE_UNITS_PER_PT).round())
+            .collect()
+    };
+    assert_eq!(units("Arial", ""), [125.0, 250.0]);
+    assert_eq!(units("Arial", "<b/>"), [131.0, 263.0]);
+    assert_eq!(units("Times New Roman", ""), [131.0, 263.0]);
+    assert_eq!(units("Times New Roman", "<b/>"), [125.0, 250.0]);
+}

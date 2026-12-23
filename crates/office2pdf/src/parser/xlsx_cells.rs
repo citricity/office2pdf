@@ -4543,7 +4543,7 @@ fn wrapped_cell_screen_lines(
 }
 
 /// The screen row, in points, of the tallest font `cell`'s runs are set in,
-/// or `None` when they are all in the Normal font.
+/// or `None` when they all take the Normal font's own row.
 fn cell_line_screen_row_pt(cell: &TableCell, normal_font: &NormalFont) -> Option<f64> {
     cell.content
         .iter()
@@ -4562,8 +4562,12 @@ fn cell_line_screen_row_pt(cell: &TableCell, normal_font: &NormalFont) -> Option
             let in_normal_font: bool = (size_pt - normal_font.size_pt).abs() < 0.01
                 && (family.eq_ignore_ascii_case(&normal_font.family)
                     || family.eq_ignore_ascii_case(normal_font.grid_family()));
-            (!in_normal_font)
-                .then(|| super::windows_metrics::font_metrics(family, size_pt).screen_row_pt())
+            let bold: bool = run.style.bold.unwrap_or(false);
+            let row_pt: f64 =
+                super::windows_metrics::sheet_line_screen_row_pt(family, size_pt, bold);
+            let regular_pt: f64 =
+                super::windows_metrics::sheet_line_screen_row_pt(family, size_pt, false);
+            (!in_normal_font || row_pt != regular_pt).then_some(row_pt)
         })
         .max_by(f64::total_cmp)
 }

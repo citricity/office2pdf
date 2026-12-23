@@ -1031,7 +1031,33 @@ fn cell_font_screen_row_pt(
         umya_spreadsheet::VerticalAlignmentRunValues::Subscript => subscript_px,
         umya_spreadsheet::VerticalAlignmentRunValues::Baseline => 0.0,
     };
-    Some(font_metrics(family, size_pt).screen_row_pt() + script_px / SCREEN_PX_PER_PT)
+    let row_pt: f64 = sheet_line_screen_row_pt(family, size_pt, *cell_font.get_bold());
+    Some(row_pt + script_px / SCREEN_PX_PER_PT)
+}
+
+/// The faces and sizes whose bold takes a screen row of another height than
+/// the regular face's, with the pixels it adds. Read off Windows Excel rows of
+/// 8, 9, 10, 11, 12 and 14pt cells: the other sizes of these faces, and
+/// Calibri, Cambria, Tahoma and Verdana, take the same row in bold
+/// (issue #2740).
+const BOLD_ROW_EXTRA_PX: &[(&str, f64, f64)] = &[
+    ("Arial", 11.0, 1.0),
+    ("Arial", 12.0, 1.0),
+    ("Times New Roman", 8.0, -1.0),
+    ("Times New Roman", 11.0, -1.0),
+    ("Aptos", 10.0, -1.0),
+];
+
+/// The screen row, in points, of one line of cell text in `family` at
+/// `size_pt`, in the bold or the regular face.
+pub(super) fn sheet_line_screen_row_pt(family: &str, size_pt: f64, bold: bool) -> f64 {
+    let bold_extra_px: f64 = BOLD_ROW_EXTRA_PX
+        .iter()
+        .find(|(face, size, _)| {
+            bold && face.eq_ignore_ascii_case(family) && (size - size_pt).abs() < 0.01
+        })
+        .map_or(0.0, |(_, _, extra_px)| *extra_px);
+    font_metrics(family, size_pt).screen_row_pt() + bold_extra_px / SCREEN_PX_PER_PT
 }
 
 #[cfg(test)]
