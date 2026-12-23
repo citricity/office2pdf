@@ -2524,6 +2524,27 @@ impl XlsxParser {
 
             let print_titles = find_print_titles(&book, sheet);
             let titles = print_areas::AreaTitles::of(&ctx, print_titles, (row_start, row_end));
+            // Drawings stand on the rows the wrapped text above them grows, so
+            // a sheet with any has its rows built once for their heights,
+            // a chunk at a time like those that print.
+            let has_drawings: bool = chart_map.contains_key(sheet.get_name())
+                || image_map.contains_key(sheet.get_name())
+                || text_box_map.contains_key(sheet.get_name())
+                || line_shape_map.contains_key(sheet.get_name());
+            if has_drawings && ctx.uses_windows_layout() {
+                if let Some((title_start, title_end)) = titles.rows_above {
+                    let rows = titles.build_rows(sheet, &mut ctx, title_start, title_end);
+                    ctx.note_wrapped_rows(&rows, title_start);
+                }
+                for chunk_start in (row_start..=row_end).step_by(chunk_size.max(1)) {
+                    let chunk_end: u32 = chunk_start
+                        .saturating_add(chunk_size as u32)
+                        .saturating_sub(1)
+                        .min(row_end);
+                    let rows = titles.build_rows(sheet, &mut ctx, chunk_start, chunk_end);
+                    ctx.note_wrapped_rows(&rows, chunk_start);
+                }
+            }
             let titles_lead_pt: (f64, f64) = titles.lead_pt(sheet, &ctx);
             let area_place: Option<xlsx_pagination::AreaPlace> = job
                 .area()

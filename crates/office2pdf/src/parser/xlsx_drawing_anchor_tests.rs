@@ -966,13 +966,16 @@ fn drawing_only_sheet_pages_a_turned_text_box_by_its_anchor_box() {
 
 // ----- Cell offsets on Windows Excel's printed grid -----
 
-fn parse_windows(data: &[u8]) -> Document {
-    let options = ConvertOptions {
+fn windows_options() -> ConvertOptions {
+    ConvertOptions {
         layout: crate::config::Layout::Windows,
         xlsx_ui_script: crate::config::XlsxUiScript::Latin,
         ..ConvertOptions::default()
-    };
-    XlsxParser.parse(data, &options).expect("parse").0
+    }
+}
+
+fn parse_windows(data: &[u8]) -> Document {
+    XlsxParser.parse(data, &windows_options()).expect("parse").0
 }
 
 /// A picture anchored 36.75pt x 7.5pt into C3 and ending 29.25pt x 6pt into
@@ -1352,7 +1355,8 @@ fn a_drawing_ending_on_a_page_edge_prints_its_column_beside_cells() {
 
 /// Excel places a drawing on the rows it prints: under a row that wrapped
 /// text makes three lines tall, a picture starts below all three. The row
-/// counted as one line, so the picture lay over the text above it.
+/// counted as one line, so the picture lay over the text above it. Read in
+/// chunks, the sheet places it alike.
 #[test]
 fn a_picture_under_a_wrapped_row_starts_below_its_lines() {
     let top_under = |text: &str| {
@@ -1364,7 +1368,13 @@ fn a_picture_under_a_wrapped_row_starts_below_its_lines() {
             }),
             &two_cell_picture((0, 1), (1, 3)),
         );
-        sheet_pages(&parse_windows(&data))[0].images[0].y_offset_pt
+        let top_pt: f64 = sheet_pages(&parse_windows(&data))[0].images[0].y_offset_pt;
+        let (chunks, _) = XlsxParser
+            .parse_streaming(&data, &windows_options(), 1)
+            .unwrap();
+        let streamed_pt: f64 = sheet_pages(&chunks[0])[0].images[0].y_offset_pt;
+        assert!(close(streamed_pt, top_pt), "{streamed_pt} for {top_pt}");
+        top_pt
     };
     let line_pt: f64 = top_under("one");
     let three_pt: f64 = top_under("one\ntwo\nthree");
