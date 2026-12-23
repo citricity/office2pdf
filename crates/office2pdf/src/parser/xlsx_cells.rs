@@ -633,7 +633,7 @@ fn excel_numeric_text_width_pt(
     let family: &str = style
         .font_family
         .as_deref()
-        .or_else(|| normal_font.map(NormalFont::resolved_family))
+        .or_else(|| normal_font.map(NormalFont::grid_family))
         .unwrap_or("Calibri");
     let size_pt: f64 = style
         .font_size
@@ -768,7 +768,7 @@ fn windows_numeric_fit<'a>(
         family: style
             .font_family
             .as_deref()
-            .or_else(|| normal_font.map(NormalFont::resolved_family))
+            .or_else(|| normal_font.map(NormalFont::grid_family))
             .unwrap_or("Calibri"),
         size_pt: style
             .font_size
@@ -1725,8 +1725,8 @@ impl NormalFont {
             .unwrap_or(&self.family)
     }
 
-    /// The face the Windows layout prices columns and rows on: the resolved
-    /// family, or Windows Excel's stand-in where it does not have that face.
+    /// The face the Windows layout prices columns and rows on and prints
+    /// Normal text in: the resolved family, or Windows Excel's stand-in where it does not have that face.
     pub(super) fn grid_family(&self) -> &str {
         self.windows_stand_in
             .unwrap_or_else(|| self.resolved_family())
@@ -1938,7 +1938,7 @@ fn styled_cell_padding(style: &TextStyle, normal_font: Option<&NormalFont>) -> I
     let family: &str = style
         .font_family
         .as_deref()
-        .or_else(|| normal_font.map(NormalFont::resolved_family))
+        .or_else(|| normal_font.map(NormalFont::grid_family))
         .unwrap_or("Calibri");
     let size_pt: f64 = style
         .font_size
@@ -2047,7 +2047,7 @@ pub(super) fn indent_unit_pt(family: &str, size_pt: f64) -> f64 {
 /// nothing reaches this with a level to scale.
 pub(super) fn resolve_indent_unit_pt(normal_font: Option<&NormalFont>) -> f64 {
     match normal_font {
-        Some(font) => indent_unit_pt(font.resolved_family(), font.size_pt),
+        Some(font) => indent_unit_pt(font.grid_family(), font.size_pt),
         None => indent_unit_pt("Calibri", 11.0),
     }
 }
@@ -2919,7 +2919,7 @@ fn measured_run_width_pt(run: &Run, normal_font: Option<&NormalFont>) -> Option<
     let family: &str = style
         .font_family
         .as_deref()
-        .or_else(|| normal_font.map(NormalFont::resolved_family))
+        .or_else(|| normal_font.map(NormalFont::grid_family))
         .unwrap_or("Calibri");
     let size_pt: f64 = style
         .font_size
@@ -4548,10 +4548,10 @@ fn cell_line_screen_row_pt(cell: &TableCell, normal_font: &NormalFont) -> Option
                 .style
                 .font_family
                 .as_deref()
-                .unwrap_or(normal_font.resolved_family());
+                .unwrap_or(normal_font.grid_family());
             let in_normal_font: bool = (size_pt - normal_font.size_pt).abs() < 0.01
                 && (family.eq_ignore_ascii_case(&normal_font.family)
-                    || family.eq_ignore_ascii_case(normal_font.resolved_family()));
+                    || family.eq_ignore_ascii_case(normal_font.grid_family()));
             (!in_normal_font)
                 .then(|| super::windows_metrics::font_metrics(family, size_pt).screen_row_pt())
         })
@@ -5680,7 +5680,7 @@ pub(super) fn resolve_column_unit_pt(
     normal_font
         // Bold is not modelled here: `NormalFont` carries no weight, and cell
         // fonts do not participate in column pricing at all (issue #366).
-        .map(|font| column_unit_pt(font.resolved_family(), font.size_pt, false))
+        .map(|font| column_unit_pt(font.grid_family(), font.size_pt, false))
         .unwrap_or_else(|| sheet_column_unit_pt(sheet))
 }
 

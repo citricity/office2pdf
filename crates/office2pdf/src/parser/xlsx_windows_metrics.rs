@@ -852,7 +852,7 @@ fn cell_font_screen_row_pt(
     let printed: Cow<'_, str> = super::xlsx_style::printed_font_family(cell_font, normal_font);
     let family: &str = if printed.is_empty() {
         normal_font
-            .map(NormalFont::resolved_family)
+            .map(NormalFont::grid_family)
             .unwrap_or(DEFAULT_FAMILY)
     } else {
         &printed

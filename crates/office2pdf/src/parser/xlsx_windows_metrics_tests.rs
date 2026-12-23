@@ -2215,3 +2215,21 @@ fn windows_cells_print_in_the_stand_in_of_a_font_excel_lacks() {
     assert!((heights[0] - normal.printed_row_pt(arial_14_px, 1.0)).abs() < 0.01);
     assert_eq!(heights[0], heights[1]);
 }
+
+/// A cell that names no font inherits the Normal font, and with it the face
+/// Windows Excel prints for a Normal font it does not have (issue #2721).
+#[test]
+fn windows_unstyled_cells_print_in_the_normal_fonts_stand_in() {
+    let data = workbook(
+        "Clear Sans",
+        10.0,
+        r#"<sheetFormatPr defaultRowHeight="12.75"/>"#,
+        &format!(r#"<row r="1">{}</row>"#, inline_cell("A1")),
+    );
+    for (layout, family) in [(Layout::Windows, "Arial"), (Layout::Mac, "Clear Sans")] {
+        assert_eq!(
+            cell_font_families(&sheet_pages(&data, layout)[0]),
+            [Some(family.to_string())]
+        );
+    }
+}

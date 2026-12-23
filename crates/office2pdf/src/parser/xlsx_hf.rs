@@ -200,7 +200,7 @@ pub(super) fn parse_hf_format_string_with_fields(
     // clones the open segment's style, so a later code overrides it from that
     // point on and nothing else has to thread it.
     let opening_segment = || HfSegment {
-        family: normal_font.map(|font| font.resolved_family().to_string()),
+        family: normal_font.map(|font| font.grid_family().to_string()),
         size_pt: normal_font.map(|font| font.size_pt),
         color: normal_font.and_then(|font| font.color),
         ..HfSegment::default()

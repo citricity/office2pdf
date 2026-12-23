@@ -148,7 +148,7 @@ pub(super) fn extract_cell_text_style(
     // Excel resolves: a `<scheme>` defers it to the theme (issue #1380).
     let font_name: &str = font.get_name();
     let font_family: Option<String> = if font_name.is_empty() {
-        normal_font.map(|normal| normal.resolved_family().to_string())
+        normal_font.map(|normal| normal.grid_family().to_string())
     } else {
         Some(printed_font_family(font, normal_font).into_owned())
     };
@@ -202,7 +202,7 @@ fn normal_font_text_style(normal_font: Option<&super::xlsx_cells::NormalFont>) -
         return TextStyle::default();
     };
     TextStyle {
-        font_family: Some(normal.resolved_family().to_string()),
+        font_family: Some(normal.grid_family().to_string()),
         font_size: Some(normal.size_pt),
         ..TextStyle::default()
     }

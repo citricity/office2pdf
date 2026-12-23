@@ -131,7 +131,7 @@ fn heading_cell(text: String, text_style: TextStyle, border: CellBorder) -> Tabl
 /// puts them in the face it resolves to (issue #1380).
 fn heading_text_style(normal_font: Option<&NormalFont>) -> TextStyle {
     TextStyle {
-        font_family: normal_font.map(|font| font.resolved_family().to_string()),
+        font_family: normal_font.map(|font| font.grid_family().to_string()),
         font_size: normal_font.map(|font| font.size_pt),
         ..TextStyle::default()
     }
