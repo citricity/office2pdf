@@ -1410,6 +1410,7 @@ fn page_flow(
     print: &print_options::SheetPrintOptions,
     ctx: &SheetContext,
     titles: &print_areas::AreaTitles,
+    fills_print_area: bool,
 ) -> xlsx_pagination::PageFlow {
     let before: usize = titles.column_count() + usize::from(print.prints_headings);
     let column_starts: Vec<usize> = if fit.fits_to_page && fit.pages_wide.is_some() {
@@ -1425,6 +1426,7 @@ fn page_flow(
         column_starts,
         row_starts: Vec::new(),
         over_then_down: print.prints_over_then_down,
+        fills_print_area,
     }
 }
 
@@ -1447,6 +1449,7 @@ fn drawing_only_page_flow(
         column_starts: starts(collect_column_breaks(sheet), fit.map(|fit| fit.pages_wide)),
         row_starts: starts(collect_row_breaks(sheet), fit.map(|fit| fit.pages_tall)),
         over_then_down: print.is_some_and(|print| print.prints_over_then_down),
+        fills_print_area: false,
     }
 }
 
@@ -2592,8 +2595,14 @@ impl XlsxParser {
             let header_footer_scales_with_doc: bool =
                 sheet_header_footer_scales_with_doc(&sheet_name, &print_setups);
 
-            let flow: xlsx_pagination::PageFlow =
-                page_flow(sheet, &fit, &sheet_print_options, &ctx, &titles);
+            let flow: xlsx_pagination::PageFlow = page_flow(
+                sheet,
+                &fit,
+                &sheet_print_options,
+                &ctx,
+                &titles,
+                job.area().is_some(),
+            );
 
             // Process rows in chunks
             let mut chunk_start = row_start;
@@ -3268,8 +3277,14 @@ impl Parser for XlsxParser {
             }
             let header_footer_scales_with_doc: bool =
                 sheet_header_footer_scales_with_doc(sheet.get_name(), &print_setups);
-            let flow: xlsx_pagination::PageFlow =
-                page_flow(sheet, &fit, &sheet_print_options, &ctx, &titles);
+            let flow: xlsx_pagination::PageFlow = page_flow(
+                sheet,
+                &fit,
+                &sheet_print_options,
+                &ctx,
+                &titles,
+                job.area().is_some(),
+            );
             // Only the rows named by `_xlnm.Print_Titles` repeat on later
             // pages. Rows above them still lead the table, but print once, so
             // they go into a non-repeating header block.

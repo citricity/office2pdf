@@ -638,3 +638,76 @@ fn a_row_wrapped_in_a_page_wide_column_keeps_the_height_of_its_own_width() {
         "{lines} lines, as Excel's own export"
     );
 }
+
+/// Column A filled down to row 120 (three pages), and one cell on a second
+/// page-column at `E{inked_row}`.
+fn two_page_columns(inked_row: u32, after: &str) -> String {
+    let rows: String = (1..=120)
+        .map(|index| {
+            let mut cells = text_cell(&format!("A{index}"), 0, "a");
+            if index == inked_row {
+                cells.push_str(&text_cell(&format!("E{index}"), 0, "e"));
+            }
+            row(index, &cells)
+        })
+        .collect();
+    format!(
+        r#"<cols><col min="1" max="5" width="24" customWidth="1"/></cols><sheetData>{rows}</sheetData>{after}"#
+    )
+}
+
+const HEADINGS: &str = r#"<printOptions headings="1"/>"#;
+
+#[test]
+fn headings_and_gridlines_run_on_to_the_foot_of_the_last_page() {
+    let row_count = |print: &str| {
+        let xml = two_page_columns(3, &format!("{print}{MARGINS}"));
+        let pages = printed_pages(&sheet_xlsx(&xml, ""));
+        pages.last().unwrap().table.rows.len()
+    };
+    assert_eq!(row_count(""), 3, "nothing prints below the last ink");
+    // The strip of letters and 46 rows, or 47 rows, fill the page.
+    assert_eq!(row_count(HEADINGS), 47);
+    assert_eq!(row_count(r#"<printOptions gridLines="1"/>"#), 47);
+}
+
+#[test]
+fn heading_letters_alone_print_no_page_after_a_manual_row_break() {
+    let breaks = r#"<rowBreaks count="1" manualBreakCount="1"><brk id="10" max="16383" man="1"/></rowBreaks>"#;
+    let xml = two_page_columns(3, &format!("{HEADINGS}{MARGINS}{breaks}"));
+    let options = windows_letter();
+    let (document, _) = XlsxParser.parse(&sheet_xlsx(&xml, ""), &options).unwrap();
+    let pages = sheet_pages(vec![document]);
+    // Two parts of column A, then the second page-column of the first part.
+    assert_eq!(pages.len(), 3);
+    assert_eq!(pages[2].table.rows.len(), 11);
+}
+
+#[test]
+fn over_then_down_drops_blank_pages_from_the_last_page_row_only() {
+    let setup = r#"<pageSetup paperSize="1" pageOrder="overThenDown"/>"#;
+    let xml = two_page_columns(3, &format!("{MARGINS}{setup}"));
+    let pages = printed_pages(&sheet_xlsx(&xml, ""));
+    let blank: Vec<bool> = pages
+        .iter()
+        .map(|page| (0..page.table.rows.len()).all(|row| row_texts(page, row).concat().is_empty()))
+        .collect();
+    assert_eq!(blank, [false, false, false, true, false]);
+}
+
+#[test]
+fn every_page_of_a_print_area_prints() {
+    let area = |reference: &str| {
+        format!(
+            r#"<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">S!{reference}</definedName></definedNames>"#
+        )
+    };
+    let xml = two_page_columns(3, MARGINS);
+    let row_count = |names: &str| -> usize {
+        let pages = printed_pages(&sheet_xlsx(&xml, names));
+        pages.last().unwrap().table.rows.len()
+    };
+    assert_eq!(row_count(""), 3);
+    assert_eq!(row_count(&area("$A$1:$E$120")), 120);
+    assert_eq!(row_count(&area("$A:$E")), 120);
+}

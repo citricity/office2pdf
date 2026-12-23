@@ -6405,7 +6405,8 @@ pub(super) fn prepare_sheet_context(
 
     let last_printed_row: u32 = print_areas
         .iter()
-        .map(|area| area.within((max_col, max_row)).end_row)
+        // An area of whole columns reaches the last row there is.
+        .map(|area| area.rows.map_or(super::EXCEL_MAX_ROWS, |(_, end)| end))
         .max()
         .unwrap_or_else(|| {
             // A set height makes an empty row below the printed ones count.

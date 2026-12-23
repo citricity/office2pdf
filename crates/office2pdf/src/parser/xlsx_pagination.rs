@@ -110,6 +110,9 @@ pub(super) struct PageFlow {
     pub(super) row_starts: Vec<usize>,
     /// `pageOrder="overThenDown"`: the pages across print before those down.
     pub(super) over_then_down: bool,
+    /// Whether the pages belong to a print area, whose every page prints,
+    /// blank or not.
+    pub(super) fills_print_area: bool,
 }
 
 /// A sheet page built but not yet split into printed pages.
@@ -174,6 +177,7 @@ pub(super) fn split_settled_area(
     max_page_columns: Option<usize>,
 ) -> ColumnSplit {
     let over_then_down: bool = parts.first().is_some_and(|part| part.flow.over_then_down);
+    let fills_print_area: bool = parts.first().is_some_and(|part| part.flow.fills_print_area);
     let mut clipped_page_columns: usize = 0;
     let mut parts: Vec<PageColumns> = parts
         .into_iter()
@@ -183,7 +187,13 @@ pub(super) fn split_settled_area(
             split
         })
         .collect();
-    end_sequence_at_last_ink(&mut parts);
+    if !fills_print_area {
+        if over_then_down {
+            end_page_row_at_last_ink(&mut parts);
+        } else {
+            end_sequence_at_last_ink(&mut parts);
+        }
+    }
     // Each part's page-columns, each with its page-rows where the renderer
     // cannot be left to break the rows.
     let mut parts: Vec<Vec<Vec<SheetPage>>> = parts
@@ -485,10 +495,17 @@ pub(super) fn running_totals(heights_pt: impl Iterator<Item = f64>) -> Vec<f64> 
 struct PageColumns {
     pages: Vec<SheetPage>,
     clipped_page_columns: usize,
-    /// How many rows the last page-column inks.
-    last_inked_row_count: usize,
+    /// What each of `pages` inks.
+    inks: Vec<PageColumnInk>,
+}
+
+/// How far down a page-column inks its rows.
+#[derive(Debug, Clone, Copy, Default)]
+struct PageColumnInk {
+    /// One past its last inked row, or zero.
+    row_count: usize,
     /// Whether its repeated print-title rows ink any.
-    last_titles_inked: bool,
+    titles_inked: bool,
     /// Whether it prints however blank it is, for a drawing ending on its
     /// edge: nothing of the drawing shows there, but the printed range
     /// reaches the column its anchor names.
@@ -514,9 +531,7 @@ fn split_page_columns(
     let unsplit = |page: SheetPage| PageColumns {
         pages: vec![page],
         clipped_page_columns: 0,
-        last_inked_row_count: 0,
-        last_titles_inked: false,
-        ends_a_drawing: false,
+        inks: vec![PageColumnInk::default()],
     };
     let mut page: SheetPage = fit_page_to_pages(page, fit, header_footer_scales_with_doc);
     if let Some(labels) = page_top_labels.as_ref().filter(|labels| !labels.is_empty()) {
@@ -598,8 +613,7 @@ fn split_page_columns(
     });
 
     let mut result: Vec<SheetPage> = Vec::with_capacity(groups.len());
-    let mut last_group_inked_row_count: usize = 0;
-    let mut last_group_titles_inked: bool = false;
+    let mut inks: Vec<PageColumnInk> = Vec::with_capacity(groups.len());
     for (index, &(start, end)) in groups.iter().enumerate() {
         // A line short of the last printed column ends at a manual break, on
         // every page-column past it.
@@ -616,8 +630,14 @@ fn split_page_columns(
             repeated_titles_inked,
         } = slice_table_columns(&page.table, (start, end), spills_from);
         apply_row_floors(&mut table, &row_floors);
-        last_group_inked_row_count = inked_row_count;
-        last_group_titles_inked = repeated_titles_inked;
+        let window_left_pt: f64 = page.table.column_widths[..start].iter().sum();
+        inks.push(PageColumnInk {
+            row_count: inked_row_count,
+            titles_inked: repeated_titles_inked,
+            ends_a_drawing: inked_row_count == 0
+                && index + 1 == groups.len()
+                && drawing_ends_at(&page, window_left_pt),
+        });
         // Excel repeats title columns on pages that no longer show them.
         let mut repeated_title_width_pt: f64 = 0.0;
         if let (Some(title_table), Some((title_start, _))) = (title_table.as_ref(), title_columns)
@@ -628,7 +648,6 @@ fn split_page_columns(
         }
         // The window this page-column prints, in sheet points, and where its
         // own columns begin on the page once the repeated titles are in front.
-        let window_left_pt: f64 = page.table.column_widths[..start].iter().sum();
         let window = SheetClipWindow {
             left_pt: repeated_title_width_pt,
             width_pt: page.table.column_widths[start..end].iter().sum(),
@@ -648,14 +667,10 @@ fn split_page_columns(
             paper_map: page.paper_map,
         });
     }
-    let last_start: usize = groups.last().map_or(0, |&(start, _)| start);
-    let last_edge_pt: f64 = page.table.column_widths[..last_start].iter().sum();
     PageColumns {
         pages: result,
         clipped_page_columns,
-        last_inked_row_count: last_group_inked_row_count,
-        last_titles_inked: last_group_titles_inked,
-        ends_a_drawing: last_group_inked_row_count == 0 && drawing_ends_at(&page, last_edge_pt),
+        inks,
     }
 }
 
@@ -1421,33 +1436,91 @@ fn cell_carries_ink(cell: &TableCell) -> bool {
 /// `parts` are what manual row breaks split the printed range into. The last
 /// page-column runs down all of them, so a blank part of it before an inked
 /// one prints, and only the parts after its last ink are dropped.
+///
+/// Where gridlines or headings print, a page that prints does so whole: they
+/// run on to its foot, past the last inked row.
+///
+/// A print area is another matter: Windows Excel prints every page of it, so
+/// its caller drops none.
 fn end_sequence_at_last_ink(parts: &mut [PageColumns]) {
     for part in parts.iter_mut().rev() {
-        if part.last_titles_inked || part.ends_a_drawing || part.pages.len() <= 1 {
+        let ink: PageColumnInk = part.inks.last().copied().unwrap_or_default();
+        if ink.titles_inked || ink.ends_a_drawing || part.pages.len() <= 1 {
             return;
         }
         let Some(last) = part.pages.last_mut() else {
             return;
         };
-        if part.last_inked_row_count > 0 {
-            let kept: usize = part
-                .last_inked_row_count
+        if ink.row_count > 0 {
+            let mut kept: usize = ink
+                .row_count
                 .max(last.table.header_row_count)
                 .max(rows_down_to_drawings(last));
+            if last.table.prints_gridlines || last.table.prints_headings {
+                kept = rows_to_page_end(last, kept);
+            }
             last.table.rows.truncate(kept);
             return;
         }
         // A drawing continued onto this page-column paints there even
         // though no cell does, so the tile still prints (issue #1598).
-        if !(last.charts.is_empty()
-            && last.images.is_empty()
-            && last.text_boxes.is_empty()
-            && last.shapes.is_empty())
-        {
+        if carries_drawings(last) {
             return;
         }
         part.pages.pop();
+        part.inks.pop();
     }
+}
+
+/// [`end_sequence_at_last_ink`] for pages that print over, then down: the
+/// sequence ends within the last page-row, whose blank pages after its last
+/// inked one are dropped. A blank page above it lies before that ink, so it
+/// prints.
+fn end_page_row_at_last_ink(parts: &mut [PageColumns]) {
+    let Some(part) = parts.last_mut() else {
+        return;
+    };
+    for column in (1..part.pages.len()).rev() {
+        let ink: PageColumnInk = part.inks[column];
+        let page: &mut SheetPage = &mut part.pages[column];
+        let body_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
+        let Some(starts) = page_start_rows(&page.table, body_height_pt) else {
+            return;
+        };
+        let last_page_start: usize = starts.last().copied().unwrap_or(0);
+        if ink.titles_inked
+            || ink.ends_a_drawing
+            || ink.row_count > last_page_start
+            || (carries_drawings(page) && rows_down_to_drawings(page) > last_page_start)
+        {
+            return;
+        }
+        if last_page_start > 0 {
+            page.table.rows.truncate(last_page_start);
+        } else {
+            part.pages.pop();
+            part.inks.pop();
+        }
+    }
+}
+
+fn carries_drawings(page: &SheetPage) -> bool {
+    !(page.charts.is_empty()
+        && page.images.is_empty()
+        && page.text_boxes.is_empty()
+        && page.shapes.is_empty())
+}
+
+/// `row_count` rows of `page`, and on to the end of the printed page the last
+/// of them is on.
+fn rows_to_page_end(page: &SheetPage, row_count: usize) -> usize {
+    let body_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
+    page_start_rows(&page.table, body_height_pt).map_or(row_count, |starts| {
+        starts
+            .into_iter()
+            .find(|start| *start >= row_count)
+            .unwrap_or(page.table.rows.len())
+    })
 }
 
 /// How many of a page's rows its lowest drawing reaches: the drawings print
@@ -2038,8 +2111,11 @@ fn slice_table_columns(
     let mut rows: Vec<TableRow> = Vec::with_capacity(table.rows.len());
     let mut inked_row_count: usize = 0;
     let mut repeated_titles_inked: bool = false;
-    let repeated_titles = table.non_repeating_header_row_count
-        ..table.non_repeating_header_row_count + table.header_row_count;
+    let RepeatedRows {
+        strip,
+        titles_start,
+        titles_end,
+    } = RepeatedRows::of(table);
     for (row_index, row) in table.rows.iter().enumerate() {
         let mut column_cursor: usize = 0;
         let mut cells: Vec<TableCell> = Vec::new();
@@ -2195,9 +2271,10 @@ fn slice_table_columns(
             cells,
             height: row.height,
         });
-        if row_paints {
+        // The column letters of printed headings are no ink of the sheet's.
+        if row_paints && row_index >= strip {
             inked_row_count = inked_row_count.max(row_ink_reach);
-            repeated_titles_inked |= repeated_titles.contains(&row_index);
+            repeated_titles_inked |= (titles_start..titles_end).contains(&row_index);
         }
     }
     let inked_row_count: usize = inked_row_count.min(rows.len());
