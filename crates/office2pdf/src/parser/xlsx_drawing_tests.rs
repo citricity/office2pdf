@@ -968,3 +968,19 @@ fn an_upright_quarter_turned_shape_turns_its_text_back() {
     .collect();
     assert_eq!(turns, vec![Some(-90.0), Some(90.0), None, None]);
 }
+
+/// A workbook without a theme part draws its charts in the theme Excel gives
+/// a new workbook, as it does its cells.
+#[test]
+fn a_workbook_without_a_theme_takes_the_new_workbooks() {
+    let mut data = std::io::Cursor::new(Vec::new());
+    zip::ZipWriter::new(&mut data).finish().unwrap();
+    let bytes: Vec<u8> = data.into_inner();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).unwrap();
+    let (colors, fonts, _) = workbook_theme(&mut archive, "");
+    assert_eq!(
+        colors.get("accent1"),
+        Some(&crate::ir::Color::new(0x15, 0x60, 0x82))
+    );
+    assert_eq!(fonts.minor_latin.as_deref(), Some("Aptos Narrow"));
+}

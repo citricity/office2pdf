@@ -2933,8 +2933,26 @@ fn parse_drawing_line_shapes_with_theme_lines(
     result
 }
 
+/// The palette of the theme Excel for Microsoft 365 gives a workbook that has
+/// none.
+const NEW_WORKBOOK_THEME: [(&str, (u8, u8, u8)); 12] = [
+    ("dk1", (0x00, 0x00, 0x00)),
+    ("lt1", (0xFF, 0xFF, 0xFF)),
+    ("dk2", (0x0E, 0x28, 0x41)),
+    ("lt2", (0xE8, 0xE8, 0xE8)),
+    ("accent1", (0x15, 0x60, 0x82)),
+    ("accent2", (0xE9, 0x71, 0x32)),
+    ("accent3", (0x19, 0x6B, 0x24)),
+    ("accent4", (0x0F, 0x9E, 0xD5)),
+    ("accent5", (0xA0, 0x2B, 0x93)),
+    ("accent6", (0x4E, 0xA7, 0x2E)),
+    ("hlink", (0x46, 0x78, 0x86)),
+    ("folHlink", (0x96, 0x60, 0x7D)),
+];
+
 /// Read the workbook theme's color palette and Latin font scheme
-/// (`xl/theme/theme1.xml`, or the rels-declared target). A missing or
+/// (`xl/theme/theme1.xml`, or the rels-declared target). A workbook without a
+/// theme part takes the one Excel gives a new workbook, as its cells do. An
 /// unreadable theme yields an empty palette, which downgrades scheme
 /// resolution to the legacy light/dark fallback, and an empty font scheme,
 /// which leaves font selection to the renderer.
@@ -2951,6 +2969,17 @@ fn workbook_theme(
         .map(|target| resolve_relative_xl_path("xl", target))
         .unwrap_or_else(|| "xl/theme/theme1.xml".to_string());
     let theme_xml = read_zip_entry_string(archive, &theme_path);
+    if theme_xml.is_empty() {
+        let colors = NEW_WORKBOOK_THEME
+            .iter()
+            .map(|(slot, (r, g, b))| (slot.to_string(), crate::ir::Color::new(*r, *g, *b)))
+            .collect();
+        let fonts = ThemeFontScheme {
+            major_latin: Some("Aptos Display".to_string()),
+            minor_latin: Some("Aptos Narrow".to_string()),
+        };
+        return (colors, fonts, Vec::new());
+    }
     let line_styles: Vec<crate::parser::pptx::ThemeLineStyle> =
         crate::parser::pptx::parse_theme_line_styles(&theme_xml);
     (
