@@ -2492,6 +2492,11 @@ pub struct TableCell {
     /// merge. The renderer lays the line out across the whole merge, as
     /// Excel does, and prints the part that falls in this cell (issue #631).
     pub merge_window: Option<SheetMergeWindow>,
+    /// Set on each printed page's part of a merge down worksheet rows that
+    /// crosses the end of a page: where this part sits in the whole merge.
+    /// The renderer lays the content out in the whole merge, as Excel does,
+    /// and prints what falls in this part (issue #2726).
+    pub merge_row_window: Option<SheetMergeRowWindow>,
     /// How far the unwrapped line itself extends, in points, from the cell's
     /// own left gridline to the end of its text, inset included. Set together
     /// with `spill_width`, which is the *reach* the line may paint across —
@@ -2543,6 +2548,7 @@ impl Default for TableCell {
             spill_reach_left_pt: None,
             spill_continuation_offset_pt: None,
             merge_window: None,
+            merge_row_window: None,
             spill_line_extent: None,
             vertical_align: None,
             padding: None,
@@ -2687,6 +2693,18 @@ pub struct SheetMergeWindow {
     pub offset_pt: f64,
     /// Width of the whole merge, in points.
     pub width_pt: f64,
+}
+
+/// One printed page's part of a cell merged down rows that crosses the end of
+/// a page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SheetMergeRowWindow {
+    /// Height of the merge above this part, in points.
+    pub offset_pt: f64,
+    /// Height of the whole merge, in points.
+    pub height_pt: f64,
+    /// Rows of the whole merge.
+    pub row_span: u32,
 }
 
 /// Image data.

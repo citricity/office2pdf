@@ -417,7 +417,10 @@ fn generate_table_rows(
         // the row at its content's height while the next kept the floor.
         let floor_cell_index: Option<usize> = row.minimum_height.and_then(|_| {
             row.cells.iter().position(|cell| {
-                cell.col_span != 0 && cell.row_span == 1 && cell.spill_width.is_none()
+                cell.col_span != 0
+                    && cell.row_span == 1
+                    && cell.spill_width.is_none()
+                    && cell.merge_row_window.is_none()
             })
         });
         let mut col_pos: usize = 0;
@@ -1069,6 +1072,7 @@ fn generate_table_cell(
         && (declared_vertical_align == Some(CellVerticalAlign::Center)
             || (declared_vertical_align == Some(CellVerticalAlign::Bottom) && cell.col_span > 1))
         && cell.row_span <= 1
+        && cell.merge_row_window.is_none()
         && cell
             .content
             .iter()
@@ -1098,6 +1102,20 @@ fn generate_table_cell(
         || cell.padding.is_some()
         || seats_on_row_line;
 
+    // One page's part of a merge that crosses the end of a page draws its
+    // fill and borders as a cell of its own, and its content as the whole
+    // merge's, cut to the part.
+    let part_height_pt: Option<f64> = cell_track_height.or(row_minimum_height);
+    let whole_merge: Option<TableCell> = cell.merge_row_window.map(|window| TableCell {
+        row_span: window.row_span,
+        ..cell.clone()
+    });
+    let content_cell: &TableCell = whole_merge.as_ref().unwrap_or(cell);
+    let content_track_height: Option<f64> = match cell.merge_row_window {
+        Some(window) => Some(window.height_pt),
+        None => cell_track_height,
+    };
+
     let enclosing_cell_seats_on_descender: bool = ctx.cell_seats_text_on_descender;
     let enclosing_cell_vertical_align: Option<CellVerticalAlign> = ctx.cell_vertical_align;
     let enclosing_cell_sheet_row_line: Option<SheetRowLine> = ctx.cell_sheet_row_line.take();
@@ -1111,10 +1129,11 @@ fn generate_table_cell(
     // row seats its first baseline a measured whole point below the track's
     // top (issue #1606), while a top-aligned multi-row merge is outside the
     // measured regime. Auto rows have no fixed grid track at all.
-    ctx.cell_sheet_seat = cell_track_height
+    ctx.cell_sheet_seat = content_track_height
         .filter(|_| ctx.table_seats_bottom_aligned_text_on_descender)
         .filter(|_| {
-            cell.row_span <= 1 || effective_vertical_align == Some(CellVerticalAlign::Center)
+            content_cell.row_span <= 1
+                || effective_vertical_align == Some(CellVerticalAlign::Center)
         })
         .map(|track_pt| {
             let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
@@ -1125,7 +1144,7 @@ fn generate_table_cell(
                 descent_floor_pt: ctx.table_bottom_aligned_descent_floor_pt,
                 seats_on_windows_descent: ctx.table_seats_on_windows_descent,
                 is_horizontally_merged: cell.col_span > 1,
-                is_centered_multi_row: cell.row_span > 1
+                is_centered_multi_row: content_cell.row_span > 1
                     && effective_vertical_align == Some(CellVerticalAlign::Center),
                 row_has_thick_bottom: cell.row_has_thick_bottom,
             }
@@ -1392,6 +1411,18 @@ fn generate_table_cell(
             ctx,
         );
     }
+
+    let row_part: Option<MergeRowPart> = merge_row_part(
+        cell,
+        part_height_pt,
+        effective_vertical_align,
+        default_cell_padding,
+        ctx,
+    );
+    if row_part.is_some() {
+        out.push_str(MergeRowPart::OPEN);
+    }
+    let (cell, cell_track_height): (&TableCell, Option<f64>) = (content_cell, content_track_height);
 
     // Writer's positive-axis origin and Excel's filled-merge centring are
     // visual seats, not new layout measure. Keeping them as translations
@@ -1786,6 +1817,9 @@ fn generate_table_cell(
     if wraps_content_shift {
         out.push(']');
     }
+    if let Some(part) = &row_part {
+        part.close(out);
+    }
     ctx.cell_seats_text_on_descender = enclosing_cell_seats_on_descender;
     ctx.cell_vertical_align = enclosing_cell_vertical_align;
     ctx.cell_sheet_row_line = enclosing_cell_sheet_row_line;
@@ -1884,6 +1918,90 @@ impl WrappedMergePart {
         );
     }
 }
+
+/// One printed page's part of a merge that crosses the end of a page (see
+/// `split_merges_at_page_ends`).
+///
+/// The content is laid out in the whole merge's height, moved up by the part
+/// of the merge above, and clipped at the part's edges. A part the text does
+/// not reach gets none of it, so no page carries text it does not show.
+struct MergeRowPart {
+    /// The width between the cell's insets, or all there is.
+    measure: String,
+    /// This part's box, gridline to gridline.
+    width: String,
+    height_pt: f64,
+    window: crate::ir::SheetMergeRowWindow,
+    inset: Insets,
+    vertical_align: Option<CellVerticalAlign>,
+}
+
+fn merge_row_part(
+    cell: &TableCell,
+    part_height_pt: Option<f64>,
+    vertical_align: Option<CellVerticalAlign>,
+    default_cell_padding: Insets,
+    ctx: &GenCtx,
+) -> Option<MergeRowPart> {
+    let window: crate::ir::SheetMergeRowWindow = cell.merge_row_window?;
+    let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
+    let width_pt: Option<f64> = ctx
+        .sheet_cell_box
+        .as_ref()
+        .map(|cell_box| cell_box.part_width_pt);
+    let points = |value: f64| format!("{}pt", format_f64(value.max(0.0)));
+    Some(MergeRowPart {
+        measure: width_pt.map_or("100%".to_string(), |width| {
+            points(width - inset.left - inset.right)
+        }),
+        width: width_pt.map_or("100%".to_string(), points),
+        height_pt: part_height_pt?,
+        window,
+        inset,
+        vertical_align,
+    })
+}
+
+impl MergeRowPart {
+    const OPEN: &'static str = "#context { let o2p-merge = [";
+
+    fn close(&self, out: &mut String) {
+        let room_pt: f64 = (self.window.height_pt - self.inset.top - self.inset.bottom).max(0.0);
+        // Where the content starts below the merge's top inset, given its
+        // height.
+        let (align, top): (&str, &str) = match self.vertical_align {
+            Some(CellVerticalAlign::Top) => ("top", "0pt"),
+            Some(CellVerticalAlign::Center) => ("horizon", "(room - text) / 2"),
+            _ => ("bottom", "room - text"),
+        };
+        // Content placed out of flow, as turned text is, measures nothing:
+        // every part draws it and the clip decides.
+        let _ = write!(
+            out,
+            "]; let room = {room}pt; let text = measure(box(width: {measure}, o2p-merge)).height; \
+             let start = {top} + {inset_top}pt; \
+             if text == 0pt or (start + text > {from}pt and start < {to}pt) {{ \
+             place(top + left, dx: {dx}pt, dy: {dy}pt, box(width: {width}, height: {height}pt, clip: true, \
+             place(top + left, dx: {inset_left}pt, dy: {shift}pt, \
+             box(width: {measure}, height: room, align({align} + left, o2p-merge))))) }} }}",
+            room = format_f64(room_pt),
+            measure = self.measure,
+            inset_top = format_f64(self.inset.top),
+            from = format_f64(self.window.offset_pt + MERGE_PART_TOUCH_PT),
+            to = format_f64(self.window.offset_pt + self.height_pt - MERGE_PART_TOUCH_PT),
+            dx = format_geometry(-self.inset.left),
+            dy = format_geometry(-self.inset.top),
+            width = self.width,
+            height = format_f64(self.height_pt),
+            inset_left = format_geometry(self.inset.left),
+            shift = format_geometry(self.inset.top - self.window.offset_pt),
+        );
+    }
+}
+
+/// How far a line box may reach into a merge's part without any of its ink
+/// showing there.
+const MERGE_PART_TOUCH_PT: f64 = 1.0;
 
 /// The clip Excel puts on a wrapped sheet cell in a row of fixed height.
 ///

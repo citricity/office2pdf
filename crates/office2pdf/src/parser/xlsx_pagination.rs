@@ -14,8 +14,8 @@
 
 use crate::error::ConvertWarning;
 use crate::ir::{
-    Block, HFInline, HeaderFooter, SheetChart, SheetClipWindow, SheetMergeWindow, SheetPage, Table,
-    TableCell, TableRow,
+    Block, HFInline, HeaderFooter, SheetChart, SheetClipWindow, SheetMergeRowWindow,
+    SheetMergeWindow, SheetPage, Table, TableCell, TableRow,
 };
 
 /// The pages one sheet page splits into across its width, and how many
@@ -126,6 +126,29 @@ pub(super) fn split_sheet_page_by_width(
 /// [`super::pivot_titles`]): once the sheet is scaled, the labels go into
 /// the first row of every page after the first.
 pub(super) fn split_sheet_page_by_width_with_labels(
+    page: SheetPage,
+    title_columns: Option<(usize, usize)>,
+    fit: SheetFit,
+    header_footer_scales_with_doc: bool,
+    max_page_columns: Option<usize>,
+    page_top_labels: Option<&super::pivot_titles::PageTopLabels>,
+) -> ColumnSplit {
+    let mut split: ColumnSplit = split_page_columns(
+        page,
+        title_columns,
+        fit,
+        header_footer_scales_with_doc,
+        max_page_columns,
+        page_top_labels,
+    );
+    for page in &mut split.pages {
+        let body_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
+        split_merges_at_page_ends(&mut page.table, body_height_pt);
+    }
+    split
+}
+
+fn split_page_columns(
     page: SheetPage,
     title_columns: Option<(usize, usize)>,
     fit: SheetFit,
@@ -299,6 +322,122 @@ fn page_start_rows(table: &Table, body_height_pt: f64) -> Option<Vec<usize>> {
         rows_on_page += 1;
     }
     Some(starts)
+}
+
+/// Cut every merge down rows that crosses the end of a printed page into one
+/// part a page.
+///
+/// Excel breaks a page between two rows whatever is merged across them: the
+/// merge's fill and side borders go on at the next page's top, and its text
+/// prints where the whole merge puts it. The renderer keeps a cell spanning
+/// fixed rows whole, so the merge and every row beside it moved to the next
+/// page. Each part gets a [`SheetMergeRowWindow`]; only the first keeps the
+/// merge's top border and only the last its bottom one.
+fn split_merges_at_page_ends(table: &mut Table, body_height_pt: f64) {
+    if table
+        .rows
+        .iter()
+        .flat_map(|row| &row.cells)
+        .all(|cell| cell.row_span <= 1)
+    {
+        return;
+    }
+    let Some(starts) = page_start_rows(table, body_height_pt) else {
+        return;
+    };
+    let column_count: usize = table.column_widths.len();
+    split_merges_at_rows(&mut table.rows, column_count, &starts);
+}
+
+/// Cut every merge down `rows` at each of `starts`, the indexes of the rows
+/// that open a printed page (see [`split_merges_at_page_ends`]). A merge over
+/// a row whose height is left to its content is kept whole: where its content
+/// falls cannot be told.
+pub(super) fn split_merges_at_rows(rows: &mut [TableRow], column_count: usize, starts: &[usize]) {
+    if starts.is_empty() {
+        return;
+    }
+    let heights: Vec<Option<f64>> = rows
+        .iter()
+        .map(|row| row.height.or(row.minimum_height))
+        .collect();
+    let mut rowspan_remaining: Vec<usize> = vec![0; column_count];
+    // The later parts, each with its row and grid column.
+    let mut parts: Vec<(usize, usize, TableCell)> = Vec::new();
+    // The grid column of every cell, by row.
+    let mut columns: Vec<Vec<usize>> = Vec::with_capacity(rows.len());
+    for (row_index, row) in rows.iter_mut().enumerate() {
+        let mut column: usize = 0;
+        let mut row_columns: Vec<usize> = Vec::with_capacity(row.cells.len());
+        for cell in &mut row.cells {
+            while column < column_count && rowspan_remaining[column] > 0 {
+                column += 1;
+            }
+            row_columns.push(column);
+            // A covered cell, or one past the grid: neither is printed.
+            if cell.col_span == 0 || cell.row_span == 0 || column >= column_count {
+                continue;
+            }
+            let end_column: usize = (column + cell.col_span as usize).min(column_count);
+            let last: usize = (row_index + cell.row_span as usize).min(heights.len());
+            for remaining in &mut rowspan_remaining[column..end_column] {
+                *remaining = cell.row_span as usize;
+            }
+            let cuts: Vec<usize> = starts
+                .iter()
+                .copied()
+                .filter(|start| (row_index + 1..last).contains(start))
+                .collect();
+            let known_height_pt: Option<f64> = heights[row_index..last].iter().copied().sum();
+            if let Some(height_pt) = known_height_pt.filter(|_| !cuts.is_empty()) {
+                let whole: TableCell = cell.clone();
+                // A manual page break may have cut the merge already.
+                let merge: SheetMergeRowWindow =
+                    whole.merge_row_window.unwrap_or(SheetMergeRowWindow {
+                        offset_pt: 0.0,
+                        height_pt,
+                        row_span: (last - row_index) as u32,
+                    });
+                let window = |from: usize| SheetMergeRowWindow {
+                    offset_pt: merge.offset_pt
+                        + heights[row_index..from].iter().flatten().sum::<f64>(),
+                    ..merge
+                };
+                let edges: Vec<usize> = std::iter::once(row_index)
+                    .chain(cuts)
+                    .chain(std::iter::once(last))
+                    .collect();
+                for (index, edge) in edges.windows(2).enumerate() {
+                    let mut part: TableCell = whole.clone();
+                    part.row_span = (edge[1] - edge[0]) as u32;
+                    part.merge_row_window = Some(window(edge[0]));
+                    if let Some(border) = part.border.as_mut() {
+                        if index > 0 {
+                            border.top = None;
+                        }
+                        if edge[1] < last {
+                            border.bottom = None;
+                        }
+                    }
+                    if index == 0 {
+                        *cell = part;
+                    } else {
+                        parts.push((edge[0], column, part));
+                    }
+                }
+            }
+            column = end_column;
+        }
+        columns.push(row_columns);
+        for remaining in &mut rowspan_remaining {
+            *remaining = remaining.saturating_sub(1);
+        }
+    }
+    for (row_index, column, part) in parts {
+        let at: usize = columns[row_index].partition_point(|existing| *existing < column);
+        columns[row_index].insert(at, column);
+        rows[row_index].cells.insert(at, part);
+    }
 }
 
 /// The index in `row.cells` of the cell at grid column `column`, when the
@@ -990,6 +1129,10 @@ fn scale_sheet_page(
             *floor *= scale;
         }
         for cell in &mut row.cells {
+            if let Some(window) = cell.merge_row_window.as_mut() {
+                window.offset_pt *= scale;
+                window.height_pt *= scale;
+            }
             if let Some(padding) = cell.padding.as_mut() {
                 padding.top *= scale;
                 padding.right *= scale;

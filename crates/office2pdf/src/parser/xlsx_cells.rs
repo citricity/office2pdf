@@ -5614,6 +5614,7 @@ pub(super) fn build_rows_for_range(
                 spill_reach_left_pt,
                 spill_continuation_offset_pt: None,
                 merge_window: None,
+                merge_row_window: None,
                 spill_line_extent,
                 vertical_align: cell_vertical_align,
                 row_has_thick_bottom,

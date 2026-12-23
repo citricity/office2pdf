@@ -2965,6 +2965,14 @@ impl Parser for XlsxParser {
             } else {
                 // Split rows at break points
                 // Breaks are 1-indexed row numbers; break after that row
+                let mut rows: Vec<TableRow> = rows;
+                let starts: Vec<usize> = row_breaks
+                    .iter()
+                    .filter_map(|row| (row + 1).checked_sub(row_start))
+                    .map(|start| start as usize)
+                    .filter(|start| (1..rows.len()).contains(start))
+                    .collect();
+                xlsx_pagination::split_merges_at_rows(&mut rows, ctx.column_widths.len(), &starts);
                 let mut segments: Vec<(u32, Vec<TableRow>)> = Vec::new();
                 let mut current_segment: Vec<TableRow> = Vec::new();
                 let mut current_segment_start: u32 = row_start;
