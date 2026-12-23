@@ -48,6 +48,10 @@ mod sheet_format;
 mod sparklines;
 #[path = "xlsx_tables.rs"]
 mod tables;
+// The grid and the cell text take the rule up in later commits.
+#[allow(dead_code)]
+#[path = "xlsx_windows_fonts.rs"]
+mod windows_fonts;
 #[path = "xlsx_windows_metrics.rs"]
 mod windows_metrics;
 #[path = "xlsx_cells.rs"]
