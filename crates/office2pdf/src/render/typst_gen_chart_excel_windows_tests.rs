@@ -679,3 +679,28 @@ fn date_labels_turn_as_excels_do() {
     assert_eq!(date_label_turn(18), Some(-45.0));
     assert_eq!(date_label_turn(20), Some(-90.0));
 }
+
+/// An axis with a stated maximum is counted out in tenths of its interval, or
+/// the next unit of the 1-2-5 ladder above.
+#[test]
+fn a_stated_maximum_sets_the_major_unit() {
+    let labels = |max: f64| {
+        let xml = part(
+            "",
+            &bar_plot("col", &categories("C", 2), &[max * 0.3, max * 0.6]),
+            "",
+        );
+        let mut chart = windows_chart(&xml);
+        chart.value_axis_min = Some(0.0);
+        chart.value_axis_max = Some(max);
+        let mut source = String::new();
+        generate_chart_in(&mut source, &chart, Some((387.0, 300.0)));
+        (0..=40)
+            .filter(|tick| source.contains(&format!("[{}]", f64::from(*tick) * max / 40.0)))
+            .count()
+    };
+    assert_eq!(labels(20.0), 11);
+    assert_eq!(labels(100.0), 11);
+    assert_eq!(labels(50.0), 11);
+    assert_eq!(labels(80.0), 9);
+}

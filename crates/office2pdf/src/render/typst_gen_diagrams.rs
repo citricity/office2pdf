@@ -1275,6 +1275,22 @@ fn nice_axis(max_value: f64) -> (f64, f64) {
     (nice_max, step)
 }
 
+/// The major unit Excel on Windows counts an axis with a stated maximum out
+/// in: [`nice_axis`]'s ladder on the bare interval, which needs no headroom.
+/// Measured: 20 takes 2 and 21 takes 5, 50 takes 5 and 51 takes 10.
+fn stated_interval_unit(interval: f64) -> f64 {
+    if !(interval.is_finite() && interval > 0.0) {
+        return 1.0;
+    }
+    let magnitude: f64 = 10f64.powf((interval.log10() - 1e-9).floor());
+    let mantissa: f64 = interval / magnitude;
+    MAJOR_UNIT_FRACTIONS
+        .iter()
+        .find(|(upper, _)| mantissa <= *upper + 1e-9)
+        .map_or(1.0, |(_, fraction)| *fraction)
+        * magnitude
+}
+
 /// Choose PowerPoint's automatic scale for a horizontal value axis.
 ///
 /// PowerPoint applies the same 5% headroom as Excel, but limits how many
@@ -3195,6 +3211,9 @@ fn value_scale_for_axis(
     // 10%; taking the unit from the data gives 5% and twice the ticks (#1184).
     let step: f64 = match (stated_unit, stated_min.or(stated_max)) {
         (Some(unit), _) => unit,
+        (None, Some(_)) if chart.axis_details.windows_worksheet && stated_max.is_some() => {
+            stated_interval_unit(max - min)
+        }
         (None, Some(_)) => nice_axis(max - min).1,
         (None, None) => auto_step,
     };
