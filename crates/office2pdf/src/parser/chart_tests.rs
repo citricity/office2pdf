@@ -4601,3 +4601,34 @@ fn a_second_scatter_family_plots_on_its_own_value_axis() {
         crate::ir::ChartValueAxisRole::Secondary
     );
 }
+
+/// The primary group is the one whose category axis is drawn, though the file
+/// writes the other group's family first.
+#[test]
+fn the_group_with_the_drawn_category_axis_is_the_primary_one() {
+    let axis = |tag: &str, id: u8, cross: u8, position: &str, deleted: u8, max: u32| {
+        format!(
+            r#"<c:{tag}><c:axId val="{id}"/><c:scaling><c:max val="{max}"/></c:scaling><c:delete val="{deleted}"/><c:axPos val="{position}"/><c:crossAx val="{cross}"/></c:{tag}>"#
+        )
+    };
+    let xml = format!(
+        r#"<c:chartSpace {TWO_NAMESPACES}><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>{bar}<c:axId val="3"/><c:axId val="4"/></c:barChart><c:lineChart><c:grouping val="standard"/>{line}<c:axId val="1"/><c:axId val="2"/></c:lineChart>{}{}{}{}</c:plotArea></c:chart></c:chartSpace>"#,
+        axis("catAx", 1, 2, "b", 0, 5),
+        axis("valAx", 2, 1, "l", 0, 20),
+        axis("valAx", 4, 3, "r", 0, 40),
+        axis("catAx", 3, 4, "b", 1, 5),
+        bar = one_point_series("bar"),
+        line = one_point_series("line"),
+    );
+    let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
+    assert!(!chart.category_axis_deleted);
+    assert_eq!(chart.value_axis_max, Some(20.0));
+    assert_eq!(
+        chart.series[0].value_axis,
+        crate::ir::ChartValueAxisRole::Secondary
+    );
+    assert_eq!(
+        chart.series[1].value_axis,
+        crate::ir::ChartValueAxisRole::Primary
+    );
+}

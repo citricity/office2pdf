@@ -1258,8 +1258,18 @@ fn resolve_axis_groups(
             .unwrap_or_default()
     }
 
+    // The primary group is the first family's, unless its category axis is
+    // switched off where another's is drawn: a file may write the secondary
+    // group first.
+    let draws_categories = |ids: &[String]| {
+        category_axes
+            .iter()
+            .any(|axis| !axis.deleted && axis.id.as_ref().is_some_and(|id| ids.contains(id)))
+    };
     let primary_ids: &[String] = family_axis_ids
-        .first()
+        .iter()
+        .find(|(_, ids)| draws_categories(ids))
+        .or_else(|| family_axis_ids.first())
         .map(|(_, ids)| ids.as_slice())
         .unwrap_or(&[]);
     let primary_value_id: Option<String> = referenced(primary_ids, &value_axes)
