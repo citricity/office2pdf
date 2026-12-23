@@ -1461,6 +1461,9 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
 
 // ── Drawing text boxes ──────────────────────────────────────────────────
 
+/// The renderer's mark for a line broken inside a paragraph.
+const SOFT_LINE_BREAK: char = '\u{000B}';
+
 /// A text-box shape from a worksheet drawing, in raw drawing coordinates.
 #[derive(Clone)]
 pub(super) struct RawTextBoxAnchor {
@@ -1796,6 +1799,34 @@ pub(super) fn parse_drawing_text_boxes(
     parse_drawing_text_boxes_with_theme_lines(xml, theme_colors, theme_fonts, &[])
 }
 
+/// End the line at an `a:br`.
+fn push_line_break(paragraph: &mut crate::ir::Paragraph, style: crate::ir::TextStyle) {
+    paragraph.runs.push(crate::ir::Run {
+        text: SOFT_LINE_BREAK.to_string(),
+        style,
+        href: None,
+        footnote: None,
+        inline_box: None,
+    });
+}
+
+/// Size a paragraph without text by its `a:endParaRPr`.
+fn mark_paragraph_end(
+    paragraph: &mut Option<crate::ir::Paragraph>,
+    style: &crate::ir::TextStyle,
+    theme_fonts: &ThemeFontScheme,
+) {
+    if let Some(paragraph) = paragraph.as_mut()
+        && paragraph.runs.is_empty()
+    {
+        let mut style = style.clone();
+        if style.font_family.is_none() {
+            style.font_family = theme_fonts.minor_latin.clone();
+        }
+        paragraph.style.paragraph_mark_text_style = Some(Box::new(style));
+    }
+}
+
 /// What `a:bodyPr` says of a shape's text: how it is seated, whether it is
 /// centred down the box, its quarter turn, and whether it stays upright.
 fn body_properties(
@@ -1877,7 +1908,15 @@ fn parse_drawing_text_boxes_with_theme_lines(
     let mut current_para: Option<Paragraph> = None;
     let mut current_style = TextStyle::default();
     let mut in_run = false;
+    // Whether the run's colour is its own rather than the style's.
+    let mut states_run_color = false;
+    // `a:br` holding its own `a:rPr`.
+    let mut in_break = false;
     let mut in_text = false;
+    let mut in_end_properties = false;
+    // `xdr:style`'s `a:fontRef` colour: the text's own default.
+    let mut in_font_reference = false;
+    let mut style_text_color: Option<crate::ir::Color> = None;
     let mut fill: Option<crate::ir::Color> = None;
     let mut border_color: Option<crate::ir::Color> = None;
     let mut border_width: f64 = 0.75;
@@ -1981,6 +2020,8 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         in_line_reference = false;
                         style_fill = None;
                         style_line_color = None;
+                        in_font_reference = false;
+                        style_text_color = None;
                         vertical_center = false;
                         body = crate::ir::SheetTextBody::default();
                         text_rotation_deg = None;
@@ -2078,9 +2119,26 @@ fn parse_drawing_text_boxes_with_theme_lines(
                             runs: Vec::new(),
                         });
                     }
-                    b"r" if current_para.is_some() => {
+                    b"fontRef" if in_sp && !in_tx_body => in_font_reference = true,
+                    // A field prints the text it last held.
+                    b"r" | b"fld" if current_para.is_some() => {
                         in_run = true;
+                        current_style = TextStyle {
+                            color: style_text_color,
+                            ..TextStyle::default()
+                        };
+                        states_run_color = false;
+                    }
+                    b"br" if current_para.is_some() => {
+                        in_run = true;
+                        in_break = true;
                         current_style = TextStyle::default();
+                    }
+                    // An empty paragraph's line is as high as its mark.
+                    b"endParaRPr" if current_para.is_some() => {
+                        in_end_properties = true;
+                        current_style = TextStyle::default();
+                        apply_run_properties(&mut current_style, e);
                     }
                     b"rPr" if in_run => apply_run_properties(&mut current_style, e),
                     b"t" if in_run => in_text = true,
@@ -2089,9 +2147,12 @@ fn parse_drawing_text_boxes_with_theme_lines(
                             drawingml::parse_color_from_start(&mut reader, e, &scheme).color;
                         let color = resolved_or_legacy(parsed, local.as_ref(), e);
                         if in_run {
-                            if current_style.color.is_none() {
-                                current_style.color = color;
+                            if !states_run_color {
+                                current_style.color = color.or(current_style.color);
+                                states_run_color = true;
                             }
+                        } else if in_font_reference {
+                            style_text_color = style_text_color.or(color);
                         } else if in_line {
                             if border_color.is_none() {
                                 border_color = color;
@@ -2164,7 +2225,16 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         (body, vertical_center, text_rotation_deg, upright) = body_properties(e);
                     }
                     b"spAutoFit" if in_tx_body => body.drops_lines_past_bottom = false,
-                    b"latin" if in_run => {
+                    b"br" if let Some(para) = current_para.as_mut() => {
+                        let style = para.runs.last().map(|run| run.style.clone());
+                        push_line_break(para, style.unwrap_or_default());
+                    }
+                    b"endParaRPr" if current_para.is_some() => {
+                        current_style = TextStyle::default();
+                        apply_run_properties(&mut current_style, e);
+                        mark_paragraph_end(&mut current_para, &current_style, theme_fonts);
+                    }
+                    b"latin" if in_run || in_end_properties => {
                         if let Some(typeface) = xml_util::get_attr_str(e, b"typeface")
                             && let Some(family) = theme_fonts.resolve_typeface(&typeface)
                         {
@@ -2209,9 +2279,12 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         let parsed = drawingml::parse_color_from_empty(e, &scheme).color;
                         let color = resolved_or_legacy(parsed, local.as_ref(), e);
                         if in_run {
-                            if current_style.color.is_none() {
-                                current_style.color = color;
+                            if !states_run_color {
+                                current_style.color = color.or(current_style.color);
+                                states_run_color = true;
                             }
+                        } else if in_font_reference {
+                            style_text_color = style_text_color.or(color);
                         } else if in_line {
                             if border_color.is_none() {
                                 border_color = color;
@@ -2400,7 +2473,23 @@ fn parse_drawing_text_boxes_with_theme_lines(
                             paragraphs.push(para);
                         }
                     }
-                    b"r" => in_run = false,
+                    b"br" if in_break => {
+                        in_run = false;
+                        in_break = false;
+                        if let Some(para) = current_para.as_mut() {
+                            let mut style = current_style.clone();
+                            if style.font_family.is_none() {
+                                style.font_family = theme_fonts.minor_latin.clone();
+                            }
+                            push_line_break(para, style);
+                        }
+                    }
+                    b"r" | b"fld" => in_run = false,
+                    b"endParaRPr" if in_end_properties => {
+                        in_end_properties = false;
+                        mark_paragraph_end(&mut current_para, &current_style, theme_fonts);
+                    }
+                    b"fontRef" => in_font_reference = false,
                     b"t" => in_text = false,
                     _ => {}
                 }

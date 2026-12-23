@@ -1490,3 +1490,43 @@ fn a_shape_that_does_not_wrap_keeps_its_line_whole() {
     assert_eq!(centred.len(), 1);
     assert!(centred[0].1 < 0.0, "past the left edge: {}", centred[0].1);
 }
+
+/// `a:br` ends a shape's line, an `a:fld` prints the text it last held, and
+/// a paragraph without text keeps the line its `a:endParaRPr` sizes. None
+/// was read, which joined lines and left the empty one at a default size.
+#[test]
+fn a_shapes_breaks_fields_and_empty_paragraphs_keep_their_lines() {
+    let paragraphs = format!(
+        r#"<a:p><a:r><a:rPr sz="1100"/><a:t>one</a:t></a:r><a:br><a:rPr sz="1100"/></a:br><a:r><a:rPr sz="1100"/><a:t>two</a:t></a:r></a:p><a:p><a:endParaRPr sz="1100"/></a:p><a:p><a:fld id="{{0}}" type="TxLink"><a:rPr sz="1100"/><a:pPr/><a:t>field</a:t></a:fld></a:p>{}"#,
+        text_paragraph("last")
+    );
+    let runs = printed_text(&printed_shape(120.0, "rect", "", &paragraphs));
+    for (line, text) in [(0.0, "one"), (1.0, "two"), (3.0, "field"), (4.0, "last")] {
+        assert!(
+            prints_at(&runs, text, 7.2, 3.6 + ASCENT_PT + line * LINE_PT),
+            "{text}: {runs:?}"
+        );
+    }
+}
+
+/// A run that states no colour takes `xdr:style`'s `a:fontRef` colour, the
+/// white of Excel's default shape; it printed black. Its own colour wins.
+#[test]
+fn a_styled_shapes_text_takes_the_font_reference_colour() {
+    let shape = r#"<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="3" name="S"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr/><xdr:style><a:lnRef idx="0"><a:srgbClr val="111111"/></a:lnRef><a:fillRef idx="0"><a:srgbClr val="222222"/></a:fillRef><a:effectRef idx="0"><a:srgbClr val="333333"/></a:effectRef><a:fontRef idx="minor"><a:srgbClr val="FEDCBA"/></a:fontRef></xdr:style><xdr:txBody><a:bodyPr/><a:p><a:r><a:rPr/><a:t>styled</a:t></a:r><a:r><a:rPr><a:solidFill><a:srgbClr val="010203"/></a:solidFill></a:rPr><a:t>own</a:t></a:r></a:p></xdr:txBody></xdr:sp>"#;
+    let anchors = format!(
+        "<xdr:twoCellAnchor>{}{}{shape}<xdr:clientData/></xdr:twoCellAnchor>",
+        from_cell(0, 0),
+        to_cell(3, 3)
+    );
+    let doc = parse(&with_drawing(&workbook(|_| {}), &anchors));
+    let runs = &sheet_pages(&doc)[0].text_boxes[0].paragraphs[0].runs;
+    let colours: Vec<Option<Color>> = runs.iter().map(|run| run.style.color).collect();
+    assert_eq!(
+        colours,
+        [
+            Some(Color::new(0xFE, 0xDC, 0xBA)),
+            Some(Color::new(1, 2, 3))
+        ]
+    );
+}

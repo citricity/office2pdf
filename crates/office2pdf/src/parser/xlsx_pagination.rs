@@ -1189,6 +1189,10 @@ fn scale_sheet_text_box(text_box: &mut crate::ir::SheetTextBox, scale: f64) {
         scale_shape_geometry(shape, scale);
     }
     for paragraph in &mut text_box.paragraphs {
+        if let Some(mark) = paragraph.style.paragraph_mark_text_style.as_mut() {
+            let size: f64 = mark.font_size.unwrap_or(TEXT_BOX_DEFAULT_FONT_SIZE_PT);
+            mark.font_size = Some(size * scale);
+        }
         for run in &mut paragraph.runs {
             let size: f64 = run.style.font_size.unwrap_or(TEXT_BOX_DEFAULT_FONT_SIZE_PT);
             run.style.font_size = Some(size * scale);
