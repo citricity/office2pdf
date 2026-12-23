@@ -1102,3 +1102,170 @@ fn numbers_no_axis_can_hold_still_draw() {
         }
     }
 }
+
+/// A bubble chart of `points`, each an X value, a Y value and a size, in
+/// Excel's probe chart: 360 by 216, its axis labels at 10pt.
+fn bubbles_source(points: &[(f64, f64, f64)], settings: &str) -> String {
+    let column =
+        |pick: fn(&(f64, f64, f64)) -> f64| numbers(&points.iter().map(pick).collect::<Vec<f64>>());
+    bubble_part(
+        &format!(
+            "<c:xVal>{}</c:xVal><c:yVal>{}</c:yVal><c:bubbleSize>{}</c:bubbleSize>",
+            column(|point| point.0),
+            column(|point| point.1),
+            column(|point| point.2),
+        ),
+        settings,
+    )
+}
+
+fn bubble_part(data: &str, settings: &str) -> String {
+    let xml = part(
+        "",
+        &format!(
+            r#"<c:bubbleChart><c:varyColors val="0"/><c:ser><c:idx val="0"/><c:order val="0"/>{data}</c:ser>{settings}<c:axId val="1"/><c:axId val="2"/></c:bubbleChart>{}{}"#,
+            axis("valAx", (1, 2), "b", "", ""),
+            axis("valAx", (2, 1), "l", "", ""),
+        ),
+        "",
+    )
+    .replace(r#"sz="900""#, r#"sz="1000""#);
+    source_in(&xml, (360.0, 216.0))
+}
+
+/// The numbers down the left of the plot and those along its foot.
+fn axis_numbers(source: &str) -> (Vec<f64>, Vec<f64>) {
+    let mut rows: (Vec<f64>, Vec<f64>) = Default::default();
+    for line in source.lines().filter(|line| line.ends_with("]]])")) {
+        let text: &str = &line[line.rfind(")[").expect("a text") + 2..line.len() - 4];
+        let Ok(number) = text.replace('\\', "").parse::<f64>() else {
+            continue;
+        };
+        if line.contains("#align(right)") {
+            rows.0.push(number);
+        } else {
+            rows.1.push(number);
+        }
+    }
+    rows
+}
+
+fn bubble_widths(source: &str) -> Vec<f64> {
+    source
+        .lines()
+        .filter(|line| line.contains("circle(radius: "))
+        .map(|line| 2.0 * number_after(line, "circle(radius: ").expect("a radius"))
+        .collect()
+}
+
+/// The automatic axes of a bubble chart stand back from the points by a share
+/// of their span that grows with the bubbles.
+#[test]
+fn bubble_axes_leave_room_for_the_bubbles() {
+    let ends = |numbers: &[f64]| (numbers[0], *numbers.last().expect("labels"), numbers.len());
+    let line = |x: (f64, f64), y: (f64, f64)| [(x.0, y.0, 1.0), (x.1, y.1, 1.0)];
+    // The points, the settings, and the first, last and count of the labels
+    // of the X and of the Y axis.
+    type Axis = (f64, f64, usize);
+    type Case<'a> = ([(f64, f64, f64); 2], &'a str, Axis, Axis);
+    let cases: [Case; 8] = [
+        (
+            line((1.0, 5.0), (1.0, 5.0)),
+            "",
+            (0.0, 6.0, 7),
+            (0.0, 6.0, 7),
+        ),
+        (
+            line((1.0, 5.0), (1.0, 5.0)),
+            r#"<c:bubbleScale val="200"/>"#,
+            (-1.0, 7.0, 9),
+            (-1.0, 7.0, 9),
+        ),
+        (
+            line((10.0, 50.0), (8.0, 40.0)),
+            "",
+            (0.0, 60.0, 7),
+            (0.0, 50.0, 11),
+        ),
+        (
+            line((0.0, 100.0), (0.0, 100.0)),
+            "",
+            (-20.0, 120.0, 8),
+            (-20.0, 120.0, 8),
+        ),
+        (
+            line((100.0, 104.0), (1000.0, 1040.0)),
+            "",
+            (99.0, 105.0, 7),
+            (990.0, 1050.0, 7),
+        ),
+        (
+            line((-3.0, 2.0), (-20.0, 30.0)),
+            "",
+            (-4.0, 3.0, 8),
+            (-30.0, 40.0, 8),
+        ),
+        (
+            line((1.0, 3.0), (0.0, 4.0)),
+            "",
+            (0.0, 3.5, 8),
+            (-1.0, 5.0, 7),
+        ),
+        (
+            line((120.0, 800.0), (150.0, 800.0)),
+            "",
+            (-200.0, 1000.0, 7),
+            (0.0, 1000.0, 11),
+        ),
+    ];
+    for (points, settings, x, y) in cases {
+        let (left, foot) = axis_numbers(&bubbles_source(&points, settings));
+        assert_eq!((ends(&foot), ends(&left)), (x, y), "{points:?}");
+    }
+}
+
+/// The largest bubble takes 3/13 of the shorter side inside the chart, and
+/// the others a share of it by area, or by width where the part says so.
+#[test]
+fn bubbles_are_sized_by_the_chart() {
+    let points: Vec<(f64, f64, f64)> = [10.0, 20.0, 30.0, 40.0, 50.0]
+        .iter()
+        .enumerate()
+        .map(|(at, size)| (at as f64 + 1.0, at as f64 + 1.0, *size))
+        .collect();
+    for (settings, excel) in [
+        ("", [21.26, 30.07, 36.83, 42.52, 47.53]),
+        (
+            r#"<c:bubbleScale val="50"/>"#,
+            [12.01, 16.99, 20.81, 24.03, 26.87],
+        ),
+        (
+            r#"<c:sizeRepresents val="w"/>"#,
+            [9.51, 19.01, 28.53, 38.03, 47.53],
+        ),
+    ] {
+        let source = bubbles_source(&points, settings);
+        for (ours, excel) in bubble_widths(&source).iter().zip(excel) {
+            assert!(
+                (ours - excel).abs() < 0.05,
+                "{settings}: {ours} for {excel}"
+            );
+        }
+        assert!(!source.contains("+ white"), "{source}");
+    }
+    let negative = [(1.0, 1.0, 4.0), (2.0, 2.0, -2.0), (3.0, 3.0, 1.0)];
+    assert_eq!(bubble_widths(&bubbles_source(&negative, "")).len(), 2);
+    let shown = bubbles_source(&negative, r#"<c:showNegBubbles val="1"/>"#);
+    assert_eq!(bubble_widths(&shown).len(), 3);
+}
+
+/// Sizes with neither X nor Y values draw no bubble, but keep their axes.
+#[test]
+fn bubbles_without_a_place_leave_the_axes() {
+    let sizes = numbers(&[1.0, 2.0, 3.0, 4.0, 5.0]);
+    let source = bubble_part(&format!("<c:bubbleSize>{sizes}</c:bubbleSize>"), "");
+    assert!(bubble_widths(&source).is_empty(), "{source}");
+    let (left, foot) = axis_numbers(&source);
+    assert_eq!(foot, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+    assert_eq!((left[0], left[8], left.len()), (-0.2, 1.4, 9));
+}

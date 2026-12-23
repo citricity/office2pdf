@@ -677,6 +677,18 @@ pub enum ChartTitleTurn {
     Stacked,
 }
 
+/// What a `<c:bubbleChart>` says about the size of its bubbles.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ChartBubbles {
+    /// `<c:bubbleScale>`, in percent of the automatic size; 100 when absent.
+    pub scale_percent: Option<f64>,
+    /// `<c:sizeRepresents val="w"/>`: a size is a bubble's width, not its
+    /// area.
+    pub by_width: bool,
+    /// `<c:showNegBubbles val="1"/>`: a negative size draws a bubble too.
+    pub show_negative: bool,
+}
+
 /// One axis of a [`ChartXyGroup`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ChartXyAxis {
@@ -835,6 +847,8 @@ pub struct ChartAxisDetails {
     /// `<c:legend><c:layout>` stating the legend's place on the chart area,
     /// `(x, y)` as fractions of it.
     pub legend_origin: Option<(f64, f64)>,
+    /// How a bubble chart sizes its bubbles.
+    pub bubbles: ChartBubbles,
     /// The width and height that layout states, as fractions of the chart.
     pub legend_size: Option<(f64, f64)>,
     /// `<c:legend><c:overlay val="1"/>`: the legend takes nothing off the plot.

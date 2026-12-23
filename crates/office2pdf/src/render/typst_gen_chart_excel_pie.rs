@@ -46,7 +46,7 @@ fn slices(chart: &Chart, series: &crate::ir::ChartSeries, total: f64) -> Vec<Sli
         .collect()
 }
 
-fn outline_stroke(series: &crate::ir::ChartSeries, index: usize) -> String {
+pub(super) fn outline_stroke(series: &crate::ir::ChartSeries, index: usize) -> String {
     match series.point_outlines.get(index).copied().flatten() {
         Some(outline) => format!(
             "{}pt + {}",

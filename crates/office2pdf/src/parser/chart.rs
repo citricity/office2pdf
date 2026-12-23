@@ -183,6 +183,7 @@ pub(super) fn parse_chart_xml_with_defaults(
     let mut chart_type = None;
     let mut hole_size_percent: Option<u32> = None;
     let mut of_pie: Option<crate::ir::ChartOfPie> = None;
+    let mut bubbles = crate::ir::ChartBubbles::default();
     let mut first_slice_angle_deg: Option<u32> = None;
     let mut title = None;
     let mut categories: Vec<String> = Vec::new();
@@ -374,6 +375,9 @@ pub(super) fn parse_chart_xml_with_defaults(
                             bar_direction_chart_type(plot.bar_direction.as_deref()).unwrap_or(other)
                         }
                     };
+                    if tag == b"bubbleChart" {
+                        bubbles = plot.bubbles;
+                    }
                     if three_d {
                         view_3d = Some(view.of_axes(tag, &plot));
                     }
@@ -790,6 +794,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                 chart_style: style,
                 rounded_corners,
                 legend_origin,
+                bubbles,
                 legend_size,
                 legend_overlay,
                 category_label_skip: category_axis.label_skip,
@@ -2351,6 +2356,9 @@ struct PlotAreaProps {
     second_pie_size: Option<String>,
     second_pie_points: Vec<usize>,
     series_lines: bool,
+    /// `<c:bubbleScale>`, `<c:sizeRepresents>` and `<c:showNegBubbles>`,
+    /// exclusive to `<c:bubbleChart>`.
+    bubbles: crate::ir::ChartBubbles,
     /// `<c:hiLowLines>`, written after a line family's series.
     high_low_lines: Option<ChartLine>,
     /// `<c:gapWidth>`, exclusive to the bar family. Office writes it after the
@@ -2471,6 +2479,14 @@ impl PlotAreaProps {
                 .second_pie_points
                 .extend(xml_util::get_attr_str(e, b"val").and_then(|v| v.parse::<usize>().ok())),
             b"serLines" => self.series_lines = true,
+            b"bubbleScale" => {
+                self.bubbles.scale_percent = xml_util::get_attr_str(e, b"val")
+                    .and_then(|value| bar_percent(&value, 0.0, 300.0));
+            }
+            b"sizeRepresents" => {
+                self.bubbles.by_width = xml_util::get_attr_str(e, b"val").as_deref() == Some("w");
+            }
+            b"showNegBubbles" => self.bubbles.show_negative = ct_boolean(e),
             b"gapWidth" => self.gap_width = xml_util::get_attr_str(e, b"val"),
             b"gapDepth" => self.gap_depth = xml_util::get_attr_str(e, b"val"),
             b"shape" => self.shape = xml_util::get_attr_str(e, b"val"),

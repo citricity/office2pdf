@@ -365,6 +365,7 @@ impl<'a> Scene<'a> {
         let canvas = Canvas {
             chart: &flat,
             frame: (w, h),
+            room: (w, h),
             plot: Plot {
                 x: 0.0,
                 y: 0.0,
@@ -653,6 +654,7 @@ impl<'a> Scene<'a> {
         let canvas = Canvas {
             chart: self.chart,
             frame: (w, h),
+            room: (w, h),
             plot: Plot {
                 x: 0.0,
                 y: 0.0,

@@ -59,6 +59,16 @@ fn chart_variant(chart: &Chart) -> ChartVariant {
     {
         return ChartVariant::LinePlot;
     }
+    // Excel on Windows draws the axes of bubbles that have no place.
+    if chart.axis_details.windows_worksheet
+        && is_bubble_chart(chart)
+        && chart
+            .series
+            .iter()
+            .any(|series| !series.bubble_sizes.is_empty())
+    {
+        return ChartVariant::LinePlot;
+    }
     // A radar needs a closed ring of spokes, so two categories cannot make one.
     if is_radar(chart)
         && !chart.series.is_empty()

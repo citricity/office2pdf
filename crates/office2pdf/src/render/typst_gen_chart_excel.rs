@@ -14,6 +14,8 @@ use super::*;
 
 #[path = "typst_gen_chart_excel_analysis.rs"]
 mod analysis;
+#[path = "typst_gen_chart_excel_bubble.rs"]
+mod bubble;
 #[path = "typst_gen_chart_excel_labels.rs"]
 mod labels;
 #[path = "typst_gen_chart_excel_pie.rs"]
@@ -450,6 +452,7 @@ fn x_axis_chart(chart: &Chart) -> Chart {
                 Some(_) => xy_x_value(series, index),
                 None => f64::NAN,
             })
+            .chain((1..=bubble::placeless_points(chart, series)).map(|place| place as f64))
             .collect();
         series.value_axis = ChartValueAxisRole::Primary;
         series.number_format = None;
@@ -470,16 +473,21 @@ fn x_axis_chart(chart: &Chart) -> Chart {
 
 fn value_scale(chart: &Chart, role: ChartValueAxisRole, len: f64, horizontal: bool) -> ValueScale {
     let pose: &crate::ir::ChartAxisPose = &chart.axis_details.pose;
-    let mut scale: ValueScale = excel_value_scale_for_axis(
-        chart,
-        role,
-        nice_axis(chart_auto_max_value(chart, role)),
-        Some(ValueAxisRun {
-            len_pt: len,
-            horizontal,
-            windows: true,
-        }),
-    );
+    let run = ValueAxisRun {
+        len_pt: len,
+        horizontal,
+        windows: true,
+    };
+    let mut scale: ValueScale = if is_bubble_chart(chart) {
+        bubble::value_scale(chart, role, run)
+    } else {
+        excel_value_scale_for_axis(
+            chart,
+            role,
+            nice_axis(chart_auto_max_value(chart, role)),
+            Some(run),
+        )
+    };
     if role == ChartValueAxisRole::Secondary {
         scale.reversed = pose.secondary_value_reversed;
         return scale;
@@ -1978,6 +1986,10 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         chart,
         frame,
         plot,
+        room: (
+            frame_w - band_l - band_r,
+            frame_h - title_band - legend_t - band_b,
+        ),
         horizontal,
         primary: value_scale_primary,
         secondary: secondary_scale,
@@ -2275,6 +2287,8 @@ struct Canvas<'a> {
     chart: &'a Chart,
     frame: (f64, f64),
     plot: Plot,
+    /// What the title, the legend and the axis titles leave of the chart.
+    room: (f64, f64),
     horizontal: bool,
     primary: ValueScale,
     secondary: Option<ValueScale>,
@@ -2877,15 +2891,9 @@ impl Canvas<'_> {
         for (s, series) in self.chart.series.iter().enumerate() {
             let color: String = series_color(series, s, 0, &self.chart.theme_accent_colors);
             if is_bubble_chart(self.chart) {
-                write_series_bubbles(
-                    out,
-                    self.chart,
-                    series,
-                    s,
-                    &color,
-                    self.plot.w.min(self.plot.h),
-                    |index| self.point(s, index),
-                );
+                bubble::write_series(out, self.chart, (s, series), &color, self.room, |index| {
+                    self.point(s, index)
+                });
                 continue;
             }
             if !matches!(
