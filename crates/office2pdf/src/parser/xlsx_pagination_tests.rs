@@ -3086,3 +3086,37 @@ fn test_fit_to_two_pages_wide_shrinks_until_the_column_breaks_fit() {
     let width: f64 = pages[0].table.column_widths[0];
     assert!((width - 198.0).abs() < 1e-9, "{width}");
 }
+
+/// A sheet fitted to two pages tall shrinks until its rows pack onto two:
+/// the even share of the height leaves part of a row on each page. Windows
+/// Excel keeps room for the print-title rows on every page as it does so.
+#[test]
+fn fit_to_height_shrinks_until_whole_rows_fit_the_pages() {
+    for (title_rows, expected_scale) in [(0, 0.87), (1, 0.77)] {
+        let row = || TableRow {
+            cant_split: false,
+            minimum_height: None,
+            cells: vec![cell("A")],
+            height: Some(100.0),
+        };
+        // 700pt of body a page; fifteen 100pt rows.
+        let mut page = make_page(vec![100.0], (0..15).map(|_| row()).collect());
+        page.table.header_row_count = title_rows;
+        let pages = split_sheet_page_by_width(
+            page,
+            None,
+            SheetFit {
+                fits_to_page: true,
+                pages_wide: Some(1),
+                pages_tall: Some(2),
+                sheet_height_pt: 1500.0,
+                ..SheetFit::default()
+            },
+            true,
+            None,
+        )
+        .pages;
+        let scale: f64 = pages[0].table.print_scale.expect("scaled");
+        assert!((scale - expected_scale).abs() < 1e-9, "{scale}");
+    }
+}

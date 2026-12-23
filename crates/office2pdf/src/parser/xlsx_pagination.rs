@@ -1154,7 +1154,15 @@ fn fit_page_to_pages(
                 printable_width,
             )
         }),
-        fit_scale(fit.pages_tall, printable_height, fit.sheet_height_pt),
+        fit_scale(fit.pages_tall, printable_height, fit.sheet_height_pt).map(|scale| {
+            fit_scale_to_row_breaks(
+                scale,
+                fit.pages_tall.unwrap_or(1),
+                &page.table,
+                fit.sheet_height_pt,
+                printable_height,
+            )
+        }),
     ]
     .into_iter()
     .flatten()
@@ -1220,6 +1228,73 @@ fn fit_scale_to_column_breaks(
         return scale;
     }
     f64::from(percent) / 100.0
+}
+
+/// The largest whole percent, from `scale` down, at which the rows print on
+/// `pages` pages: the counterpart down the sheet of
+/// [`fit_scale_to_column_breaks`].
+///
+/// A page breaks only between rows, and every page after the first repeats
+/// the print-title rows, so the even share of the height can need a page more
+/// than the bound. Windows Excel keeps room for the title rows on every page,
+/// the first included, though that page prints them once: eight probe sheets
+/// fitted one to three pages tall, two with titles, print at this percentage
+/// or one below it.
+///
+/// Only a page carrying the whole sheet (`sheet_height_pt`) can tell; a
+/// streamed chunk or the rows between manual breaks keep the even share.
+fn fit_scale_to_row_breaks(
+    scale: f64,
+    pages: u32,
+    table: &Table,
+    sheet_height_pt: f64,
+    printable_height: f64,
+) -> f64 {
+    const WHOLE_SHEET_TOLERANCE_PT: f64 = 1.0;
+    let mut percent: u32 = (scale * 100.0).round() as u32;
+    if pages < 2 || percent >= 100 {
+        return scale;
+    }
+    let Some(heights) = table
+        .rows
+        .iter()
+        .map(|row| row.height.or(row.minimum_height))
+        .collect::<Option<Vec<f64>>>()
+    else {
+        return scale;
+    };
+    if (heights.iter().sum::<f64>() - sheet_height_pt).abs() > WHOLE_SHEET_TOLERANCE_PT {
+        return scale;
+    }
+    let lead: usize = table.non_repeating_header_row_count.min(heights.len());
+    let titles_end: usize = (lead + table.header_row_count).min(heights.len());
+    let titles_pt: f64 = heights[lead..titles_end].iter().sum();
+    let floor_percent: u32 = *super::fit_to_page::PRINT_PERCENTAGE_RANGE.start();
+    while percent > floor_percent {
+        // The page's height in sheet points, less the titles'.
+        let room_pt: f64 = printable_height / f64::from(percent) * 100.0 - titles_pt;
+        if row_pages(&heights, room_pt) <= pages as usize {
+            break;
+        }
+        percent -= 1;
+    }
+    f64::from(percent) / 100.0
+}
+
+/// The pages `heights` print on when each holds `room_pt` of whole rows, and
+/// at least one row.
+fn row_pages(heights: &[f64], room_pt: f64) -> usize {
+    const FIT_TOLERANCE_PT: f64 = 1e-4;
+    let mut pages: usize = 1;
+    let mut used_pt: f64 = 0.0;
+    for height_pt in heights {
+        if used_pt > 0.0 && used_pt + height_pt > room_pt + FIT_TOLERANCE_PT {
+            pages += 1;
+            used_pt = 0.0;
+        }
+        used_pt += height_pt;
+    }
+    pages
 }
 
 /// Multiply a sheet's widths, heights, type sizes, cell padding, and anchored
