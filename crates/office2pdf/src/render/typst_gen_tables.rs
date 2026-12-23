@@ -2177,6 +2177,42 @@ fn generate_sparkline_overlay(
     let track_height_pt = cell_track_height.or(row_height).unwrap_or(20.0 * scale);
     let declared_width_pt = track_width_pt / scale;
     let declared_height_pt = track_height_pt / scale;
+    // Excel for Mac's raster below was read off plain lines only; any other
+    // sparkline prints as on Windows there too.
+    if ctx.table_seats_on_windows_descent || sparkline.kind != SparklineKind::Line {
+        // Windows leaves the gridline's device unit at the cell's left and
+        // top, and lays drawings, these among them, out from the margins
+        // where its grid starts a little further in.
+        const GRIDLINE_PT: f64 = 0.12;
+        let grid_inset_pt: f64 = if ctx.table_seats_on_windows_descent {
+            crate::parser::xlsx::GRID_INSET_PT
+        } else {
+            0.0
+        };
+        let (width_pt, height_pt) = (
+            (track_width_pt - GRIDLINE_PT).max(1.0),
+            (track_height_pt - GRIDLINE_PT).max(1.0),
+        );
+        let Some(data) = super::super::windows_sparkline::png(
+            sparkline,
+            width_pt / scale,
+            height_pt / scale,
+            scale,
+        ) else {
+            return;
+        };
+        let path = ctx.add_generated_png(data);
+        let _ = write!(
+            out,
+            "#place(top + left, dx: {}pt, dy: {}pt, image(\"{}\", width: {}pt, height: {}pt, fit: \"stretch\"))",
+            format_geometry(GRIDLINE_PT - grid_inset_pt - inset.left),
+            format_geometry(GRIDLINE_PT - grid_inset_pt - inset.top),
+            path,
+            format_f64(width_pt),
+            format_f64(height_pt),
+        );
+        return;
+    }
     let pixel_width = declared_width_pt.round().max(1.0) as u32;
     let pixel_height = (declared_height_pt - 1.0).round().max(1.0) as u32;
     let frame_width_pt = (declared_width_pt - 1.0).max(1.0) * scale;
@@ -2230,6 +2266,7 @@ fn sparkline_png(sparkline: &SparklineInfo, width: u32, height: u32) -> Option<V
                 (x, y)
             })
         })
+        .filter(|point| point.is_some() || !sparkline.spans_gaps)
         .collect();
     let segments: Vec<((f64, f64), (f64, f64))> = points
         .windows(2)
@@ -2308,10 +2345,7 @@ mod sparkline_tests {
 
     #[test]
     fn flat_series_matches_excels_42_by_18_quarter_coverage_raster() {
-        let sparkline = SparklineInfo {
-            values: vec![Some(565.0); 12],
-            color: Color::new(0x29, 0x74, 0x4F),
-        };
+        let sparkline = SparklineInfo::line(vec![Some(565.0); 12], Color::new(0x29, 0x74, 0x4F));
         let png = sparkline_png(&sparkline, 42, 18).expect("a line must rasterise");
         let image = image::load_from_memory(&png).unwrap().to_rgb8();
         assert_eq!(image.dimensions(), (42, 18));

@@ -2363,13 +2363,51 @@ pub struct DataBarAxis {
     pub color: Color,
 }
 
-/// A line sparkline painted inside a spreadsheet cell.
+/// How a sparkline draws its values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SparklineKind {
+    Line,
+    Column,
+    /// Equal columns up for a gain and down for a loss (`type="stacked"`).
+    WinLoss,
+}
+
+/// A sparkline painted inside a spreadsheet cell. Colours are resolved
+/// against the workbook theme.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SparklineInfo {
+    pub kind: SparklineKind,
     /// Source values in display order. `None` leaves a gap.
     pub values: Vec<Option<f64>>,
-    /// Series stroke colour after workbook-theme resolution.
+    /// Whether the line runs on past a missing value instead.
+    pub spans_gaps: bool,
+    /// The line's or the columns' colour.
     pub color: Color,
+    /// Each value's own colour: a marker on a line, a column's fill.
+    pub point_colors: Vec<Option<Color>>,
+    /// The horizontal axis, where the values cross zero.
+    pub axis_color: Option<Color>,
+    pub line_weight_pt: f64,
+    /// The vertical axis's ends where they are not the values' own.
+    pub minimum: Option<f64>,
+    pub maximum: Option<f64>,
+}
+
+impl SparklineInfo {
+    /// A plain line through `values`.
+    pub fn line(values: Vec<Option<f64>>, color: Color) -> Self {
+        Self {
+            kind: SparklineKind::Line,
+            values,
+            spans_gaps: false,
+            color,
+            point_colors: Vec::new(),
+            axis_color: None,
+            line_weight_pt: 0.75,
+            minimum: None,
+            maximum: None,
+        }
+    }
 }
 
 /// Vertical alignment within a table cell.
