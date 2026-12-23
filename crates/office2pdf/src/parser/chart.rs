@@ -2355,7 +2355,8 @@ fn parse_single_series(
     let mut explosion: crate::ir::ChartExplosion = crate::ir::ChartExplosion::default();
     let mut smooth: Option<bool> = None;
     let mut line_dash: Option<crate::ir::BorderLineStyle> = None;
-    let mut point_outlines: Vec<Option<crate::ir::ChartSeriesOutline>> = Vec::new();
+    // Kept by point until the values are known: a point can state any index.
+    let mut stated_outlines: Vec<(usize, crate::ir::ChartSeriesOutline)> = Vec::new();
     let mut invert_if_negative: Option<bool> = None;
 
     loop {
@@ -2396,11 +2397,8 @@ fn parse_single_series(
                         if let Some(point_explosion) = point.explosion {
                             explosion.points.push((index, point_explosion));
                         }
-                        if point.outline.is_some() {
-                            if point_outlines.len() <= index {
-                                point_outlines.resize(index + 1, None);
-                            }
-                            point_outlines[index] = point.outline;
+                        if let Some(point_outline) = point.outline {
+                            stated_outlines.push((index, point_outline));
                         }
                         if point.has_shape {
                             point_fills.insert(index, (point.fill, point.fill_mode));
@@ -2448,6 +2446,12 @@ fn parse_single_series(
         }
     }
 
+    stated_outlines.retain(|(index, _)| *index < values.len());
+    let outline_count = (stated_outlines.iter().map(|(index, _)| index + 1).max()).unwrap_or(0);
+    let mut point_outlines = vec![None; outline_count];
+    for (index, point_outline) in stated_outlines {
+        point_outlines[index] = Some(point_outline);
+    }
     let point_count = point_fills.keys().last().map_or(0, |last| last + 1);
     let mut point_fill_modes = vec![ChartFillMode::Automatic; point_count];
     let mut colors = vec![None; point_count];

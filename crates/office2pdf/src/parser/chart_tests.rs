@@ -4698,3 +4698,19 @@ fn numbers_that_are_not_finite_never_leave_the_chart_parser() {
         assert_eq!(details(width).legend_size, None, "{width}");
     }
 }
+
+/// A point can state any index, so one past the values takes no room.
+#[test]
+fn point_outlines_reach_only_as_far_as_the_values() {
+    let point = |index: usize| {
+        format!(
+            r#"<c:dPt><c:idx val="{index}"/><c:spPr><a:ln w="12700"><a:solidFill><a:srgbClr val="654321"/></a:solidFill></a:ln></c:spPr></c:dPt>"#
+        )
+    };
+    let xml = bar_chart_xml(r#"<c:barDir val="col"/>"#)
+        .replace("<c:tx>", &format!("{}{}<c:tx>", point(1), point(1_000_000)));
+    let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
+    let outlines = &chart.series[0].point_outlines;
+    assert_eq!(outlines.len(), 2);
+    assert!(outlines[0].is_none() && outlines[1].is_some());
+}
