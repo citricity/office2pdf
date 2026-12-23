@@ -581,11 +581,23 @@ impl ThemeFontScheme {
             .secondary_value_axis
             .as_mut()
             .map(|axis| &mut axis.text_font_family);
+        let label_faces = chart
+            .series
+            .iter_mut()
+            .map(|series| &mut series.data_labels.typeface);
+        let typefaces: &mut crate::ir::ChartTypefaces = &mut chart.axis_details.typefaces;
         for family in [
             &mut chart.category_axis_text_font_family,
             &mut chart.value_axis_text_font_family,
+            &mut typefaces.title,
+            &mut typefaces.category_title,
+            &mut typefaces.value_title,
+            &mut typefaces.secondary_value_title,
+            &mut typefaces.legend,
+            &mut typefaces.data_table,
         ]
         .into_iter()
+        .chain(label_faces)
         .chain(secondary_axis_family)
         {
             *family = family

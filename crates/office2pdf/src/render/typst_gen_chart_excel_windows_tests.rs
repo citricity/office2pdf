@@ -797,3 +797,37 @@ fn a_data_table_stands_under_the_plot() {
         "an axis label, two cells"
     );
 }
+
+/// A title and a legend print in the typeface each states, the axes in the
+/// chart's.
+#[test]
+fn chart_parts_print_in_their_own_typefaces() {
+    let faced = |xml: String, face: &str| {
+        xml.replace("</a:defRPr>", "")
+            .replace(
+                r#"sz="900" b="0"/>"#,
+                &format!(r#"sz="900" b="0"><a:latin typeface="{face}"/></a:defRPr>"#),
+            )
+            .replace(
+                r#"sz="1400"/><a:t>"#,
+                &format!(r#"sz="1400"><a:latin typeface="{face}"/></a:rPr><a:t>"#),
+            )
+    };
+    let source = source_in(
+        &part(
+            &faced(title("Heading", 1400), "Georgia"),
+            &bar_plot("col", &categories("C", 4), &FOUR),
+            &faced(legend("r"), "Courier New"),
+        ),
+        FRAME,
+    );
+    let line_of = |text: &str| -> &str {
+        source
+            .lines()
+            .find(|line| line.ends_with(&format!("[{text}]]])")))
+            .expect("the text is printed")
+    };
+    assert!(line_of("Heading").contains("Georgia"), "{source}");
+    assert!(line_of("S1").contains("Courier New"), "{source}");
+    assert!(!line_of("C1").contains("font:"), "{source}");
+}

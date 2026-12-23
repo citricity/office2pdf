@@ -63,7 +63,7 @@ impl<'a> DataTable<'a> {
     pub(super) fn new(posed: &'a Chart, frame: (f64, f64)) -> Option<Self> {
         let table: crate::ir::ChartDataTable = posed.data_table?;
         let face = Face::new(
-            posed.text_font_family.as_deref(),
+            part_face(posed, &posed.axis_details.typefaces.data_table),
             posed
                 .text_style
                 .resolved_bold(table.text_style)
@@ -187,7 +187,11 @@ impl<'a> DataTable<'a> {
 
     pub(super) fn write(&self, out: &mut String, chart: &Chart, plot: Plot, labels_band: f64) {
         let face: &Face = &self.face;
-        let attrs: String = chart_axis_text_attrs(chart, self.table.text_style);
+        let attrs: String = with_part_face(
+            chart_axis_text_attrs(chart, self.table.text_style),
+            chart,
+            &chart.axis_details.typefaces.data_table,
+        );
         let top: f64 = if self.under_bars {
             plot.bottom() + labels_band + UNDER_LABELS_PT
         } else {

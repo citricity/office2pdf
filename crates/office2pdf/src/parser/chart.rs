@@ -225,6 +225,7 @@ pub(super) fn parse_chart_xml_with_defaults(
     // `c:spPr` is, so it needs the same marker: an axis carries a `c:txPr` of
     // its own inside `c:plotArea`, and a flat loop would read that one (#668).
     let mut text_font_family: Option<String> = None;
+    let mut typefaces = crate::ir::ChartTypefaces::default();
     let mut text_style: ChartTextStyle = ChartTextStyle::default();
     // The title's own `c:tx/c:rich` run properties over its `c:txPr` govern the
     // title alone, the rich text winning where both speak (issue #1424); the
@@ -300,7 +301,9 @@ pub(super) fn parse_chart_xml_with_defaults(
                 } else if tag == b"layout" && in_plot_area && plot_area_layout.is_none() {
                     plot_area_layout = parse_plot_area_layout(&mut reader);
                 } else if tag == b"dTable" && in_plot_area {
-                    data_table = Some(parse_data_table(&mut reader, scheme));
+                    let (table, typeface) = parse_data_table(&mut reader, scheme);
+                    data_table = Some(table);
+                    typefaces.data_table = typeface;
                 } else if tag == b"legend" {
                     // Declared, unless the element switches itself off.
                     let legend: ParsedLegend = parse_legend(&mut reader, scheme);
@@ -308,6 +311,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                     legend_deleted_entries = legend.deleted_entries;
                     legend_position = legend_position.or(legend.position);
                     legend_text_style = legend.style;
+                    typefaces.legend = legend.typeface;
                     legend_origin = legend.origin;
                     legend_size = legend.size;
                     legend_overlay = legend.overlay;
@@ -316,6 +320,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                     title = parsed.text;
                     has_automatic_title = !parsed.names_own_text;
                     title_text_style = parsed.style;
+                    typefaces.title = parsed.typeface;
                     title_layout = parsed.layout;
                     title_overlay = parsed.overlay;
                     title_paragraph_starts = parsed.paragraph_starts;
@@ -714,6 +719,14 @@ pub(super) fn parse_chart_xml_with_defaults(
         axis_details: {
             let series_axis: Option<Axis> = series_axis.filter(|axis| !axis.deleted);
             crate::ir::ChartAxisDetails {
+                typefaces: crate::ir::ChartTypefaces {
+                    category_title: category_axis.title_typeface,
+                    value_title: value_axis.title_typeface,
+                    secondary_value_title: secondary_value_axis
+                        .as_ref()
+                        .and_then(|axis| axis.title_typeface.clone()),
+                    ..typefaces
+                },
                 pose: crate::ir::ChartAxisPose {
                     category_crossing: category_axis.crossing,
                     value_crossing: value_axis.crossing,
@@ -1028,8 +1041,12 @@ fn parse_chart_text_properties(
 
 /// Read a `c:txPr` that governs one element rather than the whole chart space,
 /// keeping only its run properties.
-fn parse_chart_text_style(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> ChartTextStyle {
-    parse_chart_text_properties(reader, scheme).1
+fn parse_chart_text_style(
+    reader: &mut Reader<&[u8]>,
+    scheme: &SchemeColors<'_>,
+) -> (Option<String>, ChartTextStyle) {
+    let (typeface, style, _) = parse_chart_text_properties(reader, scheme);
+    (typeface, style)
 }
 
 /// Read an axis typeface, run properties, and body overflow policy.
@@ -1447,6 +1464,7 @@ struct Axis {
     title: Option<String>,
     /// The title's run properties.
     title_style: ChartTextStyle,
+    title_typeface: Option<String>,
     /// How the title's text is set.
     title_turn: ChartTitleTurn,
     major_tick_mark: AxisTickMark,
@@ -1587,6 +1605,7 @@ fn parse_axis(reader: &mut Reader<&[u8]>, end_tag: &[u8], scheme: &SchemeColors<
                     text,
                     names_own_text,
                     style,
+                    typeface,
                     turn,
                     ..
                 } = parse_chart_title(reader, scheme);
@@ -1595,6 +1614,7 @@ fn parse_axis(reader: &mut Reader<&[u8]>, end_tag: &[u8], scheme: &SchemeColors<
                 if axis.stated_title.is_none() {
                     axis.stated_title = Some(text.clone().unwrap_or_default());
                     axis.title_style = style;
+                    axis.title_typeface = typeface;
                     axis.title_turn = turn;
                 }
                 let text: Option<String> = text.filter(|_| !title_turn_is_oblique(turn));
@@ -1738,6 +1758,7 @@ struct ParsedLegend {
     deleted: bool,
     position: Option<LegendPosition>,
     style: ChartTextStyle,
+    typeface: Option<String>,
     deleted_entries: Vec<usize>,
     /// The edge-mode corner its `<c:layout>` states.
     origin: Option<(f64, f64)>,
@@ -1761,6 +1782,7 @@ fn parse_legend(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> Parsed
     let mut deleted = false;
     let mut deleted_entries: Vec<usize> = Vec::new();
     let mut position: Option<LegendPosition> = None;
+    let mut typeface: Option<String> = None;
     let mut style: ChartTextStyle = ChartTextStyle::default();
     loop {
         match reader.read_event() {
@@ -1783,7 +1805,7 @@ fn parse_legend(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> Parsed
                         deleted_entries.push(index);
                     }
                 }
-                b"txPr" => style = parse_chart_text_style(reader, scheme),
+                b"txPr" => (typeface, style) = parse_chart_text_style(reader, scheme),
                 b"layout" => {
                     if let Some((layout, extent)) = parse_edge_layout(reader) {
                         origin = Some((layout.x, layout.y));
@@ -1801,6 +1823,7 @@ fn parse_legend(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> Parsed
         deleted,
         position,
         style,
+        typeface,
         deleted_entries,
         origin,
         size,
@@ -1836,8 +1859,9 @@ fn parse_deleted_legend_entry(reader: &mut Reader<&[u8]>) -> Option<usize> {
 fn parse_data_table(
     reader: &mut Reader<&[u8]>,
     scheme: &SchemeColors<'_>,
-) -> crate::ir::ChartDataTable {
+) -> (crate::ir::ChartDataTable, Option<String>) {
     let mut table = crate::ir::ChartDataTable::default();
+    let mut typeface: Option<String> = None;
     let mut depth: usize = 1;
     loop {
         match reader.read_event() {
@@ -1845,7 +1869,7 @@ fn parse_data_table(
                 table.line = parse_chart_line(reader, b"spPr", scheme);
             }
             Ok(Event::Start(ref e)) if depth == 1 && e.local_name().as_ref() == b"txPr" => {
-                table.text_style = parse_chart_text_style(reader, scheme);
+                (typeface, table.text_style) = parse_chart_text_style(reader, scheme);
             }
             Ok(Event::Start(_)) => depth += 1,
             Ok(Event::Empty(ref e)) if depth == 1 => match e.local_name().as_ref() {
@@ -1865,7 +1889,7 @@ fn parse_data_table(
             _ => {}
         }
     }
-    table
+    (table, typeface)
 }
 
 /// Read a `CT_Boolean` element's own state.
@@ -1925,9 +1949,23 @@ fn parse_chart_rich_text(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) 
     // `<a:ln>` inside the run properties outlines the glyphs, and its own
     // `<a:solidFill>` is not the colour the text is painted in (issue #916).
     let mut in_line: bool = false;
+    let mut paragraph_face: Option<String> = None;
+    let mut run_face: Option<String> = None;
 
     loop {
         match reader.read_event() {
+            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e))
+                if e.local_name().as_ref() == b"latin" =>
+            {
+                let face: &mut Option<String> = match scope {
+                    Some(RichRunScope::Paragraph) => &mut paragraph_face,
+                    Some(RichRunScope::Run) => &mut run_face,
+                    None => continue,
+                };
+                if face.is_none() {
+                    *face = xml_util::get_attr_str(e, b"typeface");
+                }
+            }
             // A colour element written with children keeps its transforms
             // there, so its start tag alone is not the colour; this arm has to
             // precede the shared start/empty one below, which cannot consume
@@ -2011,6 +2049,7 @@ fn parse_chart_rich_text(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) 
     }
 
     ParsedRichText {
+        typeface: run_face.or(paragraph_face),
         text,
         paragraph_starts,
         style: paragraph.overridden_by(run),
@@ -2021,6 +2060,7 @@ fn parse_chart_rich_text(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) 
 /// What a title's `<c:tx><c:rich>` says.
 struct ParsedRichText {
     text: String,
+    typeface: Option<String>,
     /// Byte offsets into `text` where a new paragraph or line starts.
     paragraph_starts: Vec<usize>,
     style: ChartTextStyle,
@@ -2033,6 +2073,7 @@ struct ParsedChartTitle {
     /// It carries a `<c:tx>`, so its text is its own and not automatic.
     names_own_text: bool,
     style: ChartTextStyle,
+    typeface: Option<String>,
     layout: Option<ChartTitleLayout>,
     turn: ChartTitleTurn,
     /// `<c:overlay val="1"/>`.
@@ -2099,6 +2140,7 @@ fn parse_chart_title(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> P
     let mut in_t = false;
     let mut names_own_text = false;
     let mut tx_pr_style: ChartTextStyle = ChartTextStyle::default();
+    let mut typeface: Option<String> = None;
     let mut rich_style: ChartTextStyle = ChartTextStyle::default();
     let mut layout: Option<ChartTitleLayout> = None;
     let mut turn: ChartTitleTurn = ChartTitleTurn::Automatic;
@@ -2114,7 +2156,8 @@ fn parse_chart_title(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> P
                 } else if local.as_ref() == b"txPr" {
                     // Consumes through `</c:txPr>`, so the reader comes back on
                     // the title's next sibling.
-                    let (_, style, body) = parse_chart_text_properties(reader, scheme);
+                    let (stated, style, body) = parse_chart_text_properties(reader, scheme);
+                    typeface = typeface.or(stated);
                     tx_pr_style = style;
                     tx_pr_rotation_deg = body.rotation_deg;
                 } else if local.as_ref() == b"layout" {
@@ -2126,6 +2169,7 @@ fn parse_chart_title(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> P
                     // never reaches the arm below.
                     let rich: ParsedRichText = parse_chart_rich_text(reader, scheme);
                     turn = rich.turn;
+                    typeface = rich.typeface.or(typeface);
                     paragraph_starts.extend(rich.paragraph_starts.iter().map(|at| at + text.len()));
                     text.push_str(&rich.text);
                     rich_style = rich_style.overridden_by(rich.style);
@@ -2189,6 +2233,7 @@ fn parse_chart_title(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> P
         text: title,
         names_own_text,
         style: tx_pr_style.overridden_by(rich_style),
+        typeface,
         layout,
         turn,
         overlay,
@@ -2629,7 +2674,9 @@ fn parse_data_labels(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> D
                 b"separator" => in_separator = true,
                 // Only the group-level `c:txPr` reaches here — a per-point
                 // `<c:dLbl>` is consumed whole above.
-                b"txPr" => labels.text_style = parse_chart_text_style(reader, scheme),
+                b"txPr" => {
+                    (labels.typeface, labels.text_style) = parse_chart_text_style(reader, scheme);
+                }
                 _ => {}
             },
             Ok(Event::Text(ref text)) if in_separator => {

@@ -732,6 +732,19 @@ pub enum ChartAxisCrossing {
     At(f64),
 }
 
+/// The Latin typefaces a chart's parts state for themselves, where they state
+/// one. The axes' own are [`Chart::category_axis_text_font_family`] and its
+/// siblings.
+#[derive(Debug, Clone, Default)]
+pub struct ChartTypefaces {
+    pub title: Option<String>,
+    pub category_title: Option<String>,
+    pub value_title: Option<String>,
+    pub secondary_value_title: Option<String>,
+    pub legend: Option<String>,
+    pub data_table: Option<String>,
+}
+
 /// How a chart's axes run and where they cross.
 #[derive(Debug, Clone, Default)]
 pub struct ChartAxisPose {
@@ -761,6 +774,8 @@ pub struct ChartAxisPose {
 pub struct ChartAxisDetails {
     /// How the axes run and where they cross.
     pub pose: ChartAxisPose,
+    /// The parts' own typefaces.
+    pub typefaces: ChartTypefaces,
     /// How the value axis' title is set.
     pub value_title_turn: ChartTitleTurn,
     /// How the category axis' title is set.
@@ -1414,6 +1429,8 @@ pub struct DataLabels {
     /// size outranks the chart space's, and where it states none the chart
     /// space's stands (issue #970).
     pub text_style: ChartTextStyle,
+    /// The Latin typeface that `<c:txPr>` states.
+    pub typeface: Option<String>,
     /// `<c:dLblPos>`, or the default the plot's grouping implies when the
     /// part states none (issue #901).
     pub position: DataLabelPosition,
@@ -1463,6 +1480,7 @@ impl Default for DataLabels {
             number_format: None,
             separator: "; ".to_string(),
             separator_stated: false,
+            typeface: None,
             text_style: ChartTextStyle::default(),
             position: DataLabelPosition::Center,
             position_stated: false,

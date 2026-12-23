@@ -267,6 +267,22 @@ fn write_rule(out: &mut String, from: (f64, f64), to: (f64, f64), stroke: &str) 
     );
 }
 
+/// The typeface of a part that states `own`, else the chart's.
+fn part_face<'a>(chart: &'a Chart, own: &'a Option<String>) -> Option<&'a str> {
+    own.as_deref().or(chart.text_font_family.as_deref())
+}
+
+/// `attrs` with the typeface a part states for itself.
+fn with_part_face(attrs: String, chart: &Chart, own: &Option<String>) -> String {
+    match own {
+        Some(family) => format!(
+            "{attrs}, font: {}",
+            font_subst::font_for_mixed_script_text(family, &chart.text_sample())
+        ),
+        None => attrs,
+    }
+}
+
 /// The plot rectangle.
 #[derive(Clone, Copy, Debug)]
 struct Plot {
@@ -592,6 +608,7 @@ fn broken_lines(text: &str, max_w: f64, face: &Face) -> Vec<String> {
 /// One axis title: its lines and the band they take.
 struct AxisTitle<'a> {
     text: &'a str,
+    typeface: &'a Option<String>,
     style: ChartTextStyle,
     turn: ChartTitleTurn,
     face: Face<'a>,
@@ -602,14 +619,16 @@ impl<'a> AxisTitle<'a> {
     fn new(
         chart: &'a Chart,
         text: Option<&'a str>,
+        typeface: &'a Option<String>,
         style: ChartTextStyle,
         turn: ChartTitleTurn,
         extent: f64,
     ) -> Option<Self> {
         let text: &str = text?;
         let (_, bold, size) = axis_title_face(chart, style);
-        let face = Face::new(chart.text_font_family.as_deref(), bold, size);
+        let face = Face::new(part_face(chart, typeface), bold, size);
         Some(AxisTitle {
+            typeface,
             text,
             style,
             turn,
@@ -650,7 +669,7 @@ impl<'a> AxisTitle<'a> {
         on_right: bool,
     ) {
         let args: String = axis_title_text_args(chart, self.style);
-        let attrs: String = title_attrs(&args);
+        let attrs: String = with_part_face(title_attrs(&args), chart, self.typeface);
         let middle: f64 = plot.y + plot.h / 2.0;
         let deg: f64 = match self.turn {
             ChartTitleTurn::Flat | ChartTitleTurn::Stacked => {
@@ -720,7 +739,11 @@ impl<'a> AxisTitle<'a> {
             );
             return;
         }
-        let attrs: String = title_attrs(&axis_title_text_args(chart, self.style));
+        let attrs: String = with_part_face(
+            title_attrs(&axis_title_text_args(chart, self.style)),
+            chart,
+            self.typeface,
+        );
         for (index, line) in self.lines.iter().rev().enumerate() {
             write_text(
                 out,
@@ -796,7 +819,7 @@ impl<'a> Legend<'a> {
             return None;
         }
         let face = Face::new(
-            chart.text_font_family.as_deref(),
+            part_face(chart, &chart.axis_details.typefaces.legend),
             chart_legend_text_is_bold(chart),
             chart_legend_text_pt(chart),
         );
@@ -1020,7 +1043,11 @@ impl<'a> Legend<'a> {
     }
 
     fn write(&self, out: &mut String, chart: &Chart, frame: (f64, f64), title_band: f64) {
-        let attrs: String = chart_legend_text_attrs(chart);
+        let attrs: String = with_part_face(
+            chart_legend_text_attrs(chart),
+            chart,
+            &chart.axis_details.typefaces.legend,
+        );
         if self.in_rows() {
             self.write_rows(out, chart, frame, title_band, &attrs);
         } else {
@@ -1560,6 +1587,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let value_title: Option<AxisTitle> = AxisTitle::new(
         chart,
         details.stated_value_title.as_deref(),
+        &details.typefaces.value_title,
         chart.axis_title_styles.value,
         details.value_title_turn,
         if horizontal { frame_w } else { frame_h },
@@ -1567,6 +1595,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let category_title: Option<AxisTitle> = AxisTitle::new(
         chart,
         details.stated_category_title.as_deref(),
+        &details.typefaces.category_title,
         chart.axis_title_styles.category,
         details.category_title_turn,
         if horizontal { frame_h } else { frame_w },
@@ -1577,6 +1606,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
             .secondary_value_title
             .as_deref()
             .filter(|_| secondary_drawn.is_some()),
+        &details.typefaces.secondary_value_title,
         details.secondary_value_title_style,
         details.secondary_value_title_turn,
         frame_h,
@@ -2052,7 +2082,7 @@ struct ChartTitle<'a> {
 impl<'a> ChartTitle<'a> {
     fn new(chart: &'a Chart, frame_w: f64) -> Self {
         let face = Face::new(
-            chart.text_font_family.as_deref(),
+            part_face(chart, &chart.axis_details.typefaces.title),
             chart
                 .title_text_style
                 .bold
@@ -2084,7 +2114,11 @@ impl<'a> ChartTitle<'a> {
     /// Set the title, centred on the chart or at the corner it states.
     fn write(&self, out: &mut String, chart: &Chart, (frame_w, frame_h): (f64, f64)) {
         let face: &Face = &self.face;
-        let attrs: String = chart_area_title_attrs(chart);
+        let attrs: String = with_part_face(
+            chart_area_title_attrs(chart),
+            chart,
+            &chart.axis_details.typefaces.title,
+        );
         let (centre, top): (f64, f64) = match chart.title_layout {
             Some(layout) => (
                 layout.x * frame_w + STATED_TITLE_INSET_PT.0 + face.widest(&self.lines) / 2.0,
@@ -2793,10 +2827,10 @@ impl Canvas<'_> {
         }
     }
 
-    fn label_face(&self, series: &crate::ir::ChartSeries) -> Face<'_> {
+    fn label_face<'a>(&'a self, series: &'a crate::ir::ChartSeries) -> Face<'a> {
         let labels: &crate::ir::DataLabels = &series.data_labels;
         Face::new(
-            self.chart.text_font_family.as_deref(),
+            part_face(self.chart, &labels.typeface),
             self.chart
                 .text_style
                 .resolved_bold(labels.text_style)
@@ -2820,7 +2854,11 @@ impl Canvas<'_> {
             anchor,
             face.width(text),
             face.size,
-            &chart_axis_text_attrs(self.chart, series.data_labels.text_style),
+            &with_part_face(
+                chart_axis_text_attrs(self.chart, series.data_labels.text_style),
+                self.chart,
+                &series.data_labels.typeface,
+            ),
             &escape_typst(text),
         );
     }

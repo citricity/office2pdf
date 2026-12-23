@@ -445,9 +445,9 @@ const CUT_FACE_SHADE: f64 = 0.45;
 const RIM_STEP_RAD: f64 = 0.05;
 const RIM_STOPS: usize = 8;
 
-fn label_face<'a>(chart: &'a Chart, series: &crate::ir::ChartSeries) -> Face<'a> {
+fn label_face<'a>(chart: &'a Chart, series: &'a crate::ir::ChartSeries) -> Face<'a> {
     Face::new(
-        chart.text_font_family.as_deref(),
+        part_face(chart, &series.data_labels.typeface),
         chart
             .text_style
             .resolved_bold(series.data_labels.text_style)
@@ -555,7 +555,11 @@ fn write_label(
     let (dx, dy): (f64, f64) = kept_on_chart((dx, dy), centre, disc, label, frame);
     let above: f64 = label.lines.len().saturating_sub(1) as f64 * face.line / 2.0;
     let first: f64 = centre.1 + dy - above + face.seat();
-    let attrs: String = chart_axis_text_attrs(chart, series.data_labels.text_style);
+    let attrs: String = with_part_face(
+        chart_axis_text_attrs(chart, series.data_labels.text_style),
+        chart,
+        &series.data_labels.typeface,
+    );
     for (number, line) in label.lines.iter().enumerate() {
         write_text(
             out,
