@@ -837,10 +837,11 @@ const ARROW_ICON_HEAD_LENGTH_FRACTION: f64 = 6.0 / 12.0;
 
 /// Diameter of a circular icon-set icon, in points.
 ///
-/// Measured from Excel's export of the audited workbook: 6.72pt printed at
-/// that sheet's 75% scale, so 8.96pt at 100%. The `●` character it used to
-/// print is a little over half that (#536).
-const CIRCLE_ICON_DIAMETER_PT: f64 = 8.96;
+/// 22 of the 24 pixels of Windows Excel's 10.92pt sprite, outline included.
+/// The `●` character it used to print is about half that (#536).
+const CIRCLE_ICON_DIAMETER_PT: f64 = 10.01;
+/// One pixel of that sprite.
+const CIRCLE_ICON_OUTLINE_PT: f64 = 0.455;
 
 /// How wide Excel draws an arrow's outline, in points.
 ///
@@ -873,12 +874,20 @@ fn icon_sprite_box(content: &str) -> String {
 /// characters — symbols, flags, stars.
 fn icon_shape(glyph: &str, color: Option<Color>, shading: Option<IconShading>) -> Option<String> {
     if glyph == crate::ir::ICON_CIRCLE {
-        let radius: f64 = CIRCLE_ICON_DIAMETER_PT / 2.0;
         let paint: String = color
             .map(|c| rgb(&c))
             .unwrap_or_else(|| "black".to_string());
+        // Stroked inside the disc's edge, as the sprite is.
+        let (radius, stroke): (f64, String) = match shading {
+            Some(shading) => (
+                (CIRCLE_ICON_DIAMETER_PT - CIRCLE_ICON_OUTLINE_PT) / 2.0,
+                format!("{CIRCLE_ICON_OUTLINE_PT}pt + {}", rgb(&shading.outline)),
+            ),
+            None => (CIRCLE_ICON_DIAMETER_PT / 2.0, "none".to_string()),
+        };
         return Some(icon_sprite_box(&format!(
-            "circle(radius: {}pt, fill: {paint}, stroke: none)",
+            "box(inset: (x: {}pt))[#circle(radius: {}pt, fill: {paint}, stroke: {stroke})]",
+            format_geometry((ICON_SET_BOX_SIZE_PT / 2.0 - radius).max(0.0)),
             format_f64(radius)
         )));
     }
@@ -936,6 +945,9 @@ fn arrow_icon_polygon(
     // that was never measured keeps the flat stand-in under an outline derived
     // from it, which is close for green and olive for amber (issue #1134).
     let (fill, outline): (String, String) = match shading {
+        Some(shading) if shading.fill_start == shading.fill_end => {
+            (rgb(&shading.fill_start), rgb(&shading.outline))
+        }
         Some(shading) => (
             format!(
                 "gradient.linear(angle: {ARROW_ICON_GRADIENT_ANGLE_DEG}deg, space: rgb, {}, {})",

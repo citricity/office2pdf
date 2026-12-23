@@ -507,7 +507,7 @@ fn test_cond_fmt_icon_set() {
     assert_eq!(cell2.icon_text.as_deref(), Some("●"));
     assert_eq!(
         cell2.icon_color,
-        Some(Color::new(234, 191, 87)),
+        Some(Color::new(234, 194, 130)),
         "Mid value circle should be yellow"
     );
 
@@ -515,7 +515,7 @@ fn test_cond_fmt_icon_set() {
     assert_eq!(cell3.icon_text.as_deref(), Some("●"));
     assert_eq!(
         cell3.icon_color,
-        Some(Color::new(98, 193, 122)),
+        Some(Color::new(104, 164, 144)),
         "High value circle should be green"
     );
 
@@ -578,7 +578,7 @@ fn test_cond_fmt_icon_set_traffic_lights_explicit() {
 
     let cell3 = &tp.table.rows[2].cells[0];
     assert_eq!(cell3.icon_text.as_deref(), Some("●"));
-    assert_eq!(cell3.icon_color, Some(Color::new(98, 193, 122)));
+    assert_eq!(cell3.icon_color, Some(Color::new(104, 164, 144)));
 }
 
 #[test]
@@ -594,7 +594,7 @@ fn test_cond_fmt_icon_set_arrows_explicit() {
         Some("\u{25BC}"),
         "3Arrows uses a solid down-triangle for the low band (issue #377)"
     );
-    assert_eq!(cell1.icon_color, Some(Color::new(231, 121, 121)));
+    assert_eq!(cell1.icon_color, Some(Color::new(214, 85, 50)));
 
     let cell3 = &tp.table.rows[2].cells[0];
     assert_eq!(
@@ -602,69 +602,31 @@ fn test_cond_fmt_icon_set_arrows_explicit() {
         Some("\u{25B2}"),
         "3Arrows uses a solid up-triangle for the high band (issue #377)"
     );
-    assert_eq!(cell3.icon_color, Some(Color::new(89, 176, 109)));
+    assert_eq!(cell3.icon_color, Some(Color::new(104, 164, 144)));
 }
 
-/// Excel prints a `3Arrows` icon as a shaded sprite, so each band carries the
-/// ramp and the outline colour measured off the native export rather than one
-/// flat colour the renderer has to derive an outline from (issue #1134).
+/// Windows Excel prints its arrows and discs flat in the band's colour under
+/// a darker outline of its own, read off a Windows export's sprites.
 #[test]
-fn test_cond_fmt_icon_set_arrows_carry_excels_shading() {
-    let data = build_icon_set_fixture(Some("3Arrows"));
-    let parser = XlsxParser;
-    let (doc, _warnings) = parser.parse(&data, &ConvertOptions::default()).unwrap();
-    let tp = get_sheet_page(&doc, 0);
-
-    let bands: [(usize, Color, Color, Color); 3] = [
-        (
-            0,
-            Color::new(0xFC, 0xD1, 0xD2),
-            Color::new(0xF0, 0x39, 0x3C),
-            Color::new(0x90, 0x27, 0x1B),
-        ),
-        (
-            1,
-            Color::new(0xFE, 0xFC, 0xF3),
-            Color::new(0xFE, 0xC5, 0x00),
-            Color::new(0xD8, 0x71, 0x03),
-        ),
-        (
-            2,
-            Color::new(0x9F, 0xD8, 0xAE),
-            Color::new(0x28, 0xA5, 0x4A),
-            Color::new(0x25, 0x5E, 0x1B),
-        ),
-    ];
-    for (row, fill_start, fill_end, outline) in bands {
-        assert_eq!(
-            tp.table.rows[row].cells[0].icon_shading,
-            Some(crate::ir::IconShading {
-                fill_start,
-                fill_end,
-                outline,
-            }),
-            "band {row} must carry Excel's measured sprite paint"
-        );
-    }
-}
-
-/// Only the set with a native export to measure is shaded — the grey arrows
-/// have none, so they must not borrow another band's ramp.
-#[test]
-fn test_cond_fmt_unmeasured_icon_sets_carry_no_shading() {
-    for set_type in ["3ArrowsGray", "3TrafficLights1", "3Symbols"] {
+fn test_cond_fmt_icons_carry_windows_excels_paint() {
+    for set_type in ["3Arrows", "3TrafficLights1"] {
         let data = build_icon_set_fixture(Some(set_type));
-        let parser = XlsxParser;
-        let (doc, _warnings) = parser.parse(&data, &ConvertOptions::default()).unwrap();
+        let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
         let tp = get_sheet_page(&doc, 0);
-        assert!(
-            tp.table.rows.len() >= 3,
-            "{set_type}: the fixture has three bands"
-        );
-        for (row, table_row) in tp.table.rows.iter().take(3).enumerate() {
+        let bands: [(Color, Color); 3] = [
+            (Color::new(0xD6, 0x55, 0x32), Color::new(0x9E, 0x38, 0x1C)),
+            (Color::new(0xEA, 0xC2, 0x82), Color::new(0xA4, 0x80, 0x2B)),
+            (Color::new(0x68, 0xA4, 0x90), Color::new(0x32, 0x6F, 0x5B)),
+        ];
+        for (row, (fill, outline)) in bands.into_iter().enumerate() {
             assert_eq!(
-                table_row.cells[0].icon_shading, None,
-                "{set_type} band {row} has no export to measure"
+                tp.table.rows[row].cells[0].icon_shading,
+                Some(crate::ir::IconShading {
+                    fill_start: fill,
+                    fill_end: fill,
+                    outline,
+                }),
+                "{set_type} band {row}"
             );
         }
     }
@@ -862,17 +824,17 @@ fn test_cond_fmt_icon_set_num_thresholds_from_start_end_cfvos() {
     // 0.84 < 0.9 -> low band (red down)
     assert_eq!(
         tp.table.rows[0].cells[0].icon_color,
-        Some(Color::new(231, 121, 121))
+        Some(Color::new(214, 85, 50))
     );
     // 0.93 in [0.9, 1.0) -> middle band (yellow)
     assert_eq!(
         tp.table.rows[1].cells[0].icon_color,
-        Some(Color::new(249, 208, 106))
+        Some(Color::new(234, 194, 130))
     );
     // 1.07 >= 1.0 -> high band (green up)
     assert_eq!(
         tp.table.rows[2].cells[0].icon_color,
-        Some(Color::new(89, 176, 109))
+        Some(Color::new(104, 164, 144))
     );
 }
 
@@ -1160,52 +1122,6 @@ fn test_color_scale_percent_cfvo_stays_a_linear_position() {
         cell_background(&data, 5),
         Color::new(0, 255, 0),
         "50% of the 0..100 range is 50, so A6 sits on the middle stop"
-    );
-}
-
-/// The arrow sets carry their own fills, not the traffic lights' (issue #651).
-///
-/// Excel ships different sprite artwork per icon set: `#62C17A` is the
-/// traffic-light green measured in #536, and `#59B06D` is 3Arrows'. Sharing one
-/// palette made whichever set was measured last wrong for the other.
-#[test]
-fn test_arrow_icons_do_not_take_the_traffic_light_palette() {
-    let arrows = build_icon_set_fixture(Some("3Arrows"));
-    let lights = build_icon_set_fixture(Some("3TrafficLights1"));
-    let arrow_doc = XlsxParser
-        .parse(&arrows, &ConvertOptions::default())
-        .unwrap()
-        .0;
-    let light_doc = XlsxParser
-        .parse(&lights, &ConvertOptions::default())
-        .unwrap()
-        .0;
-
-    let arrow_colors: Vec<Option<Color>> = get_sheet_page(&arrow_doc, 0)
-        .table
-        .rows
-        .iter()
-        .filter_map(|row| row.cells.first().map(|cell| cell.icon_color))
-        .collect();
-    let light_colors: Vec<Option<Color>> = get_sheet_page(&light_doc, 0)
-        .table
-        .rows
-        .iter()
-        .filter_map(|row| row.cells.first().map(|cell| cell.icon_color))
-        .collect();
-
-    assert!(
-        arrow_colors.iter().any(|c| c.is_some()),
-        "the arrow fixture carries icon colours at all"
-    );
-    assert_ne!(
-        arrow_colors, light_colors,
-        "the two sets were measured separately and differ"
-    );
-    // The traffic-light green from #536 must survive unchanged.
-    assert!(
-        light_colors.contains(&Some(Color::new(98, 193, 122))),
-        "traffic lights keep their measured green, got {light_colors:?}"
     );
 }
 

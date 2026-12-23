@@ -1969,8 +1969,8 @@ fn test_circle_icon_set_renders_as_a_filled_disc() {
     assert!(
         output
             .source
-            .contains("circle(radius: 4.48pt, fill: rgb(98, 193, 122)"),
-        "the disc spans Excel's 8.96pt icon box in the band colour. Got: {}",
+            .contains("circle(radius: 5.005pt, fill: rgb(98, 193, 122)"),
+        "the disc spans 22 pixels of Excel's 24-pixel sprite in the band colour. Got: {}",
         output.source,
     );
     assert!(
@@ -2189,7 +2189,7 @@ fn test_disc_icon_centres_in_the_sprite_box() {
         .unwrap()
         .source;
     assert!(
-        source.contains("box(height: 11pt)[#place(left + horizon, circle(radius: 4.48pt"),
+        source.contains("box(height: 11pt)[#place(left + horizon, box(inset: (x: 0.495pt))[#circle(radius: 5.005pt"),
         "the disc sits in the middle of the 11pt sprite box. Got: {source}",
     );
     let top: f64 = icon_top_below_row_boundary(&source, icon_cell_inset(), 0.0);
