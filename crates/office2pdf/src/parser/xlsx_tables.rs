@@ -334,8 +334,9 @@ fn table_areas(
 }
 
 /// Parse an `A4:H175`-style range into `(start_col, start_row, end_col, end_row)`.
+/// A table without a header row can be a single cell, written `A2`.
 fn parse_range(reference: &str) -> Option<(u32, u32, u32, u32)> {
-    let (start, end) = reference.split_once(':')?;
+    let (start, end) = reference.split_once(':').unwrap_or((reference, reference));
     let (start_col, start_row) = parse_cell_reference(start)?;
     let (end_col, end_row) = parse_cell_reference(end)?;
     Some((start_col, start_row, end_col, end_row))

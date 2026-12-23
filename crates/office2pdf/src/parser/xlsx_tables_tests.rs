@@ -914,3 +914,14 @@ fn a_custom_table_style_fill_follows_its_pattern() {
         Some(Color::new(0x40, 0, 0xbf))
     );
 }
+
+/// A table without a header row can be one cell, its `ref` then a plain
+/// `A2`. Windows Excel prints its stripe and outline like any other's.
+#[test]
+fn a_one_cell_table_prints_its_style() {
+    let xml = r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ref="A2" headerRowCount="0">
+        <tableStyleInfo name="TableStyleMedium2" showRowStripes="1"/></table>"#;
+    let table = parse_table_part_with(xml, &palette(), &CustomTableStyles::new()).expect("parsed");
+    assert_eq!(table.fill_at(1, 2), Some(accent_light_band()));
+    assert_eq!(table.fill_at(2, 2), None);
+}
