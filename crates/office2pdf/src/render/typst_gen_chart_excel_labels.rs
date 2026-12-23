@@ -48,8 +48,7 @@ impl<'a> PointLabel<'a> {
         (frame_w, frame_h): (f64, f64),
     ) -> Self {
         let labels: &DataLabels = &series.data_labels;
-        let point: Option<&PointDataLabel> =
-            labels.points.iter().find(|point| point.index == index);
+        let point: Option<&PointDataLabel> = labels.point(index);
         let own = point.and_then(|point| point.look.as_ref());
         let shared: ChartTextStyle = labels.text_style;
         let style: ChartTextStyle = own.map_or(shared, |own| ChartTextStyle {
@@ -99,7 +98,7 @@ impl<'a> PointLabel<'a> {
             from_edge: point.map_or((false, false), |point| point.offset_from_edge),
             sized: size.is_some(),
             frame,
-            attrs: with_part_face(chart_axis_text_attrs(chart, style), chart, typeface),
+            attrs: with_face_for(chart_axis_text_attrs(chart, style), text, typeface),
         };
         label.measure();
         if let Some((w, h)) = size {
@@ -338,6 +337,19 @@ mod tests {
         );
         let own = drawn(&chart(&own));
         assert!(!own.contains("polygon") && own.contains("14pt"), "{own}");
+    }
+
+    /// Numbers that are none, or lie far off the chart, move no label, and a
+    /// highlight's colour is not the text's.
+    #[test]
+    fn a_labels_numbers_and_colours_are_its_own() {
+        let own = chart(&format!(
+            r#"<c:dLbl><c:idx val="0"/><c:layout><c:manualLayout><c:x val="NaN"/><c:y val="1e300"/></c:manualLayout></c:layout><c:tx><c:rich><a:p><a:r><a:rPr><a:ln><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:ln><a:solidFill><a:srgbClr val="010203"/></a:solidFill><a:highlight><a:srgbClr val="FFFF00"/></a:highlight></a:rPr><a:t>x</a:t></a:r></a:p></c:rich></c:tx>{FLAGS}<c:extLst><c:ext><c15:layout><c:manualLayout><c:w val="inf"/><c:h val="0.1"/></c:manualLayout></c15:layout></c:ext></c:extLst></c:dLbl>"#
+        ));
+        let label = own.series[0].data_labels.point(0).expect("its own label");
+        assert_eq!((label.offset, label.size), (None, None));
+        let look = label.look.as_ref().expect("a look");
+        assert_eq!(look.text_style.color, Some(Color { r: 1, g: 2, b: 3 }));
     }
 
     /// A moved label goes the stated share of the chart from its place, and a

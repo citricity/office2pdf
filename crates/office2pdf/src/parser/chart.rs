@@ -3,6 +3,8 @@
 //! Parses chart*.xml parts and extracts chart type,
 //! title, category labels, and series data into IR `Chart` structs.
 
+use std::collections::HashMap;
+
 use crate::parser::xml_util::OOXML_XML_VERSION;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
@@ -2368,17 +2370,19 @@ fn parse_view_3d(reader: &mut Reader<&[u8]>) -> StatedView {
     loop {
         match reader.read_event() {
             Ok(Event::Start(ref e) | Event::Empty(ref e)) => {
-                let stated = || {
+                // What the schema allows, which Excel holds a file to.
+                let stated = |low: f64, high: f64| {
                     xml_util::get_attr_str(e, b"val")
-                        .and_then(|value| value.trim_end_matches('%').parse::<f64>().ok())
+                        .and_then(|value| parse_finite(value.trim_end_matches('%')))
+                        .map(|value| value.clamp(low, high))
                 };
                 match e.local_name().as_ref() {
-                    b"rotX" => view.rot_x = stated(),
-                    b"rotY" => view.rot_y = stated(),
-                    b"hPercent" => view.height_percent = stated(),
-                    b"depthPercent" => view.depth_percent = stated(),
+                    b"rotX" => view.rot_x = stated(-90.0, 90.0),
+                    b"rotY" => view.rot_y = stated(0.0, 360.0),
+                    b"hPercent" => view.height_percent = stated(5.0, 500.0),
+                    b"depthPercent" => view.depth_percent = stated(20.0, 2000.0),
                     b"rAngAx" => view.right_angles = ct_boolean(e),
-                    b"perspective" => view.perspective = stated(),
+                    b"perspective" => view.perspective = stated(0.0, 240.0),
                     _ => {}
                 }
             }
@@ -2714,20 +2718,24 @@ fn parse_single_series(
     }
 
     if data_labels.number_format.is_none() && !data_labels.is_empty() {
+        let mut positions: HashMap<usize, usize> = HashMap::new();
+        for (at, own) in data_labels.points.iter().enumerate() {
+            positions.entry(own.index).or_insert(at);
+        }
         for (index, code) in point_formats {
-            let at: usize = match (data_labels.points.iter()).position(|own| own.index == index) {
-                Some(at) => at,
-                None => {
-                    data_labels.points.push(crate::ir::PointDataLabel {
-                        index,
-                        ..Default::default()
-                    });
-                    data_labels.points.len() - 1
-                }
-            };
+            let at: usize = *positions.entry(index).or_insert_with(|| {
+                data_labels.points.push(crate::ir::PointDataLabel {
+                    index,
+                    ..Default::default()
+                });
+                data_labels.points.len() - 1
+            });
             data_labels.points[at].number_format = Some(code);
         }
     }
+    // In order, the first of each index standing: `DataLabels::point`.
+    data_labels.points.sort_by_key(|point| point.index);
+    data_labels.points.dedup_by_key(|point| point.index);
 
     (
         ChartSeries {
@@ -2767,7 +2775,12 @@ fn parse_single_series(
 
 /// An element's `val` as a number.
 fn stated_number(e: &quick_xml::events::BytesStart<'_>) -> Option<f64> {
-    xml_util::get_attr_str(e, b"val")?.trim().parse().ok()
+    parse_finite(xml_util::get_attr_str(e, b"val")?.trim())
+}
+
+/// An element's `val` as a fraction of the chart, unless it lies far outside.
+fn stated_fraction(e: &quick_xml::events::BytesStart<'_>) -> Option<f64> {
+    stated_number(e).filter(|fraction| fraction.abs() <= MAX_LAYOUT_FRACTION)
 }
 
 /// Read a `<c:trendline>`, consuming it whole.
@@ -2857,8 +2870,8 @@ fn parse_trendline_label(
                 _ => {}
             },
             Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
-                b"x" => x = stated_number(e),
-                b"y" => y = stated_number(e),
+                b"x" => x = stated_fraction(e),
+                b"y" => y = stated_fraction(e),
                 b"numFmt" => label.number_format = explicit_format_code(e),
                 _ => {}
             },
@@ -3054,9 +3067,7 @@ fn parse_label_extension(reader: &mut Reader<&[u8]>) -> LabelExtension {
     let mut extension = LabelExtension::default();
     let (mut width, mut height): (Option<f64>, Option<f64>) = (None, None);
     let number = |e: &quick_xml::events::BytesStart<'_>| {
-        xml_util::get_attr_str(e, b"val")
-            .and_then(|value| value.parse::<f64>().ok())
-            .filter(|value| *value > 0.0)
+        stated_fraction(e).filter(|fraction| *fraction > 0.0)
     };
     loop {
         match reader.read_event() {
@@ -3069,7 +3080,7 @@ fn parse_label_extension(reader: &mut Reader<&[u8]>) -> LabelExtension {
                     if let (Some((_, adjust)), Some(value)) = (
                         extension.geometry.as_mut(),
                         xml_util::get_attr_str(e, b"fmla")
-                            .and_then(|formula| formula.strip_prefix("val ")?.parse().ok()),
+                            .and_then(|formula| parse_finite(formula.strip_prefix("val ")?)),
                     ) {
                         adjust.push(value);
                     }
@@ -3095,9 +3106,8 @@ fn parse_label_offset(reader: &mut Reader<&[u8]>) -> (Option<(f64, f64)>, (bool,
     loop {
         match reader.read_event() {
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
-                let raw: Option<String> = xml_util::get_attr_str(e, b"val");
-                let edge: bool = raw.as_deref() == Some("edge");
-                let value: Option<f64> = raw.and_then(|raw| raw.parse().ok());
+                let edge: bool = xml_util::get_attr_str(e, b"val").as_deref() == Some("edge");
+                let value: Option<f64> = stated_fraction(e);
                 match e.local_name().as_ref() {
                     b"xMode" => from_edge.0 = edge,
                     b"yMode" => from_edge.1 = edge,
@@ -3180,6 +3190,12 @@ fn parse_point_data_label(
                         style.size_pt = own.size_pt.or(style.size_pt);
                         style.bold = own.bold.or(style.bold);
                         in_run_properties = is_start;
+                    }
+                    // Their colours aren't the text's.
+                    b"ln" | b"effectLst" | b"effectDag" | b"highlight" | b"uLn" | b"uFill"
+                        if is_start && in_rich && in_run_properties =>
+                    {
+                        xml_util::skip_element(reader, local.as_ref());
                     }
                     b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
                         if in_rich && in_run_properties =>

@@ -2705,10 +2705,7 @@ pub(super) fn data_label_text(
         return None;
     }
     // A point's own `<c:dLbl>` outranks the series' settings for that point.
-    let point: Option<&crate::ir::PointDataLabel> = labels
-        .points
-        .iter()
-        .find(|point| point.index == category_index);
+    let point: Option<&crate::ir::PointDataLabel> = labels.point(category_index);
     if point.is_some_and(|point| point.deleted) {
         return None;
     }
@@ -3108,7 +3105,10 @@ impl ValueScale {
         if !span.is_finite() || span <= 0.0 {
             return 0.0;
         }
-        self.posed((value - self.min) / span)
+        // Bounded, so a value near the end of what a number holds is no
+        // infinite length: the clip hides any overrun this long.
+        const MOST_LENGTHS: f64 = 10_000.0;
+        self.posed(((value - self.min) / span).clamp(-MOST_LENGTHS, MOST_LENGTHS))
     }
 
     /// Where the crossing axis stands, normally on zero: the baseline every bar
@@ -3250,11 +3250,16 @@ fn value_scale_for_axis(
     }
     // A part stating a maximum at or below its minimum describes no interval
     // at all, so the automatic scale is the only thing left to draw against.
-    ValueScale::plain(
+    let (min, max, step) = (
         automatic_axis_minimum(data_min, auto_step),
         auto_max,
         auto_step,
-    )
+    );
+    // Values near the largest a number can hold leave no scale to count out.
+    if !(min.is_finite() && max.is_finite() && step.is_finite()) {
+        return ValueScale::plain(0.0, 1.0, 1.0);
+    }
+    ValueScale::plain(min, max, step)
 }
 
 /// The top an axis whose data reaches below zero is rounded up from, before

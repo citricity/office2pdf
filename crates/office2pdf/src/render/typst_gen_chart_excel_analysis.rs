@@ -292,7 +292,8 @@ type Run = Vec<(f64, f64)>;
 /// The line a trendline is drawn through, and what it was fitted by.
 fn trend_run(trend: &ChartTrendline, points: &[(f64, f64)]) -> Option<(Run, Option<Fit>)> {
     if let ChartTrendKind::MovingAverage(period) = trend.kind {
-        let period: usize = usize::from(period).max(2);
+        // The longest Excel offers.
+        let period: usize = usize::from(period).clamp(2, 255);
         let run: Run = points
             .windows(period)
             .map(|window| {
@@ -317,25 +318,40 @@ fn trend_run(trend: &ChartTrendline, points: &[(f64, f64)]) -> Option<(Run, Opti
             let x: f64 = low + (high - low) * step as f64 / steps as f64;
             (x, fit.at(x))
         })
-        .filter(|(_, y)| y.is_finite())
+        .filter(|(x, y)| x.is_finite() && y.is_finite())
         .collect();
     (run.len() > 1).then_some((run, Some(fit)))
+}
+
+/// What the error bars of a series are measured by, whatever the point.
+struct Spread {
+    count: f64,
+    mean: f64,
+    /// The sample's standard deviation, of two values or more.
+    deviation: Option<f64>,
+}
+
+impl Spread {
+    fn of(values: &[f64]) -> Self {
+        let count: f64 = values.len() as f64;
+        let mean: f64 = values.iter().sum::<f64>() / count.max(1.0);
+        let squares: f64 = values.iter().map(|other| (other - mean).powi(2)).sum();
+        Self {
+            count,
+            mean,
+            deviation: (count > 1.0).then(|| (squares / (count - 1.0)).sqrt()),
+        }
+    }
 }
 
 /// How far an error bar reaches below and above the point `index` at
 /// `value`, and the value it hangs from.
 fn error_reach(
     bars: &ChartErrorBars,
-    values: &[f64],
+    spread: &Spread,
     index: usize,
     value: f64,
 ) -> Option<(f64, f64, f64)> {
-    let count: f64 = values.len() as f64;
-    let mean: f64 = values.iter().sum::<f64>() / count.max(1.0);
-    let deviation = || -> Option<f64> {
-        let squares: f64 = values.iter().map(|other| (other - mean).powi(2)).sum();
-        (count > 1.0).then(|| (squares / (count - 1.0)).sqrt())
-    };
     let own = |amounts: &[f64]| -> f64 {
         // One literal amount stands for every point.
         let only: usize = if amounts.len() == 1 { 0 } else { index };
@@ -350,20 +366,23 @@ fn error_reach(
             (value, amount, amount)
         }
         ChartErrorAmount::StandardDeviation(times) => {
-            let amount: f64 = deviation()? * times;
-            (mean, amount, amount)
+            let amount: f64 = spread.deviation? * times;
+            (spread.mean, amount, amount)
         }
         ChartErrorAmount::StandardError => {
-            let amount: f64 = deviation()? / count.sqrt();
+            let amount: f64 = spread.deviation? / spread.count.sqrt();
             (value, amount, amount)
         }
         ChartErrorAmount::Custom { plus, minus } => (value, own(minus), own(plus)),
     };
-    Some((
-        if bars.minus { minus } else { 0.0 },
-        if bars.plus { plus } else { 0.0 },
-        centre,
-    ))
+    [minus, plus, centre]
+        .iter()
+        .all(|amount| amount.is_finite())
+        .then_some((
+            if bars.minus { minus } else { 0.0 },
+            if bars.plus { plus } else { 0.0 },
+            centre,
+        ))
 }
 
 /// The values the error bars of `series` along one axis reach.
@@ -373,13 +392,14 @@ fn error_ends(chart: &Chart, series: &crate::ir::ChartSeries, along_x: bool) -> 
         .iter()
         .map(|point| if along_x { point.0 } else { point.1 })
         .collect();
+    let spread = Spread::of(&values);
     series
         .error_bars
         .iter()
         .filter(|bars| bars.along_x == along_x)
         .flat_map(|bars| {
             values.iter().enumerate().filter_map(|(at, value)| {
-                error_reach(bars, &values, at, *value)
+                error_reach(bars, &spread, at, *value)
                     .map(|(minus, plus, centre)| [centre - minus, centre + plus])
             })
         })
@@ -405,6 +425,7 @@ pub(super) fn scaled_chart(chart: &Chart, posed: Chart, along_x: bool) -> Chart 
                 reached.extend(run.iter().map(|(x, y)| if along_x { *x } else { *y }));
             }
         }
+        reached.retain(|value| value.is_finite());
         let low: f64 = reached.iter().copied().fold(f64::MAX, f64::min);
         let high: f64 = reached.iter().copied().fold(f64::MIN, f64::max);
         if !reached.is_empty() && low.is_finite() && high.is_finite() {
@@ -483,8 +504,9 @@ impl Canvas<'_> {
                     .iter()
                     .map(|point| if bars.along_x { point.0 } else { point.1 })
                     .collect();
+                let spread = Spread::of(&values);
                 for (at, (index, value)) in indices.iter().zip(&values).enumerate() {
-                    let Some((minus, plus, centre)) = error_reach(bars, &values, at, *value) else {
+                    let Some((minus, plus, centre)) = error_reach(bars, &spread, at, *value) else {
                         continue;
                     };
                     let Some((x, y)) = self.mark_of(s, *index) else {
@@ -562,8 +584,9 @@ impl Canvas<'_> {
                 let Some((run, fit)) = trend_run(trend, &points) else {
                     continue;
                 };
-                let run: Vec<(f64, f64)> =
-                    run.iter().map(|value| self.place(series, *value)).collect();
+                let run: Vec<(f64, f64)> = (run.iter().map(|value| self.place(series, *value)))
+                    .filter(|(x, y)| x.is_finite() && y.is_finite())
+                    .collect();
                 if let Some(stroke) = trend_stroke(trend) {
                     write_plotted(
                         out,

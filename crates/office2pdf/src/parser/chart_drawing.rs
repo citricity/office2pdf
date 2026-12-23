@@ -18,6 +18,7 @@
 //! so one of the others yields no shape rather than a wrong one.
 
 use crate::parser::xml_util::OOXML_XML_VERSION;
+use std::collections::HashMap;
 use std::io::{Read, Seek};
 
 use quick_xml::Reader;
@@ -108,12 +109,22 @@ pub(crate) fn load_chart_user_shapes<R: Read + Seek>(
     let media = read_part(archive, &rels_path)
         .map(|rels| parse_rels_targets(&rels))
         .unwrap_or_default();
+    // A picture many shapes show is read once, its bytes shared.
+    let mut pictures: HashMap<String, Option<ImageData>> = HashMap::new();
     let mut picture = |rid: &str| -> Option<ImageData> {
         let path: String = resolve_relative_part(drawing_dir, media.get(rid)?);
-        let mut bytes: Vec<u8> = Vec::new();
-        archive.by_name(&path).ok()?.read_to_end(&mut bytes).ok()?;
-        let (data, format) = decode_media(&path, bytes)?;
-        Some(stretched_picture(data, format))
+        if let Some(known) = pictures.get(&path) {
+            return known.clone();
+        }
+        let mut read = || -> Option<ImageData> {
+            let mut bytes: Vec<u8> = Vec::new();
+            archive.by_name(&path).ok()?.read_to_end(&mut bytes).ok()?;
+            let (data, format) = decode_media(&path, bytes)?;
+            Some(stretched_picture(data, format))
+        };
+        let image: Option<ImageData> = read();
+        pictures.insert(path, image.clone());
+        image
     };
     parse_chart_user_shapes_with_theme_lines(
         &drawing_xml,
@@ -149,6 +160,11 @@ fn read_part<R: Read + Seek>(archive: &mut ZipArchive<R>, path: &str) -> Option<
     let mut entry = archive.by_name(path).ok()?;
     let mut text = String::new();
     entry.read_to_string(&mut text).ok()?;
+    // The XML reader skips a byte order mark without counting it, which
+    // would put the offsets of the shapes out.
+    if text.starts_with('\u{feff}') {
+        text.drain(..'\u{feff}'.len_utf8());
+    }
     Some(text)
 }
 

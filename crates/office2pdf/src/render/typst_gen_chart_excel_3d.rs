@@ -26,6 +26,9 @@ const LEFT_SHADE: f64 = 0.9;
 const BOTTOM_SHADE: f64 = 0.5;
 /// The sides a round bar is drawn with.
 const ROUND_SIDES: usize = 32;
+/// With more bars than this, round ones are drawn square: at a few to the
+/// point nothing of the shape shows.
+const MAX_ROUND_BARS: usize = 5_000;
 /// From the depth axis to its labels, with right-angled axes and without.
 const SLANTED_DEPTH_LABEL_PT: f64 = 11.8;
 const DEPTH_LABEL_PT: f64 = 9.2;
@@ -380,39 +383,48 @@ impl<'a> Scene<'a> {
             vec![(0..count).collect()]
         };
         let bars: bool = matches!(self.chart.chart_type, ChartType::Bar | ChartType::Column);
-        for members in &slots {
-            let depth: (f64, f64) = self.depth_of(if self.view.in_depth { members[0] } else { 0 });
-            if !bars {
+        if !bars {
+            for members in &slots {
+                let depth: (f64, f64) =
+                    self.depth_of(if self.view.in_depth { members[0] } else { 0 });
                 for s in members {
                     self.write_band(out, &canvas, *s, depth);
                 }
-                continue;
             }
-            for index in 0..self.chart.categories.len() {
-                let mut rects: Vec<(usize, Plot)> = canvas
-                    .bar_rects(ChartValueAxisRole::Primary, index)
-                    .into_iter()
-                    .filter(|(s, _)| {
-                        members.contains(s)
-                            && self.chart.series[*s].value_at_point(index).is_some()
-                            && self.chart.series[*s].paints_fill_for_point(index)
-                    })
-                    .collect();
-                // Nearer bars hide farther ones: those to the right, and
-                // those higher up.
-                rects.sort_by(|(_, a), (_, b)| {
-                    if self.horizontal {
-                        b.y.total_cmp(&a.y).then(a.x.total_cmp(&b.x))
-                    } else {
-                        a.x.total_cmp(&b.x).then(b.y.total_cmp(&a.y))
-                    }
-                });
-                for (s, rect) in rects {
-                    let negative: bool = self.chart.series[s]
-                        .value_at_point(index)
-                        .is_some_and(|value| value < 0.0);
-                    self.write_bar(out, rect, depth, negative, self.color_of(s, index));
+            return;
+        }
+        // Each slot's bars by category, the farthest slot first.
+        let mut rows: Vec<Vec<(usize, usize, Plot)>> = vec![Vec::new(); slots.len()];
+        for index in 0..self.chart.categories.len() {
+            let mut rects: Vec<(usize, Plot)> = canvas
+                .bar_rects(ChartValueAxisRole::Primary, index)
+                .into_iter()
+                .filter(|(s, _)| {
+                    self.chart.series[*s].value_at_point(index).is_some()
+                        && self.chart.series[*s].paints_fill_for_point(index)
+                })
+                .collect();
+            // Nearer bars hide farther ones: those to the right, and those
+            // higher up.
+            rects.sort_by(|(_, a), (_, b)| {
+                if self.horizontal {
+                    b.y.total_cmp(&a.y).then(a.x.total_cmp(&b.x))
+                } else {
+                    a.x.total_cmp(&b.x).then(b.y.total_cmp(&a.y))
                 }
+            });
+            for (s, rect) in rects {
+                let row: usize = if self.view.in_depth { count - 1 - s } else { 0 };
+                rows[row].push((s, index, rect));
+            }
+        }
+        for (members, row) in slots.iter().zip(rows) {
+            let depth: (f64, f64) = self.depth_of(if self.view.in_depth { members[0] } else { 0 });
+            for (s, index, rect) in row {
+                let negative: bool = self.chart.series[s]
+                    .value_at_point(index)
+                    .is_some_and(|value| value < 0.0);
+                self.write_bar(out, rect, depth, negative, self.color_of(s, index));
             }
         }
     }
@@ -428,7 +440,9 @@ impl<'a> Scene<'a> {
         color: Color,
     ) {
         let shape: ChartBarShape = self.view.shape;
-        let round: bool = matches!(shape, ChartBarShape::Cylinder | ChartBarShape::Cone);
+        let bars: usize = self.chart.categories.len() * self.chart.series.len();
+        let round: bool = bars <= MAX_ROUND_BARS
+            && matches!(shape, ChartBarShape::Cylinder | ChartBarShape::Cone);
         let pointed: bool = matches!(shape, ChartBarShape::Pyramid | ChartBarShape::Cone);
         // The girth, as shares of half its extent across and back, turning
         // from the front to the left.

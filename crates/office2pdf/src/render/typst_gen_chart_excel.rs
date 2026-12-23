@@ -283,9 +283,19 @@ fn part_face<'a>(chart: &'a Chart, own: &'a Option<String>) -> Option<&'a str> {
 /// `attrs` with the typeface a part states for itself.
 fn with_part_face(attrs: String, chart: &Chart, own: &Option<String>) -> String {
     match own {
+        Some(_) => with_face_for(attrs, &chart.text_sample(), own),
+        None => attrs,
+    }
+}
+
+/// `attrs` with the typeface stated for `text` alone. A data label asks for
+/// its own words: sampling the whole chart for each of its labels grows with
+/// the square of its points.
+fn with_face_for(attrs: String, text: &str, own: &Option<String>) -> String {
+    match own {
         Some(family) => format!(
             "{attrs}, font: {}",
-            font_subst::font_for_mixed_script_text(family, &chart.text_sample())
+            font_subst::font_for_mixed_script_text(family, text)
         ),
         None => attrs,
     }
@@ -477,7 +487,7 @@ fn value_scale(chart: &Chart, role: ChartValueAxisRole, len: f64, horizontal: bo
         ChartAxisCrossing::Automatic => 0.0,
         ChartAxisCrossing::Minimum => scale.min,
         ChartAxisCrossing::Maximum => scale.max,
-        ChartAxisCrossing::At(value) => value.clamp(scale.min, scale.max),
+        ChartAxisCrossing::At(value) => value.max(scale.min).min(scale.max),
     };
     scale
 }

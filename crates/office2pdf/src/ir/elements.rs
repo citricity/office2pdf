@@ -1583,6 +1583,15 @@ impl Default for DataLabels {
 }
 
 impl DataLabels {
+    /// The label of its own the point at `index` has. The points are kept in
+    /// order, one for each index.
+    pub fn point(&self, index: usize) -> Option<&PointDataLabel> {
+        (self.points)
+            .binary_search_by_key(&index, |point| point.index)
+            .ok()
+            .map(|at| &self.points[at])
+    }
+
     /// Whether anything at all is printed.
     pub fn is_empty(&self) -> bool {
         !(self.show_value || self.show_category || self.show_series || self.show_percent)

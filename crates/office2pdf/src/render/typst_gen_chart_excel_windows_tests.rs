@@ -971,3 +971,30 @@ fn round_capped_dashes_are_shortened() {
         "{source}"
     );
 }
+
+/// Values and amounts at the end of what a number holds, or none at all,
+/// leave markup that still compiles: they overflowed the axis, and `NaNpt` is
+/// no length.
+#[test]
+fn numbers_no_axis_can_hold_still_draw() {
+    let errors = |amount: &str| {
+        format!(
+            r#"<c:errBars><c:errBarType val="both"/><c:errValType val="fixedVal"/><c:val val="{amount}"/></c:errBars><c:trendline><c:trendlineType val="exp"/><c:forward val="{amount}"/></c:trendline>"#
+        )
+    };
+    let axes: String = axis("catAx", (1, 2), "b", "", r#"<c:crossesAt val="0"/>"#)
+        + &axis("valAx", (2, 1), "l", "", "");
+    for values in [[1.79e308, 1.0, 2.0, 3.0], [1.7e308, -1.7e308, 1.0, 2.0]] {
+        for amount in ["NaN", "1e308", "inf", "5"] {
+            let series = series(0, "", &categories("C", 4), &values).replacen(
+                "<c:cat>",
+                &format!("{}<c:cat>", errors(amount)),
+                1,
+            );
+            let source = source_in(&part("", &bars("col", &series, &axes), ""), FRAME);
+            for broken in ["NaNpt", "infpt"] {
+                assert!(!source.contains(broken), "{amount}: {source}");
+            }
+        }
+    }
+}
