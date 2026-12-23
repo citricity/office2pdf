@@ -177,21 +177,21 @@ fn split_vertically_centred_page(page: SheetPage) -> Vec<SheetPage> {
     let lead: usize = page.table.non_repeating_header_row_count.min(rows.len());
     let titles: &[TableRow] = &rows[lead..(lead + page.table.header_row_count).min(rows.len())];
     let titles_pt: f64 = height_of(titles);
+    let tops: Vec<f64> = running_totals(
+        rows.iter()
+            .map(|row| row.height.or(row.minimum_height).unwrap_or(0.0)),
+    );
     std::iter::once(0)
         .chain(starts.iter().copied())
         .zip(starts.iter().copied().chain([rows.len()]))
         .map(|(start, end)| {
             let first: bool = start == 0;
             let last: bool = end == rows.len();
-            let top_pt: f64 = height_of(&rows[..start]);
+            let (top_pt, bottom_pt): (f64, f64) = (tops[start], tops[end]);
             // The first and last pages keep what lies outside every row.
             let band: (f64, f64) = (
                 if first { f64::NEG_INFINITY } else { top_pt },
-                if last {
-                    f64::INFINITY
-                } else {
-                    height_of(&rows[..end])
-                },
+                if last { f64::INFINITY } else { bottom_pt },
             );
             let shift_pt: f64 = if first { 0.0 } else { titles_pt - top_pt };
             let mut printed_rows: Vec<TableRow> = Vec::new();
@@ -217,6 +217,16 @@ fn split_vertically_centred_page(page: SheetPage) -> Vec<SheetPage> {
                 ..page
             }
         })
+        .collect()
+}
+
+/// The sum of `heights_pt` before each of them, and of them all.
+pub(super) fn running_totals(heights_pt: impl Iterator<Item = f64>) -> Vec<f64> {
+    std::iter::once(0.0)
+        .chain(heights_pt.scan(0.0, |total_pt, height_pt| {
+            *total_pt += height_pt;
+            Some(*total_pt)
+        }))
         .collect()
 }
 
@@ -455,11 +465,13 @@ pub(super) fn split_merges_at_rows(rows: &mut [TableRow], column_count: usize, s
             for remaining in &mut rowspan_remaining[column..end_column] {
                 *remaining = cell.row_span as usize;
             }
-            let cuts: Vec<usize> = starts
-                .iter()
-                .copied()
-                .filter(|start| (row_index + 1..last).contains(start))
-                .collect();
+            if cell.row_span == 1 {
+                column = end_column;
+                continue;
+            }
+            // `starts` run down the sheet.
+            let cuts: &[usize] = &starts[starts.partition_point(|start| *start <= row_index)
+                ..starts.partition_point(|start| *start < last)];
             let known_height_pt: Option<f64> = heights[row_index..last].iter().copied().sum();
             if let Some(height_pt) = known_height_pt.filter(|_| !cuts.is_empty()) {
                 let whole: TableCell = cell.clone();
@@ -470,19 +482,16 @@ pub(super) fn split_merges_at_rows(rows: &mut [TableRow], column_count: usize, s
                         height_pt,
                         row_span: (last - row_index) as u32,
                     });
-                let window = |from: usize| SheetMergeRowWindow {
-                    offset_pt: merge.offset_pt
-                        + heights[row_index..from].iter().flatten().sum::<f64>(),
-                    ..merge
-                };
+                let mut offset_pt: f64 = merge.offset_pt;
                 let edges: Vec<usize> = std::iter::once(row_index)
-                    .chain(cuts)
+                    .chain(cuts.iter().copied())
                     .chain(std::iter::once(last))
                     .collect();
                 for (index, edge) in edges.windows(2).enumerate() {
                     let mut part: TableCell = whole.clone();
                     part.row_span = (edge[1] - edge[0]) as u32;
-                    part.merge_row_window = Some(window(edge[0]));
+                    part.merge_row_window = Some(SheetMergeRowWindow { offset_pt, ..merge });
+                    offset_pt += heights[edge[0]..edge[1]].iter().flatten().sum::<f64>();
                     if let Some(border) = part.border.as_mut() {
                         if index > 0 {
                             border.top = None;

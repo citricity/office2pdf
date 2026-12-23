@@ -1172,6 +1172,36 @@ fn windows_start_offsets_stop_at_their_cells_far_edge() {
     assert_eq!(place(past.to_string()), place(from_cell(3, 3)));
 }
 
+/// A picture over the rows of several pages is placed on each of them, but
+/// its bytes are held once.
+#[test]
+fn a_picture_over_several_pages_is_held_once() {
+    let data = with_drawing(
+        &workbook(|sheet| {
+            for row in 1..=30 {
+                sheet.get_cell_mut((1, row)).set_value("x");
+            }
+            for row in [10, 20] {
+                let mut page_break = umya_spreadsheet::Break::default();
+                page_break.set_id(row).set_manual_page_break(true);
+                sheet.get_row_breaks_mut().add_break_list(page_break);
+            }
+        }),
+        &two_cell_picture((0, 0), (1, 29)),
+    );
+    let doc = parse_windows(&data);
+    let pages = sheet_pages(&doc);
+    assert_eq!(pages.len(), 3);
+    let first = &pages[0].images[0].image.data;
+    assert!(
+        pages
+            .iter()
+            .all(|page| page.images[0].image.data.is_same(first))
+    );
+    let output = crate::render::typst_gen::generate_typst(&doc).expect("typst source");
+    assert_eq!(output.images.len(), 1);
+}
+
 /// A hidden group hides the pictures inside it and no others.
 #[test]
 fn a_hidden_group_hides_only_its_own_pictures() {

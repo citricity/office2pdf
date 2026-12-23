@@ -2707,10 +2707,48 @@ pub struct SheetMergeRowWindow {
     pub row_span: u32,
 }
 
+/// An encoded image's bytes, shared by its copies: a picture that lies over
+/// several printed pages is placed on each of them.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ImageBytes(std::sync::Arc<Vec<u8>>);
+
+impl ImageBytes {
+    /// Whether both are copies of one image, without comparing their bytes.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for ImageBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ImageBytes({} bytes)", self.0.len())
+    }
+}
+
+impl std::ops::Deref for ImageBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl From<Vec<u8>> for ImageBytes {
+    fn from(data: Vec<u8>) -> Self {
+        Self(std::sync::Arc::new(data))
+    }
+}
+
+impl PartialEq<Vec<u8>> for ImageBytes {
+    fn eq(&self, other: &Vec<u8>) -> bool {
+        *self.0 == *other
+    }
+}
+
 /// Image data.
 #[derive(Debug, Clone)]
 pub struct ImageData {
-    pub data: Vec<u8>,
+    pub data: ImageBytes,
     /// Clockwise rotation in degrees about the image's centre: the picture's
     /// own `a:xfrm/@rot`, composed with the angle of any rotated ancestor
     /// `<p:grpSp>` in PPTX. `None` means upright (issues #682, #895, #1366).

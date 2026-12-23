@@ -472,7 +472,7 @@ fn build_background_image_element<R: Read + std::io::Seek>(
         width: slide_size.width,
         height: slide_size.height,
         kind: FixedElementKind::Image(ImageData {
-            data: asset.data.clone(),
+            data: asset.data.clone().into(),
             format,
             rotation_deg: None,
             flip_h: false,
@@ -1554,7 +1554,7 @@ fn finalize_picture(
                 width: emu_to_pt(pic.cx),
                 height: emu_to_pt(pic.cy),
                 kind: FixedElementKind::Image(ImageData {
-                    data,
+                    data: data.into(),
                     format,
                     rotation_deg: pic.rotation_deg,
                     flip_h: pic.flip_h,

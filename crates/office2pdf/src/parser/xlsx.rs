@@ -1153,7 +1153,7 @@ fn anchored_image(
         rotation_deg: (turn.rotation_deg.rem_euclid(360.0) != 0.0).then_some(turn.rotation_deg),
         flip_h: turn.flip_h,
         flip_v: turn.flip_v,
-        data: anchor.data,
+        data: anchor.data.into(),
         format: anchor.format,
         width: Some(width),
         height: Some(height),
@@ -3016,6 +3016,13 @@ impl Parser for XlsxParser {
 
                 let segment_count: usize = segments.len();
                 let row_track_pt = |row: u32| ctx.printed_row_track_pt(sheet, row, false);
+                let last_row: u32 = segments
+                    .last()
+                    .map_or(row_start, |(start, rows)| start + rows.len() as u32);
+                // The top of each row, and of the one after the last.
+                let row_tops_pt: Vec<f64> =
+                    xlsx_pagination::running_totals((row_start..last_row).map(row_track_pt));
+                let top_of = |row: u32| row_tops_pt[(row - row_start) as usize];
                 let mut first_segment = true;
                 for (segment_index, (segment_start_row, mut segment)) in
                     segments.into_iter().enumerate()
@@ -3024,7 +3031,7 @@ impl Parser for XlsxParser {
                     // The first and last segments keep what lies outside every
                     // row, such as a drawing below the last one.
                     let segment_end_row: u32 = segment_start_row + segment.len() as u32;
-                    let band_top_pt: f64 = (row_start..segment_start_row).map(row_track_pt).sum();
+                    let band_top_pt: f64 = top_of(segment_start_row);
                     let band: (f64, f64) = (
                         if first_segment {
                             f64::NEG_INFINITY
@@ -3034,10 +3041,7 @@ impl Parser for XlsxParser {
                         if segment_index + 1 == segment_count {
                             f64::INFINITY
                         } else {
-                            (segment_start_row..segment_end_row)
-                                .map(row_track_pt)
-                                .sum::<f64>()
-                                + band_top_pt
+                            top_of(segment_end_row)
                         },
                     );
                     let mut segment_header_rows: usize = 0;

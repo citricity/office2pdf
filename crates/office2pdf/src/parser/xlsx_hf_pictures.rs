@@ -139,7 +139,7 @@ fn read_vml_pictures(
                 rotation_deg: None,
                 flip_h: false,
                 flip_v: false,
-                data,
+                data: data.into(),
                 format,
                 width: shape.width_pt,
                 height: shape.height_pt,

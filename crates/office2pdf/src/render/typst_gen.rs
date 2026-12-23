@@ -180,6 +180,9 @@ struct GenCtx {
     images: Vec<ImageAsset>,
     /// The asset path of each blurred shadow SVG written so far.
     blurred_shadow_paths: HashMap<Vec<u8>, String>,
+    /// The pictures written so far, by the address of their bytes, each with
+    /// its asset path: one placed on several pages is one asset.
+    image_paths: HashMap<usize, Vec<(ImageData, String)>>,
     next_image_id: usize,
     next_text_box_id: usize,
     /// Whether generated table cells belong to their enclosing top-aligned floating text box.
@@ -394,6 +397,7 @@ impl GenCtx {
             block_depth: 0,
             images: Vec::new(),
             blurred_shadow_paths: HashMap::new(),
+            image_paths: HashMap::new(),
             next_image_id: 0,
             next_text_box_id: 0,
             in_top_aligned_floating_text_box: false,
@@ -449,11 +453,24 @@ impl GenCtx {
     }
 
     fn add_image(&mut self, image: &ImageData) -> String {
+        // Holding the picture keeps its address from being used again.
+        let known: &mut Vec<(ImageData, String)> = self
+            .image_paths
+            .entry(image.data.as_ptr() as usize)
+            .or_default();
+        if let Some((_, path)) = known.iter().find(|(other, _)| {
+            other.data.is_same(&image.data)
+                && other.crop == image.crop
+                && other.format == image.format
+        }) {
+            return path.clone();
+        }
         let (data, format) = preprocess_image_asset(image);
         let ext = format.extension();
         let id = self.next_image_id;
         self.next_image_id += 1;
         let path = format!("img-{id}.{ext}");
+        known.push((image.clone(), path.clone()));
         self.images.push(ImageAsset {
             path: path.clone(),
             data,
@@ -616,23 +633,23 @@ fn replace_svg_length(text: &str, name: &str, value: f64) -> String {
 
 fn preprocess_image_asset(image: &ImageData) -> (Vec<u8>, ImageFormat) {
     let Some(crop) = image.crop.filter(|crop| !crop.is_empty()) else {
-        return (image.data.clone(), image.format);
+        return (image.data.to_vec(), image.format);
     };
     if image.format == ImageFormat::Svg {
         return match crop_svg_view_box(&image.data, crop) {
             Some(cropped) => (cropped, ImageFormat::Svg),
-            None => (image.data.clone(), image.format),
+            None => (image.data.to_vec(), image.format),
         };
     }
     let Some(raster_format) = raster_image_format(image.format) else {
-        return (image.data.clone(), image.format);
+        return (image.data.to_vec(), image.format);
     };
     let Ok(decoded) = image::load_from_memory_with_format(&image.data, raster_format) else {
-        return (image.data.clone(), image.format);
+        return (image.data.to_vec(), image.format);
     };
     let (width, height) = decoded.dimensions();
     let Some((left, top, crop_width, crop_height)) = crop_to_pixels(crop, width, height) else {
-        return (image.data.clone(), image.format);
+        return (image.data.to_vec(), image.format);
     };
 
     let cropped = decoded.crop_imm(left, top, crop_width, crop_height);
@@ -643,7 +660,7 @@ fn preprocess_image_asset(image: &ImageData) -> (Vec<u8>, ImageFormat) {
     {
         (encoded.into_inner(), ImageFormat::Png)
     } else {
-        (image.data.clone(), image.format)
+        (image.data.to_vec(), image.format)
     }
 }
 

@@ -915,24 +915,41 @@ fn deepest_descent_pt(font_rows: &[FontRow]) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// The points a wrapped cell's lines are raised by in its row: how much deeper
-/// the row's deepest descent is than the cell's own. Two Arial 10 lines in a
-/// Calibri 11 workbook take 35 pixels, not 34 (issue #2741).
-pub(super) fn wrapped_cell_lift_pt(
+/// The deepest descent of the fonts of a row, in points on screen.
+pub(super) fn row_deepest_descent_pt(
     sheet: &umya_spreadsheet::Worksheet,
-    (col_idx, row_idx): (u32, u32),
+    row_idx: u32,
     normal_font: &NormalFont,
     column_font_rows: &ColumnFontRows,
 ) -> f64 {
+    deepest_descent_pt(&row_font_rows(
+        sheet,
+        row_idx,
+        normal_font,
+        column_font_rows,
+    ))
+}
+
+/// The points a wrapped cell's lines are raised by in its row: how much deeper
+/// the row's deepest descent is than the cell's own. Two Arial 10 lines in a
+/// Calibri 11 workbook take 35 pixels, not 34 (issue #2741).
+///
+/// `row_deepest_pt` gives [`row_deepest_descent_pt`], which reads the whole
+/// row and so is worked out once for all its cells.
+pub(super) fn wrapped_cell_lift_pt(
+    sheet: &umya_spreadsheet::Worksheet,
+    cell: (u32, u32),
+    normal_font: &NormalFont,
+    row_deepest_pt: impl FnOnce() -> f64,
+) -> f64 {
     let Some(own_descent_pt) = sheet
-        .get_cell((col_idx, row_idx))
+        .get_cell(cell)
         .and_then(|cell| style_font_row(cell.get_style(), normal_font))
         .and_then(|font| font.descent_pt)
     else {
         return 0.0;
     };
-    let font_rows: Vec<FontRow> = row_font_rows(sheet, row_idx, normal_font, column_font_rows);
-    deepest_descent_pt(&font_rows) - own_descent_pt
+    row_deepest_pt() - own_descent_pt
 }
 
 /// What the fonts of all of a row's columns ask of it.

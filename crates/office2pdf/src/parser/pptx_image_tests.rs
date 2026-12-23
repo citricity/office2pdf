@@ -266,7 +266,7 @@ fn parse_svg_picture(pic: String, svg: &str) -> String {
     let (doc, _warnings) = parser.parse(&data, &ConvertOptions::default()).unwrap();
 
     let page = first_fixed_page(&doc);
-    String::from_utf8(get_image(&page.elements[0]).data.clone()).expect("the asset stays an SVG")
+    String::from_utf8(get_image(&page.elements[0]).data.to_vec()).expect("the asset stays an SVG")
 }
 
 /// Slide image for the test PPTX builder.

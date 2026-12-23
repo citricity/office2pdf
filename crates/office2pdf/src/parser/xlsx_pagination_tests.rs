@@ -1693,7 +1693,7 @@ fn sheet_image(x: f64, width: f64) -> crate::ir::SheetImage {
         x_offset_pt: x,
         y_offset_pt: 0.0,
         image: crate::ir::ImageData {
-            data: Vec::new(),
+            data: Vec::new().into(),
             format: crate::ir::ImageFormat::Png,
             rotation_deg: None,
             width: Some(width),

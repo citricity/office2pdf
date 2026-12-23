@@ -375,7 +375,7 @@ fn test_drawings_shift_with_the_inset_grid() {
             rotation_deg: None,
             flip_h: false,
             flip_v: false,
-            data: Vec::new(),
+            data: Vec::new().into(),
             format: crate::ir::ImageFormat::Png,
             width: Some(50.0),
             height: Some(50.0),

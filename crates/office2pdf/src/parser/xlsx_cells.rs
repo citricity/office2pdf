@@ -4434,6 +4434,14 @@ fn windows_wrapped_row_height_pt(
         normal_font,
         ctx.has_sheet_format_properties,
     );
+    let row_deepest_pt: std::cell::LazyCell<f64, _> = std::cell::LazyCell::new(|| {
+        super::windows_metrics::row_deepest_descent_pt(
+            sheet,
+            row_idx,
+            normal_font,
+            &ctx.column_font_rows,
+        )
+    });
     let mut tallest: Option<(f64, f64)> = None;
     for (col_idx, lines, line_screen_pt) in
         wrapped_cell_screen_lines(sheet, &row, row_idx, &table, ctx, normal_font)?
@@ -4445,7 +4453,7 @@ fn windows_wrapped_row_height_pt(
             sheet,
             (col_idx, row_idx),
             normal_font,
-            &ctx.column_font_rows,
+            || *row_deepest_pt,
         );
         let screen_pt: f64 =
             lines as f64 * line_screen_pt.unwrap_or(metrics.screen_row_pt()) + lift_pt;

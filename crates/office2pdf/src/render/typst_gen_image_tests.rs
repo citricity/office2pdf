@@ -52,7 +52,7 @@ fn floating_band_picture(
                 rotation_deg,
                 flip_h: false,
                 flip_v: false,
-                data: encoded.into_inner(),
+                data: encoded.into_inner().into(),
                 format: ImageFormat::Png,
                 width,
                 height,
@@ -145,7 +145,7 @@ fn floating_vector_pictures_preserve_declared_dimensions() {
         unreachable!();
     };
     picture.image.format = ImageFormat::Svg;
-    picture.image.data = br##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100"><rect width="200" height="100" fill="#dc2828"/><rect x="50" width="50" height="100" fill="#28b43c"/><rect x="100" width="50" height="100" fill="#2850dc"/><rect x="150" width="50" height="100" fill="#f0be1e"/></svg>"##.to_vec();
+    picture.image.data = br##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100"><rect width="200" height="100" fill="#dc2828"/><rect x="50" width="50" height="100" fill="#28b43c"/><rect x="100" width="50" height="100" fill="#2850dc"/><rect x="150" width="50" height="100" fill="#f0be1e"/></svg>"##.to_vec().into();
     assert_floating_picture_size(&document, 120.0, 120.0);
 }
 
@@ -359,7 +359,7 @@ fn inline_pictures_start_where_the_paragraphs_text_lines_would() {
         let Block::Image(mut image) = make_image(ImageFormat::Png, Some(width), Some(40.0)) else {
             unreachable!();
         };
-        image.data = make_quadrant_png();
+        image.data = make_quadrant_png().into();
         image.alignment = alignment;
         image.paragraph_indent = Some(indent);
         image
@@ -736,7 +736,7 @@ fn make_image(format: ImageFormat, width: Option<f64>, height: Option<f64>) -> B
         rotation_deg: None,
         flip_h: false,
         flip_v: false,
-        data: MINIMAL_PNG.to_vec(),
+        data: MINIMAL_PNG.to_vec().into(),
         format,
         width,
         height,
@@ -762,7 +762,7 @@ fn picture_paragraph_spacing_becomes_block_gaps() {
         rotation_deg: None,
         flip_h: false,
         flip_v: false,
-        data: MINIMAL_PNG.to_vec(),
+        data: MINIMAL_PNG.to_vec().into(),
         format: ImageFormat::Png,
         width: None,
         height: None,
@@ -826,7 +826,7 @@ fn test_image_crop_preprocesses_raster_asset() {
         rotation_deg: None,
         flip_h: false,
         flip_v: false,
-        data: make_quadrant_png(),
+        data: make_quadrant_png().into(),
         format: ImageFormat::Png,
         width: Some(20.0),
         height: Some(20.0),
@@ -1009,7 +1009,7 @@ fn test_image_with_border_renders_box_stroke() {
         rotation_deg: None,
         flip_h: false,
         flip_v: false,
-        data: MINIMAL_PNG.to_vec(),
+        data: MINIMAL_PNG.to_vec().into(),
         format: ImageFormat::Png,
         width: Some(127.0),
         height: Some(227.0),
@@ -1063,7 +1063,7 @@ fn a_bordered_picture_casts_its_shadow_from_the_stroked_frame() {
                 rotation_deg: None,
                 flip_h: false,
                 flip_v: false,
-                data: MINIMAL_PNG.to_vec(),
+                data: MINIMAL_PNG.to_vec().into(),
                 format: ImageFormat::Png,
                 width: Some(200.0),
                 height: Some(120.0),
@@ -1127,7 +1127,7 @@ fn a_bordered_picture_rounds_its_shadow_corner_like_the_border_join() {
                     rotation_deg: None,
                     flip_h: false,
                     flip_v: false,
-                    data: MINIMAL_PNG.to_vec(),
+                    data: MINIMAL_PNG.to_vec().into(),
                     format: ImageFormat::Png,
                     width: Some(200.0),
                     height: Some(120.0),
@@ -1197,7 +1197,7 @@ fn a_blurred_picture_uses_one_filtered_frame_asset() {
                 rotation_deg: None,
                 flip_h: false,
                 flip_v: false,
-                data: MINIMAL_PNG.to_vec(),
+                data: MINIMAL_PNG.to_vec().into(),
                 format: ImageFormat::Png,
                 width: Some(200.0),
                 height: Some(120.0),
@@ -1255,7 +1255,7 @@ fn test_fixed_image_with_border_uses_rect_overlay() {
                 rotation_deg: None,
                 flip_h: false,
                 flip_v: false,
-                data: MINIMAL_PNG.to_vec(),
+                data: MINIMAL_PNG.to_vec().into(),
                 format: ImageFormat::Png,
                 width: Some(96.9),
                 height: Some(226.2),
@@ -1319,7 +1319,7 @@ fn a_fixed_picture_flip_is_applied_inside_its_rotation() {
                 rotation_deg: Some(90.0),
                 flip_h: true,
                 flip_v: false,
-                data: MINIMAL_PNG.to_vec(),
+                data: MINIMAL_PNG.to_vec().into(),
                 format: ImageFormat::Png,
                 width: Some(120.0),
                 height: Some(60.0),
@@ -1379,7 +1379,7 @@ fn oversized_turned_picture() -> (Document, [(f64, f64); 4]) {
                 rotation_deg: Some(ROTATION_DEG),
                 flip_h: false,
                 flip_v: true,
-                data: make_quadrant_png(),
+                data: make_quadrant_png().into(),
                 format: ImageFormat::Png,
                 width: Some(WIDTH),
                 height: Some(HEIGHT),
@@ -1493,7 +1493,7 @@ fn an_svg_crop_narrows_the_view_box() {
         rotation_deg: None,
         flip_h: false,
         flip_v: false,
-        data: SVG.as_bytes().to_vec(),
+        data: SVG.as_bytes().to_vec().into(),
         format: ImageFormat::Svg,
         width: Some(20.0),
         height: Some(40.0),
@@ -1565,7 +1565,7 @@ fn an_uncropped_svg_is_left_alone() {
         rotation_deg: None,
         flip_h: false,
         flip_v: false,
-        data: SVG.as_bytes().to_vec(),
+        data: SVG.as_bytes().to_vec().into(),
         format: ImageFormat::Svg,
         width: Some(10.0),
         height: Some(10.0),

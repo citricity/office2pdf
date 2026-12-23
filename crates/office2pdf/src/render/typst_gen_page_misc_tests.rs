@@ -1376,7 +1376,7 @@ fn multiline_sheet_footer_keeps_text_clear_of_inline_picture() {
     sheet.footer.as_mut().unwrap().paragraphs[1]
         .elements
         .push(HFInline::Image(ImageData {
-            data: bitmap.into_inner(),
+            data: bitmap.into_inner().into(),
             format: ImageFormat::Png,
             width: Some(90.0),
             height: Some(40.0),
@@ -8097,7 +8097,7 @@ fn sheet_with_a_picture_over_a_filled_panel() -> Page {
             y_offset_pt: 10.0,
             clip_window: None,
             image: ImageData {
-                data: PIXEL_PNG.to_vec(),
+                data: PIXEL_PNG.to_vec().into(),
                 format: ImageFormat::Png,
                 width: Some(120.0),
                 height: Some(90.0),
