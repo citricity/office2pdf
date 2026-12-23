@@ -4672,3 +4672,29 @@ fn an_automatic_title_turns_as_its_text_properties_say() {
     assert_eq!(turn(r#" rot="5400000""#), ChartTitleTurn::Turned(90.0));
     assert_eq!(turn(""), ChartTitleTurn::Automatic);
 }
+
+/// `inf` and `NaN` parse as numbers, but a length written from one is not
+/// Typst: a legend stating them keeps its place and loses its size.
+#[test]
+fn numbers_that_are_not_finite_never_leave_the_chart_parser() {
+    let xml = |width: &str| {
+        manual_plot_layout_chart_xml("<c:layout/>").replace(
+            "</c:plotArea>",
+            &format!(
+                r#"</c:plotArea><c:legend><c:legendPos val="r"/><c:layout><c:manualLayout>
+                <c:xMode val="edge"/><c:yMode val="edge"/><c:x val="0.5"/><c:y val="0.25"/>
+                <c:w val="{width}"/><c:h val="0.1"/></c:manualLayout></c:layout></c:legend>"#
+            ),
+        )
+    };
+    let details = |width: &str| {
+        parse_chart_xml(&xml(width), &SchemeColors::empty())
+            .unwrap()
+            .axis_details
+    };
+    assert_eq!(details("0.2").legend_size, Some((0.2, 0.1)));
+    for width in ["inf", "NaN", "1e308"] {
+        assert_eq!(details(width).legend_origin, Some((0.5, 0.25)), "{width}");
+        assert_eq!(details(width).legend_size, None, "{width}");
+    }
+}

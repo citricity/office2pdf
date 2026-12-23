@@ -813,7 +813,7 @@ fn parse_plot_area_layout(reader: &mut Reader<&[u8]>) -> Option<ChartPlotAreaLay
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
                 let local = e.local_name();
                 let value = || xml_util::get_attr_str(e, b"val");
-                let number = || value().and_then(|raw| raw.parse::<f64>().ok());
+                let number = || value().and_then(|raw| parse_finite(&raw));
                 match local.as_ref() {
                     b"layoutTarget" => layout_target = value(),
                     b"xMode" => x_mode = value(),
@@ -873,6 +873,10 @@ fn parse_title_layout(reader: &mut Reader<&[u8]>) -> Option<ChartTitleLayout> {
     parse_edge_layout(reader).map(|(layout, _)| layout)
 }
 
+/// The furthest a manual layout may place an element, in chart widths or
+/// heights.
+const MAX_LAYOUT_FRACTION: f64 = 100.0;
+
 /// [`parse_title_layout`] with the `c:w` and `c:h` a legend's layout adds.
 fn parse_edge_layout(reader: &mut Reader<&[u8]>) -> Option<(ChartTitleLayout, Option<(f64, f64)>)> {
     let mut w: Option<f64> = None;
@@ -887,7 +891,7 @@ fn parse_edge_layout(reader: &mut Reader<&[u8]>) -> Option<(ChartTitleLayout, Op
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
                 let local = e.local_name();
                 let value = || xml_util::get_attr_str(e, b"val");
-                let number = || value().and_then(|raw| raw.parse::<f64>().ok());
+                let number = || value().and_then(|raw| parse_finite(&raw));
                 match local.as_ref() {
                     b"xMode" => x_mode = value(),
                     b"yMode" => y_mode = value(),
@@ -908,7 +912,12 @@ fn parse_edge_layout(reader: &mut Reader<&[u8]>) -> Option<(ChartTitleLayout, Op
         return None;
     }
     let (x, y) = (x?, y?);
-    (x.is_finite() && y.is_finite()).then_some((ChartTitleLayout { x, y }, w.zip(h)))
+    // Fractions of the chart: one far outside it is no place to draw at.
+    let near = |fraction: f64| fraction.abs() <= MAX_LAYOUT_FRACTION;
+    (near(x) && near(y)).then_some((
+        ChartTitleLayout { x, y },
+        w.zip(h).filter(|(w, h)| near(*w) && near(*h)),
+    ))
 }
 
 /// Read `c:chartSpace/c:txPr` into the face and the run properties its
@@ -1042,7 +1051,7 @@ fn read_def_rpr_into(element: &quick_xml::events::BytesStart<'_>, style: &mut Ch
     if style.size_pt.is_none() {
         // `@sz` is in hundredths of a point.
         style.size_pt = xml_util::get_attr_str(element, b"sz")
-            .and_then(|raw| raw.parse::<f64>().ok())
+            .and_then(|raw| parse_finite(&raw))
             .filter(|hundredths| *hundredths > 0.0)
             .map(|hundredths| hundredths / 100.0);
     }
@@ -1101,7 +1110,7 @@ fn parse_chart_area_properties(
             }
             Ok(Event::Start(ref e)) if in_area_gradient && e.local_name().as_ref() == b"gs" => {
                 gradient_stop = xml_util::get_attr_str(e, b"pos")
-                    .and_then(|pos| pos.parse::<f64>().ok())
+                    .and_then(|pos| parse_finite(&pos))
                     .map(|pos| pos / 100_000.0);
             }
             Ok(Event::End(ref e)) if e.local_name().as_ref() == b"gs" => {
@@ -1111,8 +1120,8 @@ fn parse_chart_area_properties(
                 if in_area_gradient && e.local_name().as_ref() == b"lin" =>
             {
                 gradient_angle_deg = xml_util::get_attr_str(e, b"ang")
-                    .and_then(|ang| ang.parse::<f64>().ok())
-                    .map_or(0.0, |ang| ang / 60_000.0);
+                    .and_then(|ang| parse_finite(&ang))
+                    .map_or(0.0, |ang| (ang / 60_000.0) % 360.0);
             }
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e))
                 if in_area_gradient && e.local_name().as_ref() == b"path" =>
@@ -1150,7 +1159,7 @@ fn parse_chart_area_properties(
                 saw_line = true;
                 width_pt = width_pt.or_else(|| {
                     xml_util::get_attr_str(e, b"w")
-                        .and_then(|w| w.parse::<f64>().ok())
+                        .and_then(|w| parse_finite(&w))
                         .map(|emu| emu / EMU_PER_POINT)
                 });
             }
@@ -2855,10 +2864,16 @@ struct DataPoint {
     explosion: Option<f64>,
 }
 
+/// A number an attribute states. `inf` and `NaN` parse as numbers in Rust,
+/// but no length or angle written from one is valid Typst.
+fn parse_finite(raw: &str) -> Option<f64> {
+    raw.parse::<f64>().ok().filter(|value| value.is_finite())
+}
+
 /// `<c:explosion val>` (a percentage of the radius) as a fraction.
 fn explosion_fraction(e: &quick_xml::events::BytesStart) -> Option<f64> {
     xml_util::get_attr_str(e, b"val")
-        .and_then(|val| val.parse::<f64>().ok())
+        .and_then(|val| parse_finite(&val))
         .filter(|val| val.is_finite())
         .map(|val| val.clamp(0.0, 400.0) / 100.0)
 }
@@ -2936,7 +2951,7 @@ fn parse_chart_line(
                 saw_line = true;
                 width_pt = width_pt.or_else(|| {
                     xml_util::get_attr_str(e, b"w")
-                        .and_then(|w| w.parse::<f64>().ok())
+                        .and_then(|w| parse_finite(&w))
                         .map(|emu| emu / EMU_PER_POINT)
                 });
             }
@@ -3046,13 +3061,13 @@ fn parse_gradient(
             Ok(Event::Start(e) | Event::Empty(e)) => match e.local_name().as_ref() {
                 b"gs" => {
                     stop = xml_util::get_attr_str(e, b"pos")
-                        .and_then(|pos| pos.parse::<f64>().ok())
+                        .and_then(|pos| parse_finite(&pos))
                         .map(|pos| pos / 100_000.0);
                 }
                 b"lin" => {
                     angle_deg = xml_util::get_attr_str(e, b"ang")
-                        .and_then(|ang| ang.parse::<f64>().ok())
-                        .map_or(0.0, |ang| ang / 60_000.0);
+                        .and_then(|ang| parse_finite(&ang))
+                        .map_or(0.0, |ang| (ang / 60_000.0) % 360.0);
                 }
                 b"path" => radial = true,
                 b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" => {
@@ -3189,7 +3204,7 @@ fn parse_shape_properties(
             {
                 properties.line_width_pt = properties.line_width_pt.or_else(|| {
                     xml_util::get_attr_str(e, b"w")
-                        .and_then(|width| width.parse::<f64>().ok())
+                        .and_then(|width| parse_finite(&width))
                         .map(|emu| emu / EMU_PER_POINT)
                         .filter(|width_pt| *width_pt > 0.0)
                 });
