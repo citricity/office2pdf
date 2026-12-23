@@ -1069,3 +1069,29 @@ fn a_vertically_centred_sheet_pages_by_its_own_rows() {
     let expected_pt: f64 = (52 - rows[0]) as f64 * 14.52;
     assert!((pages[1].images[0].y_offset_pt - expected_pt).abs() < 0.1);
 }
+
+/// A turned shape reaches the box around its turned outline: Excel prints
+/// one page across for a 270pt by 32pt shape anchored E2:J4 whose turned
+/// outline ends in column I, the last that fits.
+#[test]
+fn a_turned_shape_reaches_its_turned_outline_not_its_anchor() {
+    let cell = |tag: &str, col: u32, x_pt: f64, row: u32, y_pt: f64| {
+        format!(
+            "<xdr:{tag}><xdr:col>{col}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:{tag}>",
+            emu(x_pt),
+            emu(y_pt)
+        )
+    };
+    let pages_with = |rotation: &str| {
+        let anchors: String = format!(
+            "<xdr:twoCellAnchor>{}{}{}<xdr:clientData/></xdr:twoCellAnchor>",
+            cell("from", 4, 2.6, 14, 7.1),
+            cell("to", 9, 13.9, 16, 10.1),
+            text_box("x").replacen("<a:xfrm>", &format!("<a:xfrm{rotation}>"), 1),
+        );
+        let doc = parse_windows(&with_drawing(&workbook(|_| {}), &anchors));
+        sheet_pages(&doc).len()
+    };
+    assert_eq!(pages_with(""), 2, "upright, it reaches J");
+    assert_eq!(pages_with(r#" rot="8160000""#), 1);
+}
