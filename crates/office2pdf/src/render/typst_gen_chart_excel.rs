@@ -1118,9 +1118,12 @@ fn shorten(text: &mut String, face: &Face, max_w: f64) {
         return;
     }
     let ellipsis: f64 = face.width(ELLIPSIS);
-    while !text.is_empty() && face.width(text) + ellipsis > max_w {
-        text.pop();
-    }
+    let ends: Vec<usize> = text.char_indices().map(|(end, _)| end).collect();
+    // How many letters can stay, by halves: measuring at every letter of a
+    // very long label takes time that grows with its square.
+    let kept: usize =
+        ends.partition_point(|end| *end == 0 || face.width(&text[..*end]) + ellipsis <= max_w);
+    text.truncate(ends.get(kept.saturating_sub(1)).copied().unwrap_or(0));
     text.push_str(ELLIPSIS);
 }
 
@@ -2764,4 +2767,32 @@ fn smooth_curve_segments(points: &[(f64, f64)]) -> String {
         );
     }
     segments
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A label cut short keeps every letter that fits beside the ellipsis.
+    #[test]
+    fn a_shortened_label_keeps_the_most_letters_that_fit() {
+        let face = Face::new(Some("Calibri"), false, 10.0);
+        let label = "Regional totals and more".repeat(3);
+        for max_w in [0.0, 5.0, 12.0, 40.0, 133.0] {
+            let mut text = label.clone();
+            shorten(&mut text, &face, max_w);
+            let kept = text.strip_suffix(ELLIPSIS).expect("cut short");
+            assert!(label.starts_with(kept));
+            let fits =
+                |letters: usize| face.width(&label[..letters]) + face.width(ELLIPSIS) <= max_w;
+            assert!(kept.is_empty() || fits(kept.len()), "{max_w}");
+            assert!(!fits(kept.len() + 1), "{max_w}");
+        }
+        let mut empty = String::new();
+        shorten(&mut empty, &face, -1.0);
+        assert_eq!(empty, ELLIPSIS);
+        let mut whole = label.clone();
+        shorten(&mut whole, &face, 10_000.0);
+        assert_eq!(whole, label);
+    }
 }

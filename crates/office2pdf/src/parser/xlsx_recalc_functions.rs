@@ -347,19 +347,17 @@ pub(super) fn call(
             let needle: String = try_xl!(to_text(&scalar(0).ok_or(Stop::Unsupported)?));
             let text: String = try_xl!(to_text(&scalar(1).ok_or(Stop::Unsupported)?));
             let start: f64 = try_xl!(optional(2, 1.0));
-            let text: Vec<char> = text.chars().collect();
             let first: usize = start as usize;
-            if first == 0 || first > text.len() + 1 {
+            if first == 0 || first > text.chars().count() + 1 {
                 return Ok(Value::Error(XlError::Value));
             }
-            // The criteria wildcards, open at the end.
-            let pattern: String = format!("{needle}*");
-            let found: Option<usize> = (first..=text.len() + 1).find(|position| {
-                let rest: String = text[position - 1..].iter().collect();
-                wildcard_match(&pattern, &rest)
-            });
+            let (found, comparisons) = wildcard_find(&needle, &text, first - 1);
+            engine.work += comparisons / super::COMPARISONS_PER_CELL;
+            if engine.work > super::WORK_BUDGET {
+                return Err(Stop::Unsupported);
+            }
             match found {
-                Some(position) => Value::Number(position as f64),
+                Some(position) => Value::Number(position as f64 + 1.0),
                 None => Value::Error(XlError::Value),
             }
         }
@@ -975,26 +973,7 @@ fn ascending_search<'a>(
 /// into each side and the last `*` to fall back to, so the time is linear in
 /// the text for each star rather than exponential.
 pub(super) fn wildcard_match(pattern: &str, text: &str) -> bool {
-    #[derive(PartialEq)]
-    enum Token {
-        Star,
-        Any,
-        Literal(char),
-    }
-    let mut tokens: Vec<Token> = Vec::new();
-    let mut chars = pattern
-        .to_lowercase()
-        .chars()
-        .collect::<Vec<char>>()
-        .into_iter();
-    while let Some(ch) = chars.next() {
-        tokens.push(match ch {
-            '*' => Token::Star,
-            '?' => Token::Any,
-            '~' => Token::Literal(chars.next().unwrap_or('~')),
-            other => Token::Literal(other),
-        });
-    }
+    let tokens: Vec<Token> = wildcard_tokens(&pattern.to_lowercase());
     let text: Vec<char> = text.to_lowercase().chars().collect();
     let (mut at_pattern, mut at_text) = (0usize, 0usize);
     // The last star seen, and the text position it now stands for.
@@ -1027,6 +1006,73 @@ pub(super) fn wildcard_match(pattern: &str, text: &str) -> bool {
     tokens[at_pattern..]
         .iter()
         .all(|token| *token == Token::Star)
+}
+
+/// A part of a wildcard pattern.
+#[derive(Clone, Copy, PartialEq)]
+enum Token {
+    Star,
+    Any,
+    Literal(char),
+}
+
+fn wildcard_tokens(pattern: &str) -> Vec<Token> {
+    let mut tokens: Vec<Token> = Vec::new();
+    let mut chars = pattern.chars();
+    while let Some(ch) = chars.next() {
+        tokens.push(match ch {
+            '*' => Token::Star,
+            '?' => Token::Any,
+            '~' => Token::Literal(chars.next().unwrap_or('~')),
+            other => Token::Literal(other),
+        });
+    }
+    tokens
+}
+
+/// Where `pattern`, with the criteria wildcards, first matches in `text` from
+/// its character `from` on, ignoring case, and the characters compared to
+/// find out. Both count from 0.
+///
+/// The pieces between the stars are looked for one after the other, each from
+/// where the one before ended. If the pieces after the first are not in the
+/// text from there, no later place for the first has them either.
+fn wildcard_find(pattern: &str, text: &str, from: usize) -> (Option<usize>, u64) {
+    let tokens: Vec<Token> = wildcard_tokens(&lowercased(pattern).collect::<String>());
+    // Lowercasing can make several characters of one, so each keeps the
+    // position of its own.
+    let text: Vec<(usize, char)> = text
+        .chars()
+        .enumerate()
+        .skip(from)
+        .flat_map(|(position, ch)| ch.to_lowercase().map(move |lower| (position, lower)))
+        .collect();
+    let mut comparisons: u64 = 0;
+    let mut found: Option<usize> = None;
+    let mut at: usize = 0;
+    for piece in tokens.split(|token| *token == Token::Star) {
+        let place: Option<usize> = (at..=text.len().saturating_sub(piece.len())).find(|start| {
+            piece.iter().zip(&text[*start..]).all(|(token, (_, ch))| {
+                comparisons += 1;
+                *token == Token::Any || *token == Token::Literal(*ch)
+            })
+        });
+        let Some(place) = place.filter(|place| place + piece.len() <= text.len()) else {
+            return (None, comparisons);
+        };
+        found = found.or(Some(
+            text.get(place)
+                .map_or(from + text.len(), |(position, _)| *position),
+        ));
+        at = place + piece.len();
+    }
+    (found, comparisons)
+}
+
+/// `text` in lower case, letter by letter: unlike [`str::to_lowercase`], a
+/// letter's place in its word makes no difference.
+fn lowercased(text: &str) -> impl Iterator<Item = char> {
+    text.chars().flat_map(char::to_lowercase)
 }
 
 /// A `COUNTIF`-style criterion.

@@ -976,6 +976,9 @@ impl EmfSvgConverter {
         let polygon_count: usize = read_u32(body, 16)? as usize;
         let point_count: usize = read_u32(body, 20)? as usize;
         let counts_offset: usize = 24;
+        if !holds_items(body, counts_offset, polygon_count) {
+            return None;
+        }
         let mut counts = Vec::with_capacity(polygon_count);
         for index in 0..polygon_count {
             counts.push(read_u32(body, counts_offset + index * 4)? as usize);
@@ -1312,7 +1315,16 @@ fn append_move_to(out: &mut String, point: Point) {
     let _ = write!(out, "M {} {}", point.x, point.y);
 }
 
+/// Whether `data` holds `count` four-byte items from `offset` on, checked
+/// before room for the count a record states is set aside.
+fn holds_items(data: &[u8], offset: usize, count: usize) -> bool {
+    data.len().saturating_sub(offset) / 4 >= count
+}
+
 fn parse_points16(data: &[u8], offset: usize, count: usize) -> Option<Vec<Point>> {
+    if !holds_items(data, offset, count) {
+        return None;
+    }
     let mut points = Vec::with_capacity(count);
     for index in 0..count {
         let point_offset: usize = offset.checked_add(index.checked_mul(4)?)?;

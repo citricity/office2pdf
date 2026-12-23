@@ -1240,3 +1240,15 @@ fn stretched_bitmaps_at_the_edge_of_the_coordinate_range_do_not_overflow() {
         .expect("the mirrored bitmap paints");
     assert_eq!(mirrored.number("width"), 10.0);
 }
+
+/// A record stating more points than it holds is refused before room is set
+/// aside for them: 4 billion points are 34 GB, and running out aborts.
+#[test]
+fn a_record_stating_more_points_than_it_holds_is_refused() {
+    let mut body = EmfBuilder::u32s(&[0, 0, 0, 0, u32::MAX]);
+    body.extend([0; 8]);
+    let points = |count: usize| super::parse_points16(&body, 20, count).map(|points| points.len());
+    assert_eq!(points(u32::MAX as usize), None);
+    assert_eq!(points(3), None);
+    assert_eq!(points(2), Some(2));
+}

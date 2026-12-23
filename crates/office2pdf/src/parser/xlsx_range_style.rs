@@ -190,6 +190,11 @@ impl RangeStyle {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn row_area_count(&self) -> usize {
+        self.row_areas.values().map(Vec::len).sum()
+    }
+
     pub(in crate::parser::xlsx) fn button_cells(&self) -> impl Iterator<Item = (u32, u32)> {
         self.buttons.iter().copied()
     }

@@ -76,6 +76,11 @@ fn element_at_depth(elements: [&'static str; 3], depth: usize) -> &'static str {
     }
 }
 
+/// How many nested fields a style's headings follow. Every row holds an area
+/// for each field it is nested in, so the depth a file states must not set
+/// their number; no pivot table people read nests this deep.
+const MAX_STYLED_DEPTH: usize = 32;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ItemKind {
     Data,
@@ -105,8 +110,9 @@ impl LineItem {
         Self {
             kind,
             repeated: get_attr_str(element, b"r")
-                .and_then(|value| value.parse().ok())
-                .unwrap_or(0),
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(0)
+                .min(MAX_STYLED_DEPTH),
             named: 0,
         }
     }
@@ -326,7 +332,8 @@ impl PivotTable {
             return Vec::new();
         };
         let fields: u32 = self.page_fields.max(1);
-        (0..cols)
+        // A column past the last field holds none, whatever count is stated.
+        (0..cols.min(fields))
             .filter_map(|col| {
                 let filled: u32 = if self.page_over_then_down {
                     fields.saturating_sub(col).div_ceil(cols)
@@ -493,7 +500,7 @@ fn paint(
         }
         // A column field's labels stand in one row, over the columns of its
         // items and subtotals, not over an outer field's.
-        for depth in 0..pivot.column_fields.len() {
+        for depth in 0..pivot.column_fields.len().min(MAX_STYLED_DEPTH) {
             let row: u32 = label_row(depth);
             if row >= first_data_row {
                 break;
@@ -526,7 +533,7 @@ fn paint(
         }
     }
 
-    let innermost: usize = pivot.row_fields.len().saturating_sub(1);
+    let innermost: usize = (pivot.row_fields.len().saturating_sub(1)).min(MAX_STYLED_DEPTH);
     for ((index, item), row) in (pivot.row_items.iter().enumerate()).zip(first_data_row..=last_row)
     {
         let from_label = |depth: usize| {

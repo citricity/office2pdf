@@ -258,3 +258,39 @@ fn labels_with_an_expand_button_are_set_in() {
         [(1, 3), (2, 1)]
     );
 }
+
+/// A file can nest every row in every field before it. Each row then keeps an
+/// area for the fields a style's headings follow, not for all of them.
+#[test]
+fn deeply_nested_headings_keep_a_bounded_number_of_areas() {
+    const ROWS: usize = 200;
+    let rows: String = (0..ROWS)
+        .map(|item| format!(r#"<i r="{item}"><x/><x/></i>"#))
+        .collect();
+    let style = pivot(
+        &format!(r#"name="PivotStyleLight16" {HEADERS}"#),
+        r#"ref="A3:GZ203" firstHeaderRow="0" firstDataRow="1" firstDataCol="200""#,
+        ROWS,
+        r#"compact="0" outline="0""#,
+        &rows,
+        "<i/>",
+    );
+    assert!(style.row_area_count() <= ROWS * (MAX_STYLED_DEPTH + 1));
+    assert!(style.row_area_count() > ROWS);
+}
+
+/// No column of page fields past the last field holds one, whatever count
+/// the file states.
+#[test]
+fn page_field_columns_stop_at_the_last_field() {
+    let style = pivot(
+        &format!(r#"name="PivotStyleLight16" {HEADERS}"#),
+        r#"ref="A5:C8" firstHeaderRow="0" firstDataRow="1" firstDataCol="1" rowPageCount="1" colPageCount="4294967295""#,
+        1,
+        "",
+        "<i><x/></i>",
+        "<i/>",
+    );
+    assert_eq!(style.fill_at(1, 3), Some(LIGHT_BLUE));
+    assert_eq!(style.fill_at(4, 3), None);
+}

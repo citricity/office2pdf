@@ -30,7 +30,7 @@
 //! implemented here) keeps its cached value, and formulas that read it use
 //! that value too.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 
 use quick_xml::Reader;
@@ -65,6 +65,12 @@ const MAX_PASSES: usize = 8;
 /// Cells read by functions and operators, workbook-wide, before the
 /// recalculation stops and leaves the remaining cached values alone.
 const WORK_BUDGET: u64 = 20_000_000;
+/// Cells the formulas of all of a workbook's conditional formats may read
+/// between them. Each cell of a rule may use [`WORK_BUDGET`], so without this
+/// a `COUNTIF` over a long column, asked for every cell of it, has no end.
+const RULES_WORK_BUDGET: u64 = 200_000_000;
+/// Characters a text search compares for the work of reading one cell.
+const COMPARISONS_PER_CELL: u64 = 16;
 
 /// A value as a formula sees it.
 #[derive(Debug, Clone, PartialEq)]
@@ -520,6 +526,9 @@ pub(crate) struct RuleFormulas<'a> {
     data: &'a [u8],
     engine: OnceCell<Option<RefCell<Engine>>>,
     parsed: RefCell<HashMap<String, Option<Expr>>>,
+    /// The work done so far, against `budget`.
+    spent: Cell<u64>,
+    budget: u64,
 }
 
 impl<'a> RuleFormulas<'a> {
@@ -530,6 +539,8 @@ impl<'a> RuleFormulas<'a> {
             data,
             engine: OnceCell::new(),
             parsed: RefCell::default(),
+            spent: Cell::new(0),
+            budget: RULES_WORK_BUDGET,
         }
     }
 
@@ -546,7 +557,8 @@ impl<'a> RuleFormulas<'a> {
 
     /// `formula`, written for the cell `base` of `sheet`, as it reads for
     /// `cell`: its relative references move with the cell. `None` when it
-    /// uses anything the engine does not model.
+    /// uses anything the engine does not model, and once the workbook's rules
+    /// have used up their work.
     fn value(
         &self,
         sheet: &str,
@@ -554,6 +566,9 @@ impl<'a> RuleFormulas<'a> {
         base: (u32, u32),
         cell: (u32, u32),
     ) -> Option<Value> {
+        if self.spent.get() > self.budget {
+            return None;
+        }
         let mut parsed = self.parsed.borrow_mut();
         if !parsed.contains_key(formula) {
             let text: &str = formula.trim().trim_start_matches('=');
@@ -573,7 +588,13 @@ impl<'a> RuleFormulas<'a> {
         };
         // Each cell's own budget: a rule may scan a range for every cell.
         engine.work = 0;
-        engine.scalar(&expr, &context).ok()
+        let value: Option<Value> = engine.scalar(&expr, &context).ok();
+        // One more for the evaluation itself, which may read no cell.
+        self.spent.set(self.spent.get() + engine.work + 1);
+        if self.spent.get() > self.budget {
+            tracing::warn!("conditional format formulas cost too much; the rest are left out");
+        }
+        value
     }
 
     /// The number a rule's `formula` gives for `cell`.
