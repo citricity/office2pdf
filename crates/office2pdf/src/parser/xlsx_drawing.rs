@@ -14,6 +14,7 @@ mod chart_cache;
 mod chartex;
 
 /// A chart from a worksheet drawing, in raw drawing coordinates.
+#[derive(Clone)]
 pub(super) struct RawChartAnchor {
     /// The anchor's geometry, or `None` for a chart no drawing references —
     /// which flows after the sheet's rows instead of overlaying them.
@@ -815,6 +816,7 @@ pub(super) fn parse_drawing_chart_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
 
 /// A picture anchor from a worksheet drawing, in raw drawing coordinates.
 /// Rows/columns are 0-indexed as in the XML; offsets and extents are EMU.
+#[derive(Clone)]
 pub(super) struct RawImageAnchor {
     pub(super) from_row: u32,
     pub(super) from_col: u32,
@@ -1435,6 +1437,7 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
 // ── Drawing text boxes ──────────────────────────────────────────────────
 
 /// A text-box shape from a worksheet drawing, in raw drawing coordinates.
+#[derive(Clone)]
 pub(super) struct RawTextBoxAnchor {
     pub(super) geometry: ImageAnchorGeometry,
     pub(super) paragraphs: Vec<crate::ir::Paragraph>,
@@ -2332,6 +2335,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
 /// coordinates: an `xdr:cxnSp` connector or an `xdr:sp` whose preset is a
 /// line. Its extent comes from the anchor once the sheet's printed grid is
 /// known, so only the direction is recorded here (issue #1566).
+#[derive(Clone)]
 pub(super) struct RawLineAnchor {
     pub(super) geometry: ImageAnchorGeometry,
     pub(super) stroke: crate::ir::BorderSide,

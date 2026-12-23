@@ -379,6 +379,41 @@ fn a_print_area_keeps_its_range_with_a_drawing_outside_it() {
     assert_eq!(sheet_pages(&doc)[0].table.rows.len(), 3);
 }
 
+/// Each print area prints the drawings that reach into it, placed from its
+/// own corner, and no others. They were placed from A1 and all printed.
+#[test]
+fn a_print_area_places_its_drawings_from_its_own_corner() {
+    let data = with_drawing(
+        &workbook(|sheet| {
+            for row in 1..=30 {
+                sheet.get_cell_mut((1, row)).set_value("x");
+            }
+            sheet.get_column_dimension_mut("B").set_width(30.0);
+            sheet
+                .add_defined_name(
+                    "_xlnm.Print_Area",
+                    "Sheet1!$C$11:$E$15,Sheet1!$A$1:$B$3,Sheet1!$D$12:$E$15",
+                )
+                .unwrap();
+        }),
+        &two_cell_picture((2, 12), (4, 14)),
+    );
+    let doc = parse(&data);
+    let pages = sheet_pages(&doc);
+    assert_eq!(pages.len(), 3);
+    let row_pt: f64 = pages[0].table.rows[0].height.expect("a fixed row");
+    let column_pt: f64 = pages[0].table.column_widths[0];
+    let whole = &pages[0].images[0];
+    assert!(whole.x_offset_pt.abs() < 0.01, "{}", whole.x_offset_pt);
+    assert!((whole.y_offset_pt - 2.0 * row_pt).abs() < 0.01);
+    assert!(whole.clip_window.is_none());
+    assert!(pages[1].images.is_empty());
+    let cut = &pages[2].images[0];
+    assert!((cut.x_offset_pt + column_pt).abs() < 0.01);
+    assert!((cut.y_offset_pt - row_pt).abs() < 0.01);
+    assert!(cut.clip_window.is_some_and(|window| window.left_pt == 0.0));
+}
+
 /// A sheet holding only a picture far below the first page prints it on
 /// the page-row it reaches, measured from that page's top, as Excel pages a
 /// drawing-only sheet down its rows.

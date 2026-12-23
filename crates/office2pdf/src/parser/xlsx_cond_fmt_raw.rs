@@ -306,7 +306,11 @@ pub(crate) enum X14AxisPosition {
 pub(crate) type RawCondFmtHints = HashMap<i32, RawCondFmtHint>;
 pub(crate) type SheetCondFmtHints = HashMap<String, RawCondFmtHints>;
 
-fn attr_value(reader: &Reader<&[u8]>, element: &BytesStart<'_>, name: &[u8]) -> Option<String> {
+pub(super) fn attr_value(
+    reader: &Reader<&[u8]>,
+    element: &BytesStart<'_>,
+    name: &[u8],
+) -> Option<String> {
     element
         .attributes()
         .flatten()

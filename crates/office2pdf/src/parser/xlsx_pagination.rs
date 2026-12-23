@@ -94,6 +94,99 @@ pub(super) struct SheetFit {
     /// so its own rows cannot supply the total. Unread when `pages_tall` is
     /// `None`.
     pub(super) sheet_height_pt: f64,
+    /// The most the sheet's other print areas leave the scale: Excel fits
+    /// them all at the smallest any of them needs. See [`AreaPager`].
+    pub(super) scale_limit: Option<f64>,
+}
+
+/// A sheet page built but not yet split into printed pages.
+pub(super) struct UnsplitPage {
+    pub(super) page: SheetPage,
+    pub(super) title_columns: Option<(usize, usize)>,
+    pub(super) fit: SheetFit,
+    pub(super) page_top_labels: Option<super::pivot_titles::PageTopLabels>,
+}
+
+/// Holds the pages of a sheet fitted to pages until all its print areas are
+/// built, as the smallest scale any of them needs scales them all.
+#[derive(Default)]
+pub(super) struct AreaPager {
+    waiting: Vec<UnsplitPage>,
+    scale_limit: Option<f64>,
+}
+
+impl AreaPager {
+    /// Take one more page, and return those whose scale is now settled.
+    pub(super) fn push(&mut self, page: UnsplitPage, in_last_area: bool) -> Vec<UnsplitPage> {
+        let fits_to_page: bool = page.fit.fits_to_page;
+        if fits_to_page {
+            self.scale_limit = [self.scale_limit, page_fit_scale(&page.page, page.fit)]
+                .into_iter()
+                .flatten()
+                .reduce(f64::min);
+        }
+        self.waiting.push(page);
+        if fits_to_page && !in_last_area {
+            return Vec::new();
+        }
+        let mut settled: Vec<UnsplitPage> = std::mem::take(&mut self.waiting);
+        for page in &mut settled {
+            page.fit.scale_limit = self.scale_limit;
+        }
+        settled
+    }
+}
+
+/// [`split_sheet_page_by_width_with_labels`] for a page [`AreaPager`] settled.
+pub(super) fn split_settled_page(
+    page: UnsplitPage,
+    header_footer_scales_with_doc: bool,
+    max_page_columns: Option<usize>,
+) -> ColumnSplit {
+    split_sheet_page_by_width_with_labels(
+        page.page,
+        page.title_columns,
+        page.fit,
+        header_footer_scales_with_doc,
+        max_page_columns,
+        page.page_top_labels.as_ref(),
+    )
+}
+
+/// Where a print area lies on its sheet, in sheet points.
+pub(super) struct AreaPlace {
+    /// Its left and right edge.
+    pub(super) across: (f64, f64),
+    /// Its top and bottom edge.
+    pub(super) down: (f64, f64),
+    /// The width and height of the titles repeated before it.
+    pub(super) lead: (f64, f64),
+}
+
+/// The drawings that reach into a print area, placed from where its page
+/// begins and cut at its sides. Excel prints no others.
+pub(super) fn drawings_in_print_area<T: PagedDrawing>(
+    drawings: Vec<T>,
+    place: &AreaPlace,
+) -> Vec<T> {
+    let (left_pt, right_pt) = place.across;
+    let window = SheetClipWindow {
+        left_pt: 0.0,
+        width_pt: place.lead.0 + right_pt - left_pt,
+    };
+    drawings_in_row_band(&drawings, place.down, place.lead.1 - place.down.0)
+        .into_iter()
+        .filter_map(|mut drawing| {
+            let (x_pt, width_pt) = drawing.horizontal_extent();
+            let reaches: bool = x_pt < right_pt && (x_pt + width_pt > left_pt || x_pt >= left_pt);
+            let crosses_edge: bool = x_pt < left_pt || x_pt + width_pt > right_pt;
+            reaches.then(|| {
+                drawing
+                    .place_on_page_column(place.lead.0 - left_pt, crosses_edge.then_some(window));
+                drawing
+            })
+        })
+        .collect()
 }
 
 /// Split a sheet page into column groups that each fit the printable width.
@@ -104,6 +197,7 @@ pub(super) struct SheetFit {
 /// `max_page_columns` caps the page-columns (`None`: no cap). Past the cap,
 /// the remaining columns stay on the last page-column, clipped at its edge
 /// (see [`crate::config::ConvertOptions::max_page_columns`]).
+#[cfg(test)]
 pub(super) fn split_sheet_page_by_width(
     page: SheetPage,
     title_columns: Option<(usize, usize)>,
@@ -863,18 +957,21 @@ impl PagedDrawing for SheetChart {
 ///
 /// Excel prints a drawing on the pages of the rows it lies over. One crossing
 /// a break belongs to both sides of it; the renderer clips it to each page's
-/// rows. A drawing of no height belongs to the band its y falls in.
+/// rows. A drawing of no height belongs to the band its y falls in, and one
+/// ending at a band's top, give or take the rounding of the sums, does not
+/// reach into it.
 pub(super) fn drawings_in_row_band<T: PagedDrawing>(
     drawings: &[T],
     band: (f64, f64),
     shift_pt: f64,
 ) -> Vec<T> {
+    const REACH_TOLERANCE_PT: f64 = 1e-6;
     let (top_pt, bottom_pt) = band;
     drawings
         .iter()
         .filter(|drawing| {
             let (y_pt, height_pt) = drawing.vertical_extent();
-            y_pt < bottom_pt && (y_pt + height_pt > top_pt || y_pt >= top_pt)
+            y_pt < bottom_pt && (y_pt + height_pt > top_pt + REACH_TOLERANCE_PT || y_pt >= top_pt)
         })
         .map(|drawing| {
             let mut placed: T = drawing.clone();
@@ -935,11 +1032,20 @@ fn drawings_reach_past(page: &SheetPage, edge_pt: f64) -> bool {
         .any(reaches)
 }
 
+/// Scale the edges a drawing is cut at with the grid.
+fn scale_clip_window(window: &mut Option<SheetClipWindow>, scale: f64) {
+    if let Some(window) = window {
+        window.left_pt *= scale;
+        window.width_pt *= scale;
+    }
+}
+
 /// Shrink a worksheet shape whole: its anchor offset and extent, the line
 /// geometry inside that extent, and its stroke width.
 fn scale_sheet_shape(sheet_shape: &mut crate::ir::SheetShape, scale: f64) {
     sheet_shape.x_offset_pt *= scale;
     sheet_shape.y_offset_pt *= scale;
+    scale_clip_window(&mut sheet_shape.clip_window, scale);
     sheet_shape.width *= scale;
     sheet_shape.height *= scale;
     scale_shape_geometry(&mut sheet_shape.shape, scale);
@@ -985,6 +1091,7 @@ const TEXT_BOX_DEFAULT_FONT_SIZE_PT: f64 = 11.0;
 fn scale_sheet_text_box(text_box: &mut crate::ir::SheetTextBox, scale: f64) {
     text_box.x_offset_pt *= scale;
     text_box.y_offset_pt *= scale;
+    scale_clip_window(&mut text_box.clip_window, scale);
     text_box.width *= scale;
     text_box.height *= scale;
     if let Some(border) = text_box.border.as_mut() {
@@ -1151,10 +1258,28 @@ fn fit_page_to_pages(
             header_footer_scales_with_doc,
         );
     }
+    let Some(scale) = page_fit_scale(&page, fit) else {
+        return page;
+    };
+    if scale >= 1.0 {
+        return page;
+    }
+    // Excel stops shrinking at its 10% minimum, the floor of the percentage
+    // `<pageSetup scale>` may name. A sheet that would need less to meet its
+    // bounds prints at 10% and runs onto further pages instead: the 400-row
+    // sheet of issue #2474 needs 9.53% to fit one page tall, and Excel prints
+    // it at 10% on two pages of 381 and 19 rows.
+    let floor: f64 = f64::from(*super::fit_to_page::PRINT_PERCENTAGE_RANGE.start()) / 100.0;
+    scale_sheet_page(page, scale.max(floor), header_footer_scales_with_doc)
+}
+
+/// The scale at which `page` meets the bounds of `fit`; `None` when nothing
+/// bounds it.
+fn page_fit_scale(page: &SheetPage, fit: SheetFit) -> Option<f64> {
     let printable_width: f64 = page.size.width - page.margins.left - page.margins.right;
     let total_width: f64 = page.table.column_widths.iter().sum();
     let printable_height: f64 = page.size.height - page.margins.top - page.margins.bottom;
-    let Some(scale) = [
+    [
         fit_scale(fit.pages_wide, printable_width, total_width).map(|scale| {
             fit_scale_to_column_breaks(
                 scale,
@@ -1175,19 +1300,8 @@ fn fit_page_to_pages(
     ]
     .into_iter()
     .flatten()
-    .reduce(f64::min) else {
-        return page;
-    };
-    if scale >= 1.0 {
-        return page;
-    }
-    // Excel stops shrinking at its 10% minimum, the floor of the percentage
-    // `<pageSetup scale>` may name. A sheet that would need less to meet its
-    // bounds prints at 10% and runs onto further pages instead: the 400-row
-    // sheet of issue #2474 needs 9.53% to fit one page tall, and Excel prints
-    // it at 10% on two pages of 381 and 19 rows.
-    let floor: f64 = f64::from(*super::fit_to_page::PRINT_PERCENTAGE_RANGE.start()) / 100.0;
-    scale_sheet_page(page, scale.max(floor), header_footer_scales_with_doc)
+    .chain(fit.scale_limit)
+    .reduce(f64::min)
 }
 
 /// The scale that fits `total_pt` of sheet into `pages` pages of `printable_pt`,
@@ -1362,6 +1476,7 @@ fn scale_sheet_page(
         placement.x_offset_pt *= scale;
         placement.y_offset_pt *= scale;
         placement.print_scale *= scale;
+        scale_clip_window(&mut placement.clip_window, scale);
     }
     // A picture is anchored to the same columns and rows, so it shrinks with
     // them too. Scaling the grid alone printed the reported workbook's photo
@@ -1375,6 +1490,7 @@ fn scale_sheet_page(
     for image in &mut page.images {
         image.x_offset_pt *= scale;
         image.y_offset_pt *= scale;
+        scale_clip_window(&mut image.clip_window, scale);
         if let Some(width) = image.image.width.as_mut() {
             *width *= scale;
         }

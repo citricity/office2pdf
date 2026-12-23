@@ -2210,6 +2210,10 @@ pub(super) fn parse_column_letters(s: &str) -> Option<u32> {
         return None;
     }
     let mut col: u32 = 0;
+    // No column takes more than three letters.
+    if s.len() > 3 {
+        return None;
+    }
     for c in s.chars() {
         if !c.is_ascii_uppercase() {
             return None;
@@ -2230,39 +2234,6 @@ pub(crate) fn parse_cell_ref(s: &str) -> Option<(u32, u32)> {
     let col = parse_column_letters(col_str)?;
     let row: u32 = row_str.parse().ok()?;
     Some((col, row))
-}
-
-/// Parse a print area address string (e.g., "Sheet1!$A$1:$C$10") into a CellRange.
-pub(super) fn parse_print_area_range(address: &str) -> Option<CellRange> {
-    // Strip optional sheet prefix (everything up to and including '!')
-    let range_part = if let Some(pos) = address.rfind('!') {
-        &address[pos + 1..]
-    } else {
-        address
-    };
-
-    let (start_str, end_str) = range_part.split_once(':')?;
-    let (start_col, start_row) = parse_cell_ref(start_str)?;
-    let (end_col, end_row) = parse_cell_ref(end_str)?;
-    Some(CellRange {
-        start_col,
-        start_row,
-        end_col,
-        end_row,
-    })
-}
-
-/// Look up the print area for a given sheet from its defined names.
-pub(super) fn find_print_area(sheet: &umya_spreadsheet::Worksheet) -> Option<CellRange> {
-    for dn in sheet.get_defined_names() {
-        if dn.get_name() == "_xlnm.Print_Area" {
-            let addr = dn.get_address();
-            if let Some(range) = parse_print_area_range(&addr) {
-                return Some(range);
-            }
-        }
-    }
-    None
 }
 
 /// Print-title ranges from `_xlnm.Print_Titles`: rows and/or columns that
@@ -2395,6 +2366,12 @@ pub(super) struct SheetContext {
     /// Printed width of a column with no `<col>` entry, honouring a declared
     /// `defaultColWidth` (issue #621).
     pub(super) default_column_width_pt: f64,
+    /// The printed width of every column with a `<col>` entry, in the printed
+    /// range or not: drawings are anchored from the sheet's first column.
+    pub(super) declared_column_widths: HashMap<u32, f64>,
+    /// The last column and row in use, where a print area of whole columns or
+    /// rows ends.
+    pub(super) used_end: (u32, u32),
     pub(super) merge_tops: HashMap<(u32, u32), MergeInfo>,
     pub(super) merge_skips: HashSet<(u32, u32)>,
     pub(super) cond_fmt_overrides: HashMap<(u32, u32), crate::parser::cond_fmt::CondFmtOverride>,
@@ -2507,11 +2484,51 @@ impl SheetContext {
                 .get((col - self.col_start) as usize)
                 .copied()
                 .unwrap_or(0.0)
-        } else if self.hidden.columns.contains(&col) {
-            0.0
         } else {
-            self.default_column_width_pt
+            self.unprinted_column_width_pt(col)
         }
+    }
+
+    /// The width of column `col` whatever the printed range is.
+    fn unprinted_column_width_pt(&self, col: u32) -> f64 {
+        if self.hidden.columns.contains(&col) {
+            return 0.0;
+        }
+        self.declared_column_widths
+            .get(&col)
+            .copied()
+            .unwrap_or(self.default_column_width_pt)
+    }
+
+    /// Print `area` from here on, and return its first and last row.
+    pub(super) fn move_to_area(&mut self, area: super::print_areas::PrintArea) -> (u32, u32) {
+        let range: CellRange = area.within(self.used_end);
+        self.col_start = range.start_col;
+        self.col_end = range.end_col;
+        self.column_widths = (range.start_col..=range.end_col)
+            .map(|col| self.unprinted_column_width_pt(col))
+            .collect();
+        self.num_cols = self.column_widths.len();
+        (range.start_row, range.end_row)
+    }
+
+    /// Run `build` with `columns` as the printed columns.
+    pub(super) fn with_columns<T>(
+        &mut self,
+        columns: (u32, u32),
+        build: impl FnOnce(&SheetContext) -> T,
+    ) -> T {
+        let printed: (u32, u32) = (self.col_start, self.col_end);
+        let widths: Vec<f64> = std::mem::take(&mut self.column_widths);
+        self.move_to_area(super::print_areas::PrintArea {
+            columns: Some(columns),
+            rows: None,
+        });
+        let built: T = build(self);
+        (self.col_start, self.col_end) = printed;
+        self.num_cols = widths.len();
+        self.column_widths = widths;
+        built
     }
 
     /// The printed points of a drawing anchor's `(across, down)` EMU offset
@@ -6043,6 +6060,7 @@ pub(super) fn prepare_sheet_context(
     has_sheet_format_properties: bool,
     hidden: HiddenTracks,
     print_full_cell_text: bool,
+    print_areas: &[super::print_areas::PrintArea],
 ) -> Option<(SheetContext, u32, u32)> {
     let (worksheet_max_col, mut max_row) = sheet.get_highest_column_and_row();
     let sparklines = sparklines.cloned().unwrap_or_default();
@@ -6067,23 +6085,24 @@ pub(super) fn prepare_sheet_context(
         return None;
     }
 
-    let print_area = find_print_area(sheet);
+    // Stated cells are exact; the used range decides everything else.
+    let is_exact: bool = !print_areas.is_empty() && !print_areas.iter().any(|area| area.is_open());
     let cond_fmt_overrides =
         build_cond_fmt_overrides(sheet, raw_cond_fmt_hints, rule_formulas, theme);
-    let mut max_col: u32 = if print_area.is_some() {
+    let mut max_col: u32 = if is_exact {
         worksheet_max_col
     } else {
         inferred_printed_max_col(sheet, theme, &table_styles, &cond_fmt_overrides)
     }
     .max(sparkline_max_col)
     .max(merge_max_col);
-    if max_col == 0 && print_area.is_none() {
+    if max_col == 0 && !is_exact {
         return None;
     }
     // A drawing can hang over rows below the last inked cell; the printed
     // range is extended to the drawings once the grid is measured
     // (`extend_printed_range_to_drawings`, issue #2479).
-    if print_area.is_none() {
+    if !is_exact {
         max_row = inferred_printed_max_row(
             sheet,
             theme,
@@ -6115,8 +6134,14 @@ pub(super) fn prepare_sheet_context(
     // the printed range grows past the used range to the columns that
     // unwrapped text overflow visibly reaches, as Excel prints them
     // (issue #718). An explicit print area is exact and never grows.
-    let (col_start, col_end, row_start, row_end) = if let Some(pa) = print_area {
-        (pa.start_col, pa.end_col, pa.start_row, pa.end_row)
+    let (col_start, col_end, row_start, row_end) = if let Some(area) = print_areas.first() {
+        let range: CellRange = area.within((max_col, max_row));
+        (
+            range.start_col,
+            range.end_col,
+            range.start_row,
+            range.end_row,
+        )
     } else {
         let max_col: u32 = spill_reach_max_col(
             sheet,
@@ -6133,14 +6158,19 @@ pub(super) fn prepare_sheet_context(
         (1, max_col, 1, max_row)
     };
 
+    let declared_column_widths: HashMap<u32, f64> = sheet
+        .get_column_dimensions()
+        .iter()
+        .map(|column| (*column.get_col_num(), pricing.width_pt(*column.get_width())))
+        .collect();
     let column_widths: Vec<f64> = (col_start..=col_end)
         .map(|col| {
             if hidden.columns.contains(&col) {
                 return 0.0;
             }
-            sheet
-                .get_column_dimension_by_number(&col)
-                .map(|c| pricing.width_pt(*c.get_width()))
+            declared_column_widths
+                .get(&col)
+                .copied()
                 .unwrap_or(default_width_pt)
         })
         .collect();
@@ -6153,6 +6183,8 @@ pub(super) fn prepare_sheet_context(
             num_cols,
             column_widths,
             default_column_width_pt: default_width_pt,
+            declared_column_widths,
+            used_end: (max_col, max_row),
             merge_tops,
             merge_skips,
             cond_fmt_overrides,
