@@ -2454,6 +2454,7 @@ pub(super) struct SheetContext {
     /// What the sheet says of rows with no custom height, for Excel on
     /// Windows.
     pub(super) default_row_height: super::windows_metrics::DefaultRowHeight,
+    pub(super) heading_tracks: super::print_headings::HeadingTracks,
     /// The rows Excel on Windows sizes from the sheet's column styles.
     pub(super) column_font_rows: super::windows_metrics::ColumnFontRows,
     /// The scale Excel on Windows realises this sheet's cell fonts at when
@@ -6393,6 +6394,19 @@ pub(super) fn prepare_sheet_context(
         })
         .collect();
     let num_cols = (col_end - col_start + 1) as usize;
+    let last_printed_row: u32 = print_areas
+        .iter()
+        .map(|area| area.within((max_col, max_row)).end_row)
+        .max()
+        .unwrap_or_else(|| {
+            // A set height makes an empty row below the printed ones count.
+            sheet
+                .get_row_dimensions()
+                .iter()
+                .filter(|row| *row.get_custom_height())
+                .map(|row| *row.get_row_num())
+                .fold(row_end, u32::max)
+        });
 
     Some((
         SheetContext {
@@ -6423,6 +6437,11 @@ pub(super) fn prepare_sheet_context(
             default_row_height: super::windows_metrics::DefaultRowHeight::of(
                 sheet,
                 has_sheet_format_properties,
+            ),
+            heading_tracks: super::print_headings::HeadingTracks::of(
+                sheet,
+                normal_font,
+                last_printed_row,
             ),
             column_font_rows: super::windows_metrics::ColumnFontRows::of(sheet, normal_font),
             windows_text_scale: 1.0,

@@ -719,6 +719,15 @@ impl WindowsFontMetrics {
         self.printed_px_pt((padded_px / 8.0).ceil() * 8.0, scale)
     }
 
+    /// Points the row-number gutter of printed headings is wide on a sheet
+    /// whose last printed row is `last_row`: room for its digits, three at
+    /// least. Measured in eight faces and sizes at three to six digits.
+    pub(super) fn heading_gutter_width_pt(&self, last_row: u32) -> f64 {
+        let digits: f64 = f64::from(last_row.max(1).ilog10() + 1).max(3.0);
+        let digit: f64 = self.printer_digit_units;
+        (digits * digit + 2.0 * (digit / 4.0).ceil() + 8.0) / DEVICE_UNITS_PER_PT
+    }
+
     /// Printed points per worksheet point of the grid, across and down: a
     /// drawing's offset inside a cell prints at the ratio the cell's own
     /// track does.

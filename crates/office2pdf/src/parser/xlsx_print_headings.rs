@@ -42,6 +42,40 @@ pub(super) const PRINT_HEADING_GUTTER_WIDTH_PT: f64 = 23.0;
 /// (72pt), so a 13pt track lands the separator band at GT's device position.
 pub(super) const PRINT_HEADING_STRIP_HEIGHT_PT: f64 = 13.0;
 
+/// The sizes of the row-number gutter and the column-letter strip.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct HeadingTracks {
+    pub(super) gutter_width_pt: f64,
+    pub(super) strip_height_pt: f64,
+}
+
+impl HeadingTracks {
+    /// Excel for Mac's, whatever the sheet.
+    pub(super) const MAC: Self = Self {
+        gutter_width_pt: PRINT_HEADING_GUTTER_WIDTH_PT,
+        strip_height_pt: PRINT_HEADING_STRIP_HEIGHT_PT,
+    };
+
+    /// The headings of `sheet`, printed down to `last_row`. Windows Excel's
+    /// strip is as tall as a row of the Normal font, whatever the
+    /// sheet's default height, and its gutter wide enough for the last row's number, on every page alike.
+    pub(super) fn of(
+        sheet: &umya_spreadsheet::Worksheet,
+        normal_font: Option<&NormalFont>,
+        last_row: u32,
+    ) -> Self {
+        let Some(font) = normal_font.filter(|font| font.uses_windows_layout()) else {
+            return Self::MAC;
+        };
+        let metrics = super::windows_metrics::normal_font_metrics(Some(font));
+        Self {
+            gutter_width_pt: metrics.heading_gutter_width_pt(last_row),
+            strip_height_pt: metrics
+                .printed_auto_row_pt(super::windows_metrics::sheet_print_scale(sheet)),
+        }
+    }
+}
+
 /// The gray of the 1pt rules between heading cells.
 ///
 /// GT paints them as degenerate axial shadings whose sampled function is a
@@ -191,6 +225,7 @@ pub(super) fn augment_page_with_print_headings(
     sheet_row_numbers: &[u32],
     sheet_column_of: impl Fn(usize) -> u32,
     normal_font: Option<&NormalFont>,
+    tracks: HeadingTracks,
 ) {
     debug_assert_eq!(
         page.table.rows.len(),
@@ -271,12 +306,10 @@ pub(super) fn augment_page_with_print_headings(
             cant_split: false,
             minimum_height: None,
             cells: strip_cells,
-            height: Some(PRINT_HEADING_STRIP_HEIGHT_PT),
+            height: Some(tracks.strip_height_pt),
         },
     );
-    page.table
-        .column_widths
-        .insert(0, PRINT_HEADING_GUTTER_WIDTH_PT);
+    page.table.column_widths.insert(0, tracks.gutter_width_pt);
     page.table.prints_headings = true;
 
     // Drawings sit at absolute worksheet coordinates measured from cell A1's
@@ -284,35 +317,35 @@ pub(super) fn augment_page_with_print_headings(
     // track and down by the strip track, so the overlay offsets must follow
     // the grid.
     for image in &mut page.images {
-        image.x_offset_pt += PRINT_HEADING_GUTTER_WIDTH_PT;
-        shift_clip_window(&mut image.clip_window);
-        image.y_offset_pt += PRINT_HEADING_STRIP_HEIGHT_PT;
+        image.x_offset_pt += tracks.gutter_width_pt;
+        shift_clip_window(&mut image.clip_window, tracks);
+        image.y_offset_pt += tracks.strip_height_pt;
     }
     for text_box in &mut page.text_boxes {
-        text_box.x_offset_pt += PRINT_HEADING_GUTTER_WIDTH_PT;
-        shift_clip_window(&mut text_box.clip_window);
-        text_box.y_offset_pt += PRINT_HEADING_STRIP_HEIGHT_PT;
+        text_box.x_offset_pt += tracks.gutter_width_pt;
+        shift_clip_window(&mut text_box.clip_window, tracks);
+        text_box.y_offset_pt += tracks.strip_height_pt;
     }
     for sheet_shape in &mut page.shapes {
-        sheet_shape.x_offset_pt += PRINT_HEADING_GUTTER_WIDTH_PT;
-        shift_clip_window(&mut sheet_shape.clip_window);
-        sheet_shape.y_offset_pt += PRINT_HEADING_STRIP_HEIGHT_PT;
+        sheet_shape.x_offset_pt += tracks.gutter_width_pt;
+        shift_clip_window(&mut sheet_shape.clip_window, tracks);
+        sheet_shape.y_offset_pt += tracks.strip_height_pt;
     }
     for placement in page
         .charts
         .iter_mut()
         .filter_map(|chart| chart.placement.as_mut())
     {
-        placement.x_offset_pt += PRINT_HEADING_GUTTER_WIDTH_PT;
-        shift_clip_window(&mut placement.clip_window);
-        placement.y_offset_pt += PRINT_HEADING_STRIP_HEIGHT_PT;
+        placement.x_offset_pt += tracks.gutter_width_pt;
+        shift_clip_window(&mut placement.clip_window, tracks);
+        placement.y_offset_pt += tracks.strip_height_pt;
     }
 }
 
 /// Move the edges a drawing is cut at with the grid.
-fn shift_clip_window(window: &mut Option<crate::ir::SheetClipWindow>) {
+fn shift_clip_window(window: &mut Option<crate::ir::SheetClipWindow>, tracks: HeadingTracks) {
     if let Some(window) = window {
-        window.left_pt += PRINT_HEADING_GUTTER_WIDTH_PT;
+        window.left_pt += tracks.gutter_width_pt;
     }
 }
 

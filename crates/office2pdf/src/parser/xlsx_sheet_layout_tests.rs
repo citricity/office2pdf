@@ -534,3 +534,34 @@ fn a_line_ending_at_a_manual_break_still_prints_the_blank_page_past_it() {
     assert_eq!(pages("short"), 3);
     assert_eq!(pages(&"a long line ".repeat(4)), 4);
 }
+
+#[test]
+fn heading_tracks_follow_the_normal_font_and_the_last_row_number() {
+    let tracks = |rows: &str, format: &str| -> (f64, Option<f64>) {
+        let xml = format!(
+            r#"{format}<sheetData>{rows}</sheetData><printOptions headings="1"/>{MARGINS}"#
+        );
+        let pages = printed_pages(&sheet_xlsx(&xml, ""));
+        let table = &pages[0].table;
+        assert!(
+            pages
+                .iter()
+                .all(|page| page.table.column_widths[0] == table.column_widths[0]),
+            "every page has the same gutter"
+        );
+        (table.column_widths[0], table.rows[0].height)
+    };
+    let first = row(1, &text_cell("A1", 0, "a"));
+    let (three_digits, strip) = tracks(&first, "");
+    assert!((three_digits - 20.76).abs() < 0.01, "{three_digits}");
+    let to_1100 = format!("{first}{}", row(1100, &text_cell("A1100", 0, "z")));
+    let (four_digits, _) = tracks(&to_1100, "");
+    assert!((four_digits - three_digits - 5.64).abs() < 0.01);
+    let tall = r#"<sheetFormatPr defaultRowHeight="30" customHeight="1"/>"#;
+    assert_eq!(
+        tracks(&first, tall).1,
+        strip,
+        "a set default does not count"
+    );
+    assert!((strip.unwrap() - 14.52).abs() < 0.05, "{strip:?}");
+}

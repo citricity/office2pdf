@@ -1509,6 +1509,8 @@ fn empty_sheet_context(
             sheet,
             has_sheet_format_properties,
         ),
+        // A sheet without used cells prints no headings.
+        heading_tracks: print_headings::HeadingTracks::MAC,
         column_font_rows: windows_metrics::ColumnFontRows::of(sheet, normal_font),
         windows_text_scale: 1.0,
     }
@@ -2673,6 +2675,7 @@ impl XlsxParser {
                         numbers,
                         |index| titles.sheet_column(&ctx, index),
                         normal_font.as_ref(),
+                        ctx.heading_tracks,
                     );
                 }
                 // As in `parse`, but within the chunk: a label whose item
@@ -3383,6 +3386,7 @@ impl Parser for XlsxParser {
                         numbers,
                         |index| titles.sheet_column(&ctx, index),
                         normal_font.as_ref(),
+                        ctx.heading_tracks,
                     );
                 }
                 // The heading gutter adds a row and a column the labels'
@@ -3625,6 +3629,7 @@ impl Parser for XlsxParser {
                             numbers,
                             |index| titles.sheet_column(&ctx, index),
                             normal_font.as_ref(),
+                            ctx.heading_tracks,
                         );
                     }
                     let settled = area_pager.push(
