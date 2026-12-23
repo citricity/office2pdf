@@ -516,13 +516,21 @@ fn split_page_columns(
             paper_map: page.paper_map,
         });
     }
+    let last_start: usize = groups.last().map_or(0, |&(start, _)| start);
+    let last_edge_pt: f64 = page.table.column_widths[..last_start].iter().sum();
+    // Where a drawing ends on the last page-column's edge, nothing of it
+    // shows there, but the printed range reaches the column its anchor names,
+    // and Excel prints that page.
+    let keeps_blank_column: bool =
+        last_group_inked_row_count == 0 && drawing_ends_at(&page, last_edge_pt);
     PageColumns {
         split: ColumnSplit {
             pages: result,
             clipped_page_columns,
             max_page_columns,
         },
-        last_inked_row_count: (!last_group_titles_inked).then_some(last_group_inked_row_count),
+        last_inked_row_count: (!last_group_titles_inked && !keeps_blank_column)
+            .then_some(last_group_inked_row_count),
     }
 }
 
@@ -1088,6 +1096,22 @@ fn drawings_reach_past(page: &SheetPage, edge_pt: f64) -> bool {
         .chain(page.text_boxes.iter().map(PagedDrawing::horizontal_extent))
         .chain(page.shapes.iter().map(PagedDrawing::horizontal_extent))
         .any(reaches)
+}
+
+/// Whether a drawing of `page` ends on `edge_pt`, the left edge of a column
+/// its two-cell anchor then names as its last.
+fn drawing_ends_at(page: &SheetPage, edge_pt: f64) -> bool {
+    /// Far below a printed column, above the rounding of a scaled sum.
+    const EDGE_TOLERANCE_PT: f64 = 0.01;
+    let ends_there =
+        |(x_pt, width_pt): (f64, f64)| (x_pt + width_pt - edge_pt).abs() < EDGE_TOLERANCE_PT;
+    page.images
+        .iter()
+        .map(PagedDrawing::horizontal_extent)
+        .chain(page.text_boxes.iter().map(PagedDrawing::horizontal_extent))
+        .chain(page.shapes.iter().map(PagedDrawing::horizontal_extent))
+        .chain(page.charts.iter().map(PagedDrawing::horizontal_extent))
+        .any(ends_there)
 }
 
 /// Scale the edges a drawing is cut at with the grid.

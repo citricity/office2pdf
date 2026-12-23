@@ -684,9 +684,9 @@ fn add_in_frame(from: (u32, u32), to: (u32, u32)) -> String {
 fn an_add_in_frame_prints_a_small_icon_at_its_centre() {
     let frame = with_drawing(
         &workbook(three_row_sheet),
-        &two_cell_picture((1, 10), (9, 40)),
+        &two_cell_picture((1, 10), (8, 40)),
     );
-    let add_in = with_drawing(&workbook(three_row_sheet), &add_in_frame((1, 10), (9, 40)));
+    let add_in = with_drawing(&workbook(three_row_sheet), &add_in_frame((1, 10), (8, 40)));
     let frame_image = sheet_pages(&parse(&frame))[0].images[0].clone();
     let image = sheet_pages(&parse(&add_in))[0].images[0].clone();
     assert!(close(image.image.width.unwrap(), 11.52));
@@ -1322,4 +1322,25 @@ fn windows_absolute_anchors_print_where_they_state() {
     let picture = &sheet_pages(&doc)[0].images[0];
     assert!(close(picture.x_offset_pt, 160.0), "{}", picture.x_offset_pt);
     assert!(close(picture.y_offset_pt, 60.0), "{}", picture.y_offset_pt);
+}
+
+/// The column a drawing ends on the edge of prints beside cells too: the
+/// sheet's cells fill one page-column, the picture the second and ends where
+/// the third begins, and Excel prints that third page empty. The page was
+/// dropped for having nothing on it.
+#[test]
+fn a_drawing_ending_on_a_page_edge_prints_its_column_beside_cells() {
+    let (_, fitting, _) = default_column_pitch();
+    let fitting = fitting as u32;
+    let pages_to = |to_col: u32| {
+        let data = with_drawing(
+            &workbook(|sheet| {
+                sheet.get_cell_mut("A1").set_value("Data");
+            }),
+            &two_cell_picture((fitting, 1), (to_col, 3)),
+        );
+        sheet_pages(&parse(&data)).len()
+    };
+    assert_eq!(pages_to(2 * fitting - 1), 2);
+    assert_eq!(pages_to(2 * fitting), 3);
 }
