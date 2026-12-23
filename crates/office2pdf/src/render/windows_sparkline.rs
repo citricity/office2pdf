@@ -92,6 +92,10 @@ impl Mark {
     }
 }
 
+/// The most points marked or drawn as columns: a cell is a few hundred dots
+/// wide, so of any more only every so many show.
+const MOST_MARKS: usize = 10_000;
+
 fn marker_reach_pt(line_weight_pt: f64) -> f64 {
     let (mut below, mut reach) = MARKER_REACH[0];
     for (weight, at) in MARKER_REACH {
@@ -150,6 +154,7 @@ fn marks(
             .unwrap_or(sparkline.color)
     };
 
+    let stride: usize = values.len().div_ceil(MOST_MARKS).max(1);
     let mut marks: Vec<(Mark, Color)> = Vec::new();
     let mut axis: Option<(Mark, Color)> = sparkline.axis_color.and_then(|color| {
         let y = match sparkline.kind {
@@ -188,7 +193,7 @@ fn marks(
             }
         }
         let reach = marker_reach_pt(sparkline.line_weight_pt) * dots;
-        for (index, value) in values.iter().enumerate() {
+        for (index, value) in values.iter().enumerate().step_by(stride) {
             if let Some(value) = value
                 && let Some(color) = sparkline.point_colors.get(index).copied().flatten()
             {
@@ -200,7 +205,7 @@ fn marks(
     }
 
     let middle: f64 = (top + bottom) / 2.0;
-    for (index, value) in values.iter().enumerate() {
+    for (index, value) in values.iter().enumerate().step_by(stride) {
         let Some(value) = value.filter(|value| *value != 0.0) else {
             continue;
         };

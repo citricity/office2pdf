@@ -38,10 +38,18 @@ fn code_positions(format: &str) -> Vec<(usize, char)> {
 /// `Wed`, `aaaa` `Wednesday`, as `ddd` and `dddd` do), and in a section
 /// with no digit placeholder `e` is the year (`e` and `ee` print `2023`) and
 /// the era code `g` prints nothing, as Excel does outside the locales with
-/// eras. An empty `[$]` prefix is dropped.
+/// eras. An empty `[$]` prefix is dropped, and so is a locale's before
+/// `General`, which the dependency prints as the word.
 pub(super) fn with_known_date_codes(format: &str) -> Cow<'_, str> {
     if let Some(rest) = format.strip_prefix("[$]") {
         return Cow::Owned(with_known_date_codes(rest).into_owned());
+    }
+    if let Some((_, rest)) = format
+        .strip_prefix("[$-")
+        .and_then(|tag| tag.split_once(']'))
+        && rest.eq_ignore_ascii_case("general")
+    {
+        return Cow::Owned(rest.to_string());
     }
     let positions: Vec<(usize, char)> = code_positions(format);
     let lowered: String = format.to_ascii_lowercase();
@@ -266,7 +274,12 @@ pub(super) fn with_japanese_era(value: f64, format: &str, date1904: bool) -> Opt
     let tag: &str = format.split_once("[$-")?.1.split_once(']')?.0;
     let japanese: bool = tag.to_ascii_lowercase().starts_with("ja-jp")
         || u32::from_str_radix(tag, 16).is_ok_and(|lcid| lcid & 0xFFFF == 0x411);
-    if !japanese || !value.is_finite() || !(0.0..2_958_466.0).contains(&value) {
+    // The letters of `General` are no era codes.
+    if !japanese
+        || format.to_ascii_lowercase().contains("general")
+        || !value.is_finite()
+        || !(0.0..2_958_466.0).contains(&value)
+    {
         return None;
     }
     // Each era with the date it began on.
@@ -281,13 +294,19 @@ pub(super) fn with_japanese_era(value: f64, format: &str, date1904: bool) -> Opt
     let (start, initial, name) = ERAS.iter().find(|(start, _, _)| date >= *start)?;
     let year: i64 = date.0 - start.0 + 1;
     let positions: Vec<(usize, char)> = code_positions(format);
-    if positions
-        .iter()
-        .any(|(_, ch)| matches!(ch, '0' | '#' | '?' | '@'))
-        && !format.contains(';')
-    {
-        return None;
+    // The sections that print a number, whose `E` is an exponent's.
+    let mut section: usize = 0;
+    let mut number_sections: Vec<usize> = Vec::new();
+    for (_, ch) in &positions {
+        match ch {
+            ';' => section += 1,
+            '0' | '#' | '?' if number_sections.last() != Some(&section) => {
+                number_sections.push(section);
+            }
+            _ => {}
+        }
     }
+    section = 0;
     let mut rewritten = String::new();
     let mut last: usize = 0;
     let mut index: usize = 0;
@@ -301,7 +320,9 @@ pub(super) fn with_japanese_era(value: f64, format: &str, date1904: bool) -> Opt
                 *at == byte + offset && other.to_ascii_lowercase() == ch
             })
             .count();
+        section += if ch == ';' { run } else { 0 };
         let text: Option<String> = match (ch, run) {
+            _ if number_sections.binary_search(&section).is_ok() => None,
             ('g', 1) => Some(initial.to_string()),
             ('g', 2) => name.chars().next().map(String::from),
             ('g', _) => Some(name.to_string()),

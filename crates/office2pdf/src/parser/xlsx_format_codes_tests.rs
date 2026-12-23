@@ -234,6 +234,12 @@ fn japanese_era_codes_print_the_era_and_its_year() {
     );
     assert_eq!(print(30000.0, "[$-411]ge.m.d"), "S57.2.18");
     assert_eq!(print(45300.0, r"[$-411]ggee\.mm"), "令06.01");
+    // Neither `General`'s letters nor an exponent's are era codes.
+    assert_eq!(print(5.0, "[$-411]General"), "5");
+    assert_eq!(
+        print(12345.0, "[$-411]0.00E+00;-0.00E+00"),
+        print(12345.0, "0.00E+00;-0.00E+00")
+    );
     // Without a Japanese locale there are no eras: `e` is the year.
     assert_eq!(print(45300.0, "[$-404]e/m/d"), "2024/1/9");
     assert_eq!(print(45300.0, r#"[$]ggge"年"m"月"d"日";@"#), "2024年1月9日");

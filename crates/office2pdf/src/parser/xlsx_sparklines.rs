@@ -302,6 +302,7 @@ fn source_values(
     start: super::CellPos,
     end: super::CellPos,
     empty_mode: &str,
+    budget: &mut usize,
 ) -> Option<Vec<Option<f64>>> {
     let sheet = book.get_sheet_by_name(source_sheet)?;
     let (start_col, end_col) = if start.0 <= end.0 {
@@ -318,6 +319,8 @@ fn source_values(
     if start_col != end_col && start_row != end_row {
         return None;
     }
+    let count: usize = ((end_col - start_col) as usize + 1) * ((end_row - start_row) as usize + 1);
+    *budget = budget.checked_sub(count)?;
     let mut values = Vec::new();
     for row in start_row..=end_row {
         for col in start_col..=end_col {
@@ -373,6 +376,9 @@ pub(crate) fn resolve_sparklines(
 ) -> ResolvedSparklines {
     use crate::ir::SparklineKind;
 
+    // The values all sparklines of a workbook may hold together; those past
+    // it are left out.
+    let mut budget: usize = 10_000_000;
     let mut result = HashMap::new();
     for (destination_sheet, groups) in groups_by_sheet {
         let mut sheet_sparklines = HashMap::new();
@@ -404,6 +410,7 @@ pub(crate) fn resolve_sparklines(
                         start,
                         end,
                         &group.display_empty_cells_as,
+                        &mut budget,
                     )?;
                     if group.right_to_left {
                         values.reverse();

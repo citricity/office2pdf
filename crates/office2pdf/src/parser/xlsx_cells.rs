@@ -3304,7 +3304,12 @@ fn repeat_runs_to_fill(runs: &mut Vec<Run>, normal_font: Option<&NormalFont>, av
     if width_pt <= 0.0 {
         return;
     }
-    let copies: usize = ((available_pt / width_pt).floor() as usize).max(1);
+    // As much text as a cell holds is far more than any page shows.
+    const MOST_CHARS: usize = 32_767;
+    let chars: usize = runs.iter().map(|run| run.text.chars().count()).sum();
+    let copies: usize = ((available_pt / width_pt).floor() as usize)
+        .min(MOST_CHARS / chars.max(1))
+        .max(1);
     if let [run] = runs.as_mut_slice() {
         run.text = run.text.repeat(copies);
     } else {
@@ -4585,7 +4590,7 @@ fn row_has_set_height(
     row_idx: u32,
     ctx: &SheetContext,
 ) -> bool {
-    ctx.default_row_height.sizes_written_rows()
+    (ctx.uses_windows_layout() && ctx.default_row_height.sizes_written_rows())
         || sheet
             .get_row_dimension(&row_idx)
             .is_some_and(|row| *row.get_custom_height())

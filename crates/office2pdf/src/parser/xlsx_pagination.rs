@@ -2493,6 +2493,10 @@ fn page_row_tops_pt(
     bottom_pt: f64,
     manual_starts: &[usize],
 ) -> Vec<f64> {
+    // Excel keeps no more breaks than this on a sheet.
+    const MOST_BREAKS: usize = 1_026;
+    let manual_starts: std::collections::HashSet<usize> =
+        manual_starts.iter().copied().take(MOST_BREAKS).collect();
     let mut tops: Vec<f64> = vec![0.0];
     let mut page_top_pt: f64 = 0.0;
     let mut row_top_pt: f64 = 0.0;
