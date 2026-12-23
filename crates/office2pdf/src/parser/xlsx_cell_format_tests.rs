@@ -3456,6 +3456,33 @@ fn a_fill_aligned_cell_repeats_its_text_across_its_width() {
     assert_eq!(rows[3].cells[0].spill_width, Some(own_width_pt));
 }
 
+/// A cell that names built-in 37 by id prints its negatives as the region
+/// writes them, coloured or not, and its positives flush with the edge.
+#[test]
+fn built_in_negatives_follow_the_regional_settings() {
+    use crate::config::DateOrder;
+    let data = build_xlsx_formatted(|sheet| {
+        for (cell, code) in [("A1", 37), ("A2", 40)] {
+            sheet.get_cell_mut(cell).set_value_number(-12.5);
+            sheet
+                .get_style_mut(cell)
+                .get_number_format_mut()
+                .set_number_format_id(code);
+        }
+    });
+    let texts = |date_order: DateOrder| -> Vec<String> {
+        let options = ConvertOptions {
+            date_order,
+            ..ConvertOptions::default()
+        };
+        let (doc, _warnings) = XlsxParser.parse(&data, &options).unwrap();
+        let rows = &get_sheet_page(&doc, 0).table.rows;
+        rows.iter().map(|row| cell_text(&row.cells[0])).collect()
+    };
+    assert_eq!(texts(DateOrder::Mdy), ["(13)", "(12.50)"]);
+    assert_eq!(texts(DateOrder::Dmy), ["-13", "-12.50"]);
+}
+
 /// Excel gives a tab in a cell no width, so the text on either side closes up
 /// and a wrapped row takes the height of the text alone.
 #[test]

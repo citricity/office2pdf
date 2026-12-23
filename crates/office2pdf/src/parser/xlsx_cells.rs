@@ -56,7 +56,7 @@ pub(super) fn formatted_cell_value(
     // A matching conditional format's number format wins (issue #2563).
     let replaced: Option<&str> = conditional_format.or(short_date);
     let format_code: Option<&str> =
-        replaced.or_else(|| number_format.map(|number_format| number_format.get_format_code()));
+        replaced.or_else(|| number_format.map(|format| display.format_code(format)));
     // Date codes the dependency does not know are written as ones it does.
     let era: Option<String> = cell
         .get_value_number()
@@ -309,6 +309,15 @@ pub(super) struct NumberDisplay {
 }
 
 impl NumberDisplay {
+    /// The code a cell's number format prints numbers with: the file's own,
+    /// or the region's for built-ins 37 to 40.
+    fn format_code(self, format: &umya_spreadsheet::NumberingFormat) -> &str {
+        let code: &str = format.get_format_code();
+        self.date_order
+            .negative_number_format(*format.get_number_format_id(), code)
+            .unwrap_or(code)
+    }
+
     pub(super) fn new(
         book: &umya_spreadsheet::Spreadsheet,
         options: &crate::config::ConvertOptions,
@@ -5291,7 +5300,7 @@ pub(super) fn build_rows_for_range(
                 && let Some(number) = cell.get_value_number()
                 && let Some(number_format) = cell.get_style().get_number_format()
                 && let Some(section_ink) = number_format_text_color_with_palette(
-                    number_format.get_format_code(),
+                    ctx.number_display.format_code(number_format),
                     number,
                     ctx.indexed_colors.as_deref(),
                 )
@@ -5454,7 +5463,7 @@ pub(super) fn build_rows_for_range(
                 let format_code: &str = conditional_number_format.unwrap_or_else(|| {
                     cell.get_style().get_number_format().map_or(
                         umya_spreadsheet::NumberingFormat::FORMAT_GENERAL,
-                        |format| format.get_format_code(),
+                        |format| ctx.number_display.format_code(format),
                     )
                 });
                 let cell_width_pt: f64 = (col_idx..col_idx + col_span)

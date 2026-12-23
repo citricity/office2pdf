@@ -271,6 +271,23 @@ impl DateOrder {
         }
     }
 
+    /// The pattern Excel prints built-in number formats 37 to 40 with in this
+    /// order, for a file that names them by id alone; `code` is the format as
+    /// US English Excel writes it out. UK English Excel for Windows prints
+    /// their negatives with a minus sign, where a US machine puts them in
+    /// parentheses and leaves room for one after a positive. A code the file
+    /// spells out itself is printed as written on either. `None` for any
+    /// other format or order.
+    pub fn negative_number_format(self, id: u32, code: &str) -> Option<&'static str> {
+        match (self, id, code) {
+            (Self::Dmy, 37, "#,##0_);(#,##0)") => Some("#,##0;-#,##0"),
+            (Self::Dmy, 38, "#,##0_);[Red](#,##0)") => Some("#,##0;[Red]-#,##0"),
+            (Self::Dmy, 39, "#,##0.00_);(#,##0.00)") => Some("#,##0.00;-#,##0.00"),
+            (Self::Dmy, 40, "#,##0.00_);[Red](#,##0.00)") => Some("#,##0.00;[Red]-#,##0.00"),
+            _ => None,
+        }
+    }
+
     /// The pattern Excel prints a format that asks for the system's own long
     /// date (`[$-F800]`) or long time (`[$-F400]`) with: Windows' regional
     /// pattern, not the code stored after the tag. US English Windows writes
