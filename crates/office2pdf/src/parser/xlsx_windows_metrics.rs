@@ -43,8 +43,9 @@ const DEFAULT_SIZE_PT: f64 = 11.0;
 /// How far inside the stated left and top margins Windows Excel starts the
 /// grid: 4.5 device units. Its first gridline prints at 50.94 x 54.54 under
 /// 0.7in and 0.75in margins, at every print scale measured (50-150%), so the
-/// inset is paper space, not sheet space.
-const GRID_INSET_PT: f64 = 0.54;
+/// inset is paper space, not sheet space. Drawings start at the margins
+/// themselves.
+pub(crate) const GRID_INSET_PT: f64 = 0.54;
 
 /// The room Windows Excel keeps past the grid's far edges, beyond the grid
 /// inset at the near ones: 3 device units. On A4 (4961 x 7016 units) at 0.7in

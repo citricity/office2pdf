@@ -2530,3 +2530,29 @@ fn test_solid_outlined_data_bar_codegen() {
     );
     assert!(!output.source.contains("gradient.linear(rgb(99, 142, 198)"));
 }
+
+/// Excel on Windows starts the grid 0.54pt inside the stated margins, but
+/// places drawings from the margins themselves: a picture anchored at C6
+/// prints 0.54pt left of and above that cell's corner. Drawings were placed
+/// from the grid's corner.
+#[test]
+fn windows_sheet_drawings_start_at_the_margins_not_at_the_grid() {
+    let mut page = sheet_page_with_text_boxes(vec![make_sheet_text_box(3, 200.0, 60.0)]);
+    let offsets = |page: &Page| -> (bool, bool) {
+        let margin: f64 = crate::defaults::DEFAULT_MARGIN_PT;
+        let source = generate_typst(&make_doc(vec![page.clone()]))
+            .unwrap()
+            .source;
+        let from = |origin: f64| {
+            source.contains(&format!("dx: {}pt", format_f64(origin + 200.0)))
+                && source.contains(&format!("dy: {}pt", format_f64(origin + 40.0)))
+        };
+        (from(margin), from(margin - 0.54))
+    };
+    assert_eq!(offsets(&page), (true, false));
+    let Page::Sheet(sheet) = &mut page else {
+        unreachable!("a sheet page");
+    };
+    sheet.table.seats_on_windows_descent = true;
+    assert_eq!(offsets(&page), (false, true));
+}

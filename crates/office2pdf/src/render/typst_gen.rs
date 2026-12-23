@@ -2471,8 +2471,17 @@ fn sheet_drawing_layer(
     // converter's physical origin instead left it 0.854 sheet points low at
     // 0.82 and needed a calibration that broke at 100% (issue #1607).
     let (paint_dx_pt, paint_dy_pt) = paint_offset_pt.unwrap_or((0.0, 0.0));
-    let left_pt: f64 = page.margins.left + centering_inset_pt.unwrap_or(0.0) + paint_dx_pt;
-    let top_pt: f64 = page.margins.top + vertical_centering_inset_pt.unwrap_or(0.0) + paint_dy_pt;
+    // Excel on Windows draws the grid a little inside the margins but places
+    // drawings from the margins themselves, at every print scale.
+    let grid_inset_pt: f64 = if page.table.seats_on_windows_descent {
+        crate::parser::xlsx::GRID_INSET_PT
+    } else {
+        0.0
+    };
+    let left_pt: f64 =
+        page.margins.left + centering_inset_pt.unwrap_or(0.0) + paint_dx_pt - grid_inset_pt;
+    let top_pt: f64 =
+        page.margins.top + vertical_centering_inset_pt.unwrap_or(0.0) + paint_dy_pt - grid_inset_pt;
 
     let row_markers: Option<SheetRowMarkers> = sheet_row_markers(page, &label);
 

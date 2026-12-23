@@ -73,7 +73,7 @@ use self::xlsx_hf::*;
 use self::xlsx_hf_pictures::{HfStory, HfVariant};
 
 // Share cell addressing with conditional formatting and literal formats with charts.
-pub(crate) use self::windows_metrics::windows_sheet_line_track_pt;
+pub(crate) use self::windows_metrics::{GRID_INSET_PT, windows_sheet_line_track_pt};
 pub(crate) use self::xlsx_cells::{CellPos, CellRange, literal_number_format_text, parse_cell_ref};
 
 /// Parser for XLSX (Office Open XML Excel) spreadsheets.
@@ -2134,7 +2134,11 @@ impl XlsxParser {
                                         declared_print_margins.get(sheet.get_name()),
                                         options.layout,
                                     ),
-                                    table: Table::default(),
+                                    table: Table {
+                                        seats_on_windows_descent: options.layout
+                                            == crate::config::Layout::Windows,
+                                        ..Table::default()
+                                    },
                                     header,
                                     footer,
                                     header_footer_variants,
@@ -2841,7 +2845,11 @@ impl Parser for XlsxParser {
                                         declared_print_margins.get(sheet.get_name()),
                                         options.layout,
                                     ),
-                                    table: Table::default(),
+                                    table: Table {
+                                        seats_on_windows_descent: options.layout
+                                            == crate::config::Layout::Windows,
+                                        ..Table::default()
+                                    },
                                     header,
                                     footer,
                                     header_footer_variants,
