@@ -447,7 +447,16 @@ fn sp_pr_or(parent: Option<&Node>, default: &str) -> String {
     parent
         .and_then(|parent| parent.child("spPr"))
         .map(|sp_pr| {
-            let inner: String = sp_pr.children.iter().map(drawingml_xml).collect();
+            // Excel leaves out a chartEx line of no width, where it draws a
+            // classic chart's as a hairline.
+            let inner: String = sp_pr
+                .children
+                .iter()
+                .map(|child| match (child.name.as_str(), child.attr("w")) {
+                    ("ln", Some("0")) => "<a:ln><a:noFill/></a:ln>".to_string(),
+                    _ => drawingml_xml(child),
+                })
+                .collect();
             format!("<c:spPr>{inner}</c:spPr>")
         })
         .unwrap_or_else(|| default.to_string())

@@ -1157,11 +1157,7 @@ fn parse_chart_area_properties(
             {
                 in_line = true;
                 saw_line = true;
-                width_pt = width_pt.or_else(|| {
-                    xml_util::get_attr_str(e, b"w")
-                        .and_then(|w| parse_finite(&w))
-                        .map(|emu| emu / EMU_PER_POINT)
-                });
+                width_pt = width_pt.or_else(|| stated_line_width_pt(e));
             }
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e))
                 if in_line && e.local_name().as_ref() == b"noFill" =>
@@ -1243,6 +1239,19 @@ fn parse_chart_area_properties(
 
 /// EMU in one point. `a:ln/@w` is in EMU.
 const EMU_PER_POINT: f64 = 12700.0;
+
+/// What Office strokes a zero-width line with: the printer's thinnest line,
+/// 0.14pt in Windows Excel's PDFs. LibreOffice writes `w="0"` on every chart
+/// line it leaves at its default.
+const HAIRLINE_PT: f64 = 0.14;
+
+/// The width `<a:ln w>` states, in points.
+fn stated_line_width_pt(line: &BytesStart<'_>) -> Option<f64> {
+    xml_util::get_attr_str(line, b"w")
+        .and_then(|width| parse_finite(&width))
+        .filter(|emu| *emu >= 0.0)
+        .map(|emu| (emu / EMU_PER_POINT).max(HAIRLINE_PT))
+}
 
 /// Take out the scatter family that plots on a value-axis pair of its own
 /// beside the category family that governs the plot: its series' range,
@@ -2762,10 +2771,7 @@ fn parse_marker_properties(
             {
                 in_line = starts_line;
                 style.line = ChartLine::Explicit {
-                    width_pt: xml_util::get_attr_str(e, b"w")
-                        .and_then(|v| v.parse::<f64>().ok())
-                        .filter(|v| v.is_finite() && *v >= 0.0)
-                        .map(|v| v / EMU_PER_POINT),
+                    width_pt: stated_line_width_pt(e),
                     color: None,
                     alpha: None,
                 };
@@ -2953,11 +2959,7 @@ fn parse_chart_line(
             {
                 in_line = true;
                 saw_line = true;
-                width_pt = width_pt.or_else(|| {
-                    xml_util::get_attr_str(e, b"w")
-                        .and_then(|w| parse_finite(&w))
-                        .map(|emu| emu / EMU_PER_POINT)
-                });
+                width_pt = width_pt.or_else(|| stated_line_width_pt(e));
             }
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e))
                 if in_line && e.local_name().as_ref() == b"noFill" =>
@@ -3197,21 +3199,13 @@ fn parse_shape_properties(
             // (ECMA-376 §20.1.2.1.15 `ST_LineWidth`), and an `<a:ln>` naming
             // no `w` states nothing about weight (issue #1113).
             //
-            // `w="0"` is not a weight either. Office writes it as the
-            // "no outline" idiom, always beside `<a:noFill/>` — both series of
-            // `office2pdf_repository_workbook.xlsx` and `123233_charts.xlsx`
-            // that carry it do — so reading it as a width would stroke nothing
-            // where the shape had been drawn at the default all along.
-            // Suppression itself is a separate question this does not answer.
+            // `w="0"` beside `<a:noFill/>` is the "no outline" idiom and
+            // weighs nothing; on a visible line it is a hairline.
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e))
                 if e.local_name().as_ref() == b"ln" =>
             {
-                properties.line_width_pt = properties.line_width_pt.or_else(|| {
-                    xml_util::get_attr_str(e, b"w")
-                        .and_then(|width| parse_finite(&width))
-                        .map(|emu| emu / EMU_PER_POINT)
-                        .filter(|width_pt| *width_pt > 0.0)
-                });
+                properties.line_width_pt =
+                    properties.line_width_pt.or_else(|| stated_line_width_pt(e));
                 properties.line_geometry.cap =
                     properties.line_geometry.cap.or_else(|| read_line_cap(e));
             }
@@ -3307,6 +3301,11 @@ fn parse_shape_properties(
         }
     }
 
+    if properties.line_suppressed {
+        properties.line_width_pt = properties
+            .line_width_pt
+            .filter(|width_pt| *width_pt > HAIRLINE_PT);
+    }
     properties
 }
 

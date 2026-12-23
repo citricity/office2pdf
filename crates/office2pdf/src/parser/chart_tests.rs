@@ -921,6 +921,16 @@ fn test_a_zero_width_line_is_the_no_outline_idiom_not_a_weight() {
     assert_eq!(chart.series[0].fill, Some(Color::new(0x4f, 0x81, 0xbd)));
 }
 
+/// LibreOffice writes `w="0"` with a colour on the lines it leaves at their
+/// default, and Excel prints them as hairlines.
+#[test]
+fn test_a_zero_width_line_with_a_colour_is_a_hairline() {
+    let line = r#"<c:spPr><a:ln w="0"><a:solidFill><a:srgbClr val="b3b3b3"/></a:solidFill></a:ln></c:spPr>"#;
+    let xml = line_series_with_shape_properties(line);
+    let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
+    assert_eq!(chart.series[0].line_width_pt, Some(0.14));
+}
+
 #[test]
 fn test_a_marker_line_width_is_not_mistaken_for_the_series_line() {
     // `<c:marker><c:spPr><a:ln>` is the symbol's outline, not the plotted
