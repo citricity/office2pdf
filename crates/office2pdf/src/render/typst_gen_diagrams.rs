@@ -2806,11 +2806,7 @@ fn xy_x_scale(chart: &Chart) -> Option<ValueScale> {
     let max_x: f64 = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let min_x: f64 = xs.iter().copied().fold(f64::INFINITY, f64::min);
     if !max_x.is_finite() {
-        return Some(ValueScale {
-            min: 0.0,
-            max: 1.0,
-            step: 1.0,
-        });
+        return Some(ValueScale::plain(0.0, 1.0, 1.0));
     }
     if let Some(scale) = narrow_band_scale(min_x, max_x) {
         return Some(scale);
@@ -2831,7 +2827,7 @@ fn xy_x_scale(chart: &Chart) -> Option<ValueScale> {
     if step <= 0.0 {
         step = 1.0;
     }
-    Some(ValueScale { min, max, step })
+    Some(ValueScale::plain(min, max, step))
 }
 
 /// An XY plot's X tick labels, one centred under each major tick, in the X
@@ -3057,9 +3053,29 @@ struct ValueScale {
     max: f64,
     /// The interval between two major ticks.
     step: f64,
+    /// Whether it runs from the greatest value to the least.
+    reversed: bool,
+    /// The value the axis crossing this one stands at.
+    crossing: f64,
 }
 
 impl ValueScale {
+    /// An axis running upwards, crossed at zero.
+    fn plain(min: f64, max: f64, step: f64) -> Self {
+        ValueScale {
+            min,
+            max,
+            step,
+            reversed: false,
+            crossing: 0.0,
+        }
+    }
+
+    /// `share` of the axis from its least value, counted from where it starts.
+    fn posed(&self, share: f64) -> f64 {
+        if self.reversed { 1.0 - share } else { share }
+    }
+
     /// Where `value` sits along the axis: 0 at [`Self::min`] and 1 at
     /// [`Self::max`]. Clamped, so a point outside a stated interval draws on
     /// the plot's edge rather than outside the plot.
@@ -3068,7 +3084,7 @@ impl ValueScale {
         if !span.is_finite() || span <= 0.0 {
             return 0.0;
         }
-        ((value - self.min) / span).clamp(0.0, 1.0)
+        self.posed(((value - self.min) / span).clamp(0.0, 1.0))
     }
 
     /// Like [`Self::fraction`], but not truncated to `0..1`: a value past the
@@ -3082,13 +3098,13 @@ impl ValueScale {
         if !span.is_finite() || span <= 0.0 {
             return 0.0;
         }
-        (value - self.min) / span
+        self.posed((value - self.min) / span)
     }
 
-    /// Where the value-zero line lands: the baseline every bar grows from, and
-    /// the line the category axis stands on.
+    /// Where the crossing axis stands, normally on zero: the baseline every bar
+    /// grows from, and the line the category axis stands on.
     fn zero_fraction(&self) -> f64 {
-        self.fraction(0.0)
+        self.fraction(self.crossing)
     }
 
     /// The values the gridlines, the tick marks and the tick labels all land
@@ -3220,15 +3236,15 @@ fn value_scale_for_axis(
     // Re-seated on the final unit so an automatic minimum still lands on one.
     let min: f64 = stated_min.unwrap_or_else(|| automatic_axis_minimum(data_min, step));
     if max > min {
-        return ValueScale { min, max, step };
+        return ValueScale::plain(min, max, step);
     }
     // A part stating a maximum at or below its minimum describes no interval
     // at all, so the automatic scale is the only thing left to draw against.
-    ValueScale {
-        min: automatic_axis_minimum(data_min, auto_step),
-        max: auto_max,
-        step: auto_step,
-    }
+    ValueScale::plain(
+        automatic_axis_minimum(data_min, auto_step),
+        auto_max,
+        auto_step,
+    )
 }
 
 /// The top an axis whose data reaches below zero is rounded up from, before
@@ -3430,7 +3446,7 @@ fn thinned_for_label_density(
         if max <= min {
             break;
         }
-        current = ValueScale { min, max, step };
+        current = ValueScale::plain(min, max, step);
     }
     current
 }
@@ -3463,7 +3479,7 @@ fn narrow_band_scale(data_min: f64, data_max: f64) -> Option<ValueScale> {
         * magnitude;
     let min: f64 = (low / step + 1e-9).floor() * step;
     let max: f64 = (high / step - 1e-9).ceil() * step;
-    (step > 0.0 && max > min).then_some(ValueScale { min, max, step })
+    (step > 0.0 && max > min).then_some(ValueScale::plain(min, max, step))
 }
 
 /// The smallest value the value axis `role` plots, as the narrow band of
@@ -8978,11 +8994,7 @@ fn xy_group_axis_scale(axis: &crate::ir::ChartXyAxis, values: &[f64]) -> ValueSc
         .filter(|unit| unit.is_finite() && *unit > 0.0)
         .unwrap_or(auto_step);
     let max: f64 = axis.max.unwrap_or(min + auto_max);
-    ValueScale {
-        min,
-        max: if max > min { max } else { min + step },
-        step,
-    }
+    ValueScale::plain(min, if max > min { max } else { min + step }, step)
 }
 
 /// The scales of a chart's [`crate::ir::ChartXyGroup`], X then Y.

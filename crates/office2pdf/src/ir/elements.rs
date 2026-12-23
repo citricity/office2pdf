@@ -717,9 +717,50 @@ pub struct ChartXyGroup {
     pub y_axis: ChartXyAxis,
 }
 
+/// `<c:crosses>` or `<c:crossesAt>` of an axis: where along the other axis it
+/// stands.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum ChartAxisCrossing {
+    /// `autoZero`, or nothing stated: at zero, or the end nearest to it.
+    #[default]
+    Automatic,
+    /// At the other axis' least value.
+    Minimum,
+    /// At its greatest. The axis' labels then print on the outer side.
+    Maximum,
+    /// At this value, or beside the category of this number.
+    At(f64),
+}
+
+/// How a chart's axes run and where they cross.
+#[derive(Debug, Clone, Default)]
+pub struct ChartAxisPose {
+    /// Where the category (or X) axis stands along the value axis.
+    pub category_crossing: ChartAxisCrossing,
+    /// Where the value axis stands along the category (or X) axis.
+    pub value_crossing: ChartAxisCrossing,
+    /// `<c:orientation val="maxMin"/>` of each axis.
+    pub category_reversed: bool,
+    pub value_reversed: bool,
+    pub secondary_value_reversed: bool,
+    /// `<c:tickLblPos val="high"/>`: the labels print beyond the far edge.
+    pub category_labels_high: bool,
+    pub value_labels_high: bool,
+    /// `<c:minorGridlines>`; `None` when absent.
+    pub category_minor_gridline: Option<ChartLine>,
+    pub value_minor_gridline: Option<ChartLine>,
+    pub category_minor_tick_mark: Option<AxisTickMark>,
+    pub value_minor_tick_mark: Option<AxisTickMark>,
+    /// `<c:minorUnit>`; a fifth of the major unit when absent.
+    pub category_minor_unit: Option<f64>,
+    pub value_minor_unit: Option<f64>,
+}
+
 /// [`Chart::axis_details`].
 #[derive(Debug, Clone, Default)]
 pub struct ChartAxisDetails {
+    /// How the axes run and where they cross.
+    pub pose: ChartAxisPose,
     /// How the value axis' title is set.
     pub value_title_turn: ChartTitleTurn,
     /// How the category axis' title is set.

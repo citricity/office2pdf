@@ -243,6 +243,73 @@ fn a_secondary_axis_prints_its_title() {
     assert!(source.contains("[Other scale]"), "{source}");
 }
 
+/// A four-category column chart whose two axes hold `category` and `value` in
+/// place of their orientation, and what follows their crossing axis.
+fn posed_columns(category: (&str, &str), value: (&str, &str)) -> String {
+    let posed = |xml: String, orientation: &str| {
+        xml.replace(
+            "<c:scaling/>",
+            &format!(r#"<c:scaling><c:orientation val="{orientation}"/></c:scaling>"#),
+        )
+    };
+    let axes: String = posed(axis("catAx", (1, 2), "b", "", category.1), category.0)
+        + &posed(axis("valAx", (2, 1), "l", "", value.1), value.0);
+    let bars = bars(
+        "col",
+        &series(0, "", &categories("C", 4), &[-30.0, 70.0, -40.0, 90.0]),
+        &axes,
+    );
+    source_in(&part("", &bars, ""), FRAME)
+}
+
+/// Where the line holding `text` starts, across the chart.
+fn left_of(source: &str, text: &str) -> f64 {
+    let line: &str = source
+        .lines()
+        .find(|line| line.ends_with(&format!("[{text}]]])")))
+        .unwrap_or_else(|| panic!("{text} is printed: {source}"));
+    number_after(line, "dx: ").expect("the text is placed")
+}
+
+/// The category axis stands where it says it crosses the value axis, with its
+/// labels, and the bars grow from it.
+#[test]
+fn the_category_axis_crosses_where_it_says() {
+    let plain = ("minMax", "");
+    let at_foot = posed_columns(("minMax", r#"<c:crosses val="min"/>"#), plain);
+    // Below the plot, clear of its last label.
+    assert!(baseline_of(&at_foot, "C1") > baseline_of(&at_foot, r"\-60") + 8.0);
+    let inside = posed_columns(("minMax", r#"<c:crossesAt val="20"/>"#), plain);
+    assert!(baseline_of(&inside, "C1") > baseline_of(&inside, "20"));
+    assert!(baseline_of(&inside, "C1") < baseline_of(&inside, "0") + 4.0);
+    let at_head = posed_columns(("minMax", r#"<c:crosses val="max"/>"#), plain);
+    assert!(baseline_of(&at_head, "C1") < baseline_of(&at_head, "100"));
+}
+
+/// A reversed axis runs the other way, and takes the axis crossing it along.
+#[test]
+fn reversed_axes_run_the_other_way() {
+    let mirrored = posed_columns(("maxMin", ""), ("minMax", ""));
+    assert!(left_of(&mirrored, "C4") < left_of(&mirrored, "C1"));
+    assert!(left_of(&mirrored, "100") > left_of(&mirrored, "C1"));
+    let hanging = posed_columns(("minMax", ""), ("maxMin", ""));
+    assert!(baseline_of(&hanging, "100") > baseline_of(&hanging, r"\-60"));
+    assert!(baseline_of(&hanging, "C1") < baseline_of(&hanging, "0"));
+}
+
+/// Minor gridlines run under the major ones, a fifth of a unit apart.
+#[test]
+fn minor_gridlines_split_a_unit_in_five() {
+    let plot = bar_plot("col", &categories("C", 4), &FOUR).replace(
+        "<c:majorGridlines/>",
+        "<c:majorGridlines/><c:minorGridlines/>",
+    );
+    let source = source_in(&part("", &plot, ""), FRAME);
+    let minor = source.matches("0.75pt + rgb(188, 188, 188)").count();
+    let major = level_rules(&source).len() - minor - 1;
+    assert_eq!(minor, (major - 1) * 4, "{source}");
+}
+
 /// Category labels too wide for their slots lean at 45 degrees while a line
 /// still fits there, and those longer than half the chart are cut short.
 #[test]

@@ -714,6 +714,24 @@ pub(super) fn parse_chart_xml_with_defaults(
         axis_details: {
             let series_axis: Option<Axis> = series_axis.filter(|axis| !axis.deleted);
             crate::ir::ChartAxisDetails {
+                pose: crate::ir::ChartAxisPose {
+                    category_crossing: category_axis.crossing,
+                    value_crossing: value_axis.crossing,
+                    category_reversed: category_axis.reversed,
+                    value_reversed: value_axis.reversed,
+                    secondary_value_reversed: secondary_value_axis
+                        .as_ref()
+                        .is_some_and(|axis| axis.reversed),
+                    category_labels_high: category_axis.tick_label_position.as_deref()
+                        == Some("high"),
+                    value_labels_high: value_axis.tick_label_position.as_deref() == Some("high"),
+                    category_minor_gridline: category_axis.minor_gridline,
+                    value_minor_gridline: value_axis.minor_gridline,
+                    category_minor_tick_mark: category_axis.minor_tick_mark,
+                    value_minor_tick_mark: value_axis.minor_tick_mark,
+                    category_minor_unit: category_axis.minor_unit,
+                    value_minor_unit: value_axis.minor_unit,
+                },
                 value_title_turn: value_axis.title_turn,
                 category_title_turn: category_axis.title_turn,
                 series_axis_title_style: series_axis
@@ -1447,6 +1465,14 @@ struct Axis {
     /// Presence and stroke of `<c:majorGridlines>`. `None` means absent;
     /// `Some(Automatic)` means present without a declared stroke.
     gridline: Option<ChartLine>,
+    /// The same for `<c:minorGridlines>`.
+    minor_gridline: Option<ChartLine>,
+    minor_tick_mark: Option<AxisTickMark>,
+    minor_unit: Option<f64>,
+    /// `<c:crosses>` or `<c:crossesAt>`.
+    crossing: crate::ir::ChartAxisCrossing,
+    /// `<c:scaling><c:orientation val="maxMin"/>`.
+    reversed: bool,
     /// `<c:majorUnit>` — the tick interval this axis states.
     major_unit: Option<f64>,
     /// `<c:scaling><c:min>` — the value this axis starts at.
@@ -1511,9 +1537,8 @@ fn explicit_format_code(element: &quick_xml::events::BytesStart<'_>) -> Option<S
 /// finite number is dropped rather than propagated as a NaN that would make
 /// every plotted position vanish (issue #1184).
 ///
-/// TODO(orientation): `<c:orientation val="maxMin"/>` reverses the axis, which
-/// the renderer does not model, so it is read past here.
-fn parse_axis_scaling(reader: &mut Reader<&[u8]>) -> (Option<f64>, Option<f64>) {
+/// `<c:orientation val="maxMin"/>` reverses the axis.
+fn parse_axis_scaling(reader: &mut Reader<&[u8]>, axis: &mut Axis) {
     let mut min: Option<f64> = None;
     let mut max: Option<f64> = None;
     let bound = |element: &quick_xml::events::BytesStart<'_>| -> Option<f64> {
@@ -1526,6 +1551,9 @@ fn parse_axis_scaling(reader: &mut Reader<&[u8]>) -> (Option<f64>, Option<f64>) 
             Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
                 b"min" => min = bound(e).or(min),
                 b"max" => max = bound(e).or(max),
+                b"orientation" => {
+                    axis.reversed = xml_util::get_attr_str(e, b"val").as_deref() == Some("maxMin");
+                }
                 _ => {}
             },
             Ok(Event::End(ref e)) if e.local_name().as_ref() == b"scaling" => break,
@@ -1533,7 +1561,8 @@ fn parse_axis_scaling(reader: &mut Reader<&[u8]>) -> (Option<f64>, Option<f64>) 
             _ => {}
         }
     }
-    (min, max)
+    axis.min = min;
+    axis.max = max;
 }
 
 /// The placeholder Office prints for an axis `<c:title>` with no `<c:tx>`.
@@ -1590,9 +1619,40 @@ fn parse_axis(reader: &mut Reader<&[u8]>, end_tag: &[u8], scheme: &SchemeColors<
             // holds `<c:orientation>` too, so it is consumed as a body rather
             // than matched flat: `min`/`max` mean nothing outside it (#1184).
             Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"scaling" => {
-                let (min, max) = parse_axis_scaling(reader);
-                axis.min = min;
-                axis.max = max;
+                parse_axis_scaling(reader, &mut axis);
+            }
+            Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"minorGridlines" => {
+                axis.minor_gridline = Some(parse_chart_line(reader, b"minorGridlines", scheme));
+            }
+            Ok(Event::Empty(ref e)) if e.local_name().as_ref() == b"minorGridlines" => {
+                axis.minor_gridline = Some(ChartLine::Automatic);
+            }
+            Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e))
+                if e.local_name().as_ref() == b"minorTickMark" =>
+            {
+                axis.minor_tick_mark = xml_util::get_attr_str(e, b"val")
+                    .as_deref()
+                    .map(axis_tick_mark_for);
+            }
+            Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e))
+                if e.local_name().as_ref() == b"minorUnit" =>
+            {
+                axis.minor_unit = xml_util::get_attr_str(e, b"val")
+                    .and_then(|value| parse_finite(&value))
+                    .filter(|unit| *unit > 0.0);
+            }
+            Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e))
+                if matches!(e.local_name().as_ref(), b"crosses" | b"crossesAt") =>
+            {
+                let stated: String = xml_util::get_attr_str(e, b"val").unwrap_or_default();
+                axis.crossing = match stated.as_str() {
+                    "min" => crate::ir::ChartAxisCrossing::Minimum,
+                    "max" => crate::ir::ChartAxisCrossing::Maximum,
+                    _ => parse_finite(&stated).map_or(
+                        crate::ir::ChartAxisCrossing::Automatic,
+                        crate::ir::ChartAxisCrossing::At,
+                    ),
+                };
             }
             // Office writes `<c:majorTickMark val="out"/>` self-closing, so the
             // `Start` arm alone would never see it.
