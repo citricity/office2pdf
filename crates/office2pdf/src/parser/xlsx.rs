@@ -1385,7 +1385,10 @@ fn empty_sheet_context(
         // No cell prints text on a sheet without used cells.
         print_full_cell_text: false,
         number_display: NumberDisplay::default(),
-        has_sheet_format_properties,
+        default_row_height: windows_metrics::DefaultRowHeight::of(
+            sheet,
+            has_sheet_format_properties,
+        ),
         column_font_rows: windows_metrics::ColumnFontRows::of(sheet, normal_font),
         windows_text_scale: 1.0,
     }
@@ -3530,3 +3533,7 @@ mod tests;
 #[cfg(test)]
 #[path = "xlsx_drawing_anchor_tests.rs"]
 mod drawing_anchor_tests;
+
+#[cfg(test)]
+#[path = "xlsx_sheet_layout_tests.rs"]
+mod sheet_layout_tests;

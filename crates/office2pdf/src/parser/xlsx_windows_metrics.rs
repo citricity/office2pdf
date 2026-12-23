@@ -784,14 +784,14 @@ pub(super) fn printed_row_height_pt(
     sheet: &umya_spreadsheet::Worksheet,
     row_idx: u32,
     normal_font: &NormalFont,
-    has_sheet_format_properties: bool,
+    defaults: DefaultRowHeight,
     column_font_rows: &ColumnFontRows,
 ) -> f64 {
     row_height_pt(
         sheet,
         row_idx,
         normal_font,
-        has_sheet_format_properties,
+        defaults,
         Some(column_font_rows),
     )
 }
@@ -803,15 +803,9 @@ pub(super) fn printed_normal_row_height_pt(
     sheet: &umya_spreadsheet::Worksheet,
     row_idx: u32,
     normal_font: &NormalFont,
-    has_sheet_format_properties: bool,
+    defaults: DefaultRowHeight,
 ) -> f64 {
-    row_height_pt(
-        sheet,
-        row_idx,
-        normal_font,
-        has_sheet_format_properties,
-        None,
-    )
+    row_height_pt(sheet, row_idx, normal_font, defaults, None)
 }
 
 /// The printed height of the `ht` a row stores, whether or not it is
@@ -837,11 +831,56 @@ pub(super) fn printed_max_row_height_pt(
         .printed_row_pt(MAX_ROW_HEIGHT_PT, sheet_print_scale(sheet))
 }
 
+/// What a sheet's `<sheetFormatPr>` says of the rows with no custom height.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct DefaultRowHeight {
+    /// Whether the sheet writes the element at all.
+    declared: bool,
+    /// Its `defaultRowHeight`, where `customHeight` makes that a set height.
+    custom_pt: Option<f64>,
+    /// Whether the set height is also that of the rows the sheet writes.
+    sizes_written_rows: bool,
+}
+
+impl DefaultRowHeight {
+    /// A set default sizes every row, however tall its fonts or its wrapped
+    /// text, until one row of the sheet stores another height (`ht`, custom
+    /// or not): Windows Excel then autofits all the rows the sheet writes
+    /// without a custom height, and keeps the default for the others. With a
+    /// 20pt default, one row stored at 14.5pt anywhere prints the written
+    /// rows at their fonts' 14.5pt and a wrapped one at its four lines; with
+    /// the rows stored at 20pt, or at nothing, all print at 20pt
+    /// (issue #2734).
+    pub(super) fn of(sheet: &umya_spreadsheet::Worksheet, declared: bool) -> Self {
+        let format = sheet.get_sheet_format_properties();
+        let custom_pt: Option<f64> = Some(*format.get_default_row_height())
+            .filter(|height_pt| *format.get_custom_height() && *height_pt > 0.0);
+        let sizes_written_rows: bool = custom_pt.is_some_and(|default_pt| {
+            sheet
+                .get_row_dimensions()
+                .iter()
+                .map(|row| *row.get_height())
+                .all(|height_pt| height_pt <= 0.0 || height_pt == default_pt)
+        });
+        Self {
+            declared,
+            custom_pt,
+            sizes_written_rows,
+        }
+    }
+
+    /// Whether a row the sheet writes with no custom height prints at the
+    /// default whatever it holds.
+    pub(super) fn sizes_written_rows(self) -> bool {
+        self.sizes_written_rows
+    }
+}
+
 fn row_height_pt(
     sheet: &umya_spreadsheet::Worksheet,
     row_idx: u32,
     normal_font: &NormalFont,
-    has_sheet_format_properties: bool,
+    defaults: DefaultRowHeight,
     column_font_rows: Option<&ColumnFontRows>,
 ) -> f64 {
     let metrics: WindowsFontMetrics = normal_font_metrics(Some(normal_font));
@@ -858,12 +897,13 @@ fn row_height_pt(
     // scaled like any height; with the element, it is sized like a written
     // row (`<row>` with no cells included). Measured on Arial 10 and Calibri
     // 14 sheets: 121 and 120 units against their 103 and 150-unit rows.
-    if dimension.is_none() && !has_sheet_format_properties {
+    if dimension.is_none() && !defaults.declared {
         return metrics.printed_row_pt(MISSING_FORMAT_ROW_HEIGHT_PT, scale);
     }
-    let format = sheet.get_sheet_format_properties();
-    if *format.get_custom_height() && *format.get_default_row_height() > 0.0 {
-        return metrics.printed_row_pt(*format.get_default_row_height(), scale);
+    if let Some(default_pt) = defaults.custom_pt
+        && (dimension.is_none() || defaults.sizes_written_rows)
+    {
+        return metrics.printed_row_pt(default_pt, scale);
     }
     let Some(column_font_rows) = column_font_rows else {
         return metrics.printed_auto_row_pt(scale);

@@ -2432,10 +2432,9 @@ pub(super) struct SheetContext {
     pub(super) print_full_cell_text: bool,
     /// Workbook settings that change how numbers display.
     pub(super) number_display: NumberDisplay,
-    /// Whether the worksheet writes `<sheetFormatPr>` at all, which umya
-    /// cannot tell (issue #1656). Excel on Windows prints a row the sheet
-    /// does not write at 15pt when the element is missing (issue #2517).
-    pub(super) has_sheet_format_properties: bool,
+    /// What the sheet says of rows with no custom height, for Excel on
+    /// Windows.
+    pub(super) default_row_height: super::windows_metrics::DefaultRowHeight,
     /// The rows Excel on Windows sizes from the sheet's column styles.
     pub(super) column_font_rows: super::windows_metrics::ColumnFontRows,
     /// The scale Excel on Windows realises this sheet's cell fonts at when
@@ -2669,7 +2668,7 @@ impl SheetContext {
                     sheet,
                     row,
                     font,
-                    self.has_sheet_format_properties,
+                    self.default_row_height,
                     &self.column_font_rows,
                 ) + super::windows_metrics::normal_font_metrics(Some(font))
                     .printed_row_boundaries_pt(
@@ -4460,18 +4459,24 @@ fn printed_row_height(
     row_wraps_past_one_line: bool,
     ctx: &SheetContext,
 ) -> Option<f64> {
-    if !row_has_custom_height(sheet, row_idx) && row_wraps_past_one_line {
+    if !row_has_set_height(sheet, row_idx, ctx) && row_wraps_past_one_line {
         return None;
     }
     Some(ctx.grid_row_height_pt(sheet, row_idx, true))
 }
 
-/// Whether the row stores `customHeight`, which Excel never autofits.
-fn row_has_custom_height(sheet: &umya_spreadsheet::Worksheet, row_idx: u32) -> bool {
-    sheet
-        .get_row_dimension(&row_idx)
-        .map(|row| *row.get_custom_height())
-        .unwrap_or(false)
+/// Whether the row has a set height, which Excel never autofits: its own
+/// `customHeight`, or the sheet's default where that sizes its rows (see
+/// [`super::windows_metrics::DefaultRowHeight`]).
+fn row_has_set_height(
+    sheet: &umya_spreadsheet::Worksheet,
+    row_idx: u32,
+    ctx: &SheetContext,
+) -> bool {
+    ctx.default_row_height.sizes_written_rows()
+        || sheet
+            .get_row_dimension(&row_idx)
+            .is_some_and(|row| *row.get_custom_height())
 }
 
 /// The height Windows Excel prints an auto row whose wrapped text takes more
@@ -4529,7 +4534,7 @@ fn windows_wrapped_row_height_pt(
         sheet,
         row_idx,
         normal_font,
-        ctx.has_sheet_format_properties,
+        ctx.default_row_height,
     );
     let row_deepest_pt: std::cell::LazyCell<f64, _> = std::cell::LazyCell::new(|| {
         super::windows_metrics::row_deepest_descent_pt(
@@ -5786,7 +5791,7 @@ pub(super) fn build_rows_for_range(
         // Excel autofits a row with no custom height to the lines its wrapped
         // text takes on screen, even where the text prints on one line.
         let windows_row: Option<WindowsWrappedRow> = (!ctx.hidden.rows.contains(&row_idx)
-            && !row_has_custom_height(sheet, row_idx))
+            && !row_has_set_height(sheet, row_idx, ctx))
         .then(|| windows_wrapped_row_height_pt(sheet, row_idx, &cells, ctx))
         .flatten();
         let height: Option<f64> = if ctx.hidden.rows.contains(&row_idx) {
@@ -6305,7 +6310,10 @@ pub(super) fn prepare_sheet_context(
             hidden,
             print_full_cell_text,
             number_display: NumberDisplay::default(),
-            has_sheet_format_properties,
+            default_row_height: super::windows_metrics::DefaultRowHeight::of(
+                sheet,
+                has_sheet_format_properties,
+            ),
             column_font_rows: super::windows_metrics::ColumnFontRows::of(sheet, normal_font),
             windows_text_scale: 1.0,
         },
