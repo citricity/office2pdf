@@ -508,46 +508,38 @@ const CHARTSHEET_GRID_ROW_UNITS_PER_PX: f64 = 127.0 / 20.0;
 /// The metrics of `family` at `size_pt`: measured where [`MEASURED`] lists
 /// them, else derived from the face's digit advance and line pitch.
 pub(super) fn font_metrics(family: &str, size_pt: f64) -> WindowsFontMetrics {
-    let measured = MEASURED
-        .iter()
-        .find(|(face, _)| face.eq_ignore_ascii_case(family))
-        .and_then(|(_, sizes)| {
-            sizes
-                .iter()
-                .find(|(size, ..)| (size - size_pt).abs() < 0.01)
-        });
-    if let Some(&(_, screen_digit_px, printer_digit_units, screen_row_px, printer_row_units)) =
-        measured
-    {
-        return WindowsFontMetrics {
+    let measured = |family: &str| -> Option<WindowsFontMetrics> {
+        let (_, sizes) = MEASURED
+            .iter()
+            .find(|(face, _)| face.eq_ignore_ascii_case(family))?;
+        let &(_, screen_digit_px, printer_digit_units, screen_row_px, printer_row_units) = sizes
+            .iter()
+            .find(|(size, ..)| (size - size_pt).abs() < 0.01)?;
+        Some(WindowsFontMetrics {
             screen_digit_px: f64::from(screen_digit_px),
             printer_digit_units: f64::from(printer_digit_units),
             screen_row_px: f64::from(screen_row_px),
             printer_row_units: f64::from(printer_row_units),
-        };
+        })
+    };
+    if let Some(metrics) = measured(family) {
+        return metrics;
     }
-    let derived: WindowsFontMetrics = derived_font_metrics(family, size_pt);
-    // Aptos Narrow prints its rows on Aptos's track: Windows Excel exports of
-    // Aptos Narrow 8-20pt Normal fonts space their rows exactly as Aptos's
-    // measured ones. Its digits are narrower, so only the rows are taken.
+    // Aptos Narrow prints its rows on Aptos's track and its columns on
+    // Calibri's: Windows Excel exports of Aptos Narrow 8-20pt Normal fonts
+    // space their rows exactly as Aptos's measured ones, and their columns as
+    // Calibri's, whose 11pt digit is a pixel narrower on screen than its
+    // advance rounds to.
     if family.eq_ignore_ascii_case(APTOS_NARROW_FAMILY)
-        && let Some(aptos) =
-            MEASURED
-                .iter()
-                .find(|(face, _)| *face == "Aptos")
-                .and_then(|(_, sizes)| {
-                    sizes
-                        .iter()
-                        .find(|(size, ..)| (size - size_pt).abs() < 0.01)
-                })
+        && let (Some(columns), Some(rows)) = (measured("Calibri"), measured("Aptos"))
     {
         return WindowsFontMetrics {
-            screen_row_px: f64::from(aptos.3),
-            printer_row_units: f64::from(aptos.4),
-            ..derived
+            screen_row_px: rows.screen_row_px,
+            printer_row_units: rows.printer_row_units,
+            ..columns
         };
     }
-    derived
+    derived_font_metrics(family, size_pt)
 }
 
 /// The Normal font of new workbooks in current Excel.

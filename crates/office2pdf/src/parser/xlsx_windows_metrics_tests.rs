@@ -1072,6 +1072,31 @@ fn aptos_narrow_rows_take_aptos_measured_track() {
     }
 }
 
+/// Aptos Narrow's columns print on Calibri's: at 11pt its screen digit is 7
+/// pixels, not the 8 its advance rounds to (issue #2722).
+#[test]
+fn aptos_narrow_columns_match_windows_excel() {
+    for (size_pt, default_pt, fifteen_chars_pt) in [(11.0, 51.6, 84.6), (12.0, 55.08, 91.8)] {
+        let data = workbook(
+            "Aptos Narrow",
+            size_pt,
+            r#"<cols><col min="2" max="2" width="15" customWidth="1"/></cols>"#,
+            &format!(
+                "<row r=\"1\">{}{}{}</row>",
+                inline_cell("A1"),
+                inline_cell("B1"),
+                inline_cell("C1")
+            ),
+        );
+        let page: &SheetPage = &sheet_pages(&data, Layout::Windows)[0];
+        assert_edges_match(
+            &format!("Aptos Narrow {size_pt}"),
+            &column_edges(page)[..3],
+            &[0.0, default_pt, default_pt + fifteen_chars_pt],
+        );
+    }
+}
+
 /// A workbook whose worksheet (Arial 10 Normal font, columns 7.125 and 5.875
 /// characters, an auto row and a custom 15pt row) is followed by a
 /// chartsheet, the worksheet writing a `<pageSetup>` or not.
