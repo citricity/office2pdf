@@ -3129,10 +3129,67 @@ fn estimate_styled_line_width_pt(
 }
 
 /// Whether a worksheet cell carries Excel's `wrapText="1"` alignment flag.
+///
+/// The horizontal alignment can decide it alone: on Windows Excel justified
+/// and distributed text wraps without the flag, and `fill` repeats its text on
+/// one line whatever the flag says.
 fn cell_wraps_text(umya_cell: Option<&umya_spreadsheet::Cell>) -> bool {
+    use umya_spreadsheet::HorizontalAlignmentValues as H;
     umya_cell
         .and_then(|cell| cell.get_style().get_alignment())
-        .is_some_and(|alignment| *alignment.get_wrap_text())
+        .is_some_and(|alignment| match alignment.get_horizontal() {
+            H::Fill => false,
+            H::Justify | H::Distributed => true,
+            _ => *alignment.get_wrap_text(),
+        })
+}
+
+/// Whether the cell's horizontal alignment is `fill`.
+fn cell_fills(umya_cell: Option<&umya_spreadsheet::Cell>) -> bool {
+    umya_cell
+        .and_then(|cell| cell.get_style().get_alignment())
+        .is_some_and(|alignment| {
+            *alignment.get_horizontal() == umya_spreadsheet::HorizontalAlignmentValues::Fill
+        })
+}
+
+/// The width a `fill` cell fills: its own, and that of the empty cells of the
+/// same alignment right after it.
+fn fill_width_pt(
+    sheet: &umya_spreadsheet::Worksheet,
+    ctx: &SheetContext,
+    (col_idx, row_idx): (u32, u32),
+    col_span: u32,
+) -> f64 {
+    let own_end: u32 = col_idx + col_span;
+    let end: u32 = (own_end..=ctx.col_end)
+        .find(|col| {
+            !cell_fills(sheet.get_cell((*col, row_idx)))
+                || spill_blocked_at(sheet, ctx, *col, row_idx)
+        })
+        .unwrap_or(own_end.max(ctx.col_end + 1));
+    (col_idx..end)
+        .filter_map(|col| ctx.column_widths.get((col - ctx.col_start) as usize))
+        .sum()
+}
+
+/// Repeat a `fill` cell's text as many whole times as fit `available_pt`, as
+/// Excel does; text wider than that prints once.
+fn repeat_runs_to_fill(runs: &mut Vec<Run>, normal_font: Option<&NormalFont>, available_pt: f64) {
+    let width_pt: f64 =
+        measured_text_width_pt(runs, normal_font).unwrap_or_else(|| estimate_text_width_pt(runs));
+    if width_pt <= 0.0 {
+        return;
+    }
+    let copies: usize = ((available_pt / width_pt).floor() as usize).max(1);
+    if let [run] = runs.as_mut_slice() {
+        run.text = run.text.repeat(copies);
+    } else {
+        *runs = std::iter::repeat_n(runs.as_slice(), copies)
+            .flatten()
+            .cloned()
+            .collect();
+    }
 }
 
 /// Whether a worksheet cell shrinks its text to fit its width: Excel's
@@ -3141,7 +3198,9 @@ fn cell_wraps_text(umya_cell: Option<&umya_spreadsheet::Cell>) -> bool {
 fn cell_shrinks_to_fit(umya_cell: Option<&umya_spreadsheet::Cell>) -> bool {
     umya_cell
         .and_then(|cell| cell.get_style().get_alignment())
-        .is_some_and(|alignment| *alignment.get_shrink_to_fit() && !*alignment.get_wrap_text())
+        .is_some_and(|alignment| *alignment.get_shrink_to_fit())
+        && !cell_wraps_text(umya_cell)
+        && !cell_fills(umya_cell)
 }
 
 /// The step Excel rounds a shrink-to-fit cell's font size down to: one
@@ -4314,11 +4373,7 @@ fn cell_wraps_past_one_line(
     if runs.is_empty() {
         return false;
     }
-    let has_wrap_text: bool = umya_cell
-        .and_then(|cell| cell.get_style().get_alignment().cloned())
-        .map(|alignment| *alignment.get_wrap_text())
-        .unwrap_or(false);
-    if !has_wrap_text {
+    if !cell_wraps_text(umya_cell) {
         return false;
     }
     if runs.iter().any(|run| run.text.contains('\n')) {
@@ -4782,11 +4837,7 @@ fn wrapped_cell_row_height_pt(
     sheet
         .get_collection_by_row(&row_idx)
         .into_iter()
-        .filter(|cell| {
-            cell.get_style()
-                .get_alignment()
-                .is_some_and(|alignment| *alignment.get_wrap_text())
-        })
+        .filter(|cell| cell_wraps_text(Some(*cell)))
         .filter(|cell| !cell.get_value().trim().is_empty())
         .filter(|cell| {
             let coordinate = cell.get_coordinate();
@@ -5066,6 +5117,21 @@ impl CellRotation {
         }
     }
 
+    /// Where a cell of General alignment puts turned text, numbers as well as
+    /// text. Probed on Windows Excel: text turned straight up, or down short
+    /// of the vertical, ends at the cell's right edge, any other turned text
+    /// starts at its left, and a stack stands in the middle.
+    fn general_alignment(self) -> Option<crate::ir::Alignment> {
+        match self {
+            Self::None => None,
+            Self::Turned(degrees) if degrees >= 90.0 || (degrees < 0.0 && degrees > -90.0) => {
+                Some(crate::ir::Alignment::Right)
+            }
+            Self::Turned(_) => Some(crate::ir::Alignment::Left),
+            Self::Stacked => Some(crate::ir::Alignment::Center),
+        }
+    }
+
     /// The row height the text needs: a turned line rises by its width times
     /// the sine of the turn, plus its line height times the cosine, and a
     /// stacked one takes a line per letter (Windows Excel prints a stack of
@@ -5117,21 +5183,6 @@ pub(super) fn build_rows_for_range(
     row_end: u32,
 ) -> Vec<TableRow> {
     let num_rows = (row_end - row_start + 1) as usize;
-    /// Where a cell of General alignment puts turned text, numbers as well as
-    /// text. Probed on Windows Excel: text turned straight up, or down short
-    /// of the vertical, ends at the cell's right edge, any other turned text
-    /// starts at its left, and a stack stands in the middle.
-    fn general_alignment(self) -> Option<crate::ir::Alignment> {
-        match self {
-            Self::None => None,
-            Self::Turned(degrees) if degrees >= 90.0 || (degrees < 0.0 && degrees > -90.0) => {
-                Some(crate::ir::Alignment::Right)
-            }
-            Self::Turned(_) => Some(crate::ir::Alignment::Left),
-            Self::Stacked => Some(crate::ir::Alignment::Center),
-        }
-    }
-
     let mut rows = Vec::with_capacity(num_rows);
     for row_idx in row_start..=row_end {
         let mut cells = Vec::with_capacity(ctx.num_cols);
@@ -5551,17 +5602,28 @@ pub(super) fn build_rows_for_range(
                 );
             }
 
-            let spill_reach: Option<SpillReach> = compute_spill_width(
-                sheet,
-                ctx,
-                col_idx,
-                row_idx,
-                &runs,
-                paragraph_alignment,
-                col_span,
-                umya_cell,
-                cell_padding,
-            );
+            let fills: bool = !rotated && cell_fills(umya_cell) && !runs.is_empty();
+            let spill_reach: Option<SpillReach> = if fills {
+                let width_pt: f64 = fill_width_pt(sheet, ctx, (col_idx, row_idx), col_span);
+                repeat_runs_to_fill(
+                    &mut runs,
+                    ctx.normal_font.as_ref(),
+                    width_pt - cell_padding.left - cell_padding.right,
+                );
+                Some(SpillReach::own(width_pt))
+            } else {
+                compute_spill_width(
+                    sheet,
+                    ctx,
+                    col_idx,
+                    row_idx,
+                    &runs,
+                    paragraph_alignment,
+                    col_span,
+                    umya_cell,
+                    cell_padding,
+                )
+            };
             let spill_width: Option<f64> = spill_reach.map(|reach| reach.width_pt);
             let spill_reach_left_pt: Option<f64> = spill_reach
                 .and_then(|reach| reach.left_pt)
@@ -5969,12 +6031,8 @@ fn spill_reach_max_col(
         // Before the context exists; the workbook settings change a date's
         // digits, not whether a number spills.
         let text: String = formatted_cell_value(cell, NumberDisplay::default(), None);
-        let has_wrap_text: bool = cell
-            .get_style()
-            .get_alignment()
-            .map(|alignment| *alignment.get_wrap_text())
-            .unwrap_or(false);
-        if has_wrap_text || cell_shrinks_to_fit(Some(cell)) {
+        if cell_wraps_text(Some(cell)) || cell_shrinks_to_fit(Some(cell)) || cell_fills(Some(cell))
+        {
             continue;
         }
         // Only the head Excel prints of each run reaches across (issue #2578),

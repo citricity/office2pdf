@@ -3421,6 +3421,41 @@ fn a_turned_line_is_aligned_across_its_cell_alone() {
     assert_eq!(source(HorizontalAlignmentValues::Center), left);
 }
 
+/// `horizontal="fill"` repeats the cell's text, a number's too, as many whole
+/// times as fit, on into the empty cells of the same alignment after it.
+#[test]
+fn a_fill_aligned_cell_repeats_its_text_across_its_width() {
+    let data = build_xlsx_formatted(|sheet| {
+        for (cell, value) in [
+            ("A1", "ab"),
+            ("A2", "ab"),
+            ("B2", ""),
+            ("A3", "12"),
+            ("A4", "a much longer text than the column can hold"),
+        ] {
+            let cell = sheet.get_cell_mut(cell);
+            cell.set_value(value);
+            let alignment = cell.get_style_mut().get_alignment_mut();
+            alignment.set_horizontal(HorizontalAlignmentValues::Fill);
+            alignment.set_wrap_text(true);
+        }
+        sheet.get_cell_mut("C1").set_value("end");
+    });
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let rows = &get_sheet_page(&doc, 0).table.rows;
+    let one = cell_text(&rows[0].cells[0]);
+    let two = cell_text(&rows[1].cells[0]);
+    assert!(one.len() >= 6 && one == "ab".repeat(one.len() / 2), "{one}");
+    assert!(two.len() >= 2 * one.len(), "{two} against {one}");
+    assert!(cell_text(&rows[2].cells[0]).starts_with("1212"));
+    assert_eq!(
+        cell_text(&rows[3].cells[0]),
+        "a much longer text than the column can hold"
+    );
+    let own_width_pt = get_sheet_page(&doc, 0).table.column_widths[0];
+    assert_eq!(rows[3].cells[0].spill_width, Some(own_width_pt));
+}
+
 /// Excel grows only a row that stores no height for turned text: a stored
 /// `ht` is already its fit, and its AutoFit ignores merged cells.
 #[test]
