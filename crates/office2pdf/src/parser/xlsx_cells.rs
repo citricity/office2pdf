@@ -2633,12 +2633,41 @@ impl PrintedReach {
         }
     }
 
+    /// Whether the empty cell at `col`, `row` counts for its style, which
+    /// need not paint a thing.
+    fn counts_format(&self, col: u32, row: u32) -> bool {
+        self.is_windows && self.row_style_tags.formats_cell(col, row)
+    }
+
     /// Whether `cell` counts for its value alone. On Windows a text counts
     /// however empty, a formula's result included: a page that holds nothing
     /// else prints blank.
     fn counts_value(&self, cell: &umya_spreadsheet::Cell) -> bool {
         let value = cell.get_cell_value();
         !value.get_raw_value().is_empty() || (self.is_windows && value.is_formula())
+    }
+
+    /// What Windows Excel makes of a position whatever it paints: `Some(true)`
+    /// where a text or a style counts though it may paint nothing,
+    /// `Some(false)` where only the fill of the row's own style is painted
+    /// (`is_row_fill`), past the columns its block of rows reaches.
+    fn counts_as_printed(
+        &self,
+        cell: Option<&umya_spreadsheet::Cell>,
+        (col, row): (u32, u32),
+        is_row_fill: bool,
+    ) -> Option<bool> {
+        if !self.is_windows {
+            return None;
+        }
+        if let Some(cell) = cell {
+            return (self.counts_value(cell) || self.counts_format(col, row)).then_some(true);
+        }
+        let is_reached: bool = col <= self.row_fill_end(row);
+        if is_reached && self.row_style_tags.formats_row(row) {
+            return Some(true);
+        }
+        (is_row_fill && !is_reached).then_some(false)
     }
 }
 
@@ -6005,22 +6034,16 @@ pub(super) fn build_rows_for_range(
                 (indented != default_cell_padding(ctx.normal_font.as_ref())).then_some(indented)
             };
 
-            // A row style's fill paints on past the columns its block of rows
-            // reaches, but prints no page for that; an empty text does.
-            let counts_as_printed: Option<bool> = ctx
-                .uses_windows_layout()
-                .then(|| match umya_cell {
-                    Some(cell) => ctx.printed_reach.counts_value(cell).then_some(true),
-                    None => (background.is_some()
-                        && background == row_style_fill
-                        && border.is_none()
-                        && data_bar.is_none()
-                        && icon_text.is_none()
-                        && sparkline.is_none()
-                        && col_idx > ctx.printed_reach.row_fill_end(row_idx))
-                    .then_some(false),
-                })
-                .flatten();
+            let counts_as_printed: Option<bool> = ctx.printed_reach.counts_as_printed(
+                umya_cell,
+                (col_idx, row_idx),
+                background.is_some()
+                    && background == row_style_fill
+                    && border.is_none()
+                    && data_bar.is_none()
+                    && icon_text.is_none()
+                    && sparkline.is_none(),
+            );
             cells.push(TableCell {
                 content,
                 col_span,
@@ -6206,7 +6229,9 @@ fn inferred_printed_max_col(
             !left_out(*coordinate.get_col_num(), *coordinate.get_row_num())
         })
         .filter(|cell| {
+            let coordinate = cell.get_coordinate();
             reach.counts_value(cell)
+                || reach.counts_format(*coordinate.get_col_num(), *coordinate.get_row_num())
                 || extract_cell_background(cell, theme).is_some()
                 || extract_cell_borders(cell, theme).is_some()
         })
@@ -6274,8 +6299,10 @@ fn inferred_printed_max_row(
             !left_out(*coordinate.get_col_num(), *coordinate.get_row_num())
         })
         .filter(|cell| {
+            let coordinate = cell.get_coordinate();
             !cell.get_cell_value().get_raw_value().is_empty()
                 || cell.get_cell_value().is_formula()
+                || reach.counts_format(*coordinate.get_col_num(), *coordinate.get_row_num())
                 || extract_cell_background(cell, theme).is_some()
                 || extract_cell_borders(cell, theme).is_some()
         })
@@ -6308,7 +6335,8 @@ fn inferred_printed_max_row(
         .max(conditional_max)
 }
 
-/// The rows whose own style fills them and counts as something to print.
+/// The rows whose own style counts as something to print: it fills them, or
+/// on Windows names a fill or border at all.
 fn filled_style_rows<'a>(
     sheet: &'a umya_spreadsheet::Worksheet,
     theme: Option<&'a umya_spreadsheet::structs::drawing::Theme>,
@@ -6322,7 +6350,10 @@ fn filled_style_rows<'a>(
             let number: u32 = *row.get_row_num();
             reach.row_fill_end(number) > 0 && !(reach.is_windows && hidden.rows.contains(&number))
         })
-        .filter(move |row| extract_style_background(row.get_style(), theme).is_some())
+        .filter(move |row| {
+            (reach.is_windows && reach.row_style_tags.formats_row(*row.get_row_num()))
+                || extract_style_background(row.get_style(), theme).is_some()
+        })
         .map(|row| *row.get_row_num())
 }
 

@@ -20,7 +20,9 @@ const COLUMNS: &str = r#"<col min="1" max="12" width="24" customWidth="1"/>"#;
 const THREE_CELLS: &str = r#"<c r="A1" t="inlineStr"><is><t>a</t></is></c><c r="B1" t="inlineStr"><is><t>b</t></is></c><c r="C1" t="inlineStr"><is><t>c</t></is></c>"#;
 
 /// A one-sheet workbook of Calibri 11 whose style 1 is a yellow fill and
-/// style 2 a text number format alone. `after` follows the sheet data.
+/// style 2 a text number format alone. Styles 3 to 5 name a fill of no
+/// pattern, a border of no lines, and that fill with `applyFill` off. `after`
+/// follows the sheet data.
 fn workbook(columns: &str, rows: &str, after: &str) -> Vec<u8> {
     workbook_with_names(columns, rows, after, "")
 }
@@ -31,7 +33,7 @@ fn workbook_with_names(columns: &str, rows: &str, after: &str, names: &str) -> V
         r#"<worksheet xmlns="{MAIN}"><cols>{columns}</cols><sheetData>{rows}</sheetData>{after}<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><pageSetup paperSize="1" orientation="portrait"/></worksheet>"#
     );
     let styles = format!(
-        r#"<styleSheet xmlns="{MAIN}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="2" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>"#
+        r#"<styleSheet xmlns="{MAIN}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill><fill><patternFill patternType="none"/></fill></fills><borders count="2"><border/><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="2" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="0" fillId="3" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0"/><xf numFmtId="0" fontId="0" fillId="3" borderId="0" xfId="0" applyFill="0"/></cellXfs></styleSheet>"#
     );
     let names = if names.is_empty() {
         String::new()
@@ -245,6 +247,34 @@ fn print_titles_keep_the_last_page_column_on_every_page_row() {
             page_count(&workbook_with_names(COLUMNS, &rows, "", &names)),
             expected,
             "{names}"
+        );
+    }
+}
+
+/// A fill or border of its own makes an empty cell or row count, though the
+/// fill is no fill and the border has no line.
+#[test]
+fn a_style_that_names_a_fill_or_border_counts_though_it_paints_nothing() {
+    let first = format!(r#"<row r="1">{THREE_CELLS}</row>"#);
+    let row_style = |style: u32| {
+        format!(r#"<row r="1" spans="1:8" s="{style}" customFormat="1">{THREE_CELLS}</row>"#)
+    };
+    let cell = |style: u32| format!(r#"{first}<row r="60"><c r="A60" s="{style}"/></row>"#);
+    for (rows, expected) in [
+        (cell(2), 1),
+        (cell(3), 2),
+        (cell(4), 2),
+        (cell(5), 2),
+        (cell(3).replace("/></row>", "></c></row>"), 2),
+        (cell(3).replace(r#"r="60""#, r#"r="60" hidden="1""#), 1),
+        (row_style(2), 1),
+        (row_style(3), 3),
+        (row_style(4), 3),
+    ] {
+        assert_eq!(
+            page_count(&workbook(COLUMNS, &rows, "")),
+            expected,
+            "{rows}"
         );
     }
 }

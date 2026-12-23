@@ -16,6 +16,7 @@ use quick_xml::events::{BytesStart, Event};
 use super::cond_fmt_raw::{
     parse_relationships, parse_sheet_relationships, read_zip_text, worksheet_path,
 };
+use super::xlsx_cells::parse_cell_ref;
 
 /// The boundaries reserved in each row's own track, by 1-indexed row number:
 /// a printed point each on Excel for Mac's layout, a screen pixel each on
@@ -124,8 +125,8 @@ pub(crate) fn extract_row_boundary_points(data: &[u8], layout: Layout) -> SheetR
 /// What each worksheet's `<row>` tags say of their row styles, by name.
 pub(crate) type SheetRowStyleTags = HashMap<String, RowStyleTags>;
 
-/// What the `<row>` tags of one worksheet say of how far a row style's fill
-/// counts as something to print.
+/// What the `<row>` and `<c>` tags of one worksheet say of what counts as
+/// something to print beside the ink.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct RowStyleTags {
     /// Rows whose `s` comes without the `customFormat` that applies it: the
@@ -136,6 +137,47 @@ pub(crate) struct RowStyleTags {
     /// The last column the `spans` of any row of a block of rows name, by
     /// block ([`row_block`]).
     block_span_ends: HashMap<u32, u32>,
+    /// Rows whose own style is a [`FilledOrBordered`] one.
+    formatted_rows: HashSet<u32>,
+    /// The (column, row) of each cell with nothing in it but such a style.
+    formatted_cells: HashSet<(u32, u32)>,
+}
+
+/// The cell formats, by index, that name a fill or a border other than the
+/// stylesheet's first. Windows Excel prints out to a cell or row in one,
+/// blank pages and all, even where the fill is no fill and the border has no
+/// line, and whatever `applyFill` and `applyBorder` say.
+type FilledOrBordered = HashSet<u32>;
+
+fn parse_filled_or_bordered(styles_xml: &str) -> FilledOrBordered {
+    let mut formats = FilledOrBordered::new();
+    let mut reader = Reader::from_str(styles_xml);
+    let mut in_cell_formats: bool = false;
+    let mut index: u32 = 0;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(element)) if element.local_name().as_ref() == b"cellXfs" => {
+                in_cell_formats = true;
+            }
+            Ok(Event::End(element)) if element.local_name().as_ref() == b"cellXfs" => break,
+            Ok(Event::Start(element) | Event::Empty(element))
+                if in_cell_formats && element.local_name().as_ref() == b"xf" =>
+            {
+                let names_one = |attribute: &[u8]| {
+                    attr_value(&reader, &element, attribute)
+                        .and_then(|id| id.parse::<u32>().ok())
+                        .is_some_and(|id| id != 0)
+                };
+                if names_one(b"fillId") || names_one(b"borderId") {
+                    formats.insert(index);
+                }
+                index = index.saturating_add(1);
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    formats
 }
 
 /// The block of 16 rows (1-16, 17-32, ...) a 1-based row is stored in. Excel
@@ -155,6 +197,16 @@ impl RowStyleTags {
         !self.unspanned.contains(&row)
     }
 
+    /// Whether the row applies a style with a fill or border of its own.
+    pub(crate) fn formats_row(&self, row: u32) -> bool {
+        self.formatted_rows.contains(&row)
+    }
+
+    /// Whether the cell holds nothing but a style with a fill or border.
+    pub(crate) fn formats_cell(&self, col: u32, row: u32) -> bool {
+        self.formatted_cells.contains(&(col, row))
+    }
+
     /// The last column any row of each block spans.
     pub(crate) fn block_span_ends(&self) -> &HashMap<u32, u32> {
         &self.block_span_ends
@@ -162,16 +214,36 @@ impl RowStyleTags {
 
     /// Read the tags of one worksheet. A `<row>` with no `r` is the one after
     /// the row before it.
-    fn parse(xml: &str) -> Self {
+    fn parse(xml: &str, formats: &FilledOrBordered) -> Self {
         let mut tags = Self::default();
         let mut last_row: u32 = 0;
+        // The formatted cell just opened, until anything stands in it.
+        let mut open_cell: Option<(u32, u32)> = None;
         let mut reader = Reader::from_str(xml);
         reader.config_mut().trim_text(true);
+        let formatted_cell = |reader: &Reader<&[u8]>, element: &BytesStart<'_>| {
+            if formats.is_empty() || element.local_name().as_ref() != b"c" {
+                return None;
+            }
+            formats
+                .get(&attr_value(reader, element, b"s")?.parse().ok()?)
+                .and_then(|_| parse_cell_ref(&attr_value(reader, element, b"r")?))
+        };
         loop {
             match reader.read_event() {
+                Ok(Event::Empty(element)) if element.local_name().as_ref() == b"c" => {
+                    tags.formatted_cells
+                        .extend(formatted_cell(&reader, &element));
+                }
+                Ok(Event::End(element)) if element.local_name().as_ref() == b"c" => {
+                    tags.formatted_cells.extend(open_cell.take());
+                }
                 Ok(Event::Start(element) | Event::Empty(element))
-                    if element.local_name().as_ref() == b"row" =>
+                    if element.local_name().as_ref() != b"row" =>
                 {
+                    open_cell = formatted_cell(&reader, &element);
+                }
+                Ok(Event::Start(element) | Event::Empty(element)) => {
                     last_row = attr_value(&reader, &element, b"r")
                         .and_then(|value| value.parse::<u32>().ok())
                         .unwrap_or(last_row.saturating_add(1));
@@ -187,10 +259,12 @@ impl RowStyleTags {
                         let block_end: &mut u32 = block_end.or_default();
                         *block_end = end.max(*block_end);
                     }
-                    if attr_value(&reader, &element, b"s").is_some() {
+                    if let Some(style) = attr_value(&reader, &element, b"s") {
                         let is_applied: bool = attr_is_true(&reader, &element, b"customFormat");
                         if !is_applied {
                             tags.unapplied.insert(last_row);
+                        } else if style.parse().is_ok_and(|style| formats.contains(&style)) {
+                            tags.formatted_rows.insert(last_row);
                         }
                         if !is_applied || spans.is_none() {
                             tags.unspanned.insert(last_row);
@@ -220,6 +294,9 @@ pub(crate) fn extract_row_style_tags(data: &[u8]) -> SheetRowStyleTags {
         return HashMap::new();
     };
     let relationships = parse_relationships(&relationships_xml);
+    let formats: FilledOrBordered = read_zip_text(&mut archive, "xl/styles.xml")
+        .map(|xml| parse_filled_or_bordered(&xml))
+        .unwrap_or_default();
     let mut result: SheetRowStyleTags = HashMap::new();
     for (sheet_name, relationship_id) in parse_sheet_relationships(&workbook_xml) {
         let Some(target) = relationships.get(&relationship_id) else {
@@ -228,7 +305,7 @@ pub(crate) fn extract_row_style_tags(data: &[u8]) -> SheetRowStyleTags {
         let Some(worksheet_xml) = read_zip_text(&mut archive, &worksheet_path(target)) else {
             continue;
         };
-        let tags = RowStyleTags::parse(&worksheet_xml);
+        let tags = RowStyleTags::parse(&worksheet_xml, &formats);
         if tags != RowStyleTags::default() {
             result.insert(sheet_name, tags);
         }
@@ -271,6 +348,7 @@ mod tests {
                 <row s="1" customFormat="1"/>
                 <row s="1" customFormat="true" spans="1:5"/>
             </sheetData></worksheet>"#,
+            &HashSet::new(),
         );
 
         assert_eq!(tags.unspanned, HashSet::from([4, 5, 6, 8]));
