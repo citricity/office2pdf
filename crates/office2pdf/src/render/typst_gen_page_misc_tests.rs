@@ -2291,11 +2291,11 @@ fn test_a_chart_continued_onto_a_page_column_is_clipped_to_its_window() {
     let output = generate_typst(&make_doc(vec![page])).unwrap();
     let src = &output.source;
     let margin: f64 = crate::defaults::DEFAULT_MARGIN_PT;
-    // The clip box stands at the window's page position and reaches the page
-    // bottom, so only the horizontal edges bound the chart; the chart itself
+    // The clip box stands at the window's page position and reaches a page
+    // below the chart, so only the horizontal edges bound the chart; the chart itself
     // is placed inside it at its negative offset.
     let clipped: String = format!(
-        "#place(top + left, dy: {}pt)[#place(top + left, dx: {}pt)[#box(width: 300pt, height: 800pt, clip: true)[#place(top + left, dx: -100pt)[",
+        "#place(top + left, dy: {}pt)[#place(top + left, dx: {}pt)[#box(width: 300pt, height: 920pt, clip: true)[#place(top + left, dx: -100pt)[",
         margin + 60.0,
         margin
     );
@@ -2350,7 +2350,7 @@ fn test_a_chart_continued_after_repeated_title_columns_starts_its_window_there()
     // The window begins after the 80pt of repeated titles, and the chart's
     // offset is measured from that edge, so the inner place is 40pt in.
     let clipped: String = format!(
-        "#place(top + left, dx: {}pt)[#box(width: 300pt, height: 800pt, clip: true)[#place(top + left, dx: -40pt)[",
+        "#place(top + left, dx: {}pt)[#box(width: 300pt, height: 920pt, clip: true)[#place(top + left, dx: -40pt)[",
         margin + 80.0
     );
     assert!(

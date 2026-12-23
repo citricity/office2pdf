@@ -2532,6 +2532,24 @@ fn test_solid_outlined_data_bar_codegen() {
     assert!(!output.source.contains("gradient.linear(rgb(99, 142, 198)"));
 }
 
+/// A drawing that crosses a page-column edge and began on the page above shows
+/// its lower part on this page. The box that clips it to the page-column was
+/// one page tall from the drawing's own top, which cut that part off.
+#[test]
+fn a_page_columns_clip_box_keeps_the_foot_of_a_drawing_begun_on_the_page_above() {
+    let mut text_box = make_sheet_text_box(3, 200.0, 900.0);
+    text_box.y_offset_pt = -700.0;
+    text_box.clip_window = Some(crate::ir::SheetClipWindow {
+        left_pt: 0.0,
+        width_pt: 300.0,
+    });
+    let page = sheet_page_with_text_boxes(vec![text_box]);
+    let source = generate_typst(&make_doc(vec![page])).unwrap().source;
+    let before: &str = source.split("#box(width: 300pt, height: ").nth(1).unwrap();
+    let height: f64 = before.split("pt").next().unwrap().parse().unwrap();
+    assert!(height > 900.0, "{height}pt");
+}
+
 /// Excel on Windows starts the grid 0.54pt inside the stated margins, but
 /// places drawings from the margins themselves: a picture anchored at C6
 /// prints 0.54pt left of and above that cell's corner. Drawings were placed

@@ -2788,8 +2788,10 @@ const SHEET_DRAWING_CLIP_BLEED_PT: f64 = 12.0;
 /// pagination is clipped to that window, as Excel clips a drawing at the
 /// printed edge of each tile it crosses; a continued copy starts left of the
 /// window. The clip box needs explicit sides because an inner `place`
-/// occupies nothing, and it reaches the page bottom so it bounds the drawing
-/// horizontally only. A chart clips itself (issue #1598).
+/// occupies nothing, and it reaches a page below the drawing so it bounds the
+/// drawing horizontally only: one page from the drawing's top cut the lower
+/// part of a drawing that began on the page above. A chart clips itself
+/// (issue #1598).
 fn write_placed_sheet_drawing(
     out: &mut String,
     anchor: &SheetAnchor,
@@ -2798,11 +2800,14 @@ fn write_placed_sheet_drawing(
     page_height_pt: f64,
     ctx: &mut GenCtx,
 ) {
-    let clip_window: Option<crate::ir::SheetClipWindow> = match anchor {
-        SheetAnchor::Chart { .. } => None,
-        SheetAnchor::Image(sheet_image) => sheet_image.clip_window,
-        SheetAnchor::TextBox(text_box) => text_box.clip_window,
-        SheetAnchor::Shape(sheet_shape) => sheet_shape.clip_window,
+    let (clip_window, drawn_height_pt): (Option<crate::ir::SheetClipWindow>, f64) = match anchor {
+        SheetAnchor::Chart { .. } => (None, 0.0),
+        SheetAnchor::Image(sheet_image) => (
+            sheet_image.clip_window,
+            sheet_image.image.height.unwrap_or(0.0),
+        ),
+        SheetAnchor::TextBox(text_box) => (text_box.clip_window, text_box.height),
+        SheetAnchor::Shape(sheet_shape) => (sheet_shape.clip_window, sheet_shape.height),
     };
     let Some(window) = clip_window else {
         let _ = write!(out, "#place(top + left, dy: {}pt)[", format_f64(dy_pt));
@@ -2816,7 +2821,7 @@ fn write_placed_sheet_drawing(
         format_f64(left_pt + window.left_pt),
         format_f64(dy_pt - SHEET_DRAWING_CLIP_BLEED_PT),
         format_f64(window.width_pt),
-        format_f64(page_height_pt + SHEET_DRAWING_CLIP_BLEED_PT),
+        format_f64(page_height_pt + drawn_height_pt + SHEET_DRAWING_CLIP_BLEED_PT),
         format_f64(SHEET_DRAWING_CLIP_BLEED_PT),
     );
     // Inside the box, the drawing's offset is measured from the window's
@@ -2846,7 +2851,7 @@ fn write_placed_sheet_anchor(
             // the tile's printed edge and a continued copy starts at a
             // negative offset, as Excel prints it (issue #1598). The box
             // needs explicit sides because an inner `place` occupies
-            // nothing; it reaches the page bottom so it bounds the chart
+            // nothing; it reaches a page below the chart so it bounds it
             // horizontally only.
             if let Some(window) = placement.clip_window {
                 let _ = write!(
@@ -2854,7 +2859,7 @@ fn write_placed_sheet_anchor(
                     "#place(top + left, dx: {}pt)[#box(width: {}pt, height: {}pt, clip: true)[",
                     format_f64(left_pt + window.left_pt),
                     format_f64(window.width_pt),
-                    format_f64(*page_height_pt),
+                    format_f64(*page_height_pt + placement.height * placement.print_scale),
                 );
             }
             // The anchor sizes the chart, the way a slide's graphicFrame
