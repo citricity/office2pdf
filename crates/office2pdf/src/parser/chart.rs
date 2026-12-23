@@ -300,7 +300,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                 } else if tag == b"layout" && in_plot_area && plot_area_layout.is_none() {
                     plot_area_layout = parse_plot_area_layout(&mut reader);
                 } else if tag == b"dTable" && in_plot_area {
-                    data_table = Some(parse_data_table(&mut reader));
+                    data_table = Some(parse_data_table(&mut reader, scheme));
                 } else if tag == b"legend" {
                     // Declared, unless the element switches itself off.
                     let legend: ParsedLegend = parse_legend(&mut reader, scheme);
@@ -1832,23 +1832,27 @@ fn parse_deleted_legend_entry(reader: &mut Reader<&[u8]>) -> Option<usize> {
     index.filter(|_| deleted)
 }
 
-/// The switches of a `<c:dTable>`; each is off unless the element names it.
-fn parse_data_table(reader: &mut Reader<&[u8]>) -> crate::ir::ChartDataTable {
-    let mut table = crate::ir::ChartDataTable {
-        horizontal_borders: false,
-        vertical_borders: false,
-        outline: false,
-        keys: false,
-    };
+/// The switches of a `<c:dTable>`; each is `None` unless the element names it.
+fn parse_data_table(
+    reader: &mut Reader<&[u8]>,
+    scheme: &SchemeColors<'_>,
+) -> crate::ir::ChartDataTable {
+    let mut table = crate::ir::ChartDataTable::default();
     let mut depth: usize = 1;
     loop {
         match reader.read_event() {
+            Ok(Event::Start(ref e)) if depth == 1 && e.local_name().as_ref() == b"spPr" => {
+                table.line = parse_chart_line(reader, b"spPr", scheme);
+            }
+            Ok(Event::Start(ref e)) if depth == 1 && e.local_name().as_ref() == b"txPr" => {
+                table.text_style = parse_chart_text_style(reader, scheme);
+            }
             Ok(Event::Start(_)) => depth += 1,
             Ok(Event::Empty(ref e)) if depth == 1 => match e.local_name().as_ref() {
-                b"showHorzBorder" => table.horizontal_borders = ct_boolean(e),
-                b"showVertBorder" => table.vertical_borders = ct_boolean(e),
-                b"showOutline" => table.outline = ct_boolean(e),
-                b"showKeys" => table.keys = ct_boolean(e),
+                b"showHorzBorder" => table.horizontal_borders = Some(ct_boolean(e)),
+                b"showVertBorder" => table.vertical_borders = Some(ct_boolean(e)),
+                b"showOutline" => table.outline = Some(ct_boolean(e)),
+                b"showKeys" => table.keys = Some(ct_boolean(e)),
                 _ => {}
             },
             Ok(Event::End(_)) => {

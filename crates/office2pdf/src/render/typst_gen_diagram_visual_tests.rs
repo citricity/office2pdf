@@ -14632,10 +14632,11 @@ fn a_data_table_prints_series_names_and_values_under_the_plot() {
     let plain = framed_chart_source(&chart, 360.0, 216.0);
     assert!(!plain.contains("[12.5]"), "no table without c:dTable");
     chart.data_table = Some(crate::ir::ChartDataTable {
-        horizontal_borders: true,
-        vertical_borders: true,
-        outline: true,
-        keys: true,
+        horizontal_borders: Some(true),
+        vertical_borders: Some(true),
+        outline: Some(true),
+        keys: Some(true),
+        ..Default::default()
     });
     let source = framed_chart_source(&chart, 360.0, 216.0);
     for value in ["[12.5]", "[7]", "[3]", "[4.25]"] {

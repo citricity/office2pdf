@@ -771,3 +771,29 @@ fn a_stated_maximum_sets_the_major_unit() {
     assert_eq!(labels(50.0), 11);
     assert_eq!(labels(80.0), 9);
 }
+
+/// A data table takes the category labels' place under the plot, its names'
+/// column left of it: each row as high as its text and 3.35pt.
+#[test]
+fn a_data_table_stands_under_the_plot() {
+    let table = format!(
+        r#"<c:dTable><c:showHorzBorder val="1"/><c:showVertBorder val="1"/><c:showOutline val="1"/><c:showKeys val="1"/>{}</c:dTable>"#,
+        text_size(1000)
+    );
+    let cats = categories("C", 4);
+    let two: String = (0..2).map(|at| series(at, "", &cats, &FOUR)).collect();
+    let axes: String = axis("catAx", (1, 2), "b", "", "") + &axis("valAx", (2, 1), "l", "", "");
+    let plot = bars("col", &two, &axes) + &table;
+    let source = source_in(&part("", &plot, ""), FRAME);
+    let [first, second] = ["S1", "S2"].map(|name| baseline_of(&source, name));
+    assert!((second - first - 15.55).abs() < 0.1, "{first} {second}");
+    assert!((FRAME.1 - second - 10.2).abs() < 0.3, "{second}");
+    assert!((first - baseline_of(&source, "C1") - 15.3).abs() < 0.3);
+    // The names start past the table's edge, their key and its gap.
+    assert!((left_of(&source, "S1") - 28.4).abs() < 0.3);
+    assert_eq!(
+        source.matches("[5]]])").count(),
+        3,
+        "an axis label, two cells"
+    );
+}

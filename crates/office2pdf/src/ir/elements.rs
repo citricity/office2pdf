@@ -863,17 +863,22 @@ pub struct ChartAxisTitleStyles {
     pub value: ChartTextStyle,
 }
 
-/// What a chart's `<c:dTable>` switches on (ECMA-376 §21.2.2.54).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a chart's `<c:dTable>` switches on (ECMA-376 §21.2.2.54), `None` for
+/// an element left out.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ChartDataTable {
     /// `<c:showHorzBorder>`: rules between the rows.
-    pub horizontal_borders: bool,
+    pub horizontal_borders: Option<bool>,
     /// `<c:showVertBorder>`: rules between the columns.
-    pub vertical_borders: bool,
+    pub vertical_borders: Option<bool>,
     /// `<c:showOutline>`: the table's outer border.
-    pub outline: bool,
+    pub outline: Option<bool>,
     /// `<c:showKeys>`: each row's legend key before the series name.
-    pub keys: bool,
+    pub keys: Option<bool>,
+    /// `<c:spPr><a:ln>`: how its rules are drawn.
+    pub line: ChartLine,
+    /// `<c:txPr>`: its text's run properties.
+    pub text_style: ChartTextStyle,
 }
 
 /// The plot of a chartEx layout the classic families cannot draw.

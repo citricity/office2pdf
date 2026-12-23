@@ -14,6 +14,8 @@ use super::*;
 
 #[path = "typst_gen_chart_excel_pie.rs"]
 mod pie;
+#[path = "typst_gen_chart_excel_table.rs"]
+mod table;
 
 use crate::ir::{ChartAxisCrossing, ChartLine, ChartTextStyle, ChartTitleTurn, ChartValueAxisRole};
 
@@ -118,8 +120,7 @@ pub(super) fn lays_out(chart: &Chart) -> bool {
 }
 
 fn plots_on_axes(chart: &Chart) -> bool {
-    chart.data_table.is_none()
-        && chart.axis_details.xy_group.is_none()
+    chart.axis_details.xy_group.is_none()
         && chart.axis_details.series_axis_title.is_none()
         && matches!(
             chart_variant(chart),
@@ -1332,9 +1333,11 @@ fn arrange_categories(chart: &Chart, face: &Face, plot_w: f64) -> CategoryPlan {
     }
 }
 
-/// Whether the points stand on the category ticks rather than between them.
+/// Whether the points stand on the category ticks rather than between them:
+/// never over a data table, whose columns are the categories'.
 fn points_on_ticks(chart: &Chart) -> bool {
     chart.axis_details.category_points_on_ticks
+        && chart.data_table.is_none()
         && chart.categories.len() >= 2
         && !matches!(chart.chart_type, ChartType::Bar | ChartType::Column)
 }
@@ -1526,7 +1529,14 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         chart_axis_text_pt(chart, chart.category_axis_text_style),
     );
     let value_labels: bool = !chart.value_axis_deleted && !details.value_labels_hidden;
-    let category_labels: bool = !chart.category_axis_deleted && !details.category_labels_hidden;
+    // A data table's header row names the categories of a vertical plot.
+    let table_chart: Option<Chart> = table::legend_chart(chart).filter(|_| !xy);
+    let mut data_table: Option<table::DataTable> = table_chart
+        .as_ref()
+        .and_then(|posed| table::DataTable::new(posed, frame));
+    let table_heads_plot: bool = data_table.is_some() && !horizontal;
+    let category_labels: bool =
+        !chart.category_axis_deleted && !details.category_labels_hidden && !table_heads_plot;
     let secondary: Option<&crate::ir::ChartSecondaryValueAxis> =
         chart_secondary_axis(chart).filter(|_| !horizontal);
     let secondary_drawn: Option<&crate::ir::ChartSecondaryValueAxis> =
@@ -1664,11 +1674,14 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     } else {
         PLOT_INSET_PT
     };
-    let flat_band: f64 = if bottom_labels {
+    let labels_band: f64 = if bottom_labels {
         LABEL_EDGE_PT + bottom_face.drop() + bottom_face.descent
     } else {
         PLOT_INSET_PT
     };
+    let flat_band: f64 = data_table
+        .as_ref()
+        .map_or(labels_band, |table| table.foot_band(labels_band));
     let stated: Option<Plot> =
         stated_plot_rect(chart, Some(frame), 0.0).map(|(x, y, w, h)| Plot { x, y, w, h });
     let top: f64 = title_band + legend_t + top_pad;
@@ -1718,6 +1731,10 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     } else {
         PLOT_INSET_PT
     };
+    // The names' column runs under an axis title.
+    let left_band: f64 = data_table.as_ref().map_or(left_band, |table| {
+        (table.left_band() + legend_l - band_l).max(left_band)
+    });
     // The band of the labels of the second axis, across from the first's.
     let mut right_pad: f64 = secondary_face.as_ref().map_or(PLOT_INSET_PT, |face| {
         LABEL_EDGE_PT + face.widest(&right_labels) + face.clearance()
@@ -1805,9 +1822,13 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
             }
         }
     }
-    let bottom_band: f64 = plan
-        .as_ref()
-        .map_or(flat_band, |plan| category_band(plan, &category_face));
+    let bottom_band: f64 = if let Some(table) = &mut data_table {
+        table.set_header(chart, plot_w / chart.categories.len().max(1) as f64);
+        table.foot_band(labels_band)
+    } else {
+        plan.as_ref()
+            .map_or(flat_band, |plan| category_band(plan, &category_face))
+    };
     let plot: Plot = stated.unwrap_or_else(|| {
         let room: f64 = frame_h - top - band_b;
         let foot: LabelSeat = foot_seat(value_scale_primary);
@@ -1816,7 +1837,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         Plot {
             x: left,
             // Labels above the plot leave their band at its foot.
-            y: if foot.beyond {
+            y: if foot.beyond && !table_heads_plot {
                 frame_h - band_b - PLOT_INSET_PT - h
             } else {
                 top
@@ -1979,6 +2000,10 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
                 &escape_typst(text),
             );
         }
+    }
+
+    if let Some(table) = &data_table {
+        table.write(out, chart, plot, labels_band);
     }
 
     // Titles and legend.

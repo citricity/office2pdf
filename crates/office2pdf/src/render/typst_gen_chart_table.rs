@@ -42,7 +42,7 @@ pub(super) fn data_table_layout(chart: &Chart, line_keys: bool) -> Option<DataTa
         .iter()
         .map(|name| name.chars().count() as f64 * text_pt * 0.52)
         .fold(0.0, f64::max);
-    let key_w: f64 = if !table.keys {
+    let key_w: f64 = if !table.keys.unwrap_or(false) {
         0.0
     } else if line_keys {
         LINE_KEY_W_PT
@@ -141,7 +141,7 @@ pub(super) fn write_data_table(
     for (row, (index, name, series)) in table_series(chart).enumerate() {
         let y: f64 = top + layout.row_h * (row + 1) as f64;
         let mut name_x: f64 = left + KEY_INSET_PT;
-        if layout.table.keys {
+        if layout.table.keys.unwrap_or(false) {
             let color: String = series_color(series, index, 0, &chart.theme_accent_colors);
             let centre_y: f64 = y + layout.row_h / 2.0;
             if layout.line_keys {
@@ -180,20 +180,20 @@ pub(super) fn write_data_table(
     // The rules: under the header and between rows, between columns, and
     // round the series rows.
     let rows: usize = table_series(chart).count();
-    if layout.table.horizontal_borders {
+    if layout.table.horizontal_borders.unwrap_or(false) {
         line(out, plot_x, top, right, top);
         for row in 1..=rows {
             let y = top + layout.row_h * row as f64;
             line(out, left, y, right, y);
         }
     }
-    if layout.table.vertical_borders {
+    if layout.table.vertical_borders.unwrap_or(false) {
         for column in 0..=columns {
             let x = plot_x + column as f64 * band;
             line(out, x, top, x, bottom);
         }
     }
-    if layout.table.outline {
+    if layout.table.outline.unwrap_or(false) {
         let first_row = top + layout.row_h;
         line(out, left, first_row, left, bottom);
         line(out, left, bottom, right, bottom);
