@@ -176,6 +176,52 @@ fn a_row_style_fill_past_its_block_adds_no_last_page() {
     assert_eq!(page_count(&workbook(COLUMNS, &rows, "")), 3);
 }
 
+/// What stands in hidden rows and columns prints nothing, and widens or
+/// lengthens nothing.
+#[test]
+fn hidden_rows_and_columns_do_not_extend_the_printed_range() {
+    let first = format!(r#"<row r="1">{THREE_CELLS}</row>"#);
+    let hidden_column = r#"<col min="1" max="9" width="24" customWidth="1"/><col min="10" max="10" width="24" hidden="1" customWidth="1"/>"#;
+    for (columns, rows, after, expected) in [
+        (
+            COLUMNS,
+            r#"<row r="5" hidden="1"><c r="H5"><v>1</v></c></row>"#,
+            "",
+            1,
+        ),
+        (
+            COLUMNS,
+            r#"<row r="120" hidden="1"><c r="A120"><v>1</v></c></row>"#,
+            "",
+            1,
+        ),
+        (
+            COLUMNS,
+            r#"<row r="60" hidden="1"><c r="A60"><v>1</v></c></row><row r="61"><c r="A61"><v>1</v></c></row>"#,
+            "",
+            2,
+        ),
+        (
+            hidden_column,
+            r#"<row r="60"><c r="J60"><v>1</v></c></row>"#,
+            "",
+            1,
+        ),
+        (
+            COLUMNS,
+            r#"<row r="5" hidden="1"><c r="A5"><v>1</v></c></row>"#,
+            r#"<mergeCells><mergeCell ref="G5:H5"/></mergeCells>"#,
+            1,
+        ),
+    ] {
+        assert_eq!(
+            page_count(&workbook(columns, &format!("{first}{rows}"), after)),
+            expected,
+            "{rows}"
+        );
+    }
+}
+
 /// With no print titles the last page-column ends at its last inked page.
 /// With any, rows or columns, it prints on every page-row, whether or not the
 /// titles reach it.

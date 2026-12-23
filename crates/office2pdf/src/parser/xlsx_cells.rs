@@ -2561,6 +2561,22 @@ impl HiddenTracks {
     fn is_empty(&self) -> bool {
         self.rows.is_empty() && self.columns.is_empty()
     }
+
+    /// Whether the cell at `col`, `row` stands in a track left out.
+    fn leaves_out(&self, col: u32, row: u32) -> bool {
+        self.columns.contains(&col) || self.rows.contains(&row)
+    }
+
+    /// Whether every row or every column of a range is left out. A range too
+    /// long to walk is taken to have one that is not.
+    fn leaves_out_range(&self, columns: (u32, u32), rows: (u32, u32)) -> bool {
+        const LONGEST_WALKED: u32 = 1_024;
+        let is_short = |(first, last): (u32, u32)| last.saturating_sub(first) < LONGEST_WALKED;
+        !self.is_empty()
+            && ((is_short(columns)
+                && (columns.0..=columns.1).all(|col| self.columns.contains(&col)))
+                || (is_short(rows) && (rows.0..=rows.1).all(|row| self.rows.contains(&row))))
+    }
 }
 
 /// What of a sheet counts towards the range Excel prints, beside the cells'
@@ -6179,10 +6195,16 @@ fn inferred_printed_max_col(
     table_styles: &[crate::parser::xlsx::tables::RangeStyle],
     cond_fmt_overrides: &HashMap<(u32, u32), crate::parser::cond_fmt::CondFmtOverride>,
     reach: &PrintedReach,
+    hidden: &HiddenTracks,
 ) -> u32 {
+    let left_out = |col: u32, row: u32| reach.is_windows && hidden.leaves_out(col, row);
     let cell_max: u32 = sheet
         .get_cell_collection()
         .iter()
+        .filter(|cell| {
+            let coordinate = cell.get_coordinate();
+            !left_out(*coordinate.get_col_num(), *coordinate.get_row_num())
+        })
         .filter(|cell| {
             reach.counts_value(cell)
                 || extract_cell_background(cell, theme).is_some()
@@ -6192,9 +6214,10 @@ fn inferred_printed_max_col(
         .max()
         .unwrap_or(0);
     let row_style_max: u32 = if reach.is_windows {
-        filled_style_rows(sheet, theme, reach)
+        filled_style_rows(sheet, theme, reach, hidden)
             .map(|row| reach.row_fill_end(row))
             .max()
+            .and_then(|end| (1..=end).rev().find(|col| !hidden.columns.contains(col)))
             .unwrap_or(0)
     } else {
         0
@@ -6206,8 +6229,9 @@ fn inferred_printed_max_col(
         .unwrap_or(0);
     let conditional_max: u32 = cond_fmt_overrides
         .iter()
-        .filter(|(_, ovr)| {
-            ovr.background.is_some() || ovr.data_bar.is_some() || ovr.icon_text.is_some()
+        .filter(|((col, row), ovr)| {
+            !left_out(*col, *row)
+                && (ovr.background.is_some() || ovr.data_bar.is_some() || ovr.icon_text.is_some())
         })
         .map(|(&(col, _), _)| col)
         .max()
@@ -6239,10 +6263,16 @@ fn inferred_printed_max_row(
     table_styles: &[crate::parser::xlsx::tables::RangeStyle],
     cond_fmt_overrides: &HashMap<(u32, u32), crate::parser::cond_fmt::CondFmtOverride>,
     reach: &PrintedReach,
+    hidden: &HiddenTracks,
 ) -> u32 {
+    let left_out = |col: u32, row: u32| reach.is_windows && hidden.leaves_out(col, row);
     let cell_max: u32 = sheet
         .get_cell_collection()
         .iter()
+        .filter(|cell| {
+            let coordinate = cell.get_coordinate();
+            !left_out(*coordinate.get_col_num(), *coordinate.get_row_num())
+        })
         .filter(|cell| {
             !cell.get_cell_value().get_raw_value().is_empty()
                 || cell.get_cell_value().is_formula()
@@ -6254,7 +6284,9 @@ fn inferred_printed_max_row(
         .unwrap_or(0);
     // A row style's fill paints the row's cell-less positions (see
     // `build_rows_for_range`), so a filled row is ink with no cell in it.
-    let row_style_max: u32 = filled_style_rows(sheet, theme, reach).max().unwrap_or(0);
+    let row_style_max: u32 = filled_style_rows(sheet, theme, reach, hidden)
+        .max()
+        .unwrap_or(0);
     let table_max: u32 = table_styles
         .iter()
         .filter_map(|style| style.painted_end_row())
@@ -6262,8 +6294,9 @@ fn inferred_printed_max_row(
         .unwrap_or(0);
     let conditional_max: u32 = cond_fmt_overrides
         .iter()
-        .filter(|(_, ovr)| {
-            ovr.background.is_some() || ovr.data_bar.is_some() || ovr.icon_text.is_some()
+        .filter(|((col, row), ovr)| {
+            !left_out(*col, *row)
+                && (ovr.background.is_some() || ovr.data_bar.is_some() || ovr.icon_text.is_some())
         })
         .map(|(&(_, row), _)| row)
         .max()
@@ -6280,13 +6313,14 @@ fn filled_style_rows<'a>(
     sheet: &'a umya_spreadsheet::Worksheet,
     theme: Option<&'a umya_spreadsheet::structs::drawing::Theme>,
     reach: &'a PrintedReach,
+    hidden: &'a HiddenTracks,
 ) -> impl Iterator<Item = u32> + 'a {
     sheet
         .get_row_dimensions()
         .into_iter()
         .filter(move |row| {
             let number: u32 = *row.get_row_num();
-            reach.row_fill_end(number) > 0
+            reach.row_fill_end(number) > 0 && !(reach.is_windows && hidden.rows.contains(&number))
         })
         .filter(move |row| extract_style_background(row.get_style(), theme).is_some())
         .map(|row| *row.get_row_num())
@@ -6466,16 +6500,26 @@ pub(super) fn prepare_sheet_context(
     // A merged range prints even with nothing in it: Windows Excel prints a
     // sheet holding only an empty merge as a blank page, and an empty merge
     // past the last value widens or lengthens the printed range.
-    let (merge_max_col, merge_max_row): (u32, u32) =
-        sheet
-            .get_merge_cells()
-            .iter()
-            .fold((0, 0), |(col, row), range| {
-                (
-                    col.max(range.get_coordinate_end_col().map_or(0, |c| *c.get_num())),
-                    row.max(range.get_coordinate_end_row().map_or(0, |r| *r.get_num())),
-                )
-            });
+    let (merge_max_col, merge_max_row): (u32, u32) = sheet
+        .get_merge_cells()
+        .iter()
+        .map(|range| {
+            let end: (u32, u32) = (
+                range.get_coordinate_end_col().map_or(0, |c| *c.get_num()),
+                range.get_coordinate_end_row().map_or(0, |r| *r.get_num()),
+            );
+            let start_col: u32 = range
+                .get_coordinate_start_col()
+                .map_or(end.0, |c| *c.get_num());
+            let start_row: u32 = range
+                .get_coordinate_start_row()
+                .map_or(end.1, |r| *r.get_num());
+            ((start_col, end.0), (start_row, end.1))
+        })
+        .filter(|(columns, rows)| !(is_windows && hidden.leaves_out_range(*columns, *rows)))
+        .fold((0, 0), |(col, row), (columns, rows)| {
+            (col.max(columns.1), row.max(rows.1))
+        });
     let merge_only: bool = merge_max_col > 0 && merge_max_row > 0;
     if !merge_only && ((worksheet_max_col == 0 && sparkline_max_col == 0) || max_row == 0) {
         return None;
@@ -6499,6 +6543,7 @@ pub(super) fn prepare_sheet_context(
             &table_styles,
             &cond_fmt_overrides,
             &printed_reach,
+            &hidden,
         )
     }
     .max(sparkline_max_col)
@@ -6516,6 +6561,7 @@ pub(super) fn prepare_sheet_context(
             &table_styles,
             &cond_fmt_overrides,
             &printed_reach,
+            &hidden,
         )
         .max(sparkline_max_row);
     }
