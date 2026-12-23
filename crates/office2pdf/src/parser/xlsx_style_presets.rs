@@ -1,6 +1,9 @@
 //! Excel's built-in table and pivot table styles, as ECMA-376 Part 1 states
 //! them (the `presetTableStyles` of its SpreadsheetML styles annex).
 //!
+//! Adapted from `presetTableStyles.xml` in Apache POI (Apache License 2.0; see
+//! `NOTICE`), and changed: rewritten from XML into the banded tables below.
+//!
 //! Each family runs in bands of seven: a style without an accent, then
 //! accents 1 to 6. Within a band the accented styles differ by the accent
 //! alone, so each band is stored twice: its accent-less member and the
