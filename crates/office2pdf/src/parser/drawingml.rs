@@ -133,6 +133,7 @@ fn parse_base_color(element: &BytesStart<'_>, scheme: &SchemeColors<'_>) -> Opti
             get_attr_str(element, b"val").and_then(|name| resolve_scheme_color(scheme, &name))
         }
         b"sysClr" => get_attr_str(element, b"lastClr").and_then(|hex| parse_hex_color(&hex)),
+        b"prstClr" => plain_color_element(element),
         _ => None,
     }
 }

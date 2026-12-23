@@ -4744,3 +4744,15 @@ fn point_outlines_reach_only_as_far_as_the_values() {
     assert_eq!(outlines.len(), 2);
     assert!(outlines[0].is_none() && outlines[1].is_some());
 }
+
+/// A series' fill and outline may name a preset or a system colour, with the
+/// same transforms as any other.
+#[test]
+fn preset_and_system_colours_paint_a_series() {
+    let xml = r#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:plotArea><c:barChart><c:ser><c:idx val="0"/><c:spPr><a:solidFill><a:sysClr val="window" lastClr="FEFEFE"/></a:solidFill><a:ln w="12700"><a:solidFill><a:prstClr val="black"><a:alpha val="50000"/></a:prstClr></a:solidFill></a:ln></c:spPr><c:val><c:numLit><c:pt idx="0"><c:v>3</c:v></c:pt></c:numLit></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+    let chart = parse_chart_xml(xml, &SchemeColors::empty()).expect("chart parses");
+    let series = &chart.series[0];
+    assert_eq!(series.fill, Some(Color::new(254, 254, 254)));
+    let outline = series.outline.as_ref().expect("an outline");
+    assert_eq!((outline.color, outline.alpha), (Color::black(), Some(0.5)));
+}

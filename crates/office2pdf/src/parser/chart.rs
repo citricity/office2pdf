@@ -994,7 +994,7 @@ fn parse_chart_text_properties(
                 if in_solid_fill
                     && matches!(
                         e.local_name().as_ref(),
-                        b"srgbClr" | b"schemeClr" | b"sysClr"
+                        b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
                     ) =>
             {
                 // Parsed even once a colour is known, because the element has
@@ -1228,7 +1228,10 @@ fn parse_chart_area_properties(
             }
             Ok(Event::Start(ref e))
                 if (in_area_solid_fill || in_line_solid_fill)
-                    && matches!(e.local_name().as_ref(), b"srgbClr" | b"schemeClr") =>
+                    && matches!(
+                        e.local_name().as_ref(),
+                        b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
+                    ) =>
             {
                 let parsed = drawingml::parse_color_from_start(reader, e, scheme).color;
                 if in_line_solid_fill {
@@ -1239,7 +1242,10 @@ fn parse_chart_area_properties(
             }
             Ok(Event::Empty(ref e))
                 if (in_area_solid_fill || in_line_solid_fill)
-                    && matches!(e.local_name().as_ref(), b"srgbClr" | b"schemeClr") =>
+                    && matches!(
+                        e.local_name().as_ref(),
+                        b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
+                    ) =>
             {
                 let parsed = drawingml::parse_color_from_empty(e, scheme).color;
                 if in_line_solid_fill {
@@ -1993,7 +1999,7 @@ fn parse_chart_rich_text(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) 
                 if in_solid_fill
                     && matches!(
                         e.local_name().as_ref(),
-                        b"srgbClr" | b"schemeClr" | b"sysClr"
+                        b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
                     ) =>
             {
                 let parsed = drawingml::parse_color_from_start(reader, e, scheme);
@@ -3166,7 +3172,9 @@ fn parse_point_data_label(
                         style.bold = own.bold.or(style.bold);
                         in_run_properties = is_start;
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if in_rich && in_run_properties => {
+                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
+                        if in_rich && in_run_properties =>
+                    {
                         let parsed = if is_start {
                             drawingml::parse_color_from_start(reader, e, scheme)
                         } else {
@@ -3344,14 +3352,20 @@ fn parse_marker_properties(
             }
             Ok(Event::Start(ref e))
                 if in_solid_fill
-                    && matches!(e.local_name().as_ref(), b"srgbClr" | b"schemeClr") =>
+                    && matches!(
+                        e.local_name().as_ref(),
+                        b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
+                    ) =>
             {
                 let parsed = drawingml::parse_color_from_start(reader, e, scheme);
                 set_marker_paint(style, in_line, parsed.color, parsed.alpha);
             }
             Ok(Event::Empty(ref e))
                 if in_solid_fill
-                    && matches!(e.local_name().as_ref(), b"srgbClr" | b"schemeClr") =>
+                    && matches!(
+                        e.local_name().as_ref(),
+                        b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
+                    ) =>
             {
                 let parsed = drawingml::parse_color_from_empty(e, scheme);
                 set_marker_paint(style, in_line, parsed.color, parsed.alpha);
@@ -3525,7 +3539,10 @@ fn parse_chart_line(
             }
             Ok(Event::Start(ref e))
                 if in_solid_fill
-                    && matches!(e.local_name().as_ref(), b"srgbClr" | b"schemeClr") =>
+                    && matches!(
+                        e.local_name().as_ref(),
+                        b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
+                    ) =>
             {
                 let parsed = drawingml::parse_color_from_start(reader, e, scheme);
                 if color.is_none() {
@@ -3535,7 +3552,10 @@ fn parse_chart_line(
             }
             Ok(Event::Empty(ref e))
                 if in_solid_fill
-                    && matches!(e.local_name().as_ref(), b"srgbClr" | b"schemeClr") =>
+                    && matches!(
+                        e.local_name().as_ref(),
+                        b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
+                    ) =>
             {
                 let parsed = drawingml::parse_color_from_empty(e, scheme);
                 if color.is_none() {
@@ -3846,7 +3866,10 @@ fn parse_shape_properties(
             }
             Ok(Event::Start(ref e))
                 if in_solid_fill
-                    && matches!(e.local_name().as_ref(), b"srgbClr" | b"schemeClr") =>
+                    && matches!(
+                        e.local_name().as_ref(),
+                        b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
+                    ) =>
             {
                 let parsed = drawingml::parse_color_from_start(reader, e, scheme);
                 if !in_line && properties.fill.is_none() && properties.area_paint.is_none() {
@@ -3862,7 +3885,10 @@ fn parse_shape_properties(
             }
             Ok(Event::Empty(ref e))
                 if in_solid_fill
-                    && matches!(e.local_name().as_ref(), b"srgbClr" | b"schemeClr") =>
+                    && matches!(
+                        e.local_name().as_ref(),
+                        b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
+                    ) =>
             {
                 let parsed = drawingml::parse_color_from_empty(e, scheme);
                 properties.fill = properties.fill.or(parsed.color);
@@ -3907,7 +3933,7 @@ fn parse_pattern_colors(
                     in_background = true;
                     None
                 }
-                b"srgbClr" | b"schemeClr" | b"sysClr" => {
+                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" => {
                     drawingml::parse_color_from_start(reader, e, scheme).color
                 }
                 _ => None,
@@ -3915,7 +3941,7 @@ fn parse_pattern_colors(
             Ok(Event::Empty(ref e))
                 if matches!(
                     e.local_name().as_ref(),
-                    b"srgbClr" | b"schemeClr" | b"sysClr"
+                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
                 ) =>
             {
                 drawingml::parse_color_from_empty(e, scheme).color
