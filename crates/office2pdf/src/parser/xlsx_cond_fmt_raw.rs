@@ -13,7 +13,9 @@ pub(crate) struct RawCondFmtHint {
     /// Icon-set `<cfvo>` thresholds as `(type, val)` pairs in document
     /// order. Parsed from the raw XML because umya-spreadsheet's IconSet
     /// reader drops cfvos written as start/end tag pairs (issue #406).
-    pub(crate) icon_cfvos: Vec<(String, String)>,
+    pub(crate) icon_cfvos: Vec<IconThreshold>,
+    /// `reverse="1"`: the set's icons in the opposite order.
+    pub(crate) icons_reversed: bool,
     /// The rule's `<formula>` children, in document order. umya-spreadsheet
     /// models one formula per rule; an `expression` rule needs the text as
     /// written, entities and all, so it is read here (issue #852).
@@ -35,6 +37,27 @@ pub(crate) struct RawCondFmtHint {
     /// The rule's `dxfId`, and what that format states that umya drops.
     dxf_id: Option<usize>,
     pub(crate) dxf: Option<DxfStatement>,
+}
+
+/// Where a band of an icon set starts: a `<cfvo>`.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct IconThreshold {
+    pub(crate) kind: String,
+    pub(crate) operand: String,
+    /// `gte="0"`: a value equal to the threshold falls in the band below.
+    pub(crate) exclusive: bool,
+}
+
+/// An icon set only the Excel 2010 extension holds: one of the sets it added
+/// or a mix of icons.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct X14IconSet {
+    pub(crate) set_type: Option<String>,
+    pub(crate) thresholds: Vec<IconThreshold>,
+    /// With `custom="1"`, each band's icon: its set and place in that.
+    pub(crate) custom: Vec<(String, usize)>,
+    pub(crate) reversed: bool,
+    pub(crate) hides_value: bool,
 }
 
 /// What a `<dxf>` says explicitly, where umya reads an absent attribute or
@@ -111,11 +134,12 @@ fn parse_dxf_statements(styles_xml: &str) -> Vec<DxfStatement> {
 }
 
 /// One `x14:cfRule` of a type that formats by a formula, with its range and
-/// the differential format it carries inline (`x14:dxf`).
+/// the differential format it carries inline (`x14:dxf`), or of an icon set.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct X14Rule {
     pub(crate) kind: String,
     pub(crate) operator: Option<String>,
+    pub(crate) icon_set: Option<X14IconSet>,
     /// The rule's `xm:f` formulas, in document order, unescaped.
     pub(crate) formulas: Vec<String>,
     /// The `xm:sqref` the rule applies to.
@@ -137,8 +161,10 @@ pub(crate) enum X14Color {
     Theme(u32, f64),
 }
 
-/// The rule types read from the extension: those Excel decides by formula.
-const X14_FORMULA_RULE_TYPES: &[&str] = &[
+/// The rule types read from the extension: those Excel decides by formula,
+/// and icon sets.
+const X14_RULE_TYPES: &[&str] = &[
+    "iconSet",
     "cellIs",
     "expression",
     "beginsWith",
@@ -158,9 +184,9 @@ fn x14_color(reader: &Reader<&[u8]>, element: &BytesStart<'_>) -> Option<X14Colo
     Some(X14Color::Theme(theme, tint))
 }
 
-/// Every formula-decided rule of the worksheet's `x14:conditionalFormattings`
+/// Every formula-decided rule and icon set of the worksheet's `x14:conditionalFormattings`
 /// extension, keyed by priority.
-fn parse_x14_formula_rules(xml: &str) -> Vec<(i32, X14Rule)> {
+fn parse_x14_rules(xml: &str) -> Vec<(i32, X14Rule)> {
     let mut rules: Vec<(i32, X14Rule)> = Vec::new();
     let Some(start) = xml.find("x14:conditionalFormattings") else {
         return rules;
@@ -182,7 +208,7 @@ fn parse_x14_formula_rules(xml: &str) -> Vec<(i32, X14Rule)> {
                     let priority = attr_value(&reader, &element, b"priority")
                         .and_then(|value| value.parse::<i32>().ok());
                     current = priority
-                        .filter(|_| X14_FORMULA_RULE_TYPES.contains(&kind.as_str()))
+                        .filter(|_| X14_RULE_TYPES.contains(&kind.as_str()))
                         .map(|priority| {
                             (
                                 priority,
@@ -205,7 +231,32 @@ fn parse_x14_formula_rules(xml: &str) -> Vec<(i32, X14Rule)> {
                         && let Ok(formula) = quick_xml::escape::unescape(&raw)
                         && let Some((_, rule)) = current.as_mut()
                     {
-                        rule.formulas.push(formula.into_owned());
+                        match &mut rule.icon_set {
+                            Some(set) => {
+                                if let Some(threshold) = set.thresholds.last_mut() {
+                                    threshold.operand = formula.into_owned();
+                                }
+                            }
+                            None => rule.formulas.push(formula.into_owned()),
+                        }
+                    }
+                }
+                b"x14:iconSet" => {
+                    if let Some((_, rule)) = current.as_mut() {
+                        rule.icon_set = Some(X14IconSet {
+                            set_type: attr_value(&reader, &element, b"iconSet"),
+                            reversed: is_reversed(&reader, &element),
+                            hides_value: hides_value(&reader, &element),
+                            ..X14IconSet::default()
+                        });
+                    }
+                }
+                b"x14:cfvo" => {
+                    if let Some(set) = current
+                        .as_mut()
+                        .and_then(|(_, rule)| rule.icon_set.as_mut())
+                    {
+                        set.thresholds.push(icon_threshold(&reader, &element));
                     }
                 }
                 b"xm:sqref" => {
@@ -237,6 +288,20 @@ fn parse_x14_formula_rules(xml: &str) -> Vec<(i32, X14Rule)> {
                     ))
                 };
                 match element.local_name().as_ref() {
+                    b"cfvo" => {
+                        if let Some(set) = &mut rule.icon_set {
+                            set.thresholds.push(icon_threshold(&reader, &element));
+                        }
+                    }
+                    b"cfIcon" => {
+                        if let Some(set) = &mut rule.icon_set {
+                            let icon = attr_value(&reader, &element, b"iconId")
+                                .and_then(|id| id.parse().ok())
+                                .unwrap_or_default();
+                            let of = attr_value(&reader, &element, b"iconSet");
+                            set.custom.push((of.unwrap_or_default(), icon));
+                        }
+                    }
                     b"b" if in_font => rule.bold = trait_on(),
                     b"i" if in_font => rule.italic = trait_on(),
                     b"u" if in_font => rule.underline = trait_on(),
@@ -448,6 +513,22 @@ pub(super) fn worksheets_map<T>(
     extracted
 }
 
+fn is_reversed(reader: &Reader<&[u8]>, element: &BytesStart<'_>) -> bool {
+    matches!(
+        attr_value(reader, element, b"reverse").as_deref(),
+        Some("1" | "true")
+    )
+}
+
+fn icon_threshold(reader: &Reader<&[u8]>, element: &BytesStart<'_>) -> IconThreshold {
+    let text = |name: &[u8]| attr_value(reader, element, name);
+    IconThreshold {
+        kind: text(b"type").unwrap_or_default(),
+        operand: text(b"val").unwrap_or_default(),
+        exclusive: matches!(text(b"gte").as_deref(), Some("0" | "false")),
+    }
+}
+
 fn hides_value(reader: &Reader<&[u8]>, element: &BytesStart<'_>) -> bool {
     matches!(
         attr_value(reader, element, b"showValue").as_deref(),
@@ -632,6 +713,7 @@ pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
                     let hint = hints.entry(priority).or_default();
                     hint.hides_value = hides_value(&reader, &element);
                     hint.icon_set_type = attr_value(&reader, &element, b"iconSet");
+                    hint.icons_reversed = is_reversed(&reader, &element);
                 }
             }
             Ok(Event::Empty(element)) if element.local_name().as_ref() == b"iconSet" => {
@@ -639,22 +721,18 @@ pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
                     let hint = hints.entry(priority).or_default();
                     hint.hides_value = hides_value(&reader, &element);
                     hint.icon_set_type = attr_value(&reader, &element, b"iconSet");
+                    hint.icons_reversed = is_reversed(&reader, &element);
                 }
             }
             Ok(Event::Start(element) | Event::Empty(element))
                 if in_icon_set && element.local_name().as_ref() == b"cfvo" =>
             {
-                if let Some(priority) = current_priority
-                    && let (Some(kind), Some(value)) = (
-                        attr_value(&reader, &element, b"type"),
-                        attr_value(&reader, &element, b"val"),
-                    )
-                {
+                if let Some(priority) = current_priority {
                     hints
                         .entry(priority)
                         .or_default()
                         .icon_cfvos
-                        .push((kind, value));
+                        .push(icon_threshold(&reader, &element));
                 }
             }
             Ok(Event::End(element)) if element.local_name().as_ref() == b"iconSet" => {
@@ -675,7 +753,7 @@ pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
             hint.x14_bar = Some(bar.clone());
         }
     }
-    for (priority, rule) in parse_x14_formula_rules(xml) {
+    for (priority, rule) in parse_x14_rules(xml) {
         hints.entry(priority).or_default().x14_rule = Some(rule);
     }
 
@@ -831,8 +909,11 @@ mod tests {
         let hints = parse_worksheet_hints(xml);
         let cfvos = &hints.get(&3).expect("priority 3 hint").icon_cfvos;
         assert_eq!(
-            cfvos,
-            &vec![
+            cfvos
+                .iter()
+                .map(|cfvo| (cfvo.kind.clone(), cfvo.operand.clone()))
+                .collect::<Vec<_>>(),
+            vec![
                 ("num".to_string(), "0".to_string()),
                 ("num".to_string(), "0.9".to_string()),
                 ("num".to_string(), "1".to_string()),

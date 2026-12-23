@@ -1942,19 +1942,70 @@ fn test_down_arrow_icon_is_flipped() {
     );
 }
 
-/// Icon sets that are not arrows keep their character rendering.
+/// Every icon of a set is drawn, none left to a character of the text font.
 #[test]
-fn test_non_arrow_icon_set_still_renders_as_text() {
-    // Symbols, flags and stars have no drawn shape and stay characters; the
-    // circles left this group when they became discs (#536).
-    let doc = make_doc(vec![icon_sheet(icon_cell(
-        "✓",
-        Color::new(0xD6, 0x55, 0x32),
-    ))]);
-    let output = generate_typst(&doc).unwrap();
-    assert!(output.source.contains("text(fill: rgb(214, 85, 50)"));
-    assert!(!output.source.contains("polygon("));
-    assert!(!output.source.contains("circle("));
+fn every_icon_set_icon_is_a_drawn_shape() {
+    use crate::ir::*;
+    let icons = [
+        ICON_FLAG,
+        ICON_FRAMED_LIGHT,
+        ICON_DIAMOND,
+        ICON_WARNING,
+        ICON_CROSS_DISC,
+        ICON_EXCLAMATION_DISC,
+        ICON_CHECK_DISC,
+        ICON_CROSS,
+        ICON_EXCLAMATION,
+        ICON_CHECK,
+        ICON_STAR_EMPTY,
+        ICON_STAR_HALF,
+        ICON_STAR,
+        ICON_TRIANGLE_DOWN,
+        ICON_TRIANGLE_UP,
+        ICON_DASH,
+    ];
+    for icon in icons
+        .into_iter()
+        .chain(ICON_BARS)
+        .chain(ICON_BOXES)
+        .chain(ICON_QUARTERS)
+    {
+        let cell = icon_cell(icon, Color::new(0xD6, 0x55, 0x32));
+        let source = generate_typst(&make_doc(vec![icon_sheet(cell)]))
+            .unwrap()
+            .source;
+        assert!(
+            source.contains("box(width: 11pt, height: 11pt)[#place("),
+            "{icon} must be drawn. Got: {source}"
+        );
+        assert!(!source.contains(&format!("[{icon}]")), "{icon} as text");
+    }
+}
+
+/// Windows Excel sizes an icon one point over the cell's font and seats it on
+/// the text's line; without its value it takes the value's alignment.
+#[test]
+fn a_windows_icon_follows_its_cells_font_and_alignment() {
+    let source = |alignment: Option<Alignment>, vertical: Option<CellVerticalAlign>| {
+        let mut cell = icon_cell(crate::ir::ICON_CIRCLE, Color::new(0x62, 0xC1, 0x7A));
+        cell.icon_seat = Some(crate::ir::SheetIconSeat {
+            font_size_pt: 21.0,
+            alignment,
+        });
+        cell.vertical_align = vertical;
+        cell.padding = Some(icon_cell_inset());
+        generate_typst(&make_doc(vec![icon_sheet(cell)]))
+            .unwrap()
+            .source
+    };
+    let beside = source(None, None);
+    assert!(beside.contains("scale(x: 200%, y: 200%"), "{beside}");
+    assert!(
+        beside.contains("#place(left + bottom, dx: -9.96pt"),
+        "{beside}"
+    );
+    let alone = source(Some(Alignment::Right), Some(CellVerticalAlign::Top));
+    assert!(alone.contains("#place(right + top, dx: 0.36pt"), "{alone}");
 }
 
 /// Excel draws the traffic-light sets as filled discs, not a `●` character

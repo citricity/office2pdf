@@ -877,8 +877,8 @@ fn icon_sprite_box(content: &str) -> String {
     )
 }
 
-/// The drawn shape for an icon-set glyph, or `None` for the sets that stay
-/// characters — symbols, flags, stars.
+/// The drawn shape for an icon-set glyph, or `None` for a character no set
+/// uses.
 fn icon_shape(glyph: &str, color: Option<Color>, shading: Option<IconShading>) -> Option<String> {
     if glyph == crate::ir::ICON_CIRCLE {
         let paint: String = color
@@ -899,6 +899,40 @@ fn icon_shape(glyph: &str, color: Option<Color>, shading: Option<IconShading>) -
         )));
     }
     arrow_icon_polygon(glyph, color, shading)
+        .or_else(|| super::icons::icon_sprite(glyph, shading, ICON_SET_BOX_SIZE_PT))
+}
+
+/// Where Windows Excel starts an icon inside its cell, and ends one aligned
+/// right, as a share of the icon's side.
+const WINDOWS_ICON_INSET_FRACTION: f64 = 0.12;
+
+/// The `#place(...)` that seats an icon as Windows Excel does: on the cell's
+/// line of text wherever that stands in the row, one point larger than the
+/// font. Beside its value the icon keeps to the cell's left; alone it takes
+/// the value's alignment. `icon` is drawn for [`ICON_SET_BOX_SIZE_PT`].
+fn windows_seated_icon(
+    icon: &str,
+    seat: crate::ir::SheetIconSeat,
+    vertical: Option<CellVerticalAlign>,
+    inset: Insets,
+) -> String {
+    let side: f64 = seat.side_pt();
+    let edge: f64 = side * WINDOWS_ICON_INSET_FRACTION;
+    let (horizontal, dx): (&str, f64) = match seat.alignment {
+        Some(Alignment::Center) => ("center", (inset.right - inset.left) / 2.0),
+        Some(Alignment::Right) => ("right", inset.right - edge),
+        _ => ("left", edge - inset.left),
+    };
+    let vertical: &str = match vertical {
+        Some(CellVerticalAlign::Top) => "top",
+        Some(CellVerticalAlign::Center) => "horizon",
+        _ => "bottom",
+    };
+    let percent: String = format_geometry(side / ICON_SET_BOX_SIZE_PT * 100.0);
+    format!(
+        "#place({horizontal} + {vertical}, dx: {}pt, scale(x: {percent}%, y: {percent}%, origin: top + left, reflow: true, {icon}))",
+        format_geometry(dx),
+    )
 }
 
 /// Build the Typst `polygon` for one of the arrow icon-set glyphs, or `None`
@@ -1400,6 +1434,18 @@ fn generate_table_cell(
             icon_shape(icon, cell.icon_color, cell.icon_shading),
             cell.icon_color,
         ) {
+            (Some(shape), _) if cell.icon_seat.is_some() => {
+                if let Some(seat) = cell.icon_seat {
+                    let shape = super::icons::windows_arrow_sprite(
+                        icon,
+                        cell.icon_shading,
+                        ICON_SET_BOX_SIZE_PT,
+                    )
+                    .unwrap_or(shape);
+                    let vertical = cell.vertical_align.or(ctx.table_default_vertical_align);
+                    out.push_str(&windows_seated_icon(&shape, seat, vertical, cell_inset));
+                }
+            }
             (Some(polygon), _) => {
                 let _ = write!(out, "{anchor}{polygon})");
             }

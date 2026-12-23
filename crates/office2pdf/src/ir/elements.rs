@@ -2305,6 +2305,51 @@ pub const ICON_ARROW_DOWN_RIGHT: &str = "\u{25E2}"; // ◢ black lower-right tri
 /// renderer recognizes this marker the same way it does the arrows (#536).
 pub const ICON_CIRCLE: &str = "\u{25CF}"; // ● black circle
 
+/// Glyphs the parser records for the other icons, each of which the renderer
+/// draws as Excel does.
+pub const ICON_FLAG: &str = "\u{2691}"; // black flag
+/// `3TrafficLights2`: a light in a dark frame.
+pub const ICON_FRAMED_LIGHT: &str = "\u{25C9}"; // fisheye
+pub const ICON_DIAMOND: &str = "\u{25C6}"; // black diamond
+pub const ICON_WARNING: &str = "\u{26A0}"; // warning sign
+/// `3Symbols`: white marks on a disc.
+pub const ICON_CROSS_DISC: &str = "\u{2297}"; // circled times
+pub const ICON_EXCLAMATION_DISC: &str = "\u{2755}"; // white exclamation mark
+pub const ICON_CHECK_DISC: &str = "\u{2705}"; // white heavy check mark
+/// `3Symbols2`: the marks alone.
+pub const ICON_CROSS: &str = "\u{2717}"; // ballot x
+pub const ICON_EXCLAMATION: &str = "!";
+pub const ICON_CHECK: &str = "\u{2713}"; // check mark
+pub const ICON_STAR_EMPTY: &str = "\u{2606}"; // white star
+pub const ICON_STAR_HALF: &str = "\u{2BEA}"; // star with left half black
+pub const ICON_STAR: &str = "\u{2605}"; // black star
+pub const ICON_TRIANGLE_DOWN: &str = "\u{25BD}"; // white down-pointing triangle
+pub const ICON_TRIANGLE_UP: &str = "\u{25B3}"; // white up-pointing triangle
+pub const ICON_DASH: &str = "\u{25AC}"; // black rectangle
+/// A rating's four rising bars, by how many are full.
+pub const ICON_BARS: [&str; 5] = ["\u{2581}", "\u{2582}", "\u{2583}", "\u{2585}", "\u{2587}"];
+/// Four boxes in a square, by how many are full.
+pub const ICON_BOXES: [&str; 5] = ["\u{25A1}", "\u{2596}", "\u{2584}", "\u{2599}", "\u{2588}"];
+/// A disc filled clockwise, by how many quarters are full.
+pub const ICON_QUARTERS: [&str; 5] = ["\u{25CB}", "\u{25D4}", "\u{25D1}", "\u{25D5}", "\u{2B24}"];
+
+/// How Windows Excel seats an icon beside its cell's line of text.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SheetIconSeat {
+    /// The font size of the cell's text, in points.
+    pub font_size_pt: f64,
+    /// Where an icon printed without its value stands; `None` beside one.
+    pub alignment: Option<Alignment>,
+}
+
+impl SheetIconSeat {
+    /// The side of the icon's square, one point more than the font size at
+    /// every size from 6 to 28.
+    pub fn side_pt(&self) -> f64 {
+        self.font_size_pt + 1.0
+    }
+}
+
 /// The paint Excel gives one icon-set icon that it prints as a shaded sprite.
 ///
 /// Excel's arrows are not flat shapes: the interior ramps between two colours
@@ -2505,6 +2550,8 @@ pub struct TableCell {
     /// Excel's measured sprite paint for this band, where a native export has
     /// been read. `None` leaves the icon flat in [`Self::icon_color`].
     pub icon_shading: Option<IconShading>,
+    /// Where Windows Excel seats the icon; `None` keeps Excel for Mac's.
+    pub icon_seat: Option<SheetIconSeat>,
     /// Width in points that an unwrapped cell's single line paints across
     /// before it is clipped. `None` when the text fits its column and needs no
     /// clip box.
@@ -2588,6 +2635,7 @@ impl Default for TableCell {
             icon_text: None,
             icon_color: None,
             icon_shading: None,
+            icon_seat: None,
             spill_width: None,
             spill_reach_left_pt: None,
             spill_continuation_offset_pt: None,

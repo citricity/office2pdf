@@ -46,6 +46,8 @@ use super::font_context::FontSearchContext;
 mod diagrams;
 #[path = "typst_gen_fmt.rs"]
 mod fmt;
+#[path = "typst_gen_icons.rs"]
+mod icons;
 #[path = "typst_gen_lists.rs"]
 mod lists;
 #[path = "typst_gen_shadow_outline.rs"]

@@ -575,6 +575,7 @@ impl<'a> PptxTableParser<'a> {
             icon_text: None,
             icon_color: None,
             icon_shading: None,
+            icon_seat: None,
             spill_width: None,
             spill_reach_left_pt: None,
             spill_continuation_offset_pt: None,

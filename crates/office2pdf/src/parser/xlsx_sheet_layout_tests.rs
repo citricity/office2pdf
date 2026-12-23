@@ -10,7 +10,7 @@ use crate::ir::{Block, Document, Page, SheetPage, TableCell};
 use crate::parser::Parser;
 
 /// A one-sheet workbook around `worksheet_xml`, the worksheet's children.
-fn sheet_xlsx(worksheet_xml: &str, defined_names: &str) -> Vec<u8> {
+pub(super) fn sheet_xlsx(worksheet_xml: &str, defined_names: &str) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let mut write = |path: &str, body: &str| {
         zip.start_file(path, zip::write::SimpleFileOptions::default())

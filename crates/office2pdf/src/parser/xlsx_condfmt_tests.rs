@@ -640,9 +640,9 @@ fn test_cond_fmt_icon_set_symbols_explicit() {
     let tp = get_sheet_page(&doc, 0);
 
     let cell1 = &tp.table.rows[0].cells[0];
-    assert_eq!(cell1.icon_text.as_deref(), Some("✗"));
+    assert_eq!(cell1.icon_text.as_deref(), Some(crate::ir::ICON_CROSS_DISC));
     let cell3 = &tp.table.rows[2].cells[0];
-    assert_eq!(cell3.icon_text.as_deref(), Some("✓"));
+    assert_eq!(cell3.icon_text.as_deref(), Some(crate::ir::ICON_CHECK_DISC));
 }
 
 #[test]
@@ -1859,4 +1859,95 @@ fn test_cond_fmt_turns_off_the_traits_it_states_to_be_off() {
     };
     assert_eq!(traits(0), [false; 4]);
     assert_eq!(traits(1), [true; 4]);
+}
+
+/// The icons of the numbers 1 to 5 in A1:A5 under the conditional formats of
+/// `xml` (main part) and `x14` (extension).
+fn icons_of_one_to_five(xml: &str, x14: &str) -> Vec<Option<String>> {
+    let rows: String = (1..=5)
+        .map(|n| format!(r#"<row r="{n}"><c r="A{n}"><v>{n}</v></c></row>"#))
+        .collect();
+    let ext = format!(
+        r#"<extLst><ext xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" uri="{{78C0D931-6437-407d-A8EE-F0AAD7539E65}}"><x14:conditionalFormattings>{x14}</x14:conditionalFormattings></ext></extLst>"#
+    );
+    let data = crate::parser::xlsx::sheet_layout_tests::sheet_xlsx(
+        &format!("<sheetData>{rows}</sheetData>{xml}{ext}"),
+        "",
+    );
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    get_sheet_page(&doc, 0)
+        .table
+        .rows
+        .iter()
+        .map(|row| row.cells[0].icon_text.clone())
+        .collect()
+}
+
+fn x14_icon_rule(set: &str, inner: &str) -> String {
+    format!(
+        r#"<x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="iconSet" priority="1" id="{{1}}"><x14:iconSet {set}>{inner}</x14:iconSet></x14:cfRule><xm:sqref>A1:A5</xm:sqref></x14:conditionalFormatting>"#
+    )
+}
+
+fn x14_starts(starts: &[u32]) -> String {
+    starts
+        .iter()
+        .map(|start| format!(r#"<x14:cfvo type="num"><xm:f>{start}</xm:f></x14:cfvo>"#))
+        .collect()
+}
+
+#[test]
+fn an_icon_set_of_the_extension_prints_its_own_icons() {
+    use crate::ir::{ICON_BOXES, ICON_STAR, ICON_STAR_EMPTY, ICON_STAR_HALF};
+    let boxes = x14_icon_rule(r#"iconSet="5Boxes""#, &x14_starts(&[1, 2, 3, 4, 5]));
+    assert_eq!(
+        icons_of_one_to_five("", &boxes),
+        ICON_BOXES.map(|icon| Some(icon.to_string()))
+    );
+    let stars = x14_icon_rule(r#"iconSet="3Stars""#, &x14_starts(&[0, 2, 4]));
+    assert_eq!(
+        icons_of_one_to_five("", &stars),
+        [
+            ICON_STAR_EMPTY,
+            ICON_STAR_HALF,
+            ICON_STAR_HALF,
+            ICON_STAR,
+            ICON_STAR
+        ]
+        .map(|icon| Some(icon.to_string()))
+    );
+}
+
+#[test]
+fn a_custom_icon_set_mixes_icons_and_none() {
+    use crate::ir::{ICON_BARS, ICON_FLAG};
+    let custom = x14_icon_rule(
+        r#"iconSet="3Arrows" custom="1""#,
+        &format!(
+            r#"{}<x14:cfIcon iconSet="4Rating" iconId="0"/><x14:cfIcon iconSet="NoIcons" iconId="0"/><x14:cfIcon iconSet="3Flags" iconId="2"/>"#,
+            x14_starts(&[0, 2, 4])
+        ),
+    );
+    let (bar, flag) = (Some(ICON_BARS[1].to_string()), Some(ICON_FLAG.to_string()));
+    assert_eq!(
+        icons_of_one_to_five("", &custom),
+        [bar, None, None, flag.clone(), flag]
+    );
+}
+
+#[test]
+fn icon_bands_can_reverse_and_exclude_their_threshold() {
+    use crate::ir::{ICON_ARROW_DOWN, ICON_ARROW_RIGHT, ICON_ARROW_UP};
+    let rule = r#"<conditionalFormatting sqref="A1:A5"><cfRule type="iconSet" priority="1"><iconSet iconSet="3Arrows" reverse="1"><cfvo type="num" val="0"/><cfvo type="num" val="2" gte="0"/><cfvo type="num" val="4"/></iconSet></cfRule></conditionalFormatting>"#;
+    assert_eq!(
+        icons_of_one_to_five(rule, ""),
+        [
+            ICON_ARROW_UP,
+            ICON_ARROW_UP,
+            ICON_ARROW_RIGHT,
+            ICON_ARROW_DOWN,
+            ICON_ARROW_DOWN
+        ]
+        .map(|icon| Some(icon.to_string()))
+    );
 }

@@ -4438,6 +4438,8 @@ pub(super) fn bottom_aligned_descent_floor_pt(normal_font: Option<&NormalFont>) 
 /// icons are a different width will want a different advance — the honest
 /// shape of this is per-icon-set, once there is something to measure it on.
 const ICON_SET_VALUE_RESERVE_PT: f64 = 9.6;
+/// The font size an icon is sized for in a cell that states none.
+const DEFAULT_ICON_FONT_SIZE_PT: f64 = 11.0;
 
 /// Cell insets for spreadsheet tables. Excel's native single-line track is
 /// asymmetric around bottom-aligned text: 1pt above and 1.5pt below. Typst's
@@ -5474,6 +5476,17 @@ pub(super) fn build_rows_for_range(
                 icon_color = ovr.icon_color;
                 icon_shading = ovr.icon_shading;
             }
+            let icon_seat: Option<crate::ir::SheetIconSeat> = (icon_text.is_some()
+                && ctx.uses_windows_layout())
+            .then(|| crate::ir::SheetIconSeat {
+                font_size_pt: text_style.font_size.unwrap_or(DEFAULT_ICON_FONT_SIZE_PT),
+                alignment: ctx
+                    .cond_fmt_overrides
+                    .get(&(col_idx, row_idx))
+                    .filter(|ovr| ovr.hides_value)
+                    .and(umya_cell)
+                    .and_then(|cell| extract_cell_alignment(cell).0),
+            });
             let sparkline = ctx.sparklines.get(&(col_idx, row_idx)).cloned();
 
             // Rich-text shared strings carry per-run formatting (bold labels,
@@ -5593,7 +5606,12 @@ pub(super) fn build_rows_for_range(
                         format_code,
                         &text_style,
                         ctx.normal_font.as_ref(),
-                        (cell_width_pt, cell_indent_pt, ctx.windows_text_scale),
+                        (
+                            // The icon takes its room first.
+                            cell_width_pt - icon_seat.map_or(0.0, |seat| seat.side_pt()),
+                            cell_indent_pt,
+                            ctx.windows_text_scale,
+                        ),
                     )
                 } else {
                     numeric_overflow_replacement(
@@ -5825,7 +5843,18 @@ pub(super) fn build_rows_for_range(
                 let aligned: Insets = aligned_cell_padding(cell_padding, paragraph_alignment);
                 let base: Insets = match icon_text {
                     Some(_) => Insets {
-                        left: aligned.left + ICON_SET_VALUE_RESERVE_PT,
+                        left: aligned.left
+                            + icon_seat.map_or(ICON_SET_VALUE_RESERVE_PT, |seat| {
+                                // Windows Excel starts a left-aligned value
+                                // past the icon and seats any other as if
+                                // there were none.
+                                match paragraph_alignment {
+                                    Some(
+                                        crate::ir::Alignment::Center | crate::ir::Alignment::Right,
+                                    ) => 0.0,
+                                    _ => seat.side_pt(),
+                                }
+                            }),
                         ..aligned
                     },
                     None => aligned,
@@ -5848,6 +5877,7 @@ pub(super) fn build_rows_for_range(
                 icon_text,
                 icon_color,
                 icon_shading,
+                icon_seat,
                 spill_width,
                 spill_reach_left_pt,
                 spill_continuation_offset_pt: None,
