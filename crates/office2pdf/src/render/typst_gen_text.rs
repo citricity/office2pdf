@@ -5488,6 +5488,11 @@ fn generate_runs_with_metrics(
             .and_then(|_| split_overlong_latin_token(&token, measure_pt, sheet_wrap))
         {
             units.push(WordUnit::OverlongLatin(chunks));
+        } else if let Some(parts) = sheet_wrap
+            .then(|| sheet_word_parts(&token, measure_pt))
+            .flatten()
+        {
+            units.extend(parts.into_iter().map(WordUnit::FramedEojeol));
         } else if let Some(WordUnit::Plain(unframed)) = units.last_mut() {
             unframed.extend(token);
         } else {
@@ -5770,6 +5775,78 @@ fn split_overlong_latin_token(
     }
 
     (chunks.len() > 1).then_some(chunks)
+}
+
+/// The parts Windows Excel may put on lines of their own of a worksheet word
+/// that Typst would break elsewhere: one ending after each hyphen, digits
+/// after it or not. Each part is framed, so that Typst breaks between parts
+/// and nowhere inside one.
+///
+/// Typst follows Unicode's line breaking, which keeps `1234-567` whole and
+/// breaks after a slash, a question mark or a dash; Excel breaks the first
+/// after its hyphen and the others not at all. `None` for a word both break
+/// alike, for one in a script Excel breaks by its own rules, and for one with
+/// a part that does not fit the line.
+fn sheet_word_parts(
+    token: &[EojeolPiece],
+    measure_pt: Option<f64>,
+) -> Option<Vec<Vec<EojeolPiece>>> {
+    let measure_pt: f64 = measure_pt?;
+    if token.iter().any(|piece| piece.run.footnote.is_some()) {
+        return None;
+    }
+    let word: Vec<char> = token
+        .iter()
+        .flat_map(|piece| piece.run.text.chars())
+        .collect();
+    let is_latin = |ch: char| !ch.is_alphanumeric() || ch <= '\u{24F}';
+    if !word.iter().all(|&ch| is_latin(ch)) || !typst_breaks_sheet_word_elsewhere(&word) {
+        return None;
+    }
+
+    let mut parts: Vec<Vec<EojeolPiece>> = vec![Vec::new()];
+    let mut after_hyphen: bool = false;
+    for piece in token {
+        // An empty run still emits its wrappers.
+        if piece.run.text.is_empty() {
+            parts.last_mut()?.push(EojeolPiece {
+                run_index: piece.run_index,
+                run: piece.run.clone(),
+            });
+        }
+        for ch in piece.run.text.chars() {
+            if after_hyphen {
+                parts.push(Vec::new());
+            }
+            push_overlong_character(parts.last_mut()?, piece, ch);
+            after_hyphen = ch == '-';
+        }
+    }
+    parts
+        .iter()
+        .all(|part| eojeol_advance_pt(part).is_some_and(|advance_pt| advance_pt <= measure_pt))
+        .then_some(parts)
+}
+
+/// Whether Unicode's line breaking, which Typst follows, may break a Latin
+/// `word` where Excel does not, or keep it whole where Excel breaks it.
+fn typst_breaks_sheet_word_elsewhere(word: &[char]) -> bool {
+    word.windows(2).enumerate().any(|(index, pair)| {
+        let [ch, next] = [pair[0], pair[1]];
+        match ch {
+            // Both break between a hyphen that ends letters or digits and a
+            // letter.
+            '-' => index == 0 || !word[index - 1].is_alphanumeric() || !next.is_alphabetic(),
+            // Neither breaks after these inside a word.
+            '.' | ',' | ':' | ';' | '\'' | '"' | '_' | '@' | '#' | '&' | '*' | '(' | '[' => false,
+            // A closing sign may end the word, with others after it.
+            _ => {
+                !ch.is_alphanumeric() && word[index + 1..].iter().any(|ch| ch.is_alphanumeric())
+                    // Unicode also breaks before a dash.
+                    || matches!(next, '\u{2014}')
+            }
+        }
+    })
 }
 
 /// Points Excel on Windows advances a glyph of `advance_em` by at `size_pt`:

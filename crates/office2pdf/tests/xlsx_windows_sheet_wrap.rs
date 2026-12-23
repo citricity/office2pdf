@@ -176,6 +176,55 @@ fn windows_wrapped_cell_does_not_break_at_a_slash() {
     );
 }
 
+/// A line ends after a hyphen before digits too, after a hyphen that opens a
+/// number and after the second of two, though Unicode's line breaking keeps
+/// those together; it does not end before or after a dash, or after a slash,
+/// a question mark or a closing sign inside a word. Windows Excel's lines for
+/// an 18-character column. `pdftotext` drops a line's last hyphen, which `|`
+/// marks here.
+#[test]
+fn windows_wrapped_cell_breaks_after_a_hyphen_before_digits() {
+    for (index, (text, expected)) in [
+        ("alpha beta gam 1234-567", &["alpha beta gam 1234|567"][..]),
+        (
+            "alpha beta ga 2020-01-15",
+            &["alpha beta ga 2020|01-15"][..],
+        ),
+        ("alpha beta gamma -12345", &["alpha beta gamma |12345"][..]),
+        (
+            "alpha beta gam 1234--567",
+            &["alpha beta gam 1234-|567"][..],
+        ),
+        ("alpha beta gam $-567.00", &["alpha beta gam $|567.00"][..]),
+        (
+            "alpha beta gam 1234/567",
+            &["alpha beta gam", "1234/567"][..],
+        ),
+        (
+            "alpha beta gam 1234\u{2014}567",
+            &["alpha beta gam", "1234\u{2014}567"][..],
+        ),
+        (
+            "alpha beta gam 12?34567",
+            &["alpha beta gam", "12?34567"][..],
+        ),
+        (
+            "alpha beta gam 1234}567",
+            &["alpha beta gam", "1234}567"][..],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let xlsx = workbook_styled(&[text], r#"wrapText="1" vertical="top""#, "", "", "18");
+        let Some(lines) = printed_lines(&xlsx, &format!("digits_{index}")) else {
+            return;
+        };
+        let expected: Vec<String> = expected.iter().map(|line| line.replace('|', "")).collect();
+        assert_eq!(lines, expected, "Windows Excel's lines");
+    }
+}
+
 /// Turned text runs along its row, not across its column: a long word that
 /// fits the 250pt row is not broken at the narrow column's measure.
 #[test]
