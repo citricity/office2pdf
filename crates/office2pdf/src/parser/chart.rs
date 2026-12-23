@@ -1559,6 +1559,14 @@ fn explicit_format_code(element: &quick_xml::events::BytesStart<'_>) -> Option<S
     (!code.is_empty() && !code.eq_ignore_ascii_case("General")).then(|| code.to_string())
 }
 
+/// The format a data label's `<c:numFmt>` gives it: none where it is linked to
+/// the source, whose cells then state it.
+fn unlinked_format_code(element: &quick_xml::events::BytesStart<'_>) -> Option<String> {
+    let linked: bool = xml_util::get_attr_str(element, b"sourceLinked")
+        .is_some_and(|value| matches!(value.trim(), "1" | "true"));
+    explicit_format_code(element).filter(|_| !linked)
+}
+
 /// Read a `<c:scaling>` body, reporting the interval it fixes the axis to.
 ///
 /// `<c:min>` and `<c:max>` are optional and independent: a part may fix one
@@ -2570,17 +2578,19 @@ fn parse_single_series(
     let mut invert_if_negative: Option<bool> = None;
     let mut trendlines: Vec<crate::ir::ChartTrendline> = Vec::new();
     let mut error_bars: Vec<crate::ir::ChartErrorBars> = Vec::new();
+    let mut point_formats: Vec<(usize, String)> = Vec::new();
 
     loop {
         match reader.read_event() {
             Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
                 b"tx" => name = parse_series_text(reader),
-                b"bubbleSize" => bubble_sizes = parse_value_data(reader).0,
+                b"bubbleSize" => bubble_sizes = parse_value_data(reader).values,
                 b"cat" => (categories, category_format) = parse_category_data(reader),
                 b"val" | b"yVal" => {
-                    let (parsed, format_code) = parse_value_data(reader);
-                    values = parsed;
-                    number_format = format_code;
+                    let parsed: ValueData = parse_value_data(reader);
+                    values = parsed.values;
+                    number_format = parsed.format_code;
+                    point_formats = parsed.point_formats;
                 }
                 // The series' own fill and stroke geometry. This match is flat,
                 // so it would also see a `<c:spPr>` nested inside a sibling
@@ -2694,6 +2704,22 @@ fn parse_single_series(
         } else {
             colors[index] = color;
             point_fill_modes[index] = mode;
+        }
+    }
+
+    if data_labels.number_format.is_none() && !data_labels.is_empty() {
+        for (index, code) in point_formats {
+            let at: usize = match (data_labels.points.iter()).position(|own| own.index == index) {
+                Some(at) => at,
+                None => {
+                    data_labels.points.push(crate::ir::PointDataLabel {
+                        index,
+                        ..Default::default()
+                    });
+                    data_labels.points.len() - 1
+                }
+            };
+            data_labels.points[at].number_format = Some(code);
         }
     }
 
@@ -2855,8 +2881,8 @@ fn parse_error_bars(
     loop {
         match reader.read_event() {
             Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
-                b"plus" => plus = parse_value_data(reader).0,
-                b"minus" => minus = parse_value_data(reader).0,
+                b"plus" => plus = parse_value_data(reader).values,
+                b"minus" => minus = parse_value_data(reader).values,
                 b"spPr" => line = parse_shape_properties(reader, b"spPr", scheme).line(),
                 _ => {}
             },
@@ -2924,7 +2950,7 @@ fn parse_data_labels(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> D
                 b"showCatName" => labels.show_category = ct_boolean(e),
                 b"showSerName" => labels.show_series = ct_boolean(e),
                 b"showPercent" => labels.show_percent = ct_boolean(e),
-                b"numFmt" => labels.number_format = explicit_format_code(e),
+                b"numFmt" => labels.number_format = unlinked_format_code(e),
                 b"dLblPos" => {
                     stated_position = xml_util::get_attr_str(e, b"val")
                         .as_deref()
@@ -3991,14 +4017,23 @@ fn parse_category_data(reader: &mut Reader<&[u8]>) -> (Vec<String>, Option<Strin
     (categories, format_code)
 }
 
+/// What a `<c:val>` holds: its points, the format they share and the formats
+/// of the points that state their own.
+struct ValueData {
+    values: Vec<f64>,
+    format_code: Option<String>,
+    point_formats: Vec<(usize, String)>,
+}
+
 /// Parse numeric values from `<c:val>` or `<c:yVal>`, with the cache's
 /// `<c:formatCode>` when it states one.
 ///
 /// `General` is Excel's "no format" and is reported as `None`: applying it
 /// would only reformat the number the plain path already prints.
-fn parse_value_data(reader: &mut Reader<&[u8]>) -> (Vec<f64>, Option<String>) {
+fn parse_value_data(reader: &mut Reader<&[u8]>) -> ValueData {
     let mut values = Vec::new();
     let mut format_code: Option<String> = None;
+    let mut point_formats: Vec<(usize, String)> = Vec::new();
     let mut in_v = false;
     let mut in_format_code = false;
     let mut in_point = false;
@@ -4015,6 +4050,11 @@ fn parse_value_data(reader: &mut Reader<&[u8]>) -> (Vec<f64>, Option<String>) {
                 b"pt" => {
                     in_point = true;
                     current_point_index = chart_cache_point_index(e, next_point_index);
+                    if let Some(index) = current_point_index
+                        && let Some(code) = xml_util::get_attr_str(e, b"formatCode")
+                    {
+                        point_formats.push((index, code));
+                    }
                     current_point_value = None;
                 }
                 b"v" => {
@@ -4093,7 +4133,11 @@ fn parse_value_data(reader: &mut Reader<&[u8]>) -> (Vec<f64>, Option<String>) {
     }
 
     resize_chart_cache_to_count(&mut values, point_count, f64::NAN);
-    (values, format_code)
+    ValueData {
+        values,
+        format_code,
+        point_formats,
+    }
 }
 
 /// Scan document.xml for chart relationship IDs.

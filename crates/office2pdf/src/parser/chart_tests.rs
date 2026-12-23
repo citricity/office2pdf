@@ -2453,6 +2453,26 @@ fn test_data_label_number_format_is_read() {
     );
 }
 
+/// A label format linked to the source gives way to the cells', each point's
+/// own first.
+#[test]
+fn a_source_linked_label_format_is_the_cells() {
+    let xml = AXIS_AND_LABEL_FORMAT_XML
+        .replace(
+            r#"formatCode="0.0%" sourceLinked="0""#,
+            r#"formatCode="0.0%" sourceLinked="1""#,
+        )
+        .replacen(
+            "<c:formatCode>0.00%</c:formatCode>",
+            r#"<c:formatCode>0.00%</c:formatCode><c:pt idx="0" formatCode="0.0"><c:v>1</c:v></c:pt>"#,
+            1,
+        );
+    let chart = parse_chart_xml(&xml, &SchemeColors::empty()).expect("chart parses");
+    let labels = &chart.series[0].data_labels;
+    assert_eq!(labels.number_format, None);
+    assert_eq!(labels.points[0].number_format.as_deref(), Some("0.0"));
+}
+
 /// The category axis states `General`, which is Excel's "no format" — it must
 /// not be mistaken for the value axis' code, and it must not reach the chart.
 #[test]

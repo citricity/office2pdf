@@ -2715,7 +2715,11 @@ fn data_label_text(
     let value: f64 = series.value_at_point(category_index)?;
     let series_part = || series.name.clone();
     let category_part = || chart.categories.get(category_index).cloned();
-    let value_part = || chart_data_label_text(value, series_label_number_format(series));
+    let format: Option<&str> = match point.and_then(|point| point.number_format.as_deref()) {
+        Some("General") => None,
+        own => own.or_else(|| series_label_number_format(series)),
+    };
+    let value_part = || chart_data_label_text(value, format);
     let percent_part = || {
         let percent: f64 = if percent_base == 0.0 {
             0.0

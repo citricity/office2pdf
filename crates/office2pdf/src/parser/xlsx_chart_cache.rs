@@ -148,16 +148,30 @@ fn refreshed_reference(
             }
         })
         .collect();
+    // The first cell's format is the series'; Excel labels each other point
+    // in its own cell's.
+    let format_of = |cell: &Option<ReferencedCell>| -> Option<String> {
+        cell.as_ref()
+            .map(|cell| cell.format_code.clone().unwrap_or("General".to_string()))
+    };
+    let format_code: String = cells
+        .iter()
+        .find_map(format_of)
+        .unwrap_or("General".to_string());
+    let own_format = |index: usize| -> Option<String> {
+        format_of(&cells[index]).filter(|code| *code != format_code)
+    };
     if let Some(kept) = &kept
         && kept.numeric == numeric
         && kept.agree_with(&points, &cells)
+        && (role != Role::Values
+            || !numeric
+            || (kept.format_code == format_code
+                && (0..points.len())
+                    .all(|index| kept.point_formats.get(&index).cloned() == own_format(index))))
     {
         return None;
     }
-    let format_code: &str = cells
-        .iter()
-        .find_map(|cell| cell.as_ref()?.format_code.as_deref())
-        .unwrap_or("General");
     let (kind, cache) = if numeric {
         ("numRef", "numCache")
     } else {
@@ -171,15 +185,19 @@ fn refreshed_reference(
         let _ = write!(
             out,
             "<{prefix}formatCode>{}</{prefix}formatCode>",
-            escape(format_code)
+            escape(&format_code)
         );
     }
     let _ = write!(out, "<{prefix}ptCount val=\"{}\"/>", points.len());
     for (index, point) in points.iter().enumerate() {
         if let Some(value) = point {
+            let own: String = own_format(index)
+                .filter(|_| numeric)
+                .map(|code| format!(" formatCode=\"{}\"", escape(&code)))
+                .unwrap_or_default();
             let _ = write!(
                 out,
-                "<{prefix}pt idx=\"{index}\"><{prefix}v>{}</{prefix}v></{prefix}pt>",
+                "<{prefix}pt idx=\"{index}\"{own}><{prefix}v>{}</{prefix}v></{prefix}pt>",
                 escape(value)
             );
         }
@@ -193,6 +211,9 @@ struct CachedPoints {
     numeric: bool,
     count: usize,
     points: BTreeMap<usize, String>,
+    /// The series' number format, and those of the points that differ.
+    format_code: String,
+    point_formats: BTreeMap<usize, String>,
 }
 
 impl CachedPoints {
@@ -239,6 +260,9 @@ fn cached_points(element: &str, prefix: &str) -> Option<CachedPoints> {
         numeric,
         count: 0,
         points: BTreeMap::new(),
+        format_code: element_text(element, &format!("{prefix}formatCode"))
+            .unwrap_or("General".to_string()),
+        point_formats: BTreeMap::new(),
     };
     let mut index: Option<usize> = None;
     let mut in_value = false;
@@ -254,6 +278,12 @@ fn cached_points(element: &str, prefix: &str) -> Option<CachedPoints> {
                 b"pt" => {
                     index = crate::parser::xml_util::get_attr_str(e, b"idx")
                         .and_then(|value| value.parse().ok());
+                    if let Some(index) = index
+                        && let Some(code) = crate::parser::xml_util::get_attr_str(e, b"formatCode")
+                        && code != kept.format_code
+                    {
+                        kept.point_formats.insert(index, code);
+                    }
                 }
                 b"v" => in_value = true,
                 _ => {}
@@ -519,6 +549,29 @@ mod tests {
     #[test]
     fn a_cache_that_matches_its_cells_stands() {
         assert!(refresh_chart_caches(CHART, &book()).is_none());
+    }
+
+    /// Excel prints a series in its cells' number formats, not the cache's.
+    #[test]
+    fn a_stale_number_format_gives_way_to_the_cells() {
+        let mut book = book();
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        for (row, code) in [(2u32, "#,##0"), (3, "#,##0"), (4, "0.00")] {
+            sheet
+                .get_style_mut((2, row))
+                .get_number_format_mut()
+                .set_format_code(code);
+        }
+        let fresh = refresh_chart_caches(CHART, &book).expect("a new cache");
+        assert!(
+            fresh.contains("<c:formatCode>#,##0</c:formatCode>"),
+            "{fresh}"
+        );
+        assert!(
+            fresh.contains(r##"<c:pt idx="2" formatCode="0.00"><c:v>3</c:v>"##),
+            "{fresh}"
+        );
+        assert!(refresh_chart_caches(&fresh, &book).is_none());
     }
 
     /// The points of a hidden row leave the series, unless the chart plots

@@ -1510,6 +1510,9 @@ pub struct PointDataLabel {
     pub show_category: Option<bool>,
     pub show_series: Option<bool>,
     pub show_percent: Option<bool>,
+    /// The format of the point's own cell, where it differs from the series'
+    /// (`<c:pt formatCode>`).
+    pub number_format: Option<String>,
 }
 
 /// A piece of a custom data label's text.
