@@ -344,6 +344,40 @@ fn chartsheet_workbook(print_settings: &str) -> Vec<u8> {
     zip.finish().expect("finished zip").into_inner()
 }
 
+/// Windows Excel prints a chartsheet's chart at its drawing anchor's own
+/// position and size, from the margins' corner; the default layout fills the
+/// printable area as Excel for Mac does.
+#[test]
+fn a_windows_chartsheet_prints_its_chart_at_its_anchor() {
+    use crate::parser::Parser;
+    let data = chartsheet_workbook("");
+    let placement = |layout: crate::config::Layout| {
+        let options = crate::config::ConvertOptions {
+            layout,
+            ..Default::default()
+        };
+        let (doc, _warnings) = super::super::XlsxParser
+            .parse(&data, &options)
+            .expect("workbook parses");
+        let crate::ir::Page::Sheet(page) = &doc.pages[0] else {
+            panic!("expected a sheet page");
+        };
+        let placed = page.charts[0].placement.as_ref().expect("a placed chart");
+        (
+            placed.x_offset_pt,
+            placed.y_offset_pt,
+            placed.width,
+            placed.height,
+        )
+    };
+    let (x, y, width, height) = placement(crate::config::Layout::Windows);
+    assert_eq!((x, y), (0.0, 0.0));
+    assert!((width - 8_666_667.0 / 12_700.0).abs() < 1e-6, "{width}");
+    assert!((height - 496.0).abs() < 1e-6, "{height}");
+    let (x, _, _, _) = placement(crate::config::Layout::default());
+    assert!(x > 0.0, "{x}");
+}
+
 /// The text of a header or footer story, page fields shown as `#`.
 fn story_text(story: Option<&crate::ir::HeaderFooter>) -> String {
     story

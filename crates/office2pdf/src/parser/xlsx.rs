@@ -1921,8 +1921,9 @@ fn anchored_chart(
 /// The one page a chartsheet prints: its chart alone, seated inside the
 /// printable area.
 ///
-/// The chart's own drawing anchor states a position and an extent, and Excel
-/// ignores both — the anchor plays no part in where the chart lands. Measured
+/// The chart's own drawing anchor states a position and an extent. Excel for
+/// Windows prints the chart just there (`chartsheet::anchored_chart_box`);
+/// Excel for Mac ignores both, so the anchor plays no part. Measured
 /// on Excel for Mac 16.100 exports of `tests/fixtures/xlsx/any_sheets.xlsx`:
 /// halving the drawing's `xdr:ext` and moving its `xdr:pos` each left the
 /// exported page byte-identical, while widening a margin moved and resized the
@@ -1967,12 +1968,17 @@ fn chartsheet_page(
         setup.footer_margin_pt,
         warnings,
     );
-    let chart_box: chartsheet::ChartsheetChartBox = chartsheet::printed_chart_box(setup);
     let charts: Vec<crate::ir::SheetChart> = raw_charts
         .into_iter()
         .map(|anchor| {
             let mut chart = anchor.chart;
             chart.host = crate::ir::ChartHost::SpreadsheetChartsheet;
+            let chart_box: chartsheet::ChartsheetChartBox = chart
+                .axis_details
+                .windows_worksheet
+                .then(|| chartsheet::anchored_chart_box(anchor.geometry.as_ref()))
+                .flatten()
+                .unwrap_or_else(|| chartsheet::printed_chart_box(setup));
             crate::ir::SheetChart {
                 anchor_row: 0,
                 placement: Some(crate::ir::SheetChartPlacement {

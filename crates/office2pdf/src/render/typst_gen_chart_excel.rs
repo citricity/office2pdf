@@ -100,11 +100,14 @@ const DATE_LEAN_EM: f64 = 1.45;
 /// How far labels lean that fit neither on one line nor on several.
 const HALF_TURN_DEG: f64 = 45.0;
 
-/// Whether `chart` is drawn here: one on a worksheet laid out for Windows,
+/// Whether `chart` is drawn here: one in a workbook laid out for Windows,
 /// a pie or a chart plotted on axes the classic way.
 pub(super) fn lays_out(chart: &Chart) -> bool {
     chart.axis_details.windows_worksheet
-        && chart.host == crate::ir::ChartHost::Spreadsheet
+        && matches!(
+            chart.host,
+            crate::ir::ChartHost::Spreadsheet | crate::ir::ChartHost::SpreadsheetChartsheet
+        )
         && chart.ex_plot.is_none()
         && (pie::lays_out(chart) || plots_on_axes(chart))
 }
