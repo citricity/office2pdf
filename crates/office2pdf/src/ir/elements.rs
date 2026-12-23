@@ -1199,6 +1199,9 @@ pub struct ChartTextStyle {
     /// the run properties because every chart text scope already owns one
     /// `ChartTextStyle` (issue #1012).
     pub ellipsis_overflow: bool,
+    /// `a:defRPr@cap`: whether it is `all`. The parser prints the strings in
+    /// capitals itself, so a renderer has nothing left to do.
+    pub all_caps: Option<bool>,
 }
 
 impl ChartTextStyle {
@@ -1265,6 +1268,7 @@ impl ChartTextStyle {
             color,
             alpha,
             ellipsis_overflow: self.ellipsis_overflow || override_style.ellipsis_overflow,
+            all_caps: override_style.all_caps.or(self.all_caps),
         }
     }
 }

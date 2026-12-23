@@ -1622,6 +1622,7 @@ fn every_legend_family_uses_the_legends_own_run_properties() {
         color: Some(Color::new(0xC0, 0x2A, 0x7A)),
         alpha: None,
         ellipsis_overflow: false,
+        all_caps: None,
     };
     for (chart_type, label) in [
         (ChartType::Column, "Text"),
@@ -4714,6 +4715,7 @@ fn sized_bar_chart(size_pt: f64) -> Chart {
         color: None,
         alpha: None,
         ellipsis_overflow: false,
+        all_caps: None,
     };
     chart
 }
@@ -4771,6 +4773,7 @@ fn title_run_style(
         color,
         alpha: None,
         ellipsis_overflow: false,
+        all_caps: None,
     }
 }
 
@@ -5084,6 +5087,7 @@ fn category_labels_take_the_axis_weight() {
         color: None,
         alpha: None,
         ellipsis_overflow: false,
+        all_caps: None,
     };
     let source: String = chart_source(chart);
     assert!(
@@ -5102,6 +5106,7 @@ fn an_axis_size_overrides_the_chart_space_size_for_that_axis_only() {
         color: None,
         alpha: None,
         ellipsis_overflow: false,
+        all_caps: None,
     };
     let source: String = chart_source(chart);
     assert_eq!(emitted_text_sizes(&source, "Q1"), vec![9.0]);
@@ -5211,6 +5216,7 @@ fn bar_chart_at(size_pt: Option<f64>, categories: &[&str]) -> Chart {
         color: None,
         alpha: None,
         ellipsis_overflow: false,
+        all_caps: None,
     };
     chart
 }

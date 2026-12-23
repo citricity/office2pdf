@@ -650,7 +650,7 @@ pub(super) fn parse_chart_xml_with_defaults(
 
     let value_axis_number_format: Option<String> =
         resolved_value_axis_number_format(grouping, &value_axis);
-    Some(Chart {
+    let mut chart = Chart {
         chart_type,
         hole_size_percent,
         first_slice_angle_deg,
@@ -830,7 +830,66 @@ pub(super) fn parse_chart_xml_with_defaults(
             text_font_family: axis.font_family,
             text_style: axis.text_style,
         }),
-    })
+    };
+    set_in_capitals(&mut chart);
+    Some(chart)
+}
+
+/// Put the strings whose text properties say `cap="all"` in capitals: the
+/// chart draws what the model holds.
+fn set_in_capitals(chart: &mut Chart) {
+    let space: ChartTextStyle = chart.text_style;
+    let capitals = |style: ChartTextStyle| space.overridden_by(style).all_caps == Some(true);
+    let raise = |text: &mut Option<String>| {
+        if let Some(text) = text {
+            *text = text.to_uppercase();
+        }
+    };
+
+    if capitals(chart.title_text_style) {
+        if let Some(title) = chart.title.as_mut() {
+            // A letter's capital may take more bytes than the letter.
+            for start in &mut chart.axis_details.title_paragraph_starts {
+                *start = title
+                    .get(..*start)
+                    .map_or(*start, |before| before.to_uppercase().len());
+            }
+            *title = title.to_uppercase();
+        } else if let ([only], false) = (chart.series.as_slice(), chart.auto_title_deleted) {
+            // The automatic title is the lone series' name.
+            chart.title = only.name.as_ref().map(|name| name.to_uppercase());
+        }
+    }
+    if capitals(chart.axis_title_styles.category) {
+        raise(&mut chart.category_axis_title);
+        raise(&mut chart.axis_details.stated_category_title);
+    }
+    if capitals(chart.axis_title_styles.value) {
+        raise(&mut chart.value_axis_title);
+        raise(&mut chart.axis_details.stated_value_title);
+    }
+    if capitals(chart.axis_details.secondary_value_title_style) {
+        raise(&mut chart.axis_details.secondary_value_title);
+    }
+    if capitals(chart.axis_details.series_axis_title_style) {
+        raise(&mut chart.axis_details.series_axis_title);
+    }
+    // A pie names its points in the legend, every other chart its series.
+    let by_point: bool = matches!(chart.chart_type, ChartType::Pie | ChartType::Doughnut);
+    let (names, points): (bool, bool) = (
+        capitals(chart.legend_text_style),
+        capitals(chart.category_axis_text_style),
+    );
+    if (by_point && names) || (!by_point && points) {
+        for category in &mut chart.categories {
+            *category = category.to_uppercase();
+        }
+    }
+    if names && !by_point {
+        for series in &mut chart.series {
+            raise(&mut series.name);
+        }
+    }
 }
 
 /// Read `c:plotArea/c:layout` into the rectangle it gives the plotting area.
@@ -1113,6 +1172,9 @@ fn read_def_rpr_into(element: &quick_xml::events::BytesStart<'_>, style: &mut Ch
         // declaration that overrides the chart-space default.
         style.letter_spacing_hundredths =
             xml_util::get_attr_str(element, b"spc").and_then(|raw| raw.parse::<i32>().ok());
+    }
+    if style.all_caps.is_none() {
+        style.all_caps = xml_util::get_attr_str(element, b"cap").map(|raw| raw.trim() == "all");
     }
 }
 
