@@ -340,7 +340,8 @@ pub(super) fn call(
         "LEN" => {
             need(1, 1)?;
             let text: String = try_xl!(to_text(&scalar(0).ok_or(Stop::Unsupported)?));
-            Value::Number(text.encode_utf16().count() as f64)
+            // Characters, as Windows Excel counts them: an emoji is one.
+            Value::Number(text.chars().count() as f64)
         }
         "SEARCH" => {
             need(2, 3)?;
@@ -351,9 +352,15 @@ pub(super) fn call(
             if first == 0 || first > text.chars().count() + 1 {
                 return Ok(Value::Error(XlError::Value));
             }
-            let (found, comparisons) = wildcard_find(&needle, &text, first - 1);
+            let budget: u64 = super::WORK_BUDGET.saturating_sub(engine.work);
+            let (found, comparisons) = wildcard_find(
+                &needle,
+                &text,
+                first - 1,
+                budget * super::COMPARISONS_PER_CELL,
+            );
             engine.work += comparisons / super::COMPARISONS_PER_CELL;
-            if engine.work > super::WORK_BUDGET {
+            if engine.work >= super::WORK_BUDGET {
                 return Err(Stop::Unsupported);
             }
             match found {
@@ -1032,12 +1039,12 @@ fn wildcard_tokens(pattern: &str) -> Vec<Token> {
 
 /// Where `pattern`, with the criteria wildcards, first matches in `text` from
 /// its character `from` on, ignoring case, and the characters compared to
-/// find out. Both count from 0.
+/// find out. Both count from 0. The search gives up at `limit` comparisons.
 ///
 /// The pieces between the stars are looked for one after the other, each from
 /// where the one before ended. If the pieces after the first are not in the
 /// text from there, no later place for the first has them either.
-fn wildcard_find(pattern: &str, text: &str, from: usize) -> (Option<usize>, u64) {
+fn wildcard_find(pattern: &str, text: &str, from: usize, limit: u64) -> (Option<usize>, u64) {
     let tokens: Vec<Token> = wildcard_tokens(&lowercased(pattern).collect::<String>());
     // Lowercasing can make several characters of one, so each keeps the
     // position of its own.
@@ -1051,12 +1058,19 @@ fn wildcard_find(pattern: &str, text: &str, from: usize) -> (Option<usize>, u64)
     let mut found: Option<usize> = None;
     let mut at: usize = 0;
     for piece in tokens.split(|token| *token == Token::Star) {
-        let place: Option<usize> = (at..=text.len().saturating_sub(piece.len())).find(|start| {
+        let mut starts = at..=text.len().saturating_sub(piece.len());
+        let place: Option<usize> = starts.find(|start| {
+            if comparisons >= limit {
+                return true;
+            }
             piece.iter().zip(&text[*start..]).all(|(token, (_, ch))| {
                 comparisons += 1;
                 *token == Token::Any || *token == Token::Literal(*ch)
             })
         });
+        if comparisons >= limit {
+            return (None, comparisons);
+        }
         let Some(place) = place.filter(|place| place + piece.len() <= text.len()) else {
             return (None, comparisons);
         };
@@ -1327,5 +1341,22 @@ pub(super) mod dates {
             1..=59 => Some(civil_from_days(days(days_from_civil(1899, 12, 31)))),
             _ => Some(civil_from_days(days(days_from_civil(1899, 12, 30)))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A long pattern that nearly matches at every place costs the product of
+    /// both lengths, so the search stops at its limit, not after the text.
+    #[test]
+    fn a_text_search_gives_up_at_its_limit() {
+        let text = "a".repeat(32_767);
+        let pattern = format!("{}b", "a".repeat(16_000));
+        let (found, comparisons) = wildcard_find(&pattern, &text, 0, 100_000);
+        assert_eq!(found, None);
+        assert!((100_000..200_000).contains(&comparisons));
+        assert_eq!(wildcard_find("aab", "aaaab", 0, 100_000).0, Some(2));
     }
 }

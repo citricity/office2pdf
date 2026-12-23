@@ -137,13 +137,14 @@ fn extract_cond_fmt_style(
             .map(|number_format| number_format.get_format_code().to_string());
         if let Some(font) = style.get_font() {
             // umya reads an absent trait as false, which must not unset the
-            // cell's own.
-            result.bold = font.get_bold().then_some(true);
-            result.italic = font.get_italic().then_some(true);
-            result.strikethrough = font.get_strikethrough().then_some(true);
-            result.underline = (*font.get_font_underline().get_val()
+            // cell's own; one stated to be off does.
+            result.bold = stated.bold.or(font.get_bold().then_some(true));
+            result.italic = stated.italic.or(font.get_italic().then_some(true));
+            result.strikethrough =
+                (stated.strikethrough).or(font.get_strikethrough().then_some(true));
+            result.underline = stated.underline.or((*font.get_font_underline().get_val()
                 != umya_spreadsheet::UnderlineValues::None)
-                .then_some(true);
+                .then_some(true));
             let color_argb = font.get_color().get_argb();
             if !color_argb.is_empty() && color_argb != "FF000000" {
                 result.font_color = parse_argb_color(color_argb);
@@ -989,6 +990,9 @@ fn apply_formula_rule(
     for range in ranges {
         for row in range.start_row..=range.end_row.min(max_row) {
             for col in range.start_col..=range.end_col.min(max_col) {
+                if formulas.exhausted() {
+                    return;
+                }
                 if !formulas.is_true(sheet.get_name(), formula, base, (col, row)) {
                     continue;
                 }

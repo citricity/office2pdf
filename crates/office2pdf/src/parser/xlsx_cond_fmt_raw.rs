@@ -50,19 +50,26 @@ pub(crate) struct DxfStatement {
     pub(crate) bottom: bool,
     pub(crate) left: bool,
     pub(crate) right: bool,
+    /// The font traits it states, on or off. One stated to be off takes the
+    /// cell's own away.
+    pub(crate) bold: Option<bool>,
+    pub(crate) italic: Option<bool>,
+    pub(crate) underline: Option<bool>,
+    pub(crate) strikethrough: Option<bool>,
 }
 
 /// Every `<dxf>` of `styles.xml`, in order, so a `dxfId` indexes it.
 fn parse_dxf_statements(styles_xml: &str) -> Vec<DxfStatement> {
-    let Some(start) = styles_xml.find("<dxfs") else {
-        return Vec::new();
-    };
-    let mut reader = Reader::from_str(&styles_xml[start..]);
+    let mut reader = Reader::from_str(styles_xml);
     let mut dxfs: Vec<DxfStatement> = Vec::new();
-    let mut in_border = false;
+    let (mut in_dxfs, mut in_border, mut in_font) = (false, false, false);
     loop {
         match reader.read_event() {
-            Ok(Event::Start(element) | Event::Empty(element)) => {
+            Ok(Event::Start(element)) if element.local_name().as_ref() == b"dxfs" => {
+                in_dxfs = true;
+            }
+            Ok(Event::Empty(element)) if element.local_name().as_ref() == b"dxfs" => break,
+            Ok(Event::Start(element) | Event::Empty(element)) if in_dxfs => {
                 let name = element.local_name();
                 if name.as_ref() == b"dxf" {
                     dxfs.push(DxfStatement::default());
@@ -70,7 +77,14 @@ fn parse_dxf_statements(styles_xml: &str) -> Vec<DxfStatement> {
                 let Some(dxf) = dxfs.last_mut() else {
                     continue;
                 };
+                let value = || attr_value(&reader, &element, b"val");
+                let on = || !matches!(value().as_deref(), Some("0" | "false"));
                 match name.as_ref() {
+                    b"font" => in_font = true,
+                    b"b" if in_font => dxf.bold = Some(on()),
+                    b"i" if in_font => dxf.italic = Some(on()),
+                    b"strike" if in_font => dxf.strikethrough = Some(on()),
+                    b"u" if in_font => dxf.underline = Some(value().as_deref() != Some("none")),
                     b"border" => in_border = true,
                     b"patternFill" => {
                         dxf.no_fill = attr_value(&reader, &element, b"patternType").as_deref()
@@ -85,6 +99,7 @@ fn parse_dxf_statements(styles_xml: &str) -> Vec<DxfStatement> {
             }
             Ok(Event::End(element)) => match element.local_name().as_ref() {
                 b"border" => in_border = false,
+                b"font" => in_font = false,
                 b"dxfs" => break,
                 _ => {}
             },
@@ -700,6 +715,24 @@ pub(crate) fn extract_cond_fmt_hints(data: &[u8]) -> SheetCondFmtHints {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dxfs_are_read_whatever_their_namespace_prefix() {
+        let xml = r#"<x:styleSheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <x:fonts><x:font><x:b/></x:font></x:fonts>
+            <x:dxfs count="1"><x:dxf><x:font><x:b val="0"/><x:u/></x:font><x:fill><x:patternFill patternType="none"/></x:fill>
+            <x:border><x:top/></x:border></x:dxf></x:dxfs></x:styleSheet>"#;
+        let expected = DxfStatement {
+            no_fill: true,
+            top: true,
+            bold: Some(false),
+            underline: Some(true),
+            ..DxfStatement::default()
+        };
+        assert_eq!(parse_dxf_statements(xml), [expected]);
+        let none = r#"<styleSheet><dxfs count="0"/><ext><dxfs><dxf/></dxfs></ext></styleSheet>"#;
+        assert!(parse_dxf_statements(none).is_empty());
+    }
 
     /// A data bar's Excel 2010 extension, joined to its rule by `x14:id`,
     /// says whether the bar is solid and what outlines it. Windows Excel

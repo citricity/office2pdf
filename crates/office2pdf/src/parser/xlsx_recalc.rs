@@ -555,6 +555,12 @@ impl<'a> RuleFormulas<'a> {
             .as_ref()
     }
 
+    /// Whether the workbook's rules have used up their work, so that no
+    /// formula has a value any more.
+    pub(crate) fn exhausted(&self) -> bool {
+        self.spent.get() > self.budget
+    }
+
     /// `formula`, written for the cell `base` of `sheet`, as it reads for
     /// `cell`: its relative references move with the cell. `None` when it
     /// uses anything the engine does not model, and once the workbook's rules
@@ -566,7 +572,7 @@ impl<'a> RuleFormulas<'a> {
         base: (u32, u32),
         cell: (u32, u32),
     ) -> Option<Value> {
-        if self.spent.get() > self.budget {
+        if self.exhausted() {
             return None;
         }
         let mut parsed = self.parsed.borrow_mut();
@@ -591,7 +597,7 @@ impl<'a> RuleFormulas<'a> {
         let value: Option<Value> = engine.scalar(&expr, &context).ok();
         // One more for the evaluation itself, which may read no cell.
         self.spent.set(self.spent.get() + engine.work + 1);
-        if self.spent.get() > self.budget {
+        if self.exhausted() {
             tracing::warn!("conditional format formulas cost too much; the rest are left out");
         }
         value

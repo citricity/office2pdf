@@ -1810,3 +1810,53 @@ fn with_dxfs(data: &[u8], dxfs: &str) -> Vec<u8> {
         xml.replacen("</styleSheet>", &list, 1)
     })
 }
+
+/// A conditional format that states a trait to be off takes the cell's own
+/// away; one that says nothing of it leaves it. Windows Excel prints the
+/// first cell plain and the second as it was.
+#[test]
+fn test_cond_fmt_turns_off_the_traits_it_states_to_be_off() {
+    let data = build_xlsx_with_cond_fmt(|sheet| {
+        for row in 1..=2 {
+            let cell = sheet.get_cell_mut((1, row));
+            cell.set_value("x");
+            let font = cell.get_style_mut().get_font_mut();
+            font.set_bold(true).set_italic(true).set_strikethrough(true);
+            font.set_underline("single");
+        }
+    });
+    let rule = |row: u32| {
+        format!(
+            r#"<conditionalFormatting sqref="A{row}"><cfRule type="expression" dxfId="{}" priority="{row}"><formula>TRUE</formula></cfRule></conditionalFormatting>"#,
+            row - 1
+        )
+    };
+    let data = edit_sheet1_xml(&data, |xml| {
+        xml.replacen(
+            "</sheetData>",
+            &format!("</sheetData>{}{}", rule(1), rule(2)),
+            1,
+        )
+    });
+    let color = r#"<color rgb="FF0000FF"/>"#;
+    let data = with_dxfs(
+        &data,
+        &format!(
+            r#"<dxf><font><b val="0"/><i val="0"/><strike val="0"/><u val="none"/>{color}</font></dxf><dxf><font>{color}</font></dxf>"#
+        ),
+    );
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let rows = &get_sheet_page(&doc, 0).table.rows;
+    let traits = |row: usize| {
+        let style = first_run_style(&rows[row].cells[0]);
+        [
+            style.bold,
+            style.italic,
+            style.strikethrough,
+            style.underline,
+        ]
+        .map(|on| on == Some(true))
+    };
+    assert_eq!(traits(0), [false; 4]);
+    assert_eq!(traits(1), [true; 4]);
+}

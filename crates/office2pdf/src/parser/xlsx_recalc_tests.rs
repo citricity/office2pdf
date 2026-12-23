@@ -728,6 +728,10 @@ fn test_functions_of_conditional_format_formulas() {
         (r#"SEARCH("","abc",4)"#, "4"),
         (r#"SEARCH("x",REPT("ab",16000)&"x")"#, "32001"),
         (r#"SEARCH("x*b",REPT("ab",16000)&"x")"#, "#VALUE!"),
+        ("SEARCH(\"x\",\"\u{1f600}x\")", "2"),
+        ("SEARCH(\"x\",\"x\u{1f600}x\",3)", "3"),
+        ("LEN(\"\u{1f600}x\")", "2"),
+        ("LEN(LEFT(\"\u{1f600}x\",1))", "1"),
         ("MEDIAN(5,D!E1,D!E3)", "3"),
         ("MEDIAN(D!E1:E3,5)", "2.5"),
         ("ISEVEN(4)", "TRUE"),
@@ -1179,13 +1183,13 @@ fn test_substitute_past_the_cell_limit_is_a_value_error() {
     );
 }
 
-/// The cell limit is 32,767 UTF-16 units, as Excel counts text: a character
-/// outside the BMP takes two, and one that is two bytes of UTF-8 takes one.
+/// The cell limit is 32,767 UTF-16 units: a character outside the BMP takes
+/// two, and one that is two bytes of UTF-8 takes one. `LEN` counts characters.
 #[test]
 fn test_the_cell_limit_counts_utf16_units() {
     assert_evaluates(&[
         (r#"LEN(REPT("é",32767))"#, "32767"),
-        (r#"LEN(REPT("😀",16383))"#, "32766"),
+        (r#"LEN(REPT("😀",16383))"#, "16383"),
         (r#"LEN(REPT("😀",16384))"#, "#VALUE!"),
         (r#"LEN(REPT("😀",16383)&"ab")"#, "#VALUE!"),
         (r#"LEN(_xlfn.CONCAT(REPT("😀",16383),"ab"))"#, "#VALUE!"),
@@ -1231,5 +1235,6 @@ fn conditional_format_formulas_share_a_work_budget() {
     assert_eq!(count(&rules), Some(2.0));
     rules.budget = rules.spent.get();
     assert_eq!(count(&rules), Some(2.0), "the last one within the budget");
+    assert!(rules.exhausted());
     assert_eq!(count(&rules), None);
 }
