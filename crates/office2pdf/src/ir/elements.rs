@@ -1763,6 +1763,83 @@ pub struct ChartSeries {
     /// `<c:invertIfNegative>`: a bar below zero prints white in a black
     /// outline.
     pub invert_if_negative: Option<bool>,
+    /// The series' `<c:trendline>`s, in document order.
+    pub trendlines: Vec<ChartTrendline>,
+    /// The series' `<c:errBars>`, in document order.
+    pub error_bars: Vec<ChartErrorBars>,
+}
+
+/// The curve a trendline fits (`<c:trendlineType>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChartTrendKind {
+    #[default]
+    Linear,
+    Exponential,
+    Logarithmic,
+    Power,
+    /// Of the order `<c:order>` states.
+    Polynomial(u8),
+    /// Over the points `<c:period>` states.
+    MovingAverage(u16),
+}
+
+/// A `<c:trendline>`.
+#[derive(Debug, Clone, Default)]
+pub struct ChartTrendline {
+    /// `<c:name>`; without one the name says what is fitted to what.
+    pub name: Option<String>,
+    pub kind: ChartTrendKind,
+    /// How far the line runs past the last and before the first point, in
+    /// units of the X axis or in categories.
+    pub forward: f64,
+    pub backward: f64,
+    pub intercept: Option<f64>,
+    pub show_equation: bool,
+    pub show_r_squared: bool,
+    pub line: ChartLine,
+    pub dash: Option<BorderLineStyle>,
+    pub cap: Option<LineCap>,
+    pub label: ChartTrendLabel,
+    /// A deleted `<c:legendEntry>` names it: they count on from the series.
+    pub legend_hidden: bool,
+}
+
+/// A `<c:trendlineLbl>`: how the equation and R² print.
+#[derive(Debug, Clone, Default)]
+pub struct ChartTrendLabel {
+    pub number_format: Option<String>,
+    pub typeface: Option<String>,
+    pub text_style: ChartTextStyle,
+    /// How far the label was moved from its own place, in shares of the
+    /// chart's extent.
+    pub offset: Option<(f64, f64)>,
+}
+
+/// How far error bars reach (`<c:errValType>`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChartErrorAmount {
+    Fixed(f64),
+    /// Of the point's value.
+    Percentage(f64),
+    /// So many standard deviations either side of the mean.
+    StandardDeviation(f64),
+    StandardError,
+    Custom {
+        plus: Vec<f64>,
+        minus: Vec<f64>,
+    },
+}
+
+/// A `<c:errBars>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartErrorBars {
+    /// `<c:errDir val="x"/>`.
+    pub along_x: bool,
+    pub plus: bool,
+    pub minus: bool,
+    pub amount: ChartErrorAmount,
+    pub no_end_cap: bool,
+    pub line: ChartLine,
 }
 
 /// A filled series' stated outline: `c:spPr/a:ln` with a solid colour.

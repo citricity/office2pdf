@@ -33,6 +33,8 @@ fn series(values: &[f64]) -> ChartSeries {
         line_dash: None,
         point_outlines: Vec::new(),
         invert_if_negative: None,
+        trendlines: Vec::new(),
+        error_bars: Vec::new(),
         name: None,
         values: values.to_vec(),
         fill: None,

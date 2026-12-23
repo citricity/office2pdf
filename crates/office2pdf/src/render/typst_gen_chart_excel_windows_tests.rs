@@ -831,3 +831,48 @@ fn chart_parts_print_in_their_own_typefaces() {
     assert!(line_of("S1").contains("Courier New"), "{source}");
     assert!(!line_of("C1").contains("font:"), "{source}");
 }
+
+/// A trendline is drawn, labelled and listed after the series; error bars
+/// stretch the value axis they reach past.
+#[test]
+fn trendlines_and_error_bars_are_drawn() {
+    let plain: String = bar_plot("col", &categories("C", 4), &FOUR);
+    let with = |extra: &str| {
+        source_in(
+            &part(
+                "",
+                &plain.replacen("<c:cat>", &format!("{extra}<c:cat>"), 1),
+                &legend("r"),
+            ),
+            FRAME,
+        )
+    };
+    let trend: String = with(
+        r#"<c:trendline><c:trendlineType val="linear"/><c:dispRSqr val="1"/><c:dispEq val="1"/></c:trendline>"#,
+    );
+    assert!(trend.contains("Linear (S1)"), "{trend}");
+    assert!(trend.contains("R² = "), "{trend}");
+    assert!(trend.contains("[y = "), "{trend}");
+    let bars: String = with(
+        r#"<c:errBars><c:errBarType val="both"/><c:errValType val="fixedVal"/><c:noEndCap val="0"/><c:val val="1000"/></c:errBars>"#,
+    );
+    let blacks = |source: &str| source.matches("0.75pt + rgb(0, 0, 0)").count();
+    assert_eq!(blacks(&bars) - blacks(&with("")), 4 * 3, "{bars}");
+    assert!(bars.contains("[1200]") || bars.contains("[1500]"), "{bars}");
+}
+
+/// A round cap lengthens every dash by the line's width, so the dashes are
+/// drawn that much shorter: `sysDot` as dots.
+#[test]
+fn round_capped_dashes_are_shortened() {
+    let trend: String = bar_plot("col", &categories("C", 4), &FOUR).replacen(
+        "<c:cat>",
+        r#"<c:trendline><c:spPr><a:ln w="19050" cap="rnd"><a:prstDash val="sysDot"/></a:ln></c:spPr><c:trendlineType val="linear"/></c:trendline><c:cat>"#,
+        1,
+    );
+    let source = source_in(&part("", &trend, ""), FRAME);
+    assert!(
+        source.contains(r#"dash: (0pt, 3pt), cap: "round""#),
+        "{source}"
+    );
+}

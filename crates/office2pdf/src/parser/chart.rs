@@ -616,8 +616,15 @@ pub(super) fn parse_chart_xml_with_defaults(
     }
 
     for index in legend_deleted_entries {
+        let count: usize = series.len();
         if let Some(entry) = series.get_mut(index) {
             entry.legend_hidden = true;
+        } else if let Some(trend) = series
+            .iter_mut()
+            .flat_map(|entry| &mut entry.trendlines)
+            .nth(index - count)
+        {
+            trend.legend_hidden = true;
         }
     }
 
@@ -2476,6 +2483,8 @@ fn parse_single_series(
     // Kept by point until the values are known: a point can state any index.
     let mut stated_outlines: Vec<(usize, crate::ir::ChartSeriesOutline)> = Vec::new();
     let mut invert_if_negative: Option<bool> = None;
+    let mut trendlines: Vec<crate::ir::ChartTrendline> = Vec::new();
+    let mut error_bars: Vec<crate::ir::ChartErrorBars> = Vec::new();
 
     loop {
         match reader.read_event() {
@@ -2530,6 +2539,9 @@ fn parse_single_series(
                 // own for the label box, which would otherwise be read as the
                 // series fill.
                 b"dLbls" => data_labels = parse_data_labels(reader, scheme),
+                // So do these, for their own lines.
+                b"trendline" => trendlines.push(parse_trendline(reader, scheme)),
+                b"errBars" => error_bars.extend(parse_error_bars(reader, scheme)),
                 // A scatter or bubble series' X values. The first series'
                 // also stand in as the chart's categories, for the plots that
                 // have no X axis of their own; every series keeps its own
@@ -2612,6 +2624,8 @@ fn parse_single_series(
             line_dash,
             point_outlines,
             invert_if_negative,
+            trendlines,
+            error_bars,
             name,
             values,
             fill,
@@ -2632,6 +2646,166 @@ fn parse_single_series(
         },
         (categories, category_format),
     )
+}
+
+/// An element's `val` as a number.
+fn stated_number(e: &quick_xml::events::BytesStart<'_>) -> Option<f64> {
+    xml_util::get_attr_str(e, b"val")?.trim().parse().ok()
+}
+
+/// Read a `<c:trendline>`, consuming it whole.
+fn parse_trendline(
+    reader: &mut Reader<&[u8]>,
+    scheme: &SchemeColors<'_>,
+) -> crate::ir::ChartTrendline {
+    use crate::ir::ChartTrendKind;
+    let mut trend = crate::ir::ChartTrendline::default();
+    let mut kind = String::new();
+    let mut order: u8 = 2;
+    let mut period: u16 = 2;
+    let mut in_name = false;
+    let mut name = String::new();
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
+                b"name" => in_name = true,
+                b"spPr" => {
+                    let properties = parse_shape_properties(reader, b"spPr", scheme);
+                    trend.line = properties.line();
+                    trend.dash = properties.line_dash;
+                    trend.cap = properties.line_geometry.cap;
+                }
+                b"trendlineLbl" => trend.label = parse_trendline_label(reader, scheme),
+                _ => {}
+            },
+            Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
+                b"trendlineType" => {
+                    kind = xml_util::get_attr_str(e, b"val").unwrap_or_default();
+                }
+                b"order" => order = stated_number(e).map_or(order, |value| value as u8),
+                b"period" => period = stated_number(e).map_or(period, |value| value as u16),
+                b"forward" => trend.forward = stated_number(e).unwrap_or(0.0),
+                b"backward" => trend.backward = stated_number(e).unwrap_or(0.0),
+                b"intercept" => trend.intercept = stated_number(e),
+                b"dispRSqr" => trend.show_r_squared = ct_boolean(e),
+                b"dispEq" => trend.show_equation = ct_boolean(e),
+                _ => {}
+            },
+            Ok(Event::Text(ref text)) if in_name => {
+                if let Ok(value) = text.xml_content(OOXML_XML_VERSION) {
+                    name.push_str(value.as_ref());
+                }
+            }
+            Ok(Event::GeneralRef(ref reference)) if in_name => {
+                if let Some(value) = xml_util::decode_general_ref(reference) {
+                    name.push_str(&value);
+                }
+            }
+            Ok(Event::End(ref e)) => match e.local_name().as_ref() {
+                b"name" => in_name = false,
+                b"trendline" => break,
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    trend.name = Some(name).filter(|name| !name.is_empty());
+    trend.kind = match kind.as_str() {
+        "exp" => ChartTrendKind::Exponential,
+        "log" => ChartTrendKind::Logarithmic,
+        "power" => ChartTrendKind::Power,
+        "poly" => ChartTrendKind::Polynomial(order),
+        "movingAvg" => ChartTrendKind::MovingAverage(period),
+        _ => ChartTrendKind::Linear,
+    };
+    trend
+}
+
+/// Read a `<c:trendlineLbl>`, consuming it whole.
+fn parse_trendline_label(
+    reader: &mut Reader<&[u8]>,
+    scheme: &SchemeColors<'_>,
+) -> crate::ir::ChartTrendLabel {
+    let mut label = crate::ir::ChartTrendLabel::default();
+    let (mut x, mut y): (Option<f64>, Option<f64>) = (None, None);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
+                b"spPr" => xml_util::skip_element(reader, b"spPr"),
+                b"tx" => xml_util::skip_element(reader, b"tx"),
+                b"txPr" => {
+                    (label.typeface, label.text_style) = parse_chart_text_style(reader, scheme);
+                }
+                _ => {}
+            },
+            Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
+                b"x" => x = stated_number(e),
+                b"y" => y = stated_number(e),
+                b"numFmt" => label.number_format = explicit_format_code(e),
+                _ => {}
+            },
+            Ok(Event::End(ref e)) if e.local_name().as_ref() == b"trendlineLbl" => break,
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    label.offset = x.zip(y);
+    label
+}
+
+/// Read a `<c:errBars>`, consuming it whole.
+fn parse_error_bars(
+    reader: &mut Reader<&[u8]>,
+    scheme: &SchemeColors<'_>,
+) -> Option<crate::ir::ChartErrorBars> {
+    use crate::ir::ChartErrorAmount;
+    let mut along_x = false;
+    let mut kind = String::new();
+    let mut sides = String::new();
+    let mut no_end_cap = false;
+    let mut amount: f64 = 0.0;
+    let (mut plus, mut minus): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
+    let mut line = ChartLine::Automatic;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
+                b"plus" => plus = parse_value_data(reader).0,
+                b"minus" => minus = parse_value_data(reader).0,
+                b"spPr" => line = parse_shape_properties(reader, b"spPr", scheme).line(),
+                _ => {}
+            },
+            Ok(Event::Empty(ref e)) => {
+                let stated = || xml_util::get_attr_str(e, b"val").unwrap_or_default();
+                match e.local_name().as_ref() {
+                    b"errDir" => along_x = stated() == "x",
+                    b"errBarType" => sides = stated(),
+                    b"errValType" => kind = stated(),
+                    b"noEndCap" => no_end_cap = ct_boolean(e),
+                    b"val" => amount = stated_number(e).unwrap_or(0.0),
+                    _ => {}
+                }
+            }
+            Ok(Event::End(ref e)) if e.local_name().as_ref() == b"errBars" => break,
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    Some(crate::ir::ChartErrorBars {
+        along_x,
+        plus: sides != "minus",
+        minus: sides != "plus",
+        amount: match kind.as_str() {
+            "cust" => ChartErrorAmount::Custom { plus, minus },
+            "percentage" => ChartErrorAmount::Percentage(amount),
+            "stdDev" => ChartErrorAmount::StandardDeviation(amount),
+            "stdErr" => ChartErrorAmount::StandardError,
+            "fixedVal" => ChartErrorAmount::Fixed(amount),
+            _ => return None,
+        },
+        no_end_cap,
+        line,
+    })
 }
 
 /// The width of an `<a:ln>` that states a colour but no `w`: Office's
@@ -3150,6 +3324,21 @@ struct ShapeProperties {
 }
 
 impl ShapeProperties {
+    /// The shape's line, for an element that is one.
+    fn line(&self) -> ChartLine {
+        if self.line_suppressed {
+            ChartLine::Suppressed
+        } else if self.line_color.is_none() && self.line_width_pt.is_none() {
+            ChartLine::Automatic
+        } else {
+            ChartLine::Explicit {
+                width_pt: self.line_width_pt,
+                color: self.line_color.map(|(color, _)| color),
+                alpha: self.line_color.and_then(|(_, alpha)| alpha),
+            }
+        }
+    }
+
     /// The outline the shape states with a colour of its own.
     fn outline(&self) -> Option<crate::ir::ChartSeriesOutline> {
         self.line_color
@@ -3810,7 +3999,7 @@ fn parse_value_data(reader: &mut Reader<&[u8]>) -> (Vec<f64>, Option<String>) {
                         format_code = Some(code.to_string());
                     }
                 }
-                b"val" | b"yVal" | b"bubbleSize" => break,
+                b"val" | b"yVal" | b"bubbleSize" | b"plus" | b"minus" => break,
                 _ => {}
             },
             Ok(Event::Eof) | Err(_) => break,

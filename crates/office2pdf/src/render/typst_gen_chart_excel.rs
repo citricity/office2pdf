@@ -12,6 +12,8 @@
 
 use super::*;
 
+#[path = "typst_gen_chart_excel_analysis.rs"]
+mod analysis;
 #[path = "typst_gen_chart_excel_pie.rs"]
 mod pie;
 #[path = "typst_gen_chart_excel_table.rs"]
@@ -781,8 +783,18 @@ struct LegendEntry {
 
 /// What stands before a legend entry's name.
 enum LegendKey {
-    Square { fill: String, stroke: String },
-    Line { series: usize, color: String },
+    Square {
+        fill: String,
+        stroke: String,
+    },
+    Line {
+        series: usize,
+        color: String,
+    },
+    /// A trendline's stroke, unless it is switched off.
+    Trend {
+        stroke: Option<String>,
+    },
 }
 
 /// Whether a legend beside the plot lists the last series first, so its order
@@ -838,11 +850,28 @@ impl<'a> Legend<'a> {
                 ChartType::Line | ChartType::Scatter
             )
         };
+        // The trendlines are listed after every series.
+        let trends: Vec<(&crate::ir::ChartTrendline, String)> = chart
+            .series
+            .iter()
+            .enumerate()
+            .flat_map(|(at, series)| {
+                let name: String =
+                    (series.name.clone()).unwrap_or_else(|| default_series_name(chart, at));
+                series
+                    .trendlines
+                    .iter()
+                    .filter(|trend| !trend.legend_hidden)
+                    .map(move |trend| (trend, analysis::trend_name(trend, &name)))
+            })
+            .collect();
+        let series_entries: usize = items.len();
         let wide_keys: bool = items
             .iter()
             .filter(|item| !item.by_point)
             .map(|item| &chart.series[item.series])
-            .any(|series| is_line(series) && !series.line_hidden);
+            .any(|series| is_line(series) && !series.line_hidden)
+            || !trends.is_empty();
         let side: f64 = LEGEND_SQUARE_SHARE * (face.ascent + face.descent);
         let (key_w, key_gap): (f64, f64) = if wide_keys {
             (LEGEND_KEY_LEN_PT, LEGEND_LINE_GAP_PT)
@@ -884,6 +913,14 @@ impl<'a> Legend<'a> {
                     key,
                 }
             })
+            .chain(trends.into_iter().map(|(trend, name)| LegendEntry {
+                width: key_w + key_gap + face.width(&name),
+                lines: vec![name.clone()],
+                name,
+                key: LegendKey::Trend {
+                    stroke: analysis::trend_stroke(trend),
+                },
+            }))
             .collect();
         if entries.is_empty() {
             return None;
@@ -923,7 +960,7 @@ impl<'a> Legend<'a> {
             };
         } else {
             if lists_last_series_first(chart) {
-                legend.entries.reverse();
+                legend.entries[..series_entries].reverse();
             }
             legend.wrap_names(legend.stated.map_or(
                 frame.0 * SIDE_LEGEND_SHARE - SIDE_LEGEND_TRAIL_PT,
@@ -1193,6 +1230,11 @@ impl<'a> Legend<'a> {
                     format_f64(self.key_w),
                     format_f64(side),
                 );
+            }
+            LegendKey::Trend { stroke } => {
+                if let Some(stroke) = stroke {
+                    write_rule(out, (x, middle), (x + self.key_w, middle), stroke);
+                }
             }
             LegendKey::Line { series, color } => {
                 let s: &crate::ir::ChartSeries = &chart.series[*series];
@@ -1537,7 +1579,10 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let pose: &crate::ir::ChartAxisPose = &details.pose;
     let horizontal: bool = matches!(chart.chart_type, ChartType::Bar);
     let xy: bool = is_xy_chart(chart);
-    let x_chart: Option<Chart> = xy.then(|| x_axis_chart(chart));
+    let x_chart: Option<Chart> =
+        xy.then(|| analysis::scaled_chart(chart, x_axis_chart(chart), true));
+    // What the automatic value axes have to reach.
+    let scaled: &Chart = &analysis::scaled_chart(chart, chart.clone(), false);
 
     let value_face = Face::new(
         chart.value_axis_font_family(),
@@ -1720,13 +1765,13 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     // The plot's width follows the labels down its left edge, and those
     // follow the scale, which only needs the plot's length.
     let mut value_scale_primary: ValueScale = value_scale(
-        chart,
+        scaled,
         ChartValueAxisRole::Primary,
         if horizontal { frame_w } else { flat_h },
         horizontal,
     );
     let secondary_scale: Option<ValueScale> =
-        secondary.map(|_| value_scale(chart, ChartValueAxisRole::Secondary, flat_h, false));
+        secondary.map(|_| value_scale(scaled, ChartValueAxisRole::Secondary, flat_h, false));
     let right_labels: Vec<String> = secondary_drawn
         .zip(secondary_scale)
         .map_or_else(Vec::new, |(_, scale)| {
@@ -1794,7 +1839,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
                 ),
                 None => (
                     chart,
-                    value_scale(chart, ChartValueAxisRole::Primary, plot_w, true),
+                    value_scale(scaled, ChartValueAxisRole::Primary, plot_w, true),
                 ),
             };
             if xy {
@@ -1883,6 +1928,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
 
     let canvas = Canvas {
         chart,
+        frame,
         plot,
         horizontal,
         primary: value_scale_primary,
@@ -1894,7 +1940,9 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     canvas.write_bars(out);
     canvas.write_axes(out);
     canvas.write_high_low_lines(out);
+    canvas.write_error_bars(out);
     canvas.write_lines(out);
+    canvas.write_trendlines(out);
     canvas.write_data_labels(out);
 
     // Tick labels.
@@ -2164,6 +2212,7 @@ fn write_plot_area(out: &mut String, chart: &Chart, plot: Plot) {
 /// The laid-out plot and its scales, on which the series are drawn.
 struct Canvas<'a> {
     chart: &'a Chart,
+    frame: (f64, f64),
     plot: Plot,
     horizontal: bool,
     primary: ValueScale,
@@ -2194,12 +2243,16 @@ impl Canvas<'_> {
 
     /// The middle of category `index` across a vertical plot.
     fn category_x(&self, index: usize) -> f64 {
+        self.category_x_at(index as f64)
+    }
+
+    fn category_x_at(&self, place: f64) -> f64 {
         let half: f64 = if points_on_ticks(self.chart) {
             0.0
         } else {
             0.5
         };
-        let along: f64 = (index as f64 + half) * self.band();
+        let along: f64 = (place + half) * self.band();
         if self.chart.axis_details.pose.category_reversed {
             self.plot.right() - along
         } else {
@@ -2209,7 +2262,11 @@ impl Canvas<'_> {
 
     /// The middle of category `index` up a horizontal plot.
     fn category_y(&self, index: usize) -> f64 {
-        let along: f64 = (index as f64 + 0.5) * self.band();
+        self.category_y_at(index as f64)
+    }
+
+    fn category_y_at(&self, place: f64) -> f64 {
+        let along: f64 = (place + 0.5) * self.band();
         if self.chart.axis_details.pose.category_reversed {
             self.plot.y + along
         } else {
@@ -3078,26 +3135,64 @@ fn point_paint(series: &crate::ir::ChartSeries, index: usize, color: &str) -> St
     }
 }
 
+/// A dash array for a stroke `width_pt` wide. A round or square cap adds half
+/// the width to each end of a dash, so Excel shortens the dashes by as much.
+fn dash_array(
+    dash: BorderLineStyle,
+    width_pt: f64,
+    cap: Option<crate::ir::LineCap>,
+) -> Option<String> {
+    let capped: f64 = match cap {
+        Some(crate::ir::LineCap::Round | crate::ir::LineCap::Square) => width_pt,
+        _ => 0.0,
+    };
+    let lengths: Vec<String> = fmt::drawingml_dash_array_pt(dash, width_pt)?
+        .iter()
+        .enumerate()
+        .map(|(at, length)| {
+            let drawn: f64 = if at % 2 == 0 {
+                (length - capped).max(0.0)
+            } else {
+                length + capped
+            };
+            format!("{}pt", format_f64(drawn))
+        })
+        .collect();
+    Some(format!("({})", lengths.join(", ")))
+}
+
+/// A plain or a dashed stroke.
+fn dashed_stroke(
+    color: &str,
+    width_pt: f64,
+    dash: Option<BorderLineStyle>,
+    cap: Option<crate::ir::LineCap>,
+) -> String {
+    let width: String = format_f64(width_pt);
+    let Some(dash) = dash.and_then(|dash| dash_array(dash, width_pt, cap)) else {
+        return format!("{width}pt + {color}");
+    };
+    let cap: &str = match cap {
+        Some(crate::ir::LineCap::Round) => ", cap: \"round\"",
+        Some(crate::ir::LineCap::Square) => ", cap: \"square\"",
+        _ => "",
+    };
+    format!("(paint: {color}, thickness: {width}pt, dash: {dash}{cap})")
+}
+
 /// The stroke of a series' line, dashes included.
 fn line_stroke(series: &crate::ir::ChartSeries, color: &str) -> String {
     let stroke: String = series_stroke(series, color);
-    let Some(dash) = series
+    let width: f64 = series_line_pt(series);
+    let cap: Option<crate::ir::LineCap> = series.line_geometry.cap;
+    match series
         .line_dash
-        .and_then(|dash| fmt::drawingml_dash_array_pt(dash, series_line_pt(series)))
-    else {
-        return stroke;
-    };
-    let dash: String = dash
-        .iter()
-        .map(|length| format!("{}pt", format_f64(*length)))
-        .collect::<Vec<String>>()
-        .join(", ");
-    match stroke.strip_suffix(')').filter(|_| stroke.starts_with('(')) {
-        Some(open) => format!("{open}, dash: ({dash}))"),
-        None => format!(
-            "(paint: {color}, thickness: {}pt, dash: ({dash}))",
-            format_f64(series_line_pt(series))
-        ),
+        .and_then(|dash| dash_array(dash, width, cap))
+        .zip(stroke.strip_suffix(')').filter(|_| stroke.starts_with('(')))
+    {
+        Some((dash, open)) => format!("{open}, dash: {dash})"),
+        None if series.line_dash.is_some() => dashed_stroke(color, width, series.line_dash, cap),
+        None => stroke,
     }
 }
 
