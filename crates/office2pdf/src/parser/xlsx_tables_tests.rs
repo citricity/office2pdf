@@ -925,3 +925,16 @@ fn a_one_cell_table_prints_its_style() {
     assert_eq!(table.fill_at(1, 2), Some(accent_light_band()));
     assert_eq!(table.fill_at(2, 2), None);
 }
+
+/// Windows Excel gives a workbook without a theme part the Office 2023
+/// theme: `TableStyleMedium2` prints its header in `#156082`.
+#[test]
+fn a_workbook_without_a_theme_takes_the_office_2023_accents() {
+    let table = parse_table_part_with(
+        &module_inventory_table(r#"<tableStyleInfo name="TableStyleMedium2" showRowStripes="1"/>"#),
+        &style_palette(""),
+        &CustomTableStyles::new(),
+    )
+    .expect("parsed");
+    assert_eq!(table.fill_at(1, 4), Some(Color::new(0x15, 0x60, 0x82)));
+}

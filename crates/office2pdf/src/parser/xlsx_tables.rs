@@ -351,19 +351,28 @@ fn parse_cell_reference(reference: &str) -> Option<(u32, u32)> {
 
 /// The theme slots the built-in styles resolve against.
 ///
-/// A workbook whose theme part is missing or unreadable still prints an
-/// accent-less style, because Excel's default `lt1`/`dk1` are plain white and
-/// black; only the accented members go unresolved.
+/// A workbook without a theme part, as some libraries write, takes the one a
+/// new workbook gets in current Excel: the Office 2023 theme.
 fn style_palette(theme_xml: &str) -> StylePalette {
     let scheme = crate::parser::drawingml::parse_theme_color_scheme(theme_xml);
+    let slot = |name: &str, office: Color| scheme.get(name).copied().unwrap_or(office);
+    let accents: [Color; 6] = [
+        Color::new(0x15, 0x60, 0x82),
+        Color::new(0xE9, 0x71, 0x32),
+        Color::new(0x19, 0x6B, 0x24),
+        Color::new(0x0F, 0x9E, 0xD5),
+        Color::new(0xA0, 0x2B, 0x93),
+        Color::new(0x4E, 0xA7, 0x2E),
+    ];
     StylePalette {
         accents: (1..=6)
-            .map_while(|index| scheme.get(&format!("accent{index}")).copied())
+            .zip(accents)
+            .map(|(index, office)| slot(&format!("accent{index}"), office))
             .collect(),
-        light: scheme.get("lt1").copied().unwrap_or(Color::white()),
-        dark: scheme.get("dk1").copied().unwrap_or(Color::black()),
-        light2: scheme.get("lt2").copied(),
-        dark2: scheme.get("dk2").copied(),
+        light: slot("lt1", Color::white()),
+        dark: slot("dk1", Color::black()),
+        light2: Some(slot("lt2", Color::new(0xE8, 0xE8, 0xE8))),
+        dark2: Some(slot("dk2", Color::new(0x0E, 0x28, 0x41))),
     }
 }
 
