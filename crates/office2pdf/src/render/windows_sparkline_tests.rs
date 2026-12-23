@@ -101,3 +101,13 @@ fn a_line_marks_its_coloured_points_and_breaks_at_a_gap() {
     assert_eq!(image.get_pixel(middle, 9).0, [200, 0, 0, 255]);
     assert_eq!(inked(&image, middle + 6), None);
 }
+
+/// A line over a very long range prints in reasonable time, and a cell too
+/// narrow for the margins prints nothing.
+#[test]
+fn a_line_over_a_long_range_prints_and_a_sliver_of_a_cell_does_not() {
+    let values: Vec<f64> = (0..200_000).map(|index| f64::from(index % 7)).collect();
+    let sparkline = printed(SparklineKind::Line, &values);
+    assert!(inked(&raster(&sparkline), 150).is_some());
+    assert!(png(&sparkline, 2.0, 36.0, 1.0).is_none());
+}

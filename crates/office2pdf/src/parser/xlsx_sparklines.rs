@@ -103,7 +103,11 @@ const NO_COLOR: RawSparklineColor = RawSparklineColor {
 fn raw_group(reader: &Reader<&[u8]>, element: &BytesStart<'_>) -> RawSparklineGroup {
     let value = |name: &[u8]| attr_value(reader, element, name);
     let is_on = |name: &[u8]| value(name).is_some_and(|on| on == "1" || on == "true");
-    let number = |name: &[u8]| value(name).and_then(|number| number.parse::<f64>().ok());
+    let number = |name: &[u8]| {
+        value(name)
+            .and_then(|number| number.parse::<f64>().ok())
+            .filter(|number| number.is_finite())
+    };
     let axis_end = |kind: &[u8], fixed: &[u8]| match value(kind).as_deref() {
         Some("group") => AxisEnd::Group,
         Some("custom") => number(fixed).map_or(AxisEnd::Individual, AxisEnd::Fixed),
@@ -310,6 +314,10 @@ fn source_values(
     } else {
         (end.1, start.1)
     };
+    // Excel takes a sparkline's values from one row or one column.
+    if start_col != end_col && start_row != end_row {
+        return None;
+    }
     let mut values = Vec::new();
     for row in start_row..=end_row {
         for col in start_col..=end_col {
@@ -542,6 +550,28 @@ mod tests {
             resolved[&(6, 2)].point_colors,
             [blue(5), None, blue(2), None]
         );
+    }
+
+    /// A block of cells is no source for a sparkline (a whole sheet's would
+    /// read billions of them), and an axis end or weight that is no finite
+    /// number is as good as unstated.
+    #[test]
+    fn a_block_of_cells_and_an_endless_axis_are_not_followed() {
+        let group = |range: &str| {
+            parse_worksheet_groups(&format!(
+                r#"<x14:sparklineGroup lineWeight="NaN" maxAxisType="custom" manualMax="inf"><x14:colorSeries rgb="FF000001"/><x14:sparklines><x14:sparkline><xm:f>S!{range}</xm:f><xm:sqref>F1</xm:sqref></x14:sparkline></x14:sparklines></x14:sparklineGroup>"#
+            ))
+        };
+        let mut book = umya_spreadsheet::new_file_empty_worksheet();
+        let sheet = book.new_sheet("S").unwrap();
+        sheet.get_cell_mut((1, 1)).set_value_number(1.0);
+        sheet.get_cell_mut((2, 1)).set_value_number(2.0);
+        let resolve = |range: &str| {
+            resolve_sparklines(&book, &HashMap::from([("S".to_string(), group(range))]))
+        };
+        assert!(resolve("A1:XFD1048576").is_empty());
+        let row = &resolve("A1:B1")["S"][&(6, 1)];
+        assert_eq!((row.maximum, row.line_weight_pt), (None, 0.75));
     }
 
     #[test]

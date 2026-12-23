@@ -43,17 +43,23 @@ impl Mark {
             }
             Mark::Line { points, reach } => {
                 let last = points.len().saturating_sub(2);
-                points.windows(2).enumerate().any(|(index, pair)| {
-                    let [(ax, ay), (bx, by)] = [pair[0], pair[1]];
-                    let (dx, dy) = (bx - ax, by - ay);
-                    let along = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy);
-                    // The line's two ends are cut square; its corners join.
-                    if (index == 0 && along < 0.0) || (index == last && along > 1.0) {
-                        return false;
-                    }
-                    let along = along.clamp(0.0, 1.0);
-                    (x - ax - along * dx).hypot(y - ay - along * dy) <= *reach
-                })
+                // The points run from left to right, so only the segments
+                // that come within reach of `x` can cover it.
+                let from = points.partition_point(|point| point.0 < x - reach);
+                let to = points.partition_point(|point| point.0 <= x + reach);
+                let near = from.saturating_sub(1)..=to.min(last);
+                near.filter_map(|index| Some((index, points.get(index..index + 2)?)))
+                    .any(|(index, pair)| {
+                        let [(ax, ay), (bx, by)] = [pair[0], pair[1]];
+                        let (dx, dy) = (bx - ax, by - ay);
+                        let along = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy);
+                        // The line's two ends are cut square; its corners join.
+                        if (index == 0 && along < 0.0) || (index == last && along > 1.0) {
+                            return false;
+                        }
+                        let along = along.clamp(0.0, 1.0);
+                        (x - ax - along * dx).hypot(y - ay - along * dy) <= *reach
+                    })
             }
             Mark::Diamond { centre, reach } => {
                 (x - centre.0).abs() + (y - centre.1).abs() <= *reach
@@ -119,6 +125,10 @@ fn marks(
         .maximum
         .unwrap_or_else(|| present().fold(f64::NEG_INFINITY, f64::max));
     let pitch: f64 = (width_pt - 2.0 * SIDE_MARGIN_PT) / values.len().max(1) as f64;
+    // A cell no wider than the margins has no room for a sparkline.
+    if pitch <= 0.0 {
+        return Vec::new();
+    }
     let (top, bottom): (f64, f64) = (VERTICAL_MARGIN_PT, height_pt - VERTICAL_MARGIN_PT);
     let height_of = |value: f64| -> f64 {
         let share = if highest > lowest {
