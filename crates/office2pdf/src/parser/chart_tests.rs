@@ -750,6 +750,10 @@ fn test_every_marker_symbol_this_renderer_draws_is_mapped() {
         ("square", MarkerSymbol::Square),
         ("triangle", MarkerSymbol::Triangle),
         ("x", MarkerSymbol::Cross),
+        ("star", MarkerSymbol::Star),
+        ("plus", MarkerSymbol::Plus),
+        ("dot", MarkerSymbol::Dot),
+        ("dash", MarkerSymbol::Dash),
     ] {
         let xml = line_series_with_marker(&format!(
             r#"<c:marker><c:symbol val="{value}"/></c:marker>"#
@@ -767,10 +771,10 @@ fn test_every_marker_symbol_this_renderer_draws_is_mapped() {
 
 #[test]
 fn test_a_symbol_with_no_shape_here_is_left_to_the_automatic_cycle() {
-    // `auto` is the file asking for the automatic symbol outright; the rest are
-    // symbols this renderer has no shape for, and substituting another named
-    // one would state something the file did not.
-    for value in ["auto", "dash", "dot", "plus", "star", "picture"] {
+    // `auto` is the file asking for the automatic symbol outright; no renderer
+    // has a shape for `picture`, and substituting a named one would state
+    // something the file did not.
+    for value in ["auto", "picture"] {
         let xml = line_series_with_marker(&format!(
             r#"<c:marker><c:symbol val="{value}"/></c:marker>"#
         ));

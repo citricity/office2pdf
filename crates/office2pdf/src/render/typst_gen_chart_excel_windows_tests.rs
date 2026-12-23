@@ -1,0 +1,500 @@
+//! Worksheet charts laid out for Windows: synthetic chart parts against the
+//! geometry of Excel's own exports of them, in points from the chart's corner.
+
+use super::*;
+
+const NS: &str = r#"xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#;
+/// The chart every measurement was taken on.
+const FRAME: (f64, f64) = (387.0, 209.0);
+
+fn windows_chart(xml: &str) -> Chart {
+    let colors = std::collections::HashMap::new();
+    let aliases = std::collections::HashMap::new();
+    let scheme = crate::parser::drawingml::SchemeColors {
+        colors: &colors,
+        aliases: &aliases,
+    };
+    let mut chart: Chart =
+        crate::parser::chart::parse_chart_xml(xml, &scheme).expect("the chart part parses");
+    chart.host = crate::ir::ChartHost::Spreadsheet;
+    chart.axis_details.windows_worksheet = true;
+    chart.text_font_family = Some("Calibri".to_string());
+    chart
+}
+
+fn source_in(xml: &str, (width, height): (f64, f64)) -> String {
+    let mut source = String::new();
+    generate_chart_in(&mut source, &windows_chart(xml), Some((width, height)));
+    source
+}
+
+fn points(values: &[String], tag: &str) -> String {
+    let points: String = values
+        .iter()
+        .enumerate()
+        .map(|(at, value)| format!(r#"<c:pt idx="{at}"><c:v>{value}</c:v></c:pt>"#))
+        .collect();
+    format!(
+        r#"<c:{tag}><c:ptCount val="{}"/>{points}</c:{tag}>"#,
+        values.len()
+    )
+}
+
+fn numbers(values: &[f64]) -> String {
+    points(
+        &values.iter().map(f64::to_string).collect::<Vec<String>>(),
+        "numLit",
+    )
+}
+
+/// `count` categories called `stem1`, `stem2` and so on.
+fn categories(stem: &str, count: usize) -> Vec<String> {
+    (1..=count).map(|at| format!("{stem}{at}")).collect()
+}
+
+fn text_size(hundredths: u32) -> String {
+    format!(
+        r#"<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="{hundredths}" b="0"/></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>"#
+    )
+}
+
+fn title(text: &str, hundredths: u32) -> String {
+    format!(
+        r#"<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:pPr><a:defRPr sz="{hundredths}"/></a:pPr><a:r><a:rPr lang="en-US" sz="{hundredths}"/><a:t>{text}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>"#
+    )
+}
+
+fn series(at: usize, properties: &str, cats: &[String], values: &[f64]) -> String {
+    format!(
+        r#"<c:ser><c:idx val="{at}"/><c:order val="{at}"/><c:tx><c:v>S{n}</c:v></c:tx>{properties}<c:cat>{cats}</c:cat><c:val>{values}</c:val></c:ser>"#,
+        n = at + 1,
+        cats = points(cats, "strLit"),
+        values = numbers(values),
+    )
+}
+
+/// An axis of 9pt labels with nothing but them, `extra` before `c:crossAx`.
+fn axis(tag: &str, (id, cross): (u8, u8), position: &str, title: &str, extra: &str) -> String {
+    let lines: &str = if tag == "valAx" {
+        "<c:majorGridlines/>"
+    } else {
+        ""
+    };
+    format!(
+        r#"<c:{tag}><c:axId val="{id}"/><c:scaling/><c:delete val="0"/><c:axPos val="{position}"/>{lines}{title}<c:majorTickMark val="out"/><c:tickLblPos val="nextTo"/>{size}<c:crossAx val="{cross}"/>{extra}</c:{tag}>"#,
+        size = text_size(900),
+    )
+}
+
+/// A chart part: its title, its plot area and its legend.
+fn part(title: &str, plot: &str, legend: &str) -> String {
+    let untitled: &str = if title.is_empty() {
+        r#"<c:autoTitleDeleted val="1"/>"#
+    } else {
+        ""
+    };
+    format!(
+        r#"<c:chartSpace {NS}><c:roundedCorners val="0"/><c:chart>{title}{untitled}<c:plotArea><c:layout/>{plot}</c:plotArea>{legend}</c:chart></c:chartSpace>"#
+    )
+}
+
+fn legend(position: &str) -> String {
+    format!(
+        r#"<c:legend><c:legendPos val="{position}"/><c:overlay val="0"/>{}</c:legend>"#,
+        text_size(900)
+    )
+}
+
+fn bars(direction: &str, series: &str, axes: &str) -> String {
+    format!(
+        r#"<c:barChart><c:barDir val="{direction}"/><c:grouping val="clustered"/><c:varyColors val="0"/>{series}<c:gapWidth val="150"/><c:axId val="1"/><c:axId val="2"/></c:barChart>{axes}"#
+    )
+}
+
+/// A column chart of `cats`, or a bar chart of them.
+fn bar_plot(direction: &str, cats: &[String], values: &[f64]) -> String {
+    let (category, value) = if direction == "bar" {
+        ("l", "b")
+    } else {
+        ("b", "l")
+    };
+    let axes: String =
+        axis("catAx", (1, 2), category, "", "") + &axis("valAx", (2, 1), value, "", "");
+    bars(direction, &series(0, "", cats, values), &axes)
+}
+
+fn lines(series: &str, extra: &str) -> String {
+    format!(
+        r#"<c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>{series}{extra}<c:marker val="1"/><c:axId val="1"/><c:axId val="2"/></c:lineChart>{}{}"#,
+        axis("catAx", (1, 2), "b", "", ""),
+        axis("valAx", (2, 1), "l", "", ""),
+    )
+}
+
+/// The number after `key` in `line`.
+fn number_after(line: &str, key: &str) -> Option<f64> {
+    let rest: &str = &line[line.find(key)? + key.len()..];
+    let end: usize = rest
+        .find(|letter: char| !(letter.is_ascii_digit() || "-.".contains(letter)))
+        .unwrap_or(rest.len());
+    rest[..end].parse().ok()
+}
+
+/// Where `text` is set: the baseline of its line.
+fn baseline_of(source: &str, text: &str) -> f64 {
+    let line: &str = source
+        .lines()
+        .find(|line| line.ends_with(&format!("[{text}]]])")))
+        .unwrap_or_else(|| panic!("{text} is printed: {source}"));
+    number_after(line, "dy: ").expect("the text is placed")
+}
+
+/// The left end, right end and height of every rule across the plot.
+fn level_rules(source: &str) -> Vec<(f64, f64, f64)> {
+    source
+        .lines()
+        .filter(|line| line.contains("line(end: (") && line.contains(", 0pt)"))
+        .filter_map(|line| {
+            let x: f64 = number_after(line, "dx: ")?;
+            Some((
+                x,
+                x + number_after(line, "line(end: (")?,
+                number_after(line, "dy: ")?,
+            ))
+        })
+        .filter(|(from, to, _)| to - from > 60.0)
+        .collect()
+}
+
+/// The plot's distances from the chart's left, top, right and bottom edges,
+/// read off its gridlines.
+fn insets(source: &str, (width, height): (f64, f64)) -> [f64; 4] {
+    let rules: Vec<(f64, f64, f64)> = level_rules(source);
+    let least = |pick: fn(&(f64, f64, f64)) -> f64| rules.iter().map(pick).fold(f64::MAX, f64::min);
+    [
+        least(|rule| rule.0),
+        least(|rule| rule.2),
+        width + least(|rule| -rule.1),
+        height + least(|rule| -rule.2),
+    ]
+}
+
+fn assert_insets(source: &str, frame: (f64, f64), excel: [f64; 4]) {
+    let ours: [f64; 4] = insets(source, frame);
+    for (side, (ours, excel)) in ours.iter().zip(excel).enumerate() {
+        assert!(
+            (ours - excel).abs() < 0.35,
+            "side {side}: {ours} for Excel's {excel}: {source}"
+        );
+    }
+}
+
+const FOUR: [f64; 4] = [3.0, 5.0, 2.0, 6.0];
+
+#[test]
+fn a_plain_plot_stands_where_excel_puts_it() {
+    let source = source_in(
+        &part("", &bar_plot("col", &categories("C", 4), &FOUR), ""),
+        FRAME,
+    );
+    assert_insets(&source, FRAME, [19.4, 11.0, 11.0, 23.2]);
+    assert!((baseline_of(&source, "7") - 13.5).abs() < 0.3, "{source}");
+    assert!((baseline_of(&source, "C1") - 200.1).abs() < 0.3, "{source}");
+}
+
+#[test]
+fn a_title_and_a_legend_take_the_bands_excel_gives_them() {
+    let plot = bar_plot("col", &categories("C", 4), &FOUR);
+    let titled = source_in(&part(&title("Title", 1400), &plot, ""), FRAME);
+    assert_insets(&titled, FRAME, [19.4, 37.1, 11.0, 23.2]);
+    let below = source_in(&part("", &plot, &legend("b")), FRAME);
+    assert_insets(&below, FRAME, [19.4, 11.0, 11.0, 46.1]);
+    let beside = source_in(&part("", &plot, &legend("r")), FRAME);
+    assert_insets(&beside, FRAME, [19.4, 11.0, 41.6, 23.2]);
+}
+
+/// A legend in the corner keeps the plot clear of its rows and its column.
+#[test]
+fn a_top_right_legend_takes_its_rows_off_the_plots_top_too() {
+    let cats = categories("C", 4);
+    let three: String = (0..3).map(|at| series(at, "", &cats, &FOUR)).collect();
+    let axes: String = axis("catAx", (1, 2), "b", "", "") + &axis("valAx", (2, 1), "l", "", "");
+    let source = source_in(&part("", &bars("col", &three, &axes), &legend("tr")), FRAME);
+    assert_insets(&source, FRAME, [19.4, 61.6, 41.6, 29.2]);
+}
+
+#[test]
+fn a_secondary_axis_prints_its_title() {
+    let cats = categories("C", 4);
+    let plot = format!(
+        r#"{}<c:lineChart><c:grouping val="standard"/>{}<c:axId val="3"/><c:axId val="4"/></c:lineChart>{}{}"#,
+        bar_plot("col", &cats, &FOUR),
+        series(1, "", &cats, &[30.0, 20.0, 40.0, 10.0]),
+        axis("catAx", (3, 4), "b", "", "").replace(r#"delete val="0""#, r#"delete val="1""#),
+        axis(
+            "valAx",
+            (4, 3),
+            "r",
+            &title("Other scale", 1000),
+            r#"<c:crosses val="max"/>"#
+        ),
+    );
+    let source = source_in(&part("", &plot, ""), FRAME);
+    assert!(source.contains("[Other scale]"), "{source}");
+}
+
+/// Category labels too wide for their slots lean at 45 degrees while a line
+/// still fits there, and those longer than half the chart are cut short.
+#[test]
+fn wide_category_labels_lean_and_long_ones_are_cut_short() {
+    let leaning = source_in(
+        &part(
+            "",
+            &bar_plot("col", &categories("LongwordX", 8), &[4.0; 8]),
+            "",
+        ),
+        FRAME,
+    );
+    assert_eq!(leaning.matches("rotate(-45deg").count(), 8, "{leaning}");
+    let cats = categories("Averyveryverylongcategorynamehere", 20);
+    let cut = source_in(&part("", &bar_plot("col", &cats, &[4.0; 20]), ""), FRAME);
+    assert_eq!(cut.matches("rotate(-45deg").count(), 20, "{cut}");
+    assert_eq!(cut.matches('\u{2026}').count(), 20, "{cut}");
+    let bottom: f64 = insets(&cut, FRAME)[3];
+    assert!((bottom - 97.1).abs() < 4.0, "Excel leaves 97.1: {bottom}");
+}
+
+#[test]
+fn a_stated_label_skip_shows_every_nth_category() {
+    let axes: String = axis("catAx", (1, 2), "b", "", r#"<c:tickLblSkip val="3"/>"#)
+        + &axis("valAx", (2, 1), "l", "", "");
+    let plot = bars("col", &series(0, "", &categories("C", 9), &[2.0; 9]), &axes);
+    let source = source_in(&part("", &plot, ""), FRAME);
+    for (label, shown) in [
+        ("C1", true),
+        ("C2", false),
+        ("C4", true),
+        ("C6", false),
+        ("C7", true),
+    ] {
+        assert_eq!(
+            source.contains(&format!("[{label}]")),
+            shown,
+            "{label}: {source}"
+        );
+    }
+}
+
+/// A bar chart whose slots are shorter than a line labels every other
+/// category: at 9pt, from 16 of them in 175pt.
+#[test]
+fn a_crowded_bar_chart_skips_category_labels() {
+    for (count, shown) in [(14, 14), (16, 8), (40, 14), (60, 15)] {
+        let source = source_in(
+            &part(
+                "",
+                &bar_plot("bar", &categories("Cat", count), &vec![3.0; count]),
+                "",
+            ),
+            FRAME,
+        );
+        assert_eq!(source.matches("[Cat").count(), shown, "{count}: {source}");
+    }
+}
+
+#[test]
+fn a_bar_charts_category_label_breaks_at_half_the_chart() {
+    let cats = vec!["Several plain words that together overrun half of this chart".to_string()];
+    let source = source_in(&part("", &bar_plot("bar", &cats, &[3.0]), ""), FRAME);
+    assert_eq!(source.matches("[Several").count(), 1, "{source}");
+    assert!(
+        !source.contains("of this chart]")
+            || !source.contains("[Several plain words that together overrun half of this chart]")
+    );
+}
+
+/// Across a bar chart 9pt labels stand some 31pt apart or further.
+#[test]
+fn a_horizontal_value_axis_labels_as_densely_as_excels() {
+    let ticks = |width: f64| -> usize {
+        let source = source_in(
+            &part(
+                "",
+                &bar_plot("bar", &categories("C", 4), &[1.2, 3.1, 2.2, 4.7]),
+                "",
+            ),
+            (width, 209.0),
+        );
+        (0..=9)
+            .filter(|tick| source.contains(&format!("[{tick}]")))
+            .count()
+    };
+    assert_eq!(ticks(180.0), 4, "0, 2, 4, 6");
+    assert_eq!(ticks(200.0), 6, "0 to 5");
+}
+
+/// An automatic marker is 7pt across and outlined in its series' colour; one
+/// whose size is stated keeps it.
+#[test]
+fn automatic_markers_are_seven_points_across() {
+    let cats = categories("C", 3);
+    let source = source_in(
+        &part("", &lines(&series(0, "", &cats, &[2.0, 2.0, 2.0]), ""), ""),
+        FRAME,
+    );
+    let diamond: &str = source
+        .lines()
+        .find(|line| line.contains("polygon(fill: rgb") && line.contains("0.75pt + rgb"))
+        .expect("a marker is drawn");
+    let corners: Vec<f64> = diamond
+        .split("), (")
+        .filter_map(|corner| {
+            corner
+                .trim_start_matches(|l: char| !l.is_ascii_digit())
+                .split("pt")
+                .next()?
+                .parse()
+                .ok()
+        })
+        .collect();
+    let right: f64 = corners[1..].iter().copied().fold(f64::MIN, f64::max);
+    let left: f64 = corners[1..].iter().copied().fold(f64::MAX, f64::min);
+    assert!((right - left - 7.0).abs() < 0.01, "{diamond}");
+}
+
+#[test]
+fn high_low_lines_join_each_categorys_extremes() {
+    let cats = categories("C", 3);
+    let both = series(0, "", &cats, &[2.0, 3.0, 2.0]) + &series(1, "", &cats, &[4.0, 5.0, 4.0]);
+    let upright = |source: &str| source.matches("line(end: (0pt, ").count();
+    let without = upright(&source_in(&part("", &lines(&both, ""), ""), FRAME));
+    let with = upright(&source_in(
+        &part("", &lines(&both, "<c:hiLowLines/>"), ""),
+        FRAME,
+    ));
+    assert_eq!(with - without, 3);
+}
+
+#[test]
+fn a_dashed_series_line_and_a_gradient_fill_print_as_such() {
+    let cats = categories("C", 3);
+    let dashed = r#"<c:spPr><a:ln w="28575"><a:solidFill><a:srgbClr val="4F81BD"/></a:solidFill><a:prstDash val="dash"/></a:ln></c:spPr>"#;
+    let source = source_in(
+        &part(
+            "",
+            &lines(&series(0, dashed, &cats, &[2.0, 3.0, 2.0]), ""),
+            "",
+        ),
+        FRAME,
+    );
+    assert!(source.contains("dash: ("), "{source}");
+    let shaded = r#"<c:spPr><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill></c:spPr>"#;
+    let axes: String = axis("catAx", (1, 2), "b", "", "") + &axis("valAx", (2, 1), "l", "", "");
+    let source = source_in(
+        &part(
+            "",
+            &bars("col", &series(0, shaded, &cats, &[2.0, 3.0, 2.0]), &axes),
+            "",
+        ),
+        FRAME,
+    );
+    assert_eq!(source.matches("gradient.linear").count(), 3, "{source}");
+}
+
+/// The group whose category axis is drawn is the primary one, though the
+/// file writes the other first.
+#[test]
+fn the_primary_group_is_the_one_whose_category_axis_is_drawn() {
+    let cats = categories("C", 4);
+    let plot = format!(
+        r#"{}<c:lineChart><c:grouping val="standard"/>{}<c:axId val="3"/><c:axId val="4"/></c:lineChart>{}{}"#,
+        bar_plot("col", &cats, &[30.0, 20.0, 40.0, 10.0])
+            .replacen(r#"delete val="0""#, r#"delete val="1""#, 1)
+            .replace(r#"axPos val="l""#, r#"axPos val="r""#),
+        series(1, "", &cats, &FOUR),
+        axis("catAx", (3, 4), "b", "", ""),
+        axis("valAx", (4, 3), "l", "", ""),
+    );
+    let source = source_in(&part("", &plot, ""), FRAME);
+    assert!(source.contains("[C1]"), "{source}");
+    let ends: Vec<&str> = ["[7]", "[45]"]
+        .iter()
+        .filter(|text| source.contains(**text))
+        .copied()
+        .collect();
+    assert_eq!(ends, ["[7]", "[45]"], "{source}");
+    let place = |text: &str| -> f64 {
+        let line = source
+            .lines()
+            .find(|line| line.contains(text))
+            .expect("set");
+        number_after(line, "dx: ").expect("placed")
+    };
+    assert!(place("[7]") < 100.0 && place("[45]") > 200.0, "{source}");
+}
+
+/// A 3-D bar family states no overlap: its stacks still share one slot.
+#[test]
+fn stacked_3d_bars_stand_on_one_another() {
+    let cats = categories("C", 1);
+    let both = series(0, "", &cats, &[3.0]) + &series(1, "", &cats, &[4.0]);
+    let axes: String = axis("catAx", (1, 2), "b", "", "") + &axis("valAx", (2, 1), "l", "", "");
+    let plot = bars("col", &both, &axes)
+        .replace("barChart>", "bar3DChart>")
+        .replace(r#"grouping val="clustered""#, r#"grouping val="stacked""#);
+    let source = source_in(&part("", &plot, ""), FRAME);
+    let lefts: Vec<f64> = source
+        .lines()
+        .filter(|line| line.contains("rect(") && line.contains("fill: rgb("))
+        .filter_map(|line| number_after(line, "dx: "))
+        .collect();
+    assert_eq!(lefts.len(), 2, "{source}");
+    assert!((lefts[0] - lefts[1]).abs() < 1e-6, "{lefts:?}");
+}
+
+/// The Mac layout and the other hosts keep their own renderers.
+#[test]
+fn other_hosts_and_layouts_are_not_laid_out_here() {
+    let columns = part("", &bar_plot("col", &categories("C", 4), &FOUR), "");
+    for xml in [&columns] {
+        let here = source_in(xml, FRAME);
+        let mut elsewhere = windows_chart(xml);
+        elsewhere.host = crate::ir::ChartHost::Presentation;
+        let mut mac = windows_chart(xml);
+        mac.axis_details.windows_worksheet = false;
+        for other in [&elsewhere, &mac] {
+            let mut source = String::new();
+            generate_chart_in(&mut source, other, Some(FRAME));
+            assert_ne!(source, here);
+        }
+    }
+}
+
+/// The turn of the `count` day labels under a chart's date axis.
+fn date_label_turn(count: u32) -> Option<f64> {
+    let days: Vec<f64> = (0..count).map(|day| f64::from(43000 + day)).collect();
+    let cats: Vec<String> = days.iter().map(f64::to_string).collect();
+    let line = series(0, "", &cats, &vec![3.0; days.len()]).replace("strLit>", "numLit>");
+    let xml = part("", &lines(&line, ""), "")
+        .replace("catAx>", "dateAx>")
+        .replacen(
+            r#"<c:majorTickMark val="out"/>"#,
+            r#"<c:numFmt formatCode="yyyy\-mm\-dd" sourceLinked="0"/><c:majorTickMark val="out"/>"#,
+            1,
+        );
+    let source = source_in(&xml, FRAME);
+    let label: &str = source
+        .lines()
+        .find(|line| line.contains("[2017"))
+        .unwrap_or_else(|| panic!("a date is printed: {source}"));
+    number_after(label, "rotate(")
+}
+
+/// Day labels lie flat, lean at 45 degrees or stand upright by their pitch.
+#[test]
+fn date_labels_turn_as_excels_do() {
+    assert_eq!(date_label_turn(7), None);
+    assert_eq!(date_label_turn(8), Some(-45.0));
+    assert_eq!(date_label_turn(18), Some(-45.0));
+    assert_eq!(date_label_turn(20), Some(-90.0));
+}

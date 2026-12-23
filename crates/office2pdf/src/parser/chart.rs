@@ -188,6 +188,7 @@ pub(super) fn parse_chart_xml_with_defaults(
     let mut grouping: Option<ChartGrouping> = None;
     let mut gap_width_percent: Option<f64> = None;
     let mut overlap_percent: Option<f64> = None;
+    let mut high_low_lines: Option<ChartLine> = None;
     let mut legend_position: Option<LegendPosition> = None;
     // `<c:legend>` presence, not its position: a chart that declares no legend
     // still gets a default position, so the position alone cannot say whether
@@ -231,6 +232,20 @@ pub(super) fn parse_chart_xml_with_defaults(
     // for it (issue #1215).
     let mut title_text_style: ChartTextStyle = ChartTextStyle::default();
     let mut title_layout: Option<ChartTitleLayout> = None;
+    let mut title_overlay: bool = false;
+    let mut rounded_corners: Option<bool> = None;
+    // Excel looks down on a 3-D pie that states no view by 30 degrees.
+    let mut view = crate::ir::ChartPieView {
+        elevation_deg: 30.0,
+        turn_deg: 0.0,
+    };
+    let mut pie_view: Option<crate::ir::ChartPieView> = None;
+    let mut title_paragraph_starts: Vec<usize> = Vec::new();
+    let mut legend_origin: Option<(f64, f64)> = None;
+    let mut legend_size: Option<(f64, f64)> = None;
+    let mut legend_overlay: bool = false;
+    let mut plot_area_fill: ChartAreaFill = ChartAreaFill::Unspecified;
+    let mut plot_area_outline: ChartAreaOutline = ChartAreaOutline::Default;
     // A legend can override the chart space's run properties independently of
     // its position and visibility (issue #1236).
     let mut legend_text_style: ChartTextStyle = ChartTextStyle::default();
@@ -251,6 +266,17 @@ pub(super) fn parse_chart_xml_with_defaults(
             Ok(Event::Start(e) | Event::Empty(e)) if e.local_name().as_ref() == b"style" => {
                 style = xml_util::get_attr_i64(&e, b"val");
             }
+            Ok(Event::Start(e) | Event::Empty(e))
+                if e.local_name().as_ref() == b"roundedCorners" =>
+            {
+                rounded_corners = Some(ct_boolean(&e));
+            }
+            Ok(Event::Start(e) | Event::Empty(e)) if e.local_name().as_ref() == b"rotX" => {
+                view.elevation_deg = xml_util::get_attr_i64(&e, b"val").unwrap_or(0) as f64;
+            }
+            Ok(Event::Start(e) | Event::Empty(e)) if e.local_name().as_ref() == b"rotY" => {
+                view.turn_deg = xml_util::get_attr_i64(&e, b"val").unwrap_or(0) as f64;
+            }
             Ok(Event::Start(ref e)) => {
                 let local = e.local_name();
                 let tag: &[u8] = local.as_ref();
@@ -259,6 +285,11 @@ pub(super) fn parse_chart_xml_with_defaults(
                 }
                 if tag == b"spPr" && chart_element_ended {
                     (chart_area_fill, chart_area_outline) =
+                        parse_chart_area_properties(&mut reader, scheme);
+                } else if tag == b"spPr" && in_plot_area {
+                    // The families and axes consume their own `c:spPr`, so
+                    // one met here is the plot area's.
+                    (plot_area_fill, plot_area_outline) =
                         parse_chart_area_properties(&mut reader, scheme);
                 } else if tag == b"txPr" && chart_element_ended {
                     let (family, style, _) = parse_chart_text_properties(&mut reader, scheme);
@@ -272,19 +303,22 @@ pub(super) fn parse_chart_xml_with_defaults(
                     data_table = Some(parse_data_table(&mut reader));
                 } else if tag == b"legend" {
                     // Declared, unless the element switches itself off.
-                    let (deleted, position, style, deleted_entries) =
-                        parse_legend(&mut reader, scheme);
-                    has_legend = !deleted;
-                    legend_deleted_entries = deleted_entries;
-                    legend_position = legend_position.or(position);
-                    legend_text_style = style;
+                    let legend: ParsedLegend = parse_legend(&mut reader, scheme);
+                    has_legend = !legend.deleted;
+                    legend_deleted_entries = legend.deleted_entries;
+                    legend_position = legend_position.or(legend.position);
+                    legend_text_style = legend.style;
+                    legend_origin = legend.origin;
+                    legend_size = legend.size;
+                    legend_overlay = legend.overlay;
                 } else if tag == b"title" && title.is_none() {
-                    let (text, names_own_text, style, layout, _) =
-                        parse_chart_title(&mut reader, scheme);
-                    title = text;
-                    has_automatic_title = !names_own_text;
-                    title_text_style = style;
-                    title_layout = layout;
+                    let parsed: ParsedChartTitle = parse_chart_title(&mut reader, scheme);
+                    title = parsed.text;
+                    has_automatic_title = !parsed.names_own_text;
+                    title_text_style = parsed.style;
+                    title_layout = parsed.layout;
+                    title_overlay = parsed.overlay;
+                    title_paragraph_starts = parsed.paragraph_starts;
                 } else if tag == b"catAx" {
                     category_axes.push(parse_axis(&mut reader, b"catAx", scheme));
                 } else if tag == b"dateAx" {
@@ -307,6 +341,9 @@ pub(super) fn parse_chart_xml_with_defaults(
                             && matches!(style, Some(2 | 10 | 18 | 26 | 34 | 42)),
                         ..Default::default()
                     };
+                    if tag == b"pie3DChart" {
+                        pie_view = Some(view);
+                    }
                     let family_first_series: usize = series.len();
                     let had_categories: bool = !categories.is_empty();
                     parse_chart_series(
@@ -418,6 +455,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                         }
                         _ => plot.bar_band_layout(),
                     };
+                    high_low_lines = high_low_lines.or(plot.high_low_lines);
                     gap_width_percent = gap_width_percent.or(gap_width);
                     overlap_percent = overlap_percent.or(overlap);
                 }
@@ -693,6 +731,44 @@ pub(super) fn parse_chart_xml_with_defaults(
                 value_labels_hidden: value_axis.tick_label_position.as_deref() == Some("none"),
                 category_labels_hidden: category_axis.tick_label_position.as_deref()
                     == Some("none"),
+                category_labels_at_edge: labels_keep_to_edge(
+                    category_axis.tick_label_position.as_deref(),
+                ),
+                value_labels_at_edge: labels_keep_to_edge(
+                    value_axis.tick_label_position.as_deref(),
+                ),
+                title_overlay,
+                title_paragraph_starts,
+                windows_worksheet: false,
+                absent_is_true: false,
+                pie_view,
+                high_low_lines,
+                chart_style: style,
+                rounded_corners,
+                legend_origin,
+                legend_size,
+                legend_overlay,
+                category_label_skip: category_axis.label_skip,
+                category_gridline: category_axis.gridline,
+                value_gridline: value_axis.gridline,
+                x_axis_min: category_axis.min,
+                x_axis_max: category_axis.max,
+                x_axis_major_unit: category_axis.major_unit,
+                secondary_value_title: secondary_value_axis
+                    .as_ref()
+                    .and_then(|axis| axis.stated_title.clone()),
+                stated_category_title: category_axis.stated_title.clone(),
+                stated_value_title: value_axis.stated_title.clone(),
+                secondary_value_title_style: secondary_value_axis
+                    .as_ref()
+                    .map(|axis| axis.title_style)
+                    .unwrap_or_default(),
+                secondary_value_title_turn: secondary_value_axis
+                    .as_ref()
+                    .map(|axis| axis.title_turn)
+                    .unwrap_or_default(),
+                plot_area_fill,
+                plot_area_outline,
             }
         },
         secondary_value_axis: secondary_value_axis.map(|axis| ChartSecondaryValueAxis {
@@ -794,6 +870,13 @@ fn parse_plot_area_layout(reader: &mut Reader<&[u8]>) -> Option<ChartPlotAreaLay
 /// so only two explicit edge modes are deterministic enough to carry into the
 /// renderer (issue #1423).
 fn parse_title_layout(reader: &mut Reader<&[u8]>) -> Option<ChartTitleLayout> {
+    parse_edge_layout(reader).map(|(layout, _)| layout)
+}
+
+/// [`parse_title_layout`] with the `c:w` and `c:h` a legend's layout adds.
+fn parse_edge_layout(reader: &mut Reader<&[u8]>) -> Option<(ChartTitleLayout, Option<(f64, f64)>)> {
+    let mut w: Option<f64> = None;
+    let mut h: Option<f64> = None;
     let mut x_mode: Option<String> = None;
     let mut y_mode: Option<String> = None;
     let mut x: Option<f64> = None;
@@ -810,6 +893,8 @@ fn parse_title_layout(reader: &mut Reader<&[u8]>) -> Option<ChartTitleLayout> {
                     b"yMode" => y_mode = value(),
                     b"x" => x = number(),
                     b"y" => y = number(),
+                    b"w" => w = number(),
+                    b"h" => h = number(),
                     _ => {}
                 }
             }
@@ -823,7 +908,7 @@ fn parse_title_layout(reader: &mut Reader<&[u8]>) -> Option<ChartTitleLayout> {
         return None;
     }
     let (x, y) = (x?, y?);
-    (x.is_finite() && y.is_finite()).then_some(ChartTitleLayout { x, y })
+    (x.is_finite() && y.is_finite()).then_some((ChartTitleLayout { x, y }, w.zip(h)))
 }
 
 /// Read `c:chartSpace/c:txPr` into the face and the run properties its
@@ -1316,6 +1401,8 @@ fn resolve_axis_groups(
 /// What one `<c:catAx>` or `<c:valAx>` element says about itself.
 #[derive(Default)]
 struct Axis {
+    /// The title whatever its turn, empty when the file states an empty one.
+    stated_title: Option<String>,
     /// `<c:axId>` — the identity a chart family references this axis by.
     id: Option<String>,
     /// `<c:axPos>` — the plot edge the axis runs along: `l`, `r`, `t` or `b`.
@@ -1352,12 +1439,20 @@ struct Axis {
     tick_label_position: Option<String>,
     /// `<c:crossBetween val>` on a value axis: `between` or `midCat`.
     cross_between: Option<String>,
+    /// `<c:tickLblSkip>`: a label every n-th category.
+    label_skip: Option<usize>,
     /// Whether this is a `<c:dateAx>`.
     is_date: bool,
     /// `<c:baseTimeUnit>` of a date axis.
     base_time_unit: Option<crate::ir::ChartTimeUnit>,
     /// `<c:majorTimeUnit>` of a date axis.
     major_time_unit: Option<crate::ir::ChartTimeUnit>,
+}
+
+/// Whether an axis' tick labels keep to an edge of the plot (`low`, `high`)
+/// rather than standing beside the axis line wherever it crosses.
+fn labels_keep_to_edge(position: Option<&str>) -> bool {
+    matches!(position, Some("low" | "high"))
 }
 
 /// The number format a value axis prints its tick labels in.
@@ -1441,14 +1536,21 @@ fn parse_axis(reader: &mut Reader<&[u8]>, end_tag: &[u8], scheme: &SchemeColors<
             // prints its placeholder, "Axis Title", there: dropping it left
             // the axis untitled where Excel prints two words.
             Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"title" => {
-                let (text, names_own_text, style, _, turn) = parse_chart_title(reader, scheme);
+                let ParsedChartTitle {
+                    text,
+                    names_own_text,
+                    style,
+                    turn,
+                    ..
+                } = parse_chart_title(reader, scheme);
                 let text =
                     text.or_else(|| (!names_own_text).then(|| AUTOMATIC_AXIS_TITLE.to_string()));
-                let text: Option<String> = text.filter(|_| !title_turn_is_oblique(turn));
-                if axis.title.is_none() {
+                if axis.stated_title.is_none() {
+                    axis.stated_title = Some(text.clone().unwrap_or_default());
                     axis.title_style = style;
                     axis.title_turn = turn;
                 }
+                let text: Option<String> = text.filter(|_| !title_turn_is_oblique(turn));
                 axis.title = axis.title.or(text);
             }
             Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"txPr" => {
@@ -1524,6 +1626,13 @@ fn parse_axis(reader: &mut Reader<&[u8]>, end_tag: &[u8], scheme: &SchemeColors<
                 axis.tick_label_position = xml_util::get_attr_str(e, b"val");
             }
             Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e))
+                if e.local_name().as_ref() == b"tickLblSkip" =>
+            {
+                axis.label_skip = xml_util::get_attr_str(e, b"val")
+                    .and_then(|val| val.parse().ok())
+                    .filter(|skip| *skip > 0);
+            }
+            Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e))
                 if e.local_name().as_ref() == b"crossBetween" =>
             {
                 axis.cross_between = xml_util::get_attr_str(e, b"val");
@@ -1546,6 +1655,20 @@ fn parse_axis(reader: &mut Reader<&[u8]>, end_tag: &[u8], scheme: &SchemeColors<
     axis
 }
 
+/// What a `<c:legend>` says.
+struct ParsedLegend {
+    deleted: bool,
+    position: Option<LegendPosition>,
+    style: ChartTextStyle,
+    deleted_entries: Vec<usize>,
+    /// The edge-mode corner its `<c:layout>` states.
+    origin: Option<(f64, f64)>,
+    /// The width and height that layout states.
+    size: Option<(f64, f64)>,
+    /// `<c:overlay val="1"/>`.
+    overlay: bool,
+}
+
 /// Consume a `<c:legend>` body, reporting whether it switches itself off and
 /// which edge it names, and the run properties its entries take.
 ///
@@ -1553,10 +1676,10 @@ fn parse_axis(reader: &mut Reader<&[u8]>, end_tag: &[u8], scheme: &SchemeColors<
 /// that was turned off but whose settings were kept, the same shape the axes
 /// use. The position comes back from here too because this consumes the body,
 /// so `<c:legendPos>` never reaches the caller's loop (issue #762).
-fn parse_legend(
-    reader: &mut Reader<&[u8]>,
-    scheme: &SchemeColors<'_>,
-) -> (bool, Option<LegendPosition>, ChartTextStyle, Vec<usize>) {
+fn parse_legend(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> ParsedLegend {
+    let mut origin: Option<(f64, f64)> = None;
+    let mut size: Option<(f64, f64)> = None;
+    let mut overlay: bool = false;
     let mut deleted = false;
     let mut deleted_entries: Vec<usize> = Vec::new();
     let mut position: Option<LegendPosition> = None;
@@ -1565,6 +1688,7 @@ fn parse_legend(
         match reader.read_event() {
             Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
                 b"delete" => deleted = ct_boolean(e),
+                b"overlay" => overlay = ct_boolean(e),
                 b"legendPos" => {
                     position = xml_util::get_attr_str(e, b"val")
                         .as_deref()
@@ -1582,6 +1706,12 @@ fn parse_legend(
                     }
                 }
                 b"txPr" => style = parse_chart_text_style(reader, scheme),
+                b"layout" => {
+                    if let Some((layout, extent)) = parse_edge_layout(reader) {
+                        origin = Some((layout.x, layout.y));
+                        size = extent;
+                    }
+                }
                 _ => {}
             },
             Ok(Event::End(ref e)) if e.local_name().as_ref() == b"legend" => break,
@@ -1589,7 +1719,15 @@ fn parse_legend(
             _ => {}
         }
     }
-    (deleted, position, style, deleted_entries)
+    ParsedLegend {
+        deleted,
+        position,
+        style,
+        deleted_entries,
+        origin,
+        size,
+        overlay,
+    }
 }
 
 /// A `c:legendEntry`'s index when it deletes its entry. Its `c:txPr` is
@@ -1691,12 +1829,10 @@ enum RichRunScope {
 /// A title is one string in the model, so where several runs state the same
 /// property the first one that states it wins — the rule `<c:txPr>` already
 /// follows for a repeated `<a:defRPr>`.
-fn parse_chart_rich_text(
-    reader: &mut Reader<&[u8]>,
-    scheme: &SchemeColors<'_>,
-) -> (String, ChartTextStyle, ChartTitleTurn) {
+fn parse_chart_rich_text(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> ParsedRichText {
     let mut turn: ChartTitleTurn = ChartTitleTurn::Automatic;
     let mut text = String::new();
+    let mut paragraph_starts: Vec<usize> = Vec::new();
     let mut in_t: bool = false;
     let mut paragraph: ChartTextStyle = ChartTextStyle::default();
     let mut run: ChartTextStyle = ChartTextStyle::default();
@@ -1733,6 +1869,7 @@ fn parse_chart_rich_text(
             }
             Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
                 b"bodyPr" => turn = title_turn(e),
+                b"p" | b"br" if !text.is_empty() => paragraph_starts.push(text.len()),
                 b"pPr" => in_p_pr = true,
                 b"r" => in_run = true,
                 b"ln" => in_line = true,
@@ -1750,6 +1887,7 @@ fn parse_chart_rich_text(
             },
             Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
                 b"bodyPr" => turn = title_turn(e),
+                b"p" | b"br" if !text.is_empty() => paragraph_starts.push(text.len()),
                 // A self-closing property element opens no scope: `<a:ln>`'s
                 // fill would otherwise still be read as the text colour.
                 b"defRPr" if in_p_pr => read_def_rpr_into(e, &mut paragraph),
@@ -1790,12 +1928,40 @@ fn parse_chart_rich_text(
         }
     }
 
-    (text, paragraph.overridden_by(run), turn)
+    ParsedRichText {
+        text,
+        paragraph_starts,
+        style: paragraph.overridden_by(run),
+        turn,
+    }
 }
 
-/// Whether a title is turned by other than a quarter: Windows Excel prints
-/// no axis title stating such a turn (20 or -45 degrees, `a:bodyPr rot`),
-/// whether its text is its own or the automatic "Axis Title".
+/// What a title's `<c:tx><c:rich>` says.
+struct ParsedRichText {
+    text: String,
+    /// Byte offsets into `text` where a new paragraph or line starts.
+    paragraph_starts: Vec<usize>,
+    style: ChartTextStyle,
+    turn: ChartTitleTurn,
+}
+
+/// What a `<c:title>` says.
+struct ParsedChartTitle {
+    text: Option<String>,
+    /// It carries a `<c:tx>`, so its text is its own and not automatic.
+    names_own_text: bool,
+    style: ChartTextStyle,
+    layout: Option<ChartTitleLayout>,
+    turn: ChartTitleTurn,
+    /// `<c:overlay val="1"/>`.
+    overlay: bool,
+    /// Byte offsets into `text` where a new paragraph or line starts.
+    paragraph_starts: Vec<usize>,
+}
+
+/// Whether a title is turned by other than a quarter (20 or -45 degrees,
+/// `a:bodyPr rot`). Only the Windows worksheet layout sets such a title;
+/// the others leave it out.
 fn title_turn_is_oblique(turn: ChartTitleTurn) -> bool {
     matches!(turn, ChartTitleTurn::Turned(deg) if deg != 0.0 && deg.abs() != 90.0)
 }
@@ -1844,16 +2010,9 @@ fn rich_scope_style<'a>(
 /// beside a chart space that states nothing at all (issue #1215). The
 /// `<c:tx><c:rich>` runs that carry the string are more specific still, and
 /// outrank that `<c:txPr>` in turn (issue #1424).
-fn parse_chart_title(
-    reader: &mut Reader<&[u8]>,
-    scheme: &SchemeColors<'_>,
-) -> (
-    Option<String>,
-    bool,
-    ChartTextStyle,
-    Option<ChartTitleLayout>,
-    ChartTitleTurn,
-) {
+fn parse_chart_title(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> ParsedChartTitle {
+    let mut overlay: bool = false;
+    let mut paragraph_starts: Vec<usize> = Vec::new();
     let mut text = String::new();
     let mut in_t = false;
     let mut names_own_text = false;
@@ -1883,14 +2042,18 @@ fn parse_chart_title(
                 } else if local.as_ref() == b"rich" {
                     // Consumes through `</c:rich>`, text included, so `a:t`
                     // never reaches the arm below.
-                    let (rich_text, style, rich_turn) = parse_chart_rich_text(reader, scheme);
-                    turn = rich_turn;
-                    text.push_str(&rich_text);
-                    rich_style = rich_style.overridden_by(style);
+                    let rich: ParsedRichText = parse_chart_rich_text(reader, scheme);
+                    turn = rich.turn;
+                    paragraph_starts.extend(rich.paragraph_starts.iter().map(|at| at + text.len()));
+                    text.push_str(&rich.text);
+                    rich_style = rich_style.overridden_by(rich.style);
                 } else if matches!(local.as_ref(), b"t" | b"v") {
                     // `c:v` is the cached text of a title linked to a cell.
                     in_t = true;
                 }
+            }
+            Ok(Event::Empty(ref e)) if e.local_name().as_ref() == b"overlay" => {
+                overlay = ct_boolean(e);
             }
             Ok(Event::Text(ref t)) if in_t => {
                 if let Ok(s) = t.xml_content(OOXML_XML_VERSION) {
@@ -1928,19 +2091,27 @@ fn parse_chart_title(
             ChartTitleTurn::Turned(deg)
         };
     }
+    let leading: usize = text.len() - text.trim_start().len();
     let trimmed = text.trim().to_string();
+    let paragraph_starts: Vec<usize> = paragraph_starts
+        .into_iter()
+        .filter_map(|at| at.checked_sub(leading))
+        .filter(|at| (1..trimmed.len()).contains(at))
+        .collect();
     let title: Option<String> = if trimmed.is_empty() {
         None
     } else {
         Some(trimmed)
     };
-    (
-        title,
+    ParsedChartTitle {
+        text: title,
         names_own_text,
-        tx_pr_style.overridden_by(rich_style),
+        style: tx_pr_style.overridden_by(rich_style),
         layout,
         turn,
-    )
+        overlay,
+        paragraph_starts,
+    }
 }
 
 /// Plot-area settings that sit beside `<c:ser>` inside a chart type element.
@@ -1964,6 +2135,8 @@ struct PlotAreaProps {
     second_pie_size: Option<String>,
     second_pie_points: Vec<usize>,
     series_lines: bool,
+    /// `<c:hiLowLines>`, written after a line family's series.
+    high_low_lines: Option<ChartLine>,
     /// `<c:gapWidth>`, exclusive to the bar family. Office writes it after the
     /// last `</c:ser>`, so it lands here rather than on a series.
     gap_width: Option<String>,
@@ -2124,9 +2297,14 @@ fn parse_chart_series(
                         plot.category_format = cats_format;
                     }
                     series.push(ser);
+                } else if e.local_name().as_ref() == b"hiLowLines" {
+                    plot.high_low_lines = Some(parse_chart_line(reader, b"hiLowLines", scheme));
                 } else {
                     plot.absorb(e);
                 }
+            }
+            Ok(Event::Empty(ref e)) if e.local_name().as_ref() == b"hiLowLines" => {
+                plot.high_low_lines = Some(ChartLine::Automatic);
             }
             Ok(Event::Empty(ref e)) => {
                 plot.absorb(e);
@@ -2166,6 +2344,10 @@ fn parse_single_series(
     let mut x_values: Vec<f64> = Vec::new();
     let mut bubble_sizes: Vec<f64> = Vec::new();
     let mut explosion: crate::ir::ChartExplosion = crate::ir::ChartExplosion::default();
+    let mut smooth: Option<bool> = None;
+    let mut line_dash: Option<crate::ir::BorderLineStyle> = None;
+    let mut point_outlines: Vec<Option<crate::ir::ChartSeriesOutline>> = Vec::new();
+    let mut invert_if_negative: Option<bool> = None;
 
     loop {
         match reader.read_event() {
@@ -2191,16 +2373,8 @@ fn parse_single_series(
                     line_width_pt = line_width_pt.or(properties.line_width_pt);
                     line_hidden = line_hidden || properties.line_suppressed;
                     area_paint = area_paint.or(properties.area_paint);
-                    outline = outline.or(properties
-                        .line_color
-                        .filter(|_| !properties.line_suppressed)
-                        .map(|(color, alpha)| crate::ir::ChartSeriesOutline {
-                            width_pt: properties
-                                .line_width_pt
-                                .unwrap_or(DEFAULT_SERIES_OUTLINE_PT),
-                            color,
-                            alpha,
-                        }));
+                    line_dash = line_dash.or(properties.line_dash);
+                    outline = outline.or(properties.outline());
                     line_geometry.cap = line_geometry.cap.or(properties.line_geometry.cap);
                     line_geometry.join = line_geometry.join.or(properties.line_geometry.join);
                     line_geometry.miter_limit = line_geometry
@@ -2212,6 +2386,12 @@ fn parse_single_series(
                     if let Some(index) = point.index {
                         if let Some(point_explosion) = point.explosion {
                             explosion.points.push((index, point_explosion));
+                        }
+                        if point.outline.is_some() {
+                            if point_outlines.len() <= index {
+                                point_outlines.resize(index + 1, None);
+                            }
+                            point_outlines[index] = point.outline;
                         }
                         if point.has_shape {
                             point_fills.insert(index, (point.fill, point.fill_mode));
@@ -2246,6 +2426,12 @@ fn parse_single_series(
             },
             Ok(Event::Empty(ref e)) if e.local_name().as_ref() == b"explosion" => {
                 explosion.series = explosion_fraction(e).unwrap_or(0.0);
+            }
+            Ok(Event::Empty(ref e)) if e.local_name().as_ref() == b"smooth" => {
+                smooth = Some(ct_boolean(e));
+            }
+            Ok(Event::Empty(ref e)) if e.local_name().as_ref() == b"invertIfNegative" => {
+                invert_if_negative = Some(ct_boolean(e));
             }
             Ok(Event::End(ref e)) if e.local_name().as_ref() == b"ser" => break,
             Ok(Event::Eof) | Err(_) => break,
@@ -2291,6 +2477,10 @@ fn parse_single_series(
             legend_hidden: false,
             outline,
             area_paint,
+            smooth,
+            line_dash,
+            point_outlines,
+            invert_if_negative,
             name,
             values,
             fill,
@@ -2378,6 +2568,7 @@ fn parse_data_labels(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> D
 
     if !separator.is_empty() {
         labels.separator = separator;
+        labels.separator_stated = true;
     }
     // A position the part did not state is settled by the grouping, which the
     // caller knows; `Center` stands in until then and matches the stacked
@@ -2631,10 +2822,10 @@ fn set_marker_paint(
 /// `<c:symbol val>` as ECMA-376 §21.2.3.29 `ST_MarkerStyle` names the symbols.
 ///
 /// `auto` is the file asking for the automatic symbol, so it maps to `None`
-/// like an absent element. `dash`, `dot`, `plus`, `star` and `picture` map
-/// there too, for want of a shape to draw them as: the automatic cycle at
-/// least keeps adjacent series apart, where substituting one named symbol for
-/// another would state something the file did not.
+/// like an absent element. `picture` maps there too, for want of a shape to
+/// draw it as: the automatic cycle at least keeps adjacent series apart, where
+/// substituting one named symbol for another would state something the file
+/// did not.
 fn marker_symbol_for(value: &str) -> Option<MarkerSymbol> {
     match value {
         "none" => Some(MarkerSymbol::Off),
@@ -2643,6 +2834,10 @@ fn marker_symbol_for(value: &str) -> Option<MarkerSymbol> {
         "square" => Some(MarkerSymbol::Square),
         "triangle" => Some(MarkerSymbol::Triangle),
         "x" => Some(MarkerSymbol::Cross),
+        "star" => Some(MarkerSymbol::Star),
+        "plus" => Some(MarkerSymbol::Plus),
+        "dot" => Some(MarkerSymbol::Dot),
+        "dash" => Some(MarkerSymbol::Dash),
         _ => None,
     }
 }
@@ -2655,6 +2850,7 @@ struct DataPoint {
     has_shape: bool,
     fill: Option<Color>,
     fill_mode: ChartFillMode,
+    outline: Option<crate::ir::ChartSeriesOutline>,
     /// `<c:explosion>`, as a fraction of the radius.
     explosion: Option<f64>,
 }
@@ -2673,6 +2869,7 @@ fn parse_data_point(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> Da
     let mut fill: Option<Color> = None;
     let mut fill_mode = ChartFillMode::Automatic;
     let mut explosion: Option<f64> = None;
+    let mut outline: Option<crate::ir::ChartSeriesOutline> = None;
 
     loop {
         match reader.read_event() {
@@ -2682,6 +2879,7 @@ fn parse_data_point(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> Da
             Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"spPr" => {
                 has_shape = true;
                 let properties = parse_shape_properties(reader, b"spPr", scheme);
+                outline = outline.or(properties.outline());
                 fill = fill.or(properties.fill);
                 if fill_mode == ChartFillMode::Automatic {
                     fill_mode = properties.fill_mode;
@@ -2707,6 +2905,7 @@ fn parse_data_point(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> Da
         has_shape,
         fill,
         fill_mode,
+        outline,
         explosion,
     }
 }
@@ -2812,8 +3011,79 @@ struct ShapeProperties {
     line_suppressed: bool,
     /// The colour `<a:ln><a:solidFill>` states, with its opacity.
     line_color: Option<(Color, Option<f64>)>,
+    /// `<a:ln><a:prstDash>`.
+    line_dash: Option<crate::ir::BorderLineStyle>,
     /// The shape's own fill, where a plain colour does not say it all.
     area_paint: Option<crate::ir::ChartAreaPaint>,
+}
+
+impl ShapeProperties {
+    /// The outline the shape states with a colour of its own.
+    fn outline(&self) -> Option<crate::ir::ChartSeriesOutline> {
+        self.line_color
+            .filter(|_| !self.line_suppressed)
+            .map(|(color, alpha)| crate::ir::ChartSeriesOutline {
+                width_pt: self.line_width_pt.unwrap_or(DEFAULT_SERIES_OUTLINE_PT),
+                color,
+                alpha,
+            })
+    }
+}
+
+/// The ends of an `<a:gradFill>` whose start tag was read.
+fn parse_gradient(
+    reader: &mut Reader<&[u8]>,
+    scheme: &SchemeColors<'_>,
+) -> Option<crate::ir::ChartAreaGradient> {
+    let mut stop: Option<f64> = None;
+    let mut stops: Vec<(f64, Color, f64)> = Vec::new();
+    let mut radial: bool = false;
+    let mut angle_deg: f64 = 0.0;
+    loop {
+        let event = reader.read_event();
+        let mut color: Option<drawingml::ParsedColor> = None;
+        match &event {
+            Ok(Event::Start(e) | Event::Empty(e)) => match e.local_name().as_ref() {
+                b"gs" => {
+                    stop = xml_util::get_attr_str(e, b"pos")
+                        .and_then(|pos| pos.parse::<f64>().ok())
+                        .map(|pos| pos / 100_000.0);
+                }
+                b"lin" => {
+                    angle_deg = xml_util::get_attr_str(e, b"ang")
+                        .and_then(|ang| ang.parse::<f64>().ok())
+                        .map_or(0.0, |ang| ang / 60_000.0);
+                }
+                b"path" => radial = true,
+                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" => {
+                    color = Some(if matches!(event, Ok(Event::Start(_))) {
+                        drawingml::parse_color_from_start(reader, e, scheme)
+                    } else {
+                        drawingml::parse_color_from_empty(e, scheme)
+                    });
+                }
+                _ => {}
+            },
+            Ok(Event::End(e)) if e.local_name().as_ref() == b"gradFill" => break,
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        if let Some(parsed) = color
+            && let (Some(pos), Some(color)) = (stop, parsed.color)
+        {
+            stops.push((pos, color, gradient_opacity(parsed.alpha)));
+        }
+    }
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (first, last) = (stops.first()?, stops.last()?);
+    Some(crate::ir::ChartAreaGradient {
+        start: first.1,
+        end: last.1,
+        radial,
+        angle_deg,
+        stop_positions: (first.0.clamp(0.0, 1.0), last.0.clamp(0.0, 1.0)),
+        stop_opacities: (first.2, last.2),
+    })
 }
 
 /// Read only the chart style's direct dataPointLine shape properties. Other
@@ -2927,6 +3197,13 @@ fn parse_shape_properties(
                     properties.line_geometry.cap.or_else(|| read_line_cap(e));
             }
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e))
+                if in_line && e.local_name().as_ref() == b"prstDash" =>
+            {
+                properties.line_dash = xml_util::get_attr_str(e, b"val")
+                    .filter(|preset| preset != "solid")
+                    .map(|preset| crate::parser::pptx::shapes::pptx_dash_to_border_style(&preset));
+            }
+            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e))
                 if in_line && matches!(e.local_name().as_ref(), b"round" | b"bevel" | b"miter") =>
             {
                 if properties.line_geometry.join.is_none()
@@ -2951,6 +3228,12 @@ fn parse_shape_properties(
                 if in_line && e.local_name().as_ref() == b"noFill" =>
             {
                 properties.line_suppressed = true;
+            }
+            Ok(Event::Start(ref e)) if !in_line && e.local_name().as_ref() == b"gradFill" => {
+                let gradient = parse_gradient(reader, scheme);
+                properties.area_paint = properties
+                    .area_paint
+                    .or(gradient.map(crate::ir::ChartAreaPaint::Gradient));
             }
             Ok(Event::Start(ref e)) if !in_line && e.local_name().as_ref() == b"pattFill" => {
                 let preset: Option<crate::ir::PatternPreset> = xml_util::get_attr_str(e, b"prst")

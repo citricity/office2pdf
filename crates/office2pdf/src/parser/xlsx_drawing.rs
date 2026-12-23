@@ -231,7 +231,24 @@ pub(super) fn extract_charts_with_anchors(
         }
     }
 
+    let absent_is_true: bool =
+        !written_before_excel_2010(&read_zip_entry_string(&mut archive, "docProps/app.xml"));
+    for anchor in result.values_mut().flatten() {
+        anchor.chart.axis_details.absent_is_true = absent_is_true;
+    }
     result
+}
+
+/// Whether `docProps/app.xml` names a version before Excel 2010 (14.0) as the
+/// workbook's writer. Those left out boolean chart elements that are false,
+/// which the schema reads as true, and Excel still reads their files so; a
+/// file that names no version gets the schema's reading.
+fn written_before_excel_2010(app_xml: &str) -> bool {
+    app_xml
+        .split_once("<AppVersion>")
+        .and_then(|(_, rest)| rest.split(['.', '<']).next())
+        .and_then(|major| major.trim().parse::<u32>().ok())
+        .is_some_and(|major| major < 14)
 }
 
 /// Every chart XML path a sheet's drawing part reaches, whether or not the

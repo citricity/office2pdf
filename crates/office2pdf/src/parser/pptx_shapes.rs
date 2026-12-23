@@ -8,7 +8,7 @@ use crate::ir::Subpath;
 /// appearance, which merged rhythms that differ by more than a factor of two
 /// (`lgDash` 8w on against `sysDash` 3w on) and put `lgDashDot` — a
 /// long-dash-dot — into the dot bucket, so it rendered as dots (issue #758).
-pub(super) fn pptx_dash_to_border_style(val: &str) -> BorderLineStyle {
+pub(in crate::parser) fn pptx_dash_to_border_style(val: &str) -> BorderLineStyle {
     match val {
         "dot" => BorderLineStyle::Dotted,
         "sysDot" => BorderLineStyle::SystemDot,
