@@ -607,7 +607,7 @@ pub(super) fn font_metrics(family: &str, size_pt: f64) -> WindowsFontMetrics {
 }
 
 /// The Normal font of new workbooks in current Excel.
-const APTOS_NARROW_FAMILY: &str = "Aptos Narrow";
+pub(super) const APTOS_NARROW_FAMILY: &str = "Aptos Narrow";
 
 /// Integer pixels per em at `per_pt` pixels per point, as GDI rounds a font
 /// size to its device.

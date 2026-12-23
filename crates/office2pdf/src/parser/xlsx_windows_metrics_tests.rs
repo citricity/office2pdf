@@ -1140,6 +1140,38 @@ fn a_missing_normal_font_prices_the_grid_on_its_stand_in() {
     }
 }
 
+/// `data` without its `xl/styles.xml`.
+fn without_stylesheet(data: &[u8]) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data)).expect("a zip");
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let entry = archive.by_index(index).expect("readable entry");
+        if entry.name().is_ok_and(|name| name != "xl/styles.xml") {
+            zip.raw_copy_file(entry).expect("copied entry");
+        }
+    }
+    zip.finish().expect("finished zip").into_inner()
+}
+
+/// Windows Excel prints a package with no stylesheet part in the Normal font
+/// of a new workbook: rows of 127 units, in Aptos Narrow.
+#[test]
+fn a_workbook_without_a_stylesheet_prints_in_aptos_narrow() {
+    let rows = format!(
+        r#"<row r="1">{}</row><row r="2">{}</row>"#,
+        inline_cell("A1"),
+        inline_cell("A2")
+    );
+    let data = without_stylesheet(&workbook("Calibri", 11.0, "", &rows));
+    let pages = sheet_pages(&data, Layout::Windows);
+
+    assert_edges_match("rows", &row_edges(&pages[0]), &[0.0, 15.24, 30.48]);
+    assert_eq!(
+        cell_font_families(&pages[0])[0].as_deref(),
+        Some("Aptos Narrow")
+    );
+}
+
 /// A workbook whose worksheet (Arial 10 Normal font, columns 7.125 and 5.875
 /// characters, an auto row and a custom 15pt row) is followed by a
 /// chartsheet, the worksheet writing a `<pageSetup>` or not.

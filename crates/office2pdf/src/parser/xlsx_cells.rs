@@ -1121,8 +1121,27 @@ pub(super) fn extract_normal_font(
     let font = read_normal_font(data, theme, ui_script, layout);
     match layout {
         Layout::Mac => font,
-        Layout::Windows => Some(font.unwrap_or_else(NormalFont::windows_default)),
+        Layout::Windows => Some(font.unwrap_or_else(|| {
+            let default = NormalFont::windows_default();
+            if has_styles_part(data) {
+                return default;
+            }
+            // A package with no stylesheet at all takes the Normal font of a
+            // new workbook, which Windows Excel prints 127 units to the row.
+            NormalFont {
+                family: super::windows_metrics::APTOS_NARROW_FAMILY.to_string(),
+                ..default
+            }
+        })),
     }
+}
+
+/// Whether the package holds a stylesheet part. One that cannot be read as a
+/// package counts as holding it.
+fn has_styles_part(data: &[u8]) -> bool {
+    zip::ZipArchive::new(std::io::Cursor::new(data)).map_or(true, |archive| {
+        archive.index_for_name("xl/styles.xml").is_some()
+    })
 }
 
 fn read_normal_font(
