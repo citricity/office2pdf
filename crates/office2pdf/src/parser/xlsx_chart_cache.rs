@@ -385,6 +385,18 @@ fn referenced_range(
     // Nothing past the sheet's highest row holds a cell: a whole-column
     // reference reads the rows in use.
     let row_hi = row_hi.min(sheet.get_highest_row().max(row_lo));
+    // A series that runs on into its table's totals row stops short of it.
+    let ends_in_totals = sheet.get_tables().iter().any(|table| {
+        let (start, end) = table.get_area();
+        *table.get_totals_row_count() > 0
+            && *end.get_row_num() == row_hi
+            && (*start.get_col_num()..=*end.get_col_num()).contains(&col_lo)
+    });
+    let row_hi = if ends_in_totals && row_lo < row_hi {
+        row_hi - 1
+    } else {
+        row_hi
+    };
     let mut cells = Vec::new();
     let mut hidden = Vec::new();
     for col in col_lo..=col_hi {
@@ -525,5 +537,17 @@ mod tests {
         assert!(fresh.contains("<c:v>Units</c:v>"));
         let all = CHART.replace(r#"plotVisOnly val="1""#, r#"plotVisOnly val="0""#);
         assert!(refresh_chart_caches(&all, &book).is_none());
+    }
+
+    /// Excel leaves a table's totals row out of a series that covers it and
+    /// the rows above it.
+    #[test]
+    fn a_tables_totals_row_is_not_plotted() {
+        let mut book = book();
+        let mut table = umya_spreadsheet::structs::Table::new("Sales", ("B1", "B4"));
+        table.set_totals_row_count(1);
+        book.get_sheet_mut(&0).unwrap().add_table(table);
+        let fresh = refresh_chart_caches(CHART, &book).expect("a new cache");
+        assert!(fresh.contains(r#"<c:ptCount val="2"/>"#), "{fresh}");
     }
 }
