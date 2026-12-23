@@ -4483,6 +4483,8 @@ pub(crate) fn estimated_sheet_row_height_pt(table: &Table, row: &TableRow) -> Op
         default_cell_padding: table.default_cell_padding,
         seats_bottom_aligned_text_on_descender: table.seats_bottom_aligned_text_on_descender,
         default_vertical_align: table.default_vertical_align,
+        seats_on_windows_descent: table.seats_on_windows_descent,
+        print_scale: table.print_scale,
         ..Table::default()
     };
     tables::word_story_table_height_pt(&one_row, None, true)

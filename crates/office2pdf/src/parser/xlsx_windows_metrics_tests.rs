@@ -2037,3 +2037,109 @@ fn an_auto_row_of_turned_text_keeps_its_stored_height() {
         "the row prints at its stored 42pt, not {height}pt"
     );
 }
+
+/// The baselines, from the top of the first page, of the text runs that
+/// start `text`.
+fn printed_baselines(document: &Document, text: &str) -> Vec<f64> {
+    let source: String = crate::render::typst_gen::generate_typst(document)
+        .expect("the sheet generates Typst")
+        .source;
+    crate::render::pdf::compiled_text_runs(&source, 0)
+        .expect("the sheet compiles")
+        .into_iter()
+        .filter(|run| run.text.starts_with(text))
+        .map(|run| run.baseline_pt)
+        .collect()
+}
+
+/// A border takes no room in a Windows Excel row: wrapped rows with and
+/// without thin borders print at the same pitch, their lines' tracks alone.
+/// Each row used to grow by the borders' width (issue #2725).
+#[test]
+fn windows_wrapped_auto_rows_are_no_taller_for_their_borders() {
+    let xf: &str = r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>"#;
+    let rows: String = (1..=4)
+        .map(|row| {
+            format!(
+                r#"<row r="{row}"><c r="A{row}" s="1" t="inlineStr"><is><t>aaaa bbbb cccc dddd</t></is></c></row>"#
+            )
+        })
+        .collect();
+    let data = workbook_with_formats(
+        "Arial",
+        10.0,
+        r#"<sheetFormatPr defaultRowHeight="12.75"/><cols><col min="1" max="1" width="12" customWidth="1"/></cols>"#,
+        &rows,
+        None,
+        "",
+        xf,
+    );
+    let options = ConvertOptions {
+        layout: Layout::Windows,
+        ..Default::default()
+    };
+    let (plain, _): (Document, _) = super::super::XlsxParser
+        .parse(&data, &options)
+        .expect("synthetic workbook parses");
+    let mut bordered: Document = plain.clone();
+    let side = crate::ir::BorderSide {
+        width: 1.0,
+        color: crate::ir::Color::black(),
+        style: crate::ir::BorderLineStyle::Solid,
+        join: crate::ir::LineJoin::Round,
+        cap: crate::ir::LineCap::Flat,
+    };
+    for page in &mut bordered.pages {
+        let Page::Sheet(sheet) = page else {
+            panic!("expected only sheet pages");
+        };
+        for cell in sheet.table.rows.iter_mut().flat_map(|row| &mut row.cells) {
+            cell.border = Some(crate::ir::CellBorder {
+                top: Some(side.clone()),
+                bottom: Some(side.clone()),
+                ..Default::default()
+            });
+        }
+    }
+    let plain_baselines: Vec<f64> = printed_baselines(&plain, "aaaa");
+    let bordered_baselines: Vec<f64> = printed_baselines(&bordered, "aaaa");
+    assert_eq!(plain_baselines.len(), 4);
+    for (name, baselines) in [("plain", plain_baselines), ("bordered", bordered_baselines)] {
+        for pair in baselines.windows(2) {
+            let pitch: f64 = pair[1] - pair[0];
+            assert!(
+                (pitch - 2.0 * 103.0 * 0.12).abs() < 0.02,
+                "{name} rows print {pitch}pt apart, not two 12.36pt lines"
+            );
+        }
+    }
+}
+
+/// A sheet split into page-columns gives each row one shared height, and that
+/// height is still the wrapped lines' tracks alone: 24.72pt for two Arial 10
+/// lines. It was measured on a line box taller than the one the cells are
+/// drawn in, so every row of a split sheet grew (issue #2725).
+#[test]
+fn windows_wrapped_auto_rows_keep_their_tracks_across_page_columns() {
+    let xf: &str = r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>"#;
+    let data = workbook_with_formats(
+        "Arial",
+        10.0,
+        r#"<sheetFormatPr defaultRowHeight="12.75"/><cols><col min="1" max="1" width="12" customWidth="1"/><col min="2" max="3" width="80" customWidth="1"/></cols>"#,
+        r#"<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>aaaa bbbb cccc dddd</t></is></c><c r="C1" t="inlineStr"><is><t>x</t></is></c></row>"#,
+        None,
+        "",
+        xf,
+    );
+    let pages = sheet_pages(&data, Layout::Windows);
+    assert!(pages.len() > 1, "the sheet splits into page-columns");
+    for page in &pages {
+        let height: f64 = page.table.rows[0]
+            .minimum_height
+            .expect("a wrapped Windows auto row has a floor");
+        assert!(
+            (height - 2.0 * 103.0 * 0.12).abs() < 0.02,
+            "the row floors at {height}pt, not two 12.36pt lines"
+        );
+    }
+}
