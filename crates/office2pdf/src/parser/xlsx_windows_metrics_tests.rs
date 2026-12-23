@@ -2143,3 +2143,75 @@ fn windows_wrapped_auto_rows_keep_their_tracks_across_page_columns() {
         );
     }
 }
+
+/// Cells in fonts Windows Excel does not have print in the face it takes
+/// instead, on that face's row: Arial (103 units at 10pt) for an unknown sans
+/// or class-less family, Times New Roman for a roman one, Calibri for an
+/// Office font it has not downloaded. Excel for Mac's layout keeps the names
+/// (issue #2721).
+#[test]
+fn windows_cells_print_in_the_stand_in_of_a_font_excel_lacks() {
+    let fonts: &str = r#"<font><sz val="14"/><name val="Clear Sans"/><family val="2"/></font><font><sz val="14"/><name val="Technika"/></font><font><sz val="14"/><name val="Liberation Serif"/><family val="1"/></font><font><sz val="14"/><name val="Roboto"/></font><font><sz val="14"/><name val="Georgia"/><family val="1"/></font>"#;
+    let xfs: String = (1..=5)
+        .map(|font| {
+            format!(r#"<xf numFmtId="0" fontId="{font}" fillId="0" borderId="0" xfId="0" applyFont="1"/>"#)
+        })
+        .collect();
+    let rows: String = (1..=5)
+        .map(|row| {
+            format!(
+                r#"<row r="{row}"><c r="A{row}" s="{row}" t="inlineStr"><is><t>x</t></is></c></row>"#
+            )
+        })
+        .collect();
+    let data = workbook_with_fonts(
+        "Calibri",
+        8.0,
+        fonts,
+        r#"<sheetFormatPr defaultRowHeight="11.25"/>"#,
+        &rows,
+        None,
+        "",
+        &xfs,
+        1,
+    );
+    let printed = |layout: Layout| -> Vec<Option<String>> {
+        sheet_pages(&data, layout)[0]
+            .table
+            .rows
+            .iter()
+            .map(|row| {
+                let Some(crate::ir::Block::Paragraph(paragraph)) = row.cells[0].content.first()
+                else {
+                    panic!("a cell's text is a paragraph");
+                };
+                paragraph.runs[0].style.font_family.clone()
+            })
+            .collect()
+    };
+    let families = |names: [&str; 5]| names.map(|name| Some(name.to_string())).to_vec();
+    assert_eq!(
+        printed(Layout::Windows),
+        families(["Arial", "Arial", "Times New Roman", "Calibri", "Georgia"])
+    );
+    assert_eq!(
+        printed(Layout::Mac),
+        families([
+            "Clear Sans",
+            "Technika",
+            "Liberation Serif",
+            "Roboto",
+            "Georgia"
+        ])
+    );
+    let heights: Vec<f64> = sheet_pages(&data, Layout::Windows)[0]
+        .table
+        .rows
+        .iter()
+        .map(|row| row.height.expect("a fixed row"))
+        .collect();
+    let arial_14_px: f64 = font_metrics("Arial", 14.0).screen_row_pt();
+    let normal: WindowsFontMetrics = font_metrics("Calibri", 8.0);
+    assert!((heights[0] - normal.printed_row_pt(arial_14_px, 1.0)).abs() < 0.01);
+    assert_eq!(heights[0], heights[1]);
+}

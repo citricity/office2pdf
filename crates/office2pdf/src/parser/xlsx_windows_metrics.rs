@@ -26,6 +26,8 @@
 //! `S`, `P`, `H` and `R` come from [`MEASURED`] where the face and size were
 //! measured, else from the face's digit advance and line pitch.
 
+use std::borrow::Cow;
+
 use super::xlsx_cells::NormalFont;
 
 /// Device units per point on the 600-dpi grid Excel prints a sheet on.
@@ -122,16 +124,6 @@ fn screen_ppem(size_pt: f64) -> f64 {
     ppem(size_pt, SCREEN_PX_PER_PT)
 }
 
-/// The face GDI draws `family` with, where a workbook names it by an alias
-/// whose Latin glyphs are the face's own.
-fn screen_face(family: &str) -> &str {
-    if family.eq_ignore_ascii_case("Arial CE") {
-        "Arial"
-    } else {
-        family
-    }
-}
-
 /// Each character of `text` in `family` at `size_pt` (bold or not) as it
 /// advances on a 96-dpi Windows screen, in pixels; `None` where the face's
 /// screen advances are not known or a character is not in the face.
@@ -145,7 +137,6 @@ fn screen_face(family: &str) -> &str {
 /// rows of Windows Excel exports of wrapped Aptos Narrow 11 cells, where no
 /// rounding of them fits more.
 fn screen_advances_px(family: &str, size_pt: f64, bold: bool, text: &str) -> Option<Vec<f64>> {
-    let family: &str = screen_face(family);
     let ppem: f64 = screen_ppem(size_pt);
     if family.eq_ignore_ascii_case(APTOS_NARROW_FAMILY) {
         return Some(
@@ -858,16 +849,13 @@ fn cell_font_screen_row_pt(
     if size_pt <= 0.0 {
         return None;
     }
-    let theme_face: Option<&str> = normal_font.and_then(|font| {
-        super::xlsx_cells::ThemeFontSlot::parse(cell_font.get_scheme())
-            .and_then(|slot| font.theme_ui_script_faces.face(slot))
-    });
-    let family: &str = match theme_face {
-        Some(face) => face,
-        None if cell_font.get_name().is_empty() => normal_font
+    let printed: Cow<'_, str> = super::xlsx_style::printed_font_family(cell_font, normal_font);
+    let family: &str = if printed.is_empty() {
+        normal_font
             .map(NormalFont::resolved_family)
-            .unwrap_or(DEFAULT_FAMILY),
-        None => cell_font.get_name(),
+            .unwrap_or(DEFAULT_FAMILY)
+    } else {
+        &printed
     };
     let (superscript_px, subscript_px) = script_extra_screen_px(family);
     let script_px: f64 = match cell_font.get_vertical_text_alignment().get_val() {

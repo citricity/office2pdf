@@ -1,6 +1,9 @@
+use std::borrow::Cow;
+
 use crate::ir::{BorderLineStyle, BorderSide, CellBorder, Color, LineCap, LineJoin, TextStyle};
 use crate::parser::xml_util::parse_argb_color;
 
+use super::windows_fonts::{DeclaredFont, windows_substitute_family};
 use super::xlsx_cells::ThemeFontSlot;
 
 /// Resolve a style colour, following `<color theme="N" tint="T"/>` into the
@@ -147,7 +150,7 @@ pub(super) fn extract_cell_text_style(
     let font_family: Option<String> = if font_name.is_empty() {
         normal_font.map(|normal| normal.resolved_family().to_string())
     } else {
-        Some(scheme_resolved_family(font, normal_font).unwrap_or_else(|| font_name.to_string()))
+        Some(printed_font_family(font, normal_font).into_owned())
     };
 
     let raw_size: f64 = *font.get_size();
@@ -205,6 +208,32 @@ fn normal_font_text_style(normal_font: Option<&super::xlsx_cells::NormalFont>) -
     }
 }
 
+/// The family `font` prints in: the theme's face for a font with a
+/// `<scheme>` (see [`scheme_resolved_family`]), else the one it names. Under
+/// the Windows layout, a family Windows Excel is known not to have gives way
+/// to the one it prints instead (issue #2721). Empty for a font that names
+/// none.
+pub(super) fn printed_font_family<'a>(
+    font: &'a umya_spreadsheet::Font,
+    normal_font: Option<&'a super::xlsx_cells::NormalFont>,
+) -> Cow<'a, str> {
+    let theme_face: Option<&str> = scheme_resolved_family(font, normal_font);
+    if normal_font.is_some_and(super::xlsx_cells::NormalFont::uses_windows_layout) {
+        let declared = DeclaredFont {
+            name: font.get_name(),
+            class: u8::try_from(*font.get_family())
+                .ok()
+                .filter(|class| *class != 0),
+            charset: u8::try_from(*font.get_charset()).ok(),
+            scheme: ThemeFontSlot::parse(font.get_scheme()),
+        };
+        if let Some(substitute) = windows_substitute_family(declared, theme_face) {
+            return Cow::Borrowed(substitute);
+        }
+    }
+    Cow::Borrowed(theme_face.unwrap_or(font.get_name()))
+}
+
 /// The face a cell or rich-run font that carries its own `<scheme>` paints
 /// in: the theme's UI-script face for the scheme slot — its Hang face, then
 /// its nonempty East Asian face, under a Korean UI; its Latin face under a
@@ -215,15 +244,12 @@ fn normal_font_text_style(normal_font: Option<&super::xlsx_cells::NormalFont>) -
 /// The theme faces ride on the Normal font because both are read from the
 /// same stylesheet and theme parts; a workbook with no readable stylesheet
 /// has no cell fonts to resolve either.
-fn scheme_resolved_family(
+fn scheme_resolved_family<'a>(
     font: &umya_spreadsheet::Font,
-    normal_font: Option<&super::xlsx_cells::NormalFont>,
-) -> Option<String> {
+    normal_font: Option<&'a super::xlsx_cells::NormalFont>,
+) -> Option<&'a str> {
     let slot: ThemeFontSlot = ThemeFontSlot::parse(font.get_scheme())?;
-    normal_font?
-        .theme_ui_script_faces
-        .face(slot)
-        .map(str::to_string)
+    normal_font?.theme_ui_script_faces.face(slot)
 }
 
 /// Overlay a rich-text run's own font properties onto the cell-level style.
@@ -238,11 +264,9 @@ pub(super) fn apply_rich_run_font(
 ) -> TextStyle {
     let mut style = base.clone();
 
-    let font_name: &str = font.get_name();
-    if let Some(resolved) = scheme_resolved_family(font, normal_font) {
-        style.font_family = Some(resolved);
-    } else if !font_name.is_empty() {
-        style.font_family = Some(font_name.to_string());
+    let family: Cow<'_, str> = printed_font_family(font, normal_font);
+    if !family.is_empty() {
+        style.font_family = Some(family.into_owned());
     }
 
     let raw_size: f64 = *font.get_size();
