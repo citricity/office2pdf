@@ -3087,14 +3087,20 @@ fn parse_label_extension(reader: &mut Reader<&[u8]>) -> LabelExtension {
     extension
 }
 
-/// Read a label's `<c:layout>`: how far it was moved.
-fn parse_label_offset(reader: &mut Reader<&[u8]>) -> Option<(f64, f64)> {
+/// Read a label's `<c:layout>`: how far it was moved, and whether that counts
+/// from the chart's edges.
+fn parse_label_offset(reader: &mut Reader<&[u8]>) -> (Option<(f64, f64)>, (bool, bool)) {
+    let mut from_edge: (bool, bool) = (false, false);
     let (mut x, mut y): (Option<f64>, Option<f64>) = (None, None);
     loop {
         match reader.read_event() {
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
-                let value = xml_util::get_attr_str(e, b"val").and_then(|v| v.parse().ok());
+                let raw: Option<String> = xml_util::get_attr_str(e, b"val");
+                let edge: bool = raw.as_deref() == Some("edge");
+                let value: Option<f64> = raw.and_then(|raw| raw.parse().ok());
                 match e.local_name().as_ref() {
+                    b"xMode" => from_edge.0 = edge,
+                    b"yMode" => from_edge.1 = edge,
                     b"x" => x = value,
                     b"y" => y = value,
                     _ => {}
@@ -3105,7 +3111,8 @@ fn parse_label_offset(reader: &mut Reader<&[u8]>) -> Option<(f64, f64)> {
             _ => {}
         }
     }
-    (x.is_some() || y.is_some()).then(|| (x.unwrap_or(0.0), y.unwrap_or(0.0)))
+    let offset = (x.is_some() || y.is_some()).then(|| (x.unwrap_or(0.0), y.unwrap_or(0.0)));
+    (offset, from_edge)
 }
 
 /// Read one per-point `<c:dLbl>`, consuming it whole.
@@ -3157,7 +3164,9 @@ fn parse_point_data_label(
                         let look: &mut DataLabelLook = point.look.get_or_insert_default();
                         (look.typeface, look.text_style) = (typeface, text_style);
                     }
-                    b"layout" if is_start && !in_rich => point.offset = parse_label_offset(reader),
+                    b"layout" if is_start && !in_rich => {
+                        (point.offset, point.offset_from_edge) = parse_label_offset(reader);
+                    }
                     b"extLst" if is_start && !in_rich => extension = parse_label_extension(reader),
                     b"dLblPos" if !in_rich => {
                         point.position = xml_util::get_attr_str(e, b"val")

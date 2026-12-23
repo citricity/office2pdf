@@ -1544,6 +1544,9 @@ pub struct PointDataLabel {
     /// `<c:layout>` — how far the label was moved from its place, as
     /// fractions of the chart's width and height.
     pub offset: Option<(f64, f64)>,
+    /// `<c:xMode val="edge">` and `<c:yMode>` — `offset` is the place of the
+    /// label's box in the chart, not a move.
+    pub offset_from_edge: (bool, bool),
     /// `<c15:layout>` — the label's stated size, as the same fractions.
     pub size: Option<(f64, f64)>,
 }

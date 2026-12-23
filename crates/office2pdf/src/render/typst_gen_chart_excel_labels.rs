@@ -31,6 +31,8 @@ pub(super) struct PointLabel<'a> {
     pub(super) position: Option<DataLabelPosition>,
     /// How far the label was moved, in points.
     pub(super) moved: Option<(f64, f64)>,
+    /// Which parts of `moved` are the place of the label's box instead.
+    from_edge: (bool, bool),
     /// Whether the label states a size of its own.
     pub(super) sized: bool,
     frame: Option<&'a DataLabelFrame>,
@@ -94,6 +96,7 @@ impl<'a> PointLabel<'a> {
             moved: point
                 .and_then(|point| point.offset)
                 .map(|(x, y)| (x * frame_w, y * frame_h)),
+            from_edge: point.map_or((false, false), |point| point.offset_from_edge),
             sized: size.is_some(),
             frame,
             attrs: with_part_face(chart_axis_text_attrs(chart, style), chart, typeface),
@@ -145,11 +148,34 @@ impl<'a> PointLabel<'a> {
         self.frame.and_then(|frame| frame.preset.as_deref())
     }
 
+    /// The size of the label's box.
+    fn extent(&self) -> (f64, f64) {
+        let (wider, higher): (f64, f64) = self.spread();
+        (
+            self.text_w + 2.0 * INSET_X_PT + wider,
+            self.text_h + 2.0 * INSET_Y_PT + higher,
+        )
+    }
+
+    /// The label's middle, given the one it has unless it is moved.
+    fn middle(&self, centre: (f64, f64)) -> (f64, f64) {
+        let Some((dx, dy)) = self.moved else {
+            return centre;
+        };
+        let (w, h): (f64, f64) = self.extent();
+        let along = |edge: bool, moved: f64, extent: f64, from: f64| {
+            moved + if edge { extent / 2.0 } else { from }
+        };
+        (
+            along(self.from_edge.0, dx, w, centre.0),
+            along(self.from_edge.1, dy, h, centre.1),
+        )
+    }
+
     /// Write the label about `centre`, or as far from it as it was moved, with
     /// its callout pointing at `aim`.
     pub(super) fn write(&self, out: &mut String, centre: (f64, f64), aim: (f64, f64)) {
-        let (dx, dy): (f64, f64) = self.moved.unwrap_or((0.0, 0.0));
-        let (x, y): (f64, f64) = (centre.0 + dx, centre.1 + dy);
+        let (x, y): (f64, f64) = self.middle(centre);
         if let Some(frame) = self.frame {
             self.write_frame(out, frame, (x, y), aim);
         }
@@ -177,9 +203,7 @@ impl<'a> PointLabel<'a> {
         (x, y): (f64, f64),
         aim: (f64, f64),
     ) {
-        let (wider, higher): (f64, f64) = self.spread();
-        let w: f64 = self.text_w + 2.0 * INSET_X_PT + wider;
-        let h: f64 = self.text_h + 2.0 * INSET_Y_PT + higher;
+        let (w, h): (f64, f64) = self.extent();
         let preset: &str = self.preset().unwrap_or("rect");
         let mut adjust: Vec<f64> = frame.adjust.clone();
         if self.points_at_mark() {
@@ -236,8 +260,7 @@ impl<'a> PointLabel<'a> {
         if self.moved.is_none() && !self.sized {
             return;
         }
-        let (dx, dy): (f64, f64) = self.moved.unwrap_or((0.0, 0.0));
-        let (x, y): (f64, f64) = (centre.0 + dx, centre.1 + dy);
+        let (x, y): (f64, f64) = self.middle(centre);
         let gap: f64 = if self.frame.is_some() || self.sized {
             INSET_X_PT + self.spread().0 / 2.0
         } else {
@@ -337,5 +360,16 @@ mod tests {
         assert!((dx - 40.0).abs() < 1e-9 && (dy + 50.0).abs() < 1e-9);
         assert!(line.contains("curve.move((60pt, 80pt))"), "{line}");
         assert_eq!(leader(1), (None, String::new()));
+
+        // Or to the place it states, by the corner of its box.
+        let placed = chart(&format!(
+            r#"<c:dLbl><c:idx val="0"/><c:layout><c:manualLayout><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="0.1"/><c:y val="0.25"/></c:manualLayout></c:layout>{FLAGS}</c:dLbl>"#
+        ));
+        let label = PointLabel::new(&placed, &placed.series[0], 0, "3", FRAME);
+        let (w, h) = label.extent();
+        assert_eq!(
+            label.middle((300.0, 150.0)),
+            (40.0 + w / 2.0, 50.0 + h / 2.0)
+        );
     }
 }
