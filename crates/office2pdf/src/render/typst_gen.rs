@@ -2552,9 +2552,14 @@ fn sheet_drawing_layer(
     })
 }
 
+/// How far a drawing may reach past a page's rows and still count as lying
+/// within them: an outline or a rounded track, not a continued drawing.
+const CONTINUED_DRAWING_TOLERANCE_PT: f64 = 1.0;
+
 /// The row markers a sheet grid carries so its drawings can continue down
 /// the pages, when a drawing reaches below the first page's printable
-/// height; `None` otherwise, which keeps the one-page layer.
+/// height or past either end of its rows; `None` otherwise, which keeps the
+/// one-page layer.
 ///
 /// Every body row down to the lowest drawing's row is marked, counting rows
 /// whose height the parser leaves to their content as zero so that none
@@ -2564,28 +2569,50 @@ fn sheet_row_markers(page: &SheetPage, layer_label: &str) -> Option<SheetRowMark
     if page.table.rows.is_empty() {
         return None;
     }
-    let drawing_bottom_pt: f64 = page
+    // The top and bottom of every drawing, in sheet points.
+    let extents: Vec<(f64, f64)> = page
         .images
         .iter()
-        .map(|image| image.y_offset_pt + image.image.height.unwrap_or(0.0))
+        .map(|image| (image.y_offset_pt, image.image.height.unwrap_or(0.0)))
         .chain(
             page.text_boxes
                 .iter()
-                .map(|text_box| text_box.y_offset_pt + text_box.height),
+                .map(|text_box| (text_box.y_offset_pt, text_box.height)),
         )
         .chain(
             page.shapes
                 .iter()
-                .map(|shape| shape.y_offset_pt + shape.height),
+                .map(|shape| (shape.y_offset_pt, shape.height)),
         )
         .chain(page.charts.iter().filter_map(|chart| {
-            chart
-                .placement
-                .map(|placement| placement.y_offset_pt + placement.height * placement.print_scale)
+            chart.placement.map(|placement| {
+                (
+                    placement.y_offset_pt,
+                    placement.height * placement.print_scale,
+                )
+            })
         }))
+        .collect();
+    let drawing_bottom_pt: f64 = extents
+        .iter()
+        .map(|(y_pt, height_pt)| y_pt + height_pt)
         .fold(0.0, f64::max);
+    // A drawing begun on the rows before a manual page break continues from
+    // above this page's rows.
+    let continues_from_above: bool = extents
+        .iter()
+        .any(|(y_pt, _)| *y_pt < -CONTINUED_DRAWING_TOLERANCE_PT);
+    // One running past the last of the rows, which end at a manual page break
+    // or a print area, is cut there.
+    let runs_past_rows: bool = page
+        .table
+        .rows
+        .iter()
+        .map(|row| row.height)
+        .sum::<Option<f64>>()
+        .is_some_and(|rows_pt| drawing_bottom_pt > rows_pt + CONTINUED_DRAWING_TOLERANCE_PT);
     let printable_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
-    if drawing_bottom_pt <= printable_height_pt {
+    if drawing_bottom_pt <= printable_height_pt && !continues_from_above && !runs_past_rows {
         return None;
     }
     let mut row_top_pt: f64 = 0.0;

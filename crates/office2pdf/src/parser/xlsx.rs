@@ -3006,9 +3006,32 @@ impl Parser for XlsxParser {
                     segments.retain(segment_shows);
                 }
 
-                // For page-break segments, attach all charts to the first segment
+                let segment_count: usize = segments.len();
+                let row_track_pt = |row: u32| ctx.printed_row_track_pt(sheet, row, false);
                 let mut first_segment = true;
-                for (segment_start_row, mut segment) in segments {
+                for (segment_index, (segment_start_row, mut segment)) in
+                    segments.into_iter().enumerate()
+                {
+                    // A drawing prints on the pages of the rows it lies over.
+                    // The first and last segments keep what lies outside every
+                    // row, such as a drawing below the last one.
+                    let segment_end_row: u32 = segment_start_row + segment.len() as u32;
+                    let band_top_pt: f64 = (row_start..segment_start_row).map(row_track_pt).sum();
+                    let band: (f64, f64) = (
+                        if first_segment {
+                            f64::NEG_INFINITY
+                        } else {
+                            band_top_pt
+                        },
+                        if segment_index + 1 == segment_count {
+                            f64::INFINITY
+                        } else {
+                            (segment_start_row..segment_end_row)
+                                .map(row_track_pt)
+                                .sum::<f64>()
+                                + band_top_pt
+                        },
+                    );
                     let mut segment_header_rows: usize = 0;
                     let mut segment_lead_rows: usize = 0;
                     // Title rows a later segment repeats, with their original
@@ -3030,6 +3053,14 @@ impl Parser for XlsxParser {
                         title_rows.append(&mut segment);
                         segment = title_rows;
                     }
+                    let lead_pt: f64 = prepended_title_range
+                        .map_or(0.0, |(start, end)| (start..=end).map(row_track_pt).sum());
+                    let shift_pt: f64 = if first_segment {
+                        0.0
+                    } else {
+                        lead_pt - band_top_pt
+                    };
+                    first_segment = false;
                     let sheet_row_numbers: Option<Vec<u32>> =
                         sheet_print_options.prints_headings.then(|| {
                             let prepended_rows: usize = prepended_title_range
@@ -3090,27 +3121,26 @@ impl Parser for XlsxParser {
                         header: sheet_header.clone(),
                         footer: sheet_footer.clone(),
                         header_footer_variants: sheet_header_footer_variants.clone(),
-                        charts: if first_segment {
-                            std::mem::take(&mut sheet_charts)
-                        } else {
-                            vec![]
-                        },
-                        images: if first_segment {
-                            std::mem::take(&mut sheet_images)
-                        } else {
-                            vec![]
-                        },
-                        text_boxes: if first_segment {
-                            std::mem::take(&mut sheet_text_boxes)
-                        } else {
-                            vec![]
-                        },
-                        shapes: if first_segment {
-                            first_segment = false;
-                            std::mem::take(&mut sheet_shapes)
-                        } else {
-                            vec![]
-                        },
+                        charts: xlsx_pagination::drawings_in_row_band(
+                            &sheet_charts,
+                            band,
+                            shift_pt,
+                        ),
+                        images: xlsx_pagination::drawings_in_row_band(
+                            &sheet_images,
+                            band,
+                            shift_pt,
+                        ),
+                        text_boxes: xlsx_pagination::drawings_in_row_band(
+                            &sheet_text_boxes,
+                            band,
+                            shift_pt,
+                        ),
+                        shapes: xlsx_pagination::drawings_in_row_band(
+                            &sheet_shapes,
+                            band,
+                            shift_pt,
+                        ),
                         paper_map,
                     };
                     if let Some(numbers) = sheet_row_numbers.as_deref() {

@@ -647,12 +647,17 @@ fn charts_on_page_column(
 
 /// A picture, text box or shape that width pagination places on the
 /// page-columns it reaches.
-trait PagedDrawing: Clone {
+pub(super) trait PagedDrawing: Clone {
     /// The drawing's left edge and width, in sheet points.
     fn horizontal_extent(&self) -> (f64, f64);
     /// Move the drawing `shift_pt` across onto its page-column, clipped to
     /// `window` when it crosses the window's edge.
     fn place_on_page_column(&mut self, shift_pt: f64, window: Option<SheetClipWindow>);
+    /// The drawing's top edge and height, in sheet points, turned or not:
+    /// see [`turned_horizontal_extent`].
+    fn vertical_extent(&self) -> (f64, f64);
+    /// Move the drawing `shift_pt` down the sheet.
+    fn move_down(&mut self, shift_pt: f64);
 }
 
 impl PagedDrawing for crate::ir::SheetImage {
@@ -662,6 +667,12 @@ impl PagedDrawing for crate::ir::SheetImage {
     fn place_on_page_column(&mut self, shift_pt: f64, window: Option<SheetClipWindow>) {
         self.x_offset_pt += shift_pt;
         self.clip_window = window;
+    }
+    fn vertical_extent(&self) -> (f64, f64) {
+        (self.y_offset_pt, self.image.height.unwrap_or(0.0))
+    }
+    fn move_down(&mut self, shift_pt: f64) {
+        self.y_offset_pt += shift_pt;
     }
 }
 
@@ -696,6 +707,17 @@ impl PagedDrawing for crate::ir::SheetTextBox {
         self.x_offset_pt += shift_pt;
         self.clip_window = window;
     }
+    fn vertical_extent(&self) -> (f64, f64) {
+        turned_horizontal_extent(
+            self.y_offset_pt,
+            self.height,
+            self.width,
+            self.shape.as_ref().and_then(|shape| shape.rotation_deg),
+        )
+    }
+    fn move_down(&mut self, shift_pt: f64) {
+        self.y_offset_pt += shift_pt;
+    }
 }
 
 impl PagedDrawing for crate::ir::SheetShape {
@@ -711,6 +733,74 @@ impl PagedDrawing for crate::ir::SheetShape {
         self.x_offset_pt += shift_pt;
         self.clip_window = window;
     }
+    fn vertical_extent(&self) -> (f64, f64) {
+        turned_horizontal_extent(
+            self.y_offset_pt,
+            self.height,
+            self.width,
+            self.shape.rotation_deg,
+        )
+    }
+    fn move_down(&mut self, shift_pt: f64) {
+        self.y_offset_pt += shift_pt;
+    }
+}
+
+impl PagedDrawing for SheetChart {
+    fn horizontal_extent(&self) -> (f64, f64) {
+        self.placement.map_or((0.0, 0.0), |placement| {
+            (
+                placement.x_offset_pt,
+                placement.width * placement.print_scale,
+            )
+        })
+    }
+    fn place_on_page_column(&mut self, shift_pt: f64, window: Option<SheetClipWindow>) {
+        if let Some(placement) = self.placement.as_mut() {
+            placement.x_offset_pt += shift_pt;
+            placement.clip_window = window;
+        }
+    }
+    fn vertical_extent(&self) -> (f64, f64) {
+        self.placement.map_or((0.0, 0.0), |placement| {
+            (
+                placement.y_offset_pt,
+                placement.height * placement.print_scale,
+            )
+        })
+    }
+    fn move_down(&mut self, shift_pt: f64) {
+        if let Some(placement) = self.placement.as_mut() {
+            placement.y_offset_pt += shift_pt;
+        }
+    }
+}
+
+/// The drawings that print with the rows between two manual page breaks: all
+/// that reach into `band` (the rows' top and bottom, in sheet points), moved
+/// down by `shift_pt` to where the page prints those rows.
+///
+/// Excel prints a drawing on the pages of the rows it lies over. One crossing
+/// a break belongs to both sides of it; the renderer clips it to each page's
+/// rows. A drawing of no height belongs to the band its y falls in.
+pub(super) fn drawings_in_row_band<T: PagedDrawing>(
+    drawings: &[T],
+    band: (f64, f64),
+    shift_pt: f64,
+) -> Vec<T> {
+    let (top_pt, bottom_pt) = band;
+    drawings
+        .iter()
+        .filter(|drawing| {
+            let (y_pt, height_pt) = drawing.vertical_extent();
+            y_pt < bottom_pt && (y_pt + height_pt > top_pt || y_pt >= top_pt)
+        })
+        .map(|drawing| {
+            let mut placed: T = drawing.clone();
+            placed.move_down(shift_pt);
+            placed
+        })
+        .collect()
 }
 
 /// The pictures, text boxes or shapes one page-column prints: every one that
@@ -871,7 +961,8 @@ fn cell_carries_ink(cell: &TableCell) -> bool {
 /// page-row, exactly as without them. A last
 /// page-column that carries a chart continuation and no inked cell keeps its
 /// rows too: the chart is ink and the tile prints, and so does one carrying
-/// a picture, text box or shape.
+/// a picture, text box or shape. One with both keeps its rows down to the
+/// lowest drawing.
 ///
 /// Its caller skips this altogether when the last page-column's repeated
 /// print-title rows carry ink: they print on every page-row, so every page
@@ -897,8 +988,36 @@ fn end_sequence_at_last_inked_row(pages: &mut Vec<SheetPage>, last_inked_row_cou
         }
         return;
     }
-    let kept: usize = last_inked_row_count.max(last.table.header_row_count);
+    let kept: usize = last_inked_row_count
+        .max(last.table.header_row_count)
+        .max(rows_down_to_drawings(last));
     last.table.rows.truncate(kept);
+}
+
+/// How many of a page's rows its lowest drawing reaches: the drawings print
+/// with the rows they lie over, so those rows stay for them.
+fn rows_down_to_drawings(page: &SheetPage) -> usize {
+    fn lowest_pt<T: PagedDrawing>(drawings: &[T]) -> f64 {
+        drawings
+            .iter()
+            .map(PagedDrawing::vertical_extent)
+            .map(|(y_pt, height_pt)| y_pt + height_pt)
+            .fold(0.0, f64::max)
+    }
+    let bottom_pt: f64 = lowest_pt(&page.images)
+        .max(lowest_pt(&page.text_boxes))
+        .max(lowest_pt(&page.shapes))
+        .max(lowest_pt(&page.charts));
+    let mut row_top_pt: f64 = 0.0;
+    page.table
+        .rows
+        .iter()
+        .take_while(|row| {
+            let reached: bool = row_top_pt < bottom_pt;
+            row_top_pt += row.height.or(row.minimum_height).unwrap_or(0.0);
+            reached
+        })
+        .count()
 }
 
 /// Apply an explicit print percentage, or shrink to the selected fit bounds.

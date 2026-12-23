@@ -8279,12 +8279,16 @@ fn gift_drawing_origin_probe_with_chart(
         right: 50.0,
     };
     sheet.table = Table {
-        rows: vec![TableRow {
-            cant_split: false,
-            cells: vec![TableCell::default()],
-            height: Some(20.0),
-            minimum_height: None,
-        }],
+        // The printed rows reach the sheet's drawings, as the parser has them.
+        rows: [20.0, 640.0 * scale]
+            .into_iter()
+            .map(|height| TableRow {
+                cant_split: false,
+                cells: vec![TableCell::default()],
+                height: Some(height),
+                minimum_height: None,
+            })
+            .collect(),
         column_widths: vec![if scale == 1.0 { 1_070.0 } else { 1_078.3 }],
         centers_between_print_margins: true,
         centers_vertically_between_print_margins: false,

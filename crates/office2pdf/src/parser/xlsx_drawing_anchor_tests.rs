@@ -993,3 +993,40 @@ fn a_drawing_ending_on_a_page_edge_prints_the_column_it_names() {
     assert_eq!(sheet_pages(&parse(&drawing(fitting as u32 - 1))).len(), 1);
     assert_eq!(sheet_pages(&parse(&drawing(fitting as u32))).len(), 2);
 }
+
+// ----- Drawings and manual page breaks -----
+
+/// Excel prints a drawing on the pages of the rows it lies over, also where
+/// manual breaks end those pages: every drawing of the sheet used to go on
+/// the rows before the first break.
+#[test]
+fn drawings_go_with_their_rows_across_a_manual_break() {
+    let data = with_drawing(
+        &workbook(|sheet| {
+            for row in 1..=30 {
+                sheet.get_cell_mut((1, row)).set_value("x");
+            }
+            let mut page_break = umya_spreadsheet::Break::default();
+            page_break.set_id(10).set_manual_page_break(true);
+            sheet.get_row_breaks_mut().add_break_list(page_break);
+        }),
+        &[
+            two_cell_picture((2, 2), (4, 5)),
+            two_cell_picture((2, 7), (4, 13)),
+            two_cell_picture((2, 15), (4, 18)),
+        ]
+        .concat(),
+    );
+    let doc = parse_windows(&data);
+    let pages = sheet_pages(&doc);
+    assert_eq!(pages.len(), 2);
+    let tops = |page: &SheetPage| -> Vec<f64> {
+        page.images
+            .iter()
+            .map(|image| (image.y_offset_pt / 14.52 * 10.0).round() / 10.0)
+            .collect()
+    };
+    // In rows from the top of each page: the crossing picture prints on both.
+    assert_eq!(tops(pages[0]), [2.0, 7.0]);
+    assert_eq!(tops(pages[1]), [-3.0, 5.0]);
+}
