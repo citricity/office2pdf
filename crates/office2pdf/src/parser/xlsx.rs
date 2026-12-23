@@ -437,9 +437,8 @@ fn sheet_header_footer_variants(
 /// pristine sheet is routed around this schema default by [`sheet_page_size`]
 /// because Excel instead follows its current application paper (issue #1382).
 ///
-/// An unrecognised *positive* code is a different case: the file names a paper
-/// this table does not model, and nothing in the schema says what to
-/// substitute, so those keep the renderer's A4 default.
+/// An unrecognised *positive* code names a paper this table does not model;
+/// [`sheet_paper`] sends it to the application paper instead.
 ///
 /// Excel prints ISO A-series paper on a whole-point page box — its native
 /// exports carry A3 as 842 x 1191pt and A4 as 595 x 842pt — so those rows are
@@ -480,12 +479,17 @@ fn worksheet_paper_size(code: u32) -> PageSize {
     PageSize { width, height }
 }
 
+/// Whether `code` names a paper whose size is known: [`worksheet_paper_size`]
+/// spells out the codes up to 13.
+fn names_known_paper(code: u32) -> bool {
+    code <= 13 || other_paper_size(code).is_some()
+}
+
 /// Portrait size in points of the less common Windows paper codes
 /// (`DMPAPER_*`) that Excel writes into `paperSize`, beyond the ones
 /// [`worksheet_paper_size`] spells out. Before these were known, a sheet on A6
-/// or Legal Extra printed on A4 instead (issue #2595). The rotated and
-/// transverse codes are left out: they describe how the driver feeds the
-/// sheet, not a paper size Excel's export reproduces. Metric paper keeps its
+/// or Legal Extra printed on A4 instead (issue #2595). The rotated codes
+/// are left out: Windows Excel's export prints them on its application paper. Metric paper keeps its
 /// exact size to the hundredth of a point, like the JIS B rows; under
 /// `--layout windows` it takes Windows Excel's device-unit box instead
 /// ([`windows_metrics::iso_paper_box`]).
@@ -520,6 +524,35 @@ fn other_paper_size(code: u32) -> Option<(f64, f64)> {
         52 => (11.69, 18.0),  // Tabloid Extra
         59 => (8.5, 12.69),   // Letter Plus
         90 => (12.0, 11.0),   // 12 x 11 in
+        // The forms Windows Excel's PDF export knows past the `DMPAPER_*`
+        // codes (see `metric_paper_mm`).
+        119 => (28.0, 40.0),
+        120 => (9.0, 12.0),
+        121 => (12.0, 18.0),
+        122 => (18.0, 24.0),
+        123 => (24.0, 36.0),
+        124 => (30.0, 42.0),
+        125 => (36.0, 48.0),
+        126 => (2.0, 3.5),
+        129 => (14.0, 17.0),
+        130 => (3.5, 5.0),
+        136 => (3.0, 5.0),
+        137 => (5.0, 8.0),
+        138 => (13.0, 19.0),
+        139 => (10.0, 12.0),
+        140 => (4.0, 4.0),
+        141 => (5.0, 5.0),
+        143 => (10.0, 15.0),
+        146 => (12.0, 16.0),
+        147 => (13.0, 22.0),
+        149 => (16.0, 20.0),
+        150 => (17.0, 24.0),
+        151 => (18.0, 22.0),
+        152 => (20.0, 30.0),
+        157 => (30.0, 40.0),
+        172 => (4.0, 6.0),
+        173 => (5.0, 7.0),
+        174 => (8.0, 10.0),
         _ => return None,
     };
     Some((width_in * 72.0, height_in * 72.0))
@@ -543,33 +576,70 @@ fn metric_paper_mm(code: u32) -> Option<(f64, f64)> {
         43 => (100.0, 148.0),      // Japanese postcard
         47 => (220.0, 220.0),      // Invitation envelope
         53 => (236.0, 322.0),      // A4 Extra
-        57 => (227.0, 356.0),      // Super A
-        58 => (305.0, 487.0),      // Super B
-        60 => (210.0, 330.0),      // A4 Plus
-        63 => (322.0, 445.0),      // A3 Extra
-        64 => (174.0, 235.0),      // A5 Extra
-        65 => (201.0, 276.0),      // B5 (ISO) Extra
-        66 => (420.0, 594.0),      // A2
-        69 => (200.0, 148.0),      // Japanese double postcard
-        70 => (105.0, 148.0),      // A6
-        71 => (240.0, 332.0),      // Japanese envelope Kaku #2
-        72 => (216.0, 277.0),      // Japanese envelope Kaku #3
-        73 => (120.0, 235.0),      // Japanese envelope Chou #3
-        74 => (90.0, 205.0),       // Japanese envelope Chou #4
-        88 => (128.0, 182.0),      // B6 (JIS)
-        91 => (105.0, 235.0),      // Japanese envelope You #4
-        93 => (146.0, 215.0),      // PRC 16K
-        94 | 95 => (97.0, 151.0),  // PRC 32K / 32K Big
-        96 => (102.0, 165.0),      // PRC envelope #1
-        97 => (102.0, 176.0),      // PRC envelope #2
-        98 => (125.0, 176.0),      // PRC envelope #3
-        99 => (110.0, 208.0),      // PRC envelope #4
-        100 => (110.0, 220.0),     // PRC envelope #5
-        101 => (120.0, 230.0),     // PRC envelope #6
-        102 => (160.0, 230.0),     // PRC envelope #7
-        103 => (120.0, 309.0),     // PRC envelope #8
-        104 => (229.0, 324.0),     // PRC envelope #9
-        105 => (324.0, 458.0),     // PRC envelope #10
+        // The transverse forms print on the plain paper.
+        55 => (210.0, 297.0),     // A4 Transverse
+        57 => (227.0, 356.0),     // Super A
+        58 => (305.0, 487.0),     // Super B
+        60 => (210.0, 330.0),     // A4 Plus
+        61 => (148.0, 210.0),     // A5 Transverse
+        62 => (182.0, 257.0),     // B5 (JIS) Transverse
+        63 => (322.0, 445.0),     // A3 Extra
+        64 => (174.0, 235.0),     // A5 Extra
+        65 => (201.0, 276.0),     // B5 (ISO) Extra
+        66 => (420.0, 594.0),     // A2
+        67 => (297.0, 420.0),     // A3 Transverse
+        69 => (200.0, 148.0),     // Japanese double postcard
+        70 => (105.0, 148.0),     // A6
+        71 => (240.0, 332.0),     // Japanese envelope Kaku #2
+        72 => (216.0, 277.0),     // Japanese envelope Kaku #3
+        73 => (120.0, 235.0),     // Japanese envelope Chou #3
+        74 => (90.0, 205.0),      // Japanese envelope Chou #4
+        88 => (128.0, 182.0),     // B6 (JIS)
+        91 => (105.0, 235.0),     // Japanese envelope You #4
+        93 => (146.0, 215.0),     // PRC 16K
+        94 | 95 => (97.0, 151.0), // PRC 32K / 32K Big
+        96 => (102.0, 165.0),     // PRC envelope #1
+        97 => (102.0, 176.0),     // PRC envelope #2
+        98 => (125.0, 176.0),     // PRC envelope #3
+        99 => (110.0, 208.0),     // PRC envelope #4
+        100 => (110.0, 220.0),    // PRC envelope #5
+        101 => (120.0, 230.0),    // PRC envelope #6
+        102 => (160.0, 230.0),    // PRC envelope #7
+        103 => (120.0, 309.0),    // PRC envelope #8
+        104 => (229.0, 324.0),    // PRC envelope #9
+        105 => (324.0, 458.0),    // PRC envelope #10
+        // Codes 119 to 174 are no `DMPAPER_*` names: they are the further
+        // forms of the printer a file was saved for. Windows Excel's PDF
+        // export prints each on this size, measured one sheet per code.
+        127 => (55.0, 85.0),
+        128 => (55.0, 91.0),
+        131 => (90.0, 225.0),
+        132 => (197.0, 267.0),
+        133 => (190.0, 240.0),
+        134 => (119.0, 197.0),
+        135 => (89.0, 119.0),
+        142 => (89.0, 89.0),
+        144 => (114.0, 162.0),
+        145 => (120.0, 176.0),
+        148 => (142.0, 205.0),
+        153 => (215.0, 345.0),
+        154 => (250.0, 353.0),
+        155 => (257.0, 364.0),
+        156 => (300.0, 900.0),
+        158 => (324.0, 458.0),
+        159 => (353.0, 500.0),
+        160 => (364.0, 515.0),
+        161 => (458.0, 648.0),
+        162 => (500.0, 707.0),
+        163 => (515.0, 728.0),
+        164 => (648.0, 917.0),
+        165 => (707.0, 1000.0),
+        166 => (917.0, 1297.0),
+        167 => (98.0, 148.0),
+        168 => (54.0, 86.0),
+        169 => (841.0, 1189.0),
+        170 => (594.0, 841.0),
+        171 => (98.0, 190.0),
         _ => return None,
     })
 }
@@ -851,10 +921,11 @@ fn sheet_paper(
 ) -> (PageSize, Option<PaperMap>) {
     let page_setup = sheet.get_page_setup();
     let paper_size_code: u32 = *page_setup.get_paper_size();
-    // `DMPAPER_USER` names no paper of its own: Windows Excel prints such a
-    // sheet on its application paper, like one that declares none.
+    // A code naming no paper of its own, `DMPAPER_USER` (256) among them:
+    // Windows Excel prints such a sheet on its application paper, like one
+    // that declares none (codes 175 to 259, 300, 1000 and 32767 probed).
     let size: PageSize = if (paper_size_code == 0 && uses_application_paper)
-        || paper_size_code == USER_DEFINED_PAPER_CODE
+        || !names_known_paper(paper_size_code)
     {
         application_paper(options)
     } else {
@@ -931,10 +1002,6 @@ fn mapped_scale(source: f64, target: f64, margins: f64) -> f64 {
     // being floored a point below it.
     ((ratio * 100.0 + 1e-9).floor() / 100.0).clamp(0.10, 1.0)
 }
-
-/// `paperSize` code `DMPAPER_USER`: a user-defined size the code does not
-/// carry, which Excel replaces with its application paper.
-const USER_DEFINED_PAPER_CODE: u32 = 256;
 
 /// `paperSize` code for A4, the only declared paper Excel's mapping moves.
 const MAPPED_A4_PAPER_CODE: u32 = 9;
@@ -2027,6 +2094,9 @@ impl XlsxParser {
 
             let hidden = HiddenTracks::of(
                 sheet,
+                print_options_by_sheet
+                    .get(sheet.get_name())
+                    .is_some_and(|print| print.hides_unwritten_rows),
                 options.include_hidden_rows,
                 options.include_hidden_columns,
             );
@@ -2094,9 +2164,6 @@ impl XlsxParser {
                             ),
                             raw_charts.as_ref(),
                             raw_images.as_ref(),
-                print_options_by_sheet
-                    .get(sheet.get_name())
-                    .is_some_and(|print| print.hides_unwritten_rows),
                             raw_text_boxes.as_ref(),
                             raw_line_shapes.as_ref(),
                         );
@@ -2745,6 +2812,9 @@ impl Parser for XlsxParser {
 
             let hidden = HiddenTracks::of(
                 sheet,
+                print_options_by_sheet
+                    .get(sheet.get_name())
+                    .is_some_and(|print| print.hides_unwritten_rows),
                 options.include_hidden_rows,
                 options.include_hidden_columns,
             );
@@ -2812,9 +2882,6 @@ impl Parser for XlsxParser {
                             ),
                             raw_charts.as_ref(),
                             raw_images.as_ref(),
-                print_options_by_sheet
-                    .get(sheet.get_name())
-                    .is_some_and(|print| print.hides_unwritten_rows),
                             raw_text_boxes.as_ref(),
                             raw_line_shapes.as_ref(),
                         );

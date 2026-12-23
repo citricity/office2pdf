@@ -207,3 +207,37 @@ fn zero_height_hides_the_rows_a_sheet_does_not_write() {
             .all(|row| row.height != Some(0.0))
     );
 }
+
+#[test]
+fn a_printer_form_code_prints_on_its_size_and_an_unknown_one_on_the_application_paper() {
+    let size = |code: u32| -> (f64, f64) {
+        let data = sheet_xlsx(
+            &format!(
+                r#"<sheetData>{}</sheetData>{MARGINS}<pageSetup paperSize="{code}"/>"#,
+                row(1, &text_cell("A1", 0, "paper"))
+            ),
+            "",
+        );
+        let page = &printed_pages(&data)[0];
+        (page.size.width, page.size.height)
+    };
+    // The PDF export's page boxes, rounded to 0.12pt device units.
+    for (code, expected) in [
+        (55, (595.32, 841.92)),
+        (62, (515.88, 728.52)),
+        (119, (2016.0, 2880.0)),
+        (126, (144.0, 252.0)),
+        (165, (2004.12, 2834.64)),
+        (174, (576.0, 720.0)),
+        (75, (612.0, 792.0)),
+        (118, (612.0, 792.0)),
+        (185, (612.0, 792.0)),
+        (1000, (612.0, 792.0)),
+    ] {
+        let printed = size(code);
+        assert!(
+            (printed.0 - expected.0).abs() < 0.01 && (printed.1 - expected.1).abs() < 0.01,
+            "code {code}: {printed:?}"
+        );
+    }
+}
