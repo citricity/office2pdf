@@ -2938,13 +2938,28 @@ fn parse_data_labels(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> D
     // `<c:dLblPos>` is optional; `None` here means the grouping's default is
     // applied later, once the plot family is known (issue #901).
     let mut stated_position: Option<DataLabelPosition> = None;
+    let mut extension = LabelExtension::default();
+    let (mut leaders, mut leaders_hidden): (bool, bool) = (false, false);
+    let mut leader_style: Option<crate::ir::ChartSeriesOutline> = None;
 
     loop {
         let event = reader.read_event();
         match event {
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
                 b"dLbl" if matches!(event, Ok(Event::Start(_))) => {
-                    labels.points.push(parse_point_data_label(reader));
+                    labels.points.push(parse_point_data_label(reader, scheme));
+                }
+                b"spPr" if matches!(event, Ok(Event::Start(_))) => {
+                    labels.frame = parse_shape_properties(reader, b"spPr", scheme).label_frame();
+                }
+                b"extLst" if matches!(event, Ok(Event::Start(_))) => {
+                    extension = parse_label_extension(reader);
+                }
+                b"showLeaderLines" => leaders = ct_boolean(e),
+                b"leaderLines" if matches!(event, Ok(Event::Start(_))) => {
+                    let line = parse_shape_properties(reader, b"leaderLines", scheme);
+                    leaders_hidden = line.line_suppressed;
+                    leader_style = line.outline();
                 }
                 b"showVal" => labels.show_value = ct_boolean(e),
                 b"showCatName" => labels.show_category = ct_boolean(e),
@@ -2984,6 +2999,14 @@ fn parse_data_labels(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> D
         }
     }
 
+    extension.shape(&mut labels.frame);
+    if leaders && !leaders_hidden {
+        labels.leader_lines = leader_style.or(Some(crate::ir::ChartSeriesOutline {
+            width_pt: LEADER_LINE_PT,
+            color: Color::black(),
+            alpha: None,
+        }));
+    }
     if !separator.is_empty() {
         labels.separator = separator;
         labels.separator_stated = true;
@@ -2998,6 +3021,87 @@ fn parse_data_labels(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> D
     labels
 }
 
+/// The weight of a leader line that states none.
+const LEADER_LINE_PT: f64 = 0.5;
+
+/// What the Office 2013 extension of a `<c:dLbl>` or `<c:dLbls>` adds.
+#[derive(Default)]
+struct LabelExtension {
+    /// `<c15:spPr><a:prstGeom>` and its adjustments.
+    geometry: Option<(String, Vec<f64>)>,
+    /// `<c15:layout>`'s width and height, as fractions of the chart's.
+    size: Option<(f64, f64)>,
+}
+
+impl LabelExtension {
+    /// Give a label's box the outline stated here.
+    fn shape(&mut self, frame: &mut Option<crate::ir::DataLabelFrame>) {
+        if let (Some(frame), Some((preset, adjust))) = (frame, self.geometry.take()) {
+            frame.preset = Some(preset);
+            frame.adjust = adjust;
+        }
+    }
+}
+
+/// Read a label's `<c:extLst>`, whose start tag was read.
+fn parse_label_extension(reader: &mut Reader<&[u8]>) -> LabelExtension {
+    let mut extension = LabelExtension::default();
+    let (mut width, mut height): (Option<f64>, Option<f64>) = (None, None);
+    let number = |e: &quick_xml::events::BytesStart<'_>| {
+        xml_util::get_attr_str(e, b"val")
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| *value > 0.0)
+    };
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
+                b"prstGeom" => {
+                    extension.geometry =
+                        xml_util::get_attr_str(e, b"prst").map(|preset| (preset, Vec::new()));
+                }
+                b"gd" => {
+                    if let (Some((_, adjust)), Some(value)) = (
+                        extension.geometry.as_mut(),
+                        xml_util::get_attr_str(e, b"fmla")
+                            .and_then(|formula| formula.strip_prefix("val ")?.parse().ok()),
+                    ) {
+                        adjust.push(value);
+                    }
+                }
+                b"w" => width = number(e),
+                b"h" => height = number(e),
+                _ => {}
+            },
+            Ok(Event::End(ref e)) if e.local_name().as_ref() == b"extLst" => break,
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    extension.size = width.zip(height);
+    extension
+}
+
+/// Read a label's `<c:layout>`: how far it was moved.
+fn parse_label_offset(reader: &mut Reader<&[u8]>) -> Option<(f64, f64)> {
+    let (mut x, mut y): (Option<f64>, Option<f64>) = (None, None);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
+                let value = xml_util::get_attr_str(e, b"val").and_then(|v| v.parse().ok());
+                match e.local_name().as_ref() {
+                    b"x" => x = value,
+                    b"y" => y = value,
+                    _ => {}
+                }
+            }
+            Ok(Event::End(ref e)) if e.local_name().as_ref() == b"layout" => break,
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    (x.is_some() || y.is_some()).then(|| (x.unwrap_or(0.0), y.unwrap_or(0.0)))
+}
+
 /// Read one per-point `<c:dLbl>`, consuming it whole.
 ///
 /// Its custom `<c:tx><c:rich>` text replaces the generated label, with each
@@ -3005,8 +3109,16 @@ fn parse_data_labels(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> D
 /// and `<c:delete>` override the series' for that point alone. Skipping the
 /// element printed the series' generated label where Excel prints the
 /// custom text.
-fn parse_point_data_label(reader: &mut Reader<&[u8]>) -> crate::ir::PointDataLabel {
-    use crate::ir::{DataLabelRun, PointDataLabel};
+fn parse_point_data_label(
+    reader: &mut Reader<&[u8]>,
+    scheme: &SchemeColors<'_>,
+) -> crate::ir::PointDataLabel {
+    use crate::ir::{DataLabelLook, DataLabelRun, PointDataLabel};
+    let mut extension = LabelExtension::default();
+    // The run properties of the custom text: the first run's over the
+    // paragraph's.
+    let mut run_style: Option<ChartTextStyle> = None;
+    let mut in_run_properties = false;
     let mut point = PointDataLabel::default();
     let mut runs: Vec<DataLabelRun> = Vec::new();
     let mut in_rich = false;
@@ -3030,6 +3142,40 @@ fn parse_point_data_label(reader: &mut Reader<&[u8]>) -> crate::ir::PointDataLab
                     b"showCatName" => point.show_category = Some(ct_boolean(e)),
                     b"showSerName" => point.show_series = Some(ct_boolean(e)),
                     b"showPercent" => point.show_percent = Some(ct_boolean(e)),
+                    b"spPr" if is_start && !in_rich => {
+                        point.look.get_or_insert_default().frame =
+                            parse_shape_properties(reader, b"spPr", scheme).label_frame();
+                    }
+                    b"txPr" if is_start && !in_rich => {
+                        let (typeface, text_style) = parse_chart_text_style(reader, scheme);
+                        let look: &mut DataLabelLook = point.look.get_or_insert_default();
+                        (look.typeface, look.text_style) = (typeface, text_style);
+                    }
+                    b"layout" if is_start && !in_rich => point.offset = parse_label_offset(reader),
+                    b"extLst" if is_start && !in_rich => extension = parse_label_extension(reader),
+                    b"dLblPos" if !in_rich => {
+                        point.position = xml_util::get_attr_str(e, b"val")
+                            .as_deref()
+                            .and_then(data_label_position_for);
+                    }
+                    b"defRPr" | b"rPr" if in_rich && runs.is_empty() => {
+                        let mut own = ChartTextStyle::default();
+                        read_def_rpr_into(e, &mut own);
+                        let style: &mut ChartTextStyle = run_style.get_or_insert_default();
+                        style.size_pt = own.size_pt.or(style.size_pt);
+                        style.bold = own.bold.or(style.bold);
+                        in_run_properties = is_start;
+                    }
+                    b"srgbClr" | b"schemeClr" | b"sysClr" if in_rich && in_run_properties => {
+                        let parsed = if is_start {
+                            drawingml::parse_color_from_start(reader, e, scheme)
+                        } else {
+                            drawingml::parse_color_from_empty(e, scheme)
+                        };
+                        if let (Some(style), Some(color)) = (run_style.as_mut(), parsed.color) {
+                            style.color = Some(color);
+                        }
+                    }
                     b"rich" if is_start => in_rich = true,
                     b"p" if in_rich && is_start => {
                         if paragraphs > 0 {
@@ -3041,9 +3187,7 @@ fn parse_point_data_label(reader: &mut Reader<&[u8]>) -> crate::ir::PointDataLab
                         field = Some(xml_util::get_attr_str(e, b"type").unwrap_or_default());
                     }
                     b"t" if in_rich && is_start => in_t = true,
-                    // Anything else is read past: its own children (a
-                    // `c:spPr`, `c:txPr`, `c:layout`, an extension list) say
-                    // nothing about the label's words.
+                    // Anything else is read past.
                     _ if is_start && !in_rich && local.as_ref() != b"tx" => {
                         let name = e.name().as_ref().to_vec();
                         let _ = reader.read_to_end(quick_xml::name::QName(&name));
@@ -3072,6 +3216,7 @@ fn parse_point_data_label(reader: &mut Reader<&[u8]>) -> crate::ir::PointDataLab
                         runs.push(DataLabelRun::Field(kind));
                     }
                 }
+                b"defRPr" | b"rPr" => in_run_properties = false,
                 b"rich" => in_rich = false,
                 b"dLbl" if !in_rich => break,
                 _ => {}
@@ -3083,6 +3228,16 @@ fn parse_point_data_label(reader: &mut Reader<&[u8]>) -> crate::ir::PointDataLab
     if paragraphs > 0 {
         point.text = Some(runs);
     }
+    if let Some(style) = run_style {
+        let look: &mut DataLabelLook = point.look.get_or_insert_default();
+        look.text_style.size_pt = style.size_pt.or(look.text_style.size_pt);
+        look.text_style.bold = style.bold.or(look.text_style.bold);
+        look.text_style.color = style.color.or(look.text_style.color);
+    }
+    if let Some(look) = point.look.as_mut() {
+        extension.shape(&mut look.frame);
+    }
+    point.size = extension.size;
     point
 }
 
@@ -3448,6 +3603,18 @@ impl ShapeProperties {
                 alpha: self.line_color.and_then(|(_, alpha)| alpha),
             }
         }
+    }
+
+    /// The box these properties draw around a data label, if they paint one.
+    fn label_frame(&self) -> Option<crate::ir::DataLabelFrame> {
+        let frame = crate::ir::DataLabelFrame {
+            fill: self
+                .fill
+                .filter(|_| self.fill_mode == ChartFillMode::Explicit),
+            outline: self.outline(),
+            ..Default::default()
+        };
+        (frame.fill.is_some() || frame.outline.is_some()).then_some(frame)
     }
 
     /// The outline the shape states with a colour of its own.

@@ -446,6 +446,7 @@ pub(crate) fn prst_to_shape_kind(
             radius_fraction: adj_values.first().copied().unwrap_or(16_667.0) / 100_000.0,
         },
         "pie" => pie_sector(width, height, adj_values).unwrap_or(ShapeKind::Rectangle),
+        "wedgeRectCallout" => wedge_rect_callout(width, height, adj_values),
         "wedgeRoundRectCallout" => {
             wedge_round_rect_callout(width, height, adj_values).unwrap_or(ShapeKind::Rectangle)
         }
@@ -664,6 +665,42 @@ pub(super) fn separate_brace_pair_fill(elements: &mut Vec<FixedElement>) {
         outline.shadow = None;
     }
     elements.insert(0, fill_element);
+}
+
+/// The ECMA-376 `wedgeRectCallout` preset outline: a rectangle whose nearest
+/// side runs out to the tip `adj1` and `adj2` place from its middle.
+fn wedge_rect_callout(width: f64, height: f64, adj_values: &[f64]) -> ShapeKind {
+    let adjust = |index: usize, otherwise: f64| {
+        adj_values.get(index).copied().unwrap_or(otherwise) / 100_000.0
+    };
+    let (dx, dy): (f64, f64) = (adjust(0, -20_833.0), adjust(1, 62_500.0));
+    let tip: (f64, f64) = (0.5 + dx, 0.5 + dy);
+    let root = |ahead: bool| {
+        if ahead {
+            (7.0 / 12.0, 10.0 / 12.0)
+        } else {
+            (2.0 / 12.0, 5.0 / 12.0)
+        }
+    };
+    let ((x1, x2), (y1, y2)) = (root(dx > 0.0), root(dy > 0.0));
+    let on_level: bool = width > 0.0 && height > 0.0 && dy.abs() > dx.abs();
+    let mut vertices: Vec<(f64, f64)> = vec![(0.0, 0.0)];
+    if on_level && dy <= 0.0 {
+        vertices.extend([(x1, 0.0), tip, (x2, 0.0)]);
+    }
+    vertices.push((1.0, 0.0));
+    if !on_level && dx > 0.0 {
+        vertices.extend([(1.0, y1), tip, (1.0, y2)]);
+    }
+    vertices.push((1.0, 1.0));
+    if on_level && dy > 0.0 {
+        vertices.extend([(x2, 1.0), tip, (x1, 1.0)]);
+    }
+    vertices.push((0.0, 1.0));
+    if !on_level && dx <= 0.0 {
+        vertices.extend([(0.0, y2), tip, (0.0, y1)]);
+    }
+    ShapeKind::Polygon { vertices }
 }
 
 /// Build the ECMA-376 `wedgeRoundRectCallout` preset outline.

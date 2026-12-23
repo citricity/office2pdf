@@ -1492,6 +1492,30 @@ pub struct DataLabels {
     pub position_stated: bool,
     /// Per-point `<c:dLbl>` overrides, in the order the part lists them.
     pub points: Vec<PointDataLabel>,
+    /// `<c:spPr>` — the box the labels stand in, where it paints anything.
+    pub frame: Option<DataLabelFrame>,
+    /// `<c:showLeaderLines>` with `<c:leaderLines>` — the line that joins a
+    /// moved label to its slice.
+    pub leader_lines: Option<ChartSeriesOutline>,
+}
+
+/// The painted box of a data label.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DataLabelFrame {
+    /// `<c15:spPr><a:prstGeom>`; a plain rectangle where none is stated.
+    pub preset: Option<String>,
+    pub adjust: Vec<f64>,
+    pub fill: Option<Color>,
+    pub outline: Option<ChartSeriesOutline>,
+}
+
+/// The formatting a `<c:dLbl>` states for itself. One that states any takes
+/// none of the series' box.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DataLabelLook {
+    pub frame: Option<DataLabelFrame>,
+    pub text_style: ChartTextStyle,
+    pub typeface: Option<String>,
 }
 
 /// One point's own `<c:dLbl>`: what it changes about the series' labels for
@@ -1513,6 +1537,15 @@ pub struct PointDataLabel {
     /// The format of the point's own cell, where it differs from the series'
     /// (`<c:pt formatCode>`).
     pub number_format: Option<String>,
+    /// The point's own `<c:spPr>`, `<c:txPr>` and rich text formatting.
+    pub look: Option<DataLabelLook>,
+    /// `<c:dLblPos>`, where the point states one.
+    pub position: Option<DataLabelPosition>,
+    /// `<c:layout>` — how far the label was moved from its place, as
+    /// fractions of the chart's width and height.
+    pub offset: Option<(f64, f64)>,
+    /// `<c15:layout>` — the label's stated size, as the same fractions.
+    pub size: Option<(f64, f64)>,
 }
 
 /// A piece of a custom data label's text.
@@ -1540,6 +1573,8 @@ impl Default for DataLabels {
             position: DataLabelPosition::Center,
             position_stated: false,
             points: Vec::new(),
+            frame: None,
+            leader_lines: None,
         }
     }
 }

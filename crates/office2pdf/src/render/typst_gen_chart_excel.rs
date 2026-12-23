@@ -14,6 +14,8 @@ use super::*;
 
 #[path = "typst_gen_chart_excel_analysis.rs"]
 mod analysis;
+#[path = "typst_gen_chart_excel_labels.rs"]
+mod labels;
 #[path = "typst_gen_chart_excel_pie.rs"]
 mod pie;
 #[path = "typst_gen_chart_excel_table.rs"]
@@ -83,6 +85,8 @@ const LINE_PT: f64 = 2.25;
 /// or below it.
 const LABEL_SIDE_GAP_PT: f64 = 5.9;
 const LABEL_STACK_GAP_PT: f64 = 4.5;
+/// The room labels leave for a point without a marker, from its middle.
+const UNMARKED_POINT_PT: f64 = 2.7;
 /// The radius of a chart area's rounded corners.
 const CORNER_RADIUS_PT: f64 = 10.0;
 /// The outline of a bar inverted for being negative.
@@ -2942,48 +2946,12 @@ impl Canvas<'_> {
         }
     }
 
-    fn label_face<'a>(&'a self, series: &'a crate::ir::ChartSeries) -> Face<'a> {
-        let labels: &crate::ir::DataLabels = &series.data_labels;
-        Face::new(
-            part_face(self.chart, &labels.typeface),
-            self.chart
-                .text_style
-                .resolved_bold(labels.text_style)
-                .unwrap_or(false),
-            data_label_text_pt(self.chart, labels),
-        )
-    }
-
-    fn write_label(
-        &self,
-        out: &mut String,
-        series: &crate::ir::ChartSeries,
-        text: &str,
-        at: (f64, f64),
-        anchor: Anchor,
-    ) {
-        let face: Face = self.label_face(series);
-        write_text(
-            out,
-            at,
-            anchor,
-            face.width(text),
-            face.size,
-            &with_part_face(
-                chart_axis_text_attrs(self.chart, series.data_labels.text_style),
-                self.chart,
-                &series.data_labels.typeface,
-            ),
-            &escape_typst(text),
-        );
-    }
-
     fn write_bar_label(&self, out: &mut String, s: usize, index: usize, rect: Plot, total: f64) {
         let series: &crate::ir::ChartSeries = &self.chart.series[s];
         let Some(text) = data_label_text(self.chart, series, index, total) else {
             return;
         };
-        let face: Face = self.label_face(series);
+        let label = labels::PointLabel::new(self.chart, series, index, &text, self.frame);
         let scale: ValueScale = self.scale_of(series);
         let negative: bool = scale.reversed
             != series
@@ -2996,9 +2964,9 @@ impl Canvas<'_> {
         };
         let middle: (f64, f64) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
         // The bar's far end and its foot, whichever way it grows.
-        let position: DataLabelPosition = series.data_labels.position;
-        let half_w: f64 = face.width(&text) / 2.0;
-        let half_h: f64 = face.line / 2.0;
+        let position: DataLabelPosition = label.position.unwrap_or(series.data_labels.position);
+        let half_w: f64 = label.text_w / 2.0;
+        let half_h: f64 = label.text_h / 2.0;
         let (half, start, end): (f64, f64, f64) = if self.horizontal {
             (half_w, rect.x, rect.right())
         } else {
@@ -3021,13 +2989,13 @@ impl Canvas<'_> {
         } else {
             (middle.0, along)
         };
-        self.write_label(
-            out,
-            series,
-            &text,
-            (centre.0, centre.1 + face.seat()),
-            Anchor::Center,
-        );
+        let aim: f64 = tip - outward * labels::BAR_TIP_PT;
+        let aim: (f64, f64) = if self.horizontal {
+            (aim, middle.1)
+        } else {
+            (middle.0, aim)
+        };
+        label.write(out, centre, aim);
     }
 
     fn write_point_label(&self, out: &mut String, s: usize, index: usize, (x, y): (f64, f64)) {
@@ -3035,37 +3003,35 @@ impl Canvas<'_> {
         let Some(text) = data_label_text(self.chart, series, index, 0.0) else {
             return;
         };
-        let face: Face = self.label_face(series);
+        let label = labels::PointLabel::new(self.chart, series, index, &text, self.frame);
         let labels: &crate::ir::DataLabels = &series.data_labels;
         let marked: bool = series.marker_symbol != Some(MarkerSymbol::Off);
         let marker: f64 = if marked {
             series_marker_size_pt(series) / 2.0
         } else {
-            0.0
+            UNMARKED_POINT_PT
         };
         let reach: f64 = marker + LABEL_SIDE_GAP_PT;
-        let above: f64 = marker + LABEL_STACK_GAP_PT + face.line / 2.0;
-        let position: DataLabelPosition = if labels.position_stated {
+        let aside: f64 = reach + label.text_w / 2.0;
+        let above: f64 = marker + LABEL_STACK_GAP_PT + label.text_h / 2.0;
+        // A label that was moved and states no position goes from its default.
+        let position: DataLabelPosition = if let Some(own) = label.position {
+            own
+        } else if labels.position_stated && label.moved.is_none() {
             labels.position
         } else if matches!(self.chart.plot_type_of(series), ChartType::Area) {
             DataLabelPosition::Center
         } else {
             DataLabelPosition::Right
         };
-        let ((dx, dy), anchor): ((f64, f64), Anchor) = match position {
-            DataLabelPosition::Right => ((reach, 0.0), Anchor::Left),
-            DataLabelPosition::Left => ((-reach, 0.0), Anchor::Right),
-            DataLabelPosition::Above | DataLabelPosition::OutsideEnd => {
-                ((0.0, -above), Anchor::Center)
-            }
-            DataLabelPosition::Below | DataLabelPosition::InsideBase => {
-                ((0.0, above), Anchor::Center)
-            }
-            DataLabelPosition::Center | DataLabelPosition::InsideEnd => {
-                ((0.0, 0.0), Anchor::Center)
-            }
+        let (dx, dy): (f64, f64) = match position {
+            DataLabelPosition::Right => (aside, 0.0),
+            DataLabelPosition::Left => (-aside, 0.0),
+            DataLabelPosition::Above | DataLabelPosition::OutsideEnd => (0.0, -above),
+            DataLabelPosition::Below | DataLabelPosition::InsideBase => (0.0, above),
+            DataLabelPosition::Center | DataLabelPosition::InsideEnd => (0.0, 0.0),
         };
-        self.write_label(out, series, &text, (x + dx, y + dy + face.seat()), anchor);
+        label.write(out, (x + dx, y + dy), (x, y));
     }
 }
 
