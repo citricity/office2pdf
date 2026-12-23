@@ -1125,6 +1125,35 @@ fn sheet_collapse_threshold_pt(
     collapse_threshold_pt(size.width - margins.left - margins.right, setup)
 }
 
+/// The width of the page the columns of `sheet` print on, in the points they
+/// are laid out in before the print scale. `None` where it narrows no column:
+/// on Excel for Mac's layout, which was not measured, and on a sheet fitted to
+/// its pages, which Excel shrinks by the columns' own widths.
+fn page_column_limit(
+    sheet: &umya_spreadsheet::Worksheet,
+    uses_application_paper: bool,
+    declared_margins: Option<&margin_state::DeclaredPrintMargins>,
+    setup: Option<&fit_to_page::SheetPrintSetup>,
+    print: Option<&print_options::SheetPrintOptions>,
+    options: &ConvertOptions,
+) -> Option<PageColumnLimit> {
+    if options.layout != crate::config::Layout::Windows
+        || setup.is_some_and(|setup| setup.fits_to_page)
+    {
+        return None;
+    }
+    Some(PageColumnLimit {
+        page_width_pt: sheet_collapse_threshold_pt(
+            sheet,
+            uses_application_paper,
+            declared_margins,
+            setup,
+            options,
+        ),
+        prints_headings: print.is_some_and(|print| print.prints_headings),
+    })
+}
+
 /// With `ConvertOptions::skip_empty_columns`, give the sheet's collapsible
 /// runs of empty columns zero width before anything is laid out against them
 /// (issue #2524). A sheet printing its headings keeps every column. A sheet
@@ -1509,6 +1538,8 @@ fn empty_sheet_context(
             sheet,
             has_sheet_format_properties,
         ),
+        column_cap_pt: None,
+        uncapped_column_widths: std::collections::HashMap::new(),
         // A sheet without used cells prints no headings.
         heading_tracks: print_headings::HeadingTracks::MAC,
         column_font_rows: windows_metrics::ColumnFontRows::of(sheet, normal_font),
@@ -2177,6 +2208,14 @@ impl XlsxParser {
                         .get(sheet.get_name())
                         .is_some_and(|print| print.right_to_left),
                     &job.areas,
+                    page_column_limit(
+                        sheet,
+                        pristine_paper_sheets.contains(sheet.get_name()),
+                        declared_print_margins.get(sheet.get_name()),
+                        print_setups.get(sheet.get_name()),
+                        print_options_by_sheet.get(sheet.get_name()),
+                        options,
+                    ),
                 )
             } else {
                 kept_ctx.take().zip(job.area()).map(|(mut ctx, area)| {
@@ -2226,6 +2265,16 @@ impl XlsxParser {
                             raw_line_shapes.as_ref(),
                         );
                     }
+                    stub_ctx.column_cap_pt = page_column_limit(
+                        sheet,
+                        pristine_paper_sheets.contains(sheet.get_name()),
+                        declared_print_margins.get(sheet.get_name()),
+                        print_setups.get(sheet.get_name()),
+                        None,
+                        options,
+                    )
+                    .map(|limit| limit.page_width_pt);
+                    stub_ctx.cap_columns_at_page();
                     // The rows the drawings reach, for paging the sheet down
                     // them (issue #2519).
                     let anchor_corners = drawing_extent::sheet_anchor_corners(
@@ -2912,6 +2961,14 @@ impl Parser for XlsxParser {
                         .get(sheet.get_name())
                         .is_some_and(|print| print.right_to_left),
                     &job.areas,
+                    page_column_limit(
+                        sheet,
+                        pristine_paper_sheets.contains(sheet.get_name()),
+                        declared_print_margins.get(sheet.get_name()),
+                        print_setups.get(sheet.get_name()),
+                        print_options_by_sheet.get(sheet.get_name()),
+                        options,
+                    ),
                 )
             } else {
                 kept_ctx.take().zip(job.area()).map(|(mut ctx, area)| {
@@ -2961,6 +3018,16 @@ impl Parser for XlsxParser {
                             raw_line_shapes.as_ref(),
                         );
                     }
+                    stub_ctx.column_cap_pt = page_column_limit(
+                        sheet,
+                        pristine_paper_sheets.contains(sheet.get_name()),
+                        declared_print_margins.get(sheet.get_name()),
+                        print_setups.get(sheet.get_name()),
+                        None,
+                        options,
+                    )
+                    .map(|limit| limit.page_width_pt);
+                    stub_ctx.cap_columns_at_page();
                     // The rows the drawings reach, for paging the sheet down
                     // them (issue #2519).
                     let anchor_corners = drawing_extent::sheet_anchor_corners(

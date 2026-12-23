@@ -2455,6 +2455,10 @@ pub(super) struct SheetContext {
     /// Windows.
     pub(super) default_row_height: super::windows_metrics::DefaultRowHeight,
     pub(super) heading_tracks: super::print_headings::HeadingTracks,
+    /// The widest a column prints (see [`Self::cap_columns_at_page`]).
+    pub(super) column_cap_pt: Option<f64>,
+    /// The own widths of the columns the cap narrowed.
+    pub(super) uncapped_column_widths: HashMap<u32, f64>,
     /// The rows Excel on Windows sizes from the sheet's column styles.
     pub(super) column_font_rows: super::windows_metrics::ColumnFontRows,
     /// The scale Excel on Windows realises this sheet's cell fonts at when
@@ -2570,6 +2574,39 @@ impl SheetContext {
             .unwrap_or(self.default_column_width_pt)
     }
 
+    /// Print no column wider than [`Self::column_cap_pt`]: Windows Excel lays out a wider one as if it were as wide as the page. Its
+    /// right-aligned, centred and wrapped text stands in that width, a longer
+    /// line runs on into the next column, and the drawings past it move with
+    /// it. Only an automatic row's height still comes from the column's own
+    /// width ([`Self::autofit_column_width_pt`]).
+    pub(super) fn cap_columns_at_page(&mut self) {
+        let Some(cap_pt) = self.column_cap_pt else {
+            return;
+        };
+        for (index, width_pt) in self.column_widths.iter_mut().enumerate() {
+            if *width_pt > cap_pt {
+                self.uncapped_column_widths
+                    .insert(self.col_start + index as u32, *width_pt);
+                *width_pt = cap_pt;
+            }
+        }
+        for (col, width_pt) in &mut self.declared_column_widths {
+            if *width_pt > cap_pt {
+                self.uncapped_column_widths.insert(*col, *width_pt);
+                *width_pt = cap_pt;
+            }
+        }
+        self.default_column_width_pt = self.default_column_width_pt.min(cap_pt);
+    }
+
+    /// The width an automatic row counts the wrapped lines of `col` in.
+    fn autofit_column_width_pt(&self, col: u32) -> f64 {
+        self.uncapped_column_widths
+            .get(&col)
+            .copied()
+            .unwrap_or_else(|| self.column_width_pt(col))
+    }
+
     /// Print `area` from here on, and return its first and last row.
     pub(super) fn move_to_area(&mut self, area: super::print_areas::PrintArea) -> (u32, u32) {
         let range: CellRange = area.within(self.used_end);
@@ -2650,6 +2687,7 @@ impl SheetContext {
         }
         self.col_end = col_end;
         self.num_cols = self.column_widths.len();
+        self.cap_columns_at_page();
     }
 
     /// Whether the cell at `(col, row)` prints nothing: every row or every
@@ -4504,12 +4542,7 @@ fn cell_wraps_past_one_line(
         return true;
     }
     let available_width: f64 = (col_idx..col_idx + col_span)
-        .map(|col| {
-            ctx.column_widths
-                .get((col - ctx.col_start) as usize)
-                .copied()
-                .unwrap_or(0.0)
-        })
+        .map(|col| ctx.autofit_column_width_pt(col))
         .sum::<f64>()
         - cell_padding.left
         - cell_padding.right
@@ -4600,7 +4633,9 @@ fn windows_wrapped_row_height_pt(
         cant_split: false,
     };
     let table = crate::ir::Table {
-        column_widths: ctx.column_widths.clone(),
+        column_widths: (ctx.col_start..=ctx.col_end)
+            .map(|col| ctx.autofit_column_width_pt(col))
+            .collect(),
         default_cell_padding: Some(default_cell_padding(Some(normal_font))),
         ..crate::ir::Table::default()
     };
@@ -4702,7 +4737,7 @@ fn wrapped_cell_screen_lines(
         {
             continue;
         }
-        let column_px: f64 = metrics.column_px_of_printed_pt(*ctx.column_widths.get(column - 1)?);
+        let column_px: f64 = metrics.column_px_of_printed_pt(ctx.autofit_column_width_pt(col_idx));
         let indent_px: f64 = ctx.cell_indent_pt(col_idx, row_idx) * 4.0 / 3.0;
         let mut screen_lines: Option<usize> = Some(0);
         for block in &cell.content {
@@ -5904,8 +5939,15 @@ pub(super) fn build_rows_for_range(
         let height: Option<f64> = if ctx.hidden.rows.contains(&row_idx) {
             Some(0.0)
         } else if let Some(windows_row) = windows_row {
-            // Text past Excel's tallest row is clipped there.
-            windows_row.at_tallest_row.then_some(windows_row.height_pt)
+            // Text past Excel's tallest row is clipped there, and so are the
+            // lines a column narrowed to the page adds.
+            let wraps_in_capped_column: bool = !ctx.uncapped_column_widths.is_empty()
+                && sheet.get_collection_by_row(&row_idx).iter().any(|cell| {
+                    ctx.uncapped_column_widths
+                        .contains_key(cell.get_coordinate().get_col_num())
+                        && cell_wraps_text(Some(cell))
+                });
+            (windows_row.at_tallest_row || wraps_in_capped_column).then_some(windows_row.height_pt)
         } else {
             match printed_row_height(sheet, row_idx, row_wraps_past_one_line, ctx) {
                 // A row that stores its height keeps it when it holds turned
@@ -6150,6 +6192,7 @@ fn spill_reach_max_col(
     merge_skips: &HashSet<(u32, u32)>,
     pricing: &ColumnPricing,
     default_width_pt: f64,
+    column_cap_pt: Option<f64>,
     hidden: &HiddenTracks,
     print_full_cell_text: bool,
 ) -> u32 {
@@ -6157,10 +6200,11 @@ fn spill_reach_max_col(
         if hidden.columns.contains(&col) {
             return 0.0;
         }
-        sheet
+        let width_pt: f64 = sheet
             .get_column_dimension_by_number(&col)
             .map(|c| pricing.width_pt(*c.get_width()))
-            .unwrap_or(default_width_pt)
+            .unwrap_or(default_width_pt);
+        column_cap_pt.map_or(width_pt, |cap_pt| width_pt.min(cap_pt))
     };
 
     // Only a row's last value-bearing cell can paint past the used range —
@@ -6255,6 +6299,15 @@ fn spill_reach_max_col(
     extended_max_col
 }
 
+/// The page a sheet's columns are capped at (see
+/// [`SheetContext::cap_columns_at_page`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct PageColumnLimit {
+    /// The printable width, the gutter of printed headings included.
+    pub(super) page_width_pt: f64,
+    pub(super) prints_headings: bool,
+}
+
 /// Prepare the shared context for processing a sheet (dimensions, merges, styles, etc.).
 /// Returns (SheetContext, row_start, row_end) or None if the sheet is empty.
 #[allow(clippy::too_many_arguments)]
@@ -6275,6 +6328,7 @@ pub(super) fn prepare_sheet_context(
     print_full_cell_text: bool,
     right_to_left: bool,
     print_areas: &[super::print_areas::PrintArea],
+    column_limit: Option<PageColumnLimit>,
 ) -> Option<(SheetContext, u32, u32)> {
     let (worksheet_max_col, mut max_row) = sheet.get_highest_column_and_row();
     let sparklines = sparklines.cloned().unwrap_or_default();
@@ -6349,6 +6403,32 @@ pub(super) fn prepare_sheet_context(
     let indent_unit_pt: f64 = resolve_indent_unit_pt(normal_font);
     let (merge_tops, merge_skips) = build_merge_maps(sheet);
 
+    let last_printed_row: u32 = print_areas
+        .iter()
+        .map(|area| area.within((max_col, max_row)).end_row)
+        .max()
+        .unwrap_or_else(|| {
+            // A set height makes an empty row below the printed ones count.
+            sheet
+                .get_row_dimensions()
+                .iter()
+                .filter(|row| *row.get_custom_height())
+                .map(|row| *row.get_row_num())
+                .fold(max_row, u32::max)
+        });
+    let heading_tracks =
+        super::print_headings::HeadingTracks::of(sheet, normal_font, last_printed_row);
+    let column_cap_pt: Option<f64> = column_limit
+        .map(|limit| {
+            let gutter_pt: f64 = if limit.prints_headings {
+                heading_tracks.gutter_width_pt
+            } else {
+                0.0
+            };
+            limit.page_width_pt - gutter_pt
+        })
+        .filter(|cap_pt| *cap_pt > 0.0);
+
     // Check for print area — limit to that range if defined. Without one,
     // the printed range grows past the used range to the columns that
     // unwrapped text overflow visibly reaches, as Excel prints them
@@ -6371,6 +6451,7 @@ pub(super) fn prepare_sheet_context(
             &merge_skips,
             &pricing,
             default_width_pt,
+            column_cap_pt,
             &hidden,
             print_full_cell_text,
         );
@@ -6394,61 +6475,43 @@ pub(super) fn prepare_sheet_context(
         })
         .collect();
     let num_cols = (col_end - col_start + 1) as usize;
-    let last_printed_row: u32 = print_areas
-        .iter()
-        .map(|area| area.within((max_col, max_row)).end_row)
-        .max()
-        .unwrap_or_else(|| {
-            // A set height makes an empty row below the printed ones count.
-            sheet
-                .get_row_dimensions()
-                .iter()
-                .filter(|row| *row.get_custom_height())
-                .map(|row| *row.get_row_num())
-                .fold(row_end, u32::max)
-        });
-
-    Some((
-        SheetContext {
-            col_start,
-            col_end,
-            num_cols,
-            column_widths,
-            default_column_width_pt: default_width_pt,
-            declared_column_widths,
-            used_end: (max_col, max_row),
-            merge_tops,
-            merge_skips,
-            cond_fmt_overrides,
-            sparklines,
-            normal_font: normal_font.cloned(),
-            table_styles,
-            theme: theme.cloned(),
-            indexed_colors: indexed_colors.map(|colors| colors.to_vec()),
-            cell_indents,
-            button_insets,
-            row_boundary_points,
-            wrapped_row_heights_pt: HashMap::new(),
-            indent_unit_pt,
-            hidden,
-            print_full_cell_text,
-            right_to_left,
-            number_display: NumberDisplay::default(),
-            default_row_height: super::windows_metrics::DefaultRowHeight::of(
-                sheet,
-                has_sheet_format_properties,
-            ),
-            heading_tracks: super::print_headings::HeadingTracks::of(
-                sheet,
-                normal_font,
-                last_printed_row,
-            ),
-            column_font_rows: super::windows_metrics::ColumnFontRows::of(sheet, normal_font),
-            windows_text_scale: 1.0,
-        },
-        row_start,
-        row_end,
-    ))
+    let mut ctx = SheetContext {
+        col_start,
+        col_end,
+        num_cols,
+        column_widths,
+        default_column_width_pt: default_width_pt,
+        declared_column_widths,
+        used_end: (max_col, max_row),
+        merge_tops,
+        merge_skips,
+        cond_fmt_overrides,
+        sparklines,
+        normal_font: normal_font.cloned(),
+        table_styles,
+        theme: theme.cloned(),
+        indexed_colors: indexed_colors.map(|colors| colors.to_vec()),
+        cell_indents,
+        button_insets,
+        row_boundary_points,
+        wrapped_row_heights_pt: HashMap::new(),
+        indent_unit_pt,
+        hidden,
+        print_full_cell_text,
+        right_to_left,
+        number_display: NumberDisplay::default(),
+        default_row_height: super::windows_metrics::DefaultRowHeight::of(
+            sheet,
+            has_sheet_format_properties,
+        ),
+        column_cap_pt,
+        uncapped_column_widths: HashMap::new(),
+        heading_tracks,
+        column_font_rows: super::windows_metrics::ColumnFontRows::of(sheet, normal_font),
+        windows_text_scale: 1.0,
+    };
+    ctx.cap_columns_at_page();
+    Some((ctx, row_start, row_end))
 }
 
 /// Where Excel's "general" horizontal alignment puts a cell's value by its

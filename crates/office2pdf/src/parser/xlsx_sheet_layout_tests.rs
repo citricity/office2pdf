@@ -565,3 +565,76 @@ fn heading_tracks_follow_the_normal_font_and_the_last_row_number() {
     );
     assert!((strip.unwrap() - 14.52).abs() < 0.05, "{strip:?}");
 }
+
+#[test]
+fn a_column_wider_than_the_page_prints_as_wide_as_the_page() {
+    let sheet = |print: &str| {
+        format!(
+            r#"<cols><col min="1" max="1" width="20" customWidth="1"/><col min="2" max="2" width="136" customWidth="1"/></cols><sheetData>{}</sheetData>{print}{MARGINS}"#,
+            row(
+                1,
+                &format!(
+                    "{}{}{}",
+                    text_cell("A1", 0, "a"),
+                    text_cell("B1", 0, "b"),
+                    text_cell("C1", 0, "c")
+                )
+            )
+        )
+    };
+    let widths = |xml: &str| -> Vec<Vec<f64>> {
+        printed_pages(&sheet_xlsx(xml, ""))
+            .iter()
+            .map(|page| page.table.column_widths.clone())
+            .collect()
+    };
+    let pages = widths(&sheet(""));
+    assert_eq!(pages.len(), 3, "each column has a page of its own");
+    let page = &printed_pages(&sheet_xlsx(&sheet(""), ""))[1];
+    let printable: f64 = page.size.width - page.margins.left - page.margins.right;
+    assert!((pages[1][0] - printable).abs() < 0.01);
+
+    let headed = widths(&sheet(r#"<printOptions headings="1"/>"#));
+    let across: f64 = headed[1].iter().sum();
+    assert!(
+        (across - printable).abs() < 0.01,
+        "the headings' gutter comes off the column: {across}"
+    );
+}
+
+#[test]
+fn a_long_line_in_a_page_wide_column_runs_on_to_the_next_page() {
+    let line = "word ".repeat(26);
+    let xml = |next: &str| {
+        format!(
+            r#"<cols><col min="1" max="1" width="136" customWidth="1"/></cols><sheetData>{}</sheetData>{MARGINS}"#,
+            row(1, &format!("{}{next}", text_cell("A1", 0, &line)))
+        )
+    };
+    let pages = printed_pages(&sheet_xlsx(&xml(""), ""));
+    assert_eq!(pages.len(), 2, "the line's tail prints on a second page");
+    let blocked = printed_pages(&sheet_xlsx(&xml(&text_cell("B1", 0, "next")), ""));
+    assert_eq!(blocked.len(), 2);
+    assert_eq!(
+        row_texts(&blocked[1], 0),
+        ["next"],
+        "a filled cell ends the line at its column"
+    );
+}
+
+#[test]
+fn a_row_wrapped_in_a_page_wide_column_keeps_the_height_of_its_own_width() {
+    let line = "word ".repeat(70);
+    let xml = format!(
+        r#"<cols><col min="1" max="1" width="136" customWidth="1"/></cols><sheetData>{}{}</sheetData>{MARGINS}"#,
+        row(1, &text_cell("A1", 1, &line)),
+        row(2, &text_cell("A2", 0, "one line"))
+    );
+    let wrap = r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment wrapText="1"/></xf>"#;
+    let rows = &printed_pages(&sheet_xlsx(&xml, wrap))[0].table.rows;
+    let lines = rows[0].height.expect("a set height") / rows[1].height.expect("a set height");
+    assert!(
+        (lines - 3.0).abs() < 0.05,
+        "{lines} lines, as Excel's own export"
+    );
+}
