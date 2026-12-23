@@ -154,7 +154,7 @@ fn refreshed_reference(
         return None;
     }
     let formula: String = element_text(element, &format!("{prefix}f"))?;
-    let range: ReferencedRange = named_range(book, &formula)?;
+    let range: ReferencedRange = named_range(book, &formula, budget)?;
     budget.spend(&range.cells);
     // A formula nothing worked out a value for: what was plotted last is
     // nearer than nothing.
@@ -212,7 +212,7 @@ fn refreshed_reference(
     };
     if let Some(kept) = &kept
         && kept.numeric == numeric
-        && kept.agree_with(&points, &cells)
+        && kept.agree_with(&points)
         && (role != Role::Values
             || !numeric
             || (kept.format_code == format_code
@@ -267,34 +267,26 @@ struct CachedPoints {
 
 impl CachedPoints {
     /// Whether the cache says what the cells say: as many points, each the
-    /// same number or the same text. A number the cache holds as text (a date
-    /// in a `c:strRef`) was formatted by Excel itself, so it stands.
-    fn agree_with(&self, fresh: &[Option<String>], cells: &[Option<ReferencedCell>]) -> bool {
+    /// same number or the same text.
+    fn agree_with(&self, fresh: &[Option<String>]) -> bool {
         self.count == fresh.len()
-            && fresh
-                .iter()
-                .zip(cells)
-                .enumerate()
-                .all(|(index, (new, cell))| {
-                    let old = self.points.get(&index).map(|value| value.trim());
-                    if !self.numeric {
-                        let number = cell.as_ref().is_some_and(|cell| !cell.is_text);
-                        return (number && old.is_some())
-                            || old.unwrap_or_default()
-                                == new.as_deref().unwrap_or_default().trim();
+            && fresh.iter().enumerate().all(|(index, new)| {
+                let old = self.points.get(&index).map(|value| value.trim());
+                if !self.numeric {
+                    return old.unwrap_or_default() == new.as_deref().unwrap_or_default().trim();
+                }
+                let number = |text: Option<&str>| {
+                    text.and_then(|text| text.trim().parse::<f64>().ok())
+                        .filter(|value| value.is_finite())
+                };
+                match (number(old), number(new.as_deref())) {
+                    (Some(old), Some(new)) => {
+                        (old - new).abs() <= 1e-9 * old.abs().max(new.abs()).max(1e-300)
                     }
-                    let number = |text: Option<&str>| {
-                        text.and_then(|text| text.trim().parse::<f64>().ok())
-                            .filter(|value| value.is_finite())
-                    };
-                    match (number(old), number(new.as_deref())) {
-                        (Some(old), Some(new)) => {
-                            (old - new).abs() <= 1e-9 * old.abs().max(new.abs()).max(1e-300)
-                        }
-                        (None, None) => true,
-                        _ => false,
-                    }
-                })
+                    (None, None) => true,
+                    _ => false,
+                }
+            })
     }
 }
 
@@ -410,8 +402,12 @@ struct ReferencedRange {
 
 /// The range `formula` names, itself or through a defined name
 /// (`Sheet1!Sales`, `Book1.xlsx!Sales`).
-fn named_range(book: &umya_spreadsheet::Spreadsheet, formula: &str) -> Option<ReferencedRange> {
-    if let Some(range) = referenced_range(book, formula) {
+fn named_range(
+    book: &umya_spreadsheet::Spreadsheet,
+    formula: &str,
+    room: &CacheBudget,
+) -> Option<ReferencedRange> {
+    if let Some(range) = referenced_range(book, formula, room) {
         return Some(range);
     }
     let name: &str = formula
@@ -420,7 +416,7 @@ fn named_range(book: &umya_spreadsheet::Spreadsheet, formula: &str) -> Option<Re
         .trim();
     let address: String = super::chartex::resolve_name(book, name);
     (address != name)
-        .then(|| referenced_range(book, &address))
+        .then(|| referenced_range(book, &address, room))
         .flatten()
 }
 
@@ -431,17 +427,22 @@ pub(super) fn referenced_cells(
     book: &umya_spreadsheet::Spreadsheet,
     formula: &str,
 ) -> Option<Vec<Option<ReferencedCell>>> {
-    referenced_range(book, formula).map(|range| range.cells)
+    referenced_range(book, formula, &CacheBudget::default()).map(|range| range.cells)
 }
 
 /// A sheet's last row.
 const LAST_ROW: u32 = 1_048_576;
+/// The most cells one reference is read for.
+const LONGEST_RANGE: usize = 100_000;
 /// The longest text a chart takes from a cell.
 const LONGEST_TEXT: usize = 255;
 
+/// `None` too for a range that asks for more than `room` has left, found
+/// before its cells are read and while their text is.
 fn referenced_range(
     book: &umya_spreadsheet::Spreadsheet,
     formula: &str,
+    room: &CacheBudget,
 ) -> Option<ReferencedRange> {
     let (sheet_part, range) = formula.trim().rsplit_once('!')?;
     let sheet_name = match sheet_part.strip_prefix('\'') {
@@ -486,12 +487,13 @@ fn referenced_range(
     };
     let size = (u64::from(col_hi) + 1).saturating_sub(u64::from(col_lo))
         * (u64::from(row_hi) + 1).saturating_sub(u64::from(row_lo));
-    if size > 100_000 {
+    if size > room.cells.min(LONGEST_RANGE) as u64 {
         return None;
     }
     let mut cells = Vec::new();
     let mut hidden = Vec::new();
     let mut has_unknown = false;
+    let mut text_bytes: usize = 0;
     for col in col_lo..=col_hi {
         let column_hidden = sheet
             .get_column_dimension_by_number(&col)
@@ -516,13 +518,18 @@ fn referenced_range(
                     .get_number_format()
                     .map(|format| format.get_format_code().to_string())
                     .filter(|code| !code.is_empty() && !code.eq_ignore_ascii_case("General"));
+                let formatted: String = cell.get_formatted_value();
+                text_bytes += formatted.len();
                 Some(ReferencedCell {
-                    formatted: cell.get_formatted_value(),
+                    formatted,
                     raw,
                     format_code,
                     is_text,
                 })
             }));
+            if text_bytes > room.text_bytes {
+                return None;
+            }
         }
     }
     Some(ReferencedRange {
@@ -640,6 +647,35 @@ mod tests {
             ..CacheBudget::default()
         };
         assert!(refresh_chart_caches(CHART, &book, &mut budget).is_none());
+        // The name's one cell fits; the three values then do not.
+        assert_eq!(budget.cells, 0);
+        let mut two = CacheBudget {
+            cells: 3,
+            ..CacheBudget::default()
+        };
+        assert!(refresh_chart_caches(CHART, &book, &mut two).is_none());
+        assert_eq!(two.cells, 2, "a range past the budget is not read");
+        let room = CacheBudget {
+            text_bytes: 2,
+            ..CacheBudget::default()
+        };
+        assert!(referenced_range(&book, "Sheet1!$B$2:$B$4", &room).is_none());
+    }
+
+    /// A number that labels a point is read again too, as its cell prints it.
+    #[test]
+    fn a_number_cached_as_text_follows_its_cell() {
+        let mut book = book();
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        sheet.get_cell_mut((5, 1)).set_value_number(2025.0);
+        let names = |cached: &str| {
+            format!(
+                r#"<c:chartSpace><c:ser><c:tx><c:strRef><c:f>Sheet1!$E$1</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>{cached}</c:v></c:pt></c:strCache></c:strRef></c:tx></c:ser></c:chartSpace>"#
+            )
+        };
+        let fresh = refreshed(&names("2024"), &book).expect("a new cache");
+        assert!(fresh.contains("<c:v>2025</c:v>"), "{fresh}");
+        assert!(refreshed(&names("2025"), &book).is_none());
     }
 
     /// A cache that says what the cells say is left as Excel wrote it.
