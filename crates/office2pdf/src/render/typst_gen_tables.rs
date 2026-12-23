@@ -1773,7 +1773,7 @@ fn generate_table_cell(
                         .sheet_cell_box
                         .as_ref()
                         .and_then(|cell_box| cell_box.turned_line_measure_pt);
-                    let horizontal: &str = match measure_pt.and(first_paragraph_alignment(cell)) {
+                    let horizontal: &str = match first_paragraph_alignment(cell) {
                         Some(Alignment::Left) => "left",
                         Some(Alignment::Center) => "center",
                         Some(Alignment::Right) => "right",
@@ -1818,7 +1818,13 @@ fn generate_table_cell(
                             let along_row: Vec<Block> = turned_lines_along_row(cell, degrees);
                             generate_sheet_cell_content(&mut body, &along_row, ctx, 0.0)?;
                         }
-                        None => generate_sheet_cell_content(&mut body, &cell.content, ctx, 0.0)?,
+                        // The turned box is the cell's one line, which the
+                        // placement above aligns. Aligned inside the box too,
+                        // the line moved along the row.
+                        None => {
+                            let line: Vec<Block> = with_paragraph_alignment(cell, None);
+                            generate_sheet_cell_content(&mut body, &line, ctx, 0.0)?;
+                        }
                     }
                     body.push_str("]]]");
                     if clipped {
@@ -1877,12 +1883,17 @@ fn turned_lines_along_row(cell: &TableCell, degrees: f64) -> Vec<Block> {
         Some(toward_top) if toward_top == (degrees > 0.0) => Alignment::Right,
         Some(_) => Alignment::Left,
     };
+    with_paragraph_alignment(cell, Some(alignment))
+}
+
+/// The cell's content with `alignment` on each of its paragraphs.
+fn with_paragraph_alignment(cell: &TableCell, alignment: Option<Alignment>) -> Vec<Block> {
     cell.content
         .iter()
         .map(|block| match block {
             Block::Paragraph(paragraph) => {
                 let mut paragraph = paragraph.clone();
-                paragraph.style.alignment = Some(alignment);
+                paragraph.style.alignment = alignment;
                 Block::Paragraph(paragraph)
             }
             other => other.clone(),

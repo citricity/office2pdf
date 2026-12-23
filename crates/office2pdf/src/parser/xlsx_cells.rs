@@ -5117,6 +5117,21 @@ pub(super) fn build_rows_for_range(
     row_end: u32,
 ) -> Vec<TableRow> {
     let num_rows = (row_end - row_start + 1) as usize;
+    /// Where a cell of General alignment puts turned text, numbers as well as
+    /// text. Probed on Windows Excel: text turned straight up, or down short
+    /// of the vertical, ends at the cell's right edge, any other turned text
+    /// starts at its left, and a stack stands in the middle.
+    fn general_alignment(self) -> Option<crate::ir::Alignment> {
+        match self {
+            Self::None => None,
+            Self::Turned(degrees) if degrees >= 90.0 || (degrees < 0.0 && degrees > -90.0) => {
+                Some(crate::ir::Alignment::Right)
+            }
+            Self::Turned(_) => Some(crate::ir::Alignment::Left),
+            Self::Stacked => Some(crate::ir::Alignment::Center),
+        }
+    }
+
     let mut rows = Vec::with_capacity(num_rows);
     for row_idx in row_start..=row_end {
         let mut cells = Vec::with_capacity(ctx.num_cols);
@@ -5348,8 +5363,14 @@ pub(super) fn build_rows_for_range(
                     .filter(|is_rtl| *is_rtl)
                     .map(|_| crate::ir::Alignment::Right)
             });
-            let paragraph_alignment =
-                cell_alignment.or_else(|| umya_cell.and_then(general_value_alignment));
+            let rotation: CellRotation = umya_cell
+                .and_then(|cell| cell.get_style().get_alignment())
+                .map_or(CellRotation::None, |alignment| {
+                    CellRotation::of(*alignment.get_text_rotation())
+                });
+            let paragraph_alignment = cell_alignment
+                .or_else(|| rotation.general_alignment())
+                .or_else(|| umya_cell.and_then(general_value_alignment));
 
             let (col_span, row_span) = if let Some(info) = ctx.merge_tops.get(&(col_idx, row_idx)) {
                 (info.col_span, info.row_span)
@@ -5441,11 +5462,6 @@ pub(super) fn build_rows_for_range(
 
             // Turned or stacked text (`textRotation`) prints on its own line,
             // turned, in a row Excel sizes to fit it, and never spills.
-            let rotation: CellRotation = umya_cell
-                .and_then(|cell| cell.get_style().get_alignment())
-                .map_or(CellRotation::None, |alignment| {
-                    CellRotation::of(*alignment.get_text_rotation())
-                });
             let rotated: bool = rotation != CellRotation::None && !runs.is_empty();
             // Excel grows only a row that stores no height of its own (a
             // stored `ht` is already Excel's fit), and its AutoFit ignores

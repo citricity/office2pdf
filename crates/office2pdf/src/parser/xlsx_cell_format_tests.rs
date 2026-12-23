@@ -1,5 +1,6 @@
 use super::*;
 use crate::parser::xlsx::xlsx_style::resolve_style_color;
+use umya_spreadsheet::HorizontalAlignmentValues;
 
 // ----- Cell merging tests (US-015) -----
 
@@ -3340,6 +3341,84 @@ fn turned_and_stacked_cell_text_is_read() {
         height > 19.0 * 12.0,
         "the row grows to hold the 20 stacked letters, got {height}pt"
     );
+}
+
+/// Windows Excel puts turned text of General alignment, a number too, at the
+/// right edge when it runs straight up or slants down, at the left when it
+/// slants up or runs straight down, and a stack in the middle. A horizontal
+/// alignment of the cell's own wins.
+#[test]
+fn turned_text_takes_the_side_its_turn_gives_it() {
+    let aligned = |rotation: u32, number: bool, own: Option<HorizontalAlignmentValues>| {
+        let own_alignment = own.clone();
+        let data = build_xlsx_formatted(|sheet| {
+            let cell = sheet.get_cell_mut("A1");
+            if number {
+                cell.set_value_number(12);
+            } else {
+                cell.set_value("turned");
+            }
+            let alignment = cell.get_style_mut().get_alignment_mut();
+            alignment.set_text_rotation(rotation);
+            if let Some(own) = own_alignment {
+                alignment.set_horizontal(own);
+            }
+        });
+        let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+        let source = crate::render::typst_gen::generate_typst(&doc)
+            .unwrap()
+            .source;
+        if own == Some(HorizontalAlignmentValues::Center) {
+            assert!(source.contains("#place(bottom + center)[#rotate(-90deg"));
+        }
+        let cell = &get_sheet_page(&doc, 0).table.rows[0].cells[0];
+        match &cell.content[0] {
+            Block::Paragraph(paragraph) => paragraph.style.alignment,
+            other => panic!("expected a paragraph, got {other:?}"),
+        }
+    };
+    for number in [false, true] {
+        for (rotation, expected) in [
+            (45, Alignment::Left),
+            (90, Alignment::Right),
+            (135, Alignment::Right),
+            (180, Alignment::Left),
+            (255, Alignment::Center),
+        ] {
+            assert_eq!(
+                aligned(rotation, number, None),
+                Some(expected),
+                "{rotation}"
+            );
+        }
+    }
+    assert_eq!(
+        aligned(90, false, Some(HorizontalAlignmentValues::Center)),
+        Some(Alignment::Center)
+    );
+}
+
+/// Only the turned line's side changes with its horizontal alignment: the
+/// line keeps its place along the row.
+#[test]
+fn a_turned_line_is_aligned_across_its_cell_alone() {
+    let source = |side: HorizontalAlignmentValues| {
+        let data = build_xlsx_formatted(|sheet| {
+            sheet.get_cell_mut("A1").set_value("turned");
+            let alignment = sheet.get_style_mut("A1").get_alignment_mut();
+            alignment.set_text_rotation(90);
+            alignment.set_horizontal(side);
+        });
+        let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+        let source = crate::render::typst_gen::generate_typst(&doc)
+            .unwrap()
+            .source;
+        let start = source.find("#rotate(-90deg").expect("a turned line");
+        source[start..start + source[start..].find("]]]").unwrap()].to_string()
+    };
+    let left = source(HorizontalAlignmentValues::Left);
+    assert_eq!(source(HorizontalAlignmentValues::Right), left);
+    assert_eq!(source(HorizontalAlignmentValues::Center), left);
 }
 
 /// Excel grows only a row that stores no height for turned text: a stored
