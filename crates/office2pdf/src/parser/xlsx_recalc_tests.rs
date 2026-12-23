@@ -717,6 +717,8 @@ fn test_functions_of_conditional_format_formulas() {
         (r#"SEARCH("p","Apple pie",4)"#, "7"),
         (r#"ISERROR(SEARCH("pear","Apple pie"))"#, "TRUE"),
         (r#"SEARCH("","abc")"#, "1"),
+        (r#"SEARCH("p?e","Apple pie")"#, "3"),
+        (r#"SEARCH("~?","who?")"#, "4"),
         (r#"SEARCH("a","abc",9)"#, "#VALUE!"),
         ("MEDIAN(5,D!E1,D!E3)", "3"),
         ("MEDIAN(D!E1:E3,5)", "2.5"),

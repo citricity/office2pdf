@@ -1487,10 +1487,7 @@ fn test_cond_fmt_formulas_read_other_cells_and_sheets() {
     let data = edit_sheet1_xml(cursor.get_ref(), |xml| {
         xml.replacen("</sheetData>", &format!("</sheetData>{rules}"), 1)
     });
-    let data = with_dxfs(
-        &data,
-        r#"<dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></dxf>"#,
-    );
+    let data = with_dxfs(&data, RED_FILL_DXF);
 
     let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
     let rows = &get_sheet_page(&doc, 0).table.rows;
@@ -1506,6 +1503,74 @@ fn test_cond_fmt_formulas_read_other_cells_and_sheets() {
     // D1: outside 2..2; D2: outside 3..2, which Excel reads as 2..3; D3:
     // outside blank..2.
     assert_eq!(painted(3), [true, false, true], "a relative bound");
+}
+
+/// A dxf with a red fill, for rules added as XML.
+const RED_FILL_DXF: &str =
+    r#"<dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></dxf>"#;
+
+/// Which of the first sheet's cells have a background, as `(column, row)`.
+fn painted_cells(data: &[u8]) -> Vec<(usize, usize)> {
+    let (doc, _warnings) = XlsxParser.parse(data, &ConvertOptions::default()).unwrap();
+    let rows = &get_sheet_page(&doc, 0).table.rows;
+    rows.iter()
+        .enumerate()
+        .flat_map(|(row, cells)| {
+            cells
+                .cells
+                .iter()
+                .enumerate()
+                .filter(|(_, cell)| cell.background.is_some())
+                .map(move |(column, _)| (column + 1, row + 1))
+        })
+        .collect()
+}
+
+/// A rule over several ranges writes its relative references for the
+/// top-left corner of them all, however they are listed: Windows Excel
+/// paints A1, not C5, for `A1=1` over `C5:C6 A1:A2`.
+#[test]
+fn test_cond_fmt_formula_starts_at_the_corner_of_all_its_ranges() {
+    let data = build_xlsx_with_cond_fmt(|sheet| {
+        for row in 1..=6 {
+            for column in 1..=4 {
+                sheet.get_cell_mut((column, row)).set_value_number(0.0);
+            }
+        }
+        sheet.get_cell_mut("A1").set_value_number(1.0);
+        sheet.get_cell_mut("C5").set_value_number(2.0);
+    });
+    let data = edit_sheet1_xml(&data, |xml| {
+        xml.replacen("</sheetData>", r#"</sheetData><conditionalFormatting sqref="C5:C6 A1:A2"><cfRule type="expression" dxfId="0" priority="1"><formula>A1=1</formula></cfRule></conditionalFormatting>"#, 1)
+    });
+    assert_eq!(painted_cells(&with_dxfs(&data, RED_FILL_DXF)), [(1, 1)]);
+}
+
+/// Windows Excel tests a text rule by its formula, without regard to case,
+/// and "does not contain" holds for a blank cell.
+#[test]
+fn test_cond_fmt_text_rules_ignore_case() {
+    let data = build_xlsx_with_cond_fmt(|sheet| {
+        for column in 1..=4 {
+            for (row, text) in [(1, "APPLE"), (2, "Pineapple"), (3, "x")] {
+                sheet.get_cell_mut((column, row)).set_value(text);
+            }
+        }
+        sheet.get_cell_mut("E4").set_value("end");
+    });
+    let rules: &str = r#"<conditionalFormatting sqref="A1:A4"><cfRule type="containsText" dxfId="0" priority="1" operator="containsText" text="apple"><formula>NOT(ISERROR(SEARCH("apple",A1)))</formula></cfRule></conditionalFormatting>
+<conditionalFormatting sqref="B1:B4"><cfRule type="notContainsText" dxfId="0" priority="2" operator="notContains" text="apple"><formula>ISERROR(SEARCH("apple",B1))</formula></cfRule></conditionalFormatting>
+<conditionalFormatting sqref="C1:C4"><cfRule type="beginsWith" dxfId="0" priority="3" operator="beginsWith" text="apple"><formula>LEFT(C1,LEN("apple"))="apple"</formula></cfRule></conditionalFormatting>
+<conditionalFormatting sqref="D1:D4"><cfRule type="endsWith" dxfId="0" priority="4" operator="endsWith" text="apple"/></conditionalFormatting>"#;
+    let data = edit_sheet1_xml(&data, |xml| {
+        xml.replacen("</sheetData>", &format!("</sheetData>{rules}"), 1)
+    });
+    let mut painted = painted_cells(&with_dxfs(&data, RED_FILL_DXF));
+    painted.sort_unstable();
+    assert_eq!(
+        painted,
+        [(1, 1), (1, 2), (2, 3), (2, 4), (3, 1), (4, 1), (4, 2)]
+    );
 }
 
 /// A Gantt chart's bars are `expression` rules naming the workbook's defined
@@ -1532,10 +1597,7 @@ fn test_cond_fmt_expressions_resolve_nested_defined_names() {
         // Written for A1, as a relative name is.
         xml.replacen("</sheets>", "</sheets><definedNames><definedName name=\"InPlan\">Sheet1!A$1=MEDIAN(Sheet1!A$1,Sheet1!$A1,Sheet1!$A1+Sheet1!$B1-1)</definedName><definedName name=\"Planned\">InPlan*(Sheet1!$A1&gt;0)</definedName></definedNames>", 1)
     });
-    let data = with_dxfs(
-        &data,
-        r#"<dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></dxf>"#,
-    );
+    let data = with_dxfs(&data, RED_FILL_DXF);
 
     let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
     let cells = &get_sheet_page(&doc, 0).table.rows[1].cells;

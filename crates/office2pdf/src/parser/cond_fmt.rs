@@ -145,54 +145,61 @@ fn compute_min_max(values: &[f64]) -> Option<(f64, f64, f64)> {
     Some((min_val, max_val, val_range))
 }
 
-/// Apply text-match conditional rules (containsText / notContainsText /
-/// beginsWith / endsWith) using the rule's `text` attribute.
+/// Apply a text rule (containsText, notContainsText, beginsWith, endsWith).
+/// Excel writes its test as a formula, which is what it paints by; the `text`
+/// attribute only fills in its dialog, and stands in where no formula is.
 fn apply_text_rule(
     sheet: &umya_spreadsheet::Worksheet,
     rule: &umya_spreadsheet::ConditionalFormattingRule,
     ranges: &[CellRange],
+    formulas: &RuleFormulas<'_>,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
+    raw_hint: Option<&RawCondFmtHint>,
     overrides: &mut HashMap<CellPos, CondFmtOverride>,
 ) {
-    use umya_spreadsheet::ConditionalFormatValues;
-    let needle: &str = rule.get_text();
-    if needle.is_empty() {
+    let written: Option<String> = raw_hint.and_then(|hint| hint.formulas.first().cloned());
+    let Some(formula) = written.or_else(|| text_rule_formula(rule, ranges)) else {
         return;
-    }
+    };
     let fmt = extract_cond_fmt_style(rule, theme);
+    apply_formula_rule(sheet, &formula, &fmt, ranges, formulas, overrides);
+}
 
-    for range in ranges {
-        for row in range.start_row..=range.end_row {
-            for col in range.start_col..=range.end_col {
-                let Some(cell) = sheet.get_cell((col, row)) else {
-                    continue;
-                };
-                let value = cell.get_formatted_value();
-                let matched = match rule.get_type() {
-                    ConditionalFormatValues::ContainsText => value.contains(needle),
-                    ConditionalFormatValues::NotContainsText => !value.contains(needle),
-                    ConditionalFormatValues::BeginsWith => value.starts_with(needle),
-                    ConditionalFormatValues::EndsWith => value.ends_with(needle),
-                    _ => false,
-                };
-                if matched {
-                    let entry = overrides.entry((col, row)).or_default();
-                    if fmt.background.is_some() {
-                        entry.background = fmt.background;
-                    }
-                    if fmt.font_color.is_some() {
-                        entry.font_color = fmt.font_color;
-                    }
-                    if fmt.bold.is_some() {
-                        entry.bold = fmt.bold;
-                    }
-                    if fmt.number_format.is_some() {
-                        entry.number_format = fmt.number_format.clone();
-                    }
-                }
-            }
-        }
+/// The formula Excel writes for a text rule on its `text`.
+fn text_rule_formula(
+    rule: &umya_spreadsheet::ConditionalFormattingRule,
+    ranges: &[CellRange],
+) -> Option<String> {
+    use umya_spreadsheet::ConditionalFormatValues;
+    let text: String = rule.get_text().replace('"', "\"\"");
+    if text.is_empty() {
+        return None;
     }
+    let cell: String = a1_reference(formula_base(ranges)?);
+    match rule.get_type() {
+        ConditionalFormatValues::ContainsText => {
+            Some(format!(r#"NOT(ISERROR(SEARCH("{text}",{cell})))"#))
+        }
+        ConditionalFormatValues::NotContainsText => {
+            Some(format!(r#"ISERROR(SEARCH("{text}",{cell}))"#))
+        }
+        ConditionalFormatValues::BeginsWith => {
+            Some(format!(r#"LEFT({cell},LEN("{text}"))="{text}""#))
+        }
+        ConditionalFormatValues::EndsWith => {
+            Some(format!(r#"RIGHT({cell},LEN("{text}"))="{text}""#))
+        }
+        _ => None,
+    }
+}
+
+/// The cell a rule's relative references are written for: the top-left
+/// corner of all its ranges together, whatever order they are listed in.
+fn formula_base(ranges: &[CellRange]) -> Option<(u32, u32)> {
+    Some((
+        ranges.iter().map(|range| range.start_col).min()?,
+        ranges.iter().map(|range| range.start_row).min()?,
+    ))
 }
 
 /// Apply a `cellIs` rule: each cell compared with the rule's operands, which
@@ -211,13 +218,11 @@ fn apply_cell_is_rule(
         return;
     };
     let fmt = extract_cond_fmt_style(rule, theme);
-    for range in ranges {
-        let top_left = (range.start_col, range.start_row);
-        let operator: &str = rule.get_operator().get_value_string();
-        if let Some(formula) = cell_is_formula(operator, &hint.formulas, top_left) {
-            let range = std::slice::from_ref(range);
-            apply_formula_rule(sheet, &formula, &fmt, range, formulas, overrides);
-        }
+    let operator: &str = rule.get_operator().get_value_string();
+    if let Some(formula) =
+        formula_base(ranges).and_then(|base| cell_is_formula(operator, &hint.formulas, base))
+    {
+        apply_formula_rule(sheet, &formula, &fmt, ranges, formulas, overrides);
     }
 }
 
@@ -845,8 +850,7 @@ fn apply_expression_rule(
 }
 
 /// Paint `fmt` on every cell of `ranges` where `formula` is true, evaluated
-/// per cell with its relative references rebased from the top-left cell of
-/// its range.
+/// per cell with its relative references rebased from [`formula_base`].
 fn apply_formula_rule(
     sheet: &umya_spreadsheet::Worksheet,
     formula: &str,
@@ -865,8 +869,10 @@ fn apply_formula_rule(
     // A whole-column reference covers a million rows; nothing past the
     // sheet's used range prints.
     let (max_col, max_row) = sheet.get_highest_column_and_row();
+    let Some(base) = formula_base(ranges) else {
+        return;
+    };
     for range in ranges {
-        let base: (u32, u32) = (range.start_col, range.start_row);
         for row in range.start_row..=range.end_row.min(max_row) {
             for col in range.start_col..=range.end_col.min(max_col) {
                 if !formulas.is_true(sheet.get_name(), formula, base, (col, row)) {
@@ -1137,11 +1143,11 @@ fn a1_reference((col, row): (u32, u32)) -> String {
 }
 
 /// The formula a `cellIs` rule is true by: its operands compared with the
-/// range's top-left cell, which [`apply_formula_rule`] rebases onto each
+/// rule's base cell, which [`apply_formula_rule`] rebases onto each
 /// cell.
-fn cell_is_formula(operator: &str, operands: &[String], top_left: (u32, u32)) -> Option<String> {
+fn cell_is_formula(operator: &str, operands: &[String], base: (u32, u32)) -> Option<String> {
     let first: &str = operands.first()?;
-    let cell: String = a1_reference(top_left);
+    let cell: String = a1_reference(base);
     let compare = |op: &str, operand: &str| format!("{cell}{op}({operand})");
     Some(match operator {
         "equal" => compare("=", first),
@@ -1172,11 +1178,11 @@ fn cell_is_formula(operator: &str, operands: &[String], top_left: (u32, u32)) ->
 
 /// The formula an extension rule is true by. Excel writes a text rule's
 /// whole test as its first formula.
-fn x14_rule_formula(rule: &X14Rule, top_left: (u32, u32)) -> Option<String> {
+fn x14_rule_formula(rule: &X14Rule, base: (u32, u32)) -> Option<String> {
     if rule.kind != "cellIs" {
         return rule.formulas.first().cloned();
     }
-    cell_is_formula(rule.operator.as_deref()?, &rule.formulas, top_left)
+    cell_is_formula(rule.operator.as_deref()?, &rule.formulas, base)
 }
 
 /// Apply one rule only the worksheet's Excel 2010 extension holds: a
@@ -1199,18 +1205,8 @@ fn apply_x14_rule(
         bold: rule.bold,
         ..CondFmtOverride::default()
     };
-    for range in ranges {
-        let Some(formula) = x14_rule_formula(rule, (range.start_col, range.start_row)) else {
-            return;
-        };
-        apply_formula_rule(
-            sheet,
-            &formula,
-            &fmt,
-            std::slice::from_ref(range),
-            formulas,
-            overrides,
-        );
+    if let Some(formula) = formula_base(ranges).and_then(|base| x14_rule_formula(rule, base)) {
+        apply_formula_rule(sheet, &formula, &fmt, ranges, formulas, overrides);
     }
 }
 
@@ -1280,7 +1276,15 @@ pub(crate) fn build_cond_fmt_overrides(
                 | ConditionalFormatValues::NotContainsText
                 | ConditionalFormatValues::BeginsWith
                 | ConditionalFormatValues::EndsWith => {
-                    apply_text_rule(sheet, rule, &ranges, theme, &mut overrides);
+                    apply_text_rule(
+                        sheet,
+                        rule,
+                        &ranges,
+                        formulas,
+                        theme,
+                        raw_hint,
+                        &mut overrides,
+                    );
                 }
                 ConditionalFormatValues::ColorScale => {
                     apply_color_scale_rule(sheet, rule, &ranges, &mut overrides);

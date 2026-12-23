@@ -347,28 +347,19 @@ pub(super) fn call(
             let needle: String = try_xl!(to_text(&scalar(0).ok_or(Stop::Unsupported)?));
             let text: String = try_xl!(to_text(&scalar(1).ok_or(Stop::Unsupported)?));
             let start: f64 = try_xl!(optional(2, 1.0));
-            // Its `?`, `*` and `~` wildcards are not modelled.
-            if needle.contains(['?', '*', '~']) {
-                return Err(Stop::Unsupported);
-            }
-            let folded = |text: &str| -> Vec<String> {
-                text.chars()
-                    .map(|letter| letter.to_lowercase().collect())
-                    .collect()
-            };
-            let (needle, text) = (folded(&needle), folded(&text));
+            let text: Vec<char> = text.chars().collect();
             let first: usize = start as usize;
             if first == 0 || first > text.len() + 1 {
                 return Ok(Value::Error(XlError::Value));
             }
-            if needle.is_empty() {
-                return Ok(Value::Number(first as f64));
-            }
-            match text[first - 1..]
-                .windows(needle.len())
-                .position(|window| window == needle.as_slice())
-            {
-                Some(index) => Value::Number((first + index) as f64),
+            // The criteria wildcards, open at the end.
+            let pattern: String = format!("{needle}*");
+            let found: Option<usize> = (first..=text.len() + 1).find(|position| {
+                let rest: String = text[position - 1..].iter().collect();
+                wildcard_match(&pattern, &rest)
+            });
+            match found {
+                Some(position) => Value::Number(position as f64),
                 None => Value::Error(XlError::Value),
             }
         }
