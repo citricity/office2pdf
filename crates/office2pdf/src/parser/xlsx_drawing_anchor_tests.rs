@@ -379,6 +379,41 @@ fn a_print_area_keeps_its_range_with_a_drawing_outside_it() {
     assert_eq!(sheet_pages(&doc)[0].table.rows.len(), 3);
 }
 
+/// Each print area prints the drawings that reach into it, placed from its
+/// own corner, and no others. They were placed from A1 and all printed.
+#[test]
+fn a_print_area_places_its_drawings_from_its_own_corner() {
+    let data = with_drawing(
+        &workbook(|sheet| {
+            for row in 1..=30 {
+                sheet.get_cell_mut((1, row)).set_value("x");
+            }
+            sheet.get_column_dimension_mut("B").set_width(30.0);
+            sheet
+                .add_defined_name(
+                    "_xlnm.Print_Area",
+                    "Sheet1!$C$11:$E$15,Sheet1!$A$1:$B$3,Sheet1!$D$12:$E$15",
+                )
+                .unwrap();
+        }),
+        &two_cell_picture((2, 12), (4, 14)),
+    );
+    let doc = parse(&data);
+    let pages = sheet_pages(&doc);
+    assert_eq!(pages.len(), 3);
+    let row_pt: f64 = pages[0].table.rows[0].height.expect("a fixed row");
+    let column_pt: f64 = pages[0].table.column_widths[0];
+    let whole = &pages[0].images[0];
+    assert!(whole.x_offset_pt.abs() < 0.01, "{}", whole.x_offset_pt);
+    assert!((whole.y_offset_pt - 2.0 * row_pt).abs() < 0.01);
+    assert!(whole.clip_window.is_none());
+    assert!(pages[1].images.is_empty());
+    let cut = &pages[2].images[0];
+    assert!((cut.x_offset_pt + column_pt).abs() < 0.01);
+    assert!((cut.y_offset_pt - row_pt).abs() < 0.01);
+    assert!(cut.clip_window.is_some_and(|window| window.left_pt == 0.0));
+}
+
 /// A sheet holding only a picture far below the first page prints it on
 /// the page-row it reaches, measured from that page's top, as Excel pages a
 /// drawing-only sheet down its rows.
@@ -922,4 +957,315 @@ fn drawing_only_sheet_pages_a_turned_text_box_by_its_anchor_box() {
     let pages = sheet_pages(&doc);
     assert_eq!(pages.len(), 2, "the overhang gets a page-column");
     assert!(pages.iter().all(|page| page.text_boxes.len() == 1));
+}
+
+// ----- Cell offsets on Windows Excel's printed grid -----
+
+fn parse_windows(data: &[u8]) -> Document {
+    let options = ConvertOptions {
+        layout: crate::config::Layout::Windows,
+        xlsx_ui_script: crate::config::XlsxUiScript::Latin,
+        ..ConvertOptions::default()
+    };
+    XlsxParser.parse(data, &options).expect("parse").0
+}
+
+/// A picture anchored 36.75pt x 7.5pt into C3 and ending 29.25pt x 6pt into
+/// F9. Excel on Windows prints a Calibri 11 column 51.6pt wide (48pt on the
+/// worksheet) and a row 14.52pt tall (15pt), and stretches the offsets the
+/// same way: its export starts 39.5pt into the printed column. The offsets
+/// were added as stated, so every picture came out narrower than Excel's.
+#[test]
+fn windows_cell_offsets_stretch_with_the_printed_grid() {
+    let cell = |tag: &str, col: u32, x_pt: f64, row: u32, y_pt: f64| {
+        format!(
+            "<xdr:{tag}><xdr:col>{col}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:{tag}>",
+            emu(x_pt),
+            emu(y_pt)
+        )
+    };
+    let anchors: String = format!(
+        "<xdr:twoCellAnchor>{}{}{PICTURE}<xdr:clientData/></xdr:twoCellAnchor>",
+        cell("from", 2, 36.75, 2, 7.5),
+        cell("to", 5, 29.25, 8, 6.0),
+    );
+    let doc = parse_windows(&with_drawing(&workbook(|_| {}), &anchors));
+    let picture = &sheet_pages(&doc)[0].images[0];
+    let (across, down): (f64, f64) = (51.6 / 48.0, 14.52 / 15.0);
+    let (left, right) = (2.0 * 51.6 + 36.75 * across, 5.0 * 51.6 + 29.25 * across);
+    let (top, bottom) = (2.0 * 14.52 + 7.5 * down, 8.0 * 14.52 + 6.0 * down);
+    let near = |actual: f64, expected: f64| (actual - expected).abs() < 0.06;
+    assert!(near(picture.x_offset_pt, left), "{}", picture.x_offset_pt);
+    assert!(near(picture.y_offset_pt, top), "{}", picture.y_offset_pt);
+    assert!(near(picture.image.width.unwrap(), right - left));
+    assert!(near(picture.image.height.unwrap(), bottom - top));
+}
+
+/// An extent stated outright does not stretch: Excel on Windows prints a
+/// 177.75pt text box 177.75pt wide.
+#[test]
+fn windows_one_cell_extents_print_as_stated() {
+    let anchors: String = format!(
+        r#"<xdr:oneCellAnchor>{}<xdr:ext cx="{}" cy="{}"/>{PICTURE}<xdr:clientData/></xdr:oneCellAnchor>"#,
+        from_cell(1, 1),
+        emu(177.75),
+        emu(20.75),
+    );
+    let doc = parse_windows(&with_drawing(&workbook(|_| {}), &anchors));
+    let picture = &sheet_pages(&doc)[0].images[0];
+    assert!(close(picture.image.width.unwrap(), 177.75));
+    assert!(close(picture.image.height.unwrap(), 20.75));
+}
+
+/// A drawing ending on the left edge of the first column past the page names
+/// that column as its last, and Excel prints it: a page-column with nothing
+/// on it, as its export shows.
+#[test]
+fn a_drawing_ending_on_a_page_edge_prints_the_column_it_names() {
+    let (_, fitting, _) = default_column_pitch();
+    let drawing =
+        |to_col: u32| with_drawing(&workbook(|_| {}), &two_cell_picture((0, 0), (to_col, 3)));
+    assert_eq!(sheet_pages(&parse(&drawing(fitting as u32 - 1))).len(), 1);
+    assert_eq!(sheet_pages(&parse(&drawing(fitting as u32))).len(), 2);
+}
+
+// ----- Drawings and manual page breaks -----
+
+/// Excel prints a drawing on the pages of the rows it lies over, also where
+/// manual breaks end those pages: every drawing of the sheet used to go on
+/// the rows before the first break.
+#[test]
+fn drawings_go_with_their_rows_across_a_manual_break() {
+    let data = with_drawing(
+        &workbook(|sheet| {
+            for row in 1..=30 {
+                sheet.get_cell_mut((1, row)).set_value("x");
+            }
+            let mut page_break = umya_spreadsheet::Break::default();
+            page_break.set_id(10).set_manual_page_break(true);
+            sheet.get_row_breaks_mut().add_break_list(page_break);
+        }),
+        &[
+            two_cell_picture((2, 2), (4, 5)),
+            two_cell_picture((2, 7), (4, 13)),
+            two_cell_picture((2, 15), (4, 18)),
+        ]
+        .concat(),
+    );
+    let doc = parse_windows(&data);
+    let pages = sheet_pages(&doc);
+    assert_eq!(pages.len(), 2);
+    let tops = |page: &SheetPage| -> Vec<f64> {
+        page.images
+            .iter()
+            .map(|image| (image.y_offset_pt / 14.52 * 10.0).round() / 10.0)
+            .collect()
+    };
+    // In rows from the top of each page: the crossing picture prints on both.
+    assert_eq!(tops(pages[0]), [2.0, 7.0]);
+    assert_eq!(tops(pages[1]), [-3.0, 5.0]);
+}
+
+/// Excel prints nothing for a hidden picture and lets it take no page.
+#[test]
+fn a_hidden_picture_prints_nothing_and_takes_no_page() {
+    let hidden =
+        two_cell_picture((12, 2), (15, 12)).replacen("<xdr:cNvPr ", r#"<xdr:cNvPr hidden="1" "#, 1);
+    assert!(hidden.contains("hidden"));
+    let shown = two_cell_picture((0, 0), (1, 1));
+    let data = with_drawing(&workbook(three_row_sheet), &[shown, hidden].concat());
+    let doc = parse(&data);
+    let pages = sheet_pages(&doc);
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].images.len(), 1);
+}
+
+/// Windows Excel centres each printed page by its own rows, so a sheet
+/// centred vertically hands over one page per printed page, each with the
+/// drawings over its rows.
+#[test]
+fn a_vertically_centred_sheet_pages_by_its_own_rows() {
+    let data = with_drawing(
+        &workbook(|sheet| {
+            for row in 1..=60 {
+                sheet.get_cell_mut((1, row)).set_value("x");
+            }
+            sheet.get_print_options_mut().set_vertical_centered(true);
+        }),
+        &two_cell_picture((2, 52), (4, 55)),
+    );
+    let doc = parse_windows(&data);
+    let pages = sheet_pages(&doc);
+    assert_eq!(pages.len(), 2);
+    let rows: Vec<usize> = pages.iter().map(|page| page.table.rows.len()).collect();
+    assert_eq!(rows.iter().sum::<usize>(), 60);
+    assert!(rows[0] > rows[1]);
+    assert!(pages[0].images.is_empty());
+    let expected_pt: f64 = (52 - rows[0]) as f64 * 14.52;
+    assert!((pages[1].images[0].y_offset_pt - expected_pt).abs() < 0.1);
+}
+
+/// A turned shape reaches the box around its turned outline: Excel prints
+/// one page across for a 270pt by 32pt shape anchored E2:J4 whose turned
+/// outline ends in column I, the last that fits.
+#[test]
+fn a_turned_shape_reaches_its_turned_outline_not_its_anchor() {
+    let cell = |tag: &str, col: u32, x_pt: f64, row: u32, y_pt: f64| {
+        format!(
+            "<xdr:{tag}><xdr:col>{col}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:{tag}>",
+            emu(x_pt),
+            emu(y_pt)
+        )
+    };
+    let pages_with = |rotation: &str| {
+        let anchors: String = format!(
+            "<xdr:twoCellAnchor>{}{}{}<xdr:clientData/></xdr:twoCellAnchor>",
+            cell("from", 4, 2.6, 14, 7.1),
+            cell("to", 9, 13.9, 16, 10.1),
+            text_box("x").replacen("<a:xfrm>", &format!("<a:xfrm{rotation}>"), 1),
+        );
+        let doc = parse_windows(&with_drawing(&workbook(|_| {}), &anchors));
+        sheet_pages(&doc).len()
+    };
+    assert_eq!(pages_with(""), 2, "upright, it reaches J");
+    assert_eq!(pages_with(r#" rot="8160000""#), 1);
+}
+
+/// The drawings of a sheet paged by its rows lie in a box of the page's own
+/// size inside the band's clip. Laid out against a band shorter than
+/// themselves, turned shapes moved up to fit it.
+#[test]
+fn drawings_clipped_to_a_short_band_keep_a_page_sized_box() {
+    let data = with_drawing(
+        &workbook(three_row_sheet),
+        &two_cell_picture((0, 1), (1, 12)),
+    );
+    let mut doc = parse_windows(&data);
+    let page = doc.pages.iter_mut().find_map(|page| match page {
+        Page::Sheet(sheet) => Some(sheet),
+        _ => None,
+    });
+    let page = page.expect("a sheet page");
+    page.table.rows.truncate(3);
+    let (width, height) = (page.size.width, page.size.height);
+    let source = crate::render::typst_gen::generate_typst(&doc)
+        .expect("typst")
+        .source;
+    let boxed = format!("[#box(width: {width}pt, height: {height}pt)[");
+    assert!(source.contains("clip: true"));
+    assert!(source.contains(&boxed), "{boxed}");
+}
+
+/// A column the printed range only reaches for a drawing prints as wide as
+/// one holding a cell: Windows Excel prices both on the printed grid.
+#[test]
+fn columns_added_for_a_drawing_print_as_wide_as_the_cells_columns() {
+    let data = with_drawing(
+        &workbook(|sheet| {
+            sheet.get_cell_mut((1, 1)).set_value("x");
+            for column in 1..=6 {
+                sheet
+                    .get_column_dimension_by_number_mut(&column)
+                    .set_width(9.140625);
+            }
+        }),
+        &two_cell_picture((2, 2), (5, 5)),
+    );
+    let widths = printed_column_widths(&parse_windows(&data));
+    assert_eq!(widths.len(), 6);
+    assert!(
+        widths.iter().all(|width| close(*width, widths[0])),
+        "{widths:?}"
+    );
+}
+
+/// A drawing whose start offset passes its cell starts on the cell's far
+/// edge: Windows Excel's export of a shape stated two column widths and two
+/// row heights into C3 starts it at D4's corner.
+#[test]
+fn windows_start_offsets_stop_at_their_cells_far_edge() {
+    let place = |from: String| {
+        let drawing = format!(
+            "<xdr:twoCellAnchor>{from}{}{PICTURE}<xdr:clientData/></xdr:twoCellAnchor>",
+            to_cell(5, 8)
+        );
+        let doc = parse_windows(&with_drawing(
+            &workbook(|sheet| {
+                sheet.get_cell_mut((1, 1)).set_value("x");
+            }),
+            &drawing,
+        ));
+        let image = &sheet_pages(&doc)[0].images[0];
+        (
+            image.x_offset_pt,
+            image.y_offset_pt,
+            image.image.width,
+            image.image.height,
+        )
+    };
+    let past = "<xdr:from><xdr:col>2</xdr:col><xdr:colOff>1219200</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>381000</xdr:rowOff></xdr:from>";
+    assert_eq!(place(past.to_string()), place(from_cell(3, 3)));
+}
+
+/// A picture over the rows of several pages is placed on each of them, but
+/// its bytes are held once.
+#[test]
+fn a_picture_over_several_pages_is_held_once() {
+    let data = with_drawing(
+        &workbook(|sheet| {
+            for row in 1..=30 {
+                sheet.get_cell_mut((1, row)).set_value("x");
+            }
+            for row in [10, 20] {
+                let mut page_break = umya_spreadsheet::Break::default();
+                page_break.set_id(row).set_manual_page_break(true);
+                sheet.get_row_breaks_mut().add_break_list(page_break);
+            }
+        }),
+        &two_cell_picture((0, 0), (1, 29)),
+    );
+    let doc = parse_windows(&data);
+    let pages = sheet_pages(&doc);
+    assert_eq!(pages.len(), 3);
+    let first = &pages[0].images[0].image.data;
+    assert!(
+        pages
+            .iter()
+            .all(|page| page.images[0].image.data.is_same(first))
+    );
+    let output = crate::render::typst_gen::generate_typst(&doc).expect("typst source");
+    assert_eq!(output.images.len(), 1);
+}
+
+/// A hidden group hides the pictures inside it and no others.
+#[test]
+fn a_hidden_group_hides_only_its_own_pictures() {
+    let group = |hidden: &str, content: &str| {
+        format!(
+            r#"<xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr id="9" name="g"{hidden}/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr/>{content}</xdr:grpSp>"#
+        )
+    };
+    let images_of = |content: &str| {
+        let anchor = format!(
+            "<xdr:twoCellAnchor>{}{}{content}<xdr:clientData/></xdr:twoCellAnchor>",
+            from_cell(0, 0),
+            to_cell(1, 1),
+        );
+        crate::parser::xlsx::xlsx_drawing::parse_drawing_image_anchors(&format!(
+            "<xdr:wsDr {DRAWING_NS}>{anchor}</xdr:wsDr>"
+        ))
+        .into_iter()
+        .map(|(_, blip)| blip.rid)
+        .collect::<Vec<String>>()
+    };
+    let hidden = group(r#" hidden="1""#, &PICTURE.replace("rId1", "rIdHidden"));
+    assert_eq!(
+        images_of(&group("", &format!("{hidden}{PICTURE}"))),
+        ["rId1"]
+    );
+    assert_eq!(
+        images_of(&group("", &format!("{PICTURE}{hidden}"))),
+        ["rId1"]
+    );
+    assert!(images_of(&group(r#" hidden="1""#, &group("", PICTURE))).is_empty());
 }

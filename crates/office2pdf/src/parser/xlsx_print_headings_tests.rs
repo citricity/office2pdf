@@ -102,7 +102,7 @@ fn test_augment_prepends_gutter_column_and_letter_strip_at_measured_geometry() {
             },
         ],
     );
-    augment_page_with_print_headings(&mut page, &[1, 2], 1, None);
+    augment_page_with_print_headings(&mut page, &[1, 2], |index| 1 + index as u32, None);
 
     let table = &page.table;
     assert!(table.prints_headings);
@@ -139,7 +139,7 @@ fn test_heading_rules_use_measured_colors() {
             height: Some(13.0),
         }],
     );
-    augment_page_with_print_headings(&mut page, &[1], 1, None);
+    augment_page_with_print_headings(&mut page, &[1], |index| 1 + index as u32, None);
 
     let gray = PRINT_HEADING_RULE_GRAY;
     assert_eq!((gray.r, gray.g, gray.b), (86, 86, 86));
@@ -185,7 +185,7 @@ fn test_heading_cells_pin_the_descender_seat() {
             height: Some(12.0),
         }],
     );
-    augment_page_with_print_headings(&mut page, &[1], 1, None);
+    augment_page_with_print_headings(&mut page, &[1], |index| 1 + index as u32, None);
 
     let letter = &page.table.rows[0].cells[1];
     let gutter = &page.table.rows[1].cells[0];
@@ -229,9 +229,10 @@ fn test_heading_text_uses_the_workbook_normal_font_and_center_alignment() {
         theme_scheme: None,
         layout: crate::config::Layout::Mac,
         chartsheet_print_grid: false,
+        windows_stand_in: None,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
-    augment_page_with_print_headings(&mut page, &[337], 1, Some(&verdana));
+    augment_page_with_print_headings(&mut page, &[337], |index| 1 + index as u32, Some(&verdana));
 
     let gutter_cell = &page.table.rows[1].cells[0];
     let Block::Paragraph(paragraph) = &gutter_cell.content[0] else {
@@ -271,12 +272,18 @@ fn test_heading_cells_paint_in_the_resolved_normal_face() {
         theme_scheme: Some(ThemeFontSlot::Minor),
         layout: crate::config::Layout::Mac,
         chartsheet_print_grid: false,
+        windows_stand_in: None,
         theme_ui_script_faces: ThemeUiScriptFaces {
             minor: Some("맑은 고딕".to_string()),
             major: None,
         },
     };
-    augment_page_with_print_headings(&mut page, &[7], 1, Some(&scheme_font));
+    augment_page_with_print_headings(
+        &mut page,
+        &[7],
+        |index| 1 + index as u32,
+        Some(&scheme_font),
+    );
 
     let gutter_cell = &page.table.rows[1].cells[0];
     let Block::Paragraph(paragraph) = &gutter_cell.content[0] else {
@@ -315,7 +322,7 @@ fn test_augment_uses_sheet_row_numbers_and_first_column_for_pagination_slices() 
             },
         ],
     );
-    augment_page_with_print_headings(&mut page, &[49, 50, 51], 3, None);
+    augment_page_with_print_headings(&mut page, &[49, 50, 51], |index| 3 + index as u32, None);
 
     assert_eq!(cell_text(&page.table.rows[1].cells[0]), "49");
     assert_eq!(cell_text(&page.table.rows[2].cells[0]), "50");
@@ -341,7 +348,7 @@ fn test_merged_cell_spans_stay_on_their_data_columns() {
             height: Some(13.0),
         }],
     );
-    augment_page_with_print_headings(&mut page, &[1], 1, None);
+    augment_page_with_print_headings(&mut page, &[1], |index| 1 + index as u32, None);
 
     let row = &page.table.rows[1];
     assert_eq!(cell_text(&row.cells[0]), "1");
@@ -373,7 +380,7 @@ fn test_drawings_shift_with_the_inset_grid() {
             rotation_deg: None,
             flip_h: false,
             flip_v: false,
-            data: Vec::new(),
+            data: Vec::new().into(),
             format: crate::ir::ImageFormat::Png,
             width: Some(50.0),
             height: Some(50.0),
@@ -467,7 +474,7 @@ fn test_drawings_shift_with_the_inset_grid() {
         },
     });
 
-    augment_page_with_print_headings(&mut page, &[1], 1, None);
+    augment_page_with_print_headings(&mut page, &[1], |index| 1 + index as u32, None);
 
     assert_eq!(page.images[0].x_offset_pt, 10.0 + 23.0);
     assert_eq!(page.images[0].y_offset_pt, 5.0 + 13.0);
@@ -522,7 +529,7 @@ fn test_headings_skip_hidden_rows_and_columns() {
         height: Some(height),
     };
     let mut page = make_page(vec![60.0, 0.0, 60.0], vec![row(15.0), row(0.0), row(15.0)]);
-    augment_page_with_print_headings(&mut page, &[1, 2, 3], 1, None);
+    augment_page_with_print_headings(&mut page, &[1, 2, 3], |index| 1 + index as u32, None);
 
     let numbers: Vec<String> = page.table.rows[1..]
         .iter()

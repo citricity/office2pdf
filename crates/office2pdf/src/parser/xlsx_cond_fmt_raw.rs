@@ -21,16 +21,93 @@ pub(crate) struct RawCondFmtHint {
     /// The rule's `aboveAverage` attribute, whose default is true; umya
     /// reports an absent one as false.
     pub(crate) above_average: Option<bool>,
-    /// The data bar's Excel 2010 extension (`x14:dataBar`, joined to the
-    /// rule by its `x14:id`): whether it is solid (`gradient="0"`) and the
-    /// ARGB of its outline (`border="1"` with `x14:borderColor`).
-    pub(crate) data_bar_solid: bool,
-    pub(crate) data_bar_border_argb: Option<String>,
+    /// The data bar's Excel 2010 extension (`x14:dataBar`), joined to the
+    /// rule by its `x14:id`.
+    pub(crate) x14_bar: Option<X14DataBar>,
+    /// `showValue="0"` on a data bar or icon set: only the bar or icon
+    /// prints.
+    pub(crate) hides_value: bool,
     /// A rule written only in the worksheet's Excel 2010 extension
     /// (`x14:conditionalFormatting`), which umya does not read. Excel writes
     /// a rule there when its formulas name another sheet or a cell rather
     /// than a constant; its priority shares the main rules' numbering.
     pub(crate) x14_rule: Option<X14Rule>,
+    /// The rule's `dxfId`, and what that format states that umya drops.
+    dxf_id: Option<usize>,
+    pub(crate) dxf: Option<DxfStatement>,
+}
+
+/// What a `<dxf>` says explicitly, where umya reads an absent attribute or
+/// element and an empty one alike.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) struct DxfStatement {
+    /// `patternType="none"`: it paints nothing, whatever its `bgColor`.
+    /// Without the attribute the fill is solid.
+    pub(crate) no_fill: bool,
+    /// The border sides it states, drawn or empty. An empty one clears the
+    /// cell's own.
+    pub(crate) top: bool,
+    pub(crate) bottom: bool,
+    pub(crate) left: bool,
+    pub(crate) right: bool,
+    /// The font traits it states, on or off. One stated to be off takes the
+    /// cell's own away.
+    pub(crate) bold: Option<bool>,
+    pub(crate) italic: Option<bool>,
+    pub(crate) underline: Option<bool>,
+    pub(crate) strikethrough: Option<bool>,
+}
+
+/// Every `<dxf>` of `styles.xml`, in order, so a `dxfId` indexes it.
+fn parse_dxf_statements(styles_xml: &str) -> Vec<DxfStatement> {
+    let mut reader = Reader::from_str(styles_xml);
+    let mut dxfs: Vec<DxfStatement> = Vec::new();
+    let (mut in_dxfs, mut in_border, mut in_font) = (false, false, false);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(element)) if element.local_name().as_ref() == b"dxfs" => {
+                in_dxfs = true;
+            }
+            Ok(Event::Empty(element)) if element.local_name().as_ref() == b"dxfs" => break,
+            Ok(Event::Start(element) | Event::Empty(element)) if in_dxfs => {
+                let name = element.local_name();
+                if name.as_ref() == b"dxf" {
+                    dxfs.push(DxfStatement::default());
+                }
+                let Some(dxf) = dxfs.last_mut() else {
+                    continue;
+                };
+                let value = || attr_value(&reader, &element, b"val");
+                let on = || !matches!(value().as_deref(), Some("0" | "false"));
+                match name.as_ref() {
+                    b"font" => in_font = true,
+                    b"b" if in_font => dxf.bold = Some(on()),
+                    b"i" if in_font => dxf.italic = Some(on()),
+                    b"strike" if in_font => dxf.strikethrough = Some(on()),
+                    b"u" if in_font => dxf.underline = Some(value().as_deref() != Some("none")),
+                    b"border" => in_border = true,
+                    b"patternFill" => {
+                        dxf.no_fill = attr_value(&reader, &element, b"patternType").as_deref()
+                            == Some("none");
+                    }
+                    b"top" if in_border => dxf.top = true,
+                    b"bottom" if in_border => dxf.bottom = true,
+                    b"left" if in_border => dxf.left = true,
+                    b"right" if in_border => dxf.right = true,
+                    _ => {}
+                }
+            }
+            Ok(Event::End(element)) => match element.local_name().as_ref() {
+                b"border" => in_border = false,
+                b"font" => in_font = false,
+                b"dxfs" => break,
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    dxfs
 }
 
 /// One `x14:cfRule` of a type that formats by a formula, with its range and
@@ -46,6 +123,11 @@ pub(crate) struct X14Rule {
     pub(crate) fill: Option<X14Color>,
     pub(crate) font_color: Option<X14Color>,
     pub(crate) bold: Option<bool>,
+    pub(crate) italic: Option<bool>,
+    pub(crate) underline: Option<bool>,
+    pub(crate) strikethrough: Option<bool>,
+    /// `stopIfTrue`: no rule below it formats a cell it matches.
+    pub(crate) stops: bool,
 }
 
 /// A colour of an `x14:dxf`: an ARGB, or a theme slot with its tint.
@@ -107,6 +189,10 @@ fn parse_x14_formula_rules(xml: &str) -> Vec<(i32, X14Rule)> {
                                 X14Rule {
                                     kind,
                                     operator: attr_value(&reader, &element, b"operator"),
+                                    stops: matches!(
+                                        attr_value(&reader, &element, b"stopIfTrue").as_deref(),
+                                        Some("1" | "true")
+                                    ),
                                     ..X14Rule::default()
                                 },
                             )
@@ -144,13 +230,17 @@ fn parse_x14_formula_rules(xml: &str) -> Vec<(i32, X14Rule)> {
                 let Some((_, rule)) = current.as_mut() else {
                     continue;
                 };
+                let trait_on = || {
+                    Some(!matches!(
+                        attr_value(&reader, &element, b"val").as_deref(),
+                        Some("0" | "false" | "none")
+                    ))
+                };
                 match element.local_name().as_ref() {
-                    b"b" if in_font => {
-                        rule.bold = Some(!matches!(
-                            attr_value(&reader, &element, b"val").as_deref(),
-                            Some("0" | "false")
-                        ));
-                    }
+                    b"b" if in_font => rule.bold = trait_on(),
+                    b"i" if in_font => rule.italic = trait_on(),
+                    b"u" if in_font => rule.underline = trait_on(),
+                    b"strike" if in_font => rule.strikethrough = trait_on(),
                     b"color" if in_font => rule.font_color = x14_color(&reader, &element),
                     b"fgColor" if in_fill => fill_fg = x14_color(&reader, &element),
                     b"bgColor" if in_fill => fill_bg = x14_color(&reader, &element),
@@ -184,17 +274,43 @@ fn parse_x14_formula_rules(xml: &str) -> Vec<(i32, X14Rule)> {
 }
 
 /// What an `x14:cfRule type="dataBar"` adds to the rule that names its id.
-#[derive(Debug, Default)]
-struct X14DataBar {
-    solid: bool,
-    border: bool,
-    border_argb: Option<String>,
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct X14DataBar {
+    /// `gradient="0"`: flat in its colour rather than fading.
+    pub(crate) solid: bool,
+    /// The outline's colour, with `border="1"`.
+    pub(crate) border: Option<X14Color>,
+    /// The colours of a negative bar where they differ from a positive one's.
+    pub(crate) negative_fill: Option<X14Color>,
+    pub(crate) negative_border: Option<X14Color>,
+    pub(crate) axis_color: Option<X14Color>,
+    pub(crate) axis: X14AxisPosition,
+    /// `direction="rightToLeft"`.
+    pub(crate) right_to_left: bool,
+    pub(crate) min_length: Option<u32>,
+    pub(crate) max_length: Option<u32>,
+    /// The bounds' types and operands.
+    pub(crate) cfvos: Vec<(String, String)>,
+}
+
+/// Where a data bar's axis stands: by the values' share either side of zero,
+/// in the middle of the cell, or nowhere.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum X14AxisPosition {
+    #[default]
+    Automatic,
+    Middle,
+    None,
 }
 
 pub(crate) type RawCondFmtHints = HashMap<i32, RawCondFmtHint>;
 pub(crate) type SheetCondFmtHints = HashMap<String, RawCondFmtHints>;
 
-fn attr_value(reader: &Reader<&[u8]>, element: &BytesStart<'_>, name: &[u8]) -> Option<String> {
+pub(super) fn attr_value(
+    reader: &Reader<&[u8]>,
+    element: &BytesStart<'_>,
+    name: &[u8],
+) -> Option<String> {
     element
         .attributes()
         .flatten()
@@ -332,7 +448,14 @@ pub(super) fn worksheets_map<T>(
     extracted
 }
 
-fn record_above_average(
+fn hides_value(reader: &Reader<&[u8]>, element: &BytesStart<'_>) -> bool {
+    matches!(
+        attr_value(reader, element, b"showValue").as_deref(),
+        Some("0" | "false")
+    )
+}
+
+fn record_rule_attributes(
     reader: &Reader<&[u8]>,
     element: &BytesStart<'_>,
     priority: Option<i32>,
@@ -343,6 +466,17 @@ fn record_above_average(
         hints.entry(priority).or_default().above_average =
             Some(matches!(value.as_str(), "1" | "true"));
     }
+    if let (Some(priority), Some(id)) = (priority, attr_value(reader, element, b"dxfId")) {
+        hints.entry(priority).or_default().dxf_id = id.parse().ok();
+    }
+}
+
+/// Which of the colours an `x14:dataBar` lists it uses.
+#[derive(Default)]
+struct X14BarFlags {
+    border: bool,
+    same_fill: bool,
+    same_border: bool,
 }
 
 pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
@@ -352,6 +486,7 @@ pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
     let mut x14_ids: Vec<(i32, String)> = Vec::new();
     let mut x14_bars: HashMap<String, X14DataBar> = HashMap::new();
     let mut x14_rule_id: Option<String> = None;
+    let mut bar_flags = X14BarFlags::default();
 
     // Only cfvos nested inside an <iconSet> belong to the icon-set hint;
     // dataBar/colorScale cfvos must not leak in (issue #406).
@@ -368,12 +503,12 @@ pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
                     && attr_value(&reader, &element, b"type").as_deref() == Some("dataBar"))
                 .then(|| attr_value(&reader, &element, b"id"))
                 .flatten();
-                record_above_average(&reader, &element, current_priority, &mut hints);
+                record_rule_attributes(&reader, &element, current_priority, &mut hints);
             }
             Ok(Event::Empty(element)) if element.local_name().as_ref() == b"cfRule" => {
                 let priority = attr_value(&reader, &element, b"priority")
                     .and_then(|value| value.parse::<i32>().ok());
-                record_above_average(&reader, &element, priority, &mut hints);
+                record_rule_attributes(&reader, &element, priority, &mut hints);
             }
             Ok(Event::Start(element)) if element.local_name().as_ref() == b"formula" => {
                 let name = element.name().to_owned();
@@ -404,20 +539,75 @@ pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
                 if x14_rule_id.is_some() && element.local_name().as_ref() == b"dataBar" =>
             {
                 if let Some(id) = x14_rule_id.clone() {
+                    let text = |name: &[u8]| attr_value(&reader, &element, name);
                     let flag = |name: &[u8], default: bool| {
-                        attr_value(&reader, &element, name)
-                            .map_or(default, |value| matches!(value.as_str(), "1" | "true"))
+                        text(name).map_or(default, |value| matches!(value.as_str(), "1" | "true"))
                     };
-                    let bar = x14_bars.entry(id).or_default();
-                    bar.solid = !flag(b"gradient", true);
-                    bar.border = flag(b"border", false);
+                    let length = |name: &[u8]| text(name)?.parse::<u32>().ok();
+                    bar_flags = X14BarFlags {
+                        border: flag(b"border", false),
+                        same_fill: flag(b"negativeBarColorSameAsPositive", false),
+                        same_border: flag(b"negativeBarBorderColorSameAsPositive", true),
+                    };
+                    x14_bars.insert(
+                        id,
+                        X14DataBar {
+                            solid: !flag(b"gradient", true),
+                            axis: match text(b"axisPosition").as_deref() {
+                                Some("middle") => X14AxisPosition::Middle,
+                                Some("none") => X14AxisPosition::None,
+                                _ => X14AxisPosition::Automatic,
+                            },
+                            right_to_left: text(b"direction").as_deref() == Some("rightToLeft"),
+                            min_length: length(b"minLength"),
+                            max_length: length(b"maxLength"),
+                            ..X14DataBar::default()
+                        },
+                    );
                 }
             }
             Ok(Event::Start(element) | Event::Empty(element))
-                if x14_rule_id.is_some() && element.local_name().as_ref() == b"borderColor" =>
+                if x14_rule_id.is_some()
+                    && matches!(
+                        element.local_name().as_ref(),
+                        b"borderColor"
+                            | b"negativeFillColor"
+                            | b"negativeBorderColor"
+                            | b"axisColor"
+                            | b"cfvo"
+                    ) =>
             {
                 if let Some(bar) = x14_rule_id.as_ref().and_then(|id| x14_bars.get_mut(id)) {
-                    bar.border_argb = attr_value(&reader, &element, b"rgb");
+                    let color = x14_color(&reader, &element);
+                    match element.local_name().as_ref() {
+                        b"borderColor" if bar_flags.border => bar.border = color,
+                        b"negativeFillColor" if !bar_flags.same_fill => bar.negative_fill = color,
+                        b"negativeBorderColor" if bar_flags.border && !bar_flags.same_border => {
+                            bar.negative_border = color;
+                        }
+                        b"axisColor" => bar.axis_color = color,
+                        b"cfvo" => {
+                            let kind = attr_value(&reader, &element, b"type").unwrap_or_default();
+                            bar.cfvos.push((kind, String::new()));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            // A bound's operand is a child element in the extension.
+            Ok(Event::Start(element))
+                if x14_rule_id.is_some() && element.name().as_ref() == b"xm:f" =>
+            {
+                let name = element.name().to_owned();
+                if let Ok(raw) = reader.read_text(quick_xml::name::QName(name.as_ref()))
+                    && let Ok(raw) = raw.decode()
+                    && let Ok(formula) = quick_xml::escape::unescape(&raw)
+                    && let Some((_, operand)) = x14_rule_id
+                        .as_ref()
+                        .and_then(|id| x14_bars.get_mut(id))
+                        .and_then(|bar| bar.cfvos.last_mut())
+                {
+                    *operand = formula.into_owned();
                 }
             }
             Ok(Event::Start(element) | Event::Empty(element))
@@ -425,6 +615,7 @@ pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
             {
                 if let Some(priority) = current_priority {
                     let hint = hints.entry(priority).or_default();
+                    hint.hides_value = hides_value(&reader, &element);
                     hint.min_length = attr_value(&reader, &element, b"minLength")
                         .and_then(|value| value.parse::<u32>().ok());
                     hint.max_length = attr_value(&reader, &element, b"maxLength")
@@ -435,12 +626,14 @@ pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
                 in_icon_set = true;
                 if let Some(priority) = current_priority {
                     let hint = hints.entry(priority).or_default();
+                    hint.hides_value = hides_value(&reader, &element);
                     hint.icon_set_type = attr_value(&reader, &element, b"iconSet");
                 }
             }
             Ok(Event::Empty(element)) if element.local_name().as_ref() == b"iconSet" => {
                 if let Some(priority) = current_priority {
                     let hint = hints.entry(priority).or_default();
+                    hint.hides_value = hides_value(&reader, &element);
                     hint.icon_set_type = attr_value(&reader, &element, b"iconSet");
                 }
             }
@@ -475,8 +668,7 @@ pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
     for (priority, id) in x14_ids {
         if let Some(bar) = x14_bars.get(&id) {
             let hint = hints.entry(priority).or_default();
-            hint.data_bar_solid = bar.solid;
-            hint.data_bar_border_argb = bar.border.then(|| bar.border_argb.clone()).flatten();
+            hint.x14_bar = Some(bar.clone());
         }
     }
     for (priority, rule) in parse_x14_formula_rules(xml) {
@@ -500,6 +692,10 @@ pub(crate) fn extract_cond_fmt_hints(data: &[u8]) -> SheetCondFmtHints {
         return HashMap::new();
     };
 
+    let dxfs: Vec<DxfStatement> = read_zip_text(&mut archive, "xl/styles.xml")
+        .map(|styles_xml| parse_dxf_statements(&styles_xml))
+        .unwrap_or_default();
+
     let relationships = parse_relationships(&relationships_xml);
     let mut result = HashMap::new();
     for (sheet_name, relationship_id) in parse_sheet_relationships(&workbook_xml) {
@@ -509,7 +705,10 @@ pub(crate) fn extract_cond_fmt_hints(data: &[u8]) -> SheetCondFmtHints {
         let Some(worksheet_xml) = read_zip_text(&mut archive, &worksheet_path(target)) else {
             continue;
         };
-        let hints = parse_worksheet_hints(&worksheet_xml);
+        let mut hints = parse_worksheet_hints(&worksheet_xml);
+        for hint in hints.values_mut() {
+            hint.dxf = hint.dxf_id.and_then(|id| dxfs.get(id).copied());
+        }
         if !hints.is_empty() {
             result.insert(sheet_name, hints);
         }
@@ -517,57 +716,27 @@ pub(crate) fn extract_cond_fmt_hints(data: &[u8]) -> SheetCondFmtHints {
     result
 }
 
-/// The workbook's `<definedName>` formulas, keyed by upper-case name.
-///
-/// A conditional-format expression names them rather than repeating their
-/// formulas, and the whole Gantt bar area of #841 is written that way
-/// (issue #852). umya-spreadsheet models a defined name as an *address*, which
-/// loses one whose definition is an expression rather than a range, so the
-/// text is read from `xl/workbook.xml` directly.
-///
-/// Sheet-scoped names (`localSheetId`) collapse into the same map: a workbook
-/// that scopes two names alike to different sheets would resolve one of them
-/// wrongly, which no template in the corpus does and which a range-aware
-/// resolver would have to distinguish.
-pub(crate) fn extract_defined_names(data: &[u8]) -> HashMap<String, String> {
-    let mut names: HashMap<String, String> = HashMap::new();
-    let Ok(mut archive) = crate::parser::open_zip(data) else {
-        return names;
-    };
-    let Some(workbook_xml) = read_zip_text(&mut archive, "xl/workbook.xml") else {
-        return names;
-    };
-
-    let mut reader = Reader::from_str(&workbook_xml);
-    reader.config_mut().trim_text(true);
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(element)) if element.local_name().as_ref() == b"definedName" => {
-                let Some(name) = attr_value(&reader, &element, b"name") else {
-                    continue;
-                };
-                // `read_text` gathers the element's whole content, entity
-                // references included. Taking a single `Event::Text` truncated
-                // every definition at its first `&gt;` — which is most of them
-                // (issue #852).
-                let tag = element.name().to_owned();
-                if let Ok(raw) = reader.read_text(quick_xml::name::QName(tag.as_ref()))
-                    && let Ok(raw) = raw.decode()
-                    && let Ok(definition) = quick_xml::escape::unescape(&raw)
-                {
-                    names.insert(name.to_ascii_uppercase(), definition.into_owned());
-                }
-            }
-            Ok(Event::Eof) | Err(_) => break,
-            _ => {}
-        }
-    }
-    names
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dxfs_are_read_whatever_their_namespace_prefix() {
+        let xml = r#"<x:styleSheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <x:fonts><x:font><x:b/></x:font></x:fonts>
+            <x:dxfs count="1"><x:dxf><x:font><x:b val="0"/><x:u/></x:font><x:fill><x:patternFill patternType="none"/></x:fill>
+            <x:border><x:top/></x:border></x:dxf></x:dxfs></x:styleSheet>"#;
+        let expected = DxfStatement {
+            no_fill: true,
+            top: true,
+            bold: Some(false),
+            underline: Some(true),
+            ..DxfStatement::default()
+        };
+        assert_eq!(parse_dxf_statements(xml), [expected]);
+        let none = r#"<styleSheet><dxfs count="0"/><ext><dxfs><dxf/></dxfs></ext></styleSheet>"#;
+        assert!(parse_dxf_statements(none).is_empty());
+    }
 
     /// A data bar's Excel 2010 extension, joined to its rule by `x14:id`,
     /// says whether the bar is solid and what outlines it. Windows Excel
@@ -601,11 +770,17 @@ mod tests {
 
         let hints = parse_worksheet_hints(xml);
         let solid = hints.get(&1).expect("rule 1");
-        assert!(solid.data_bar_solid);
-        assert_eq!(solid.data_bar_border_argb, None);
+        let solid = solid.x14_bar.as_ref().expect("the extension is joined");
+        assert!(solid.solid);
+        assert_eq!(solid.border, None);
+        let argb = |argb: &str| Some(X14Color::Argb(argb.to_string()));
+        assert_eq!(solid.negative_fill, argb("FFFF0000"));
+        assert_eq!((solid.min_length, solid.max_length), (Some(0), Some(100)));
+        assert_eq!(solid.cfvos[0].0, "autoMin");
         let outlined = hints.get(&2).expect("rule 2");
-        assert!(!outlined.data_bar_solid, "gradient defaults on");
-        assert_eq!(outlined.data_bar_border_argb.as_deref(), Some("FF123456"));
+        let outlined = outlined.x14_bar.as_ref().expect("the extension is joined");
+        assert!(!outlined.solid, "gradient defaults on");
+        assert_eq!(outlined.border, argb("FF123456"));
     }
 
     #[test]

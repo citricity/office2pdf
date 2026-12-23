@@ -2,6 +2,8 @@ use super::*;
 use crate::ir::{ChartAreaFill, ChartAreaOutline, DataLabelPosition, MarkerSymbol};
 use crate::render::font_subst;
 
+#[path = "typst_gen_chart_excel.rs"]
+mod chart_excel;
 #[path = "typst_gen_chart_table.rs"]
 mod chart_table;
 #[path = "typst_gen_chartex.rs"]
@@ -239,6 +241,9 @@ fn generate_chart_body(
     } else {
         chart
     };
+    if let Some(frame) = frame.filter(|_| chart_excel::lays_out(chart)) {
+        return chart_excel::generate(out, chart, frame);
+    }
     match chart_variant(chart) {
         ChartVariant::AxisPlot => {
             return generate_chart_axis(out, chart, frame, sheet_frame_origin_pt);
@@ -841,7 +846,9 @@ fn series_marker_markup(
         Some(MarkerSymbol::Square) => square(),
         Some(MarkerSymbol::Triangle) => triangle(),
         Some(MarkerSymbol::Cross) => cross(),
-        None => match series_index % 4 {
+        // Only the Windows worksheet renderer has shapes for the others.
+        Some(MarkerSymbol::Star | MarkerSymbol::Plus | MarkerSymbol::Dot | MarkerSymbol::Dash)
+        | None => match series_index % 4 {
             0 => diamond(),
             1 => square(),
             2 => triangle(),
@@ -1266,6 +1273,22 @@ fn nice_axis(max_value: f64) -> (f64, f64) {
     // ladder itself put 23,334 against 50,000 (#553).
     let nice_max: f64 = (cleared / step - 1e-9).ceil() * step;
     (nice_max, step)
+}
+
+/// The major unit Excel on Windows counts an axis with a stated maximum out
+/// in: [`nice_axis`]'s ladder on the bare interval, which needs no headroom.
+/// Measured: 20 takes 2 and 21 takes 5, 50 takes 5 and 51 takes 10.
+fn stated_interval_unit(interval: f64) -> f64 {
+    if !(interval.is_finite() && interval > 0.0) {
+        return 1.0;
+    }
+    let magnitude: f64 = 10f64.powf((interval.log10() - 1e-9).floor());
+    let mantissa: f64 = interval / magnitude;
+    MAJOR_UNIT_FRACTIONS
+        .iter()
+        .find(|(upper, _)| mantissa <= *upper + 1e-9)
+        .map_or(1.0, |(_, fraction)| *fraction)
+        * magnitude
 }
 
 /// Choose PowerPoint's automatic scale for a horizontal value axis.
@@ -3188,6 +3211,9 @@ fn value_scale_for_axis(
     // 10%; taking the unit from the data gives 5% and twice the ticks (#1184).
     let step: f64 = match (stated_unit, stated_min.or(stated_max)) {
         (Some(unit), _) => unit,
+        (None, Some(_)) if chart.axis_details.windows_worksheet && stated_max.is_some() => {
+            stated_interval_unit(max - min)
+        }
         (None, Some(_)) => nice_axis(max - min).1,
         (None, None) => auto_step,
     };
@@ -3271,6 +3297,9 @@ struct ValueAxisRun {
     len_pt: f64,
     /// Whether the axis runs across the plot (a bar chart's) rather than up it.
     horizontal: bool,
+    /// Whether the plot is the one Excel on Windows lays out, whose length is
+    /// exact here.
+    windows: bool,
 }
 
 /// Whether Excel's automatic unit is thinned to fit the axis' length here:
@@ -3304,7 +3333,9 @@ fn value_axis_labels_fit(
     size_pt: f64,
     end_labels_half_width_pt: f64,
 ) -> bool {
-    if run.horizontal {
+    if run.horizontal && run.windows {
+        run.len_pt + end_labels_half_width_pt >= WINDOWS_HORIZONTAL_UNIT_EM * intervals * size_pt
+    } else if run.horizontal {
         run.len_pt + end_labels_half_width_pt
             >= (EXCEL_HORIZONTAL_UNIT_EM * intervals + EXCEL_HORIZONTAL_UNIT_SLACK_EM) * size_pt
     } else {
@@ -3316,6 +3347,7 @@ fn value_axis_labels_fit(
 const EXCEL_VERTICAL_UNIT_EM: f64 = 1.2;
 const EXCEL_VERTICAL_UNIT_SLACK_EM: f64 = 1.125;
 const EXCEL_HORIZONTAL_UNIT_EM: f64 = 3.78;
+const WINDOWS_HORIZONTAL_UNIT_EM: f64 = 3.48;
 const EXCEL_HORIZONTAL_UNIT_SLACK_EM: f64 = 0.2;
 
 /// The next major unit up Excel's 1-2-5 ladder.
@@ -6919,6 +6951,7 @@ fn generate_chart_axis(
             plot_h + turned_category_band_excess_pt(chart, frame)
         },
         horizontal,
+        windows: false,
     });
     let scale: ValueScale = excel_value_scale_for_axis(
         chart,
@@ -8269,6 +8302,7 @@ fn generate_chart_line_plot(
                     - legend.top
                     - legend.bottom,
                 horizontal: false,
+                windows: false,
             });
             excel_widest_value_label_pt(
                 chart,
@@ -8363,6 +8397,7 @@ fn generate_chart_line_plot(
     let value_run: Option<ValueAxisRun> = Some(ValueAxisRun {
         len_pt: plot_h + vertical_band.map_or(0.0, |band| (band - CAT_GAP).max(0.0)),
         horizontal: false,
+        windows: false,
     });
     let scale: ValueScale = excel_value_scale_for_axis(
         chart,
@@ -8906,7 +8941,8 @@ fn area_fill_paint(series: &crate::ir::ChartSeries, color: &str) -> String {
             "{color}.transparentize({}%)",
             format_f64(((1.0 - alpha) * 1000.0).round().clamp(0.0, 1000.0) / 10.0)
         ),
-        None => color.to_string(),
+        // Only worksheet charts paint gradients so far.
+        Some(crate::ir::ChartAreaPaint::Gradient(_)) | None => color.to_string(),
     }
 }
 

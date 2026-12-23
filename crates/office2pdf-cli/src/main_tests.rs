@@ -300,7 +300,7 @@ fn fixed_raster_image_does_not_round_below_the_exact_bottom_edge() {
         width: 403.2,
         height: 183.6,
         kind: FixedElementKind::Image(ImageData {
-            data: RED_PIXEL_PNG.to_vec(),
+            data: RED_PIXEL_PNG.to_vec().into(),
             rotation_deg: None,
             flip_h: false,
             flip_v: false,

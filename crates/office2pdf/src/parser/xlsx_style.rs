@@ -1,6 +1,9 @@
+use std::borrow::Cow;
+
 use crate::ir::{BorderLineStyle, BorderSide, CellBorder, Color, LineCap, LineJoin, TextStyle};
 use crate::parser::xml_util::parse_argb_color;
 
+use super::windows_fonts::{DeclaredFont, windows_substitute_family};
 use super::xlsx_cells::ThemeFontSlot;
 
 /// Resolve a style colour, following `<color theme="N" tint="T"/>` into the
@@ -21,6 +24,9 @@ pub(crate) fn resolve_style_color(
     color: &umya_spreadsheet::Color,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
 ) -> Option<Color> {
+    if *color.get_indexed() == SYSTEM_BACKGROUND_INDEX {
+        return Some(Color::white());
+    }
     if let Some(color) = workbook_palette_color(color) {
         return Some(color);
     }
@@ -57,6 +63,9 @@ impl Drop for WorkbookPaletteGuard {
         WORKBOOK_PALETTE.with(|slot| *slot.borrow_mut() = previous);
     }
 }
+
+/// The colour index of the system's window background; 64 is its foreground.
+const SYSTEM_BACKGROUND_INDEX: u32 = 65;
 
 /// `color`'s entry in the installed workbook palette, if it names one.
 ///
@@ -139,9 +148,9 @@ pub(super) fn extract_cell_text_style(
     // Excel resolves: a `<scheme>` defers it to the theme (issue #1380).
     let font_name: &str = font.get_name();
     let font_family: Option<String> = if font_name.is_empty() {
-        normal_font.map(|normal| normal.resolved_family().to_string())
+        normal_font.map(|normal| normal.grid_family().to_string())
     } else {
-        Some(scheme_resolved_family(font, normal_font).unwrap_or_else(|| font_name.to_string()))
+        Some(printed_font_family(font, normal_font).into_owned())
     };
 
     let raw_size: f64 = *font.get_size();
@@ -193,10 +202,36 @@ fn normal_font_text_style(normal_font: Option<&super::xlsx_cells::NormalFont>) -
         return TextStyle::default();
     };
     TextStyle {
-        font_family: Some(normal.resolved_family().to_string()),
+        font_family: Some(normal.grid_family().to_string()),
         font_size: Some(normal.size_pt),
         ..TextStyle::default()
     }
+}
+
+/// The family `font` prints in: the theme's face for a font with a
+/// `<scheme>` (see [`scheme_resolved_family`]), else the one it names. Under
+/// the Windows layout, a family Windows Excel is known not to have gives way
+/// to the one it prints instead (issue #2721). Empty for a font that names
+/// none.
+pub(super) fn printed_font_family<'a>(
+    font: &'a umya_spreadsheet::Font,
+    normal_font: Option<&'a super::xlsx_cells::NormalFont>,
+) -> Cow<'a, str> {
+    let theme_face: Option<&str> = scheme_resolved_family(font, normal_font);
+    if normal_font.is_some_and(super::xlsx_cells::NormalFont::uses_windows_layout) {
+        let declared = DeclaredFont {
+            name: font.get_name(),
+            class: u8::try_from(*font.get_family())
+                .ok()
+                .filter(|class| *class != 0),
+            charset: u8::try_from(*font.get_charset()).ok(),
+            scheme: ThemeFontSlot::parse(font.get_scheme()),
+        };
+        if let Some(substitute) = windows_substitute_family(declared, theme_face) {
+            return Cow::Borrowed(substitute);
+        }
+    }
+    Cow::Borrowed(theme_face.unwrap_or(font.get_name()))
 }
 
 /// The face a cell or rich-run font that carries its own `<scheme>` paints
@@ -209,15 +244,12 @@ fn normal_font_text_style(normal_font: Option<&super::xlsx_cells::NormalFont>) -
 /// The theme faces ride on the Normal font because both are read from the
 /// same stylesheet and theme parts; a workbook with no readable stylesheet
 /// has no cell fonts to resolve either.
-fn scheme_resolved_family(
+fn scheme_resolved_family<'a>(
     font: &umya_spreadsheet::Font,
-    normal_font: Option<&super::xlsx_cells::NormalFont>,
-) -> Option<String> {
+    normal_font: Option<&'a super::xlsx_cells::NormalFont>,
+) -> Option<&'a str> {
     let slot: ThemeFontSlot = ThemeFontSlot::parse(font.get_scheme())?;
-    normal_font?
-        .theme_ui_script_faces
-        .face(slot)
-        .map(str::to_string)
+    normal_font?.theme_ui_script_faces.face(slot)
 }
 
 /// Overlay a rich-text run's own font properties onto the cell-level style.
@@ -232,11 +264,9 @@ pub(super) fn apply_rich_run_font(
 ) -> TextStyle {
     let mut style = base.clone();
 
-    let font_name: &str = font.get_name();
-    if let Some(resolved) = scheme_resolved_family(font, normal_font) {
-        style.font_family = Some(resolved);
-    } else if !font_name.is_empty() {
-        style.font_family = Some(font_name.to_string());
+    let family: Cow<'_, str> = printed_font_family(font, normal_font);
+    if !family.is_empty() {
+        style.font_family = Some(family.into_owned());
     }
 
     let raw_size: f64 = *font.get_size();
@@ -272,33 +302,29 @@ pub(super) fn apply_rich_run_font(
 /// Excel tiles each `patternType` as an 8x8 hatch of `fgColor` over
 /// `bgColor`. Rendering the hatch itself needs a fill value a cell background
 /// cannot carry yet (it is a flat [`Color`]), so the two colours are composited
-/// at the pattern's coverage — which is what the reference renderer does, and
-/// what the #926 measurement pins down.
+/// at the pattern's coverage.
 ///
-/// Measured on a one-factor probe: one cell per `patternType`, `fgColor`
-/// `FF000000` over `bgColor` `FFFFFFFF`, exported by LibreOffice 24.2 and read
-/// back as the mean grey of the swatch interior at 300 DPI. Every value came
-/// back as an exact 8-bit quantisation of the fraction below (`0.2471` is
-/// `1 - 192/255`, `0.4980` is `1 - 128/255`).
+/// Counted off the 8x8 tiles in a Windows Excel export of one cell per
+/// `patternType`, black over white. The names do not give the values away:
+/// the plain greys are each half of what LibreOffice prints (`darkGray` is a
+/// half in Excel, three quarters there), `darkGrid` covers a half rather than
+/// the three quarters a union of two dark line families would, and
+/// `lightTrellis` covers as much as `lightGrid`.
 ///
 /// `lightUp`'s quarter is independently confirmed against the #841 Gantt
 /// template, where `735773` over an omitted background prints `DCD5DC` — a
 /// quarter of the way from white on all three channels, to within one level.
-///
-/// Two values do not follow from the names: `darkGrid` covers a half, not the
-/// three quarters a union of two dark line families would, and `lightTrellis`
-/// covers three eighths rather than `lightGrid`'s seven sixteenths.
 pub(crate) fn pattern_ink_coverage(pattern: &umya_spreadsheet::PatternValues) -> f64 {
     use umya_spreadsheet::PatternValues::*;
     match pattern {
         Solid => 1.0,
-        DarkGray | DarkTrellis => 0.75,
-        MediumGray | DarkHorizontal | DarkVertical | DarkDown | DarkUp | DarkGrid => 0.5,
-        LightGrid => 0.4375,
-        LightTrellis => 0.375,
-        LightGray | LightHorizontal | LightVertical | LightDown | LightUp => 0.25,
-        Gray125 => 0.125,
-        Gray0625 => 0.0625,
+        DarkTrellis => 0.75,
+        DarkGray | DarkHorizontal | DarkVertical | DarkDown | DarkUp | DarkGrid => 0.5,
+        LightGrid | LightTrellis => 0.4375,
+        MediumGray | LightHorizontal | LightVertical | LightDown | LightUp => 0.25,
+        LightGray => 0.125,
+        Gray125 => 0.0625,
+        Gray0625 => 0.03125,
         None => 0.0,
     }
 }
@@ -371,12 +397,17 @@ pub(super) fn border_style_to_line_style(style: &str) -> BorderLineStyle {
 }
 
 /// Extract a single border side from an umya Border object.
-pub(super) fn extract_border_side(
+pub(crate) fn extract_border_side(
     border: &umya_spreadsheet::Border,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
 ) -> Option<BorderSide> {
     let border_style_str = border.get_border_style();
     let width = border_style_to_width(border_style_str)?;
+    // A side in the system background colour prints nothing: Windows Excel
+    // leaves it out rather than ruling it white, even over a filled cell.
+    if *border.get_color().get_indexed() == SYSTEM_BACKGROUND_INDEX {
+        return None;
+    }
     let color = resolve_style_color(border.get_color(), theme).unwrap_or(Color::black());
     let style = border_style_to_line_style(border_style_str);
     Some(BorderSide {

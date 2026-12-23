@@ -708,6 +708,38 @@ fn assert_evaluates(cases: &[(&str, &str)]) {
     }
 }
 
+/// The functions conditional formats lean on: a text rule's `SEARCH` and
+/// `LEFT`, a Gantt bar's `MEDIAN`, a banding rule's `ISEVEN`.
+#[test]
+fn test_functions_of_conditional_format_formulas() {
+    assert_evaluates(&[
+        (r#"SEARCH("PIE","Apple pie")"#, "7"),
+        (r#"SEARCH("p","Apple pie",4)"#, "7"),
+        (r#"ISERROR(SEARCH("pear","Apple pie"))"#, "TRUE"),
+        (r#"SEARCH("","abc")"#, "1"),
+        (r#"SEARCH("p?e","Apple pie")"#, "3"),
+        (r#"SEARCH("~?","who?")"#, "4"),
+        (r#"SEARCH("a","abc",9)"#, "#VALUE!"),
+        (r#"SEARCH("a","abca",2)"#, "4"),
+        (r#"SEARCH("a*e","banane")"#, "2"),
+        (r#"SEARCH("a*x","banane")"#, "#VALUE!"),
+        (r#"SEARCH("*n?","banane",3)"#, "3"),
+        (r#"SEARCH("bananes","banane")"#, "#VALUE!"),
+        (r#"SEARCH("","abc",4)"#, "4"),
+        (r#"SEARCH("x",REPT("ab",16000)&"x")"#, "32001"),
+        (r#"SEARCH("x*b",REPT("ab",16000)&"x")"#, "#VALUE!"),
+        ("SEARCH(\"x\",\"\u{1f600}x\")", "2"),
+        ("SEARCH(\"x\",\"x\u{1f600}x\",3)", "3"),
+        ("LEN(\"\u{1f600}x\")", "2"),
+        ("LEN(LEFT(\"\u{1f600}x\",1))", "1"),
+        ("MEDIAN(5,D!E1,D!E3)", "3"),
+        ("MEDIAN(D!E1:E3,5)", "2.5"),
+        ("ISEVEN(4)", "TRUE"),
+        ("ISODD(-3.9)", "TRUE"),
+        ("ISODD(2)", "FALSE"),
+    ]);
+}
+
 /// `MINIFS` and `MAXIFS` as Windows Excel recalculates them on open: the
 /// least or greatest matched number, 0 when nothing matches. Workbooks from
 /// older Excel store `#NAME?` for them.
@@ -1151,13 +1183,13 @@ fn test_substitute_past_the_cell_limit_is_a_value_error() {
     );
 }
 
-/// The cell limit is 32,767 UTF-16 units, as Excel counts text: a character
-/// outside the BMP takes two, and one that is two bytes of UTF-8 takes one.
+/// The cell limit is 32,767 UTF-16 units: a character outside the BMP takes
+/// two, and one that is two bytes of UTF-8 takes one. `LEN` counts characters.
 #[test]
 fn test_the_cell_limit_counts_utf16_units() {
     assert_evaluates(&[
         (r#"LEN(REPT("é",32767))"#, "32767"),
-        (r#"LEN(REPT("😀",16383))"#, "32766"),
+        (r#"LEN(REPT("😀",16383))"#, "16383"),
         (r#"LEN(REPT("😀",16384))"#, "#VALUE!"),
         (r#"LEN(REPT("😀",16383)&"ab")"#, "#VALUE!"),
         (r#"LEN(_xlfn.CONCAT(REPT("😀",16383),"ab"))"#, "#VALUE!"),
@@ -1181,4 +1213,28 @@ fn test_a_whole_sheet_of_blank_cells_is_counted_in_64_bits() {
         end: (16_384, 1_048_576),
     };
     assert_eq!(grid.clipped_blanks(), (1_u64 << 34) - 1);
+}
+
+/// The formulas of a workbook's conditional formats share one amount of work,
+/// so a rule that reads a long range for each of many cells comes to an end.
+#[test]
+fn conditional_format_formulas_share_a_work_budget() {
+    let data = workbook(
+        &[(
+            "Sheet1",
+            &column_a(&[r#"<c r="A1"><v>1</v></c>"#, r#"<c r="A2"><v>1</v></c>"#]),
+        )],
+        "",
+    );
+    let book =
+        umya_spreadsheet::reader::xlsx::read_reader(std::io::Cursor::new(&data), true).unwrap();
+    let count =
+        |rules: &RuleFormulas<'_>| rules.number("Sheet1", "COUNTIF($A$1:$A$2,A1)", (1, 1), (1, 1));
+    let mut rules = RuleFormulas::new(&book, &data);
+    assert_eq!(count(&rules), Some(2.0));
+    assert_eq!(count(&rules), Some(2.0));
+    rules.budget = rules.spent.get();
+    assert_eq!(count(&rules), Some(2.0), "the last one within the budget");
+    assert!(rules.exhausted());
+    assert_eq!(count(&rules), None);
 }

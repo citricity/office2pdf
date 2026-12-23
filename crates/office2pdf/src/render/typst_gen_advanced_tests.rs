@@ -17,12 +17,7 @@ fn test_data_bar_codegen() {
                 inline_box: None,
             }],
         })],
-        data_bar: Some(DataBarInfo {
-            color: Color::new(0x63, 0x8E, 0xC6),
-            fill_pct: 50.0,
-            solid: false,
-            border: None,
-        }),
+        data_bar: Some(DataBarInfo::from_left(Color::new(0x63, 0x8E, 0xC6), 50.0)),
         ..TableCell::default()
     };
     let table = Table {
@@ -127,12 +122,7 @@ fn test_data_bar_fixed_row_height_codegen() {
                 inline_box: None,
             }],
         })],
-        data_bar: Some(DataBarInfo {
-            color: Color::new(0x63, 0x8E, 0xC6),
-            fill_pct: 75.0,
-            solid: false,
-            border: None,
-        }),
+        data_bar: Some(DataBarInfo::from_left(Color::new(0x63, 0x8E, 0xC6), 75.0)),
         ..TableCell::default()
     };
     let table = Table {
@@ -1418,12 +1408,7 @@ fn test_data_bar_is_inset_from_the_row_edges() {
                 inline_box: None,
             }],
         })],
-        data_bar: Some(DataBarInfo {
-            color: Color::new(0x63, 0x8E, 0xC6),
-            fill_pct: 24.0,
-            solid: false,
-            border: None,
-        }),
+        data_bar: Some(DataBarInfo::from_left(Color::new(0x63, 0x8E, 0xC6), 24.0)),
         ..TableCell::default()
     };
     let table = Table {
@@ -1475,12 +1460,7 @@ fn test_data_bar_in_a_short_row_keeps_a_visible_height() {
                 inline_box: None,
             }],
         })],
-        data_bar: Some(DataBarInfo {
-            color: Color::new(0x63, 0x8E, 0xC6),
-            fill_pct: 50.0,
-            solid: false,
-            border: None,
-        }),
+        data_bar: Some(DataBarInfo::from_left(Color::new(0x63, 0x8E, 0xC6), 50.0)),
         ..TableCell::default()
     };
     let table = Table {
@@ -1989,8 +1969,8 @@ fn test_circle_icon_set_renders_as_a_filled_disc() {
     assert!(
         output
             .source
-            .contains("circle(radius: 4.48pt, fill: rgb(98, 193, 122)"),
-        "the disc spans Excel's 8.96pt icon box in the band colour. Got: {}",
+            .contains("circle(radius: 5.005pt, fill: rgb(98, 193, 122)"),
+        "the disc spans 22 pixels of Excel's 24-pixel sprite in the band colour. Got: {}",
         output.source,
     );
     assert!(
@@ -2209,7 +2189,7 @@ fn test_disc_icon_centres_in_the_sprite_box() {
         .unwrap()
         .source;
     assert!(
-        source.contains("box(height: 11pt)[#place(left + horizon, circle(radius: 4.48pt"),
+        source.contains("box(height: 11pt)[#place(left + horizon, box(inset: (x: 0.495pt))[#circle(radius: 5.005pt"),
         "the disc sits in the middle of the 11pt sprite box. Got: {source}",
     );
     let top: f64 = icon_top_below_row_boundary(&source, icon_cell_inset(), 0.0);
@@ -2505,6 +2485,7 @@ fn test_solid_outlined_data_bar_codegen() {
             fill_pct: 50.0,
             solid: true,
             border: Some(Color::new(0x12, 0x34, 0x56)),
+            ..DataBarInfo::from_left(Color::black(), 0.0)
         }),
         ..TableCell::default()
     };

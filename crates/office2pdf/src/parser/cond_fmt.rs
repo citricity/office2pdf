@@ -1,10 +1,14 @@
 use std::collections::HashMap;
 
-use crate::ir::{Color, DataBarInfo, IconShading};
-use crate::parser::xlsx::cond_fmt_raw::{RawCondFmtHint, RawCondFmtHints, X14Color, X14Rule};
-use crate::parser::xlsx::xlsx_style::{blend_color, pattern_ink_coverage, resolve_style_color};
+use crate::ir::{BorderSide, Color, DataBarAxis, DataBarInfo, IconShading};
+use crate::parser::xlsx::RuleFormulas;
+use crate::parser::xlsx::cond_fmt_raw::{
+    DxfStatement, RawCondFmtHint, RawCondFmtHints, X14AxisPosition, X14Color, X14DataBar, X14Rule,
+};
+use crate::parser::xlsx::xlsx_style::{
+    blend_color, extract_border_side, pattern_ink_coverage, resolve_style_color,
+};
 use crate::parser::xlsx::{CellPos, CellRange, parse_cell_ref};
-use crate::parser::xlsx_formula;
 use crate::parser::xml_util;
 
 /// A conditional formatting override for a specific cell.
@@ -13,6 +17,9 @@ pub(crate) struct CondFmtOverride {
     pub background: Option<Color>,
     pub font_color: Option<Color>,
     pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: Option<bool>,
+    pub strikethrough: Option<bool>,
     pub data_bar: Option<DataBarInfo>,
     pub icon_text: Option<String>,
     pub icon_color: Option<Color>,
@@ -20,6 +27,37 @@ pub(crate) struct CondFmtOverride {
     /// The number format a matching rule's dxf sets (`<dxf><numFmt>`), which
     /// Excel shows the value in instead of the cell's own (issue #2563).
     pub number_format: Option<String>,
+    /// Only the bar or icon prints, not the value.
+    pub hides_value: bool,
+    /// The border sides a matching rule's dxf states.
+    pub borders: StatedSides,
+    /// The rule carries `stopIfTrue`: no rule below it formats the cell.
+    stops: bool,
+}
+
+/// Border sides a differential format states: `Some(None)` is one it states
+/// empty, which clears the cell's own.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct StatedSides {
+    pub top: Option<Option<BorderSide>>,
+    pub bottom: Option<Option<BorderSide>>,
+    pub left: Option<Option<BorderSide>>,
+    pub right: Option<Option<BorderSide>>,
+}
+
+impl CondFmtOverride {
+    /// Whether applying it changes a cell at all.
+    fn is_empty(&self) -> bool {
+        !self.stops
+            && self.background.is_none()
+            && self.font_color.is_none()
+            && self.bold.is_none()
+            && self.italic.is_none()
+            && self.underline.is_none()
+            && self.strikethrough.is_none()
+            && self.number_format.is_none()
+            && self.borders == StatedSides::default()
+    }
 }
 
 /// Parse an sqref string (e.g., "A1:C10" or "A1") into a list of CellRanges.
@@ -60,115 +98,16 @@ fn cell_numeric_value(cell: &umya_spreadsheet::Cell) -> Option<f64> {
     cell.get_value().to_string().parse::<f64>().ok()
 }
 
-/// The number a `cellIs` rule compares a cell as: its value, or 0 for a
-/// blank cell (no value and no formula), as Excel compares a blank in a
-/// rule with a numeric operand. An empty string is text, not a blank.
-fn cell_is_numeric_value(cell: &umya_spreadsheet::Cell) -> Option<f64> {
-    cell_numeric_value(cell).or_else(|| cell.get_cell_value().is_empty().then_some(0.0))
-}
-
-/// Text value of a cell, or `None` when the cell is not a string cell.
-///
-/// Excel keeps numbers and text as distinct comparison domains: a `cellIs` rule
-/// whose operand is a quoted literal only ever matches string cells, so a
-/// numeric cell holding `5` must not match the operand `"5"`.
-fn cell_text_value(cell: &umya_spreadsheet::Cell) -> Option<String> {
-    if cell.get_data_type() != "s" {
-        return None;
-    }
-    let text = cell.get_value().to_string();
-    if text.is_empty() {
-        return None;
-    }
-    Some(text)
-}
-
-/// The right-hand operand of a `cellIs` rule.
-///
-/// Excel stores it as a formula string. A quoted literal (`"REORDER"`) selects
-/// text comparison; anything else that parses as a number selects numeric
-/// comparison.
-enum CellIsOperand {
-    Number(f64),
-    Text(String),
-}
-
-/// Unquote an Excel string literal, collapsing the doubled `""` escape.
-fn parse_quoted_literal(raw: &str) -> Option<String> {
-    let inner: &str = raw.strip_prefix('"')?.strip_suffix('"')?;
-    // A lone `"` inside would have terminated the literal early, so anything
-    // that still contains an unescaped quote is not a single string literal.
-    if inner.replace("\"\"", "").contains('"') {
-        return None;
-    }
-    Some(inner.replace("\"\"", "\""))
-}
-
-/// Parse the operand of a `cellIs` rule from its formula.
-fn parse_cell_is_operand(
-    rule: &umya_spreadsheet::ConditionalFormattingRule,
-) -> Option<CellIsOperand> {
-    let raw: String = rule.get_formula()?.get_address_str();
-    let trimmed: &str = raw.trim();
-    if let Some(text) = parse_quoted_literal(trimmed) {
-        return Some(CellIsOperand::Text(text));
-    }
-    trimmed.parse::<f64>().ok().map(CellIsOperand::Number)
-}
-
-/// Evaluate a CellIs conditional formatting rule against a numeric cell value.
-fn evaluate_cell_is_rule(
-    cell_val: f64,
-    operator: &umya_spreadsheet::ConditionalFormattingOperatorValues,
-    threshold: f64,
-) -> bool {
-    use umya_spreadsheet::ConditionalFormattingOperatorValues::*;
-
-    match operator {
-        GreaterThan => cell_val > threshold,
-        GreaterThanOrEqual => cell_val >= threshold,
-        LessThan => cell_val < threshold,
-        LessThanOrEqual => cell_val <= threshold,
-        Equal => (cell_val - threshold).abs() < f64::EPSILON,
-        NotEqual => (cell_val - threshold).abs() >= f64::EPSILON,
-        Between => cell_val >= threshold,
-        NotBetween => cell_val < threshold,
-        _ => false,
-    }
-}
-
-/// Evaluate a CellIs rule against a text cell value.
-///
-/// Excel compares strings case-insensitively and orders them lexicographically.
-fn evaluate_cell_is_text_rule(
-    cell_text: &str,
-    operator: &umya_spreadsheet::ConditionalFormattingOperatorValues,
-    operand: &str,
-) -> bool {
-    use umya_spreadsheet::ConditionalFormattingOperatorValues::*;
-
-    let lhs: String = cell_text.to_lowercase();
-    let rhs: String = operand.to_lowercase();
-
-    match operator {
-        Equal => lhs == rhs,
-        NotEqual => lhs != rhs,
-        GreaterThan => lhs > rhs,
-        GreaterThanOrEqual => lhs >= rhs,
-        LessThan => lhs < rhs,
-        LessThanOrEqual => lhs <= rhs,
-        // Between/NotBetween need both operands; umya keeps only the last
-        // formula, so the lower bound is unavailable for text ranges.
-        _ => false,
-    }
-}
-
 /// Extract formatting overrides from a conditional formatting rule's style.
 fn extract_cond_fmt_style(
     rule: &umya_spreadsheet::ConditionalFormattingRule,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
+    raw_hint: Option<&RawCondFmtHint>,
 ) -> CondFmtOverride {
-    let mut result = CondFmtOverride::default();
+    let mut result = CondFmtOverride {
+        stops: *rule.get_stop_if_true(),
+        ..CondFmtOverride::default()
+    };
 
     if let Some(style) = rule.get_style() {
         // The pattern fill is read first and directly: `Style::get_background_color`
@@ -178,14 +117,34 @@ fn extract_cond_fmt_style(
         // quarter-strength lilac beside them (issues #926, #852). It is no
         // fallback either: Windows Excel paints nothing for a solid fill
         // that states only its `fgColor`.
-        result.background = dxf_fill_color(style, theme);
+        let stated: DxfStatement = raw_hint.and_then(|hint| hint.dxf).unwrap_or_default();
+        if !stated.no_fill {
+            result.background = dxf_fill_color(style, theme);
+        }
+        if let Some(borders) = style.get_borders() {
+            let side = |stated: bool, border: &umya_spreadsheet::Border| {
+                stated.then(|| extract_border_side(border, theme))
+            };
+            result.borders = StatedSides {
+                top: side(stated.top, borders.get_top()),
+                bottom: side(stated.bottom, borders.get_bottom()),
+                left: side(stated.left, borders.get_left()),
+                right: side(stated.right, borders.get_right()),
+            };
+        }
         result.number_format = style
             .get_number_format()
             .map(|number_format| number_format.get_format_code().to_string());
         if let Some(font) = style.get_font() {
-            if *font.get_bold() {
-                result.bold = Some(true);
-            }
+            // umya reads an absent trait as false, which must not unset the
+            // cell's own; one stated to be off does.
+            result.bold = stated.bold.or(font.get_bold().then_some(true));
+            result.italic = stated.italic.or(font.get_italic().then_some(true));
+            result.strikethrough =
+                (stated.strikethrough).or(font.get_strikethrough().then_some(true));
+            result.underline = stated.underline.or((*font.get_font_underline().get_val()
+                != umya_spreadsheet::UnderlineValues::None)
+                .then_some(true));
             let color_argb = font.get_color().get_argb();
             if !color_argb.is_empty() && color_argb != "FF000000" {
                 result.font_color = parse_argb_color(color_argb);
@@ -196,15 +155,6 @@ fn extract_cond_fmt_style(
     }
 
     result
-}
-
-/// Parse an ARGB hex string from umya Color into an IR Color.
-fn parse_umya_color_argb(color: &umya_spreadsheet::Color) -> Option<Color> {
-    let argb = color.get_argb();
-    if argb.is_empty() {
-        return None;
-    }
-    parse_argb_color(argb)
 }
 
 /// Interpolate between two colors based on a ratio (0.0 = color_a, 1.0 = color_b).
@@ -248,99 +198,84 @@ fn compute_min_max(values: &[f64]) -> Option<(f64, f64, f64)> {
     Some((min_val, max_val, val_range))
 }
 
-/// Apply a CellIs conditional formatting rule to matching cells in the given ranges.
-/// Apply text-match conditional rules (containsText / notContainsText /
-/// beginsWith / endsWith) using the rule's `text` attribute.
+/// Apply a text rule (containsText, notContainsText, beginsWith, endsWith).
+/// Excel writes its test as a formula, which is what it paints by; the `text`
+/// attribute only fills in its dialog, and stands in where no formula is.
 fn apply_text_rule(
     sheet: &umya_spreadsheet::Worksheet,
     rule: &umya_spreadsheet::ConditionalFormattingRule,
     ranges: &[CellRange],
+    formulas: &RuleFormulas<'_>,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
+    raw_hint: Option<&RawCondFmtHint>,
     overrides: &mut HashMap<CellPos, CondFmtOverride>,
 ) {
-    use umya_spreadsheet::ConditionalFormatValues;
-    let needle: &str = rule.get_text();
-    if needle.is_empty() {
+    let written: Option<String> = raw_hint.and_then(|hint| hint.formulas.first().cloned());
+    let Some(formula) = written.or_else(|| text_rule_formula(rule, ranges)) else {
         return;
-    }
-    let fmt = extract_cond_fmt_style(rule, theme);
+    };
+    let fmt = extract_cond_fmt_style(rule, theme, raw_hint);
+    apply_formula_rule(sheet, &formula, &fmt, ranges, formulas, overrides);
+}
 
-    for range in ranges {
-        for row in range.start_row..=range.end_row {
-            for col in range.start_col..=range.end_col {
-                let Some(cell) = sheet.get_cell((col, row)) else {
-                    continue;
-                };
-                let value = cell.get_formatted_value();
-                let matched = match rule.get_type() {
-                    ConditionalFormatValues::ContainsText => value.contains(needle),
-                    ConditionalFormatValues::NotContainsText => !value.contains(needle),
-                    ConditionalFormatValues::BeginsWith => value.starts_with(needle),
-                    ConditionalFormatValues::EndsWith => value.ends_with(needle),
-                    _ => false,
-                };
-                if matched {
-                    let entry = overrides.entry((col, row)).or_default();
-                    if fmt.background.is_some() {
-                        entry.background = fmt.background;
-                    }
-                    if fmt.font_color.is_some() {
-                        entry.font_color = fmt.font_color;
-                    }
-                    if fmt.bold.is_some() {
-                        entry.bold = fmt.bold;
-                    }
-                    if fmt.number_format.is_some() {
-                        entry.number_format = fmt.number_format.clone();
-                    }
-                }
-            }
+/// The formula Excel writes for a text rule on its `text`.
+fn text_rule_formula(
+    rule: &umya_spreadsheet::ConditionalFormattingRule,
+    ranges: &[CellRange],
+) -> Option<String> {
+    use umya_spreadsheet::ConditionalFormatValues;
+    let text: String = rule.get_text().replace('"', "\"\"");
+    if text.is_empty() {
+        return None;
+    }
+    let cell: String = a1_reference(formula_base(ranges)?);
+    match rule.get_type() {
+        ConditionalFormatValues::ContainsText => {
+            Some(format!(r#"NOT(ISERROR(SEARCH("{text}",{cell})))"#))
         }
+        ConditionalFormatValues::NotContainsText => {
+            Some(format!(r#"ISERROR(SEARCH("{text}",{cell}))"#))
+        }
+        ConditionalFormatValues::BeginsWith => {
+            Some(format!(r#"LEFT({cell},LEN("{text}"))="{text}""#))
+        }
+        ConditionalFormatValues::EndsWith => {
+            Some(format!(r#"RIGHT({cell},LEN("{text}"))="{text}""#))
+        }
+        _ => None,
     }
 }
 
+/// The cell a rule's relative references are written for: the top-left
+/// corner of all its ranges together, whatever order they are listed in.
+fn formula_base(ranges: &[CellRange]) -> Option<(u32, u32)> {
+    Some((
+        ranges.iter().map(|range| range.start_col).min()?,
+        ranges.iter().map(|range| range.start_row).min()?,
+    ))
+}
+
+/// Apply a `cellIs` rule: each cell compared with the rule's operands, which
+/// are formulas like any other (a number, a quoted text, a reference).
 fn apply_cell_is_rule(
     sheet: &umya_spreadsheet::Worksheet,
     rule: &umya_spreadsheet::ConditionalFormattingRule,
     ranges: &[CellRange],
+    formulas: &RuleFormulas<'_>,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
+    raw_hint: Option<&RawCondFmtHint>,
     overrides: &mut HashMap<CellPos, CondFmtOverride>,
 ) {
-    let operator = rule.get_operator();
-    let Some(operand) = parse_cell_is_operand(rule) else {
+    use umya_spreadsheet::EnumTrait;
+    let Some(hint) = raw_hint else {
         return;
     };
-    let fmt = extract_cond_fmt_style(rule, theme);
-
-    for range in ranges {
-        for row in range.start_row..=range.end_row {
-            for col in range.start_col..=range.end_col {
-                let Some(cell) = sheet.get_cell((col, row)) else {
-                    continue;
-                };
-                let matched: bool = match &operand {
-                    CellIsOperand::Number(threshold) => cell_is_numeric_value(cell)
-                        .is_some_and(|val| evaluate_cell_is_rule(val, operator, *threshold)),
-                    CellIsOperand::Text(text) => cell_text_value(cell)
-                        .is_some_and(|val| evaluate_cell_is_text_rule(&val, operator, text)),
-                };
-                if matched {
-                    let entry = overrides.entry((col, row)).or_default();
-                    if fmt.background.is_some() {
-                        entry.background = fmt.background;
-                    }
-                    if fmt.font_color.is_some() {
-                        entry.font_color = fmt.font_color;
-                    }
-                    if fmt.bold.is_some() {
-                        entry.bold = fmt.bold;
-                    }
-                    if fmt.number_format.is_some() {
-                        entry.number_format = fmt.number_format.clone();
-                    }
-                }
-            }
-        }
+    let fmt = extract_cond_fmt_style(rule, theme, raw_hint);
+    let operator: &str = rule.get_operator().get_value_string();
+    if let Some(formula) =
+        formula_base(ranges).and_then(|base| cell_is_formula(operator, &hint.formulas, base))
+    {
+        apply_formula_rule(sheet, &formula, &fmt, ranges, formulas, overrides);
     }
 }
 
@@ -349,6 +284,8 @@ fn apply_color_scale_rule(
     sheet: &umya_spreadsheet::Worksheet,
     rule: &umya_spreadsheet::ConditionalFormattingRule,
     ranges: &[CellRange],
+    formulas: &RuleFormulas<'_>,
+    theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     overrides: &mut HashMap<CellPos, CondFmtOverride>,
 ) {
     let Some(cs) = rule.get_color_scale() else {
@@ -358,33 +295,31 @@ fn apply_color_scale_rule(
     let colors: Vec<Option<Color>> = cs
         .get_color_collection()
         .iter()
-        .map(parse_umya_color_argb)
+        .map(|color| resolve_style_color(color, theme))
         .collect();
 
     if colors.len() < 2 {
         return;
     }
 
-    let numeric_vals: Vec<f64> = collect_numeric_values_in_ranges(sheet, ranges);
-    let Some((min_val, max_val, val_range)) = compute_min_max(&numeric_vals) else {
+    let Some(scale) = ValueScale::of(sheet, ranges, formulas) else {
         return;
     };
-
     // Each colour stop sits on the value its `<cfvo>` names. A stop with no
     // resolvable cfvo is spaced evenly between the endpoints, which is what
     // the whole ramp used to do.
     let cfvos = cs.get_cfvo_collection();
     let last_stop: f64 = (colors.len() - 1) as f64;
-    let anchors: Vec<f64> = (0..colors.len())
+    let mut anchors: Vec<f64> = (0..colors.len())
         .map(|index| {
             cfvos
                 .get(index)
-                .and_then(|cfvo| {
-                    resolve_color_scale_cfvo(cfvo, min_val, max_val, val_range, &numeric_vals)
-                })
-                .unwrap_or(min_val + val_range * (index as f64 / last_stop))
+                .and_then(|cfvo| scale.cfvo(cfvo))
+                .unwrap_or(scale.min + scale.span() * (index as f64 / last_stop))
         })
         .collect();
+    // Bounds given from high to low read as if given from low to high.
+    anchors.sort_by(f64::total_cmp);
 
     let resolved_colors: Vec<Color> = colors
         .iter()
@@ -426,6 +361,8 @@ fn apply_data_bar_rule(
     sheet: &umya_spreadsheet::Worksheet,
     rule: &umya_spreadsheet::ConditionalFormattingRule,
     ranges: &[CellRange],
+    formulas: &RuleFormulas<'_>,
+    theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     overrides: &mut HashMap<CellPos, CondFmtOverride>,
     raw_hint: Option<&RawCondFmtHint>,
 ) {
@@ -436,35 +373,23 @@ fn apply_data_bar_rule(
     let bar_color: Color = db
         .get_color_collection()
         .first()
-        .and_then(parse_umya_color_argb)
+        .and_then(|color| resolve_style_color(color, theme))
         .unwrap_or(Color::new(0x63, 0x8E, 0xC6)); // default blue
 
-    let numeric_vals: Vec<f64> = collect_numeric_values_in_ranges(sheet, ranges);
-    let Some((range_min, range_max, _)) = compute_min_max(&numeric_vals) else {
+    let Some(scale) = ValueScale::of(sheet, ranges, formulas) else {
         return;
     };
 
-    // Resolve the bar axis from the cfvo pair; fixed axes (num/percent) are
-    // independent of the observed values, exactly like Excel.
-    let cfvos = db.get_cfvo_collection();
-    let axis_min: f64 = cfvos
-        .first()
-        .and_then(|cfvo| resolve_data_bar_cfvo(cfvo, range_min, range_max))
-        .unwrap_or(range_min);
-    let axis_max: f64 = cfvos
-        .get(1)
-        .and_then(|cfvo| resolve_data_bar_cfvo(cfvo, range_min, range_max))
-        .unwrap_or(range_max);
-    let axis_range: f64 = axis_max - axis_min;
-
-    // Excel maps the axis onto [minLength, maxLength] percent of the cell
-    // width (spec defaults 10/90), so the minimum still shows a short bar.
-    let min_length: f64 = f64::from(raw_hint.and_then(|hint| hint.min_length).unwrap_or(10));
-    let max_length: f64 = f64::from(raw_hint.and_then(|hint| hint.max_length).unwrap_or(90));
-    let solid: bool = raw_hint.is_some_and(|hint| hint.data_bar_solid);
-    let border: Option<Color> = raw_hint
-        .and_then(|hint| hint.data_bar_border_argb.as_deref())
-        .and_then(parse_argb_color);
+    let extension: Option<&X14DataBar> = raw_hint.and_then(|hint| hint.x14_bar.as_ref());
+    let color = |color: &Option<X14Color>| color.as_ref().and_then(|c| x14_color(c, theme));
+    let track = DataBarTrack::of(&scale, db, raw_hint);
+    let axis: Option<DataBarAxis> = extension
+        .and_then(|bar| color(&bar.axis_color))
+        .zip(track.axis_pct())
+        .map(|(color, position_pct)| DataBarAxis {
+            position_pct,
+            color,
+        });
 
     for range in ranges {
         for row in range.start_row..=range.end_row {
@@ -472,18 +397,26 @@ fn apply_data_bar_rule(
                 if let Some(cell) = sheet.get_cell((col, row))
                     && let Some(val) = cell_numeric_value(cell)
                 {
-                    let fraction: f64 = if axis_range.abs() < f64::EPSILON {
-                        0.5
-                    } else {
-                        ((val - axis_min) / axis_range).clamp(0.0, 1.0)
-                    };
-                    let pct: f64 = min_length + (max_length - min_length) * fraction;
+                    let (start_pct, fill_pct, leftwards) = track.bar(val);
+                    let border = extension.and_then(|bar| {
+                        (val < 0.0)
+                            .then(|| color(&bar.negative_border))
+                            .flatten()
+                            .or_else(|| color(&bar.border))
+                    });
+                    let negative_fill = extension
+                        .filter(|_| val < 0.0)
+                        .and_then(|bar| color(&bar.negative_fill));
                     let entry = overrides.entry((col, row)).or_default();
+                    entry.hides_value |= raw_hint.is_some_and(|hint| hint.hides_value);
                     entry.data_bar = Some(DataBarInfo {
-                        color: bar_color,
-                        fill_pct: pct,
-                        solid,
+                        color: negative_fill.unwrap_or(bar_color),
+                        fill_pct,
+                        start_pct,
+                        leftwards,
+                        solid: extension.is_some_and(|bar| bar.solid),
                         border,
+                        axis,
                     });
                 }
             }
@@ -491,76 +424,215 @@ fn apply_data_bar_rule(
     }
 }
 
-/// Resolve one colorScale `<cfvo>` to the value its colour stop sits on.
+/// How a data bar format turns values into bars, in percent of the cell.
 ///
-/// A `percentile` stop anchors on the p-th percentile *of the data*, which is
-/// only the same number as a linear position for symmetrically distributed
-/// values. Reading it as a position put the middle stop of a skewed range in
-/// the wrong place and shifted every colour between the endpoints (#653).
-///
-/// `None` for types this cannot resolve (`formula`), leaving the caller to
-/// space that stop evenly.
-fn resolve_color_scale_cfvo(
-    cfvo: &umya_spreadsheet::ConditionalFormatValueObject,
-    min_val: f64,
-    max_val: f64,
-    val_range: f64,
-    values: &[f64],
-) -> Option<f64> {
-    use umya_spreadsheet::ConditionalFormatValueObjectValues as CfvoType;
-    match cfvo.get_type() {
-        CfvoType::Min => Some(min_val),
-        CfvoType::Max => Some(max_val),
-        CfvoType::Number => cfvo.get_val().parse().ok(),
-        CfvoType::Percent => {
-            let pct: f64 = cfvo.get_val().parse().ok()?;
-            Some(min_val + val_range * (pct / 100.0))
+/// The Excel 2007 rule alone draws every bar from the left edge, the least
+/// value as long as `minLength` (10 by default) and the greatest `maxLength`
+/// (90). With the Excel 2010 extension beside it, negative values grow
+/// leftwards from an axis at zero, which stands where the bounds put it, or
+/// in the middle with both sides on one scale.
+struct DataBarTrack {
+    low: f64,
+    high: f64,
+    min_length: f64,
+    max_length: f64,
+    /// `None` draws every bar from the edge.
+    axis: Option<X14AxisPosition>,
+    right_to_left: bool,
+}
+
+impl DataBarTrack {
+    fn of(
+        scale: &ValueScale<'_>,
+        bar: &umya_spreadsheet::DataBar,
+        raw_hint: Option<&RawCondFmtHint>,
+    ) -> Self {
+        let extension: Option<&X14DataBar> = raw_hint.and_then(|hint| hint.x14_bar.as_ref());
+        // Fixed bounds (num/percent) are independent of the values, exactly
+        // like Excel; automatic ones always take in zero.
+        let bound = |index: usize| {
+            extension
+                .and_then(|bar| bar.cfvos.get(index))
+                .and_then(|(kind, operand)| match kind.as_str() {
+                    "autoMin" => Some(scale.min.min(0.0)),
+                    "autoMax" => Some(scale.max.max(0.0)),
+                    kind => scale.threshold(kind, operand),
+                })
+                .or_else(|| scale.cfvo(bar.get_cfvo_collection().get(index)?))
+        };
+        let low: f64 = bound(0).unwrap_or(scale.min);
+        let high: f64 = bound(1).unwrap_or(scale.max);
+        let length = |extended: Option<u32>, plain: Option<u32>, default: u32| {
+            f64::from(extended.or(plain).unwrap_or(default))
+        };
+        // The plain rule scales backwards between bounds given backwards: from
+        // 5 to 0, the least value has the longest bar.
+        let (low, high): (f64, f64) = if extension.is_some() {
+            (low.min(high), low.max(high))
+        } else {
+            (low, high)
+        };
+        Self {
+            low,
+            high,
+            min_length: length(
+                extension.and_then(|bar| bar.min_length),
+                raw_hint.and_then(|hint| hint.min_length),
+                10,
+            ),
+            max_length: length(
+                extension.and_then(|bar| bar.max_length),
+                raw_hint.and_then(|hint| hint.max_length),
+                90,
+            ),
+            axis: extension
+                .map(|bar| bar.axis)
+                .filter(|axis| *axis != X14AxisPosition::None),
+            right_to_left: extension.is_some_and(|bar| bar.right_to_left),
         }
-        CfvoType::Percentile => {
-            let pct: f64 = cfvo.get_val().parse().ok()?;
-            Some(percentile(values, pct))
+    }
+
+    /// How far along the track a value lies, from 0 at the lower bound.
+    fn fraction(&self, value: f64) -> f64 {
+        if self.high == self.low {
+            0.5
+        } else {
+            ((value - self.low) / (self.high - self.low)).clamp(0.0, 1.0)
         }
-        _ => None,
+    }
+
+    /// Where the axis line stands, where there is one to draw: between the
+    /// two sides, so not at the edge of a range on one side of zero.
+    fn axis_pct(&self) -> Option<f64> {
+        let position: f64 = match self.axis? {
+            X14AxisPosition::Middle => 50.0,
+            _ if self.low < 0.0 && self.high > 0.0 => 100.0 * self.fraction(0.0),
+            _ => return None,
+        };
+        Some(if self.right_to_left {
+            100.0 - position
+        } else {
+            position
+        })
+    }
+
+    /// The bar of `value`: its left end, its length, and whether it grows
+    /// leftwards.
+    fn bar(&self, value: f64) -> (f64, f64, bool) {
+        let (start, length, leftwards): (f64, f64, bool) = match self.axis {
+            Some(X14AxisPosition::Middle) => {
+                let widest: f64 = self.low.abs().max(self.high.abs());
+                let share: f64 = (value.abs() / widest.max(f64::EPSILON)).min(1.0);
+                let length: f64 = 50.0 * share;
+                (
+                    if value < 0.0 { 50.0 - length } else { 50.0 },
+                    length,
+                    value < 0.0,
+                )
+            }
+            Some(_) if self.low < 0.0 => {
+                let zero: f64 = 100.0 * self.fraction(0.0);
+                let end: f64 = 100.0 * self.fraction(value);
+                (zero.min(end), (end - zero).abs(), end < zero)
+            }
+            _ => (
+                0.0,
+                self.min_length + (self.max_length - self.min_length) * self.fraction(value),
+                false,
+            ),
+        };
+        if self.right_to_left {
+            (100.0 - start - length, length, !leftwards)
+        } else {
+            (start, length, leftwards)
+        }
     }
 }
 
-/// Where a value sits on a ramp whose stops are pinned to `anchors`.
+/// Where a value sits on a ramp whose stops are pinned to `anchors`, which
+/// ascend.
 ///
 /// Returns the index of the segment the value falls in and how far along it
-/// is, so the caller interpolates between that segment's two colours. Anchors
-/// are assumed non-decreasing; a zero-width segment yields its start.
+/// is, so the caller interpolates between that segment's two colours. A
+/// value on several stops takes the last one's colour where that ends the
+/// ramp, and the first one's otherwise, as Windows Excel paints a range of
+/// equal values.
 fn color_scale_position(value: f64, anchors: &[f64]) -> (usize, f64) {
     let last: usize = anchors.len().saturating_sub(2);
-    for index in 0..anchors.len().saturating_sub(1) {
+    if anchors.last().is_some_and(|end| value >= *end) {
+        return (last, 1.0);
+    }
+    for index in 0..=last {
         let (low, high) = (anchors[index], anchors[index + 1]);
-        if value <= high || index == last {
-            let width: f64 = high - low;
-            let ratio: f64 = if width.abs() < f64::EPSILON {
-                0.0
-            } else {
-                (value - low) / width
-            };
-            return (index, ratio.clamp(0.0, 1.0));
+        if value <= low {
+            return (index, 0.0);
+        }
+        if value <= high {
+            return (index, (value - low) / (high - low));
         }
     }
     (0, 0.0)
 }
 
-/// Resolve a dataBar cfvo to an absolute axis value. Returns None for types
-/// that fall back to the observed range bounds (min/max/formula).
-fn resolve_data_bar_cfvo(
-    cfvo: &umya_spreadsheet::ConditionalFormatValueObject,
-    range_min: f64,
-    range_max: f64,
-) -> Option<f64> {
-    use umya_spreadsheet::ConditionalFormatValueObjectValues as CfvoType;
-    match cfvo.get_type() {
-        CfvoType::Number => cfvo.get_val().parse().ok(),
-        CfvoType::Percent => {
-            let pct: f64 = cfvo.get_val().parse().ok()?;
-            Some(range_min + (range_max - range_min) * (pct / 100.0))
+/// The numbers a colour scale, data bar or icon set measures its thresholds
+/// (`<cfvo>`) against.
+struct ValueScale<'a> {
+    values: Vec<f64>,
+    min: f64,
+    max: f64,
+    sheet: &'a str,
+    base: (u32, u32),
+    formulas: &'a RuleFormulas<'a>,
+}
+
+impl<'a> ValueScale<'a> {
+    /// `None` when the ranges hold no number.
+    fn of(
+        sheet: &'a umya_spreadsheet::Worksheet,
+        ranges: &[CellRange],
+        formulas: &'a RuleFormulas<'a>,
+    ) -> Option<Self> {
+        let values: Vec<f64> = collect_numeric_values_in_ranges(sheet, ranges);
+        let (min, max, _) = compute_min_max(&values)?;
+        Some(Self {
+            values,
+            min,
+            max,
+            sheet: sheet.get_name(),
+            base: formula_base(ranges)?,
+            formulas,
+        })
+    }
+
+    fn span(&self) -> f64 {
+        self.max - self.min
+    }
+
+    /// The value a threshold of `kind` names. A `percentile` is one *of the
+    /// data*, which is only the same number as a linear position for evenly
+    /// spread values (#653). Any operand may be a formula, `num` with a cell
+    /// reference being the common one. `None` for a kind it does not know or
+    /// a formula without a number.
+    fn threshold(&self, kind: &str, operand: &str) -> Option<f64> {
+        let number = || {
+            operand.parse::<f64>().ok().or_else(|| {
+                self.formulas
+                    .number(self.sheet, operand, self.base, self.base)
+            })
+        };
+        match kind {
+            "min" => Some(self.min),
+            "max" => Some(self.max),
+            "num" | "formula" => number(),
+            "percent" => Some(self.min + self.span() * (number()? / 100.0)),
+            "percentile" => Some(percentile(&self.values, number()?)),
+            _ => None,
         }
-        _ => None,
+    }
+
+    fn cfvo(&self, cfvo: &umya_spreadsheet::ConditionalFormatValueObject) -> Option<f64> {
+        use umya_spreadsheet::EnumTrait;
+        self.threshold(cfvo.get_type().get_value_string(), cfvo.get_val())
     }
 }
 
@@ -569,13 +641,14 @@ fn apply_icon_set_rule(
     sheet: &umya_spreadsheet::Worksheet,
     rule: &umya_spreadsheet::ConditionalFormattingRule,
     ranges: &[CellRange],
+    formulas: &RuleFormulas<'_>,
     overrides: &mut HashMap<CellPos, CondFmtOverride>,
     raw_hint: Option<&RawCondFmtHint>,
 ) {
-    let numeric_vals: Vec<f64> = collect_numeric_values_in_ranges(sheet, ranges);
-    let Some((min_val, max_val, val_range)) = compute_min_max(&numeric_vals) else {
+    let Some(scale) = ValueScale::of(sheet, ranges, formulas) else {
         return;
     };
+    let (min_val, val_range) = (scale.min, scale.span());
 
     // Prefer the cfvo (type, val) pairs parsed from the raw worksheet XML:
     // umya-spreadsheet drops cfvos written as start/end tag pairs, and its
@@ -587,9 +660,7 @@ fn apply_icon_set_rule(
         .map(|cfvos| {
             cfvos
                 .iter()
-                .filter_map(|(kind, raw_val)| {
-                    icon_cfvo_threshold(kind, raw_val, min_val, max_val, val_range, &numeric_vals)
-                })
+                .filter_map(|(kind, raw_val)| scale.threshold(kind, raw_val))
                 .collect::<Vec<f64>>()
         })
         .filter(|thresholds| thresholds.len() >= 2)
@@ -631,6 +702,7 @@ fn apply_icon_set_rule(
                     let icon_idx: usize = evaluate_icon_index(val, &thresholds, icons.len());
                     let (glyph, color, shading) = &icons[icon_idx];
                     let entry = overrides.entry((col, row)).or_default();
+                    entry.hides_value |= raw_hint.is_some_and(|hint| hint.hides_value);
                     entry.icon_text = Some((*glyph).to_string());
                     entry.icon_color = *color;
                     entry.icon_shading = *shading;
@@ -640,147 +712,77 @@ fn apply_icon_set_rule(
     }
 }
 
-/// Excel's icon band colors (sampled from Excel's own PDF output).
-const ICON_RED: Color = Color {
-    r: 214,
-    g: 85,
-    b: 50,
-};
-const ICON_YELLOW: Color = Color {
-    r: 234,
-    g: 191,
-    b: 87,
-};
-/// Sampled from Excel's own export of the audited workbook: the traffic-light
-/// green reads `#62C17A`, not the desaturated teal recorded before (#536).
-const ICON_GREEN: Color = Color {
-    r: 98,
-    g: 193,
-    b: 122,
-};
-/// The arrow sets' own fills, which are not the traffic lights'.
-///
-/// Excel draws each arrow as a sprite filled with a ramp under a dark outline,
-/// so one flat colour can only stand in for that ramp. Measured from the Excel
-/// export of `10_kpi_tracker_en`: extract the sprites, drop the near-white
-/// background, then keep only ink pixels whose four neighbours are also ink —
-/// that peels the outline ring, which a plain dominant-colour sample returns
-/// instead of the fill. The mean of what remains is the colour whose flat area
-/// matches the gradient's (issue #651).
-///
-/// | band | interior mean |
-/// | --- | --- |
-/// | down | `#E77979` |
-/// | right | `#F9D06A` |
-/// | up | `#59B06D` |
-///
-/// Since #1134 the `3Arrows` bands carry the ramp itself in the shading below,
-/// and these stay beside it as the stand-in the renderer falls back to for a
-/// glyph it cannot draw as a ramped shape. Scoped to `3Arrows`, the only set
-/// measured. `4Arrows` and `5Arrows` keep the shared palette until there is an
-/// export to measure them on.
-const ARROW_ICON_RED: Color = Color {
-    r: 231,
-    g: 121,
-    b: 121,
-};
-const ARROW_ICON_YELLOW: Color = Color {
-    r: 249,
-    g: 208,
-    b: 106,
-};
-const ARROW_ICON_GREEN: Color = Color {
-    r: 89,
-    g: 176,
-    b: 109,
-};
+/// The paint of one icon colour: a flat fill in a darker outline, as Windows
+/// Excel's sprites print them. Excel for Mac shades its `3Arrows` along the
+/// diagonal instead; the Windows icons are the ones followed.
+const fn icon_paint(fill: Color, outline: Color) -> IconShading {
+    IconShading {
+        fill_start: fill,
+        fill_end: fill,
+        outline,
+    }
+}
 
-/// The same three sprites read as what they are — a ramp under an outline —
-/// rather than averaged into one colour.
-///
-/// Every interior pixel of a sprite is a function of `x + y`: the up arrow's
-/// `#75C68B` recurs at (4,3) and (3,4), its `#70C487` at (5,3) and (4,4), and
-/// so on down all three bitmaps. The ramp therefore runs along the box's
-/// diagonal, and since the sprite's pixel is square to within 0.03% that
-/// diagonal is 45 degrees. A least-squares fit per channel over the interior
-/// pixels — those whose four neighbours are ink and none of them the outline,
-/// so no antialiased rim pixel drags it dark — holds to under 0.75 of a level
-/// on every band, which is what makes two stops the whole model.
-///
-/// The stops below are that fit evaluated at the ends of our own icon box.
-/// A sprite pixel's centre sits at `t = (x + y + 1) / 23` along the box
-/// diagonal, so `t = 0` is `x + y = -1` and `t = 1` is `x + y = 22`; the ink
-/// itself only spans `x + y` of 5 to 16, well inside the fitted range, so the
-/// ends are a parameterisation and not a claim about unpainted corners.
-///
-/// | band | outline | interior at the ends |
-/// | --- | --- | --- |
-/// | down | `#90271B` | `#FCD1D2` → `#F0393C` |
-/// | right | `#D87103` | `#FEFCF3` → `#FEC500` |
-/// | up | `#255E1B` | `#9FD8AE` → `#28A54A` |
-///
-/// The outline is flat across each sprite and is nothing like a darkening of
-/// the interior: `darken(30%)` of the amber band gave `#AE924A`, an olive,
-/// where Excel draws `#D87103` (issue #1134). Scoped to `3Arrows` with the
-/// fills above, for the same reason they are.
-const ARROW_ICON_RED_SHADING: IconShading = IconShading {
-    fill_start: Color {
-        r: 252,
-        g: 209,
-        b: 210,
+const ICON_RED: IconShading = icon_paint(
+    Color {
+        r: 214,
+        g: 85,
+        b: 50,
     },
-    fill_end: Color {
-        r: 240,
-        g: 57,
-        b: 60,
+    Color {
+        r: 158,
+        g: 56,
+        b: 28,
     },
-    outline: Color {
-        r: 144,
-        g: 39,
-        b: 27,
+);
+const ICON_YELLOW: IconShading = icon_paint(
+    Color {
+        r: 234,
+        g: 194,
+        b: 130,
     },
-};
-const ARROW_ICON_YELLOW_SHADING: IconShading = IconShading {
-    fill_start: Color {
-        r: 254,
-        g: 252,
-        b: 243,
+    Color {
+        r: 164,
+        g: 128,
+        b: 43,
     },
-    fill_end: Color {
-        r: 254,
-        g: 197,
-        b: 0,
+);
+const ICON_GREEN: IconShading = icon_paint(
+    Color {
+        r: 104,
+        g: 164,
+        b: 144,
     },
-    outline: Color {
-        r: 216,
-        g: 113,
-        b: 3,
+    Color {
+        r: 50,
+        g: 111,
+        b: 91,
     },
-};
-const ARROW_ICON_GREEN_SHADING: IconShading = IconShading {
-    fill_start: Color {
-        r: 159,
-        g: 216,
-        b: 174,
+);
+const ICON_GRAY: IconShading = icon_paint(
+    Color {
+        r: 128,
+        g: 128,
+        b: 128,
     },
-    fill_end: Color {
-        r: 40,
-        g: 165,
-        b: 74,
+    Color {
+        r: 100,
+        g: 98,
+        b: 98,
     },
-    outline: Color {
-        r: 37,
-        g: 94,
-        b: 27,
+);
+const ICON_BLACK: IconShading = icon_paint(
+    Color {
+        r: 80,
+        g: 80,
+        b: 80,
     },
-};
-
-const ICON_GRAY: Color = Color {
-    r: 128,
-    g: 128,
-    b: 128,
-};
-const ICON_BLACK: Color = Color { r: 0, g: 0, b: 0 };
+    Color {
+        r: 59,
+        g: 59,
+        b: 59,
+    },
+);
 
 // The arrow and circle bands are recorded as these shared codepoints so the
 // renderer can recognize them and draw Excel's own shapes — filled arrows
@@ -795,18 +797,17 @@ use crate::ir::{
 };
 
 /// One band of an icon set: the glyph the parser records, the flat colour it
-/// carries, and Excel's sprite paint for the bands read off a native export.
+/// carries, and its fill and outline where the renderer draws a shape for it.
 type IconBand = (&'static str, Option<Color>, Option<IconShading>);
 
-/// A band the renderer fills with one flat colour.
-fn flat_band(glyph: &'static str, color: Color) -> IconBand {
-    (glyph, Some(color), None)
+/// A band the renderer draws as a filled and outlined shape.
+fn shape_band(glyph: &'static str, paint: IconShading) -> IconBand {
+    (glyph, Some(paint.fill_start), Some(paint))
 }
 
-/// A band whose sprite was measured. The flat colour stays beside the shading
-/// as the stand-in any path that cannot ramp falls back to.
-fn shaded_band(glyph: &'static str, color: Color, shading: IconShading) -> IconBand {
-    (glyph, Some(color), Some(shading))
+/// A band that stays a character, in one flat colour.
+fn glyph_band(glyph: &'static str, paint: IconShading) -> IconBand {
+    (glyph, Some(paint.fill_start), None)
 }
 
 /// A band of an unknown set type, which carries no colour of its own.
@@ -825,61 +826,61 @@ fn icon_set_glyphs(set_type: &str, band_count: usize) -> Vec<IconBand> {
     };
     match effective_type {
         "3TrafficLights1" | "3TrafficLights2" | "3Signs" => vec![
-            flat_band(CIRCLE, ICON_RED),
-            flat_band(CIRCLE, ICON_YELLOW),
-            flat_band(CIRCLE, ICON_GREEN),
+            shape_band(CIRCLE, ICON_RED),
+            shape_band(CIRCLE, ICON_YELLOW),
+            shape_band(CIRCLE, ICON_GREEN),
         ],
         "4TrafficLights" => vec![
-            flat_band(CIRCLE, ICON_BLACK),
-            flat_band(CIRCLE, ICON_RED),
-            flat_band(CIRCLE, ICON_YELLOW),
-            flat_band(CIRCLE, ICON_GREEN),
+            shape_band(CIRCLE, ICON_BLACK),
+            shape_band(CIRCLE, ICON_RED),
+            shape_band(CIRCLE, ICON_YELLOW),
+            shape_band(CIRCLE, ICON_GREEN),
         ],
         "3Symbols" | "3Symbols2" => vec![
-            flat_band("✗", ICON_RED),
-            flat_band("!", ICON_YELLOW),
-            flat_band("✓", ICON_GREEN),
+            glyph_band("✗", ICON_RED),
+            glyph_band("!", ICON_YELLOW),
+            glyph_band("✓", ICON_GREEN),
         ],
         "3Flags" => vec![
-            flat_band("⚑", ICON_RED),
-            flat_band("⚑", ICON_YELLOW),
-            flat_band("⚑", ICON_GREEN),
+            glyph_band("⚑", ICON_RED),
+            glyph_band("⚑", ICON_YELLOW),
+            glyph_band("⚑", ICON_GREEN),
         ],
         "3Arrows" => vec![
-            shaded_band(ARROW_DOWN, ARROW_ICON_RED, ARROW_ICON_RED_SHADING),
-            shaded_band(ARROW_RIGHT, ARROW_ICON_YELLOW, ARROW_ICON_YELLOW_SHADING),
-            shaded_band(ARROW_UP, ARROW_ICON_GREEN, ARROW_ICON_GREEN_SHADING),
+            shape_band(ARROW_DOWN, ICON_RED),
+            shape_band(ARROW_RIGHT, ICON_YELLOW),
+            shape_band(ARROW_UP, ICON_GREEN),
         ],
         "3ArrowsGray" => vec![
-            flat_band(ARROW_DOWN, ICON_GRAY),
-            flat_band(ARROW_RIGHT, ICON_GRAY),
-            flat_band(ARROW_UP, ICON_GRAY),
+            shape_band(ARROW_DOWN, ICON_GRAY),
+            shape_band(ARROW_RIGHT, ICON_GRAY),
+            shape_band(ARROW_UP, ICON_GRAY),
         ],
         "4Arrows" => vec![
-            flat_band(ARROW_DOWN, ICON_RED),
-            flat_band(ARROW_DOWN_RIGHT, ICON_YELLOW),
-            flat_band(ARROW_UP_RIGHT, ICON_YELLOW),
-            flat_band(ARROW_UP, ICON_GREEN),
+            shape_band(ARROW_DOWN, ICON_RED),
+            shape_band(ARROW_DOWN_RIGHT, ICON_YELLOW),
+            shape_band(ARROW_UP_RIGHT, ICON_YELLOW),
+            shape_band(ARROW_UP, ICON_GREEN),
         ],
         "4ArrowsGray" => vec![
-            flat_band(ARROW_DOWN, ICON_GRAY),
-            flat_band(ARROW_DOWN_RIGHT, ICON_GRAY),
-            flat_band(ARROW_UP_RIGHT, ICON_GRAY),
-            flat_band(ARROW_UP, ICON_GRAY),
+            shape_band(ARROW_DOWN, ICON_GRAY),
+            shape_band(ARROW_DOWN_RIGHT, ICON_GRAY),
+            shape_band(ARROW_UP_RIGHT, ICON_GRAY),
+            shape_band(ARROW_UP, ICON_GRAY),
         ],
         "5Arrows" => vec![
-            flat_band(ARROW_DOWN, ICON_RED),
-            flat_band(ARROW_DOWN_RIGHT, ICON_YELLOW),
-            flat_band(ARROW_RIGHT, ICON_YELLOW),
-            flat_band(ARROW_UP_RIGHT, ICON_YELLOW),
-            flat_band(ARROW_UP, ICON_GREEN),
+            shape_band(ARROW_DOWN, ICON_RED),
+            shape_band(ARROW_DOWN_RIGHT, ICON_YELLOW),
+            shape_band(ARROW_RIGHT, ICON_YELLOW),
+            shape_band(ARROW_UP_RIGHT, ICON_YELLOW),
+            shape_band(ARROW_UP, ICON_GREEN),
         ],
         "5ArrowsGray" => vec![
-            flat_band(ARROW_DOWN, ICON_GRAY),
-            flat_band(ARROW_DOWN_RIGHT, ICON_GRAY),
-            flat_band(ARROW_RIGHT, ICON_GRAY),
-            flat_band(ARROW_UP_RIGHT, ICON_GRAY),
-            flat_band(ARROW_UP, ICON_GRAY),
+            shape_band(ARROW_DOWN, ICON_GRAY),
+            shape_band(ARROW_DOWN_RIGHT, ICON_GRAY),
+            shape_band(ARROW_RIGHT, ICON_GRAY),
+            shape_band(ARROW_UP_RIGHT, ICON_GRAY),
+            shape_band(ARROW_UP, ICON_GRAY),
         ],
         _ => {
             if band_count >= 5 {
@@ -955,7 +956,7 @@ fn apply_expression_rule(
     sheet: &umya_spreadsheet::Worksheet,
     rule: &umya_spreadsheet::ConditionalFormattingRule,
     ranges: &[CellRange],
-    defined_names: &HashMap<String, String>,
+    formulas: &RuleFormulas<'_>,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     raw_hint: Option<&RawCondFmtHint>,
     overrides: &mut HashMap<CellPos, CondFmtOverride>,
@@ -963,82 +964,65 @@ fn apply_expression_rule(
     let Some(formula) = raw_hint.and_then(|hint| hint.formulas.first()) else {
         return;
     };
-    let fmt = extract_cond_fmt_style(rule, theme);
-    apply_formula_rule(sheet, formula, &fmt, ranges, defined_names, overrides);
+    let fmt = extract_cond_fmt_style(rule, theme, raw_hint);
+    apply_formula_rule(sheet, formula, &fmt, ranges, formulas, overrides);
 }
 
 /// Paint `fmt` on every cell of `ranges` where `formula` is true, evaluated
-/// per cell with its relative references rebased from the top-left cell of
-/// its range.
+/// per cell with its relative references rebased from [`formula_base`].
 fn apply_formula_rule(
     sheet: &umya_spreadsheet::Worksheet,
     formula: &str,
     fmt: &CondFmtOverride,
     ranges: &[CellRange],
-    defined_names: &HashMap<String, String>,
+    formulas: &RuleFormulas<'_>,
     overrides: &mut HashMap<CellPos, CondFmtOverride>,
 ) {
-    if fmt.background.is_none()
-        && fmt.font_color.is_none()
-        && fmt.bold.is_none()
-        && fmt.number_format.is_none()
-    {
+    if fmt.is_empty() {
         return;
     }
-    let value_at = |column: u32, row: u32| -> xlsx_formula::Value {
-        let Some(cell) = sheet.get_cell((column, row)) else {
-            return xlsx_formula::Value::Blank;
-        };
-        if let Some(number) = cell_numeric_value(cell) {
-            return xlsx_formula::Value::Number(number);
-        }
-        match cell_text_value(cell) {
-            Some(text) => xlsx_formula::Value::Text(text),
-            None => xlsx_formula::Value::Blank,
-        }
+    // A whole-column reference covers a million rows; nothing past the
+    // sheet's used range prints.
+    let (max_col, max_row) = sheet.get_highest_column_and_row();
+    let Some(base) = formula_base(ranges) else {
+        return;
     };
-
     for range in ranges {
-        let base: (u32, u32) = (range.start_col, range.start_row);
-        for row in range.start_row..=range.end_row {
-            for col in range.start_col..=range.end_col {
-                let ctx = xlsx_formula::EvalContext {
-                    cell: (col, row),
-                    base,
-                    names: defined_names,
-                    value_at: &value_at,
-                };
-                if !xlsx_formula::evaluate(formula, &ctx).is_some_and(|value| value.is_truthy()) {
+        for row in range.start_row..=range.end_row.min(max_row) {
+            for col in range.start_col..=range.end_col.min(max_col) {
+                if formulas.exhausted() {
+                    return;
+                }
+                if !formulas.is_true(sheet.get_name(), formula, base, (col, row)) {
                     continue;
                 }
-                let entry = overrides.entry((col, row)).or_default();
-                if fmt.background.is_some() {
-                    entry.background = fmt.background;
-                }
-                if fmt.font_color.is_some() {
-                    entry.font_color = fmt.font_color;
-                }
-                if fmt.bold.is_some() {
-                    entry.bold = fmt.bold;
-                }
-                if fmt.number_format.is_some() {
-                    entry.number_format = fmt.number_format.clone();
-                }
+                merge_override(overrides.entry((col, row)).or_default(), fmt);
             }
         }
     }
 }
 
-/// Merge a matching rule's dxf into a cell's override.
+/// Merge a matching rule's dxf into a cell's override. The rules come lowest
+/// priority first, so one that stops the others drops what they gave.
 fn merge_override(entry: &mut CondFmtOverride, fmt: &CondFmtOverride) {
-    if fmt.background.is_some() {
-        entry.background = fmt.background;
+    if fmt.stops {
+        *entry = CondFmtOverride::default();
     }
-    if fmt.font_color.is_some() {
-        entry.font_color = fmt.font_color;
-    }
-    if fmt.bold.is_some() {
-        entry.bold = fmt.bold;
+    entry.background = fmt.background.or(entry.background);
+    entry.font_color = fmt.font_color.or(entry.font_color);
+    entry.bold = fmt.bold.or(entry.bold);
+    entry.italic = fmt.italic.or(entry.italic);
+    entry.underline = fmt.underline.or(entry.underline);
+    entry.strikethrough = fmt.strikethrough.or(entry.strikethrough);
+    for (side, stated) in [
+        (&mut entry.borders.top, &fmt.borders.top),
+        (&mut entry.borders.bottom, &fmt.borders.bottom),
+        (&mut entry.borders.left, &fmt.borders.left),
+        (&mut entry.borders.right, &fmt.borders.right),
+    ] {
+        if stated.is_some() {
+            side.clone_from(stated);
+        }
     }
     if fmt.number_format.is_some() {
         entry.number_format = fmt.number_format.clone();
@@ -1128,12 +1112,8 @@ fn apply_range_rule(
     overrides: &mut HashMap<CellPos, CondFmtOverride>,
 ) {
     use umya_spreadsheet::ConditionalFormatValues;
-    let fmt = extract_cond_fmt_style(rule, theme);
-    if fmt.background.is_none()
-        && fmt.font_color.is_none()
-        && fmt.bold.is_none()
-        && fmt.number_format.is_none()
-    {
+    let fmt = extract_cond_fmt_style(rule, theme, raw_hint);
+    if fmt.is_empty() {
         return;
     }
     // A whole-column reference covers a million rows; nothing past the
@@ -1275,43 +1255,47 @@ fn a1_reference((col, row): (u32, u32)) -> String {
     format!("{}{row}", String::from_utf8(letters).unwrap_or_default())
 }
 
-/// The formula an extension rule is true by, evaluated like an `expression`
-/// rule's. Excel writes a text rule's whole test as its first formula; a
-/// `cellIs` rule's operands are compared with the range's top-left cell,
-/// which [`apply_formula_rule`] rebases onto each cell.
-///
-/// `None` for a rule naming another sheet (`Sheet2!$A$1`, the usual reason
-/// Excel writes a rule in the extension at all): the evaluator reads only
-/// the rule's own sheet, and would compare with the wrong cell.
-fn x14_rule_formula(rule: &X14Rule, top_left: (u32, u32)) -> Option<String> {
-    if rule.formulas.iter().any(|formula| formula.contains('!')) {
-        return None;
-    }
-    let first: &str = rule.formulas.first()?;
-    if rule.kind != "cellIs" {
-        return Some(first.to_string());
-    }
-    let cell: String = a1_reference(top_left);
+/// The formula a `cellIs` rule is true by: its operands compared with the
+/// rule's base cell, which [`apply_formula_rule`] rebases onto each
+/// cell.
+fn cell_is_formula(operator: &str, operands: &[String], base: (u32, u32)) -> Option<String> {
+    let first: &str = operands.first()?;
+    let cell: String = a1_reference(base);
     let compare = |op: &str, operand: &str| format!("{cell}{op}({operand})");
-    Some(match rule.operator.as_deref()? {
+    Some(match operator {
         "equal" => compare("=", first),
         "notEqual" => compare("<>", first),
         "greaterThan" => compare(">", first),
         "greaterThanOrEqual" => compare(">=", first),
         "lessThan" => compare("<", first),
         "lessThanOrEqual" => compare("<=", first),
-        "between" => format!(
-            "AND({},{})",
-            compare(">=", first),
-            compare("<=", rule.formulas.get(1)?)
-        ),
-        "notBetween" => format!(
-            "OR({},{})",
-            compare("<", first),
-            compare(">", rule.formulas.get(1)?)
-        ),
+        // Excel takes the two bounds in either order.
+        "between" | "notBetween" => {
+            let second: &str = operands.get(1)?;
+            let inside = format!(
+                "OR(AND({},{}),AND({},{}))",
+                compare(">=", first),
+                compare("<=", second),
+                compare(">=", second),
+                compare("<=", first)
+            );
+            if operator == "between" {
+                inside
+            } else {
+                format!("NOT({inside})")
+            }
+        }
         _ => return None,
     })
+}
+
+/// The formula an extension rule is true by. Excel writes a text rule's
+/// whole test as its first formula.
+fn x14_rule_formula(rule: &X14Rule, base: (u32, u32)) -> Option<String> {
+    if rule.kind != "cellIs" {
+        return rule.formulas.first().cloned();
+    }
+    cell_is_formula(rule.operator.as_deref()?, &rule.formulas, base)
 }
 
 /// Apply one rule only the worksheet's Excel 2010 extension holds: a
@@ -1321,7 +1305,7 @@ fn apply_x14_rule(
     sheet: &umya_spreadsheet::Worksheet,
     rule: &X14Rule,
     ranges: &[CellRange],
-    defined_names: &HashMap<String, String>,
+    formulas: &RuleFormulas<'_>,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     overrides: &mut HashMap<CellPos, CondFmtOverride>,
 ) {
@@ -1332,20 +1316,14 @@ fn apply_x14_rule(
             .as_ref()
             .and_then(|color| x14_color(color, theme)),
         bold: rule.bold,
+        italic: rule.italic,
+        underline: rule.underline,
+        strikethrough: rule.strikethrough,
+        stops: rule.stops,
         ..CondFmtOverride::default()
     };
-    for range in ranges {
-        let Some(formula) = x14_rule_formula(rule, (range.start_col, range.start_row)) else {
-            return;
-        };
-        apply_formula_rule(
-            sheet,
-            &formula,
-            &fmt,
-            std::slice::from_ref(range),
-            defined_names,
-            overrides,
-        );
+    if let Some(formula) = formula_base(ranges).and_then(|base| x14_rule_formula(rule, base)) {
+        apply_formula_rule(sheet, &formula, &fmt, ranges, formulas, overrides);
     }
 }
 
@@ -1353,7 +1331,7 @@ fn apply_x14_rule(
 pub(crate) fn build_cond_fmt_overrides(
     sheet: &umya_spreadsheet::Worksheet,
     raw_hints: Option<&RawCondFmtHints>,
-    defined_names: &HashMap<String, String>,
+    formulas: &RuleFormulas<'_>,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
 ) -> HashMap<(u32, u32), CondFmtOverride> {
     let mut overrides: HashMap<CellPos, CondFmtOverride> = HashMap::new();
@@ -1391,7 +1369,7 @@ pub(crate) fn build_cond_fmt_overrides(
         let (rule, ranges) = match sheet_rule {
             SheetRule::Main(rule, ranges) => (rule, ranges),
             SheetRule::X14(rule, ranges) => {
-                apply_x14_rule(sheet, rule, &ranges, defined_names, theme, &mut overrides);
+                apply_x14_rule(sheet, rule, &ranges, formulas, theme, &mut overrides);
                 continue;
             }
         };
@@ -1401,22 +1379,46 @@ pub(crate) fn build_cond_fmt_overrides(
 
             match rule.get_type() {
                 ConditionalFormatValues::CellIs => {
-                    apply_cell_is_rule(sheet, rule, &ranges, theme, &mut overrides);
+                    apply_cell_is_rule(
+                        sheet,
+                        rule,
+                        &ranges,
+                        formulas,
+                        theme,
+                        raw_hint,
+                        &mut overrides,
+                    );
                 }
                 ConditionalFormatValues::ContainsText
                 | ConditionalFormatValues::NotContainsText
                 | ConditionalFormatValues::BeginsWith
                 | ConditionalFormatValues::EndsWith => {
-                    apply_text_rule(sheet, rule, &ranges, theme, &mut overrides);
+                    apply_text_rule(
+                        sheet,
+                        rule,
+                        &ranges,
+                        formulas,
+                        theme,
+                        raw_hint,
+                        &mut overrides,
+                    );
                 }
                 ConditionalFormatValues::ColorScale => {
-                    apply_color_scale_rule(sheet, rule, &ranges, &mut overrides);
+                    apply_color_scale_rule(sheet, rule, &ranges, formulas, theme, &mut overrides);
                 }
                 ConditionalFormatValues::DataBar => {
-                    apply_data_bar_rule(sheet, rule, &ranges, &mut overrides, raw_hint);
+                    apply_data_bar_rule(
+                        sheet,
+                        rule,
+                        &ranges,
+                        formulas,
+                        theme,
+                        &mut overrides,
+                        raw_hint,
+                    );
                 }
                 ConditionalFormatValues::IconSet => {
-                    apply_icon_set_rule(sheet, rule, &ranges, &mut overrides, raw_hint);
+                    apply_icon_set_rule(sheet, rule, &ranges, formulas, &mut overrides, raw_hint);
                 }
                 ConditionalFormatValues::Top10
                 | ConditionalFormatValues::AboveAverage
@@ -1433,7 +1435,7 @@ pub(crate) fn build_cond_fmt_overrides(
                         sheet,
                         rule,
                         &ranges,
-                        defined_names,
+                        formulas,
                         theme,
                         raw_hint,
                         &mut overrides,
@@ -1445,36 +1447,6 @@ pub(crate) fn build_cond_fmt_overrides(
     }
 
     overrides
-}
-
-/// Determine which icon index a value falls into based on thresholds.
-/// Resolve one icon-set `<cfvo>` (type, value) into the numeric threshold a
-/// cell value is compared against. Excel's cfvo types map differently:
-/// `num` is a literal value, `percent` is a fraction of the value range,
-/// `percentile` is the p-th percentile of the values, and `min`/`max` are
-/// the extremes (issue #406). Unsupported types (e.g. `formula`) yield None.
-fn icon_cfvo_threshold(
-    kind: &str,
-    raw_val: &str,
-    min_val: f64,
-    max_val: f64,
-    val_range: f64,
-    values: &[f64],
-) -> Option<f64> {
-    match kind {
-        "min" => Some(min_val),
-        "max" => Some(max_val),
-        "num" => raw_val.parse::<f64>().ok(),
-        "percent" => {
-            let pct: f64 = raw_val.parse().ok()?;
-            Some(min_val + val_range * (pct / 100.0))
-        }
-        "percentile" => {
-            let pct: f64 = raw_val.parse().ok()?;
-            Some(percentile(values, pct))
-        }
-        _ => None,
-    }
 }
 
 /// The `pct`-th percentile (0-100) of `values` using linear interpolation
@@ -1495,6 +1467,7 @@ fn percentile(values: &[f64], pct: f64) -> f64 {
     sorted[lower] * (1.0 - weight) + sorted[upper] * weight
 }
 
+/// Determine which icon index a value falls into based on thresholds.
 fn evaluate_icon_index(val: f64, thresholds: &[f64], num_icons: usize) -> usize {
     if num_icons == 0 {
         return 0;

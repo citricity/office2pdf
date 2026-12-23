@@ -28,8 +28,9 @@ pub(super) struct AnchorCorners {
     ext_emu: Option<(i64, i64)>,
     /// A two-cell anchor's `to` offsets (column, row), EMU.
     to_off_emu: (i64, i64),
-    /// A turned picture's rotation in degrees: Excel's printed range
-    /// reaches the turned picture's bounding box, not its anchor box.
+    /// A turned drawing's rotation in degrees: Excel's printed range
+    /// reaches the turned drawing's bounding box, not its anchor box, and so
+    /// ends short of the anchor's last cell when the box is the smaller.
     rotation_deg: f64,
 }
 
@@ -88,18 +89,28 @@ pub(super) fn sheet_anchor_corners(
                 image.ext_emu,
             )
         }))
-        .chain(
-            text_boxes
-                .into_iter()
-                .flatten()
-                .map(|text_box| of_geometry(&text_box.geometry)),
-        )
-        .chain(
-            line_shapes
-                .into_iter()
-                .flatten()
-                .map(|line| of_geometry(&line.geometry)),
-        )
+        .chain(text_boxes.into_iter().flatten().map(|text_box| {
+            AnchorCorners {
+                // A shape in a group turns inside the group's own box.
+                rotation_deg: text_box
+                    .shape_geometry
+                    .as_ref()
+                    .filter(|_| text_box.frame.is_none())
+                    .map_or(0.0, |shape| shape.rotation_deg),
+                ..of_geometry(&text_box.geometry)
+            }
+        }))
+        .chain(line_shapes.into_iter().flatten().map(|line| {
+            AnchorCorners {
+                rotation_deg: line
+                    .shape
+                    .as_ref()
+                    .filter(|_| line.diagram.is_none() && line.control_mark.is_none())
+                    .and_then(|shape| shape.rotation_deg)
+                    .unwrap_or(0.0),
+                ..of_geometry(&line.geometry)
+            }
+        }))
         .collect()
 }
 
@@ -132,23 +143,25 @@ fn anchor_extent(
     {
         return (col + 1, row + 1);
     }
+    let (from_x_pt, from_y_pt): (f64, f64) =
+        ctx.drawing_offset_pt(corners.from_col_off_emu, corners.from_row_off_emu);
+    let (to_x_pt, to_y_pt): (f64, f64) =
+        ctx.drawing_offset_pt(corners.to_off_emu.0, corners.to_off_emu.1);
     let left_pt: f64 = (1..=corners.from_col)
         .map(|col| ctx.column_width_pt(col))
         .sum::<f64>()
-        + corners.from_col_off_emu as f64 / EMU_PER_PT;
+        + from_x_pt;
     let top_pt: f64 = (1..=corners.from_row)
         .map(|row| ctx.printed_row_track_pt(sheet, row, false))
         .sum::<f64>()
-        + corners.from_row_off_emu as f64 / EMU_PER_PT;
+        + from_y_pt;
     let (width_pt, height_pt): (f64, f64) = if let Some((col, row)) = corners.to {
         (
-            (1..=col).map(|c| ctx.column_width_pt(c)).sum::<f64>()
-                + corners.to_off_emu.0 as f64 / EMU_PER_PT
-                - left_pt,
+            (1..=col).map(|c| ctx.column_width_pt(c)).sum::<f64>() + to_x_pt - left_pt,
             (1..=row)
                 .map(|r| ctx.printed_row_track_pt(sheet, r, false))
                 .sum::<f64>()
-                + corners.to_off_emu.1 as f64 / EMU_PER_PT
+                + to_y_pt
                 - top_pt,
         )
     } else if let Some((cx, cy)) = corners.ext_emu {
@@ -157,7 +170,7 @@ fn anchor_extent(
     } else {
         return (corners.from_col + 1, corners.from_row + 1);
     };
-    // A turned picture reaches the box around it turned about the anchor's
+    // A turned drawing reaches the box around it turned about the anchor's
     // centre; one turned a quarter fills the anchor with its sides swapped.
     let degrees = corners.rotation_deg.rem_euclid(180.0);
     let (frame_w, frame_h) = if (45.0..135.0).contains(&degrees) {
@@ -166,8 +179,8 @@ fn anchor_extent(
         (width_pt, height_pt)
     };
     let (sin, cos) = corners.rotation_deg.to_radians().sin_cos();
-    let reach_x: f64 = (frame_w * cos.abs() + frame_h * sin.abs()).max(width_pt);
-    let reach_y: f64 = (frame_w * sin.abs() + frame_h * cos.abs()).max(height_pt);
+    let reach_x: f64 = frame_w * cos.abs() + frame_h * sin.abs();
+    let reach_y: f64 = frame_w * sin.abs() + frame_h * cos.abs();
     let right_pt: f64 = left_pt + (width_pt + reach_x) / 2.0;
     let bottom_pt: f64 = top_pt + (height_pt + reach_y) / 2.0;
     (

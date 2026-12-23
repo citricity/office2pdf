@@ -750,6 +750,10 @@ fn test_every_marker_symbol_this_renderer_draws_is_mapped() {
         ("square", MarkerSymbol::Square),
         ("triangle", MarkerSymbol::Triangle),
         ("x", MarkerSymbol::Cross),
+        ("star", MarkerSymbol::Star),
+        ("plus", MarkerSymbol::Plus),
+        ("dot", MarkerSymbol::Dot),
+        ("dash", MarkerSymbol::Dash),
     ] {
         let xml = line_series_with_marker(&format!(
             r#"<c:marker><c:symbol val="{value}"/></c:marker>"#
@@ -767,10 +771,10 @@ fn test_every_marker_symbol_this_renderer_draws_is_mapped() {
 
 #[test]
 fn test_a_symbol_with_no_shape_here_is_left_to_the_automatic_cycle() {
-    // `auto` is the file asking for the automatic symbol outright; the rest are
-    // symbols this renderer has no shape for, and substituting another named
-    // one would state something the file did not.
-    for value in ["auto", "dash", "dot", "plus", "star", "picture"] {
+    // `auto` is the file asking for the automatic symbol outright; no renderer
+    // has a shape for `picture`, and substituting a named one would state
+    // something the file did not.
+    for value in ["auto", "picture"] {
         let xml = line_series_with_marker(&format!(
             r#"<c:marker><c:symbol val="{value}"/></c:marker>"#
         ));
@@ -4542,4 +4546,171 @@ fn a_chart_space_gradient_keeps_its_stops_alpha_and_positions() {
     assert!((gradient.stop_opacities.0 - 0.3).abs() < 1e-9);
     assert!((gradient.stop_opacities.1 - 0.3).abs() < 1e-9);
     assert!((gradient.angle_deg - 60.0).abs() < 1e-9);
+}
+
+const TWO_NAMESPACES: &str = r#"xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#;
+
+fn one_point_series(kind: &str) -> String {
+    let (x, y) = if kind == "scatter" {
+        ("xVal", "yVal")
+    } else {
+        ("cat", "val")
+    };
+    format!(
+        r#"<c:ser><c:idx val="0"/><c:{x}><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:{x}><c:{y}><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>7</c:v></c:pt></c:numLit></c:{y}></c:ser>"#
+    )
+}
+
+/// A title linked to a cell carries the cell's text in its cache.
+#[test]
+fn a_title_linked_to_a_cell_takes_the_cached_text() {
+    let xml = format!(
+        r#"<c:chartSpace {TWO_NAMESPACES}><c:chart><c:title><c:tx><c:strRef><c:f>Sheet1!$A$1</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>Linked title</c:v></c:pt></c:strCache></c:strRef></c:tx></c:title><c:plotArea><c:lineChart>{}</c:lineChart></c:plotArea></c:chart></c:chartSpace>"#,
+        one_point_series("line")
+    );
+    let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
+    assert_eq!(chart.title.as_deref(), Some("Linked title"));
+}
+
+/// The second scatter family of a chart reads its values against its own
+/// upright axis, not against its own X axis.
+#[test]
+fn a_second_scatter_family_plots_on_its_own_value_axis() {
+    let axis = |id: u8, cross: u8, position: &str, max: u32| {
+        format!(
+            r#"<c:valAx><c:axId val="{id}"/><c:scaling><c:max val="{max}"/></c:scaling><c:delete val="0"/><c:axPos val="{position}"/><c:crossAx val="{cross}"/></c:valAx>"#
+        )
+    };
+    let family = |x: u8, y: u8| {
+        format!(
+            r#"<c:scatterChart><c:scatterStyle val="lineMarker"/>{}<c:axId val="{x}"/><c:axId val="{y}"/></c:scatterChart>"#,
+            one_point_series("scatter")
+        )
+    };
+    let xml = format!(
+        r#"<c:chartSpace {TWO_NAMESPACES}><c:chart><c:plotArea>{}{}{}{}{}{}</c:plotArea></c:chart></c:chartSpace>"#,
+        family(1, 2),
+        family(3, 4),
+        axis(1, 2, "b", 10),
+        axis(2, 1, "l", 20),
+        axis(3, 4, "b", 30),
+        axis(4, 3, "r", 40),
+    );
+    let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
+    assert_eq!(chart.value_axis_max, Some(20.0));
+    let secondary = chart.secondary_value_axis.expect("the right axis is kept");
+    assert_eq!(secondary.max, Some(40.0));
+    assert_eq!(
+        chart.series[1].value_axis,
+        crate::ir::ChartValueAxisRole::Secondary
+    );
+}
+
+/// The primary group is the one whose category axis is drawn, though the file
+/// writes the other group's family first.
+#[test]
+fn the_group_with_the_drawn_category_axis_is_the_primary_one() {
+    let axis = |tag: &str, id: u8, cross: u8, position: &str, deleted: u8, max: u32| {
+        format!(
+            r#"<c:{tag}><c:axId val="{id}"/><c:scaling><c:max val="{max}"/></c:scaling><c:delete val="{deleted}"/><c:axPos val="{position}"/><c:crossAx val="{cross}"/></c:{tag}>"#
+        )
+    };
+    let xml = format!(
+        r#"<c:chartSpace {TWO_NAMESPACES}><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>{bar}<c:axId val="3"/><c:axId val="4"/></c:barChart><c:lineChart><c:grouping val="standard"/>{line}<c:axId val="1"/><c:axId val="2"/></c:lineChart>{}{}{}{}</c:plotArea></c:chart></c:chartSpace>"#,
+        axis("catAx", 1, 2, "b", 0, 5),
+        axis("valAx", 2, 1, "l", 0, 20),
+        axis("valAx", 4, 3, "r", 0, 40),
+        axis("catAx", 3, 4, "b", 1, 5),
+        bar = one_point_series("bar"),
+        line = one_point_series("line"),
+    );
+    let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
+    assert!(!chart.category_axis_deleted);
+    assert_eq!(chart.value_axis_max, Some(20.0));
+    assert_eq!(
+        chart.series[0].value_axis,
+        crate::ir::ChartValueAxisRole::Secondary
+    );
+    assert_eq!(
+        chart.series[1].value_axis,
+        crate::ir::ChartValueAxisRole::Primary
+    );
+}
+
+/// `c:bar3DChart` has no `c:overlap`: a stacked one is stacked all the same.
+#[test]
+fn stacked_3d_bars_overlap_fully() {
+    let overlap = |grouping: &str| {
+        let xml = format!(
+            r#"<c:chartSpace {TWO_NAMESPACES}><c:chart><c:plotArea><c:bar3DChart><c:barDir val="col"/><c:grouping val="{grouping}"/>{}<c:gapWidth val="150"/></c:bar3DChart></c:plotArea></c:chart></c:chartSpace>"#,
+            one_point_series("bar")
+        );
+        parse_chart_xml(&xml, &SchemeColors::empty())
+            .unwrap()
+            .bar_band_layout
+            .overlap_percent
+    };
+    assert_eq!(overlap("stacked"), 100.0);
+    assert_eq!(overlap("percentStacked"), 100.0);
+    assert_eq!(overlap("clustered"), 0.0);
+}
+
+/// An automatic axis title has no `c:tx`; its `c:txPr` turns it instead.
+#[test]
+fn an_automatic_title_turns_as_its_text_properties_say() {
+    let turn = |rotation: &str| {
+        let xml = format!(
+            r#"<c:chartSpace {TWO_NAMESPACES}><c:chart><c:plotArea><c:lineChart>{}</c:lineChart><c:valAx><c:axId val="2"/><c:title><c:overlay val="0"/><c:txPr><a:bodyPr{rotation}/><a:p><a:pPr><a:defRPr/></a:pPr></a:p></c:txPr></c:title></c:valAx></c:plotArea></c:chart></c:chartSpace>"#,
+            one_point_series("line")
+        );
+        parse_chart_xml(&xml, &SchemeColors::empty())
+            .unwrap()
+            .axis_details
+            .value_title_turn
+    };
+    assert_eq!(turn(r#" rot="0""#), ChartTitleTurn::Flat);
+    assert_eq!(turn(r#" rot="5400000""#), ChartTitleTurn::Turned(90.0));
+    assert_eq!(turn(""), ChartTitleTurn::Automatic);
+}
+
+/// `inf` and `NaN` parse as numbers, but a length written from one is not
+/// Typst: a legend stating them keeps its place and loses its size.
+#[test]
+fn numbers_that_are_not_finite_never_leave_the_chart_parser() {
+    let xml = |width: &str| {
+        manual_plot_layout_chart_xml("<c:layout/>").replace(
+            "</c:plotArea>",
+            &format!(
+                r#"</c:plotArea><c:legend><c:legendPos val="r"/><c:layout><c:manualLayout>
+                <c:xMode val="edge"/><c:yMode val="edge"/><c:x val="0.5"/><c:y val="0.25"/>
+                <c:w val="{width}"/><c:h val="0.1"/></c:manualLayout></c:layout></c:legend>"#
+            ),
+        )
+    };
+    let details = |width: &str| {
+        parse_chart_xml(&xml(width), &SchemeColors::empty())
+            .unwrap()
+            .axis_details
+    };
+    assert_eq!(details("0.2").legend_size, Some((0.2, 0.1)));
+    for width in ["inf", "NaN", "1e308"] {
+        assert_eq!(details(width).legend_origin, Some((0.5, 0.25)), "{width}");
+        assert_eq!(details(width).legend_size, None, "{width}");
+    }
+}
+
+/// A point can state any index, so one past the values takes no room.
+#[test]
+fn point_outlines_reach_only_as_far_as_the_values() {
+    let point = |index: usize| {
+        format!(
+            r#"<c:dPt><c:idx val="{index}"/><c:spPr><a:ln w="12700"><a:solidFill><a:srgbClr val="654321"/></a:solidFill></a:ln></c:spPr></c:dPt>"#
+        )
+    };
+    let xml = bar_chart_xml(r#"<c:barDir val="col"/>"#)
+        .replace("<c:tx>", &format!("{}{}<c:tx>", point(1), point(1_000_000)));
+    let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
+    let outlines = &chart.series[0].point_outlines;
+    assert_eq!(outlines.len(), 2);
+    assert!(outlines[0].is_none() && outlines[1].is_some());
 }

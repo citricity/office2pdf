@@ -40,7 +40,7 @@ fn test_fixed_page_omits_text_fully_occluded_by_later_opaque_jpeg() {
     let FixedElementKind::Image(image) = &mut cover.kind else {
         unreachable!();
     };
-    image.data = jpeg;
+    image.data = jpeg.into();
     let doc = make_doc(vec![make_fixed_page(
         960.0,
         540.0,
@@ -134,7 +134,7 @@ fn test_fixed_page_keeps_text_under_a_transparent_full_page_png() {
     let FixedElementKind::Image(image) = &mut cover.kind else {
         unreachable!();
     };
-    image.data = png;
+    image.data = png.into();
     let doc = make_doc(vec![make_fixed_page(
         960.0,
         540.0,
@@ -661,7 +661,7 @@ fn inset_page_sized_picture_keeps_text_visible_in_its_unfilled_margin() {
     let FixedElementKind::Image(image) = &mut cover.kind else {
         unreachable!();
     };
-    image.data = jpeg;
+    image.data = jpeg.into();
     image.fill_rect = Some(crate::ir::ImageFillRect {
         left: 0.25,
         ..crate::ir::ImageFillRect::default()

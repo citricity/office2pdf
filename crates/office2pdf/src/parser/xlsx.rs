@@ -31,12 +31,15 @@ mod package_crc;
 mod paper_state;
 #[path = "xlsx_pivot_titles.rs"]
 mod pivot_titles;
+#[path = "xlsx_print_areas.rs"]
+mod print_areas;
 #[path = "xlsx_print_headings.rs"]
 mod print_headings;
 #[path = "xlsx_print_options.rs"]
 mod print_options;
 #[path = "xlsx_recalc.rs"]
 mod recalc;
+pub(crate) use recalc::RuleFormulas;
 #[path = "xlsx_row_boundaries.rs"]
 mod row_boundaries;
 #[path = "xlsx_shared_strings.rs"]
@@ -47,6 +50,8 @@ mod sheet_format;
 mod sparklines;
 #[path = "xlsx_tables.rs"]
 mod tables;
+#[path = "xlsx_windows_fonts.rs"]
+mod windows_fonts;
 #[path = "xlsx_windows_metrics.rs"]
 mod windows_metrics;
 #[path = "xlsx_cells.rs"]
@@ -603,6 +608,7 @@ fn sheet_fit(
         pages_tall,
         sheet_height_pt: pages_tall
             .map_or(0.0, |_| printed_sheet_height_pt(sheet, printed_rows, ctx)),
+        scale_limit: None,
     };
     tracing::debug!(
         sheet = sheet_name,
@@ -654,6 +660,27 @@ fn wrapped_row_floor_excess_pt(
             Some((floor - ctx.printed_row_track_pt(sheet, row_idx, false)).max(0.0))
         })
         .sum()
+}
+
+/// Where the print area of `rows` and the printed columns of `ctx` lies on its
+/// sheet, behind `lead` of repeated titles.
+fn area_place(
+    sheet: &umya_spreadsheet::Worksheet,
+    ctx: &SheetContext,
+    (row_start, row_end): (u32, u32),
+    lead: (f64, f64),
+) -> xlsx_pagination::AreaPlace {
+    let left_pt: f64 = (1..ctx.col_start).map(|col| ctx.column_width_pt(col)).sum();
+    let row_pt = |row: u32| ctx.printed_row_track_pt(sheet, row, false);
+    let top_pt: f64 = (1..row_start).map(row_pt).sum();
+    xlsx_pagination::AreaPlace {
+        across: (left_pt, left_pt + ctx.column_widths.iter().sum::<f64>()),
+        down: (
+            top_pt,
+            top_pt + (row_start..=row_end).map(row_pt).sum::<f64>(),
+        ),
+        lead,
+    }
 }
 
 /// Whether the sheet's header and footer follow its print scale.
@@ -920,6 +947,25 @@ fn maps_a4_onto_letter(options: &ConvertOptions) -> bool {
         && matches!(options.default_paper_size, Some(PaperSize::Letter))
 }
 
+/// Pivot labels found in a print area's own rows and columns, counted from the
+/// titles that stand before them.
+fn labels_behind_titles(
+    labels: pivot_titles::PageTopLabels,
+    title_rows: usize,
+    title_columns: usize,
+) -> pivot_titles::PageTopLabels {
+    labels
+        .into_iter()
+        .map(|(row, entries)| {
+            let shifted: Vec<(usize, usize)> = entries
+                .into_iter()
+                .map(|(column, source)| (column + title_columns, source + title_rows))
+                .collect();
+            (row + title_rows, shifted)
+        })
+        .collect()
+}
+
 /// Convert absolute print-title columns to 0-based indices within the
 /// rendered column range, half-open. None when the titles fall outside it.
 fn title_column_indices(print_titles: PrintTitles, ctx: &SheetContext) -> Option<(usize, usize)> {
@@ -1093,33 +1139,40 @@ fn anchored_image(
     let row_height_at =
         |row_zero_based: u32| -> f64 { ctx.printed_row_track_pt(sheet, row_zero_based + 1, false) };
 
-    let (width, height): (f64, f64) =
-        if let Some((to_col, to_col_off, to_row, to_row_off)) = anchor.to {
-            let to_column_pt: f64 = column_width_at(to_col);
-            let width: f64 = (anchor.from_col..to_col).map(column_width_at).sum::<f64>()
-                - anchor.from_col_off_emu as f64 / EMU_PER_PT
-                + normalized_to_col_offset_pt(to_col_off as f64 / EMU_PER_PT, to_column_pt);
-            let height: f64 = (anchor.from_row..to_row).map(row_height_at).sum::<f64>()
-                - anchor.from_row_off_emu as f64 / EMU_PER_PT
-                + to_row_off as f64 / EMU_PER_PT;
-            (width.max(1.0), height.max(1.0))
-        } else if let Some((cx, cy)) = anchor.ext_emu {
-            (
-                (cx as f64 / EMU_PER_PT).max(1.0),
-                (cy as f64 / EMU_PER_PT).max(1.0),
-            )
-        } else {
-            (100.0, 100.0)
-        };
+    let (mut from_x_pt, mut from_y_pt): (f64, f64) =
+        ctx.drawing_offset_pt(anchor.from_col_off_emu, anchor.from_row_off_emu);
+    // Excel on Windows stops a start offset that passes its cell at the
+    // cell's far edge: a shape stated two column widths into C starts at D.
+    // Measured for a two-cell anchor only.
+    if anchor.to.is_some() && ctx.uses_windows_layout() {
+        from_x_pt = from_x_pt.min(column_width_at(anchor.from_col));
+        from_y_pt = from_y_pt.min(row_height_at(anchor.from_row));
+    }
+    let (width, height): (f64, f64) = if let Some((to_col, to_col_off, to_row, to_row_off)) =
+        anchor.to
+    {
+        let to_column_pt: f64 = column_width_at(to_col);
+        let (to_x_pt, to_y_pt): (f64, f64) = ctx.drawing_offset_pt(to_col_off, to_row_off);
+        let width: f64 = (anchor.from_col..to_col).map(column_width_at).sum::<f64>() - from_x_pt
+            + normalized_to_col_offset_pt(to_x_pt, to_column_pt);
+        let height: f64 =
+            (anchor.from_row..to_row).map(row_height_at).sum::<f64>() - from_y_pt + to_y_pt;
+        (width.max(1.0), height.max(1.0))
+    } else if let Some((cx, cy)) = anchor.ext_emu {
+        (
+            (cx as f64 / EMU_PER_PT).max(1.0),
+            (cy as f64 / EMU_PER_PT).max(1.0),
+        )
+    } else {
+        (100.0, 100.0)
+    };
 
-    let x_offset_pt: f64 = (0..anchor.from_col).map(column_width_at).sum::<f64>()
-        + anchor.from_col_off_emu as f64 / EMU_PER_PT;
+    let x_offset_pt: f64 = (0..anchor.from_col).map(column_width_at).sum::<f64>() + from_x_pt;
     // Excel places a drawing at absolute worksheet coordinates, so the
     // vertical origin is the summed height of every row above the anchor
     // row plus its `xdr:rowOff` - the same geometry the width and height
     // already use (issue #474).
-    let mut y_offset_pt: f64 = (0..anchor.from_row).map(row_height_at).sum::<f64>()
-        + anchor.from_row_off_emu as f64 / EMU_PER_PT;
+    let mut y_offset_pt: f64 = (0..anchor.from_row).map(row_height_at).sum::<f64>() + from_y_pt;
     let mut x_offset_pt: f64 = x_offset_pt;
     let (mut width, mut height): (f64, f64) = (width, height);
     // A picture turned a quarter (45 to 135 degrees, or 225 to 315) is
@@ -1143,7 +1196,7 @@ fn anchored_image(
         rotation_deg: (turn.rotation_deg.rem_euclid(360.0) != 0.0).then_some(turn.rotation_deg),
         flip_h: turn.flip_h,
         flip_v: turn.flip_v,
-        data: anchor.data,
+        data: anchor.data.into(),
         format: anchor.format,
         width: Some(width),
         height: Some(height),
@@ -1267,6 +1320,8 @@ fn empty_sheet_context(
         num_cols: column_widths.len(),
         column_widths,
         default_column_width_pt: default_width_pt,
+        declared_column_widths: std::collections::HashMap::new(),
+        used_end: (0, 0),
         merge_tops: std::collections::HashMap::new(),
         merge_skips: std::collections::HashSet::new(),
         cond_fmt_overrides: std::collections::HashMap::new(),
@@ -1278,6 +1333,7 @@ fn empty_sheet_context(
         // A sheet with no used cells has no cell to indent; drawings anchor
         // to the grid, which the indent never moves.
         cell_indents: std::collections::HashMap::new(),
+        button_insets: std::collections::HashMap::new(),
         row_boundary_points: row_boundary_points.cloned().unwrap_or_default(),
         indent_unit_pt: resolve_indent_unit_pt(normal_font),
         hidden,
@@ -1285,6 +1341,7 @@ fn empty_sheet_context(
         print_full_cell_text: false,
         number_display: NumberDisplay::default(),
         has_sheet_format_properties,
+        column_font_rows: windows_metrics::ColumnFontRows::of(sheet, normal_font),
         windows_text_scale: 1.0,
     }
 }
@@ -1313,9 +1370,12 @@ fn clamp_offsets_to_their_cells(
     ctx: &SheetContext,
 ) {
     const EMU_PER_PT: f64 = 12_700.0;
-    let col_emu = |col: u32| (ctx.column_width_pt(col + 1) * EMU_PER_PT).round() as i64;
-    let row_emu =
-        |row: u32| (ctx.printed_row_track_pt(sheet, row + 1, false) * EMU_PER_PT).round() as i64;
+    // The offsets are stated in worksheet points, the tracks in printed ones.
+    let (across, down): (f64, f64) = ctx.drawing_offset_ratio();
+    let col_emu = |col: u32| (ctx.column_width_pt(col + 1) / across * EMU_PER_PT).round() as i64;
+    let row_emu = |row: u32| {
+        (ctx.printed_row_track_pt(sheet, row + 1, false) / down * EMU_PER_PT).round() as i64
+    };
     geometry.from_col_off_emu = geometry
         .from_col_off_emu
         .clamp(0, col_emu(geometry.from_col));
@@ -1794,11 +1854,9 @@ impl XlsxParser {
         let cell_indents = indent::extract_cell_indents(data);
         // crates.io umya v2 drops `thickTop`, so read both row-boundary flags
         // from the package as one printed-track input (issue #1228).
-        let row_boundary_points = row_boundaries::extract_row_boundary_points(data);
+        let row_boundary_points = row_boundaries::extract_row_boundary_points(data, options.layout);
         let unspanned_style_rows = row_boundaries::extract_unspanned_style_rows(data);
-        // A `cfRule type="expression"` names the workbook's defined names
-        // rather than repeating their formulas (issue #852).
-        let defined_names = cond_fmt_raw::extract_defined_names(data);
+        let rule_formulas = RuleFormulas::new(&book, data);
         let print_setups = fit_to_page::sheets_print_setup(data);
         // Pivot tables that print their row labels again on every page.
         let pivot_label_areas = pivot_titles::extract_pivot_label_areas(data);
@@ -1834,6 +1892,8 @@ impl XlsxParser {
         let mut chart_map = extract_charts_with_anchors(data, &book);
         for chart in chart_map.values_mut().flatten() {
             xlsx_drawing::localize_chart_date_formats(&mut chart.chart, options.date_order);
+            chart.chart.axis_details.windows_worksheet =
+                options.layout == crate::config::Layout::Windows;
         }
         let mut image_map = extract_images_with_anchors(data, &mut warnings);
         let hf_sources = HfSources::new(data, options);
@@ -1842,7 +1902,15 @@ impl XlsxParser {
 
         let mut chunks = Vec::new();
 
-        for sheet in book.get_sheet_collection() {
+        let mut area_pager = xlsx_pagination::AreaPager::default();
+        // A sheet's context, kept from one of its print areas for the next.
+        let mut kept_ctx: Option<SheetContext> = None;
+        // What a sheet's header and footer cannot print is told once, not
+        // for each print area.
+        let mut told_warnings: Vec<ConvertWarning> = Vec::new();
+
+        for job in print_areas::print_jobs(&book, data) {
+            let sheet = job.sheet;
             // A worksheet may print on other tracks than the workbook's
             // Normal font gives it (issue #2617).
             let normal_font: Option<NormalFont> = workbook_normal_font.as_ref().map(|font| {
@@ -1865,6 +1933,9 @@ impl XlsxParser {
 
             // A chartsheet holds no cells, so it never reaches the grid path.
             if let Some(setup) = chartsheet_setups.get(sheet.get_name()) {
+                if !job.is_first() {
+                    continue;
+                }
                 let sheet_name = sheet.get_name().to_string();
                 let raw_charts = chart_map.remove(&sheet_name).unwrap_or_default();
                 chunks.push(Document {
@@ -1889,22 +1960,33 @@ impl XlsxParser {
                 options.include_hidden_rows,
                 options.include_hidden_columns,
             );
-            let Some((mut ctx, row_start, row_end)) = prepare_sheet_context(
-                sheet,
-                normal_font.as_ref(),
-                cond_fmt_hints.get(sheet.get_name()),
-                &defined_names,
-                table_styles.remove(sheet.get_name()).unwrap_or_default(),
-                Some(book.get_theme()),
-                cell_indents.get(sheet.get_name()),
-                row_boundary_points.get(sheet.get_name()),
-                unspanned_style_rows.get(sheet.get_name()),
-                sparklines_by_sheet.get(sheet.get_name()),
-                indexed_colors.as_deref(),
-                !format_properties_less_sheets.contains(sheet.get_name()),
-                hidden.clone(),
-                options.print_full_cell_text,
-            ) else {
+            let prepared: Option<(SheetContext, u32, u32)> = if job.is_first() {
+                area_pager = xlsx_pagination::AreaPager::default();
+                kept_ctx = None;
+                prepare_sheet_context(
+                    sheet,
+                    normal_font.as_ref(),
+                    cond_fmt_hints.get(sheet.get_name()),
+                    &rule_formulas,
+                    table_styles.remove(sheet.get_name()).unwrap_or_default(),
+                    Some(book.get_theme()),
+                    cell_indents.get(sheet.get_name()),
+                    row_boundary_points.get(sheet.get_name()),
+                    unspanned_style_rows.get(sheet.get_name()),
+                    sparklines_by_sheet.get(sheet.get_name()),
+                    indexed_colors.as_deref(),
+                    !format_properties_less_sheets.contains(sheet.get_name()),
+                    hidden.clone(),
+                    options.print_full_cell_text,
+                    &job.areas,
+                )
+            } else {
+                kept_ctx.take().zip(job.area()).map(|(mut ctx, area)| {
+                    let (row_start, row_end) = ctx.move_to_area(area);
+                    (ctx, row_start, row_end)
+                })
+            };
+            let Some((mut ctx, row_start, row_end)) = prepared else {
                 // A sheet without used cells can still carry drawings; give
                 // its images a page instead of dropping them.
                 let sheet_name = sheet.get_name().to_string();
@@ -2078,7 +2160,7 @@ impl XlsxParser {
             // Without a print area the printed range reaches the drawings
             // too (issue #2519).
             let mut row_end: u32 = row_end;
-            if find_print_area(sheet).is_none() {
+            if job.area().is_none() {
                 drawing_extent::extend_printed_range_to_drawings(
                     &mut ctx,
                     &mut row_end,
@@ -2114,6 +2196,13 @@ impl XlsxParser {
                 );
             }
 
+            let print_titles = find_print_titles(&book, sheet);
+            let titles = print_areas::AreaTitles::of(&ctx, print_titles, (row_start, row_end));
+            let titles_lead_pt: (f64, f64) = titles.lead_pt(sheet, &ctx);
+            let area_place: Option<xlsx_pagination::AreaPlace> = job
+                .area()
+                .map(|_| area_place(sheet, &ctx, (row_start, row_end), titles_lead_pt));
+
             let sheet_name = sheet.get_name().to_string();
             let sheet_print_options: print_options::SheetPrintOptions = print_options_by_sheet
                 .get(&sheet_name)
@@ -2127,7 +2216,11 @@ impl XlsxParser {
                 declared_print_margins.get(&sheet_name),
                 normal_font.as_ref(),
                 &hf_sources,
-                &mut warnings,
+                if job.is_first() {
+                    &mut warnings
+                } else {
+                    &mut told_warnings
+                },
             );
             let sheet_footer = sheet_print_footer(
                 sheet,
@@ -2135,7 +2228,11 @@ impl XlsxParser {
                 declared_print_margins.get(&sheet_name),
                 normal_font.as_ref(),
                 &hf_sources,
-                &mut warnings,
+                if job.is_first() {
+                    &mut warnings
+                } else {
+                    &mut told_warnings
+                },
             );
             let sheet_header_footer_variants = sheet_header_footer_variants(
                 sheet,
@@ -2143,16 +2240,29 @@ impl XlsxParser {
                 declared_print_margins.get(&sheet_name),
                 normal_font.as_ref(),
                 &hf_sources,
-                &mut warnings,
+                if job.is_first() {
+                    &mut warnings
+                } else {
+                    &mut told_warnings
+                },
             );
 
             // Pull charts for this sheet
-            let mut sheet_charts: Vec<crate::ir::SheetChart> = chart_map
-                .remove(&sheet_name)
-                .unwrap_or_default()
+            let mut sheet_charts: Vec<crate::ir::SheetChart> = job
+                .drawings_of(&mut chart_map)
                 .into_iter()
                 .map(|anchor| anchored_chart(anchor, sheet, &ctx))
                 .collect();
+            if let Some(place) = &area_place {
+                // A chart no drawing anchors flows after the first area.
+                let (anchored, flowing): (Vec<_>, Vec<_>) = sheet_charts
+                    .into_iter()
+                    .partition(|chart| chart.placement.is_some());
+                sheet_charts = xlsx_pagination::drawings_in_print_area(anchored, place);
+                if job.is_first() {
+                    sheet_charts.extend(flowing);
+                }
+            }
             for sheet_chart in &sheet_charts {
                 if !crate::render::typst_gen::chart_uses_data_table(&sheet_chart.chart) {
                     continue;
@@ -2170,41 +2280,56 @@ impl XlsxParser {
                 });
             }
             sheet_charts.sort_by_key(|sheet_chart| sheet_chart.anchor_row);
-            let mut sheet_images: Vec<crate::ir::SheetImage> = image_map
-                .remove(&sheet_name)
-                .unwrap_or_default()
+            let mut sheet_images: Vec<crate::ir::SheetImage> = job
+                .drawings_of(&mut image_map)
                 .into_iter()
                 .map(|anchor| anchored_image(anchor, sheet, &ctx))
                 .collect();
+            if let Some(place) = &area_place {
+                sheet_images = xlsx_pagination::drawings_in_print_area(sheet_images, place);
+            }
             sheet_images.sort_by_key(|sheet_image| sheet_image.anchor_row);
-            let mut sheet_text_boxes: Vec<crate::ir::SheetTextBox> = text_box_map
-                .remove(&sheet_name)
-                .unwrap_or_default()
+            let mut sheet_text_boxes: Vec<crate::ir::SheetTextBox> = job
+                .drawings_of(&mut text_box_map)
                 .into_iter()
                 .map(|anchor| anchored_text_box(anchor, sheet, &ctx))
                 .collect();
+            if let Some(place) = &area_place {
+                sheet_text_boxes = xlsx_pagination::drawings_in_print_area(sheet_text_boxes, place);
+            }
             sheet_text_boxes.sort_by_key(|text_box| text_box.anchor_row);
-            let mut sheet_shapes: Vec<crate::ir::SheetShape> = line_shape_map
-                .remove(&sheet_name)
-                .unwrap_or_default()
+            let mut sheet_shapes: Vec<crate::ir::SheetShape> = job
+                .drawings_of(&mut line_shape_map)
                 .into_iter()
                 .map(|anchor| anchored_line_shape(anchor, sheet, &ctx))
                 .collect();
+            if let Some(place) = &area_place {
+                sheet_shapes = xlsx_pagination::drawings_in_print_area(sheet_shapes, place);
+            }
             sheet_shapes.sort_by_key(|sheet_shape| sheet_shape.anchor_row);
 
-            let print_titles = find_print_titles(&book, sheet);
             let title_columns: Option<(usize, usize)> =
                 print_headings::heading_adjusted_title_columns(
-                    title_column_indices(print_titles, &ctx),
+                    match titles.column_count() {
+                        0 => title_column_indices(print_titles, &ctx),
+                        // Title columns can begin left of the range and end in it.
+                        count => {
+                            let inside = title_column_indices(print_titles, &ctx);
+                            Some((0, count + inside.map_or(0, |(_, end)| end)))
+                        }
+                    },
                     sheet_print_options.prints_headings,
                 );
-            let fit: xlsx_pagination::SheetFit = sheet_fit(
+            let mut fit: xlsx_pagination::SheetFit = sheet_fit(
                 sheet,
                 &sheet_name,
                 &print_setups,
                 (row_start, row_end),
                 &ctx,
             );
+            if fit.pages_tall.is_some() {
+                fit.sheet_height_pt += titles_lead_pt.1;
+            }
             let header_footer_scales_with_doc: bool =
                 sheet_header_footer_scales_with_doc(&sheet_name, &print_setups);
 
@@ -2214,7 +2339,7 @@ impl XlsxParser {
             while chunk_start <= row_end {
                 let chunk_end = (chunk_start + chunk_size as u32 - 1).min(row_end);
 
-                let mut rows = build_rows_for_range(sheet, &ctx, chunk_start, chunk_end);
+                let mut rows = titles.build_rows(sheet, &mut ctx, chunk_start, chunk_end);
                 // Worksheet row number of each built row, for the printed
                 // heading gutter (issue #623).
                 let mut sheet_row_numbers: Option<Vec<u32>> = sheet_print_options
@@ -2226,11 +2351,11 @@ impl XlsxParser {
                 // Rows above the print-title range print once; only the title
                 // rows themselves repeat.
                 let mut non_repeating_header_row_count: usize = 0;
-                if let Some((title_start, title_end)) = print_titles.rows
+                if let Some((title_start, title_end)) = titles.rows
                     && title_end < chunk_start
                 {
                     // Later chunks don't contain the title rows — prepend them.
-                    let mut title_rows = build_rows_for_range(sheet, &ctx, title_start, title_end);
+                    let mut title_rows = titles.build_rows(sheet, &mut ctx, title_start, title_end);
                     header_row_count = title_rows.len();
                     prepended_title_rows = title_rows.len();
                     title_rows.append(&mut rows);
@@ -2238,7 +2363,7 @@ impl XlsxParser {
                     if let Some(numbers) = sheet_row_numbers.as_mut() {
                         numbers.splice(0..0, title_start..=title_end);
                     }
-                } else if let Some((title_start, title_end)) = print_titles.rows
+                } else if let Some((title_start, title_end)) = titles.rows
                     && title_end >= chunk_start
                     && title_end <= chunk_end
                 {
@@ -2246,6 +2371,17 @@ impl XlsxParser {
                         title_start.saturating_sub(chunk_start) as usize;
                     header_row_count =
                         (title_end + 1).saturating_sub(title_start.max(chunk_start)) as usize;
+                    if let Some((above_start, above_end)) =
+                        titles.rows_above.filter(|_| first_chunk)
+                    {
+                        let above = titles.build_rows(sheet, &mut ctx, above_start, above_end);
+                        header_row_count += above.len();
+                        prepended_title_rows = above.len();
+                        rows.splice(0..0, above);
+                        if let Some(numbers) = sheet_row_numbers.as_mut() {
+                            numbers.splice(0..0, above_start..=above_end);
+                        }
+                    }
                 }
 
                 let (sheet_size, paper_map) = sheet_paper(
@@ -2268,7 +2404,7 @@ impl XlsxParser {
                     ),
                     table: Table {
                         rows,
-                        column_widths: ctx.column_widths.clone(),
+                        column_widths: titles.printed_column_widths(&ctx),
                         header_row_count,
                         non_repeating_header_row_count,
                         alignment: None,
@@ -2323,7 +2459,7 @@ impl XlsxParser {
                     print_headings::augment_page_with_print_headings(
                         &mut sheet_page,
                         numbers,
-                        ctx.col_start,
+                        |index| titles.sheet_column(&ctx, index),
                         normal_font.as_ref(),
                     );
                 }
@@ -2343,36 +2479,37 @@ impl XlsxParser {
                                     .is_some_and(|cell| !cell.get_value().is_empty())
                             },
                         )
-                        .into_iter()
-                        .map(|(row, entries)| {
-                            let shifted: Vec<(usize, usize)> = entries
-                                .into_iter()
-                                .map(|(column, source)| (column, source + prepended_title_rows))
-                                .collect();
-                            (row + prepended_title_rows, shifted)
-                        })
-                        .collect()
+                    })
+                    .map(|labels| {
+                        labels_behind_titles(labels, prepended_title_rows, titles.column_count())
                     });
-                let doc = Document {
-                    metadata: metadata.clone(),
-                    pages: xlsx_pagination::split_sheet_page_by_width_with_labels(
-                        sheet_page,
+                let settled = area_pager.push(
+                    xlsx_pagination::UnsplitPage {
+                        page: sheet_page,
                         title_columns,
                         fit,
-                        header_footer_scales_with_doc,
-                        options.page_column_cap(),
-                        page_top_labels.as_ref(),
-                    )
-                    .into_pages(&mut warnings)
-                    .into_iter()
-                    .map(Page::Sheet)
-                    .collect(),
-                    styles: StyleSheet::default(),
-                };
-
-                chunks.push(doc);
+                        page_top_labels,
+                    },
+                    job.is_last(),
+                );
+                for page in settled {
+                    chunks.push(Document {
+                        metadata: metadata.clone(),
+                        pages: xlsx_pagination::split_settled_page(
+                            page,
+                            header_footer_scales_with_doc,
+                            options.page_column_cap(),
+                        )
+                        .into_pages(&mut warnings)
+                        .into_iter()
+                        .map(Page::Sheet)
+                        .collect(),
+                        styles: StyleSheet::default(),
+                    });
+                }
                 chunk_start = chunk_end + 1;
             }
+            kept_ctx = Some(ctx);
         }
 
         if chunks.is_empty()
@@ -2428,11 +2565,9 @@ impl Parser for XlsxParser {
         let cell_indents = indent::extract_cell_indents(data);
         // crates.io umya v2 drops `thickTop`, so read both row-boundary flags
         // from the package as one printed-track input (issue #1228).
-        let row_boundary_points = row_boundaries::extract_row_boundary_points(data);
+        let row_boundary_points = row_boundaries::extract_row_boundary_points(data, options.layout);
         let unspanned_style_rows = row_boundaries::extract_unspanned_style_rows(data);
-        // A `cfRule type="expression"` names the workbook's defined names
-        // rather than repeating their formulas (issue #852).
-        let defined_names = cond_fmt_raw::extract_defined_names(data);
+        let rule_formulas = RuleFormulas::new(&book, data);
         let print_setups = fit_to_page::sheets_print_setup(data);
         // Pivot tables that print their row labels again on every page.
         let pivot_label_areas = pivot_titles::extract_pivot_label_areas(data);
@@ -2469,6 +2604,8 @@ impl Parser for XlsxParser {
         let mut chart_map = extract_charts_with_anchors(data, &book);
         for chart in chart_map.values_mut().flatten() {
             xlsx_drawing::localize_chart_date_formats(&mut chart.chart, options.date_order);
+            chart.chart.axis_details.windows_worksheet =
+                options.layout == crate::config::Layout::Windows;
         }
         let mut image_map = extract_images_with_anchors(data, &mut warnings);
         let hf_sources = HfSources::new(data, options);
@@ -2478,7 +2615,15 @@ impl Parser for XlsxParser {
         let sheet_count = book.get_sheet_collection().len();
         let mut pages = Vec::with_capacity(sheet_count);
 
-        for sheet in book.get_sheet_collection() {
+        let mut area_pager = xlsx_pagination::AreaPager::default();
+        // A sheet's context, kept from one of its print areas for the next.
+        let mut kept_ctx: Option<SheetContext> = None;
+        // What a sheet's header and footer cannot print is told once, not
+        // for each print area.
+        let mut told_warnings: Vec<ConvertWarning> = Vec::new();
+
+        for job in print_areas::print_jobs(&book, data) {
+            let sheet = job.sheet;
             // A worksheet may print on other tracks than the workbook's
             // Normal font gives it (issue #2617).
             let normal_font: Option<NormalFont> = workbook_normal_font.as_ref().map(|font| {
@@ -2501,6 +2646,9 @@ impl Parser for XlsxParser {
 
             // A chartsheet holds no cells, so it never reaches the grid path.
             if let Some(setup) = chartsheet_setups.get(sheet.get_name()) {
+                if !job.is_first() {
+                    continue;
+                }
                 let sheet_name = sheet.get_name().to_string();
                 let raw_charts = chart_map.remove(&sheet_name).unwrap_or_default();
                 pages.push(Page::Sheet(chartsheet_page(
@@ -2521,22 +2669,33 @@ impl Parser for XlsxParser {
                 options.include_hidden_rows,
                 options.include_hidden_columns,
             );
-            let Some((mut ctx, row_start, row_end)) = prepare_sheet_context(
-                sheet,
-                normal_font.as_ref(),
-                cond_fmt_hints.get(sheet.get_name()),
-                &defined_names,
-                table_styles.remove(sheet.get_name()).unwrap_or_default(),
-                Some(book.get_theme()),
-                cell_indents.get(sheet.get_name()),
-                row_boundary_points.get(sheet.get_name()),
-                unspanned_style_rows.get(sheet.get_name()),
-                sparklines_by_sheet.get(sheet.get_name()),
-                indexed_colors.as_deref(),
-                !format_properties_less_sheets.contains(sheet.get_name()),
-                hidden.clone(),
-                options.print_full_cell_text,
-            ) else {
+            let prepared: Option<(SheetContext, u32, u32)> = if job.is_first() {
+                area_pager = xlsx_pagination::AreaPager::default();
+                kept_ctx = None;
+                prepare_sheet_context(
+                    sheet,
+                    normal_font.as_ref(),
+                    cond_fmt_hints.get(sheet.get_name()),
+                    &rule_formulas,
+                    table_styles.remove(sheet.get_name()).unwrap_or_default(),
+                    Some(book.get_theme()),
+                    cell_indents.get(sheet.get_name()),
+                    row_boundary_points.get(sheet.get_name()),
+                    unspanned_style_rows.get(sheet.get_name()),
+                    sparklines_by_sheet.get(sheet.get_name()),
+                    indexed_colors.as_deref(),
+                    !format_properties_less_sheets.contains(sheet.get_name()),
+                    hidden.clone(),
+                    options.print_full_cell_text,
+                    &job.areas,
+                )
+            } else {
+                kept_ctx.take().zip(job.area()).map(|(mut ctx, area)| {
+                    let (row_start, row_end) = ctx.move_to_area(area);
+                    (ctx, row_start, row_end)
+                })
+            };
+            let Some((mut ctx, row_start, row_end)) = prepared else {
                 // A sheet without used cells can still carry drawings; give
                 // its images a page instead of dropping them.
                 let sheet_name = sheet.get_name().to_string();
@@ -2705,7 +2864,7 @@ impl Parser for XlsxParser {
             // Without a print area the printed range reaches the drawings
             // too (issue #2519).
             let mut row_end: u32 = row_end;
-            if find_print_area(sheet).is_none() {
+            if job.area().is_none() {
                 drawing_extent::extend_printed_range_to_drawings(
                     &mut ctx,
                     &mut row_end,
@@ -2741,7 +2900,28 @@ impl Parser for XlsxParser {
                 );
             }
 
-            let rows = build_rows_for_range(sheet, &ctx, row_start, row_end);
+            let print_titles = find_print_titles(&book, sheet);
+            let titles = print_areas::AreaTitles::of(&ctx, print_titles, (row_start, row_end));
+            let titles_lead_pt: (f64, f64) = titles.lead_pt(sheet, &ctx);
+            let area_place: Option<xlsx_pagination::AreaPlace> = job
+                .area()
+                .map(|_| area_place(sheet, &ctx, (row_start, row_end), titles_lead_pt));
+            let rows = titles.build_rows(sheet, &mut ctx, row_start, row_end);
+            // Breaks outside the printed rows split nothing.
+            let mut row_breaks = collect_row_breaks(sheet);
+            row_breaks.retain(|row| (row_start..row_end).contains(row));
+            // The title rows of a page that does not hold them itself.
+            let title_rows: Vec<TableRow> = match titles.rows {
+                Some((start, end)) if titles.rows_above.is_some() || !row_breaks.is_empty() => {
+                    titles.build_rows(sheet, &mut ctx, start, end)
+                }
+                _ => Vec::new(),
+            };
+            // Those of them that the first page needs above its own rows.
+            let rows_above: Vec<TableRow> =
+                titles.rows_above.map_or_else(Vec::new, |(start, end)| {
+                    title_rows[..(end + 1 - start) as usize].to_vec()
+                });
 
             let sheet_name = sheet.get_name().to_string();
             let sheet_print_options: print_options::SheetPrintOptions = print_options_by_sheet
@@ -2749,10 +2929,16 @@ impl Parser for XlsxParser {
                 .copied()
                 .unwrap_or_default();
 
-            let print_titles = find_print_titles(&book, sheet);
             let title_columns: Option<(usize, usize)> =
                 print_headings::heading_adjusted_title_columns(
-                    title_column_indices(print_titles, &ctx),
+                    match titles.column_count() {
+                        0 => title_column_indices(print_titles, &ctx),
+                        // Title columns can begin left of the range and end in it.
+                        count => {
+                            let inside = title_column_indices(print_titles, &ctx);
+                            Some((0, count + inside.map_or(0, |(_, end)| end)))
+                        }
+                    },
                     sheet_print_options.prints_headings,
                 );
             let mut fit: xlsx_pagination::SheetFit = sheet_fit(
@@ -2764,26 +2950,23 @@ impl Parser for XlsxParser {
             );
             if fit.pages_tall.is_some() {
                 fit.sheet_height_pt += wrapped_row_floor_excess_pt(sheet, &rows, row_start, &ctx);
+                if let Some((title_start, _)) = titles.rows_above {
+                    fit.sheet_height_pt += titles_lead_pt.1
+                        + wrapped_row_floor_excess_pt(sheet, &rows_above, title_start, &ctx);
+                }
             }
             let header_footer_scales_with_doc: bool =
                 sheet_header_footer_scales_with_doc(sheet.get_name(), &print_setups);
             // Only the rows named by `_xlnm.Print_Titles` repeat on later
             // pages. Rows above them still lead the table, but print once, so
             // they go into a non-repeating header block.
-            let (non_repeating_header_row_count, header_row_count): (usize, usize) = print_titles
-                .rows
-                .filter(|(_, title_end)| *title_end >= row_start)
-                .map(|(title_start, title_end)| {
-                    let lead: usize = title_start.saturating_sub(row_start) as usize;
-                    let repeat: usize = (title_end.min(row_end) + 1)
-                        .saturating_sub(title_start.max(row_start))
-                        as usize;
-                    (lead, repeat)
-                })
-                .unwrap_or((0, 0));
-
-            // Collect row page breaks and split rows into page segments
-            let row_breaks = collect_row_breaks(sheet);
+            let (non_repeating_header_row_count, header_row_count): (usize, usize) =
+                titles.rows.map_or((0, 0), |(title_start, title_end)| {
+                    (
+                        title_start.saturating_sub(row_start) as usize,
+                        (title_end + 1 - title_start) as usize,
+                    )
+                });
 
             // Extract sheet header/footer
             let sheet_header = sheet_print_header(
@@ -2792,7 +2975,11 @@ impl Parser for XlsxParser {
                 declared_print_margins.get(&sheet_name),
                 normal_font.as_ref(),
                 &hf_sources,
-                &mut warnings,
+                if job.is_first() {
+                    &mut warnings
+                } else {
+                    &mut told_warnings
+                },
             );
             let sheet_footer = sheet_print_footer(
                 sheet,
@@ -2800,7 +2987,11 @@ impl Parser for XlsxParser {
                 declared_print_margins.get(&sheet_name),
                 normal_font.as_ref(),
                 &hf_sources,
-                &mut warnings,
+                if job.is_first() {
+                    &mut warnings
+                } else {
+                    &mut told_warnings
+                },
             );
             let sheet_header_footer_variants = sheet_header_footer_variants(
                 sheet,
@@ -2808,16 +2999,29 @@ impl Parser for XlsxParser {
                 declared_print_margins.get(&sheet_name),
                 normal_font.as_ref(),
                 &hf_sources,
-                &mut warnings,
+                if job.is_first() {
+                    &mut warnings
+                } else {
+                    &mut told_warnings
+                },
             );
 
             // Pull charts for this sheet (if any)
-            let mut sheet_charts: Vec<crate::ir::SheetChart> = chart_map
-                .remove(&sheet_name)
-                .unwrap_or_default()
+            let mut sheet_charts: Vec<crate::ir::SheetChart> = job
+                .drawings_of(&mut chart_map)
                 .into_iter()
                 .map(|anchor| anchored_chart(anchor, sheet, &ctx))
                 .collect();
+            if let Some(place) = &area_place {
+                // A chart no drawing anchors flows after the first area.
+                let (anchored, flowing): (Vec<_>, Vec<_>) = sheet_charts
+                    .into_iter()
+                    .partition(|chart| chart.placement.is_some());
+                sheet_charts = xlsx_pagination::drawings_in_print_area(anchored, place);
+                if job.is_first() {
+                    sheet_charts.extend(flowing);
+                }
+            }
             for sheet_chart in &sheet_charts {
                 if !crate::render::typst_gen::chart_uses_data_table(&sheet_chart.chart) {
                     continue;
@@ -2836,33 +3040,46 @@ impl Parser for XlsxParser {
             }
             // Sort by anchor row
             sheet_charts.sort_by_key(|sheet_chart| sheet_chart.anchor_row);
-            let mut sheet_images: Vec<crate::ir::SheetImage> = image_map
-                .remove(&sheet_name)
-                .unwrap_or_default()
+            let mut sheet_images: Vec<crate::ir::SheetImage> = job
+                .drawings_of(&mut image_map)
                 .into_iter()
                 .map(|anchor| anchored_image(anchor, sheet, &ctx))
                 .collect();
+            if let Some(place) = &area_place {
+                sheet_images = xlsx_pagination::drawings_in_print_area(sheet_images, place);
+            }
             sheet_images.sort_by_key(|sheet_image| sheet_image.anchor_row);
-            let mut sheet_text_boxes: Vec<crate::ir::SheetTextBox> = text_box_map
-                .remove(&sheet_name)
-                .unwrap_or_default()
+            let mut sheet_text_boxes: Vec<crate::ir::SheetTextBox> = job
+                .drawings_of(&mut text_box_map)
                 .into_iter()
                 .map(|anchor| anchored_text_box(anchor, sheet, &ctx))
                 .collect();
+            if let Some(place) = &area_place {
+                sheet_text_boxes = xlsx_pagination::drawings_in_print_area(sheet_text_boxes, place);
+            }
             sheet_text_boxes.sort_by_key(|text_box| text_box.anchor_row);
-            let mut sheet_shapes: Vec<crate::ir::SheetShape> = line_shape_map
-                .remove(&sheet_name)
-                .unwrap_or_default()
+            let mut sheet_shapes: Vec<crate::ir::SheetShape> = job
+                .drawings_of(&mut line_shape_map)
                 .into_iter()
                 .map(|anchor| anchored_line_shape(anchor, sheet, &ctx))
                 .collect();
+            if let Some(place) = &area_place {
+                sheet_shapes = xlsx_pagination::drawings_in_print_area(sheet_shapes, place);
+            }
             sheet_shapes.sort_by_key(|sheet_shape| sheet_shape.anchor_row);
 
             if row_breaks.is_empty() {
                 // No page breaks — single page
-                let sheet_row_numbers: Option<Vec<u32>> = sheet_print_options
-                    .prints_headings
-                    .then(|| (row_start..=row_end).collect());
+                let rows: Vec<TableRow> = rows_above.into_iter().chain(rows).collect();
+                let sheet_row_numbers: Option<Vec<u32>> =
+                    sheet_print_options.prints_headings.then(|| {
+                        titles
+                            .rows_above
+                            .into_iter()
+                            .flat_map(|(start, end)| start..=end)
+                            .chain(row_start..=row_end)
+                            .collect()
+                    });
                 let (sheet_size, paper_map) = sheet_paper(
                     sheet,
                     pristine_paper_sheets.contains(sheet.get_name()),
@@ -2882,7 +3099,7 @@ impl Parser for XlsxParser {
                     ),
                     table: Table {
                         rows,
-                        column_widths: ctx.column_widths.clone(),
+                        column_widths: titles.printed_column_widths(&ctx),
                         header_row_count,
                         non_repeating_header_row_count,
                         alignment: None,
@@ -2920,7 +3137,7 @@ impl Parser for XlsxParser {
                     print_headings::augment_page_with_print_headings(
                         &mut sheet_page,
                         numbers,
-                        ctx.col_start,
+                        |index| titles.sheet_column(&ctx, index),
                         normal_font.as_ref(),
                     );
                 }
@@ -2941,23 +3158,49 @@ impl Parser for XlsxParser {
                                     .is_some_and(|cell| !cell.get_value().is_empty())
                             },
                         )
+                    })
+                    .map(|labels| {
+                        let rows_before: usize = titles
+                            .rows_above
+                            .map_or(0, |(start, end)| (end + 1 - start) as usize);
+                        labels_behind_titles(labels, rows_before, titles.column_count())
                     });
-                pages.extend(
-                    xlsx_pagination::split_sheet_page_by_width_with_labels(
-                        sheet_page,
+                let settled = area_pager.push(
+                    xlsx_pagination::UnsplitPage {
+                        page: sheet_page,
                         title_columns,
                         fit,
-                        header_footer_scales_with_doc,
-                        options.page_column_cap(),
-                        page_top_labels.as_ref(),
-                    )
-                    .into_pages(&mut warnings)
-                    .into_iter()
-                    .map(Page::Sheet),
+                        page_top_labels,
+                    },
+                    job.is_last(),
                 );
+                for page in settled {
+                    pages.extend(
+                        xlsx_pagination::split_settled_page(
+                            page,
+                            header_footer_scales_with_doc,
+                            options.page_column_cap(),
+                        )
+                        .into_pages(&mut warnings)
+                        .into_iter()
+                        .map(Page::Sheet),
+                    );
+                }
             } else {
                 // Split rows at break points
                 // Breaks are 1-indexed row numbers; break after that row
+                let mut rows: Vec<TableRow> = rows;
+                let starts: Vec<usize> = row_breaks
+                    .iter()
+                    .filter_map(|row| (row + 1).checked_sub(row_start))
+                    .map(|start| start as usize)
+                    .filter(|start| (1..rows.len()).contains(start))
+                    .collect();
+                xlsx_pagination::split_merges_at_rows(
+                    &mut rows,
+                    titles.column_count() + ctx.column_widths.len(),
+                    &starts,
+                );
                 let mut segments: Vec<(u32, Vec<TableRow>)> = Vec::new();
                 let mut current_segment: Vec<TableRow> = Vec::new();
                 let mut current_segment_start: u32 = row_start;
@@ -2991,30 +3234,62 @@ impl Parser for XlsxParser {
                     segments.retain(segment_shows);
                 }
 
-                // For page-break segments, attach all charts to the first segment
+                let segment_count: usize = segments.len();
+                let row_track_pt = |row: u32| ctx.printed_row_track_pt(sheet, row, false);
+                let last_row: u32 = segments
+                    .last()
+                    .map_or(row_start, |(start, rows)| start + rows.len() as u32);
+                // The top of each row, and of the one after the last.
+                let row_tops_pt: Vec<f64> =
+                    xlsx_pagination::running_totals((row_start..last_row).map(row_track_pt));
+                // The drawings already stand below the titles of the first page.
+                let top_of = |row: u32| titles_lead_pt.1 + row_tops_pt[(row - row_start) as usize];
                 let mut first_segment = true;
-                for (segment_start_row, mut segment) in segments {
+                for (segment_index, (segment_start_row, mut segment)) in
+                    segments.into_iter().enumerate()
+                {
+                    // A drawing prints on the pages of the rows it lies over.
+                    // The first and last segments keep what lies outside every
+                    // row, such as a drawing below the last one.
+                    let segment_end_row: u32 = segment_start_row + segment.len() as u32;
+                    let band_top_pt: f64 = top_of(segment_start_row);
+                    let band: (f64, f64) = (
+                        if first_segment {
+                            f64::NEG_INFINITY
+                        } else {
+                            band_top_pt
+                        },
+                        if segment_index + 1 == segment_count {
+                            f64::INFINITY
+                        } else {
+                            top_of(segment_end_row)
+                        },
+                    );
                     let mut segment_header_rows: usize = 0;
                     let mut segment_lead_rows: usize = 0;
                     // Title rows a later segment repeats, with their original
                     // worksheet numbers for the heading gutter.
                     let mut prepended_title_range: Option<(u32, u32)> = None;
                     if first_segment {
+                        prepended_title_range = titles.rows_above;
+                        segment.splice(0..0, rows_above.iter().cloned());
                         segment_lead_rows = non_repeating_header_row_count.min(segment.len());
                         segment_header_rows =
                             header_row_count.min(segment.len() - segment_lead_rows);
-                    } else if let Some((title_start, title_end)) = print_titles.rows
-                        && title_end >= row_start
-                    {
-                        // Later segments don't contain the title rows — prepend.
-                        let clamped_title_start: u32 = title_start.max(row_start);
-                        let mut title_rows =
-                            build_rows_for_range(sheet, &ctx, clamped_title_start, title_end);
+                    } else if titles.rows.is_some() {
+                        // This segment doesn't contain the title rows — prepend.
                         segment_header_rows = title_rows.len();
-                        prepended_title_range = Some((clamped_title_start, title_end));
-                        title_rows.append(&mut segment);
-                        segment = title_rows;
+                        prepended_title_range = titles.rows;
+                        segment.splice(0..0, title_rows.iter().cloned());
                     }
+                    let lead_pt: f64 = prepended_title_range
+                        .map_or(0.0, |(start, end)| (start..=end).map(row_track_pt).sum());
+                    let shift_pt: f64 = if first_segment {
+                        0.0
+                    } else {
+                        lead_pt - band_top_pt
+                    };
+                    first_segment = false;
                     let sheet_row_numbers: Option<Vec<u32>> =
                         sheet_print_options.prints_headings.then(|| {
                             let prepended_rows: usize = prepended_title_range
@@ -3047,7 +3322,7 @@ impl Parser for XlsxParser {
                         ),
                         table: Table {
                             rows: segment,
-                            column_widths: ctx.column_widths.clone(),
+                            column_widths: titles.printed_column_widths(&ctx),
                             header_row_count: segment_header_rows,
                             non_repeating_header_row_count: segment_lead_rows,
                             alignment: None,
@@ -3075,51 +3350,60 @@ impl Parser for XlsxParser {
                         header: sheet_header.clone(),
                         footer: sheet_footer.clone(),
                         header_footer_variants: sheet_header_footer_variants.clone(),
-                        charts: if first_segment {
-                            std::mem::take(&mut sheet_charts)
-                        } else {
-                            vec![]
-                        },
-                        images: if first_segment {
-                            std::mem::take(&mut sheet_images)
-                        } else {
-                            vec![]
-                        },
-                        text_boxes: if first_segment {
-                            std::mem::take(&mut sheet_text_boxes)
-                        } else {
-                            vec![]
-                        },
-                        shapes: if first_segment {
-                            first_segment = false;
-                            std::mem::take(&mut sheet_shapes)
-                        } else {
-                            vec![]
-                        },
+                        charts: xlsx_pagination::drawings_in_row_band(
+                            &sheet_charts,
+                            band,
+                            shift_pt,
+                        ),
+                        images: xlsx_pagination::drawings_in_row_band(
+                            &sheet_images,
+                            band,
+                            shift_pt,
+                        ),
+                        text_boxes: xlsx_pagination::drawings_in_row_band(
+                            &sheet_text_boxes,
+                            band,
+                            shift_pt,
+                        ),
+                        shapes: xlsx_pagination::drawings_in_row_band(
+                            &sheet_shapes,
+                            band,
+                            shift_pt,
+                        ),
                         paper_map,
                     };
                     if let Some(numbers) = sheet_row_numbers.as_deref() {
                         print_headings::augment_page_with_print_headings(
                             &mut sheet_page,
                             numbers,
-                            ctx.col_start,
+                            |index| titles.sheet_column(&ctx, index),
                             normal_font.as_ref(),
                         );
                     }
-                    pages.extend(
-                        xlsx_pagination::split_sheet_page_by_width(
-                            sheet_page,
+                    let settled = area_pager.push(
+                        xlsx_pagination::UnsplitPage {
+                            page: sheet_page,
                             title_columns,
                             fit,
-                            header_footer_scales_with_doc,
-                            options.page_column_cap(),
-                        )
-                        .into_pages(&mut warnings)
-                        .into_iter()
-                        .map(Page::Sheet),
+                            page_top_labels: None,
+                        },
+                        job.is_last(),
                     );
+                    for page in settled {
+                        pages.extend(
+                            xlsx_pagination::split_settled_page(
+                                page,
+                                header_footer_scales_with_doc,
+                                options.page_column_cap(),
+                            )
+                            .into_pages(&mut warnings)
+                            .into_iter()
+                            .map(Page::Sheet),
+                        );
+                    }
                 }
             }
+            kept_ctx = Some(ctx);
         }
 
         if pages.is_empty()

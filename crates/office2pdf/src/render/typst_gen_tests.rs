@@ -248,7 +248,7 @@ fn make_fixed_image(x: f64, y: f64, w: f64, h: f64, format: ImageFormat) -> Fixe
             rotation_deg: None,
             flip_h: false,
             flip_v: false,
-            data: vec![0x89, 0x50, 0x4E, 0x47], // PNG header stub
+            data: vec![0x89, 0x50, 0x4E, 0x47].into(), // PNG header stub
             format,
             width: Some(w),
             height: Some(h),
@@ -349,6 +349,8 @@ mod diagram_visual_tests;
 
 #[path = "typst_gen_chart_excel_compat_tests.rs"]
 mod chart_excel_compat_tests;
+#[path = "typst_gen_chart_excel_windows_tests.rs"]
+mod chart_excel_windows_tests;
 
 #[path = "typst_gen_advanced_tests.rs"]
 mod advanced_tests;

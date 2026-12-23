@@ -14,8 +14,8 @@
 
 use crate::error::ConvertWarning;
 use crate::ir::{
-    Block, HFInline, HeaderFooter, SheetChart, SheetClipWindow, SheetMergeWindow, SheetPage, Table,
-    TableCell, TableRow,
+    Block, HFInline, HeaderFooter, SheetChart, SheetClipWindow, SheetMergeRowWindow,
+    SheetMergeWindow, SheetPage, Table, TableCell, TableRow,
 };
 
 /// The pages one sheet page splits into across its width, and how many
@@ -94,6 +94,99 @@ pub(super) struct SheetFit {
     /// so its own rows cannot supply the total. Unread when `pages_tall` is
     /// `None`.
     pub(super) sheet_height_pt: f64,
+    /// The most the sheet's other print areas leave the scale: Excel fits
+    /// them all at the smallest any of them needs. See [`AreaPager`].
+    pub(super) scale_limit: Option<f64>,
+}
+
+/// A sheet page built but not yet split into printed pages.
+pub(super) struct UnsplitPage {
+    pub(super) page: SheetPage,
+    pub(super) title_columns: Option<(usize, usize)>,
+    pub(super) fit: SheetFit,
+    pub(super) page_top_labels: Option<super::pivot_titles::PageTopLabels>,
+}
+
+/// Holds the pages of a sheet fitted to pages until all its print areas are
+/// built, as the smallest scale any of them needs scales them all.
+#[derive(Default)]
+pub(super) struct AreaPager {
+    waiting: Vec<UnsplitPage>,
+    scale_limit: Option<f64>,
+}
+
+impl AreaPager {
+    /// Take one more page, and return those whose scale is now settled.
+    pub(super) fn push(&mut self, page: UnsplitPage, in_last_area: bool) -> Vec<UnsplitPage> {
+        let fits_to_page: bool = page.fit.fits_to_page;
+        if fits_to_page {
+            self.scale_limit = [self.scale_limit, page_fit_scale(&page.page, page.fit)]
+                .into_iter()
+                .flatten()
+                .reduce(f64::min);
+        }
+        self.waiting.push(page);
+        if fits_to_page && !in_last_area {
+            return Vec::new();
+        }
+        let mut settled: Vec<UnsplitPage> = std::mem::take(&mut self.waiting);
+        for page in &mut settled {
+            page.fit.scale_limit = self.scale_limit;
+        }
+        settled
+    }
+}
+
+/// [`split_sheet_page_by_width_with_labels`] for a page [`AreaPager`] settled.
+pub(super) fn split_settled_page(
+    page: UnsplitPage,
+    header_footer_scales_with_doc: bool,
+    max_page_columns: Option<usize>,
+) -> ColumnSplit {
+    split_sheet_page_by_width_with_labels(
+        page.page,
+        page.title_columns,
+        page.fit,
+        header_footer_scales_with_doc,
+        max_page_columns,
+        page.page_top_labels.as_ref(),
+    )
+}
+
+/// Where a print area lies on its sheet, in sheet points.
+pub(super) struct AreaPlace {
+    /// Its left and right edge.
+    pub(super) across: (f64, f64),
+    /// Its top and bottom edge.
+    pub(super) down: (f64, f64),
+    /// The width and height of the titles repeated before it.
+    pub(super) lead: (f64, f64),
+}
+
+/// The drawings that reach into a print area, placed from where its page
+/// begins and cut at its sides. Excel prints no others.
+pub(super) fn drawings_in_print_area<T: PagedDrawing>(
+    drawings: Vec<T>,
+    place: &AreaPlace,
+) -> Vec<T> {
+    let (left_pt, right_pt) = place.across;
+    let window = SheetClipWindow {
+        left_pt: 0.0,
+        width_pt: place.lead.0 + right_pt - left_pt,
+    };
+    drawings_in_row_band(&drawings, place.down, place.lead.1 - place.down.0)
+        .into_iter()
+        .filter_map(|mut drawing| {
+            let (x_pt, width_pt) = drawing.horizontal_extent();
+            let reaches: bool = x_pt < right_pt && (x_pt + width_pt > left_pt || x_pt >= left_pt);
+            let crosses_edge: bool = x_pt < left_pt || x_pt + width_pt > right_pt;
+            reaches.then(|| {
+                drawing
+                    .place_on_page_column(place.lead.0 - left_pt, crosses_edge.then_some(window));
+                drawing
+            })
+        })
+        .collect()
 }
 
 /// Split a sheet page into column groups that each fit the printable width.
@@ -104,6 +197,7 @@ pub(super) struct SheetFit {
 /// `max_page_columns` caps the page-columns (`None`: no cap). Past the cap,
 /// the remaining columns stay on the last page-column, clipped at its edge
 /// (see [`crate::config::ConvertOptions::max_page_columns`]).
+#[cfg(test)]
 pub(super) fn split_sheet_page_by_width(
     page: SheetPage,
     title_columns: Option<(usize, usize)>,
@@ -126,6 +220,111 @@ pub(super) fn split_sheet_page_by_width(
 /// [`super::pivot_titles`]): once the sheet is scaled, the labels go into
 /// the first row of every page after the first.
 pub(super) fn split_sheet_page_by_width_with_labels(
+    page: SheetPage,
+    title_columns: Option<(usize, usize)>,
+    fit: SheetFit,
+    header_footer_scales_with_doc: bool,
+    max_page_columns: Option<usize>,
+    page_top_labels: Option<&super::pivot_titles::PageTopLabels>,
+) -> ColumnSplit {
+    let mut split: ColumnSplit = split_page_columns(
+        page,
+        title_columns,
+        fit,
+        header_footer_scales_with_doc,
+        max_page_columns,
+        page_top_labels,
+    );
+    for page in &mut split.pages {
+        let body_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
+        split_merges_at_page_ends(&mut page.table, body_height_pt);
+    }
+    split.pages = split
+        .pages
+        .into_iter()
+        .flat_map(split_vertically_centred_page)
+        .collect();
+    split
+}
+
+/// One sheet page per printed page, for a sheet centred vertically that runs
+/// onto a second page; any other page unchanged.
+///
+/// Windows Excel centres each printed page by the rows on it, so the short
+/// last page of a sheet moves to the middle of the paper with its drawings,
+/// which a grid laid out as one flow cannot follow.
+fn split_vertically_centred_page(page: SheetPage) -> Vec<SheetPage> {
+    if !page.table.centers_vertically_between_print_margins {
+        return vec![page];
+    }
+    let body_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
+    let starts: Vec<usize> = match page_start_rows(&page.table, body_height_pt) {
+        Some(starts) if !starts.is_empty() => starts,
+        _ => return vec![page],
+    };
+    let height_of = |rows: &[TableRow]| -> f64 {
+        rows.iter()
+            .filter_map(|row| row.height.or(row.minimum_height))
+            .sum()
+    };
+    let rows: &[TableRow] = &page.table.rows;
+    let lead: usize = page.table.non_repeating_header_row_count.min(rows.len());
+    let titles: &[TableRow] = &rows[lead..(lead + page.table.header_row_count).min(rows.len())];
+    let titles_pt: f64 = height_of(titles);
+    let tops: Vec<f64> = running_totals(
+        rows.iter()
+            .map(|row| row.height.or(row.minimum_height).unwrap_or(0.0)),
+    );
+    std::iter::once(0)
+        .chain(starts.iter().copied())
+        .zip(starts.iter().copied().chain([rows.len()]))
+        .map(|(start, end)| {
+            let first: bool = start == 0;
+            let last: bool = end == rows.len();
+            let (top_pt, bottom_pt): (f64, f64) = (tops[start], tops[end]);
+            // The first and last pages keep what lies outside every row.
+            let band: (f64, f64) = (
+                if first { f64::NEG_INFINITY } else { top_pt },
+                if last { f64::INFINITY } else { bottom_pt },
+            );
+            let shift_pt: f64 = if first { 0.0 } else { titles_pt - top_pt };
+            let mut printed_rows: Vec<TableRow> = Vec::new();
+            if !first {
+                printed_rows.extend_from_slice(titles);
+            }
+            printed_rows.extend_from_slice(&rows[start..end]);
+            SheetPage {
+                table: Table {
+                    rows: printed_rows,
+                    non_repeating_header_row_count: if first { lead } else { 0 },
+                    column_widths: page.table.column_widths.clone(),
+                    ..page.table
+                },
+                name: page.name.clone(),
+                header: page.header.clone(),
+                footer: page.footer.clone(),
+                header_footer_variants: page.header_footer_variants.clone(),
+                charts: drawings_in_row_band(&page.charts, band, shift_pt),
+                images: drawings_in_row_band(&page.images, band, shift_pt),
+                text_boxes: drawings_in_row_band(&page.text_boxes, band, shift_pt),
+                shapes: drawings_in_row_band(&page.shapes, band, shift_pt),
+                ..page
+            }
+        })
+        .collect()
+}
+
+/// The sum of `heights_pt` before each of them, and of them all.
+pub(super) fn running_totals(heights_pt: impl Iterator<Item = f64>) -> Vec<f64> {
+    std::iter::once(0.0)
+        .chain(heights_pt.scan(0.0, |total_pt, height_pt| {
+            *total_pt += height_pt;
+            Some(*total_pt)
+        }))
+        .collect()
+}
+
+fn split_page_columns(
     page: SheetPage,
     title_columns: Option<(usize, usize)>,
     fit: SheetFit,
@@ -299,6 +498,121 @@ fn page_start_rows(table: &Table, body_height_pt: f64) -> Option<Vec<usize>> {
         rows_on_page += 1;
     }
     Some(starts)
+}
+
+/// Cut every merge down rows that crosses the end of a printed page into one
+/// part a page.
+///
+/// Excel breaks a page between two rows whatever is merged across them: the
+/// merge's fill and side borders go on at the next page's top, and its text
+/// prints where the whole merge puts it. The renderer keeps a cell spanning
+/// fixed rows whole, so the merge and every row beside it moved to the next
+/// page. Each part gets a [`SheetMergeRowWindow`]; only the first keeps the
+/// merge's top border and only the last its bottom one.
+fn split_merges_at_page_ends(table: &mut Table, body_height_pt: f64) {
+    if table
+        .rows
+        .iter()
+        .flat_map(|row| &row.cells)
+        .all(|cell| cell.row_span <= 1)
+    {
+        return;
+    }
+    let Some(starts) = page_start_rows(table, body_height_pt) else {
+        return;
+    };
+    let column_count: usize = table.column_widths.len();
+    split_merges_at_rows(&mut table.rows, column_count, &starts);
+}
+
+/// Cut every merge down `rows` at each of `starts`, the indexes of the rows
+/// that open a printed page (see [`split_merges_at_page_ends`]). A merge over
+/// a row whose height is left to its content is kept whole: where its content
+/// falls cannot be told.
+pub(super) fn split_merges_at_rows(rows: &mut [TableRow], column_count: usize, starts: &[usize]) {
+    if starts.is_empty() {
+        return;
+    }
+    let heights: Vec<Option<f64>> = rows
+        .iter()
+        .map(|row| row.height.or(row.minimum_height))
+        .collect();
+    let mut rowspan_remaining: Vec<usize> = vec![0; column_count];
+    // The later parts, each with its row and grid column.
+    let mut parts: Vec<(usize, usize, TableCell)> = Vec::new();
+    // The grid column of every cell, by row.
+    let mut columns: Vec<Vec<usize>> = Vec::with_capacity(rows.len());
+    for (row_index, row) in rows.iter_mut().enumerate() {
+        let mut column: usize = 0;
+        let mut row_columns: Vec<usize> = Vec::with_capacity(row.cells.len());
+        for cell in &mut row.cells {
+            while column < column_count && rowspan_remaining[column] > 0 {
+                column += 1;
+            }
+            row_columns.push(column);
+            // A covered cell, or one past the grid: neither is printed.
+            if cell.col_span == 0 || cell.row_span == 0 || column >= column_count {
+                continue;
+            }
+            let end_column: usize = (column + cell.col_span as usize).min(column_count);
+            let last: usize = (row_index + cell.row_span as usize).min(heights.len());
+            for remaining in &mut rowspan_remaining[column..end_column] {
+                *remaining = cell.row_span as usize;
+            }
+            if cell.row_span == 1 {
+                column = end_column;
+                continue;
+            }
+            // `starts` run down the sheet.
+            let cuts: &[usize] = &starts[starts.partition_point(|start| *start <= row_index)
+                ..starts.partition_point(|start| *start < last)];
+            let known_height_pt: Option<f64> = heights[row_index..last].iter().copied().sum();
+            if let Some(height_pt) = known_height_pt.filter(|_| !cuts.is_empty()) {
+                let whole: TableCell = cell.clone();
+                // A manual page break may have cut the merge already.
+                let merge: SheetMergeRowWindow =
+                    whole.merge_row_window.unwrap_or(SheetMergeRowWindow {
+                        offset_pt: 0.0,
+                        height_pt,
+                        row_span: (last - row_index) as u32,
+                    });
+                let mut offset_pt: f64 = merge.offset_pt;
+                let edges: Vec<usize> = std::iter::once(row_index)
+                    .chain(cuts.iter().copied())
+                    .chain(std::iter::once(last))
+                    .collect();
+                for (index, edge) in edges.windows(2).enumerate() {
+                    let mut part: TableCell = whole.clone();
+                    part.row_span = (edge[1] - edge[0]) as u32;
+                    part.merge_row_window = Some(SheetMergeRowWindow { offset_pt, ..merge });
+                    offset_pt += heights[edge[0]..edge[1]].iter().flatten().sum::<f64>();
+                    if let Some(border) = part.border.as_mut() {
+                        if index > 0 {
+                            border.top = None;
+                        }
+                        if edge[1] < last {
+                            border.bottom = None;
+                        }
+                    }
+                    if index == 0 {
+                        *cell = part;
+                    } else {
+                        parts.push((edge[0], column, part));
+                    }
+                }
+            }
+            column = end_column;
+        }
+        columns.push(row_columns);
+        for remaining in &mut rowspan_remaining {
+            *remaining = remaining.saturating_sub(1);
+        }
+    }
+    for (row_index, column, part) in parts {
+        let at: usize = columns[row_index].partition_point(|existing| *existing < column);
+        columns[row_index].insert(at, column);
+        rows[row_index].cells.insert(at, part);
+    }
 }
 
 /// The index in `row.cells` of the cell at grid column `column`, when the
@@ -508,12 +822,17 @@ fn charts_on_page_column(
 
 /// A picture, text box or shape that width pagination places on the
 /// page-columns it reaches.
-trait PagedDrawing: Clone {
+pub(super) trait PagedDrawing: Clone {
     /// The drawing's left edge and width, in sheet points.
     fn horizontal_extent(&self) -> (f64, f64);
     /// Move the drawing `shift_pt` across onto its page-column, clipped to
     /// `window` when it crosses the window's edge.
     fn place_on_page_column(&mut self, shift_pt: f64, window: Option<SheetClipWindow>);
+    /// The drawing's top edge and height, in sheet points, turned or not:
+    /// see [`turned_horizontal_extent`].
+    fn vertical_extent(&self) -> (f64, f64);
+    /// Move the drawing `shift_pt` down the sheet.
+    fn move_down(&mut self, shift_pt: f64);
 }
 
 impl PagedDrawing for crate::ir::SheetImage {
@@ -523,6 +842,12 @@ impl PagedDrawing for crate::ir::SheetImage {
     fn place_on_page_column(&mut self, shift_pt: f64, window: Option<SheetClipWindow>) {
         self.x_offset_pt += shift_pt;
         self.clip_window = window;
+    }
+    fn vertical_extent(&self) -> (f64, f64) {
+        (self.y_offset_pt, self.image.height.unwrap_or(0.0))
+    }
+    fn move_down(&mut self, shift_pt: f64) {
+        self.y_offset_pt += shift_pt;
     }
 }
 
@@ -557,6 +882,17 @@ impl PagedDrawing for crate::ir::SheetTextBox {
         self.x_offset_pt += shift_pt;
         self.clip_window = window;
     }
+    fn vertical_extent(&self) -> (f64, f64) {
+        turned_horizontal_extent(
+            self.y_offset_pt,
+            self.height,
+            self.width,
+            self.shape.as_ref().and_then(|shape| shape.rotation_deg),
+        )
+    }
+    fn move_down(&mut self, shift_pt: f64) {
+        self.y_offset_pt += shift_pt;
+    }
 }
 
 impl PagedDrawing for crate::ir::SheetShape {
@@ -572,6 +908,77 @@ impl PagedDrawing for crate::ir::SheetShape {
         self.x_offset_pt += shift_pt;
         self.clip_window = window;
     }
+    fn vertical_extent(&self) -> (f64, f64) {
+        turned_horizontal_extent(
+            self.y_offset_pt,
+            self.height,
+            self.width,
+            self.shape.rotation_deg,
+        )
+    }
+    fn move_down(&mut self, shift_pt: f64) {
+        self.y_offset_pt += shift_pt;
+    }
+}
+
+impl PagedDrawing for SheetChart {
+    fn horizontal_extent(&self) -> (f64, f64) {
+        self.placement.map_or((0.0, 0.0), |placement| {
+            (
+                placement.x_offset_pt,
+                placement.width * placement.print_scale,
+            )
+        })
+    }
+    fn place_on_page_column(&mut self, shift_pt: f64, window: Option<SheetClipWindow>) {
+        if let Some(placement) = self.placement.as_mut() {
+            placement.x_offset_pt += shift_pt;
+            placement.clip_window = window;
+        }
+    }
+    fn vertical_extent(&self) -> (f64, f64) {
+        self.placement.map_or((0.0, 0.0), |placement| {
+            (
+                placement.y_offset_pt,
+                placement.height * placement.print_scale,
+            )
+        })
+    }
+    fn move_down(&mut self, shift_pt: f64) {
+        if let Some(placement) = self.placement.as_mut() {
+            placement.y_offset_pt += shift_pt;
+        }
+    }
+}
+
+/// The drawings that print with the rows between two manual page breaks: all
+/// that reach into `band` (the rows' top and bottom, in sheet points), moved
+/// down by `shift_pt` to where the page prints those rows.
+///
+/// Excel prints a drawing on the pages of the rows it lies over. One crossing
+/// a break belongs to both sides of it; the renderer clips it to each page's
+/// rows. A drawing of no height belongs to the band its y falls in, and one
+/// ending at a band's top, give or take the rounding of the sums, does not
+/// reach into it.
+pub(super) fn drawings_in_row_band<T: PagedDrawing>(
+    drawings: &[T],
+    band: (f64, f64),
+    shift_pt: f64,
+) -> Vec<T> {
+    const REACH_TOLERANCE_PT: f64 = 1e-6;
+    let (top_pt, bottom_pt) = band;
+    drawings
+        .iter()
+        .filter(|drawing| {
+            let (y_pt, height_pt) = drawing.vertical_extent();
+            y_pt < bottom_pt && (y_pt + height_pt > top_pt + REACH_TOLERANCE_PT || y_pt >= top_pt)
+        })
+        .map(|drawing| {
+            let mut placed: T = drawing.clone();
+            placed.move_down(shift_pt);
+            placed
+        })
+        .collect()
 }
 
 /// The pictures, text boxes or shapes one page-column prints: every one that
@@ -625,11 +1032,20 @@ fn drawings_reach_past(page: &SheetPage, edge_pt: f64) -> bool {
         .any(reaches)
 }
 
+/// Scale the edges a drawing is cut at with the grid.
+fn scale_clip_window(window: &mut Option<SheetClipWindow>, scale: f64) {
+    if let Some(window) = window {
+        window.left_pt *= scale;
+        window.width_pt *= scale;
+    }
+}
+
 /// Shrink a worksheet shape whole: its anchor offset and extent, the line
 /// geometry inside that extent, and its stroke width.
 fn scale_sheet_shape(sheet_shape: &mut crate::ir::SheetShape, scale: f64) {
     sheet_shape.x_offset_pt *= scale;
     sheet_shape.y_offset_pt *= scale;
+    scale_clip_window(&mut sheet_shape.clip_window, scale);
     sheet_shape.width *= scale;
     sheet_shape.height *= scale;
     scale_shape_geometry(&mut sheet_shape.shape, scale);
@@ -675,6 +1091,7 @@ const TEXT_BOX_DEFAULT_FONT_SIZE_PT: f64 = 11.0;
 fn scale_sheet_text_box(text_box: &mut crate::ir::SheetTextBox, scale: f64) {
     text_box.x_offset_pt *= scale;
     text_box.y_offset_pt *= scale;
+    scale_clip_window(&mut text_box.clip_window, scale);
     text_box.width *= scale;
     text_box.height *= scale;
     if let Some(border) = text_box.border.as_mut() {
@@ -732,7 +1149,8 @@ fn cell_carries_ink(cell: &TableCell) -> bool {
 /// page-row, exactly as without them. A last
 /// page-column that carries a chart continuation and no inked cell keeps its
 /// rows too: the chart is ink and the tile prints, and so does one carrying
-/// a picture, text box or shape.
+/// a picture, text box or shape. One with both keeps its rows down to the
+/// lowest drawing.
 ///
 /// Its caller skips this altogether when the last page-column's repeated
 /// print-title rows carry ink: they print on every page-row, so every page
@@ -758,8 +1176,36 @@ fn end_sequence_at_last_inked_row(pages: &mut Vec<SheetPage>, last_inked_row_cou
         }
         return;
     }
-    let kept: usize = last_inked_row_count.max(last.table.header_row_count);
+    let kept: usize = last_inked_row_count
+        .max(last.table.header_row_count)
+        .max(rows_down_to_drawings(last));
     last.table.rows.truncate(kept);
+}
+
+/// How many of a page's rows its lowest drawing reaches: the drawings print
+/// with the rows they lie over, so those rows stay for them.
+fn rows_down_to_drawings(page: &SheetPage) -> usize {
+    fn lowest_pt<T: PagedDrawing>(drawings: &[T]) -> f64 {
+        drawings
+            .iter()
+            .map(PagedDrawing::vertical_extent)
+            .map(|(y_pt, height_pt)| y_pt + height_pt)
+            .fold(0.0, f64::max)
+    }
+    let bottom_pt: f64 = lowest_pt(&page.images)
+        .max(lowest_pt(&page.text_boxes))
+        .max(lowest_pt(&page.shapes))
+        .max(lowest_pt(&page.charts));
+    let mut row_top_pt: f64 = 0.0;
+    page.table
+        .rows
+        .iter()
+        .take_while(|row| {
+            let reached: bool = row_top_pt < bottom_pt;
+            row_top_pt += row.height.or(row.minimum_height).unwrap_or(0.0);
+            reached
+        })
+        .count()
 }
 
 /// Apply an explicit print percentage, or shrink to the selected fit bounds.
@@ -812,23 +1258,7 @@ fn fit_page_to_pages(
             header_footer_scales_with_doc,
         );
     }
-    let printable_width: f64 = page.size.width - page.margins.left - page.margins.right;
-    let total_width: f64 = page.table.column_widths.iter().sum();
-    let printable_height: f64 = page.size.height - page.margins.top - page.margins.bottom;
-    let Some(scale) = [
-        fit_scale(fit.pages_wide, printable_width, total_width).map(|scale| {
-            fit_scale_to_column_breaks(
-                scale,
-                fit.pages_wide.unwrap_or(1),
-                &page.table.column_widths,
-                printable_width,
-            )
-        }),
-        fit_scale(fit.pages_tall, printable_height, fit.sheet_height_pt),
-    ]
-    .into_iter()
-    .flatten()
-    .reduce(f64::min) else {
+    let Some(scale) = page_fit_scale(&page, fit) else {
         return page;
     };
     if scale >= 1.0 {
@@ -841,6 +1271,37 @@ fn fit_page_to_pages(
     // it at 10% on two pages of 381 and 19 rows.
     let floor: f64 = f64::from(*super::fit_to_page::PRINT_PERCENTAGE_RANGE.start()) / 100.0;
     scale_sheet_page(page, scale.max(floor), header_footer_scales_with_doc)
+}
+
+/// The scale at which `page` meets the bounds of `fit`; `None` when nothing
+/// bounds it.
+fn page_fit_scale(page: &SheetPage, fit: SheetFit) -> Option<f64> {
+    let printable_width: f64 = page.size.width - page.margins.left - page.margins.right;
+    let total_width: f64 = page.table.column_widths.iter().sum();
+    let printable_height: f64 = page.size.height - page.margins.top - page.margins.bottom;
+    [
+        fit_scale(fit.pages_wide, printable_width, total_width).map(|scale| {
+            fit_scale_to_column_breaks(
+                scale,
+                fit.pages_wide.unwrap_or(1),
+                &page.table.column_widths,
+                printable_width,
+            )
+        }),
+        fit_scale(fit.pages_tall, printable_height, fit.sheet_height_pt).map(|scale| {
+            fit_scale_to_row_breaks(
+                scale,
+                fit.pages_tall.unwrap_or(1),
+                &page.table,
+                fit.sheet_height_pt,
+                printable_height,
+            )
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(fit.scale_limit)
+    .reduce(f64::min)
 }
 
 /// The scale that fits `total_pt` of sheet into `pages` pages of `printable_pt`,
@@ -890,6 +1351,73 @@ fn fit_scale_to_column_breaks(
         return scale;
     }
     f64::from(percent) / 100.0
+}
+
+/// The largest whole percent, from `scale` down, at which the rows print on
+/// `pages` pages: the counterpart down the sheet of
+/// [`fit_scale_to_column_breaks`].
+///
+/// A page breaks only between rows, and every page after the first repeats
+/// the print-title rows, so the even share of the height can need a page more
+/// than the bound. Windows Excel keeps room for the title rows on every page,
+/// the first included, though that page prints them once: eight probe sheets
+/// fitted one to three pages tall, two with titles, print at this percentage
+/// or one below it.
+///
+/// Only a page carrying the whole sheet (`sheet_height_pt`) can tell; a
+/// streamed chunk or the rows between manual breaks keep the even share.
+fn fit_scale_to_row_breaks(
+    scale: f64,
+    pages: u32,
+    table: &Table,
+    sheet_height_pt: f64,
+    printable_height: f64,
+) -> f64 {
+    const WHOLE_SHEET_TOLERANCE_PT: f64 = 1.0;
+    let mut percent: u32 = (scale * 100.0).round() as u32;
+    if pages < 2 || percent >= 100 {
+        return scale;
+    }
+    let Some(heights) = table
+        .rows
+        .iter()
+        .map(|row| row.height.or(row.minimum_height))
+        .collect::<Option<Vec<f64>>>()
+    else {
+        return scale;
+    };
+    if (heights.iter().sum::<f64>() - sheet_height_pt).abs() > WHOLE_SHEET_TOLERANCE_PT {
+        return scale;
+    }
+    let lead: usize = table.non_repeating_header_row_count.min(heights.len());
+    let titles_end: usize = (lead + table.header_row_count).min(heights.len());
+    let titles_pt: f64 = heights[lead..titles_end].iter().sum();
+    let floor_percent: u32 = *super::fit_to_page::PRINT_PERCENTAGE_RANGE.start();
+    while percent > floor_percent {
+        // The page's height in sheet points, less the titles'.
+        let room_pt: f64 = printable_height / f64::from(percent) * 100.0 - titles_pt;
+        if row_pages(&heights, room_pt) <= pages as usize {
+            break;
+        }
+        percent -= 1;
+    }
+    f64::from(percent) / 100.0
+}
+
+/// The pages `heights` print on when each holds `room_pt` of whole rows, and
+/// at least one row.
+fn row_pages(heights: &[f64], room_pt: f64) -> usize {
+    const FIT_TOLERANCE_PT: f64 = 1e-4;
+    let mut pages: usize = 1;
+    let mut used_pt: f64 = 0.0;
+    for height_pt in heights {
+        if used_pt > 0.0 && used_pt + height_pt > room_pt + FIT_TOLERANCE_PT {
+            pages += 1;
+            used_pt = 0.0;
+        }
+        used_pt += height_pt;
+    }
+    pages
 }
 
 /// Multiply a sheet's widths, heights, type sizes, cell padding, and anchored
@@ -948,6 +1476,7 @@ fn scale_sheet_page(
         placement.x_offset_pt *= scale;
         placement.y_offset_pt *= scale;
         placement.print_scale *= scale;
+        scale_clip_window(&mut placement.clip_window, scale);
     }
     // A picture is anchored to the same columns and rows, so it shrinks with
     // them too. Scaling the grid alone printed the reported workbook's photo
@@ -961,6 +1490,7 @@ fn scale_sheet_page(
     for image in &mut page.images {
         image.x_offset_pt *= scale;
         image.y_offset_pt *= scale;
+        scale_clip_window(&mut image.clip_window, scale);
         if let Some(width) = image.image.width.as_mut() {
             *width *= scale;
         }
@@ -990,6 +1520,10 @@ fn scale_sheet_page(
             *floor *= scale;
         }
         for cell in &mut row.cells {
+            if let Some(window) = cell.merge_row_window.as_mut() {
+                window.offset_pt *= scale;
+                window.height_pt *= scale;
+            }
             if let Some(padding) = cell.padding.as_mut() {
                 padding.top *= scale;
                 padding.right *= scale;
@@ -1465,9 +1999,10 @@ fn split_drawing_only_page_across(
             .placement
             .map(|placement| placement.x_offset_pt + placement.width * placement.print_scale)
     });
-    let right_extent: f64 = image_extents
-        .chain(chart_extents)
-        .fold(frame_right_pt, f64::max);
+    let right_extent: f64 = image_extents.chain(chart_extents).fold(
+        frame_right_pt.max(last_track_reach_pt(column_tracks_pt)),
+        f64::max,
+    );
     // A drawing ending within the printable width can still cross the edge
     // of the last column that fits it, and so reach a second page-column.
     let mut lefts: Vec<f64> = page_row_tops_pt(column_tracks_pt, printable_width, right_extent);
@@ -1540,6 +2075,20 @@ pub(super) fn split_drawing_only_sheet(
     }
 }
 
+/// A point just inside the last of a drawing-only sheet's printed tracks.
+///
+/// The tracks end at the cell a drawing's `to` corner names, and Excel
+/// prints that cell even where the corner sits on its near edge: a shape
+/// ending at the left edge of the first column past the page still gets that
+/// column's page.
+fn last_track_reach_pt(tracks_pt: &[f64]) -> f64 {
+    const INSIDE_PT: f64 = 1e-3;
+    match tracks_pt.split_last() {
+        Some((last_pt, before)) if *last_pt > 0.0 => before.iter().sum::<f64>() + INSIDE_PT,
+        _ => 0.0,
+    }
+}
+
 /// Where each page-row of a drawing-only sheet starts, in sheet points: the
 /// first at the sheet's top, every later one at the row boundary after the
 /// last row that fits `printable_height_pt` (a row taller than that page
@@ -1599,7 +2148,10 @@ fn split_drawing_only_page_down(
     let bottom_pt: f64 = extents
         .iter()
         .map(|(y_pt, height_pt)| y_pt + height_pt)
-        .fold(frame_bottom_pt, f64::max);
+        .fold(
+            frame_bottom_pt.max(last_track_reach_pt(row_tracks_pt)),
+            f64::max,
+        );
     if printable_height_pt <= 0.0 || bottom_pt <= printable_height_pt {
         return vec![page];
     }

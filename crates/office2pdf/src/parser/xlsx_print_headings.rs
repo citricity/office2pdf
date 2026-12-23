@@ -131,7 +131,7 @@ fn heading_cell(text: String, text_style: TextStyle, border: CellBorder) -> Tabl
 /// puts them in the face it resolves to (issue #1380).
 fn heading_text_style(normal_font: Option<&NormalFont>) -> TextStyle {
     TextStyle {
-        font_family: normal_font.map(|font| font.resolved_family().to_string()),
+        font_family: normal_font.map(|font| font.grid_family().to_string()),
         font_size: normal_font.map(|font| font.size_pt),
         ..TextStyle::default()
     }
@@ -183,13 +183,13 @@ pub(super) fn heading_adjusted_title_columns(
 /// `sheet_row_numbers` holds the 1-based worksheet row number of each
 /// existing table row in order (print-title rows a later chunk/segment
 /// prepended included, with their own numbers — Excel prints a repeated
-/// title row under its original number). `first_sheet_column` is the 1-based
-/// worksheet column of `column_widths[0]`, so a print area starting at C
+/// title row under its original number). `sheet_column_of` gives the 1-based
+/// worksheet column of each of `column_widths`, so a print area starting at C
 /// letters its first column "C".
 pub(super) fn augment_page_with_print_headings(
     page: &mut SheetPage,
     sheet_row_numbers: &[u32],
-    first_sheet_column: u32,
+    sheet_column_of: impl Fn(usize) -> u32,
     normal_font: Option<&NormalFont>,
 ) {
     debug_assert_eq!(
@@ -252,7 +252,7 @@ pub(super) fn augment_page_with_print_headings(
         let letters: String = if page.table.column_widths[data_column_index] <= 0.0 {
             String::new()
         } else {
-            column_letters(first_sheet_column + data_column_index as u32)
+            column_letters(sheet_column_of(data_column_index))
         };
         strip_cells.push(heading_cell(
             letters,
@@ -285,14 +285,17 @@ pub(super) fn augment_page_with_print_headings(
     // the grid.
     for image in &mut page.images {
         image.x_offset_pt += PRINT_HEADING_GUTTER_WIDTH_PT;
+        shift_clip_window(&mut image.clip_window);
         image.y_offset_pt += PRINT_HEADING_STRIP_HEIGHT_PT;
     }
     for text_box in &mut page.text_boxes {
         text_box.x_offset_pt += PRINT_HEADING_GUTTER_WIDTH_PT;
+        shift_clip_window(&mut text_box.clip_window);
         text_box.y_offset_pt += PRINT_HEADING_STRIP_HEIGHT_PT;
     }
     for sheet_shape in &mut page.shapes {
         sheet_shape.x_offset_pt += PRINT_HEADING_GUTTER_WIDTH_PT;
+        shift_clip_window(&mut sheet_shape.clip_window);
         sheet_shape.y_offset_pt += PRINT_HEADING_STRIP_HEIGHT_PT;
     }
     for placement in page
@@ -301,7 +304,15 @@ pub(super) fn augment_page_with_print_headings(
         .filter_map(|chart| chart.placement.as_mut())
     {
         placement.x_offset_pt += PRINT_HEADING_GUTTER_WIDTH_PT;
+        shift_clip_window(&mut placement.clip_window);
         placement.y_offset_pt += PRINT_HEADING_STRIP_HEIGHT_PT;
+    }
+}
+
+/// Move the edges a drawing is cut at with the grid.
+fn shift_clip_window(window: &mut Option<crate::ir::SheetClipWindow>) {
+    if let Some(window) = window {
+        window.left_pt += PRINT_HEADING_GUTTER_WIDTH_PT;
     }
 }
 

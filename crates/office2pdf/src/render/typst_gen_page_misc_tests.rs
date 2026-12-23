@@ -1376,7 +1376,7 @@ fn multiline_sheet_footer_keeps_text_clear_of_inline_picture() {
     sheet.footer.as_mut().unwrap().paragraphs[1]
         .elements
         .push(HFInline::Image(ImageData {
-            data: bitmap.into_inner(),
+            data: bitmap.into_inner().into(),
             format: ImageFormat::Png,
             width: Some(90.0),
             height: Some(40.0),
@@ -2109,6 +2109,10 @@ fn sales_bar_chart() -> crate::ir::Chart {
             legend_hidden: false,
             outline: None,
             area_paint: None,
+            smooth: None,
+            line_dash: None,
+            point_outlines: Vec::new(),
+            invert_if_negative: None,
             name: Some("Revenue".to_string()),
             values: vec![100.0, 200.0],
             fill: None,
@@ -2421,6 +2425,10 @@ fn sheet_page_with_chart_print_scale(print_scale: f64) -> SheetPage {
             legend_hidden: false,
             outline: None,
             area_paint: None,
+            smooth: None,
+            line_dash: None,
+            point_outlines: Vec::new(),
+            invert_if_negative: None,
             name: Some("Revenue".to_string()),
             values: vec![100.0, 200.0],
             fill: None,
@@ -2528,6 +2536,10 @@ fn test_table_page_with_chart_at_end() {
             legend_hidden: false,
             outline: None,
             area_paint: None,
+            smooth: None,
+            line_dash: None,
+            point_outlines: Vec::new(),
+            invert_if_negative: None,
             name: None,
             values: vec![100.0],
             fill: None,
@@ -8085,7 +8097,7 @@ fn sheet_with_a_picture_over_a_filled_panel() -> Page {
             y_offset_pt: 10.0,
             clip_window: None,
             image: ImageData {
-                data: PIXEL_PNG.to_vec(),
+                data: PIXEL_PNG.to_vec().into(),
                 format: ImageFormat::Png,
                 width: Some(120.0),
                 height: Some(90.0),
@@ -8267,12 +8279,16 @@ fn gift_drawing_origin_probe_with_chart(
         right: 50.0,
     };
     sheet.table = Table {
-        rows: vec![TableRow {
-            cant_split: false,
-            cells: vec![TableCell::default()],
-            height: Some(20.0),
-            minimum_height: None,
-        }],
+        // The printed rows reach the sheet's drawings, as the parser has them.
+        rows: [20.0, 640.0 * scale]
+            .into_iter()
+            .map(|height| TableRow {
+                cant_split: false,
+                cells: vec![TableCell::default()],
+                height: Some(height),
+                minimum_height: None,
+            })
+            .collect(),
         column_widths: vec![if scale == 1.0 { 1_070.0 } else { 1_078.3 }],
         centers_between_print_margins: true,
         centers_vertically_between_print_margins: false,
@@ -9340,6 +9356,76 @@ fn a_mapped_centred_sheet_centres_against_letters_right_margin() {
     }
 }
 
+/// The same holds for a landscape sheet: a centred five-column probe with
+/// 0.25in and 1.5in sides starts 4pt right of the shrunk page's own centre.
+#[test]
+fn a_mapped_landscape_sheet_centres_against_letters_right_margin() {
+    let mut sheet = sheet_page_with_chart_print_scale(1.0);
+    sheet.size = PageSize {
+        width: 841.92,
+        height: 595.32,
+    };
+    sheet.margins = Margins {
+        top: 54.0,
+        bottom: 54.0,
+        left: 18.0,
+        right: 108.0,
+    };
+    sheet.table.column_widths = vec![51.6; 5];
+    sheet.table.centers_between_print_margins = true;
+    sheet.paper_map = Some(PaperMap {
+        paper: PageSize {
+            width: 792.0,
+            height: 612.0,
+        },
+        scale: 0.92,
+    });
+    let options = ConvertOptions {
+        map_paper_size: true,
+        ..ConvertOptions::default()
+    };
+    let size = sheet.size;
+    let inset = horizontal_centering_inset_pt(&sheet, &size, &options).expect("inset");
+    // Left margin kept, right edge at Letter's own right margin.
+    let left_pt: f64 = 18.0 + 0.92 * inset;
+    let expected_pt: f64 = (18.0 + (792.0 - 108.0) - 0.92 * 258.0) / 2.0;
+    assert!(
+        (left_pt - expected_pt).abs() < 0.01,
+        "{left_pt} {expected_pt}"
+    );
+}
+
+/// Windows Excel starts a centred sheet a hair left of the exact centre,
+/// without Excel for Mac's whole-point floor: 4 and 2 default columns
+/// between Letter's 0.7in sides start at 202.4 and 254.0pt.
+#[test]
+fn windows_centres_a_sheet_without_a_whole_point_floor() {
+    for (columns, excel_left_pt) in [(4, 202.43), (2, 254.03)] {
+        let mut sheet = sheet_page_with_chart_print_scale(1.0);
+        sheet.size = PageSize {
+            width: 612.0,
+            height: 792.0,
+        };
+        sheet.margins = Margins {
+            top: 54.0,
+            bottom: 54.0,
+            left: 50.4,
+            right: 50.4,
+        };
+        sheet.table.column_widths = vec![51.6; columns];
+        sheet.table.centers_between_print_margins = true;
+        sheet.table.seats_on_windows_descent = true;
+        let size = sheet.size;
+        let inset = horizontal_centering_inset_pt(&sheet, &size, &ConvertOptions::default())
+            .expect("inset");
+        assert!(
+            (50.4 + inset - excel_left_pt).abs() < 0.1,
+            "{columns} columns: {}",
+            50.4 + inset
+        );
+    }
+}
+
 /// Windows Excel centres a `verticalCentered` sheet that fits one page
 /// between its top and bottom margins. Its export of a ten-row probe on
 /// Letter with 0.6in/1.4in top/bottom margins fills the grid from 290.57pt.
@@ -9434,4 +9520,59 @@ fn a_mapped_vertically_centred_sheet_centres_against_letters_bottom_margin() {
     );
     let top_pt: f64 = mapping.dy + scale * (36.0 + inset);
     assert!((top_pt - 212.45).abs() < 0.5, "grid at {top_pt}pt");
+}
+
+/// A nearly full page of a sheet mapped from A4 onto Letter centres past its
+/// own body's foot, against Letter's lower margin, and keeps every row:
+/// Windows Excel prints the last row there, not on a page of its own.
+#[test]
+fn a_full_mapped_vertically_centred_page_keeps_its_last_row() {
+    let mut sheet = sheet_page_with_chart_print_scale(1.0);
+    sheet.size = PageSize {
+        width: 841.92,
+        height: 595.32,
+    };
+    sheet.margins = Margins {
+        top: 141.75,
+        bottom: 70.9,
+        left: 54.0,
+        right: 54.0,
+    };
+    sheet.charts.clear();
+    // 31 rows of 12pt: 372pt of the A4 body's 382.67pt.
+    sheet.table.rows = (0..31)
+        .map(|_| TableRow {
+            cells: vec![make_text_cell("x")],
+            height: Some(12.0),
+            minimum_height: None,
+            cant_split: false,
+        })
+        .collect();
+    sheet.table.column_widths = vec![60.0];
+    sheet.table.centers_vertically_between_print_margins = true;
+    sheet.paper_map = Some(PaperMap {
+        paper: PageSize {
+            width: 792.0,
+            height: 612.0,
+        },
+        scale: 0.9213,
+    });
+    let options = ConvertOptions {
+        map_paper_size: true,
+        ..ConvertOptions::default()
+    };
+    let doc = make_doc(vec![Page::Sheet(sheet)]);
+    let output = generate_typst_with_options(&doc, &options).unwrap();
+    let pages = crate::render::pdf::compile_to_pdf_with_fonts_counted(
+        &output.source,
+        &output.images,
+        None,
+        &[],
+        &[],
+        false,
+        false,
+    )
+    .unwrap()
+    .1;
+    assert_eq!(pages, 1);
 }

@@ -417,7 +417,10 @@ fn generate_table_rows(
         // the row at its content's height while the next kept the floor.
         let floor_cell_index: Option<usize> = row.minimum_height.and_then(|_| {
             row.cells.iter().position(|cell| {
-                cell.col_span != 0 && cell.row_span == 1 && cell.spill_width.is_none()
+                cell.col_span != 0
+                    && cell.row_span == 1
+                    && cell.spill_width.is_none()
+                    && cell.merge_row_window.is_none()
             })
         });
         let mut col_pos: usize = 0;
@@ -461,7 +464,11 @@ fn generate_table_rows(
             let enclosing_measure_pt: Option<f64> = ctx.available_measure_pt;
             let enclosing_sheet_cell_box: Option<SheetCellBox> = ctx.sheet_cell_box.take();
             if !column_widths.is_empty() {
-                let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
+                let inset: Insets = cell_layout_inset(
+                    cell,
+                    default_cell_padding,
+                    ctx.table_seats_on_windows_descent,
+                );
                 let span_width_pt: f64 = column_widths
                     .iter()
                     .skip(col_pos)
@@ -639,7 +646,7 @@ fn sheet_row_shared_line(
     // of scope by its `row_span` in `generate_table_cell` anyway.
     //
     // Measured on Excel's own text box, which a rule on the row's boundary
-    // never shrinks: `cell_inset_with_border`'s half-width share is the room
+    // never shrinks: `cell_layout_inset`'s half-width share is the room
     // Typst's layout gives the stroke, not room Excel takes from the text.
     // Counting it turned the 17pt header row of `table-multiple.xlsx` tight
     // under every table style that rules it, swapping its bottom seat for the
@@ -735,6 +742,11 @@ const DATA_BAR_VERTICAL_INSET_PT: f64 = 2.0;
 /// The outline of a data bar with `border="1"`: one 96-dpi screen pixel,
 /// Excel's bar border (unmeasured against a print).
 const DATA_BAR_BORDER_PT: f64 = 0.75;
+
+/// A data bar's axis: a dashed rule down the whole row, as measured in a
+/// Windows Excel export (0.84 pt wide, 2.64 pt dashes, 0.84 pt gaps).
+const DATA_BAR_AXIS_PT: f64 = 0.84;
+const DATA_BAR_AXIS_DASH_PT: f64 = 2.64;
 
 /// Floor for rows shorter than the inset, so a bar never vanishes or inverts.
 const DATA_BAR_MIN_HEIGHT_PT: f64 = 1.0;
@@ -832,10 +844,11 @@ const ARROW_ICON_HEAD_LENGTH_FRACTION: f64 = 6.0 / 12.0;
 
 /// Diameter of a circular icon-set icon, in points.
 ///
-/// Measured from Excel's export of the audited workbook: 6.72pt printed at
-/// that sheet's 75% scale, so 8.96pt at 100%. The `●` character it used to
-/// print is a little over half that (#536).
-const CIRCLE_ICON_DIAMETER_PT: f64 = 8.96;
+/// 22 of the 24 pixels of Windows Excel's 10.92pt sprite, outline included.
+/// The `●` character it used to print is about half that (#536).
+const CIRCLE_ICON_DIAMETER_PT: f64 = 10.01;
+/// One pixel of that sprite.
+const CIRCLE_ICON_OUTLINE_PT: f64 = 0.455;
 
 /// How wide Excel draws an arrow's outline, in points.
 ///
@@ -868,12 +881,20 @@ fn icon_sprite_box(content: &str) -> String {
 /// characters — symbols, flags, stars.
 fn icon_shape(glyph: &str, color: Option<Color>, shading: Option<IconShading>) -> Option<String> {
     if glyph == crate::ir::ICON_CIRCLE {
-        let radius: f64 = CIRCLE_ICON_DIAMETER_PT / 2.0;
         let paint: String = color
             .map(|c| rgb(&c))
             .unwrap_or_else(|| "black".to_string());
+        // Stroked inside the disc's edge, as the sprite is.
+        let (radius, stroke): (f64, String) = match shading {
+            Some(shading) => (
+                (CIRCLE_ICON_DIAMETER_PT - CIRCLE_ICON_OUTLINE_PT) / 2.0,
+                format!("{CIRCLE_ICON_OUTLINE_PT}pt + {}", rgb(&shading.outline)),
+            ),
+            None => (CIRCLE_ICON_DIAMETER_PT / 2.0, "none".to_string()),
+        };
         return Some(icon_sprite_box(&format!(
-            "circle(radius: {}pt, fill: {paint}, stroke: none)",
+            "box(inset: (x: {}pt))[#circle(radius: {}pt, fill: {paint}, stroke: {stroke})]",
+            format_geometry((ICON_SET_BOX_SIZE_PT / 2.0 - radius).max(0.0)),
             format_f64(radius)
         )));
     }
@@ -931,6 +952,9 @@ fn arrow_icon_polygon(
     // that was never measured keeps the flat stand-in under an outline derived
     // from it, which is close for green and olive for amber (issue #1134).
     let (fill, outline): (String, String) = match shading {
+        Some(shading) if shading.fill_start == shading.fill_end => {
+            (rgb(&shading.fill_start), rgb(&shading.outline))
+        }
         Some(shading) => (
             format!(
                 "gradient.linear(angle: {ARROW_ICON_GRADIENT_ANGLE_DEG}deg, space: rgb, {}, {})",
@@ -1052,6 +1076,7 @@ fn generate_table_cell(
         && (declared_vertical_align == Some(CellVerticalAlign::Center)
             || (declared_vertical_align == Some(CellVerticalAlign::Bottom) && cell.col_span > 1))
         && cell.row_span <= 1
+        && cell.merge_row_window.is_none()
         && cell
             .content
             .iter()
@@ -1081,6 +1106,20 @@ fn generate_table_cell(
         || cell.padding.is_some()
         || seats_on_row_line;
 
+    // One page's part of a merge that crosses the end of a page draws its
+    // fill and borders as a cell of its own, and its content as the whole
+    // merge's, cut to the part.
+    let part_height_pt: Option<f64> = cell_track_height.or(row_minimum_height);
+    let whole_merge: Option<TableCell> = cell.merge_row_window.map(|window| TableCell {
+        row_span: window.row_span,
+        ..cell.clone()
+    });
+    let content_cell: &TableCell = whole_merge.as_ref().unwrap_or(cell);
+    let content_track_height: Option<f64> = match cell.merge_row_window {
+        Some(window) => Some(window.height_pt),
+        None => cell_track_height,
+    };
+
     let enclosing_cell_seats_on_descender: bool = ctx.cell_seats_text_on_descender;
     let enclosing_cell_vertical_align: Option<CellVerticalAlign> = ctx.cell_vertical_align;
     let enclosing_cell_sheet_row_line: Option<SheetRowLine> = ctx.cell_sheet_row_line.take();
@@ -1094,13 +1133,18 @@ fn generate_table_cell(
     // row seats its first baseline a measured whole point below the track's
     // top (issue #1606), while a top-aligned multi-row merge is outside the
     // measured regime. Auto rows have no fixed grid track at all.
-    ctx.cell_sheet_seat = cell_track_height
+    ctx.cell_sheet_seat = content_track_height
         .filter(|_| ctx.table_seats_bottom_aligned_text_on_descender)
         .filter(|_| {
-            cell.row_span <= 1 || effective_vertical_align == Some(CellVerticalAlign::Center)
+            content_cell.row_span <= 1
+                || effective_vertical_align == Some(CellVerticalAlign::Center)
         })
         .map(|track_pt| {
-            let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
+            let inset: Insets = cell_layout_inset(
+                cell,
+                default_cell_padding,
+                ctx.table_seats_on_windows_descent,
+            );
             SheetCellSeat {
                 track_pt,
                 inset_top_pt: inset.top,
@@ -1108,7 +1152,7 @@ fn generate_table_cell(
                 descent_floor_pt: ctx.table_bottom_aligned_descent_floor_pt,
                 seats_on_windows_descent: ctx.table_seats_on_windows_descent,
                 is_horizontally_merged: cell.col_span > 1,
-                is_centered_multi_row: cell.row_span > 1
+                is_centered_multi_row: content_cell.row_span > 1
                     && effective_vertical_align == Some(CellVerticalAlign::Center),
                 row_has_thick_bottom: cell.row_has_thick_bottom,
             }
@@ -1135,7 +1179,7 @@ fn generate_table_cell(
             clamped_colspan,
             default_cell_padding,
             paints_boundary_bands,
-            ctx.table_uses_powerpoint_line_box,
+            ctx.table_uses_powerpoint_line_box || ctx.table_seats_on_windows_descent,
             seats_on_row_line.then_some(CellVerticalAlign::Center),
         );
         out.push_str(")[");
@@ -1157,7 +1201,11 @@ fn generate_table_cell(
     // edges (the cell's box less its inset), so the drawing layer can find
     // where each printed page's rows lie (issue #2519).
     if let Some(label) = ctx.cell_row_marker.take() {
-        let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
+        let inset: Insets = cell_layout_inset(
+            cell,
+            default_cell_padding,
+            ctx.table_seats_on_windows_descent,
+        );
         let _ = write!(
             out,
             "#place(top + left, dy: {}pt)[#metadata(none)<{label}-t>]#place(bottom + left, dy: {}pt)[#metadata(none)<{label}-b>]",
@@ -1167,7 +1215,11 @@ fn generate_table_cell(
     }
 
     if let Some(band) = &boundary_band {
-        let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
+        let inset: Insets = cell_layout_inset(
+            cell,
+            default_cell_padding,
+            ctx.table_seats_on_windows_descent,
+        );
         if let Some(border) = band.painted_border {
             match band.paint_model {
                 TableBorderPaintModel::ExcelBoundaryBands => {
@@ -1216,8 +1268,13 @@ fn generate_table_cell(
         // to within one level. The earlier 70% stopped short of Excel
         // altogether and left brief bars reading near-solid.
         let pct = db.fill_pct.clamp(0.0, 100.0);
-        let cell_inset: Insets = cell_inset_with_border(cell, default_cell_padding);
-        let (bar_dx, bar_width): (f64, String) = match ctx.available_measure_pt {
+        let start_pct = db.start_pct.clamp(0.0, 100.0);
+        let cell_inset: Insets = cell_layout_inset(
+            cell,
+            default_cell_padding,
+            ctx.table_seats_on_windows_descent,
+        );
+        let (bar_dx, bar_width): (String, String) = match ctx.available_measure_pt {
             Some(content_width) => {
                 // `available_measure_pt` is the column span less the text
                 // inset. Restore the full span, apply Excel's independent bar
@@ -1230,11 +1287,20 @@ fn generate_table_cell(
                     .max(0.0);
                 let painted_width = (track_width * pct / 100.0).round();
                 (
-                    DATA_BAR_LEFT_INSET_PT - cell_inset.left,
+                    format!(
+                        "{}pt",
+                        format_geometry(
+                            DATA_BAR_LEFT_INSET_PT - cell_inset.left
+                                + track_width * start_pct / 100.0
+                        )
+                    ),
                     format!("{}pt", format_f64(painted_width)),
                 )
             }
-            None => (0.0, format!("{}%", format_f64(pct))),
+            None => (
+                format!("{}%", format_f64(start_pct)),
+                format!("{}%", format_f64(pct)),
+            ),
         };
         let bar_height: String = match row_height {
             Some(height) => {
@@ -1252,9 +1318,10 @@ fn generate_table_cell(
             rgb(&db.color)
         } else {
             format!(
-                "gradient.linear({}, {}.lighten(83%), space: rgb)",
+                "gradient.linear({}, {}.lighten(83%), {}space: rgb)",
                 rgb(&db.color),
-                rgb(&db.color)
+                rgb(&db.color),
+                if db.leftwards { "angle: 180deg, " } else { "" }
             )
         };
         let stroke: String = db
@@ -1267,13 +1334,30 @@ fn generate_table_cell(
                 )
             })
             .unwrap_or_default();
-        let _ = write!(
-            out,
-            "#place(left + horizon, dx: {}pt, box(width: {}, height: {}, fill: {fill}{stroke}))",
-            format_geometry(bar_dx),
-            bar_width,
-            bar_height,
-        );
+        if pct > 0.0 {
+            let _ = write!(
+                out,
+                "#place(left + horizon, dx: {bar_dx}, box(width: {bar_width}, height: {bar_height}, fill: {fill}{stroke}))",
+            );
+        }
+        if let (Some(axis), Some(height), Some(content_width)) =
+            (db.axis, row_height, ctx.available_measure_pt)
+        {
+            let track_width: f64 = content_width + cell_inset.left + cell_inset.right
+                - DATA_BAR_LEFT_INSET_PT
+                - DATA_BAR_RIGHT_INSET_PT;
+            let _ = write!(
+                out,
+                "#place(top + left, dx: {}pt, dy: {}pt, line(angle: 90deg, length: {}pt, stroke: (paint: {}, thickness: {DATA_BAR_AXIS_PT}pt, dash: ({DATA_BAR_AXIS_DASH_PT}pt, {DATA_BAR_AXIS_PT}pt))))",
+                format_geometry(
+                    DATA_BAR_LEFT_INSET_PT - cell_inset.left
+                        + track_width * axis.position_pct / 100.0
+                ),
+                format_geometry(-cell_inset.top),
+                format_f64(height),
+                rgb(&axis.color),
+            );
+        }
     }
 
     if let Some(ref icon) = cell.icon_text {
@@ -1300,7 +1384,11 @@ fn generate_table_cell(
         // line: Excel seats the sprite's box `ICON_SET_TOP_INSET_PT` below the
         // boundary whatever the track's height, and the ink hangs inside that
         // box wherever the sprite puts it (issue #1202).
-        let cell_inset: Insets = cell_inset_with_border(cell, default_cell_padding);
+        let cell_inset: Insets = cell_layout_inset(
+            cell,
+            default_cell_padding,
+            ctx.table_seats_on_windows_descent,
+        );
         let icon_dx: f64 = ICON_SET_LEFT_INSET_PT - cell_inset.left;
         let icon_dy: f64 = ICON_SET_TOP_INSET_PT - cell_inset.top;
         let anchor: String = format!(
@@ -1347,6 +1435,18 @@ fn generate_table_cell(
             ctx,
         );
     }
+
+    let row_part: Option<MergeRowPart> = merge_row_part(
+        cell,
+        part_height_pt,
+        effective_vertical_align,
+        default_cell_padding,
+        ctx,
+    );
+    if row_part.is_some() {
+        out.push_str(MergeRowPart::OPEN);
+    }
+    let (cell, cell_track_height): (&TableCell, Option<f64>) = (content_cell, content_track_height);
 
     // Writer's positive-axis origin and Excel's filled-merge centring are
     // visual seats, not new layout measure. Keeping them as translations
@@ -1741,6 +1841,9 @@ fn generate_table_cell(
     if wraps_content_shift {
         out.push(']');
     }
+    if let Some(part) = &row_part {
+        part.close(out);
+    }
     ctx.cell_seats_text_on_descender = enclosing_cell_seats_on_descender;
     ctx.cell_vertical_align = enclosing_cell_vertical_align;
     ctx.cell_sheet_row_line = enclosing_cell_sheet_row_line;
@@ -1815,7 +1918,11 @@ fn wrapped_merge_part(
     }
     let window: crate::ir::SheetMergeWindow = cell.merge_window?;
     let part_width_pt: f64 = ctx.sheet_cell_box.as_ref()?.part_width_pt;
-    let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
+    let inset: Insets = cell_layout_inset(
+        cell,
+        default_cell_padding,
+        ctx.table_seats_on_windows_descent,
+    );
     Some(WrappedMergePart {
         measure_pt: (window.width_pt - inset.left - inset.right).max(0.0),
         part_width_pt,
@@ -1839,6 +1946,94 @@ impl WrappedMergePart {
         );
     }
 }
+
+/// One printed page's part of a merge that crosses the end of a page (see
+/// `split_merges_at_page_ends`).
+///
+/// The content is laid out in the whole merge's height, moved up by the part
+/// of the merge above, and clipped at the part's edges. A part the text does
+/// not reach gets none of it, so no page carries text it does not show.
+struct MergeRowPart {
+    /// The width between the cell's insets, or all there is.
+    measure: String,
+    /// This part's box, gridline to gridline.
+    width: String,
+    height_pt: f64,
+    window: crate::ir::SheetMergeRowWindow,
+    inset: Insets,
+    vertical_align: Option<CellVerticalAlign>,
+}
+
+fn merge_row_part(
+    cell: &TableCell,
+    part_height_pt: Option<f64>,
+    vertical_align: Option<CellVerticalAlign>,
+    default_cell_padding: Insets,
+    ctx: &GenCtx,
+) -> Option<MergeRowPart> {
+    let window: crate::ir::SheetMergeRowWindow = cell.merge_row_window?;
+    let inset: Insets = cell_layout_inset(
+        cell,
+        default_cell_padding,
+        ctx.table_seats_on_windows_descent,
+    );
+    let width_pt: Option<f64> = ctx
+        .sheet_cell_box
+        .as_ref()
+        .map(|cell_box| cell_box.part_width_pt);
+    let points = |value: f64| format!("{}pt", format_f64(value.max(0.0)));
+    Some(MergeRowPart {
+        measure: width_pt.map_or("100%".to_string(), |width| {
+            points(width - inset.left - inset.right)
+        }),
+        width: width_pt.map_or("100%".to_string(), points),
+        height_pt: part_height_pt?,
+        window,
+        inset,
+        vertical_align,
+    })
+}
+
+impl MergeRowPart {
+    const OPEN: &'static str = "#context { let o2p-merge = [";
+
+    fn close(&self, out: &mut String) {
+        let room_pt: f64 = (self.window.height_pt - self.inset.top - self.inset.bottom).max(0.0);
+        // Where the content starts below the merge's top inset, given its
+        // height.
+        let (align, top): (&str, &str) = match self.vertical_align {
+            Some(CellVerticalAlign::Top) => ("top", "0pt"),
+            Some(CellVerticalAlign::Center) => ("horizon", "(room - text) / 2"),
+            _ => ("bottom", "room - text"),
+        };
+        // Content placed out of flow, as turned text is, measures nothing:
+        // every part draws it and the clip decides.
+        let _ = write!(
+            out,
+            "]; let room = {room}pt; let text = measure(box(width: {measure}, o2p-merge)).height; \
+             let start = {top} + {inset_top}pt; \
+             if text == 0pt or (start + text > {from}pt and start < {to}pt) {{ \
+             place(top + left, dx: {dx}pt, dy: {dy}pt, box(width: {width}, height: {height}pt, clip: true, \
+             place(top + left, dx: {inset_left}pt, dy: {shift}pt, \
+             box(width: {measure}, height: room, align({align} + left, o2p-merge))))) }} }}",
+            room = format_f64(room_pt),
+            measure = self.measure,
+            inset_top = format_f64(self.inset.top),
+            from = format_f64(self.window.offset_pt + MERGE_PART_TOUCH_PT),
+            to = format_f64(self.window.offset_pt + self.height_pt - MERGE_PART_TOUCH_PT),
+            dx = format_geometry(-self.inset.left),
+            dy = format_geometry(-self.inset.top),
+            width = self.width,
+            height = format_f64(self.height_pt),
+            inset_left = format_geometry(self.inset.left),
+            shift = format_geometry(self.inset.top - self.window.offset_pt),
+        );
+    }
+}
+
+/// How far a line box may reach into a merge's part without any of its ink
+/// showing there.
+const MERGE_PART_TOUCH_PT: f64 = 1.0;
 
 /// The clip Excel puts on a wrapped sheet cell in a row of fixed height.
 ///
@@ -1898,7 +2093,11 @@ fn wrapped_overflow_clip(
     // (issue #2662).
     let track_pt: f64 = cell_track_height.or(row_height.filter(|_| cell.row_span <= 1))?;
     let measure_pt: f64 = ctx.available_measure_pt?;
-    let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
+    let inset: Insets = cell_layout_inset(
+        cell,
+        default_cell_padding,
+        ctx.table_seats_on_windows_descent,
+    );
     let room_pt: f64 = (track_pt - inset.top - inset.bottom).max(0.0);
     Some(WrappedOverflowClip {
         measure_pt,
@@ -1955,7 +2154,11 @@ fn generate_sparkline_overlay(
     ctx: &mut GenCtx,
 ) {
     let scale = ctx.sheet_print_scale().unwrap_or(1.0).max(0.01);
-    let inset = cell_inset_with_border(cell, default_cell_padding);
+    let inset = cell_layout_inset(
+        cell,
+        default_cell_padding,
+        ctx.table_seats_on_windows_descent,
+    );
     let Some(content_width_pt) = ctx.available_measure_pt else {
         return;
     };
@@ -2311,9 +2514,17 @@ pub(super) fn format_geometry(value: f64) -> String {
 /// #503). PowerPoint table borders sit on row boundaries and do not add to the
 /// row track; that path emits the cell padding without this border adjustment
 /// (issue #1914).
-fn cell_inset_with_border(cell: &TableCell, default_cell_padding: Insets) -> Insets {
+///
+/// Excel on Windows does not count it either: its automatic rows take the
+/// whole screen pixels of their text, bordered or not, so with
+/// `borders_take_no_room` the inset is the padding alone (issue #2725).
+fn cell_layout_inset(
+    cell: &TableCell,
+    default_cell_padding: Insets,
+    borders_take_no_room: bool,
+) -> Insets {
     let padding: Insets = cell.padding.unwrap_or(default_cell_padding);
-    let Some(border) = &cell.border else {
+    let Some(border) = cell.border.as_ref().filter(|_| !borders_take_no_room) else {
         return padding;
     };
     let half = |side: &Option<BorderSide>| side.as_ref().map_or(0.0, |s| s.width / 2.0);
@@ -3021,7 +3232,11 @@ fn auto_row_frame_height_estimate_pt(
                 ctx.table_seats_on_windows_descent,
                 ctx.in_top_aligned_floating_text_box,
             )?;
-            let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
+            let inset: Insets = cell_layout_inset(
+                cell,
+                default_cell_padding,
+                ctx.table_seats_on_windows_descent,
+            );
             Some(
                 (line_box.top_em + line_box.bottom_em) * line_box.font_size_pt
                     + inset.top
@@ -3070,6 +3285,10 @@ pub(super) fn word_story_table_height_pt(
         bottom: 5.0,
         left: 5.0,
     });
+    // A Windows sheet's lines take the box its cells are drawn in.
+    let windows_print_scale: Option<f64> = table
+        .seats_on_windows_descent
+        .then(|| table.print_scale.unwrap_or(1.0));
     table.rows.iter().try_fold(0.0, |height_pt, row| {
         let row_pt: f64 = match row.height {
             Some(exact_pt) => exact_pt,
@@ -3087,7 +3306,11 @@ pub(super) fn word_story_table_height_pt(
                     let width_pt: f64 =
                         table.column_widths.get(column..column + span)?.iter().sum();
                     column += span;
-                    let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
+                    let inset: Insets = cell_layout_inset(
+                        cell,
+                        default_cell_padding,
+                        table.seats_on_windows_descent,
+                    );
                     // An unwrapped sheet cell's lines never break.
                     let text_width_pt: f64 = if sheet_cells && !cell.wraps_text {
                         f64::INFINITY
@@ -3100,6 +3323,7 @@ pub(super) fn word_story_table_height_pt(
                         line_grid_pitch,
                         row_east_asian,
                         table.default_vertical_align,
+                        windows_print_scale,
                     )?;
                     tallest_pt = tallest_pt.max(inset.top + content_pt + inset.bottom);
                 }
@@ -3131,7 +3355,8 @@ pub(super) fn sheet_row_wrapped_line_count(table: &Table, row: &TableRow) -> Opt
         if !cell.wraps_text || cell.col_span != 1 || cell.row_span != 1 {
             continue;
         }
-        let inset: Insets = cell_inset_with_border(cell, default_cell_padding);
+        let inset: Insets =
+            cell_layout_inset(cell, default_cell_padding, table.seats_on_windows_descent);
         let text_width_pt: f64 = width_pt - inset.left - inset.right;
         let mut lines: usize = 0;
         for block in &cell.content {
@@ -3162,6 +3387,7 @@ fn word_story_cell_content_height_pt(
     line_grid_pitch: Option<f64>,
     row_east_asian: RowEastAsianMetrics,
     default_vertical_align: Option<CellVerticalAlign>,
+    windows_print_scale: Option<f64>,
 ) -> Option<f64> {
     let mut height_pt: f64 = 0.0;
     for (index, block) in cell.content.iter().enumerate() {
@@ -3193,8 +3419,8 @@ fn word_story_cell_content_height_pt(
             false,
             None,
             None,
-            None,
-            false,
+            windows_print_scale,
+            windows_print_scale.is_some(),
             false,
         )?;
         // An infinite width is an unwrapped sheet cell's: one line, its
@@ -3719,7 +3945,7 @@ fn write_cell_params(
     clamped_colspan: u32,
     default_cell_padding: Insets,
     paints_boundary_bands: bool,
-    uses_powerpoint_table_layout: bool,
+    borders_take_no_room: bool,
     // Emit centering for cells sharing the tight-row seat, including horizontal
     // bottom merges and cells inheriting centering from the table default.
     forced_vertical_align: Option<CellVerticalAlign>,
@@ -3744,11 +3970,7 @@ fn write_cell_params(
         );
         write_param(out, &mut first, &fill);
     }
-    let inset: Insets = if uses_powerpoint_table_layout {
-        cell.padding.unwrap_or(default_cell_padding)
-    } else {
-        cell_inset_with_border(cell, default_cell_padding)
-    };
+    let inset: Insets = cell_layout_inset(cell, default_cell_padding, borders_take_no_room);
     if cell.padding.is_some() || cell.border.is_some() {
         write_param(
             out,

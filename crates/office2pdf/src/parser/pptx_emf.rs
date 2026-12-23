@@ -37,6 +37,7 @@ const EMR_STROKEPATH: u32 = 64;
 const EMR_POLYGON16: u32 = 86;
 const EMR_POLYLINE16: u32 = 87;
 const EMR_POLYBEZIERTO16: u32 = 88;
+const EMR_POLYLINETO16: u32 = 89;
 const EMR_POLYPOLYLINE16: u32 = 90;
 const EMR_POLYPOLYGON16: u32 = 91;
 const EMR_BITBLT: u32 = 76;
@@ -504,6 +505,11 @@ impl EmfSvgConverter {
                 };
                 self.handle_line_to(point);
             }
+            EMR_POLYLINETO16 => {
+                for point in parse_points16(body, 20, read_u32(body, 16)? as usize)? {
+                    self.handle_line_to(point);
+                }
+            }
             EMR_POLYBEZIERTO16 => self.handle_polybezier_to16(body)?,
             EMR_CLOSEFIGURE => {
                 if let Some(path) = self.current_path.as_mut()
@@ -970,6 +976,9 @@ impl EmfSvgConverter {
         let polygon_count: usize = read_u32(body, 16)? as usize;
         let point_count: usize = read_u32(body, 20)? as usize;
         let counts_offset: usize = 24;
+        if !holds_items(body, counts_offset, polygon_count) {
+            return None;
+        }
         let mut counts = Vec::with_capacity(polygon_count);
         for index in 0..polygon_count {
             counts.push(read_u32(body, counts_offset + index * 4)? as usize);
@@ -1306,7 +1315,16 @@ fn append_move_to(out: &mut String, point: Point) {
     let _ = write!(out, "M {} {}", point.x, point.y);
 }
 
+/// Whether `data` holds `count` four-byte items from `offset` on, checked
+/// before room for the count a record states is set aside.
+fn holds_items(data: &[u8], offset: usize, count: usize) -> bool {
+    data.len().saturating_sub(offset) / 4 >= count
+}
+
 fn parse_points16(data: &[u8], offset: usize, count: usize) -> Option<Vec<Point>> {
+    if !holds_items(data, offset, count) {
+        return None;
+    }
     let mut points = Vec::with_capacity(count);
     for index in 0..count {
         let point_offset: usize = offset.checked_add(index.checked_mul(4)?)?;

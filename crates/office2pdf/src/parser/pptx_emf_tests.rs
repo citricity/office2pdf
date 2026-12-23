@@ -1138,6 +1138,29 @@ fn line_to_inside_a_path_extends_the_path_instead_of_painting() {
     assert_eq!(paths[0].attr("fill"), "#00ff00");
 }
 
+/// `EMR_POLYLINETO16` draws several lines on from the current position, as
+/// PDF-to-EMF writers put every rule and box of a page.
+#[test]
+fn polyline_to_inside_a_path_extends_it_through_every_point() {
+    let mut emf = EmfBuilder::new();
+    emf.brush(1, 0x0000_FF00).select(1);
+    emf.record(59, &[]); // EMR_BEGINPATH
+    emf.move_to(0, 0);
+    let mut body: Vec<u8> = EmfBuilder::i32s(&[0, 0, 100, 50, 3]);
+    for value in [100_i16, 0, 100, 50, 0, 50] {
+        body.extend_from_slice(&value.to_le_bytes());
+    }
+    emf.record(89, &body); // EMR_POLYLINETO16
+    emf.record(61, &[]); // EMR_CLOSEFIGURE
+    emf.record(60, &[]); // EMR_ENDPATH
+    emf.record(62, &EmfBuilder::i32s(&[0, 0, 100, 50])); // EMR_FILLPATH
+    let svg = emf.svg();
+    let paths = paths(&svg);
+
+    assert_eq!(paths.len(), 1, "{svg}");
+    assert_eq!(paths[0].attr("d"), "M 0 0 L 100 0 L 100 50 L 0 50 Z");
+}
+
 #[test]
 fn cosmetic_pens_draw_one_unit_and_geometric_pens_their_width() {
     let mut emf = EmfBuilder::new();
@@ -1216,4 +1239,16 @@ fn stretched_bitmaps_at_the_edge_of_the_coordinate_range_do_not_overflow() {
         .find(|image| image.number("x") == f64::from(i32::MAX - 15))
         .expect("the mirrored bitmap paints");
     assert_eq!(mirrored.number("width"), 10.0);
+}
+
+/// A record stating more points than it holds is refused before room is set
+/// aside for them: 4 billion points are 34 GB, and running out aborts.
+#[test]
+fn a_record_stating_more_points_than_it_holds_is_refused() {
+    let mut body = EmfBuilder::u32s(&[0, 0, 0, 0, u32::MAX]);
+    body.extend([0; 8]);
+    let points = |count: usize| super::parse_points16(&body, 20, count).map(|points| points.len());
+    assert_eq!(points(u32::MAX as usize), None);
+    assert_eq!(points(3), None);
+    assert_eq!(points(2), Some(2));
 }

@@ -746,6 +746,73 @@ pub struct ChartAxisDetails {
     /// `<c:catAx><c:tickLblPos val="none"/>`: the category axis is drawn but
     /// prints no labels.
     pub category_labels_hidden: bool,
+    /// Set for a chart on a worksheet laid out as Excel on Windows prints it
+    /// (`Layout::Windows`): the renderer takes that Excel's automatic layout
+    /// in place of the Mac calibration.
+    pub windows_worksheet: bool,
+    /// What Excel takes a boolean chart element for that the file leaves out:
+    /// the schema's default, true, unless a version before Excel 2010 wrote
+    /// the workbook, which left such elements out for false.
+    pub absent_is_true: bool,
+    /// The view of a pie drawn as a disc in perspective (`<c:pie3DChart>`).
+    pub pie_view: Option<ChartPieView>,
+    /// `<c:style>`: which of Office's 48 chart styles colours the chart.
+    pub chart_style: Option<i64>,
+    /// `<c:hiLowLines>`: a line from each category's highest line point to its
+    /// lowest.
+    pub high_low_lines: Option<ChartLine>,
+    /// `<c:roundedCorners>`.
+    pub rounded_corners: Option<bool>,
+    /// `<c:title><c:overlay val="1"/>`: the chart title prints over the plot,
+    /// which reserves nothing for it.
+    pub title_overlay: bool,
+    /// Byte offsets into the chart title at which a new paragraph starts.
+    pub title_paragraph_starts: Vec<usize>,
+    /// `<c:catAx><c:tickLblPos val="low"/>` (or `high`): the category labels
+    /// keep to the plot's edge instead of following an axis that crosses
+    /// inside the plot.
+    pub category_labels_at_edge: bool,
+    /// The same for the value axis' labels.
+    pub value_labels_at_edge: bool,
+    /// `<c:legend><c:layout>` stating the legend's place on the chart area,
+    /// `(x, y)` as fractions of it.
+    pub legend_origin: Option<(f64, f64)>,
+    /// The width and height that layout states, as fractions of the chart.
+    pub legend_size: Option<(f64, f64)>,
+    /// `<c:legend><c:overlay val="1"/>`: the legend takes nothing off the plot.
+    pub legend_overlay: bool,
+    /// `<c:tickLblSkip>`: the category axis labels every n-th category.
+    pub category_label_skip: Option<usize>,
+    /// `<c:majorGridlines>` of the category (or X) axis, which run across it;
+    /// `None` when the element is absent.
+    pub category_gridline: Option<ChartLine>,
+    /// `<c:majorGridlines>` of the value axis; `None` when absent.
+    pub value_gridline: Option<ChartLine>,
+    /// A scatter or bubble chart's X axis bounds and major unit.
+    pub x_axis_min: Option<f64>,
+    pub x_axis_max: Option<f64>,
+    pub x_axis_major_unit: Option<f64>,
+    /// The secondary value axis' `<c:title>`, its run properties and turn.
+    pub secondary_value_title: Option<String>,
+    /// The category axis' title whatever its turn, empty when the file states
+    /// an empty one: Excel on Windows still keeps its band.
+    pub stated_category_title: Option<String>,
+    /// The primary value axis' title, as [`Self::stated_category_title`].
+    pub stated_value_title: Option<String>,
+    pub secondary_value_title_style: ChartTextStyle,
+    pub secondary_value_title_turn: ChartTitleTurn,
+    /// `<c:plotArea><c:spPr>`: the plot rectangle's own fill and outline.
+    pub plot_area_fill: ChartAreaFill,
+    pub plot_area_outline: ChartAreaOutline,
+}
+
+/// How a `<c:pie3DChart>` is seen (`<c:view3D>`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChartPieView {
+    /// `<c:rotX>`: how far the viewer looks down on the disc, in degrees.
+    pub elevation_deg: f64,
+    /// `<c:rotY>`: how far the disc is turned clockwise, in degrees.
+    pub turn_deg: f64,
 }
 
 /// [`Chart::axis_title_styles`].
@@ -1291,6 +1358,8 @@ pub struct DataLabels {
     pub show_percent: bool,
     /// `<c:separator>` between the enabled parts.
     pub separator: String,
+    /// Whether `<c:separator>` was stated.
+    pub separator_stated: bool,
     /// `<c:dLbls><c:numFmt formatCode>` — how the label prints its value.
     /// Outranks the series' cache format, which is the source cell's own
     /// (issue #865).
@@ -1347,6 +1416,7 @@ impl Default for DataLabels {
             show_percent: false,
             number_format: None,
             separator: "; ".to_string(),
+            separator_stated: false,
             text_style: ChartTextStyle::default(),
             position: DataLabelPosition::Center,
             position_stated: false,
@@ -1437,6 +1507,11 @@ pub enum MarkerSymbol {
     Triangle,
     /// `x` — a diagonal cross.
     Cross,
+    /// `star` — a diagonal cross and an upright.
+    Star,
+    Plus,
+    Dot,
+    Dash,
 }
 
 /// A chart shape's fill declaration, independent of its colour and outline.
@@ -1615,6 +1690,15 @@ pub struct ChartSeries {
     /// colour: a stated opacity or a preset pattern (issue #2680). `None`
     /// paints [`Self::fill`] opaque.
     pub area_paint: Option<ChartAreaPaint>,
+    /// `<c:smooth>`: the line runs through its points as a curve.
+    pub smooth: Option<bool>,
+    /// `<a:ln><a:prstDash>` of the series' line.
+    pub line_dash: Option<BorderLineStyle>,
+    /// The outline each `<c:dPt>` states, by point index.
+    pub point_outlines: Vec<Option<ChartSeriesOutline>>,
+    /// `<c:invertIfNegative>`: a bar below zero prints white in a black
+    /// outline.
+    pub invert_if_negative: Option<bool>,
 }
 
 /// A filled series' stated outline: `c:spPr/a:ln` with a solid colour.
@@ -1625,6 +1709,8 @@ pub enum ChartAreaPaint {
     Translucent(f64),
     /// `<a:pattFill>`.
     Pattern(PatternFill),
+    /// `<a:gradFill>`.
+    Gradient(ChartAreaGradient),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2238,11 +2324,43 @@ pub struct DataBarInfo {
     pub color: Color,
     /// Fill percentage in percentage points from 0.0 to 100.0.
     pub fill_pct: f64,
+    /// Where the bar's left end sits, in percentage points of the same track.
+    pub start_pct: f64,
+    /// The bar grows leftwards: a negative one, or any in a right-to-left
+    /// format. It fades towards the end it grows to.
+    pub leftwards: bool,
     /// A solid bar (`x14:dataBar gradient="0"`) rather than Excel's default
     /// fade to white.
     pub solid: bool,
     /// The bar's outline (`x14:dataBar border="1"`), where it has one.
     pub border: Option<Color>,
+    /// The dashed axis between negative and positive bars, where the format
+    /// shows one.
+    pub axis: Option<DataBarAxis>,
+}
+
+impl DataBarInfo {
+    /// A plain fading bar from the cell's left edge.
+    pub fn from_left(color: Color, fill_pct: f64) -> Self {
+        Self {
+            color,
+            fill_pct,
+            start_pct: 0.0,
+            leftwards: false,
+            solid: false,
+            border: None,
+            axis: None,
+        }
+    }
+}
+
+/// The axis of a data bar format whose values may be negative.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DataBarAxis {
+    /// Its place on the track, in percentage points from the left.
+    pub position_pct: f64,
+    /// Line color.
+    pub color: Color,
 }
 
 /// A line sparkline painted inside a spreadsheet cell.
@@ -2374,6 +2492,11 @@ pub struct TableCell {
     /// merge. The renderer lays the line out across the whole merge, as
     /// Excel does, and prints the part that falls in this cell (issue #631).
     pub merge_window: Option<SheetMergeWindow>,
+    /// Set on each printed page's part of a merge down worksheet rows that
+    /// crosses the end of a page: where this part sits in the whole merge.
+    /// The renderer lays the content out in the whole merge, as Excel does,
+    /// and prints what falls in this part (issue #2726).
+    pub merge_row_window: Option<SheetMergeRowWindow>,
     /// How far the unwrapped line itself extends, in points, from the cell's
     /// own left gridline to the end of its text, inset included. Set together
     /// with `spill_width`, which is the *reach* the line may paint across —
@@ -2425,6 +2548,7 @@ impl Default for TableCell {
             spill_reach_left_pt: None,
             spill_continuation_offset_pt: None,
             merge_window: None,
+            merge_row_window: None,
             spill_line_extent: None,
             vertical_align: None,
             padding: None,
@@ -2571,10 +2695,60 @@ pub struct SheetMergeWindow {
     pub width_pt: f64,
 }
 
+/// One printed page's part of a cell merged down rows that crosses the end of
+/// a page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SheetMergeRowWindow {
+    /// Height of the merge above this part, in points.
+    pub offset_pt: f64,
+    /// Height of the whole merge, in points.
+    pub height_pt: f64,
+    /// Rows of the whole merge.
+    pub row_span: u32,
+}
+
+/// An encoded image's bytes, shared by its copies: a picture that lies over
+/// several printed pages is placed on each of them.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ImageBytes(std::sync::Arc<Vec<u8>>);
+
+impl ImageBytes {
+    /// Whether both are copies of one image, without comparing their bytes.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for ImageBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ImageBytes({} bytes)", self.0.len())
+    }
+}
+
+impl std::ops::Deref for ImageBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl From<Vec<u8>> for ImageBytes {
+    fn from(data: Vec<u8>) -> Self {
+        Self(std::sync::Arc::new(data))
+    }
+}
+
+impl PartialEq<Vec<u8>> for ImageBytes {
+    fn eq(&self, other: &Vec<u8>) -> bool {
+        *self.0 == *other
+    }
+}
+
 /// Image data.
 #[derive(Debug, Clone)]
 pub struct ImageData {
-    pub data: Vec<u8>,
+    pub data: ImageBytes,
     /// Clockwise rotation in degrees about the image's centre: the picture's
     /// own `a:xfrm/@rot`, composed with the angle of any rotated ancestor
     /// `<p:grpSp>` in PPTX. `None` means upright (issues #682, #895, #1366).

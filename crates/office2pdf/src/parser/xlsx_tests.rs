@@ -2760,6 +2760,7 @@ fn overrun_sweep_picture_width_pt(
         theme_scheme: None,
         layout: crate::config::Layout::Mac,
         chartsheet_print_grid: false,
+        windows_stand_in: None,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
     let ctx: SheetContext = empty_sheet_context(
@@ -2872,6 +2873,7 @@ fn test_empty_sheet_context_derives_metric_from_normal_font() {
         theme_scheme: None,
         layout: crate::config::Layout::Mac,
         chartsheet_print_grid: false,
+        windows_stand_in: None,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
     let calibri_ctx = empty_sheet_context(
@@ -2897,6 +2899,7 @@ fn test_empty_sheet_context_derives_metric_from_normal_font() {
         theme_scheme: None,
         layout: crate::config::Layout::Mac,
         chartsheet_print_grid: false,
+        windows_stand_in: None,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
     assert_eq!(resolve_column_unit_pt(sheet, Some(&calibri_8)), 4.0);
@@ -3102,6 +3105,7 @@ fn test_empty_sheet_context_reads_declared_column_widths() {
         theme_scheme: None,
         layout: crate::config::Layout::Mac,
         chartsheet_print_grid: false,
+        windows_stand_in: None,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
 
@@ -3152,6 +3156,7 @@ fn theme_scheme_normal_font(size_pt: f64) -> NormalFont {
         theme_scheme: Some(ThemeFontSlot::Minor),
         layout: crate::config::Layout::Mac,
         chartsheet_print_grid: false,
+        windows_stand_in: None,
         theme_ui_script_faces: office_theme_ui_script_faces(),
     }
 }
@@ -3258,6 +3263,7 @@ fn substituted_face_normal_font(family: &str, size_pt: f64) -> NormalFont {
         theme_scheme: None,
         layout: crate::config::Layout::Mac,
         chartsheet_print_grid: false,
+        windows_stand_in: None,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     }
 }
@@ -3736,6 +3742,7 @@ fn bare_theme_trebuchet_normal_font() -> NormalFont {
         theme_scheme: Some(ThemeFontSlot::Minor),
         layout: crate::config::Layout::Mac,
         chartsheet_print_grid: false,
+        windows_stand_in: None,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     }
 }
@@ -4170,6 +4177,7 @@ fn named_face_printed_grid_measurements_are_not_extrapolated() {
         theme_scheme: Some(ThemeFontSlot::Minor),
         layout: crate::config::Layout::Mac,
         chartsheet_print_grid: false,
+        windows_stand_in: None,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
     assert_eq!(
@@ -4729,7 +4737,7 @@ fn thick_row_borders_expand_the_printed_boundary() {
 #[test]
 fn custom_row_heights_already_include_thick_border_reservations() {
     let data = include_bytes!("../../../../tests/fixtures/xlsx/issue_1181_fit_to_height.xlsx");
-    let points = row_boundaries::extract_row_boundary_points(data);
+    let points = row_boundaries::extract_row_boundary_points(data, crate::config::Layout::Mac);
 
     assert!(!points.contains_key("Monthly college budget"));
 }

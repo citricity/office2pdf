@@ -26,6 +26,8 @@
 //! `S`, `P`, `H` and `R` come from [`MEASURED`] where the face and size were
 //! measured, else from the face's digit advance and line pitch.
 
+use std::borrow::Cow;
+
 use super::xlsx_cells::NormalFont;
 
 /// Device units per point on the 600-dpi grid Excel prints a sheet on.
@@ -122,16 +124,6 @@ fn screen_ppem(size_pt: f64) -> f64 {
     ppem(size_pt, SCREEN_PX_PER_PT)
 }
 
-/// The face GDI draws `family` with, where a workbook names it by an alias
-/// whose Latin glyphs are the face's own.
-fn screen_face(family: &str) -> &str {
-    if family.eq_ignore_ascii_case("Arial CE") {
-        "Arial"
-    } else {
-        family
-    }
-}
-
 /// Each character of `text` in `family` at `size_pt` (bold or not) as it
 /// advances on a 96-dpi Windows screen, in pixels; `None` where the face's
 /// screen advances are not known or a character is not in the face.
@@ -145,7 +137,6 @@ fn screen_face(family: &str) -> &str {
 /// rows of Windows Excel exports of wrapped Aptos Narrow 11 cells, where no
 /// rounding of them fits more.
 fn screen_advances_px(family: &str, size_pt: f64, bold: bool, text: &str) -> Option<Vec<f64>> {
-    let family: &str = screen_face(family);
     let ppem: f64 = screen_ppem(size_pt);
     if family.eq_ignore_ascii_case(APTOS_NARROW_FAMILY) {
         return Some(
@@ -334,6 +325,10 @@ pub(super) struct WindowsFontMetrics {
 /// a large face pushed the probe columns onto a second page (Calibri 36,
 /// Arial and Aptos 28 and 36), `S` is the digit-advance rule's, which every
 /// other measured size of those faces bears out.
+///
+/// The last five faces were read off automatic rows only: `R` from the face as
+/// the Normal font, the screen row from it as a cell font under Calibri 7
+/// (issue #2727). Their digit widths are the derived ones, which match.
 type MeasuredSizes = &'static [(f64, u16, u16, u16, u16)];
 const MEASURED: &[(&str, MeasuredSizes)] = &[
     (
@@ -474,6 +469,73 @@ const MEASURED: &[(&str, MeasuredSizes)] = &[
             (20.0, 17, 106, 33, 210),
         ],
     ),
+    (
+        "Arial Narrow",
+        &[
+            (8.0, 5, 31, 17, 86),
+            (9.0, 5, 34, 18, 97),
+            (10.0, 6, 38, 17, 106),
+            (11.0, 7, 42, 22, 116),
+            (12.0, 7, 46, 21, 126),
+            (14.0, 9, 53, 24, 143),
+        ],
+    ),
+    (
+        "Century Gothic",
+        &[
+            (8.0, 6, 37, 18, 91),
+            (9.0, 7, 42, 19, 99),
+            (10.0, 7, 46, 18, 108),
+            (11.0, 8, 51, 22, 119),
+            (12.0, 9, 55, 23, 128),
+            (14.0, 11, 65, 24, 151),
+            (16.0, 12, 74, 26, 169),
+            (18.0, 13, 83, 32, 193),
+            (20.0, 15, 93, 35, 212),
+        ],
+    ),
+    (
+        "Comic Sans MS",
+        &[
+            (8.0, 7, 41, 17, 111),
+            (9.0, 7, 46, 19, 121),
+            (10.0, 8, 51, 20, 133),
+            (11.0, 9, 56, 22, 147),
+            (12.0, 10, 61, 26, 159),
+            (14.0, 12, 71, 28, 183),
+            (16.0, 13, 81, 32, 206),
+            (18.0, 15, 92, 36, 234),
+            (20.0, 16, 102, 42, 256),
+        ],
+    ),
+    (
+        "Malgun Gothic",
+        &[
+            (8.0, 6, 37, 15, 102),
+            (9.0, 7, 41, 16, 114),
+            (10.0, 7, 46, 18, 124),
+            (11.0, 8, 51, 22, 139),
+            (12.0, 9, 55, 23, 149),
+            (14.0, 10, 64, 27, 172),
+            (16.0, 12, 73, 35, 192),
+            (18.0, 13, 83, 35, 219),
+            (20.0, 15, 92, 42, 242),
+        ],
+    ),
+    (
+        "Trebuchet MS",
+        &[
+            (8.0, 6, 35, 18, 92),
+            (9.0, 6, 39, 20, 103),
+            (10.0, 7, 44, 20, 113),
+            (11.0, 8, 48, 22, 124),
+            (12.0, 8, 52, 24, 133),
+            (14.0, 10, 61, 25, 154),
+            (16.0, 11, 70, 28, 174),
+            (18.0, 13, 79, 31, 195),
+            (20.0, 14, 88, 37, 216),
+        ],
+    ),
 ];
 
 /// The metrics of the Normal font, or of Excel's default Calibri 11 when the
@@ -486,7 +548,7 @@ const MEASURED: &[(&str, MeasuredSizes)] = &[
 /// row, custom or not, `px × 127/20` (issue #2617).
 pub(super) fn normal_font_metrics(normal_font: Option<&NormalFont>) -> WindowsFontMetrics {
     let metrics: WindowsFontMetrics = match normal_font {
-        Some(font) => font_metrics(font.resolved_family(), font.size_pt),
+        Some(font) => font_metrics(font.grid_family(), font.size_pt),
         None => font_metrics(DEFAULT_FAMILY, DEFAULT_SIZE_PT),
     };
     if !normal_font.is_some_and(|font| font.chartsheet_print_grid) {
@@ -508,46 +570,39 @@ const CHARTSHEET_GRID_ROW_UNITS_PER_PX: f64 = 127.0 / 20.0;
 /// The metrics of `family` at `size_pt`: measured where [`MEASURED`] lists
 /// them, else derived from the face's digit advance and line pitch.
 pub(super) fn font_metrics(family: &str, size_pt: f64) -> WindowsFontMetrics {
-    let measured = MEASURED
-        .iter()
-        .find(|(face, _)| face.eq_ignore_ascii_case(family))
-        .and_then(|(_, sizes)| {
-            sizes
-                .iter()
-                .find(|(size, ..)| (size - size_pt).abs() < 0.01)
-        });
-    if let Some(&(_, screen_digit_px, printer_digit_units, screen_row_px, printer_row_units)) =
-        measured
-    {
-        return WindowsFontMetrics {
+    let measured = |family: &str| -> Option<WindowsFontMetrics> {
+        let family: &str = crate::render::font_subst::alias_family(family).unwrap_or(family);
+        let (_, sizes) = MEASURED
+            .iter()
+            .find(|(face, _)| face.eq_ignore_ascii_case(family))?;
+        let &(_, screen_digit_px, printer_digit_units, screen_row_px, printer_row_units) = sizes
+            .iter()
+            .find(|(size, ..)| (size - size_pt).abs() < 0.01)?;
+        Some(WindowsFontMetrics {
             screen_digit_px: f64::from(screen_digit_px),
             printer_digit_units: f64::from(printer_digit_units),
             screen_row_px: f64::from(screen_row_px),
             printer_row_units: f64::from(printer_row_units),
-        };
+        })
+    };
+    if let Some(metrics) = measured(family) {
+        return metrics;
     }
-    let derived: WindowsFontMetrics = derived_font_metrics(family, size_pt);
-    // Aptos Narrow prints its rows on Aptos's track: Windows Excel exports of
-    // Aptos Narrow 8-20pt Normal fonts space their rows exactly as Aptos's
-    // measured ones. Its digits are narrower, so only the rows are taken.
+    // Aptos Narrow prints its rows on Aptos's track and its columns on
+    // Calibri's: Windows Excel exports of Aptos Narrow 8-20pt Normal fonts
+    // space their rows exactly as Aptos's measured ones, and their columns as
+    // Calibri's, whose 11pt digit is a pixel narrower on screen than its
+    // advance rounds to.
     if family.eq_ignore_ascii_case(APTOS_NARROW_FAMILY)
-        && let Some(aptos) =
-            MEASURED
-                .iter()
-                .find(|(face, _)| *face == "Aptos")
-                .and_then(|(_, sizes)| {
-                    sizes
-                        .iter()
-                        .find(|(size, ..)| (size - size_pt).abs() < 0.01)
-                })
+        && let (Some(columns), Some(rows)) = (measured("Calibri"), measured("Aptos"))
     {
         return WindowsFontMetrics {
-            screen_row_px: f64::from(aptos.3),
-            printer_row_units: f64::from(aptos.4),
-            ..derived
+            screen_row_px: rows.screen_row_px,
+            printer_row_units: rows.printer_row_units,
+            ..columns
         };
     }
-    derived
+    derived_font_metrics(family, size_pt)
 }
 
 /// The Normal font of new workbooks in current Excel.
@@ -663,6 +718,18 @@ impl WindowsFontMetrics {
         self.printed_px_pt((padded_px / 8.0).ceil() * 8.0, scale)
     }
 
+    /// Printed points per worksheet point of the grid, across and down: a
+    /// drawing's offset inside a cell prints at the ratio the cell's own
+    /// track does.
+    pub(super) fn grid_print_ratio(&self) -> (f64, f64) {
+        (
+            self.printer_digit_units
+                / DEVICE_UNITS_PER_PT
+                / (self.screen_digit_px / SCREEN_PX_PER_PT),
+            self.printer_row_units / DEVICE_UNITS_PER_PT / self.screen_row_pt(),
+        )
+    }
+
     /// The face's maximum digit width on screen, in pixels (`S`).
     pub(super) fn screen_digit_px(&self) -> f64 {
         self.screen_digit_px
@@ -678,6 +745,15 @@ impl WindowsFontMetrics {
     pub(super) fn printed_row_pt(&self, height_pt: f64, scale: f64) -> f64 {
         let units: f64 = (height_pt * self.printer_row_units / self.screen_row_pt() + 0.1).floor();
         units_at_scale_pt(units.max(1.0), scale)
+    }
+
+    /// Points `boundaries` thick row boundaries add to an automatic row, each a
+    /// screen pixel (issue #2735).
+    pub(super) fn printed_row_boundaries_pt(&self, boundaries: u8, scale: f64) -> f64 {
+        if boundaries == 0 {
+            return 0.0;
+        }
+        self.printed_row_pt(f64::from(boundaries) / SCREEN_PX_PER_PT, scale)
     }
 
     /// Points a row Excel sizes itself prints at under this Normal font when
@@ -700,21 +776,22 @@ pub(crate) fn windows_sheet_line_track_pt(family: &str, size_pt: f64) -> f64 {
 
 /// The printed height of `row_idx` under Windows metrics, before any
 /// row-boundary border points: a custom height scaled to the printer, else
-/// the row Excel sizes from the tallest font its cells hold, the Normal font
-/// at least. A sheet whose default height is custom keeps that height for
+/// the row Excel sizes from the tallest font its cells hold, those of its
+/// columns' styles where it has no cell (see [`ColumnFontRows`]). A sheet whose default height is custom keeps that height for
 /// rows that declare none.
 pub(super) fn printed_row_height_pt(
     sheet: &umya_spreadsheet::Worksheet,
     row_idx: u32,
     normal_font: &NormalFont,
     has_sheet_format_properties: bool,
+    column_font_rows: &ColumnFontRows,
 ) -> f64 {
     row_height_pt(
         sheet,
         row_idx,
         normal_font,
         has_sheet_format_properties,
-        true,
+        Some(column_font_rows),
     )
 }
 
@@ -732,7 +809,7 @@ pub(super) fn printed_normal_row_height_pt(
         row_idx,
         normal_font,
         has_sheet_format_properties,
-        false,
+        None,
     )
 }
 
@@ -764,7 +841,7 @@ fn row_height_pt(
     row_idx: u32,
     normal_font: &NormalFont,
     has_sheet_format_properties: bool,
-    sized_by_cell_fonts: bool,
+    column_font_rows: Option<&ColumnFontRows>,
 ) -> f64 {
     let metrics: WindowsFontMetrics = normal_font_metrics(Some(normal_font));
     let scale: f64 = sheet_print_scale(sheet);
@@ -787,31 +864,488 @@ fn row_height_pt(
     if *format.get_custom_height() && *format.get_default_row_height() > 0.0 {
         return metrics.printed_row_pt(*format.get_default_row_height(), scale);
     }
-    if !sized_by_cell_fonts {
+    let Some(column_font_rows) = column_font_rows else {
         return metrics.printed_auto_row_pt(scale);
-    }
-    let tallest_cell_row_pt: Option<f64> = sheet
-        .get_collection_by_row(&row_idx)
-        .into_iter()
-        .flat_map(|cell| cell_screen_rows_pt(cell, normal_font))
-        .max_by(f64::total_cmp);
-    match tallest_cell_row_pt {
-        Some(row_pt) if row_pt > metrics.screen_row_pt() => metrics.printed_row_pt(row_pt, scale),
-        _ => metrics.printed_auto_row_pt(scale),
+    };
+    let tallest_row_pt: f64 = baseline_row_pt(&row_font_rows(
+        sheet,
+        row_idx,
+        normal_font,
+        column_font_rows,
+    ));
+    if tallest_row_pt <= 0.0 || tallest_row_pt == metrics.screen_row_pt() {
+        metrics.printed_auto_row_pt(scale)
+    } else {
+        metrics.printed_row_pt(tallest_row_pt, scale)
     }
 }
 
-/// The screen rows, in points, the fonts of `cell` ask of its row: its own
-/// font's, and each superscript or subscript run's of a rich-text value.
-fn cell_screen_rows_pt(cell: &umya_spreadsheet::Cell, normal_font: &NormalFont) -> Vec<f64> {
-    let mut rows_pt: Vec<f64> = cell
-        .get_style()
-        .get_font()
-        .and_then(|cell_font| cell_font_screen_row_pt(cell_font, Some(normal_font)))
-        .into_iter()
+/// What one line of a font asks of an automatic row, in points on screen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct FontRow {
+    /// The font's own row.
+    row_pt: f64,
+    /// The font's descent, where its cell stands on the row's baseline: a
+    /// bottom-aligned cell in a measured face.
+    descent_pt: Option<f64>,
+}
+
+/// The row that holds every one of `font_rows`, or 0 for none. Windows Excel
+/// lines bottom-aligned cells up on one baseline, with the deepest descent
+/// below it and the tallest rise above, so Arial 12 (20 pixels, 3 of them
+/// descent) beside Calibri 11 (20 and 4) takes 21 pixels. A cell aligned
+/// elsewhere counts at its own height only (issue #2741).
+fn baseline_row_pt(font_rows: &[FontRow]) -> f64 {
+    let deepest_pt: f64 = deepest_descent_pt(font_rows);
+    font_rows
+        .iter()
+        .map(|font| {
+            font.row_pt
+                + font
+                    .descent_pt
+                    .map_or(0.0, |descent_pt| deepest_pt - descent_pt)
+        })
+        .fold(0.0, f64::max)
+}
+
+fn deepest_descent_pt(font_rows: &[FontRow]) -> f64 {
+    font_rows
+        .iter()
+        .filter_map(|font| font.descent_pt)
+        .fold(0.0, f64::max)
+}
+
+/// The deepest descent of the fonts of a row, in points on screen.
+pub(super) fn row_deepest_descent_pt(
+    sheet: &umya_spreadsheet::Worksheet,
+    row_idx: u32,
+    normal_font: &NormalFont,
+    column_font_rows: &ColumnFontRows,
+) -> f64 {
+    deepest_descent_pt(&row_font_rows(
+        sheet,
+        row_idx,
+        normal_font,
+        column_font_rows,
+    ))
+}
+
+/// The points a wrapped cell's lines are raised by in its row: how much deeper
+/// the row's deepest descent is than the cell's own. Two Arial 10 lines in a
+/// Calibri 11 workbook take 35 pixels, not 34 (issue #2741).
+///
+/// `row_deepest_pt` gives [`row_deepest_descent_pt`], which reads the whole
+/// row and so is worked out once for all its cells.
+pub(super) fn wrapped_cell_lift_pt(
+    sheet: &umya_spreadsheet::Worksheet,
+    cell: (u32, u32),
+    normal_font: &NormalFont,
+    row_deepest_pt: impl FnOnce() -> f64,
+) -> f64 {
+    let Some(own_descent_pt) = sheet
+        .get_cell(cell)
+        .and_then(|cell| style_font_row(cell.get_style(), normal_font))
+        .and_then(|font| font.descent_pt)
+    else {
+        return 0.0;
+    };
+    row_deepest_pt() - own_descent_pt
+}
+
+/// What the fonts of all of a row's columns ask of it.
+fn row_font_rows(
+    sheet: &umya_spreadsheet::Worksheet,
+    row_idx: u32,
+    normal_font: &NormalFont,
+    column_font_rows: &ColumnFontRows,
+) -> Vec<FontRow> {
+    let cells: Vec<&umya_spreadsheet::Cell> = sheet.get_collection_by_row(&row_idx);
+    let mut cell_columns: Vec<u32> = cells
+        .iter()
+        .map(|cell| *cell.get_coordinate().get_col_num())
         .collect();
+    cell_columns.sort_unstable();
+    let row_style: Option<FontRow> = sheet
+        .get_row_dimension(&row_idx)
+        .map(|row| row.get_style())
+        .and_then(|style| style_font_row(style, normal_font));
+    cells
+        .into_iter()
+        .flat_map(|cell| cell_font_rows(cell, normal_font))
+        .chain(column_font_rows.outside_cells(&cell_columns, row_style))
+        .collect()
+}
+
+/// What the Normal font asks of a row, in a cell with no style of its own.
+fn normal_font_row(normal_font: &NormalFont) -> FontRow {
+    FontRow {
+        row_pt: normal_font_metrics(Some(normal_font)).screen_row_pt(),
+        descent_pt: screen_descent_pt(normal_font.grid_family(), normal_font.size_pt, false),
+    }
+}
+
+/// What the font of `style` asks of a row; `None` where it states no font.
+fn style_font_row(style: &umya_spreadsheet::Style, normal_font: &NormalFont) -> Option<FontRow> {
+    let font = style.get_font()?;
+    let row_pt: f64 = cell_font_screen_row_pt(font, Some(normal_font))?;
+    let on_baseline: bool = style.get_alignment().is_none_or(|alignment| {
+        *alignment.get_vertical() == umya_spreadsheet::VerticalAlignmentValues::Bottom
+    }) && *font.get_vertical_text_alignment().get_val()
+        == umya_spreadsheet::VerticalAlignmentRunValues::Baseline;
+    let descent_pt: Option<f64> = on_baseline
+        .then(|| {
+            let printed = super::xlsx_style::printed_font_family(font, Some(normal_font));
+            let family: &str = if printed.is_empty() {
+                normal_font.grid_family()
+            } else {
+                &printed
+            };
+            screen_descent_pt(family, *font.get_size(), *font.get_bold())
+        })
+        .flatten();
+    Some(FontRow { row_pt, descent_pt })
+}
+
+/// The sizes [`SCREEN_DESCENTS`] gives, in points.
+const SCREEN_DESCENT_SIZES: [f64; 10] = [8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 16.0, 18.0, 20.0];
+
+/// `(regular, bold)` descents in screen pixels per face, at each of
+/// [`SCREEN_DESCENT_SIZES`]: how far Windows Excel raised four bottom-aligned
+/// Arial 8 lines for a cell in that font beside them, over Arial 8's own 3
+/// pixels (issue #2741). A 3 may stand for less: the method shows no shallower
+/// descent than Arial 8's.
+type FaceDescents = [(u8, u8); SCREEN_DESCENT_SIZES.len()];
+const SCREEN_DESCENTS: &[(&str, FaceDescents)] = &[
+    (
+        "Aptos",
+        [
+            (3, 3),
+            (3, 3),
+            (4, 3),
+            (4, 4),
+            (4, 4),
+            (5, 5),
+            (5, 5),
+            (6, 6),
+            (7, 6),
+            (7, 7),
+        ],
+    ),
+    (
+        "Arial",
+        [
+            (3, 3),
+            (3, 3),
+            (3, 3),
+            (3, 4),
+            (3, 4),
+            (4, 4),
+            (4, 4),
+            (5, 5),
+            (6, 6),
+            (6, 7),
+        ],
+    ),
+    (
+        "Arial Narrow",
+        [
+            (4, 4),
+            (4, 4),
+            (3, 3),
+            (5, 5),
+            (4, 4),
+            (5, 5),
+            (4, 4),
+            (5, 5),
+            (6, 6),
+            (6, 6),
+        ],
+    ),
+    (
+        "Calibri",
+        [
+            (3, 3),
+            (3, 3),
+            (3, 3),
+            (4, 4),
+            (4, 4),
+            (5, 5),
+            (5, 5),
+            (6, 6),
+            (6, 6),
+            (7, 7),
+        ],
+    ),
+    (
+        "Cambria",
+        [
+            (3, 3),
+            (3, 3),
+            (3, 3),
+            (3, 3),
+            (4, 4),
+            (4, 4),
+            (4, 4),
+            (5, 5),
+            (5, 5),
+            (6, 6),
+        ],
+    ),
+    (
+        "Century Gothic",
+        [
+            (5, 4),
+            (5, 4),
+            (4, 3),
+            (5, 3),
+            (5, 3),
+            (4, 3),
+            (4, 4),
+            (4, 5),
+            (6, 5),
+            (6, 6),
+        ],
+    ),
+    (
+        "Comic Sans MS",
+        [
+            (4, 5),
+            (5, 4),
+            (5, 6),
+            (5, 6),
+            (7, 7),
+            (7, 8),
+            (7, 8),
+            (8, 9),
+            (9, 11),
+            (11, 11),
+        ],
+    ),
+    (
+        "Courier New",
+        [
+            (3, 3),
+            (3, 4),
+            (4, 4),
+            (4, 5),
+            (4, 5),
+            (5, 5),
+            (5, 6),
+            (6, 6),
+            (7, 7),
+            (7, 8),
+        ],
+    ),
+    (
+        "Malgun Gothic",
+        [
+            (3, 3),
+            (3, 3),
+            (4, 4),
+            (5, 5),
+            (5, 5),
+            (6, 6),
+            (6, 6),
+            (9, 9),
+            (8, 8),
+            (10, 10),
+        ],
+    ),
+    (
+        "Segoe UI",
+        [
+            (3, 3),
+            (3, 3),
+            (4, 4),
+            (5, 5),
+            (5, 5),
+            (6, 6),
+            (6, 6),
+            (9, 9),
+            (8, 8),
+            (10, 10),
+        ],
+    ),
+    (
+        "Tahoma",
+        [
+            (3, 3),
+            (3, 3),
+            (3, 3),
+            (3, 3),
+            (3, 3),
+            (4, 4),
+            (4, 4),
+            (4, 4),
+            (5, 5),
+            (6, 6),
+        ],
+    ),
+    (
+        "Times New Roman",
+        [
+            (3, 3),
+            (3, 3),
+            (3, 3),
+            (4, 3),
+            (4, 4),
+            (4, 4),
+            (5, 5),
+            (5, 5),
+            (6, 5),
+            (7, 6),
+        ],
+    ),
+    (
+        "Trebuchet MS",
+        [
+            (5, 5),
+            (6, 6),
+            (5, 5),
+            (5, 5),
+            (6, 6),
+            (6, 6),
+            (5, 5),
+            (6, 6),
+            (6, 6),
+            (8, 8),
+        ],
+    ),
+    (
+        "Verdana",
+        [
+            (3, 3),
+            (3, 3),
+            (3, 3),
+            (3, 3),
+            (3, 3),
+            (3, 3),
+            (4, 4),
+            (4, 4),
+            (5, 5),
+            (5, 5),
+        ],
+    ),
+];
+
+/// The screen descent, in points, of a measured face and size.
+fn screen_descent_pt(family: &str, size_pt: f64, bold: bool) -> Option<f64> {
+    let family: &str = crate::render::font_subst::alias_family(family).unwrap_or(family);
+    let (_, descents) = SCREEN_DESCENTS
+        .iter()
+        .find(|(face, _)| face.eq_ignore_ascii_case(family))?;
+    let index: usize = SCREEN_DESCENT_SIZES
+        .iter()
+        .position(|size| (size - size_pt).abs() < 0.01)?;
+    let (regular_px, bold_px) = descents[index];
+    Some(f64::from(if bold { bold_px } else { regular_px }) / SCREEN_PX_PER_PT)
+}
+
+/// The last column of a worksheet, XFD.
+const LAST_COLUMN: u32 = 16_384;
+
+/// What each column of a sheet asks of a row that has no cell in it: its `<col
+/// style>` font's row, else the Normal font's.
+///
+/// Excel sizes an automatic row from the fonts of all 16,384 of its columns,
+/// so a row is as tall as the Normal font's only while one of them still
+/// takes it. With Calibri 8 set on every column of a Calibri 11 workbook,
+/// Windows Excel prints 90-unit rows, whether or not the sheet writes them;
+/// with one column left out, 121 (issue #2733).
+#[derive(Debug, Clone, Default)]
+pub(super) struct ColumnFontRows {
+    /// The runs of columns of one font, three times over: the deepest descent
+    /// first, the tallest rise above the baseline first, and the tallest font
+    /// off the baseline first. A row takes no more than those from its fonts,
+    /// so it reads each list only down to the first run its cells do not cover.
+    by_demand: [Vec<FontRun>; 3],
+}
+
+/// First column, last column and font of a run of columns.
+type FontRun = (u32, u32, FontRow);
+
+impl ColumnFontRows {
+    /// The runs of `sheet`; none for a sheet off the Windows layout.
+    pub(super) fn of(
+        sheet: &umya_spreadsheet::Worksheet,
+        normal_font: Option<&NormalFont>,
+    ) -> Self {
+        let Some(normal_font) = normal_font.filter(|font| font.uses_windows_layout()) else {
+            return Self::default();
+        };
+        let mut columns: Vec<FontRow> = vec![normal_font_row(normal_font); LAST_COLUMN as usize];
+        // A `<col>` range repeats one style over its columns.
+        let mut previous: Option<(&umya_spreadsheet::Style, FontRow)> = None;
+        for column in sheet.get_column_dimensions() {
+            let style: &umya_spreadsheet::Style = column.get_style();
+            let font_row: FontRow = match previous {
+                Some((same, font_row)) if same == style => font_row,
+                _ => match style_font_row(style, normal_font) {
+                    Some(font_row) => font_row,
+                    None => continue,
+                },
+            };
+            previous = Some((style, font_row));
+            if let Some(slot) = (*column.get_col_num() as usize)
+                .checked_sub(1)
+                .and_then(|index| columns.get_mut(index))
+            {
+                *slot = font_row;
+            }
+        }
+        let mut runs: Vec<FontRun> = Vec::new();
+        for (column, font_row) in (1..).zip(columns) {
+            match runs.last_mut() {
+                Some((_, last, run)) if *run == font_row => *last = column,
+                _ => runs.push((column, column, font_row)),
+            }
+        }
+        let ordered = |demand: fn(&FontRow) -> Option<f64>| {
+            let mut ordered: Vec<(f64, FontRun)> = runs
+                .iter()
+                .filter_map(|run| demand(&run.2).map(|demand| (demand, *run)))
+                .collect();
+            ordered.sort_by(|(one, _), (other, _)| other.total_cmp(one));
+            ordered.into_iter().map(|(_, run)| run).collect()
+        };
+        Self {
+            by_demand: [
+                ordered(|font| font.descent_pt),
+                ordered(|font| font.descent_pt.map(|descent_pt| font.row_pt - descent_pt)),
+                ordered(|font| font.descent_pt.is_none().then_some(font.row_pt)),
+            ],
+        }
+    }
+
+    /// The fonts of the columns of a row outside its cells that decide its
+    /// height, `cell_columns` sorted. A row's own style stands in for its
+    /// columns'.
+    fn outside_cells(
+        &self,
+        cell_columns: &[u32],
+        row_style: Option<FontRow>,
+    ) -> impl Iterator<Item = FontRow> {
+        let uncovered = |(first, last, _): &&FontRun| {
+            let cells_in_run: usize = cell_columns.partition_point(|column| column <= last)
+                - cell_columns.partition_point(|column| column < first);
+            cells_in_run < (last - first + 1) as usize
+        };
+        self.by_demand
+            .iter()
+            .filter_map(move |runs| runs.iter().find(uncovered))
+            .map(move |(_, _, font_row)| row_style.unwrap_or(*font_row))
+    }
+}
+
+/// What the fonts of `cell` ask of its row: its own font, and each superscript
+/// or subscript run of a rich-text value.
+fn cell_font_rows(cell: &umya_spreadsheet::Cell, normal_font: &NormalFont) -> Vec<FontRow> {
+    let mut rows: Vec<FontRow> = vec![
+        style_font_row(cell.get_style(), normal_font)
+            .unwrap_or_else(|| normal_font_row(normal_font)),
+    ];
     if let Some(rich_text) = cell.get_cell_value().get_raw_value().get_rich_text() {
-        rows_pt.extend(
+        rows.extend(
             rich_text
                 .get_rich_text_elements()
                 .iter()
@@ -820,10 +1354,14 @@ fn cell_screen_rows_pt(cell: &umya_spreadsheet::Cell, normal_font: &NormalFont) 
                     *run_font.get_vertical_text_alignment().get_val()
                         != umya_spreadsheet::VerticalAlignmentRunValues::Baseline
                 })
-                .filter_map(|run_font| cell_font_screen_row_pt(run_font, Some(normal_font))),
+                .filter_map(|run_font| cell_font_screen_row_pt(run_font, Some(normal_font)))
+                .map(|row_pt| FontRow {
+                    row_pt,
+                    descent_pt: None,
+                }),
         );
     }
-    rows_pt
+    rows
 }
 
 /// The screen pixels Windows Excel adds to a row for a superscript and a
@@ -854,16 +1392,13 @@ fn cell_font_screen_row_pt(
     if size_pt <= 0.0 {
         return None;
     }
-    let theme_face: Option<&str> = normal_font.and_then(|font| {
-        super::xlsx_cells::ThemeFontSlot::parse(cell_font.get_scheme())
-            .and_then(|slot| font.theme_ui_script_faces.face(slot))
-    });
-    let family: &str = match theme_face {
-        Some(face) => face,
-        None if cell_font.get_name().is_empty() => normal_font
-            .map(NormalFont::resolved_family)
-            .unwrap_or(DEFAULT_FAMILY),
-        None => cell_font.get_name(),
+    let printed: Cow<'_, str> = super::xlsx_style::printed_font_family(cell_font, normal_font);
+    let family: &str = if printed.is_empty() {
+        normal_font
+            .map(NormalFont::grid_family)
+            .unwrap_or(DEFAULT_FAMILY)
+    } else {
+        &printed
     };
     let (superscript_px, subscript_px) = script_extra_screen_px(family);
     let script_px: f64 = match cell_font.get_vertical_text_alignment().get_val() {
@@ -871,7 +1406,33 @@ fn cell_font_screen_row_pt(
         umya_spreadsheet::VerticalAlignmentRunValues::Subscript => subscript_px,
         umya_spreadsheet::VerticalAlignmentRunValues::Baseline => 0.0,
     };
-    Some(font_metrics(family, size_pt).screen_row_pt() + script_px / SCREEN_PX_PER_PT)
+    let row_pt: f64 = sheet_line_screen_row_pt(family, size_pt, *cell_font.get_bold());
+    Some(row_pt + script_px / SCREEN_PX_PER_PT)
+}
+
+/// The faces and sizes whose bold takes a screen row of another height than
+/// the regular face's, with the pixels it adds. Read off Windows Excel rows of
+/// 8, 9, 10, 11, 12 and 14pt cells: the other sizes of these faces, and
+/// Calibri, Cambria, Tahoma and Verdana, take the same row in bold
+/// (issue #2740).
+const BOLD_ROW_EXTRA_PX: &[(&str, f64, f64)] = &[
+    ("Arial", 11.0, 1.0),
+    ("Arial", 12.0, 1.0),
+    ("Times New Roman", 8.0, -1.0),
+    ("Times New Roman", 11.0, -1.0),
+    ("Aptos", 10.0, -1.0),
+];
+
+/// The screen row, in points, of one line of cell text in `family` at
+/// `size_pt`, in the bold or the regular face.
+pub(super) fn sheet_line_screen_row_pt(family: &str, size_pt: f64, bold: bool) -> f64 {
+    let bold_extra_px: f64 = BOLD_ROW_EXTRA_PX
+        .iter()
+        .find(|(face, size, _)| {
+            bold && face.eq_ignore_ascii_case(family) && (size - size_pt).abs() < 0.01
+        })
+        .map_or(0.0, |(_, _, extra_px)| *extra_px);
+    font_metrics(family, size_pt).screen_row_pt() + bold_extra_px / SCREEN_PX_PER_PT
 }
 
 #[cfg(test)]

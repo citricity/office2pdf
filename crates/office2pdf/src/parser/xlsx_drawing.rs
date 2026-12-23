@@ -14,6 +14,7 @@ mod chart_cache;
 mod chartex;
 
 /// A chart from a worksheet drawing, in raw drawing coordinates.
+#[derive(Clone)]
 pub(super) struct RawChartAnchor {
     /// The anchor's geometry, or `None` for a chart no drawing references —
     /// which flows after the sheet's rows instead of overlaying them.
@@ -231,7 +232,24 @@ pub(super) fn extract_charts_with_anchors(
         }
     }
 
+    let absent_is_true: bool =
+        !written_before_excel_2010(&read_zip_entry_string(&mut archive, "docProps/app.xml"));
+    for anchor in result.values_mut().flatten() {
+        anchor.chart.axis_details.absent_is_true = absent_is_true;
+    }
     result
+}
+
+/// Whether `docProps/app.xml` names a version before Excel 2010 (14.0) as the
+/// workbook's writer. Those left out boolean chart elements that are false,
+/// which the schema reads as true, and Excel still reads their files so; a
+/// file that names no version gets the schema's reading.
+fn written_before_excel_2010(app_xml: &str) -> bool {
+    app_xml
+        .split_once("<AppVersion>")
+        .and_then(|(_, rest)| rest.split(['.', '<']).next())
+        .and_then(|major| major.trim().parse::<u32>().ok())
+        .is_some_and(|major| major < 14)
 }
 
 /// Every chart XML path a sheet's drawing part reaches, whether or not the
@@ -798,6 +816,7 @@ pub(super) fn parse_drawing_chart_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
 
 /// A picture anchor from a worksheet drawing, in raw drawing coordinates.
 /// Rows/columns are 0-indexed as in the XML; offsets and extents are EMU.
+#[derive(Clone)]
 pub(super) struct RawImageAnchor {
     pub(super) from_row: u32,
     pub(super) from_col: u32,
@@ -1137,6 +1156,26 @@ fn read_clr_change_color(
     }
 }
 
+/// Whether a drawing object's `cNvPr` hides it (`hidden="1"`): Excel prints
+/// nothing for it and lets it take no page.
+fn names_hidden_object(e: &quick_xml::events::BytesStart<'_>) -> bool {
+    xml_util::get_attr_str(e, b"hidden").is_some_and(|value| matches!(value.as_str(), "1" | "true"))
+}
+
+/// Whose hidden flag a `cNvPr` sets: the group's, inside its own `nvGrpSpPr`,
+/// else the object's.
+fn named_object<'a>(
+    in_group_names: bool,
+    groups: &'a mut [bool],
+    object: &'a mut bool,
+) -> Option<&'a mut bool> {
+    if in_group_names {
+        groups.last_mut()
+    } else {
+        Some(object)
+    }
+}
+
 /// Parse `<xdr:pic>` anchors, and shapes filled with a picture, from a
 /// worksheet drawing: anchor geometry plus the picture's blip.
 pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry, PictureBlip)> {
@@ -1174,6 +1213,11 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
     let mut color_change: Option<crate::parser::drawingml::ImageColorChange> = None;
     let mut turn = PictureTurn::default();
     let mut web_extension = false;
+    // `hidden="1"` on the `cNvPr` of the picture, or of each group round it,
+    // outermost first.
+    let mut hidden_object = false;
+    let mut hidden_groups: Vec<bool> = Vec::new();
+    let mut in_group_names = false;
 
     loop {
         match reader.read_event() {
@@ -1189,6 +1233,9 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     color_change = None;
                     turn = PictureTurn::default();
                     web_extension = false;
+                    hidden_object = false;
+                    hidden_groups.clear();
+                    in_group_names = false;
                 }
                 b"from" if in_anchor => corner_target = Some(true),
                 b"to" if in_anchor => {
@@ -1203,12 +1250,26 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                 // an `a:blipFill`) prints that picture over its anchor, as a
                 // `xdr:pic` does; one with any other fill carries no blip and
                 // is left to the text-box and line readers.
-                b"pic" | b"sp" if in_anchor => in_pic = true,
+                b"pic" | b"sp" if in_anchor => {
+                    in_pic = true;
+                    hidden_object = false;
+                }
+                b"grpSp" if in_anchor => hidden_groups.push(false),
+                b"nvGrpSpPr" if in_anchor => in_group_names = true,
+                b"cNvPr" if in_anchor => {
+                    if let Some(hidden) =
+                        named_object(in_group_names, &mut hidden_groups, &mut hidden_object)
+                    {
+                        *hidden = names_hidden_object(e);
+                    }
+                }
                 // A picture carrying an alpha or recolour effect spells its
                 // blip as a start element with children (issue #1066).
                 b"blip" if in_pic => {
                     in_blip = true;
-                    if let Some(rid) = blip_embed_rid(e) {
+                    if !(hidden_object || hidden_groups.contains(&true))
+                        && let Some(rid) = blip_embed_rid(e)
+                    {
                         blip_rid = Some(rid);
                     }
                 }
@@ -1276,7 +1337,15 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                 if in_anchor && local.as_ref() == b"pos" && !in_pic {
                     (from.col_off, from.row_off) = absolute_anchor_pos(e);
                 }
+                if in_anchor
+                    && local.as_ref() == b"cNvPr"
+                    && let Some(hidden) =
+                        named_object(in_group_names, &mut hidden_groups, &mut hidden_object)
+                {
+                    *hidden = names_hidden_object(e);
+                }
                 if in_pic
+                    && !(hidden_object || hidden_groups.contains(&true))
                     && local.as_ref() == b"blip"
                     && let Some(rid) = blip_embed_rid(e)
                 {
@@ -1339,6 +1408,10 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     in_pic = false;
                     corner_target = None;
                 }
+                b"grpSp" => {
+                    hidden_groups.pop();
+                }
+                b"nvGrpSpPr" => in_group_names = false,
                 b"blip" => in_blip = false,
                 b"clrFrom" | b"clrTo" => clr_slot = None,
                 b"clrChange" if in_blip => {
@@ -1364,6 +1437,7 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
 // ── Drawing text boxes ──────────────────────────────────────────────────
 
 /// A text-box shape from a worksheet drawing, in raw drawing coordinates.
+#[derive(Clone)]
 pub(super) struct RawTextBoxAnchor {
     pub(super) geometry: ImageAnchorGeometry,
     pub(super) paragraphs: Vec<crate::ir::Paragraph>,
@@ -2261,6 +2335,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
 /// coordinates: an `xdr:cxnSp` connector or an `xdr:sp` whose preset is a
 /// line. Its extent comes from the anchor once the sheet's printed grid is
 /// known, so only the direction is recorded here (issue #1566).
+#[derive(Clone)]
 pub(super) struct RawLineAnchor {
     pub(super) geometry: ImageAnchorGeometry,
     pub(super) stroke: crate::ir::BorderSide,

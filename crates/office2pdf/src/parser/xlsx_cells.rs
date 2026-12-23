@@ -633,7 +633,7 @@ fn excel_numeric_text_width_pt(
     let family: &str = style
         .font_family
         .as_deref()
-        .or_else(|| normal_font.map(NormalFont::resolved_family))
+        .or_else(|| normal_font.map(NormalFont::grid_family))
         .unwrap_or("Calibri");
     let size_pt: f64 = style
         .font_size
@@ -768,7 +768,7 @@ fn windows_numeric_fit<'a>(
         family: style
             .font_family
             .as_deref()
-            .or_else(|| normal_font.map(NormalFont::resolved_family))
+            .or_else(|| normal_font.map(NormalFont::grid_family))
             .unwrap_or("Calibri"),
         size_pt: style
             .font_size
@@ -1129,6 +1129,8 @@ fn read_normal_font(
     let mut size: Option<f64> = None;
     let mut font_color: Option<Color> = None;
     let mut theme_scheme: Option<ThemeFontSlot> = None;
+    let mut class: Option<u8> = None;
+    let mut charset: Option<u8> = None;
     loop {
         match reader.read_event() {
             Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"font" => {
@@ -1148,6 +1150,11 @@ fn read_normal_font(
                     b"sz" => size = val.and_then(|v| v.parse::<f64>().ok()),
                     b"color" => font_color = normal_font_color(e, theme),
                     b"scheme" => theme_scheme = val.as_deref().and_then(ThemeFontSlot::parse),
+                    // 0 is no class, the same as none stated.
+                    b"family" => {
+                        class = val.and_then(|v| v.parse().ok()).filter(|class| *class != 0);
+                    }
+                    b"charset" => charset = val.and_then(|v| v.parse().ok()),
                     _ => {}
                 }
             }
@@ -1156,6 +1163,18 @@ fn read_normal_font(
         }
     }
     let declared_family: String = name?;
+    let windows_stand_in: Option<&'static str> = match layout {
+        Layout::Mac => None,
+        Layout::Windows => super::windows_fonts::windows_substitute_family(
+            super::windows_fonts::DeclaredFont {
+                name: &declared_family,
+                class,
+                charset,
+                scheme: theme_scheme,
+            },
+            theme_scheme.and_then(|slot| theme_ui_script_faces.face(slot)),
+        ),
+    };
     let (family, theme_scheme): (String, Option<ThemeFontSlot>) = match ui_script {
         XlsxUiScript::Hangul => (declared_family, theme_scheme),
         // A Latin UI resolves the scheme to the theme's Latin face, and that
@@ -1180,6 +1199,7 @@ fn read_normal_font(
         layout,
         // Set per sheet, by `NormalFont::for_sheet`.
         chartsheet_print_grid: false,
+        windows_stand_in,
     })
 }
 
@@ -1649,6 +1669,9 @@ pub(super) struct NormalFont {
     /// device units per 7 pixels and rows at 127 units per 20 pixels,
     /// whatever the Normal font. Set per sheet by [`Self::for_sheet`].
     pub(super) chartsheet_print_grid: bool,
+    /// The face Windows Excel prices the grid on where it does not have this
+    /// font's own (issue #2721). `family` keeps the declared name.
+    pub(super) windows_stand_in: Option<&'static str>,
 }
 
 impl NormalFont {
@@ -1680,6 +1703,7 @@ impl NormalFont {
             theme_ui_script_faces: ThemeUiScriptFaces::default(),
             layout: Layout::Windows,
             chartsheet_print_grid: false,
+            windows_stand_in: None,
         }
     }
 
@@ -1702,6 +1726,13 @@ impl NormalFont {
         self.theme_scheme
             .and_then(|slot| self.theme_ui_script_faces.face(slot))
             .unwrap_or(&self.family)
+    }
+
+    /// The face the Windows layout prices columns and rows on and prints
+    /// Normal text in: the resolved family, or Windows Excel's stand-in where it does not have that face.
+    pub(super) fn grid_family(&self) -> &str {
+        self.windows_stand_in
+            .unwrap_or_else(|| self.resolved_family())
     }
 
     /// Whether the face is the theme's UI-script face rather than the
@@ -1910,7 +1941,7 @@ fn styled_cell_padding(style: &TextStyle, normal_font: Option<&NormalFont>) -> I
     let family: &str = style
         .font_family
         .as_deref()
-        .or_else(|| normal_font.map(NormalFont::resolved_family))
+        .or_else(|| normal_font.map(NormalFont::grid_family))
         .unwrap_or("Calibri");
     let size_pt: f64 = style
         .font_size
@@ -2019,7 +2050,7 @@ pub(super) fn indent_unit_pt(family: &str, size_pt: f64) -> f64 {
 /// nothing reaches this with a level to scale.
 pub(super) fn resolve_indent_unit_pt(normal_font: Option<&NormalFont>) -> f64 {
     match normal_font {
-        Some(font) => indent_unit_pt(font.resolved_family(), font.size_pt),
+        Some(font) => indent_unit_pt(font.grid_family(), font.size_pt),
         None => indent_unit_pt("Calibri", 11.0),
     }
 }
@@ -2179,6 +2210,10 @@ pub(super) fn parse_column_letters(s: &str) -> Option<u32> {
         return None;
     }
     let mut col: u32 = 0;
+    // No column takes more than three letters.
+    if s.len() > 3 {
+        return None;
+    }
     for c in s.chars() {
         if !c.is_ascii_uppercase() {
             return None;
@@ -2199,39 +2234,6 @@ pub(crate) fn parse_cell_ref(s: &str) -> Option<(u32, u32)> {
     let col = parse_column_letters(col_str)?;
     let row: u32 = row_str.parse().ok()?;
     Some((col, row))
-}
-
-/// Parse a print area address string (e.g., "Sheet1!$A$1:$C$10") into a CellRange.
-pub(super) fn parse_print_area_range(address: &str) -> Option<CellRange> {
-    // Strip optional sheet prefix (everything up to and including '!')
-    let range_part = if let Some(pos) = address.rfind('!') {
-        &address[pos + 1..]
-    } else {
-        address
-    };
-
-    let (start_str, end_str) = range_part.split_once(':')?;
-    let (start_col, start_row) = parse_cell_ref(start_str)?;
-    let (end_col, end_row) = parse_cell_ref(end_str)?;
-    Some(CellRange {
-        start_col,
-        start_row,
-        end_col,
-        end_row,
-    })
-}
-
-/// Look up the print area for a given sheet from its defined names.
-pub(super) fn find_print_area(sheet: &umya_spreadsheet::Worksheet) -> Option<CellRange> {
-    for dn in sheet.get_defined_names() {
-        if dn.get_name() == "_xlnm.Print_Area" {
-            let addr = dn.get_address();
-            if let Some(range) = parse_print_area_range(&addr) {
-                return Some(range);
-            }
-        }
-    }
-    None
 }
 
 /// Print-title ranges from `_xlnm.Print_Titles`: rows and/or columns that
@@ -2364,6 +2366,12 @@ pub(super) struct SheetContext {
     /// Printed width of a column with no `<col>` entry, honouring a declared
     /// `defaultColWidth` (issue #621).
     pub(super) default_column_width_pt: f64,
+    /// The printed width of every column with a `<col>` entry, in the printed
+    /// range or not: drawings are anchored from the sheet's first column.
+    pub(super) declared_column_widths: HashMap<u32, f64>,
+    /// The last column and row in use, where a print area of whole columns or
+    /// rows ends.
+    pub(super) used_end: (u32, u32),
     pub(super) merge_tops: HashMap<(u32, u32), MergeInfo>,
     pub(super) merge_skips: HashSet<(u32, u32)>,
     pub(super) cond_fmt_overrides: HashMap<(u32, u32), crate::parser::cond_fmt::CondFmtOverride>,
@@ -2375,7 +2383,7 @@ pub(super) struct SheetContext {
     /// The paint the sheet's tables take from their built-in style: banded-row
     /// shading (issue #532), header and foot rules, and a bold header row
     /// (issue #1080).
-    pub(super) table_styles: Vec<crate::parser::xlsx::tables::TableStyleRange>,
+    pub(super) table_styles: Vec<crate::parser::xlsx::tables::RangeStyle>,
     /// The workbook's colour scheme, which `<color theme="N"/>` indexes into
     /// (issue #853). Cloned rather than borrowed so the context stays free of
     /// the workbook's lifetime; it is twelve colours and a font scheme.
@@ -2386,8 +2394,10 @@ pub(super) struct SheetContext {
     /// The alignment indent level of every cell that declares one, read from
     /// the raw package because umya drops the attribute (issue #1109).
     pub(super) cell_indents: super::indent::CellIndentLevels,
-    /// Fixed printed points reserved by automatic-row `thickTop` and
-    /// `thickBot` flags, read from the raw package because the crates.io v2
+    /// Points a pivot table's label steps aside for its expand button.
+    pub(super) button_insets: HashMap<(u32, u32), f64>,
+    /// The boundaries automatic-row `thickTop` and `thickBot` flags reserve,
+    /// read from the raw package because the crates.io v2
     /// umya release drops `thickTop` (issue #1228).
     pub(super) row_boundary_points: super::row_boundaries::RowBoundaryPoints,
     /// Points one indent level insets a cell's text by, from the workbook
@@ -2405,6 +2415,8 @@ pub(super) struct SheetContext {
     /// cannot tell (issue #1656). Excel on Windows prints a row the sheet
     /// does not write at 15pt when the element is missing (issue #2517).
     pub(super) has_sheet_format_properties: bool,
+    /// The rows Excel on Windows sizes from the sheet's column styles.
+    pub(super) column_font_rows: super::windows_metrics::ColumnFontRows,
     /// The scale Excel on Windows realises this sheet's cell fonts at when
     /// it decides whether a number fits (issue #2517); 1 elsewhere.
     pub(super) windows_text_scale: f64,
@@ -2472,10 +2484,78 @@ impl SheetContext {
                 .get((col - self.col_start) as usize)
                 .copied()
                 .unwrap_or(0.0)
-        } else if self.hidden.columns.contains(&col) {
-            0.0
         } else {
-            self.default_column_width_pt
+            self.unprinted_column_width_pt(col)
+        }
+    }
+
+    /// The width of column `col` whatever the printed range is.
+    fn unprinted_column_width_pt(&self, col: u32) -> f64 {
+        if self.hidden.columns.contains(&col) {
+            return 0.0;
+        }
+        self.declared_column_widths
+            .get(&col)
+            .copied()
+            .unwrap_or(self.default_column_width_pt)
+    }
+
+    /// Print `area` from here on, and return its first and last row.
+    pub(super) fn move_to_area(&mut self, area: super::print_areas::PrintArea) -> (u32, u32) {
+        let range: CellRange = area.within(self.used_end);
+        self.col_start = range.start_col;
+        self.col_end = range.end_col;
+        self.column_widths = (range.start_col..=range.end_col)
+            .map(|col| self.unprinted_column_width_pt(col))
+            .collect();
+        self.num_cols = self.column_widths.len();
+        (range.start_row, range.end_row)
+    }
+
+    /// Run `build` with `columns` as the printed columns.
+    pub(super) fn with_columns<T>(
+        &mut self,
+        columns: (u32, u32),
+        build: impl FnOnce(&SheetContext) -> T,
+    ) -> T {
+        let printed: (u32, u32) = (self.col_start, self.col_end);
+        let widths: Vec<f64> = std::mem::take(&mut self.column_widths);
+        self.move_to_area(super::print_areas::PrintArea {
+            columns: Some(columns),
+            rows: None,
+        });
+        let built: T = build(self);
+        (self.col_start, self.col_end) = printed;
+        self.num_cols = widths.len();
+        self.column_widths = widths;
+        built
+    }
+
+    /// The printed points of a drawing anchor's `(across, down)` EMU offset
+    /// inside its cell.
+    ///
+    /// Excel on Windows prints the grid stretched to the printer's metrics
+    /// (a Calibri 11 column 7.5% wider and a row 3.2% shorter than on the
+    /// worksheet), and a drawing's cell offsets stretch with it: a text box
+    /// anchored 36.75pt into its column prints 39.5pt into it. An extent the
+    /// drawing states outright (`xdr:ext`) does not.
+    pub(super) fn drawing_offset_pt(&self, across_emu: i64, down_emu: i64) -> (f64, f64) {
+        const EMU_PER_PT: f64 = 12_700.0;
+        let (across, down): (f64, f64) = self.drawing_offset_ratio();
+        (
+            across_emu as f64 / EMU_PER_PT * across,
+            down_emu as f64 / EMU_PER_PT * down,
+        )
+    }
+
+    /// Printed points per stated point of a drawing's cell offsets, across
+    /// and down; see [`Self::drawing_offset_pt`].
+    pub(super) fn drawing_offset_ratio(&self) -> (f64, f64) {
+        match self.normal_font.as_ref() {
+            Some(font) if font.uses_windows_layout() => {
+                super::windows_metrics::normal_font_metrics(Some(font)).grid_print_ratio()
+            }
+            _ => (1.0, 1.0),
         }
     }
 
@@ -2486,14 +2566,14 @@ impl SheetContext {
         if col_end <= self.col_end {
             return;
         }
-        let unit_pt: f64 = resolve_column_unit_pt(sheet, self.normal_font.as_ref());
+        let pricing: ColumnPricing = ColumnPricing::of(sheet, self.normal_font.as_ref());
         for col in (self.col_end + 1)..=col_end {
             let width_pt: f64 = if self.hidden.columns.contains(&col) {
                 0.0
             } else {
                 sheet
                     .get_column_dimension_by_number(&col)
-                    .map(|c| column_width_to_pt(*c.get_width(), unit_pt))
+                    .map(|c| pricing.width_pt(*c.get_width()))
                     .unwrap_or(self.default_column_width_pt)
             };
             self.column_widths.push(width_pt);
@@ -2546,7 +2626,12 @@ impl SheetContext {
                     row,
                     font,
                     self.has_sheet_format_properties,
-                ) + f64::from(self.row_boundary_points.get(&row).copied().unwrap_or(0))
+                    &self.column_font_rows,
+                ) + super::windows_metrics::normal_font_metrics(Some(font))
+                    .printed_row_boundaries_pt(
+                        self.row_boundary_points.get(&row).copied().unwrap_or(0),
+                        super::windows_metrics::sheet_print_scale(sheet),
+                    )
             }
             _ => printed_grid_row_height_pt(
                 sheet,
@@ -2559,10 +2644,34 @@ impl SheetContext {
     }
 
     /// Points the cell at `(col, row)` insets its text by for its alignment
-    /// indent level: nothing for the cells that declare none.
+    /// indent level and, for a pivot table's label, its expand button:
+    /// nothing for the cells that have neither.
     pub(super) fn cell_indent_pt(&self, col: u32, row: u32) -> f64 {
         f64::from(self.cell_indents.get(&(col, row)).copied().unwrap_or(0)) * self.indent_unit_pt
+            + self.button_insets.get(&(col, row)).copied().unwrap_or(0.0)
     }
+}
+
+/// Points Excel moves a pivot table's label right to leave room for its
+/// expand button, which it does not print. `None` for a label that is not
+/// left-aligned, which stays where it is.
+///
+/// Fitted to a Windows Excel export: 6.84, 9.24 and 13.2 pt with the Normal
+/// font and the label both at 8, 11 and 16 pt, and 9.72 pt for a 16 pt label
+/// under an 8 pt Normal font. Arial 10 came out 0.1 pt off the fit, Verdana
+/// 12 up to 1 pt.
+fn button_inset_pt(cell: &umya_spreadsheet::Cell, normal_font: Option<&NormalFont>) -> Option<f64> {
+    let (alignment, _) = extract_cell_alignment(cell);
+    let left: bool = match alignment {
+        Some(alignment) => alignment == crate::ir::Alignment::Left,
+        None => cell.get_value_number().is_none(),
+    };
+    let normal_pt: f64 = normal_font.map_or(11.0, |font| font.size_pt);
+    let own_pt: f64 = cell
+        .get_style()
+        .get_font()
+        .map_or(normal_pt, |font| *font.get_size());
+    left.then_some(0.48 + 0.435 * normal_pt + 0.36 * own_pt)
 }
 
 /// The insets a cell is laid out with before any indent, for the way its text
@@ -2837,7 +2946,7 @@ fn measured_run_width_pt(run: &Run, normal_font: Option<&NormalFont>) -> Option<
     let family: &str = style
         .font_family
         .as_deref()
-        .or_else(|| normal_font.map(NormalFont::resolved_family))
+        .or_else(|| normal_font.map(NormalFont::grid_family))
         .unwrap_or("Calibri");
     let size_pt: f64 = style
         .font_size
@@ -4345,24 +4454,42 @@ fn windows_wrapped_row_height_pt(
         normal_font,
         ctx.has_sheet_format_properties,
     );
+    let row_deepest_pt: std::cell::LazyCell<f64, _> = std::cell::LazyCell::new(|| {
+        super::windows_metrics::row_deepest_descent_pt(
+            sheet,
+            row_idx,
+            normal_font,
+            &ctx.column_font_rows,
+        )
+    });
     let mut tallest: Option<(f64, f64)> = None;
-    for (lines, line_screen_pt) in
+    for (col_idx, lines, line_screen_pt) in
         wrapped_cell_screen_lines(sheet, &row, row_idx, &table, ctx, normal_font)?
     {
         if lines < 2 {
             continue;
         }
-        let screen_pt: f64 = lines as f64 * line_screen_pt.unwrap_or(metrics.screen_row_pt());
+        let lift_pt: f64 = super::windows_metrics::wrapped_cell_lift_pt(
+            sheet,
+            (col_idx, row_idx),
+            normal_font,
+            || *row_deepest_pt,
+        );
+        let screen_pt: f64 =
+            lines as f64 * line_screen_pt.unwrap_or(metrics.screen_row_pt()) + lift_pt;
         let printed_pt: f64 = match line_screen_pt {
-            None => lines as f64 * normal_track_pt,
-            Some(_) => metrics.printed_row_pt(screen_pt, scale),
+            None if lift_pt == 0.0 => lines as f64 * normal_track_pt,
+            _ => metrics.printed_row_pt(screen_pt, scale),
         };
         if tallest.is_none_or(|(_, tallest_pt)| printed_pt > tallest_pt) {
             tallest = Some((screen_pt, printed_pt));
         }
     }
     let (screen_pt, printed_pt) = tallest?;
-    let boundary_pt: f64 = f64::from(ctx.row_boundary_points.get(&row_idx).copied().unwrap_or(0));
+    let boundary_pt: f64 = metrics.printed_row_boundaries_pt(
+        ctx.row_boundary_points.get(&row_idx).copied().unwrap_or(0),
+        scale,
+    );
     let at_tallest_row: bool = screen_pt > super::windows_metrics::MAX_ROW_HEIGHT_PT + 1e-9;
     let text_pt: f64 = if at_tallest_row {
         metrics.printed_row_pt(super::windows_metrics::MAX_ROW_HEIGHT_PT, scale)
@@ -4375,7 +4502,7 @@ fn windows_wrapped_row_height_pt(
     })
 }
 
-/// The lines each unmerged wrapped cell of `row` takes where Excel on Windows
+/// The column of each unmerged wrapped cell of `row` and the lines it takes where Excel on Windows
 /// autofits it, beside the screen row of the font its lines are set in, in
 /// points, or `None` for the Normal font's. A cell in a face and size whose
 /// screen advances are measured has its lines counted as Excel sets them on
@@ -4389,9 +4516,9 @@ fn wrapped_cell_screen_lines(
     table: &crate::ir::Table,
     ctx: &SheetContext,
     normal_font: &NormalFont,
-) -> Option<Vec<(usize, Option<f64>)>> {
+) -> Option<Vec<(u32, usize, Option<f64>)>> {
     let metrics = super::windows_metrics::normal_font_metrics(Some(normal_font));
-    let mut result: Vec<(usize, Option<f64>)> = Vec::new();
+    let mut result: Vec<(u32, usize, Option<f64>)> = Vec::new();
     let mut column: usize = 0;
     for (index, cell) in row.cells.iter().enumerate() {
         let span: usize = (cell.col_span as usize).max(1);
@@ -4445,13 +4572,13 @@ fn wrapped_cell_screen_lines(
                 crate::render::typst_gen::estimated_sheet_row_line_count(table, &alone)?
             }
         };
-        result.push((lines, cell_line_screen_row_pt(cell, normal_font)));
+        result.push((col_idx, lines, cell_line_screen_row_pt(cell, normal_font)));
     }
     Some(result)
 }
 
 /// The screen row, in points, of the tallest font `cell`'s runs are set in,
-/// or `None` when they are all in the Normal font.
+/// or `None` when they all take the Normal font's own row.
 fn cell_line_screen_row_pt(cell: &TableCell, normal_font: &NormalFont) -> Option<f64> {
     cell.content
         .iter()
@@ -4466,12 +4593,16 @@ fn cell_line_screen_row_pt(cell: &TableCell, normal_font: &NormalFont) -> Option
                 .style
                 .font_family
                 .as_deref()
-                .unwrap_or(normal_font.resolved_family());
+                .unwrap_or(normal_font.grid_family());
             let in_normal_font: bool = (size_pt - normal_font.size_pt).abs() < 0.01
                 && (family.eq_ignore_ascii_case(&normal_font.family)
-                    || family.eq_ignore_ascii_case(normal_font.resolved_family()));
-            (!in_normal_font)
-                .then(|| super::windows_metrics::font_metrics(family, size_pt).screen_row_pt())
+                    || family.eq_ignore_ascii_case(normal_font.grid_family()));
+            let bold: bool = run.style.bold.unwrap_or(false);
+            let row_pt: f64 =
+                super::windows_metrics::sheet_line_screen_row_pt(family, size_pt, bold);
+            let regular_pt: f64 =
+                super::windows_metrics::sheet_line_screen_row_pt(family, size_pt, false);
+            (!in_normal_font || row_pt != regular_pt).then_some(row_pt)
         })
         .max_by(f64::total_cmp)
 }
@@ -4868,6 +4999,60 @@ fn add_table_style_rules(
     })
 }
 
+/// The cell's borders under its conditional format's, which take the place
+/// of the cell's own on each side they state. A shared edge follows either
+/// cell's rule over both cells' own borders: Windows Excel drops a cell's
+/// top border under a formatted cell whose rule states its bottom, drawn or
+/// empty.
+fn apply_cond_fmt_borders(
+    declared: Option<CellBorder>,
+    ctx: &SheetContext,
+    col: u32,
+    row: u32,
+) -> Option<CellBorder> {
+    if ctx.cond_fmt_overrides.is_empty() {
+        return declared;
+    }
+    let stated = |cell: Option<(u32, u32)>| {
+        cell.and_then(|cell| ctx.cond_fmt_overrides.get(&cell))
+            .map(|format| &format.borders)
+    };
+    let own = stated(Some((col, row)));
+    let above = stated(row.checked_sub(1).map(|row| (col, row)));
+    let below = stated(Some((col, row + 1)));
+    let before = stated(col.checked_sub(1).map(|col| (col, row)));
+    let after = stated(Some((col + 1, row)));
+    // A drawn side outranks one the other cell states empty.
+    let edge = |own: Option<&Option<Option<BorderSide>>>,
+                neighbour: Option<&Option<Option<BorderSide>>>| {
+        match (own.cloned().flatten(), neighbour.cloned().flatten()) {
+            (Some(None), Some(side)) => Some(side),
+            (own, neighbour) => own.or(neighbour),
+        }
+    };
+    let top = edge(own.map(|b| &b.top), above.map(|b| &b.bottom));
+    let bottom = edge(own.map(|b| &b.bottom), below.map(|b| &b.top));
+    let left = edge(own.map(|b| &b.left), before.map(|b| &b.right));
+    let right = edge(own.map(|b| &b.right), after.map(|b| &b.left));
+    if [&top, &bottom, &left, &right]
+        .iter()
+        .all(|side| side.is_none())
+    {
+        return declared;
+    }
+    let declared: CellBorder = declared.unwrap_or_default();
+    let border = CellBorder {
+        top: top.unwrap_or(declared.top),
+        bottom: bottom.unwrap_or(declared.bottom),
+        left: left.unwrap_or(declared.left),
+        right: right.unwrap_or(declared.right),
+    };
+    [&border.top, &border.bottom, &border.left, &border.right]
+        .iter()
+        .any(|side| side.is_some())
+        .then_some(border)
+}
+
 /// Whether the cell XF merely repeats the workbook's default dark text ink.
 ///
 /// An un-tinted `theme="1"` font colour is not a direct colour veto. Excel
@@ -5000,6 +5185,14 @@ pub(super) fn build_rows_for_range(
                     formatted_cell_value(cell, ctx.number_display, conditional_number_format)
                 })
                 .unwrap_or_default();
+            // A data bar or icon set with `showValue="0"` prints alone.
+            if ctx
+                .cond_fmt_overrides
+                .get(&(col_idx, row_idx))
+                .is_some_and(|ovr| ovr.hides_value)
+            {
+                value.clear();
+            }
             if let Some(cell) = umya_cell
                 && let Some(number_format) = cell.get_style().get_number_format()
                 && uses_native_arabic_digits(number_format.get_format_code())
@@ -5013,28 +5206,28 @@ pub(super) fn build_rows_for_range(
                     extract_cell_text_style(cell, ctx.normal_font.as_ref(), ctx.theme.as_ref())
                 })
                 .unwrap_or_default();
-            // A table style prints its header row bold. The cell's own font
-            // wins where it declares a weight, and conditional formatting
-            // below overrides both (issue #1080).
+            // A table style prints its header row bold, among others. The
+            // cell's own font wins where it declares a weight, and
+            // conditional formatting below overrides both (issue #1080).
             if ctx
                 .table_styles
                 .iter()
-                .any(|style| style.bolds_header_at(col_idx, row_idx))
+                .any(|style| style.bolds_at(col_idx, row_idx))
             {
                 text_style.bold.get_or_insert(true);
             }
             // A Medium table fills its header row in the accent and prints the
             // runs on it white. A real direct font colour keeps precedence,
             // but the default theme-dark ink repeated in a cell XF does not
-            // veto the table header's colour (issues #1125, #1230).
-            if let Some(header_ink) = ctx
+            // veto the table's colour (issues #1125, #1230).
+            if let Some(style_ink) = ctx
                 .table_styles
                 .iter()
-                .find_map(|style| style.header_text_color_at(col_idx, row_idx))
+                .find_map(|style| style.ink_at(col_idx, row_idx))
                 && (text_style.color.is_none()
                     || umya_cell.is_some_and(cell_font_repeats_default_dark_ink))
             {
-                text_style.color = Some(header_ink);
+                text_style.color = Some(style_ink);
             }
             // A number format's selected section may name the ink it paints,
             // and that name wins over the colour the cell's font declares —
@@ -5087,6 +5280,7 @@ pub(super) fn build_rows_for_range(
                 }),
             };
             let border: Option<CellBorder> = add_table_style_rules(border, ctx, col_idx, row_idx);
+            let border: Option<CellBorder> = apply_cond_fmt_borders(border, ctx, col_idx, row_idx);
 
             // Apply conditional formatting overrides
             let mut data_bar = None;
@@ -5100,9 +5294,10 @@ pub(super) fn build_rows_for_range(
                 if ovr.font_color.is_some() {
                     text_style.color = ovr.font_color;
                 }
-                if let Some(bold) = ovr.bold {
-                    text_style.bold = Some(bold);
-                }
+                text_style.bold = ovr.bold.or(text_style.bold);
+                text_style.italic = ovr.italic.or(text_style.italic);
+                text_style.underline = ovr.underline.or(text_style.underline);
+                text_style.strikethrough = ovr.strikethrough.or(text_style.strikethrough);
                 data_bar = ovr.data_bar.clone();
                 icon_text = ovr.icon_text.clone();
                 icon_color = ovr.icon_color;
@@ -5468,6 +5663,7 @@ pub(super) fn build_rows_for_range(
                 spill_reach_left_pt,
                 spill_continuation_offset_pt: None,
                 merge_window: None,
+                merge_row_window: None,
                 spill_line_extent,
                 vertical_align: cell_vertical_align,
                 row_has_thick_bottom,
@@ -5533,7 +5729,7 @@ pub(super) fn resolve_column_unit_pt(
     normal_font
         // Bold is not modelled here: `NormalFont` carries no weight, and cell
         // fonts do not participate in column pricing at all (issue #366).
-        .map(|font| column_unit_pt(font.resolved_family(), font.size_pt, false))
+        .map(|font| column_unit_pt(font.grid_family(), font.size_pt, false))
         .unwrap_or_else(|| sheet_column_unit_pt(sheet))
 }
 
@@ -5612,7 +5808,7 @@ impl ColumnPricing {
 fn inferred_printed_max_col(
     sheet: &umya_spreadsheet::Worksheet,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
-    table_styles: &[crate::parser::xlsx::tables::TableStyleRange],
+    table_styles: &[crate::parser::xlsx::tables::RangeStyle],
     cond_fmt_overrides: &HashMap<(u32, u32), crate::parser::cond_fmt::CondFmtOverride>,
 ) -> u32 {
     let cell_max: u32 = sheet
@@ -5660,7 +5856,7 @@ fn inferred_printed_max_col(
 fn inferred_printed_max_row(
     sheet: &umya_spreadsheet::Worksheet,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
-    table_styles: &[crate::parser::xlsx::tables::TableStyleRange],
+    table_styles: &[crate::parser::xlsx::tables::RangeStyle],
     cond_fmt_overrides: &HashMap<(u32, u32), crate::parser::cond_fmt::CondFmtOverride>,
     unspanned_style_rows: Option<&std::collections::HashSet<u32>>,
 ) -> u32 {
@@ -5853,8 +6049,8 @@ pub(super) fn prepare_sheet_context(
     sheet: &umya_spreadsheet::Worksheet,
     normal_font: Option<&NormalFont>,
     raw_cond_fmt_hints: Option<&super::cond_fmt_raw::RawCondFmtHints>,
-    defined_names: &HashMap<String, String>,
-    table_styles: Vec<crate::parser::xlsx::tables::TableStyleRange>,
+    rule_formulas: &super::RuleFormulas<'_>,
+    table_styles: Vec<crate::parser::xlsx::tables::RangeStyle>,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     cell_indents: Option<&super::indent::CellIndentLevels>,
     row_boundary_points: Option<&super::row_boundaries::RowBoundaryPoints>,
@@ -5864,6 +6060,7 @@ pub(super) fn prepare_sheet_context(
     has_sheet_format_properties: bool,
     hidden: HiddenTracks,
     print_full_cell_text: bool,
+    print_areas: &[super::print_areas::PrintArea],
 ) -> Option<(SheetContext, u32, u32)> {
     let (worksheet_max_col, mut max_row) = sheet.get_highest_column_and_row();
     let sparklines = sparklines.cloned().unwrap_or_default();
@@ -5888,23 +6085,24 @@ pub(super) fn prepare_sheet_context(
         return None;
     }
 
-    let print_area = find_print_area(sheet);
+    // Stated cells are exact; the used range decides everything else.
+    let is_exact: bool = !print_areas.is_empty() && !print_areas.iter().any(|area| area.is_open());
     let cond_fmt_overrides =
-        build_cond_fmt_overrides(sheet, raw_cond_fmt_hints, defined_names, theme);
-    let mut max_col: u32 = if print_area.is_some() {
+        build_cond_fmt_overrides(sheet, raw_cond_fmt_hints, rule_formulas, theme);
+    let mut max_col: u32 = if is_exact {
         worksheet_max_col
     } else {
         inferred_printed_max_col(sheet, theme, &table_styles, &cond_fmt_overrides)
     }
     .max(sparkline_max_col)
     .max(merge_max_col);
-    if max_col == 0 && print_area.is_none() {
+    if max_col == 0 && !is_exact {
         return None;
     }
     // A drawing can hang over rows below the last inked cell; the printed
     // range is extended to the drawings once the grid is measured
     // (`extend_printed_range_to_drawings`, issue #2479).
-    if print_area.is_none() {
+    if !is_exact {
         max_row = inferred_printed_max_row(
             sheet,
             theme,
@@ -5922,6 +6120,11 @@ pub(super) fn prepare_sheet_context(
     let pricing: ColumnPricing = ColumnPricing::of(sheet, normal_font);
     let default_width_pt: f64 = pricing.default_width_pt(sheet, has_sheet_format_properties);
     let cell_indents: super::indent::CellIndentLevels = cell_indents.cloned().unwrap_or_default();
+    let button_insets: HashMap<(u32, u32), f64> = table_styles
+        .iter()
+        .flat_map(crate::parser::xlsx::tables::RangeStyle::button_cells)
+        .filter_map(|cell| Some((cell, button_inset_pt(sheet.get_cell(cell)?, normal_font)?)))
+        .collect();
     let row_boundary_points: super::row_boundaries::RowBoundaryPoints =
         row_boundary_points.cloned().unwrap_or_default();
     let indent_unit_pt: f64 = resolve_indent_unit_pt(normal_font);
@@ -5931,8 +6134,14 @@ pub(super) fn prepare_sheet_context(
     // the printed range grows past the used range to the columns that
     // unwrapped text overflow visibly reaches, as Excel prints them
     // (issue #718). An explicit print area is exact and never grows.
-    let (col_start, col_end, row_start, row_end) = if let Some(pa) = print_area {
-        (pa.start_col, pa.end_col, pa.start_row, pa.end_row)
+    let (col_start, col_end, row_start, row_end) = if let Some(area) = print_areas.first() {
+        let range: CellRange = area.within((max_col, max_row));
+        (
+            range.start_col,
+            range.end_col,
+            range.start_row,
+            range.end_row,
+        )
     } else {
         let max_col: u32 = spill_reach_max_col(
             sheet,
@@ -5949,14 +6158,19 @@ pub(super) fn prepare_sheet_context(
         (1, max_col, 1, max_row)
     };
 
+    let declared_column_widths: HashMap<u32, f64> = sheet
+        .get_column_dimensions()
+        .iter()
+        .map(|column| (*column.get_col_num(), pricing.width_pt(*column.get_width())))
+        .collect();
     let column_widths: Vec<f64> = (col_start..=col_end)
         .map(|col| {
             if hidden.columns.contains(&col) {
                 return 0.0;
             }
-            sheet
-                .get_column_dimension_by_number(&col)
-                .map(|c| pricing.width_pt(*c.get_width()))
+            declared_column_widths
+                .get(&col)
+                .copied()
                 .unwrap_or(default_width_pt)
         })
         .collect();
@@ -5969,6 +6183,8 @@ pub(super) fn prepare_sheet_context(
             num_cols,
             column_widths,
             default_column_width_pt: default_width_pt,
+            declared_column_widths,
+            used_end: (max_col, max_row),
             merge_tops,
             merge_skips,
             cond_fmt_overrides,
@@ -5978,12 +6194,14 @@ pub(super) fn prepare_sheet_context(
             theme: theme.cloned(),
             indexed_colors: indexed_colors.map(|colors| colors.to_vec()),
             cell_indents,
+            button_insets,
             row_boundary_points,
             indent_unit_pt,
             hidden,
             print_full_cell_text,
             number_display: NumberDisplay::default(),
             has_sheet_format_properties,
+            column_font_rows: super::windows_metrics::ColumnFontRows::of(sheet, normal_font),
             windows_text_scale: 1.0,
         },
         row_start,

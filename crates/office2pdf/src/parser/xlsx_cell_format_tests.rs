@@ -281,6 +281,34 @@ fn test_cell_borders() {
     assert_eq!(top.color, Color::new(255, 0, 0));
 }
 
+/// Colour index 65 is the system's window background. Windows Excel prints
+/// nothing for a border side in it, even over a filled cell; it used to come
+/// out black.
+#[test]
+fn a_border_side_in_the_system_background_colour_does_not_print() {
+    let data = build_xlsx_formatted(|sheet| {
+        let cell = sheet.get_cell_mut("A1");
+        cell.set_value("Bordered");
+        cell.get_style_mut().set_background_color("FF92D050");
+        let borders = cell.get_style_mut().get_borders_mut();
+        borders
+            .get_top_mut()
+            .set_border_style(umya_spreadsheet::Border::BORDER_THIN);
+        borders.get_top_mut().get_color_mut().set_indexed(65);
+        borders
+            .get_bottom_mut()
+            .set_border_style(umya_spreadsheet::Border::BORDER_THIN);
+        borders.get_bottom_mut().get_color_mut().set_indexed(64);
+    });
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+
+    let tp = get_sheet_page(&doc, 0);
+    let border = tp.table.rows[0].cells[0].border.as_ref().expect("a border");
+    assert!(border.top.is_none(), "index 65 prints nothing");
+    let bottom = border.bottom.as_ref().expect("index 64 prints");
+    assert_eq!(bottom.color, Color::black());
+}
+
 #[test]
 fn test_cell_border_styles() {
     let data = build_xlsx_formatted(|sheet| {
@@ -2571,14 +2599,16 @@ fn test_non_solid_pattern_fill_blends_foreground_over_background() {
 
 /// Triangulation for #926: a different pattern with a different coverage, and
 /// a stated background, so neither a fixed quarter nor a white background can
-/// pass. `mediumGray` covers half the cell, so `000000` over `FFFFFF` is the
-/// mid-grey `808080`, and `darkGray` covers three quarters of it.
+/// pass. In Excel's tiles `darkGray` covers half the cell, so `000000` over
+/// `FFFFFF` is the mid-grey `808080`, and `mediumGray` a quarter.
 #[test]
 fn test_pattern_fill_coverage_follows_the_pattern_type() {
     for (pattern, expected) in [
-        (umya_spreadsheet::PatternValues::MediumGray, 0x80_u8),
-        (umya_spreadsheet::PatternValues::DarkGray, 0x40_u8),
-        (umya_spreadsheet::PatternValues::Gray125, 0xE0_u8),
+        (umya_spreadsheet::PatternValues::MediumGray, 0xBF_u8),
+        (umya_spreadsheet::PatternValues::DarkGray, 0x80_u8),
+        (umya_spreadsheet::PatternValues::LightGray, 0xDF_u8),
+        (umya_spreadsheet::PatternValues::Gray125, 0xEF_u8),
+        (umya_spreadsheet::PatternValues::LightTrellis, 0x8F_u8),
     ] {
         let data = build_xlsx_formatted(|sheet| {
             sheet.get_cell_mut("A1").set_value("Swatch");

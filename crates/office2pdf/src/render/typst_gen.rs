@@ -180,6 +180,9 @@ struct GenCtx {
     images: Vec<ImageAsset>,
     /// The asset path of each blurred shadow SVG written so far.
     blurred_shadow_paths: HashMap<Vec<u8>, String>,
+    /// The pictures written so far, by the address of their bytes, each with
+    /// its asset path: one placed on several pages is one asset.
+    image_paths: HashMap<usize, Vec<(ImageData, String)>>,
     next_image_id: usize,
     next_text_box_id: usize,
     /// Whether generated table cells belong to their enclosing top-aligned floating text box.
@@ -394,6 +397,7 @@ impl GenCtx {
             block_depth: 0,
             images: Vec::new(),
             blurred_shadow_paths: HashMap::new(),
+            image_paths: HashMap::new(),
             next_image_id: 0,
             next_text_box_id: 0,
             in_top_aligned_floating_text_box: false,
@@ -449,11 +453,24 @@ impl GenCtx {
     }
 
     fn add_image(&mut self, image: &ImageData) -> String {
+        // Holding the picture keeps its address from being used again.
+        let known: &mut Vec<(ImageData, String)> = self
+            .image_paths
+            .entry(image.data.as_ptr() as usize)
+            .or_default();
+        if let Some((_, path)) = known.iter().find(|(other, _)| {
+            other.data.is_same(&image.data)
+                && other.crop == image.crop
+                && other.format == image.format
+        }) {
+            return path.clone();
+        }
         let (data, format) = preprocess_image_asset(image);
         let ext = format.extension();
         let id = self.next_image_id;
         self.next_image_id += 1;
         let path = format!("img-{id}.{ext}");
+        known.push((image.clone(), path.clone()));
         self.images.push(ImageAsset {
             path: path.clone(),
             data,
@@ -616,23 +633,23 @@ fn replace_svg_length(text: &str, name: &str, value: f64) -> String {
 
 fn preprocess_image_asset(image: &ImageData) -> (Vec<u8>, ImageFormat) {
     let Some(crop) = image.crop.filter(|crop| !crop.is_empty()) else {
-        return (image.data.clone(), image.format);
+        return (image.data.to_vec(), image.format);
     };
     if image.format == ImageFormat::Svg {
         return match crop_svg_view_box(&image.data, crop) {
             Some(cropped) => (cropped, ImageFormat::Svg),
-            None => (image.data.clone(), image.format),
+            None => (image.data.to_vec(), image.format),
         };
     }
     let Some(raster_format) = raster_image_format(image.format) else {
-        return (image.data.clone(), image.format);
+        return (image.data.to_vec(), image.format);
     };
     let Ok(decoded) = image::load_from_memory_with_format(&image.data, raster_format) else {
-        return (image.data.clone(), image.format);
+        return (image.data.to_vec(), image.format);
     };
     let (width, height) = decoded.dimensions();
     let Some((left, top, crop_width, crop_height)) = crop_to_pixels(crop, width, height) else {
-        return (image.data.clone(), image.format);
+        return (image.data.to_vec(), image.format);
     };
 
     let cropped = decoded.crop_imm(left, top, crop_width, crop_height);
@@ -643,7 +660,7 @@ fn preprocess_image_asset(image: &ImageData) -> (Vec<u8>, ImageFormat) {
     {
         (encoded.into_inner(), ImageFormat::Png)
     } else {
-        (image.data.clone(), image.format)
+        (image.data.to_vec(), image.format)
     }
 }
 
@@ -2040,7 +2057,16 @@ fn generate_table_page(
         let _ = writeln!(out, "#pad(left: {}pt)[", format_f64(inset_pt));
     }
     if let Some(inset_pt) = vertical_centering_inset_pt {
-        let _ = writeln!(out, "#pad(top: {}pt)[", format_f64(inset_pt));
+        // Opposite paddings, as above: a sheet mapped from A4 onto Letter
+        // centres against Letter's lower margin, so a page full of rows ends
+        // past its own body's foot, where a one-sided inset would push the
+        // last row onto a page of its own.
+        let _ = writeln!(
+            out,
+            "#pad(top: {}pt, bottom: {}pt)[",
+            format_f64(inset_pt),
+            format_f64(-inset_pt)
+        );
     }
 
     if drawings.is_none() && page.charts.is_empty() {
@@ -2165,6 +2191,15 @@ fn scaled_sheet_paint_offset_pt(
 /// 100% control printed 0.275pt right of the native chart frame.
 const HORIZONTAL_CENTERING_BIAS_PT: f64 = 1.0;
 
+/// How far left of the exact centre Windows Excel starts a sheet, at 100%:
+/// half of the 0.75pt screen pixel its grid line past the last column takes.
+///
+/// Unlike Excel for Mac it does not floor the centre to a whole point.
+/// Native exports of six Letter probe sheets (two to seven columns, both
+/// orientations, equal and unequal margins, 100 and 63%) start 0.29 to
+/// 0.49pt left of it.
+const WINDOWS_CENTERING_BIAS_PT: f64 = 0.375;
+
 /// Points to inset the printed sheet from its left margin, or `None` when the
 /// sheet is not centred or its grid already fills the printable width.
 fn horizontal_centering_inset_pt(
@@ -2182,6 +2217,11 @@ fn horizontal_centering_inset_pt(
         return (inset_pt > 0.0).then_some(inset_pt);
     }
     let printable_width_pt: f64 = size.width - page.margins.left - page.margins.right;
+    if page.table.seats_on_windows_descent {
+        let bias_pt: f64 = WINDOWS_CENTERING_BIAS_PT * page.table.print_scale.unwrap_or(1.0);
+        let inset_pt: f64 = (printable_width_pt - grid_width_pt) / 2.0 - bias_pt;
+        return (inset_pt > 0.0).then_some(inset_pt);
+    }
     let centre_pt: f64 = page.margins.left + (printable_width_pt - grid_width_pt) / 2.0;
     // The epsilon keeps float noise on an exact whole-point centre from
     // flooring it a whole point left.
@@ -2190,8 +2230,8 @@ fn horizontal_centering_inset_pt(
     (inset_pt > 0.0).then_some(inset_pt)
 }
 
-/// The right edge, in the page's own points, that Excel centres a portrait
-/// A4 sheet against once its A4/Letter mapping shrinks it onto Letter
+/// The right edge, in the page's own points, that Excel centres an A4 sheet
+/// against once its A4/Letter mapping shrinks it onto Letter
 /// (`SheetPage::paper_map`); `None` for a page that is not mapped.
 ///
 /// Excel centres the shrunk grid between the shrunk page's left margin and
@@ -2200,8 +2240,9 @@ fn horizontal_centering_inset_pt(
 /// Windows exports of centred probe sheets on Letter fit this within 0.5pt:
 /// left and right margins of 0, 0.25, 0.7, 1 and 1.5in, top and bottom
 /// margins giving mapped scales of 85 to 92%, and one to eight columns; the
-/// uncentred controls print where the mapping alone puts them. The grid is
-/// centred exactly there, without the whole-point floor of an unmapped page.
+/// uncentred controls print where the mapping alone puts them. Six landscape
+/// probes (margins of 0, 0.25, 0.7, 0.75 and 1.5in, five and nine columns,
+/// 100 and 87%) fit it as closely. The grid is centred exactly there.
 fn mapped_centring_right_pt(
     page: &SheetPage,
     size: &PageSize,
@@ -2211,7 +2252,7 @@ fn mapped_centring_right_pt(
         return None;
     }
     let map = page.paper_map.as_ref()?;
-    if map.paper.width > map.paper.height || map.scale <= 0.0 {
+    if map.scale <= 0.0 {
         return None;
     }
     let mapping = super::excel_paper_map::mapping(
@@ -2230,8 +2271,8 @@ fn mapped_centring_right_pt(
 /// Windows Excel exports of `verticalCentered` probe sheets centre the grid
 /// between the top and bottom margins: Letter portrait and landscape, top and
 /// bottom margins of 0.6/1.4in and 1.4/0.6in, and at 60%. A sheet running onto
-/// a second page centres each page by its own rows, which a grid laid out
-/// as one flow cannot follow, so only a grid that fits one page is centred.
+/// a second page centres each page by its own rows; pagination hands those
+/// pages over one by one (`xlsx_pagination::split_vertically_centred_page`).
 /// On an A4 sheet mapped onto Letter (`SheetPage::paper_map`) the shrunk grid
 /// centres between the shrunk page's top margin and the Letter paper's bottom
 /// edge less the sheet's own, unshrunk, bottom margin — the rule
@@ -2540,7 +2581,7 @@ fn sheet_drawing_layer(
         foreground.push_str("]]]");
     }
     if row_markers.is_some() {
-        foreground.push_str("]]] } } }");
+        foreground.push_str("]]]] } } }");
     } else {
         foreground.push_str("] }");
     }
@@ -2552,9 +2593,14 @@ fn sheet_drawing_layer(
     })
 }
 
+/// How far a drawing may reach past a page's rows and still count as lying
+/// within them: an outline or a rounded track, not a continued drawing.
+const CONTINUED_DRAWING_TOLERANCE_PT: f64 = 1.0;
+
 /// The row markers a sheet grid carries so its drawings can continue down
 /// the pages, when a drawing reaches below the first page's printable
-/// height; `None` otherwise, which keeps the one-page layer.
+/// height or past either end of its rows; `None` otherwise, which keeps the
+/// one-page layer.
 ///
 /// Every body row down to the lowest drawing's row is marked, counting rows
 /// whose height the parser leaves to their content as zero so that none
@@ -2564,28 +2610,50 @@ fn sheet_row_markers(page: &SheetPage, layer_label: &str) -> Option<SheetRowMark
     if page.table.rows.is_empty() {
         return None;
     }
-    let drawing_bottom_pt: f64 = page
+    // The top and bottom of every drawing, in sheet points.
+    let extents: Vec<(f64, f64)> = page
         .images
         .iter()
-        .map(|image| image.y_offset_pt + image.image.height.unwrap_or(0.0))
+        .map(|image| (image.y_offset_pt, image.image.height.unwrap_or(0.0)))
         .chain(
             page.text_boxes
                 .iter()
-                .map(|text_box| text_box.y_offset_pt + text_box.height),
+                .map(|text_box| (text_box.y_offset_pt, text_box.height)),
         )
         .chain(
             page.shapes
                 .iter()
-                .map(|shape| shape.y_offset_pt + shape.height),
+                .map(|shape| (shape.y_offset_pt, shape.height)),
         )
         .chain(page.charts.iter().filter_map(|chart| {
-            chart
-                .placement
-                .map(|placement| placement.y_offset_pt + placement.height * placement.print_scale)
+            chart.placement.map(|placement| {
+                (
+                    placement.y_offset_pt,
+                    placement.height * placement.print_scale,
+                )
+            })
         }))
+        .collect();
+    let drawing_bottom_pt: f64 = extents
+        .iter()
+        .map(|(y_pt, height_pt)| y_pt + height_pt)
         .fold(0.0, f64::max);
+    // A drawing begun on the rows before a manual page break continues from
+    // above this page's rows.
+    let continues_from_above: bool = extents
+        .iter()
+        .any(|(y_pt, _)| *y_pt < -CONTINUED_DRAWING_TOLERANCE_PT);
+    // One running past the last of the rows, which end at a manual page break
+    // or a print area, is cut there.
+    let runs_past_rows: bool = page
+        .table
+        .rows
+        .iter()
+        .map(|row| row.height)
+        .sum::<Option<f64>>()
+        .is_some_and(|rows_pt| drawing_bottom_pt > rows_pt + CONTINUED_DRAWING_TOLERANCE_PT);
     let printable_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
-    if drawing_bottom_pt <= printable_height_pt {
+    if drawing_bottom_pt <= printable_height_pt && !continues_from_above && !runs_past_rows {
         return None;
     }
     let mut row_top_pt: f64 = 0.0;
@@ -2640,6 +2708,9 @@ fn close_band_guard(out: &mut String, paged: bool) {
 /// origin as on a one-page sheet, are moved up by the height of the bands on
 /// the pages before. Repeated print-title rows are header rows, which carry
 /// no markers, so on later pages the band starts below them.
+///
+/// The drawings lie in a box of the page's own size: laid out against the
+/// band's, a turned shape taller than a short band was moved up to fit it.
 fn write_paged_drawing_layer_open(
     out: &mut String,
     label: &str,
@@ -2670,8 +2741,9 @@ fn write_paged_drawing_layer_open(
          and y < (printed + here-band.at(1) - here-band.at(0)).pt(); \
          place(top + left, dy: here-band.at(0))[#box(width: {width}pt, \
          height: here-band.at(1) - here-band.at(0), clip: true)[#place(top + left, \
-         dy: -printed - {top})[",
+         dy: -printed - {top})[#box(width: {width}pt, height: {height}pt)[",
         width = format_f64(page.size.width),
+        height = format_f64(page.size.height),
     );
 }
 
@@ -4428,6 +4500,8 @@ pub(crate) fn estimated_sheet_row_height_pt(table: &Table, row: &TableRow) -> Op
         default_cell_padding: table.default_cell_padding,
         seats_bottom_aligned_text_on_descender: table.seats_bottom_aligned_text_on_descender,
         default_vertical_align: table.default_vertical_align,
+        seats_on_windows_descent: table.seats_on_windows_descent,
+        print_scale: table.print_scale,
         ..Table::default()
     };
     tables::word_story_table_height_pt(&one_row, None, true)

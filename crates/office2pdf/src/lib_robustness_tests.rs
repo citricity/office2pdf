@@ -339,7 +339,7 @@ fn test_edge_image_only_docx() {
                 rotation_deg: None,
                 flip_h: false,
                 flip_v: false,
-                data: vec![0x89, 0x50, 0x4E, 0x47],
+                data: vec![0x89, 0x50, 0x4E, 0x47].into(),
                 format: ImageFormat::Png,
                 width: Some(100.0),
                 height: Some(100.0),

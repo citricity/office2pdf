@@ -392,7 +392,7 @@ fn windows_row_edges_match_windows_excel() {
 /// anywhere, each at the pitch Windows Excel prints.
 #[test]
 fn windows_default_row_pitch_matches_windows_excel() {
-    let cases: [(&str, f64, f64); 12] = [
+    let cases: [(&str, f64, f64); 19] = [
         ("Calibri", 8.0, 10.80),
         ("Calibri", 9.0, 11.88),
         ("Calibri", 10.0, 13.08),
@@ -405,6 +405,14 @@ fn windows_default_row_pitch_matches_windows_excel() {
         ("Aptos", 11.0, 15.24),
         ("Times New Roman", 11.0, 13.92),
         ("Verdana", 10.0, 12.96),
+        // Issue #2727.
+        ("Arial Narrow", 11.0, 13.92),
+        ("Century Gothic", 9.0, 11.88),
+        ("Comic Sans MS", 16.0, 24.72),
+        ("Malgun Gothic", 11.0, 16.68),
+        ("맑은 고딕", 11.0, 16.68),
+        ("Trebuchet MS", 10.0, 13.56),
+        ("Trebuchet MS", 11.0, 14.88),
     ];
     let rows: String = (1..=30)
         .map(|row| {
@@ -805,12 +813,14 @@ fn windows_wrapped_auto_row_prints_whole_line_tracks() {
         );
     }
     // A smaller face's lines stack on its own screen row (Calibri 9's 16
-    // pixels), printed as a row height is (issue #2669).
+    // pixels), printed as a row height is (issue #2669), and one pixel up on
+    // the baseline of the row's Normal-font columns: 33, 49 and 65 pixels for
+    // two, three and four lines (issue #2741).
     let calibri_9_floor: f64 = heights[3].expect("a wrapped Calibri 9 row has a floor too");
     let units: f64 = (calibri_9_floor * 600.0 / 72.0).round();
     assert!(
-        (2..10).any(|lines: u32| units == (f64::from(lines) * 12.0 * 121.0 / 15.0 + 0.1).floor()),
-        "row 4 floors at {calibri_9_floor}pt, not whole 16-pixel Calibri 9 lines"
+        (2..10).any(|lines: u32| units == (f64::from(lines * 16 + 1) * 121.0 / 20.0 + 0.1).floor()),
+        "row 4 floors at {calibri_9_floor}pt, not whole 16-pixel Calibri 9 lines and a pixel"
     );
     let mac = sheet_pages(&data, Layout::Mac);
     assert!(
@@ -856,9 +866,11 @@ fn windows_wrapped_auto_row_floor_follows_the_print_scale() {
 
 /// A wrapped Normal-font cell stacks its lines on the Normal font's track
 /// even when another cell of the row is set in a taller font: two lines of
-/// Calibri 11 beside a one-line Calibri 16 cell still floor the row at two
-/// Calibri 11 tracks (29.04pt), not two Calibri 16 ones (issue #2609's rule,
-/// which doubled such rows and pushed the sheet's later rows down a page).
+/// Calibri 11 beside a one-line Calibri 16 cell floor the row at two Calibri 11
+/// tracks, not two Calibri 16 ones (issue #2609's rule, which doubled such
+/// rows and pushed the sheet's later rows down a page), and the two pixels
+/// Calibri 16's deeper descent raises them: Windows Excel prints 254 device
+/// units, 30.48pt (issue #2741).
 #[test]
 fn windows_wrapped_auto_row_counts_normal_tracks_beside_a_taller_font() {
     let styles_xf: &str = r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="center" wrapText="1"/></xf><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>"#;
@@ -879,8 +891,8 @@ fn windows_wrapped_auto_row_counts_normal_tracks_beside_a_taller_font() {
         .minimum_height
         .expect("a wrapped Windows auto row has a floor");
     assert!(
-        (floor - 29.04).abs() < 0.01,
-        "two Calibri 11 lines floor the row at 29.04pt, got {floor}pt"
+        (floor - 30.48).abs() < 0.01,
+        "two Calibri 11 lines floor the row at 30.48pt, got {floor}pt"
     );
 }
 
@@ -1069,6 +1081,62 @@ fn aptos_narrow_rows_take_aptos_measured_track() {
             narrow.screen_row_px, aptos.screen_row_px,
             "Aptos Narrow {size_pt}"
         );
+    }
+}
+
+/// Aptos Narrow's columns print on Calibri's: at 11pt its screen digit is 7
+/// pixels, not the 8 its advance rounds to (issue #2722).
+#[test]
+fn aptos_narrow_columns_match_windows_excel() {
+    for (size_pt, default_pt, fifteen_chars_pt) in [(11.0, 51.6, 84.6), (12.0, 55.08, 91.8)] {
+        let data = workbook(
+            "Aptos Narrow",
+            size_pt,
+            r#"<cols><col min="2" max="2" width="15" customWidth="1"/></cols>"#,
+            &format!(
+                "<row r=\"1\">{}{}{}</row>",
+                inline_cell("A1"),
+                inline_cell("B1"),
+                inline_cell("C1")
+            ),
+        );
+        let page: &SheetPage = &sheet_pages(&data, Layout::Windows)[0];
+        assert_edges_match(
+            &format!("Aptos Narrow {size_pt}"),
+            &column_edges(page)[..3],
+            &[0.0, default_pt, default_pt + fifteen_chars_pt],
+        );
+    }
+}
+
+/// A Normal font Windows does not have prices the grid on Windows Excel's
+/// stand-in: default and 15-character columns, and auto rows, read off its
+/// exports (issue #2721).
+#[test]
+fn a_missing_normal_font_prices_the_grid_on_its_stand_in() {
+    for (family, default_pt, fifteen_chars_pt, row_pt) in [
+        ("Carlito", 55.08, 91.8, 13.68),
+        ("Liberation Sans", 55.08, 91.8, 13.68),
+        ("Roboto", 51.6, 84.6, 14.52),
+        ("Lucida Sans Typewriter", 51.6, 84.6, 14.52),
+    ] {
+        let data = workbook(
+            family,
+            11.0,
+            r#"<sheetFormatPr defaultRowHeight="15"/><cols><col min="2" max="2" width="15" customWidth="1"/></cols>"#,
+            &format!(
+                "<row r=\"3\">{}{}</row>",
+                inline_cell("A3"),
+                inline_cell("C3")
+            ),
+        );
+        let page: &SheetPage = &sheet_pages(&data, Layout::Windows)[0];
+        assert_edges_match(
+            family,
+            &column_edges(page)[..3],
+            &[0.0, default_pt, default_pt + fifteen_chars_pt],
+        );
+        assert_edges_match(family, &row_edges(page)[..3], &[0.0, row_pt, 2.0 * row_pt]);
     }
 }
 
@@ -1980,4 +2048,453 @@ fn an_auto_row_of_turned_text_keeps_its_stored_height() {
         (height - 42.0).abs() < 1.5,
         "the row prints at its stored 42pt, not {height}pt"
     );
+}
+
+/// The baselines, from the top of the first page, of the text runs that
+/// start `text`.
+fn printed_baselines(document: &Document, text: &str) -> Vec<f64> {
+    let source: String = crate::render::typst_gen::generate_typst(document)
+        .expect("the sheet generates Typst")
+        .source;
+    crate::render::pdf::compiled_text_runs(&source, 0)
+        .expect("the sheet compiles")
+        .into_iter()
+        .filter(|run| run.text.starts_with(text))
+        .map(|run| run.baseline_pt)
+        .collect()
+}
+
+/// A border takes no room in a Windows Excel row: wrapped rows with and
+/// without thin borders print at the same pitch, their lines' tracks alone.
+/// Each row used to grow by the borders' width (issue #2725).
+#[test]
+fn windows_wrapped_auto_rows_are_no_taller_for_their_borders() {
+    let xf: &str = r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>"#;
+    let rows: String = (1..=4)
+        .map(|row| {
+            format!(
+                r#"<row r="{row}"><c r="A{row}" s="1" t="inlineStr"><is><t>aaaa bbbb cccc dddd</t></is></c></row>"#
+            )
+        })
+        .collect();
+    let data = workbook_with_formats(
+        "Arial",
+        10.0,
+        r#"<sheetFormatPr defaultRowHeight="12.75"/><cols><col min="1" max="1" width="12" customWidth="1"/></cols>"#,
+        &rows,
+        None,
+        "",
+        xf,
+    );
+    let options = ConvertOptions {
+        layout: Layout::Windows,
+        ..Default::default()
+    };
+    let (plain, _): (Document, _) = super::super::XlsxParser
+        .parse(&data, &options)
+        .expect("synthetic workbook parses");
+    let mut bordered: Document = plain.clone();
+    let side = crate::ir::BorderSide {
+        width: 1.0,
+        color: crate::ir::Color::black(),
+        style: crate::ir::BorderLineStyle::Solid,
+        join: crate::ir::LineJoin::Round,
+        cap: crate::ir::LineCap::Flat,
+    };
+    for page in &mut bordered.pages {
+        let Page::Sheet(sheet) = page else {
+            panic!("expected only sheet pages");
+        };
+        for cell in sheet.table.rows.iter_mut().flat_map(|row| &mut row.cells) {
+            cell.border = Some(crate::ir::CellBorder {
+                top: Some(side.clone()),
+                bottom: Some(side.clone()),
+                ..Default::default()
+            });
+        }
+    }
+    let plain_baselines: Vec<f64> = printed_baselines(&plain, "aaaa");
+    let bordered_baselines: Vec<f64> = printed_baselines(&bordered, "aaaa");
+    assert_eq!(plain_baselines.len(), 4);
+    for (name, baselines) in [("plain", plain_baselines), ("bordered", bordered_baselines)] {
+        for pair in baselines.windows(2) {
+            let pitch: f64 = pair[1] - pair[0];
+            assert!(
+                (pitch - 2.0 * 103.0 * 0.12).abs() < 0.02,
+                "{name} rows print {pitch}pt apart, not two 12.36pt lines"
+            );
+        }
+    }
+}
+
+/// A sheet split into page-columns gives each row one shared height, and that
+/// height is still the wrapped lines' tracks alone: 24.72pt for two Arial 10
+/// lines. It was measured on a line box taller than the one the cells are
+/// drawn in, so every row of a split sheet grew (issue #2725).
+#[test]
+fn windows_wrapped_auto_rows_keep_their_tracks_across_page_columns() {
+    let xf: &str = r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>"#;
+    let data = workbook_with_formats(
+        "Arial",
+        10.0,
+        r#"<sheetFormatPr defaultRowHeight="12.75"/><cols><col min="1" max="1" width="12" customWidth="1"/><col min="2" max="3" width="80" customWidth="1"/></cols>"#,
+        r#"<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>aaaa bbbb cccc dddd</t></is></c><c r="C1" t="inlineStr"><is><t>x</t></is></c></row>"#,
+        None,
+        "",
+        xf,
+    );
+    let pages = sheet_pages(&data, Layout::Windows);
+    assert!(pages.len() > 1, "the sheet splits into page-columns");
+    for page in &pages {
+        let height: f64 = page.table.rows[0]
+            .minimum_height
+            .expect("a wrapped Windows auto row has a floor");
+        assert!(
+            (height - 2.0 * 103.0 * 0.12).abs() < 0.02,
+            "the row floors at {height}pt, not two 12.36pt lines"
+        );
+    }
+}
+
+/// Cells in fonts Windows Excel does not have print in the face it takes
+/// instead, on that face's row: Arial (103 units at 10pt) for an unknown sans
+/// or class-less family, Times New Roman for a roman one, Calibri for an
+/// Office font it has not downloaded. Excel for Mac's layout keeps the names
+/// (issue #2721).
+#[test]
+fn windows_cells_print_in_the_stand_in_of_a_font_excel_lacks() {
+    let fonts: &str = r#"<font><sz val="14"/><name val="Clear Sans"/><family val="2"/></font><font><sz val="14"/><name val="Technika"/></font><font><sz val="14"/><name val="Liberation Serif"/><family val="1"/></font><font><sz val="14"/><name val="Roboto"/></font><font><sz val="14"/><name val="Georgia"/><family val="1"/></font>"#;
+    let xfs: String = (1..=5)
+        .map(|font| {
+            format!(r#"<xf numFmtId="0" fontId="{font}" fillId="0" borderId="0" xfId="0" applyFont="1"/>"#)
+        })
+        .collect();
+    let rows: String = (1..=5)
+        .map(|row| {
+            format!(
+                r#"<row r="{row}"><c r="A{row}" s="{row}" t="inlineStr"><is><t>x</t></is></c></row>"#
+            )
+        })
+        .collect();
+    let data = workbook_with_fonts(
+        "Calibri",
+        8.0,
+        fonts,
+        r#"<sheetFormatPr defaultRowHeight="11.25"/>"#,
+        &rows,
+        None,
+        "",
+        &xfs,
+        1,
+    );
+    let printed = |layout: Layout| -> Vec<Option<String>> {
+        sheet_pages(&data, layout)[0]
+            .table
+            .rows
+            .iter()
+            .map(|row| {
+                let Some(crate::ir::Block::Paragraph(paragraph)) = row.cells[0].content.first()
+                else {
+                    panic!("a cell's text is a paragraph");
+                };
+                paragraph.runs[0].style.font_family.clone()
+            })
+            .collect()
+    };
+    let families = |names: [&str; 5]| names.map(|name| Some(name.to_string())).to_vec();
+    assert_eq!(
+        printed(Layout::Windows),
+        families(["Arial", "Arial", "Times New Roman", "Calibri", "Georgia"])
+    );
+    assert_eq!(
+        printed(Layout::Mac),
+        families([
+            "Clear Sans",
+            "Technika",
+            "Liberation Serif",
+            "Roboto",
+            "Georgia"
+        ])
+    );
+    let heights: Vec<f64> = sheet_pages(&data, Layout::Windows)[0]
+        .table
+        .rows
+        .iter()
+        .map(|row| row.height.expect("a fixed row"))
+        .collect();
+    let arial_14_px: f64 = font_metrics("Arial", 14.0).screen_row_pt();
+    let normal: WindowsFontMetrics = font_metrics("Calibri", 8.0);
+    assert!((heights[0] - normal.printed_row_pt(arial_14_px, 1.0)).abs() < 0.01);
+    assert_eq!(heights[0], heights[1]);
+}
+
+/// A cell that names no font inherits the Normal font, and with it the face
+/// Windows Excel prints for a Normal font it does not have (issue #2721).
+#[test]
+fn windows_unstyled_cells_print_in_the_normal_fonts_stand_in() {
+    let data = workbook(
+        "Clear Sans",
+        10.0,
+        r#"<sheetFormatPr defaultRowHeight="12.75"/>"#,
+        &format!(r#"<row r="1">{}</row>"#, inline_cell("A1")),
+    );
+    for (layout, family) in [(Layout::Windows, "Arial"), (Layout::Mac, "Clear Sans")] {
+        assert_eq!(
+            cell_font_families(&sheet_pages(&data, layout)[0]),
+            [Some(family.to_string())]
+        );
+    }
+}
+
+/// The same faces as cell fonts raise a row to their own screen row: under a
+/// Calibri 7 Normal font (12 pixels, 79 units) Windows Excel prints Comic Sans
+/// MS 16 at 210 device units, Malgun Gothic 11 at 144, Century Gothic 20 at
+/// 230 and Trebuchet MS 8 at 118 (issue #2727).
+#[test]
+fn windows_rows_grow_to_measured_faces_screen_rows() {
+    let normal: WindowsFontMetrics = font_metrics("Calibri", 7.0);
+    for (family, size_pt, units) in [
+        ("Comic Sans MS", 16.0, 210.0),
+        ("Malgun Gothic", 11.0, 144.0),
+        ("Century Gothic", 20.0, 230.0),
+        ("Trebuchet MS", 8.0, 118.0),
+    ] {
+        let row_pt: f64 = font_metrics(family, size_pt).screen_row_pt();
+        let printed: f64 = normal.printed_row_pt(row_pt, 1.0) * DEVICE_UNITS_PER_PT;
+        assert!(
+            (printed - units).abs() < 1.01,
+            "{family} {size_pt} prints {printed} units, Windows Excel {units}"
+        );
+    }
+}
+
+/// Windows Excel sizes an automatic row from the fonts of all its columns: a
+/// cell's, else the row style's, else the column style's, else the Normal
+/// font. Under a Calibri 11 Normal font (121 device units), Calibri 8 rows
+/// print at 90 and Calibri 10 ones at 102 where no column is left to the
+/// Normal font (issue #2733).
+#[test]
+fn windows_rows_take_the_tallest_font_of_all_their_columns() {
+    let units = |cols: &str, row_style: &str| -> Vec<f64> {
+        let rows: String = [
+            format!(r#"<row r="1"{row_style}><c r="A1" s="1"><v>1</v></c></row>"#),
+            format!(r#"<row r="2"{row_style}><c r="A2" s="2"><v>1</v></c></row>"#),
+            format!(r#"<row r="3"{row_style}>{}</row>"#, inline_cell("A3")),
+            r#"<row r="5"><c r="A5" s="1"><v>1</v></c></row>"#.to_string(),
+        ]
+        .concat();
+        let data = workbook_with_fonts(
+            "Calibri",
+            11.0,
+            r#"<font><sz val="8"/><name val="Calibri"/><family val="2"/></font><font><sz val="10"/><name val="Calibri"/><family val="2"/></font>"#,
+            &format!(r#"<sheetFormatPr defaultRowHeight="12.75"/>{cols}"#),
+            &rows,
+            None,
+            "",
+            r#"<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>"#,
+            1,
+        );
+        sheet_pages(&data, Layout::Windows)[0]
+            .table
+            .rows
+            .iter()
+            .map(|row| (row.height.expect("a fixed row") * DEVICE_UNITS_PER_PT).round())
+            .collect()
+    };
+    let col = |first: u32, last: u32, style: u32| {
+        format!(r#"<col min="{first}" max="{last}" width="12" style="{style}" customWidth="1"/>"#)
+    };
+    let cols = |runs: &[String]| format!("<cols>{}</cols>", runs.concat());
+    assert_eq!(
+        units(&cols(&[col(1, 16_384, 1)]), ""),
+        [90.0, 102.0, 121.0, 90.0, 90.0]
+    );
+    assert_eq!(
+        units(
+            &cols(&[col(1, 300, 1), col(301, 301, 2), col(302, 16_384, 1)]),
+            ""
+        ),
+        [102.0, 102.0, 121.0, 102.0, 102.0]
+    );
+    // Cells stand in for the columns they fill: only A is in the Normal font.
+    assert_eq!(
+        units(&cols(&[col(2, 16_384, 1)]), ""),
+        [90.0, 102.0, 121.0, 121.0, 90.0]
+    );
+    // One column left to the Normal font brings its row back.
+    for runs in [
+        vec![col(1, 16_383, 1)],
+        vec![col(1, 300, 1), col(302, 16_384, 1)],
+    ] {
+        assert_eq!(units(&cols(&runs), ""), [121.0; 5]);
+    }
+    // A row's own style covers the columns it has no cell in.
+    assert_eq!(
+        units("", r#" s="1" customFormat="1""#),
+        [90.0, 102.0, 121.0, 121.0, 121.0]
+    );
+}
+
+/// Windows Excel adds one screen pixel (six device units under Calibri 11) to
+/// an automatic row for `thickTop` and one for `thickBot`, both to the flagged
+/// row: 127 units with either and 133 with both, the next row 121
+/// (issue #2735).
+#[test]
+fn windows_thick_boundaries_add_a_pixel_to_their_own_row() {
+    let cell = |row: u32| inline_cell(&format!("A{row}"));
+    let rows: String = [
+        format!(r#"<row r="1" thickBot="1">{}</row>"#, cell(1)),
+        format!(r#"<row r="2">{}</row>"#, cell(2)),
+        format!(r#"<row r="3" thickTop="1">{}</row>"#, cell(3)),
+        format!(r#"<row r="4" thickTop="1" thickBot="1">{}</row>"#, cell(4)),
+        format!(r#"<row r="5">{}</row>"#, cell(5)),
+    ]
+    .concat();
+    let data = workbook(
+        "Calibri",
+        11.0,
+        r#"<sheetFormatPr defaultRowHeight="15"/>"#,
+        &rows,
+    );
+    let units: Vec<f64> = sheet_pages(&data, Layout::Windows)[0]
+        .table
+        .rows
+        .iter()
+        .map(|row| (row.height.expect("a fixed row") * DEVICE_UNITS_PER_PT).round())
+        .collect();
+    assert_eq!(units, [127.0, 121.0, 127.0, 133.0, 121.0]);
+}
+
+/// Bold faces take their own screen row, for one line and for each wrapped
+/// one: Arial 11 bold is 20 pixels where the regular face is 19, and Times New
+/// Roman 11 bold 19 where the regular is 20. Under Calibri 7 (12 pixels, 79
+/// device units) Windows Excel prints 131 and 125 units, and 263 and 250 for
+/// two lines (issue #2740).
+#[test]
+fn windows_rows_take_the_bold_faces_height() {
+    let units = |family: &str, bold: &str| -> Vec<f64> {
+        let cell = |reference: &str, style: u32, text: &str| {
+            format!(
+                r#"<c r="{reference}" s="{style}" t="inlineStr"><is><t xml:space="preserve">{text}</t></is></c>"#
+            )
+        };
+        let data = workbook_with_fonts(
+            "Calibri",
+            7.0,
+            &format!(r#"<font>{bold}<sz val="11"/><name val="{family}"/><family val="2"/></font>"#),
+            r#"<sheetFormatPr defaultRowHeight="9"/>"#,
+            &format!(
+                r#"<row r="1">{}</row><row r="2">{}</row>"#,
+                cell("A1", 1, "x"),
+                cell("A2", 2, "x&#10;x")
+            ),
+            None,
+            "",
+            r#"<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="top"/></xf><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>"#,
+            1,
+        );
+        sheet_pages(&data, Layout::Windows)[0]
+            .table
+            .rows
+            .iter()
+            .filter_map(|row| row.height.or(row.minimum_height))
+            .map(|height_pt| (height_pt * DEVICE_UNITS_PER_PT).round())
+            .collect()
+    };
+    assert_eq!(units("Arial", ""), [125.0, 250.0]);
+    assert_eq!(units("Arial", "<b/>"), [131.0, 263.0]);
+    assert_eq!(units("Times New Roman", ""), [131.0, 263.0]);
+    assert_eq!(units("Times New Roman", "<b/>"), [125.0, 250.0]);
+}
+
+/// Bottom-aligned cells share the row's baseline, so the row holds the
+/// deepest descent under the tallest rise. Under Calibri 11 (20 pixels, 121
+/// device units) Windows Excel prints an Arial 12 row at 21 pixels where Arial
+/// 12 alone takes 20, and two and three wrapped Arial 10 lines at 35 and 52
+/// where the lines alone take 34 and 51. Top-aligned cells add nothing
+/// (issue #2741).
+#[test]
+fn windows_rows_hold_their_fonts_on_one_baseline() {
+    let units = |alignment: &str| -> Vec<f64> {
+        let cell = |row: u32, style: u32, text: &str| {
+            format!(
+                r#"<row r="{row}"><c r="A{row}" s="{style}" t="inlineStr"><is><t xml:space="preserve">{text}</t></is></c></row>"#
+            )
+        };
+        let xf = |font: u32| {
+            format!(
+                r#"<xf numFmtId="0" fontId="{font}" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment {alignment} wrapText="1"/></xf>"#
+            )
+        };
+        let font = |family: &str, size: u32| {
+            format!(r#"<font><sz val="{size}"/><name val="{family}"/><family val="2"/></font>"#)
+        };
+        let data = workbook_with_fonts(
+            "Calibri",
+            11.0,
+            &[
+                font("Arial", 12),
+                font("Trebuchet MS", 9),
+                font("Arial", 10),
+            ]
+            .concat(),
+            r#"<sheetFormatPr defaultRowHeight="15"/>"#,
+            &[
+                cell(1, 1, "x"),
+                cell(2, 2, "x"),
+                cell(3, 3, "x"),
+                cell(4, 3, "x&#10;x"),
+                cell(5, 3, "x&#10;x&#10;x"),
+            ]
+            .concat(),
+            None,
+            "",
+            &[xf(1), xf(2), xf(3)].concat(),
+            1,
+        );
+        sheet_pages(&data, Layout::Windows)[0]
+            .table
+            .rows
+            .iter()
+            .filter_map(|row| row.height.or(row.minimum_height))
+            .map(|height_pt| (height_pt * DEVICE_UNITS_PER_PT).round())
+            .collect()
+    };
+    assert_eq!(units(""), [127.0, 133.0, 121.0, 211.0, 314.0]);
+    assert_eq!(
+        units(r#"vertical="top""#),
+        [121.0, 121.0, 121.0, 205.0, 308.0]
+    );
+    assert_eq!(
+        units(r#"vertical="center""#),
+        [121.0, 121.0, 121.0, 205.0, 308.0]
+    );
+}
+
+/// `family val="0"` states no class, so an absent Normal font gives way to
+/// the same stand-in as without the element.
+#[test]
+fn a_normal_font_of_class_zero_has_no_class() {
+    let family = |class: &str| {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("xl/styles.xml", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        let xml = format!(
+            r#"<styleSheet><fonts><font><sz val="10"/><name val="Tms Rmn"/>{class}</font></fonts></styleSheet>"#
+        );
+        std::io::Write::write_all(&mut zip, xml.as_bytes()).unwrap();
+        let data = zip.finish().unwrap().into_inner();
+        super::super::xlsx_cells::extract_normal_font(
+            &data,
+            None,
+            crate::config::XlsxUiScript::Latin,
+            Layout::Windows,
+        )
+        .expect("a Normal font")
+        .grid_family()
+        .to_string()
+    };
+    assert_eq!(family(""), "Times New Roman");
+    assert_eq!(family(r#"<family val="0"/>"#), "Times New Roman");
+    assert_eq!(family(r#"<family val="2"/>"#), "Arial");
 }

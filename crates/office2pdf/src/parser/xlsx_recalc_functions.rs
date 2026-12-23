@@ -79,7 +79,7 @@ pub(super) fn call(
     // `TRUE` argument is coerced (issue #2685).
     if matches!(
         name,
-        "SUM" | "PRODUCT" | "AVERAGE" | "MIN" | "MAX" | "COUNT" | "AND" | "OR" | "XOR"
+        "SUM" | "PRODUCT" | "AVERAGE" | "MEDIAN" | "MIN" | "MAX" | "COUNT" | "AND" | "OR" | "XOR"
     ) {
         for (argument, expr) in args.iter_mut().zip(arguments) {
             if let (Arg::Scalar(value), Expr::Reference(reference)) = (&*argument, expr)
@@ -191,6 +191,20 @@ pub(super) fn call(
             need(1, 255)?;
             aggregate(name, &args)
         }
+        "MEDIAN" => {
+            need(1, 255)?;
+            let mut values: Vec<f64> = try_xl!(numbers_in(&args));
+            if values.is_empty() {
+                return Ok(Value::Error(XlError::Num));
+            }
+            values.sort_by(f64::total_cmp);
+            let middle: usize = values.len() / 2;
+            Value::Number(if values.len().is_multiple_of(2) {
+                (values[middle - 1] + values[middle]) / 2.0
+            } else {
+                values[middle]
+            })
+        }
         "LARGE" | "SMALL" => {
             need(2, 2)?;
             let mut values: Vec<f64> = try_xl!(numbers_in(&args[..1]));
@@ -251,6 +265,11 @@ pub(super) fn call(
             let base: f64 = try_xl!(number(0).ok_or(Stop::Unsupported)?);
             let exponent: f64 = try_xl!(number(1).ok_or(Stop::Unsupported)?);
             finite(base.powf(exponent))
+        }
+        "ISEVEN" | "ISODD" => {
+            need(1, 1)?;
+            let value: f64 = try_xl!(number(0).ok_or(Stop::Unsupported)?);
+            Value::Bool((value.trunc() % 2.0 == 0.0) == (name == "ISEVEN"))
         }
         "MOD" => {
             need(2, 2)?;
@@ -321,7 +340,33 @@ pub(super) fn call(
         "LEN" => {
             need(1, 1)?;
             let text: String = try_xl!(to_text(&scalar(0).ok_or(Stop::Unsupported)?));
-            Value::Number(text.encode_utf16().count() as f64)
+            // Characters, as Windows Excel counts them: an emoji is one.
+            Value::Number(text.chars().count() as f64)
+        }
+        "SEARCH" => {
+            need(2, 3)?;
+            let needle: String = try_xl!(to_text(&scalar(0).ok_or(Stop::Unsupported)?));
+            let text: String = try_xl!(to_text(&scalar(1).ok_or(Stop::Unsupported)?));
+            let start: f64 = try_xl!(optional(2, 1.0));
+            let first: usize = start as usize;
+            if first == 0 || first > text.chars().count() + 1 {
+                return Ok(Value::Error(XlError::Value));
+            }
+            let budget: u64 = super::WORK_BUDGET.saturating_sub(engine.work);
+            let (found, comparisons) = wildcard_find(
+                &needle,
+                &text,
+                first - 1,
+                budget * super::COMPARISONS_PER_CELL,
+            );
+            engine.work += comparisons / super::COMPARISONS_PER_CELL;
+            if engine.work >= super::WORK_BUDGET {
+                return Err(Stop::Unsupported);
+            }
+            match found {
+                Some(position) => Value::Number(position as f64 + 1.0),
+                None => Value::Error(XlError::Value),
+            }
         }
         "LEFT" | "RIGHT" => {
             need(1, 2)?;
@@ -935,26 +980,7 @@ fn ascending_search<'a>(
 /// into each side and the last `*` to fall back to, so the time is linear in
 /// the text for each star rather than exponential.
 pub(super) fn wildcard_match(pattern: &str, text: &str) -> bool {
-    #[derive(PartialEq)]
-    enum Token {
-        Star,
-        Any,
-        Literal(char),
-    }
-    let mut tokens: Vec<Token> = Vec::new();
-    let mut chars = pattern
-        .to_lowercase()
-        .chars()
-        .collect::<Vec<char>>()
-        .into_iter();
-    while let Some(ch) = chars.next() {
-        tokens.push(match ch {
-            '*' => Token::Star,
-            '?' => Token::Any,
-            '~' => Token::Literal(chars.next().unwrap_or('~')),
-            other => Token::Literal(other),
-        });
-    }
+    let tokens: Vec<Token> = wildcard_tokens(&pattern.to_lowercase());
     let text: Vec<char> = text.to_lowercase().chars().collect();
     let (mut at_pattern, mut at_text) = (0usize, 0usize);
     // The last star seen, and the text position it now stands for.
@@ -987,6 +1013,80 @@ pub(super) fn wildcard_match(pattern: &str, text: &str) -> bool {
     tokens[at_pattern..]
         .iter()
         .all(|token| *token == Token::Star)
+}
+
+/// A part of a wildcard pattern.
+#[derive(Clone, Copy, PartialEq)]
+enum Token {
+    Star,
+    Any,
+    Literal(char),
+}
+
+fn wildcard_tokens(pattern: &str) -> Vec<Token> {
+    let mut tokens: Vec<Token> = Vec::new();
+    let mut chars = pattern.chars();
+    while let Some(ch) = chars.next() {
+        tokens.push(match ch {
+            '*' => Token::Star,
+            '?' => Token::Any,
+            '~' => Token::Literal(chars.next().unwrap_or('~')),
+            other => Token::Literal(other),
+        });
+    }
+    tokens
+}
+
+/// Where `pattern`, with the criteria wildcards, first matches in `text` from
+/// its character `from` on, ignoring case, and the characters compared to
+/// find out. Both count from 0. The search gives up at `limit` comparisons.
+///
+/// The pieces between the stars are looked for one after the other, each from
+/// where the one before ended. If the pieces after the first are not in the
+/// text from there, no later place for the first has them either.
+fn wildcard_find(pattern: &str, text: &str, from: usize, limit: u64) -> (Option<usize>, u64) {
+    let tokens: Vec<Token> = wildcard_tokens(&lowercased(pattern).collect::<String>());
+    // Lowercasing can make several characters of one, so each keeps the
+    // position of its own.
+    let text: Vec<(usize, char)> = text
+        .chars()
+        .enumerate()
+        .skip(from)
+        .flat_map(|(position, ch)| ch.to_lowercase().map(move |lower| (position, lower)))
+        .collect();
+    let mut comparisons: u64 = 0;
+    let mut found: Option<usize> = None;
+    let mut at: usize = 0;
+    for piece in tokens.split(|token| *token == Token::Star) {
+        let mut starts = at..=text.len().saturating_sub(piece.len());
+        let place: Option<usize> = starts.find(|start| {
+            if comparisons >= limit {
+                return true;
+            }
+            piece.iter().zip(&text[*start..]).all(|(token, (_, ch))| {
+                comparisons += 1;
+                *token == Token::Any || *token == Token::Literal(*ch)
+            })
+        });
+        if comparisons >= limit {
+            return (None, comparisons);
+        }
+        let Some(place) = place.filter(|place| place + piece.len() <= text.len()) else {
+            return (None, comparisons);
+        };
+        found = found.or(Some(
+            text.get(place)
+                .map_or(from + text.len(), |(position, _)| *position),
+        ));
+        at = place + piece.len();
+    }
+    (found, comparisons)
+}
+
+/// `text` in lower case, letter by letter: unlike [`str::to_lowercase`], a
+/// letter's place in its word makes no difference.
+fn lowercased(text: &str) -> impl Iterator<Item = char> {
+    text.chars().flat_map(char::to_lowercase)
 }
 
 /// A `COUNTIF`-style criterion.
@@ -1241,5 +1341,22 @@ pub(super) mod dates {
             1..=59 => Some(civil_from_days(days(days_from_civil(1899, 12, 31)))),
             _ => Some(civil_from_days(days(days_from_civil(1899, 12, 30)))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A long pattern that nearly matches at every place costs the product of
+    /// both lengths, so the search stops at its limit, not after the text.
+    #[test]
+    fn a_text_search_gives_up_at_its_limit() {
+        let text = "a".repeat(32_767);
+        let pattern = format!("{}b", "a".repeat(16_000));
+        let (found, comparisons) = wildcard_find(&pattern, &text, 0, 100_000);
+        assert_eq!(found, None);
+        assert!((100_000..200_000).contains(&comparisons));
+        assert_eq!(wildcard_find("aab", "aaaab", 0, 100_000).0, Some(2));
     }
 }
