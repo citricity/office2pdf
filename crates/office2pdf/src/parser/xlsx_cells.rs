@@ -2416,8 +2416,8 @@ pub(super) struct SheetContext {
     pub(super) cell_indents: super::indent::CellIndentLevels,
     /// Points a pivot table's label steps aside for its expand button.
     pub(super) button_insets: HashMap<(u32, u32), f64>,
-    /// Fixed printed points reserved by automatic-row `thickTop` and
-    /// `thickBot` flags, read from the raw package because the crates.io v2
+    /// The boundaries automatic-row `thickTop` and `thickBot` flags reserve,
+    /// read from the raw package because the crates.io v2
     /// umya release drops `thickTop` (issue #1228).
     pub(super) row_boundary_points: super::row_boundaries::RowBoundaryPoints,
     /// Points one indent level insets a cell's text by, from the workbook
@@ -2607,7 +2607,11 @@ impl SheetContext {
                     font,
                     self.has_sheet_format_properties,
                     &self.column_font_rows,
-                ) + f64::from(self.row_boundary_points.get(&row).copied().unwrap_or(0))
+                ) + super::windows_metrics::normal_font_metrics(Some(font))
+                    .printed_row_boundaries_pt(
+                        self.row_boundary_points.get(&row).copied().unwrap_or(0),
+                        super::windows_metrics::sheet_print_scale(sheet),
+                    )
             }
             _ => printed_grid_row_height_pt(
                 sheet,
@@ -4447,7 +4451,10 @@ fn windows_wrapped_row_height_pt(
         }
     }
     let (screen_pt, printed_pt) = tallest?;
-    let boundary_pt: f64 = f64::from(ctx.row_boundary_points.get(&row_idx).copied().unwrap_or(0));
+    let boundary_pt: f64 = metrics.printed_row_boundaries_pt(
+        ctx.row_boundary_points.get(&row_idx).copied().unwrap_or(0),
+        scale,
+    );
     let at_tallest_row: bool = screen_pt > super::windows_metrics::MAX_ROW_HEIGHT_PT + 1e-9;
     let text_pt: f64 = if at_tallest_row {
         metrics.printed_row_pt(super::windows_metrics::MAX_ROW_HEIGHT_PT, scale)

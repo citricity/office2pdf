@@ -6,6 +6,7 @@
 //! build while preserving both sides of Excel's printed-boundary rule
 //! (issue #1228).
 
+use crate::config::Layout;
 use crate::parser::xml_util::OOXML_XML_VERSION;
 use std::collections::{HashMap, HashSet};
 
@@ -16,7 +17,9 @@ use super::cond_fmt_raw::{
     parse_relationships, parse_sheet_relationships, read_zip_text, worksheet_path,
 };
 
-/// Extra printed points by 1-indexed row number.
+/// The boundaries reserved in each row's own track, by 1-indexed row number:
+/// a printed point each on Excel for Mac's layout, a screen pixel each on
+/// Excel for Windows's.
 pub(crate) type RowBoundaryPoints = HashMap<u32, u8>;
 
 /// Every sheet's row-boundary points, keyed by worksheet name.
@@ -46,7 +49,11 @@ fn attr_is_true(reader: &Reader<&[u8]>, element: &BytesStart<'_>, name: &[u8]) -
 /// one point to the following row's track for `thickBot`. A custom row's
 /// declared height already includes both boundaries, so its flags contribute
 /// nothing further.
-fn parse_worksheet_row_boundary_points(xml: &str) -> RowBoundaryPoints {
+///
+/// Excel for Windows reserves both in the flagged row itself: a 121-unit row
+/// prints at 127 with either flag and at 133 with both, and the row after it
+/// at 121 (issue #2735).
+fn parse_worksheet_row_boundary_points(xml: &str, layout: Layout) -> RowBoundaryPoints {
     let mut points: RowBoundaryPoints = HashMap::new();
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
@@ -67,10 +74,14 @@ fn parse_worksheet_row_boundary_points(xml: &str) -> RowBoundaryPoints {
                 if attr_is_true(&reader, &element, b"thickTop") {
                     *points.entry(row_idx).or_default() += 1;
                 }
+                let bottom_row_idx: Option<u32> = match layout {
+                    Layout::Windows => Some(row_idx),
+                    _ => row_idx.checked_add(1),
+                };
                 if attr_is_true(&reader, &element, b"thickBot")
-                    && let Some(next_row_idx) = row_idx.checked_add(1)
+                    && let Some(bottom_row_idx) = bottom_row_idx
                 {
-                    *points.entry(next_row_idx).or_default() += 1;
+                    *points.entry(bottom_row_idx).or_default() += 1;
                 }
             }
             Ok(Event::Eof) | Err(_) => break,
@@ -82,7 +93,7 @@ fn parse_worksheet_row_boundary_points(xml: &str) -> RowBoundaryPoints {
 }
 
 /// Extract every worksheet's row-boundary points from an XLSX package.
-pub(crate) fn extract_row_boundary_points(data: &[u8]) -> SheetRowBoundaryPoints {
+pub(crate) fn extract_row_boundary_points(data: &[u8], layout: Layout) -> SheetRowBoundaryPoints {
     let Ok(mut archive) = crate::parser::open_zip(data) else {
         return HashMap::new();
     };
@@ -102,7 +113,7 @@ pub(crate) fn extract_row_boundary_points(data: &[u8]) -> SheetRowBoundaryPoints
         let Some(worksheet_xml) = read_zip_text(&mut archive, &worksheet_path(target)) else {
             continue;
         };
-        let points = parse_worksheet_row_boundary_points(&worksheet_xml);
+        let points = parse_worksheet_row_boundary_points(&worksheet_xml, layout);
         if !points.is_empty() {
             result.insert(sheet_name, points);
         }
@@ -184,15 +195,19 @@ mod tests {
 
     #[test]
     fn automatic_flags_reserve_current_top_and_previous_bottom() {
-        let points = parse_worksheet_row_boundary_points(
-            r#"<worksheet><sheetData>
+        let points = |layout: Layout| {
+            parse_worksheet_row_boundary_points(
+                r#"<worksheet><sheetData>
                 <row r="1" thickTop="1" thickBot="1"/>
                 <row r="2" thickTop="true"/>
                 <row r="3"/>
             </sheetData></worksheet>"#,
-        );
+                layout,
+            )
+        };
 
-        assert_eq!(points, HashMap::from([(1, 1), (2, 2)]));
+        assert_eq!(points(Layout::Mac), HashMap::from([(1, 1), (2, 2)]));
+        assert_eq!(points(Layout::Windows), HashMap::from([(1, 2), (2, 1)]));
     }
 
     /// Probed on Windows Excel: only a row that applies its style and declares
@@ -221,6 +236,7 @@ mod tests {
                 <row r="1" customHeight="1" thickTop="1" thickBot="1"/>
                 <row r="2" customHeight="true" thickTop="true"/>
             </sheetData></worksheet>"#,
+            Layout::Mac,
         );
 
         assert!(points.is_empty());

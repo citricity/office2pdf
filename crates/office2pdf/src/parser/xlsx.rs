@@ -1809,7 +1809,7 @@ impl XlsxParser {
         let cell_indents = indent::extract_cell_indents(data);
         // crates.io umya v2 drops `thickTop`, so read both row-boundary flags
         // from the package as one printed-track input (issue #1228).
-        let row_boundary_points = row_boundaries::extract_row_boundary_points(data);
+        let row_boundary_points = row_boundaries::extract_row_boundary_points(data, options.layout);
         let unspanned_style_rows = row_boundaries::extract_unspanned_style_rows(data);
         let rule_formulas = RuleFormulas::new(&book, data);
         let print_setups = fit_to_page::sheets_print_setup(data);
@@ -2443,7 +2443,7 @@ impl Parser for XlsxParser {
         let cell_indents = indent::extract_cell_indents(data);
         // crates.io umya v2 drops `thickTop`, so read both row-boundary flags
         // from the package as one printed-track input (issue #1228).
-        let row_boundary_points = row_boundaries::extract_row_boundary_points(data);
+        let row_boundary_points = row_boundaries::extract_row_boundary_points(data, options.layout);
         let unspanned_style_rows = row_boundaries::extract_unspanned_style_rows(data);
         let rule_formulas = RuleFormulas::new(&book, data);
         let print_setups = fit_to_page::sheets_print_setup(data);

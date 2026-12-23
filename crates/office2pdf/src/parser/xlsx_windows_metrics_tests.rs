@@ -2330,3 +2330,33 @@ fn windows_rows_take_the_tallest_font_of_all_their_columns() {
         [90.0, 102.0, 121.0, 121.0, 121.0]
     );
 }
+
+/// Windows Excel adds one screen pixel (six device units under Calibri 11) to
+/// an automatic row for `thickTop` and one for `thickBot`, both to the flagged
+/// row: 127 units with either and 133 with both, the next row 121
+/// (issue #2735).
+#[test]
+fn windows_thick_boundaries_add_a_pixel_to_their_own_row() {
+    let cell = |row: u32| inline_cell(&format!("A{row}"));
+    let rows: String = [
+        format!(r#"<row r="1" thickBot="1">{}</row>"#, cell(1)),
+        format!(r#"<row r="2">{}</row>"#, cell(2)),
+        format!(r#"<row r="3" thickTop="1">{}</row>"#, cell(3)),
+        format!(r#"<row r="4" thickTop="1" thickBot="1">{}</row>"#, cell(4)),
+        format!(r#"<row r="5">{}</row>"#, cell(5)),
+    ]
+    .concat();
+    let data = workbook(
+        "Calibri",
+        11.0,
+        r#"<sheetFormatPr defaultRowHeight="15"/>"#,
+        &rows,
+    );
+    let units: Vec<f64> = sheet_pages(&data, Layout::Windows)[0]
+        .table
+        .rows
+        .iter()
+        .map(|row| (row.height.expect("a fixed row") * DEVICE_UNITS_PER_PT).round())
+        .collect();
+    assert_eq!(units, [127.0, 121.0, 127.0, 133.0, 121.0]);
+}

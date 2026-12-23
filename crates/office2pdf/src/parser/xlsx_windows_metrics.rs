@@ -747,6 +747,15 @@ impl WindowsFontMetrics {
         units_at_scale_pt(units.max(1.0), scale)
     }
 
+    /// Points `boundaries` thick row boundaries add to an automatic row, each a
+    /// screen pixel (issue #2735).
+    pub(super) fn printed_row_boundaries_pt(&self, boundaries: u8, scale: f64) -> f64 {
+        if boundaries == 0 {
+            return 0.0;
+        }
+        self.printed_row_pt(f64::from(boundaries) / SCREEN_PX_PER_PT, scale)
+    }
+
     /// Points a row Excel sizes itself prints at under this Normal font when
     /// nothing in it is taller than the Normal font.
     pub(super) fn printed_auto_row_pt(&self, scale: f64) -> f64 {

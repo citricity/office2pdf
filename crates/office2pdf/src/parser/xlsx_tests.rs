@@ -4737,7 +4737,7 @@ fn thick_row_borders_expand_the_printed_boundary() {
 #[test]
 fn custom_row_heights_already_include_thick_border_reservations() {
     let data = include_bytes!("../../../../tests/fixtures/xlsx/issue_1181_fit_to_height.xlsx");
-    let points = row_boundaries::extract_row_boundary_points(data);
+    let points = row_boundaries::extract_row_boundary_points(data, crate::config::Layout::Mac);
 
     assert!(!points.contains_key("Monthly college budget"));
 }
