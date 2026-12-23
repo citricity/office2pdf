@@ -1098,33 +1098,33 @@ fn anchored_image(
     let row_height_at =
         |row_zero_based: u32| -> f64 { ctx.printed_row_track_pt(sheet, row_zero_based + 1, false) };
 
-    let (width, height): (f64, f64) =
-        if let Some((to_col, to_col_off, to_row, to_row_off)) = anchor.to {
-            let to_column_pt: f64 = column_width_at(to_col);
-            let width: f64 = (anchor.from_col..to_col).map(column_width_at).sum::<f64>()
-                - anchor.from_col_off_emu as f64 / EMU_PER_PT
-                + normalized_to_col_offset_pt(to_col_off as f64 / EMU_PER_PT, to_column_pt);
-            let height: f64 = (anchor.from_row..to_row).map(row_height_at).sum::<f64>()
-                - anchor.from_row_off_emu as f64 / EMU_PER_PT
-                + to_row_off as f64 / EMU_PER_PT;
-            (width.max(1.0), height.max(1.0))
-        } else if let Some((cx, cy)) = anchor.ext_emu {
-            (
-                (cx as f64 / EMU_PER_PT).max(1.0),
-                (cy as f64 / EMU_PER_PT).max(1.0),
-            )
-        } else {
-            (100.0, 100.0)
-        };
+    let (from_x_pt, from_y_pt): (f64, f64) =
+        ctx.drawing_offset_pt(anchor.from_col_off_emu, anchor.from_row_off_emu);
+    let (width, height): (f64, f64) = if let Some((to_col, to_col_off, to_row, to_row_off)) =
+        anchor.to
+    {
+        let to_column_pt: f64 = column_width_at(to_col);
+        let (to_x_pt, to_y_pt): (f64, f64) = ctx.drawing_offset_pt(to_col_off, to_row_off);
+        let width: f64 = (anchor.from_col..to_col).map(column_width_at).sum::<f64>() - from_x_pt
+            + normalized_to_col_offset_pt(to_x_pt, to_column_pt);
+        let height: f64 =
+            (anchor.from_row..to_row).map(row_height_at).sum::<f64>() - from_y_pt + to_y_pt;
+        (width.max(1.0), height.max(1.0))
+    } else if let Some((cx, cy)) = anchor.ext_emu {
+        (
+            (cx as f64 / EMU_PER_PT).max(1.0),
+            (cy as f64 / EMU_PER_PT).max(1.0),
+        )
+    } else {
+        (100.0, 100.0)
+    };
 
-    let x_offset_pt: f64 = (0..anchor.from_col).map(column_width_at).sum::<f64>()
-        + anchor.from_col_off_emu as f64 / EMU_PER_PT;
+    let x_offset_pt: f64 = (0..anchor.from_col).map(column_width_at).sum::<f64>() + from_x_pt;
     // Excel places a drawing at absolute worksheet coordinates, so the
     // vertical origin is the summed height of every row above the anchor
     // row plus its `xdr:rowOff` - the same geometry the width and height
     // already use (issue #474).
-    let mut y_offset_pt: f64 = (0..anchor.from_row).map(row_height_at).sum::<f64>()
-        + anchor.from_row_off_emu as f64 / EMU_PER_PT;
+    let mut y_offset_pt: f64 = (0..anchor.from_row).map(row_height_at).sum::<f64>() + from_y_pt;
     let mut x_offset_pt: f64 = x_offset_pt;
     let (mut width, mut height): (f64, f64) = (width, height);
     // A picture turned a quarter (45 to 135 degrees, or 225 to 315) is
@@ -1319,9 +1319,12 @@ fn clamp_offsets_to_their_cells(
     ctx: &SheetContext,
 ) {
     const EMU_PER_PT: f64 = 12_700.0;
-    let col_emu = |col: u32| (ctx.column_width_pt(col + 1) * EMU_PER_PT).round() as i64;
-    let row_emu =
-        |row: u32| (ctx.printed_row_track_pt(sheet, row + 1, false) * EMU_PER_PT).round() as i64;
+    // The offsets are stated in worksheet points, the tracks in printed ones.
+    let (across, down): (f64, f64) = ctx.drawing_offset_ratio();
+    let col_emu = |col: u32| (ctx.column_width_pt(col + 1) / across * EMU_PER_PT).round() as i64;
+    let row_emu = |row: u32| {
+        (ctx.printed_row_track_pt(sheet, row + 1, false) / down * EMU_PER_PT).round() as i64
+    };
     geometry.from_col_off_emu = geometry
         .from_col_off_emu
         .clamp(0, col_emu(geometry.from_col));

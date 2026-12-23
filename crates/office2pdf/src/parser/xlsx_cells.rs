@@ -2481,6 +2481,34 @@ impl SheetContext {
         }
     }
 
+    /// The printed points of a drawing anchor's `(across, down)` EMU offset
+    /// inside its cell.
+    ///
+    /// Excel on Windows prints the grid stretched to the printer's metrics
+    /// (a Calibri 11 column 7.5% wider and a row 3.2% shorter than on the
+    /// worksheet), and a drawing's cell offsets stretch with it: a text box
+    /// anchored 36.75pt into its column prints 39.5pt into it. An extent the
+    /// drawing states outright (`xdr:ext`) does not.
+    pub(super) fn drawing_offset_pt(&self, across_emu: i64, down_emu: i64) -> (f64, f64) {
+        const EMU_PER_PT: f64 = 12_700.0;
+        let (across, down): (f64, f64) = self.drawing_offset_ratio();
+        (
+            across_emu as f64 / EMU_PER_PT * across,
+            down_emu as f64 / EMU_PER_PT * down,
+        )
+    }
+
+    /// Printed points per stated point of a drawing's cell offsets, across
+    /// and down; see [`Self::drawing_offset_pt`].
+    pub(super) fn drawing_offset_ratio(&self) -> (f64, f64) {
+        match self.normal_font.as_ref() {
+            Some(font) if font.uses_windows_layout() => {
+                super::windows_metrics::normal_font_metrics(Some(font)).grid_print_ratio()
+            }
+            _ => (1.0, 1.0),
+        }
+    }
+
     /// Widen the printed columns to end at `col_end`, pricing the added
     /// columns as [`prepare_sheet_context`] prices the sheet's own. Nothing
     /// changes when the range already reaches it.

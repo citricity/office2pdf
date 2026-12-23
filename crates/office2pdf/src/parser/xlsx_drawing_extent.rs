@@ -132,23 +132,25 @@ fn anchor_extent(
     {
         return (col + 1, row + 1);
     }
+    let (from_x_pt, from_y_pt): (f64, f64) =
+        ctx.drawing_offset_pt(corners.from_col_off_emu, corners.from_row_off_emu);
+    let (to_x_pt, to_y_pt): (f64, f64) =
+        ctx.drawing_offset_pt(corners.to_off_emu.0, corners.to_off_emu.1);
     let left_pt: f64 = (1..=corners.from_col)
         .map(|col| ctx.column_width_pt(col))
         .sum::<f64>()
-        + corners.from_col_off_emu as f64 / EMU_PER_PT;
+        + from_x_pt;
     let top_pt: f64 = (1..=corners.from_row)
         .map(|row| ctx.printed_row_track_pt(sheet, row, false))
         .sum::<f64>()
-        + corners.from_row_off_emu as f64 / EMU_PER_PT;
+        + from_y_pt;
     let (width_pt, height_pt): (f64, f64) = if let Some((col, row)) = corners.to {
         (
-            (1..=col).map(|c| ctx.column_width_pt(c)).sum::<f64>()
-                + corners.to_off_emu.0 as f64 / EMU_PER_PT
-                - left_pt,
+            (1..=col).map(|c| ctx.column_width_pt(c)).sum::<f64>() + to_x_pt - left_pt,
             (1..=row)
                 .map(|r| ctx.printed_row_track_pt(sheet, r, false))
                 .sum::<f64>()
-                + corners.to_off_emu.1 as f64 / EMU_PER_PT
+                + to_y_pt
                 - top_pt,
         )
     } else if let Some((cx, cy)) = corners.ext_emu {

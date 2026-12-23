@@ -663,6 +663,18 @@ impl WindowsFontMetrics {
         self.printed_px_pt((padded_px / 8.0).ceil() * 8.0, scale)
     }
 
+    /// Printed points per worksheet point of the grid, across and down: a
+    /// drawing's offset inside a cell prints at the ratio the cell's own
+    /// track does.
+    pub(super) fn grid_print_ratio(&self) -> (f64, f64) {
+        (
+            self.printer_digit_units
+                / DEVICE_UNITS_PER_PT
+                / (self.screen_digit_px / SCREEN_PX_PER_PT),
+            self.printer_row_units / DEVICE_UNITS_PER_PT / self.screen_row_pt(),
+        )
+    }
+
     /// The face's maximum digit width on screen, in pixels (`S`).
     pub(super) fn screen_digit_px(&self) -> f64 {
         self.screen_digit_px

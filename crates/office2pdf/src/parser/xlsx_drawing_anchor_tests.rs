@@ -924,6 +924,64 @@ fn drawing_only_sheet_pages_a_turned_text_box_by_its_anchor_box() {
     assert!(pages.iter().all(|page| page.text_boxes.len() == 1));
 }
 
+// ----- Cell offsets on Windows Excel's printed grid -----
+
+fn parse_windows(data: &[u8]) -> Document {
+    let options = ConvertOptions {
+        layout: crate::config::Layout::Windows,
+        xlsx_ui_script: crate::config::XlsxUiScript::Latin,
+        ..ConvertOptions::default()
+    };
+    XlsxParser.parse(data, &options).expect("parse").0
+}
+
+/// A picture anchored 36.75pt x 7.5pt into C3 and ending 29.25pt x 6pt into
+/// F9. Excel on Windows prints a Calibri 11 column 51.6pt wide (48pt on the
+/// worksheet) and a row 14.52pt tall (15pt), and stretches the offsets the
+/// same way: its export starts 39.5pt into the printed column. The offsets
+/// were added as stated, so every picture came out narrower than Excel's.
+#[test]
+fn windows_cell_offsets_stretch_with_the_printed_grid() {
+    let cell = |tag: &str, col: u32, x_pt: f64, row: u32, y_pt: f64| {
+        format!(
+            "<xdr:{tag}><xdr:col>{col}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:{tag}>",
+            emu(x_pt),
+            emu(y_pt)
+        )
+    };
+    let anchors: String = format!(
+        "<xdr:twoCellAnchor>{}{}{PICTURE}<xdr:clientData/></xdr:twoCellAnchor>",
+        cell("from", 2, 36.75, 2, 7.5),
+        cell("to", 5, 29.25, 8, 6.0),
+    );
+    let doc = parse_windows(&with_drawing(&workbook(|_| {}), &anchors));
+    let picture = &sheet_pages(&doc)[0].images[0];
+    let (across, down): (f64, f64) = (51.6 / 48.0, 14.52 / 15.0);
+    let (left, right) = (2.0 * 51.6 + 36.75 * across, 5.0 * 51.6 + 29.25 * across);
+    let (top, bottom) = (2.0 * 14.52 + 7.5 * down, 8.0 * 14.52 + 6.0 * down);
+    let near = |actual: f64, expected: f64| (actual - expected).abs() < 0.06;
+    assert!(near(picture.x_offset_pt, left), "{}", picture.x_offset_pt);
+    assert!(near(picture.y_offset_pt, top), "{}", picture.y_offset_pt);
+    assert!(near(picture.image.width.unwrap(), right - left));
+    assert!(near(picture.image.height.unwrap(), bottom - top));
+}
+
+/// An extent stated outright does not stretch: Excel on Windows prints a
+/// 177.75pt text box 177.75pt wide.
+#[test]
+fn windows_one_cell_extents_print_as_stated() {
+    let anchors: String = format!(
+        r#"<xdr:oneCellAnchor>{}<xdr:ext cx="{}" cy="{}"/>{PICTURE}<xdr:clientData/></xdr:oneCellAnchor>"#,
+        from_cell(1, 1),
+        emu(177.75),
+        emu(20.75),
+    );
+    let doc = parse_windows(&with_drawing(&workbook(|_| {}), &anchors));
+    let picture = &sheet_pages(&doc)[0].images[0];
+    assert!(close(picture.image.width.unwrap(), 177.75));
+    assert!(close(picture.image.height.unwrap(), 20.75));
+}
+
 /// A drawing ending on the left edge of the first column past the page names
 /// that column as its last, and Excel prints it: a page-column with nothing
 /// on it, as its export shows.
