@@ -1479,6 +1479,7 @@ fn page_flow(
         row_starts: Vec::new(),
         over_then_down: print.prints_over_then_down,
         fills_print_area,
+        has_print_titles: ctx.uses_windows_layout() && titles.are_stated,
     }
 }
 
@@ -1502,6 +1503,7 @@ fn drawing_only_page_flow(
         row_starts: starts(collect_row_breaks(sheet), fit.map(|fit| fit.pages_tall)),
         over_then_down: print.is_some_and(|print| print.prints_over_then_down),
         fills_print_area: false,
+        has_print_titles: false,
     }
 }
 

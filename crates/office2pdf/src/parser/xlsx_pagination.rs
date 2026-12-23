@@ -113,6 +113,9 @@ pub(super) struct PageFlow {
     /// Whether the pages belong to a print area, whose every page prints,
     /// blank or not.
     pub(super) fills_print_area: bool,
+    /// Whether the sheet states print titles. Windows Excel then ends no
+    /// page-column early.
+    pub(super) has_print_titles: bool,
 }
 
 /// A sheet page built but not yet split into printed pages.
@@ -178,6 +181,7 @@ pub(super) fn split_settled_area(
 ) -> ColumnSplit {
     let over_then_down: bool = parts.first().is_some_and(|part| part.flow.over_then_down);
     let fills_print_area: bool = parts.first().is_some_and(|part| part.flow.fills_print_area);
+    let has_print_titles: bool = parts.first().is_some_and(|part| part.flow.has_print_titles);
     let mut clipped_page_columns: usize = 0;
     let mut parts: Vec<PageColumns> = parts
         .into_iter()
@@ -187,7 +191,7 @@ pub(super) fn split_settled_area(
             split
         })
         .collect();
-    if !fills_print_area {
+    if !fills_print_area && !has_print_titles {
         if over_then_down {
             end_page_row_at_last_ink(&mut parts);
         } else {
@@ -1441,7 +1445,9 @@ fn cell_carries_ink(cell: &TableCell) -> bool {
 /// run on to its foot, past the last inked row.
 ///
 /// A print area is another matter: Windows Excel prints every page of it, so
-/// its caller drops none.
+/// its caller drops none. Nor does it on a sheet with print titles, rows or
+/// columns, whose last page-column Windows Excel prints on every page-row
+/// even where the titles do not reach it.
 fn end_sequence_at_last_ink(parts: &mut [PageColumns]) {
     for part in parts.iter_mut().rev() {
         let ink: PageColumnInk = part.inks.last().copied().unwrap_or_default();
