@@ -1498,6 +1498,35 @@ fn a_clipping_shape_prints_only_the_lines_that_fit_whole() {
     );
 }
 
+/// The lines `a:br` makes of a paragraph count one by one: the first of two
+/// paragraphs keeps the lines that fit, and so does a second broken one.
+#[test]
+fn a_clipping_shape_counts_the_lines_of_a_broken_paragraph() {
+    let broken = r#"<a:p><a:r><a:rPr sz="1100"/><a:t>one</a:t></a:r><a:br><a:rPr sz="1100"/></a:br><a:r><a:rPr sz="1100"/><a:t>two</a:t></a:r><a:br><a:rPr sz="1100"/></a:br><a:r><a:rPr sz="1100"/><a:t>three</a:t></a:r></a:p>"#;
+    let seat = |height: f64, paragraphs: &str| {
+        let body = r#"vertOverflow="clip" anchor="b""#;
+        printed_text(&printed_shape(height, "rect", body, paragraphs))[0].2 - ASCENT_PT
+    };
+    // Two lines of the three are kept, and stand on the bottom inset.
+    assert!((seat(40.0, broken) - (40.0 - 3.6 - 2.0 * LINE_PT)).abs() < 0.1);
+    let second = format!("{}{broken}", text_paragraph("zero"));
+    assert!((seat(40.0, &second) - (40.0 - 3.6 - 2.0 * LINE_PT)).abs() < 0.1);
+}
+
+/// A picture without a crop of its own does not take the one before it.
+#[test]
+fn a_crop_stays_with_its_own_picture() {
+    let cropped = PICTURE.replace("<a:stretch>", r#"<a:srcRect l="50000"/><a:stretch>"#);
+    let anchor = format!(
+        "<xdr:wsDr {DRAWING_NS}><xdr:twoCellAnchor>{}{}<xdr:grpSp>{cropped}{PICTURE}</xdr:grpSp><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>",
+        from_cell(0, 0),
+        to_cell(1, 1),
+    );
+    let read = crate::parser::xlsx::xlsx_drawing::parse_drawing_image_anchors(&anchor);
+    assert_eq!(read.len(), 1);
+    assert!(read[0].1.crop.is_none());
+}
+
 /// `wrap="none"` keeps a paragraph on one line however wide: it runs past
 /// the shape on the right, or on both sides when centred.
 #[test]
@@ -1719,6 +1748,31 @@ fn a_picture_placed_in_a_cell_prints_fitted_to_it() {
             sheet.add_merge_cells("B2:D5");
         }),
         [0.0, 0.0, merged, merged],
+    );
+}
+
+/// A picture placed in a cell goes with it: a hidden row or column hides both.
+#[test]
+fn a_picture_in_a_hidden_cell_prints_nothing() {
+    let pictures = |cell: fn(&mut umya_spreadsheet::Worksheet)| {
+        let doc = parse_windows(&with_picture_in_cell(8, 4, cell));
+        sheet_pages(&doc)
+            .iter()
+            .map(|page| page.images.len())
+            .sum::<usize>()
+    };
+    assert_eq!(pictures(|_| {}), 1);
+    assert_eq!(
+        pictures(|sheet| {
+            sheet.get_row_dimension_mut(&2).set_hidden(true);
+        }),
+        0
+    );
+    assert_eq!(
+        pictures(|sheet| {
+            sheet.get_column_dimension_mut("B").set_hidden(true);
+        }),
+        0
     );
 }
 

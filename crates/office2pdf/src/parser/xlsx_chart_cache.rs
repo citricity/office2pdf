@@ -21,11 +21,45 @@ enum Role {
     Name,
 }
 
+/// What reading a workbook's charts from their cells may still cost: any
+/// number of series can name the same long range. Once it is spent the
+/// remaining charts plot the caches they carry.
+pub(super) struct CacheBudget {
+    cells: usize,
+    text_bytes: usize,
+}
+
+impl Default for CacheBudget {
+    fn default() -> Self {
+        Self {
+            cells: 5_000_000,
+            text_bytes: 256 * 1024 * 1024,
+        }
+    }
+}
+
+impl CacheBudget {
+    fn is_spent(&self) -> bool {
+        self.cells == 0 || self.text_bytes == 0
+    }
+
+    fn spend(&mut self, cells: &[Option<ReferencedCell>]) {
+        self.cells = self.cells.saturating_sub(cells.len().max(1));
+        let bytes: usize = cells
+            .iter()
+            .flatten()
+            .map(|cell| cell.formatted.len())
+            .sum();
+        self.text_bytes = self.text_bytes.saturating_sub(bytes);
+    }
+}
+
 /// The chart part with the caches its cells disagree with rebuilt, or `None`
 /// when every cache stands.
 pub(super) fn refresh_chart_caches(
     chart_xml: &str,
     book: &umya_spreadsheet::Spreadsheet,
+    budget: &mut CacheBudget,
 ) -> Option<String> {
     use quick_xml::events::Event;
     let prefix: &str = chart_namespace_prefix(chart_xml)?;
@@ -60,15 +94,14 @@ pub(super) fn refresh_chart_caches(
                     let to = reader.buffer_position() as usize;
                     let numeric = e.local_name().as_ref() == b"numRef";
                     let element = &chart_xml[from..to];
-                    if let Some(fresh) = refreshed_reference(
-                        element,
-                        prefix,
-                        role,
-                        numeric,
+                    let plot = PlotRules {
                         pivot,
                         visible_only,
-                        book,
-                    ) {
+                    };
+                    if !budget.is_spent()
+                        && let Some(fresh) =
+                            refreshed_reference(element, prefix, role, numeric, plot, book, budget)
+                    {
                         out.push_str(&chart_xml[copied..from]);
                         out.push_str(&fresh);
                         copied = to;
@@ -95,6 +128,13 @@ fn plots_visible_cells_only(xml: &str, prefix: &str) -> bool {
         .is_none_or(|(tag, _)| !tag.contains("\"0\"") && !tag.contains("\"false\""))
 }
 
+/// What a chart says of how all its references are read.
+#[derive(Clone, Copy)]
+struct PlotRules {
+    pivot: bool,
+    visible_only: bool,
+}
+
 /// The `c:numRef`/`c:strRef` written again over its cells, or `None` when its
 /// cache already says what they say or they cannot be read.
 fn refreshed_reference(
@@ -102,9 +142,12 @@ fn refreshed_reference(
     prefix: &str,
     role: Role,
     numeric: bool,
-    pivot: bool,
-    visible_only: bool,
+    PlotRules {
+        pivot,
+        visible_only,
+    }: PlotRules,
     book: &umya_spreadsheet::Spreadsheet,
+    budget: &mut CacheBudget,
 ) -> Option<String> {
     let kept: Option<CachedPoints> = cached_points(element, prefix);
     if pivot && kept.is_some() {
@@ -112,6 +155,12 @@ fn refreshed_reference(
     }
     let formula: String = element_text(element, &format!("{prefix}f"))?;
     let range: ReferencedRange = named_range(book, &formula)?;
+    budget.spend(&range.cells);
+    // A formula nothing worked out a value for: what was plotted last is
+    // nearer than nothing.
+    if kept.is_some() && range.has_unknown {
+        return None;
+    }
     let count: usize = range.cells.len();
     let mut cells: Vec<Option<ReferencedCell>> = range
         .cells
@@ -351,14 +400,12 @@ pub(super) struct ReferencedCell {
     is_text: bool,
 }
 
-fn raw_is_text(cell: &umya_spreadsheet::Cell) -> bool {
-    cell.get_data_type() == "s" || cell.get_value().is_empty()
-}
-
 /// The cells of a reference, and which of them sit in a hidden row or column.
 struct ReferencedRange {
     cells: Vec<Option<ReferencedCell>>,
     hidden: Vec<bool>,
+    /// Whether one is a formula the file stores no result for.
+    has_unknown: bool,
 }
 
 /// The range `formula` names, itself or through a defined name
@@ -437,8 +484,14 @@ fn referenced_range(
     } else {
         row_hi
     };
+    let size = (u64::from(col_hi) + 1).saturating_sub(u64::from(col_lo))
+        * (u64::from(row_hi) + 1).saturating_sub(u64::from(row_lo));
+    if size > 100_000 {
+        return None;
+    }
     let mut cells = Vec::new();
     let mut hidden = Vec::new();
+    let mut has_unknown = false;
     for col in col_lo..=col_hi {
         let column_hidden = sheet
             .get_column_dimension_by_number(&col)
@@ -452,8 +505,10 @@ fn referenced_range(
             );
             cells.push(sheet.get_cell((col, row)).and_then(|cell| {
                 let raw = cell.get_value().to_string();
-                // A formula's empty string is text, not a blank cell.
-                if raw.is_empty() && !cell.is_formula() {
+                // An empty string is text, not a blank cell.
+                let is_text: bool = cell.get_data_type() == "s";
+                if raw.is_empty() && !is_text {
+                    has_unknown |= cell.is_formula();
                     return None;
                 }
                 let format_code = cell
@@ -465,15 +520,16 @@ fn referenced_range(
                     formatted: cell.get_formatted_value(),
                     raw,
                     format_code,
-                    is_text: raw_is_text(cell),
+                    is_text,
                 })
             }));
-            if cells.len() > 100_000 {
-                return None;
-            }
         }
     }
-    Some(ReferencedRange { cells, hidden })
+    Some(ReferencedRange {
+        cells,
+        hidden,
+        has_unknown,
+    })
 }
 
 /// `$B$12` (dollars optional) as a 1-based `(column, row)`.
@@ -530,15 +586,18 @@ mod tests {
     fn a_formulas_empty_string_plots_as_zero() {
         let mut book = book();
         let sheet = book.get_sheet_mut(&0).unwrap();
-        sheet
-            .get_cell_mut((2, 3))
-            .set_formula("IF(A1=1,1,\"\")")
-            .set_formula_result_default("");
-        let fresh = refresh_chart_caches(CHART, &book).expect("a new cache");
+        let value = sheet.get_cell_mut((2, 3)).get_cell_value_mut();
+        value.set_value_string("");
+        value.set_formula("IF(A1=1,1,\"\")");
+        let fresh = refreshed(CHART, &book).expect("a new cache");
         assert!(
             fresh.contains(r#"<c:pt idx="1"><c:v>0</c:v></c:pt>"#),
             "{fresh}"
         );
+    }
+
+    fn refreshed(xml: &str, book: &umya_spreadsheet::Spreadsheet) -> Option<String> {
+        refresh_chart_caches(xml, book, &mut CacheBudget::default())
     }
 
     const CHART: &str = r#"<c:chartSpace><c:chart><c:ser><c:tx><c:strRef><c:f>Sheet1!$B$1</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>Units</c:v></c:pt></c:strCache></c:strRef></c:tx><c:val><c:numRef><c:f>Sheet1!$B$2:$B$4</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="3"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt><c:pt idx="2"><c:v>3</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser><c:plotVisOnly val="1"/></c:chart></c:chartSpace>"#;
@@ -555,10 +614,38 @@ mod tests {
         book
     }
 
+    /// A formula without a stored result says nothing of what it plots.
+    #[test]
+    fn a_formula_without_a_result_leaves_the_cache() {
+        let mut book = book();
+        let value = (book.get_sheet_mut(&0).unwrap())
+            .get_cell_mut((2, 3))
+            .get_cell_value_mut();
+        value.set_blank();
+        value.set_formula("NOSUCH()");
+        assert!(refreshed(CHART, &book).is_none());
+    }
+
+    /// Once the workbook's charts have read as much as they may, the rest
+    /// keep their caches.
+    #[test]
+    fn a_spent_budget_leaves_the_caches() {
+        let mut book = book();
+        (book.get_sheet_mut(&0).unwrap())
+            .get_cell_mut((2, 3))
+            .set_value_number(9.0);
+        assert!(refreshed(CHART, &book).is_some());
+        let mut budget = CacheBudget {
+            cells: 1,
+            ..CacheBudget::default()
+        };
+        assert!(refresh_chart_caches(CHART, &book, &mut budget).is_none());
+    }
+
     /// A cache that says what the cells say is left as Excel wrote it.
     #[test]
     fn a_cache_that_matches_its_cells_stands() {
-        assert!(refresh_chart_caches(CHART, &book()).is_none());
+        assert!(refreshed(CHART, &book()).is_none());
     }
 
     /// Excel prints a series in its cells' number formats, not the cache's.
@@ -572,7 +659,7 @@ mod tests {
                 .get_number_format_mut()
                 .set_format_code(code);
         }
-        let fresh = refresh_chart_caches(CHART, &book).expect("a new cache");
+        let fresh = refreshed(CHART, &book).expect("a new cache");
         assert!(
             fresh.contains("<c:formatCode>#,##0</c:formatCode>"),
             "{fresh}"
@@ -581,7 +668,7 @@ mod tests {
             fresh.contains(r##"<c:pt idx="2" formatCode="0.00"><c:v>3</c:v>"##),
             "{fresh}"
         );
-        assert!(refresh_chart_caches(&fresh, &book).is_none());
+        assert!(refreshed(&fresh, &book).is_none());
     }
 
     /// The points of a hidden row leave the series, unless the chart plots
@@ -593,13 +680,13 @@ mod tests {
         for row in [1u32, 3] {
             sheet.get_row_dimension_mut(&row).set_hidden(true);
         }
-        let fresh = refresh_chart_caches(CHART, &book).expect("a new cache");
+        let fresh = refreshed(CHART, &book).expect("a new cache");
         assert!(fresh.contains(
             r#"<c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>3</c:v>"#
         ));
         assert!(fresh.contains("<c:v>Units</c:v>"));
         let all = CHART.replace(r#"plotVisOnly val="1""#, r#"plotVisOnly val="0""#);
-        assert!(refresh_chart_caches(&all, &book).is_none());
+        assert!(refreshed(&all, &book).is_none());
     }
 
     /// Excel leaves a table's totals row out of a series that covers it and
@@ -610,12 +697,12 @@ mod tests {
         let mut table = umya_spreadsheet::structs::Table::new("Sales", ("B1", "B4"));
         table.set_totals_row_count(1);
         book.get_sheet_mut(&0).unwrap().add_table(table);
-        let fresh = refresh_chart_caches(CHART, &book).expect("a new cache");
+        let fresh = refreshed(CHART, &book).expect("a new cache");
         assert!(fresh.contains(r#"<c:ptCount val="2"/>"#), "{fresh}");
         // A series that runs on past the table plots the row, and the blank
         // one after it.
         let past = CHART.replace("$B$2:$B$4", "$B$2:$B$5");
-        let fresh = refresh_chart_caches(&past, &book).expect("a new cache");
+        let fresh = refreshed(&past, &book).expect("a new cache");
         assert!(fresh.contains(r#"<c:ptCount val="4"/>"#), "{fresh}");
         assert!(fresh.contains(r#"<c:pt idx="2"><c:v>3</c:v>"#), "{fresh}");
     }
@@ -626,7 +713,7 @@ mod tests {
         let mut book = book();
         let sheet = book.get_sheet_mut(&0).unwrap();
         sheet.get_cell_mut((2, 1)).set_value_string("n".repeat(300));
-        let fresh = refresh_chart_caches(CHART, &book).expect("a new cache");
+        let fresh = refreshed(CHART, &book).expect("a new cache");
         assert!(fresh.contains(&format!("<c:v>{}</c:v>", "n".repeat(255))));
     }
 }

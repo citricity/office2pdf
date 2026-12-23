@@ -97,6 +97,14 @@ fn one_series_line_chart_prints_the_series_name_as_its_title() {
     );
 }
 
+/// A chart part may start with a byte-order mark, as some writers leave one.
+#[test]
+fn a_chart_part_with_a_byte_order_mark_is_read() {
+    let xml = one_series_line_chart("", "");
+    let marked = parsed_chart(&format!("\u{feff}{xml}"));
+    assert_eq!(format!("{marked:?}"), format!("{:?}", parsed_chart(&xml)));
+}
+
 /// A one-series pie chart is titled the same way.
 #[test]
 fn one_series_pie_chart_prints_the_series_name_as_its_title() {

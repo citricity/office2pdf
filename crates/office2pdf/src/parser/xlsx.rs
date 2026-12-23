@@ -1211,12 +1211,58 @@ fn collapse_empty_columns(
 }
 
 /// The last column and row, 1-based, of the area merged at the cell
-/// (`col`, `row`), or the cell's own.
-fn merged_area_end(sheet: &umya_spreadsheet::Worksheet, col: u32, row: u32) -> (u32, u32) {
-    let (merges, _) = build_merge_maps(sheet);
-    merges.get(&(col, row)).map_or((col, row), |merge| {
-        (col + merge.col_span - 1, row + merge.row_span - 1)
-    })
+/// (`at_col`, `at_row`), or the cell's own.
+fn merged_area_end(sheet: &umya_spreadsheet::Worksheet, at_col: u32, at_row: u32) -> (u32, u32) {
+    sheet
+        .get_merge_cells()
+        .iter()
+        .filter_map(|range| {
+            let col = |col: Option<&umya_spreadsheet::ColumnReference>| Some(*col?.get_num());
+            let row = |row: Option<&umya_spreadsheet::RowReference>| Some(*row?.get_num());
+            let first = (
+                col(range.get_coordinate_start_col())?,
+                row(range.get_coordinate_start_row())?,
+            );
+            let last = (
+                col(range.get_coordinate_end_col())?,
+                row(range.get_coordinate_end_row())?,
+            );
+            (first == (at_col, at_row)).then_some(last)
+        })
+        .next()
+        .unwrap_or((at_col, at_row))
+}
+
+/// The printed width and height of the cell, or merged area, that holds the
+/// picture `anchor`.
+fn picture_cell_room(
+    anchor: &xlsx_drawing::RawImageAnchor,
+    sheet: &umya_spreadsheet::Worksheet,
+    ctx: &SheetContext,
+) -> (f64, f64) {
+    let (last_col, last_row): (u32, u32) =
+        merged_area_end(sheet, anchor.from_col + 1, anchor.from_row + 1);
+    (
+        (anchor.from_col + 1..=last_col)
+            .map(|col| ctx.column_width_pt(col))
+            .sum(),
+        (anchor.from_row + 1..=last_row)
+            .map(|row| ctx.drawn_row_pt(sheet, row))
+            .sum(),
+    )
+}
+
+/// Whether a picture held by a cell has any of it to print in: a hidden row
+/// or column hides it.
+fn prints_in_its_cell(
+    anchor: &xlsx_drawing::RawImageAnchor,
+    sheet: &umya_spreadsheet::Worksheet,
+    ctx: &SheetContext,
+) -> bool {
+    !anchor.fills_cell || {
+        let (width, height) = picture_cell_room(anchor, sheet, ctx);
+        width > 0.0 && height > 0.0
+    }
 }
 
 /// Convert a raw drawing anchor into a render-ready image: 1-indexed anchor
@@ -1306,13 +1352,8 @@ fn anchored_image(
     // anchor's width and height swapped about the anchor's centre, then
     // turns it.
     if anchor.fills_cell {
-        let (last_col, last_row): (u32, u32) =
-            merged_area_end(sheet, anchor.from_col + 1, anchor.from_row + 1);
-        let room: (f64, f64) = (
-            (anchor.from_col..last_col).map(column_width_at).sum(),
-            (anchor.from_row..last_row).map(row_height_at).sum(),
-        );
-        let size: Option<(u32, u32)> = image::ImageReader::new(Cursor::new(&anchor.data))
+        let room: (f64, f64) = picture_cell_room(&anchor, sheet, ctx);
+        let size: Option<(u32, u32)> = image::ImageReader::new(Cursor::new(&anchor.data[..]))
             .with_guessed_format()
             .ok()
             .and_then(|reader| reader.into_dimensions().ok());
@@ -1344,7 +1385,7 @@ fn anchored_image(
         rotation_deg: (turn.rotation_deg.rem_euclid(360.0) != 0.0).then_some(turn.rotation_deg),
         flip_h: turn.flip_h,
         flip_v: turn.flip_v,
-        data: anchor.data.into(),
+        data: anchor.data,
         format: anchor.format,
         width: Some(width),
         height: Some(height),
@@ -1389,7 +1430,7 @@ fn icon_frame_reach_pt(
                     to: anchor.to,
                     ext_emu: anchor.ext_emu,
                     absolute: anchor.absolute,
-                    data: Vec::new(),
+                    data: Vec::new().into(),
                     format: anchor.format,
                     turn: anchor.turn,
                     icon_pt: None,
@@ -1619,7 +1660,7 @@ fn anchored_text_box(
             to: anchor.geometry.to,
             ext_emu: anchor.geometry.ext_emu,
             absolute: anchor.geometry.absolute,
-            data: Vec::new(),
+            data: Vec::new().into(),
             format: crate::ir::ImageFormat::Png,
             turn: Default::default(),
             icon_pt: None,
@@ -1666,6 +1707,8 @@ fn anchored_text_box(
         std::mem::swap(&mut width, &mut height);
     }
     let body: Option<crate::ir::SheetTextBody> = anchor.body.map(|mut body| {
+        // Measured on Excel for Windows only.
+        body.drops_lines_past_bottom &= ctx.uses_windows_layout();
         let (across, down) = anchor
             .shape_geometry
             .as_ref()
@@ -1741,7 +1784,7 @@ fn anchored_line_shape(
             to: anchor.geometry.to,
             ext_emu: anchor.geometry.ext_emu,
             absolute: anchor.geometry.absolute,
-            data: Vec::new(),
+            data: Vec::new().into(),
             format: crate::ir::ImageFormat::Png,
             turn: Default::default(),
             icon_pt: None,
@@ -1905,7 +1948,7 @@ fn anchored_chart(
             to: geometry.to,
             ext_emu: geometry.ext_emu,
             absolute: geometry.absolute,
-            data: Vec::new(),
+            data: Vec::new().into(),
             format: crate::ir::ImageFormat::Png,
             turn: Default::default(),
             icon_pt: None,
@@ -2313,6 +2356,7 @@ impl XlsxParser {
                     let images: Vec<crate::ir::SheetImage> = raw_images
                         .unwrap_or_default()
                         .into_iter()
+                        .filter(|anchor| prints_in_its_cell(anchor, sheet, &stub_ctx))
                         .map(|anchor| anchored_image(anchor, sheet, &stub_ctx))
                         .collect();
                     let text_boxes: Vec<crate::ir::SheetTextBox> = raw_text_boxes
@@ -2562,6 +2606,7 @@ impl XlsxParser {
             let mut sheet_images: Vec<crate::ir::SheetImage> = job
                 .drawings_of(&mut image_map)
                 .into_iter()
+                .filter(|anchor| prints_in_its_cell(anchor, sheet, &ctx))
                 .map(|anchor| anchored_image(anchor, sheet, &ctx))
                 .collect();
             if let Some(place) = &area_place {
@@ -3072,6 +3117,7 @@ impl Parser for XlsxParser {
                     let images: Vec<crate::ir::SheetImage> = raw_images
                         .unwrap_or_default()
                         .into_iter()
+                        .filter(|anchor| prints_in_its_cell(anchor, sheet, &stub_ctx))
                         .map(|anchor| anchored_image(anchor, sheet, &stub_ctx))
                         .collect();
                     let text_boxes: Vec<crate::ir::SheetTextBox> = raw_text_boxes
@@ -3388,6 +3434,7 @@ impl Parser for XlsxParser {
             let mut sheet_images: Vec<crate::ir::SheetImage> = job
                 .drawings_of(&mut image_map)
                 .into_iter()
+                .filter(|anchor| prints_in_its_cell(anchor, sheet, &ctx))
                 .map(|anchor| anchored_image(anchor, sheet, &ctx))
                 .collect();
             if let Some(place) = &area_place {

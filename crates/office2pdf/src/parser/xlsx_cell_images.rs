@@ -239,7 +239,8 @@ pub(super) fn add_cell_pictures(
     warnings: &mut Vec<crate::error::ConvertWarning>,
 ) {
     // One picture is often placed in many cells: read and decode it once.
-    let mut decoded: HashMap<String, Option<(Vec<u8>, crate::ir::ImageFormat)>> = HashMap::new();
+    let mut decoded: HashMap<String, Option<(crate::ir::ImageBytes, crate::ir::ImageFormat)>> =
+        HashMap::new();
     for (name, cells) in picture_cells_by_sheet(archive) {
         for cell in cells {
             let picture = decoded.entry(cell.media_path.clone()).or_insert_with(|| {
@@ -251,7 +252,7 @@ pub(super) fn add_cell_pictures(
                         element: format!("image omitted: {}", cell.media_path),
                     });
                 }
-                picture
+                picture.map(|(data, format)| (data.into(), format))
             });
             let Some((data, format)) = picture.clone() else {
                 continue;

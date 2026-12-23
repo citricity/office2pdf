@@ -1080,7 +1080,7 @@ fn preview_image(
         to: geometry.to,
         ext_emu: geometry.ext_emu,
         absolute: geometry.absolute,
-        data,
+        data: data.into(),
         format,
         turn: Default::default(),
         icon_pt: None,

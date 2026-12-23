@@ -74,6 +74,7 @@ pub(super) fn extract_charts_with_anchors(
 
     // Step 3: For each sheet, find its drawing and extract chart anchors
     let mut result: HashMap<String, Vec<RawChartAnchor>> = HashMap::new();
+    let mut cache_budget = chart_cache::CacheBudget::default();
 
     for (sheet_name, sheet_rid) in &sheet_rids {
         let Some(sheet_target) = rid_to_target.get(sheet_rid) else {
@@ -118,7 +119,9 @@ pub(super) fn extract_charts_with_anchors(
                 };
                 let chart_path = resolve_relative_xl_path(drawing_dir, chart_target);
                 let mut chart_xml = read_zip_entry_string(&mut archive, &chart_path);
-                if let Some(refreshed) = chart_cache::refresh_chart_caches(&chart_xml, book) {
+                if let Some(refreshed) =
+                    chart_cache::refresh_chart_caches(&chart_xml, book, &mut cache_budget)
+                {
                     chart_xml = refreshed;
                 }
                 // A chartEx part (waterfall, funnel, histogram, pareto) is
@@ -469,6 +472,11 @@ pub(super) fn read_zip_entry_string(
     };
     let mut xml = String::new();
     let _ = std::io::Read::read_to_string(&mut entry, &mut xml);
+    // The XML reader skips a byte order mark without counting it, which would
+    // put every offset it gives into the part out.
+    if xml.starts_with('\u{feff}') {
+        xml.drain(..'\u{feff}'.len_utf8());
+    }
     xml
 }
 
@@ -829,7 +837,7 @@ pub(super) struct RawImageAnchor {
     pub(super) to: Option<(u32, i64, u32, i64)>,
     /// oneCellAnchor extent (cx, cy).
     pub(super) ext_emu: Option<(i64, i64)>,
-    pub(super) data: Vec<u8>,
+    pub(super) data: crate::ir::ImageBytes,
     pub(super) format: crate::ir::ImageFormat,
     /// See [`ImageAnchorGeometry::absolute`].
     pub(super) absolute: bool,
@@ -1005,7 +1013,7 @@ pub(super) fn extract_images_with_anchors(
                         to: geometry.to,
                         ext_emu: geometry.ext_emu,
                         absolute: geometry.absolute,
-                        data,
+                        data: data.into(),
                         format,
                         turn: blip.turn,
                         icon_pt: blip.web_extension.then_some(WEB_EXTENSION_ICON_PT),
@@ -1294,9 +1302,12 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                         && let Some(rid) = blip_embed_rid(e)
                     {
                         blip_rid = Some(rid);
+                        crop = None;
                     }
                 }
-                b"srcRect" if in_pic => crop = crate::parser::pptx::shapes::parse_src_rect(e),
+                b"srcRect" if in_pic && !(hidden_object || hidden_groups.contains(&true)) => {
+                    crop = crate::parser::pptx::shapes::parse_src_rect(e);
+                }
                 b"extLst" if in_blip => ext_lst_depth += 1,
                 // `a:alphaModFix` holds nothing but attributes, so it reaches
                 // the reader as a start/end pair whenever a writer spells its
@@ -1375,8 +1386,12 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     && let Some(rid) = blip_embed_rid(e)
                 {
                     blip_rid = Some(rid);
+                    crop = None;
                 }
-                if in_pic && local.as_ref() == b"srcRect" {
+                if in_pic
+                    && !(hidden_object || hidden_groups.contains(&true))
+                    && local.as_ref() == b"srcRect"
+                {
                     crop = crate::parser::pptx::shapes::parse_src_rect(e);
                 }
                 // Excel honours the transparency an `<a:alphaModFix>` declares

@@ -3071,7 +3071,8 @@ fn write_sheet_text_body(out: &mut String, text_box: &crate::ir::SheetTextBox, c
         let _ = write!(out, "#align({seat})[");
     }
     let keeps_lines_whole: bool = text_box.body.is_some_and(|body| body.keeps_lines_whole);
-    let mut paragraphs: Vec<String> = Vec::with_capacity(text_box.paragraphs.len());
+    // Each paragraph's markup, and the lines its breaks make of it.
+    let mut paragraphs: Vec<(String, usize)> = Vec::with_capacity(text_box.paragraphs.len());
     for paragraph in &text_box.paragraphs {
         let mut markup = String::new();
         // A line kept whole runs past the box on the side its alignment
@@ -3088,7 +3089,10 @@ fn write_sheet_text_body(out: &mut String, text_box: &crate::ir::SheetTextBox, c
         if overhang.is_some() {
             markup.push(']');
         }
-        paragraphs.push(markup);
+        let breaks: usize = (paragraph.runs.iter())
+            .map(|run| run.text.matches('\u{000B}').count())
+            .sum();
+        paragraphs.push((markup, breaks + 1));
     }
     let drops_lines: bool = !paragraphs.is_empty()
         && text_box
@@ -3102,7 +3106,7 @@ fn write_sheet_text_body(out: &mut String, text_box: &crate::ir::SheetTextBox, c
             text_box.height - insets.top - insets.bottom,
         );
     } else {
-        for markup in &paragraphs {
+        for (markup, _) in &paragraphs {
             out.push_str(markup);
         }
     }
@@ -3114,23 +3118,29 @@ fn write_sheet_text_body(out: &mut String, text_box: &crate::ir::SheetTextBox, c
 /// Print only the lines of `paragraphs` that fit whole in `width_pt` by
 /// `height_pt`, and always the first, as Excel on Windows does for
 /// `vertOverflow="clip"`; what is left is then seated as if the rest did not
-/// exist. A paragraph measured unwrapped is one line high.
-fn write_lines_that_fit(out: &mut String, paragraphs: &[String], width_pt: f64, height_pt: f64) {
+/// exist. A paragraph measured unwrapped is as many lines high as its breaks
+/// make.
+fn write_lines_that_fit(
+    out: &mut String,
+    paragraphs: &[(String, usize)],
+    width_pt: f64,
+    height_pt: f64,
+) {
     out.push_str("#context { let kept = (); let room = ");
     let _ = write!(
         out,
-        "{}pt; for (index, lines) in (",
+        "{}pt; for (index, (lines, stated)) in (",
         format_f64(height_pt.max(0.0))
     );
-    for markup in paragraphs {
-        let _ = write!(out, "[{markup}],");
+    for (markup, stated) in paragraphs {
+        let _ = write!(out, "([{markup}], {stated}),");
     }
     let _ = write!(
         out,
         ").enumerate() {{ \
          let height = measure(width: {}pt, lines).height; \
          if height <= room {{ kept.push(lines); room -= height; continue }}; \
-         let line = calc.max(measure(width: 100000pt, lines).height, 0.01pt); \
+         let line = calc.max(measure(width: 100000pt, lines).height / stated, 0.01pt); \
          let count = calc.max(calc.floor(room / line), if index == 0 {{ 1 }} else {{ 0 }}); \
          if count > 0 {{ kept.push(block(width: 100%, height: calc.min(count * line, height), \
          clip: true, spacing: 0pt, align(top, lines))) }}; \

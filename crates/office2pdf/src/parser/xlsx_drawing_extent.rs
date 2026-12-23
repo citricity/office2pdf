@@ -166,8 +166,8 @@ fn anchor_extent(
             ctx.drawing_offset_pt(corners.to_off_emu.0, corners.to_off_emu.1);
         let past = |offset_pt: f64, track_pt: f64| u32::from(passes_track(offset_pt, track_pt));
         return (
-            col + 1 + past(across, ctx.column_width_pt(col + 1)),
-            row + 1 + past(down, ctx.printed_row_track_pt(sheet, row + 1, false)),
+            (col + 1 + past(across, ctx.column_width_pt(col + 1))).min(MAX_COLUMN),
+            (row + 1 + past(down, ctx.printed_row_track_pt(sheet, row + 1, false))).min(MAX_ROW),
         );
     }
     let (from_x_pt, from_y_pt): (f64, f64) = if corners.absolute {

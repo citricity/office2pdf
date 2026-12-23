@@ -2780,7 +2780,7 @@ fn overrun_sweep_picture_width_pt(
             to: Some((3, to_col_off_emu, 13, 0)),
             ext_emu: None,
             absolute: false,
-            data: Vec::new(),
+            data: Vec::new().into(),
             format: crate::ir::ImageFormat::Png,
             turn: Default::default(),
             icon_pt: None,
