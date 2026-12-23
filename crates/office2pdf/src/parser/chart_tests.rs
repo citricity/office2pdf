@@ -4543,3 +4543,27 @@ fn a_chart_space_gradient_keeps_its_stops_alpha_and_positions() {
     assert!((gradient.stop_opacities.1 - 0.3).abs() < 1e-9);
     assert!((gradient.angle_deg - 60.0).abs() < 1e-9);
 }
+
+const TWO_NAMESPACES: &str = r#"xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#;
+
+fn one_point_series(kind: &str) -> String {
+    let (x, y) = if kind == "scatter" {
+        ("xVal", "yVal")
+    } else {
+        ("cat", "val")
+    };
+    format!(
+        r#"<c:ser><c:idx val="0"/><c:{x}><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:{x}><c:{y}><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>7</c:v></c:pt></c:numLit></c:{y}></c:ser>"#
+    )
+}
+
+/// A title linked to a cell carries the cell's text in its cache.
+#[test]
+fn a_title_linked_to_a_cell_takes_the_cached_text() {
+    let xml = format!(
+        r#"<c:chartSpace {TWO_NAMESPACES}><c:chart><c:title><c:tx><c:strRef><c:f>Sheet1!$A$1</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>Linked title</c:v></c:pt></c:strCache></c:strRef></c:tx></c:title><c:plotArea><c:lineChart>{}</c:lineChart></c:plotArea></c:chart></c:chartSpace>"#,
+        one_point_series("line")
+    );
+    let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
+    assert_eq!(chart.title.as_deref(), Some("Linked title"));
+}

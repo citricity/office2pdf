@@ -1859,7 +1859,8 @@ fn parse_chart_title(
                     turn = rich_turn;
                     text.push_str(&rich_text);
                     rich_style = rich_style.overridden_by(style);
-                } else if local.as_ref() == b"t" {
+                } else if matches!(local.as_ref(), b"t" | b"v") {
+                    // `c:v` is the cached text of a title linked to a cell.
                     in_t = true;
                 }
             }
@@ -1875,7 +1876,7 @@ fn parse_chart_title(
             }
             Ok(Event::End(ref e)) => {
                 let local = e.local_name();
-                if local.as_ref() == b"t" {
+                if matches!(local.as_ref(), b"t" | b"v") {
                     in_t = false;
                 } else if local.as_ref() == b"title" {
                     depth -= 1;
