@@ -1269,3 +1269,39 @@ fn a_hidden_group_hides_only_its_own_pictures() {
     );
     assert!(images_of(&group(r#" hidden="1""#, &group("", PICTURE))).is_empty());
 }
+
+/// A cropped picture (`a:srcRect`) prints only the part the crop keeps,
+/// stretched over its anchor, whether the element is self-closing or not. The
+/// reader ignored the crop and squeezed the whole picture in.
+#[test]
+fn a_cropped_picture_keeps_only_its_source_rectangle() {
+    let crop_of = |src_rect: &str| {
+        let picture = PICTURE.replace("<a:stretch>", &format!("{src_rect}<a:stretch>"));
+        assert!(picture.contains(src_rect), "the crop is spliced in");
+        let anchors: String = format!(
+            "<xdr:twoCellAnchor>{}{}{picture}<xdr:clientData/></xdr:twoCellAnchor>",
+            from_cell(1, 1),
+            to_cell(3, 5),
+        );
+        let data = with_drawing(
+            &workbook(|sheet| {
+                sheet.get_cell_mut("A1").set_value("Data");
+            }),
+            &anchors,
+        );
+        sheet_pages(&parse(&data))[0].images[0].image.crop
+    };
+    let expected = Some(ImageCrop {
+        left: 0.25,
+        top: 0.1,
+        right: 0.05,
+        bottom: 0.2,
+    });
+    const SIDES: &str = r#"l="25000" t="10000" r="5000" b="20000""#;
+    assert_eq!(crop_of(&format!("<a:srcRect {SIDES}/>")), expected);
+    assert_eq!(
+        crop_of(&format!("<a:srcRect {SIDES}></a:srcRect>")),
+        expected
+    );
+    assert_eq!(crop_of("<a:srcRect/>"), None);
+}

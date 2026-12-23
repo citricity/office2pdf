@@ -1079,6 +1079,7 @@ fn preview_image(
         format,
         turn: Default::default(),
         icon_pt: None,
+        crop: None,
     })
 }
 

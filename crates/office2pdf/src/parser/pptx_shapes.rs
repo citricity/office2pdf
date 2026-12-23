@@ -358,7 +358,7 @@ fn parse_crop_fraction(e: &quick_xml::events::BytesStart, key: &[u8]) -> f64 {
         .unwrap_or(0.0)
 }
 
-pub(super) fn parse_src_rect(e: &quick_xml::events::BytesStart) -> Option<ImageCrop> {
+pub(in crate::parser) fn parse_src_rect(e: &quick_xml::events::BytesStart) -> Option<ImageCrop> {
     let crop = ImageCrop {
         left: parse_crop_fraction(e, b"l"),
         top: parse_crop_fraction(e, b"t"),

@@ -833,6 +833,8 @@ pub(super) struct RawImageAnchor {
     /// Print the picture as a square icon this many points wide at the
     /// centre of its anchor box, as Excel prints an Office add-in frame.
     pub(super) icon_pt: Option<f64>,
+    /// The part of the picture cut off each side (`a:srcRect`).
+    pub(super) crop: Option<crate::ir::ImageCrop>,
 }
 
 /// The side of the icon Windows Excel prints at the centre of an Office
@@ -998,6 +1000,7 @@ pub(super) fn extract_images_with_anchors(
                         format,
                         turn: blip.turn,
                         icon_pt: blip.web_extension.then_some(WEB_EXTENSION_ICON_PT),
+                        crop: blip.crop,
                     });
             }
         }
@@ -1107,6 +1110,9 @@ pub(super) struct PictureBlip {
     /// The picture is the `mc:Fallback` of an Office add-in (web extension)
     /// frame, which Excel prints as a small icon.
     pub(super) web_extension: bool,
+    /// `<a:srcRect>`: the part of the picture cut off each side. Excel
+    /// stretches what is left over the anchor.
+    pub(super) crop: Option<crate::ir::ImageCrop>,
 }
 
 /// Relationship id in an `<a:blip>`'s `r:embed`, if it carries one.
@@ -1213,6 +1219,7 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
     let mut color_change: Option<crate::parser::drawingml::ImageColorChange> = None;
     let mut turn = PictureTurn::default();
     let mut web_extension = false;
+    let mut crop: Option<crate::ir::ImageCrop> = None;
     // `hidden="1"` on the `cNvPr` of the picture, or of each group round it,
     // outermost first.
     let mut hidden_object = false;
@@ -1233,6 +1240,7 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     color_change = None;
                     turn = PictureTurn::default();
                     web_extension = false;
+                    crop = None;
                     hidden_object = false;
                     hidden_groups.clear();
                     in_group_names = false;
@@ -1273,6 +1281,7 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                         blip_rid = Some(rid);
                     }
                 }
+                b"srcRect" if in_pic => crop = crate::parser::pptx::shapes::parse_src_rect(e),
                 b"extLst" if in_blip => ext_lst_depth += 1,
                 // `a:alphaModFix` holds nothing but attributes, so it reaches
                 // the reader as a start/end pair whenever a writer spells its
@@ -1351,6 +1360,9 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                 {
                     blip_rid = Some(rid);
                 }
+                if in_pic && local.as_ref() == b"srcRect" {
+                    crop = crate::parser::pptx::shapes::parse_src_rect(e);
+                }
                 // Excel honours the transparency an `<a:alphaModFix>` declares
                 // by drawing the picture through a soft mask (issue #1103).
                 if in_blip
@@ -1401,6 +1413,7 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                                 color_change: color_change.take(),
                                 turn,
                                 web_extension,
+                                crop: crop.take(),
                             },
                         ));
                     }

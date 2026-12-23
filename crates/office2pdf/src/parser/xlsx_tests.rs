@@ -2783,6 +2783,7 @@ fn overrun_sweep_picture_width_pt(
             format: crate::ir::ImageFormat::Png,
             turn: Default::default(),
             icon_pt: None,
+            crop: None,
         },
         sheet,
         &ctx,
