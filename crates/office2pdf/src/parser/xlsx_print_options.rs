@@ -7,8 +7,9 @@ use super::cond_fmt_raw::{
     parse_relationships, parse_sheet_relationships, read_zip_text, worksheet_path,
 };
 
-/// Print flags one worksheet's `<printOptions>` requests (ECMA-376
-/// §18.3.1.70).
+/// Print flags of one worksheet that umya-spreadsheet does not carry: its
+/// `<printOptions>` (ECMA-376 §18.3.1.70) and a flag of its format
+/// properties.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct SheetPrintOptions {
     /// `gridLines` ∧ `gridLinesSet`: print the gridline hairline on every
@@ -26,9 +27,11 @@ pub(crate) struct SheetPrintOptions {
     /// `verticalCentered`: centre the printed grid between the top and
     /// bottom print margins.
     pub(crate) centers_vertically: bool,
+    /// `<sheetFormatPr zeroHeight>`: a row the sheet does not write is hidden.
+    pub(crate) hides_unwritten_rows: bool,
 }
 
-/// Per-sheet `<printOptions>` flags, keyed by sheet name.
+/// Per-sheet print flags, keyed by sheet name.
 ///
 /// The flags strictly gate printing: native Excel GT of a sheet without
 /// them contains zero gridline/heading primitives, while a flagged sheet
@@ -64,70 +67,68 @@ pub(crate) fn sheets_print_options(data: &[u8]) -> HashMap<String, SheetPrintOpt
     options_by_sheet
 }
 
-/// The flags the worksheet's own `<printOptions>` requests.
+/// The flags the worksheet's own elements set.
 ///
-/// Unlike `<pageSetUpPr>`, `<printOptions>` follows `<sheetData>` in
-/// CT_Worksheet, so the scan must run to the end of the document. The
+/// Unlike `<pageSetUpPr>`, `<printOptions>` and `<pageSetup>` follow
+/// `<sheetData>` in CT_Worksheet, so the scan must run on past the cells. The
 /// `<customSheetViews>` subtree is skipped: CT_Worksheet places it before the
 /// sheet-level `<printOptions>`, and each CT_CustomSheetView nests its own
 /// `<printOptions>`, which describes that saved view only — a first-match
 /// scan would read the view's options and shadow the sheet's.
 fn worksheet_print_options(worksheet_xml: &str) -> SheetPrintOptions {
+    let mut options = SheetPrintOptions::default();
     let mut reader = Reader::from_str(worksheet_xml);
     // Element depth inside the skipped `<customSheetViews>` subtree; 0 means
     // the scan is at sheet level.
     let mut skipped_subtree_depth: usize = 0;
     loop {
-        match reader.read_event() {
-            Ok(Event::Start(ref element)) => {
-                if skipped_subtree_depth > 0 {
-                    skipped_subtree_depth += 1;
-                } else if element.local_name().as_ref() == b"customSheetViews" {
-                    skipped_subtree_depth = 1;
-                } else if element.local_name().as_ref() == b"printOptions" {
-                    return parse_print_options_element(element);
-                }
-            }
-            Ok(Event::Empty(ref element)) => {
-                if skipped_subtree_depth == 0 && element.local_name().as_ref() == b"printOptions" {
-                    return parse_print_options_element(element);
-                }
-            }
+        let (element, opens): (BytesStart<'_>, bool) = match reader.read_event() {
+            Ok(Event::Start(element)) => (element, true),
+            Ok(Event::Empty(element)) => (element, false),
             Ok(Event::End(_)) => {
                 skipped_subtree_depth = skipped_subtree_depth.saturating_sub(1);
+                continue;
             }
-            Ok(Event::Eof) | Err(_) => return SheetPrintOptions::default(),
+            Ok(Event::Eof) | Err(_) => return options,
+            _ => continue,
+        };
+        if skipped_subtree_depth > 0 {
+            skipped_subtree_depth += usize::from(opens);
+            continue;
+        }
+        match element.local_name().as_ref() {
+            b"customSheetViews" => skipped_subtree_depth = usize::from(opens),
+            b"sheetFormatPr" => {
+                options.hides_unwritten_rows = attribute_is_on(&element, b"zeroHeight");
+            }
+            b"printOptions" => {
+                read_print_options_element(&element, &mut options);
+                return options;
+            }
             _ => {}
         }
     }
 }
 
+fn attribute_is_on(element: &BytesStart<'_>, name: &[u8]) -> bool {
+    element.attributes().flatten().any(|attribute| {
+        attribute.key.local_name().as_ref() == name
+            && matches!(attribute.value.as_ref(), b"1" | b"true")
+    })
+}
+
 /// ECMA-376 §18.3.1.70: gridlines print only when `gridLines` and
 /// `gridLinesSet` (default true) are both true — an explicit
 /// `gridLinesSet="0"` vetoes `gridLines="1"`. `headings` stands alone.
-fn parse_print_options_element(element: &BytesStart<'_>) -> SheetPrintOptions {
-    let mut grid_lines: bool = false;
-    let mut grid_lines_set: bool = true;
-    let mut headings: bool = false;
-    let mut horizontal_centered: bool = false;
-    let mut vertical_centered: bool = false;
-    for attribute in element.attributes().flatten() {
-        let is_on: bool = matches!(attribute.value.as_ref(), b"1" | b"true");
-        match attribute.key.local_name().as_ref() {
-            b"gridLines" => grid_lines = is_on,
-            b"gridLinesSet" => grid_lines_set = is_on,
-            b"headings" => headings = is_on,
-            b"horizontalCentered" => horizontal_centered = is_on,
-            b"verticalCentered" => vertical_centered = is_on,
-            _ => {}
-        }
-    }
-    SheetPrintOptions {
-        prints_gridlines: grid_lines && grid_lines_set,
-        prints_headings: headings,
-        centers_horizontally: horizontal_centered,
-        centers_vertically: vertical_centered,
-    }
+fn read_print_options_element(element: &BytesStart<'_>, options: &mut SheetPrintOptions) {
+    let grid_lines_set: bool = !element.attributes().flatten().any(|attribute| {
+        attribute.key.local_name().as_ref() == b"gridLinesSet"
+            && !matches!(attribute.value.as_ref(), b"1" | b"true")
+    });
+    options.prints_gridlines = attribute_is_on(element, b"gridLines") && grid_lines_set;
+    options.prints_headings = attribute_is_on(element, b"headings");
+    options.centers_horizontally = attribute_is_on(element, b"horizontalCentered");
+    options.centers_vertically = attribute_is_on(element, b"verticalCentered");
 }
 
 #[cfg(test)]

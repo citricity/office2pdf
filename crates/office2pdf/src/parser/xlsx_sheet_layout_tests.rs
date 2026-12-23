@@ -170,3 +170,40 @@ fn a_row_storing_another_height_makes_written_rows_fit_their_text() {
         assert_eq!(heights[4], last, "the row storing {stored:?}");
     }
 }
+
+#[test]
+fn zero_height_hides_the_rows_a_sheet_does_not_write() {
+    let rows: String = [1, 2, 9]
+        .map(|number| row(number, &text_cell(&format!("A{number}"), 0, "shown")))
+        .concat();
+    let data = sheet_xlsx(
+        &format!(
+            r#"<sheetFormatPr defaultRowHeight="15" zeroHeight="1"/><sheetData>{rows}</sheetData>{MARGINS}"#
+        ),
+        "",
+    );
+    let pages = printed_pages(&data);
+    let shown: Vec<bool> = pages[0]
+        .table
+        .rows
+        .iter()
+        .map(|row| row.height != Some(0.0))
+        .collect();
+    assert_eq!(
+        shown,
+        [true, true, false, false, false, false, false, false, true]
+    );
+    let everything = ConvertOptions {
+        include_hidden_rows: true,
+        ..windows_letter()
+    };
+    let (document, _) = XlsxParser.parse(&data, &everything).unwrap();
+    let pages = sheet_pages(vec![document]);
+    assert!(
+        pages[0]
+            .table
+            .rows
+            .iter()
+            .all(|row| row.height != Some(0.0))
+    );
+}

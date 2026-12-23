@@ -2094,6 +2094,9 @@ impl XlsxParser {
                             ),
                             raw_charts.as_ref(),
                             raw_images.as_ref(),
+                print_options_by_sheet
+                    .get(sheet.get_name())
+                    .is_some_and(|print| print.hides_unwritten_rows),
                             raw_text_boxes.as_ref(),
                             raw_line_shapes.as_ref(),
                         );
@@ -2809,6 +2812,9 @@ impl Parser for XlsxParser {
                             ),
                             raw_charts.as_ref(),
                             raw_images.as_ref(),
+                print_options_by_sheet
+                    .get(sheet.get_name())
+                    .is_some_and(|print| print.hides_unwritten_rows),
                             raw_text_boxes.as_ref(),
                             raw_line_shapes.as_ref(),
                         );

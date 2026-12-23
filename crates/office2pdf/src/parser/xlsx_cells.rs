@@ -2449,26 +2449,56 @@ pub(super) struct SheetContext {
 /// breaks keep their row and column numbers (issue #2527).
 #[derive(Debug, Clone, Default)]
 pub(super) struct HiddenTracks {
-    pub(super) rows: HashSet<u32>,
+    pub(super) rows: HiddenRows,
     pub(super) columns: HashSet<u32>,
+}
+
+/// The rows a sheet hides.
+#[derive(Debug, Clone, Default)]
+pub(super) struct HiddenRows {
+    marked: HashSet<u32>,
+    /// The rows the sheet writes, where `<sheetFormatPr zeroHeight="1">` hides
+    /// every other: Excel prints none of the rows below a sheet's last
+    /// written one, or of the gaps between them.
+    all_but: Option<HashSet<u32>>,
+}
+
+impl HiddenRows {
+    pub(super) fn contains(&self, row: &u32) -> bool {
+        self.marked.contains(row)
+            || self
+                .all_but
+                .as_ref()
+                .is_some_and(|written| !written.contains(row))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.marked.is_empty() && self.all_but.is_none()
+    }
 }
 
 impl HiddenTracks {
     /// The tracks `sheet` hides, less those the caller includes.
+    /// `hides_unwritten_rows` is the sheet's `zeroHeight` flag.
     pub(super) fn of(
         sheet: &umya_spreadsheet::Worksheet,
+        hides_unwritten_rows: bool,
         include_hidden_rows: bool,
         include_hidden_columns: bool,
     ) -> Self {
-        let rows: HashSet<u32> = if include_hidden_rows {
-            HashSet::new()
+        let rows: HiddenRows = if include_hidden_rows {
+            HiddenRows::default()
         } else {
-            sheet
-                .get_row_dimensions()
-                .into_iter()
-                .filter(|row| *row.get_hidden())
-                .map(|row| *row.get_row_num())
-                .collect()
+            let dimensions = sheet.get_row_dimensions();
+            HiddenRows {
+                marked: dimensions
+                    .iter()
+                    .filter(|row| *row.get_hidden())
+                    .map(|row| *row.get_row_num())
+                    .collect(),
+                all_but: hides_unwritten_rows
+                    .then(|| dimensions.iter().map(|row| *row.get_row_num()).collect()),
+            }
         };
         let columns: HashSet<u32> = if include_hidden_columns {
             HashSet::new()
