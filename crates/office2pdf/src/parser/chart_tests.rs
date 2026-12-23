@@ -4650,3 +4650,21 @@ fn stacked_3d_bars_overlap_fully() {
     assert_eq!(overlap("percentStacked"), 100.0);
     assert_eq!(overlap("clustered"), 0.0);
 }
+
+/// An automatic axis title has no `c:tx`; its `c:txPr` turns it instead.
+#[test]
+fn an_automatic_title_turns_as_its_text_properties_say() {
+    let turn = |rotation: &str| {
+        let xml = format!(
+            r#"<c:chartSpace {TWO_NAMESPACES}><c:chart><c:plotArea><c:lineChart>{}</c:lineChart><c:valAx><c:axId val="2"/><c:title><c:overlay val="0"/><c:txPr><a:bodyPr{rotation}/><a:p><a:pPr><a:defRPr/></a:pPr></a:p></c:txPr></c:title></c:valAx></c:plotArea></c:chart></c:chartSpace>"#,
+            one_point_series("line")
+        );
+        parse_chart_xml(&xml, &SchemeColors::empty())
+            .unwrap()
+            .axis_details
+            .value_title_turn
+    };
+    assert_eq!(turn(r#" rot="0""#), ChartTitleTurn::Flat);
+    assert_eq!(turn(r#" rot="5400000""#), ChartTitleTurn::Turned(90.0));
+    assert_eq!(turn(""), ChartTitleTurn::Automatic);
+}

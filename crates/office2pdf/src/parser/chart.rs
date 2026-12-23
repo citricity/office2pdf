@@ -1918,13 +1918,15 @@ fn parse_chart_title(
         }
     }
 
-    // An automatic title takes its turn from its `c:txPr`. Only an oblique
-    // one is carried over, for [`title_turn_is_oblique`]: a quarter turn or
-    // none there keeps the layout automatic titles have always had.
+    // An automatic title takes its turn from its `c:txPr`.
     if turn == ChartTitleTurn::Automatic
-        && let Some(deg) = tx_pr_rotation_deg.filter(|deg| *deg != 0.0 && deg.abs() != 90.0)
+        && let Some(deg) = tx_pr_rotation_deg
     {
-        turn = ChartTitleTurn::Turned(deg);
+        turn = if deg == 0.0 {
+            ChartTitleTurn::Flat
+        } else {
+            ChartTitleTurn::Turned(deg)
+        };
     }
     let trimmed = text.trim().to_string();
     let title: Option<String> = if trimmed.is_empty() {
