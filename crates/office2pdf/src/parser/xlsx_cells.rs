@@ -4435,16 +4435,23 @@ fn windows_wrapped_row_height_pt(
         ctx.has_sheet_format_properties,
     );
     let mut tallest: Option<(f64, f64)> = None;
-    for (lines, line_screen_pt) in
+    for (col_idx, lines, line_screen_pt) in
         wrapped_cell_screen_lines(sheet, &row, row_idx, &table, ctx, normal_font)?
     {
         if lines < 2 {
             continue;
         }
-        let screen_pt: f64 = lines as f64 * line_screen_pt.unwrap_or(metrics.screen_row_pt());
+        let lift_pt: f64 = super::windows_metrics::wrapped_cell_lift_pt(
+            sheet,
+            (col_idx, row_idx),
+            normal_font,
+            &ctx.column_font_rows,
+        );
+        let screen_pt: f64 =
+            lines as f64 * line_screen_pt.unwrap_or(metrics.screen_row_pt()) + lift_pt;
         let printed_pt: f64 = match line_screen_pt {
-            None => lines as f64 * normal_track_pt,
-            Some(_) => metrics.printed_row_pt(screen_pt, scale),
+            None if lift_pt == 0.0 => lines as f64 * normal_track_pt,
+            _ => metrics.printed_row_pt(screen_pt, scale),
         };
         if tallest.is_none_or(|(_, tallest_pt)| printed_pt > tallest_pt) {
             tallest = Some((screen_pt, printed_pt));
@@ -4467,7 +4474,7 @@ fn windows_wrapped_row_height_pt(
     })
 }
 
-/// The lines each unmerged wrapped cell of `row` takes where Excel on Windows
+/// The column of each unmerged wrapped cell of `row` and the lines it takes where Excel on Windows
 /// autofits it, beside the screen row of the font its lines are set in, in
 /// points, or `None` for the Normal font's. A cell in a face and size whose
 /// screen advances are measured has its lines counted as Excel sets them on
@@ -4481,9 +4488,9 @@ fn wrapped_cell_screen_lines(
     table: &crate::ir::Table,
     ctx: &SheetContext,
     normal_font: &NormalFont,
-) -> Option<Vec<(usize, Option<f64>)>> {
+) -> Option<Vec<(u32, usize, Option<f64>)>> {
     let metrics = super::windows_metrics::normal_font_metrics(Some(normal_font));
-    let mut result: Vec<(usize, Option<f64>)> = Vec::new();
+    let mut result: Vec<(u32, usize, Option<f64>)> = Vec::new();
     let mut column: usize = 0;
     for (index, cell) in row.cells.iter().enumerate() {
         let span: usize = (cell.col_span as usize).max(1);
@@ -4537,7 +4544,7 @@ fn wrapped_cell_screen_lines(
                 crate::render::typst_gen::estimated_sheet_row_line_count(table, &alone)?
             }
         };
-        result.push((lines, cell_line_screen_row_pt(cell, normal_font)));
+        result.push((col_idx, lines, cell_line_screen_row_pt(cell, normal_font)));
     }
     Some(result)
 }

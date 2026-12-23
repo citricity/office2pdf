@@ -813,12 +813,14 @@ fn windows_wrapped_auto_row_prints_whole_line_tracks() {
         );
     }
     // A smaller face's lines stack on its own screen row (Calibri 9's 16
-    // pixels), printed as a row height is (issue #2669).
+    // pixels), printed as a row height is (issue #2669), and one pixel up on
+    // the baseline of the row's Normal-font columns: 33, 49 and 65 pixels for
+    // two, three and four lines (issue #2741).
     let calibri_9_floor: f64 = heights[3].expect("a wrapped Calibri 9 row has a floor too");
     let units: f64 = (calibri_9_floor * 600.0 / 72.0).round();
     assert!(
-        (2..10).any(|lines: u32| units == (f64::from(lines) * 12.0 * 121.0 / 15.0 + 0.1).floor()),
-        "row 4 floors at {calibri_9_floor}pt, not whole 16-pixel Calibri 9 lines"
+        (2..10).any(|lines: u32| units == (f64::from(lines * 16 + 1) * 121.0 / 20.0 + 0.1).floor()),
+        "row 4 floors at {calibri_9_floor}pt, not whole 16-pixel Calibri 9 lines and a pixel"
     );
     let mac = sheet_pages(&data, Layout::Mac);
     assert!(
@@ -864,9 +866,11 @@ fn windows_wrapped_auto_row_floor_follows_the_print_scale() {
 
 /// A wrapped Normal-font cell stacks its lines on the Normal font's track
 /// even when another cell of the row is set in a taller font: two lines of
-/// Calibri 11 beside a one-line Calibri 16 cell still floor the row at two
-/// Calibri 11 tracks (29.04pt), not two Calibri 16 ones (issue #2609's rule,
-/// which doubled such rows and pushed the sheet's later rows down a page).
+/// Calibri 11 beside a one-line Calibri 16 cell floor the row at two Calibri 11
+/// tracks, not two Calibri 16 ones (issue #2609's rule, which doubled such
+/// rows and pushed the sheet's later rows down a page), and the two pixels
+/// Calibri 16's deeper descent raises them: Windows Excel prints 254 device
+/// units, 30.48pt (issue #2741).
 #[test]
 fn windows_wrapped_auto_row_counts_normal_tracks_beside_a_taller_font() {
     let styles_xf: &str = r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="center" wrapText="1"/></xf><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>"#;
@@ -887,8 +891,8 @@ fn windows_wrapped_auto_row_counts_normal_tracks_beside_a_taller_font() {
         .minimum_height
         .expect("a wrapped Windows auto row has a floor");
     assert!(
-        (floor - 29.04).abs() < 0.01,
-        "two Calibri 11 lines floor the row at 29.04pt, got {floor}pt"
+        (floor - 30.48).abs() < 0.01,
+        "two Calibri 11 lines floor the row at 30.48pt, got {floor}pt"
     );
 }
 
@@ -2401,4 +2405,68 @@ fn windows_rows_take_the_bold_faces_height() {
     assert_eq!(units("Arial", "<b/>"), [131.0, 263.0]);
     assert_eq!(units("Times New Roman", ""), [131.0, 263.0]);
     assert_eq!(units("Times New Roman", "<b/>"), [125.0, 250.0]);
+}
+
+/// Bottom-aligned cells share the row's baseline, so the row holds the
+/// deepest descent under the tallest rise. Under Calibri 11 (20 pixels, 121
+/// device units) Windows Excel prints an Arial 12 row at 21 pixels where Arial
+/// 12 alone takes 20, and two and three wrapped Arial 10 lines at 35 and 52
+/// where the lines alone take 34 and 51. Top-aligned cells add nothing
+/// (issue #2741).
+#[test]
+fn windows_rows_hold_their_fonts_on_one_baseline() {
+    let units = |alignment: &str| -> Vec<f64> {
+        let cell = |row: u32, style: u32, text: &str| {
+            format!(
+                r#"<row r="{row}"><c r="A{row}" s="{style}" t="inlineStr"><is><t xml:space="preserve">{text}</t></is></c></row>"#
+            )
+        };
+        let xf = |font: u32| {
+            format!(
+                r#"<xf numFmtId="0" fontId="{font}" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment {alignment} wrapText="1"/></xf>"#
+            )
+        };
+        let font = |family: &str, size: u32| {
+            format!(r#"<font><sz val="{size}"/><name val="{family}"/><family val="2"/></font>"#)
+        };
+        let data = workbook_with_fonts(
+            "Calibri",
+            11.0,
+            &[
+                font("Arial", 12),
+                font("Trebuchet MS", 9),
+                font("Arial", 10),
+            ]
+            .concat(),
+            r#"<sheetFormatPr defaultRowHeight="15"/>"#,
+            &[
+                cell(1, 1, "x"),
+                cell(2, 2, "x"),
+                cell(3, 3, "x"),
+                cell(4, 3, "x&#10;x"),
+                cell(5, 3, "x&#10;x&#10;x"),
+            ]
+            .concat(),
+            None,
+            "",
+            &[xf(1), xf(2), xf(3)].concat(),
+            1,
+        );
+        sheet_pages(&data, Layout::Windows)[0]
+            .table
+            .rows
+            .iter()
+            .filter_map(|row| row.height.or(row.minimum_height))
+            .map(|height_pt| (height_pt * DEVICE_UNITS_PER_PT).round())
+            .collect()
+    };
+    assert_eq!(units(""), [127.0, 133.0, 121.0, 211.0, 314.0]);
+    assert_eq!(
+        units(r#"vertical="top""#),
+        [121.0, 121.0, 121.0, 205.0, 308.0]
+    );
+    assert_eq!(
+        units(r#"vertical="center""#),
+        [121.0, 121.0, 121.0, 205.0, 308.0]
+    );
 }
