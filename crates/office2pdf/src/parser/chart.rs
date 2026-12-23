@@ -484,6 +484,15 @@ pub(super) fn parse_chart_xml_with_defaults(
             })
             .unwrap_or(0);
         category_axes.push(value_axes.remove(x_index));
+        // A second family brings its own X axis along with its Y axis, and
+        // reads its values against the latter.
+        if value_axes.len() >= 2
+            && value_axes
+                .iter()
+                .any(|axis| matches!(axis.position.as_deref(), Some("l" | "r")))
+        {
+            value_axes.retain(|axis| !matches!(axis.position.as_deref(), Some("b" | "t")));
+        }
     }
 
     // A scatter family naming two value axes and no category axis, beside a

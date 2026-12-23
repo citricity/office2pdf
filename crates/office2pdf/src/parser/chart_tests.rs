@@ -4567,3 +4567,37 @@ fn a_title_linked_to_a_cell_takes_the_cached_text() {
     let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
     assert_eq!(chart.title.as_deref(), Some("Linked title"));
 }
+
+/// The second scatter family of a chart reads its values against its own
+/// upright axis, not against its own X axis.
+#[test]
+fn a_second_scatter_family_plots_on_its_own_value_axis() {
+    let axis = |id: u8, cross: u8, position: &str, max: u32| {
+        format!(
+            r#"<c:valAx><c:axId val="{id}"/><c:scaling><c:max val="{max}"/></c:scaling><c:delete val="0"/><c:axPos val="{position}"/><c:crossAx val="{cross}"/></c:valAx>"#
+        )
+    };
+    let family = |x: u8, y: u8| {
+        format!(
+            r#"<c:scatterChart><c:scatterStyle val="lineMarker"/>{}<c:axId val="{x}"/><c:axId val="{y}"/></c:scatterChart>"#,
+            one_point_series("scatter")
+        )
+    };
+    let xml = format!(
+        r#"<c:chartSpace {TWO_NAMESPACES}><c:chart><c:plotArea>{}{}{}{}{}{}</c:plotArea></c:chart></c:chartSpace>"#,
+        family(1, 2),
+        family(3, 4),
+        axis(1, 2, "b", 10),
+        axis(2, 1, "l", 20),
+        axis(3, 4, "b", 30),
+        axis(4, 3, "r", 40),
+    );
+    let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
+    assert_eq!(chart.value_axis_max, Some(20.0));
+    let secondary = chart.secondary_value_axis.expect("the right axis is kept");
+    assert_eq!(secondary.max, Some(40.0));
+    assert_eq!(
+        chart.series[1].value_axis,
+        crate::ir::ChartValueAxisRole::Secondary
+    );
+}
