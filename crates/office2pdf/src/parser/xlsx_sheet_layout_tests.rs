@@ -385,21 +385,22 @@ fn a_blank_page_prints_before_a_later_inked_one_down_the_last_page_column() {
 }
 
 #[test]
-fn a_spilling_line_ends_at_a_manual_column_break() {
-    let xml = |breaks: &str| {
+fn a_line_short_of_the_last_printed_column_ends_at_a_manual_column_break() {
+    let xml = |last: &str, breaks: &str| {
         format!(
             r#"<cols><col min="1" max="8" width="20" customWidth="1"/></cols><sheetData>{}{}</sheetData>{MARGINS}{breaks}"#,
-            row(1, &text_cell("C1", 0, &"a long line ".repeat(12))),
-            row(2, &text_cell("H2", 0, "z")),
+            row(1, &text_cell("C1", 0, &"a long line ".repeat(8))),
+            row(2, &text_cell(last, 0, "z")),
         )
     };
-    let continued = |breaks: &str| -> bool {
-        printed_pages(&sheet_xlsx(&xml(breaks), ""))[1..]
+    let continued = |last: &str, breaks: &str| -> bool {
+        printed_pages(&sheet_xlsx(&xml(last, breaks), ""))[1..]
             .iter()
             .any(|page| row_texts(page, 0).iter().any(|text| !text.is_empty()))
     };
-    assert!(continued(""), "it goes on past an automatic break");
-    assert!(!continued(COLUMN_BREAK));
+    assert!(continued("H2", ""), "it goes on past an automatic break");
+    assert!(!continued("H2", COLUMN_BREAK));
+    assert!(continued("D2", COLUMN_BREAK), "it reaches the last column");
 }
 
 const RIGHT_TO_LEFT: &str =
@@ -518,4 +519,18 @@ fn data_bars_grow_from_the_right_on_a_right_to_left_sheet() {
     };
     assert_eq!(bar(""), (0.0, 10.0, false));
     assert_eq!(bar(RIGHT_TO_LEFT), (90.0, 10.0, true));
+}
+
+#[test]
+fn a_line_ending_at_a_manual_break_still_prints_the_blank_page_past_it() {
+    let xml = |lower: &str| {
+        format!(
+            r#"<sheetData>{}{}</sheetData>{MARGINS}<rowBreaks count="1" manualBreakCount="1"><brk id="3" max="16383" man="1"/></rowBreaks>{COLUMN_BREAK}"#,
+            row(1, &text_cell("A1", 0, &"a long line ".repeat(9))),
+            row(5, &text_cell("A5", 0, lower)),
+        )
+    };
+    let pages = |lower: &str| page_corners(&xml(lower), "").len();
+    assert_eq!(pages("short"), 3);
+    assert_eq!(pages(&"a long line ".repeat(4)), 4);
 }

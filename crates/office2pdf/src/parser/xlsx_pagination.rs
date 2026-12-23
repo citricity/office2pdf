@@ -570,7 +570,7 @@ fn split_page_columns(
         let clip_start: usize = groups[printed_groups].0;
         let clip_edge_pt: f64 = page.table.column_widths[..clip_start].iter().sum();
         let cells_inked: bool =
-            slice_table_columns(&page.table, clip_start, column_count, 0).inked_row_count > 0;
+            slice_table_columns(&page.table, (clip_start, column_count), 0).inked_row_count > 0;
         let charts_inked: bool = page.charts.iter().any(|chart| {
             chart.placement.is_some_and(|placement| {
                 placement.x_offset_pt + placement.width * placement.print_scale > clip_edge_pt
@@ -592,7 +592,7 @@ fn split_page_columns(
     let row_floors: Vec<Option<f64>> = shared_auto_row_heights(&page.table, body_height_pt);
 
     let title_table: Option<Table> = title_columns.map(|(start, end)| {
-        let mut table = slice_table_columns(&page.table, start, end, 0).table;
+        let mut table = slice_table_columns(&page.table, (start, end), 0).table;
         apply_row_floors(&mut table, &row_floors);
         table
     });
@@ -601,7 +601,8 @@ fn split_page_columns(
     let mut last_group_inked_row_count: usize = 0;
     let mut last_group_titles_inked: bool = false;
     for (index, &(start, end)) in groups.iter().enumerate() {
-        // A line ends at a manual break, on every page-column past it.
+        // A line short of the last printed column ends at a manual break, on
+        // every page-column past it.
         let spills_from: usize = flow
             .column_starts
             .iter()
@@ -613,7 +614,7 @@ fn split_page_columns(
             mut table,
             inked_row_count,
             repeated_titles_inked,
-        } = slice_table_columns(&page.table, start, end, spills_from);
+        } = slice_table_columns(&page.table, (start, end), spills_from);
         apply_row_floors(&mut table, &row_floors);
         last_group_inked_row_count = inked_row_count;
         last_group_titles_inked = repeated_titles_inked;
@@ -1965,6 +1966,15 @@ fn spill_continuation_past<'a>(
     })
 }
 
+/// Whether a cell's unwrapped line runs into `column`.
+fn line_reaches(cell: &TableCell, cell_start: usize, column: usize, table: &Table) -> bool {
+    let to_column: f64 = table.column_widths[cell_start..column.max(cell_start)]
+        .iter()
+        .sum();
+    cell.spill_line_extent
+        .is_some_and(|extent| extent.reach_pt() > to_column)
+}
+
 /// Whether a cell's unwrapped line paints towards the columns before it: one
 /// anchored on its centre does, and one anchored on its far edge, the right
 /// on a sheet from left to right.
@@ -1998,7 +2008,8 @@ fn cell_carries_text(cell: &TableCell) -> bool {
 /// again on this page-column: Excel redraws the whole line in the group's
 /// first cell, shifted left by the width it already printed, and clips it at
 /// the page-column's edge, unless the source lies before column
-/// `spills_from`: a line ends at a manual column break. On the native export of
+/// `spills_from`, at a manual column break, and the line ends before the last
+/// printed column. On the native export of
 /// `tests/fixtures/xlsx/customers_overflow_strip.xlsx` every tail on the strip
 /// sits exactly the first page-column's 450pt to the left of where the same
 /// word stands on page 1 (issue #1381). The continuation keeps the source's
@@ -2016,8 +2027,7 @@ fn cell_carries_text(cell: &TableCell) -> bool {
 /// way.
 fn slice_table_columns(
     table: &Table,
-    start: usize,
-    end: usize,
+    (start, end): (usize, usize),
     spills_from: usize,
 ) -> ColumnGroupSlice {
     let column_count: usize = table.column_widths.len();
@@ -2037,7 +2047,7 @@ fn slice_table_columns(
         // The line, if any, still reaching into this group from a cell on an
         // earlier page-column. Only a row's last text before the boundary can
         // reach it: any later text or merge blocks the spill first.
-        let mut pending_continuation: Option<SpillContinuation<'_>> = None;
+        let mut pending_continuation: Option<(SpillContinuation<'_>, bool)> = None;
         // One past the last row a painting cell here spans down to: a merge
         // paints on through every row it covers.
         let mut row_ink_reach: usize = 0;
@@ -2061,10 +2071,12 @@ fn slice_table_columns(
                 }
             }
 
-            if cell_end <= start && cell_start >= spills_from {
+            if cell_end <= start {
                 if let Some(continuation) = spill_continuation_past(cell, cell_start, start, table)
                 {
-                    pending_continuation = Some(continuation);
+                    let goes_on: bool = cell_start >= spills_from
+                        || line_reaches(cell, cell_start, column_count - 1, table);
+                    pending_continuation = Some((continuation, goes_on));
                 } else if cell_carries_text(cell) || span > 1 {
                     pending_continuation = None;
                 }
@@ -2139,14 +2151,23 @@ fn slice_table_columns(
                     && span == 1
                     && cell.row_span <= 1
                     && !cell_carries_text(cell)
-                    && let Some(continuation) = pending_continuation.take()
+                    && let Some((continuation, goes_on)) = pending_continuation.take()
                 {
+                    // A line that ends at a manual break still makes the
+                    // rows it would have run on over count as used.
+                    cell_paints = true;
+                    if !goes_on {
+                        row_paints = true;
+                        row_ink_reach = row_ink_reach.max(row_index + 1);
+                        cells.push(sliced);
+                        column_cursor = cell_end;
+                        continue;
+                    }
                     sliced.content = continuation.source.content.clone();
                     sliced.spill_width = Some(continuation.remaining_pt.min(group_width));
                     sliced.spill_continuation_offset_pt = Some(continuation.offset_pt);
                     sliced.padding = continuation.source.padding;
                     sliced.vertical_align = continuation.source.vertical_align;
-                    cell_paints = true;
                 }
                 row_paints |= cell_paints;
                 if cell_paints {
