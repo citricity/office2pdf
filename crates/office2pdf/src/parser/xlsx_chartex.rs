@@ -203,7 +203,7 @@ fn read_dimension(dim: &Node, book: &umya_spreadsheet::Spreadsheet) -> Dimension
 ///
 /// Excel points every `cx:f` at a hidden `_xlchart.v1.N` workbook name rather
 /// than at the cells themselves.
-fn resolve_name(book: &umya_spreadsheet::Spreadsheet, formula: &str) -> String {
+pub(super) fn resolve_name(book: &umya_spreadsheet::Spreadsheet, formula: &str) -> String {
     let formula = formula.trim();
     if formula.contains('!') {
         return formula.to_string();

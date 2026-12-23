@@ -1,50 +1,290 @@
-//! Chart series whose `c:numRef`/`c:strRef` carries only the `c:f` formula
-//! and no cache.
+//! Chart data read from the cells the series refer to.
 //!
-//! Excel writes a cache beside every reference, but other writers (openpyxl,
-//! for one) leave it out, and Excel then reads the values from the cells the
-//! formula names. The chart parser reads caches only, so such a chart had no
-//! data at all. Here a cache is built from the workbook's cells and written
-//! into the chart part before it is parsed.
+//! Excel writes a cache beside every `c:f` reference, but reads the cells
+//! again when it opens the workbook: a cache that is missing (openpyxl writes
+//! none), older than the cells, or shorter than the range is never what it
+//! plots. The chart parser reads caches only, so here each reference whose
+//! cache does not say what the workbook's cells say gets one built from them
+//! before the part is parsed.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-/// The chart part with a cache filled in for each reference that has none
-/// and names a range of `book`'s cells, or `None` when nothing needed one.
-pub(super) fn fill_missing_chart_caches(
+/// What a reference supplies, which decides how its cells are read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// Numbers to plot: `c:val`, `c:yVal`, `c:bubbleSize`, error amounts.
+    Values,
+    /// `c:cat` and `c:xVal`: numbers, or text as soon as one cell holds some.
+    Categories,
+    /// A series name or a title: one string, printed from hidden cells too.
+    Name,
+}
+
+/// The chart part with the caches its cells disagree with rebuilt, or `None`
+/// when every cache stands.
+pub(super) fn refresh_chart_caches(
     chart_xml: &str,
     book: &umya_spreadsheet::Spreadsheet,
 ) -> Option<String> {
+    use quick_xml::events::Event;
     let prefix: &str = chart_namespace_prefix(chart_xml)?;
-    let mut xml: String = chart_xml.to_string();
-    let mut changed = false;
-    for (kind, cache) in [("numRef", "numCache"), ("strRef", "strCache")] {
-        let open = format!("<{prefix}{kind}>");
-        let close = format!("</{prefix}{kind}>");
-        let mut search_from = 0usize;
-        while let Some(found) = xml[search_from..].find(&open) {
-            let start = search_from + found;
-            let Some(body_end) = xml[start..].find(&close).map(|end| start + end) else {
-                break;
-            };
-            search_from = body_end + close.len();
-            let body = &xml[start + open.len()..body_end];
-            if body.contains(cache) {
-                continue;
-            }
-            let Some(formula) = element_text(body, &format!("{prefix}f")) else {
-                continue;
-            };
-            let Some(cells) = referenced_cells(book, &formula) else {
-                continue;
-            };
-            let built = build_cache(prefix, cache, &cells, kind == "numRef");
-            xml.insert_str(body_end, &built);
-            search_from += built.len();
-            changed = true;
+    // A PivotChart plots its pivot table, not the cells it printed to.
+    let pivot: bool = chart_xml.contains(&format!("<{prefix}pivotSource"));
+    let visible_only: bool = plots_visible_cells_only(chart_xml, prefix);
+
+    let mut out = String::with_capacity(chart_xml.len());
+    let mut copied: usize = 0;
+    let mut roles: Vec<Role> = Vec::new();
+    let mut open: Option<usize> = None;
+    let mut reader = quick_xml::Reader::from_str(chart_xml);
+    loop {
+        let start = reader.buffer_position() as usize;
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
+                b"cat" | b"xVal" => roles.push(Role::Categories),
+                b"val" | b"yVal" | b"bubbleSize" | b"plus" | b"minus" => roles.push(Role::Values),
+                b"tx" => roles.push(Role::Name),
+                b"numRef" | b"strRef" => open = Some(start),
+                _ => {}
+            },
+            Ok(Event::End(ref e)) => match e.local_name().as_ref() {
+                b"cat" | b"xVal" | b"val" | b"yVal" | b"bubbleSize" | b"plus" | b"minus"
+                | b"tx" => {
+                    roles.pop();
+                }
+                b"numRef" | b"strRef" => {
+                    let (Some(from), Some(&role)) = (open.take(), roles.last()) else {
+                        continue;
+                    };
+                    let to = reader.buffer_position() as usize;
+                    let numeric = e.local_name().as_ref() == b"numRef";
+                    let element = &chart_xml[from..to];
+                    if let Some(fresh) = refreshed_reference(
+                        element,
+                        prefix,
+                        role,
+                        numeric,
+                        pivot,
+                        visible_only,
+                        book,
+                    ) {
+                        out.push_str(&chart_xml[copied..from]);
+                        out.push_str(&fresh);
+                        copied = to;
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) => break,
+            Err(_) => return None,
+            _ => {}
         }
     }
-    changed.then_some(xml)
+    (copied > 0).then(|| {
+        out.push_str(&chart_xml[copied..]);
+        out
+    })
+}
+
+/// `<c:plotVisOnly>`: cells of hidden rows and columns are not plotted, which
+/// is also what a part that states nothing gets.
+fn plots_visible_cells_only(xml: &str, prefix: &str) -> bool {
+    xml.find(&format!("<{prefix}plotVisOnly"))
+        .and_then(|at| xml[at..].split_once('>'))
+        .is_none_or(|(tag, _)| !tag.contains("\"0\"") && !tag.contains("\"false\""))
+}
+
+/// The `c:numRef`/`c:strRef` written again over its cells, or `None` when its
+/// cache already says what they say or they cannot be read.
+fn refreshed_reference(
+    element: &str,
+    prefix: &str,
+    role: Role,
+    numeric: bool,
+    pivot: bool,
+    visible_only: bool,
+    book: &umya_spreadsheet::Spreadsheet,
+) -> Option<String> {
+    let kept: Option<CachedPoints> = cached_points(element, prefix);
+    if pivot && kept.is_some() {
+        return None;
+    }
+    let formula: String = element_text(element, &format!("{prefix}f"))?;
+    let range: ReferencedRange = named_range(book, &formula)?;
+    let count: usize = range.cells.len();
+    let mut cells: Vec<Option<ReferencedCell>> = range
+        .cells
+        .into_iter()
+        .zip(range.hidden)
+        .filter(|(_, hidden)| role == Role::Name || !visible_only || !hidden)
+        .map(|(cell, _)| cell)
+        .collect();
+    // Categories hidden to the last one leave the points without labels.
+    if cells.is_empty() && role == Role::Categories {
+        cells.resize_with(count, || None);
+    }
+    let numeric: bool = numeric
+        && !(role == Role::Categories
+            && cells
+                .iter()
+                .any(|cell| cell.as_ref().is_some_and(|cell| cell.is_text)));
+    let points: Vec<Option<String>> = cells
+        .iter()
+        .map(|cell| {
+            let cell = cell.as_ref()?;
+            if !numeric {
+                return Some(cell.formatted.clone());
+            }
+            match cell.raw.trim().parse::<f64>() {
+                Ok(value) if value.is_finite() => Some(cell.raw.trim().to_string()),
+                // Text and every error but #N/A plot as zero.
+                _ if role == Role::Values => match cell.raw.trim() {
+                    "TRUE" if !cell.is_text => Some("1".to_string()),
+                    "#N/A" if !cell.is_text => None,
+                    _ => Some("0".to_string()),
+                },
+                _ => None,
+            }
+        })
+        .collect();
+    if let Some(kept) = &kept
+        && kept.numeric == numeric
+        && kept.agree_with(&points, &cells)
+    {
+        return None;
+    }
+    let format_code: &str = cells
+        .iter()
+        .find_map(|cell| cell.as_ref()?.format_code.as_deref())
+        .unwrap_or("General");
+    let (kind, cache) = if numeric {
+        ("numRef", "numCache")
+    } else {
+        ("strRef", "strCache")
+    };
+    let mut out = format!(
+        "<{prefix}{kind}><{prefix}f>{}</{prefix}f><{prefix}{cache}>",
+        escape(&formula)
+    );
+    if numeric {
+        let _ = write!(
+            out,
+            "<{prefix}formatCode>{}</{prefix}formatCode>",
+            escape(format_code)
+        );
+    }
+    let _ = write!(out, "<{prefix}ptCount val=\"{}\"/>", points.len());
+    for (index, point) in points.iter().enumerate() {
+        if let Some(value) = point {
+            let _ = write!(
+                out,
+                "<{prefix}pt idx=\"{index}\"><{prefix}v>{}</{prefix}v></{prefix}pt>",
+                escape(value)
+            );
+        }
+    }
+    let _ = write!(out, "</{prefix}{cache}></{prefix}{kind}>");
+    Some(out)
+}
+
+/// What a reference's own cache holds.
+struct CachedPoints {
+    numeric: bool,
+    count: usize,
+    points: BTreeMap<usize, String>,
+}
+
+impl CachedPoints {
+    /// Whether the cache says what the cells say: as many points, each the
+    /// same number or the same text. A number the cache holds as text (a date
+    /// in a `c:strRef`) was formatted by Excel itself, so it stands.
+    fn agree_with(&self, fresh: &[Option<String>], cells: &[Option<ReferencedCell>]) -> bool {
+        self.count == fresh.len()
+            && fresh
+                .iter()
+                .zip(cells)
+                .enumerate()
+                .all(|(index, (new, cell))| {
+                    let old = self.points.get(&index).map(|value| value.trim());
+                    if !self.numeric {
+                        let number = cell.as_ref().is_some_and(|cell| !cell.is_text);
+                        return (number && old.is_some())
+                            || old.unwrap_or_default()
+                                == new.as_deref().unwrap_or_default().trim();
+                    }
+                    let number = |text: Option<&str>| {
+                        text.and_then(|text| text.trim().parse::<f64>().ok())
+                            .filter(|value| value.is_finite())
+                    };
+                    match (number(old), number(new.as_deref())) {
+                        (Some(old), Some(new)) => {
+                            (old - new).abs() <= 1e-9 * old.abs().max(new.abs()).max(1e-300)
+                        }
+                        (None, None) => true,
+                        _ => false,
+                    }
+                })
+    }
+}
+
+/// The cache inside a reference, or `None` where it has none.
+fn cached_points(element: &str, prefix: &str) -> Option<CachedPoints> {
+    use quick_xml::events::Event;
+    let numeric = element.contains(&format!("<{prefix}numCache"));
+    if !numeric && !element.contains(&format!("<{prefix}strCache")) {
+        return None;
+    }
+    let mut kept = CachedPoints {
+        numeric,
+        count: 0,
+        points: BTreeMap::new(),
+    };
+    let mut index: Option<usize> = None;
+    let mut in_value = false;
+    let mut reader = quick_xml::Reader::from_str(element);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e) | Event::Empty(ref e)) => match e.local_name().as_ref() {
+                b"ptCount" => {
+                    kept.count = crate::parser::xml_util::get_attr_str(e, b"val")
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
+                }
+                b"pt" => {
+                    index = crate::parser::xml_util::get_attr_str(e, b"idx")
+                        .and_then(|value| value.parse().ok());
+                }
+                b"v" => in_value = true,
+                _ => {}
+            },
+            Ok(Event::End(ref e)) => {
+                if e.local_name().as_ref() == b"v" {
+                    in_value = false;
+                }
+            }
+            Ok(Event::Text(ref text)) if in_value => {
+                if let Some(index) = index {
+                    kept.points
+                        .entry(index)
+                        .or_default()
+                        .push_str(&String::from_utf8_lossy(text));
+                }
+            }
+            Ok(Event::GeneralRef(ref name)) if in_value => {
+                if let Some(index) = index {
+                    let entity = format!("&{};", String::from_utf8_lossy(name));
+                    let text = quick_xml::escape::unescape(&entity)
+                        .map(|text| text.into_owned())
+                        .unwrap_or(entity);
+                    kept.points.entry(index).or_default().push_str(&text);
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    Some(kept)
 }
 
 /// The prefix the part's root element is written with: `c:` for
@@ -77,6 +317,34 @@ pub(super) struct ReferencedCell {
     pub(super) raw: String,
     pub(super) formatted: String,
     pub(super) format_code: Option<String>,
+    /// The cell holds a string rather than a number, a boolean or an error.
+    is_text: bool,
+}
+
+fn raw_is_text(cell: &umya_spreadsheet::Cell) -> bool {
+    cell.get_data_type() == "s" || cell.get_value().is_empty()
+}
+
+/// The cells of a reference, and which of them sit in a hidden row or column.
+struct ReferencedRange {
+    cells: Vec<Option<ReferencedCell>>,
+    hidden: Vec<bool>,
+}
+
+/// The range `formula` names, itself or through a defined name
+/// (`Sheet1!Sales`, `Book1.xlsx!Sales`).
+fn named_range(book: &umya_spreadsheet::Spreadsheet, formula: &str) -> Option<ReferencedRange> {
+    if let Some(range) = referenced_range(book, formula) {
+        return Some(range);
+    }
+    let name: &str = formula
+        .rsplit_once('!')
+        .map_or(formula, |(_, name)| name)
+        .trim();
+    let address: String = super::chartex::resolve_name(book, name);
+    (address != name)
+        .then(|| referenced_range(book, &address))
+        .flatten()
 }
 
 /// The cells a `Sheet!$A$1:$A$5` formula names, in order, or `None` when the
@@ -86,6 +354,13 @@ pub(super) fn referenced_cells(
     book: &umya_spreadsheet::Spreadsheet,
     formula: &str,
 ) -> Option<Vec<Option<ReferencedCell>>> {
+    referenced_range(book, formula).map(|range| range.cells)
+}
+
+fn referenced_range(
+    book: &umya_spreadsheet::Spreadsheet,
+    formula: &str,
+) -> Option<ReferencedRange> {
     let (sheet_part, range) = formula.trim().rsplit_once('!')?;
     let sheet_name = match sheet_part.strip_prefix('\'') {
         Some(quoted) => quoted.strip_suffix('\'')?.replace("''", "'"),
@@ -111,11 +386,22 @@ pub(super) fn referenced_cells(
     // reference reads the rows in use.
     let row_hi = row_hi.min(sheet.get_highest_row().max(row_lo));
     let mut cells = Vec::new();
+    let mut hidden = Vec::new();
     for col in col_lo..=col_hi {
+        let column_hidden = sheet
+            .get_column_dimension_by_number(&col)
+            .is_some_and(|column| *column.get_hidden());
         for row in row_lo..=row_hi {
+            hidden.push(
+                column_hidden
+                    || sheet
+                        .get_row_dimension(&row)
+                        .is_some_and(|row| *row.get_hidden()),
+            );
             cells.push(sheet.get_cell((col, row)).and_then(|cell| {
                 let raw = cell.get_value().to_string();
-                if raw.is_empty() {
+                // A formula's empty string is text, not a blank cell.
+                if raw.is_empty() && !cell.is_formula() {
                     return None;
                 }
                 let format_code = cell
@@ -127,6 +413,7 @@ pub(super) fn referenced_cells(
                     formatted: cell.get_formatted_value(),
                     raw,
                     format_code,
+                    is_text: raw_is_text(cell),
                 })
             }));
             if cells.len() > 100_000 {
@@ -134,7 +421,7 @@ pub(super) fn referenced_cells(
             }
         }
     }
-    Some(cells)
+    Some(ReferencedRange { cells, hidden })
 }
 
 /// `$B$12` (dollars optional) as a 1-based `(column, row)`.
@@ -152,46 +439,6 @@ pub(super) fn cell_position(reference: &str) -> Option<(u32, u32)> {
     let row: u32 = digits.parse().ok().filter(|row| *row > 0)?;
     // Past the worksheet's last row or column is no cell.
     (row <= 1_048_576 && col <= 16_384).then_some((col, row))
-}
-
-fn build_cache(
-    prefix: &str,
-    cache: &str,
-    cells: &[Option<ReferencedCell>],
-    numeric: bool,
-) -> String {
-    let mut out = format!("<{prefix}{cache}>");
-    if numeric {
-        let code = cells
-            .iter()
-            .flatten()
-            .find_map(|cell| cell.format_code.as_deref())
-            .unwrap_or("General");
-        let _ = write!(
-            out,
-            "<{prefix}formatCode>{}</{prefix}formatCode>",
-            escape(code)
-        );
-    }
-    let _ = write!(out, "<{prefix}ptCount val=\"{}\"/>", cells.len());
-    for (index, cell) in cells.iter().enumerate() {
-        let Some(cell) = cell else { continue };
-        let value = if numeric {
-            match cell.raw.trim().parse::<f64>() {
-                Ok(value) if value.is_finite() => cell.raw.trim().to_string(),
-                _ => continue,
-            }
-        } else {
-            cell.formatted.clone()
-        };
-        let _ = write!(
-            out,
-            "<{prefix}pt idx=\"{index}\"><{prefix}v>{}</{prefix}v></{prefix}pt>",
-            escape(&value)
-        );
-    }
-    let _ = write!(out, "</{prefix}{cache}>");
-    out
 }
 
 fn escape(text: &str) -> String {
@@ -224,5 +471,59 @@ mod tests {
         assert!(referenced_cells(&book, "Sheet1!$XFE$1").is_none());
         let short = referenced_cells(&book, "Sheet1!$A$2:$A$3").expect("cells");
         assert_eq!(short.len(), 2);
+    }
+
+    /// A formula that returns an empty string plots as zero, as text does.
+    #[test]
+    fn a_formulas_empty_string_plots_as_zero() {
+        let mut book = book();
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        sheet
+            .get_cell_mut((2, 3))
+            .set_formula("IF(A1=1,1,\"\")")
+            .set_formula_result_default("");
+        let fresh = refresh_chart_caches(CHART, &book).expect("a new cache");
+        assert!(
+            fresh.contains(r#"<c:pt idx="1"><c:v>0</c:v></c:pt>"#),
+            "{fresh}"
+        );
+    }
+
+    const CHART: &str = r#"<c:chartSpace><c:chart><c:ser><c:tx><c:strRef><c:f>Sheet1!$B$1</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>Units</c:v></c:pt></c:strCache></c:strRef></c:tx><c:val><c:numRef><c:f>Sheet1!$B$2:$B$4</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="3"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt><c:pt idx="2"><c:v>3</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser><c:plotVisOnly val="1"/></c:chart></c:chartSpace>"#;
+
+    fn book() -> umya_spreadsheet::Spreadsheet {
+        let mut book = umya_spreadsheet::new_file();
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        sheet.get_cell_mut((2, 1)).set_value_string("Units");
+        for row in 2..=4u32 {
+            sheet
+                .get_cell_mut((2, row))
+                .set_value_number(f64::from(row) - 1.0);
+        }
+        book
+    }
+
+    /// A cache that says what the cells say is left as Excel wrote it.
+    #[test]
+    fn a_cache_that_matches_its_cells_stands() {
+        assert!(refresh_chart_caches(CHART, &book()).is_none());
+    }
+
+    /// The points of a hidden row leave the series, unless the chart plots
+    /// hidden cells; a hidden heading still names it.
+    #[test]
+    fn hidden_rows_are_not_plotted() {
+        let mut book = book();
+        let sheet = book.get_sheet_mut(&0).unwrap();
+        for row in [1u32, 3] {
+            sheet.get_row_dimension_mut(&row).set_hidden(true);
+        }
+        let fresh = refresh_chart_caches(CHART, &book).expect("a new cache");
+        assert!(fresh.contains(
+            r#"<c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>3</c:v>"#
+        ));
+        assert!(fresh.contains("<c:v>Units</c:v>"));
+        let all = CHART.replace(r#"plotVisOnly val="1""#, r#"plotVisOnly val="0""#);
+        assert!(refresh_chart_caches(&all, &book).is_none());
     }
 }

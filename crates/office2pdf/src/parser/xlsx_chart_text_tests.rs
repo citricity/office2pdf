@@ -30,8 +30,12 @@ pub(super) fn chart_space(chart_body: &str) -> String {
 }
 
 /// The workbook holding `chart_xml` as its first sheet's only chart.
+///
+/// The sheet has no data cells, so the chart's references are pointed at
+/// another workbook: Excel keeps their caches, as nothing here replaces them.
 pub(super) fn workbook_with_chart(chart_xml: &str) -> Vec<u8> {
-    workbook_with_chart_over(&[("A1", "x")], chart_xml)
+    let external = chart_xml.replace("<c:f>", "<c:f>[1]");
+    workbook_with_chart_over(&[("A1", "x")], &external)
 }
 
 /// The same, over a sheet holding `cells`.
@@ -277,6 +281,47 @@ fn chart_with_no_cached_values_reads_the_cells() {
     assert_eq!(chart.categories, vec!["North", "South"]);
     assert_eq!(chart.series[0].name.as_deref(), Some("Units"));
     assert_eq!(chart.series[0].values, vec![37.0, 53.0]);
+}
+
+/// Excel plots the cells, not the cache saved beside the reference: a cache
+/// older than the cells or shorter than the range is read again, text plots
+/// as zero, an empty cell as a gap.
+#[test]
+fn a_stale_chart_cache_gives_way_to_the_cells() {
+    let xml = chart_space(
+        r#"<c:autoTitleDeleted val="1"/>
+<c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>
+  <c:ser><c:idx val="0"/><c:order val="0"/>
+    <c:tx><c:strRef><c:f>Sheet1!$B$1</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>Old</c:v></c:pt></c:strCache></c:strRef></c:tx>
+    <c:cat><c:strRef><c:f>Sheet1!$A$2:$A$5</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>Gone</c:v></c:pt></c:strCache></c:strRef></c:cat>
+    <c:val><c:numRef><c:f>Sheet1!$B$2:$B$5</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="1"/><c:pt idx="0"><c:v>9</c:v></c:pt></c:numCache></c:numRef></c:val>
+  </c:ser>
+  <c:axId val="1"/><c:axId val="2"/></c:barChart>
+  <c:catAx><c:axId val="1"/><c:crossAx val="2"/></c:catAx>
+  <c:valAx><c:axId val="2"/><c:crossAx val="1"/></c:valAx>
+</c:plotArea>"#,
+    );
+    let data = workbook_with_chart_over(
+        &[
+            ("A1", "Region"),
+            ("B1", "R & D"),
+            ("A2", "North"),
+            ("B2", "37"),
+            ("A3", "South"),
+            ("B3", "n/a"),
+            ("A4", "East"),
+            ("A5", "West"),
+            ("B5", "53"),
+        ],
+        &xml,
+    );
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let chart = &get_sheet_page(&doc, 0).charts[0].chart;
+    assert_eq!(chart.categories, vec!["North", "South", "East", "West"]);
+    assert_eq!(chart.series[0].name.as_deref(), Some("R & D"));
+    let values = &chart.series[0].values;
+    assert_eq!((values[0], values[1], values[3]), (37.0, 0.0, 53.0));
+    assert!(!values[2].is_finite(), "an empty cell is a gap");
 }
 
 /// Per-point `c:dLbl`s: one replaces its label with custom rich text (with a

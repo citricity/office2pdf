@@ -118,8 +118,8 @@ pub(super) fn extract_charts_with_anchors(
                 };
                 let chart_path = resolve_relative_xl_path(drawing_dir, chart_target);
                 let mut chart_xml = read_zip_entry_string(&mut archive, &chart_path);
-                if let Some(filled) = chart_cache::fill_missing_chart_caches(&chart_xml, book) {
-                    chart_xml = filled;
+                if let Some(refreshed) = chart_cache::refresh_chart_caches(&chart_xml, book) {
+                    chart_xml = refreshed;
                 }
                 // A chartEx part (waterfall, funnel, histogram, pareto) is
                 // read as the classic chart it draws as; a box-and-whisker,
