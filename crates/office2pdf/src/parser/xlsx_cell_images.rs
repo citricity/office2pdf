@@ -184,6 +184,8 @@ fn picture_cells(sheet_xml: &str, pictures: &[Option<String>]) -> Vec<PictureCel
             && let Some(Some(media_path)) = pictures.get(index)
             && let Some((col, row)) =
                 get_attr_str(e, b"r").and_then(|at| super::xlsx_cells::parse_cell_ref(&at))
+            && col > 0
+            && row > 0
         {
             cells.push(PictureCell {
                 col,
@@ -236,16 +238,22 @@ pub(super) fn add_cell_pictures(
     images: &mut HashMap<String, Vec<RawImageAnchor>>,
     warnings: &mut Vec<crate::error::ConvertWarning>,
 ) {
+    // One picture is often placed in many cells: read and decode it once.
+    let mut decoded: HashMap<String, Option<(Vec<u8>, crate::ir::ImageFormat)>> = HashMap::new();
     for (name, cells) in picture_cells_by_sheet(archive) {
         for cell in cells {
-            let Some(bytes) = read_zip_entry_bytes(archive, &cell.media_path) else {
-                continue;
-            };
-            let Some((data, format)) = decode_media(&cell.media_path, bytes) else {
-                warnings.push(crate::error::ConvertWarning::UnsupportedElement {
-                    format: "XLSX".to_string(),
-                    element: format!("image omitted: {}", cell.media_path),
-                });
+            let picture = decoded.entry(cell.media_path.clone()).or_insert_with(|| {
+                let bytes = read_zip_entry_bytes(archive, &cell.media_path)?;
+                let picture = decode_media(&cell.media_path, bytes);
+                if picture.is_none() {
+                    warnings.push(crate::error::ConvertWarning::UnsupportedElement {
+                        format: "XLSX".to_string(),
+                        element: format!("image omitted: {}", cell.media_path),
+                    });
+                }
+                picture
+            });
+            let Some((data, format)) = picture.clone() else {
                 continue;
             };
             images
