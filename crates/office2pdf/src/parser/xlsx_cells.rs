@@ -58,8 +58,16 @@ pub(super) fn formatted_cell_value(
     let format_code: Option<&str> =
         replaced.or_else(|| number_format.map(|number_format| number_format.get_format_code()));
     // Date codes the dependency does not know are written as ones it does.
-    let known_codes: Option<Cow<'_, str>> =
-        format_code.map(super::format_codes::with_known_date_codes);
+    let era: Option<String> = cell
+        .get_value_number()
+        .zip(format_code)
+        .and_then(|(value, code)| {
+            super::format_codes::with_japanese_era(value, code, display.date1904)
+        });
+    let known_codes: Option<Cow<'_, str>> = match era {
+        Some(era) => Some(Cow::Owned(era)),
+        None => format_code.map(super::format_codes::with_known_date_codes),
+    };
     // Month and weekday names of the locale a `[$-LCID]` prefix names.
     let localized: Option<String> = match (cell.get_value_number(), known_codes.as_deref()) {
         (Some(value), Some(code)) => {
@@ -70,8 +78,7 @@ pub(super) fn formatted_cell_value(
     let rewritten: bool = matches!(known_codes, Some(Cow::Owned(_))) || localized.is_some();
     let format_code: Option<&str> = localized.as_deref().or(known_codes.as_deref());
     if let (Some(value), Some(code)) = (cell.get_value_number(), format_code)
-        && let Some(text) = super::format_codes::irregular_decimal_text(value, code)
-            .or_else(|| super::format_codes::grouped_percent_text(value, code))
+        && let Some(text) = super::format_codes::number_text(value, code)
             .or_else(|| super::format_codes::time_text(value, code, display.date1904).flatten())
     {
         return text;
@@ -129,7 +136,11 @@ pub(super) fn formatted_cell_value(
 /// `value` formatted with `format_code` as a cell showing it would print
 /// it: what the worksheet function `TEXT` returns.
 pub(super) fn format_number_with_code(value: f64, format_code: &str, date1904: bool) -> String {
-    let format_code: Cow<'_, str> = super::format_codes::with_known_date_codes(format_code);
+    let format_code: Cow<'_, str> =
+        match super::format_codes::with_japanese_era(value, format_code, date1904) {
+            Some(era) => Cow::Owned(era),
+            None => super::format_codes::with_known_date_codes(format_code),
+        };
     let localized: Option<String> =
         super::format_codes::with_locale_date_names(value, &format_code, date1904);
     let format_code: &str = localized.as_deref().unwrap_or(&format_code);
@@ -139,9 +150,7 @@ pub(super) fn format_number_with_code(value: f64, format_code: &str, date1904: b
     if let Some(Some(text)) = super::format_codes::time_text(value, format_code, date1904) {
         return text;
     }
-    if let Some(text) = super::format_codes::irregular_decimal_text(value, format_code)
-        .or_else(|| super::format_codes::grouped_percent_text(value, format_code))
-    {
+    if let Some(text) = super::format_codes::number_text(value, format_code) {
         return text;
     }
     if let Some(text) = chinese_numeral_general_text(format_code, value) {
@@ -324,7 +333,7 @@ fn is_date_time_format(format_code: &str) -> bool {
 /// Semicolons inside quoted literals and escaped/control arguments are not
 /// separators. Returning `None` for an unterminated construct keeps callers
 /// from guessing which section Excel would select.
-fn number_format_sections(format: &str) -> Option<Vec<&str>> {
+pub(super) fn number_format_sections(format: &str) -> Option<Vec<&str>> {
     let mut sections: Vec<&str> = Vec::with_capacity(4);
     let mut section_start: usize = 0;
     let mut in_quotes = false;
@@ -355,7 +364,7 @@ fn number_format_sections(format: &str) -> Option<Vec<&str>> {
 /// The ordinary positive/negative/zero section Excel uses for `value`.
 /// Conditional formats are left to the dependency because selecting their
 /// first matching predicate needs a complete number-format evaluator.
-fn selected_number_format_section(format: &str, value: f64) -> Option<&str> {
+pub(super) fn selected_number_format_section(format: &str, value: f64) -> Option<&str> {
     let sections = number_format_sections(format)?;
     if sections
         .iter()
@@ -1030,7 +1039,7 @@ fn section_has_condition(section: &str) -> bool {
     false
 }
 
-fn is_non_rendering_number_format_control(control: &str) -> bool {
+pub(super) fn is_non_rendering_number_format_control(control: &str) -> bool {
     const COLORS: &[&str] = &[
         "black", "blue", "cyan", "green", "magenta", "red", "white", "yellow",
     ];
@@ -2745,39 +2754,6 @@ fn strong_direction(c: char) -> Option<bool> {
         _ if c.is_alphabetic() => Some(false),
         _ => None,
     }
-}
-
-/// Map ASCII digits (and separators) to Arabic-Indic digits, as Excel does
-/// for number formats carrying a native-digit locale prefix like
-/// `[$-3000401]`.
-fn to_arabic_indic_digits(value: &str) -> String {
-    value
-        .chars()
-        .map(|c| match c {
-            '0'..='9' => char::from_u32(0x0660 + (c as u32 - '0' as u32)).unwrap_or(c),
-            '.' => '\u{066B}',
-            ',' => '\u{066C}',
-            _ => c,
-        })
-        .collect()
-}
-
-/// Excel number formats may carry a locale prefix `[$-XXXXXXXX]` whose high
-/// byte selects digit shaping (>= 2 substitutes national digits). Arabic
-/// primary language (low byte 0x01) then prints Arabic-Indic digits.
-fn uses_native_arabic_digits(format_code: &str) -> bool {
-    let Some(rest) = format_code.strip_prefix("[$-") else {
-        return false;
-    };
-    let Some(end) = rest.find(']') else {
-        return false;
-    };
-    let Ok(locale) = u64::from_str_radix(&rest[..end], 16) else {
-        return false;
-    };
-    let digit_substitution: u64 = locale >> 24;
-    let language_id: u64 = locale & 0xFF;
-    digit_substitution >= 2 && language_id == 0x01
 }
 
 /// Advance of each printable ASCII character, in multiples of its face's own
@@ -5194,10 +5170,12 @@ pub(super) fn build_rows_for_range(
                 value.clear();
             }
             if let Some(cell) = umya_cell
+                && cell.get_value_number().is_some()
                 && let Some(number_format) = cell.get_style().get_number_format()
-                && uses_native_arabic_digits(number_format.get_format_code())
+                && let Some(zero) =
+                    super::format_codes::native_zero(number_format.get_format_code())
             {
-                value = to_arabic_indic_digits(&value);
+                value = super::format_codes::in_native_digits(&value, zero);
             }
 
             // Extract formatting from the cell

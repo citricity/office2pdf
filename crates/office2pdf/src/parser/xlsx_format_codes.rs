@@ -36,8 +36,13 @@ fn code_positions(format: &str) -> Vec<(usize, char)> {
 /// `format` with the date codes the dependency does not know written as the
 /// ones it does: a run of three or more `a` is the weekday (`aaa` prints
 /// `Wed`, `aaaa` `Wednesday`, as `ddd` and `dddd` do), and in a section
-/// with no digit placeholder `e` is the year (`e` and `ee` print `2023`).
+/// with no digit placeholder `e` is the year (`e` and `ee` print `2023`) and
+/// the era code `g` prints nothing, as Excel does outside the locales with
+/// eras. An empty `[$]` prefix is dropped.
 pub(super) fn with_known_date_codes(format: &str) -> Cow<'_, str> {
+    if let Some(rest) = format.strip_prefix("[$]") {
+        return Cow::Owned(with_known_date_codes(rest).into_owned());
+    }
     let positions: Vec<(usize, char)> = code_positions(format);
     let lowered: String = format.to_ascii_lowercase();
     if lowered.contains("general") {
@@ -55,7 +60,7 @@ pub(super) fn with_known_date_codes(format: &str) -> Cow<'_, str> {
         let mut index: usize = 0;
         while index < section.len() {
             let ch: char = section[index].1.to_ascii_lowercase();
-            if ch != 'a' && ch != 'e' {
+            if !matches!(ch, 'a' | 'e' | 'g') {
                 index += 1;
                 continue;
             }
@@ -74,6 +79,8 @@ pub(super) fn with_known_date_codes(format: &str) -> Cow<'_, str> {
                 replacements.push((start_byte, end_byte, "d".repeat(run.min(4))));
             } else if ch == 'e' && !has_digits {
                 replacements.push((start_byte, end_byte, "yyyy".to_string()));
+            } else if ch == 'g' && !has_digits {
+                replacements.push((start_byte, end_byte, String::new()));
             }
             index = end;
         }
@@ -185,147 +192,139 @@ pub(super) fn with_locale_date_names(value: f64, format: &str, date1904: bool) -
     Some(rewritten)
 }
 
-/// `value`'s plain decimal digits rounded half away from zero to `places`
-/// decimals: the integer digits and exactly `places` fractional digits.
-fn rounded_digits(value: f64, places: usize) -> (String, String) {
-    let text: String = format!("{}", value.abs());
-    let (integer, fraction) = text.split_once('.').unwrap_or((&text, ""));
-    let mut digits: Vec<u8> = integer
-        .bytes()
-        .chain(fraction.bytes().chain(std::iter::repeat(b'0')).take(places))
-        .map(|byte| byte - b'0')
-        .collect();
-    if fraction
-        .as_bytes()
-        .get(places)
-        .is_some_and(|next| *next >= b'5')
-    {
-        let mut position: usize = digits.len();
-        loop {
-            if position == 0 {
-                digits.insert(0, 1);
-                break;
-            }
-            position -= 1;
-            if digits[position] == 9 {
-                digits[position] = 0;
-            } else {
-                digits[position] += 1;
-                break;
-            }
-        }
-    }
-    let split: usize = digits.len() - places;
-    let render = |part: &[u8]| part.iter().map(|digit| char::from(b'0' + digit)).collect();
-    (render(&digits[..split]), render(&digits[split..]))
-}
+#[path = "xlsx_format_numbers.rs"]
+mod numbers;
 
-/// Group `digits` in threes with commas.
-fn grouped(digits: &str) -> String {
-    let mut out: String = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, ch) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
-}
-
-/// The integer part of a plain number: `digits` padded to the pattern's
-/// `0` count, grouped when the pattern puts a comma between placeholders. A
-/// pattern of `#` alone prints nothing for zero.
-fn integer_part(digits: &str, pattern: &str) -> String {
-    let zeros: usize = pattern.chars().filter(|ch| *ch == '0').count();
-    let digits: &str = digits.trim_start_matches('0');
-    let padded: String = if digits.len() < zeros {
-        format!("{}{digits}", "0".repeat(zeros - digits.len()))
-    } else {
-        digits.to_string()
-    };
-    if pattern.trim_end_matches(',').contains(',') {
-        grouped(&padded)
-    } else {
-        padded
-    }
-}
-
-/// A one-section plain number format (`#`, `0`, grouping commas, a decimal
-/// point) whose decimals put a `#` before a `0`, or whose integer part has
-/// no `0`: the dependency reads every `#` as a `0`.
+/// `value` printed with a number format of digit placeholders, literals and
+/// currency symbols, spaces at its ends trimmed; `None` for a format of
+/// another kind (dates, fractions, exponents, General, repeat fills,
+/// conditions), which stays with the dependency.
 ///
-/// Excel prints the significant decimals, then a `0` for each `0`
-/// placeholder past them: `#.##0` prints 0.5 as `.50`, 1.25 as `1.250` and
-/// 12 as `12.0`; `0.#00` prints 0.5 as `0.500`; `#.0#0` prints 12 as
-/// `12.00`. A `#`-only integer part prints nothing for a value below one.
-pub(super) fn irregular_decimal_text(value: f64, format: &str) -> Option<String> {
-    let (integer, decimals) = format.split_once('.')?;
-    if !integer.chars().all(|ch| matches!(ch, '#' | '0' | ','))
-        || decimals.is_empty()
-        || !decimals.chars().all(|ch| matches!(ch, '#' | '0'))
-        || !value.is_finite()
-    {
-        return None;
-    }
-    let hash_before_zero: bool = decimals
-        .find('#')
-        .is_some_and(|hash| decimals[hash..].contains('0'));
-    if !hash_before_zero && integer.contains('0') {
-        return None;
-    }
-    let places: usize = decimals.len();
-    let (integer_digits, fraction_digits) = rounded_digits(value, places);
-    let significant: usize = fraction_digits.trim_end_matches('0').len();
-    let padding: usize = decimals
-        .chars()
-        .skip(significant)
-        .filter(|ch| *ch == '0')
-        .count();
-    let fraction: String = format!("{}{}", &fraction_digits[..significant], "0".repeat(padding));
-    let integer_text: String = integer_part(&integer_digits, integer);
-    let negative: bool = value < 0.0
-        && (integer_text.chars().any(|ch| ch != '0' && ch != ',')
-            || fraction.chars().any(|ch| ch != '0'));
-    Some(format!(
-        "{}{integer_text}.{fraction}",
-        if negative { "-" } else { "" }
-    ))
+/// A format with one section prints a negative number's minus sign before
+/// everything else (`-(5)` with `(0)`); a section for negative numbers says
+/// itself how they look.
+pub(super) fn number_text(value: f64, format: &str) -> Option<String> {
+    let sections: Vec<&str> = super::xlsx_cells::number_format_sections(format)?;
+    let section: &str = super::xlsx_cells::selected_number_format_section(format, value)?;
+    let (text, shows_digit) = numbers::section_text(value, section)?;
+    let sign: &str = if value < 0.0 && sections.len() == 1 && shows_digit {
+        "-"
+    } else {
+        ""
+    };
+    Some(format!("{sign}{text}").trim().to_string())
 }
 
-/// A one-section percentage whose integer part groups or pads (`0,00%`,
-/// `#,##0%`), which the dependency's percentage path ignores: Excel prints
-/// 0.1234 as `012%` with `0,00%` and 12.3456 as `1,235%`.
-pub(super) fn grouped_percent_text(value: f64, format: &str) -> Option<String> {
-    let body: &str = format.strip_suffix('%')?;
-    let (integer, decimals) = body.split_once('.').unwrap_or((body, ""));
-    if integer.is_empty()
-        || !integer.chars().all(|ch| matches!(ch, '#' | '0' | ','))
-        || !decimals.chars().all(|ch| ch == '0')
-        || !value.is_finite()
+/// The digit zero of the script a format's `[$-NNxxxxxx]` prefix names, `NN`
+/// being the numeral system. Excel prints the digits in it and leaves the
+/// separators as they are; the language in the low bytes plays no part.
+pub(super) fn native_zero(format: &str) -> Option<char> {
+    let tag: &str = format.split_once("[$")?.1.split_once(']')?.0;
+    let hex: &str = tag.rsplit_once('-')?.1;
+    let numerals: u32 = u32::from_str_radix(hex, 16).ok()? >> 24;
+    let zero: u32 = match numerals {
+        0x02 => 0x0660, // Arabic-Indic
+        0x03 => 0x06F0, // Extended Arabic-Indic (Persian)
+        0x04 => 0x0966, // Devanagari
+        0x05 => 0x09E6, // Bengali
+        0x06 => 0x0A66, // Gurmukhi
+        0x07 => 0x0AE6, // Gujarati
+        0x08 => 0x0B66, // Odia
+        0x09 => 0x0BE6, // Tamil
+        0x0A => 0x0C66, // Telugu
+        0x0B => 0x0CE6, // Kannada
+        0x0C => 0x0D66, // Malayalam
+        0x0D => 0x0E50, // Thai
+        0x0E => 0x0ED0, // Lao
+        0x0F => 0x0F20, // Tibetan
+        0x10 => 0x1040, // Myanmar
+        0x12 => 0x17E0, // Khmer
+        0x13 => 0x1810, // Mongolian
+        _ => return None,
+    };
+    char::from_u32(zero)
+}
+
+/// `text` with its ASCII digits written in the script whose zero is `zero`.
+pub(super) fn in_native_digits(text: &str, zero: char) -> String {
+    text.chars()
+        .map(|ch| {
+            ch.to_digit(10)
+                .and_then(|digit| char::from_u32(u32::from(zero) + digit))
+                .unwrap_or(ch)
+        })
+        .collect()
+}
+
+/// `format` with its Japanese era codes written as the quoted era and year
+/// of date serial `value`, under a Japanese locale prefix (`[$-411]`, or the
+/// `[$-ja-JP-x-gannen]` that prints an era's first year as `元`): `g` is the
+/// era's initial, `gg` its first character, `ggg` its name, and `e` and `ee`
+/// the year in it. `None` for any other format: elsewhere `g` prints nothing
+/// and `e` is the calendar year.
+pub(super) fn with_japanese_era(value: f64, format: &str, date1904: bool) -> Option<String> {
+    let tag: &str = format.split_once("[$-")?.1.split_once(']')?.0;
+    let japanese: bool = tag.to_ascii_lowercase().starts_with("ja-jp")
+        || u32::from_str_radix(tag, 16).is_ok_and(|lcid| lcid & 0xFFFF == 0x411);
+    if !japanese || !value.is_finite() || !(0.0..2_958_466.0).contains(&value) {
+        return None;
+    }
+    // Each era with the date it began on.
+    const ERAS: [((i64, i64, i64), &str, &str); 5] = [
+        ((2019, 5, 1), "R", "令和"),
+        ((1989, 1, 8), "H", "平成"),
+        ((1926, 12, 25), "S", "昭和"),
+        ((1912, 7, 30), "T", "大正"),
+        ((1868, 1, 25), "M", "明治"),
+    ];
+    let date: (i64, i64, i64) = civil_date(value.floor() as i64, date1904);
+    let (start, initial, name) = ERAS.iter().find(|(start, _, _)| date >= *start)?;
+    let year: i64 = date.0 - start.0 + 1;
+    let positions: Vec<(usize, char)> = code_positions(format);
+    if positions
+        .iter()
+        .any(|(_, ch)| matches!(ch, '0' | '#' | '?' | '@'))
+        && !format.contains(';')
     {
         return None;
     }
-    let zeros: usize = integer.chars().filter(|ch| *ch == '0').count();
-    if !integer.trim_end_matches(',').contains(',') && zeros <= 1 {
-        return None;
+    let mut rewritten = String::new();
+    let mut last: usize = 0;
+    let mut index: usize = 0;
+    while index < positions.len() {
+        let (byte, ch) = positions[index];
+        let ch: char = ch.to_ascii_lowercase();
+        let run: usize = positions[index..]
+            .iter()
+            .enumerate()
+            .take_while(|(offset, (at, other))| {
+                *at == byte + offset && other.to_ascii_lowercase() == ch
+            })
+            .count();
+        let text: Option<String> = match (ch, run) {
+            ('g', 1) => Some(initial.to_string()),
+            ('g', 2) => name.chars().next().map(String::from),
+            ('g', _) => Some(name.to_string()),
+            ('e', _) if year == 1 && tag.to_ascii_lowercase().ends_with("gannen") => {
+                Some("元".to_string())
+            }
+            ('e', 1) => Some(year.to_string()),
+            ('e', _) => Some(format!("{year:02}")),
+            _ => None,
+        };
+        if let Some(text) = text {
+            rewritten.push_str(&format[last..byte]);
+            rewritten.push('"');
+            rewritten.push_str(&text);
+            rewritten.push('"');
+            last = byte + run;
+        }
+        index += run;
     }
-    // Shift the decimal digits rather than multiply the double, so a tie
-    // such as 1.065 stays 106.5.
-    let text: String = format!("{}", value.abs());
-    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
-    let fraction: String = format!("{fraction}00");
-    let shifted: String = format!("{whole}{}.{}", &fraction[..2], &fraction[2..]);
-    let shifted: f64 = shifted.parse().ok()?;
-    let (integer_digits, fraction_digits) = rounded_digits(shifted, decimals.len());
-    let integer_text: String = integer_part(&integer_digits, integer);
-    let negative: bool = value < 0.0
-        && (integer_text.chars().any(|ch| ch != '0' && ch != ',')
-            || fraction_digits.chars().any(|ch| ch != '0'));
-    let sign: &str = if negative { "-" } else { "" };
-    Some(if decimals.is_empty() {
-        format!("{sign}{integer_text}%")
-    } else {
-        format!("{sign}{integer_text}.{fraction_digits}%")
+    (last > 0).then(|| {
+        rewritten.push_str(&format[last..]);
+        // The dependency knows prefixes by number only.
+        rewritten.replace(&format!("[$-{tag}]"), "[$-411]")
     })
 }
 
