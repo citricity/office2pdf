@@ -4632,3 +4632,21 @@ fn the_group_with_the_drawn_category_axis_is_the_primary_one() {
         crate::ir::ChartValueAxisRole::Primary
     );
 }
+
+/// `c:bar3DChart` has no `c:overlap`: a stacked one is stacked all the same.
+#[test]
+fn stacked_3d_bars_overlap_fully() {
+    let overlap = |grouping: &str| {
+        let xml = format!(
+            r#"<c:chartSpace {TWO_NAMESPACES}><c:chart><c:plotArea><c:bar3DChart><c:barDir val="col"/><c:grouping val="{grouping}"/>{}<c:gapWidth val="150"/></c:bar3DChart></c:plotArea></c:chart></c:chartSpace>"#,
+            one_point_series("bar")
+        );
+        parse_chart_xml(&xml, &SchemeColors::empty())
+            .unwrap()
+            .bar_band_layout
+            .overlap_percent
+    };
+    assert_eq!(overlap("stacked"), 100.0);
+    assert_eq!(overlap("percentStacked"), 100.0);
+    assert_eq!(overlap("clustered"), 0.0);
+}

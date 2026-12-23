@@ -404,10 +404,19 @@ pub(super) fn parse_chart_xml_with_defaults(
                     // declared them keeps them however many follow it.
                     // `<c:ofPieChart>` writes its own `<c:gapWidth>`, which
                     // spaces its two plots rather than any bars.
-                    let (gap_width, overlap) = if tag == b"ofPieChart" {
-                        (None, None)
-                    } else {
-                        plot.bar_band_layout()
+                    let (gap_width, overlap) = match tag {
+                        b"ofPieChart" => (None, None),
+                        // `<c:bar3DChart>` has no `<c:overlap>`: its stacks
+                        // stand on one another by their grouping alone.
+                        b"bar3DChart"
+                            if matches!(
+                                plot.grouping.as_deref(),
+                                Some("stacked" | "percentStacked")
+                            ) =>
+                        {
+                            (plot.bar_band_layout().0, Some(100.0))
+                        }
+                        _ => plot.bar_band_layout(),
                     };
                     gap_width_percent = gap_width_percent.or(gap_width);
                     overlap_percent = overlap_percent.or(overlap);
