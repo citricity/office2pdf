@@ -491,6 +491,75 @@ fn a_tilted_pie_is_an_ellipse_with_a_shaded_rim() {
     assert!((height - 0.472 * width).abs() < 1.0, "{height}");
 }
 
+fn accents() -> Vec<Color> {
+    [
+        (0x4F, 0x81, 0xBD),
+        (0xC0, 0x50, 0x4D),
+        (0x9B, 0xBB, 0x59),
+        (0x80, 0x64, 0xA2),
+        (0x4B, 0xAC, 0xC6),
+        (0xF7, 0x96, 0x46),
+    ]
+    .map(|(r, g, b)| Color { r, g, b })
+    .to_vec()
+}
+
+fn series_fills(style: u8, count: usize) -> Vec<[u8; 3]> {
+    let cats = categories("C", 1);
+    let all: String = (0..count).map(|at| series(at, "", &cats, &[4.0])).collect();
+    let axes: String = axis("catAx", (1, 2), "b", "", "") + &axis("valAx", (2, 1), "l", "", "");
+    let xml = part("", &bars("col", &all, &axes), "").replace(
+        "<c:chart>",
+        &format!(r#"<c:style val="{style}"/><c:chart>"#),
+    );
+    let mut chart = windows_chart(&xml);
+    chart.theme_accent_colors = accents();
+    let mut source = String::new();
+    generate_chart_in(&mut source, &chart, Some(FRAME));
+    source
+        .lines()
+        .filter_map(|line| line.split_once("rect(")?.1.split_once("fill: rgb("))
+        .filter_map(|(_, rest)| rest.split_once(')'))
+        .map(|(color, _)| {
+            let channels: Vec<u8> = color
+                .split(", ")
+                .map(|part| part.parse().expect("a channel"))
+                .collect();
+            [channels[0], channels[1], channels[2]]
+        })
+        .collect()
+}
+
+/// A chart style of one accent spreads its series from dark to light, and one
+/// of all six does so once the series outnumber the accents.
+#[test]
+fn series_colours_follow_the_chart_style_and_the_series_count() {
+    let exported: [(u8, &[u32]); 5] = [
+        (3, &[0x4F81BD]),
+        (3, &[0x40699C, 0x4F81BD, 0xAABAD7]),
+        (4, &[0x9E413E, 0xC0504D, 0xD9AAA9]),
+        (
+            2,
+            &[
+                0x4572A7, 0xAA4643, 0x89A54E, 0x71588F, 0x4198AF, 0xDB843D, 0x93A9CF, 0xD19392,
+            ],
+        ),
+        (2, &[0x4F81BD, 0xC0504D]),
+    ];
+    for (style, colors) in exported {
+        let ours: Vec<[u8; 3]> = series_fills(style, colors.len());
+        assert_eq!(ours.len(), colors.len());
+        for (ours, excel) in ours.iter().zip(colors) {
+            let [_, r, g, b] = excel.to_be_bytes();
+            let near = |(ours, excel): (&u8, u8)| ours.abs_diff(excel) <= 2;
+            assert!(
+                ours.iter().zip([r, g, b]).all(near),
+                "style {style}: {ours:?} for Excel's {excel:06X}"
+            );
+        }
+    }
+}
+
 /// The group whose category axis is drawn is the primary one, though the
 /// file writes the other first.
 #[test]

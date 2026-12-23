@@ -306,6 +306,7 @@ fn with_windows_defaults(chart: &Chart) -> Chart {
     ] {
         style.size_pt.get_or_insert(text_pt);
     }
+    chart.theme_accent_colors = automatic_palette(&chart);
     for series in &mut chart.series {
         series.line_width_pt.get_or_insert(LINE_PT);
         // A marker of the automatic shape and size is larger than one whose
@@ -325,6 +326,73 @@ fn with_windows_defaults(chart: &Chart) -> Chart {
         }
     }
     chart
+}
+
+/// The colours the chart's series, or a pie's points, take where the file
+/// states none, one for each.
+///
+/// The chart style picks the accents: all six (`c:style` 2, 10, 18, ...) or
+/// one of them (3 to 8, 11 to 16, ...). Once more marks than accents need
+/// colours, Excel does not repeat them but spreads each accent from dark to
+/// light over the rounds.
+fn automatic_palette(chart: &Chart) -> Vec<Color> {
+    let accents: &[Color] = &chart.theme_accent_colors;
+    let style: i64 = chart.axis_details.chart_style.unwrap_or(2) % 100;
+    let base: Vec<Color> = match usize::try_from((style - 1).rem_euclid(8) - 2) {
+        Ok(only) => accents.get(only).copied().into_iter().collect(),
+        // The greys of style 1 are not told apart from the six accents.
+        Err(_) => accents.to_vec(),
+    };
+    if base.is_empty() {
+        return accents.to_vec();
+    }
+    let by_point: bool =
+        chart.vary_colors || matches!(chart.chart_type, ChartType::Pie | ChartType::Doughnut);
+    let marks: usize = if by_point {
+        chart
+            .series
+            .iter()
+            .map(|s| s.values.len())
+            .max()
+            .unwrap_or(0)
+    } else {
+        chart.series.len()
+    };
+    let rounds: usize = marks.div_ceil(base.len()).max(1);
+    (0..rounds)
+        .flat_map(|round| {
+            let place: f64 = (round + 1) as f64 / (rounds + 1) as f64;
+            base.iter().map(move |accent| spread_accent(*accent, place))
+        })
+        .collect()
+}
+
+/// `accent` at `place` between its darkest and its lightest automatic
+/// variant, itself in the middle: a shade before, a tint after, in linear
+/// light.
+fn spread_accent(accent: Color, place: f64) -> Color {
+    let keep: f64 = 1.0 - (place - 0.5).abs() * 1.4;
+    let floor: f64 = if place > 0.5 { 1.0 - keep } else { 0.0 };
+    let channel = |value: u8| -> u8 {
+        let share: f64 = f64::from(value) / 255.0;
+        let linear: f64 = if share <= 0.04045 {
+            share / 12.92
+        } else {
+            ((share + 0.055) / 1.055).powf(2.4)
+        };
+        let mixed: f64 = linear * keep + floor;
+        let encoded: f64 = if mixed <= 0.003_130_8 {
+            mixed * 12.92
+        } else {
+            1.055 * mixed.powf(1.0 / 2.4) - 0.055
+        };
+        (encoded * 255.0).round() as u8
+    };
+    Color {
+        r: channel(accent.r),
+        g: channel(accent.g),
+        b: channel(accent.b),
+    }
 }
 
 /// The chart's X value axis, posed as the primary value axis of a chart
