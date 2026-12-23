@@ -460,6 +460,9 @@ fn every_built_in_style_resolves() {
         ("TableStyleLight", 21),
         ("TableStyleMedium", 28),
         ("TableStyleDark", 11),
+        ("PivotStyleLight", 28),
+        ("PivotStyleMedium", 28),
+        ("PivotStyleDark", 28),
     ] {
         for index in 1..=last {
             let name = format!("{family}{index}");

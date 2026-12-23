@@ -19,6 +19,8 @@ use crate::parser::xml_util::get_attr_str;
 #[path = "xlsx_table_custom_styles.rs"]
 mod custom_styles;
 use custom_styles::{CustomTableStyles, ElementFormats, custom_table_styles};
+#[path = "xlsx_pivot_styles.rs"]
+mod pivot_styles;
 #[path = "xlsx_range_style.rs"]
 mod range_style;
 #[path = "xlsx_style_presets.rs"]
@@ -405,6 +407,13 @@ pub(super) fn extract_table_styles(data: &[u8]) -> SheetTableStyles {
             if let Some(parsed) = parse_table_part_with(&table_xml, &palette, &custom) {
                 sheet_styles.push(parsed);
             }
+        }
+        for target in parse_rels_by_type(&rels_xml, "pivotTable") {
+            let pivot_path: String = resolve_relative_xl_path("xl/worksheets", &target);
+            let pivot_xml: String = read_zip_entry_string(&mut archive, &pivot_path);
+            sheet_styles.extend(pivot_styles::parse_pivot_part(
+                &pivot_xml, &palette, &custom,
+            ));
         }
         if !sheet_styles.is_empty() {
             styles.insert(sheet_name, sheet_styles);
