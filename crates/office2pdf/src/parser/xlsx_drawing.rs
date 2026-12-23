@@ -1851,7 +1851,10 @@ fn body_properties(
         (b"rIns", &mut body.insets.right),
         (b"bIns", &mut body.insets.bottom),
     ] {
-        if let Some(emu) = attribute(name).and_then(|value| value.parse::<f64>().ok()) {
+        if let Some(emu) = attribute(name)
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|emu| emu.is_finite())
+        {
             *inset = emu / 12_700.0;
         }
     }

@@ -13,7 +13,7 @@
 //! `xlsx_drawing::parse_drawing_text_boxes`. Everything below the anchor is
 //! plain `a:` DrawingML and reuses that module's readers.
 //!
-//! TODO(no corpus file anchors one): an anchor may also hold `cdr:grpSp`,
+//! TODO: an anchor may also hold `cdr:grpSp`,
 //! `cdr:graphicFrame` or `cdr:cxnSp`. Only `cdr:sp` and `cdr:pic` are read,
 //! so one of the others yields no shape rather than a wrong one.
 
