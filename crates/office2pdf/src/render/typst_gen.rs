@@ -2564,7 +2564,7 @@ fn sheet_drawing_layer(
         foreground.push_str("]]]");
     }
     if row_markers.is_some() {
-        foreground.push_str("]]] } } }");
+        foreground.push_str("]]]] } } }");
     } else {
         foreground.push_str("] }");
     }
@@ -2691,6 +2691,9 @@ fn close_band_guard(out: &mut String, paged: bool) {
 /// origin as on a one-page sheet, are moved up by the height of the bands on
 /// the pages before. Repeated print-title rows are header rows, which carry
 /// no markers, so on later pages the band starts below them.
+///
+/// The drawings lie in a box of the page's own size: laid out against the
+/// band's, a turned shape taller than a short band was moved up to fit it.
 fn write_paged_drawing_layer_open(
     out: &mut String,
     label: &str,
@@ -2721,8 +2724,9 @@ fn write_paged_drawing_layer_open(
          and y < (printed + here-band.at(1) - here-band.at(0)).pt(); \
          place(top + left, dy: here-band.at(0))[#box(width: {width}pt, \
          height: here-band.at(1) - here-band.at(0), clip: true)[#place(top + left, \
-         dy: -printed - {top})[",
+         dy: -printed - {top})[#box(width: {width}pt, height: {height}pt)[",
         width = format_f64(page.size.width),
+        height = format_f64(page.size.height),
     );
 }
 

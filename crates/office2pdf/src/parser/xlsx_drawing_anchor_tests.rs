@@ -1095,3 +1095,28 @@ fn a_turned_shape_reaches_its_turned_outline_not_its_anchor() {
     assert_eq!(pages_with(""), 2, "upright, it reaches J");
     assert_eq!(pages_with(r#" rot="8160000""#), 1);
 }
+
+/// The drawings of a sheet paged by its rows lie in a box of the page's own
+/// size inside the band's clip. Laid out against a band shorter than
+/// themselves, turned shapes moved up to fit it.
+#[test]
+fn drawings_clipped_to_a_short_band_keep_a_page_sized_box() {
+    let data = with_drawing(
+        &workbook(three_row_sheet),
+        &two_cell_picture((0, 1), (1, 12)),
+    );
+    let mut doc = parse_windows(&data);
+    let page = doc.pages.iter_mut().find_map(|page| match page {
+        Page::Sheet(sheet) => Some(sheet),
+        _ => None,
+    });
+    let page = page.expect("a sheet page");
+    page.table.rows.truncate(3);
+    let (width, height) = (page.size.width, page.size.height);
+    let source = crate::render::typst_gen::generate_typst(&doc)
+        .expect("typst")
+        .source;
+    let boxed = format!("[#box(width: {width}pt, height: {height}pt)[");
+    assert!(source.contains("clip: true"));
+    assert!(source.contains(&boxed), "{boxed}");
+}
