@@ -1305,3 +1305,21 @@ fn a_cropped_picture_keeps_only_its_source_rectangle() {
     );
     assert_eq!(crop_of("<a:srcRect/>"), None);
 }
+
+/// Excel on Windows prints an absolute anchor at the page position it
+/// states: 160pt across and 60pt down stay so, where an offset into a cell
+/// stretches with the printed grid. Both used to stretch.
+#[test]
+fn windows_absolute_anchors_print_where_they_state() {
+    let anchors: String = format!(
+        r#"<xdr:absoluteAnchor><xdr:pos x="{}" y="{}"/><xdr:ext cx="{}" cy="{}"/>{PICTURE}<xdr:clientData/></xdr:absoluteAnchor>"#,
+        emu(160.0),
+        emu(60.0),
+        emu(120.0),
+        emu(40.0),
+    );
+    let doc = parse_windows(&with_drawing(&workbook(|_| {}), &anchors));
+    let picture = &sheet_pages(&doc)[0].images[0];
+    assert!(close(picture.x_offset_pt, 160.0), "{}", picture.x_offset_pt);
+    assert!(close(picture.y_offset_pt, 60.0), "{}", picture.y_offset_pt);
+}

@@ -32,6 +32,9 @@ pub(super) struct AnchorCorners {
     /// reaches the turned drawing's bounding box, not its anchor box, and so
     /// ends short of the anchor's last cell when the box is the smaller.
     rotation_deg: f64,
+    /// An absolute anchor: its `from` offsets are page points, which the
+    /// printed grid does not stretch.
+    absolute: bool,
 }
 
 impl AnchorCorners {
@@ -49,6 +52,7 @@ impl AnchorCorners {
             ext_emu,
             to_off_emu: to.map_or((0, 0), |(_, col_off, _, row_off)| (col_off, row_off)),
             rotation_deg: 0.0,
+            absolute: false,
         }
     }
 }
@@ -60,8 +64,9 @@ pub(super) fn sheet_anchor_corners(
     text_boxes: Option<&Vec<RawTextBoxAnchor>>,
     line_shapes: Option<&Vec<RawLineAnchor>>,
 ) -> Vec<AnchorCorners> {
-    let of_geometry = |g: &super::xlsx_drawing::ImageAnchorGeometry| {
-        AnchorCorners::of(
+    let of_geometry = |g: &super::xlsx_drawing::ImageAnchorGeometry| AnchorCorners {
+        absolute: g.absolute,
+        ..AnchorCorners::of(
             (
                 g.from_col,
                 g.from_col_off_emu,
@@ -78,6 +83,7 @@ pub(super) fn sheet_anchor_corners(
         .filter_map(|chart| chart.geometry.as_ref().map(of_geometry))
         .chain(images.into_iter().flatten().map(|image| AnchorCorners {
             rotation_deg: image.turn.rotation_deg,
+            absolute: image.absolute,
             ..AnchorCorners::of(
                 (
                     image.from_col,
@@ -143,8 +149,14 @@ fn anchor_extent(
     {
         return (col + 1, row + 1);
     }
-    let (from_x_pt, from_y_pt): (f64, f64) =
-        ctx.drawing_offset_pt(corners.from_col_off_emu, corners.from_row_off_emu);
+    let (from_x_pt, from_y_pt): (f64, f64) = if corners.absolute {
+        (
+            corners.from_col_off_emu as f64 / EMU_PER_PT,
+            corners.from_row_off_emu as f64 / EMU_PER_PT,
+        )
+    } else {
+        ctx.drawing_offset_pt(corners.from_col_off_emu, corners.from_row_off_emu)
+    };
     let (to_x_pt, to_y_pt): (f64, f64) =
         ctx.drawing_offset_pt(corners.to_off_emu.0, corners.to_off_emu.1);
     let left_pt: f64 = (1..=corners.from_col)

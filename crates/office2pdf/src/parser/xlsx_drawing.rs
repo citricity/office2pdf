@@ -664,6 +664,7 @@ pub(super) fn parse_drawing_chart_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
         col_off: i64,
         row: u32,
         row_off: i64,
+        absolute: bool,
     }
 
     let mut result: Vec<(ImageAnchorGeometry, String, String)> = Vec::new();
@@ -746,6 +747,7 @@ pub(super) fn parse_drawing_chart_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                 }
                 if in_anchor && local.as_ref() == b"pos" && !in_graphic_frame {
                     (from.col_off, from.row_off) = absolute_anchor_pos(e);
+                    from.absolute = true;
                 }
                 if in_chart_graphic_data && local.as_ref() == b"chart" {
                     for attr in e.attributes().flatten() {
@@ -785,6 +787,7 @@ pub(super) fn parse_drawing_chart_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                                 from_col: from.col,
                                 from_col_off_emu: from.col_off,
                                 from_row_off_emu: from.row_off,
+                                absolute: from.absolute,
                                 to: to.map(|c| (c.col, c.col_off, c.row, c.row_off)),
                                 ext_emu,
                             },
@@ -828,6 +831,8 @@ pub(super) struct RawImageAnchor {
     pub(super) ext_emu: Option<(i64, i64)>,
     pub(super) data: Vec<u8>,
     pub(super) format: crate::ir::ImageFormat,
+    /// See [`ImageAnchorGeometry::absolute`].
+    pub(super) absolute: bool,
     /// The picture's `a:xfrm` rotation and flips.
     pub(super) turn: PictureTurn,
     /// Print the picture as a square icon this many points wide at the
@@ -996,6 +1001,7 @@ pub(super) fn extract_images_with_anchors(
                         from_row_off_emu: geometry.from_row_off_emu,
                         to: geometry.to,
                         ext_emu: geometry.ext_emu,
+                        absolute: geometry.absolute,
                         data,
                         format,
                         turn: blip.turn,
@@ -1093,6 +1099,9 @@ pub(super) struct ImageAnchorGeometry {
     pub(super) from_row_off_emu: i64,
     pub(super) to: Option<(u32, i64, u32, i64)>,
     pub(super) ext_emu: Option<(i64, i64)>,
+    /// An `xdr:absoluteAnchor`: the offsets are points on the page from the
+    /// sheet's corner, not offsets into a cell.
+    pub(super) absolute: bool,
 }
 
 /// A `<xdr:pic>`'s `<a:blip>`: the media it embeds and how solidly Excel
@@ -1191,6 +1200,7 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
         col_off: i64,
         row: u32,
         row_off: i64,
+        absolute: bool,
     }
 
     let mut result: Vec<(ImageAnchorGeometry, PictureBlip)> = Vec::new();
@@ -1345,6 +1355,7 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                 }
                 if in_anchor && local.as_ref() == b"pos" && !in_pic {
                     (from.col_off, from.row_off) = absolute_anchor_pos(e);
+                    from.absolute = true;
                 }
                 if in_anchor
                     && local.as_ref() == b"cNvPr"
@@ -1404,6 +1415,7 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                                 from_col: from.col,
                                 from_col_off_emu: from.col_off,
                                 from_row_off_emu: from.row_off,
+                                absolute: from.absolute,
                                 to: to.map(|c| (c.col, c.col_off, c.row, c.row_off)),
                                 ext_emu,
                             },
@@ -1782,6 +1794,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
         col_off: i64,
         row: u32,
         row_off: i64,
+        absolute: bool,
     }
 
     let mut result: Vec<RawTextBoxAnchor> = Vec::new();
@@ -2157,6 +2170,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                     }
                     b"pos" if in_anchor && !in_sp => {
                         (from.col_off, from.row_off) = absolute_anchor_pos(e);
+                        from.absolute = true;
                     }
                     b"ext" if in_anchor && !in_sp && !in_group_xfrm && to.is_none() => {
                         let mut cx: i64 = 0;
@@ -2254,6 +2268,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                                     from_col: from.col,
                                     from_col_off_emu: from.col_off,
                                     from_row_off_emu: from.row_off,
+                                    absolute: from.absolute,
                                     to: to.map(|c| (c.col, c.col_off, c.row, c.row_off)),
                                     ext_emu,
                                 },
@@ -2478,6 +2493,7 @@ fn parse_drawing_line_shapes_with_theme_lines(
         col_off: i64,
         row: u32,
         row_off: i64,
+        absolute: bool,
     }
 
     /// DrawingML's default outline width when `a:ln` names none.
@@ -2653,6 +2669,7 @@ fn parse_drawing_line_shapes_with_theme_lines(
                     }
                     b"pos" if in_anchor && !in_shape => {
                         (from.col_off, from.row_off) = absolute_anchor_pos(e);
+                        from.absolute = true;
                     }
                     b"ext" if in_anchor && !in_shape && to.is_none() => {
                         let mut cx: i64 = 0;
@@ -2713,6 +2730,7 @@ fn parse_drawing_line_shapes_with_theme_lines(
                                     from_col: from.col,
                                     from_col_off_emu: from.col_off,
                                     from_row_off_emu: from.row_off,
+                                    absolute: from.absolute,
                                     to: to.map(|c| (c.col, c.col_off, c.row, c.row_off)),
                                     ext_emu,
                                 },

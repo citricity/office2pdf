@@ -1139,8 +1139,16 @@ fn anchored_image(
     let row_height_at =
         |row_zero_based: u32| -> f64 { ctx.printed_row_track_pt(sheet, row_zero_based + 1, false) };
 
-    let (mut from_x_pt, mut from_y_pt): (f64, f64) =
-        ctx.drawing_offset_pt(anchor.from_col_off_emu, anchor.from_row_off_emu);
+    // An absolute anchor states its place on the page, which Excel prints as
+    // it stands; offsets into a cell stretch with the printed grid.
+    let (mut from_x_pt, mut from_y_pt): (f64, f64) = if anchor.absolute {
+        (
+            anchor.from_col_off_emu as f64 / EMU_PER_PT,
+            anchor.from_row_off_emu as f64 / EMU_PER_PT,
+        )
+    } else {
+        ctx.drawing_offset_pt(anchor.from_col_off_emu, anchor.from_row_off_emu)
+    };
     // Excel on Windows stops a start offset that passes its cell at the
     // cell's far edge: a shape stated two column widths into C starts at D.
     // Measured for a two-cell anchor only.
@@ -1240,6 +1248,7 @@ fn icon_frame_reach_pt(
                     from_row_off_emu: anchor.from_row_off_emu,
                     to: anchor.to,
                     ext_emu: anchor.ext_emu,
+                    absolute: anchor.absolute,
                     data: Vec::new(),
                     format: anchor.format,
                     turn: anchor.turn,
@@ -1406,6 +1415,7 @@ fn anchored_text_box(
             from_row_off_emu: anchor.geometry.from_row_off_emu,
             to: anchor.geometry.to,
             ext_emu: anchor.geometry.ext_emu,
+            absolute: anchor.geometry.absolute,
             data: Vec::new(),
             format: crate::ir::ImageFormat::Png,
             turn: Default::default(),
@@ -1512,6 +1522,7 @@ fn anchored_line_shape(
             from_row_off_emu: anchor.geometry.from_row_off_emu,
             to: anchor.geometry.to,
             ext_emu: anchor.geometry.ext_emu,
+            absolute: anchor.geometry.absolute,
             data: Vec::new(),
             format: crate::ir::ImageFormat::Png,
             turn: Default::default(),
@@ -1674,6 +1685,7 @@ fn anchored_chart(
             from_row_off_emu: geometry.from_row_off_emu,
             to: geometry.to,
             ext_emu: geometry.ext_emu,
+            absolute: geometry.absolute,
             data: Vec::new(),
             format: crate::ir::ImageFormat::Png,
             turn: Default::default(),

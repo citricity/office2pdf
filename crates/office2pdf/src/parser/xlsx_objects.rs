@@ -118,6 +118,7 @@ pub(super) fn parse_sheet_object_previews(sheet_xml: &str) -> Vec<ObjectPreview>
                                 from_row_off_emu: from.3,
                                 to: object.to,
                                 ext_emu: None,
+                                absolute: false,
                             },
                         });
                     }
@@ -897,6 +898,7 @@ fn vml_anchor(anchor: &str) -> Option<ImageAnchorGeometry> {
             to_row_off * EMU_PER_PX,
         )),
         ext_emu: None,
+        absolute: false,
     })
 }
 
@@ -1075,6 +1077,7 @@ fn preview_image(
         from_row_off_emu: geometry.from_row_off_emu,
         to: geometry.to,
         ext_emu: geometry.ext_emu,
+        absolute: geometry.absolute,
         data,
         format,
         turn: Default::default(),
