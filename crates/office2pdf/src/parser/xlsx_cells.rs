@@ -2544,14 +2544,14 @@ impl SheetContext {
         if col_end <= self.col_end {
             return;
         }
-        let unit_pt: f64 = resolve_column_unit_pt(sheet, self.normal_font.as_ref());
+        let pricing: ColumnPricing = ColumnPricing::of(sheet, self.normal_font.as_ref());
         for col in (self.col_end + 1)..=col_end {
             let width_pt: f64 = if self.hidden.columns.contains(&col) {
                 0.0
             } else {
                 sheet
                     .get_column_dimension_by_number(&col)
-                    .map(|c| column_width_to_pt(*c.get_width(), unit_pt))
+                    .map(|c| pricing.width_pt(*c.get_width()))
                     .unwrap_or(self.default_column_width_pt)
             };
             self.column_widths.push(width_pt);

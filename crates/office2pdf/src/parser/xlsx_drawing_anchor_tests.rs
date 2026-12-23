@@ -1120,3 +1120,26 @@ fn drawings_clipped_to_a_short_band_keep_a_page_sized_box() {
     assert!(source.contains("clip: true"));
     assert!(source.contains(&boxed), "{boxed}");
 }
+
+/// A column the printed range only reaches for a drawing prints as wide as
+/// one holding a cell: Windows Excel prices both on the printed grid.
+#[test]
+fn columns_added_for_a_drawing_print_as_wide_as_the_cells_columns() {
+    let data = with_drawing(
+        &workbook(|sheet| {
+            sheet.get_cell_mut((1, 1)).set_value("x");
+            for column in 1..=6 {
+                sheet
+                    .get_column_dimension_by_number_mut(&column)
+                    .set_width(9.140625);
+            }
+        }),
+        &two_cell_picture((2, 2), (5, 5)),
+    );
+    let widths = printed_column_widths(&parse_windows(&data));
+    assert_eq!(widths.len(), 6);
+    assert!(
+        widths.iter().all(|width| close(*width, widths[0])),
+        "{widths:?}"
+    );
+}
