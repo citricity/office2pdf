@@ -3008,10 +3008,11 @@ fn cell_printed_runs(
         } else {
             text
         };
+        let text: String = without_tabs(text);
         if wraps {
-            text.to_string()
+            text
         } else {
-            unwrapped_line_text(text)
+            unwrapped_line_text(&text)
         }
     };
     let run = |text: String, style: TextStyle| Run {
@@ -3280,6 +3281,14 @@ pub(super) fn unwrapped_run_printed_text(text: &str) -> &str {
         }
     }
     text
+}
+
+/// `text` as Excel prints a cell's tabs, which take no room at all: probed on
+/// Windows, `ab<tab>cd` prints as `abcd` does, wrapped or not and at either
+/// alignment. A tab kept in the text moved what follows to a tab stop, and
+/// left the row's wrapped lines uncounted.
+fn without_tabs(text: &str) -> String {
+    text.replace('\t', "")
 }
 
 /// `text`, from a cell that does not wrap, as the one line Excel prints it
@@ -5397,6 +5406,12 @@ pub(super) fn build_rows_for_range(
                 }
                 runs.retain(|run| !run.text.is_empty());
             }
+            for run in &mut runs {
+                if run.text.contains('\t') {
+                    run.text = without_tabs(&run.text);
+                }
+            }
+            runs.retain(|run| !run.text.is_empty());
             // Nor does such a cell break its line at a line feed.
             if !cell_wraps_text(umya_cell) {
                 for run in &mut runs {

@@ -3456,6 +3456,39 @@ fn a_fill_aligned_cell_repeats_its_text_across_its_width() {
     assert_eq!(rows[3].cells[0].spill_width, Some(own_width_pt));
 }
 
+/// Excel gives a tab in a cell no width, so the text on either side closes up
+/// and a wrapped row takes the height of the text alone.
+#[test]
+fn a_tab_in_a_cell_takes_no_room() {
+    let page = |text: &str| {
+        let data = build_xlsx_formatted(|sheet| {
+            sheet.get_cell_mut("A1").set_value(text);
+            sheet.get_cell_mut("A3").set_value(text);
+            sheet
+                .get_style_mut("A3")
+                .get_alignment_mut()
+                .set_wrap_text(true);
+        });
+        let options = ConvertOptions {
+            layout: crate::config::Layout::Windows,
+            ..ConvertOptions::default()
+        };
+        let (doc, _warnings) = XlsxParser.parse(&data, &options).unwrap();
+        get_sheet_page(&doc, 0).clone()
+    };
+    let tabbed = page("\tone\ttwo three four five six seven eight");
+    let plain = page("onetwo three four five six seven eight");
+    for row in [0, 2] {
+        assert_eq!(
+            cell_text(&tabbed.table.rows[row].cells[0]),
+            cell_text(&plain.table.rows[row].cells[0])
+        );
+    }
+    let floor = |page: &SheetPage| page.table.rows[2].minimum_height;
+    assert!(floor(&plain).is_some());
+    assert_eq!(floor(&tabbed), floor(&plain));
+}
+
 /// Excel grows only a row that stores no height for turned text: a stored
 /// `ht` is already its fit, and its AutoFit ignores merged cells.
 #[test]
