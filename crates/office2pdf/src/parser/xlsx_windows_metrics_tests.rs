@@ -2263,3 +2263,70 @@ fn windows_rows_grow_to_measured_faces_screen_rows() {
         );
     }
 }
+
+/// Windows Excel sizes an automatic row from the fonts of all its columns: a
+/// cell's, else the row style's, else the column style's, else the Normal
+/// font. Under a Calibri 11 Normal font (121 device units), Calibri 8 rows
+/// print at 90 and Calibri 10 ones at 102 where no column is left to the
+/// Normal font (issue #2733).
+#[test]
+fn windows_rows_take_the_tallest_font_of_all_their_columns() {
+    let units = |cols: &str, row_style: &str| -> Vec<f64> {
+        let rows: String = [
+            format!(r#"<row r="1"{row_style}><c r="A1" s="1"><v>1</v></c></row>"#),
+            format!(r#"<row r="2"{row_style}><c r="A2" s="2"><v>1</v></c></row>"#),
+            format!(r#"<row r="3"{row_style}>{}</row>"#, inline_cell("A3")),
+            r#"<row r="5"><c r="A5" s="1"><v>1</v></c></row>"#.to_string(),
+        ]
+        .concat();
+        let data = workbook_with_fonts(
+            "Calibri",
+            11.0,
+            r#"<font><sz val="8"/><name val="Calibri"/><family val="2"/></font><font><sz val="10"/><name val="Calibri"/><family val="2"/></font>"#,
+            &format!(r#"<sheetFormatPr defaultRowHeight="12.75"/>{cols}"#),
+            &rows,
+            None,
+            "",
+            r#"<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>"#,
+            1,
+        );
+        sheet_pages(&data, Layout::Windows)[0]
+            .table
+            .rows
+            .iter()
+            .map(|row| (row.height.expect("a fixed row") * DEVICE_UNITS_PER_PT).round())
+            .collect()
+    };
+    let col = |first: u32, last: u32, style: u32| {
+        format!(r#"<col min="{first}" max="{last}" width="12" style="{style}" customWidth="1"/>"#)
+    };
+    let cols = |runs: &[String]| format!("<cols>{}</cols>", runs.concat());
+    assert_eq!(
+        units(&cols(&[col(1, 16_384, 1)]), ""),
+        [90.0, 102.0, 121.0, 90.0, 90.0]
+    );
+    assert_eq!(
+        units(
+            &cols(&[col(1, 300, 1), col(301, 301, 2), col(302, 16_384, 1)]),
+            ""
+        ),
+        [102.0, 102.0, 121.0, 102.0, 102.0]
+    );
+    // Cells stand in for the columns they fill: only A is in the Normal font.
+    assert_eq!(
+        units(&cols(&[col(2, 16_384, 1)]), ""),
+        [90.0, 102.0, 121.0, 121.0, 90.0]
+    );
+    // One column left to the Normal font brings its row back.
+    for runs in [
+        vec![col(1, 16_383, 1)],
+        vec![col(1, 300, 1), col(302, 16_384, 1)],
+    ] {
+        assert_eq!(units(&cols(&runs), ""), [121.0; 5]);
+    }
+    // A row's own style covers the columns it has no cell in.
+    assert_eq!(
+        units("", r#" s="1" customFormat="1""#),
+        [90.0, 102.0, 121.0, 121.0, 121.0]
+    );
+}

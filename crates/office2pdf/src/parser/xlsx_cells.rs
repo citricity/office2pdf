@@ -2435,6 +2435,8 @@ pub(super) struct SheetContext {
     /// cannot tell (issue #1656). Excel on Windows prints a row the sheet
     /// does not write at 15pt when the element is missing (issue #2517).
     pub(super) has_sheet_format_properties: bool,
+    /// The rows Excel on Windows sizes from the sheet's column styles.
+    pub(super) column_font_rows: super::windows_metrics::ColumnFontRows,
     /// The scale Excel on Windows realises this sheet's cell fonts at when
     /// it decides whether a number fits (issue #2517); 1 elsewhere.
     pub(super) windows_text_scale: f64,
@@ -2604,6 +2606,7 @@ impl SheetContext {
                     row,
                     font,
                     self.has_sheet_format_properties,
+                    &self.column_font_rows,
                 ) + f64::from(self.row_boundary_points.get(&row).copied().unwrap_or(0))
             }
             _ => printed_grid_row_height_pt(
@@ -6137,6 +6140,7 @@ pub(super) fn prepare_sheet_context(
             print_full_cell_text,
             number_display: NumberDisplay::default(),
             has_sheet_format_properties,
+            column_font_rows: super::windows_metrics::ColumnFontRows::of(sheet, normal_font),
             windows_text_scale: 1.0,
         },
         row_start,

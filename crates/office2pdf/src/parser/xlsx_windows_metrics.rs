@@ -767,21 +767,22 @@ pub(crate) fn windows_sheet_line_track_pt(family: &str, size_pt: f64) -> f64 {
 
 /// The printed height of `row_idx` under Windows metrics, before any
 /// row-boundary border points: a custom height scaled to the printer, else
-/// the row Excel sizes from the tallest font its cells hold, the Normal font
-/// at least. A sheet whose default height is custom keeps that height for
+/// the row Excel sizes from the tallest font its cells hold, those of its
+/// columns' styles where it has no cell (see [`ColumnFontRows`]). A sheet whose default height is custom keeps that height for
 /// rows that declare none.
 pub(super) fn printed_row_height_pt(
     sheet: &umya_spreadsheet::Worksheet,
     row_idx: u32,
     normal_font: &NormalFont,
     has_sheet_format_properties: bool,
+    column_font_rows: &ColumnFontRows,
 ) -> f64 {
     row_height_pt(
         sheet,
         row_idx,
         normal_font,
         has_sheet_format_properties,
-        true,
+        Some(column_font_rows),
     )
 }
 
@@ -799,7 +800,7 @@ pub(super) fn printed_normal_row_height_pt(
         row_idx,
         normal_font,
         has_sheet_format_properties,
-        false,
+        None,
     )
 }
 
@@ -831,7 +832,7 @@ fn row_height_pt(
     row_idx: u32,
     normal_font: &NormalFont,
     has_sheet_format_properties: bool,
-    sized_by_cell_fonts: bool,
+    column_font_rows: Option<&ColumnFontRows>,
 ) -> f64 {
     let metrics: WindowsFontMetrics = normal_font_metrics(Some(normal_font));
     let scale: f64 = sheet_print_scale(sheet);
@@ -854,17 +855,102 @@ fn row_height_pt(
     if *format.get_custom_height() && *format.get_default_row_height() > 0.0 {
         return metrics.printed_row_pt(*format.get_default_row_height(), scale);
     }
-    if !sized_by_cell_fonts {
+    let Some(column_font_rows) = column_font_rows else {
         return metrics.printed_auto_row_pt(scale);
-    }
-    let tallest_cell_row_pt: Option<f64> = sheet
-        .get_collection_by_row(&row_idx)
+    };
+    let cells: Vec<&umya_spreadsheet::Cell> = sheet.get_collection_by_row(&row_idx);
+    let mut cell_columns: Vec<u32> = cells
+        .iter()
+        .map(|cell| *cell.get_coordinate().get_col_num())
+        .collect();
+    cell_columns.sort_unstable();
+    let row_style_pt: Option<f64> = dimension
+        .and_then(|row| row.get_style().get_font())
+        .and_then(|font| cell_font_screen_row_pt(font, Some(normal_font)));
+    let tallest_row_pt: f64 = cells
         .into_iter()
         .flat_map(|cell| cell_screen_rows_pt(cell, normal_font))
-        .max_by(f64::total_cmp);
-    match tallest_cell_row_pt {
-        Some(row_pt) if row_pt > metrics.screen_row_pt() => metrics.printed_row_pt(row_pt, scale),
-        _ => metrics.printed_auto_row_pt(scale),
+        .chain(column_font_rows.tallest_outside_cells_pt(&cell_columns, row_style_pt))
+        .fold(0.0, f64::max);
+    if tallest_row_pt <= 0.0 || tallest_row_pt == metrics.screen_row_pt() {
+        metrics.printed_auto_row_pt(scale)
+    } else {
+        metrics.printed_row_pt(tallest_row_pt, scale)
+    }
+}
+
+/// The last column of a worksheet, XFD.
+const LAST_COLUMN: u32 = 16_384;
+
+/// The screen row, in points, each column of a sheet asks for where a row has
+/// no cell: that of its `<col style>` font, else the Normal font's.
+///
+/// Excel sizes an automatic row from the fonts of all 16,384 of its columns,
+/// so a row is as tall as the Normal font's only while one of them still
+/// takes it. With Calibri 8 set on every column of a Calibri 11 workbook,
+/// Windows Excel prints 90-unit rows, whether or not the sheet writes them;
+/// with one column left out, 121 (issue #2733).
+#[derive(Debug, Clone, Default)]
+pub(super) struct ColumnFontRows {
+    /// First column, last column and screen row of each run of columns.
+    runs: Vec<(u32, u32, f64)>,
+}
+
+impl ColumnFontRows {
+    /// The runs of `sheet`; none for a sheet off the Windows layout.
+    pub(super) fn of(
+        sheet: &umya_spreadsheet::Worksheet,
+        normal_font: Option<&NormalFont>,
+    ) -> Self {
+        let Some(normal_font) = normal_font.filter(|font| font.uses_windows_layout()) else {
+            return Self::default();
+        };
+        let normal_pt: f64 = normal_font_metrics(Some(normal_font)).screen_row_pt();
+        let mut rows_pt: Vec<f64> = vec![normal_pt; LAST_COLUMN as usize];
+        // A `<col>` range repeats one style over its columns.
+        let mut previous: Option<(&umya_spreadsheet::structs::Font, f64)> = None;
+        for column in sheet.get_column_dimensions() {
+            let Some(font) = column.get_style().get_font() else {
+                continue;
+            };
+            let row_pt: f64 = match previous {
+                Some((same, row_pt)) if same == font => row_pt,
+                _ => cell_font_screen_row_pt(font, Some(normal_font)).unwrap_or(normal_pt),
+            };
+            previous = Some((font, row_pt));
+            if let Some(slot) = (*column.get_col_num() as usize)
+                .checked_sub(1)
+                .and_then(|index| rows_pt.get_mut(index))
+            {
+                *slot = row_pt;
+            }
+        }
+        let mut runs: Vec<(u32, u32, f64)> = Vec::new();
+        for (column, row_pt) in (1..).zip(rows_pt) {
+            match runs.last_mut() {
+                Some((_, last, run_pt)) if *run_pt == row_pt => *last = column,
+                _ => runs.push((column, column, row_pt)),
+            }
+        }
+        Self { runs }
+    }
+
+    /// The tallest screen row the columns of a row outside its cells ask for,
+    /// `cell_columns` sorted. A row's own style stands in for its columns'.
+    fn tallest_outside_cells_pt(
+        &self,
+        cell_columns: &[u32],
+        row_style_pt: Option<f64>,
+    ) -> Option<f64> {
+        self.runs
+            .iter()
+            .filter(|(first, last, _)| {
+                let cells_in_run: usize = cell_columns.partition_point(|column| column <= last)
+                    - cell_columns.partition_point(|column| column < first);
+                cells_in_run < (last - first + 1) as usize
+            })
+            .map(|(_, _, row_pt)| row_style_pt.unwrap_or(*row_pt))
+            .max_by(f64::total_cmp)
     }
 }
 
@@ -875,6 +961,7 @@ fn cell_screen_rows_pt(cell: &umya_spreadsheet::Cell, normal_font: &NormalFont) 
         .get_style()
         .get_font()
         .and_then(|cell_font| cell_font_screen_row_pt(cell_font, Some(normal_font)))
+        .or_else(|| Some(normal_font_metrics(Some(normal_font)).screen_row_pt()))
         .into_iter()
         .collect();
     if let Some(rich_text) = cell.get_cell_value().get_raw_value().get_rich_text() {

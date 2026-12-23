@@ -1296,6 +1296,7 @@ fn empty_sheet_context(
         print_full_cell_text: false,
         number_display: NumberDisplay::default(),
         has_sheet_format_properties,
+        column_font_rows: windows_metrics::ColumnFontRows::of(sheet, normal_font),
         windows_text_scale: 1.0,
     }
 }
