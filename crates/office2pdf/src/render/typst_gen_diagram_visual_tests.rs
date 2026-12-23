@@ -12026,6 +12026,9 @@ const CASH_FLOW_CHART_FRAME: (f64, f64) = (786.7143307086615, 75.54897637795276)
 /// a third of its height down from the top.
 fn cash_flow_caption() -> crate::ir::ChartUserShape {
     crate::ir::ChartUserShape {
+        vertical_center: false,
+        outline: None,
+        picture: None,
         from: (0.0, 0.17913),
         extent: crate::ir::ChartUserShapeExtent::Corner {
             x: 0.11685,
@@ -12077,6 +12080,28 @@ fn caption_markup(source: &str) -> String {
         .find(|line| line.contains("[CASH FLOW]"))
         .unwrap_or_else(|| panic!("nothing draws the caption in:\n{source}"))
         .to_string()
+}
+
+/// A shape with an outline of its own is drawn as that, turned with its text.
+#[test]
+fn a_user_shape_is_drawn_in_its_outline() {
+    let mut chart: Chart = cash_flow_chart_with_caption();
+    let shape = &mut chart.user_shapes[0];
+    shape.fill = Some(Color::new(1, 2, 3));
+    shape.outline = Some(crate::ir::ChartUserShapeOutline {
+        preset: "ellipse".to_string(),
+        adjust: Vec::new(),
+        rotation_deg: 30.0,
+        flip_h: false,
+        flip_v: false,
+    });
+    let source: String =
+        framed_chart_source(&chart, CASH_FLOW_CHART_FRAME.0, CASH_FLOW_CHART_FRAME.1);
+    let at = source.find("#ellipse(").expect("the outline");
+    let text = source.find("[CASH FLOW]").expect("the text");
+    let turn = source.find("#rotate(30deg").expect("the turn");
+    assert!(turn < at && at < text, "{source}");
+    assert!(source[at..text].contains("rgb(1, 2, 3)"), "{source}");
 }
 
 /// A user shape's box is its anchor's fractions of the chart area, with the

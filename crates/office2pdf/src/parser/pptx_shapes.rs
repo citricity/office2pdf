@@ -757,7 +757,7 @@ fn wedge_round_rect_callout(width: f64, height: f64, adj_values: &[f64]) -> Opti
 /// margins from `<a:bodyPr>` inside it. Preset text rectangles are
 /// shape-specific guide formulas; keep each supported preset tied to that
 /// formula rather than approximating it from the rendered path.
-pub(super) fn preset_text_rect_insets(
+pub(crate) fn preset_text_rect_insets(
     prst: &str,
     width: f64,
     height: f64,

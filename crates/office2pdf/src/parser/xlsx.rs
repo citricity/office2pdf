@@ -59,7 +59,7 @@ mod windows_metrics;
 #[path = "xlsx_cells.rs"]
 mod xlsx_cells;
 #[path = "xlsx_drawing.rs"]
-pub(in crate::parser) mod xlsx_drawing;
+pub(crate) mod xlsx_drawing;
 #[path = "xlsx_hf.rs"]
 mod xlsx_hf;
 #[path = "xlsx_hf_pictures.rs"]

@@ -13,9 +13,9 @@
 //! `xlsx_drawing::parse_drawing_text_boxes`. Everything below the anchor is
 //! plain `a:` DrawingML and reuses that module's readers.
 //!
-//! TODO(no corpus file anchors one): an anchor may also hold `cdr:pic`,
-//! `cdr:grpSp`, `cdr:graphicFrame` or `cdr:cxnSp`. Only `cdr:sp` is read, so
-//! one of the others yields no shape rather than a wrong one.
+//! TODO(no corpus file anchors one): an anchor may also hold `cdr:grpSp`,
+//! `cdr:graphicFrame` or `cdr:cxnSp`. Only `cdr:sp` and `cdr:pic` are read,
+//! so one of the others yields no shape rather than a wrong one.
 
 use crate::parser::xml_util::OOXML_XML_VERSION;
 use std::io::{Read, Seek};
@@ -26,11 +26,14 @@ use zip::ZipArchive;
 
 use super::drawingml::{self, SchemeColors, ThemeFontScheme};
 use super::pptx::ThemeLineStyle;
-use super::xlsx::xlsx_drawing::{apply_run_properties, parse_rels_targets, resolved_or_legacy};
+use super::xlsx::xlsx_drawing::{
+    apply_run_properties, chart_drawing_picture, decode_media, parse_chart_drawing_shape,
+    parse_rels_targets, resolved_or_legacy,
+};
 use super::xml_util;
 use crate::ir::{
-    Alignment, BorderLineStyle, BorderSide, ChartUserShape, ChartUserShapeExtent, Color, Insets,
-    LineCap, LineJoin, Paragraph, ParagraphStyle, Run, TextStyle,
+    Alignment, BorderLineStyle, BorderSide, ChartUserShape, ChartUserShapeExtent, Color, ImageData,
+    ImageFormat, Insets, LineCap, LineJoin, Paragraph, ParagraphStyle, Run, TextStyle,
 };
 
 /// EMU per point.
@@ -97,7 +100,49 @@ pub(crate) fn load_chart_user_shapes<R: Read + Seek>(
     let Some(drawing_xml) = read_part(archive, &drawing_path) else {
         return Vec::new();
     };
-    parse_chart_user_shapes_with_theme_lines(&drawing_xml, scheme, theme_fonts, theme_line_styles)
+    let (drawing_dir, drawing_file) = match drawing_path.rsplit_once('/') {
+        Some((dir, file)) => (dir, file),
+        None => ("", drawing_path.as_str()),
+    };
+    let rels_path: String = format!("{drawing_dir}/_rels/{drawing_file}.rels");
+    let media = read_part(archive, &rels_path)
+        .map(|rels| parse_rels_targets(&rels))
+        .unwrap_or_default();
+    let mut picture = |rid: &str| -> Option<ImageData> {
+        let path: String = resolve_relative_part(drawing_dir, media.get(rid)?);
+        let mut bytes: Vec<u8> = Vec::new();
+        archive.by_name(&path).ok()?.read_to_end(&mut bytes).ok()?;
+        let (data, format) = decode_media(&path, bytes)?;
+        Some(stretched_picture(data, format))
+    };
+    parse_chart_user_shapes_with_theme_lines(
+        &drawing_xml,
+        scheme,
+        theme_fonts,
+        theme_line_styles,
+        &mut picture,
+    )
+}
+
+fn stretched_picture(data: Vec<u8>, format: ImageFormat) -> ImageData {
+    ImageData {
+        data: data.into(),
+        rotation_deg: None,
+        flip_h: false,
+        flip_v: false,
+        format,
+        width: None,
+        height: None,
+        crop: None,
+        stroke: None,
+        stroke_outline: None,
+        alignment: None,
+        clip_shape: None,
+        fill_rect: None,
+        shadow: None,
+        paragraph_spacing: None,
+        paragraph_indent: None,
+    }
 }
 
 fn read_part<R: Read + Seek>(archive: &mut ZipArchive<R>, path: &str) -> Option<String> {
@@ -133,7 +178,7 @@ pub(crate) fn parse_chart_user_shapes(
     scheme: &SchemeColors<'_>,
     theme_fonts: &ThemeFontScheme,
 ) -> Vec<ChartUserShape> {
-    parse_chart_user_shapes_with_theme_lines(xml, scheme, theme_fonts, &[])
+    parse_chart_user_shapes_with_theme_lines(xml, scheme, theme_fonts, &[], &mut |_| None)
 }
 
 fn parse_chart_user_shapes_with_theme_lines(
@@ -141,17 +186,23 @@ fn parse_chart_user_shapes_with_theme_lines(
     scheme: &SchemeColors<'_>,
     theme_fonts: &ThemeFontScheme,
     theme_line_styles: &[ThemeLineStyle],
+    picture: &mut dyn FnMut(&str) -> Option<ImageData>,
 ) -> Vec<ChartUserShape> {
     let mut shapes: Vec<ChartUserShape> = Vec::new();
     let mut reader = Reader::from_str(xml);
     let mut anchor: Option<AnchorState> = None;
+    let mut contents_from: usize = 0;
 
     loop {
+        let event_from: usize = reader.buffer_position() as usize;
         match reader.read_event() {
             Ok(Event::Start(ref e)) => {
                 let local = e.local_name();
                 match local.as_ref() {
-                    b"relSizeAnchor" | b"absSizeAnchor" => anchor = Some(AnchorState::default()),
+                    b"relSizeAnchor" | b"absSizeAnchor" => {
+                        anchor = Some(AnchorState::default());
+                        contents_from = reader.buffer_position() as usize;
+                    }
                     _ => {
                         if let Some(state) = anchor.as_mut() {
                             state.start(local.as_ref(), e, &mut reader, scheme);
@@ -176,8 +227,27 @@ fn parse_chart_user_shapes_with_theme_lines(
                 match local.as_ref() {
                     b"relSizeAnchor" | b"absSizeAnchor" => {
                         if let Some(state) = anchor.take()
-                            && let Some(shape) = state.finish(theme_line_styles)
+                            && let Some(mut shape) = state.finish(theme_line_styles)
                         {
+                            let contents: &str = &xml[contents_from..event_from];
+                            // What the shape leaves to its style, and its
+                            // outline.
+                            if let Some(read) = parse_chart_drawing_shape(
+                                contents,
+                                scheme.colors,
+                                theme_fonts,
+                                theme_line_styles,
+                            ) {
+                                shape.fill = shape.fill.or(read.fill);
+                                shape.border = shape.border.or(read.border);
+                                shape.outline = read.outline;
+                            }
+                            if let Some((rid, turn)) = chart_drawing_picture(contents) {
+                                shape.picture = picture(&rid).map(|mut image| {
+                                    image.rotation_deg = (turn != 0.0).then_some(turn);
+                                    image
+                                });
+                            }
                             shapes.push(shape);
                         }
                     }
@@ -217,6 +287,11 @@ struct AnchorState {
     in_line: bool,
     in_run: bool,
     in_text: bool,
+    in_font_reference: bool,
+    /// The colour the shape's style gives its text.
+    font_color: Option<Color>,
+    vertical_center: bool,
+    fits_text: bool,
     insets: Option<Insets>,
     no_wrap: bool,
     fill: Option<Color>,
@@ -246,6 +321,8 @@ impl AnchorState {
             }
             b"x" if self.corner.is_some() => self.axis = Some("x"),
             b"y" if self.corner.is_some() => self.axis = Some("y"),
+            b"pic" => self.saw_shape = true,
+            b"fontRef" => self.in_font_reference = true,
             b"sp" => {
                 self.saw_shape = true;
                 self.border_width_pt = DEFAULT_BORDER_WIDTH_PT;
@@ -324,6 +401,7 @@ impl AnchorState {
                 self.border_join = super::pptx::drawingml_line_join(tag).or(self.border_join);
             }
             b"bodyPr" => self.read_body_insets(element),
+            b"spAutoFit" => self.fits_text = true,
             b"pPr" if self.current_paragraph.is_some() => self.read_alignment(element),
             b"rPr" if self.in_run => apply_run_properties(&mut self.current_style, element),
             b"latin" if self.in_run => {
@@ -359,6 +437,7 @@ impl AnchorState {
                 if style.font_family.is_none() {
                     style.font_family = theme_fonts.minor_latin.clone();
                 }
+                style.color = style.color.or(self.font_color);
                 paragraph.runs.push(Run {
                     text: text.to_string(),
                     style,
@@ -397,6 +476,7 @@ impl AnchorState {
                     self.paragraphs.push(paragraph);
                 }
             }
+            b"fontRef" => self.in_font_reference = false,
             b"r" => self.in_run = false,
             b"t" => self.in_text = false,
             _ => {}
@@ -410,6 +490,7 @@ impl AnchorState {
                 .map(|emu| emu / EMU_PER_POINT)
                 .unwrap_or(default)
         };
+        self.vertical_center = xml_util::get_attr_str(element, b"anchor").as_deref() == Some("ctr");
         self.no_wrap = xml_util::get_attr_str(element, b"wrap").as_deref() == Some("none");
         self.insets = Some(Insets {
             top: inset(b"tIns", DEFAULT_VERTICAL_INSET_PT),
@@ -438,6 +519,8 @@ impl AnchorState {
             if self.current_style.color.is_none() {
                 self.current_style.color = color;
             }
+        } else if self.in_font_reference {
+            self.font_color = self.font_color.or(color);
         } else if self.in_line {
             if self.border_color.is_none() {
                 self.border_color = color;
@@ -474,6 +557,11 @@ impl AnchorState {
             }),
             fill: self.fill,
             no_wrap: self.no_wrap,
+            // Excel sizes a box that fits its text to it, so the text starts
+            // at its top all the same.
+            vertical_center: self.vertical_center && !self.fits_text,
+            outline: None,
+            picture: None,
             border: self.border_color.map(|color| BorderSide {
                 width: self.border_width_pt,
                 color,

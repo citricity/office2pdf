@@ -887,7 +887,7 @@ fn upright_counter_turn_deg(upright: bool, rotation_deg: f64) -> Option<f64> {
 /// its box turned a quarter: Office anchors an object turned 45 to 135
 /// degrees (or 225 to 315) by the box it fills once turned, with its width
 /// and height swapped about the box's centre.
-pub(super) fn turn_swaps_anchor_box(rotation_deg: f64) -> bool {
+pub(crate) fn turn_swaps_anchor_box(rotation_deg: f64) -> bool {
     let degrees = rotation_deg.rem_euclid(180.0);
     (45.0..135.0).contains(&degrees)
 }
@@ -1055,7 +1055,7 @@ pub(super) fn read_zip_entry_bytes<R: std::io::Read + std::io::Seek>(
 
 /// Map media bytes to a renderable (data, format) pair; metafiles are
 /// converted to SVG.
-pub(super) fn decode_media(
+pub(in crate::parser) fn decode_media(
     path: &str,
     bytes: Vec<u8>,
 ) -> Option<(Vec<u8>, crate::ir::ImageFormat)> {
@@ -1867,6 +1867,53 @@ fn body_properties(
         text_rotation_deg,
         upright,
     )
+}
+
+/// A shape anchored in a chart's own drawing part: the paint its properties
+/// or its style give it, and its outline.
+pub(in crate::parser) struct ChartDrawingShape {
+    pub(in crate::parser) fill: Option<crate::ir::Color>,
+    pub(in crate::parser) border: Option<crate::ir::BorderSide>,
+    pub(in crate::parser) outline: Option<crate::ir::ChartUserShapeOutline>,
+}
+
+/// Read the one shape within a chart drawing's anchor, whose contents are
+/// `anchored`, as a worksheet drawing's is read.
+pub(in crate::parser) fn parse_chart_drawing_shape(
+    anchored: &str,
+    theme_colors: &HashMap<String, crate::ir::Color>,
+    theme_fonts: &ThemeFontScheme,
+    theme_line_styles: &[crate::parser::pptx::ThemeLineStyle],
+) -> Option<ChartDrawingShape> {
+    let xml: String = format!("<twoCellAnchor>{anchored}</twoCellAnchor>");
+    let mut shapes: Vec<RawTextBoxAnchor> = parse_drawing_text_boxes_with_theme_lines(
+        &xml,
+        theme_colors,
+        theme_fonts,
+        theme_line_styles,
+    );
+    // The shapes of a group share the anchor's box, which is not read.
+    let shape: RawTextBoxAnchor = shapes.pop().filter(|_| shapes.is_empty())?;
+    Some(ChartDrawingShape {
+        fill: shape.fill,
+        border: shape.border,
+        outline: shape
+            .shape_geometry
+            .map(|geometry| crate::ir::ChartUserShapeOutline {
+                preset: geometry.preset,
+                adjust: geometry.adjust,
+                rotation_deg: geometry.rotation_deg,
+                flip_h: geometry.flip_h,
+                flip_v: geometry.flip_v,
+            }),
+    })
+}
+
+/// The picture within a chart drawing's anchor: its relationship and turn.
+pub(in crate::parser) fn chart_drawing_picture(anchored: &str) -> Option<(String, f64)> {
+    let xml: String = format!("<twoCellAnchor>{anchored}</twoCellAnchor>");
+    let (_, blip) = parse_drawing_image_anchors(&xml).pop()?;
+    Some((blip.rid, blip.turn.rotation_deg))
 }
 
 fn parse_drawing_text_boxes_with_theme_lines(

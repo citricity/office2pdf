@@ -1138,6 +1138,23 @@ pub struct ChartUserShape {
     /// width instead of wrapping inside it, which is how Excel draws the
     /// reported caption.
     pub no_wrap: bool,
+    /// `<a:bodyPr anchor="ctr"/>` on a shape that keeps its size.
+    pub vertical_center: bool,
+    /// The preset outline, turn and flips of a shape that is not a plain
+    /// upright rectangle.
+    pub outline: Option<ChartUserShapeOutline>,
+    /// The picture of a `<cdr:pic>`, stretched over the anchor's box.
+    pub picture: Option<ImageData>,
+}
+
+/// A user shape's `a:prstGeom` and the turn and flips of its `a:xfrm`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartUserShapeOutline {
+    pub preset: String,
+    pub adjust: Vec<f64>,
+    pub rotation_deg: f64,
+    pub flip_h: bool,
+    pub flip_v: bool,
 }
 
 /// How a chart drawing's anchor states the size of the shape it holds.

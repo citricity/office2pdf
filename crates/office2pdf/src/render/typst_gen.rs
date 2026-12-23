@@ -25,6 +25,7 @@ use crate::ir::{
 
 use self::diagrams::{
     generate_chart, generate_chart_in, generate_sheet_chart_in, generate_smartart,
+    write_chart_user_pictures,
 };
 use self::fmt::*;
 use self::lists::{
@@ -2912,6 +2913,12 @@ fn write_placed_sheet_anchor(
                 (placement.width, placement.height),
                 sheet_frame_origin_pt,
             );
+            write_chart_user_pictures(
+                out,
+                &sheet_chart.chart,
+                (placement.width, placement.height),
+                ctx,
+            );
             if fitted {
                 out.push(']');
             }
@@ -3331,6 +3338,7 @@ fn generate_fixed_element(
             // A slide chart is laid out at its `<p:graphicFrame>` extent, the
             // way every other fixed element already honours its own.
             generate_chart_in(out, chart, Some((elem.width, elem.height)));
+            write_chart_user_pictures(out, chart, (elem.width, elem.height), ctx);
         }
     }
 

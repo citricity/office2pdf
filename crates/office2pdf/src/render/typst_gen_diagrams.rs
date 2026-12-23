@@ -6009,6 +6009,14 @@ fn write_chart_user_shapes(out: &mut String, chart: &Chart, area: (f64, f64), ti
             crate::ir::ChartUserShapeExtent::Size { width, height } => (width, height),
         };
 
+        // Drawn with the pictures, by `write_chart_user_pictures`.
+        if shape.picture.is_some() {
+            continue;
+        }
+        if let Some(outline) = &shape.outline {
+            write_outlined_user_shape(out, shape, outline, (left, top), (width, height));
+            continue;
+        }
         let mut box_args: String = format!(
             "width: {}pt, height: {}pt",
             format_f64(width),
@@ -6031,8 +6039,136 @@ fn write_chart_user_shapes(out: &mut String, chart: &Chart, area: (f64, f64), ti
             format_f64(left),
             format_f64(top)
         );
-        write_chart_user_shape_text(out, shape, width);
+        write_chart_user_shape_text(out, shape, (width, height), None);
         out.push_str("])\n");
+    }
+}
+
+/// A user shape with a preset outline: the outline, then the text over it,
+/// both turned about the middle of the box.
+fn write_outlined_user_shape(
+    out: &mut String,
+    shape: &crate::ir::ChartUserShape,
+    outline: &crate::ir::ChartUserShapeOutline,
+    (mut left, mut top): (f64, f64),
+    (mut width, mut height): (f64, f64),
+) {
+    // A shape turned a quarter is anchored by the box it fills once turned.
+    if crate::parser::xlsx::xlsx_drawing::turn_swaps_anchor_box(outline.rotation_deg) {
+        left += (width - height) / 2.0;
+        top += (height - width) / 2.0;
+        std::mem::swap(&mut width, &mut height);
+    }
+    let _ = write!(
+        out,
+        "#place(top + left, dx: {}pt, dy: {}pt)[#rotate({}deg, reflow: false)[#box(width: {}pt, height: {}pt)[#place(top + left)[",
+        format_f64(left),
+        format_f64(top),
+        format_f64(outline.rotation_deg),
+        format_f64(width),
+        format_f64(height)
+    );
+    let drawn = Shape {
+        kind: crate::parser::pptx::shapes::prst_to_shape_kind(
+            &outline.preset,
+            width,
+            height,
+            outline.flip_h,
+            outline.flip_v,
+            ArrowHead::None,
+            ArrowHead::None,
+            &outline.adjust,
+        ),
+        fill: shape.fill,
+        gradient_fill: None,
+        pattern_fill: None,
+        stroke: shape.border.clone(),
+        rotation_deg: None,
+        opacity: None,
+        stroke_opacity: None,
+        shadow: None,
+        top_bevel: None,
+    };
+    // Only a shadow, which this shape has none of, uses the context.
+    generate_shape(out, &drawn, width, height, &mut GenCtx::new());
+    out.push(']');
+    let room: Option<crate::ir::Insets> = user_shape_text_room(outline, width, height);
+    write_chart_user_shape_text(out, shape, (width, height), room);
+    out.push_str("]]]\n");
+}
+
+/// How far the text rectangle of a preset outline stands in from its box
+/// (presetShapeDefinitions.xml), where it does.
+fn user_shape_text_room(
+    outline: &crate::ir::ChartUserShapeOutline,
+    width: f64,
+    height: f64,
+) -> Option<crate::ir::Insets> {
+    /// How far a quarter round of radius 1 stands in from its corner.
+    const ROUND: f64 = 1.0 - std::f64::consts::FRAC_1_SQRT_2;
+    let even = |x: f64, y: f64| crate::ir::Insets {
+        top: y,
+        right: x,
+        bottom: y,
+        left: x,
+    };
+    let adjust = |index: usize, otherwise: f64| {
+        outline.adjust.get(index).copied().unwrap_or(otherwise) / 100_000.0
+    };
+    match outline.preset.as_str() {
+        "ellipse" => Some(even(width / 2.0 * ROUND, height / 2.0 * ROUND)),
+        "roundRect" => {
+            let inset: f64 = width.min(height) * adjust(0, 16_667.0) * ROUND;
+            Some(even(inset, inset))
+        }
+        "rightArrow" | "leftArrow" => Some(even(
+            0.0,
+            height * (1.0 - adjust(0, 50_000.0)).max(0.0) / 2.0,
+        )),
+        "upArrow" | "downArrow" => Some(even(
+            width * (1.0 - adjust(0, 50_000.0)).max(0.0) / 2.0,
+            0.0,
+        )),
+        preset => crate::parser::pptx::shapes::preset_text_rect_insets(
+            preset,
+            width,
+            height,
+            &outline.adjust,
+        ),
+    }
+}
+
+/// The pictures of a chart's own drawing, over a chart `area` in size.
+pub(super) fn write_chart_user_pictures(
+    out: &mut String,
+    chart: &Chart,
+    (area_w, area_h): (f64, f64),
+    ctx: &mut GenCtx,
+) {
+    for shape in &chart.user_shapes {
+        let Some(picture) = &shape.picture else {
+            continue;
+        };
+        let (width, height): (f64, f64) = match shape.extent {
+            crate::ir::ChartUserShapeExtent::Corner { x, y } => (
+                ((x - shape.from.0) * area_w).max(0.0),
+                ((y - shape.from.1) * area_h).max(0.0),
+            ),
+            crate::ir::ChartUserShapeExtent::Size { width, height } => (width, height),
+        };
+        let _ = write!(
+            out,
+            "#place(top + left, dx: {}pt, dy: {}pt)[",
+            format_f64(shape.from.0 * area_w),
+            format_f64(shape.from.1 * area_h)
+        );
+        let sized = crate::ir::ImageData {
+            width: Some(width),
+            height: Some(height),
+            ..picture.clone()
+        };
+        generate_image(out, &sized, ctx);
+        out.push_str("]\n");
     }
 }
 
@@ -6049,11 +6185,24 @@ fn write_chart_user_shapes(out: &mut String, chart: &Chart, area: (f64, f64), ti
 /// baseline where [`write_chart_user_shapes`] measured it. Office shares one
 /// line box across the runs of a line, so a paragraph mixing sizes takes the
 /// first run's rather than growing per run.
-fn write_chart_user_shape_text(out: &mut String, shape: &crate::ir::ChartUserShape, box_w: f64) {
+///
+/// `room` is how far the outline's text rectangle stands in from the box.
+fn write_chart_user_shape_text(
+    out: &mut String,
+    shape: &crate::ir::ChartUserShape,
+    (box_w, box_h): (f64, f64),
+    room: Option<crate::ir::Insets>,
+) {
     if shape.paragraphs.is_empty() {
         return;
     }
-    let insets: crate::ir::Insets = shape.text_insets;
+    let mut insets: crate::ir::Insets = shape.text_insets;
+    if let Some(room) = room {
+        insets.left += room.left;
+        insets.top += room.top;
+        insets.right += room.right;
+        insets.bottom += room.bottom;
+    }
     // A wrapping body is bounded by what the insets leave of the box; a
     // `wrap="none"` one is not bounded at all.
     let text_w: String = if shape.no_wrap {
@@ -6066,10 +6215,22 @@ fn write_chart_user_shape_text(out: &mut String, shape: &crate::ir::ChartUserSha
     };
     let _ = write!(
         out,
-        "#place(top + left, dx: {}pt, dy: {}pt, box(width: {text_w})[",
+        "#place(top + left, dx: {}pt, dy: {}pt, box(width: {text_w}{})[",
         format_f64(insets.left),
-        format_f64(insets.top.round())
+        format_f64(insets.top.round()),
+        // Centred text stands in the middle of what the insets leave.
+        if shape.vertical_center {
+            format!(
+                ", height: {}pt",
+                format_f64((box_h - insets.top - insets.bottom).max(0.0))
+            )
+        } else {
+            String::new()
+        }
     );
+    if shape.vertical_center {
+        out.push_str("#align(horizon)[");
+    }
 
     for paragraph in &shape.paragraphs {
         let (above_pt, below_pt): (f64, f64) = chart_user_shape_line_box_pt(paragraph);
@@ -6096,6 +6257,9 @@ fn write_chart_user_shape_text(out: &mut String, shape: &crate::ir::ChartUserSha
         out.push(']');
     }
 
+    if shape.vertical_center {
+        out.push(']');
+    }
     // Closes the body box opened above, and the `place` holding it.
     out.push_str("])");
 }
