@@ -122,15 +122,6 @@ fn extract_cond_fmt_style(
     result
 }
 
-/// Parse an ARGB hex string from umya Color into an IR Color.
-fn parse_umya_color_argb(color: &umya_spreadsheet::Color) -> Option<Color> {
-    let argb = color.get_argb();
-    if argb.is_empty() {
-        return None;
-    }
-    parse_argb_color(argb)
-}
-
 /// Interpolate between two colors based on a ratio (0.0 = color_a, 1.0 = color_b).
 fn interpolate_color(color_a: Color, color_b: Color, ratio: f64) -> Color {
     let ratio = ratio.clamp(0.0, 1.0);
@@ -258,6 +249,8 @@ fn apply_color_scale_rule(
     sheet: &umya_spreadsheet::Worksheet,
     rule: &umya_spreadsheet::ConditionalFormattingRule,
     ranges: &[CellRange],
+    formulas: &RuleFormulas<'_>,
+    theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     overrides: &mut HashMap<CellPos, CondFmtOverride>,
 ) {
     let Some(cs) = rule.get_color_scale() else {
@@ -267,33 +260,31 @@ fn apply_color_scale_rule(
     let colors: Vec<Option<Color>> = cs
         .get_color_collection()
         .iter()
-        .map(parse_umya_color_argb)
+        .map(|color| resolve_style_color(color, theme))
         .collect();
 
     if colors.len() < 2 {
         return;
     }
 
-    let numeric_vals: Vec<f64> = collect_numeric_values_in_ranges(sheet, ranges);
-    let Some((min_val, max_val, val_range)) = compute_min_max(&numeric_vals) else {
+    let Some(scale) = ValueScale::of(sheet, ranges, formulas) else {
         return;
     };
-
     // Each colour stop sits on the value its `<cfvo>` names. A stop with no
     // resolvable cfvo is spaced evenly between the endpoints, which is what
     // the whole ramp used to do.
     let cfvos = cs.get_cfvo_collection();
     let last_stop: f64 = (colors.len() - 1) as f64;
-    let anchors: Vec<f64> = (0..colors.len())
+    let mut anchors: Vec<f64> = (0..colors.len())
         .map(|index| {
             cfvos
                 .get(index)
-                .and_then(|cfvo| {
-                    resolve_color_scale_cfvo(cfvo, min_val, max_val, val_range, &numeric_vals)
-                })
-                .unwrap_or(min_val + val_range * (index as f64 / last_stop))
+                .and_then(|cfvo| scale.cfvo(cfvo))
+                .unwrap_or(scale.min + scale.span() * (index as f64 / last_stop))
         })
         .collect();
+    // Bounds given from high to low read as if given from low to high.
+    anchors.sort_by(f64::total_cmp);
 
     let resolved_colors: Vec<Color> = colors
         .iter()
@@ -335,6 +326,8 @@ fn apply_data_bar_rule(
     sheet: &umya_spreadsheet::Worksheet,
     rule: &umya_spreadsheet::ConditionalFormattingRule,
     ranges: &[CellRange],
+    formulas: &RuleFormulas<'_>,
+    theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     overrides: &mut HashMap<CellPos, CondFmtOverride>,
     raw_hint: Option<&RawCondFmtHint>,
 ) {
@@ -345,11 +338,10 @@ fn apply_data_bar_rule(
     let bar_color: Color = db
         .get_color_collection()
         .first()
-        .and_then(parse_umya_color_argb)
+        .and_then(|color| resolve_style_color(color, theme))
         .unwrap_or(Color::new(0x63, 0x8E, 0xC6)); // default blue
 
-    let numeric_vals: Vec<f64> = collect_numeric_values_in_ranges(sheet, ranges);
-    let Some((range_min, range_max, _)) = compute_min_max(&numeric_vals) else {
+    let Some(scale) = ValueScale::of(sheet, ranges, formulas) else {
         return;
     };
 
@@ -358,12 +350,12 @@ fn apply_data_bar_rule(
     let cfvos = db.get_cfvo_collection();
     let axis_min: f64 = cfvos
         .first()
-        .and_then(|cfvo| resolve_data_bar_cfvo(cfvo, range_min, range_max))
-        .unwrap_or(range_min);
+        .and_then(|cfvo| scale.cfvo(cfvo))
+        .unwrap_or(scale.min);
     let axis_max: f64 = cfvos
         .get(1)
-        .and_then(|cfvo| resolve_data_bar_cfvo(cfvo, range_min, range_max))
-        .unwrap_or(range_max);
+        .and_then(|cfvo| scale.cfvo(cfvo))
+        .unwrap_or(scale.max);
     let axis_range: f64 = axis_max - axis_min;
 
     // Excel maps the axis onto [minLength, maxLength] percent of the cell
@@ -400,76 +392,90 @@ fn apply_data_bar_rule(
     }
 }
 
-/// Resolve one colorScale `<cfvo>` to the value its colour stop sits on.
-///
-/// A `percentile` stop anchors on the p-th percentile *of the data*, which is
-/// only the same number as a linear position for symmetrically distributed
-/// values. Reading it as a position put the middle stop of a skewed range in
-/// the wrong place and shifted every colour between the endpoints (#653).
-///
-/// `None` for types this cannot resolve (`formula`), leaving the caller to
-/// space that stop evenly.
-fn resolve_color_scale_cfvo(
-    cfvo: &umya_spreadsheet::ConditionalFormatValueObject,
-    min_val: f64,
-    max_val: f64,
-    val_range: f64,
-    values: &[f64],
-) -> Option<f64> {
-    use umya_spreadsheet::ConditionalFormatValueObjectValues as CfvoType;
-    match cfvo.get_type() {
-        CfvoType::Min => Some(min_val),
-        CfvoType::Max => Some(max_val),
-        CfvoType::Number => cfvo.get_val().parse().ok(),
-        CfvoType::Percent => {
-            let pct: f64 = cfvo.get_val().parse().ok()?;
-            Some(min_val + val_range * (pct / 100.0))
-        }
-        CfvoType::Percentile => {
-            let pct: f64 = cfvo.get_val().parse().ok()?;
-            Some(percentile(values, pct))
-        }
-        _ => None,
-    }
-}
-
-/// Where a value sits on a ramp whose stops are pinned to `anchors`.
+/// Where a value sits on a ramp whose stops are pinned to `anchors`, which
+/// ascend.
 ///
 /// Returns the index of the segment the value falls in and how far along it
-/// is, so the caller interpolates between that segment's two colours. Anchors
-/// are assumed non-decreasing; a zero-width segment yields its start.
+/// is, so the caller interpolates between that segment's two colours. A
+/// value on several stops takes the last one's colour where that ends the
+/// ramp, and the first one's otherwise, as Windows Excel paints a range of
+/// equal values.
 fn color_scale_position(value: f64, anchors: &[f64]) -> (usize, f64) {
     let last: usize = anchors.len().saturating_sub(2);
-    for index in 0..anchors.len().saturating_sub(1) {
+    if anchors.last().is_some_and(|end| value >= *end) {
+        return (last, 1.0);
+    }
+    for index in 0..=last {
         let (low, high) = (anchors[index], anchors[index + 1]);
-        if value <= high || index == last {
-            let width: f64 = high - low;
-            let ratio: f64 = if width.abs() < f64::EPSILON {
-                0.0
-            } else {
-                (value - low) / width
-            };
-            return (index, ratio.clamp(0.0, 1.0));
+        if value <= low {
+            return (index, 0.0);
+        }
+        if value <= high {
+            return (index, (value - low) / (high - low));
         }
     }
     (0, 0.0)
 }
 
-/// Resolve a dataBar cfvo to an absolute axis value. Returns None for types
-/// that fall back to the observed range bounds (min/max/formula).
-fn resolve_data_bar_cfvo(
-    cfvo: &umya_spreadsheet::ConditionalFormatValueObject,
-    range_min: f64,
-    range_max: f64,
-) -> Option<f64> {
-    use umya_spreadsheet::ConditionalFormatValueObjectValues as CfvoType;
-    match cfvo.get_type() {
-        CfvoType::Number => cfvo.get_val().parse().ok(),
-        CfvoType::Percent => {
-            let pct: f64 = cfvo.get_val().parse().ok()?;
-            Some(range_min + (range_max - range_min) * (pct / 100.0))
+/// The numbers a colour scale, data bar or icon set measures its thresholds
+/// (`<cfvo>`) against.
+struct ValueScale<'a> {
+    values: Vec<f64>,
+    min: f64,
+    max: f64,
+    sheet: &'a str,
+    base: (u32, u32),
+    formulas: &'a RuleFormulas<'a>,
+}
+
+impl<'a> ValueScale<'a> {
+    /// `None` when the ranges hold no number.
+    fn of(
+        sheet: &'a umya_spreadsheet::Worksheet,
+        ranges: &[CellRange],
+        formulas: &'a RuleFormulas<'a>,
+    ) -> Option<Self> {
+        let values: Vec<f64> = collect_numeric_values_in_ranges(sheet, ranges);
+        let (min, max, _) = compute_min_max(&values)?;
+        Some(Self {
+            values,
+            min,
+            max,
+            sheet: sheet.get_name(),
+            base: formula_base(ranges)?,
+            formulas,
+        })
+    }
+
+    fn span(&self) -> f64 {
+        self.max - self.min
+    }
+
+    /// The value a threshold of `kind` names. A `percentile` is one *of the
+    /// data*, which is only the same number as a linear position for evenly
+    /// spread values (#653). Any operand may be a formula, `num` with a cell
+    /// reference being the common one. `None` for a kind it does not know or
+    /// a formula without a number.
+    fn threshold(&self, kind: &str, operand: &str) -> Option<f64> {
+        let number = || {
+            operand.parse::<f64>().ok().or_else(|| {
+                self.formulas
+                    .number(self.sheet, operand, self.base, self.base)
+            })
+        };
+        match kind {
+            "min" => Some(self.min),
+            "max" => Some(self.max),
+            "num" | "formula" => number(),
+            "percent" => Some(self.min + self.span() * (number()? / 100.0)),
+            "percentile" => Some(percentile(&self.values, number()?)),
+            _ => None,
         }
-        _ => None,
+    }
+
+    fn cfvo(&self, cfvo: &umya_spreadsheet::ConditionalFormatValueObject) -> Option<f64> {
+        use umya_spreadsheet::EnumTrait;
+        self.threshold(cfvo.get_type().get_value_string(), cfvo.get_val())
     }
 }
 
@@ -478,13 +484,14 @@ fn apply_icon_set_rule(
     sheet: &umya_spreadsheet::Worksheet,
     rule: &umya_spreadsheet::ConditionalFormattingRule,
     ranges: &[CellRange],
+    formulas: &RuleFormulas<'_>,
     overrides: &mut HashMap<CellPos, CondFmtOverride>,
     raw_hint: Option<&RawCondFmtHint>,
 ) {
-    let numeric_vals: Vec<f64> = collect_numeric_values_in_ranges(sheet, ranges);
-    let Some((min_val, max_val, val_range)) = compute_min_max(&numeric_vals) else {
+    let Some(scale) = ValueScale::of(sheet, ranges, formulas) else {
         return;
     };
+    let (min_val, val_range) = (scale.min, scale.span());
 
     // Prefer the cfvo (type, val) pairs parsed from the raw worksheet XML:
     // umya-spreadsheet drops cfvos written as start/end tag pairs, and its
@@ -496,9 +503,7 @@ fn apply_icon_set_rule(
         .map(|cfvos| {
             cfvos
                 .iter()
-                .filter_map(|(kind, raw_val)| {
-                    icon_cfvo_threshold(kind, raw_val, min_val, max_val, val_range, &numeric_vals)
-                })
+                .filter_map(|(kind, raw_val)| scale.threshold(kind, raw_val))
                 .collect::<Vec<f64>>()
         })
         .filter(|thresholds| thresholds.len() >= 2)
@@ -1299,13 +1304,21 @@ pub(crate) fn build_cond_fmt_overrides(
                     );
                 }
                 ConditionalFormatValues::ColorScale => {
-                    apply_color_scale_rule(sheet, rule, &ranges, &mut overrides);
+                    apply_color_scale_rule(sheet, rule, &ranges, formulas, theme, &mut overrides);
                 }
                 ConditionalFormatValues::DataBar => {
-                    apply_data_bar_rule(sheet, rule, &ranges, &mut overrides, raw_hint);
+                    apply_data_bar_rule(
+                        sheet,
+                        rule,
+                        &ranges,
+                        formulas,
+                        theme,
+                        &mut overrides,
+                        raw_hint,
+                    );
                 }
                 ConditionalFormatValues::IconSet => {
-                    apply_icon_set_rule(sheet, rule, &ranges, &mut overrides, raw_hint);
+                    apply_icon_set_rule(sheet, rule, &ranges, formulas, &mut overrides, raw_hint);
                 }
                 ConditionalFormatValues::Top10
                 | ConditionalFormatValues::AboveAverage
@@ -1336,36 +1349,6 @@ pub(crate) fn build_cond_fmt_overrides(
     overrides
 }
 
-/// Determine which icon index a value falls into based on thresholds.
-/// Resolve one icon-set `<cfvo>` (type, value) into the numeric threshold a
-/// cell value is compared against. Excel's cfvo types map differently:
-/// `num` is a literal value, `percent` is a fraction of the value range,
-/// `percentile` is the p-th percentile of the values, and `min`/`max` are
-/// the extremes (issue #406). Unsupported types (e.g. `formula`) yield None.
-fn icon_cfvo_threshold(
-    kind: &str,
-    raw_val: &str,
-    min_val: f64,
-    max_val: f64,
-    val_range: f64,
-    values: &[f64],
-) -> Option<f64> {
-    match kind {
-        "min" => Some(min_val),
-        "max" => Some(max_val),
-        "num" => raw_val.parse::<f64>().ok(),
-        "percent" => {
-            let pct: f64 = raw_val.parse().ok()?;
-            Some(min_val + val_range * (pct / 100.0))
-        }
-        "percentile" => {
-            let pct: f64 = raw_val.parse().ok()?;
-            Some(percentile(values, pct))
-        }
-        _ => None,
-    }
-}
-
 /// The `pct`-th percentile (0-100) of `values` using linear interpolation
 /// between closest ranks — Excel's `PERCENTILE.INC` convention.
 fn percentile(values: &[f64], pct: f64) -> f64 {
@@ -1384,6 +1367,7 @@ fn percentile(values: &[f64], pct: f64) -> f64 {
     sorted[lower] * (1.0 - weight) + sorted[upper] * weight
 }
 
+/// Determine which icon index a value falls into based on thresholds.
 fn evaluate_icon_index(val: f64, thresholds: &[f64], num_icons: usize) -> usize {
     if num_icons == 0 {
         return 0;

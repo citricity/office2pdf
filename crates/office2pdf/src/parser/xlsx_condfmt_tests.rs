@@ -1625,6 +1625,74 @@ fn test_cond_fmt_stop_if_true_keeps_lower_rules_off() {
     assert_eq!(scaled, [true, true, false]);
 }
 
+/// Colour scales as Windows Excel paints them: a range of equal values, or
+/// one whose median is its maximum, takes the last colour; a bound may be a
+/// cell or a formula; bounds given high to low read low to high; and a
+/// colour may be a theme colour.
+#[test]
+fn test_color_scale_ties_references_and_theme_colours() {
+    let red = Color::new(0xFF, 0, 0);
+    let yellow = Color::new(0xFF, 0xFF, 0);
+    let green = Color::new(0, 0xFF, 0);
+    const THREE: &str = r#"<cfvo type="min"/><cfvo type="percentile" val="50"/><cfvo type="max"/>"#;
+    let ryg: &str = r#"<color rgb="FFFF0000"/><color rgb="FFFFFF00"/><color rgb="FF00FF00"/>"#;
+    let cases: [([f64; 3], &str, &str, [Color; 3]); 6] = [
+        ([1.0, 2.0, 2.0], THREE, ryg, [red, green, green]),
+        ([1.0, 1.0, 2.0], THREE, ryg, [red, red, green]),
+        ([4.0, 4.0, 4.0], THREE, ryg, [green, green, green]),
+        (
+            [1.0, 3.0, 8.0],
+            r#"<cfvo type="formula" val="$H$1-1"/><cfvo type="num" val="$H$1"/><cfvo type="num" val="$H$2"/>"#,
+            ryg,
+            [red, yellow, green],
+        ),
+        (
+            [9.0, 1.0, 1.0],
+            r#"<cfvo type="num" val="9"/><cfvo type="num" val="1"/>"#,
+            r#"<color rgb="FFFF0000"/><color rgb="FFFFFF00"/>"#,
+            [yellow, red, red],
+        ),
+        (
+            [1.0, 2.0, 2.0],
+            r#"<cfvo type="min"/><cfvo type="max"/>"#,
+            r#"<color rgb="FFFF0000"/><color theme="4"/>"#,
+            [
+                red,
+                Color::new(0x44, 0x72, 0xC4),
+                Color::new(0x44, 0x72, 0xC4),
+            ],
+        ),
+    ];
+    let data = build_xlsx_with_cond_fmt(|sheet| {
+        for (column, (values, ..)) in (1..).zip(&cases) {
+            for (row, value) in (1..).zip(values) {
+                sheet.get_cell_mut((column, row)).set_value_number(*value);
+            }
+        }
+        sheet.get_cell_mut("H1").set_value_number(3.0);
+        sheet.get_cell_mut("H2").set_value_number(8.0);
+    });
+    let rules: String = ('A'..)
+        .zip(1..)
+        .zip(&cases)
+        .map(|((column, priority), (_, cfvos, colors, _))| {
+            format!(
+                r#"<conditionalFormatting sqref="{column}1:{column}3"><cfRule type="colorScale" priority="{priority}"><colorScale>{cfvos}{colors}</colorScale></cfRule></conditionalFormatting>"#
+            )
+        })
+        .collect();
+    let data = edit_sheet1_xml(&data, |xml| {
+        xml.replacen("</sheetData>", &format!("</sheetData>{rules}"), 1)
+    });
+
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let rows = &get_sheet_page(&doc, 0).table.rows;
+    for (column, (values, _, _, expected)) in cases.iter().enumerate() {
+        let painted = [0, 1, 2].map(|row: usize| rows[row].cells[column].background);
+        assert_eq!(painted, expected.map(Some), "column {column}: {values:?}");
+    }
+}
+
 /// The style of a cell's first run.
 fn first_run_style(cell: &TableCell) -> TextStyle {
     match &cell.content[0] {

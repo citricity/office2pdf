@@ -576,6 +576,17 @@ impl<'a> RuleFormulas<'a> {
         engine.scalar(&expr, &context).ok()
     }
 
+    /// The number a rule's `formula` gives for `cell`.
+    pub(crate) fn number(
+        &self,
+        sheet: &str,
+        formula: &str,
+        base: (u32, u32),
+        cell: (u32, u32),
+    ) -> Option<f64> {
+        to_number(&self.value(sheet, formula, base, cell)?).ok()
+    }
+
     /// Whether a rule's `formula` holds for `cell`: not for an error, nor
     /// for a formula the engine does not model.
     pub(crate) fn is_true(
