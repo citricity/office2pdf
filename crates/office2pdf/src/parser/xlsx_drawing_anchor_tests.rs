@@ -1171,3 +1171,36 @@ fn windows_start_offsets_stop_at_their_cells_far_edge() {
     let past = "<xdr:from><xdr:col>2</xdr:col><xdr:colOff>1219200</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>381000</xdr:rowOff></xdr:from>";
     assert_eq!(place(past.to_string()), place(from_cell(3, 3)));
 }
+
+/// A hidden group hides the pictures inside it and no others.
+#[test]
+fn a_hidden_group_hides_only_its_own_pictures() {
+    let group = |hidden: &str, content: &str| {
+        format!(
+            r#"<xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr id="9" name="g"{hidden}/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr/>{content}</xdr:grpSp>"#
+        )
+    };
+    let images_of = |content: &str| {
+        let anchor = format!(
+            "<xdr:twoCellAnchor>{}{}{content}<xdr:clientData/></xdr:twoCellAnchor>",
+            from_cell(0, 0),
+            to_cell(1, 1),
+        );
+        crate::parser::xlsx::xlsx_drawing::parse_drawing_image_anchors(&format!(
+            "<xdr:wsDr {DRAWING_NS}>{anchor}</xdr:wsDr>"
+        ))
+        .into_iter()
+        .map(|(_, blip)| blip.rid)
+        .collect::<Vec<String>>()
+    };
+    let hidden = group(r#" hidden="1""#, &PICTURE.replace("rId1", "rIdHidden"));
+    assert_eq!(
+        images_of(&group("", &format!("{hidden}{PICTURE}"))),
+        ["rId1"]
+    );
+    assert_eq!(
+        images_of(&group("", &format!("{PICTURE}{hidden}"))),
+        ["rId1"]
+    );
+    assert!(images_of(&group(r#" hidden="1""#, &group("", PICTURE))).is_empty());
+}

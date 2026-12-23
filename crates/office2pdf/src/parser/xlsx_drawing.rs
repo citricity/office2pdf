@@ -1160,6 +1160,20 @@ fn names_hidden_object(e: &quick_xml::events::BytesStart<'_>) -> bool {
     xml_util::get_attr_str(e, b"hidden").is_some_and(|value| matches!(value.as_str(), "1" | "true"))
 }
 
+/// Whose hidden flag a `cNvPr` sets: the group's, inside its own `nvGrpSpPr`,
+/// else the object's.
+fn named_object<'a>(
+    in_group_names: bool,
+    groups: &'a mut [bool],
+    object: &'a mut bool,
+) -> Option<&'a mut bool> {
+    if in_group_names {
+        groups.last_mut()
+    } else {
+        Some(object)
+    }
+}
+
 /// Parse `<xdr:pic>` anchors, and shapes filled with a picture, from a
 /// worksheet drawing: anchor geometry plus the picture's blip.
 pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry, PictureBlip)> {
@@ -1197,9 +1211,11 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
     let mut color_change: Option<crate::parser::drawingml::ImageColorChange> = None;
     let mut turn = PictureTurn::default();
     let mut web_extension = false;
-    // `hidden="1"` on the `cNvPr` of the picture, or of the group round it.
+    // `hidden="1"` on the `cNvPr` of the picture, or of each group round it,
+    // outermost first.
     let mut hidden_object = false;
-    let mut hidden_group = false;
+    let mut hidden_groups: Vec<bool> = Vec::new();
+    let mut in_group_names = false;
 
     loop {
         match reader.read_event() {
@@ -1216,7 +1232,8 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     turn = PictureTurn::default();
                     web_extension = false;
                     hidden_object = false;
-                    hidden_group = false;
+                    hidden_groups.clear();
+                    in_group_names = false;
                 }
                 b"from" if in_anchor => corner_target = Some(true),
                 b"to" if in_anchor => {
@@ -1235,18 +1252,20 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     in_pic = true;
                     hidden_object = false;
                 }
+                b"grpSp" if in_anchor => hidden_groups.push(false),
+                b"nvGrpSpPr" if in_anchor => in_group_names = true,
                 b"cNvPr" if in_anchor => {
-                    *(if in_pic {
-                        &mut hidden_object
-                    } else {
-                        &mut hidden_group
-                    }) |= names_hidden_object(e);
+                    if let Some(hidden) =
+                        named_object(in_group_names, &mut hidden_groups, &mut hidden_object)
+                    {
+                        *hidden = names_hidden_object(e);
+                    }
                 }
                 // A picture carrying an alpha or recolour effect spells its
                 // blip as a start element with children (issue #1066).
                 b"blip" if in_pic => {
                     in_blip = true;
-                    if !(hidden_object || hidden_group)
+                    if !(hidden_object || hidden_groups.contains(&true))
                         && let Some(rid) = blip_embed_rid(e)
                     {
                         blip_rid = Some(rid);
@@ -1316,15 +1335,15 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                 if in_anchor && local.as_ref() == b"pos" && !in_pic {
                     (from.col_off, from.row_off) = absolute_anchor_pos(e);
                 }
-                if in_anchor && local.as_ref() == b"cNvPr" {
-                    *(if in_pic {
-                        &mut hidden_object
-                    } else {
-                        &mut hidden_group
-                    }) |= names_hidden_object(e);
+                if in_anchor
+                    && local.as_ref() == b"cNvPr"
+                    && let Some(hidden) =
+                        named_object(in_group_names, &mut hidden_groups, &mut hidden_object)
+                {
+                    *hidden = names_hidden_object(e);
                 }
                 if in_pic
-                    && !(hidden_object || hidden_group)
+                    && !(hidden_object || hidden_groups.contains(&true))
                     && local.as_ref() == b"blip"
                     && let Some(rid) = blip_embed_rid(e)
                 {
@@ -1387,6 +1406,10 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     in_pic = false;
                     corner_target = None;
                 }
+                b"grpSp" => {
+                    hidden_groups.pop();
+                }
+                b"nvGrpSpPr" => in_group_names = false,
                 b"blip" => in_blip = false,
                 b"clrFrom" | b"clrTo" => clr_slot = None,
                 b"clrChange" if in_blip => {
