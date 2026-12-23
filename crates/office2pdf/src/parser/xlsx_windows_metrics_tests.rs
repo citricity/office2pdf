@@ -392,7 +392,7 @@ fn windows_row_edges_match_windows_excel() {
 /// anywhere, each at the pitch Windows Excel prints.
 #[test]
 fn windows_default_row_pitch_matches_windows_excel() {
-    let cases: [(&str, f64, f64); 12] = [
+    let cases: [(&str, f64, f64); 19] = [
         ("Calibri", 8.0, 10.80),
         ("Calibri", 9.0, 11.88),
         ("Calibri", 10.0, 13.08),
@@ -405,6 +405,14 @@ fn windows_default_row_pitch_matches_windows_excel() {
         ("Aptos", 11.0, 15.24),
         ("Times New Roman", 11.0, 13.92),
         ("Verdana", 10.0, 12.96),
+        // Issue #2727.
+        ("Arial Narrow", 11.0, 13.92),
+        ("Century Gothic", 9.0, 11.88),
+        ("Comic Sans MS", 16.0, 24.72),
+        ("Malgun Gothic", 11.0, 16.68),
+        ("맑은 고딕", 11.0, 16.68),
+        ("Trebuchet MS", 10.0, 13.56),
+        ("Trebuchet MS", 11.0, 14.88),
     ];
     let rows: String = (1..=30)
         .map(|row| {
@@ -2230,6 +2238,28 @@ fn windows_unstyled_cells_print_in_the_normal_fonts_stand_in() {
         assert_eq!(
             cell_font_families(&sheet_pages(&data, layout)[0]),
             [Some(family.to_string())]
+        );
+    }
+}
+
+/// The same faces as cell fonts raise a row to their own screen row: under a
+/// Calibri 7 Normal font (12 pixels, 79 units) Windows Excel prints Comic Sans
+/// MS 16 at 210 device units, Malgun Gothic 11 at 144, Century Gothic 20 at
+/// 230 and Trebuchet MS 8 at 118 (issue #2727).
+#[test]
+fn windows_rows_grow_to_measured_faces_screen_rows() {
+    let normal: WindowsFontMetrics = font_metrics("Calibri", 7.0);
+    for (family, size_pt, units) in [
+        ("Comic Sans MS", 16.0, 210.0),
+        ("Malgun Gothic", 11.0, 144.0),
+        ("Century Gothic", 20.0, 230.0),
+        ("Trebuchet MS", 8.0, 118.0),
+    ] {
+        let row_pt: f64 = font_metrics(family, size_pt).screen_row_pt();
+        let printed: f64 = normal.printed_row_pt(row_pt, 1.0) * DEVICE_UNITS_PER_PT;
+        assert!(
+            (printed - units).abs() < 1.01,
+            "{family} {size_pt} prints {printed} units, Windows Excel {units}"
         );
     }
 }

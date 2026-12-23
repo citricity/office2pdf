@@ -325,6 +325,10 @@ pub(super) struct WindowsFontMetrics {
 /// a large face pushed the probe columns onto a second page (Calibri 36,
 /// Arial and Aptos 28 and 36), `S` is the digit-advance rule's, which every
 /// other measured size of those faces bears out.
+///
+/// The last five faces were read off automatic rows only: `R` from the face as
+/// the Normal font, the screen row from it as a cell font under Calibri 7
+/// (issue #2727). Their digit widths are the derived ones, which match.
 type MeasuredSizes = &'static [(f64, u16, u16, u16, u16)];
 const MEASURED: &[(&str, MeasuredSizes)] = &[
     (
@@ -465,6 +469,73 @@ const MEASURED: &[(&str, MeasuredSizes)] = &[
             (20.0, 17, 106, 33, 210),
         ],
     ),
+    (
+        "Arial Narrow",
+        &[
+            (8.0, 5, 31, 17, 86),
+            (9.0, 5, 34, 18, 97),
+            (10.0, 6, 38, 17, 106),
+            (11.0, 7, 42, 22, 116),
+            (12.0, 7, 46, 21, 126),
+            (14.0, 9, 53, 24, 143),
+        ],
+    ),
+    (
+        "Century Gothic",
+        &[
+            (8.0, 6, 37, 18, 91),
+            (9.0, 7, 42, 19, 99),
+            (10.0, 7, 46, 18, 108),
+            (11.0, 8, 51, 22, 119),
+            (12.0, 9, 55, 23, 128),
+            (14.0, 11, 65, 24, 151),
+            (16.0, 12, 74, 26, 169),
+            (18.0, 13, 83, 32, 193),
+            (20.0, 15, 93, 35, 212),
+        ],
+    ),
+    (
+        "Comic Sans MS",
+        &[
+            (8.0, 7, 41, 17, 111),
+            (9.0, 7, 46, 19, 121),
+            (10.0, 8, 51, 20, 133),
+            (11.0, 9, 56, 22, 147),
+            (12.0, 10, 61, 26, 159),
+            (14.0, 12, 71, 28, 183),
+            (16.0, 13, 81, 32, 206),
+            (18.0, 15, 92, 36, 234),
+            (20.0, 16, 102, 42, 256),
+        ],
+    ),
+    (
+        "Malgun Gothic",
+        &[
+            (8.0, 6, 37, 15, 102),
+            (9.0, 7, 41, 16, 114),
+            (10.0, 7, 46, 18, 124),
+            (11.0, 8, 51, 22, 139),
+            (12.0, 9, 55, 23, 149),
+            (14.0, 10, 64, 27, 172),
+            (16.0, 12, 73, 35, 192),
+            (18.0, 13, 83, 35, 219),
+            (20.0, 15, 92, 42, 242),
+        ],
+    ),
+    (
+        "Trebuchet MS",
+        &[
+            (8.0, 6, 35, 18, 92),
+            (9.0, 6, 39, 20, 103),
+            (10.0, 7, 44, 20, 113),
+            (11.0, 8, 48, 22, 124),
+            (12.0, 8, 52, 24, 133),
+            (14.0, 10, 61, 25, 154),
+            (16.0, 11, 70, 28, 174),
+            (18.0, 13, 79, 31, 195),
+            (20.0, 14, 88, 37, 216),
+        ],
+    ),
 ];
 
 /// The metrics of the Normal font, or of Excel's default Calibri 11 when the
@@ -500,6 +571,7 @@ const CHARTSHEET_GRID_ROW_UNITS_PER_PX: f64 = 127.0 / 20.0;
 /// them, else derived from the face's digit advance and line pitch.
 pub(super) fn font_metrics(family: &str, size_pt: f64) -> WindowsFontMetrics {
     let measured = |family: &str| -> Option<WindowsFontMetrics> {
+        let family: &str = crate::render::font_subst::alias_family(family).unwrap_or(family);
         let (_, sizes) = MEASURED
             .iter()
             .find(|(face, _)| face.eq_ignore_ascii_case(family))?;

@@ -151,7 +151,7 @@ fn normalized_lookup_key(font_family: &str) -> String {
     }
 }
 
-fn alias_family(font_family: &str) -> Option<&'static str> {
+pub(crate) fn alias_family(font_family: &str) -> Option<&'static str> {
     let trimmed = font_family.trim();
     let lower = trimmed.to_ascii_lowercase();
     if lower.starts_with("pretendard") && lower != "pretendard" {
