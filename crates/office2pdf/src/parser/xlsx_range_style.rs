@@ -5,7 +5,7 @@
 //! areas overlap, each property (the fill, the ink, every border side) comes
 //! from the last element in Excel's order that states it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ir::{BorderLineStyle, BorderSide, CellBorder, Color, LineCap, LineJoin};
 
@@ -124,6 +124,8 @@ pub(in crate::parser::xlsx) struct RangeStyle {
     row_areas: HashMap<u32, Vec<StyledArea>>,
     /// The ink the sheet prints anyway, which the style need not state.
     default_ink: Color,
+    /// A pivot table's labels that leave room for an expand button.
+    buttons: HashSet<(u32, u32)>,
 }
 
 /// What the highest-ranked element that states a side says of it.
@@ -165,7 +167,31 @@ impl RangeStyle {
             areas,
             row_areas,
             default_ink,
+            buttons: HashSet::new(),
         })
+    }
+
+    /// `style` with the cells an expand button takes room in; those alone,
+    /// painting nothing, where there is no style. `None` with neither.
+    pub(super) fn with_buttons(style: Option<Self>, buttons: HashSet<(u32, u32)>) -> Option<Self> {
+        if buttons.is_empty() {
+            return style;
+        }
+        let unpainted = || Self {
+            blocks: Vec::new(),
+            areas: Vec::new(),
+            row_areas: HashMap::new(),
+            default_ink: Color::black(),
+            buttons: HashSet::new(),
+        };
+        Some(Self {
+            buttons,
+            ..style.unwrap_or_else(unpainted)
+        })
+    }
+
+    pub(in crate::parser::xlsx) fn button_cells(&self) -> impl Iterator<Item = (u32, u32)> {
+        self.buttons.iter().copied()
     }
 
     /// First and last column the style can visibly paint. The range may

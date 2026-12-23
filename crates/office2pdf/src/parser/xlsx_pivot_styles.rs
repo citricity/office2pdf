@@ -8,7 +8,7 @@
 //! A pivot table that names no style prints none, whatever the workbook's
 //! `defaultPivotStyle` is.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
@@ -134,6 +134,9 @@ struct FieldLayout {
     compact: bool,
 }
 
+/// The index that stands for the data fields in a list of fields.
+const DATA_FIELDS: i64 = -2;
+
 /// What a `pivotTableDefinition` says of its layout and its style.
 #[derive(Debug, Default)]
 struct PivotTable {
@@ -148,7 +151,10 @@ struct PivotTable {
     fields: Vec<FieldLayout>,
     /// The row fields, outermost first; `-2` stands for the data fields.
     row_fields: Vec<i64>,
-    column_field_count: usize,
+    /// The column fields, likewise.
+    column_fields: Vec<i64>,
+    /// `showDrill="0"` leaves the expand buttons out.
+    buttons: bool,
     row_items: Vec<LineItem>,
     column_items: Vec<LineItem>,
     style_name: Option<String>,
@@ -188,6 +194,7 @@ impl PivotTable {
             match element.local_name().as_ref() {
                 b"pivotTableDefinition" => {
                     pivot.page_over_then_down = flag(b"pageOverThenDown");
+                    pivot.buttons = flag_unless_off(b"showDrill");
                 }
                 b"location" => {
                     pivot.range = get_attr_str(&element, b"ref")
@@ -206,12 +213,18 @@ impl PivotTable {
                 name @ (b"rowFields" | b"colFields" | b"rowItems" | b"colItems") => {
                     list = name.to_vec();
                 }
-                b"field" if list == b"rowFields" => pivot.row_fields.push(
-                    get_attr_str(&element, b"x")
-                        .and_then(|value| value.parse().ok())
-                        .unwrap_or(-2),
-                ),
-                b"field" if list == b"colFields" => pivot.column_field_count += 1,
+                b"field" => {
+                    let fields = match list.as_slice() {
+                        b"rowFields" => &mut pivot.row_fields,
+                        b"colFields" => &mut pivot.column_fields,
+                        _ => continue,
+                    };
+                    fields.push(
+                        get_attr_str(&element, b"x")
+                            .and_then(|value| value.parse().ok())
+                            .unwrap_or(DATA_FIELDS),
+                    );
+                }
                 b"i" if list == b"rowItems" => pivot.row_items.push(LineItem::read(&element)),
                 b"i" if list == b"colItems" => pivot.column_items.push(LineItem::read(&element)),
                 b"x" => {
@@ -251,6 +264,53 @@ impl PivotTable {
                     .is_some_and(|field| field.compact)
             })
             .count() as u32
+    }
+
+    /// The row, from the table's first, that holds the labels of the column
+    /// field at `depth`.
+    fn heading_row(&self, depth: usize) -> u32 {
+        self.first_header_row.saturating_add(depth as u32)
+    }
+
+    /// The label cells Excel leaves room for an expand button in: those of a
+    /// field with another nested in it, and, where the innermost row field
+    /// shares its column with an outer one, its labels too. Measured on a
+    /// Windows Excel export of compact, outline and tabular tables; the
+    /// button itself does not print.
+    fn button_cells(&self) -> HashSet<(u32, u32)> {
+        let mut cells: HashSet<(u32, u32)> = HashSet::new();
+        let Some((first_col, first_row, last_col, last_row)) = self.range.filter(|_| self.buttons)
+        else {
+            return cells;
+        };
+        let innermost: usize = self.row_fields.len().saturating_sub(1);
+        let has_button = |depth: usize| {
+            depth < innermost
+                || (innermost > 0
+                    && self.label_column(innermost) == self.label_column(innermost - 1))
+        };
+        let rows = first_row.saturating_add(self.first_data_row)..=last_row;
+        for (item, row) in self.row_items.iter().zip(rows) {
+            if item.kind != ItemKind::Data {
+                continue;
+            }
+            for depth in (item.repeated..=item.depth()).filter(|depth| has_button(*depth)) {
+                cells.insert((first_col.saturating_add(self.label_column(depth)), row));
+            }
+        }
+        let innermost: usize = self.column_fields.len().saturating_sub(1);
+        let cols = first_col.saturating_add(self.first_data_col)..=last_col;
+        for (item, col) in self.column_items.iter().zip(cols) {
+            if item.kind != ItemKind::Data {
+                continue;
+            }
+            for depth in item.repeated..=item.depth() {
+                if depth < innermost && self.column_fields[depth] != DATA_FIELDS {
+                    cells.insert((col, first_row.saturating_add(self.heading_row(depth))));
+                }
+            }
+        }
+        cells
     }
 
     /// The page (report filter) fields' label cells and value cells: one
@@ -318,14 +378,23 @@ impl AreaList<'_> {
     }
 }
 
-/// Read a pivot table part's style paint. `None` when it names no style, or
-/// one neither the workbook nor Excel defines.
+/// Read how a pivot table part prints: its style's paint, where it names a
+/// style the workbook or Excel defines, and its labels' expand buttons.
+/// `None` where it has neither.
 pub(super) fn parse_pivot_part(
     xml: &str,
     palette: &StylePalette,
     custom: &CustomTableStyles,
 ) -> Option<RangeStyle> {
     let pivot = PivotTable::parse(xml);
+    RangeStyle::with_buttons(paint(&pivot, palette, custom), pivot.button_cells())
+}
+
+fn paint(
+    pivot: &PivotTable,
+    palette: &StylePalette,
+    custom: &CustomTableStyles,
+) -> Option<RangeStyle> {
     let style: ElementFormats = named_style(pivot.style_name.as_deref()?, palette, custom)?;
     let (first_col, first_row, last_col, last_row) = pivot.range?;
     let table = Block {
@@ -366,11 +435,7 @@ pub(super) fn parse_pivot_part(
     let body_rows = Span::all(first_data_row, last_row);
     let header_rows = Span::all(first_row, first_data_row.saturating_sub(1));
     // The header row that holds the labels of the column field at `depth`.
-    let label_row = |depth: usize| {
-        first_row
-            .saturating_add(pivot.first_header_row)
-            .saturating_add(depth as u32)
-    };
+    let label_row = |depth: usize| first_row.saturating_add(pivot.heading_row(depth));
     list.push("wholeTable", all_cols, all_rows);
 
     let grand_rows: u32 = pivot
@@ -428,7 +493,7 @@ pub(super) fn parse_pivot_part(
         }
         // A column field's labels stand in one row, over the columns of its
         // items and subtotals, not over an outer field's.
-        for depth in 0..pivot.column_field_count {
+        for depth in 0..pivot.column_fields.len() {
             let row: u32 = label_row(depth);
             if row >= first_data_row {
                 break;

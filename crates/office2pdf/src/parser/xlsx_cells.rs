@@ -2386,6 +2386,8 @@ pub(super) struct SheetContext {
     /// The alignment indent level of every cell that declares one, read from
     /// the raw package because umya drops the attribute (issue #1109).
     pub(super) cell_indents: super::indent::CellIndentLevels,
+    /// Points a pivot table's label steps aside for its expand button.
+    pub(super) button_insets: HashMap<(u32, u32), f64>,
     /// Fixed printed points reserved by automatic-row `thickTop` and
     /// `thickBot` flags, read from the raw package because the crates.io v2
     /// umya release drops `thickTop` (issue #1228).
@@ -2559,10 +2561,34 @@ impl SheetContext {
     }
 
     /// Points the cell at `(col, row)` insets its text by for its alignment
-    /// indent level: nothing for the cells that declare none.
+    /// indent level and, for a pivot table's label, its expand button:
+    /// nothing for the cells that have neither.
     pub(super) fn cell_indent_pt(&self, col: u32, row: u32) -> f64 {
         f64::from(self.cell_indents.get(&(col, row)).copied().unwrap_or(0)) * self.indent_unit_pt
+            + self.button_insets.get(&(col, row)).copied().unwrap_or(0.0)
     }
+}
+
+/// Points Excel moves a pivot table's label right to leave room for its
+/// expand button, which it does not print. `None` for a label that is not
+/// left-aligned, which stays where it is.
+///
+/// Fitted to a Windows Excel export: 6.84, 9.24 and 13.2 pt with the Normal
+/// font and the label both at 8, 11 and 16 pt, and 9.72 pt for a 16 pt label
+/// under an 8 pt Normal font. Arial 10 came out 0.1 pt off the fit, Verdana
+/// 12 up to 1 pt.
+fn button_inset_pt(cell: &umya_spreadsheet::Cell, normal_font: Option<&NormalFont>) -> Option<f64> {
+    let (alignment, _) = extract_cell_alignment(cell);
+    let left: bool = match alignment {
+        Some(alignment) => alignment == crate::ir::Alignment::Left,
+        None => cell.get_value_number().is_none(),
+    };
+    let normal_pt: f64 = normal_font.map_or(11.0, |font| font.size_pt);
+    let own_pt: f64 = cell
+        .get_style()
+        .get_font()
+        .map_or(normal_pt, |font| *font.get_size());
+    left.then_some(0.48 + 0.435 * normal_pt + 0.36 * own_pt)
 }
 
 /// The insets a cell is laid out with before any indent, for the way its text
@@ -5986,6 +6012,11 @@ pub(super) fn prepare_sheet_context(
     let pricing: ColumnPricing = ColumnPricing::of(sheet, normal_font);
     let default_width_pt: f64 = pricing.default_width_pt(sheet, has_sheet_format_properties);
     let cell_indents: super::indent::CellIndentLevels = cell_indents.cloned().unwrap_or_default();
+    let button_insets: HashMap<(u32, u32), f64> = table_styles
+        .iter()
+        .flat_map(crate::parser::xlsx::tables::RangeStyle::button_cells)
+        .filter_map(|cell| Some((cell, button_inset_pt(sheet.get_cell(cell)?, normal_font)?)))
+        .collect();
     let row_boundary_points: super::row_boundaries::RowBoundaryPoints =
         row_boundary_points.cloned().unwrap_or_default();
     let indent_unit_pt: f64 = resolve_indent_unit_pt(normal_font);
@@ -6042,6 +6073,7 @@ pub(super) fn prepare_sheet_context(
             theme: theme.cloned(),
             indexed_colors: indexed_colors.map(|colors| colors.to_vec()),
             cell_indents,
+            button_insets,
             row_boundary_points,
             indent_unit_pt,
             hidden,

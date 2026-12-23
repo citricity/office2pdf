@@ -1279,6 +1279,7 @@ fn empty_sheet_context(
         // A sheet with no used cells has no cell to indent; drawings anchor
         // to the grid, which the indent never moves.
         cell_indents: std::collections::HashMap::new(),
+        button_insets: std::collections::HashMap::new(),
         row_boundary_points: row_boundary_points.cloned().unwrap_or_default(),
         indent_unit_pt: resolve_indent_unit_pt(normal_font),
         hidden,

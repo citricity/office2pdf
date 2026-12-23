@@ -225,3 +225,36 @@ fn a_pivot_table_without_a_style_prints_none() {
         <pivotTableStyleInfo showRowHeaders="1" showColHeaders="1"/></pivotTableDefinition>"#;
     assert!(parse_pivot_part(xml, &palette(), &CustomTableStyles::new()).is_none());
 }
+
+/// Excel sets a label in from its cell's edge where the field can be
+/// expanded: every row label of a compact column that nests fields, but in
+/// tabular form only the outer fields', and the outer column fields'. The
+/// totals and headers stay put, and `showDrill="0"` turns it off.
+#[test]
+fn labels_with_an_expand_button_are_set_in() {
+    let buttons = |attributes: &str, form: &str, rows: &str| {
+        let field = format!(r#"<pivotField {form}/>"#).repeat(4);
+        let xml = format!(
+            r#"<pivotTableDefinition {attributes}><location ref="A1:E6" firstHeaderRow="0" firstDataRow="2" firstDataCol="1"/>
+            <pivotFields>{field}</pivotFields><rowFields><field x="0"/><field x="1"/></rowFields>
+            <rowItems>{rows}<i t="grand"><x/></i></rowItems>
+            <colFields><field x="2"/><field x="3"/></colFields>
+            <colItems><i><x/><x/></i><i r="1"><x v="1"/></i><i t="default"><x/></i><i t="grand"><x/></i></colItems>
+            </pivotTableDefinition>"#
+        );
+        let mut cells: Vec<(u32, u32)> =
+            parse_pivot_part(&xml, &palette(), &CustomTableStyles::new())
+                .map(|style| style.button_cells().collect())
+                .unwrap_or_default();
+        cells.sort_unstable();
+        cells
+    };
+    let compact: &str = r#"<i><x/></i><i r="1"><x/></i><i r="1"><x v="1"/></i>"#;
+    assert_eq!(buttons("", "", compact), [(1, 3), (1, 4), (1, 5), (2, 1)]);
+    assert_eq!(buttons(r#"showDrill="0""#, "", compact), []);
+    let tabular: &str = r#"<i><x/><x/></i><i r="1"><x v="1"/></i><i t="default"><x/></i>"#;
+    assert_eq!(
+        buttons("", r#"compact="0" outline="0""#, tabular),
+        [(1, 3), (2, 1)]
+    );
+}
