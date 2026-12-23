@@ -2489,21 +2489,22 @@ impl XlsxParser {
                         title_columns,
                         fit,
                         page_top_labels,
+                        area_continues: false,
                     },
                     job.is_last(),
                 );
-                for page in settled {
+                for split in xlsx_pagination::split_settled_areas(
+                    settled,
+                    header_footer_scales_with_doc,
+                    options.page_column_cap(),
+                ) {
                     chunks.push(Document {
                         metadata: metadata.clone(),
-                        pages: xlsx_pagination::split_settled_page(
-                            page,
-                            header_footer_scales_with_doc,
-                            options.page_column_cap(),
-                        )
-                        .into_pages(&mut warnings)
-                        .into_iter()
-                        .map(Page::Sheet)
-                        .collect(),
+                        pages: split
+                            .into_pages(&mut warnings)
+                            .into_iter()
+                            .map(Page::Sheet)
+                            .collect(),
                         styles: StyleSheet::default(),
                     });
                 }
@@ -3171,20 +3172,16 @@ impl Parser for XlsxParser {
                         title_columns,
                         fit,
                         page_top_labels,
+                        area_continues: false,
                     },
                     job.is_last(),
                 );
-                for page in settled {
-                    pages.extend(
-                        xlsx_pagination::split_settled_page(
-                            page,
-                            header_footer_scales_with_doc,
-                            options.page_column_cap(),
-                        )
-                        .into_pages(&mut warnings)
-                        .into_iter()
-                        .map(Page::Sheet),
-                    );
+                for split in xlsx_pagination::split_settled_areas(
+                    settled,
+                    header_footer_scales_with_doc,
+                    options.page_column_cap(),
+                ) {
+                    pages.extend(split.into_pages(&mut warnings).into_iter().map(Page::Sheet));
                 }
             } else {
                 // Split rows at break points
@@ -3386,20 +3383,16 @@ impl Parser for XlsxParser {
                             title_columns,
                             fit,
                             page_top_labels: None,
+                            area_continues: segment_index + 1 < segment_count,
                         },
                         job.is_last(),
                     );
-                    for page in settled {
-                        pages.extend(
-                            xlsx_pagination::split_settled_page(
-                                page,
-                                header_footer_scales_with_doc,
-                                options.page_column_cap(),
-                            )
-                            .into_pages(&mut warnings)
-                            .into_iter()
-                            .map(Page::Sheet),
-                        );
+                    for split in xlsx_pagination::split_settled_areas(
+                        settled,
+                        header_footer_scales_with_doc,
+                        options.page_column_cap(),
+                    ) {
+                        pages.extend(split.into_pages(&mut warnings).into_iter().map(Page::Sheet));
                     }
                 }
             }

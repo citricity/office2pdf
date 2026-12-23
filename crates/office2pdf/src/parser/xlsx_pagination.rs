@@ -105,10 +105,14 @@ pub(super) struct UnsplitPage {
     pub(super) title_columns: Option<(usize, usize)>,
     pub(super) fit: SheetFit,
     pub(super) page_top_labels: Option<super::pivot_titles::PageTopLabels>,
+    /// Another page of the same print area follows: the rows below a manual
+    /// row break. Their page-columns print after the ones of the rows above.
+    pub(super) area_continues: bool,
 }
 
-/// Holds the pages of a sheet fitted to pages until all its print areas are
-/// built, as the smallest scale any of them needs scales them all.
+/// Holds the pages of a print area until all its rows are there, and the
+/// pages of a sheet fitted to pages until all its print areas are built, as
+/// the smallest scale any of them needs scales them all.
 #[derive(Default)]
 pub(super) struct AreaPager {
     waiting: Vec<UnsplitPage>,
@@ -125,8 +129,9 @@ impl AreaPager {
                 .flatten()
                 .reduce(f64::min);
         }
+        let area_continues: bool = page.area_continues;
         self.waiting.push(page);
-        if fits_to_page && !in_last_area {
+        if area_continues || (fits_to_page && !in_last_area) {
             return Vec::new();
         }
         let mut settled: Vec<UnsplitPage> = std::mem::take(&mut self.waiting);
@@ -137,20 +142,109 @@ impl AreaPager {
     }
 }
 
-/// [`split_sheet_page_by_width_with_labels`] for a page [`AreaPager`] settled.
-pub(super) fn split_settled_page(
-    page: UnsplitPage,
+/// The printed pages of the pages [`AreaPager`] settled, one split for each
+/// print area.
+///
+/// Excel prints an area "down, then over": every row of the first
+/// page-column, across the manual row breaks, before any row of the second.
+/// Splitting each break's rows on their own printed the first rows' second
+/// page-column ahead of the next rows' first.
+pub(super) fn split_settled_areas(
+    pages: Vec<UnsplitPage>,
     header_footer_scales_with_doc: bool,
     max_page_columns: Option<usize>,
-) -> ColumnSplit {
-    split_sheet_page_by_width_with_labels(
-        page.page,
-        page.title_columns,
-        page.fit,
-        header_footer_scales_with_doc,
+) -> Vec<ColumnSplit> {
+    let mut splits: Vec<ColumnSplit> = Vec::new();
+    let mut parts: Vec<PageColumns> = Vec::new();
+    for page in pages {
+        let area_continues: bool = page.area_continues;
+        parts.push(split_page_columns(
+            page.page,
+            page.title_columns,
+            page.fit,
+            header_footer_scales_with_doc,
+            max_page_columns,
+            page.page_top_labels.as_ref(),
+        ));
+        if !area_continues {
+            splits.push(join_page_columns(std::mem::take(&mut parts)));
+        }
+    }
+    if !parts.is_empty() {
+        splits.push(join_page_columns(parts));
+    }
+    splits
+}
+
+/// One print area's page-columns, in printing order, from those of its parts
+/// between manual row breaks.
+fn join_page_columns(mut parts: Vec<PageColumns>) -> ColumnSplit {
+    // The sequence ends at the last row with ink in the last page-column,
+    // which may lie above the last break.
+    for part in parts.iter_mut().rev() {
+        let Some(inked_row_count) = part.last_inked_row_count else {
+            break;
+        };
+        let column_count: usize = part.split.pages.len();
+        end_sequence_at_last_inked_row(&mut part.split.pages, inked_row_count);
+        if part.split.pages.len() == column_count {
+            break;
+        }
+    }
+    let clipped_page_columns: usize = parts
+        .iter()
+        .map(|part| part.split.clipped_page_columns)
+        .max()
+        .unwrap_or(0);
+    let max_page_columns: Option<usize> =
+        parts.first().and_then(|part| part.split.max_page_columns);
+    let mut columns: Vec<std::vec::IntoIter<SheetPage>> = parts
+        .into_iter()
+        .map(|part| part.split.pages.into_iter())
+        .collect();
+    let mut pages: Vec<SheetPage> = Vec::new();
+    loop {
+        let printed: usize = pages.len();
+        pages.extend(columns.iter_mut().filter_map(Iterator::next));
+        if pages.len() == printed {
+            break;
+        }
+    }
+    for page in &mut pages {
+        let body_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
+        split_merges_at_page_ends(&mut page.table, body_height_pt);
+    }
+    ColumnSplit {
+        pages: pages
+            .into_iter()
+            .flat_map(split_vertically_centred_page)
+            .collect(),
+        clipped_page_columns,
         max_page_columns,
-        page.page_top_labels.as_ref(),
-    )
+    }
+}
+
+/// The page-columns of one run of rows, before the sheet's last blank ones
+/// are left out.
+struct PageColumns {
+    split: ColumnSplit,
+    /// The rows down to the last one with ink in the last page-column, when
+    /// the pages after it can be left out: `None` for a single page-column,
+    /// and where repeated titles paint on every page.
+    last_inked_row_count: Option<usize>,
+}
+
+impl PageColumns {
+    fn single(page: SheetPage, max_page_columns: Option<usize>) -> Self {
+        Self {
+            split: ColumnSplit {
+                pages: vec![page],
+                clipped_page_columns: 0,
+                max_page_columns,
+            },
+            last_inked_row_count: None,
+        }
+    }
 }
 
 /// Where a print area lies on its sheet, in sheet points.
@@ -205,46 +299,14 @@ pub(super) fn split_sheet_page_by_width(
     header_footer_scales_with_doc: bool,
     max_page_columns: Option<usize>,
 ) -> ColumnSplit {
-    split_sheet_page_by_width_with_labels(
+    join_page_columns(vec![split_page_columns(
         page,
         title_columns,
         fit,
         header_footer_scales_with_doc,
         max_page_columns,
         None,
-    )
-}
-
-/// [`split_sheet_page_by_width`] for a sheet whose pivot tables repeat their
-/// row labels at the top of each printed page (see
-/// [`super::pivot_titles`]): once the sheet is scaled, the labels go into
-/// the first row of every page after the first.
-pub(super) fn split_sheet_page_by_width_with_labels(
-    page: SheetPage,
-    title_columns: Option<(usize, usize)>,
-    fit: SheetFit,
-    header_footer_scales_with_doc: bool,
-    max_page_columns: Option<usize>,
-    page_top_labels: Option<&super::pivot_titles::PageTopLabels>,
-) -> ColumnSplit {
-    let mut split: ColumnSplit = split_page_columns(
-        page,
-        title_columns,
-        fit,
-        header_footer_scales_with_doc,
-        max_page_columns,
-        page_top_labels,
-    );
-    for page in &mut split.pages {
-        let body_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
-        split_merges_at_page_ends(&mut page.table, body_height_pt);
-    }
-    split.pages = split
-        .pages
-        .into_iter()
-        .flat_map(split_vertically_centred_page)
-        .collect();
-    split
+    )])
 }
 
 /// One sheet page per printed page, for a sheet centred vertically that runs
@@ -324,6 +386,10 @@ pub(super) fn running_totals(heights_pt: impl Iterator<Item = f64>) -> Vec<f64> 
         .collect()
 }
 
+/// The page-columns of a sheet page. For a sheet whose pivot tables repeat
+/// their row labels at the top of each printed page (see
+/// [`super::pivot_titles`]), once the sheet is scaled the labels go into the
+/// first row of every page after the first.
 fn split_page_columns(
     page: SheetPage,
     title_columns: Option<(usize, usize)>,
@@ -331,7 +397,7 @@ fn split_page_columns(
     header_footer_scales_with_doc: bool,
     max_page_columns: Option<usize>,
     page_top_labels: Option<&super::pivot_titles::PageTopLabels>,
-) -> ColumnSplit {
+) -> PageColumns {
     let mut page: SheetPage = fit_page_to_pages(page, fit, header_footer_scales_with_doc);
     if let Some(labels) = page_top_labels.filter(|labels| !labels.is_empty()) {
         let body_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
@@ -341,11 +407,7 @@ fn split_page_columns(
     let printable_width: f64 = page.size.width - page.margins.left - page.margins.right;
     let total_width: f64 = page.table.column_widths.iter().sum();
     if total_width <= printable_width || page.table.column_widths.len() <= 1 {
-        return ColumnSplit {
-            pages: vec![page],
-            clipped_page_columns: 0,
-            max_page_columns,
-        };
+        return PageColumns::single(page, max_page_columns);
     }
 
     let title_columns: Option<(usize, usize)> = title_columns
@@ -372,11 +434,7 @@ fn split_page_columns(
         overflow_packing_width,
     );
     if groups.len() <= 1 {
-        return ColumnSplit {
-            pages: vec![page],
-            clipped_page_columns: 0,
-            max_page_columns,
-        };
+        return PageColumns::single(page, max_page_columns);
     }
     let (printed_groups, mut clipped_page_columns) =
         cap_page_columns(groups.len(), max_page_columns);
@@ -458,13 +516,13 @@ fn split_page_columns(
             paper_map: page.paper_map,
         });
     }
-    if !last_group_titles_inked {
-        end_sequence_at_last_inked_row(&mut result, last_group_inked_row_count);
-    }
-    ColumnSplit {
-        pages: result,
-        clipped_page_columns,
-        max_page_columns,
+    PageColumns {
+        split: ColumnSplit {
+            pages: result,
+            clipped_page_columns,
+            max_page_columns,
+        },
+        last_inked_row_count: (!last_group_titles_inked).then_some(last_group_inked_row_count),
     }
 }
 
