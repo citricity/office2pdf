@@ -247,8 +247,9 @@ fn sheet_header_margin_pt(
 /// `ConvertOptions::source_path` (the folder only with
 /// `ConvertOptions::allow_folder_printing`), the caller's print date and time (`&D`,
 /// `&T`), and each sheet's section pictures (`&G`).
-#[derive(Default)]
-struct HfSources {
+struct HfSources<'b> {
+    /// The workbook's theme, whose colours `&K` can name.
+    theme: Option<&'b umya_spreadsheet::structs::drawing::Theme>,
     file_name: Option<String>,
     folder_path: Option<String>,
     print_date: Option<String>,
@@ -256,10 +257,15 @@ struct HfSources {
     pictures: std::collections::HashMap<String, xlsx_hf_pictures::SheetHfPictures>,
 }
 
-impl HfSources {
-    fn new(data: &[u8], options: &ConvertOptions) -> Self {
+impl<'b> HfSources<'b> {
+    fn new(
+        data: &[u8],
+        options: &ConvertOptions,
+        theme: &'b umya_spreadsheet::structs::drawing::Theme,
+    ) -> Self {
         let source_path: Option<&std::path::Path> = options.source_path.as_deref();
         Self {
+            theme: Some(theme),
             file_name: source_path
                 .and_then(|path| path.file_stem())
                 .map(|stem| stem.to_string_lossy().into_owned()),
@@ -289,6 +295,7 @@ impl HfSources {
                 story,
                 variant,
             ),
+            theme: self.theme,
         }
     }
 }
@@ -316,7 +323,7 @@ fn sheet_print_header(
     sheet_name: &str,
     declared_margins: Option<&margin_state::DeclaredPrintMargins>,
     normal_font: Option<&xlsx_cells::NormalFont>,
-    sources: &HfSources,
+    sources: &HfSources<'_>,
     warnings: &mut Vec<ConvertWarning>,
 ) -> Option<crate::ir::HeaderFooter> {
     sheet_header_story(
@@ -335,7 +342,7 @@ fn sheet_print_footer(
     sheet_name: &str,
     declared_margins: Option<&margin_state::DeclaredPrintMargins>,
     normal_font: Option<&xlsx_cells::NormalFont>,
-    sources: &HfSources,
+    sources: &HfSources<'_>,
     warnings: &mut Vec<ConvertWarning>,
 ) -> Option<crate::ir::HeaderFooter> {
     sheet_footer_story(
@@ -387,7 +394,7 @@ fn sheet_header_footer_variants(
     sheet_name: &str,
     declared_margins: Option<&margin_state::DeclaredPrintMargins>,
     normal_font: Option<&xlsx_cells::NormalFont>,
-    sources: &HfSources,
+    sources: &HfSources<'_>,
     warnings: &mut Vec<ConvertWarning>,
 ) -> Option<Box<crate::ir::SheetHeaderFooterVariants>> {
     let header_footer = sheet.get_header_footer();
@@ -2070,7 +2077,7 @@ fn chartsheet_page(
 
 /// What a chartsheet's header and footer are built from.
 struct ChartsheetMarginals<'a> {
-    sources: &'a HfSources,
+    sources: &'a HfSources<'a>,
     normal_font: Option<&'a xlsx_cells::NormalFont>,
     warnings: &'a mut Vec<ConvertWarning>,
 }
@@ -2187,7 +2194,7 @@ impl XlsxParser {
                 options.layout == crate::config::Layout::Windows;
         }
         let mut image_map = extract_images_with_anchors(data, &mut warnings);
-        let hf_sources = HfSources::new(data, options);
+        let hf_sources = HfSources::new(data, options, book.get_theme());
         let mut text_box_map = extract_text_boxes_with_anchors(data);
         let mut line_shape_map = extract_line_shapes_with_anchors(data);
 
@@ -2972,7 +2979,7 @@ impl Parser for XlsxParser {
                 options.layout == crate::config::Layout::Windows;
         }
         let mut image_map = extract_images_with_anchors(data, &mut warnings);
-        let hf_sources = HfSources::new(data, options);
+        let hf_sources = HfSources::new(data, options, book.get_theme());
         let mut text_box_map = extract_text_boxes_with_anchors(data);
         let mut line_shape_map = extract_line_shapes_with_anchors(data);
 

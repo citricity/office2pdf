@@ -1,8 +1,9 @@
-use super::xlsx_cells::NormalFont;
+use super::xlsx_cells::{NormalFont, ThemeFontSlot};
+use super::xlsx_style::resolve_style_color;
 use crate::error::ConvertWarning;
 use crate::ir::{
     Alignment, Color, HFInline, HeaderFooter, HeaderFooterParagraph, ImageData, ParagraphStyle,
-    Run, TextStyle,
+    Run, TextStyle, VerticalTextAlign,
 };
 use crate::parser::xml_util::parse_hex_color;
 
@@ -18,6 +19,10 @@ pub(super) struct HfSegment {
     color: Option<Color>,
     bold: bool,
     italic: bool,
+    /// `&U`, or `&E`, whose second line is not drawn.
+    underline: bool,
+    strikethrough: bool,
+    vertical_align: Option<VerticalTextAlign>,
 }
 
 impl HfSegment {
@@ -32,6 +37,9 @@ impl HfSegment {
             color: self.color,
             bold: self.bold.then_some(true),
             italic: self.italic.then_some(true),
+            underline: self.underline.then_some(true),
+            strikethrough: self.strikethrough.then_some(true),
+            vertical_align: self.vertical_align,
             ..TextStyle::default()
         }
     }
@@ -91,6 +99,26 @@ pub(super) struct HfFields<'a> {
     pub(super) print_time: Option<&'a str>,
     /// `&G`: the picture of the left, centre and right section.
     pub(super) pictures: [Option<&'a ImageData>; 3],
+    /// The colours `&K` names by theme slot, as in `&K04+000`.
+    pub(super) theme: Option<&'a umya_spreadsheet::structs::drawing::Theme>,
+}
+
+/// The theme slot and tint of an `&KTTSNNN` colour code's six characters: a
+/// two-digit slot, a sign and a percentage of tint (`04+039` is accent 1, 39%
+/// lighter).
+fn theme_color_code(code: &str) -> Option<(u32, f64)> {
+    let code: &[u8] = code.as_bytes();
+    let &[t1, t2, sign @ (b'+' | b'-'), n1, n2, n3] = code else {
+        return None;
+    };
+    let digits: [u8; 5] = [t1, t2, n1, n2, n3];
+    if !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let [t1, t2, n1, n2, n3] = digits.map(|digit| u32::from(digit - b'0'));
+    let percent: f64 = f64::from(n1 * 100 + n2 * 10 + n3).min(100.0);
+    let sign: f64 = if sign == b'-' { -1.0 } else { 1.0 };
+    Some((t1 * 10 + t2, sign * percent / 100.0))
 }
 
 /// Decode ECMA-376's `_xHHHH_` escapes (§22.9.2.19, `ST_Xstring`), the form a
@@ -238,6 +266,22 @@ pub(super) fn parse_hf_format_string_with_fields(
                     open_segment(current, next);
                     i += 2;
                 }
+                // Excel turns each of these on and off again, as `&B`.
+                code @ ('I' | 'U' | 'E' | 'S' | 'X' | 'Y') => {
+                    let mut next = current.last().cloned().unwrap_or_default();
+                    let toggled = |align: VerticalTextAlign| {
+                        (next.vertical_align != Some(align)).then_some(align)
+                    };
+                    match code {
+                        'I' => next.italic = !next.italic,
+                        'S' => next.strikethrough = !next.strikethrough,
+                        'X' => next.vertical_align = toggled(VerticalTextAlign::Superscript),
+                        'Y' => next.vertical_align = toggled(VerticalTextAlign::Subscript),
+                        _ => next.underline = !next.underline,
+                    }
+                    open_segment(current, next);
+                    i += 2;
+                }
                 'P' => {
                     push_char(current, '\x01'); // Sentinel for page number
                     i += 2;
@@ -253,8 +297,10 @@ pub(super) fn parse_hf_format_string_with_fields(
                 }
                 '"' => {
                     // `&"Calibri,Bold"` — the face, and optionally a style
-                    // word, for every run after it. `-` means "keep the
-                    // current face", which Excel writes as `&"-,Bold"`.
+                    // word, for every run after it. `-` names the
+                    // theme's body face and `+` its headings one, which Excel
+                    // writes as `&"-,Bold"` and `&"+,Regular"`; without a
+                    // theme face either keeps the current one.
                     i += 2; // skip &"
                     let start = i;
                     while i < chars.len() && chars[i] != '"' {
@@ -268,9 +314,18 @@ pub(super) fn parse_hf_format_string_with_fields(
                     let family = parts.next().unwrap_or("").trim();
                     let style = parts.next().unwrap_or("").trim();
                     let mut next = current.last().cloned().unwrap_or_default();
-                    if !family.is_empty() && family != "-" {
-                        next.family = Some(family.to_string());
-                    }
+                    let theme_face = |slot: ThemeFontSlot| {
+                        normal_font
+                            .and_then(|font| font.theme_ui_script_faces.face(slot))
+                            .map(str::to_string)
+                    };
+                    let face: Option<String> = match family {
+                        "" => None,
+                        "-" => theme_face(ThemeFontSlot::Minor),
+                        "+" => theme_face(ThemeFontSlot::Major),
+                        _ => Some(family.to_string()),
+                    };
+                    next.family = face.or(next.family);
                     // A style word replaces both flags: Excel writes
                     // "Regular" to turn them off again.
                     if !style.is_empty() {
@@ -297,22 +352,32 @@ pub(super) fn parse_hf_format_string_with_fields(
                     open_segment(current, next);
                 }
                 'K' => {
-                    // Font color: `&KRRGGBB`. Theme-form `&KTTSNN` codes are
-                    // still consumed, but cannot be resolved without carrying
-                    // the workbook theme into this format-string parser.
+                    // Font colour: `&KRRGGBB`, or a theme slot and a tint,
+                    // `&KTTSNNN`. Excel drops the two characters of any other
+                    // form and prints what follows them as text.
                     i += 2;
-                    let start = i;
-                    let mut consumed = 0;
-                    while i < chars.len() && consumed < 6 && chars[i].is_ascii_alphanumeric() {
-                        i += 1;
-                        consumed += 1;
-                    }
-                    let code: String = chars[start..i].iter().collect();
-                    if consumed == 6
-                        && let Some(color) = parse_hex_color(&code)
-                    {
+                    let code: String = chars[i..chars.len().min(i + 6)].iter().collect();
+                    let color: Option<Color> = if let Some((slot, tint)) = theme_color_code(&code) {
+                        i += 6;
+                        fields.theme.and_then(|theme| {
+                            let mut color = umya_spreadsheet::Color::default();
+                            color.set_theme_index(slot);
+                            // A tint of nothing would still round the
+                            // colour through Excel's HLS steps.
+                            if tint != 0.0 {
+                                color.set_tint(tint);
+                            }
+                            resolve_style_color(&color, Some(theme))
+                        })
+                    } else if code.len() == 6 && code.chars().all(|ch| ch.is_ascii_hexdigit()) {
+                        i += 6;
+                        parse_hex_color(&code)
+                    } else {
+                        None
+                    };
+                    if color.is_some() {
                         let mut next = current.last().cloned().unwrap_or_default();
-                        next.color = Some(color);
+                        next.color = color;
                         open_segment(current, next);
                     }
                 }
@@ -359,10 +424,8 @@ pub(super) fn parse_hf_format_string_with_fields(
                     i += 2;
                 }
                 _ => {
-                    // The remaining codes are formatting toggles — &I italic,
-                    // &U underline, &E double underline, &S strike,
-                    // &X superscript, &Y subscript, &O outline, &H shadow —
-                    // plus section separators this parser does not model. They
+                    // The remaining codes are the toggles &O outline and &H
+                    // shadow, plus section separators this parser does not model. They
                     // carry no text of their own, so skipping one changes how
                     // the header looks, never whether it appears. That is why
                     // they stay silent while the codes above warn.
