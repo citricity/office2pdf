@@ -1252,3 +1252,34 @@ fn a_record_stating_more_points_than_it_holds_is_refused() {
     assert_eq!(points(3), None);
     assert_eq!(points(2), Some(2));
 }
+
+/// GDI paints a transparent bitmap as a mask and a picture on one rectangle.
+/// Office's EMF previews OR the mask on (white where the picture shows) and
+/// AND the picture on; the other order ANDs a black mask first. Both blits
+/// were skipped, and the picture never printed.
+#[test]
+fn a_mask_and_picture_blit_pair_paints_one_transparent_bitmap() {
+    const SRCPAINT: u32 = 0x00EE_0086;
+    const SRCAND: u32 = 0x0088_00C6;
+    let alphas = |first: u32, second: u32| {
+        let mut emf = EmfBuilder::new();
+        // One bitmap stands for both halves; as a mask, its pure red and
+        // pure blue are a third of white.
+        emf.stretch_dibits([10, 20, 110, 70], first);
+        emf.stretch_dibits([10, 20, 110, 70], second);
+        let svg = emf.svg();
+        let images = images(&svg);
+        assert_eq!(images.len(), 1, "one picture for the pair");
+        let pixels = image_pixels(&images[0]);
+        [pixels.get_pixel(0, 0).0[3], pixels.get_pixel(1, 0).0[3]]
+    };
+    assert_eq!(alphas(SRCPAINT, SRCAND), [85, 85], "white shows");
+    assert_eq!(alphas(SRCAND, SRCPAINT), [170, 170], "black shows");
+
+    // Blits onto different rectangles are no pair.
+    let mut apart = EmfBuilder::new();
+    apart.stretch_dibits([10, 20, 110, 70], SRCPAINT);
+    apart.stretch_dibits([0, 0, 10, 10], SRCAND);
+    apart.stretch_dibits([0, 0, 10, 10], 0x00CC_0020);
+    assert_eq!(images(&apart.svg()).len(), 1);
+}

@@ -28,10 +28,8 @@ pub(super) struct DibSource {
     pub(super) constant_alpha: u8,
 }
 
-/// The bitmap `dib` names in `record` (the whole record, header included),
-/// cropped to its source rectangle, as a `data:image/png;base64,` URI.
-pub(super) fn dib_data_uri(record: &[u8], dib: &DibSource) -> Option<String> {
-    let image = decode_dib(record, dib)?;
+/// `image` as a `data:image/png;base64,` URI.
+pub(super) fn data_uri(image: &image::RgbaImage) -> Option<String> {
     let mut png = std::io::Cursor::new(Vec::new());
     image.write_to(&mut png, image::ImageFormat::Png).ok()?;
     Some(format!(
@@ -40,7 +38,37 @@ pub(super) fn dib_data_uri(record: &[u8], dib: &DibSource) -> Option<String> {
     ))
 }
 
-fn decode_dib(record: &[u8], dib: &DibSource) -> Option<image::DynamicImage> {
+/// `picture` shown only where `mask` is white, or black when
+/// `shows_where_white` is false. A mask of another size is read at the
+/// nearest pixel, as both cover the same rectangle.
+pub(super) fn masked(
+    mut picture: image::RgbaImage,
+    mask: &image::RgbaImage,
+    shows_where_white: bool,
+) -> image::RgbaImage {
+    let (width, height) = picture.dimensions();
+    let nearest =
+        |at: u32, of: u32, to: u32| (u64::from(at) * u64::from(to) / u64::from(of)) as u32;
+    for (x, y, pixel) in picture.enumerate_pixels_mut() {
+        let [red, green, blue, _] = mask
+            .get_pixel(
+                nearest(x, width, mask.width()),
+                nearest(y, height, mask.height()),
+            )
+            .0;
+        let light = ((u16::from(red) + u16::from(green) + u16::from(blue)) / 3) as u8;
+        pixel.0[3] = if shows_where_white {
+            light
+        } else {
+            255 - light
+        };
+    }
+    picture
+}
+
+/// The bitmap `dib` names in `record` (the whole record, header included),
+/// cropped to its source rectangle.
+pub(super) fn decode_dib(record: &[u8], dib: &DibSource) -> Option<image::RgbaImage> {
     let bmi = record.get(dib.bmi_offset..dib.bmi_offset.checked_add(dib.bmi_size)?)?;
     let bits = record.get(dib.bits_offset..dib.bits_offset.checked_add(dib.bits_size)?)?;
     let header_size = u32::from_le_bytes(bmi.get(0..4)?.try_into().ok()?) as usize;
@@ -89,7 +117,7 @@ fn decode_dib(record: &[u8], dib: &DibSource) -> Option<image::DynamicImage> {
             image = image.crop_imm(x as u32, y as u32, w as u32, h as u32);
         }
     }
-    Some(image)
+    Some(image.into_rgba8())
 }
 
 /// Set each pixel's alpha from a 32-bit bitmap's fourth byte and undo the

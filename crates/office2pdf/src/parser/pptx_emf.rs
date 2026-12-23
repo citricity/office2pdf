@@ -70,6 +70,10 @@ const ROP_BLACKNESS: u32 = 0x0000_0042;
 const ROP_WHITENESS: u32 = 0x00FF_0062;
 /// The raster operation that copies a source bitmap as it is.
 const ROP_SRCCOPY: u32 = 0x00CC_0020;
+/// `SRCPAINT`: the source ORed onto the destination.
+const ROP_SRCPAINT: u32 = 0x00EE_0086;
+/// `SRCAND`: the source ANDed onto the destination.
+const ROP_SRCAND: u32 = 0x0088_00C6;
 /// `BLENDFUNCTION.AlphaFormat`: the source bitmap carries per-pixel alpha.
 const AC_SRC_ALPHA: u8 = 0x01;
 
@@ -303,6 +307,14 @@ struct SvgPathElement {
     fill_rule: FillRule,
 }
 
+/// The first of the two blits that paint a transparent bitmap: a mask and
+/// the picture, one ORed and one ANDed onto the same destination.
+struct PendingMaskBlit {
+    destination: [i32; 4],
+    rop: u32,
+    image: image::RgbaImage,
+}
+
 struct EmfSvgConverter {
     objects: HashMap<u32, EmfObject>,
     current_brush: Option<BrushStyle>,
@@ -317,6 +329,7 @@ struct EmfSvgConverter {
     metrics: fn(&str) -> Option<FaceMetrics>,
     next_clip_id: u32,
     skipped_bitmap_records: usize,
+    pending_mask_blit: Option<PendingMaskBlit>,
     /// The header's frame in device units, right and bottom one unit out.
     frame_device: Option<[f64; 4]>,
     mapping: Mapping,
@@ -349,6 +362,7 @@ impl EmfSvgConverter {
             metrics,
             next_clip_id: 0,
             skipped_bitmap_records: 0,
+            pending_mask_blit: None,
             frame_device: None,
             mapping: Mapping::default(),
             world: IDENTITY,
@@ -674,9 +688,10 @@ impl EmfSvgConverter {
         if bitmap_header_size != 0 || bitmap_size != 0 {
             // A blit with a source copies its bitmap onto the destination,
             // pixel for pixel.
-            if rop == ROP_SRCCOPY {
+            if combines_bitmap(rop) {
                 let source = (read_i32(body, 36)?, read_i32(body, 40)?, width, height);
-                self.emit_bitmap(body, 76, [x, y, width, height], Some(source), false, 255);
+                let destination = [x, y, width, height];
+                self.emit_bitmap(body, 76, destination, Some(source), false, 255, rop);
             } else {
                 self.skipped_bitmap_records += 1;
             }
@@ -715,13 +730,13 @@ impl EmfSvgConverter {
             read_i32(body, 92)?,
             read_i32(body, 96)?,
         );
-        let (per_pixel_alpha, constant_alpha) = if record_type == EMR_ALPHABLEND {
+        let (per_pixel_alpha, constant_alpha, rop) = if record_type == EMR_ALPHABLEND {
             // BLENDFUNCTION: BlendOp, BlendFlags, SourceConstantAlpha,
             // AlphaFormat.
             let bytes = blend.to_le_bytes();
-            (bytes[3] & AC_SRC_ALPHA != 0, bytes[2])
-        } else if blend == ROP_SRCCOPY {
-            (false, 255)
+            (bytes[3] & AC_SRC_ALPHA != 0, bytes[2], ROP_SRCCOPY)
+        } else if combines_bitmap(blend) {
+            (false, 255, blend)
         } else {
             self.skipped_bitmap_records += 1;
             return Some(());
@@ -736,6 +751,7 @@ impl EmfSvgConverter {
             Some(source),
             per_pixel_alpha,
             constant_alpha,
+            rop,
         );
         Some(())
     }
@@ -749,7 +765,7 @@ impl EmfSvgConverter {
         let (source_width, source_height) = (read_i32(body, 32)?, read_i32(body, 36)?);
         let rop: u32 = read_u32(body, 60)?;
         let (width, height) = (read_i32(body, 64)?, read_i32(body, 68)?);
-        if rop != ROP_SRCCOPY {
+        if !combines_bitmap(rop) {
             self.skipped_bitmap_records += 1;
             return Some(());
         }
@@ -773,13 +789,44 @@ impl EmfSvgConverter {
             Some((source_x, top, source_width, source_height)),
             false,
             255,
+            rop,
         );
         Some(())
+    }
+
+    /// GDI paints a transparent bitmap with two blits onto one rectangle: a
+    /// mask ORed on (white where the picture shows) and the picture ANDed
+    /// on, or a mask ANDed on (black where it shows) and the picture ORed
+    /// on. The first is held; the second gives the picture its mask as
+    /// alpha. A blit without a partner stays skipped.
+    fn pair_mask_blit(
+        &mut self,
+        destination: [i32; 4],
+        rop: u32,
+        image: image::RgbaImage,
+    ) -> Option<image::RgbaImage> {
+        match self.pending_mask_blit.take() {
+            Some(first) if first.destination == destination && first.rop != rop => {
+                // The first blit was counted as skipped when it was held.
+                self.skipped_bitmap_records -= 1;
+                let shows_where_white = first.rop == ROP_SRCPAINT;
+                Some(bitmap::masked(image, &first.image, shows_where_white))
+            }
+            _ => {
+                self.pending_mask_blit = Some(PendingMaskBlit {
+                    destination,
+                    rop,
+                    image,
+                });
+                None
+            }
+        }
     }
 
     /// [`Self::emit_bitmap_at`] for the blit records, whose `offBmiSrc`,
     /// `cbBmiSrc`, `offBitsSrc` and `cbBitsSrc` follow one another from
     /// `fields` in the body.
+    #[allow(clippy::too_many_arguments)]
     fn emit_bitmap(
         &mut self,
         body: &[u8],
@@ -788,6 +835,7 @@ impl EmfSvgConverter {
         source: Option<(i32, i32, i32, i32)>,
         per_pixel_alpha: bool,
         constant_alpha: u8,
+        rop: u32,
     ) {
         self.emit_bitmap_at(
             body,
@@ -796,13 +844,16 @@ impl EmfSvgConverter {
             source,
             per_pixel_alpha,
             constant_alpha,
+            rop,
         );
     }
 
     /// Paint the bitmap whose location the body holds at `fields`
     /// (`offBmiSrc`, `cbBmiSrc`, `offBitsSrc`, `cbBitsSrc`, offsets counted
     /// from the record's start) over the destination `[x, y, width,
-    /// height]`. A bitmap that cannot be read is skipped.
+    /// height]`, as the raster operation `rop` says. A bitmap that cannot be
+    /// read is skipped.
+    #[allow(clippy::too_many_arguments)]
     fn emit_bitmap_at(
         &mut self,
         body: &[u8],
@@ -811,6 +862,7 @@ impl EmfSvgConverter {
         source: Option<(i32, i32, i32, i32)>,
         per_pixel_alpha: bool,
         constant_alpha: u8,
+        rop: u32,
     ) {
         let read = |at: usize| read_u32(body, at).map(|value| value as usize);
         let dib = (|| {
@@ -825,7 +877,16 @@ impl EmfSvgConverter {
             })
         })();
         let [x, y, width, height] = destination;
-        let Some(uri) = dib.and_then(|dib| bitmap::dib_data_uri(body, &dib)) else {
+        let image = dib
+            .and_then(|dib| bitmap::decode_dib(body, &dib))
+            .and_then(|image| {
+                if rop == ROP_SRCCOPY {
+                    Some(image)
+                } else {
+                    self.pair_mask_blit(destination, rop, image)
+                }
+            });
+        let Some(uri) = image.as_ref().and_then(bitmap::data_uri) else {
             self.skipped_bitmap_records += 1;
             return;
         };
@@ -1171,6 +1232,12 @@ impl EmfSvgConverter {
         let [left, top, right, bottom] = self.frame_device?;
         (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
     }
+}
+
+/// Whether a blit with raster operation `rop` paints its bitmap: a plain
+/// copy, or half of a masked pair ([`EmfSvgConverter::pair_mask_blit`]).
+fn combines_bitmap(rop: u32) -> bool {
+    matches!(rop, ROP_SRCCOPY | ROP_SRCPAINT | ROP_SRCAND)
 }
 
 /// Write one path element.
