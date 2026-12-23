@@ -3483,8 +3483,8 @@ fn built_in_negatives_follow_the_regional_settings() {
     assert_eq!(texts(DateOrder::Dmy), ["-13", "-12.50"]);
 }
 
-/// Excel gives a tab in a cell no width, so the text on either side closes up
-/// and a wrapped row takes the height of the text alone.
+/// Excel gives a tab or a carriage return in a cell no width, so the text on
+/// either side closes up and a wrapped row takes the height of the text alone.
 #[test]
 fn a_tab_in_a_cell_takes_no_room() {
     let page = |text: &str| {
@@ -3503,8 +3503,8 @@ fn a_tab_in_a_cell_takes_no_room() {
         let (doc, _warnings) = XlsxParser.parse(&data, &options).unwrap();
         get_sheet_page(&doc, 0).clone()
     };
-    let tabbed = page("\tone\ttwo three four five six seven eight");
-    let plain = page("onetwo three four five six seven eight");
+    let tabbed = page("\tone\ttwo three four\r\r\nfive six seven eight");
+    let plain = page("onetwo three four\nfive six seven eight");
     for row in [0, 2] {
         assert_eq!(
             cell_text(&tabbed.table.rows[row].cells[0]),

@@ -3017,7 +3017,7 @@ fn cell_printed_runs(
         } else {
             text
         };
-        let text: String = without_tabs(text);
+        let text: String = without_widthless_controls(text);
         if wraps {
             text
         } else {
@@ -3292,12 +3292,14 @@ pub(super) fn unwrapped_run_printed_text(text: &str) -> &str {
     text
 }
 
-/// `text` as Excel prints a cell's tabs, which take no room at all: probed on
-/// Windows, `ab<tab>cd` prints as `abcd` does, wrapped or not and at either
-/// alignment. A tab kept in the text moved what follows to a tab stop, and
-/// left the row's wrapped lines uncounted.
-fn without_tabs(text: &str) -> String {
-    text.replace('\t', "")
+/// `text` without the tabs and carriage returns that Excel prints no wider
+/// than nothing: probed on Windows, `ab<tab>cd` prints as `abcd` does, wrapped
+/// or not and at either alignment, and only a line feed ends a line. A tab
+/// kept in the text moved what follows to a tab stop, and left the row's
+/// wrapped lines uncounted; a carriage return before a `\r\n` broke a line of
+/// its own.
+fn without_widthless_controls(text: &str) -> String {
+    text.replace(['\t', '\r'], "")
 }
 
 /// `text`, from a cell that does not wrap, as the one line Excel prints it
@@ -5416,8 +5418,8 @@ pub(super) fn build_rows_for_range(
                 runs.retain(|run| !run.text.is_empty());
             }
             for run in &mut runs {
-                if run.text.contains('\t') {
-                    run.text = without_tabs(&run.text);
+                if run.text.contains(['\t', '\r']) {
+                    run.text = without_widthless_controls(&run.text);
                 }
             }
             runs.retain(|run| !run.text.is_empty());
