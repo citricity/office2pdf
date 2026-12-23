@@ -2418,6 +2418,9 @@ pub(super) struct SheetContext {
     /// read from the raw package because the crates.io v2
     /// umya release drops `thickTop` (issue #1228).
     pub(super) row_boundary_points: super::row_boundaries::RowBoundaryPoints,
+    /// The height of each built row that states one: its wrapped or turned text
+    /// can make it taller than its grid track (see [`Self::note_wrapped_rows`]).
+    pub(super) wrapped_row_heights_pt: HashMap<u32, f64>,
     /// Points one indent level insets a cell's text by, from the workbook
     /// Normal font.
     pub(super) indent_unit_pt: f64,
@@ -2626,6 +2629,29 @@ impl SheetContext {
             return 0.0;
         }
         self.grid_row_height_pt(sheet, row, round_up_near_whole_point)
+    }
+
+    /// Remember how tall `rows`, built from worksheet row `row_start` on,
+    /// print with their wrapped text, for the drawings that stand over them.
+    pub(super) fn note_wrapped_rows(&mut self, rows: &[TableRow], row_start: u32) {
+        if !self.uses_windows_layout() {
+            return;
+        }
+        self.wrapped_row_heights_pt.extend(
+            (row_start..)
+                .zip(rows)
+                .filter_map(|(row, built)| Some((row, built.minimum_height.or(built.height)?))),
+        );
+    }
+
+    /// The height `row` prints at, as a drawing over it is placed: Excel
+    /// places drawings on the rows it prints, those that wrapped text grows
+    /// included, where the grid track of such a row is one line tall.
+    pub(super) fn drawn_row_pt(&self, sheet: &umya_spreadsheet::Worksheet, row: u32) -> f64 {
+        let track_pt: f64 = self.printed_row_track_pt(sheet, row, false);
+        self.wrapped_row_heights_pt
+            .get(&row)
+            .map_or(track_pt, |height_pt| track_pt.max(*height_pt))
     }
 
     /// The printed height of `row`'s grid track on the workbook's layout:
@@ -6274,6 +6300,7 @@ pub(super) fn prepare_sheet_context(
             cell_indents,
             button_insets,
             row_boundary_points,
+            wrapped_row_heights_pt: HashMap::new(),
             indent_unit_pt,
             hidden,
             print_full_cell_text,

@@ -1350,6 +1350,27 @@ fn a_drawing_ending_on_a_page_edge_prints_its_column_beside_cells() {
     assert_eq!(pages_to(2 * fitting), 3);
 }
 
+/// Excel places a drawing on the rows it prints: under a row that wrapped
+/// text makes three lines tall, a picture starts below all three. The row
+/// counted as one line, so the picture lay over the text above it.
+#[test]
+fn a_picture_under_a_wrapped_row_starts_below_its_lines() {
+    let top_under = |text: &str| {
+        let data = with_drawing(
+            &workbook(|sheet| {
+                let cell = sheet.get_cell_mut("A1");
+                cell.set_value(text);
+                cell.get_style_mut().get_alignment_mut().set_wrap_text(true);
+            }),
+            &two_cell_picture((0, 1), (1, 3)),
+        );
+        sheet_pages(&parse_windows(&data))[0].images[0].y_offset_pt
+    };
+    let line_pt: f64 = top_under("one");
+    let three_pt: f64 = top_under("one\ntwo\nthree");
+    assert!(close(three_pt, 3.0 * line_pt), "{three_pt} on {line_pt}");
+}
+
 // ----- How a shape seats its text -----
 
 /// A 120pt by `height` rectangle at 100pt, 100pt holding `paragraphs` under

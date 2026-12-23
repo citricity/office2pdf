@@ -673,7 +673,7 @@ fn area_place(
     lead: (f64, f64),
 ) -> xlsx_pagination::AreaPlace {
     let left_pt: f64 = (1..ctx.col_start).map(|col| ctx.column_width_pt(col)).sum();
-    let row_pt = |row: u32| ctx.printed_row_track_pt(sheet, row, false);
+    let row_pt = |row: u32| ctx.drawn_row_pt(sheet, row);
     let top_pt: f64 = (1..row_start).map(row_pt).sum();
     xlsx_pagination::AreaPlace {
         across: (left_pt, left_pt + ctx.column_widths.iter().sum::<f64>()),
@@ -1148,7 +1148,7 @@ fn anchored_image(
     // the un-rounded row 1 track, so `false` here keeps drawing anchors off
     // that round-up (see `native_excel_pdf_row_height`'s doc comment).
     let row_height_at =
-        |row_zero_based: u32| -> f64 { ctx.printed_row_track_pt(sheet, row_zero_based + 1, false) };
+        |row_zero_based: u32| -> f64 { ctx.drawn_row_pt(sheet, row_zero_based + 1) };
 
     // An absolute anchor states its place on the page, which Excel prints as
     // it stands; offsets into a cell stretch with the printed grid.
@@ -1379,6 +1379,7 @@ fn empty_sheet_context(
         cell_indents: std::collections::HashMap::new(),
         button_insets: std::collections::HashMap::new(),
         row_boundary_points: row_boundary_points.cloned().unwrap_or_default(),
+        wrapped_row_heights_pt: std::collections::HashMap::new(),
         indent_unit_pt: resolve_indent_unit_pt(normal_font),
         hidden,
         // No cell prints text on a sheet without used cells.
@@ -1417,9 +1418,7 @@ fn clamp_offsets_to_their_cells(
     // The offsets are stated in worksheet points, the tracks in printed ones.
     let (across, down): (f64, f64) = ctx.drawing_offset_ratio();
     let col_emu = |col: u32| (ctx.column_width_pt(col + 1) / across * EMU_PER_PT).round() as i64;
-    let row_emu = |row: u32| {
-        (ctx.printed_row_track_pt(sheet, row + 1, false) / down * EMU_PER_PT).round() as i64
-    };
+    let row_emu = |row: u32| (ctx.drawn_row_pt(sheet, row + 1) / down * EMU_PER_PT).round() as i64;
     geometry.from_col_off_emu = geometry
         .from_col_off_emu
         .clamp(0, col_emu(geometry.from_col));
@@ -2980,10 +2979,6 @@ impl Parser for XlsxParser {
 
             let print_titles = find_print_titles(&book, sheet);
             let titles = print_areas::AreaTitles::of(&ctx, print_titles, (row_start, row_end));
-            let titles_lead_pt: (f64, f64) = titles.lead_pt(sheet, &ctx);
-            let area_place: Option<xlsx_pagination::AreaPlace> = job
-                .area()
-                .map(|_| area_place(sheet, &ctx, (row_start, row_end), titles_lead_pt));
             let rows = titles.build_rows(sheet, &mut ctx, row_start, row_end);
             // Breaks outside the printed rows split nothing.
             let mut row_breaks = collect_row_breaks(sheet);
@@ -3000,6 +2995,14 @@ impl Parser for XlsxParser {
                 titles.rows_above.map_or_else(Vec::new, |(start, end)| {
                     title_rows[..(end + 1 - start) as usize].to_vec()
                 });
+            ctx.note_wrapped_rows(&rows, row_start);
+            if let Some((title_start, _)) = titles.rows_above {
+                ctx.note_wrapped_rows(&rows_above, title_start);
+            }
+            let titles_lead_pt: (f64, f64) = titles.lead_pt(sheet, &ctx);
+            let area_place: Option<xlsx_pagination::AreaPlace> = job
+                .area()
+                .map(|_| area_place(sheet, &ctx, (row_start, row_end), titles_lead_pt));
 
             let sheet_name = sheet.get_name().to_string();
             let sheet_print_options: print_options::SheetPrintOptions = print_options_by_sheet
@@ -3029,7 +3032,7 @@ impl Parser for XlsxParser {
             if fit.pages_tall.is_some() {
                 fit.sheet_height_pt += wrapped_row_floor_excess_pt(sheet, &rows, row_start, &ctx);
                 if let Some((title_start, _)) = titles.rows_above {
-                    fit.sheet_height_pt += titles_lead_pt.1
+                    fit.sheet_height_pt += titles.rows_above_track_pt(sheet, &ctx)
                         + wrapped_row_floor_excess_pt(sheet, &rows_above, title_start, &ctx);
                 }
             }
@@ -3309,7 +3312,7 @@ impl Parser for XlsxParser {
                 }
 
                 let segment_count: usize = segments.len();
-                let row_track_pt = |row: u32| ctx.printed_row_track_pt(sheet, row, false);
+                let row_track_pt = |row: u32| ctx.drawn_row_pt(sheet, row);
                 let last_row: u32 = segments
                     .last()
                     .map_or(row_start, |(start, rows)| start + rows.len() as u32);
