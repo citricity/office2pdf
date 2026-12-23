@@ -145,7 +145,79 @@ pub(super) fn split_sheet_page_by_width_with_labels(
         let body_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
         split_merges_at_page_ends(&mut page.table, body_height_pt);
     }
+    split.pages = split
+        .pages
+        .into_iter()
+        .flat_map(split_vertically_centred_page)
+        .collect();
     split
+}
+
+/// One sheet page per printed page, for a sheet centred vertically that runs
+/// onto a second page; any other page unchanged.
+///
+/// Windows Excel centres each printed page by the rows on it, so the short
+/// last page of a sheet moves to the middle of the paper with its drawings,
+/// which a grid laid out as one flow cannot follow.
+fn split_vertically_centred_page(page: SheetPage) -> Vec<SheetPage> {
+    if !page.table.centers_vertically_between_print_margins {
+        return vec![page];
+    }
+    let body_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
+    let starts: Vec<usize> = match page_start_rows(&page.table, body_height_pt) {
+        Some(starts) if !starts.is_empty() => starts,
+        _ => return vec![page],
+    };
+    let height_of = |rows: &[TableRow]| -> f64 {
+        rows.iter()
+            .filter_map(|row| row.height.or(row.minimum_height))
+            .sum()
+    };
+    let rows: &[TableRow] = &page.table.rows;
+    let lead: usize = page.table.non_repeating_header_row_count.min(rows.len());
+    let titles: &[TableRow] = &rows[lead..(lead + page.table.header_row_count).min(rows.len())];
+    let titles_pt: f64 = height_of(titles);
+    std::iter::once(0)
+        .chain(starts.iter().copied())
+        .zip(starts.iter().copied().chain([rows.len()]))
+        .map(|(start, end)| {
+            let first: bool = start == 0;
+            let last: bool = end == rows.len();
+            let top_pt: f64 = height_of(&rows[..start]);
+            // The first and last pages keep what lies outside every row.
+            let band: (f64, f64) = (
+                if first { f64::NEG_INFINITY } else { top_pt },
+                if last {
+                    f64::INFINITY
+                } else {
+                    height_of(&rows[..end])
+                },
+            );
+            let shift_pt: f64 = if first { 0.0 } else { titles_pt - top_pt };
+            let mut printed_rows: Vec<TableRow> = Vec::new();
+            if !first {
+                printed_rows.extend_from_slice(titles);
+            }
+            printed_rows.extend_from_slice(&rows[start..end]);
+            SheetPage {
+                table: Table {
+                    rows: printed_rows,
+                    non_repeating_header_row_count: if first { lead } else { 0 },
+                    column_widths: page.table.column_widths.clone(),
+                    ..page.table
+                },
+                name: page.name.clone(),
+                header: page.header.clone(),
+                footer: page.footer.clone(),
+                header_footer_variants: page.header_footer_variants.clone(),
+                charts: drawings_in_row_band(&page.charts, band, shift_pt),
+                images: drawings_in_row_band(&page.images, band, shift_pt),
+                text_boxes: drawings_in_row_band(&page.text_boxes, band, shift_pt),
+                shapes: drawings_in_row_band(&page.shapes, band, shift_pt),
+                ..page
+            }
+        })
+        .collect()
 }
 
 fn split_page_columns(

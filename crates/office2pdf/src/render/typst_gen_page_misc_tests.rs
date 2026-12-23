@@ -9451,3 +9451,58 @@ fn a_mapped_vertically_centred_sheet_centres_against_letters_bottom_margin() {
     let top_pt: f64 = mapping.dy + scale * (36.0 + inset);
     assert!((top_pt - 212.45).abs() < 0.5, "grid at {top_pt}pt");
 }
+
+/// A nearly full page of a sheet mapped from A4 onto Letter centres past its
+/// own body's foot, against Letter's lower margin, and keeps every row:
+/// Windows Excel prints the last row there, not on a page of its own.
+#[test]
+fn a_full_mapped_vertically_centred_page_keeps_its_last_row() {
+    let mut sheet = sheet_page_with_chart_print_scale(1.0);
+    sheet.size = PageSize {
+        width: 841.92,
+        height: 595.32,
+    };
+    sheet.margins = Margins {
+        top: 141.75,
+        bottom: 70.9,
+        left: 54.0,
+        right: 54.0,
+    };
+    sheet.charts.clear();
+    // 31 rows of 12pt: 372pt of the A4 body's 382.67pt.
+    sheet.table.rows = (0..31)
+        .map(|_| TableRow {
+            cells: vec![make_text_cell("x")],
+            height: Some(12.0),
+            minimum_height: None,
+            cant_split: false,
+        })
+        .collect();
+    sheet.table.column_widths = vec![60.0];
+    sheet.table.centers_vertically_between_print_margins = true;
+    sheet.paper_map = Some(PaperMap {
+        paper: PageSize {
+            width: 792.0,
+            height: 612.0,
+        },
+        scale: 0.9213,
+    });
+    let options = ConvertOptions {
+        map_paper_size: true,
+        ..ConvertOptions::default()
+    };
+    let doc = make_doc(vec![Page::Sheet(sheet)]);
+    let output = generate_typst_with_options(&doc, &options).unwrap();
+    let pages = crate::render::pdf::compile_to_pdf_with_fonts_counted(
+        &output.source,
+        &output.images,
+        None,
+        &[],
+        &[],
+        false,
+        false,
+    )
+    .unwrap()
+    .1;
+    assert_eq!(pages, 1);
+}

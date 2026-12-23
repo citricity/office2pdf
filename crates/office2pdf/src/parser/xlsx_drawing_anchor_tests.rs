@@ -1044,3 +1044,28 @@ fn a_hidden_picture_prints_nothing_and_takes_no_page() {
     assert_eq!(pages.len(), 1);
     assert_eq!(pages[0].images.len(), 1);
 }
+
+/// Windows Excel centres each printed page by its own rows, so a sheet
+/// centred vertically hands over one page per printed page, each with the
+/// drawings over its rows.
+#[test]
+fn a_vertically_centred_sheet_pages_by_its_own_rows() {
+    let data = with_drawing(
+        &workbook(|sheet| {
+            for row in 1..=60 {
+                sheet.get_cell_mut((1, row)).set_value("x");
+            }
+            sheet.get_print_options_mut().set_vertical_centered(true);
+        }),
+        &two_cell_picture((2, 52), (4, 55)),
+    );
+    let doc = parse_windows(&data);
+    let pages = sheet_pages(&doc);
+    assert_eq!(pages.len(), 2);
+    let rows: Vec<usize> = pages.iter().map(|page| page.table.rows.len()).collect();
+    assert_eq!(rows.iter().sum::<usize>(), 60);
+    assert!(rows[0] > rows[1]);
+    assert!(pages[0].images.is_empty());
+    let expected_pt: f64 = (52 - rows[0]) as f64 * 14.52;
+    assert!((pages[1].images[0].y_offset_pt - expected_pt).abs() < 0.1);
+}

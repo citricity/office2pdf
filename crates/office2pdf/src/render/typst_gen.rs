@@ -2040,7 +2040,16 @@ fn generate_table_page(
         let _ = writeln!(out, "#pad(left: {}pt)[", format_f64(inset_pt));
     }
     if let Some(inset_pt) = vertical_centering_inset_pt {
-        let _ = writeln!(out, "#pad(top: {}pt)[", format_f64(inset_pt));
+        // Opposite paddings, as above: a sheet mapped from A4 onto Letter
+        // centres against Letter's lower margin, so a page full of rows ends
+        // past its own body's foot, where a one-sided inset would push the
+        // last row onto a page of its own.
+        let _ = writeln!(
+            out,
+            "#pad(top: {}pt, bottom: {}pt)[",
+            format_f64(inset_pt),
+            format_f64(-inset_pt)
+        );
     }
 
     if drawings.is_none() && page.charts.is_empty() {
@@ -2230,8 +2239,8 @@ fn mapped_centring_right_pt(
 /// Windows Excel exports of `verticalCentered` probe sheets centre the grid
 /// between the top and bottom margins: Letter portrait and landscape, top and
 /// bottom margins of 0.6/1.4in and 1.4/0.6in, and at 60%. A sheet running onto
-/// a second page centres each page by its own rows, which a grid laid out
-/// as one flow cannot follow, so only a grid that fits one page is centred.
+/// a second page centres each page by its own rows; pagination hands those
+/// pages over one by one (`xlsx_pagination::split_vertically_centred_page`).
 /// On an A4 sheet mapped onto Letter (`SheetPage::paper_map`) the shrunk grid
 /// centres between the shrunk page's top margin and the Letter paper's bottom
 /// edge less the sheet's own, unshrunk, bottom margin — the rule
