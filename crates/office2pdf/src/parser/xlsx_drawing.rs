@@ -840,6 +840,9 @@ pub(super) struct RawImageAnchor {
     pub(super) icon_pt: Option<f64>,
     /// The part of the picture cut off each side (`a:srcRect`).
     pub(super) crop: Option<crate::ir::ImageCrop>,
+    /// A picture held by the `from` cell itself, or the area merged there:
+    /// fitted to it, whatever the extent says.
+    pub(super) fills_cell: bool,
 }
 
 /// The side of the icon Windows Excel prints at the centre of an Office
@@ -1007,11 +1010,13 @@ pub(super) fn extract_images_with_anchors(
                         turn: blip.turn,
                         icon_pt: blip.web_extension.then_some(WEB_EXTENSION_ICON_PT),
                         crop: blip.crop,
+                        fills_cell: false,
                     });
             }
         }
     }
 
+    super::cell_images::add_cell_pictures(&mut archive, &mut result, warnings);
     result
 }
 

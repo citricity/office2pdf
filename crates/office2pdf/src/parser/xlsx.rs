@@ -40,6 +40,8 @@ mod print_options;
 #[path = "xlsx_recalc.rs"]
 mod recalc;
 pub(crate) use recalc::RuleFormulas;
+#[path = "xlsx_cell_images.rs"]
+mod cell_images;
 #[path = "xlsx_row_boundaries.rs"]
 mod row_boundaries;
 #[path = "xlsx_shared_strings.rs"]
@@ -1112,6 +1114,15 @@ fn collapse_empty_columns(
     empty_columns::collapse_empty_column_runs(ctx, sheet, &drawings, printable_width_pt);
 }
 
+/// The last column and row, 1-based, of the area merged at the cell
+/// (`col`, `row`), or the cell's own.
+fn merged_area_end(sheet: &umya_spreadsheet::Worksheet, col: u32, row: u32) -> (u32, u32) {
+    let (merges, _) = build_merge_maps(sheet);
+    merges.get(&(col, row)).map_or((col, row), |merge| {
+        (col + merge.col_span - 1, row + merge.row_span - 1)
+    })
+}
+
 /// Convert a raw drawing anchor into a render-ready image: 1-indexed anchor
 /// row plus a size in points resolved against the sheet's column widths and
 /// row heights (twoCellAnchor) or the declared extent (oneCellAnchor).
@@ -1187,6 +1198,28 @@ fn anchored_image(
     // anchored by its turned box: Excel lays the picture out with the
     // anchor's width and height swapped about the anchor's centre, then
     // turns it.
+    if anchor.fills_cell {
+        let (last_col, last_row): (u32, u32) =
+            merged_area_end(sheet, anchor.from_col + 1, anchor.from_row + 1);
+        let room: (f64, f64) = (
+            (anchor.from_col..last_col).map(column_width_at).sum(),
+            (anchor.from_row..last_row).map(row_height_at).sum(),
+        );
+        let size: Option<(u32, u32)> = image::ImageReader::new(Cursor::new(&anchor.data))
+            .with_guessed_format()
+            .ok()
+            .and_then(|reader| reader.into_dimensions().ok());
+        let (x, y, fitted_width, fitted_height) = cell_images::placement_in_cell(
+            room,
+            size,
+            sheet
+                .get_cell((anchor.from_col + 1, anchor.from_row + 1))
+                .and_then(|cell| cell.get_style().get_alignment()),
+        );
+        x_offset_pt += x;
+        y_offset_pt += y;
+        (width, height) = (fitted_width, fitted_height);
+    }
     // An Office add-in frame prints as a small icon at its centre.
     if let Some(icon_pt) = anchor.icon_pt {
         x_offset_pt += (width - icon_pt) / 2.0;
@@ -1254,6 +1287,7 @@ fn icon_frame_reach_pt(
                     turn: anchor.turn,
                     icon_pt: None,
                     crop: None,
+                    fills_cell: false,
                 },
                 sheet,
                 ctx,
@@ -1421,6 +1455,7 @@ fn anchored_text_box(
             turn: Default::default(),
             icon_pt: None,
             crop: None,
+            fills_cell: false,
         },
         sheet,
         ctx,
@@ -1542,6 +1577,7 @@ fn anchored_line_shape(
             turn: Default::default(),
             icon_pt: None,
             crop: None,
+            fills_cell: false,
         },
         sheet,
         ctx,
@@ -1705,6 +1741,7 @@ fn anchored_chart(
             turn: Default::default(),
             icon_pt: None,
             crop: None,
+            fills_cell: false,
         },
         sheet,
         ctx,
@@ -1871,6 +1908,7 @@ impl XlsxParser {
         if !options.keep_cached_values {
             recalc::recalculate(&mut book, data);
         }
+        cell_images::clear_picture_cells(&mut book, data);
         let book = book;
         let _palette = xlsx_style::WorkbookPaletteGuard::install(extract_indexed_colors(data));
         validate_xlsx_cell_bounds(&book)?;
@@ -2586,6 +2624,7 @@ impl Parser for XlsxParser {
         if !options.keep_cached_values {
             recalc::recalculate(&mut book, data);
         }
+        cell_images::clear_picture_cells(&mut book, data);
         let book = book;
         let _palette = xlsx_style::WorkbookPaletteGuard::install(extract_indexed_colors(data));
         validate_xlsx_cell_bounds(&book)?;

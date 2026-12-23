@@ -2785,6 +2785,7 @@ fn overrun_sweep_picture_width_pt(
             turn: Default::default(),
             icon_pt: None,
             crop: None,
+            fills_cell: false,
         },
         sheet,
         &ctx,

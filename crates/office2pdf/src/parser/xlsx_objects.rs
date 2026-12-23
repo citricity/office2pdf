@@ -1085,6 +1085,7 @@ fn preview_image(
         turn: Default::default(),
         icon_pt: None,
         crop: None,
+        fills_cell: false,
     })
 }
 

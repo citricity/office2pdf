@@ -1530,3 +1530,145 @@ fn a_styled_shapes_text_takes_the_font_reference_colour() {
         ]
     );
 }
+
+// ----- Pictures placed in cells -----
+
+/// A `width` by `height` picture placed in B2 of a workbook, `cell` its
+/// style and merge.
+fn with_picture_in_cell(
+    width: u32,
+    height: u32,
+    cell: impl FnOnce(&mut umya_spreadsheet::Worksheet),
+) -> Vec<u8> {
+    const RICH: &str = "http://schemas.microsoft.com/office/spreadsheetml/2017/richdata";
+    let data = workbook(|sheet| {
+        sheet.get_cell_mut("B2").set_error("#VALUE!");
+        sheet.get_cell_mut("A9").set_value("end");
+        cell(sheet);
+    });
+    let mut png = Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(width, height, image::Rgba([10, 20, 30, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(data)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    for index in 0..archive.len() {
+        let mut part = archive.by_index(index).unwrap();
+        let name = part.name().unwrap().to_string();
+        let mut body = Vec::new();
+        std::io::Read::read_to_end(&mut part, &mut body).unwrap();
+        if name == "xl/worksheets/sheet1.xml" {
+            let xml = String::from_utf8(body).unwrap();
+            assert!(xml.contains(r#"<c r="B2""#));
+            body = xml
+                .replace(r#"<c r="B2""#, r#"<c vm="2" r="B2""#)
+                .into_bytes();
+        }
+        out.start_file(name, options).unwrap();
+        std::io::Write::write_all(&mut out, &body).unwrap();
+    }
+    // The first value is an error rich value, which holds no picture.
+    for (name, body) in [
+        (
+            "xl/metadata.xml",
+            format!(
+                r#"<metadata xmlns:xlrd="{RICH}"><metadataTypes><metadataType name="XLDAPR"/><metadataType name="XLRICHVALUE"/></metadataTypes><futureMetadata name="XLRICHVALUE"><bk><extLst><ext><xlrd:rvb i="0"/></ext></extLst></bk><bk><extLst><ext><xlrd:rvb i="1"/></ext></extLst></bk></futureMetadata><valueMetadata><bk><rc t="2" v="0"/></bk><bk><rc t="2" v="1"/></bk></valueMetadata></metadata>"#
+            ),
+        ),
+        (
+            "xl/richData/rdrichvaluestructure.xml",
+            r#"<rvStructures><s t="_error"><k n="errorType" t="i"/></s><s t="_localImage"><k n="CalcOrigin" t="i"/><k n="_rvRel:LocalImageIdentifier" t="i"/></s></rvStructures>"#.to_string(),
+        ),
+        (
+            "xl/richData/rdrichvalue.xml",
+            r#"<rvData><rv s="0"><v>8</v></rv><rv s="1"><v>5</v><v>0</v></rv></rvData>"#.to_string(),
+        ),
+        (
+            "xl/richData/richValueRel.xml",
+            r#"<richValueRels xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><rel r:id="rId7"/></richValueRels>"#.to_string(),
+        ),
+        (
+            "xl/richData/_rels/richValueRel.xml.rels",
+            r#"<Relationships><Relationship Id="rId7" Target="../media/cell.png"/></Relationships>"#.to_string(),
+        ),
+    ] {
+        out.start_file(name, options).unwrap();
+        std::io::Write::write_all(&mut out, body.as_bytes()).unwrap();
+    }
+    out.start_file("xl/media/cell.png", options).unwrap();
+    std::io::Write::write_all(&mut out, png.get_ref()).unwrap();
+    out.finish().unwrap().into_inner()
+}
+
+/// A picture placed in a cell prints as large as its cell takes at the
+/// picture's own shape, scaled up too, at the cell's bottom left unless its
+/// alignment says otherwise, and over a whole merged area. The cell's
+/// stored `#VALUE!` does not print; it used to, without the picture
+/// (Windows Excel).
+#[test]
+fn a_picture_placed_in_a_cell_prints_fitted_to_it() {
+    // Columns 47.52pt wide and rows 14.52pt high, less a device unit.
+    let (across, down) = (47.4, 14.4);
+    let printed = |size: (u32, u32), cell: fn(&mut umya_spreadsheet::Worksheet)| {
+        let doc = parse_windows(&with_picture_in_cell(size.0, size.1, cell));
+        let page = sheet_pages(&doc)[0].clone();
+        let texts = page
+            .table
+            .rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .filter(|cell| !cell.content.is_empty())
+            .count();
+        assert_eq!(texts, 1, "only A9 prints text");
+        let image = &page.images[0];
+        assert!(close(page.table.column_widths[0], 47.52));
+        [
+            image.x_offset_pt - 47.52 - 0.12,
+            image.y_offset_pt - 14.52 - 0.12,
+            image.image.width.unwrap(),
+            image.image.height.unwrap(),
+        ]
+    };
+    let near = |actual: [f64; 4], expected: [f64; 4]| {
+        for (actual, expected) in actual.iter().zip(expected) {
+            assert!(
+                (actual - expected).abs() < 0.05,
+                "{actual} against {expected}"
+            );
+        }
+    };
+    // Twice as wide as high: the row's height decides.
+    near(printed((8, 4), |_| {}), [0.0, 0.0, 2.0 * down, down]);
+    near(
+        printed((8, 4), |sheet| {
+            sheet
+                .get_style_mut("B2")
+                .get_alignment_mut()
+                .set_horizontal(umya_spreadsheet::HorizontalAlignmentValues::Right);
+        }),
+        [across - 2.0 * down, 0.0, 2.0 * down, down],
+    );
+    // Ten times as wide: the column does, and it rests on the bottom.
+    let height = across / 10.0;
+    near(
+        printed((40, 4), |_| {}),
+        [0.0, down - height, across, height],
+    );
+    near(
+        printed((40, 4), |sheet| {
+            sheet
+                .get_style_mut("B2")
+                .get_alignment_mut()
+                .set_vertical(umya_spreadsheet::VerticalAlignmentValues::Top);
+        }),
+        [0.0, 0.0, across, height],
+    );
+    let merged = 4.0 * 14.52 - 0.12;
+    near(
+        printed((4, 4), |sheet| {
+            sheet.add_merge_cells("B2:D5");
+        }),
+        [0.0, 0.0, merged, merged],
+    );
+}
