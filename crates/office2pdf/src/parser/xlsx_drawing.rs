@@ -1876,7 +1876,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
     theme_line_styles: &[crate::parser::pptx::ThemeLineStyle],
 ) -> Vec<RawTextBoxAnchor> {
     use crate::ir::{
-        Alignment, BorderLineStyle, BorderSide, LineJoin, Paragraph, ParagraphStyle, Run, TextStyle,
+        BorderLineStyle, BorderSide, LineJoin, Paragraph, ParagraphStyle, Run, TextStyle,
     };
     use crate::parser::drawingml::{self, SchemeColors};
 
@@ -2140,6 +2140,11 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         current_style = TextStyle::default();
                     }
                     // An empty paragraph's line is as high as its mark.
+                    b"pPr" => {
+                        if let Some(para) = current_para.as_mut() {
+                            read_paragraph_alignment(e, &mut para.style);
+                        }
+                    }
                     b"endParaRPr" if current_para.is_some() => {
                         in_end_properties = true;
                         current_style = TextStyle::default();
@@ -2265,19 +2270,9 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         border_join = crate::parser::pptx::drawingml_line_join(local.as_ref())
                             .or(border_join);
                     }
-                    b"pPr" if current_para.is_some() => {
-                        for attr in e.attributes().flatten() {
-                            if attr.key.local_name().as_ref() == b"algn"
-                                && let Ok(v) = attr.normalized_value(OOXML_XML_VERSION)
-                                && let Some(para) = current_para.as_mut()
-                            {
-                                para.style.alignment = match v.as_ref() {
-                                    "ctr" => Some(Alignment::Center),
-                                    "r" => Some(Alignment::Right),
-                                    "just" => Some(Alignment::Justify),
-                                    _ => None,
-                                };
-                            }
+                    b"pPr" => {
+                        if let Some(para) = current_para.as_mut() {
+                            read_paragraph_alignment(e, &mut para.style);
                         }
                     }
                     b"srgbClr" | b"schemeClr" => {
@@ -2969,6 +2964,27 @@ fn workbook_theme(
 mod objects;
 #[path = "xlsx_smartart.rs"]
 mod smartart;
+
+/// Take the alignment `a:pPr` states. The element can hold children, such as
+/// the `a:defRPr` Excel writes into converted text boxes.
+fn read_paragraph_alignment(
+    e: &quick_xml::events::BytesStart,
+    style: &mut crate::ir::ParagraphStyle,
+) {
+    use crate::ir::Alignment;
+    for attr in e.attributes().flatten() {
+        if attr.key.local_name().as_ref() == b"algn"
+            && let Ok(v) = attr.normalized_value(OOXML_XML_VERSION)
+        {
+            style.alignment = match v.as_ref() {
+                "ctr" => Some(Alignment::Center),
+                "r" => Some(Alignment::Right),
+                "just" => Some(Alignment::Justify),
+                _ => None,
+            };
+        }
+    }
+}
 
 #[cfg(test)]
 #[path = "xlsx_drawing_tests.rs"]

@@ -1535,6 +1535,29 @@ fn a_shapes_breaks_fields_and_empty_paragraphs_keep_their_lines() {
     }
 }
 
+/// `a:pPr` aligns its paragraph whether or not it holds an element, as in the
+/// text boxes Excel converts from older files; one with a child was skipped
+/// and its text stood at the left.
+#[test]
+fn a_shapes_paragraph_alignment_is_read_beside_child_elements() {
+    let shape = r#"<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="3" name="S"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr/><xdr:txBody><a:bodyPr/><a:p><a:pPr algn="ctr" rtl="0"><a:defRPr sz="1000"/></a:pPr><a:r><a:t>one</a:t></a:r></a:p><a:p><a:pPr algn="r"/><a:r><a:t>two</a:t></a:r></a:p></xdr:txBody></xdr:sp>"#;
+    let anchors = format!(
+        "<xdr:twoCellAnchor>{}{}{shape}<xdr:clientData/></xdr:twoCellAnchor>",
+        from_cell(0, 0),
+        to_cell(3, 3)
+    );
+    let doc = parse(&with_drawing(&workbook(|_| {}), &anchors));
+    let alignments: Vec<Option<Alignment>> = sheet_pages(&doc)[0].text_boxes[0]
+        .paragraphs
+        .iter()
+        .map(|paragraph| paragraph.style.alignment)
+        .collect();
+    assert_eq!(
+        alignments,
+        [Some(Alignment::Center), Some(Alignment::Right)]
+    );
+}
+
 /// A run that states no colour takes `xdr:style`'s `a:fontRef` colour, the
 /// white of Excel's default shape; it printed black. Its own colour wins.
 #[test]
