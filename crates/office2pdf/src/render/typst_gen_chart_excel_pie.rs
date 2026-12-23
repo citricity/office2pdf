@@ -5,7 +5,6 @@ use super::*;
 /// Whether `chart` is a pie or a doughnut drawn here.
 pub(super) fn lays_out(chart: &Chart) -> bool {
     matches!(chart_variant(chart), ChartVariant::PiePlot)
-        && chart.of_pie.is_none()
         && chart
             .series
             .first()
@@ -173,6 +172,9 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         return;
     };
     let total: f64 = series.present_values().filter(|value| *value > 0.0).sum();
+    if let Some(of_pie) = chart.of_pie.as_ref() {
+        return generate_of_pie(out, chart, series, of_pie, total, frame);
+    }
     let (frame_w, frame_h): (f64, f64) = frame;
     let title = ChartTitle::new(chart, frame_w);
     let legend: Option<Legend> = Legend::new(chart, legend_items(chart, series), frame);
@@ -275,6 +277,231 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         if let Some(label) = label {
             write_label(out, series, slice, (*centre, frame), disc, label);
         }
+    }
+    title.write(out, chart, frame);
+    if let Some(legend) = &legend {
+        legend.write(out, chart, frame, title.band);
+    }
+    write_chart_user_shapes(out, chart, frame, 0.0);
+    write_chart_area_end(out, false);
+}
+
+/// What `generate_of_pie` names the slice that stands for the second plot.
+const OTHER_NAME: &str = "Other";
+/// The share of a pie of pie its outside labels leave, where a bar of pie
+/// leaves what a pie does.
+const OF_PIE_OUTSIDE_LABEL_SHARE: f64 = 13.0 / 15.0;
+/// The stroke of the lines from the "Other" slice to the second plot.
+const SERIES_LINE: &str = "0.5pt + rgb(0, 0, 0)";
+/// From a bar's side to the box of a label beside it.
+const BAR_LABEL_GAP_PT: f64 = 3.2;
+/// The widest gap and second plot the schema allows, in percent.
+const MAX_GAP_PERCENT: f64 = 500.0;
+const MAX_SECOND_SIZE_PERCENT: f64 = 200.0;
+
+/// Draw a pie of pie or a bar of pie: the points that stay clockwise from the
+/// foot of an "Other" slice centred on three o'clock, and the rest in a second
+/// plot to its right. The two are as large as the plot area lets them be and
+/// stand in its middle.
+fn generate_of_pie(
+    out: &mut String,
+    chart: &Chart,
+    series: &crate::ir::ChartSeries,
+    of_pie: &crate::ir::ChartOfPie,
+    total: f64,
+    frame: (f64, f64),
+) {
+    use std::f64::consts::{PI, TAU};
+    let (frame_w, frame_h): (f64, f64) = frame;
+    let title = ChartTitle::new(chart, frame_w);
+    let legend: Option<Legend> = Legend::new(chart, legend_items(chart, series), frame);
+    let (left, top, right, foot): (f64, f64, f64, f64) =
+        legend.as_ref().map_or((0.0, 0.0, 0.0, 0.0), Legend::bands);
+
+    let count: usize = series.values.len();
+    let value = |index: usize| -> f64 {
+        series
+            .value_at_point(index)
+            .filter(|value| *value > 0.0)
+            .unwrap_or(0.0)
+    };
+    let moved: Vec<bool> = of_pie.second_plot_points(&series.values);
+    let moves = |index: &usize| moved.get(*index).copied().unwrap_or(false);
+    let other: f64 = (0..count).filter(moves).map(value).sum();
+    // The "Other" slice is a point of its own, after the last one.
+    let mut posed: Chart = chart.clone();
+    posed.categories.resize(count, String::new());
+    posed.categories.push(OTHER_NAME.to_string());
+    if let Some(series) = posed.series.first_mut() {
+        series.values.push(other);
+    }
+    let Some(posed_series) = posed.series.first() else {
+        return;
+    };
+
+    let half_other: f64 = (other / total).min(1.0) * PI;
+    let arranged = |points: &mut dyn Iterator<Item = usize>, whole: f64| -> Vec<Slice> {
+        let mut start: f64 = half_other;
+        points
+            .filter(|index| value(*index) > 0.0)
+            .map(|index| {
+                let slice = Slice {
+                    index,
+                    start,
+                    sweep: value(index) / whole * TAU,
+                };
+                start += slice.sweep;
+                slice
+            })
+            .collect()
+    };
+    let mut first: Vec<Slice> = arranged(&mut (0..count).filter(|index| !moves(index)), total);
+    let second: Vec<Slice> = arranged(&mut (0..count).filter(moves), other);
+    if other > 0.0 {
+        first.push(Slice {
+            index: count,
+            start: -half_other,
+            sweep: 2.0 * half_other,
+        });
+    }
+    let label_of = |slice: &Slice| label(&posed, posed_series, slice, total, frame);
+    let first_labels: Vec<Option<Label>> = first.iter().map(label_of).collect();
+    let second_labels: Vec<Option<Label>> = second.iter().map(label_of).collect();
+
+    let area: Plot = stated_plot_rect(chart, Some(frame), 0.0).map_or(
+        Plot {
+            x: left + PLOT_INSET_PT,
+            y: title.band + top + PLOT_INSET_PT,
+            w: frame_w - left - right - 2.0 * PLOT_INSET_PT,
+            h: frame_h - title.band - top - foot - 2.0 * PLOT_INSET_PT,
+        },
+        |(x, y, w, h)| Plot { x, y, w, h },
+    );
+    // Every extent below is in radii of the first pie.
+    let percent = |stated: f64, most: f64, absent: f64| -> f64 {
+        if stated.is_finite() {
+            stated.max(0.0).min(most) / 100.0
+        } else {
+            absent
+        }
+    };
+    let gap: f64 = percent(of_pie.gap_width_percent, MAX_GAP_PERCENT, 1.0);
+    let size: f64 = percent(of_pie.second_size_percent, MAX_SECOND_SIZE_PERCENT, 0.75);
+    let bar: bool = matches!(of_pie.kind, crate::ir::ChartOfPieKind::Bar);
+    let (gap, second_w): (f64, f64) = if bar {
+        (gap / 2.0, size)
+    } else {
+        (gap, 2.0 * size)
+    };
+    let across: f64 = 2.0 + gap + second_w;
+    let outside: bool = first_labels
+        .iter()
+        .chain(&second_labels)
+        .flatten()
+        .any(|label| matches!(label.placement, Placement::Outside | Placement::BestFit));
+    let share: f64 = match (outside, bar) {
+        (false, _) => 1.0,
+        (true, true) => OUTSIDE_LABEL_SHARE,
+        (true, false) => OF_PIE_OUTSIDE_LABEL_SHARE,
+    };
+    let radius: f64 = (area.w / across)
+        .min(area.h / (2.0 * size).max(2.0))
+        .max(MIN_PLOT_PT / 2.0)
+        * share;
+    let disc_of = |radius: f64| Disc {
+        rx: radius,
+        ry: radius,
+        hole: 0.0,
+        depth: 0.0,
+    };
+    let middle: f64 = area.y + area.h / 2.0;
+    let centre: (f64, f64) = (area.x + (area.w - across * radius) / 2.0 + radius, middle);
+    let second_left: f64 = centre.0 + radius * (1.0 + gap);
+    // Never a circle without a radius, which labels are measured by.
+    let second_disc: Disc = disc_of((size * radius).max(0.01));
+    let second_centre: (f64, f64) = (second_left + second_disc.rx, middle);
+    let bar_box = Plot {
+        x: second_left,
+        y: middle - size * radius,
+        w: size * radius,
+        h: 2.0 * size * radius,
+    };
+
+    write_chart_area(out, chart, frame);
+    if of_pie.series_lines && other > 0.0 {
+        let edge: (f64, f64) = (radius * half_other.cos(), radius * half_other.sin());
+        for side in [-1.0, 1.0] {
+            let from: (f64, f64) = (centre.0 + edge.0, centre.1 + side * edge.1);
+            // To the bar's corner, or to where the line touches the pie.
+            let to: (f64, f64) = if bar {
+                (bar_box.x, middle + side * size * radius)
+            } else {
+                let (dx, dy): (f64, f64) = (from.0 - second_centre.0, from.1 - middle);
+                let turn: f64 = (second_disc.rx / dx.hypot(dy).max(second_disc.rx)).acos();
+                let angle: f64 = dy.atan2(dx) - side * turn;
+                (
+                    second_centre.0 + second_disc.rx * angle.cos(),
+                    middle + second_disc.rx * angle.sin(),
+                )
+            };
+            write_rule(out, from, to, SERIES_LINE);
+        }
+    }
+    for slice in &first {
+        write_slice(out, &posed, posed_series, slice, centre, disc_of(radius));
+    }
+    // Where each point of a bar stands, top to bottom.
+    let mut drop: f64 = bar_box.y;
+    let steps: Vec<Plot> = second
+        .iter()
+        .map(|slice| {
+            let step = Plot {
+                y: drop,
+                h: slice.sweep / TAU * bar_box.h,
+                ..bar_box
+            };
+            drop += step.h;
+            step
+        })
+        .collect();
+    for (slice, step) in second.iter().zip(&steps) {
+        if bar {
+            let _ = writeln!(
+                out,
+                "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, fill: {}, stroke: {}))",
+                format_f64(step.x),
+                format_f64(step.y),
+                format_f64(step.w),
+                format_f64(step.h),
+                slice_color(&posed, posed_series, slice.index),
+                outline_stroke(posed_series, slice.index),
+            );
+        } else {
+            write_slice(out, &posed, posed_series, slice, second_centre, second_disc);
+        }
+    }
+    for (slice, label) in first.iter().zip(&first_labels) {
+        if let Some(label) = label {
+            let place = (centre, frame);
+            write_label(out, posed_series, slice, place, disc_of(radius), label);
+        }
+    }
+    for ((slice, step), label) in second.iter().zip(&steps).zip(&second_labels) {
+        let Some(label) = label else { continue };
+        if !bar {
+            let place = (second_centre, frame);
+            write_label(out, posed_series, slice, place, second_disc, label);
+            continue;
+        }
+        let x: f64 = match label.placement {
+            Placement::Center => step.x + step.w / 2.0,
+            Placement::InsideEnd => step.right() - INSIDE_LABEL_GAP_PT - label.half_w,
+            Placement::Outside | Placement::BestFit => {
+                step.right() + BAR_LABEL_GAP_PT + label.half_w
+            }
+        };
+        let y: f64 = step.y + step.h / 2.0;
+        label.drawn.write(out, (x, y), (step.right(), y));
     }
     title.write(out, chart, frame);
     if let Some(legend) = &legend {

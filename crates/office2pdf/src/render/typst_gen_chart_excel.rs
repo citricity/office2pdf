@@ -398,6 +398,8 @@ fn automatic_palette(chart: &Chart) -> Vec<Color> {
             .map(|s| s.values.len())
             .max()
             .unwrap_or(0)
+            // The slice that stands for a pie of pie's second plot.
+            + usize::from(chart.of_pie.is_some())
     } else {
         chart.series.len()
     };

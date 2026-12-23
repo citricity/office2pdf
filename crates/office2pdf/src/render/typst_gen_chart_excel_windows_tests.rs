@@ -542,6 +542,110 @@ fn label_parts_without_a_separator_are_joined_as_excel_joins_them() {
     );
 }
 
+/// A pie of pie, or a bar of pie, of six points in Excel's probe chart.
+fn of_pie_source(kind: &str, labels: &str, settings: &str) -> String {
+    let labels: String = if labels.is_empty() {
+        String::new()
+    } else {
+        shown_labels(labels)
+    };
+    let plot = format!(
+        r#"<c:ofPieChart><c:ofPieType val="{kind}"/><c:varyColors val="1"/>{}{settings}<c:serLines/></c:ofPieChart>"#,
+        series(
+            0,
+            &labels,
+            &categories("P", 6),
+            &[30.0, 25.0, 20.0, 10.0, 8.0, 4.0]
+        ),
+    );
+    source_in(&part("", &plot, ""), (360.0, 216.0))
+}
+
+/// The middle and radius of each slice, in the order they are drawn.
+fn slice_circles(source: &str) -> Vec<(f64, f64)> {
+    source
+        .lines()
+        .filter(|line| line.contains("curve.move((") && line.contains("curve.line(("))
+        .map(|slice| {
+            let point = |key: &str| -> (f64, f64) {
+                let rest: &str = &slice[slice.find(key).expect("the slice has it") + key.len()..];
+                (
+                    number_after(rest, "").expect("an x"),
+                    number_after(rest, ", ").expect("a y"),
+                )
+            };
+            let (centre, rim) = (point("curve.move(("), point("curve.line(("));
+            (centre.0, (rim.0 - centre.0).hypot(rim.1 - centre.1))
+        })
+        .collect()
+}
+
+/// The two plots of a pie of pie are laid out like any other Windows chart:
+/// as large as the area inside the chart, less a share for outside labels.
+#[test]
+fn a_pie_of_pie_stands_where_excel_puts_it() {
+    // Settings, then the first pie's middle and radius and the second's.
+    for (labels, settings, excel) in [
+        ("", "", [86.1, 75.1, 292.7, 56.3]),
+        ("", r#"<c:gapWidth val="50"/>"#, [95.5, 84.5, 285.6, 63.4]),
+        (
+            "",
+            r#"<c:secondPieSize val="50"/>"#,
+            [95.5, 84.5, 306.7, 42.3],
+        ),
+        (r#"<c:showVal val="1"/>"#, "", [98.6, 65.1, 277.7, 48.8]),
+        (
+            r#"<c:dLblPos val="ctr"/><c:showVal val="1"/>"#,
+            "",
+            [86.1, 75.1, 292.7, 56.3],
+        ),
+    ] {
+        let source = of_pie_source("pie", labels, settings);
+        let circles = slice_circles(&source);
+        assert_eq!(circles.len(), 7, "{source}");
+        let (first, second) = (circles[0], circles[6]);
+        for (ours, excel) in [first.0, first.1, second.0, second.1].iter().zip(excel) {
+            assert!(
+                (ours - excel).abs() < 0.15,
+                "{labels}{settings}: {ours} for {excel}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_bar_of_pies_labels_stand_beside_the_bar() {
+    let source = of_pie_source("bar", r#"<c:showVal val="1"/>"#, "");
+    let first = slice_circles(&source)[0];
+    assert!(
+        (first.0 - 127.8).abs() < 0.15 && (first.1 - 83.5).abs() < 0.15,
+        "{first:?}"
+    );
+    let bar: f64 = source
+        .lines()
+        .filter(|line| line.contains("rect(width: 62.5"))
+        .find_map(|line| number_after(line, "dx: "))
+        .unwrap_or_else(|| panic!("the bar: {source}"));
+    assert!((bar - 253.1).abs() < 0.15, "{bar}");
+    let label: &str = source
+        .lines()
+        .find(|line| line.ends_with("[8]]])"))
+        .expect("the point's label");
+    let middle: f64 = left_of(&source, "8") + number_after(label, "box(width: ").unwrap() / 2.0;
+    assert!((middle - 324.3).abs() < 0.5, "{middle}");
+}
+
+/// The slice that stands for the second plot prints a label of its own.
+#[test]
+fn the_other_slice_is_labelled() {
+    let labels = r#"<c:showCatName val="1"/><c:showPercent val="1"/>"#;
+    let source = of_pie_source("pie", labels, "");
+    assert!(
+        source.contains("[Other]") && source.contains("[12%]"),
+        "{source}"
+    );
+}
+
 /// A 3-D pie lies tilted, its rim shaded under its face.
 #[test]
 fn a_tilted_pie_is_an_ellipse_with_a_shaded_rim() {
