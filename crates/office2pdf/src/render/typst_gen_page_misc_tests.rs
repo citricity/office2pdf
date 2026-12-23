@@ -9356,6 +9356,76 @@ fn a_mapped_centred_sheet_centres_against_letters_right_margin() {
     }
 }
 
+/// The same holds for a landscape sheet: a centred five-column probe with
+/// 0.25in and 1.5in sides starts 4pt right of the shrunk page's own centre.
+#[test]
+fn a_mapped_landscape_sheet_centres_against_letters_right_margin() {
+    let mut sheet = sheet_page_with_chart_print_scale(1.0);
+    sheet.size = PageSize {
+        width: 841.92,
+        height: 595.32,
+    };
+    sheet.margins = Margins {
+        top: 54.0,
+        bottom: 54.0,
+        left: 18.0,
+        right: 108.0,
+    };
+    sheet.table.column_widths = vec![51.6; 5];
+    sheet.table.centers_between_print_margins = true;
+    sheet.paper_map = Some(PaperMap {
+        paper: PageSize {
+            width: 792.0,
+            height: 612.0,
+        },
+        scale: 0.92,
+    });
+    let options = ConvertOptions {
+        map_paper_size: true,
+        ..ConvertOptions::default()
+    };
+    let size = sheet.size;
+    let inset = horizontal_centering_inset_pt(&sheet, &size, &options).expect("inset");
+    // Left margin kept, right edge at Letter's own right margin.
+    let left_pt: f64 = 18.0 + 0.92 * inset;
+    let expected_pt: f64 = (18.0 + (792.0 - 108.0) - 0.92 * 258.0) / 2.0;
+    assert!(
+        (left_pt - expected_pt).abs() < 0.01,
+        "{left_pt} {expected_pt}"
+    );
+}
+
+/// Windows Excel starts a centred sheet a hair left of the exact centre,
+/// without Excel for Mac's whole-point floor: 4 and 2 default columns
+/// between Letter's 0.7in sides start at 202.4 and 254.0pt.
+#[test]
+fn windows_centres_a_sheet_without_a_whole_point_floor() {
+    for (columns, excel_left_pt) in [(4, 202.43), (2, 254.03)] {
+        let mut sheet = sheet_page_with_chart_print_scale(1.0);
+        sheet.size = PageSize {
+            width: 612.0,
+            height: 792.0,
+        };
+        sheet.margins = Margins {
+            top: 54.0,
+            bottom: 54.0,
+            left: 50.4,
+            right: 50.4,
+        };
+        sheet.table.column_widths = vec![51.6; columns];
+        sheet.table.centers_between_print_margins = true;
+        sheet.table.seats_on_windows_descent = true;
+        let size = sheet.size;
+        let inset = horizontal_centering_inset_pt(&sheet, &size, &ConvertOptions::default())
+            .expect("inset");
+        assert!(
+            (50.4 + inset - excel_left_pt).abs() < 0.1,
+            "{columns} columns: {}",
+            50.4 + inset
+        );
+    }
+}
+
 /// Windows Excel centres a `verticalCentered` sheet that fits one page
 /// between its top and bottom margins. Its export of a ten-row probe on
 /// Letter with 0.6in/1.4in top/bottom margins fills the grid from 290.57pt.

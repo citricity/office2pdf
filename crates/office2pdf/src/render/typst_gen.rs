@@ -2174,6 +2174,15 @@ fn scaled_sheet_paint_offset_pt(
 /// 100% control printed 0.275pt right of the native chart frame.
 const HORIZONTAL_CENTERING_BIAS_PT: f64 = 1.0;
 
+/// How far left of the exact centre Windows Excel starts a sheet, at 100%:
+/// half of the 0.75pt screen pixel its grid line past the last column takes.
+///
+/// Unlike Excel for Mac it does not floor the centre to a whole point.
+/// Native exports of six Letter probe sheets (two to seven columns, both
+/// orientations, equal and unequal margins, 100 and 63%) start 0.29 to
+/// 0.49pt left of it.
+const WINDOWS_CENTERING_BIAS_PT: f64 = 0.375;
+
 /// Points to inset the printed sheet from its left margin, or `None` when the
 /// sheet is not centred or its grid already fills the printable width.
 fn horizontal_centering_inset_pt(
@@ -2191,6 +2200,11 @@ fn horizontal_centering_inset_pt(
         return (inset_pt > 0.0).then_some(inset_pt);
     }
     let printable_width_pt: f64 = size.width - page.margins.left - page.margins.right;
+    if page.table.seats_on_windows_descent {
+        let bias_pt: f64 = WINDOWS_CENTERING_BIAS_PT * page.table.print_scale.unwrap_or(1.0);
+        let inset_pt: f64 = (printable_width_pt - grid_width_pt) / 2.0 - bias_pt;
+        return (inset_pt > 0.0).then_some(inset_pt);
+    }
     let centre_pt: f64 = page.margins.left + (printable_width_pt - grid_width_pt) / 2.0;
     // The epsilon keeps float noise on an exact whole-point centre from
     // flooring it a whole point left.
@@ -2199,8 +2213,8 @@ fn horizontal_centering_inset_pt(
     (inset_pt > 0.0).then_some(inset_pt)
 }
 
-/// The right edge, in the page's own points, that Excel centres a portrait
-/// A4 sheet against once its A4/Letter mapping shrinks it onto Letter
+/// The right edge, in the page's own points, that Excel centres an A4 sheet
+/// against once its A4/Letter mapping shrinks it onto Letter
 /// (`SheetPage::paper_map`); `None` for a page that is not mapped.
 ///
 /// Excel centres the shrunk grid between the shrunk page's left margin and
@@ -2209,8 +2223,9 @@ fn horizontal_centering_inset_pt(
 /// Windows exports of centred probe sheets on Letter fit this within 0.5pt:
 /// left and right margins of 0, 0.25, 0.7, 1 and 1.5in, top and bottom
 /// margins giving mapped scales of 85 to 92%, and one to eight columns; the
-/// uncentred controls print where the mapping alone puts them. The grid is
-/// centred exactly there, without the whole-point floor of an unmapped page.
+/// uncentred controls print where the mapping alone puts them. Six landscape
+/// probes (margins of 0, 0.25, 0.7, 0.75 and 1.5in, five and nine columns,
+/// 100 and 87%) fit it as closely. The grid is centred exactly there.
 fn mapped_centring_right_pt(
     page: &SheetPage,
     size: &PageSize,
@@ -2220,7 +2235,7 @@ fn mapped_centring_right_pt(
         return None;
     }
     let map = page.paper_map.as_ref()?;
-    if map.paper.width > map.paper.height || map.scale <= 0.0 {
+    if map.scale <= 0.0 {
         return None;
     }
     let mapping = super::excel_paper_map::mapping(
