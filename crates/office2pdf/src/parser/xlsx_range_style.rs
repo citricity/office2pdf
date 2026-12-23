@@ -83,7 +83,7 @@ impl Span {
         let Some((period, offset, size)) = self.stripe else {
             return Some((self.first, self.last));
         };
-        let start: u32 = index - (index - self.first) % period + offset;
+        let start: u32 = (index - (index - self.first) % period).checked_add(offset)?;
         (index >= start && index - start < size)
             .then(|| (start, start.saturating_add(size - 1).min(self.last)))
     }
@@ -145,7 +145,19 @@ fn drawn(edge: Edge) -> Option<(u8, Rule)> {
     edge.and_then(|(rank, rule)| rule.map(|rule| (rank, rule)))
 }
 
-/// The rule on a boundary two cells share: the higher-ranked of theirs.
+/// The rule on a boundary two cells share. The higher-ranked edge decides, and
+/// one that clears the boundary leaves it bare: a header row stating no bottom
+/// rule takes the table's inner rule under it away in Windows Excel too.
+fn shared(own: Edge, other: Edge) -> Option<(u8, Rule)> {
+    match (own, other) {
+        (Some((own_rank, None)), Some((rank, Some(rule)))) if rank == own_rank => {
+            Some((rank, rule))
+        }
+        (own, other) => drawn(stronger(own, other)),
+    }
+}
+
+/// The higher-ranked of two, the first of equals.
 fn stronger<T>(own: Option<(u8, T)>, other: Option<(u8, T)>) -> Option<(u8, T)> {
     match (own, other) {
         (Some(own), Some(other)) if other.0 > own.0 => Some(other),
@@ -306,11 +318,11 @@ impl RangeStyle {
     pub(in crate::parser::xlsx) fn border_at(&self, col: u32, row: u32) -> Option<CellBorder> {
         let block: &Block = self.block_at(col, row)?;
         let edges: CellEdges = self.edges_at(col, row);
-        let below: Option<(u8, Rule)> = (row < block.last_row)
-            .then(|| drawn(self.edges_at(col, row + 1).top))
+        let below: Edge = (row < block.last_row)
+            .then(|| self.edges_at(col, row + 1).top)
             .flatten();
-        let before: Option<(u8, Rule)> = (col > block.first_col)
-            .then(|| drawn(self.edges_at(col - 1, row).right))
+        let before: Edge = (col > block.first_col)
+            .then(|| self.edges_at(col - 1, row).right)
             .flatten();
         let side = |rule: Option<(u8, Rule)>| {
             rule.map(|(_, rule)| BorderSide {
@@ -323,8 +335,8 @@ impl RangeStyle {
         };
         let border = CellBorder {
             top: side(drawn(edges.top).filter(|_| row == block.first_row)),
-            bottom: side(stronger(drawn(edges.bottom), below)),
-            left: side(stronger(drawn(edges.left), before)),
+            bottom: side(shared(edges.bottom, below)),
+            left: side(shared(edges.left, before)),
             right: side(drawn(edges.right).filter(|_| col == block.last_col)),
         };
         let CellBorder {
@@ -334,5 +346,16 @@ impl RangeStyle {
             right,
         } = &border;
         (top.is_some() || bottom.is_some() || left.is_some() || right.is_some()).then_some(border)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// A stripe's offset comes from the file and may not fit.
+    #[test]
+    fn a_stripe_offset_past_the_last_row_covers_nothing() {
+        let span = Span::stripe(2, 10, 3, u32::MAX, 2);
+        assert!((2..=10).all(|row| span.piece(row).is_none()));
     }
 }

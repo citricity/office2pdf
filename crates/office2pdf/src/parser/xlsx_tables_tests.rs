@@ -938,3 +938,43 @@ fn a_workbook_without_a_theme_takes_the_office_2023_accents() {
     .expect("parsed");
     assert_eq!(table.fill_at(1, 4), Some(Color::new(0x15, 0x60, 0x82)));
 }
+
+/// Where a header row or first column states a bare side, the table's inner
+/// rule is gone from that boundary too. Windows Excel prints neither.
+#[test]
+fn a_cleared_side_outranks_the_neighbours_rule() {
+    let palette = palette();
+    let rule = r#"style="thin"><color rgb="FFFF0000"/>"#;
+    let styles = format!(
+        r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dxfs count="3">
+        <dxf><border><vertical {rule}</vertical><horizontal {rule}</horizontal></border></dxf>
+        <dxf><border><bottom/></border></dxf><dxf><border><right/></border></dxf></dxfs>
+        <tableStyles count="1"><tableStyle name="Bare" count="3"><tableStyleElement type="wholeTable" dxfId="0"/>
+        <tableStyleElement type="headerRow" dxfId="1"/><tableStyleElement type="firstColumn" dxfId="2"/></tableStyle></tableStyles></styleSheet>"#
+    );
+    let table = r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" displayName="T" ref="A1:C4">
+        <tableStyleInfo name="Bare" showFirstColumn="1"/></table>"#;
+    let custom = custom_table_styles(&styles, &palette);
+    let style = parse_table_part_with(table, &palette, &custom).expect("the style paints");
+    let side = |col, row, pick: fn(&crate::ir::CellBorder) -> bool| {
+        style
+            .border_at(col, row)
+            .is_some_and(|border| pick(&border))
+    };
+    assert!(
+        !side(3, 1, |border| border.bottom.is_some()),
+        "under the header"
+    );
+    assert!(
+        side(3, 2, |border| border.bottom.is_some()),
+        "between body rows"
+    );
+    assert!(
+        !side(2, 3, |border| border.left.is_some()),
+        "after the first column"
+    );
+    assert!(
+        side(3, 3, |border| border.left.is_some()),
+        "between other columns"
+    );
+}
