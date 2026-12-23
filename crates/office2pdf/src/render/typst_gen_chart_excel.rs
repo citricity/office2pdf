@@ -12,6 +12,9 @@
 
 use super::*;
 
+#[path = "typst_gen_chart_excel_pie.rs"]
+mod pie;
+
 use crate::ir::{ChartLine, ChartTextStyle, ChartTitleTurn, ChartValueAxisRole};
 
 /// Clear space between the plot and the chart area's edge, or the band of
@@ -98,12 +101,12 @@ const DATE_LEAN_EM: f64 = 1.45;
 const HALF_TURN_DEG: f64 = 45.0;
 
 /// Whether `chart` is drawn here: one on a worksheet laid out for Windows,
-/// a chart plotted on axes the classic way.
+/// a pie or a chart plotted on axes the classic way.
 pub(super) fn lays_out(chart: &Chart) -> bool {
     chart.axis_details.windows_worksheet
         && chart.host == crate::ir::ChartHost::Spreadsheet
         && chart.ex_plot.is_none()
-        && plots_on_axes(chart)
+        && (pie::lays_out(chart) || plots_on_axes(chart))
 }
 
 fn plots_on_axes(chart: &Chart) -> bool {
@@ -1312,6 +1315,9 @@ fn run_beside_crossing(room: f64, band: f64, share: f64) -> f64 {
 /// Draw `chart` over a frame `(width, height)`.
 pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let chart: &Chart = &with_windows_defaults(chart);
+    if pie::lays_out(chart) {
+        return pie::generate(out, chart, frame);
+    }
     let (frame_w, frame_h): (f64, f64) = frame;
     let details: &crate::ir::ChartAxisDetails = &chart.axis_details;
     let horizontal: bool = matches!(chart.chart_type, ChartType::Bar);

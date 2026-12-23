@@ -401,6 +401,96 @@ fn a_dashed_series_line_and_a_gradient_fill_print_as_such() {
     assert_eq!(source.matches("gradient.linear").count(), 3, "{source}");
 }
 
+fn pie(tag: &str, labels: &str, extra: &str) -> String {
+    format!(
+        r#"<c:{tag}><c:varyColors val="1"/>{}{extra}</c:{tag}>"#,
+        series(0, labels, &categories("P", 4), &[40.0, 30.0, 20.0, 10.0]),
+    )
+}
+
+fn shown_labels(settings: &str) -> String {
+    format!(r#"<c:dLbls>{}{settings}</c:dLbls>"#, text_size(900))
+}
+
+/// The height of the pie: twice the longest way straight from its middle to
+/// where a slice's edge starts, which the first slice does at the top.
+fn pie_height(source: &str) -> f64 {
+    source
+        .lines()
+        .filter(|line| line.contains("curve.move((") && line.contains("curve.line(("))
+        .map(|slice| {
+            let y = |key: &str| -> f64 {
+                let rest: &str = &slice[slice.find(key).expect("the slice has it") + key.len()..];
+                number_after(rest, ", ").expect("a number")
+            };
+            2.0 * (y("curve.move((") - y("curve.line(("))
+        })
+        .fold(0.0, f64::max)
+}
+
+/// Labels that may stand outside a pie take 14% of it, whatever their size.
+#[test]
+fn a_pie_with_outside_labels_shrinks_by_a_fixed_share() {
+    let bare = pie_height(&source_in(&part("", &pie("pieChart", "", ""), ""), FRAME));
+    assert!((bare - 187.0).abs() < 0.3, "{bare}");
+    for position in ["", r#"<c:dLblPos val="outEnd"/>"#] {
+        let labels = shown_labels(&format!(r#"{position}<c:showVal val="1"/>"#));
+        let labelled = pie_height(&source_in(
+            &part("", &pie("pieChart", &labels, ""), ""),
+            FRAME,
+        ));
+        assert!(
+            (labelled / bare - 0.86).abs() < 0.005,
+            "{position}: {labelled}"
+        );
+    }
+    let labels = shown_labels(r#"<c:dLblPos val="ctr"/><c:showVal val="1"/>"#);
+    let centred = pie_height(&source_in(
+        &part("", &pie("pieChart", &labels, ""), ""),
+        FRAME,
+    ));
+    assert!((centred - bare).abs() < 0.01, "{centred}");
+}
+
+/// Without a `c:separator` a label's parts are parted by a comma, and a
+/// category from its share by a new line.
+#[test]
+fn label_parts_without_a_separator_are_joined_as_excel_joins_them() {
+    let labels = shown_labels(r#"<c:showVal val="1"/><c:showCatName val="1"/>"#);
+    let source = source_in(&part("", &pie("pieChart", &labels, ""), ""), FRAME);
+    assert!(source.contains("[P1, 40]"), "{source}");
+    let labels = shown_labels(
+        "<c:showVal val=\"1\"/><c:showCatName val=\"1\"/><c:separator>\n</c:separator>",
+    );
+    let source = source_in(&part("", &pie("pieChart", &labels, ""), ""), FRAME);
+    assert!(
+        source.contains("[P1]") && source.contains("[40]"),
+        "{source}"
+    );
+    let labels = shown_labels(r#"<c:showCatName val="1"/><c:showPercent val="1"/>"#);
+    let source = source_in(&part("", &pie("pieChart", &labels, ""), ""), FRAME);
+    assert!(
+        source.contains("[P1]") && source.contains("[40%]"),
+        "{source}"
+    );
+}
+
+/// A 3-D pie lies tilted, its rim shaded under its face.
+#[test]
+fn a_tilted_pie_is_an_ellipse_with_a_shaded_rim() {
+    let xml = part("", &pie("pie3DChart", "", ""), "").replace(
+        "<c:plotArea>",
+        r#"<c:view3D><c:rotX val="30"/><c:rotY val="0"/></c:view3D><c:plotArea>"#,
+    );
+    let source = source_in(&xml, FRAME);
+    assert!(source.contains("gradient.linear"), "{source}");
+    // Excel's face is .472 as high as it is wide, and the whole .972 of the
+    // area inside the chart.
+    let height: f64 = pie_height(&source);
+    let width: f64 = 0.972 * (187.0 / (0.472 + 0.116));
+    assert!((height - 0.472 * width).abs() < 1.0, "{height}");
+}
+
 /// The group whose category axis is drawn is the primary one, though the
 /// file writes the other first.
 #[test]
@@ -452,11 +542,33 @@ fn stacked_3d_bars_stand_on_one_another() {
     assert!((lefts[0] - lefts[1]).abs() < 1e-6, "{lefts:?}");
 }
 
+/// A label that would print above the chart moves into it, beside the pie.
+#[test]
+fn a_pies_label_stays_on_the_chart() {
+    let labels = format!(
+        r#"<c:dLbls>{}<c:dLblPos val="outEnd"/><c:showVal val="1"/><c:showCatName val="1"/><c:showSerName val="1"/><c:separator>{}</c:separator></c:dLbls>"#,
+        text_size(2400),
+        "\n",
+    );
+    let source = source_in(&part("", &pie("pieChart", &labels, ""), ""), FRAME);
+    let baselines: Vec<f64> = source
+        .lines()
+        .filter(|line| line.contains("size: 24pt"))
+        .filter_map(|line| number_after(line, "dy: "))
+        .collect();
+    assert!(baselines.len() >= 12, "{source}");
+    assert!(
+        baselines.iter().all(|at| (15.0..209.0).contains(at)),
+        "{baselines:?}"
+    );
+}
+
 /// The Mac layout and the other hosts keep their own renderers.
 #[test]
 fn other_hosts_and_layouts_are_not_laid_out_here() {
+    let pie = part("", &pie("pieChart", "", ""), "");
     let columns = part("", &bar_plot("col", &categories("C", 4), &FOUR), "");
-    for xml in [&columns] {
+    for xml in [&pie, &columns] {
         let here = source_in(xml, FRAME);
         let mut elsewhere = windows_chart(xml);
         elsewhere.host = crate::ir::ChartHost::Presentation;
