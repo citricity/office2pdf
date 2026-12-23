@@ -21,6 +21,9 @@ pub(crate) fn resolve_style_color(
     color: &umya_spreadsheet::Color,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
 ) -> Option<Color> {
+    if *color.get_indexed() == SYSTEM_BACKGROUND_INDEX {
+        return Some(Color::white());
+    }
     if let Some(color) = workbook_palette_color(color) {
         return Some(color);
     }
@@ -57,6 +60,9 @@ impl Drop for WorkbookPaletteGuard {
         WORKBOOK_PALETTE.with(|slot| *slot.borrow_mut() = previous);
     }
 }
+
+/// The colour index of the system's window background; 64 is its foreground.
+const SYSTEM_BACKGROUND_INDEX: u32 = 65;
 
 /// `color`'s entry in the installed workbook palette, if it names one.
 ///
@@ -377,6 +383,11 @@ pub(super) fn extract_border_side(
 ) -> Option<BorderSide> {
     let border_style_str = border.get_border_style();
     let width = border_style_to_width(border_style_str)?;
+    // A side in the system background colour prints nothing: Windows Excel
+    // leaves it out rather than ruling it white, even over a filled cell.
+    if *border.get_color().get_indexed() == SYSTEM_BACKGROUND_INDEX {
+        return None;
+    }
     let color = resolve_style_color(border.get_color(), theme).unwrap_or(Color::black());
     let style = border_style_to_line_style(border_style_str);
     Some(BorderSide {
