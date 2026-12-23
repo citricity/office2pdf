@@ -1627,6 +1627,96 @@ fn test_cond_fmt_stop_if_true_keeps_lower_rules_off() {
     assert_eq!(scaled, [true, true, false]);
 }
 
+/// Windows Excel scales a plain data bar rule backwards where its bounds are
+/// given backwards.
+#[test]
+fn test_cond_fmt_data_bar_bounds_can_run_backwards() {
+    let data = build_xlsx_with_cond_fmt(|sheet| {
+        for (row, value) in (1..).zip([1.0, 5.0]) {
+            sheet.get_cell_mut((1, row)).set_value_number(value);
+        }
+    });
+    let data = edit_sheet1_xml(&data, |xml| {
+        xml.replacen("</sheetData>", r#"</sheetData><conditionalFormatting sqref="A1:A2"><cfRule type="dataBar" priority="1"><dataBar><cfvo type="num" val="5"/><cfvo type="num" val="0"/><color rgb="FF638EC6"/></dataBar></cfRule></conditionalFormatting>"#, 1)
+    });
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let lengths: Vec<f64> = get_sheet_page(&doc, 0)
+        .table
+        .rows
+        .iter()
+        .filter_map(|row| Some(row.cells[0].data_bar.as_ref()?.fill_pct.round()))
+        .collect();
+    assert_eq!(lengths, [74.0, 10.0]);
+}
+
+/// With the Excel 2010 extension beside it a data bar rule draws negative
+/// values leftwards from a dashed axis at zero, in their own colour, and
+/// automatic bounds take in zero; `showValue="0"` prints the bar alone.
+/// Lengths and places are Windows Excel's for -10, -5, 0, 5, 20.
+#[test]
+fn test_cond_fmt_data_bar_grows_both_ways_from_its_axis() {
+    let bars = |x14_attributes: &str| {
+        let data = build_xlsx_with_cond_fmt(|sheet| {
+            for (row, value) in (1..).zip([-10.0, -5.0, 0.0, 5.0, 20.0]) {
+                sheet.get_cell_mut((1, row)).set_value_number(value);
+            }
+        });
+        let main: &str = r#"</sheetData><conditionalFormatting sqref="A1:A5"><cfRule type="dataBar" priority="1"><dataBar showValue="0"><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar><extLst><ext uri="{B025F937-C7B1-47D3-B67F-A62EFF666E3E}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:id>{A}</x14:id></ext></extLst></cfRule></conditionalFormatting>"#;
+        let extension = format!(
+            r#"<extLst><ext uri="{{78C0D931-6437-407d-A8EE-F0AAD7539E65}}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:conditionalFormattings><x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="dataBar" id="{{A}}"><x14:dataBar minLength="0" maxLength="100" gradient="0"{x14_attributes}><x14:cfvo type="autoMin"/><x14:cfvo type="autoMax"/><x14:negativeFillColor rgb="FFFF0000"/><x14:axisColor rgb="FF000000"/></x14:dataBar></x14:cfRule><xm:sqref>A1:A5</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst></worksheet>"#
+        );
+        let data = edit_sheet1_xml(&data, |xml| {
+            xml.replacen("</sheetData>", main, 1)
+                .replacen("</worksheet>", &extension, 1)
+        });
+        let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+        let rows = &get_sheet_page(&doc, 0).table.rows;
+        assert!(rows[4].cells[0].content.iter().all(|block| match block {
+            Block::Paragraph(paragraph) => paragraph.runs.iter().all(|run| run.text.is_empty()),
+            _ => true,
+        }));
+        rows.iter()
+            .map(|row| row.cells[0].data_bar.clone().expect("a bar"))
+            .collect::<Vec<_>>()
+    };
+    let places = |bars: &[crate::ir::DataBarInfo]| -> Vec<(i64, i64, bool)> {
+        bars.iter()
+            .map(|bar| {
+                (
+                    bar.start_pct.round() as i64,
+                    bar.fill_pct.round() as i64,
+                    bar.leftwards,
+                )
+            })
+            .collect()
+    };
+
+    let automatic = bars("");
+    assert_eq!(
+        places(&automatic)[..2],
+        [(0, 33, true), (17, 17, true)],
+        "negative bars end at the axis"
+    );
+    assert_eq!(places(&automatic)[3..], [(33, 17, false), (33, 67, false)]);
+    assert_eq!(automatic[2].fill_pct, 0.0, "zero draws no bar");
+    assert_eq!(automatic[0].color, Color::new(255, 0, 0));
+    assert_eq!(automatic[4].color, Color::new(0x63, 0x8E, 0xC6));
+    let axis = automatic[2].axis.expect("the axis crosses every row");
+    assert!((axis.position_pct - 100.0 / 3.0).abs() < 1e-9);
+
+    let middle = bars(r#" axisPosition="middle""#);
+    assert_eq!(places(&middle)[0], (25, 25, true));
+    assert_eq!(places(&middle)[4], (50, 50, false));
+
+    let edge = bars(r#" axisPosition="none""#);
+    assert_eq!(places(&edge)[1], (0, 17, false));
+    assert_eq!(edge[1].axis, None);
+
+    let mirrored = bars(r#" direction="rightToLeft""#);
+    assert_eq!(places(&mirrored)[0], (67, 33, false));
+    assert_eq!(places(&mirrored)[4], (0, 67, true));
+}
+
 /// A dxf's `patternType="none"` paints nothing whatever its `bgColor`, where
 /// one naming no pattern is solid.
 #[test]

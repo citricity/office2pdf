@@ -736,6 +736,11 @@ const DATA_BAR_VERTICAL_INSET_PT: f64 = 2.0;
 /// Excel's bar border (unmeasured against a print).
 const DATA_BAR_BORDER_PT: f64 = 0.75;
 
+/// A data bar's axis: a dashed rule down the whole row, as measured in a
+/// Windows Excel export (0.84 pt wide, 2.64 pt dashes, 0.84 pt gaps).
+const DATA_BAR_AXIS_PT: f64 = 0.84;
+const DATA_BAR_AXIS_DASH_PT: f64 = 2.64;
+
 /// Floor for rows shorter than the inset, so a bar never vanishes or inverts.
 const DATA_BAR_MIN_HEIGHT_PT: f64 = 1.0;
 
@@ -1216,8 +1221,9 @@ fn generate_table_cell(
         // to within one level. The earlier 70% stopped short of Excel
         // altogether and left brief bars reading near-solid.
         let pct = db.fill_pct.clamp(0.0, 100.0);
+        let start_pct = db.start_pct.clamp(0.0, 100.0);
         let cell_inset: Insets = cell_inset_with_border(cell, default_cell_padding);
-        let (bar_dx, bar_width): (f64, String) = match ctx.available_measure_pt {
+        let (bar_dx, bar_width): (String, String) = match ctx.available_measure_pt {
             Some(content_width) => {
                 // `available_measure_pt` is the column span less the text
                 // inset. Restore the full span, apply Excel's independent bar
@@ -1230,11 +1236,20 @@ fn generate_table_cell(
                     .max(0.0);
                 let painted_width = (track_width * pct / 100.0).round();
                 (
-                    DATA_BAR_LEFT_INSET_PT - cell_inset.left,
+                    format!(
+                        "{}pt",
+                        format_geometry(
+                            DATA_BAR_LEFT_INSET_PT - cell_inset.left
+                                + track_width * start_pct / 100.0
+                        )
+                    ),
                     format!("{}pt", format_f64(painted_width)),
                 )
             }
-            None => (0.0, format!("{}%", format_f64(pct))),
+            None => (
+                format!("{}%", format_f64(start_pct)),
+                format!("{}%", format_f64(pct)),
+            ),
         };
         let bar_height: String = match row_height {
             Some(height) => {
@@ -1252,9 +1267,10 @@ fn generate_table_cell(
             rgb(&db.color)
         } else {
             format!(
-                "gradient.linear({}, {}.lighten(83%), space: rgb)",
+                "gradient.linear({}, {}.lighten(83%), {}space: rgb)",
                 rgb(&db.color),
-                rgb(&db.color)
+                rgb(&db.color),
+                if db.leftwards { "angle: 180deg, " } else { "" }
             )
         };
         let stroke: String = db
@@ -1267,13 +1283,30 @@ fn generate_table_cell(
                 )
             })
             .unwrap_or_default();
-        let _ = write!(
-            out,
-            "#place(left + horizon, dx: {}pt, box(width: {}, height: {}, fill: {fill}{stroke}))",
-            format_geometry(bar_dx),
-            bar_width,
-            bar_height,
-        );
+        if pct > 0.0 {
+            let _ = write!(
+                out,
+                "#place(left + horizon, dx: {bar_dx}, box(width: {bar_width}, height: {bar_height}, fill: {fill}{stroke}))",
+            );
+        }
+        if let (Some(axis), Some(height), Some(content_width)) =
+            (db.axis, row_height, ctx.available_measure_pt)
+        {
+            let track_width: f64 = content_width + cell_inset.left + cell_inset.right
+                - DATA_BAR_LEFT_INSET_PT
+                - DATA_BAR_RIGHT_INSET_PT;
+            let _ = write!(
+                out,
+                "#place(top + left, dx: {}pt, dy: {}pt, line(angle: 90deg, length: {}pt, stroke: (paint: {}, thickness: {DATA_BAR_AXIS_PT}pt, dash: ({DATA_BAR_AXIS_DASH_PT}pt, {DATA_BAR_AXIS_PT}pt))))",
+                format_geometry(
+                    DATA_BAR_LEFT_INSET_PT - cell_inset.left
+                        + track_width * axis.position_pct / 100.0
+                ),
+                format_geometry(-cell_inset.top),
+                format_f64(height),
+                rgb(&axis.color),
+            );
+        }
     }
 
     if let Some(ref icon) = cell.icon_text {

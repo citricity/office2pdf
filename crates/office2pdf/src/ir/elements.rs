@@ -2238,11 +2238,43 @@ pub struct DataBarInfo {
     pub color: Color,
     /// Fill percentage in percentage points from 0.0 to 100.0.
     pub fill_pct: f64,
+    /// Where the bar's left end sits, in percentage points of the same track.
+    pub start_pct: f64,
+    /// The bar grows leftwards: a negative one, or any in a right-to-left
+    /// format. It fades towards the end it grows to.
+    pub leftwards: bool,
     /// A solid bar (`x14:dataBar gradient="0"`) rather than Excel's default
     /// fade to white.
     pub solid: bool,
     /// The bar's outline (`x14:dataBar border="1"`), where it has one.
     pub border: Option<Color>,
+    /// The dashed axis between negative and positive bars, where the format
+    /// shows one.
+    pub axis: Option<DataBarAxis>,
+}
+
+impl DataBarInfo {
+    /// A plain fading bar from the cell's left edge.
+    pub fn from_left(color: Color, fill_pct: f64) -> Self {
+        Self {
+            color,
+            fill_pct,
+            start_pct: 0.0,
+            leftwards: false,
+            solid: false,
+            border: None,
+            axis: None,
+        }
+    }
+}
+
+/// The axis of a data bar format whose values may be negative.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DataBarAxis {
+    /// Its place on the track, in percentage points from the left.
+    pub position_pct: f64,
+    /// Line color.
+    pub color: Color,
 }
 
 /// A line sparkline painted inside a spreadsheet cell.

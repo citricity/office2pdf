@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
-use crate::ir::{BorderSide, Color, DataBarInfo, IconShading};
+use crate::ir::{BorderSide, Color, DataBarAxis, DataBarInfo, IconShading};
 use crate::parser::xlsx::RuleFormulas;
 use crate::parser::xlsx::cond_fmt_raw::{
-    DxfStatement, RawCondFmtHint, RawCondFmtHints, X14Color, X14Rule,
+    DxfStatement, RawCondFmtHint, RawCondFmtHints, X14AxisPosition, X14Color, X14DataBar, X14Rule,
 };
 use crate::parser::xlsx::xlsx_style::{
     blend_color, extract_border_side, pattern_ink_coverage, resolve_style_color,
@@ -27,6 +27,8 @@ pub(crate) struct CondFmtOverride {
     /// The number format a matching rule's dxf sets (`<dxf><numFmt>`), which
     /// Excel shows the value in instead of the cell's own (issue #2563).
     pub number_format: Option<String>,
+    /// Only the bar or icon prints, not the value.
+    pub hides_value: bool,
     /// The border sides a matching rule's dxf states.
     pub borders: StatedSides,
     /// The rule carries `stopIfTrue`: no rule below it formats the cell.
@@ -377,27 +379,16 @@ fn apply_data_bar_rule(
         return;
     };
 
-    // Resolve the bar axis from the cfvo pair; fixed axes (num/percent) are
-    // independent of the observed values, exactly like Excel.
-    let cfvos = db.get_cfvo_collection();
-    let axis_min: f64 = cfvos
-        .first()
-        .and_then(|cfvo| scale.cfvo(cfvo))
-        .unwrap_or(scale.min);
-    let axis_max: f64 = cfvos
-        .get(1)
-        .and_then(|cfvo| scale.cfvo(cfvo))
-        .unwrap_or(scale.max);
-    let axis_range: f64 = axis_max - axis_min;
-
-    // Excel maps the axis onto [minLength, maxLength] percent of the cell
-    // width (spec defaults 10/90), so the minimum still shows a short bar.
-    let min_length: f64 = f64::from(raw_hint.and_then(|hint| hint.min_length).unwrap_or(10));
-    let max_length: f64 = f64::from(raw_hint.and_then(|hint| hint.max_length).unwrap_or(90));
-    let solid: bool = raw_hint.is_some_and(|hint| hint.data_bar_solid);
-    let border: Option<Color> = raw_hint
-        .and_then(|hint| hint.data_bar_border_argb.as_deref())
-        .and_then(parse_argb_color);
+    let extension: Option<&X14DataBar> = raw_hint.and_then(|hint| hint.x14_bar.as_ref());
+    let color = |color: &Option<X14Color>| color.as_ref().and_then(|c| x14_color(c, theme));
+    let track = DataBarTrack::of(&scale, db, raw_hint);
+    let axis: Option<DataBarAxis> = extension
+        .and_then(|bar| color(&bar.axis_color))
+        .zip(track.axis_pct())
+        .map(|(color, position_pct)| DataBarAxis {
+            position_pct,
+            color,
+        });
 
     for range in ranges {
         for row in range.start_row..=range.end_row {
@@ -405,21 +396,154 @@ fn apply_data_bar_rule(
                 if let Some(cell) = sheet.get_cell((col, row))
                     && let Some(val) = cell_numeric_value(cell)
                 {
-                    let fraction: f64 = if axis_range.abs() < f64::EPSILON {
-                        0.5
-                    } else {
-                        ((val - axis_min) / axis_range).clamp(0.0, 1.0)
-                    };
-                    let pct: f64 = min_length + (max_length - min_length) * fraction;
+                    let (start_pct, fill_pct, leftwards) = track.bar(val);
+                    let border = extension.and_then(|bar| {
+                        (val < 0.0)
+                            .then(|| color(&bar.negative_border))
+                            .flatten()
+                            .or_else(|| color(&bar.border))
+                    });
+                    let negative_fill = extension
+                        .filter(|_| val < 0.0)
+                        .and_then(|bar| color(&bar.negative_fill));
                     let entry = overrides.entry((col, row)).or_default();
+                    entry.hides_value |= raw_hint.is_some_and(|hint| hint.hides_value);
                     entry.data_bar = Some(DataBarInfo {
-                        color: bar_color,
-                        fill_pct: pct,
-                        solid,
+                        color: negative_fill.unwrap_or(bar_color),
+                        fill_pct,
+                        start_pct,
+                        leftwards,
+                        solid: extension.is_some_and(|bar| bar.solid),
                         border,
+                        axis,
                     });
                 }
             }
+        }
+    }
+}
+
+/// How a data bar format turns values into bars, in percent of the cell.
+///
+/// The Excel 2007 rule alone draws every bar from the left edge, the least
+/// value as long as `minLength` (10 by default) and the greatest `maxLength`
+/// (90). With the Excel 2010 extension beside it, negative values grow
+/// leftwards from an axis at zero, which stands where the bounds put it, or
+/// in the middle with both sides on one scale.
+struct DataBarTrack {
+    low: f64,
+    high: f64,
+    min_length: f64,
+    max_length: f64,
+    /// `None` draws every bar from the edge.
+    axis: Option<X14AxisPosition>,
+    right_to_left: bool,
+}
+
+impl DataBarTrack {
+    fn of(
+        scale: &ValueScale<'_>,
+        bar: &umya_spreadsheet::DataBar,
+        raw_hint: Option<&RawCondFmtHint>,
+    ) -> Self {
+        let extension: Option<&X14DataBar> = raw_hint.and_then(|hint| hint.x14_bar.as_ref());
+        // Fixed bounds (num/percent) are independent of the values, exactly
+        // like Excel; automatic ones always take in zero.
+        let bound = |index: usize| {
+            extension
+                .and_then(|bar| bar.cfvos.get(index))
+                .and_then(|(kind, operand)| match kind.as_str() {
+                    "autoMin" => Some(scale.min.min(0.0)),
+                    "autoMax" => Some(scale.max.max(0.0)),
+                    kind => scale.threshold(kind, operand),
+                })
+                .or_else(|| scale.cfvo(bar.get_cfvo_collection().get(index)?))
+        };
+        let low: f64 = bound(0).unwrap_or(scale.min);
+        let high: f64 = bound(1).unwrap_or(scale.max);
+        let length = |extended: Option<u32>, plain: Option<u32>, default: u32| {
+            f64::from(extended.or(plain).unwrap_or(default))
+        };
+        // The plain rule scales backwards between bounds given backwards: from
+        // 5 to 0, the least value has the longest bar.
+        let (low, high): (f64, f64) = if extension.is_some() {
+            (low.min(high), low.max(high))
+        } else {
+            (low, high)
+        };
+        Self {
+            low,
+            high,
+            min_length: length(
+                extension.and_then(|bar| bar.min_length),
+                raw_hint.and_then(|hint| hint.min_length),
+                10,
+            ),
+            max_length: length(
+                extension.and_then(|bar| bar.max_length),
+                raw_hint.and_then(|hint| hint.max_length),
+                90,
+            ),
+            axis: extension
+                .map(|bar| bar.axis)
+                .filter(|axis| *axis != X14AxisPosition::None),
+            right_to_left: extension.is_some_and(|bar| bar.right_to_left),
+        }
+    }
+
+    /// How far along the track a value lies, from 0 at the lower bound.
+    fn fraction(&self, value: f64) -> f64 {
+        if self.high == self.low {
+            0.5
+        } else {
+            ((value - self.low) / (self.high - self.low)).clamp(0.0, 1.0)
+        }
+    }
+
+    /// Where the axis line stands, where there is one to draw: between the
+    /// two sides, so not at the edge of a range on one side of zero.
+    fn axis_pct(&self) -> Option<f64> {
+        let position: f64 = match self.axis? {
+            X14AxisPosition::Middle => 50.0,
+            _ if self.low < 0.0 && self.high > 0.0 => 100.0 * self.fraction(0.0),
+            _ => return None,
+        };
+        Some(if self.right_to_left {
+            100.0 - position
+        } else {
+            position
+        })
+    }
+
+    /// The bar of `value`: its left end, its length, and whether it grows
+    /// leftwards.
+    fn bar(&self, value: f64) -> (f64, f64, bool) {
+        let (start, length, leftwards): (f64, f64, bool) = match self.axis {
+            Some(X14AxisPosition::Middle) => {
+                let widest: f64 = self.low.abs().max(self.high.abs());
+                let share: f64 = (value.abs() / widest.max(f64::EPSILON)).min(1.0);
+                let length: f64 = 50.0 * share;
+                (
+                    if value < 0.0 { 50.0 - length } else { 50.0 },
+                    length,
+                    value < 0.0,
+                )
+            }
+            Some(_) if self.low < 0.0 => {
+                let zero: f64 = 100.0 * self.fraction(0.0);
+                let end: f64 = 100.0 * self.fraction(value);
+                (zero.min(end), (end - zero).abs(), end < zero)
+            }
+            _ => (
+                0.0,
+                self.min_length + (self.max_length - self.min_length) * self.fraction(value),
+                false,
+            ),
+        };
+        if self.right_to_left {
+            (100.0 - start - length, length, !leftwards)
+        } else {
+            (start, length, leftwards)
         }
     }
 }
@@ -577,6 +701,7 @@ fn apply_icon_set_rule(
                     let icon_idx: usize = evaluate_icon_index(val, &thresholds, icons.len());
                     let (glyph, color, shading) = &icons[icon_idx];
                     let entry = overrides.entry((col, row)).or_default();
+                    entry.hides_value |= raw_hint.is_some_and(|hint| hint.hides_value);
                     entry.icon_text = Some((*glyph).to_string());
                     entry.icon_color = *color;
                     entry.icon_shading = *shading;

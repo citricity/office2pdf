@@ -21,11 +21,12 @@ pub(crate) struct RawCondFmtHint {
     /// The rule's `aboveAverage` attribute, whose default is true; umya
     /// reports an absent one as false.
     pub(crate) above_average: Option<bool>,
-    /// The data bar's Excel 2010 extension (`x14:dataBar`, joined to the
-    /// rule by its `x14:id`): whether it is solid (`gradient="0"`) and the
-    /// ARGB of its outline (`border="1"` with `x14:borderColor`).
-    pub(crate) data_bar_solid: bool,
-    pub(crate) data_bar_border_argb: Option<String>,
+    /// The data bar's Excel 2010 extension (`x14:dataBar`), joined to the
+    /// rule by its `x14:id`.
+    pub(crate) x14_bar: Option<X14DataBar>,
+    /// `showValue="0"` on a data bar or icon set: only the bar or icon
+    /// prints.
+    pub(crate) hides_value: bool,
     /// A rule written only in the worksheet's Excel 2010 extension
     /// (`x14:conditionalFormatting`), which umya does not read. Excel writes
     /// a rule there when its formulas name another sheet or a cell rather
@@ -258,11 +259,33 @@ fn parse_x14_formula_rules(xml: &str) -> Vec<(i32, X14Rule)> {
 }
 
 /// What an `x14:cfRule type="dataBar"` adds to the rule that names its id.
-#[derive(Debug, Default)]
-struct X14DataBar {
-    solid: bool,
-    border: bool,
-    border_argb: Option<String>,
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct X14DataBar {
+    /// `gradient="0"`: flat in its colour rather than fading.
+    pub(crate) solid: bool,
+    /// The outline's colour, with `border="1"`.
+    pub(crate) border: Option<X14Color>,
+    /// The colours of a negative bar where they differ from a positive one's.
+    pub(crate) negative_fill: Option<X14Color>,
+    pub(crate) negative_border: Option<X14Color>,
+    pub(crate) axis_color: Option<X14Color>,
+    pub(crate) axis: X14AxisPosition,
+    /// `direction="rightToLeft"`.
+    pub(crate) right_to_left: bool,
+    pub(crate) min_length: Option<u32>,
+    pub(crate) max_length: Option<u32>,
+    /// The bounds' types and operands.
+    pub(crate) cfvos: Vec<(String, String)>,
+}
+
+/// Where a data bar's axis stands: by the values' share either side of zero,
+/// in the middle of the cell, or nowhere.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum X14AxisPosition {
+    #[default]
+    Automatic,
+    Middle,
+    None,
 }
 
 pub(crate) type RawCondFmtHints = HashMap<i32, RawCondFmtHint>;
@@ -406,6 +429,13 @@ pub(super) fn worksheets_map<T>(
     extracted
 }
 
+fn hides_value(reader: &Reader<&[u8]>, element: &BytesStart<'_>) -> bool {
+    matches!(
+        attr_value(reader, element, b"showValue").as_deref(),
+        Some("0" | "false")
+    )
+}
+
 fn record_rule_attributes(
     reader: &Reader<&[u8]>,
     element: &BytesStart<'_>,
@@ -422,6 +452,14 @@ fn record_rule_attributes(
     }
 }
 
+/// Which of the colours an `x14:dataBar` lists it uses.
+#[derive(Default)]
+struct X14BarFlags {
+    border: bool,
+    same_fill: bool,
+    same_border: bool,
+}
+
 pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
     let mut hints: RawCondFmtHints = HashMap::new();
     let mut current_priority = None;
@@ -429,6 +467,7 @@ pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
     let mut x14_ids: Vec<(i32, String)> = Vec::new();
     let mut x14_bars: HashMap<String, X14DataBar> = HashMap::new();
     let mut x14_rule_id: Option<String> = None;
+    let mut bar_flags = X14BarFlags::default();
 
     // Only cfvos nested inside an <iconSet> belong to the icon-set hint;
     // dataBar/colorScale cfvos must not leak in (issue #406).
@@ -481,20 +520,75 @@ pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
                 if x14_rule_id.is_some() && element.local_name().as_ref() == b"dataBar" =>
             {
                 if let Some(id) = x14_rule_id.clone() {
+                    let text = |name: &[u8]| attr_value(&reader, &element, name);
                     let flag = |name: &[u8], default: bool| {
-                        attr_value(&reader, &element, name)
-                            .map_or(default, |value| matches!(value.as_str(), "1" | "true"))
+                        text(name).map_or(default, |value| matches!(value.as_str(), "1" | "true"))
                     };
-                    let bar = x14_bars.entry(id).or_default();
-                    bar.solid = !flag(b"gradient", true);
-                    bar.border = flag(b"border", false);
+                    let length = |name: &[u8]| text(name)?.parse::<u32>().ok();
+                    bar_flags = X14BarFlags {
+                        border: flag(b"border", false),
+                        same_fill: flag(b"negativeBarColorSameAsPositive", false),
+                        same_border: flag(b"negativeBarBorderColorSameAsPositive", true),
+                    };
+                    x14_bars.insert(
+                        id,
+                        X14DataBar {
+                            solid: !flag(b"gradient", true),
+                            axis: match text(b"axisPosition").as_deref() {
+                                Some("middle") => X14AxisPosition::Middle,
+                                Some("none") => X14AxisPosition::None,
+                                _ => X14AxisPosition::Automatic,
+                            },
+                            right_to_left: text(b"direction").as_deref() == Some("rightToLeft"),
+                            min_length: length(b"minLength"),
+                            max_length: length(b"maxLength"),
+                            ..X14DataBar::default()
+                        },
+                    );
                 }
             }
             Ok(Event::Start(element) | Event::Empty(element))
-                if x14_rule_id.is_some() && element.local_name().as_ref() == b"borderColor" =>
+                if x14_rule_id.is_some()
+                    && matches!(
+                        element.local_name().as_ref(),
+                        b"borderColor"
+                            | b"negativeFillColor"
+                            | b"negativeBorderColor"
+                            | b"axisColor"
+                            | b"cfvo"
+                    ) =>
             {
                 if let Some(bar) = x14_rule_id.as_ref().and_then(|id| x14_bars.get_mut(id)) {
-                    bar.border_argb = attr_value(&reader, &element, b"rgb");
+                    let color = x14_color(&reader, &element);
+                    match element.local_name().as_ref() {
+                        b"borderColor" if bar_flags.border => bar.border = color,
+                        b"negativeFillColor" if !bar_flags.same_fill => bar.negative_fill = color,
+                        b"negativeBorderColor" if bar_flags.border && !bar_flags.same_border => {
+                            bar.negative_border = color;
+                        }
+                        b"axisColor" => bar.axis_color = color,
+                        b"cfvo" => {
+                            let kind = attr_value(&reader, &element, b"type").unwrap_or_default();
+                            bar.cfvos.push((kind, String::new()));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            // A bound's operand is a child element in the extension.
+            Ok(Event::Start(element))
+                if x14_rule_id.is_some() && element.name().as_ref() == b"xm:f" =>
+            {
+                let name = element.name().to_owned();
+                if let Ok(raw) = reader.read_text(quick_xml::name::QName(name.as_ref()))
+                    && let Ok(raw) = raw.decode()
+                    && let Ok(formula) = quick_xml::escape::unescape(&raw)
+                    && let Some((_, operand)) = x14_rule_id
+                        .as_ref()
+                        .and_then(|id| x14_bars.get_mut(id))
+                        .and_then(|bar| bar.cfvos.last_mut())
+                {
+                    *operand = formula.into_owned();
                 }
             }
             Ok(Event::Start(element) | Event::Empty(element))
@@ -502,6 +596,7 @@ pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
             {
                 if let Some(priority) = current_priority {
                     let hint = hints.entry(priority).or_default();
+                    hint.hides_value = hides_value(&reader, &element);
                     hint.min_length = attr_value(&reader, &element, b"minLength")
                         .and_then(|value| value.parse::<u32>().ok());
                     hint.max_length = attr_value(&reader, &element, b"maxLength")
@@ -512,12 +607,14 @@ pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
                 in_icon_set = true;
                 if let Some(priority) = current_priority {
                     let hint = hints.entry(priority).or_default();
+                    hint.hides_value = hides_value(&reader, &element);
                     hint.icon_set_type = attr_value(&reader, &element, b"iconSet");
                 }
             }
             Ok(Event::Empty(element)) if element.local_name().as_ref() == b"iconSet" => {
                 if let Some(priority) = current_priority {
                     let hint = hints.entry(priority).or_default();
+                    hint.hides_value = hides_value(&reader, &element);
                     hint.icon_set_type = attr_value(&reader, &element, b"iconSet");
                 }
             }
@@ -552,8 +649,7 @@ pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
     for (priority, id) in x14_ids {
         if let Some(bar) = x14_bars.get(&id) {
             let hint = hints.entry(priority).or_default();
-            hint.data_bar_solid = bar.solid;
-            hint.data_bar_border_argb = bar.border.then(|| bar.border_argb.clone()).flatten();
+            hint.x14_bar = Some(bar.clone());
         }
     }
     for (priority, rule) in parse_x14_formula_rules(xml) {
@@ -637,11 +733,17 @@ mod tests {
 
         let hints = parse_worksheet_hints(xml);
         let solid = hints.get(&1).expect("rule 1");
-        assert!(solid.data_bar_solid);
-        assert_eq!(solid.data_bar_border_argb, None);
+        let solid = solid.x14_bar.as_ref().expect("the extension is joined");
+        assert!(solid.solid);
+        assert_eq!(solid.border, None);
+        let argb = |argb: &str| Some(X14Color::Argb(argb.to_string()));
+        assert_eq!(solid.negative_fill, argb("FFFF0000"));
+        assert_eq!((solid.min_length, solid.max_length), (Some(0), Some(100)));
+        assert_eq!(solid.cfvos[0].0, "autoMin");
         let outlined = hints.get(&2).expect("rule 2");
-        assert!(!outlined.data_bar_solid, "gradient defaults on");
-        assert_eq!(outlined.data_bar_border_argb.as_deref(), Some("FF123456"));
+        let outlined = outlined.x14_bar.as_ref().expect("the extension is joined");
+        assert!(!outlined.solid, "gradient defaults on");
+        assert_eq!(outlined.border, argb("FF123456"));
     }
 
     #[test]

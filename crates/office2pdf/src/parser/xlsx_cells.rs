@@ -5054,6 +5054,14 @@ pub(super) fn build_rows_for_range(
                     formatted_cell_value(cell, ctx.number_display, conditional_number_format)
                 })
                 .unwrap_or_default();
+            // A data bar or icon set with `showValue="0"` prints alone.
+            if ctx
+                .cond_fmt_overrides
+                .get(&(col_idx, row_idx))
+                .is_some_and(|ovr| ovr.hides_value)
+            {
+                value.clear();
+            }
             if let Some(cell) = umya_cell
                 && let Some(number_format) = cell.get_style().get_number_format()
                 && uses_native_arabic_digits(number_format.get_format_code())
