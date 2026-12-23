@@ -1050,7 +1050,8 @@ fn style_font_row(style: &umya_spreadsheet::Style, normal_font: &NormalFont) -> 
             } else {
                 &printed
             };
-            screen_descent_pt(family, *font.get_size(), *font.get_bold())
+            let size_pt: f64 = stated_or_normal_size_pt(font, Some(normal_font))?;
+            screen_descent_pt(family, size_pt, *font.get_bold())
         })
         .flatten();
     Some(FontRow { row_pt, descent_pt })
@@ -1430,6 +1431,17 @@ fn script_extra_screen_px(family: &str) -> (f64, f64) {
     }
 }
 
+/// The size of a cell font: one that states none, as Google Sheets writes
+/// them, takes the Normal font's (Windows Excel).
+fn stated_or_normal_size_pt(
+    font: &umya_spreadsheet::structs::Font,
+    normal_font: Option<&NormalFont>,
+) -> Option<f64> {
+    Some(*font.get_size())
+        .filter(|size_pt| *size_pt > 0.0)
+        .or(normal_font.map(|normal| normal.size_pt))
+}
+
 /// The default screen row of the face a cell font resolves to, at its size:
 /// a scheme font through the Normal font's theme faces, a font naming no
 /// family through the Normal font's face. A superscript or subscript font
@@ -1438,10 +1450,7 @@ fn cell_font_screen_row_pt(
     cell_font: &umya_spreadsheet::structs::Font,
     normal_font: Option<&NormalFont>,
 ) -> Option<f64> {
-    let size_pt: f64 = *cell_font.get_size();
-    if size_pt <= 0.0 {
-        return None;
-    }
+    let size_pt: f64 = stated_or_normal_size_pt(cell_font, normal_font)?;
     let printed: Cow<'_, str> = super::xlsx_style::printed_font_family(cell_font, normal_font);
     let family: &str = if printed.is_empty() {
         normal_font

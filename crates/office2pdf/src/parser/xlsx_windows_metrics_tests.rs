@@ -2407,6 +2407,27 @@ fn windows_rows_take_the_bold_faces_height() {
     assert_eq!(units("Times New Roman", "<b/>"), [125.0, 250.0]);
 }
 
+/// A cell font that states no size, as Google Sheets writes them, asks for the
+/// row its face takes at the Normal font's: under Arial 14, 149 device units
+/// for Calibri where Arial's own row takes 143 (Windows Excel).
+#[test]
+fn windows_rows_size_a_font_without_a_size_as_the_normal_one() {
+    let data = workbook_with_fonts(
+        "Arial",
+        14.0,
+        r#"<font><name val="Calibri"/></font>"#,
+        r#"<sheetFormatPr defaultRowHeight="15"/>"#,
+        r#"<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>x</t></is></c></row>"#,
+        None,
+        "",
+        r#"<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>"#,
+        1,
+    );
+    let height_pt = sheet_pages(&data, Layout::Windows)[0].table.rows[0].height;
+    let units = (height_pt.expect("a fixed row") * DEVICE_UNITS_PER_PT).round();
+    assert_eq!(units, 149.0);
+}
+
 /// Bottom-aligned cells share the row's baseline, so the row holds the
 /// deepest descent under the tallest rise. Under Calibri 11 (20 pixels, 121
 /// device units) Windows Excel prints an Arial 12 row at 21 pixels where Arial
