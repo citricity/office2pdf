@@ -1267,9 +1267,20 @@ fn anchored_image(
         anchor.to
     {
         let to_column_pt: f64 = column_width_at(to_col);
-        let (to_x_pt, to_y_pt): (f64, f64) = ctx.drawing_offset_pt(to_col_off, to_row_off);
+        let (to_x_pt, mut to_y_pt): (f64, f64) = ctx.drawing_offset_pt(to_col_off, to_row_off);
+        // Excel on Windows stops the end offset at its row's height.
+        if ctx.uses_windows_layout() {
+            to_y_pt = to_y_pt.min(row_height_at(to_row));
+        }
         let width: f64 = (anchor.from_col..to_col).map(column_width_at).sum::<f64>() - from_x_pt
-            + normalized_to_col_offset_pt(to_x_pt, to_column_pt);
+            + if ctx.uses_windows_layout() && drawing_extent::passes_track(to_x_pt, to_column_pt) {
+                // Its edge prints on the next column, and so on that
+                // column's page.
+                normalized_to_col_offset_pt(to_x_pt, to_column_pt)
+                    .max(to_column_pt + drawing_extent::PAST_TRACK_PT)
+            } else {
+                normalized_to_col_offset_pt(to_x_pt, to_column_pt)
+            };
         let height: f64 =
             (anchor.from_row..to_row).map(row_height_at).sum::<f64>() - from_y_pt + to_y_pt;
         (width.max(1.0), height.max(1.0))

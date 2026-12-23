@@ -1767,3 +1767,30 @@ fn a_drawing_begun_above_the_print_area_stops_under_the_column_letters() {
     assert!(shows(&with_letters, "within"), "{with_letters:?}");
     assert!(!shows(&with_letters, "above"), "{with_letters:?}");
 }
+
+/// Windows Excel counts an end on or past its cell's far edge in the next
+/// cell, so a chart ending there takes a page more, and stops a row offset at
+/// its row.
+#[test]
+fn a_windows_drawing_ending_past_its_cell_reaches_the_next() {
+    let ending = |(col, x_pt): (u32, f64), (row, y_pt): (u32, f64)| {
+        let anchors: String = format!(
+            "<xdr:twoCellAnchor>{}<xdr:to><xdr:col>{col}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:to>{PICTURE}<xdr:clientData/></xdr:twoCellAnchor>",
+            from_cell(1, 1),
+            emu(x_pt),
+            emu(y_pt)
+        );
+        parse_windows(&with_drawing(&workbook(|_| {}), &anchors))
+    };
+    // Nine 51.6pt columns fit across the page.
+    let fitting = (1..)
+        .find(|col| sheet_pages(&ending((*col, 40.0), (3, 0.0))).len() > 1)
+        .expect("a page's last column");
+    let pages = |x_pt: f64| sheet_pages(&ending((fitting - 1, x_pt), (3, 0.0))).len();
+    assert_eq!([pages(40.0), pages(48.0), pages(60.0)], [1, 2, 2]);
+    let height = |y_pt: f64| {
+        let doc = ending((3, 0.0), (4, y_pt));
+        sheet_pages(&doc)[0].images[0].image.height.unwrap()
+    };
+    assert!(close(height(15.0), height(60.0)));
+}

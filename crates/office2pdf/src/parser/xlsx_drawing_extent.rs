@@ -10,9 +10,19 @@ use super::xlsx_cells::SheetContext;
 use super::xlsx_drawing::{RawChartAnchor, RawImageAnchor, RawLineAnchor, RawTextBoxAnchor};
 
 const EMU_PER_PT: f64 = 12_700.0;
+/// Excel places drawings on whole screen pixels.
+const HALF_PIXEL_PT: f64 = 0.375;
 /// Excel's last column and row.
 const MAX_COLUMN: u32 = 16_384;
 const MAX_ROW: u32 = 1_048_576;
+
+/// How far past its column a drawing that ends on the far edge prints.
+pub(super) const PAST_TRACK_PT: f64 = 0.1;
+
+/// Whether an end offset reaches its cell's far edge, to the nearest pixel.
+pub(super) fn passes_track(offset_pt: f64, track_pt: f64) -> bool {
+    track_pt > 0.0 && offset_pt >= track_pt - HALF_PIXEL_PT
+}
 
 /// A drawing anchor's corners as the worksheet drawing states them
 /// (0-based cells, EMU offsets).
@@ -147,7 +157,18 @@ fn anchor_extent(
     if let Some((col, row)) = corners.to
         && !turned
     {
-        return (col + 1, row + 1);
+        if !ctx.uses_windows_layout() {
+            return (col + 1, row + 1);
+        }
+        // Excel on Windows counts an end on its cell's far edge, or past it,
+        // in the next cell: a chart ending there takes a page more.
+        let (across, down): (f64, f64) =
+            ctx.drawing_offset_pt(corners.to_off_emu.0, corners.to_off_emu.1);
+        let past = |offset_pt: f64, track_pt: f64| u32::from(passes_track(offset_pt, track_pt));
+        return (
+            col + 1 + past(across, ctx.column_width_pt(col + 1)),
+            row + 1 + past(down, ctx.printed_row_track_pt(sheet, row + 1, false)),
+        );
     }
     let (from_x_pt, from_y_pt): (f64, f64) = if corners.absolute {
         (
