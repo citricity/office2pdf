@@ -2375,7 +2375,7 @@ pub(super) struct SheetContext {
     /// The paint the sheet's tables take from their built-in style: banded-row
     /// shading (issue #532), header and foot rules, and a bold header row
     /// (issue #1080).
-    pub(super) table_styles: Vec<crate::parser::xlsx::tables::TableStyleRange>,
+    pub(super) table_styles: Vec<crate::parser::xlsx::tables::RangeStyle>,
     /// The workbook's colour scheme, which `<color theme="N"/>` indexes into
     /// (issue #853). Cloned rather than borrowed so the context stays free of
     /// the workbook's lifetime; it is twelve colours and a font scheme.
@@ -5013,28 +5013,28 @@ pub(super) fn build_rows_for_range(
                     extract_cell_text_style(cell, ctx.normal_font.as_ref(), ctx.theme.as_ref())
                 })
                 .unwrap_or_default();
-            // A table style prints its header row bold. The cell's own font
-            // wins where it declares a weight, and conditional formatting
-            // below overrides both (issue #1080).
+            // A table style prints its header row bold, among others. The
+            // cell's own font wins where it declares a weight, and
+            // conditional formatting below overrides both (issue #1080).
             if ctx
                 .table_styles
                 .iter()
-                .any(|style| style.bolds_header_at(col_idx, row_idx))
+                .any(|style| style.bolds_at(col_idx, row_idx))
             {
                 text_style.bold.get_or_insert(true);
             }
             // A Medium table fills its header row in the accent and prints the
             // runs on it white. A real direct font colour keeps precedence,
             // but the default theme-dark ink repeated in a cell XF does not
-            // veto the table header's colour (issues #1125, #1230).
-            if let Some(header_ink) = ctx
+            // veto the table's colour (issues #1125, #1230).
+            if let Some(style_ink) = ctx
                 .table_styles
                 .iter()
-                .find_map(|style| style.header_text_color_at(col_idx, row_idx))
+                .find_map(|style| style.ink_at(col_idx, row_idx))
                 && (text_style.color.is_none()
                     || umya_cell.is_some_and(cell_font_repeats_default_dark_ink))
             {
-                text_style.color = Some(header_ink);
+                text_style.color = Some(style_ink);
             }
             // A number format's selected section may name the ink it paints,
             // and that name wins over the colour the cell's font declares —
@@ -5612,7 +5612,7 @@ impl ColumnPricing {
 fn inferred_printed_max_col(
     sheet: &umya_spreadsheet::Worksheet,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
-    table_styles: &[crate::parser::xlsx::tables::TableStyleRange],
+    table_styles: &[crate::parser::xlsx::tables::RangeStyle],
     cond_fmt_overrides: &HashMap<(u32, u32), crate::parser::cond_fmt::CondFmtOverride>,
 ) -> u32 {
     let cell_max: u32 = sheet
@@ -5660,7 +5660,7 @@ fn inferred_printed_max_col(
 fn inferred_printed_max_row(
     sheet: &umya_spreadsheet::Worksheet,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
-    table_styles: &[crate::parser::xlsx::tables::TableStyleRange],
+    table_styles: &[crate::parser::xlsx::tables::RangeStyle],
     cond_fmt_overrides: &HashMap<(u32, u32), crate::parser::cond_fmt::CondFmtOverride>,
     unspanned_style_rows: Option<&std::collections::HashSet<u32>>,
 ) -> u32 {
@@ -5854,7 +5854,7 @@ pub(super) fn prepare_sheet_context(
     normal_font: Option<&NormalFont>,
     raw_cond_fmt_hints: Option<&super::cond_fmt_raw::RawCondFmtHints>,
     defined_names: &HashMap<String, String>,
-    table_styles: Vec<crate::parser::xlsx::tables::TableStyleRange>,
+    table_styles: Vec<crate::parser::xlsx::tables::RangeStyle>,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     cell_indents: Option<&super::indent::CellIndentLevels>,
     row_boundary_points: Option<&super::row_boundaries::RowBoundaryPoints>,

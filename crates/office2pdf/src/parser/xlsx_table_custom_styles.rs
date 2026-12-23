@@ -1,6 +1,6 @@
-//! Custom table styles: the `<tableStyles>` a workbook's `styles.xml`
-//! defines, each element (`wholeTable`, `headerRow`, `firstRowStripe`, ...)
-//! naming a differential format (`<dxfs>`) by `dxfId`.
+//! Custom table and pivot table styles: the `<tableStyles>` a workbook's
+//! `styles.xml` defines, each element (`wholeTable`, `headerRow`,
+//! `firstRowStripe`, ...) naming a differential format (`<dxfs>`) by `dxfId`.
 //!
 //! A table naming one prints that style's paint and no built-in's: Excel
 //! fills the header row, bands the body and rules the boundaries as the
@@ -13,33 +13,47 @@ use std::str::FromStr;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
-use super::{HeaderPaint, RuleExtent, StylePalette, TableRule, TableStylePaint, tint};
+use super::range_style::{ElementFormat, Rule};
+use super::{StylePalette, tint};
 use crate::ir::Color;
-use crate::parser::xlsx::xlsx_style::{blend_color, pattern_ink_coverage};
+use crate::parser::xlsx::xlsx_style::{
+    blend_color, border_style_to_line_style, border_style_to_width, pattern_ink_coverage,
+    resolve_style_color,
+};
 use crate::parser::xml_util::get_attr_str;
 
-/// The paint of every custom table style, by name.
-pub(super) type CustomTableStyles = HashMap<String, TableStylePaint>;
+/// The elements of every custom style, by the style's name.
+pub(super) type CustomTableStyles = HashMap<String, ElementFormats>;
 
-/// One border side of a differential format: its width in points and colour.
-type DxfSide = Option<(f64, Option<Color>)>;
+/// A style's elements: the format each one states, and the stripes' sizes.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(super) struct ElementFormats {
+    formats: HashMap<String, ElementFormat>,
+    sizes: HashMap<String, u32>,
+}
 
-/// What one differential format paints, as far as a table style uses it.
-#[derive(Debug, Default, Clone, Copy)]
-struct DxfPaint {
-    fill: Option<Color>,
-    bold: Option<bool>,
-    font_color: Option<Color>,
-    top: DxfSide,
-    bottom: DxfSide,
-    left: DxfSide,
-    right: DxfSide,
-    horizontal: DxfSide,
-    vertical: DxfSide,
+impl ElementFormats {
+    pub(super) fn get(&self, element: &str) -> Option<ElementFormat> {
+        self.formats.get(element).copied()
+    }
+
+    /// The rows or columns one stripe covers.
+    pub(super) fn stripe_size(&self, element: &str) -> u32 {
+        self.sizes.get(element).copied().unwrap_or(1).max(1)
+    }
+}
+
+impl FromIterator<(String, ElementFormat)> for ElementFormats {
+    fn from_iter<I: IntoIterator<Item = (String, ElementFormat)>>(elements: I) -> Self {
+        Self {
+            formats: elements.into_iter().collect(),
+            sizes: HashMap::new(),
+        }
+    }
 }
 
 /// A colour element (`fgColor`, `bgColor`, `color`): `rgb`, or `theme`
-/// with its `tint`. Indexed and automatic colours resolve to nothing.
+/// with its `tint`, or `indexed`. Automatic colours resolve to nothing.
 fn dxf_color(element: &BytesStart<'_>, palette: &StylePalette) -> Option<Color> {
     if let Some(rgb) = get_attr_str(element, b"rgb") {
         let hex: &str = rgb.get(rgb.len().checked_sub(6)?..)?;
@@ -49,6 +63,11 @@ fn dxf_color(element: &BytesStart<'_>, palette: &StylePalette) -> Option<Color> 
             (value >> 8) as u8,
             value as u8,
         ));
+    }
+    if let Some(index) = get_attr_str(element, b"indexed") {
+        let mut color = umya_spreadsheet::Color::default();
+        color.set_indexed(index.parse::<u32>().ok()?);
+        return resolve_style_color(&color, None);
     }
     let theme: usize = get_attr_str(element, b"theme")?.parse().ok()?;
     // Theme colour indices swap the light and dark pairs: 0 is `lt1`.
@@ -69,17 +88,15 @@ fn dxf_color(element: &BytesStart<'_>, palette: &StylePalette) -> Option<Color> 
     })
 }
 
-/// The printed width of a border `style`, as the built-in rules are drawn;
-/// `None` for no border.
-fn side_width(style: Option<&str>) -> Option<f64> {
-    match style? {
-        "none" => None,
-        "medium" | "mediumDashed" | "mediumDashDot" | "mediumDashDotDot" | "slantDashDot" => {
-            Some(2.0)
-        }
-        "thick" | "double" => Some(3.0),
-        _ => Some(1.0),
-    }
+/// The rule a border side of `style` draws; `None` for no border. A side
+/// that states no colour is black.
+pub(super) fn side_rule(style: Option<&str>, color: Option<Color>) -> Option<Rule> {
+    let style: &str = style?;
+    Some(Rule {
+        width: border_style_to_width(style)?,
+        color: color.unwrap_or(Color::black()),
+        line: border_style_to_line_style(style),
+    })
 }
 
 /// The colour a differential format's pattern fill paints, as Windows Excel
@@ -102,7 +119,7 @@ fn dxf_fill(pattern: Option<&str>, fg: Option<Color>, bg: Option<Color>) -> Opti
 }
 
 /// Every `<dxf>` of `styles.xml`, in order, so a `dxfId` indexes it.
-fn parse_dxfs(styles_xml: &str, palette: &StylePalette) -> Vec<DxfPaint> {
+fn parse_dxfs(styles_xml: &str, palette: &StylePalette) -> Vec<ElementFormat> {
     #[derive(Clone, Copy, PartialEq)]
     enum Part {
         None,
@@ -111,15 +128,15 @@ fn parse_dxfs(styles_xml: &str, palette: &StylePalette) -> Vec<DxfPaint> {
         Border,
     }
     let mut reader = Reader::from_str(styles_xml);
-    let mut dxfs: Vec<DxfPaint> = Vec::new();
+    let mut dxfs: Vec<ElementFormat> = Vec::new();
     let mut in_dxfs = false;
-    let mut current: Option<DxfPaint> = None;
+    let mut current: Option<ElementFormat> = None;
     let mut part = Part::None;
     // The fill's pattern and colours, for `dxf_fill`.
     let mut pattern: Option<String> = None;
     let mut fg: Option<Color> = None;
     let mut bg: Option<Color> = None;
-    let mut side: Option<(Vec<u8>, Option<f64>)> = None;
+    let mut side: Option<(Vec<u8>, Option<String>)> = None;
     let mut buf: Vec<u8> = Vec::new();
     loop {
         let event = reader.read_event_into(&mut buf);
@@ -158,9 +175,9 @@ fn parse_dxfs(styles_xml: &str, palette: &StylePalette) -> Vec<DxfPaint> {
             b"dxfs" if !empty => in_dxfs = true,
             b"dxf" if in_dxfs => {
                 if empty {
-                    dxfs.push(DxfPaint::default());
+                    dxfs.push(ElementFormat::default());
                 } else {
-                    current = Some(DxfPaint::default());
+                    current = Some(ElementFormat::default());
                 }
             }
             _ if current.is_none() => {}
@@ -187,22 +204,28 @@ fn parse_dxfs(styles_xml: &str, palette: &StylePalette) -> Vec<DxfPaint> {
             b"left" | b"right" | b"top" | b"bottom" | b"horizontal" | b"vertical"
                 if part == Part::Border =>
             {
-                let width = side_width(get_attr_str(&element, b"style").as_deref());
-                if empty {
-                    set_side(current.as_mut(), name.as_ref(), width.map(|w| (w, None)));
-                } else {
-                    side = Some((name.as_ref().to_vec(), width));
-                }
+                let style = get_attr_str(&element, b"style");
+                // Stands unless a colour follows.
+                set_side(
+                    current.as_mut(),
+                    name.as_ref(),
+                    side_rule(style.as_deref(), None),
+                );
+                side = (!empty).then(|| (name.as_ref().to_vec(), style));
             }
             b"color" if part == Part::Font => {
                 if let Some(paint) = current.as_mut() {
-                    paint.font_color = dxf_color(&element, palette);
+                    paint.ink = dxf_color(&element, palette);
                 }
             }
             b"color" if part == Part::Border => {
-                if let Some((side_name, width)) = side.take() {
+                if let Some((side_name, style)) = side.take() {
                     let color = dxf_color(&element, palette);
-                    set_side(current.as_mut(), &side_name, width.map(|w| (w, color)));
+                    set_side(
+                        current.as_mut(),
+                        &side_name,
+                        side_rule(style.as_deref(), color),
+                    );
                 }
             }
             _ => {}
@@ -211,123 +234,45 @@ fn parse_dxfs(styles_xml: &str, palette: &StylePalette) -> Vec<DxfPaint> {
     dxfs
 }
 
-fn set_side(paint: Option<&mut DxfPaint>, side: &[u8], value: DxfSide) {
-    let Some(paint) = paint else {
-        return;
-    };
-    let slot: &mut DxfSide = match side {
-        b"left" => &mut paint.left,
-        b"right" => &mut paint.right,
-        b"top" => &mut paint.top,
-        b"bottom" => &mut paint.bottom,
-        b"horizontal" => &mut paint.horizontal,
-        _ => &mut paint.vertical,
-    };
-    *slot = value;
-}
-
-/// The paint one custom style lays over a table, from its elements' formats.
-///
-/// The whole-table format fills the body and rules the table: its outer
-/// sides frame it, its `horizontal` and `vertical` sides rule between rows
-/// and columns. The header row takes its own fill, font colour and weight,
-/// the totals row its fill, the row stripes their fills. Column stripes and
-/// first/last-column formats are not printed (unmeasured).
-fn custom_style_paint(elements: &HashMap<String, DxfPaint>) -> TableStylePaint {
-    let whole: DxfPaint = elements.get("wholeTable").copied().unwrap_or_default();
-    let header: Option<DxfPaint> = elements.get("headerRow").copied();
-    let width = |side: DxfSide| side.map(|(width, _)| width);
-    let header_bottom: DxfSide = header.and_then(|header| header.bottom);
-    let extent = RuleExtent {
-        top: width(whole.top),
-        under_header: width(header_bottom.or(whole.horizontal)),
-        between_body: width(whole.horizontal),
-        foot: width(whole.bottom),
-        left_edge: width(whole.left),
-        right_edge: width(whole.right),
-        between_columns: width(whole.vertical),
-    };
-    // The built-in rules carry one colour; a style ruling in several takes
-    // its frame's.
-    let rule_color: Option<Color> = [
-        whole.top,
-        whole.bottom,
-        whole.left,
-        whole.right,
-        whole.horizontal,
-        whole.vertical,
-        header_bottom,
-    ]
-    .into_iter()
-    .flatten()
-    .find_map(|(_, color)| color);
-    let any_rule: bool = [
-        extent.top,
-        extent.under_header,
-        extent.between_body,
-        extent.foot,
-        extent.left_edge,
-        extent.right_edge,
-        extent.between_columns,
-    ]
-    .iter()
-    .any(Option::is_some);
-    let fill_of = |name: &str| elements.get(name).and_then(|paint| paint.fill);
-    TableStylePaint {
-        body: whole.fill,
-        stripe: fill_of("firstRowStripe"),
-        second_stripe: fill_of("secondRowStripe"),
-        total_row: fill_of("totalRow"),
-        rule: any_rule.then(|| TableRule {
-            color: rule_color.unwrap_or(Color::black()),
-            extent,
-        }),
-        header: header.and_then(|header| {
-            header.fill.map(|fill| HeaderPaint {
-                fill,
-                text: header
-                    .font_color
-                    .or(whole.font_color)
-                    .unwrap_or(Color::black()),
-            })
-        }),
-        header_bold: Some(
-            header
-                .and_then(|header| header.bold)
-                .or(whole.bold)
-                .unwrap_or(false),
-        ),
+fn set_side(format: Option<&mut ElementFormat>, side: &[u8], rule: Option<Rule>) {
+    if let Some(slot) = format.and_then(|format| format.side_mut(side)) {
+        *slot = Some(rule);
     }
 }
 
-/// Every custom table style `styles.xml` defines, by name.
+/// Every custom table and pivot table style `styles.xml` defines, by name.
 pub(super) fn custom_table_styles(styles_xml: &str, palette: &StylePalette) -> CustomTableStyles {
     if !styles_xml.contains("tableStyleElement") {
         return CustomTableStyles::new();
     }
-    let dxfs: Vec<DxfPaint> = parse_dxfs(styles_xml, palette);
+    let dxfs: Vec<ElementFormat> = parse_dxfs(styles_xml, palette);
     let mut styles: CustomTableStyles = CustomTableStyles::new();
     let mut reader = Reader::from_str(styles_xml);
-    let mut current: Option<(String, HashMap<String, DxfPaint>)> = None;
+    let mut current: Option<(String, ElementFormats)> = None;
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) if e.local_name().as_ref() == b"tableStyle" => {
-                current = get_attr_str(&e, b"name").map(|name| (name, HashMap::new()));
+                current = get_attr_str(&e, b"name").map(|name| (name, ElementFormats::default()));
             }
             Ok(Event::Empty(e)) if e.local_name().as_ref() == b"tableStyleElement" => {
                 if let Some((_, elements)) = current.as_mut()
                     && let Some(kind) = get_attr_str(&e, b"type")
                 {
-                    let paint: DxfPaint = get_attr_str(&e, b"dxfId")
+                    let format: ElementFormat = get_attr_str(&e, b"dxfId")
                         .and_then(|id| id.parse::<usize>().ok())
                         .and_then(|id| dxfs.get(id).copied())
                         .unwrap_or_default();
-                    elements.insert(kind, paint);
+                    if let Some(size) =
+                        get_attr_str(&e, b"size").and_then(|size| size.parse::<u32>().ok())
+                    {
+                        elements.sizes.insert(kind.clone(), size);
+                    }
+                    elements.formats.insert(kind, format);
                 }
             }
             Ok(Event::End(e)) if e.local_name().as_ref() == b"tableStyle" => {
                 if let Some((name, elements)) = current.take() {
-                    styles.insert(name, custom_style_paint(&elements));
+                    styles.insert(name, elements);
                 }
             }
             Ok(Event::Eof) | Err(_) => break,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::ir::{BorderLineStyle, BorderSide};
 
 /// Office's default palette, as the audited workbooks' themes declare it —
 /// six accents over a white `lt1` and a black `dk1`.
@@ -184,7 +185,7 @@ fn a_table_that_asks_for_no_row_stripes_keeps_the_rest_of_its_style() {
     // `showRowStripes` scopes the banding alone, so a Medium2 table with it
     // off still fills and rules the header row the native export fills.
     let xml = module_inventory_table(
-        r#"<tableStyleInfo name="TableStyleMedium2" showRowStripes="0" showColumnStripes="1"/>"#,
+        r#"<tableStyleInfo name="TableStyleMedium2" showRowStripes="0" showColumnStripes="0"/>"#,
     );
 
     let style = parse_table_part(&xml, &palette()).expect("the header paint survives");
@@ -423,30 +424,49 @@ fn later_medium_bands_print_their_header_runs_in_the_measured_ink() {
         "TableStyleMedium16",
     ] {
         let style = parse_table_part(&probe_table(style_name), &palette()).unwrap();
-        assert_eq!(
-            style.header_text_color_at(7, 1),
-            Some(Color::white()),
-            "{style_name}"
-        );
-        assert!(style.bolds_header_at(7, 1), "{style_name}");
+        assert_eq!(style.ink_at(7, 1), Some(Color::white()), "{style_name}");
+        assert!(style.bolds_at(7, 1), "{style_name}");
     }
     for style_name in ["TableStyleMedium22", "TableStyleMedium23"] {
         let style = parse_table_part(&probe_table(style_name), &palette()).unwrap();
         assert_eq!(
-            style.header_text_color_at(7, 1),
-            Some(Color::black()),
-            "{style_name}"
+            style.ink_at(7, 1),
+            None,
+            "{style_name} prints its header in the workbook's own dark ink"
         );
-        assert!(style.bolds_header_at(7, 1), "{style_name}");
+        assert!(style.bolds_at(7, 1), "{style_name}");
     }
 }
 
 #[test]
-fn a_style_past_the_last_built_in_medium_index_is_unresolved() {
-    // Excel's Medium family ends at 28, so anything past it is a name we have
-    // no measurement for.
-    for style in ["TableStyleMedium29", "TableStyleMedium35"] {
-        assert_eq!(built_in_table_style(style, &palette()), None, "{style}");
+fn a_style_name_excel_does_not_define_is_unresolved() {
+    for style in [
+        "TableStyleMedium0",
+        "TableStyleMedium29",
+        "TableStyleLight22",
+        "TableStyleDark12",
+        "PivotStyleLight29",
+        "MyCustomStyle",
+    ] {
+        assert_eq!(built_in_style(style, &palette()), None, "{style}");
+    }
+}
+
+/// Every built-in style ECMA-376 names resolves, each of its elements to a
+/// format that states something.
+#[test]
+fn every_built_in_style_resolves() {
+    for (family, last) in [
+        ("TableStyleLight", 21),
+        ("TableStyleMedium", 28),
+        ("TableStyleDark", 11),
+    ] {
+        for index in 1..=last {
+            let name = format!("{family}{index}");
+            let style = built_in_style(&name, &palette()).expect(&name);
+            assert!(style.get("headerRow").is_some(), "{name}");
+            assert!(style.get("totalRow").is_some(), "{name}");
+        }
     }
 }
 
@@ -456,77 +476,26 @@ fn medium_styles_walk_the_accents_in_bands_of_seven() {
     // Medium2..7, then Medium9..14, Medium16..21 and Medium23..28. Bands 1..3
     // fill the header in the accent itself; band 4 fills it at the 80% tint
     // its body rows band off (issue #1189).
-    for (style, accent_index) in [
-        ("TableStyleMedium2", 0),
-        ("TableStyleMedium7", 5),
-        ("TableStyleMedium9", 0),
-        ("TableStyleMedium14", 5),
-        ("TableStyleMedium16", 0),
-        ("TableStyleMedium21", 5),
+    let accents = palette().accents;
+    let white = Some(Color::white());
+    for (style, fill, ink) in [
+        ("TableStyleMedium1", Color::black(), white),
+        ("TableStyleMedium2", accents[0], white),
+        ("TableStyleMedium7", accents[5], white),
+        ("TableStyleMedium8", Color::black(), white),
+        ("TableStyleMedium9", accents[0], white),
+        ("TableStyleMedium14", accents[5], white),
+        ("TableStyleMedium15", Color::black(), white),
+        ("TableStyleMedium16", accents[0], white),
+        ("TableStyleMedium21", accents[5], white),
+        ("TableStyleMedium22", neutral_light_band(), None),
+        ("TableStyleMedium23", tint(accents[0], 0.8), None),
+        ("TableStyleMedium28", tint(accents[5], 0.8), None),
     ] {
-        assert_eq!(
-            built_in_table_style(style, &palette()).and_then(|paint| paint.header),
-            Some(HeaderPaint {
-                fill: palette().accents[accent_index],
-                text: Color::white(),
-            }),
-            "{style} should paint in accent {}",
-            accent_index + 1
-        );
+        let painted = parse_table_part(&probe_table(style), &palette()).unwrap();
+        assert_eq!(painted.fill_at(7, 1), Some(fill), "{style}");
+        assert_eq!(painted.ink_at(7, 1), ink, "{style}");
     }
-    for (style, accent_index) in [("TableStyleMedium23", 0), ("TableStyleMedium28", 5)] {
-        assert_eq!(
-            built_in_table_style(style, &palette()).and_then(|paint| paint.header),
-            Some(HeaderPaint {
-                fill: tint(palette().accents[accent_index], 0.8),
-                text: Color::black(),
-            }),
-            "{style} should paint in accent {}",
-            accent_index + 1
-        );
-    }
-
-    // The accent-less members fill their header in `dk1`, except band 4's,
-    // which takes the same `lt1` shaded 15% its light rows band with.
-    for (dark_style, expected) in [
-        ("TableStyleMedium1", Color::black()),
-        ("TableStyleMedium8", Color::black()),
-        ("TableStyleMedium15", Color::black()),
-        ("TableStyleMedium22", neutral_light_band()),
-    ] {
-        assert_eq!(
-            built_in_table_style(dark_style, &palette())
-                .and_then(|paint| paint.header)
-                .map(|header| header.fill),
-            Some(expected),
-            "{dark_style} opens its band on the accent-less style"
-        );
-    }
-}
-
-#[test]
-fn medium_band_one_opens_on_the_dark_style() {
-    // Medium1 is the band's accent-less member: the native export fills its
-    // header row and rules it in `dk1`, and bands the body out of `lt1` the
-    // same 15% Light1 does.
-    assert_eq!(
-        built_in_table_style("TableStyleMedium1", &palette()),
-        Some(TableStylePaint {
-            second_stripe: None,
-            header_bold: None,
-            body: None,
-            stripe: Some(Color::new(0xd9, 0xd9, 0xd9)),
-            total_row: None,
-            rule: Some(TableRule {
-                color: Color::black(),
-                extent: MEDIUM_BAND_ONE_RULES,
-            }),
-            header: Some(HeaderPaint {
-                fill: Color::black(),
-                text: Color::white(),
-            }),
-        })
-    );
 }
 
 #[test]
@@ -543,19 +512,11 @@ fn a_medium2_table_fills_its_header_row_in_accent1_and_prints_it_white() {
         Some(Color::new(0x4f, 0x81, 0xbd)),
         "the header row is filled in the accent itself"
     );
-    assert_eq!(style.header_text_color_at(1, 4), Some(Color::white()));
-    assert!(style.bolds_header_at(1, 4));
+    assert_eq!(style.ink_at(1, 4), Some(Color::white()));
+    assert!(style.bolds_at(1, 4));
 
-    assert_eq!(
-        style.header_text_color_at(1, 5),
-        None,
-        "a body row keeps its own ink"
-    );
-    assert_eq!(
-        style.header_text_color_at(9, 4),
-        None,
-        "column I is outside the table"
-    );
+    assert_eq!(style.ink_at(1, 5), None, "a body row keeps its own ink");
+    assert_eq!(style.ink_at(9, 4), None, "column I is outside the table");
 }
 
 #[test]
@@ -567,8 +528,8 @@ fn a_light1_header_row_is_bolded_but_left_in_its_own_ink() {
 
     let style = parse_table_part(&xml, &palette()).unwrap();
 
-    assert!(style.bolds_header_at(1, 4));
-    assert_eq!(style.header_text_color_at(1, 4), None);
+    assert!(style.bolds_at(1, 4));
+    assert_eq!(style.ink_at(1, 4), None);
     assert_eq!(style.fill_at(1, 4), None, "the header row is unfilled");
 }
 
@@ -627,62 +588,114 @@ fn a_medium2_table_rules_every_row_boundary_and_both_outer_edges() {
 #[test]
 fn light_band_one_walks_the_accents_like_medium_does() {
     // Light1 opens the band on the neutral style: `lt1` shaded 15% over `dk1`
-    // rules, which is the #D9D9D9 on black the native export prints.
-    assert_eq!(
-        built_in_table_style("TableStyleLight1", &palette()),
-        Some(TableStylePaint {
-            second_stripe: None,
-            header_bold: None,
-            body: None,
-            stripe: Some(Color::new(0xd9, 0xd9, 0xd9)),
-            total_row: None,
-            rule: Some(TableRule {
-                color: Color::black(),
-                extent: LIGHT_BAND_ONE_RULES,
-            }),
-            header: None,
-        })
-    );
-
-    // Light2..7 take accent 1..6, banding at the same 20% tint as Medium and
-    // ruling in the accent itself.
-    for (style, accent_index) in [("TableStyleLight2", 0), ("TableStyleLight7", 5)] {
-        let accent = palette().accents[accent_index];
-
-        assert_eq!(
-            built_in_table_style(style, &palette()),
-            Some(TableStylePaint {
-                second_stripe: None,
-                header_bold: None,
-                body: None,
-                stripe: Some(tint(accent, 0.8)),
-                total_row: None,
-                rule: Some(TableRule {
-                    color: accent,
-                    extent: LIGHT_BAND_ONE_RULES,
-                }),
-                header: None,
-            }),
-            "{style} should paint in accent {}",
-            accent_index + 1
-        );
+    // rules, which is the #D9D9D9 on black the native export prints. Light2..7
+    // take accent 1..6, banding at the same 20% tint as Medium, ruling in the
+    // accent itself and printing their text in it, 25% darker.
+    let accents = palette().accents;
+    for (name, band, rule, ink) in [
+        (
+            "TableStyleLight1",
+            neutral_light_band(),
+            Color::black(),
+            None,
+        ),
+        (
+            "TableStyleLight2",
+            tint(accents[0], 0.8),
+            accents[0],
+            Some(tint(accents[0], -0.25)),
+        ),
+        (
+            "TableStyleLight7",
+            tint(accents[5], 0.8),
+            accents[5],
+            Some(tint(accents[5], -0.25)),
+        ),
+    ] {
+        let style = parse_table_part(&probe_table(name), &palette()).unwrap();
+        assert_eq!(style.fill_at(7, 2), Some(band), "{name}");
+        assert_eq!(style.fill_at(7, 3), None, "{name}");
+        let header = style.border_at(7, 1).expect("the header is ruled");
+        assert_eq!(ruled(&header.top), Some((rule, 1.0)), "{name}");
+        assert_eq!(style.ink_at(7, 1), ink, "{name}: header");
+        assert_eq!(style.ink_at(7, 3), ink, "{name}: body");
     }
 }
 
+/// The Light family's later bands: Light9 fills its header in the accent and
+/// rules the table's frame and above every body row; Light16 rules every
+/// boundary, 2pt under the header (issue #1080 left both unpainted).
 #[test]
-fn an_unresolved_style_family_leaves_the_table_unpainted() {
-    // The probe behind issue #1080 shows the Light family's later bands
-    // painting something else entirely — Light8 fills its header row solid
-    // and rules every row, Light15 boxes the whole table — and the Dark
-    // family is not measured at all. Each must fall back to today's
-    // behaviour rather than to a guess.
-    for style in [
-        "TableStyleLight8",
-        "TableStyleLight15",
-        "TableStyleDark3",
-        "MyCustomStyle",
+fn the_later_light_bands_paint_as_the_standard_states_them() {
+    let light9 = parse_table_part(&probe_table("TableStyleLight9"), &palette()).unwrap();
+    assert_eq!(light9.fill_at(7, 1), Some(accent()));
+    assert_eq!(light9.ink_at(7, 1), Some(Color::white()));
+    assert_eq!(light9.fill_at(7, 2), None);
+    for row in 1..=4 {
+        let border = light9.border_at(7, row).expect("every row is ruled");
+        assert_eq!(ruled(&border.bottom), Some((accent(), 1.0)), "row {row}");
+        assert_eq!(ruled(&border.left), Some((accent(), 1.0)), "row {row}");
+    }
+    assert!(light9.border_at(8, 2).is_some_and(|b| b.left.is_none()));
+
+    let light16 = parse_table_part(&probe_table("TableStyleLight16"), &palette()).unwrap();
+    assert_eq!(light16.fill_at(7, 1), None);
+    assert_eq!(light16.fill_at(7, 2), Some(accent_light_band()));
+    let header = light16.border_at(8, 1).expect("the header is ruled");
+    assert_eq!(ruled(&header.bottom), Some((accent(), 2.0)));
+    assert_eq!(ruled(&header.left), Some((accent(), 1.0)));
+}
+
+/// The Dark styles past 8 take two accents each: Dark9 fills its header in
+/// accent 2 over a body in accent 1, Dark11 in accent 6 over accent 5.
+#[test]
+fn the_dark_styles_past_eight_pair_the_accents() {
+    let accents = palette().accents;
+    for (name, body, header) in [
+        ("TableStyleDark9", accents[0], accents[1]),
+        ("TableStyleDark10", accents[2], accents[3]),
+        ("TableStyleDark11", accents[4], accents[5]),
     ] {
-        assert_eq!(built_in_table_style(style, &palette()), None, "{style}");
+        let style = parse_table_part(&probe_table(name), &palette()).unwrap();
+        assert_eq!(style.fill_at(7, 1), Some(header), "{name}");
+        assert_eq!(style.fill_at(7, 3), Some(tint(body, 0.8)), "{name}");
+    }
+}
+
+/// `showFirstColumn`, `showLastColumn` and a totals row each print their own
+/// element: bold cells in Medium2, under a double rule over the totals.
+#[test]
+fn a_medium2_table_prints_its_first_and_last_columns_and_totals_row() {
+    let table = |options: &str| {
+        let xml = format!(
+            r#"<table ref="A1:C4" totalsRowCount="1"><tableStyleInfo name="TableStyleMedium2" {options}/></table>"#
+        );
+        parse_table_part(&xml, &palette()).unwrap()
+    };
+    let plain = table(r#"showRowStripes="1""#);
+    assert!(!plain.bolds_at(1, 2) && !plain.bolds_at(3, 2));
+    assert!(plain.bolds_at(2, 4), "the totals row is bold");
+    let above_totals = plain.border_at(2, 3).and_then(|border| border.bottom);
+    assert_eq!(
+        above_totals.map(|side| (side.color, side.style)),
+        Some((accent(), BorderLineStyle::Double))
+    );
+    let columns = table(r#"showFirstColumn="1" showLastColumn="1""#);
+    assert!(columns.bolds_at(1, 2) && columns.bolds_at(3, 2));
+    assert!(!columns.bolds_at(2, 2));
+}
+
+/// Column stripes count from the table's first column whether or not that is
+/// emphasised, as Windows Excel prints `TableStyleMedium2` with both.
+#[test]
+fn column_stripes_start_at_the_tables_first_column() {
+    for first_column in ["0", "1"] {
+        let xml = format!(
+            r#"<table ref="A1:D4"><tableStyleInfo name="TableStyleMedium2" showFirstColumn="{first_column}" showColumnStripes="1"/></table>"#
+        );
+        let style = parse_table_part(&xml, &palette()).unwrap();
+        let painted = [1, 2, 3, 4].map(|column| style.fill_at(column, 3).is_some());
+        assert_eq!(painted, [true, false, true, false], "{first_column}");
     }
 }
 
@@ -736,12 +749,9 @@ fn a_light1_table_prints_its_header_row_bold() {
 
     let style = parse_table_part(&xml, &palette()).unwrap();
 
-    assert!(style.bolds_header_at(1, 4), "row 4 is the header row");
-    assert!(!style.bolds_header_at(1, 5), "row 5 is the first body row");
-    assert!(
-        !style.bolds_header_at(9, 4),
-        "column I is outside the table"
-    );
+    assert!(style.bolds_at(1, 4), "row 4 is the header row");
+    assert!(!style.bolds_at(1, 5), "row 5 is the first body row");
+    assert!(!style.bolds_at(9, 4), "column I is outside the table");
 }
 
 #[test]
@@ -756,7 +766,7 @@ fn a_light1_table_without_row_stripes_still_rules_and_bolds_its_header() {
 
     assert_eq!(style.fill_at(1, 5), None, "no band without row stripes");
     assert!(style.border_at(1, 4).is_some());
-    assert!(style.bolds_header_at(1, 4));
+    assert!(style.bolds_at(1, 4));
 }
 
 #[test]
@@ -775,7 +785,7 @@ fn a_headerless_light1_table_rules_only_its_outer_edges() {
     assert!(first.top.is_some());
     assert!(first.bottom.is_none(), "row 2 closes no header");
     assert!(style.border_at(2, 3).is_none());
-    assert!(!style.bolds_header_at(2, 2), "the table has no header row");
+    assert!(!style.bolds_at(2, 2), "the table has no header row");
 }
 
 #[test]
@@ -835,8 +845,8 @@ fn a_custom_table_style_paints_its_table() {
     let accent1 = palette.accents[0];
     let stripe = tint(palette.accents[5], -0.25);
     assert_eq!(style.fill_at(1, 1), Some(accent1), "header fill");
-    assert_eq!(style.header_text_color_at(1, 1), Some(Color::white()));
-    assert!(style.bolds_header_at(1, 1));
+    assert_eq!(style.ink_at(1, 1), Some(Color::white()));
+    assert!(style.bolds_at(1, 1));
     assert_eq!(
         (2..=5).map(|row| style.fill_at(1, row)).collect::<Vec<_>>(),
         vec![Some(stripe), None, Some(stripe), None],
