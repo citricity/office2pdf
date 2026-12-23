@@ -1097,6 +1097,37 @@ fn aptos_narrow_columns_match_windows_excel() {
     }
 }
 
+/// A Normal font Windows does not have prices the grid on Windows Excel's
+/// stand-in: default and 15-character columns, and auto rows, read off its
+/// exports (issue #2721).
+#[test]
+fn a_missing_normal_font_prices_the_grid_on_its_stand_in() {
+    for (family, default_pt, fifteen_chars_pt, row_pt) in [
+        ("Carlito", 55.08, 91.8, 13.68),
+        ("Liberation Sans", 55.08, 91.8, 13.68),
+        ("Roboto", 51.6, 84.6, 14.52),
+        ("Lucida Sans Typewriter", 51.6, 84.6, 14.52),
+    ] {
+        let data = workbook(
+            family,
+            11.0,
+            r#"<sheetFormatPr defaultRowHeight="15"/><cols><col min="2" max="2" width="15" customWidth="1"/></cols>"#,
+            &format!(
+                "<row r=\"3\">{}{}</row>",
+                inline_cell("A3"),
+                inline_cell("C3")
+            ),
+        );
+        let page: &SheetPage = &sheet_pages(&data, Layout::Windows)[0];
+        assert_edges_match(
+            family,
+            &column_edges(page)[..3],
+            &[0.0, default_pt, default_pt + fifteen_chars_pt],
+        );
+        assert_edges_match(family, &row_edges(page)[..3], &[0.0, row_pt, 2.0 * row_pt]);
+    }
+}
+
 /// A workbook whose worksheet (Arial 10 Normal font, columns 7.125 and 5.875
 /// characters, an auto row and a custom 15pt row) is followed by a
 /// chartsheet, the worksheet writing a `<pageSetup>` or not.

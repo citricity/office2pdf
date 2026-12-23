@@ -486,7 +486,7 @@ const MEASURED: &[(&str, MeasuredSizes)] = &[
 /// row, custom or not, `px × 127/20` (issue #2617).
 pub(super) fn normal_font_metrics(normal_font: Option<&NormalFont>) -> WindowsFontMetrics {
     let metrics: WindowsFontMetrics = match normal_font {
-        Some(font) => font_metrics(font.resolved_family(), font.size_pt),
+        Some(font) => font_metrics(font.grid_family(), font.size_pt),
         None => font_metrics(DEFAULT_FAMILY, DEFAULT_SIZE_PT),
     };
     if !normal_font.is_some_and(|font| font.chartsheet_print_grid) {

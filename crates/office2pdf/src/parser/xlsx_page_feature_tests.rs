@@ -1318,6 +1318,7 @@ fn a_header_footer_run_before_any_font_code_takes_the_resolved_normal_face() {
         theme_scheme: Some(ThemeFontSlot::Minor),
         layout: crate::config::Layout::Mac,
         chartsheet_print_grid: false,
+        windows_stand_in: None,
         theme_ui_script_faces: ThemeUiScriptFaces {
             minor: Some("맑은 고딕".to_string()),
             major: None,
@@ -1351,6 +1352,7 @@ fn a_header_footer_run_before_any_font_code_takes_the_normal_font() {
         theme_scheme: None,
         layout: crate::config::Layout::Mac,
         chartsheet_print_grid: false,
+        windows_stand_in: None,
         theme_ui_script_faces: ThemeUiScriptFaces::default(),
     };
     let hf = parse_hf_format_string(

@@ -1129,6 +1129,8 @@ fn read_normal_font(
     let mut size: Option<f64> = None;
     let mut font_color: Option<Color> = None;
     let mut theme_scheme: Option<ThemeFontSlot> = None;
+    let mut class: Option<u8> = None;
+    let mut charset: Option<u8> = None;
     loop {
         match reader.read_event() {
             Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"font" => {
@@ -1148,6 +1150,8 @@ fn read_normal_font(
                     b"sz" => size = val.and_then(|v| v.parse::<f64>().ok()),
                     b"color" => font_color = normal_font_color(e, theme),
                     b"scheme" => theme_scheme = val.as_deref().and_then(ThemeFontSlot::parse),
+                    b"family" => class = val.and_then(|v| v.parse().ok()),
+                    b"charset" => charset = val.and_then(|v| v.parse().ok()),
                     _ => {}
                 }
             }
@@ -1156,6 +1160,18 @@ fn read_normal_font(
         }
     }
     let declared_family: String = name?;
+    let windows_stand_in: Option<&'static str> = match layout {
+        Layout::Mac => None,
+        Layout::Windows => super::windows_fonts::windows_substitute_family(
+            super::windows_fonts::DeclaredFont {
+                name: &declared_family,
+                class,
+                charset,
+                scheme: theme_scheme,
+            },
+            theme_scheme.and_then(|slot| theme_ui_script_faces.face(slot)),
+        ),
+    };
     let (family, theme_scheme): (String, Option<ThemeFontSlot>) = match ui_script {
         XlsxUiScript::Hangul => (declared_family, theme_scheme),
         // A Latin UI resolves the scheme to the theme's Latin face, and that
@@ -1180,6 +1196,7 @@ fn read_normal_font(
         layout,
         // Set per sheet, by `NormalFont::for_sheet`.
         chartsheet_print_grid: false,
+        windows_stand_in,
     })
 }
 
@@ -1649,6 +1666,9 @@ pub(super) struct NormalFont {
     /// device units per 7 pixels and rows at 127 units per 20 pixels,
     /// whatever the Normal font. Set per sheet by [`Self::for_sheet`].
     pub(super) chartsheet_print_grid: bool,
+    /// The face Windows Excel prices the grid on where it does not have this
+    /// font's own (issue #2721). `family` keeps the declared name.
+    pub(super) windows_stand_in: Option<&'static str>,
 }
 
 impl NormalFont {
@@ -1680,6 +1700,7 @@ impl NormalFont {
             theme_ui_script_faces: ThemeUiScriptFaces::default(),
             layout: Layout::Windows,
             chartsheet_print_grid: false,
+            windows_stand_in: None,
         }
     }
 
@@ -1702,6 +1723,13 @@ impl NormalFont {
         self.theme_scheme
             .and_then(|slot| self.theme_ui_script_faces.face(slot))
             .unwrap_or(&self.family)
+    }
+
+    /// The face the Windows layout prices columns and rows on: the resolved
+    /// family, or Windows Excel's stand-in where it does not have that face.
+    pub(super) fn grid_family(&self) -> &str {
+        self.windows_stand_in
+            .unwrap_or_else(|| self.resolved_family())
     }
 
     /// Whether the face is the theme's UI-script face rather than the
