@@ -1030,3 +1030,17 @@ fn drawings_go_with_their_rows_across_a_manual_break() {
     assert_eq!(tops(pages[0]), [2.0, 7.0]);
     assert_eq!(tops(pages[1]), [-3.0, 5.0]);
 }
+
+/// Excel prints nothing for a hidden picture and lets it take no page.
+#[test]
+fn a_hidden_picture_prints_nothing_and_takes_no_page() {
+    let hidden =
+        two_cell_picture((12, 2), (15, 12)).replacen("<xdr:cNvPr ", r#"<xdr:cNvPr hidden="1" "#, 1);
+    assert!(hidden.contains("hidden"));
+    let shown = two_cell_picture((0, 0), (1, 1));
+    let data = with_drawing(&workbook(three_row_sheet), &[shown, hidden].concat());
+    let doc = parse(&data);
+    let pages = sheet_pages(&doc);
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].images.len(), 1);
+}

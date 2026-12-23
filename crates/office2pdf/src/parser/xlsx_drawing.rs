@@ -1154,6 +1154,12 @@ fn read_clr_change_color(
     }
 }
 
+/// Whether a drawing object's `cNvPr` hides it (`hidden="1"`): Excel prints
+/// nothing for it and lets it take no page.
+fn names_hidden_object(e: &quick_xml::events::BytesStart<'_>) -> bool {
+    xml_util::get_attr_str(e, b"hidden").is_some_and(|value| matches!(value.as_str(), "1" | "true"))
+}
+
 /// Parse `<xdr:pic>` anchors, and shapes filled with a picture, from a
 /// worksheet drawing: anchor geometry plus the picture's blip.
 pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry, PictureBlip)> {
@@ -1191,6 +1197,9 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
     let mut color_change: Option<crate::parser::drawingml::ImageColorChange> = None;
     let mut turn = PictureTurn::default();
     let mut web_extension = false;
+    // `hidden="1"` on the `cNvPr` of the picture, or of the group round it.
+    let mut hidden_object = false;
+    let mut hidden_group = false;
 
     loop {
         match reader.read_event() {
@@ -1206,6 +1215,8 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     color_change = None;
                     turn = PictureTurn::default();
                     web_extension = false;
+                    hidden_object = false;
+                    hidden_group = false;
                 }
                 b"from" if in_anchor => corner_target = Some(true),
                 b"to" if in_anchor => {
@@ -1220,12 +1231,24 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                 // an `a:blipFill`) prints that picture over its anchor, as a
                 // `xdr:pic` does; one with any other fill carries no blip and
                 // is left to the text-box and line readers.
-                b"pic" | b"sp" if in_anchor => in_pic = true,
+                b"pic" | b"sp" if in_anchor => {
+                    in_pic = true;
+                    hidden_object = false;
+                }
+                b"cNvPr" if in_anchor => {
+                    *(if in_pic {
+                        &mut hidden_object
+                    } else {
+                        &mut hidden_group
+                    }) |= names_hidden_object(e);
+                }
                 // A picture carrying an alpha or recolour effect spells its
                 // blip as a start element with children (issue #1066).
                 b"blip" if in_pic => {
                     in_blip = true;
-                    if let Some(rid) = blip_embed_rid(e) {
+                    if !(hidden_object || hidden_group)
+                        && let Some(rid) = blip_embed_rid(e)
+                    {
                         blip_rid = Some(rid);
                     }
                 }
@@ -1293,7 +1316,15 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                 if in_anchor && local.as_ref() == b"pos" && !in_pic {
                     (from.col_off, from.row_off) = absolute_anchor_pos(e);
                 }
+                if in_anchor && local.as_ref() == b"cNvPr" {
+                    *(if in_pic {
+                        &mut hidden_object
+                    } else {
+                        &mut hidden_group
+                    }) |= names_hidden_object(e);
+                }
                 if in_pic
+                    && !(hidden_object || hidden_group)
                     && local.as_ref() == b"blip"
                     && let Some(rid) = blip_embed_rid(e)
                 {
