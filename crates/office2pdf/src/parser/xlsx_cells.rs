@@ -4868,6 +4868,60 @@ fn add_table_style_rules(
     })
 }
 
+/// The cell's borders under its conditional format's, which take the place
+/// of the cell's own on each side they state. A shared edge follows either
+/// cell's rule over both cells' own borders: Windows Excel drops a cell's
+/// top border under a formatted cell whose rule states its bottom, drawn or
+/// empty.
+fn apply_cond_fmt_borders(
+    declared: Option<CellBorder>,
+    ctx: &SheetContext,
+    col: u32,
+    row: u32,
+) -> Option<CellBorder> {
+    if ctx.cond_fmt_overrides.is_empty() {
+        return declared;
+    }
+    let stated = |cell: Option<(u32, u32)>| {
+        cell.and_then(|cell| ctx.cond_fmt_overrides.get(&cell))
+            .map(|format| &format.borders)
+    };
+    let own = stated(Some((col, row)));
+    let above = stated(row.checked_sub(1).map(|row| (col, row)));
+    let below = stated(Some((col, row + 1)));
+    let before = stated(col.checked_sub(1).map(|col| (col, row)));
+    let after = stated(Some((col + 1, row)));
+    // A drawn side outranks one the other cell states empty.
+    let edge = |own: Option<&Option<Option<BorderSide>>>,
+                neighbour: Option<&Option<Option<BorderSide>>>| {
+        match (own.cloned().flatten(), neighbour.cloned().flatten()) {
+            (Some(None), Some(side)) => Some(side),
+            (own, neighbour) => own.or(neighbour),
+        }
+    };
+    let top = edge(own.map(|b| &b.top), above.map(|b| &b.bottom));
+    let bottom = edge(own.map(|b| &b.bottom), below.map(|b| &b.top));
+    let left = edge(own.map(|b| &b.left), before.map(|b| &b.right));
+    let right = edge(own.map(|b| &b.right), after.map(|b| &b.left));
+    if [&top, &bottom, &left, &right]
+        .iter()
+        .all(|side| side.is_none())
+    {
+        return declared;
+    }
+    let declared: CellBorder = declared.unwrap_or_default();
+    let border = CellBorder {
+        top: top.unwrap_or(declared.top),
+        bottom: bottom.unwrap_or(declared.bottom),
+        left: left.unwrap_or(declared.left),
+        right: right.unwrap_or(declared.right),
+    };
+    [&border.top, &border.bottom, &border.left, &border.right]
+        .iter()
+        .any(|side| side.is_some())
+        .then_some(border)
+}
+
 /// Whether the cell XF merely repeats the workbook's default dark text ink.
 ///
 /// An un-tinted `theme="1"` font colour is not a direct colour veto. Excel
@@ -5087,6 +5141,7 @@ pub(super) fn build_rows_for_range(
                 }),
             };
             let border: Option<CellBorder> = add_table_style_rules(border, ctx, col_idx, row_idx);
+            let border: Option<CellBorder> = apply_cond_fmt_borders(border, ctx, col_idx, row_idx);
 
             // Apply conditional formatting overrides
             let mut data_bar = None;

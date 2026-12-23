@@ -31,6 +31,67 @@ pub(crate) struct RawCondFmtHint {
     /// a rule there when its formulas name another sheet or a cell rather
     /// than a constant; its priority shares the main rules' numbering.
     pub(crate) x14_rule: Option<X14Rule>,
+    /// The rule's `dxfId`, and what that format states that umya drops.
+    dxf_id: Option<usize>,
+    pub(crate) dxf: Option<DxfStatement>,
+}
+
+/// What a `<dxf>` says explicitly, where umya reads an absent attribute or
+/// element and an empty one alike.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) struct DxfStatement {
+    /// `patternType="none"`: it paints nothing, whatever its `bgColor`.
+    /// Without the attribute the fill is solid.
+    pub(crate) no_fill: bool,
+    /// The border sides it states, drawn or empty. An empty one clears the
+    /// cell's own.
+    pub(crate) top: bool,
+    pub(crate) bottom: bool,
+    pub(crate) left: bool,
+    pub(crate) right: bool,
+}
+
+/// Every `<dxf>` of `styles.xml`, in order, so a `dxfId` indexes it.
+fn parse_dxf_statements(styles_xml: &str) -> Vec<DxfStatement> {
+    let Some(start) = styles_xml.find("<dxfs") else {
+        return Vec::new();
+    };
+    let mut reader = Reader::from_str(&styles_xml[start..]);
+    let mut dxfs: Vec<DxfStatement> = Vec::new();
+    let mut in_border = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(element) | Event::Empty(element)) => {
+                let name = element.local_name();
+                if name.as_ref() == b"dxf" {
+                    dxfs.push(DxfStatement::default());
+                }
+                let Some(dxf) = dxfs.last_mut() else {
+                    continue;
+                };
+                match name.as_ref() {
+                    b"border" => in_border = true,
+                    b"patternFill" => {
+                        dxf.no_fill = attr_value(&reader, &element, b"patternType").as_deref()
+                            == Some("none");
+                    }
+                    b"top" if in_border => dxf.top = true,
+                    b"bottom" if in_border => dxf.bottom = true,
+                    b"left" if in_border => dxf.left = true,
+                    b"right" if in_border => dxf.right = true,
+                    _ => {}
+                }
+            }
+            Ok(Event::End(element)) => match element.local_name().as_ref() {
+                b"border" => in_border = false,
+                b"dxfs" => break,
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    dxfs
 }
 
 /// One `x14:cfRule` of a type that formats by a formula, with its range and
@@ -345,7 +406,7 @@ pub(super) fn worksheets_map<T>(
     extracted
 }
 
-fn record_above_average(
+fn record_rule_attributes(
     reader: &Reader<&[u8]>,
     element: &BytesStart<'_>,
     priority: Option<i32>,
@@ -355,6 +416,9 @@ fn record_above_average(
     {
         hints.entry(priority).or_default().above_average =
             Some(matches!(value.as_str(), "1" | "true"));
+    }
+    if let (Some(priority), Some(id)) = (priority, attr_value(reader, element, b"dxfId")) {
+        hints.entry(priority).or_default().dxf_id = id.parse().ok();
     }
 }
 
@@ -381,12 +445,12 @@ pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
                     && attr_value(&reader, &element, b"type").as_deref() == Some("dataBar"))
                 .then(|| attr_value(&reader, &element, b"id"))
                 .flatten();
-                record_above_average(&reader, &element, current_priority, &mut hints);
+                record_rule_attributes(&reader, &element, current_priority, &mut hints);
             }
             Ok(Event::Empty(element)) if element.local_name().as_ref() == b"cfRule" => {
                 let priority = attr_value(&reader, &element, b"priority")
                     .and_then(|value| value.parse::<i32>().ok());
-                record_above_average(&reader, &element, priority, &mut hints);
+                record_rule_attributes(&reader, &element, priority, &mut hints);
             }
             Ok(Event::Start(element)) if element.local_name().as_ref() == b"formula" => {
                 let name = element.name().to_owned();
@@ -513,6 +577,10 @@ pub(crate) fn extract_cond_fmt_hints(data: &[u8]) -> SheetCondFmtHints {
         return HashMap::new();
     };
 
+    let dxfs: Vec<DxfStatement> = read_zip_text(&mut archive, "xl/styles.xml")
+        .map(|styles_xml| parse_dxf_statements(&styles_xml))
+        .unwrap_or_default();
+
     let relationships = parse_relationships(&relationships_xml);
     let mut result = HashMap::new();
     for (sheet_name, relationship_id) in parse_sheet_relationships(&workbook_xml) {
@@ -522,7 +590,10 @@ pub(crate) fn extract_cond_fmt_hints(data: &[u8]) -> SheetCondFmtHints {
         let Some(worksheet_xml) = read_zip_text(&mut archive, &worksheet_path(target)) else {
             continue;
         };
-        let hints = parse_worksheet_hints(&worksheet_xml);
+        let mut hints = parse_worksheet_hints(&worksheet_xml);
+        for hint in hints.values_mut() {
+            hint.dxf = hint.dxf_id.and_then(|id| dxfs.get(id).copied());
+        }
         if !hints.is_empty() {
             result.insert(sheet_name, hints);
         }

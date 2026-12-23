@@ -4,9 +4,11 @@ use super::*;
 /// (umya's `set_background_color` states only `fgColor`, as a cell's style
 /// does, and Windows Excel prints nothing for that in a `dxf`.)
 fn set_dxf_fill(style: &mut umya_spreadsheet::Style, argb: &str) {
+    // Unset, umya writes `patternType="none"`, which paints nothing.
     style
         .get_fill_mut()
         .get_pattern_fill_mut()
+        .set_pattern_type(umya_spreadsheet::PatternValues::Solid)
         .get_background_color_mut()
         .set_argb(argb);
 }
@@ -1623,6 +1625,63 @@ fn test_cond_fmt_stop_if_true_keeps_lower_rules_off() {
     assert_eq!(dressed.strikethrough, Some(true));
     let scaled = [1, 2, 3].map(|row| rows[row - 1].cells[2].background.is_some());
     assert_eq!(scaled, [true, true, false]);
+}
+
+/// A dxf's `patternType="none"` paints nothing whatever its `bgColor`, where
+/// one naming no pattern is solid.
+#[test]
+fn test_cond_fmt_pattern_none_paints_nothing() {
+    let data = build_xlsx_with_cond_fmt(|sheet| {
+        sheet.get_cell_mut("A1").set_value_number(1.0);
+        sheet.get_cell_mut("B1").set_value_number(1.0);
+    });
+    let rules: &str = r#"<conditionalFormatting sqref="A1"><cfRule type="cellIs" dxfId="0" priority="1" operator="equal"><formula>1</formula></cfRule></conditionalFormatting><conditionalFormatting sqref="B1"><cfRule type="cellIs" dxfId="1" priority="2" operator="equal"><formula>1</formula></cfRule></conditionalFormatting>"#;
+    let data = edit_sheet1_xml(&data, |xml| {
+        xml.replacen("</sheetData>", &format!("</sheetData>{rules}"), 1)
+    });
+    let none = RED_FILL_DXF.replace("<patternFill>", r#"<patternFill patternType="none">"#);
+    let data = with_dxfs(&data, &format!("{none}{RED_FILL_DXF}"));
+    assert_eq!(painted_cells(&data), [(2, 1)]);
+}
+
+/// A rule's border takes the place of the cell's own on each side its dxf
+/// states, an empty side clearing it, and governs the edge shared with the
+/// cell below, as Windows Excel prints it.
+#[test]
+fn test_cond_fmt_borders_replace_the_cells_own() {
+    let data = build_xlsx_with_cond_fmt(|sheet| {
+        for cell in ["A1", "A2", "C1", "C2"] {
+            sheet.get_cell_mut(cell).set_value_number(1.0);
+            let borders = sheet.get_style_mut(cell).get_borders_mut();
+            borders
+                .get_top_mut()
+                .set_border_style(umya_spreadsheet::Border::BORDER_MEDIUM);
+            borders
+                .get_left_mut()
+                .set_border_style(umya_spreadsheet::Border::BORDER_MEDIUM);
+        }
+    });
+    let rules: &str = r#"<conditionalFormatting sqref="A1"><cfRule type="cellIs" dxfId="0" priority="1" operator="equal"><formula>1</formula></cfRule></conditionalFormatting><conditionalFormatting sqref="C1"><cfRule type="cellIs" dxfId="1" priority="2" operator="equal"><formula>1</formula></cfRule></conditionalFormatting>"#;
+    let data = edit_sheet1_xml(&data, |xml| {
+        xml.replacen("</sheetData>", &format!("</sheetData>{rules}"), 1)
+    });
+    let data = with_dxfs(
+        &data,
+        r#"<dxf><border><bottom style="thin"><color rgb="FFFF0000"/></bottom></border></dxf><dxf><border><left/><right/><top/><bottom/></border></dxf>"#,
+    );
+
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let rows = &get_sheet_page(&doc, 0).table.rows;
+    let border = |column: usize, row: usize| {
+        let border = rows[row].cells[column].border.clone().unwrap_or_default();
+        [border.top, border.bottom, border.left, border.right]
+            .map(|side| side.map(|side| side.color))
+    };
+    let (black, red) = (Some(Color::black()), Some(Color::new(255, 0, 0)));
+    assert_eq!(border(0, 0), [black, red, black, None], "A1");
+    assert_eq!(border(0, 1), [red, None, black, None], "A2 below it");
+    assert_eq!(border(2, 0), [None; 4], "C1 is cleared");
+    assert_eq!(border(2, 1), [None, None, black, None], "C2 below it");
 }
 
 /// Colour scales as Windows Excel paints them: a range of equal values, or

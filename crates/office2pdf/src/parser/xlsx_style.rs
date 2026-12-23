@@ -373,7 +373,7 @@ pub(super) fn border_style_to_line_style(style: &str) -> BorderLineStyle {
 }
 
 /// Extract a single border side from an umya Border object.
-pub(super) fn extract_border_side(
+pub(crate) fn extract_border_side(
     border: &umya_spreadsheet::Border,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
 ) -> Option<BorderSide> {

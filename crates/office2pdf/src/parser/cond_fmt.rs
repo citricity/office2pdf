@@ -1,9 +1,13 @@
 use std::collections::HashMap;
 
-use crate::ir::{Color, DataBarInfo, IconShading};
+use crate::ir::{BorderSide, Color, DataBarInfo, IconShading};
 use crate::parser::xlsx::RuleFormulas;
-use crate::parser::xlsx::cond_fmt_raw::{RawCondFmtHint, RawCondFmtHints, X14Color, X14Rule};
-use crate::parser::xlsx::xlsx_style::{blend_color, pattern_ink_coverage, resolve_style_color};
+use crate::parser::xlsx::cond_fmt_raw::{
+    DxfStatement, RawCondFmtHint, RawCondFmtHints, X14Color, X14Rule,
+};
+use crate::parser::xlsx::xlsx_style::{
+    blend_color, extract_border_side, pattern_ink_coverage, resolve_style_color,
+};
 use crate::parser::xlsx::{CellPos, CellRange, parse_cell_ref};
 use crate::parser::xml_util;
 
@@ -23,8 +27,20 @@ pub(crate) struct CondFmtOverride {
     /// The number format a matching rule's dxf sets (`<dxf><numFmt>`), which
     /// Excel shows the value in instead of the cell's own (issue #2563).
     pub number_format: Option<String>,
+    /// The border sides a matching rule's dxf states.
+    pub borders: StatedSides,
     /// The rule carries `stopIfTrue`: no rule below it formats the cell.
     stops: bool,
+}
+
+/// Border sides a differential format states: `Some(None)` is one it states
+/// empty, which clears the cell's own.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct StatedSides {
+    pub top: Option<Option<BorderSide>>,
+    pub bottom: Option<Option<BorderSide>>,
+    pub left: Option<Option<BorderSide>>,
+    pub right: Option<Option<BorderSide>>,
 }
 
 impl CondFmtOverride {
@@ -38,6 +54,7 @@ impl CondFmtOverride {
             && self.underline.is_none()
             && self.strikethrough.is_none()
             && self.number_format.is_none()
+            && self.borders == StatedSides::default()
     }
 }
 
@@ -83,6 +100,7 @@ fn cell_numeric_value(cell: &umya_spreadsheet::Cell) -> Option<f64> {
 fn extract_cond_fmt_style(
     rule: &umya_spreadsheet::ConditionalFormattingRule,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
+    raw_hint: Option<&RawCondFmtHint>,
 ) -> CondFmtOverride {
     let mut result = CondFmtOverride {
         stops: *rule.get_stop_if_true(),
@@ -97,7 +115,21 @@ fn extract_cond_fmt_style(
         // quarter-strength lilac beside them (issues #926, #852). It is no
         // fallback either: Windows Excel paints nothing for a solid fill
         // that states only its `fgColor`.
-        result.background = dxf_fill_color(style, theme);
+        let stated: DxfStatement = raw_hint.and_then(|hint| hint.dxf).unwrap_or_default();
+        if !stated.no_fill {
+            result.background = dxf_fill_color(style, theme);
+        }
+        if let Some(borders) = style.get_borders() {
+            let side = |stated: bool, border: &umya_spreadsheet::Border| {
+                stated.then(|| extract_border_side(border, theme))
+            };
+            result.borders = StatedSides {
+                top: side(stated.top, borders.get_top()),
+                bottom: side(stated.bottom, borders.get_bottom()),
+                left: side(stated.left, borders.get_left()),
+                right: side(stated.right, borders.get_right()),
+            };
+        }
         result.number_format = style
             .get_number_format()
             .map(|number_format| number_format.get_format_code().to_string());
@@ -179,7 +211,7 @@ fn apply_text_rule(
     let Some(formula) = written.or_else(|| text_rule_formula(rule, ranges)) else {
         return;
     };
-    let fmt = extract_cond_fmt_style(rule, theme);
+    let fmt = extract_cond_fmt_style(rule, theme, raw_hint);
     apply_formula_rule(sheet, &formula, &fmt, ranges, formulas, overrides);
 }
 
@@ -235,7 +267,7 @@ fn apply_cell_is_rule(
     let Some(hint) = raw_hint else {
         return;
     };
-    let fmt = extract_cond_fmt_style(rule, theme);
+    let fmt = extract_cond_fmt_style(rule, theme, raw_hint);
     let operator: &str = rule.get_operator().get_value_string();
     if let Some(formula) =
         formula_base(ranges).and_then(|base| cell_is_formula(operator, &hint.formulas, base))
@@ -877,7 +909,7 @@ fn apply_expression_rule(
     let Some(formula) = raw_hint.and_then(|hint| hint.formulas.first()) else {
         return;
     };
-    let fmt = extract_cond_fmt_style(rule, theme);
+    let fmt = extract_cond_fmt_style(rule, theme, raw_hint);
     apply_formula_rule(sheet, formula, &fmt, ranges, formulas, overrides);
 }
 
@@ -924,6 +956,16 @@ fn merge_override(entry: &mut CondFmtOverride, fmt: &CondFmtOverride) {
     entry.italic = fmt.italic.or(entry.italic);
     entry.underline = fmt.underline.or(entry.underline);
     entry.strikethrough = fmt.strikethrough.or(entry.strikethrough);
+    for (side, stated) in [
+        (&mut entry.borders.top, &fmt.borders.top),
+        (&mut entry.borders.bottom, &fmt.borders.bottom),
+        (&mut entry.borders.left, &fmt.borders.left),
+        (&mut entry.borders.right, &fmt.borders.right),
+    ] {
+        if stated.is_some() {
+            side.clone_from(stated);
+        }
+    }
     if fmt.number_format.is_some() {
         entry.number_format = fmt.number_format.clone();
     }
@@ -1012,7 +1054,7 @@ fn apply_range_rule(
     overrides: &mut HashMap<CellPos, CondFmtOverride>,
 ) {
     use umya_spreadsheet::ConditionalFormatValues;
-    let fmt = extract_cond_fmt_style(rule, theme);
+    let fmt = extract_cond_fmt_style(rule, theme, raw_hint);
     if fmt.is_empty() {
         return;
     }
