@@ -37,6 +37,7 @@ const EMR_STROKEPATH: u32 = 64;
 const EMR_POLYGON16: u32 = 86;
 const EMR_POLYLINE16: u32 = 87;
 const EMR_POLYBEZIERTO16: u32 = 88;
+const EMR_POLYLINETO16: u32 = 89;
 const EMR_POLYPOLYLINE16: u32 = 90;
 const EMR_POLYPOLYGON16: u32 = 91;
 const EMR_BITBLT: u32 = 76;
@@ -503,6 +504,11 @@ impl EmfSvgConverter {
                     y: read_i32(body, 4)?,
                 };
                 self.handle_line_to(point);
+            }
+            EMR_POLYLINETO16 => {
+                for point in parse_points16(body, 20, read_u32(body, 16)? as usize)? {
+                    self.handle_line_to(point);
+                }
             }
             EMR_POLYBEZIERTO16 => self.handle_polybezier_to16(body)?,
             EMR_CLOSEFIGURE => {
