@@ -222,9 +222,103 @@ pub(super) fn split_settled_area(
             .collect()
     };
     ColumnSplit {
-        pages,
+        pages: pages.into_iter().map(mirror_page).collect(),
         clipped_page_columns,
         max_page_columns,
+    }
+}
+
+/// A page of a sheet that runs from right to left, as it prints; any other
+/// page unchanged.
+///
+/// Windows Excel prints such a sheet as the mirror image of the same sheet
+/// from left to right: the same columns on the same pages, column A against
+/// the right margin, the row numbers right of it, and each drawing as far
+/// from the right as it was from the left. What the mirror moves is the
+/// cells and the boxes, not what is in them: text keeps its side of the
+/// cell, a diagonal border its slope and a picture its face, while a cell's
+/// `left` border is the one on the side of the earlier columns.
+fn mirror_page(mut page: SheetPage) -> SheetPage {
+    if !page.table.right_to_left {
+        return page;
+    }
+    let grid_width_pt: f64 = page.table.column_widths.iter().sum();
+    let width_pt: f64 = if page.table.column_widths.is_empty() {
+        page.size.width - page.margins.left - page.margins.right
+    } else {
+        grid_width_pt
+    };
+    mirror_drawings(&mut page.charts, width_pt);
+    mirror_drawings(&mut page.images, width_pt);
+    mirror_drawings(&mut page.text_boxes, width_pt);
+    mirror_drawings(&mut page.shapes, width_pt);
+    mirror_table(&mut page.table);
+    page
+}
+
+fn mirror_drawings<T: PagedDrawing>(drawings: &mut [T], width_pt: f64) {
+    for drawing in drawings {
+        let (x_pt, own_width_pt) = drawing.horizontal_extent();
+        let window: Option<SheetClipWindow> = drawing.clip_window().map(|window| SheetClipWindow {
+            left_pt: width_pt - window.left_pt - window.width_pt,
+            ..window
+        });
+        drawing.place_on_page_column(width_pt - 2.0 * x_pt - own_width_pt, window);
+    }
+}
+
+fn mirror_table(table: &mut Table) {
+    let column_count: usize = table.column_widths.len();
+    let mut rowspan_remaining: Vec<usize> = vec![0; column_count];
+    for row in &mut table.rows {
+        let mut own = std::mem::take(&mut row.cells)
+            .into_iter()
+            .filter(|cell| cell.col_span > 0 && cell.row_span > 0);
+        let mut cells: Vec<TableCell> = Vec::with_capacity(column_count);
+        let mut column: usize = 0;
+        while column < column_count {
+            if rowspan_remaining[column] > 0 {
+                rowspan_remaining[column] -= 1;
+                column += 1;
+                continue;
+            }
+            // A short row leaves its last columns blank, which now come first.
+            let mut cell: TableCell = own.next().unwrap_or_default();
+            let end: usize = (column + cell.col_span as usize).min(column_count);
+            for remaining in &mut rowspan_remaining[column..end] {
+                *remaining = cell.row_span as usize - 1;
+            }
+            mirror_cell(&mut cell, table.column_widths[column..end].iter().sum());
+            cells.push(cell);
+            column = end;
+        }
+        cells.reverse();
+        row.cells = cells;
+    }
+    table.column_widths.reverse();
+}
+
+fn mirror_cell(cell: &mut TableCell, own_width_pt: f64) {
+    if let Some(border) = cell.border.as_mut() {
+        std::mem::swap(&mut border.left, &mut border.right);
+    }
+    if let Some(window) = cell.merge_window.as_mut() {
+        window.offset_pt = window.width_pt - window.offset_pt - own_width_pt;
+    }
+    let Some(spill_width_pt) = cell.spill_width else {
+        return;
+    };
+    if let Some(offset_pt) = cell.spill_continuation_offset_pt.take() {
+        // The line goes on leftwards from this page's right edge. Laid out
+        // in a box from there to where it began on the earlier page, the
+        // clip opens at that box's left edge, left of this cell.
+        cell.merge_window = Some(SheetMergeWindow {
+            offset_pt: 0.0,
+            width_pt: offset_pt + spill_width_pt,
+        });
+        cell.spill_reach_left_pt = Some(spill_width_pt - own_width_pt);
+    } else if let Some(left_pt) = cell.spill_reach_left_pt.as_mut() {
+        *left_pt = spill_width_pt - own_width_pt - *left_pt;
     }
 }
 
@@ -953,6 +1047,8 @@ pub(super) trait PagedDrawing: Clone {
     /// Move the drawing `shift_pt` across onto its page-column, clipped to
     /// `window` when it crosses the window's edge.
     fn place_on_page_column(&mut self, shift_pt: f64, window: Option<SheetClipWindow>);
+    /// What the drawing is cut to across the page, if anything.
+    fn clip_window(&self) -> Option<SheetClipWindow>;
     /// The drawing's top edge and height, in sheet points, turned or not:
     /// see [`turned_horizontal_extent`].
     fn vertical_extent(&self) -> (f64, f64);
@@ -967,6 +1063,9 @@ impl PagedDrawing for crate::ir::SheetImage {
     fn place_on_page_column(&mut self, shift_pt: f64, window: Option<SheetClipWindow>) {
         self.x_offset_pt += shift_pt;
         self.clip_window = window;
+    }
+    fn clip_window(&self) -> Option<SheetClipWindow> {
+        self.clip_window
     }
     fn vertical_extent(&self) -> (f64, f64) {
         (self.y_offset_pt, self.image.height.unwrap_or(0.0))
@@ -1007,6 +1106,9 @@ impl PagedDrawing for crate::ir::SheetTextBox {
         self.x_offset_pt += shift_pt;
         self.clip_window = window;
     }
+    fn clip_window(&self) -> Option<SheetClipWindow> {
+        self.clip_window
+    }
     fn vertical_extent(&self) -> (f64, f64) {
         turned_horizontal_extent(
             self.y_offset_pt,
@@ -1032,6 +1134,9 @@ impl PagedDrawing for crate::ir::SheetShape {
     fn place_on_page_column(&mut self, shift_pt: f64, window: Option<SheetClipWindow>) {
         self.x_offset_pt += shift_pt;
         self.clip_window = window;
+    }
+    fn clip_window(&self) -> Option<SheetClipWindow> {
+        self.clip_window
     }
     fn vertical_extent(&self) -> (f64, f64) {
         turned_horizontal_extent(
@@ -1060,6 +1165,9 @@ impl PagedDrawing for SheetChart {
             placement.x_offset_pt += shift_pt;
             placement.clip_window = window;
         }
+    }
+    fn clip_window(&self) -> Option<SheetClipWindow> {
+        self.placement.and_then(|placement| placement.clip_window)
     }
     fn vertical_extent(&self) -> (f64, f64) {
         self.placement.map_or((0.0, 0.0), |placement| {
@@ -1836,11 +1944,12 @@ fn spill_continuation_past<'a>(
     cell: &'a TableCell,
     cell_start: usize,
     boundary: usize,
-    column_widths: &[f64],
+    table: &Table,
 ) -> Option<SpillContinuation<'a>> {
-    // Only a line painting rightwards from its own left edge continues this
-    // way; a centred or right-aligned line is cut at the page-column edge.
-    if paints_from_the_right(cell) {
+    let column_widths: &[f64] = &table.column_widths;
+    // Only a line painting towards the later columns from its own near edge
+    // continues this way; any other is cut at the page-column edge.
+    if paints_towards_earlier_columns(cell, table.right_to_left) {
         return None;
     }
     let spill_width: f64 = cell.spill_width?;
@@ -1856,19 +1965,20 @@ fn spill_continuation_past<'a>(
     })
 }
 
-/// Whether a cell's unwrapped line is anchored on its right or centre, so its
-/// spill reaches left of the cell (`spill_reach_left_pt` for a centred one).
-fn paints_from_the_right(cell: &TableCell) -> bool {
-    cell.content.iter().any(|block| {
-        matches!(
-            block,
-            Block::Paragraph(paragraph)
-                if matches!(
-                    paragraph.style.alignment,
-                    Some(crate::ir::Alignment::Center | crate::ir::Alignment::Right)
-                )
-        )
-    })
+/// Whether a cell's unwrapped line paints towards the columns before it: one
+/// anchored on its centre does, and one anchored on its far edge, the right
+/// on a sheet from left to right.
+fn paints_towards_earlier_columns(cell: &TableCell, right_to_left: bool) -> bool {
+    use crate::ir::Alignment;
+    let alignment: Option<Alignment> = cell.content.iter().find_map(|block| match block {
+        Block::Paragraph(paragraph) => paragraph.style.alignment,
+        _ => None,
+    });
+    match alignment {
+        Some(Alignment::Center) => true,
+        Some(Alignment::Right) => !right_to_left,
+        _ => right_to_left,
+    }
 }
 
 /// Whether a cell paints any text of its own. A cell beyond the used range
@@ -1952,8 +2062,7 @@ fn slice_table_columns(
             }
 
             if cell_end <= start && cell_start >= spills_from {
-                if let Some(continuation) =
-                    spill_continuation_past(cell, cell_start, start, &table.column_widths)
+                if let Some(continuation) = spill_continuation_past(cell, cell_start, start, table)
                 {
                     pending_continuation = Some(continuation);
                 } else if cell_carries_text(cell) || span > 1 {
@@ -2010,7 +2119,7 @@ fn slice_table_columns(
                         let left: f64 = left.min(before);
                         sliced.spill_reach_left_pt = Some(left);
                         sliced.spill_width = Some(own + left + right.min(after));
-                    } else if paints_from_the_right(&sliced) {
+                    } else if paints_towards_earlier_columns(&sliced, table.right_to_left) {
                         sliced.spill_width = Some(spill.min(own + before));
                     } else {
                         let available: f64 = table.column_widths[overlap_start..end].iter().sum();
@@ -2089,6 +2198,7 @@ fn slice_table_columns(
         prints_headings: table.prints_headings,
         centers_between_print_margins: table.centers_between_print_margins,
         centers_vertically_between_print_margins: table.centers_vertically_between_print_margins,
+        right_to_left: table.right_to_left,
         print_scale: table.print_scale,
     };
     ColumnGroupSlice {
@@ -2252,7 +2362,10 @@ pub(super) fn split_drawing_only_sheet(
         })
         .collect();
     ColumnSplit {
-        pages: in_page_order(columns, flow.over_then_down),
+        pages: in_page_order(columns, flow.over_then_down)
+            .into_iter()
+            .map(mirror_page)
+            .collect(),
         ..across
     }
 }

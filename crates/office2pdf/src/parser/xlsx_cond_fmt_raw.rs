@@ -285,8 +285,8 @@ pub(crate) struct X14DataBar {
     pub(crate) negative_border: Option<X14Color>,
     pub(crate) axis_color: Option<X14Color>,
     pub(crate) axis: X14AxisPosition,
-    /// `direction="rightToLeft"`.
-    pub(crate) right_to_left: bool,
+    /// `direction`: the way the bars grow; `None` leaves it to the sheet's.
+    pub(crate) right_to_left: Option<bool>,
     pub(crate) min_length: Option<u32>,
     pub(crate) max_length: Option<u32>,
     /// The bounds' types and operands.
@@ -558,7 +558,11 @@ pub(crate) fn parse_worksheet_hints(xml: &str) -> RawCondFmtHints {
                                 Some("none") => X14AxisPosition::None,
                                 _ => X14AxisPosition::Automatic,
                             },
-                            right_to_left: text(b"direction").as_deref() == Some("rightToLeft"),
+                            right_to_left: match text(b"direction").as_deref() {
+                                Some("rightToLeft") => Some(true),
+                                Some("leftToRight") => Some(false),
+                                _ => None,
+                            },
                             min_length: length(b"minLength"),
                             max_length: length(b"maxLength"),
                             ..X14DataBar::default()

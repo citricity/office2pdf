@@ -27,6 +27,9 @@ pub(crate) struct SheetPrintOptions {
     /// `verticalCentered`: centre the printed grid between the top and
     /// bottom print margins.
     pub(crate) centers_vertically: bool,
+    /// `<sheetView rightToLeft>`: the sheet runs from right to left, column A
+    /// at the right.
+    pub(crate) right_to_left: bool,
     /// `<sheetFormatPr zeroHeight>`: a row the sheet does not write is hidden.
     pub(crate) hides_unwritten_rows: bool,
     /// `<pageSetup pageOrder="overThenDown">`: the pages across print before
@@ -84,6 +87,7 @@ fn worksheet_print_options(worksheet_xml: &str) -> SheetPrintOptions {
     // Element depth inside the skipped `<customSheetViews>` subtree; 0 means
     // the scan is at sheet level.
     let mut skipped_subtree_depth: usize = 0;
+    let mut read_view: bool = false;
     loop {
         let (element, opens): (BytesStart<'_>, bool) = match reader.read_event() {
             Ok(Event::Start(element)) => (element, true),
@@ -101,6 +105,11 @@ fn worksheet_print_options(worksheet_xml: &str) -> SheetPrintOptions {
         }
         match element.local_name().as_ref() {
             b"customSheetViews" => skipped_subtree_depth = usize::from(opens),
+            // Excel opens and prints a sheet by its first view.
+            b"sheetView" if !read_view => {
+                read_view = true;
+                options.right_to_left = attribute_is_on(&element, b"rightToLeft");
+            }
             b"sheetFormatPr" => {
                 options.hides_unwritten_rows = attribute_is_on(&element, b"zeroHeight");
             }

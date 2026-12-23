@@ -401,3 +401,121 @@ fn a_spilling_line_ends_at_a_manual_column_break() {
     assert!(continued(""), "it goes on past an automatic break");
     assert!(!continued(COLUMN_BREAK));
 }
+
+const RIGHT_TO_LEFT: &str =
+    r#"<sheetViews><sheetView rightToLeft="1" workbookViewId="0"/></sheetViews>"#;
+
+#[test]
+fn a_right_to_left_sheet_prints_the_mirror_image_of_its_pages() {
+    let xml = format!("{RIGHT_TO_LEFT}{}{MARGINS}", grid(60, 12));
+    let pages = printed_pages(&sheet_xlsx(&xml, ""));
+    assert_eq!(pages.len(), 2, "the rows flow down each page-column");
+    assert_eq!(
+        row_texts(&pages[0], 0),
+        ["I1", "H1", "G1", "F1", "E1", "D1", "C1", "B1", "A1"]
+    );
+    assert_eq!(row_texts(&pages[1], 0), ["L1", "K1", "J1"]);
+    assert!(pages.iter().all(|page| page.table.right_to_left));
+}
+
+#[test]
+fn a_right_to_left_sheet_repeats_its_titles_and_headings_on_the_right() {
+    let xml = format!(
+        r#"{RIGHT_TO_LEFT}{}<printOptions headings="1"/>{MARGINS}"#,
+        grid(3, 12)
+    );
+    let titles = r#"<definedNames><definedName name="_xlnm.Print_Titles" localSheetId="0">S!$A:$A</definedName></definedNames>"#;
+    let pages = printed_pages(&sheet_xlsx(&xml, titles));
+    let last = pages.last().unwrap();
+    let texts = row_texts(last, 1);
+    assert_eq!(texts[texts.len() - 2..], ["A1", "1"], "{texts:?}");
+    assert_eq!(texts[0], "L1");
+}
+
+#[test]
+fn a_mirrored_merge_keeps_its_place_and_borders_change_sides() {
+    let xml = format!(
+        r#"{RIGHT_TO_LEFT}<sheetData>{}{}{}</sheetData><mergeCells count="1"><mergeCell ref="B1:C2"/></mergeCells>{MARGINS}"#,
+        row(
+            1,
+            &[
+                text_cell("A1", 5, "a"),
+                text_cell("B1", 0, "m"),
+                text_cell("D1", 0, "d")
+            ]
+            .concat()
+        ),
+        row(
+            2,
+            &[text_cell("A2", 0, "a2"), text_cell("D2", 0, "d2")].concat()
+        ),
+        row(3, &text_cell("A3", 0, "a3")),
+    );
+    let page = &printed_pages(&sheet_xlsx(&xml, ""))[0];
+    assert_eq!(row_texts(page, 0), ["d", "m", "a"]);
+    assert_eq!(row_texts(page, 1), ["d2", "a2"], "the merge covers B2:C2");
+    assert_eq!(row_texts(page, 2), ["", "", "", "a3"]);
+    let border = page.table.rows[0].cells[2].border.as_ref().unwrap();
+    assert!(
+        border.right.is_some() && border.left.is_none(),
+        "the left border is on the side of the earlier columns"
+    );
+}
+
+#[test]
+fn a_right_to_left_sheet_spills_text_over_the_columns_it_prints_across() {
+    let long = "one two three four five six";
+    let page = |cells: String| {
+        let xml = format!(
+            "{RIGHT_TO_LEFT}<sheetData>{}{}</sheetData>{MARGINS}",
+            row(1, &cells),
+            row(2, &text_cell("F2", 0, "end"))
+        );
+        printed_pages(&sheet_xlsx(&xml, "")).remove(0)
+    };
+    // A left-aligned line runs right, over the earlier columns C to A.
+    let left = page(text_cell("D1", 0, long));
+    let widths = &left.table.column_widths;
+    let own: f64 = widths[2];
+    let earlier: f64 = widths[3..].iter().sum();
+    let spill = left.table.rows[0].cells[2].spill_width.unwrap();
+    assert!(
+        spill > own && spill <= own + earlier + 0.01,
+        "{spill} of {own} and {earlier}"
+    );
+    // One with B occupied stops at C.
+    let blocked = page([text_cell("B1", 0, "b"), text_cell("D1", 0, long)].concat());
+    let spill = blocked.table.rows[0].cells[2].spill_width.unwrap();
+    assert!((spill - own - widths[3]).abs() < 0.01, "{spill}");
+}
+
+#[test]
+fn a_line_goes_on_leftwards_past_a_right_to_left_page() {
+    let xml = format!(
+        "{RIGHT_TO_LEFT}<sheetData>{}{}</sheetData>{MARGINS}",
+        row(1, &text_cell("H1", 4, &"a long line ".repeat(5))),
+        row(2, &text_cell("L2", 0, "end"))
+    );
+    let pages = printed_pages(&sheet_xlsx(&xml, ""));
+    let next = pages[1].table.rows[0].cells.last().unwrap();
+    assert_eq!(cell_text(next), "a long line ".repeat(5));
+    let window = next.merge_window.expect("the rest of the line");
+    let reach: f64 = next.spill_width.unwrap();
+    assert_eq!(window.offset_pt, 0.0);
+    assert!(window.width_pt > reach, "part of it printed on page 1");
+    assert!(next.spill_reach_left_pt.unwrap() > 0.0);
+}
+
+#[test]
+fn data_bars_grow_from_the_right_on_a_right_to_left_sheet() {
+    let bar = |view: &str| {
+        let xml = format!(
+            r##"{view}<sheetData><row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="A2"><v>4</v></c></row></sheetData><conditionalFormatting sqref="A1:A2"><cfRule type="dataBar" priority="1"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar></cfRule></conditionalFormatting>{MARGINS}"##
+        );
+        let pages = printed_pages(&sheet_xlsx(&xml, ""));
+        let bar = pages[0].table.rows[0].cells[0].data_bar.clone().unwrap();
+        (bar.start_pct, bar.fill_pct, bar.leftwards)
+    };
+    assert_eq!(bar(""), (0.0, 10.0, false));
+    assert_eq!(bar(RIGHT_TO_LEFT), (90.0, 10.0, true));
+}

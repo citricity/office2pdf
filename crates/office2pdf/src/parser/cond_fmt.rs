@@ -357,6 +357,7 @@ fn apply_color_scale_rule(
 }
 
 /// Apply a DataBar conditional formatting rule to cells in the given ranges.
+#[allow(clippy::too_many_arguments)]
 fn apply_data_bar_rule(
     sheet: &umya_spreadsheet::Worksheet,
     rule: &umya_spreadsheet::ConditionalFormattingRule,
@@ -365,6 +366,7 @@ fn apply_data_bar_rule(
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     overrides: &mut HashMap<CellPos, CondFmtOverride>,
     raw_hint: Option<&RawCondFmtHint>,
+    sheet_right_to_left: bool,
 ) {
     let Some(db) = rule.get_data_bar() else {
         return;
@@ -382,7 +384,7 @@ fn apply_data_bar_rule(
 
     let extension: Option<&X14DataBar> = raw_hint.and_then(|hint| hint.x14_bar.as_ref());
     let color = |color: &Option<X14Color>| color.as_ref().and_then(|c| x14_color(c, theme));
-    let track = DataBarTrack::of(&scale, db, raw_hint);
+    let track = DataBarTrack::of(&scale, db, raw_hint, sheet_right_to_left);
     let axis: Option<DataBarAxis> = extension
         .and_then(|bar| color(&bar.axis_color))
         .zip(track.axis_pct())
@@ -446,6 +448,7 @@ impl DataBarTrack {
         scale: &ValueScale<'_>,
         bar: &umya_spreadsheet::DataBar,
         raw_hint: Option<&RawCondFmtHint>,
+        sheet_right_to_left: bool,
     ) -> Self {
         let extension: Option<&X14DataBar> = raw_hint.and_then(|hint| hint.x14_bar.as_ref());
         // Fixed bounds (num/percent) are independent of the values, exactly
@@ -488,7 +491,9 @@ impl DataBarTrack {
             axis: extension
                 .map(|bar| bar.axis)
                 .filter(|axis| *axis != X14AxisPosition::None),
-            right_to_left: extension.is_some_and(|bar| bar.right_to_left),
+            right_to_left: extension
+                .and_then(|bar| bar.right_to_left)
+                .unwrap_or(sheet_right_to_left),
         }
     }
 
@@ -1333,6 +1338,7 @@ pub(crate) fn build_cond_fmt_overrides(
     raw_hints: Option<&RawCondFmtHints>,
     formulas: &RuleFormulas<'_>,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
+    sheet_right_to_left: bool,
 ) -> HashMap<(u32, u32), CondFmtOverride> {
     let mut overrides: HashMap<CellPos, CondFmtOverride> = HashMap::new();
     let mut ordered: Vec<(i32, SheetRule<'_>)> = Vec::new();
@@ -1415,6 +1421,7 @@ pub(crate) fn build_cond_fmt_overrides(
                         theme,
                         &mut overrides,
                         raw_hint,
+                        sheet_right_to_left,
                     );
                 }
                 ConditionalFormatValues::IconSet => {

@@ -2444,6 +2444,11 @@ pub(super) struct SheetContext {
     /// first 1,024 UTF-16 code units of each run that Excel prints
     /// (`ConvertOptions::print_full_cell_text`, issue #2578).
     pub(super) print_full_cell_text: bool,
+    /// The sheet runs from right to left. Its grid is built as any other,
+    /// column A first, and mirrored page by page once split (see
+    /// `pagination::mirror_page`), so only what depends on the side a
+    /// column lies on asks for this.
+    pub(super) right_to_left: bool,
     /// Workbook settings that change how numbers display.
     pub(super) number_display: NumberDisplay,
     /// What the sheet says of rows with no custom height, for Excel on
@@ -3474,10 +3479,20 @@ fn compute_spill_width(
     // A general/left cell paints on into what lies to its right. A centred
     // text cell paints both ways and a right-aligned one leftwards, each
     // across empty cells only (see `centred_or_right_spill`); a number never
-    // spills. Either way the line stays one line.
+    // spills. Either way the line stays one line. "Right" is towards the
+    // later columns here, so a sheet from right to left swaps the two sides:
+    // the line still starts at its own edge, but the columns run the other way.
+    let is_number: bool = umya_cell.is_some_and(|cell| cell.get_value_number().is_some());
+    let cell_alignment: Option<crate::ir::Alignment> = if ctx.right_to_left {
+        mirrored_alignment(cell_alignment)
+    } else {
+        cell_alignment
+    };
     let spills_right: bool = matches!(cell_alignment, None | Some(crate::ir::Alignment::Left));
+    if spills_right && ctx.right_to_left && is_number {
+        return Some(SpillReach::own(own_width));
+    }
     if !spills_right {
-        let is_number: bool = umya_cell.is_some_and(|cell| cell.get_value_number().is_some());
         // Rotated or stacked text runs along the column, not across it, so
         // Excel never spills it sideways.
         let is_rotated: bool = umya_cell
@@ -3520,7 +3535,13 @@ fn compute_spill_width(
     // Every used cell to the right is empty: Excel keeps painting across
     // the virtual empty cells beyond the used range toward the page edge.
     // Give the text the width it needs; the page boundary clips the rest.
-    if !blocked {
+    // A right-aligned line on a sheet from right to left gives the sheet no
+    // columns (see `spill_reach_max_col`) and is cut at its last one.
+    let ends_at_the_grid: bool = ctx.right_to_left
+        && umya_cell.is_some_and(|cell| {
+            extract_cell_alignment(cell).0 == Some(crate::ir::Alignment::Right)
+        });
+    if !blocked && !ends_at_the_grid {
         let needed_width: f64 = estimate_text_width_pt(runs) + 4.0;
         if needed_width > total_width {
             total_width = needed_width;
@@ -3537,6 +3558,17 @@ fn compute_spill_width(
         width_pt: total_width,
         left_pt: None,
     })
+}
+
+/// The alignment that puts a line on the same side of a sheet from left to
+/// right as `alignment` does on one from right to left, where a cell's left
+/// edge is the one the later columns lie past.
+fn mirrored_alignment(alignment: Option<crate::ir::Alignment>) -> Option<crate::ir::Alignment> {
+    match alignment {
+        Some(crate::ir::Alignment::Right) => Some(crate::ir::Alignment::Left),
+        None | Some(crate::ir::Alignment::Left) => Some(crate::ir::Alignment::Right),
+        other => other,
+    }
 }
 
 /// The clip box of an unwrapped line: its width, and for a centred line how
@@ -6151,19 +6183,16 @@ fn spill_reach_max_col(
         if text.is_empty() {
             continue;
         }
-        // The same alignment resolution the cell loop applies: explicit
-        // horizontal alignment, else RTL text prints right-aligned, else
-        // numbers print right-aligned — and only general/left spills right.
-        let alignment: Option<crate::ir::Alignment> = extract_cell_alignment(cell)
-            .0
-            .or_else(|| {
-                text.chars()
-                    .find_map(strong_direction)
-                    .filter(|is_rtl| *is_rtl)
-                    .map(|_| crate::ir::Alignment::Right)
-            })
-            .or_else(|| general_value_alignment(cell));
-        if !matches!(alignment, None | Some(crate::ir::Alignment::Left)) {
+        // Only a general or left-aligned text extends the range, whichever
+        // way it prints: Windows Excel gives the page such a line would
+        // reach even where the line runs the other way (Hebrew on a sheet
+        // from left to right, Latin on one from right to left), and none to
+        // a right-aligned line that does run past the range's end there.
+        if !matches!(
+            extract_cell_alignment(cell).0,
+            None | Some(crate::ir::Alignment::Left)
+        ) || general_value_alignment(cell).is_some()
+        {
             continue;
         }
         // A merged range between the cell and the used-range edge blocks the
@@ -6213,6 +6242,7 @@ pub(super) fn prepare_sheet_context(
     has_sheet_format_properties: bool,
     hidden: HiddenTracks,
     print_full_cell_text: bool,
+    right_to_left: bool,
     print_areas: &[super::print_areas::PrintArea],
 ) -> Option<(SheetContext, u32, u32)> {
     let (worksheet_max_col, mut max_row) = sheet.get_highest_column_and_row();
@@ -6240,8 +6270,13 @@ pub(super) fn prepare_sheet_context(
 
     // Stated cells are exact; the used range decides everything else.
     let is_exact: bool = !print_areas.is_empty() && !print_areas.iter().any(|area| area.is_open());
-    let cond_fmt_overrides =
-        build_cond_fmt_overrides(sheet, raw_cond_fmt_hints, rule_formulas, theme);
+    let cond_fmt_overrides = build_cond_fmt_overrides(
+        sheet,
+        raw_cond_fmt_hints,
+        rule_formulas,
+        theme,
+        right_to_left,
+    );
     let mut max_col: u32 = if is_exact {
         worksheet_max_col
     } else {
@@ -6353,6 +6388,7 @@ pub(super) fn prepare_sheet_context(
             indent_unit_pt,
             hidden,
             print_full_cell_text,
+            right_to_left,
             number_display: NumberDisplay::default(),
             default_row_height: super::windows_metrics::DefaultRowHeight::of(
                 sheet,

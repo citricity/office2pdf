@@ -1543,6 +1543,10 @@ fn generate_table_cell(
         // by the merge's width before this part, and clipped at this part's
         // gridlines (issue #631).
         let merge_window: Option<crate::ir::SheetMergeWindow> = cell.merge_window;
+        // On a sheet from right to left, a line goes on leftwards from an
+        // earlier page: the window's clip opens left of this cell.
+        let leftward_window: Option<(crate::ir::SheetMergeWindow, f64)> =
+            merge_window.zip(cell.spill_reach_left_pt);
         let opens_on_gridline: bool = continuation_offset_pt.is_some() || merge_window.is_some();
         let anchor = if merge_window.is_some() {
             "left"
@@ -1675,6 +1679,10 @@ fn generate_table_cell(
             (None, true) => Some((-spill_inset.left, 0.0)),
             (None, false) => None,
         };
+        let placement_shift: Option<(f64, f64)> = match (placement_shift, leftward_window) {
+            (Some((dx, dy)), Some((_, left_pt))) => Some((dx - left_pt, dy)),
+            (shift, _) => shift,
+        };
         let placement_shift: Option<(f64, f64)> = match placement_shift {
             Some((dx, dy)) => Some((dx + centre_shift_pt, dy + seat_shortfall_pt)),
             None if seat_shortfall_pt > 0.0 || centre_shift_pt != 0.0 => {
@@ -1687,18 +1695,18 @@ fn generate_table_cell(
         // the strip for a line that ends before it, so the placement is
         // gated on the laid-out width reaching this gridline: the text
         // origin sits `offset - inset` before it (issue #1381).
-        let placement_gate: String = match continuation_offset_pt {
-            Some(offset_pt) => format!(
+        let printed_before_pt: Option<f64> = continuation_offset_pt
+            .map(|offset_pt| offset_pt - spill_inset.left)
+            .or(leftward_window
+                .map(|(window, _)| window.width_pt - spill_width - spill_inset.right));
+        let placement_gate: String = match printed_before_pt {
+            Some(printed_pt) => format!(
                 "if measure(o2p-spill).width > {}pt {{",
-                format_geometry(offset_pt - spill_inset.left)
+                format_geometry(printed_pt)
             ),
             None => String::new(),
         };
-        let placement_gate_close: &str = if continuation_offset_pt.is_some() {
-            "}"
-        } else {
-            ""
-        };
+        let placement_gate_close: &str = if printed_before_pt.is_some() { "}" } else { "" };
         if let Some((placement_dx, placement_dy)) = placement_shift {
             let _ = write!(
                 out,
@@ -2984,8 +2992,10 @@ pub(super) fn resolve_boundary_painted_borders(
                 || bottom_sides.contains_key(&(boundary, col))
                 || fill_suppressed_horizontal.contains(&(boundary, col)))
         };
+        // The gutter ends the grid of a sheet from right to left.
+        let gutter_edge: usize = if table.right_to_left { num_cols } else { 0 };
         let vertical_boundary_is_free = |boundary: usize, row: usize| -> bool {
-            !((heading_exterior_is_excluded && boundary == 0)
+            !((heading_exterior_is_excluded && boundary == gutter_edge)
                 || left_sides.contains_key(&(boundary, row))
                 || right_sides.contains_key(&(boundary, row))
                 || fill_suppressed_vertical.contains(&(boundary, row)))

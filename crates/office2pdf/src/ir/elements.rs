@@ -2234,6 +2234,12 @@ pub struct Table {
     /// printed grid between the top and bottom print margins. Codegen centres
     /// a grid that fits on one page; a taller one prints from the top margin.
     pub centers_vertically_between_print_margins: bool,
+    /// When true, the table is a sheet that runs from right to left
+    /// (`<sheetView rightToLeft="1"/>`). The XLSX parser has mirrored each
+    /// page already: `rows` and `column_widths` run from left to right as
+    /// printed, column A last. Codegen prints such a grid flush to the right
+    /// print margin. Word/PowerPoint tables never set this.
+    pub right_to_left: bool,
     /// The fit-to-page scale a sheet's sizes have **already** been multiplied
     /// by, where one applies (issues #1163, #1238). `None` on an unscaled
     /// sheet and on every Word/PowerPoint table.

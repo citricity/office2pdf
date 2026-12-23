@@ -1503,6 +1503,7 @@ fn empty_sheet_context(
         hidden,
         // No cell prints text on a sheet without used cells.
         print_full_cell_text: false,
+        right_to_left: false,
         number_display: NumberDisplay::default(),
         default_row_height: windows_metrics::DefaultRowHeight::of(
             sheet,
@@ -2170,6 +2171,9 @@ impl XlsxParser {
                     !format_properties_less_sheets.contains(sheet.get_name()),
                     hidden.clone(),
                     options.print_full_cell_text,
+                    print_options_by_sheet
+                        .get(sheet.get_name())
+                        .is_some_and(|print| print.right_to_left),
                     &job.areas,
                 )
             } else {
@@ -2313,6 +2317,9 @@ impl XlsxParser {
                                     table: Table {
                                         seats_on_windows_descent: options.layout
                                             == crate::config::Layout::Windows,
+                                        right_to_left: print_options_by_sheet
+                                            .get(sheet.get_name())
+                                            .is_some_and(|print| print.right_to_left),
                                         ..Table::default()
                                     },
                                     header,
@@ -2631,6 +2638,7 @@ impl XlsxParser {
                         centers_between_print_margins: sheet_print_options.centers_horizontally,
                         centers_vertically_between_print_margins: sheet_print_options
                             .centers_vertically,
+                        right_to_left: sheet_print_options.right_to_left,
                         print_scale: None,
                     },
                     header: sheet_header.clone(),
@@ -2897,6 +2905,9 @@ impl Parser for XlsxParser {
                     !format_properties_less_sheets.contains(sheet.get_name()),
                     hidden.clone(),
                     options.print_full_cell_text,
+                    print_options_by_sheet
+                        .get(sheet.get_name())
+                        .is_some_and(|print| print.right_to_left),
                     &job.areas,
                 )
             } else {
@@ -3037,6 +3048,9 @@ impl Parser for XlsxParser {
                                     table: Table {
                                         seats_on_windows_descent: options.layout
                                             == crate::config::Layout::Windows,
+                                        right_to_left: print_options_by_sheet
+                                            .get(sheet.get_name())
+                                            .is_some_and(|print| print.right_to_left),
                                         ..Table::default()
                                     },
                                     header,
@@ -3351,6 +3365,7 @@ impl Parser for XlsxParser {
                         centers_between_print_margins: sheet_print_options.centers_horizontally,
                         centers_vertically_between_print_margins: sheet_print_options
                             .centers_vertically,
+                        right_to_left: sheet_print_options.right_to_left,
                         print_scale: None,
                     },
                     header: sheet_header.clone(),
@@ -3576,6 +3591,7 @@ impl Parser for XlsxParser {
                             centers_between_print_margins: sheet_print_options.centers_horizontally,
                             centers_vertically_between_print_margins: sheet_print_options
                                 .centers_vertically,
+                            right_to_left: sheet_print_options.right_to_left,
                             print_scale: None,
                         },
                         header: sheet_header.clone(),

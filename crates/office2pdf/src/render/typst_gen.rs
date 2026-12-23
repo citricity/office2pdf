@@ -2124,7 +2124,7 @@ fn scaled_sheet_paint_offset_pt(
 ) -> Option<(f64, f64)> {
     // Excel on Windows starts the grid at the same paper offset at every
     // print scale (issue #2517); the sheet-space snap is Excel for Mac's.
-    if page.table.seats_on_windows_descent {
+    if page.table.seats_on_windows_descent || page.table.right_to_left {
         return None;
     }
     let scale: f64 = page
@@ -2201,16 +2201,23 @@ const HORIZONTAL_CENTERING_BIAS_PT: f64 = 1.0;
 const WINDOWS_CENTERING_BIAS_PT: f64 = 0.375;
 
 /// Points to inset the printed sheet from its left margin, or `None` when the
-/// sheet is not centred or its grid already fills the printable width.
+/// sheet is not centred or its grid already fills the printable width. A
+/// sheet from right to left that is not centred takes the inset that puts it
+/// against the right margin, negative for a column wider than the page.
 fn horizontal_centering_inset_pt(
     page: &SheetPage,
     size: &PageSize,
     options: &ConvertOptions,
 ) -> Option<f64> {
-    if !page.table.centers_between_print_margins {
-        return None;
-    }
     let grid_width_pt: f64 = page.table.column_widths.iter().sum();
+    if !page.table.centers_between_print_margins {
+        // A sheet from right to left prints against the right margin; one of
+        // drawings alone has no grid, and its drawings their places already.
+        let right_pt: f64 = mapped_centring_right_pt(page, size, options)
+            .unwrap_or(size.width - page.margins.right);
+        return (page.table.right_to_left && !page.table.column_widths.is_empty())
+            .then_some(right_pt - page.margins.left - grid_width_pt);
+    }
     if let Some(right_pt) = mapped_centring_right_pt(page, size, options) {
         // Centred exactly: the whole-point floor below is Excel for Mac's.
         let inset_pt: f64 = (right_pt - page.margins.left - grid_width_pt) / 2.0;

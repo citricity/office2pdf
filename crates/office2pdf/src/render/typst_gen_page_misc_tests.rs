@@ -7781,6 +7781,7 @@ fn centered_sheet_page(centers: bool, column_widths: Vec<f64>) -> Page {
             column_widths,
             centers_between_print_margins: centers,
             centers_vertically_between_print_margins: false,
+            right_to_left: false,
             ..Table::default()
         },
         header: None,
@@ -8293,6 +8294,7 @@ fn gift_drawing_origin_probe_with_chart(
         column_widths: vec![if scale == 1.0 { 1_070.0 } else { 1_078.3 }],
         centers_between_print_margins: true,
         centers_vertically_between_print_margins: false,
+        right_to_left: false,
         print_scale: (fitted_grid && scale < 1.0).then_some(scale),
         ..Table::default()
     };
