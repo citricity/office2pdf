@@ -21,6 +21,7 @@ use super::xlsx_cells::ThemeFontSlot;
 const ABSENT: &[&str] = &[
     "arial ce",
     "arial cyr",
+    "arial unicode ms",
     "calibri (corps)",
     "carlito",
     "clear sans",
