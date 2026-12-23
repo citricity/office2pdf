@@ -30,6 +30,7 @@
 //! implemented here) keeps its cached value, and formulas that read it use
 //! that value too.
 
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 
 use quick_xml::Reader;
@@ -506,6 +507,86 @@ pub(super) fn recalculate(book: &mut umya_spreadsheet::Spreadsheet, data: &[u8])
         {
             write_result(cell, value);
         }
+    }
+}
+
+/// Evaluates the formulas of the workbook's conditional formats, with the
+/// engine that recalculates its cells: they may read other sheets, defined
+/// names and ranges, as a cell's formula may.
+///
+/// The engine is built on first use, since most workbooks have no such rule.
+pub(crate) struct RuleFormulas<'a> {
+    book: &'a umya_spreadsheet::Spreadsheet,
+    data: &'a [u8],
+    engine: OnceCell<Option<RefCell<Engine>>>,
+    parsed: RefCell<HashMap<String, Option<Expr>>>,
+}
+
+impl<'a> RuleFormulas<'a> {
+    /// `book` is `data` as read and already recalculated, if it is to be.
+    pub(super) fn new(book: &'a umya_spreadsheet::Spreadsheet, data: &'a [u8]) -> Self {
+        Self {
+            book,
+            data,
+            engine: OnceCell::new(),
+            parsed: RefCell::default(),
+        }
+    }
+
+    fn engine(&self) -> Option<&RefCell<Engine>> {
+        self.engine
+            .get_or_init(|| {
+                let mut workbook = read_workbook_xml(self.data)?;
+                // The cells hold their final values.
+                workbook.settings.excel_calculated = true;
+                Some(RefCell::new(Engine::from_book(self.book, &workbook)))
+            })
+            .as_ref()
+    }
+
+    /// `formula`, written for the cell `base` of `sheet`, as it reads for
+    /// `cell`: its relative references move with the cell. `None` when it
+    /// uses anything the engine does not model.
+    fn value(
+        &self,
+        sheet: &str,
+        formula: &str,
+        base: (u32, u32),
+        cell: (u32, u32),
+    ) -> Option<Value> {
+        let mut parsed = self.parsed.borrow_mut();
+        if !parsed.contains_key(formula) {
+            let text: &str = formula.trim().trim_start_matches('=');
+            parsed.insert(formula.to_string(), formula::parse(text));
+        }
+        let expr: Expr = formula::shifted(
+            parsed.get(formula)?.clone()?,
+            i64::from(cell.0) - i64::from(base.0),
+            i64::from(cell.1) - i64::from(base.1),
+        );
+        let mut engine = self.engine()?.borrow_mut();
+        let context = Context {
+            sheet: *engine.sheet_by_name.get(&sheet.to_lowercase())?,
+            cell,
+            in_name: false,
+            name_depth: 0,
+        };
+        // Each cell's own budget: a rule may scan a range for every cell.
+        engine.work = 0;
+        engine.scalar(&expr, &context).ok()
+    }
+
+    /// Whether a rule's `formula` holds for `cell`: not for an error, nor
+    /// for a formula the engine does not model.
+    pub(crate) fn is_true(
+        &self,
+        sheet: &str,
+        formula: &str,
+        base: (u32, u32),
+        cell: (u32, u32),
+    ) -> bool {
+        self.value(sheet, formula, base, cell)
+            .is_some_and(|value| to_bool(&value) == Ok(true))
     }
 }
 

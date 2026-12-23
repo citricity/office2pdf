@@ -37,6 +37,7 @@ mod print_headings;
 mod print_options;
 #[path = "xlsx_recalc.rs"]
 mod recalc;
+pub(crate) use recalc::RuleFormulas;
 #[path = "xlsx_row_boundaries.rs"]
 mod row_boundaries;
 #[path = "xlsx_shared_strings.rs"]
@@ -1796,9 +1797,7 @@ impl XlsxParser {
         // from the package as one printed-track input (issue #1228).
         let row_boundary_points = row_boundaries::extract_row_boundary_points(data);
         let unspanned_style_rows = row_boundaries::extract_unspanned_style_rows(data);
-        // A `cfRule type="expression"` names the workbook's defined names
-        // rather than repeating their formulas (issue #852).
-        let defined_names = cond_fmt_raw::extract_defined_names(data);
+        let rule_formulas = RuleFormulas::new(&book, data);
         let print_setups = fit_to_page::sheets_print_setup(data);
         // Pivot tables that print their row labels again on every page.
         let pivot_label_areas = pivot_titles::extract_pivot_label_areas(data);
@@ -1893,7 +1892,7 @@ impl XlsxParser {
                 sheet,
                 normal_font.as_ref(),
                 cond_fmt_hints.get(sheet.get_name()),
-                &defined_names,
+                &rule_formulas,
                 table_styles.remove(sheet.get_name()).unwrap_or_default(),
                 Some(book.get_theme()),
                 cell_indents.get(sheet.get_name()),
@@ -2430,9 +2429,7 @@ impl Parser for XlsxParser {
         // from the package as one printed-track input (issue #1228).
         let row_boundary_points = row_boundaries::extract_row_boundary_points(data);
         let unspanned_style_rows = row_boundaries::extract_unspanned_style_rows(data);
-        // A `cfRule type="expression"` names the workbook's defined names
-        // rather than repeating their formulas (issue #852).
-        let defined_names = cond_fmt_raw::extract_defined_names(data);
+        let rule_formulas = RuleFormulas::new(&book, data);
         let print_setups = fit_to_page::sheets_print_setup(data);
         // Pivot tables that print their row labels again on every page.
         let pivot_label_areas = pivot_titles::extract_pivot_label_areas(data);
@@ -2525,7 +2522,7 @@ impl Parser for XlsxParser {
                 sheet,
                 normal_font.as_ref(),
                 cond_fmt_hints.get(sheet.get_name()),
-                &defined_names,
+                &rule_formulas,
                 table_styles.remove(sheet.get_name()).unwrap_or_default(),
                 Some(book.get_theme()),
                 cell_indents.get(sheet.get_name()),

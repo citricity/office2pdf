@@ -5853,7 +5853,7 @@ pub(super) fn prepare_sheet_context(
     sheet: &umya_spreadsheet::Worksheet,
     normal_font: Option<&NormalFont>,
     raw_cond_fmt_hints: Option<&super::cond_fmt_raw::RawCondFmtHints>,
-    defined_names: &HashMap<String, String>,
+    rule_formulas: &super::RuleFormulas<'_>,
     table_styles: Vec<crate::parser::xlsx::tables::RangeStyle>,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     cell_indents: Option<&super::indent::CellIndentLevels>,
@@ -5890,7 +5890,7 @@ pub(super) fn prepare_sheet_context(
 
     let print_area = find_print_area(sheet);
     let cond_fmt_overrides =
-        build_cond_fmt_overrides(sheet, raw_cond_fmt_hints, defined_names, theme);
+        build_cond_fmt_overrides(sheet, raw_cond_fmt_hints, rule_formulas, theme);
     let mut max_col: u32 = if print_area.is_some() {
         worksheet_max_col
     } else {

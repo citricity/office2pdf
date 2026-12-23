@@ -708,6 +708,24 @@ fn assert_evaluates(cases: &[(&str, &str)]) {
     }
 }
 
+/// The functions conditional formats lean on: a text rule's `SEARCH` and
+/// `LEFT`, a Gantt bar's `MEDIAN`, a banding rule's `ISEVEN`.
+#[test]
+fn test_functions_of_conditional_format_formulas() {
+    assert_evaluates(&[
+        (r#"SEARCH("PIE","Apple pie")"#, "7"),
+        (r#"SEARCH("p","Apple pie",4)"#, "7"),
+        (r#"ISERROR(SEARCH("pear","Apple pie"))"#, "TRUE"),
+        (r#"SEARCH("","abc")"#, "1"),
+        (r#"SEARCH("a","abc",9)"#, "#VALUE!"),
+        ("MEDIAN(5,D!E1,D!E3)", "3"),
+        ("MEDIAN(D!E1:E3,5)", "2.5"),
+        ("ISEVEN(4)", "TRUE"),
+        ("ISODD(-3.9)", "TRUE"),
+        ("ISODD(2)", "FALSE"),
+    ]);
+}
+
 /// `MINIFS` and `MAXIFS` as Windows Excel recalculates them on open: the
 /// least or greatest matched number, 0 when nothing matches. Workbooks from
 /// older Excel store `#NAME?` for them.

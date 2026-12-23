@@ -181,6 +181,14 @@ fn test_cond_fmt_between() {
         sheet.set_conditional_formatting_collection(vec![cf]);
     });
 
+    // umya writes one formula a rule; Excel writes both bounds.
+    let data = edit_sheet1_xml(&data, |xml| {
+        xml.replace(
+            "<formula>10</formula>",
+            "<formula>10</formula><formula>30</formula>",
+        )
+    });
+
     let parser = XlsxParser;
     let (doc, _warnings) = parser.parse(&data, &ConvertOptions::default()).unwrap();
     let tp = get_sheet_page(&doc, 0);
@@ -190,10 +198,7 @@ fn test_cond_fmt_between() {
         tp.table.rows[1].cells[0].background,
         Some(Color::new(0, 255, 0))
     );
-    assert_eq!(
-        tp.table.rows[2].cells[0].background,
-        Some(Color::new(0, 255, 0))
-    );
+    assert!(tp.table.rows[2].cells[0].background.is_none(), "35 > 30");
     assert_eq!(
         tp.table.rows[3].cells[0].background,
         Some(Color::new(0, 255, 0))
@@ -280,7 +285,7 @@ fn test_cond_fmt_no_rules_unchanged() {
 }
 
 #[test]
-fn test_cond_fmt_non_numeric_cell_skipped() {
+fn test_cond_fmt_text_is_greater_than_any_number() {
     let data = build_xlsx_with_cond_fmt(|sheet| {
         sheet.get_cell_mut("A1").set_value("hello");
         sheet.get_cell_mut("A2").set_value_number(60.0);
@@ -308,7 +313,10 @@ fn test_cond_fmt_non_numeric_cell_skipped() {
     let (doc, _warnings) = parser.parse(&data, &ConvertOptions::default()).unwrap();
     let tp = get_sheet_page(&doc, 0);
 
-    assert!(tp.table.rows[0].cells[0].background.is_none());
+    assert_eq!(
+        tp.table.rows[0].cells[0].background,
+        Some(Color::new(255, 0, 0))
+    );
     assert_eq!(
         tp.table.rows[1].cells[0].background,
         Some(Color::new(255, 0, 0))
@@ -721,7 +729,7 @@ fn rewrite_data_bar_children_as_start_end_tags(xlsx_bytes: &[u8]) -> Vec<u8> {
         let mut content: Vec<u8> = Vec::new();
         std::io::Read::read_to_end(&mut file, &mut content).expect("read entry");
         if name.starts_with("xl/worksheets/") {
-            let xml = String::from_utf8(content).expect("sheet xml utf8");
+            let xml = String::from_utf8(content).expect("part xml utf8");
             let rewritten = regex_like_expand_self_closing(&xml);
             content = rewritten.into_bytes();
         }
@@ -1335,7 +1343,8 @@ fn test_cond_fmt_range_rules_mark_the_cells_excel_marks() {
 /// Excel compares a blank cell as 0 in a `cellIs` rule with a numeric
 /// operand: `equal 0` paints the blank, formatted cells of its range, as a
 /// Windows Excel export of a checklist column prints them. office2pdf found
-/// no number in a blank cell and left it unpainted.
+/// no number in a blank cell and left it unpainted. A formula's empty text is
+/// text, not a blank.
 #[test]
 fn test_cond_fmt_cell_is_compares_a_blank_cell_as_zero() {
     let data = build_xlsx_with_cond_fmt(|sheet| {
@@ -1347,7 +1356,7 @@ fn test_cond_fmt_cell_is_compares_a_blank_cell_as_zero() {
             .get_font_mut()
             .set_bold(true);
         sheet.get_cell_mut("A3").set_value_number(0.0);
-        sheet.get_cell_mut("A4").set_value("");
+        sheet.get_cell_mut("A4").set_value("placeholder");
         sheet.get_cell_mut("A5").set_value_number(2.0);
 
         let mut rule = umya_spreadsheet::ConditionalFormattingRule::default();
@@ -1369,6 +1378,15 @@ fn test_cond_fmt_cell_is_compares_a_blank_cell_as_zero() {
         sheet.set_conditional_formatting_collection(vec![cf]);
     });
 
+    let data = edit_sheet1_xml(&data, |xml| {
+        let start = xml.find(r#"<c r="A4""#).expect("A4");
+        let end = start + xml[start..].find("</c>").expect("A4 ends") + "</c>".len();
+        format!(
+            r#"{}<c r="A4" t="str"><f>""</f><v></v></c>{}"#,
+            &xml[..start],
+            &xml[end..]
+        )
+    });
     let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
     let tp = get_sheet_page(&doc, 0);
     let red = Some(Color::new(255, 0, 0));
@@ -1383,6 +1401,11 @@ fn test_cond_fmt_cell_is_compares_a_blank_cell_as_zero() {
 
 /// Rewrite `xl/worksheets/sheet1.xml` with `edit`.
 fn edit_sheet1_xml(xlsx_bytes: &[u8], edit: impl Fn(&str) -> String) -> Vec<u8> {
+    edit_part(xlsx_bytes, "xl/worksheets/sheet1.xml", edit)
+}
+
+/// Rewrite the part `path` with `edit`.
+fn edit_part(xlsx_bytes: &[u8], path: &str, edit: impl Fn(&str) -> String) -> Vec<u8> {
     let mut archive =
         zip::ZipArchive::new(std::io::Cursor::new(xlsx_bytes.to_vec())).expect("read zip");
     let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -1391,8 +1414,8 @@ fn edit_sheet1_xml(xlsx_bytes: &[u8], edit: impl Fn(&str) -> String) -> Vec<u8> 
         let name: String = file.name().expect("entry name should decode").into_owned();
         let mut content: Vec<u8> = Vec::new();
         std::io::Read::read_to_end(&mut file, &mut content).expect("read entry");
-        if name == "xl/worksheets/sheet1.xml" {
-            content = edit(&String::from_utf8(content).expect("sheet xml utf8")).into_bytes();
+        if name == path {
+            content = edit(&String::from_utf8(content).expect("part xml utf8")).into_bytes();
         }
         out.start_file(name, zip::write::SimpleFileOptions::default())
             .expect("start entry");
@@ -1435,4 +1458,100 @@ fn test_cond_fmt_rules_in_the_x14_extension_apply() {
     };
     assert_eq!(run_color(0), None, "5 is not C1");
     assert_eq!(run_color(1), Some(Color::new(0, 0, 255)), "7 equals C1");
+}
+
+/// A rule's operands and formulas read other cells and other sheets, as any
+/// formula does: Excel paints by them, whether the sheet name is quoted or
+/// not.
+#[test]
+fn test_cond_fmt_formulas_read_other_cells_and_sheets() {
+    let mut book = umya_spreadsheet::new_file();
+    let limits = book.new_sheet("Limit values").unwrap();
+    limits.get_cell_mut("B1").set_value_number(2.0);
+    limits.get_cell_mut("B2").set_value_number(3.0);
+    let sheet = book.get_sheet_mut(&0).unwrap();
+    for row in 1..=3 {
+        for column in 1..=4 {
+            sheet
+                .get_cell_mut((column, row))
+                .set_value_number(f64::from(row));
+        }
+    }
+    sheet.get_cell_mut("F1").set_value_number(2.0);
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    let rules: &str = r#"<conditionalFormatting sqref="A1:A3"><cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan"><formula>$F$1</formula></cfRule></conditionalFormatting>
+<conditionalFormatting sqref="B1:B3"><cfRule type="cellIs" dxfId="0" priority="2" operator="between"><formula>'Limit values'!$B$1</formula><formula>'Limit values'!$B$2</formula></cfRule></conditionalFormatting>
+<conditionalFormatting sqref="C1:C3"><cfRule type="expression" dxfId="0" priority="3"><formula>COUNTIF('Limit values'!$B$1:$B$2,C1)=0</formula></cfRule></conditionalFormatting>
+<conditionalFormatting sqref="D1:D3"><cfRule type="cellIs" dxfId="0" priority="4" operator="notBetween"><formula>'Limit values'!$B1</formula><formula>2</formula></cfRule></conditionalFormatting>"#;
+    let data = edit_sheet1_xml(cursor.get_ref(), |xml| {
+        xml.replacen("</sheetData>", &format!("</sheetData>{rules}"), 1)
+    });
+    let data = with_dxfs(
+        &data,
+        r#"<dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></dxf>"#,
+    );
+
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let rows = &get_sheet_page(&doc, 0).table.rows;
+    let painted = |column: usize| -> Vec<bool> {
+        rows[..3]
+            .iter()
+            .map(|row| row.cells[column].background.is_some())
+            .collect()
+    };
+    assert_eq!(painted(0), [false, false, true], "above F1");
+    assert_eq!(painted(1), [false, true, true], "between two cells");
+    assert_eq!(painted(2), [true, false, false], "not in the other list");
+    // D1: outside 2..2; D2: outside 3..2, which Excel reads as 2..3; D3:
+    // outside blank..2.
+    assert_eq!(painted(3), [true, false, true], "a relative bound");
+}
+
+/// A Gantt chart's bars are `expression` rules naming the workbook's defined
+/// names, whose relative references move with the cell and which name one
+/// another (issue #852).
+#[test]
+fn test_cond_fmt_expressions_resolve_nested_defined_names() {
+    let data = build_xlsx_with_cond_fmt(|sheet| {
+        // A task from period 2 for 3 periods; the periods 1 to 6 from D1.
+        sheet.get_cell_mut("A2").set_value_number(2.0);
+        sheet.get_cell_mut("B2").set_value_number(3.0);
+        for period in 1..=6 {
+            let column: u32 = period + 3;
+            sheet
+                .get_cell_mut((column, 1))
+                .set_value_number(f64::from(period));
+            sheet.get_cell_mut((column, 2)).set_value("x");
+        }
+    });
+    let data = edit_sheet1_xml(&data, |xml| {
+        xml.replacen("</sheetData>", r#"</sheetData><conditionalFormatting sqref="D2:I2"><cfRule type="expression" dxfId="0" priority="1"><formula>Planned</formula></cfRule></conditionalFormatting>"#, 1)
+    });
+    let data = edit_part(&data, "xl/workbook.xml", |xml| {
+        // Written for A1, as a relative name is.
+        xml.replacen("</sheets>", "</sheets><definedNames><definedName name=\"InPlan\">Sheet1!A$1=MEDIAN(Sheet1!A$1,Sheet1!$A1,Sheet1!$A1+Sheet1!$B1-1)</definedName><definedName name=\"Planned\">InPlan*(Sheet1!$A1&gt;0)</definedName></definedNames>", 1)
+    });
+    let data = with_dxfs(
+        &data,
+        r#"<dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></dxf>"#,
+    );
+
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let cells = &get_sheet_page(&doc, 0).table.rows[1].cells;
+    let painted: Vec<bool> = cells[3..9]
+        .iter()
+        .map(|cell| cell.background.is_some())
+        .collect();
+    assert_eq!(painted, [false, true, true, true, false, false]);
+}
+
+/// `data` with `dxfs` as its differential formats.
+fn with_dxfs(data: &[u8], dxfs: &str) -> Vec<u8> {
+    edit_part(data, "xl/styles.xml", |xml| {
+        assert!(!xml.contains("<dxfs"), "umya writes none without rules");
+        let count: usize = dxfs.matches("<dxf>").count();
+        let list = format!(r#"<dxfs count="{count}">{dxfs}</dxfs></styleSheet>"#);
+        xml.replacen("</styleSheet>", &list, 1)
+    })
 }

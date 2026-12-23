@@ -79,7 +79,7 @@ pub(super) fn call(
     // `TRUE` argument is coerced (issue #2685).
     if matches!(
         name,
-        "SUM" | "PRODUCT" | "AVERAGE" | "MIN" | "MAX" | "COUNT" | "AND" | "OR" | "XOR"
+        "SUM" | "PRODUCT" | "AVERAGE" | "MEDIAN" | "MIN" | "MAX" | "COUNT" | "AND" | "OR" | "XOR"
     ) {
         for (argument, expr) in args.iter_mut().zip(arguments) {
             if let (Arg::Scalar(value), Expr::Reference(reference)) = (&*argument, expr)
@@ -191,6 +191,20 @@ pub(super) fn call(
             need(1, 255)?;
             aggregate(name, &args)
         }
+        "MEDIAN" => {
+            need(1, 255)?;
+            let mut values: Vec<f64> = try_xl!(numbers_in(&args));
+            if values.is_empty() {
+                return Ok(Value::Error(XlError::Num));
+            }
+            values.sort_by(f64::total_cmp);
+            let middle: usize = values.len() / 2;
+            Value::Number(if values.len().is_multiple_of(2) {
+                (values[middle - 1] + values[middle]) / 2.0
+            } else {
+                values[middle]
+            })
+        }
         "LARGE" | "SMALL" => {
             need(2, 2)?;
             let mut values: Vec<f64> = try_xl!(numbers_in(&args[..1]));
@@ -251,6 +265,11 @@ pub(super) fn call(
             let base: f64 = try_xl!(number(0).ok_or(Stop::Unsupported)?);
             let exponent: f64 = try_xl!(number(1).ok_or(Stop::Unsupported)?);
             finite(base.powf(exponent))
+        }
+        "ISEVEN" | "ISODD" => {
+            need(1, 1)?;
+            let value: f64 = try_xl!(number(0).ok_or(Stop::Unsupported)?);
+            Value::Bool((value.trunc() % 2.0 == 0.0) == (name == "ISEVEN"))
         }
         "MOD" => {
             need(2, 2)?;
@@ -322,6 +341,36 @@ pub(super) fn call(
             need(1, 1)?;
             let text: String = try_xl!(to_text(&scalar(0).ok_or(Stop::Unsupported)?));
             Value::Number(text.encode_utf16().count() as f64)
+        }
+        "SEARCH" => {
+            need(2, 3)?;
+            let needle: String = try_xl!(to_text(&scalar(0).ok_or(Stop::Unsupported)?));
+            let text: String = try_xl!(to_text(&scalar(1).ok_or(Stop::Unsupported)?));
+            let start: f64 = try_xl!(optional(2, 1.0));
+            // Its `?`, `*` and `~` wildcards are not modelled.
+            if needle.contains(['?', '*', '~']) {
+                return Err(Stop::Unsupported);
+            }
+            let folded = |text: &str| -> Vec<String> {
+                text.chars()
+                    .map(|letter| letter.to_lowercase().collect())
+                    .collect()
+            };
+            let (needle, text) = (folded(&needle), folded(&text));
+            let first: usize = start as usize;
+            if first == 0 || first > text.len() + 1 {
+                return Ok(Value::Error(XlError::Value));
+            }
+            if needle.is_empty() {
+                return Ok(Value::Number(first as f64));
+            }
+            match text[first - 1..]
+                .windows(needle.len())
+                .position(|window| window == needle.as_slice())
+            {
+                Some(index) => Value::Number((first + index) as f64),
+                None => Value::Error(XlError::Value),
+            }
         }
         "LEFT" | "RIGHT" => {
             need(1, 2)?;

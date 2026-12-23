@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 
 use crate::ir::{Color, DataBarInfo, IconShading};
+use crate::parser::xlsx::RuleFormulas;
 use crate::parser::xlsx::cond_fmt_raw::{RawCondFmtHint, RawCondFmtHints, X14Color, X14Rule};
 use crate::parser::xlsx::xlsx_style::{blend_color, pattern_ink_coverage, resolve_style_color};
 use crate::parser::xlsx::{CellPos, CellRange, parse_cell_ref};
-use crate::parser::xlsx_formula;
 use crate::parser::xml_util;
 
 /// A conditional formatting override for a specific cell.
@@ -58,109 +58,6 @@ fn cell_numeric_value(cell: &umya_spreadsheet::Cell) -> Option<f64> {
         return Some(v);
     }
     cell.get_value().to_string().parse::<f64>().ok()
-}
-
-/// The number a `cellIs` rule compares a cell as: its value, or 0 for a
-/// blank cell (no value and no formula), as Excel compares a blank in a
-/// rule with a numeric operand. An empty string is text, not a blank.
-fn cell_is_numeric_value(cell: &umya_spreadsheet::Cell) -> Option<f64> {
-    cell_numeric_value(cell).or_else(|| cell.get_cell_value().is_empty().then_some(0.0))
-}
-
-/// Text value of a cell, or `None` when the cell is not a string cell.
-///
-/// Excel keeps numbers and text as distinct comparison domains: a `cellIs` rule
-/// whose operand is a quoted literal only ever matches string cells, so a
-/// numeric cell holding `5` must not match the operand `"5"`.
-fn cell_text_value(cell: &umya_spreadsheet::Cell) -> Option<String> {
-    if cell.get_data_type() != "s" {
-        return None;
-    }
-    let text = cell.get_value().to_string();
-    if text.is_empty() {
-        return None;
-    }
-    Some(text)
-}
-
-/// The right-hand operand of a `cellIs` rule.
-///
-/// Excel stores it as a formula string. A quoted literal (`"REORDER"`) selects
-/// text comparison; anything else that parses as a number selects numeric
-/// comparison.
-enum CellIsOperand {
-    Number(f64),
-    Text(String),
-}
-
-/// Unquote an Excel string literal, collapsing the doubled `""` escape.
-fn parse_quoted_literal(raw: &str) -> Option<String> {
-    let inner: &str = raw.strip_prefix('"')?.strip_suffix('"')?;
-    // A lone `"` inside would have terminated the literal early, so anything
-    // that still contains an unescaped quote is not a single string literal.
-    if inner.replace("\"\"", "").contains('"') {
-        return None;
-    }
-    Some(inner.replace("\"\"", "\""))
-}
-
-/// Parse the operand of a `cellIs` rule from its formula.
-fn parse_cell_is_operand(
-    rule: &umya_spreadsheet::ConditionalFormattingRule,
-) -> Option<CellIsOperand> {
-    let raw: String = rule.get_formula()?.get_address_str();
-    let trimmed: &str = raw.trim();
-    if let Some(text) = parse_quoted_literal(trimmed) {
-        return Some(CellIsOperand::Text(text));
-    }
-    trimmed.parse::<f64>().ok().map(CellIsOperand::Number)
-}
-
-/// Evaluate a CellIs conditional formatting rule against a numeric cell value.
-fn evaluate_cell_is_rule(
-    cell_val: f64,
-    operator: &umya_spreadsheet::ConditionalFormattingOperatorValues,
-    threshold: f64,
-) -> bool {
-    use umya_spreadsheet::ConditionalFormattingOperatorValues::*;
-
-    match operator {
-        GreaterThan => cell_val > threshold,
-        GreaterThanOrEqual => cell_val >= threshold,
-        LessThan => cell_val < threshold,
-        LessThanOrEqual => cell_val <= threshold,
-        Equal => (cell_val - threshold).abs() < f64::EPSILON,
-        NotEqual => (cell_val - threshold).abs() >= f64::EPSILON,
-        Between => cell_val >= threshold,
-        NotBetween => cell_val < threshold,
-        _ => false,
-    }
-}
-
-/// Evaluate a CellIs rule against a text cell value.
-///
-/// Excel compares strings case-insensitively and orders them lexicographically.
-fn evaluate_cell_is_text_rule(
-    cell_text: &str,
-    operator: &umya_spreadsheet::ConditionalFormattingOperatorValues,
-    operand: &str,
-) -> bool {
-    use umya_spreadsheet::ConditionalFormattingOperatorValues::*;
-
-    let lhs: String = cell_text.to_lowercase();
-    let rhs: String = operand.to_lowercase();
-
-    match operator {
-        Equal => lhs == rhs,
-        NotEqual => lhs != rhs,
-        GreaterThan => lhs > rhs,
-        GreaterThanOrEqual => lhs >= rhs,
-        LessThan => lhs < rhs,
-        LessThanOrEqual => lhs <= rhs,
-        // Between/NotBetween need both operands; umya keeps only the last
-        // formula, so the lower bound is unavailable for text ranges.
-        _ => false,
-    }
 }
 
 /// Extract formatting overrides from a conditional formatting rule's style.
@@ -248,7 +145,6 @@ fn compute_min_max(values: &[f64]) -> Option<(f64, f64, f64)> {
     Some((min_val, max_val, val_range))
 }
 
-/// Apply a CellIs conditional formatting rule to matching cells in the given ranges.
 /// Apply text-match conditional rules (containsText / notContainsText /
 /// beginsWith / endsWith) using the rule's `text` attribute.
 fn apply_text_rule(
@@ -299,47 +195,28 @@ fn apply_text_rule(
     }
 }
 
+/// Apply a `cellIs` rule: each cell compared with the rule's operands, which
+/// are formulas like any other (a number, a quoted text, a reference).
 fn apply_cell_is_rule(
     sheet: &umya_spreadsheet::Worksheet,
     rule: &umya_spreadsheet::ConditionalFormattingRule,
     ranges: &[CellRange],
+    formulas: &RuleFormulas<'_>,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
+    raw_hint: Option<&RawCondFmtHint>,
     overrides: &mut HashMap<CellPos, CondFmtOverride>,
 ) {
-    let operator = rule.get_operator();
-    let Some(operand) = parse_cell_is_operand(rule) else {
+    use umya_spreadsheet::EnumTrait;
+    let Some(hint) = raw_hint else {
         return;
     };
     let fmt = extract_cond_fmt_style(rule, theme);
-
     for range in ranges {
-        for row in range.start_row..=range.end_row {
-            for col in range.start_col..=range.end_col {
-                let Some(cell) = sheet.get_cell((col, row)) else {
-                    continue;
-                };
-                let matched: bool = match &operand {
-                    CellIsOperand::Number(threshold) => cell_is_numeric_value(cell)
-                        .is_some_and(|val| evaluate_cell_is_rule(val, operator, *threshold)),
-                    CellIsOperand::Text(text) => cell_text_value(cell)
-                        .is_some_and(|val| evaluate_cell_is_text_rule(&val, operator, text)),
-                };
-                if matched {
-                    let entry = overrides.entry((col, row)).or_default();
-                    if fmt.background.is_some() {
-                        entry.background = fmt.background;
-                    }
-                    if fmt.font_color.is_some() {
-                        entry.font_color = fmt.font_color;
-                    }
-                    if fmt.bold.is_some() {
-                        entry.bold = fmt.bold;
-                    }
-                    if fmt.number_format.is_some() {
-                        entry.number_format = fmt.number_format.clone();
-                    }
-                }
-            }
+        let top_left = (range.start_col, range.start_row);
+        let operator: &str = rule.get_operator().get_value_string();
+        if let Some(formula) = cell_is_formula(operator, &hint.formulas, top_left) {
+            let range = std::slice::from_ref(range);
+            apply_formula_rule(sheet, &formula, &fmt, range, formulas, overrides);
         }
     }
 }
@@ -955,7 +832,7 @@ fn apply_expression_rule(
     sheet: &umya_spreadsheet::Worksheet,
     rule: &umya_spreadsheet::ConditionalFormattingRule,
     ranges: &[CellRange],
-    defined_names: &HashMap<String, String>,
+    formulas: &RuleFormulas<'_>,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     raw_hint: Option<&RawCondFmtHint>,
     overrides: &mut HashMap<CellPos, CondFmtOverride>,
@@ -964,7 +841,7 @@ fn apply_expression_rule(
         return;
     };
     let fmt = extract_cond_fmt_style(rule, theme);
-    apply_formula_rule(sheet, formula, &fmt, ranges, defined_names, overrides);
+    apply_formula_rule(sheet, formula, &fmt, ranges, formulas, overrides);
 }
 
 /// Paint `fmt` on every cell of `ranges` where `formula` is true, evaluated
@@ -975,7 +852,7 @@ fn apply_formula_rule(
     formula: &str,
     fmt: &CondFmtOverride,
     ranges: &[CellRange],
-    defined_names: &HashMap<String, String>,
+    formulas: &RuleFormulas<'_>,
     overrides: &mut HashMap<CellPos, CondFmtOverride>,
 ) {
     if fmt.background.is_none()
@@ -985,30 +862,14 @@ fn apply_formula_rule(
     {
         return;
     }
-    let value_at = |column: u32, row: u32| -> xlsx_formula::Value {
-        let Some(cell) = sheet.get_cell((column, row)) else {
-            return xlsx_formula::Value::Blank;
-        };
-        if let Some(number) = cell_numeric_value(cell) {
-            return xlsx_formula::Value::Number(number);
-        }
-        match cell_text_value(cell) {
-            Some(text) => xlsx_formula::Value::Text(text),
-            None => xlsx_formula::Value::Blank,
-        }
-    };
-
+    // A whole-column reference covers a million rows; nothing past the
+    // sheet's used range prints.
+    let (max_col, max_row) = sheet.get_highest_column_and_row();
     for range in ranges {
         let base: (u32, u32) = (range.start_col, range.start_row);
-        for row in range.start_row..=range.end_row {
-            for col in range.start_col..=range.end_col {
-                let ctx = xlsx_formula::EvalContext {
-                    cell: (col, row),
-                    base,
-                    names: defined_names,
-                    value_at: &value_at,
-                };
-                if !xlsx_formula::evaluate(formula, &ctx).is_some_and(|value| value.is_truthy()) {
+        for row in range.start_row..=range.end_row.min(max_row) {
+            for col in range.start_col..=range.end_col.min(max_col) {
+                if !formulas.is_true(sheet.get_name(), formula, base, (col, row)) {
                     continue;
                 }
                 let entry = overrides.entry((col, row)).or_default();
@@ -1275,43 +1136,47 @@ fn a1_reference((col, row): (u32, u32)) -> String {
     format!("{}{row}", String::from_utf8(letters).unwrap_or_default())
 }
 
-/// The formula an extension rule is true by, evaluated like an `expression`
-/// rule's. Excel writes a text rule's whole test as its first formula; a
-/// `cellIs` rule's operands are compared with the range's top-left cell,
-/// which [`apply_formula_rule`] rebases onto each cell.
-///
-/// `None` for a rule naming another sheet (`Sheet2!$A$1`, the usual reason
-/// Excel writes a rule in the extension at all): the evaluator reads only
-/// the rule's own sheet, and would compare with the wrong cell.
-fn x14_rule_formula(rule: &X14Rule, top_left: (u32, u32)) -> Option<String> {
-    if rule.formulas.iter().any(|formula| formula.contains('!')) {
-        return None;
-    }
-    let first: &str = rule.formulas.first()?;
-    if rule.kind != "cellIs" {
-        return Some(first.to_string());
-    }
+/// The formula a `cellIs` rule is true by: its operands compared with the
+/// range's top-left cell, which [`apply_formula_rule`] rebases onto each
+/// cell.
+fn cell_is_formula(operator: &str, operands: &[String], top_left: (u32, u32)) -> Option<String> {
+    let first: &str = operands.first()?;
     let cell: String = a1_reference(top_left);
     let compare = |op: &str, operand: &str| format!("{cell}{op}({operand})");
-    Some(match rule.operator.as_deref()? {
+    Some(match operator {
         "equal" => compare("=", first),
         "notEqual" => compare("<>", first),
         "greaterThan" => compare(">", first),
         "greaterThanOrEqual" => compare(">=", first),
         "lessThan" => compare("<", first),
         "lessThanOrEqual" => compare("<=", first),
-        "between" => format!(
-            "AND({},{})",
-            compare(">=", first),
-            compare("<=", rule.formulas.get(1)?)
-        ),
-        "notBetween" => format!(
-            "OR({},{})",
-            compare("<", first),
-            compare(">", rule.formulas.get(1)?)
-        ),
+        // Excel takes the two bounds in either order.
+        "between" | "notBetween" => {
+            let second: &str = operands.get(1)?;
+            let inside = format!(
+                "OR(AND({},{}),AND({},{}))",
+                compare(">=", first),
+                compare("<=", second),
+                compare(">=", second),
+                compare("<=", first)
+            );
+            if operator == "between" {
+                inside
+            } else {
+                format!("NOT({inside})")
+            }
+        }
         _ => return None,
     })
+}
+
+/// The formula an extension rule is true by. Excel writes a text rule's
+/// whole test as its first formula.
+fn x14_rule_formula(rule: &X14Rule, top_left: (u32, u32)) -> Option<String> {
+    if rule.kind != "cellIs" {
+        return rule.formulas.first().cloned();
+    }
+    cell_is_formula(rule.operator.as_deref()?, &rule.formulas, top_left)
 }
 
 /// Apply one rule only the worksheet's Excel 2010 extension holds: a
@@ -1321,7 +1186,7 @@ fn apply_x14_rule(
     sheet: &umya_spreadsheet::Worksheet,
     rule: &X14Rule,
     ranges: &[CellRange],
-    defined_names: &HashMap<String, String>,
+    formulas: &RuleFormulas<'_>,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     overrides: &mut HashMap<CellPos, CondFmtOverride>,
 ) {
@@ -1343,7 +1208,7 @@ fn apply_x14_rule(
             &formula,
             &fmt,
             std::slice::from_ref(range),
-            defined_names,
+            formulas,
             overrides,
         );
     }
@@ -1353,7 +1218,7 @@ fn apply_x14_rule(
 pub(crate) fn build_cond_fmt_overrides(
     sheet: &umya_spreadsheet::Worksheet,
     raw_hints: Option<&RawCondFmtHints>,
-    defined_names: &HashMap<String, String>,
+    formulas: &RuleFormulas<'_>,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
 ) -> HashMap<(u32, u32), CondFmtOverride> {
     let mut overrides: HashMap<CellPos, CondFmtOverride> = HashMap::new();
@@ -1391,7 +1256,7 @@ pub(crate) fn build_cond_fmt_overrides(
         let (rule, ranges) = match sheet_rule {
             SheetRule::Main(rule, ranges) => (rule, ranges),
             SheetRule::X14(rule, ranges) => {
-                apply_x14_rule(sheet, rule, &ranges, defined_names, theme, &mut overrides);
+                apply_x14_rule(sheet, rule, &ranges, formulas, theme, &mut overrides);
                 continue;
             }
         };
@@ -1401,7 +1266,15 @@ pub(crate) fn build_cond_fmt_overrides(
 
             match rule.get_type() {
                 ConditionalFormatValues::CellIs => {
-                    apply_cell_is_rule(sheet, rule, &ranges, theme, &mut overrides);
+                    apply_cell_is_rule(
+                        sheet,
+                        rule,
+                        &ranges,
+                        formulas,
+                        theme,
+                        raw_hint,
+                        &mut overrides,
+                    );
                 }
                 ConditionalFormatValues::ContainsText
                 | ConditionalFormatValues::NotContainsText
@@ -1433,7 +1306,7 @@ pub(crate) fn build_cond_fmt_overrides(
                         sheet,
                         rule,
                         &ranges,
-                        defined_names,
+                        formulas,
                         theme,
                         raw_hint,
                         &mut overrides,
