@@ -923,3 +923,15 @@ fn drawing_only_sheet_pages_a_turned_text_box_by_its_anchor_box() {
     assert_eq!(pages.len(), 2, "the overhang gets a page-column");
     assert!(pages.iter().all(|page| page.text_boxes.len() == 1));
 }
+
+/// A drawing ending on the left edge of the first column past the page names
+/// that column as its last, and Excel prints it: a page-column with nothing
+/// on it, as its export shows.
+#[test]
+fn a_drawing_ending_on_a_page_edge_prints_the_column_it_names() {
+    let (_, fitting, _) = default_column_pitch();
+    let drawing =
+        |to_col: u32| with_drawing(&workbook(|_| {}), &two_cell_picture((0, 0), (to_col, 3)));
+    assert_eq!(sheet_pages(&parse(&drawing(fitting as u32 - 1))).len(), 1);
+    assert_eq!(sheet_pages(&parse(&drawing(fitting as u32))).len(), 2);
+}

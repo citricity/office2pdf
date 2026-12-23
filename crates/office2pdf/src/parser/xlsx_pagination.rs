@@ -1465,9 +1465,10 @@ fn split_drawing_only_page_across(
             .placement
             .map(|placement| placement.x_offset_pt + placement.width * placement.print_scale)
     });
-    let right_extent: f64 = image_extents
-        .chain(chart_extents)
-        .fold(frame_right_pt, f64::max);
+    let right_extent: f64 = image_extents.chain(chart_extents).fold(
+        frame_right_pt.max(last_track_reach_pt(column_tracks_pt)),
+        f64::max,
+    );
     // A drawing ending within the printable width can still cross the edge
     // of the last column that fits it, and so reach a second page-column.
     let mut lefts: Vec<f64> = page_row_tops_pt(column_tracks_pt, printable_width, right_extent);
@@ -1540,6 +1541,20 @@ pub(super) fn split_drawing_only_sheet(
     }
 }
 
+/// A point just inside the last of a drawing-only sheet's printed tracks.
+///
+/// The tracks end at the cell a drawing's `to` corner names, and Excel
+/// prints that cell even where the corner sits on its near edge: a shape
+/// ending at the left edge of the first column past the page still gets that
+/// column's page.
+fn last_track_reach_pt(tracks_pt: &[f64]) -> f64 {
+    const INSIDE_PT: f64 = 1e-3;
+    match tracks_pt.split_last() {
+        Some((last_pt, before)) if *last_pt > 0.0 => before.iter().sum::<f64>() + INSIDE_PT,
+        _ => 0.0,
+    }
+}
+
 /// Where each page-row of a drawing-only sheet starts, in sheet points: the
 /// first at the sheet's top, every later one at the row boundary after the
 /// last row that fits `printable_height_pt` (a row taller than that page
@@ -1599,7 +1614,10 @@ fn split_drawing_only_page_down(
     let bottom_pt: f64 = extents
         .iter()
         .map(|(y_pt, height_pt)| y_pt + height_pt)
-        .fold(frame_bottom_pt, f64::max);
+        .fold(
+            frame_bottom_pt.max(last_track_reach_pt(row_tracks_pt)),
+            f64::max,
+        );
     if printable_height_pt <= 0.0 || bottom_pt <= printable_height_pt {
         return vec![page];
     }
