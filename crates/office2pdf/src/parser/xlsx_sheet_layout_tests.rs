@@ -241,3 +241,163 @@ fn a_printer_form_code_prints_on_its_size_and_an_unknown_one_on_the_application_
         );
     }
 }
+
+/// Cells A1 to the `columns`th column of row `rows`, each holding its own
+/// reference.
+fn grid(rows: u32, columns: u32) -> String {
+    let cells: String = (1..=rows)
+        .map(|number| {
+            let cells: String = (0..columns)
+                .map(|column| {
+                    let reference = format!("{}{number}", char::from(b'A' + column as u8));
+                    text_cell(&reference, 0, &reference)
+                })
+                .collect();
+            row(number, &cells)
+        })
+        .collect();
+    format!("<sheetData>{cells}</sheetData>")
+}
+
+const ROW_BREAK: &str =
+    r#"<rowBreaks count="1" manualBreakCount="1"><brk id="5" max="16383" man="1"/></rowBreaks>"#;
+const COLUMN_BREAK: &str =
+    r#"<colBreaks count="1" manualBreakCount="1"><brk id="3" max="1048575" man="1"/></colBreaks>"#;
+
+/// First and last text of every page of a sheet, `parse` only: streaming does
+/// not split at row breaks.
+fn page_corners(worksheet_xml: &str, defined_names: &str) -> Vec<String> {
+    let data = sheet_xlsx(worksheet_xml, defined_names);
+    let (document, _) = XlsxParser.parse(&data, &windows_letter()).unwrap();
+    sheet_pages(vec![document])
+        .iter()
+        .map(|page| {
+            let texts: Vec<String> = (0..page.table.rows.len())
+                .flat_map(|row| row_texts(page, row))
+                .filter(|text| !text.is_empty())
+                .collect();
+            match (texts.first(), texts.last()) {
+                (Some(first), Some(last)) => format!("{first}-{last}"),
+                _ => String::new(),
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_manual_column_break_starts_a_page() {
+    let data = |setup: &str, breaks: &str| {
+        sheet_xlsx(
+            &format!("{}{MARGINS}{setup}{breaks}", grid(10, 8)),
+            r#"<definedNames><definedName name="_xlnm.Print_Titles" localSheetId="0">S!$A:$A</definedName></definedNames>"#,
+        )
+    };
+    let pages = printed_pages(&data("", COLUMN_BREAK));
+    assert_eq!(pages.len(), 2);
+    assert_eq!(row_texts(&pages[0], 0), ["A1", "B1", "C1"]);
+    assert_eq!(
+        row_texts(&pages[1], 0),
+        ["A1", "D1", "E1", "F1", "G1", "H1"],
+        "the title column repeats"
+    );
+    for (id, page_count) in [(8, 1), (12, 1)] {
+        let breaks = COLUMN_BREAK.replace("\"3\"", &format!("\"{id}\""));
+        let pages = printed_pages(&data("", &breaks));
+        assert_eq!(pages.len(), page_count, "a break after column {id}");
+    }
+}
+
+#[test]
+fn a_sheet_fitted_in_a_direction_ignores_its_breaks_there() {
+    let fitted = |wide: u32, tall: u32| {
+        page_corners(
+            &format!(
+                r#"<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>{}{MARGINS}<pageSetup fitToWidth="{wide}" fitToHeight="{tall}"/>{ROW_BREAK}{COLUMN_BREAK}"#,
+                grid(10, 8)
+            ),
+            "",
+        )
+    };
+    assert_eq!(fitted(1, 1), ["A1-H10"]);
+    assert_eq!(fitted(1, 0), ["A1-H5", "A6-H10"]);
+    assert_eq!(fitted(0, 1), ["A1-C10", "D1-H10"]);
+    assert_eq!(fitted(0, 0).len(), 4);
+}
+
+#[test]
+fn pages_run_down_each_page_column_over_manual_row_breaks() {
+    let sheet = |setup: &str| {
+        page_corners(
+            &format!("{}{MARGINS}{setup}{ROW_BREAK}{COLUMN_BREAK}", grid(10, 8)),
+            "",
+        )
+    };
+    assert_eq!(sheet(""), ["A1-C5", "A6-C10", "D1-H5", "D6-H10"]);
+    assert_eq!(
+        sheet(r#"<pageSetup pageOrder="overThenDown"/>"#),
+        ["A1-C5", "D1-H5", "A6-C10", "D6-H10"]
+    );
+}
+
+#[test]
+fn over_then_down_prints_the_pages_across_first() {
+    let setup = r#"<pageSetup pageOrder="overThenDown"/>"#;
+    let xml = format!("{}{MARGINS}{setup}", grid(60, 12));
+    assert_eq!(
+        page_corners(&xml, ""),
+        ["A1-I47", "J1-L47", "A48-I60", "J48-L60"]
+    );
+    // Titles and headings repeat on every page.
+    let xml = format!(
+        r#"{}<printOptions headings="1" gridLines="1"/>{MARGINS}{setup}"#,
+        grid(60, 12)
+    );
+    let titles = r#"<definedNames><definedName name="_xlnm.Print_Titles" localSheetId="0">S!$1:$2</definedName></definedNames>"#;
+    let data = sheet_xlsx(&xml, titles);
+    let (document, _) = XlsxParser.parse(&data, &windows_letter()).unwrap();
+    let pages = sheet_pages(vec![document]);
+    assert_eq!(pages.len(), 4);
+    let first_column = |page: &SheetPage| -> Vec<String> {
+        (0..4).map(|row| row_texts(page, row)[0].clone()).collect()
+    };
+    assert_eq!(first_column(&pages[0]), ["", "1", "2", "3"]);
+    assert_eq!(first_column(&pages[1]), ["", "1", "2", "3"]);
+    let repeated = first_column(&pages[2]);
+    assert_eq!(repeated[..3], ["", "1", "2"]);
+    assert!(repeated[3].parse::<u32>().unwrap() > 40, "{repeated:?}");
+    assert_eq!(repeated, first_column(&pages[3]));
+}
+
+#[test]
+fn a_blank_page_prints_before_a_later_inked_one_down_the_last_page_column() {
+    let sheet = |last: &str| {
+        page_corners(
+            &format!(
+                "<sheetData>{}{}</sheetData>{MARGINS}{ROW_BREAK}",
+                row(1, &text_cell("A1", 0, "x")),
+                row(9, last)
+            ),
+            "",
+        )
+    };
+    assert_eq!(sheet(&text_cell("L9", 0, "z")), ["x-x", "", "", "z-z"]);
+    assert_eq!(sheet(&text_cell("A9", 0, "z")), ["x-x", "z-z"]);
+}
+
+#[test]
+fn a_spilling_line_ends_at_a_manual_column_break() {
+    let xml = |breaks: &str| {
+        format!(
+            r#"<cols><col min="1" max="8" width="20" customWidth="1"/></cols><sheetData>{}{}</sheetData>{MARGINS}{breaks}"#,
+            row(1, &text_cell("C1", 0, &"a long line ".repeat(12))),
+            row(2, &text_cell("H2", 0, "z")),
+        )
+    };
+    let continued = |breaks: &str| -> bool {
+        printed_pages(&sheet_xlsx(&xml(breaks), ""))[1..]
+            .iter()
+            .any(|page| row_texts(page, 0).iter().any(|text| !text.is_empty()))
+    };
+    assert!(continued(""), "it goes on past an automatic break");
+    assert!(!continued(COLUMN_BREAK));
+}

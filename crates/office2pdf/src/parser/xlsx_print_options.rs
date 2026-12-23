@@ -8,8 +8,8 @@ use super::cond_fmt_raw::{
 };
 
 /// Print flags of one worksheet that umya-spreadsheet does not carry: its
-/// `<printOptions>` (ECMA-376 §18.3.1.70) and a flag of its format
-/// properties.
+/// `<printOptions>` (ECMA-376 §18.3.1.70) and a few flags of its view, format
+/// properties and page setup.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct SheetPrintOptions {
     /// `gridLines` ∧ `gridLinesSet`: print the gridline hairline on every
@@ -29,6 +29,9 @@ pub(crate) struct SheetPrintOptions {
     pub(crate) centers_vertically: bool,
     /// `<sheetFormatPr zeroHeight>`: a row the sheet does not write is hidden.
     pub(crate) hides_unwritten_rows: bool,
+    /// `<pageSetup pageOrder="overThenDown">`: the pages across print before
+    /// the pages down.
+    pub(crate) prints_over_then_down: bool,
 }
 
 /// Per-sheet print flags, keyed by sheet name.
@@ -101,8 +104,13 @@ fn worksheet_print_options(worksheet_xml: &str) -> SheetPrintOptions {
             b"sheetFormatPr" => {
                 options.hides_unwritten_rows = attribute_is_on(&element, b"zeroHeight");
             }
-            b"printOptions" => {
-                read_print_options_element(&element, &mut options);
+            b"printOptions" => read_print_options_element(&element, &mut options),
+            // The last of the elements read here.
+            b"pageSetup" => {
+                options.prints_over_then_down = element.attributes().flatten().any(|attribute| {
+                    attribute.key.local_name().as_ref() == b"pageOrder"
+                        && attribute.value.as_ref() == b"overThenDown"
+                });
                 return options;
             }
             _ => {}

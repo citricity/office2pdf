@@ -3041,6 +3041,7 @@ fn a_drawing_only_sheet_breaks_its_page_columns_at_column_edges() {
         &columns,
         &[],
         (0.0, 0.0),
+        &PageFlow::default(),
     )
     .pages;
     assert_eq!(pages.len(), 3);

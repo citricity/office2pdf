@@ -1369,6 +1369,58 @@ fn icon_frame_reach_pt(
         })
 }
 
+/// The manual column breaks and page order of one printed range, behind its
+/// repeated title columns and the heading gutter.
+///
+/// Excel starts a page at the column after a break, but not on a sheet fitted
+/// to a number of pages across, whose breaks it ignores; rows follow the same
+/// rule against the pages down.
+fn page_flow(
+    sheet: &umya_spreadsheet::Worksheet,
+    fit: &xlsx_pagination::SheetFit,
+    print: &print_options::SheetPrintOptions,
+    ctx: &SheetContext,
+    titles: &print_areas::AreaTitles,
+) -> xlsx_pagination::PageFlow {
+    let before: usize = titles.column_count() + usize::from(print.prints_headings);
+    let column_starts: Vec<usize> = if fit.fits_to_page && fit.pages_wide.is_some() {
+        Vec::new()
+    } else {
+        collect_column_breaks(sheet)
+            .into_iter()
+            .filter(|column| (ctx.col_start..ctx.col_end).contains(column))
+            .map(|column| before + (column + 1 - ctx.col_start) as usize)
+            .collect()
+    };
+    xlsx_pagination::PageFlow {
+        column_starts,
+        row_starts: Vec::new(),
+        over_then_down: print.prints_over_then_down,
+    }
+}
+
+/// [`page_flow`] for a sheet of drawings alone, whose tracks begin at A1.
+fn drawing_only_page_flow(
+    sheet: &umya_spreadsheet::Worksheet,
+    print_setups: &std::collections::HashMap<String, fit_to_page::SheetPrintSetup>,
+    print: Option<&print_options::SheetPrintOptions>,
+) -> xlsx_pagination::PageFlow {
+    let fit = print_setups
+        .get(sheet.get_name())
+        .filter(|setup| setup.fits_to_page);
+    let starts = |breaks: Vec<u32>, pages: Option<u32>| -> Vec<usize> {
+        if pages.is_some_and(|pages| pages > 0) {
+            return Vec::new();
+        }
+        breaks.into_iter().map(|track| track as usize).collect()
+    };
+    xlsx_pagination::PageFlow {
+        column_starts: starts(collect_column_breaks(sheet), fit.map(|fit| fit.pages_wide)),
+        row_starts: starts(collect_row_breaks(sheet), fit.map(|fit| fit.pages_tall)),
+        over_then_down: print.is_some_and(|print| print.prints_over_then_down),
+    }
+}
+
 /// Context stand-in for sheets with no used cells, so drawing anchors can
 /// still resolve against the sheet's column widths and row heights.
 ///
@@ -2276,6 +2328,11 @@ impl XlsxParser {
                                 &column_tracks_pt,
                                 &row_tracks_pt,
                                 frame_reach_pt,
+                                &drawing_only_page_flow(
+                                    sheet,
+                                    &print_setups,
+                                    print_options_by_sheet.get(sheet.get_name()),
+                                ),
                             )
                             .into_pages(&mut warnings)
                             .into_iter()
@@ -2477,6 +2534,9 @@ impl XlsxParser {
             let header_footer_scales_with_doc: bool =
                 sheet_header_footer_scales_with_doc(&sheet_name, &print_setups);
 
+            let flow: xlsx_pagination::PageFlow =
+                page_flow(sheet, &fit, &sheet_print_options, &ctx, &titles);
+
             // Process rows in chunks
             let mut chunk_start = row_start;
             let mut first_chunk = true;
@@ -2633,22 +2693,23 @@ impl XlsxParser {
                         title_columns,
                         fit,
                         page_top_labels,
-                        area_continues: false,
+                        flow: flow.clone(),
                     },
+                    true,
                     job.is_last(),
                 );
-                for split in xlsx_pagination::split_settled_areas(
-                    settled,
-                    header_footer_scales_with_doc,
-                    options.page_column_cap(),
-                ) {
+                for area in settled {
                     chunks.push(Document {
                         metadata: metadata.clone(),
-                        pages: split
-                            .into_pages(&mut warnings)
-                            .into_iter()
-                            .map(Page::Sheet)
-                            .collect(),
+                        pages: xlsx_pagination::split_settled_area(
+                            area,
+                            header_footer_scales_with_doc,
+                            options.page_column_cap(),
+                        )
+                        .into_pages(&mut warnings)
+                        .into_iter()
+                        .map(Page::Sheet)
+                        .collect(),
                         styles: StyleSheet::default(),
                     });
                 }
@@ -2991,6 +3052,11 @@ impl Parser for XlsxParser {
                                 &column_tracks_pt,
                                 &row_tracks_pt,
                                 frame_reach_pt,
+                                &drawing_only_page_flow(
+                                    sheet,
+                                    &print_setups,
+                                    print_options_by_sheet.get(sheet.get_name()),
+                                ),
                             )
                             .into_pages(&mut warnings)
                             .into_iter()
@@ -3058,7 +3124,18 @@ impl Parser for XlsxParser {
             let rows = titles.build_rows(sheet, &mut ctx, row_start, row_end);
             // Breaks outside the printed rows split nothing.
             let mut row_breaks = collect_row_breaks(sheet);
+            let mut fit: xlsx_pagination::SheetFit = sheet_fit(
+                sheet,
+                sheet.get_name(),
+                &print_setups,
+                (row_start, row_end),
+                &ctx,
+            );
             row_breaks.retain(|row| (row_start..row_end).contains(row));
+            // Fitted to a number of pages down, a sheet keeps none of them.
+            if fit.fits_to_page && fit.pages_tall.is_some() {
+                row_breaks.clear();
+            }
             // The title rows of a page that does not hold them itself.
             let title_rows: Vec<TableRow> = match titles.rows {
                 Some((start, end)) if titles.rows_above.is_some() || !row_breaks.is_empty() => {
@@ -3098,13 +3175,6 @@ impl Parser for XlsxParser {
                     },
                     sheet_print_options.prints_headings,
                 );
-            let mut fit: xlsx_pagination::SheetFit = sheet_fit(
-                sheet,
-                sheet.get_name(),
-                &print_setups,
-                (row_start, row_end),
-                &ctx,
-            );
             if fit.pages_tall.is_some() {
                 fit.sheet_height_pt += wrapped_row_floor_excess_pt(sheet, &rows, row_start, &ctx);
                 if let Some((title_start, _)) = titles.rows_above {
@@ -3114,6 +3184,8 @@ impl Parser for XlsxParser {
             }
             let header_footer_scales_with_doc: bool =
                 sheet_header_footer_scales_with_doc(sheet.get_name(), &print_setups);
+            let flow: xlsx_pagination::PageFlow =
+                page_flow(sheet, &fit, &sheet_print_options, &ctx, &titles);
             // Only the rows named by `_xlnm.Print_Titles` repeat on later
             // pages. Rows above them still lead the table, but print once, so
             // they go into a non-repeating header block.
@@ -3328,16 +3400,22 @@ impl Parser for XlsxParser {
                         title_columns,
                         fit,
                         page_top_labels,
-                        area_continues: false,
+                        flow: flow.clone(),
                     },
+                    true,
                     job.is_last(),
                 );
-                for split in xlsx_pagination::split_settled_areas(
-                    settled,
-                    header_footer_scales_with_doc,
-                    options.page_column_cap(),
-                ) {
-                    pages.extend(split.into_pages(&mut warnings).into_iter().map(Page::Sheet));
+                for area in settled {
+                    pages.extend(
+                        xlsx_pagination::split_settled_area(
+                            area,
+                            header_footer_scales_with_doc,
+                            options.page_column_cap(),
+                        )
+                        .into_pages(&mut warnings)
+                        .into_iter()
+                        .map(Page::Sheet),
+                    );
                 }
             } else {
                 // Split rows at break points
@@ -3539,16 +3617,22 @@ impl Parser for XlsxParser {
                             title_columns,
                             fit,
                             page_top_labels: None,
-                            area_continues: segment_index + 1 < segment_count,
+                            flow: flow.clone(),
                         },
+                        segment_index + 1 == segment_count,
                         job.is_last(),
                     );
-                    for split in xlsx_pagination::split_settled_areas(
-                        settled,
-                        header_footer_scales_with_doc,
-                        options.page_column_cap(),
-                    ) {
-                        pages.extend(split.into_pages(&mut warnings).into_iter().map(Page::Sheet));
+                    for area in settled {
+                        pages.extend(
+                            xlsx_pagination::split_settled_area(
+                                area,
+                                header_footer_scales_with_doc,
+                                options.page_column_cap(),
+                            )
+                            .into_pages(&mut warnings)
+                            .into_iter()
+                            .map(Page::Sheet),
+                        );
                     }
                 }
             }

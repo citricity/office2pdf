@@ -2328,6 +2328,20 @@ pub(super) fn collect_row_breaks(sheet: &umya_spreadsheet::Worksheet) -> Vec<u32
     breaks
 }
 
+/// The columns a page ends after. Unlike a row break, Excel keeps one that
+/// is not marked manual.
+pub(super) fn collect_column_breaks(sheet: &umya_spreadsheet::Worksheet) -> Vec<u32> {
+    let mut breaks: Vec<u32> = sheet
+        .get_column_breaks()
+        .get_break_list()
+        .iter()
+        .map(|b| *b.get_id())
+        .collect();
+    breaks.sort_unstable();
+    breaks.dedup();
+    breaks
+}
+
 /// Build a lookup of merge info from the sheet's merged cell ranges.
 ///
 /// Returns two structures:
