@@ -1150,7 +1150,10 @@ fn read_normal_font(
                     b"sz" => size = val.and_then(|v| v.parse::<f64>().ok()),
                     b"color" => font_color = normal_font_color(e, theme),
                     b"scheme" => theme_scheme = val.as_deref().and_then(ThemeFontSlot::parse),
-                    b"family" => class = val.and_then(|v| v.parse().ok()),
+                    // 0 is no class, the same as none stated.
+                    b"family" => {
+                        class = val.and_then(|v| v.parse().ok()).filter(|class| *class != 0);
+                    }
                     b"charset" => charset = val.and_then(|v| v.parse().ok()),
                     _ => {}
                 }

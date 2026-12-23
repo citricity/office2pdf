@@ -2470,3 +2470,31 @@ fn windows_rows_hold_their_fonts_on_one_baseline() {
         [121.0, 121.0, 121.0, 205.0, 308.0]
     );
 }
+
+/// `family val="0"` states no class, so an absent Normal font gives way to
+/// the same stand-in as without the element.
+#[test]
+fn a_normal_font_of_class_zero_has_no_class() {
+    let family = |class: &str| {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("xl/styles.xml", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        let xml = format!(
+            r#"<styleSheet><fonts><font><sz val="10"/><name val="Tms Rmn"/>{class}</font></fonts></styleSheet>"#
+        );
+        std::io::Write::write_all(&mut zip, xml.as_bytes()).unwrap();
+        let data = zip.finish().unwrap().into_inner();
+        super::super::xlsx_cells::extract_normal_font(
+            &data,
+            None,
+            crate::config::XlsxUiScript::Latin,
+            Layout::Windows,
+        )
+        .expect("a Normal font")
+        .grid_family()
+        .to_string()
+    };
+    assert_eq!(family(""), "Times New Roman");
+    assert_eq!(family(r#"<family val="0"/>"#), "Times New Roman");
+    assert_eq!(family(r#"<family val="2"/>"#), "Arial");
+}

@@ -1254,9 +1254,15 @@ const LAST_COLUMN: u32 = 16_384;
 /// with one column left out, 121 (issue #2733).
 #[derive(Debug, Clone, Default)]
 pub(super) struct ColumnFontRows {
-    /// First column, last column and font of each run of columns.
-    runs: Vec<(u32, u32, FontRow)>,
+    /// The runs of columns of one font, three times over: the deepest descent
+    /// first, the tallest rise above the baseline first, and the tallest font
+    /// off the baseline first. A row takes no more than those from its fonts,
+    /// so it reads each list only down to the first run its cells do not cover.
+    by_demand: [Vec<FontRun>; 3],
 }
+
+/// First column, last column and font of a run of columns.
+type FontRun = (u32, u32, FontRow);
 
 impl ColumnFontRows {
     /// The runs of `sheet`; none for a sheet off the Windows layout.
@@ -1287,30 +1293,46 @@ impl ColumnFontRows {
                 *slot = font_row;
             }
         }
-        let mut runs: Vec<(u32, u32, FontRow)> = Vec::new();
+        let mut runs: Vec<FontRun> = Vec::new();
         for (column, font_row) in (1..).zip(columns) {
             match runs.last_mut() {
                 Some((_, last, run)) if *run == font_row => *last = column,
                 _ => runs.push((column, column, font_row)),
             }
         }
-        Self { runs }
+        let ordered = |demand: fn(&FontRow) -> Option<f64>| {
+            let mut ordered: Vec<(f64, FontRun)> = runs
+                .iter()
+                .filter_map(|run| demand(&run.2).map(|demand| (demand, *run)))
+                .collect();
+            ordered.sort_by(|(one, _), (other, _)| other.total_cmp(one));
+            ordered.into_iter().map(|(_, run)| run).collect()
+        };
+        Self {
+            by_demand: [
+                ordered(|font| font.descent_pt),
+                ordered(|font| font.descent_pt.map(|descent_pt| font.row_pt - descent_pt)),
+                ordered(|font| font.descent_pt.is_none().then_some(font.row_pt)),
+            ],
+        }
     }
 
-    /// What the columns of a row outside its cells ask of it, `cell_columns`
-    /// sorted. A row's own style stands in for its columns'.
+    /// The fonts of the columns of a row outside its cells that decide its
+    /// height, `cell_columns` sorted. A row's own style stands in for its
+    /// columns'.
     fn outside_cells(
         &self,
         cell_columns: &[u32],
         row_style: Option<FontRow>,
     ) -> impl Iterator<Item = FontRow> {
-        self.runs
+        let uncovered = |(first, last, _): &&FontRun| {
+            let cells_in_run: usize = cell_columns.partition_point(|column| column <= last)
+                - cell_columns.partition_point(|column| column < first);
+            cells_in_run < (last - first + 1) as usize
+        };
+        self.by_demand
             .iter()
-            .filter(|(first, last, _)| {
-                let cells_in_run: usize = cell_columns.partition_point(|column| column <= last)
-                    - cell_columns.partition_point(|column| column < first);
-                cells_in_run < (last - first + 1) as usize
-            })
+            .filter_map(move |runs| runs.iter().find(uncovered))
             .map(move |(_, _, font_row)| row_style.unwrap_or(*font_row))
     }
 }
