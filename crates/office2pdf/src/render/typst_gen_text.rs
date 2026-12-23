@@ -5724,6 +5724,12 @@ fn split_overlong_latin_token(
         return None;
     }
 
+    let mut part_widths_pt = if sheet_wrap {
+        hyphen_part_widths_pt(&measured_pieces)
+    } else {
+        Vec::new()
+    }
+    .into_iter();
     let mut chunks: Vec<Vec<EojeolPiece>> = vec![Vec::new()];
     let mut chunk_advance_pt: f64 = 0.0;
     for (piece, glyphs) in measured_pieces {
@@ -5739,7 +5745,16 @@ fn split_overlong_latin_token(
         }
 
         for (character, advance_pt) in glyphs {
-            if chunk_advance_pt > 0.0 && chunk_advance_pt + advance_pt > measure_pt {
+            // The hyphen-ended parts of a sheet word wrap as words do: one
+            // that no longer fits the line starts the next, and only one
+            // wider than a whole line breaks at a character.
+            let starts_unfitting_part: bool = part_widths_pt
+                .next()
+                .flatten()
+                .is_some_and(|part_pt| chunk_advance_pt + part_pt > measure_pt);
+            if chunk_advance_pt > 0.0
+                && (starts_unfitting_part || chunk_advance_pt + advance_pt > measure_pt)
+            {
                 chunks.push(Vec::new());
                 chunk_advance_pt = 0.0;
             }
@@ -5769,19 +5784,31 @@ fn windows_printer_advance_pt(advance_em: f64, size_pt: f64) -> f64 {
 /// fits `measure_pt`: such a word breaks after its hyphens, as Excel breaks
 /// it, and needs no break inside a part. A word without a hyphen is one part.
 fn hyphen_parts_fit(measured_pieces: &[(&EojeolPiece, Vec<(char, f64)>)], measure_pt: f64) -> bool {
-    let mut part_pt: f64 = 0.0;
-    let mut has_hyphen: bool = false;
+    let parts_pt: Vec<f64> = hyphen_part_widths_pt(measured_pieces)
+        .into_iter()
+        .flatten()
+        .collect();
+    let has_hyphen: bool = measured_pieces
+        .iter()
+        .flat_map(|(_, glyphs)| glyphs)
+        .any(|(character, _)| *character == '-');
+    has_hyphen && parts_pt.iter().all(|part_pt| *part_pt <= measure_pt)
+}
+
+/// One entry per character of the word: the width of the part it opens, a
+/// part being the text up to a hyphen or the word's end, or `None` inside one.
+fn hyphen_part_widths_pt(measured_pieces: &[(&EojeolPiece, Vec<(char, f64)>)]) -> Vec<Option<f64>> {
+    let mut widths_pt: Vec<Option<f64>> = Vec::new();
+    let mut part_start: Option<usize> = None;
     for (character, advance_pt) in measured_pieces.iter().flat_map(|(_, glyphs)| glyphs) {
-        part_pt += advance_pt;
-        if part_pt > measure_pt {
-            return false;
-        }
+        let start: usize = *part_start.get_or_insert(widths_pt.len());
+        widths_pt.push(None);
+        *widths_pt[start].get_or_insert(0.0) += advance_pt;
         if *character == '-' {
-            has_hyphen = true;
-            part_pt = 0.0;
+            part_start = None;
         }
     }
-    has_hyphen
+    widths_pt
 }
 
 fn push_overlong_character(chunk: &mut Vec<EojeolPiece>, source: &EojeolPiece, character: char) {
