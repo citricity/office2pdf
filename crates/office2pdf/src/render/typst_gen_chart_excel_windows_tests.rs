@@ -659,23 +659,118 @@ fn the_primary_group_is_the_one_whose_category_axis_is_drawn() {
     assert!(place("[7]") < 100.0 && place("[45]") > 200.0, "{source}");
 }
 
+/// A 3-D bar, line or area chart, seen as `view` has it.
+fn solid(kind: &str, grouping: &str, view: &str, values: &[&[f64]], extra_axis: &str) -> String {
+    let cats = categories("C", values[0].len());
+    let all: String = (0..values.len())
+        .map(|s| {
+            let fill = ["4472C4", "ED7D31"][s % 2];
+            let properties =
+                format!(r#"<c:spPr><a:solidFill><a:srgbClr val="{fill}"/></a:solidFill></c:spPr>"#);
+            series(s, &properties, &cats, values[s])
+        })
+        .collect();
+    let axes =
+        axis("catAx", (1, 2), "b", "", "") + &axis("valAx", (2, 1), "l", "", "") + extra_axis;
+    let plot = bars("col", &all, &axes)
+        .replace("barChart>", &format!("{kind}>"))
+        .replace(
+            r#"grouping val="clustered""#,
+            &format!(r#"grouping val="{grouping}""#),
+        );
+    let xml = part("", &plot, "").replace("<c:plotArea>", &format!("{view}<c:plotArea>"));
+    source_in(&xml, FRAME)
+}
+
+const STRAIGHT_VIEW: &str =
+    r#"<c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:rAngAx val="1"/></c:view3D>"#;
+const SERIES_AXIS: &str = r#"<c:serAx><c:axId val="3"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="1"/></c:serAx>"#;
+
+/// The filled faces of one colour.
+fn faces_of(source: &str, paint: &str) -> usize {
+    let fill = format!("fill: {paint}");
+    source.lines().filter(|line| line.contains(&fill)).count()
+}
+
+/// Excel draws a 3-D bar as a box: its front in the fill, its right side and
+/// its top darker.
+#[test]
+fn a_3d_bar_shows_its_side_and_its_top() {
+    let source = solid("bar3DChart", "clustered", STRAIGHT_VIEW, &[&[3.0, 9.0]], "");
+    for paint in ["rgb(68, 114, 196)", "rgb(43, 72, 124)", "rgb(51, 86, 148)"] {
+        assert_eq!(faces_of(&source, paint), 2, "{paint}: {source}");
+    }
+}
+
+/// A flat chart's axis clears its marks by a twentieth; a 3-D one's stops at
+/// them.
+#[test]
+fn a_3d_charts_axis_stops_at_the_highest_mark() {
+    let source = solid("bar3DChart", "clustered", STRAIGHT_VIEW, &[&[3.0, 9.0]], "");
+    assert!(
+        source.contains("[9]") && !source.contains("[10]"),
+        "{source}"
+    );
+}
+
 /// A 3-D bar family states no overlap: its stacks still share one slot.
 #[test]
 fn stacked_3d_bars_stand_on_one_another() {
-    let cats = categories("C", 1);
-    let both = series(0, "", &cats, &[3.0]) + &series(1, "", &cats, &[4.0]);
-    let axes: String = axis("catAx", (1, 2), "b", "", "") + &axis("valAx", (2, 1), "l", "", "");
-    let plot = bars("col", &both, &axes)
-        .replace("barChart>", "bar3DChart>")
-        .replace(r#"grouping val="clustered""#, r#"grouping val="stacked""#);
-    let source = source_in(&part("", &plot, ""), FRAME);
-    let lefts: Vec<f64> = source
+    let source = solid(
+        "bar3DChart",
+        "stacked",
+        STRAIGHT_VIEW,
+        &[&[3.0], &[4.0]],
+        "",
+    );
+    let left_of_fill = |paint: &str| {
+        let line = source.lines().find(|line| line.contains(paint));
+        number_after(line.expect("drawn"), "curve.move((").expect("placed")
+    };
+    let gap = left_of_fill("rgb(68, 114, 196)") - left_of_fill("rgb(237, 125, 49)");
+    assert!(gap.abs() < 1e-6, "{gap}: {source}");
+}
+
+/// Series standing one behind another are named along the depth axis.
+#[test]
+fn series_in_depth_are_named_along_their_axis() {
+    let values: &[&[f64]] = &[&[3.0, 9.0], &[5.0, 2.0]];
+    let named = |source: &str| source.matches("[Series").count() + source.matches("[S").count();
+    let without = solid("bar3DChart", "clustered", STRAIGHT_VIEW, values, "");
+    let with = solid("bar3DChart", "standard", STRAIGHT_VIEW, values, SERIES_AXIS);
+    assert!(named(&with) >= named(&without) + 2, "{with}");
+}
+
+/// The title of the depth axis reads upwards beside it.
+#[test]
+fn a_depth_axis_prints_its_title() {
+    let titled = SERIES_AXIS.replace("<c:crossAx", &(title("Depth", 1000) + "<c:crossAx"));
+    let source = solid(
+        "bar3DChart",
+        "standard",
+        STRAIGHT_VIEW,
+        &[&[3.0, 9.0]],
+        &titled,
+    );
+    let line = source
         .lines()
-        .filter(|line| line.contains("rect(") && line.contains("fill: rgb("))
-        .filter_map(|line| number_after(line, "dx: "))
-        .collect();
-    assert_eq!(lefts.len(), 2, "{source}");
-    assert!((lefts[0] - lefts[1]).abs() < 1e-6, "{lefts:?}");
+        .find(|line| line.contains("[Depth]"))
+        .expect("set");
+    assert!(line.contains("rotate(-90deg"), "{line}");
+}
+
+/// A 3-D area chart is drawn, not listed as a table.
+#[test]
+fn a_3d_area_chart_is_drawn() {
+    let source = solid(
+        "area3DChart",
+        "standard",
+        STRAIGHT_VIEW,
+        &[&[3.0, 9.0, 4.0]],
+        SERIES_AXIS,
+    );
+    assert!(faces_of(&source, "rgb(68, 114, 196)") >= 1, "{source}");
+    assert!(!source.contains("#table("), "{source}");
 }
 
 /// A label that would print above the chart moves into it, beside the pie.

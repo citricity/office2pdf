@@ -34,6 +34,7 @@ const CHART_TAG_TYPES: &[(&[u8], ChartType)] = &[
     (b"pie3DChart", ChartType::Pie),
     (b"doughnutChart", ChartType::Doughnut),
     (b"areaChart", ChartType::Area),
+    (b"area3DChart", ChartType::Area),
     (b"scatterChart", ChartType::Scatter),
 ];
 
@@ -49,7 +50,6 @@ const UNPLOTTED_CHART_LABELS: &[(&[u8], &str)] = &[
     (b"stockChart", "Stock Chart"),
     (b"surfaceChart", "Surface Chart"),
     (b"surface3DChart", "Surface Chart"),
-    (b"area3DChart", "Area Chart"),
 ];
 
 /// The settings of a `<c:ofPieChart>` body.
@@ -235,11 +235,8 @@ pub(super) fn parse_chart_xml_with_defaults(
     let mut title_layout: Option<ChartTitleLayout> = None;
     let mut title_overlay: bool = false;
     let mut rounded_corners: Option<bool> = None;
-    // Excel looks down on a 3-D pie that states no view by 30 degrees.
-    let mut view = crate::ir::ChartPieView {
-        elevation_deg: 30.0,
-        turn_deg: 0.0,
-    };
+    let mut view = StatedView::default();
+    let mut view_3d: Option<crate::ir::ChartView3d> = None;
     let mut pie_view: Option<crate::ir::ChartPieView> = None;
     let mut title_paragraph_starts: Vec<usize> = Vec::new();
     let mut legend_origin: Option<(f64, f64)> = None;
@@ -272,11 +269,8 @@ pub(super) fn parse_chart_xml_with_defaults(
             {
                 rounded_corners = Some(ct_boolean(&e));
             }
-            Ok(Event::Start(e) | Event::Empty(e)) if e.local_name().as_ref() == b"rotX" => {
-                view.elevation_deg = xml_util::get_attr_i64(&e, b"val").unwrap_or(0) as f64;
-            }
-            Ok(Event::Start(e) | Event::Empty(e)) if e.local_name().as_ref() == b"rotY" => {
-                view.turn_deg = xml_util::get_attr_i64(&e, b"val").unwrap_or(0) as f64;
+            Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"view3D" => {
+                view = parse_view_3d(&mut reader);
             }
             Ok(Event::Start(ref e)) => {
                 let local = e.local_name();
@@ -347,8 +341,10 @@ pub(super) fn parse_chart_xml_with_defaults(
                         ..Default::default()
                     };
                     if tag == b"pie3DChart" {
-                        pie_view = Some(view);
+                        pie_view = Some(view.of_pie());
                     }
+                    let three_d: bool =
+                        matches!(tag, b"bar3DChart" | b"line3DChart" | b"area3DChart");
                     let family_first_series: usize = series.len();
                     let had_categories: bool = !categories.is_empty();
                     parse_chart_series(
@@ -376,6 +372,9 @@ pub(super) fn parse_chart_xml_with_defaults(
                             bar_direction_chart_type(plot.bar_direction.as_deref()).unwrap_or(other)
                         }
                     };
+                    if three_d {
+                        view_3d = Some(view.of_axes(tag, &plot));
+                    }
                     // Which family drew which series, so a combo plot area's
                     // line does not draw as a column and vice versa. Normalised
                     // against the chart's own family once it is settled, below
@@ -725,6 +724,7 @@ pub(super) fn parse_chart_xml_with_defaults(
         value_axis_number_format,
         axis_details: {
             let series_axis: Option<Axis> = series_axis.filter(|axis| !axis.deleted);
+            let series_axis_drawn: bool = series_axis.is_some();
             crate::ir::ChartAxisDetails {
                 typefaces: crate::ir::ChartTypefaces {
                     category_title: category_axis.title_typeface,
@@ -780,6 +780,10 @@ pub(super) fn parse_chart_xml_with_defaults(
                 windows_worksheet: false,
                 absent_is_true: false,
                 pie_view,
+                view_3d: view_3d.map(|view| crate::ir::ChartView3d {
+                    series_axis: series_axis_drawn,
+                    ..view
+                }),
                 high_low_lines,
                 chart_style: style,
                 rounded_corners,
@@ -2274,6 +2278,9 @@ struct PlotAreaProps {
     /// `<c:gapWidth>`, exclusive to the bar family. Office writes it after the
     /// last `</c:ser>`, so it lands here rather than on a series.
     gap_width: Option<String>,
+    /// `<c:gapDepth>` and `<c:shape>`, which the 3-D families write.
+    gap_depth: Option<String>,
+    shape: Option<String>,
     /// `<c:overlap>`, exclusive to the bar family, and likewise trailing.
     overlap: Option<String>,
     /// `<c:holeSize>`, exclusive to the doughnut family (issue #679).
@@ -2293,6 +2300,82 @@ struct PlotAreaProps {
     category_format: Option<String>,
 }
 
+/// What a `<c:view3D>` states.
+#[derive(Default)]
+struct StatedView {
+    rot_x: Option<f64>,
+    rot_y: Option<f64>,
+    height_percent: Option<f64>,
+    depth_percent: Option<f64>,
+    right_angles: bool,
+    perspective: Option<f64>,
+}
+
+impl StatedView {
+    /// Excel looks down on a 3-D pie that states no view by 30 degrees.
+    fn of_pie(&self) -> crate::ir::ChartPieView {
+        crate::ir::ChartPieView {
+            elevation_deg: self.rot_x.unwrap_or(30.0),
+            turn_deg: self.rot_y.unwrap_or(0.0),
+        }
+    }
+
+    /// The view of a 3-D chart on axes, whose body stated `plot`.
+    fn of_axes(&self, tag: &[u8], plot: &PlotAreaProps) -> crate::ir::ChartView3d {
+        use crate::ir::ChartBarShape;
+        crate::ir::ChartView3d {
+            elevation_deg: self.rot_x.unwrap_or(15.0),
+            turn_deg: self.rot_y.unwrap_or(20.0).rem_euclid(360.0),
+            perspective: (!self.right_angles).then(|| self.perspective.unwrap_or(30.0)),
+            height_percent: self.height_percent,
+            depth_percent: self.depth_percent.unwrap_or(100.0),
+            gap_depth_percent: plot
+                .gap_depth
+                .as_deref()
+                .and_then(|value| bar_percent(value, 0.0, 500.0))
+                .unwrap_or(150.0),
+            in_depth: match plot.grouping.as_deref() {
+                Some(grouping) => grouping == "standard",
+                None => tag != b"bar3DChart",
+            },
+            series_axis: false,
+            shape: match plot.shape.as_deref() {
+                Some("cylinder") => ChartBarShape::Cylinder,
+                Some("cone" | "coneToMax") => ChartBarShape::Cone,
+                Some("pyramid" | "pyramidToMax") => ChartBarShape::Pyramid,
+                _ => ChartBarShape::Box,
+            },
+        }
+    }
+}
+
+fn parse_view_3d(reader: &mut Reader<&[u8]>) -> StatedView {
+    let mut view = StatedView::default();
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e) | Event::Empty(ref e)) => {
+                let stated = || {
+                    xml_util::get_attr_str(e, b"val")
+                        .and_then(|value| value.trim_end_matches('%').parse::<f64>().ok())
+                };
+                match e.local_name().as_ref() {
+                    b"rotX" => view.rot_x = stated(),
+                    b"rotY" => view.rot_y = stated(),
+                    b"hPercent" => view.height_percent = stated(),
+                    b"depthPercent" => view.depth_percent = stated(),
+                    b"rAngAx" => view.right_angles = ct_boolean(e),
+                    b"perspective" => view.perspective = stated(),
+                    _ => {}
+                }
+            }
+            Ok(Event::End(ref e)) if e.local_name().as_ref() == b"view3D" => break,
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    view
+}
+
 impl PlotAreaProps {
     /// Record `e` when it is one of the settings this struct carries.
     fn absorb(&mut self, e: &quick_xml::events::BytesStart) -> bool {
@@ -2309,6 +2392,8 @@ impl PlotAreaProps {
                 .extend(xml_util::get_attr_str(e, b"val").and_then(|v| v.parse::<usize>().ok())),
             b"serLines" => self.series_lines = true,
             b"gapWidth" => self.gap_width = xml_util::get_attr_str(e, b"val"),
+            b"gapDepth" => self.gap_depth = xml_util::get_attr_str(e, b"val"),
+            b"shape" => self.shape = xml_util::get_attr_str(e, b"val"),
             b"overlap" => self.overlap = xml_util::get_attr_str(e, b"val"),
             b"holeSize" => self.hole_size = xml_util::get_attr_str(e, b"val"),
             b"firstSliceAng" => self.first_slice_ang = xml_util::get_attr_str(e, b"val"),

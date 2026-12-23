@@ -18,6 +18,8 @@ mod analysis;
 mod pie;
 #[path = "typst_gen_chart_excel_table.rs"]
 mod table;
+#[path = "typst_gen_chart_excel_3d.rs"]
+mod three_d;
 
 use crate::ir::{ChartAxisCrossing, ChartLine, ChartTextStyle, ChartTitleTurn, ChartValueAxisRole};
 
@@ -123,7 +125,7 @@ pub(super) fn lays_out(chart: &Chart) -> bool {
 
 fn plots_on_axes(chart: &Chart) -> bool {
     chart.axis_details.xy_group.is_none()
-        && chart.axis_details.series_axis_title.is_none()
+        && (chart.axis_details.series_axis_title.is_none() || three_d::view_of(chart).is_some())
         && matches!(
             chart_variant(chart),
             ChartVariant::AxisPlot | ChartVariant::LinePlot
@@ -844,11 +846,13 @@ impl<'a> Legend<'a> {
                 _ => 3,
             },
         );
+        // A 3-D line is a ribbon, keyed by its colour like a bar.
         let is_line = |series: &crate::ir::ChartSeries| {
-            matches!(
-                chart.plot_type_of(series),
-                ChartType::Line | ChartType::Scatter
-            )
+            three_d::view_of(chart).is_none()
+                && matches!(
+                    chart.plot_type_of(series),
+                    ChartType::Line | ChartType::Scatter
+                )
         };
         // The trendlines are listed after every series.
         let trends: Vec<(&crate::ir::ChartTrendline, String)> = chart
@@ -1491,13 +1495,12 @@ fn write_category_labels(
     chart: &Chart,
     plan: &CategoryPlan,
     face: &Face,
-    centre: &dyn Fn(usize) -> f64,
-    axis_y: f64,
+    place: &dyn Fn(usize) -> (f64, f64),
     on_top: bool,
 ) {
     let attrs: String = chart_category_text_attrs(chart);
     for (index, lines) in &plan.labels {
-        let x: f64 = centre(*index);
+        let (x, axis_y): (f64, f64) = place(*index);
         if let Some(deg) = plan.turn {
             let label: &str = &lines[0];
             if label.is_empty() {
@@ -1582,7 +1585,12 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let x_chart: Option<Chart> =
         xy.then(|| analysis::scaled_chart(chart, x_axis_chart(chart), true));
     // What the automatic value axes have to reach.
-    let scaled: &Chart = &analysis::scaled_chart(chart, chart.clone(), false);
+    let mut scaled: Chart = analysis::scaled_chart(chart, chart.clone(), false);
+    let view: Option<crate::ir::ChartView3d> = three_d::view_of(chart);
+    if view.is_some() {
+        scaled = three_d::without_headroom(scaled);
+    }
+    let scaled: &Chart = &scaled;
 
     let value_face = Face::new(
         chart.value_axis_font_family(),
@@ -1650,7 +1658,9 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         details
             .secondary_value_title
             .as_deref()
-            .filter(|_| secondary_drawn.is_some()),
+            .filter(|_| secondary_drawn.is_some())
+            // The title of a 3-D chart's depth axis stands there too.
+            .or(details.series_axis_title.as_deref()),
         &details.typefaces.secondary_value_title,
         details.secondary_value_title_style,
         details.secondary_value_title_turn,
@@ -1762,6 +1772,20 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let top: f64 = title_band + legend_t + top_pad;
     let flat_h: f64 = stated.map_or(frame_h - top - band_b - flat_band, |plot| plot.h);
 
+    // How much of the plot area's extent along the value axis a 3-D plot
+    // leaves that axis.
+    let value_share: f64 = view.map_or(1.0, |view| {
+        let rough = Plot {
+            x: 0.0,
+            y: 0.0,
+            w: (frame_w - band_l - band_r - 40.0).max(MIN_PLOT_PT),
+            h: flat_h.max(MIN_PLOT_PT),
+        };
+        three_d::Scene::new(chart, view, rough).value_run()
+            / if horizontal { rough.w } else { rough.h }
+    });
+    let flat_h: f64 = flat_h * value_share;
+
     // The plot's width follows the labels down its left edge, and those
     // follow the scale, which only needs the plot's length.
     let mut value_scale_primary: ValueScale = value_scale(
@@ -1814,6 +1838,9 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let mut right_pad: f64 = secondary_face.as_ref().map_or(PLOT_INSET_PT, |face| {
         LABEL_EDGE_PT + face.widest(&right_labels) + face.clearance()
     });
+    if let Some(view) = &view {
+        right_pad += three_d::depth_labels_width(chart, view, &category_face);
+    }
     let room_w: f64 = frame_w - band_l - band_r;
     let mut x_scale: Option<ValueScale> = None;
     let mut seat: LabelSeat = side_seat(value_scale_primary);
@@ -1839,7 +1866,12 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
                 ),
                 None => (
                     chart,
-                    value_scale(scaled, ChartValueAxisRole::Primary, plot_w, true),
+                    value_scale(
+                        scaled,
+                        ChartValueAxisRole::Primary,
+                        plot_w * value_share,
+                        true,
+                    ),
                 ),
             };
             if xy {
@@ -1851,7 +1883,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
                 .last()
                 .filter(|_| bottom_labels)
                 .map_or(0.0, |label| bottom_face.width(label));
-            if secondary_drawn.is_none() {
+            if secondary_drawn.is_none() && view.is_none() {
                 right_pad = PLOT_INSET_PT + last / 2.0;
             }
             // Labels standing at an axis inside the plot leave the edge clear.
@@ -1935,15 +1967,14 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         secondary: secondary_scale,
         x_scale,
     };
-    canvas.write_gridlines(out);
-    canvas.write_areas(out);
-    canvas.write_bars(out);
-    canvas.write_axes(out);
-    canvas.write_high_low_lines(out);
-    canvas.write_error_bars(out);
-    canvas.write_lines(out);
-    canvas.write_trendlines(out);
-    canvas.write_data_labels(out);
+    // A 3-D plot stands in a box of its own, and its labels along that.
+    let scene: Option<three_d::Scene> = view.map(|view| three_d::Scene::new(chart, view, plot));
+    if let Some(scene) = &scene {
+        scene.write(out, value_scale_primary);
+        scene.write_depth_labels(out, &category_face);
+    } else {
+        canvas.write(out);
+    }
 
     // Tick labels.
     if value_labels {
@@ -1954,10 +1985,18 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         let foot_y: f64 = plot.bottom() - foot.at * plot.h;
         for (tick, text) in value_scale_primary.ticks().iter().zip(&texts) {
             let at: f64 = value_scale_primary.fraction(*tick);
+            let (axis_x, foot_y, along): (f64, f64, f64) = match &scene {
+                Some(scene) => {
+                    let (x, y): (f64, f64) = scene.value_place(at);
+                    (x, y, if horizontal { x } else { y })
+                }
+                None if horizontal => (axis_x, foot_y, plot.x + at * plot.w),
+                None => (axis_x, foot_y, plot.y + (1.0 - at) * plot.h),
+            };
             let (point, anchor): ((f64, f64), Anchor) = if horizontal {
                 (
                     (
-                        plot.x + at * plot.w,
+                        along,
                         if foot.beyond {
                             foot_y - value_face.label_gap() - value_face.descent
                         } else {
@@ -1967,7 +2006,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
                     Anchor::Center,
                 )
             } else {
-                let y: f64 = plot.y + (1.0 - at) * plot.h + value_face.axis_seat();
+                let y: f64 = along + value_face.axis_seat();
                 if seat.beyond {
                     ((axis_x + value_face.clearance(), y), Anchor::Left)
                 } else {
@@ -1992,8 +2031,10 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
             chart,
             plan,
             &category_face,
-            &|index| canvas.category_x(index),
-            axis_y,
+            &|index| match &scene {
+                Some(scene) => scene.category_place(index),
+                None => (canvas.category_x(index), axis_y),
+            },
             foot.beyond,
         );
     }
@@ -2033,6 +2074,10 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         for (index, lines) in left_lines.iter().enumerate().step_by(step.max(1)) {
             let block_w: f64 = category_face.widest(lines);
             let above: f64 = lines.len().saturating_sub(1) as f64 * category_face.line / 2.0;
+            let (axis_x, middle): (f64, f64) = match &scene {
+                Some(scene) => scene.category_place(index),
+                None => (axis_x, canvas.category_y(index)),
+            };
             for (number, line) in lines.iter().enumerate() {
                 write_text(
                     out,
@@ -2042,7 +2087,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
                         } else {
                             axis_x - category_face.clearance() - block_w / 2.0
                         },
-                        canvas.category_y(index) + category_face.axis_seat() - above
+                        middle + category_face.axis_seat() - above
                             + number as f64 * category_face.line,
                     ),
                     Anchor::Center,
@@ -2232,6 +2277,19 @@ struct Span {
 }
 
 impl Canvas<'_> {
+    /// The flat plot: its grid, marks, axes and labels.
+    fn write(&self, out: &mut String) {
+        self.write_gridlines(out);
+        self.write_areas(out);
+        self.write_bars(out);
+        self.write_axes(out);
+        self.write_high_low_lines(out);
+        self.write_error_bars(out);
+        self.write_lines(out);
+        self.write_trendlines(out);
+        self.write_data_labels(out);
+    }
+
     fn band(&self) -> f64 {
         let run: f64 = if self.horizontal {
             self.plot.h

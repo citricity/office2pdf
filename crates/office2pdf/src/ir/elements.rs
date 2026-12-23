@@ -812,6 +812,8 @@ pub struct ChartAxisDetails {
     pub absent_is_true: bool,
     /// The view of a pie drawn as a disc in perspective (`<c:pie3DChart>`).
     pub pie_view: Option<ChartPieView>,
+    /// How a 3-D bar, line or area chart is seen.
+    pub view_3d: Option<ChartView3d>,
     /// `<c:style>`: which of Office's 48 chart styles colours the chart.
     pub chart_style: Option<i64>,
     /// `<c:hiLowLines>`: a line from each category's highest line point to its
@@ -860,6 +862,39 @@ pub struct ChartAxisDetails {
     /// `<c:plotArea><c:spPr>`: the plot rectangle's own fill and outline.
     pub plot_area_fill: ChartAreaFill,
     pub plot_area_outline: ChartAreaOutline,
+}
+
+/// How a 3-D bar, line or area chart is seen (`<c:view3D>`) and what stands
+/// in its depth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChartView3d {
+    /// `<c:rotX>`: how far the viewer looks down, in degrees.
+    pub elevation_deg: f64,
+    /// `<c:rotY>`: how far the chart is turned to its left, in degrees.
+    pub turn_deg: f64,
+    /// `<c:perspective>`, twice the field of view in degrees; `None` where
+    /// `<c:rAngAx>` keeps the axes at right angles.
+    pub perspective: Option<f64>,
+    /// `<c:hPercent>`: the height as a share of the width.
+    pub height_percent: Option<f64>,
+    /// `<c:depthPercent>` and `<c:gapDepth>`.
+    pub depth_percent: f64,
+    pub gap_depth_percent: f64,
+    /// `<c:grouping val="standard"/>`: the series stand behind one another.
+    pub in_depth: bool,
+    /// Whether the depth axis (`<c:serAx>`) names the series.
+    pub series_axis: bool,
+    pub shape: ChartBarShape,
+}
+
+/// The solid a 3-D bar is drawn as (`<c:shape>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChartBarShape {
+    #[default]
+    Box,
+    Cylinder,
+    Cone,
+    Pyramid,
 }
 
 /// How a `<c:pie3DChart>` is seen (`<c:view3D>`).
