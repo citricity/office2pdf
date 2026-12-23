@@ -1587,6 +1587,7 @@ fn empty_sheet_context(
         wrapped_row_heights_pt: std::collections::HashMap::new(),
         indent_unit_pt: resolve_indent_unit_pt(normal_font),
         hidden,
+        printed_reach: xlsx_cells::PrintedReach::default(),
         // No cell prints text on a sheet without used cells.
         print_full_cell_text: false,
         right_to_left: false,
@@ -2143,7 +2144,7 @@ impl XlsxParser {
         // crates.io umya v2 drops `thickTop`, so read both row-boundary flags
         // from the package as one printed-track input (issue #1228).
         let row_boundary_points = row_boundaries::extract_row_boundary_points(data, options.layout);
-        let unspanned_style_rows = row_boundaries::extract_unspanned_style_rows(data);
+        let row_style_tags = row_boundaries::extract_row_style_tags(data);
         let rule_formulas = RuleFormulas::new(&book, data);
         let print_setups = fit_to_page::sheets_print_setup(data);
         // Pivot tables that print their row labels again on every page.
@@ -2263,7 +2264,7 @@ impl XlsxParser {
                     Some(book.get_theme()),
                     cell_indents.get(sheet.get_name()),
                     row_boundary_points.get(sheet.get_name()),
-                    unspanned_style_rows.get(sheet.get_name()),
+                    row_style_tags.get(sheet.get_name()),
                     sparklines_by_sheet.get(sheet.get_name()),
                     indexed_colors.as_deref(),
                     !format_properties_less_sheets.contains(sheet.get_name()),
@@ -2906,7 +2907,7 @@ impl Parser for XlsxParser {
         // crates.io umya v2 drops `thickTop`, so read both row-boundary flags
         // from the package as one printed-track input (issue #1228).
         let row_boundary_points = row_boundaries::extract_row_boundary_points(data, options.layout);
-        let unspanned_style_rows = row_boundaries::extract_unspanned_style_rows(data);
+        let row_style_tags = row_boundaries::extract_row_style_tags(data);
         let rule_formulas = RuleFormulas::new(&book, data);
         let print_setups = fit_to_page::sheets_print_setup(data);
         // Pivot tables that print their row labels again on every page.
@@ -3024,7 +3025,7 @@ impl Parser for XlsxParser {
                     Some(book.get_theme()),
                     cell_indents.get(sheet.get_name()),
                     row_boundary_points.get(sheet.get_name()),
-                    unspanned_style_rows.get(sheet.get_name()),
+                    row_style_tags.get(sheet.get_name()),
                     sparklines_by_sheet.get(sheet.get_name()),
                     indexed_colors.as_deref(),
                     !format_properties_less_sheets.contains(sheet.get_name()),

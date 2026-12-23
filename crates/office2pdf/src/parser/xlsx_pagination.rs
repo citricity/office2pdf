@@ -1388,9 +1388,13 @@ fn scale_sheet_text_box(text_box: &mut crate::ir::SheetTextBox, scale: f64) {
 }
 
 /// Whether a cell paints anything of its own: text, a fill, a border, or a
-/// conditional-format decoration. A continued line is judged by
+/// conditional-format decoration. A cell that says whether it counts as
+/// printed is taken at its word. A continued line is judged by
 /// [`SpillContinuation::paints`] where it is placed.
 fn cell_carries_ink(cell: &TableCell) -> bool {
+    if let Some(counts) = cell.counts_as_printed {
+        return counts;
+    }
     cell_carries_text(cell)
         || cell.background.is_some()
         || cell.border.as_ref().is_some_and(|border| {

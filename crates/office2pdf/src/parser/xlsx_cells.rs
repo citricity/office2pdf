@@ -2459,6 +2459,8 @@ pub(super) struct SheetContext {
     pub(super) indent_unit_pt: f64,
     /// The rows and columns the sheet hides and the caller leaves out.
     pub(super) hidden: HiddenTracks,
+    /// What counts towards the printed range beside the cells' own ink.
+    pub(super) printed_reach: PrintedReach,
     /// Print the whole text of a cell that does not wrap, rather than the
     /// first 1,024 UTF-16 code units of each run that Excel prints
     /// (`ConvertOptions::print_full_cell_text`, issue #2578).
@@ -2558,6 +2560,69 @@ impl HiddenTracks {
 
     fn is_empty(&self) -> bool {
         self.rows.is_empty() && self.columns.is_empty()
+    }
+}
+
+/// What of a sheet counts towards the range Excel prints, beside the cells'
+/// own ink.
+#[derive(Debug, Clone, Default)]
+pub(super) struct PrintedReach {
+    /// Whether these are Windows Excel's rules, measured on its exports.
+    is_windows: bool,
+    row_style_tags: super::row_boundaries::RowStyleTags,
+    /// The last column each block of rows holds a cell or names in `spans`.
+    /// The fill of a row style paints the whole printed row, but counts as
+    /// something to print only this far: a yellow row 1 beside an empty
+    /// styled H7 prints pages out to H, and none beside an H17.
+    row_block_ends: HashMap<u32, u32>,
+}
+
+impl PrintedReach {
+    fn of(
+        sheet: &umya_spreadsheet::Worksheet,
+        is_windows: bool,
+        row_style_tags: Option<&super::row_boundaries::RowStyleTags>,
+    ) -> Self {
+        let row_style_tags = row_style_tags.cloned().unwrap_or_default();
+        let mut row_block_ends: HashMap<u32, u32> = HashMap::new();
+        if is_windows {
+            row_block_ends.clone_from(row_style_tags.block_span_ends());
+            for cell in sheet.get_cell_collection() {
+                let coordinate = cell.get_coordinate();
+                let block: u32 = super::row_boundaries::row_block(*coordinate.get_row_num());
+                let end: &mut u32 = row_block_ends.entry(block).or_default();
+                *end = (*coordinate.get_col_num()).max(*end);
+            }
+        }
+        Self {
+            is_windows,
+            row_style_tags,
+            row_block_ends,
+        }
+    }
+
+    /// The last column the fill of `row`'s own style counts out to; zero
+    /// where it counts nowhere.
+    fn row_fill_end(&self, row: u32) -> u32 {
+        if self.is_windows {
+            if !self.row_style_tags.applies_to(row) {
+                return 0;
+            }
+            let block: u32 = super::row_boundaries::row_block(row);
+            self.row_block_ends.get(&block).copied().unwrap_or(0)
+        } else if self.row_style_tags.spans(row) {
+            MAX_XLSX_COLUMNS
+        } else {
+            0
+        }
+    }
+
+    /// Whether `cell` counts for its value alone. On Windows a text counts
+    /// however empty, a formula's result included: a page that holds nothing
+    /// else prints blank.
+    fn counts_value(&self, cell: &umya_spreadsheet::Cell) -> bool {
+        let value = cell.get_cell_value();
+        !value.get_raw_value().is_empty() || (self.is_windows && value.is_formula())
     }
 }
 
@@ -5924,6 +5989,22 @@ pub(super) fn build_rows_for_range(
                 (indented != default_cell_padding(ctx.normal_font.as_ref())).then_some(indented)
             };
 
+            // A row style's fill paints on past the columns its block of rows
+            // reaches, but prints no page for that; an empty text does.
+            let counts_as_printed: Option<bool> = ctx
+                .uses_windows_layout()
+                .then(|| match umya_cell {
+                    Some(cell) => ctx.printed_reach.counts_value(cell).then_some(true),
+                    None => (background.is_some()
+                        && background == row_style_fill
+                        && border.is_none()
+                        && data_bar.is_none()
+                        && icon_text.is_none()
+                        && sparkline.is_none()
+                        && col_idx > ctx.printed_reach.row_fill_end(row_idx))
+                    .then_some(false),
+                })
+                .flatten();
             cells.push(TableCell {
                 content,
                 col_span,
@@ -5951,6 +6032,7 @@ pub(super) fn build_rows_for_range(
                     CellRotation::Turned(degrees) if rotated => Some(degrees),
                     _ => None,
                 },
+                counts_as_printed,
             });
         }
 
@@ -6096,18 +6178,27 @@ fn inferred_printed_max_col(
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     table_styles: &[crate::parser::xlsx::tables::RangeStyle],
     cond_fmt_overrides: &HashMap<(u32, u32), crate::parser::cond_fmt::CondFmtOverride>,
+    reach: &PrintedReach,
 ) -> u32 {
     let cell_max: u32 = sheet
         .get_cell_collection()
         .iter()
         .filter(|cell| {
-            !cell.get_cell_value().get_raw_value().is_empty()
+            reach.counts_value(cell)
                 || extract_cell_background(cell, theme).is_some()
                 || extract_cell_borders(cell, theme).is_some()
         })
         .map(|cell| *cell.get_coordinate().get_col_num())
         .max()
         .unwrap_or(0);
+    let row_style_max: u32 = if reach.is_windows {
+        filled_style_rows(sheet, theme, reach)
+            .map(|row| reach.row_fill_end(row))
+            .max()
+            .unwrap_or(0)
+    } else {
+        0
+    };
     let table_max: u32 = table_styles
         .iter()
         .filter_map(|style| style.painted_end_col())
@@ -6122,7 +6213,10 @@ fn inferred_printed_max_col(
         .max()
         .unwrap_or(0);
 
-    cell_max.max(table_max).max(conditional_max)
+    cell_max
+        .max(row_style_max)
+        .max(table_max)
+        .max(conditional_max)
 }
 
 /// Last row that contributes visible sheet ink, by the same test
@@ -6144,7 +6238,7 @@ fn inferred_printed_max_row(
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     table_styles: &[crate::parser::xlsx::tables::RangeStyle],
     cond_fmt_overrides: &HashMap<(u32, u32), crate::parser::cond_fmt::CondFmtOverride>,
-    unspanned_style_rows: Option<&std::collections::HashSet<u32>>,
+    reach: &PrintedReach,
 ) -> u32 {
     let cell_max: u32 = sheet
         .get_cell_collection()
@@ -6159,17 +6253,8 @@ fn inferred_printed_max_row(
         .max()
         .unwrap_or(0);
     // A row style's fill paints the row's cell-less positions (see
-    // `build_rows_for_range`), so a filled row is ink with no cell in it,
-    // but Windows Excel only counts it when the `<row>` declares its
-    // `spans` ([`super::row_boundaries::extract_unspanned_style_rows`]).
-    let row_style_max: u32 = sheet
-        .get_row_dimensions()
-        .iter()
-        .filter(|row| !unspanned_style_rows.is_some_and(|rows| rows.contains(row.get_row_num())))
-        .filter(|row| extract_style_background(row.get_style(), theme).is_some())
-        .map(|row| *row.get_row_num())
-        .max()
-        .unwrap_or(0);
+    // `build_rows_for_range`), so a filled row is ink with no cell in it.
+    let row_style_max: u32 = filled_style_rows(sheet, theme, reach).max().unwrap_or(0);
     let table_max: u32 = table_styles
         .iter()
         .filter_map(|style| style.painted_end_row())
@@ -6188,6 +6273,23 @@ fn inferred_printed_max_row(
         .max(row_style_max)
         .max(table_max)
         .max(conditional_max)
+}
+
+/// The rows whose own style fills them and counts as something to print.
+fn filled_style_rows<'a>(
+    sheet: &'a umya_spreadsheet::Worksheet,
+    theme: Option<&'a umya_spreadsheet::structs::drawing::Theme>,
+    reach: &'a PrintedReach,
+) -> impl Iterator<Item = u32> + 'a {
+    sheet
+        .get_row_dimensions()
+        .into_iter()
+        .filter(move |row| {
+            let number: u32 = *row.get_row_num();
+            reach.row_fill_end(number) > 0
+        })
+        .filter(move |row| extract_style_background(row.get_style(), theme).is_some())
+        .map(|row| *row.get_row_num())
 }
 
 /// The last printed column once unwrapped text overflow is honoured.
@@ -6344,7 +6446,7 @@ pub(super) fn prepare_sheet_context(
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     cell_indents: Option<&super::indent::CellIndentLevels>,
     row_boundary_points: Option<&super::row_boundaries::RowBoundaryPoints>,
-    unspanned_style_rows: Option<&std::collections::HashSet<u32>>,
+    row_style_tags: Option<&super::row_boundaries::RowStyleTags>,
     sparklines: Option<&HashMap<(u32, u32), crate::ir::SparklineInfo>>,
     indexed_colors: Option<&[Option<Color>]>,
     has_sheet_format_properties: bool,
@@ -6359,6 +6461,8 @@ pub(super) fn prepare_sheet_context(
     let sparkline_max_col = sparklines.keys().map(|(col, _)| *col).max().unwrap_or(0);
     let sparkline_max_row = sparklines.keys().map(|(_, row)| *row).max().unwrap_or(0);
     max_row = max_row.max(sparkline_max_row);
+    let is_windows: bool = normal_font.is_some_and(NormalFont::uses_windows_layout);
+    let printed_reach = PrintedReach::of(sheet, is_windows, row_style_tags);
     // A merged range prints even with nothing in it: Windows Excel prints a
     // sheet holding only an empty merge as a blank page, and an empty merge
     // past the last value widens or lengthens the printed range.
@@ -6389,7 +6493,13 @@ pub(super) fn prepare_sheet_context(
     let mut max_col: u32 = if is_exact {
         worksheet_max_col
     } else {
-        inferred_printed_max_col(sheet, theme, &table_styles, &cond_fmt_overrides)
+        inferred_printed_max_col(
+            sheet,
+            theme,
+            &table_styles,
+            &cond_fmt_overrides,
+            &printed_reach,
+        )
     }
     .max(sparkline_max_col)
     .max(merge_max_col);
@@ -6405,7 +6515,7 @@ pub(super) fn prepare_sheet_context(
             theme,
             &table_styles,
             &cond_fmt_overrides,
-            unspanned_style_rows,
+            &printed_reach,
         )
         .max(sparkline_max_row);
     }
@@ -6522,6 +6632,7 @@ pub(super) fn prepare_sheet_context(
         wrapped_row_heights_pt: HashMap::new(),
         indent_unit_pt,
         hidden,
+        printed_reach,
         print_full_cell_text,
         right_to_left,
         number_display: NumberDisplay::default(),

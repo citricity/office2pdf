@@ -8,6 +8,7 @@ use crate::ir::{
 
 fn cell(text: &str) -> TableCell {
     TableCell {
+        counts_as_printed: None,
         content: vec![Block::Paragraph(Paragraph {
             style: ParagraphStyle::default(),
             runs: vec![Run {

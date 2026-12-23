@@ -1116,6 +1116,7 @@ fn resolve_vmerge_and_build_rows(raw_rows: &[RawRow]) -> Vec<TableRow> {
                         row_has_thick_bottom: false,
                         wraps_text: false,
                         text_rotation_deg: None,
+                        counts_as_printed: None,
                     });
                 }
                 _ => {
@@ -1143,6 +1144,7 @@ fn resolve_vmerge_and_build_rows(raw_rows: &[RawRow]) -> Vec<TableRow> {
                         row_has_thick_bottom: false,
                         wraps_text: false,
                         text_rotation_deg: None,
+                        counts_as_printed: None,
                     });
                 }
             }

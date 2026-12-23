@@ -93,6 +93,89 @@ fn page_count(xlsx: &[u8]) -> u32 {
     whole
 }
 
+/// A text cell counts however empty, a formula's empty result included; a
+/// cell that carries only a number format does not.
+#[test]
+fn an_empty_text_past_the_page_prints_a_blank_page() {
+    for (cell, below, expected) in [
+        (r#"<c r="D1" t="inlineStr"><is><t></t></is></c>"#, "", 2),
+        (r#"<c r="D1" t="str"><f>""</f><v></v></c>"#, "", 2),
+        (r#"<c r="D1" s="2"/>"#, "", 1),
+        (
+            "",
+            r#"<row r="60"><c r="A60" t="inlineStr"><is><t></t></is></c></row>"#,
+            2,
+        ),
+    ] {
+        let rows = format!(r#"<row r="1">{THREE_CELLS}{cell}</row>{below}"#);
+        assert_eq!(
+            page_count(&workbook(COLUMNS, &rows, "")),
+            expected,
+            "{rows}"
+        );
+    }
+}
+
+/// The fill of a row's own style prints pages out to the last column that any
+/// row of the same 16 holds a cell or spans, and no further.
+#[test]
+fn a_filled_row_style_prints_as_far_as_its_block_of_rows() {
+    let filled = r#"s="1" customFormat="1""#;
+    for (rows, expected) in [
+        (
+            format!(r#"<row r="1" spans="1:8" {filled}>{THREE_CELLS}</row>"#),
+            3,
+        ),
+        (format!(r#"<row r="1" {filled}>{THREE_CELLS}</row>"#), 1),
+        (
+            format!(r#"<row r="1" {filled}>{THREE_CELLS}</row><row r="7"><c r="H7" s="2"/></row>"#),
+            3,
+        ),
+        (
+            format!(
+                r#"<row r="1" spans="1:3" {filled}>{THREE_CELLS}</row><row r="17"><c r="H17" s="2"/></row>"#
+            ),
+            1,
+        ),
+        (
+            format!(
+                r#"<row r="1">{THREE_CELLS}</row><row r="7" spans="1:8"><c r="H7" s="2"/></row>"#
+            ),
+            1,
+        ),
+        // Down the sheet: rows 5 and 6 share row 1's block, 20 and 21 do not.
+        (
+            format!(
+                r#"<row r="1">{THREE_CELLS}</row><row r="5" ht="400" customHeight="1" {filled}/><row r="6" ht="400" customHeight="1" {filled}/>"#
+            ),
+            2,
+        ),
+        (
+            format!(
+                r#"<row r="1">{THREE_CELLS}</row><row r="20" ht="400" customHeight="1" {filled}/><row r="21" ht="400" customHeight="1" {filled}/>"#
+            ),
+            1,
+        ),
+    ] {
+        assert_eq!(
+            page_count(&workbook(COLUMNS, &rows, "")),
+            expected,
+            "{rows}"
+        );
+    }
+}
+
+/// The last page-column ends at its last page that counts: rows filled only
+/// by a style whose block stops short of it print no page of it.
+#[test]
+fn a_row_style_fill_past_its_block_adds_no_last_page() {
+    let filled = r#"spans="1:3" ht="400" customHeight="1" s="1" customFormat="1""#;
+    let rows = format!(
+        r#"<row r="1">{THREE_CELLS}<c r="D1"><v>1</v></c><c r="E1"><v>1</v></c></row><row r="20" {filled}/><row r="21" {filled}/>"#
+    );
+    assert_eq!(page_count(&workbook(COLUMNS, &rows, "")), 3);
+}
+
 /// With no print titles the last page-column ends at its last inked page.
 /// With any, rows or columns, it prints on every page-row, whether or not the
 /// titles reach it.

@@ -2862,6 +2862,11 @@ pub struct TableCell {
     /// -90). The text is set on one line and turned with the row sized to
     /// fit. Never set on Word/PowerPoint cells.
     pub text_rotation_deg: Option<f64>,
+    /// Whether a worksheet cell counts as something to print, where that is
+    /// not what it paints: Excel prints a page for a cell holding an empty
+    /// text, and none for a row style's fill alone past the columns its rows
+    /// span. `None` on every other cell.
+    pub counts_as_printed: Option<bool>,
 }
 
 impl Default for TableCell {
@@ -2890,6 +2895,7 @@ impl Default for TableCell {
             row_has_thick_bottom: false,
             wraps_text: false,
             text_rotation_deg: None,
+            counts_as_printed: None,
         }
     }
 }
