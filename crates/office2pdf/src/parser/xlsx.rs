@@ -1096,8 +1096,15 @@ fn anchored_image(
     let row_height_at =
         |row_zero_based: u32| -> f64 { ctx.printed_row_track_pt(sheet, row_zero_based + 1, false) };
 
-    let (from_x_pt, from_y_pt): (f64, f64) =
+    let (mut from_x_pt, mut from_y_pt): (f64, f64) =
         ctx.drawing_offset_pt(anchor.from_col_off_emu, anchor.from_row_off_emu);
+    // Excel on Windows stops a start offset that passes its cell at the
+    // cell's far edge: a shape stated two column widths into C starts at D.
+    // Measured for a two-cell anchor only.
+    if anchor.to.is_some() && ctx.uses_windows_layout() {
+        from_x_pt = from_x_pt.min(column_width_at(anchor.from_col));
+        from_y_pt = from_y_pt.min(row_height_at(anchor.from_row));
+    }
     let (width, height): (f64, f64) = if let Some((to_col, to_col_off, to_row, to_row_off)) =
         anchor.to
     {

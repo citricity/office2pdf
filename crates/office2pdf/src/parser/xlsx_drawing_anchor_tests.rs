@@ -1143,3 +1143,31 @@ fn columns_added_for_a_drawing_print_as_wide_as_the_cells_columns() {
         "{widths:?}"
     );
 }
+
+/// A drawing whose start offset passes its cell starts on the cell's far
+/// edge: Windows Excel's export of a shape stated two column widths and two
+/// row heights into C3 starts it at D4's corner.
+#[test]
+fn windows_start_offsets_stop_at_their_cells_far_edge() {
+    let place = |from: String| {
+        let drawing = format!(
+            "<xdr:twoCellAnchor>{from}{}{PICTURE}<xdr:clientData/></xdr:twoCellAnchor>",
+            to_cell(5, 8)
+        );
+        let doc = parse_windows(&with_drawing(
+            &workbook(|sheet| {
+                sheet.get_cell_mut((1, 1)).set_value("x");
+            }),
+            &drawing,
+        ));
+        let image = &sheet_pages(&doc)[0].images[0];
+        (
+            image.x_offset_pt,
+            image.y_offset_pt,
+            image.image.width,
+            image.image.height,
+        )
+    };
+    let past = "<xdr:from><xdr:col>2</xdr:col><xdr:colOff>1219200</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>381000</xdr:rowOff></xdr:from>";
+    assert_eq!(place(past.to_string()), place(from_cell(3, 3)));
+}
