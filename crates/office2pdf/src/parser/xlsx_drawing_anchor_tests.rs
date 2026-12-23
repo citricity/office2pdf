@@ -265,6 +265,11 @@ fn three_row_sheet(sheet: &mut umya_spreadsheet::Worksheet) {
 /// `data` with printed gridlines, so every page-column of the printed range
 /// prints even where it holds no cell ink.
 fn with_gridlines(data: &[u8]) -> Vec<u8> {
+    with_print_option(data, "gridLines")
+}
+
+/// `data` with the switch `option` of its sheet's print options on.
+fn with_print_option(data: &[u8], option: &str) -> Vec<u8> {
     let mut archive = zip::ZipArchive::new(Cursor::new(data)).expect("readable zip");
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..archive.len() {
@@ -277,7 +282,7 @@ fn with_gridlines(data: &[u8]) -> Vec<u8> {
                 .expect("sheet is utf-8")
                 .replace(
                     "<pageMargins",
-                    r#"<printOptions gridLines="1"/><pageMargins"#,
+                    &format!(r#"<printOptions {option}="1"/><pageMargins"#),
                 )
                 .into_bytes();
         }
@@ -1671,4 +1676,50 @@ fn a_picture_placed_in_a_cell_prints_fitted_to_it() {
         }),
         [0.0, 0.0, merged, merged],
     );
+}
+
+/// Under printed column letters, a drawing begun above the print area is cut
+/// at the area's first row (Windows Excel): it covered the letters.
+#[test]
+fn a_drawing_begun_above_the_print_area_stops_under_the_column_letters() {
+    let data = {
+        let shape = format!(
+            r#"<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="3" name="S"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr/><xdr:txBody><a:bodyPr tIns="{}"/>{}{}</xdr:txBody></xdr:sp>"#,
+            // The box begins two rows above the area: 29.04pt. Its first
+            // line lies over the letters, its second over the rows.
+            emu(16.0),
+            text_paragraph("above"),
+            text_paragraph("within"),
+        );
+        let anchors = format!(
+            "<xdr:twoCellAnchor>{}{}{shape}<xdr:clientData/></xdr:twoCellAnchor>",
+            from_cell(0, 2),
+            to_cell(3, 9)
+        );
+        with_drawing(
+            &workbook(|sheet| {
+                for row in 1..=12 {
+                    sheet.get_cell_mut((1, row)).set_value_number(row);
+                }
+                sheet
+                    .add_defined_name("_xlnm.Print_Area", "Sheet1!$A$5:$D$12")
+                    .unwrap();
+            }),
+            &anchors,
+        )
+    };
+    let printed = |data: &[u8]| -> Vec<String> {
+        let source = crate::render::typst_gen::generate_typst(&parse_windows(data))
+            .unwrap()
+            .source;
+        crate::render::pdf::compiled_text_runs(&source, 0)
+            .unwrap()
+            .into_iter()
+            .map(|run| run.text)
+            .collect()
+    };
+    let shows = |runs: &[String], text: &str| runs.iter().any(|run| run.contains(text));
+    let with_letters = printed(&with_print_option(&data, "headings"));
+    assert!(shows(&with_letters, "within"), "{with_letters:?}");
+    assert!(!shows(&with_letters, "above"), "{with_letters:?}");
 }

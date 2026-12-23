@@ -2606,6 +2606,19 @@ fn sheet_drawing_layer(
 /// within them: an outline or a rounded track, not a continued drawing.
 const CONTINUED_DRAWING_TOLERANCE_PT: f64 = 1.0;
 
+/// The height of the column letters printed over the sheet's first rows, zero
+/// without them. Drawings' offsets count from above the letters.
+fn heading_strip_pt(page: &SheetPage) -> f64 {
+    if !page.table.prints_headings {
+        return 0.0;
+    }
+    page.table
+        .rows
+        .first()
+        .and_then(|row| row.height)
+        .unwrap_or(0.0)
+}
+
 /// The row markers a sheet grid carries so its drawings can continue down
 /// the pages, when a drawing reaches below the first page's printable
 /// height or past either end of its rows; `None` otherwise, which keeps the
@@ -2651,7 +2664,7 @@ fn sheet_row_markers(page: &SheetPage, layer_label: &str) -> Option<SheetRowMark
     // above this page's rows.
     let continues_from_above: bool = extents
         .iter()
-        .any(|(y_pt, _)| *y_pt < -CONTINUED_DRAWING_TOLERANCE_PT);
+        .any(|(y_pt, _)| *y_pt < heading_strip_pt(page) - CONTINUED_DRAWING_TOLERANCE_PT);
     // One running past the last of the rows, which end at a manual page break
     // or a print area, is cut there.
     let runs_past_rows: bool = page
@@ -2718,6 +2731,10 @@ fn close_band_guard(out: &mut String, paged: bool) {
 /// the pages before. Repeated print-title rows are header rows, which carry
 /// no markers, so on later pages the band starts below them.
 ///
+/// The first page's column letters are above its band's clip, so a drawing
+/// begun above the printed rows stops under them; on later pages they are a
+/// repeated header like the title rows.
+///
 /// The drawings lie in a box of the page's own size: laid out against the
 /// band's, a turned shape taller than a short band was moved up to fit it.
 fn write_paged_drawing_layer_open(
@@ -2728,6 +2745,7 @@ fn write_paged_drawing_layer_open(
     top_pt: f64,
 ) {
     let top: String = format!("{}pt", format_f64(top_pt));
+    let strip: String = format!("{}pt", format_f64(heading_strip_pt(page)));
     let _ = write!(
         out,
         "context {{ let marker = query(<{label}>); \
@@ -2748,9 +2766,10 @@ fn write_paged_drawing_layer_open(
          .map(b => b.at(1) - b.at(0)).sum(default: 0pt); \
          let in-band(y, h) = y + h > printed.pt() \
          and y < (printed + here-band.at(1) - here-band.at(0)).pt(); \
-         place(top + left, dy: here-band.at(0))[#box(width: {width}pt, \
-         height: here-band.at(1) - here-band.at(0), clip: true)[#place(top + left, \
-         dy: -printed - {top})[#box(width: {width}pt, height: {height}pt)[",
+         let strip = if here().page() == first {{ {strip} }} else {{ 0pt }}; \
+         place(top + left, dy: here-band.at(0) + strip)[#box(width: {width}pt, \
+         height: calc.max(here-band.at(1) - here-band.at(0) - strip, 0pt), clip: true)[\
+         #place(top + left, dy: -printed - {top} - strip)[#box(width: {width}pt, height: {height}pt)[",
         width = format_f64(page.size.width),
         height = format_f64(page.size.height),
     );
