@@ -1480,6 +1480,7 @@ fn page_flow(
         over_then_down: print.prints_over_then_down,
         fills_print_area,
         has_print_titles: ctx.uses_windows_layout() && titles.are_stated,
+        ends_at_drawings: ctx.uses_windows_layout(),
     }
 }
 
@@ -1504,6 +1505,7 @@ fn drawing_only_page_flow(
         over_then_down: print.is_some_and(|print| print.prints_over_then_down),
         fills_print_area: false,
         has_print_titles: false,
+        ends_at_drawings: false,
     }
 }
 

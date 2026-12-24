@@ -516,6 +516,44 @@ fn a_last_page_column_holding_only_a_picture_prints() {
     assert!(!pages.last().unwrap().images.is_empty());
 }
 
+/// Windows Excel ends a last page-column that holds drawings and no cells at
+/// the lowest page-row they reach: a picture, shape or chart in the first
+/// rows of a three-page sheet prints one page of it, one down to row 60 two.
+/// A drawing that ends on the page-column's own edge counts alike. We printed
+/// the page-column on every page-row.
+#[test]
+fn a_last_page_column_ends_at_its_drawings_on_windows() {
+    // Nine default columns of 51.6pt fit the page.
+    let edge: u32 = 9;
+    let pages_with = |(from_row, to_col, to_row): (u32, u32, u32)| {
+        let data = with_drawing(
+            &workbook(|sheet| {
+                for row in 1..=120u32 {
+                    sheet.get_cell_mut((1, row)).set_value("x");
+                }
+            }),
+            &two_cell_picture((1, from_row), (to_col, to_row)),
+        );
+        crate::convert_bytes(&data, crate::config::Format::Xlsx, &{
+            let mut options = windows_options();
+            options.max_page_columns = None;
+            options
+        })
+        .expect("workbook converts")
+        .metrics
+        .expect("a conversion reports its metrics")
+        .page_count
+    };
+    assert_eq!(
+        pages_with((1, edge - 1, 5)),
+        3,
+        "the first page-column alone"
+    );
+    assert_eq!(pages_with((1, edge + 1, 5)), 4);
+    assert_eq!(pages_with((1, edge, 5)), 4);
+    assert_eq!(pages_with((1, edge + 1, 60)), 5);
+}
+
 // ----- Drawings below the first page of a sheet with cells -----
 
 /// The text of each page `data` converts to.

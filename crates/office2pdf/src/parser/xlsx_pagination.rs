@@ -116,6 +116,9 @@ pub(super) struct PageFlow {
     /// Whether the sheet states print titles. Windows Excel then ends no
     /// page-column early.
     pub(super) has_print_titles: bool,
+    /// Whether a last page-column with drawings and no cells ends at their
+    /// last page, as Windows Excel's does, rather than running down the rows.
+    pub(super) ends_at_drawings: bool,
 }
 
 /// A sheet page built but not yet split into printed pages.
@@ -182,6 +185,7 @@ pub(super) fn split_settled_area(
     let over_then_down: bool = parts.first().is_some_and(|part| part.flow.over_then_down);
     let fills_print_area: bool = parts.first().is_some_and(|part| part.flow.fills_print_area);
     let has_print_titles: bool = parts.first().is_some_and(|part| part.flow.has_print_titles);
+    let ends_at_drawings: bool = parts.first().is_some_and(|part| part.flow.ends_at_drawings);
     let mut clipped_page_columns: usize = 0;
     let mut parts: Vec<PageColumns> = parts
         .into_iter()
@@ -195,7 +199,7 @@ pub(super) fn split_settled_area(
         if over_then_down {
             end_page_row_at_last_ink(&mut parts);
         } else {
-            end_sequence_at_last_ink(&mut parts);
+            end_sequence_at_last_ink(&mut parts, ends_at_drawings);
         }
     }
     // Each part's page-columns, each with its page-rows where the renderer
@@ -514,6 +518,16 @@ struct PageColumnInk {
     /// edge: nothing of the drawing shows there, but the printed range
     /// reaches the column its anchor names.
     ends_a_drawing: bool,
+    /// The rows down to such a drawing's foot, where the page-column ends at
+    /// its drawings ([`PageFlow::ends_at_drawings`]).
+    rows_to_ended_drawing: usize,
+}
+
+impl PageColumnInk {
+    /// Whether the page-column runs down every row for a drawing.
+    fn keeps_all_rows(&self) -> bool {
+        self.ends_a_drawing && self.rows_to_ended_drawing == 0
+    }
 }
 
 /// Split a page into its page-columns. Its `page_top_labels` go in first,
@@ -635,12 +649,16 @@ fn split_page_columns(
         } = slice_table_columns(&page.table, (start, end), spills_from);
         apply_row_floors(&mut table, &row_floors);
         let window_left_pt: f64 = page.table.column_widths[..start].iter().sum();
+        let ended_drawing_foot_pt: Option<f64> = (index + 1 == groups.len())
+            .then(|| foot_of_drawings_ending_at(&page, window_left_pt))
+            .flatten();
         inks.push(PageColumnInk {
             row_count: inked_row_count,
             titles_inked: repeated_titles_inked,
-            ends_a_drawing: inked_row_count == 0
-                && index + 1 == groups.len()
-                && drawing_ends_at(&page, window_left_pt),
+            ends_a_drawing: inked_row_count == 0 && ended_drawing_foot_pt.is_some(),
+            rows_to_ended_drawing: ended_drawing_foot_pt
+                .filter(|_| flow.ends_at_drawings)
+                .map_or(0, |foot_pt| rows_down_to(&page.table, foot_pt).max(1)),
         });
         // Excel repeats title columns on pages that no longer show them.
         let mut repeated_title_width_pt: f64 = 0.0;
@@ -1285,20 +1303,29 @@ fn drawings_reach_past(page: &SheetPage, edge_pt: f64) -> bool {
         .any(reaches)
 }
 
-/// Whether a drawing of `page` ends on `edge_pt`, the left edge of a column
-/// its two-cell anchor then names as its last.
-fn drawing_ends_at(page: &SheetPage, edge_pt: f64) -> bool {
+/// The lowest foot of the drawings of `page` that end on `edge_pt`, the left
+/// edge of a column their two-cell anchors then name as their last; `None`
+/// where none does.
+fn foot_of_drawings_ending_at(page: &SheetPage, edge_pt: f64) -> Option<f64> {
     /// Far below a printed column, above the rounding of a scaled sum.
     const EDGE_TOLERANCE_PT: f64 = 0.01;
-    let ends_there =
-        |(x_pt, width_pt): (f64, f64)| (x_pt + width_pt - edge_pt).abs() < EDGE_TOLERANCE_PT;
-    page.images
-        .iter()
-        .map(PagedDrawing::horizontal_extent)
-        .chain(page.text_boxes.iter().map(PagedDrawing::horizontal_extent))
-        .chain(page.shapes.iter().map(PagedDrawing::horizontal_extent))
-        .chain(page.charts.iter().map(PagedDrawing::horizontal_extent))
-        .any(ends_there)
+    fn feet<T: PagedDrawing>(drawings: &[T], edge_pt: f64) -> impl Iterator<Item = f64> + '_ {
+        drawings
+            .iter()
+            .filter(move |drawing| {
+                let (x_pt, width_pt) = drawing.horizontal_extent();
+                (x_pt + width_pt - edge_pt).abs() < EDGE_TOLERANCE_PT
+            })
+            .map(|drawing| {
+                let (y_pt, height_pt) = drawing.vertical_extent();
+                y_pt + height_pt
+            })
+    }
+    feet(&page.images, edge_pt)
+        .chain(feet(&page.text_boxes, edge_pt))
+        .chain(feet(&page.shapes, edge_pt))
+        .chain(feet(&page.charts, edge_pt))
+        .max_by(f64::total_cmp)
 }
 
 /// Scale the edges a drawing is cut at with the grid.
@@ -1433,7 +1460,9 @@ fn cell_carries_ink(cell: &TableCell) -> bool {
 /// page-column that carries a chart continuation and no inked cell keeps its
 /// rows too: the chart is ink and the tile prints, and so does one carrying
 /// a picture, text box or shape. One with both keeps its rows down to the
-/// lowest drawing.
+/// lowest drawing, and with `ends_at_drawings` so does one with drawings
+/// alone: Windows Excel prints a page-column that a picture, shape or chart
+/// in its first rows reaches on the first page-row only.
 ///
 /// Its caller skips this altogether when the last page-column's repeated
 /// print-title rows carry ink: they print on every page-row, so every page
@@ -1452,18 +1481,20 @@ fn cell_carries_ink(cell: &TableCell) -> bool {
 /// its caller drops none. Nor does it on a sheet with print titles, rows or
 /// columns, whose last page-column Windows Excel prints on every page-row
 /// even where the titles do not reach it.
-fn end_sequence_at_last_ink(parts: &mut [PageColumns]) {
+fn end_sequence_at_last_ink(parts: &mut [PageColumns], ends_at_drawings: bool) {
     for part in parts.iter_mut().rev() {
         let ink: PageColumnInk = part.inks.last().copied().unwrap_or_default();
-        if ink.titles_inked || ink.ends_a_drawing || part.pages.len() <= 1 {
+        if ink.titles_inked || ink.keeps_all_rows() || part.pages.len() <= 1 {
             return;
         }
         let Some(last) = part.pages.last_mut() else {
             return;
         };
-        if ink.row_count > 0 {
+        let has_drawing: bool = ink.rows_to_ended_drawing > 0 || carries_drawings(last);
+        if ink.row_count > 0 || (ends_at_drawings && has_drawing) {
             let mut kept: usize = ink
                 .row_count
+                .max(ink.rows_to_ended_drawing)
                 .max(last.table.header_row_count)
                 .max(rows_down_to_drawings(last));
             if last.table.prints_gridlines || last.table.prints_headings {
@@ -1499,8 +1530,8 @@ fn end_page_row_at_last_ink(parts: &mut [PageColumns]) {
         };
         let last_page_start: usize = starts.last().copied().unwrap_or(0);
         if ink.titles_inked
-            || ink.ends_a_drawing
-            || ink.row_count > last_page_start
+            || ink.keeps_all_rows()
+            || ink.row_count.max(ink.rows_to_ended_drawing) > last_page_start
             || (carries_drawings(page) && rows_down_to_drawings(page) > last_page_start)
         {
             return;
@@ -1547,8 +1578,13 @@ fn rows_down_to_drawings(page: &SheetPage) -> usize {
         .max(lowest_pt(&page.text_boxes))
         .max(lowest_pt(&page.shapes))
         .max(lowest_pt(&page.charts));
+    rows_down_to(&page.table, bottom_pt)
+}
+
+/// How many of `table`'s rows begin above `bottom_pt`.
+fn rows_down_to(table: &Table, bottom_pt: f64) -> usize {
     let mut row_top_pt: f64 = 0.0;
-    page.table
+    table
         .rows
         .iter()
         .take_while(|row| {
