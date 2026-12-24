@@ -86,6 +86,8 @@ mod table_styles;
 mod tables;
 #[path = "pptx_text.rs"]
 mod text;
+#[path = "pptx_text_body.rs"]
+mod text_body;
 #[path = "pptx_theme.rs"]
 mod theme;
 
@@ -157,6 +159,8 @@ enum SolidFillCtx {
 struct PptxParagraphEntry {
     paragraph: Paragraph,
     list_marker: Option<PptxListMarker>,
+    /// `<a:pPr lvl>`, 0 to 8.
+    level: u32,
     /// Size of the invisible paragraph mark after inheritance. Visible runs
     /// determine percentage paragraph spacing when present; this is the
     /// fallback that lets an empty paragraph resolve the same rule.
@@ -193,6 +197,8 @@ fn default_pptx_table_cell_padding() -> Insets {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PptxAutoNumbering {
     level: u32,
+    /// The `type` as the file states it, `arabicPeriod` for one.
+    scheme: String,
     numbering_pattern: Option<NumberingPattern>,
     start_at: Option<u32>,
 }

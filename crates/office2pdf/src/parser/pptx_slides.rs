@@ -1179,7 +1179,9 @@ fn finalize_shape(
         .any(|entry| !entry.paragraph.runs.is_empty());
 
     let mut elements = if has_text {
+        super::text_body::resolve_default_text_styles(paragraphs, context.theme);
         apply_pptx_saved_normal_autofit(paragraphs, &text_box);
+        let powerpoint = super::text_body::powerpoint_text_body(paragraphs, &text_box);
         let blocks: Vec<Block> = group_pptx_text_blocks(std::mem::take(paragraphs));
         // Use explicit line color, falling back to style-based color from
         // <p:style><a:lnRef> - unless <a:ln><a:noFill/> disabled the line.
@@ -1264,16 +1266,6 @@ fn finalize_shape(
             let shape_x = emu_to_pt(shape.x);
             let shape_y = emu_to_pt(shape.y);
             let geometry_text_rect = shape.prst_geom.as_deref().and_then(|geom| {
-                let rotation_deg = shape.rotation_deg.unwrap_or(0.0).rem_euclid(360.0);
-                // A transparent overlay cannot represent an independently
-                // oriented geometry rectangle. Limit this exact model to
-                // transforms that preserve its axes; other rotations retain
-                // the previous full-box safety fallback.
-                let preserves_axes =
-                    rotation_deg.abs() < 1e-9 || (rotation_deg - 180.0).abs() < 1e-9;
-                if !preserves_axes {
-                    return None;
-                }
                 let insets = shape
                     .custom_text_rect
                     .map(|rect| Insets {
@@ -1292,14 +1284,14 @@ fn finalize_shape(
                     let rect_center_y = shape_y + insets.top + rect_height / 2.0;
                     let shape_center_x = shape_x + shape_width / 2.0;
                     let shape_center_y = shape_y + shape_height / 2.0;
-                    // The text body's reading direction is independent from
-                    // a:xfrm (issue #992), but the preset text rectangle is
-                    // part of the geometry and its center follows that
-                    // transform (issue #676).
-                    let rotation = rotation_deg.to_radians();
+                    // The rectangle is part of the geometry, so it flips and
+                    // turns with it; the text then turns about the
+                    // rectangle's own centre (issue #676).
+                    let rotation = shape.rotation_deg.unwrap_or(0.0).to_radians();
                     let (sin, cos) = rotation.sin_cos();
-                    let dx = rect_center_x - shape_center_x;
-                    let dy = rect_center_y - shape_center_y;
+                    let mirror = |flipped: bool| if flipped { -1.0 } else { 1.0 };
+                    let dx = (rect_center_x - shape_center_x) * mirror(shape.flip_h);
+                    let dy = (rect_center_y - shape_center_y) * mirror(shape.flip_v);
                     let rotated_center_x = shape_center_x + dx * cos - dy * sin;
                     let rotated_center_y = shape_center_y + dx * sin + dy * cos;
                     (
@@ -1312,15 +1304,6 @@ fn finalize_shape(
             });
             let (overlay_x, overlay_y, overlay_width, overlay_height) =
                 geometry_text_rect.unwrap_or((shape_x, shape_y, shape_width, shape_height));
-            // Preserve the old safety approximation for presets whose text
-            // rectangle is not modelled yet: edge-anchoring rotated text to
-            // the full shape box can put it on a sloped boundary.
-            let overlay_vertical_align =
-                if text_box.text_rotation_deg.is_some() && geometry_text_rect.is_none() {
-                    TextBoxVerticalAlign::Center
-                } else {
-                    text_box.vertical_align
-                };
             elements.push(FixedElement {
                 x: overlay_x,
                 y: overlay_y,
@@ -1329,23 +1312,18 @@ fn finalize_shape(
                 kind: FixedElementKind::TextBox(TextBoxData {
                     content: blocks,
                     padding: text_box.padding,
-                    vertical_align: overlay_vertical_align,
+                    vertical_align: text_box.vertical_align,
                     fill: None,
                     opacity: None,
                     stroke: None,
                     shape_kind: None,
                     no_wrap: text_box.no_wrap,
-                    auto_fit: text_box.requests_dynamic_autofit(),
+                    // PowerPoint fits text only while it is edited: an export
+                    // paints the scale the file saved, and full size without one.
+                    auto_fit: false,
                     text_rotation_deg: text_box.text_rotation_deg,
-                    // A preset's geometry rotates independently from an
-                    // explicit vertical text body. Composing the same xfrm
-                    // rotation into that transparent overlay reverses the
-                    // vertical reading direction (issue #992).
-                    shape_rotation_deg: if text_box.text_rotation_deg.is_some() {
-                        None
-                    } else {
-                        shape.rotation_deg
-                    },
+                    shape_rotation_deg: text_rotation(shape),
+                    powerpoint: Some(Box::new(powerpoint)),
                 }),
             });
         } else {
@@ -1364,9 +1342,12 @@ fn finalize_shape(
                     stroke,
                     shape_kind: None,
                     no_wrap: text_box.no_wrap,
-                    auto_fit: text_box.requests_dynamic_autofit(),
+                    // PowerPoint fits text only while it is edited: an export
+                    // paints the scale the file saved, and full size without one.
+                    auto_fit: false,
                     text_rotation_deg: text_box.text_rotation_deg,
-                    shape_rotation_deg: shape.rotation_deg,
+                    shape_rotation_deg: text_rotation(shape),
+                    powerpoint: Some(Box::new(powerpoint)),
                 }),
             });
         }
@@ -1443,6 +1424,16 @@ fn custom_geometry_kind(shape: &ShapeState) -> Option<ShapeKind> {
         }
         ShapeKind::Path { subpaths }
     })
+}
+
+/// Text turns with its shape, and an upside-down flip turns it half round;
+/// a sideways flip leaves it readable.
+fn text_rotation(shape: &ShapeState) -> Option<f64> {
+    if shape.flip_v {
+        Some((shape.rotation_deg.unwrap_or(0.0) + 180.0).rem_euclid(360.0))
+    } else {
+        shape.rotation_deg
+    }
 }
 
 /// Finalize a picture element when `</p:pic>` is reached.
@@ -2477,26 +2468,7 @@ impl<'a> SlideXmlParser<'a> {
                     parse_pptx_list_style(reader, self.ctx.theme, self.ctx.color_map);
                 self.text_body_style_defaults.merge_from(&local_defaults);
             }
-            b"p" if self.in_txbody => {
-                self.in_para = true;
-                self.in_run = false;
-                self.in_soft_line_break = false;
-                self.para_level = 0;
-                self.para_style = self
-                    .text_body_style_defaults
-                    .paragraph_style_for_level(self.para_level);
-                self.para_default_run_style = self
-                    .text_body_style_defaults
-                    .run_style_for_level(self.para_level);
-                self.para_end_run_style = self.para_default_run_style.clone();
-                self.para_declares_end_para_rpr = false;
-                self.para_bullet_definition = self
-                    .text_body_style_defaults
-                    .bullet_for_level(self.para_level);
-                self.in_ln_spc = false;
-                self.runs.clear();
-                self.first_run_marker_style_override = None;
-            }
+            b"p" if self.in_txbody => self.open_paragraph(),
             b"pPr" if self.in_para && !self.in_run => {
                 self.para_level = extract_paragraph_level(e);
                 self.para_style = self
@@ -3128,6 +3100,27 @@ impl<'a> SlideXmlParser<'a> {
         true
     }
 
+    fn open_paragraph(&mut self) {
+        self.in_para = true;
+        self.in_run = false;
+        self.in_soft_line_break = false;
+        self.para_level = 0;
+        self.para_style = self
+            .text_body_style_defaults
+            .paragraph_style_for_level(self.para_level);
+        self.para_default_run_style = self
+            .text_body_style_defaults
+            .run_style_for_level(self.para_level);
+        self.para_end_run_style = self.para_default_run_style.clone();
+        self.para_declares_end_para_rpr = false;
+        self.para_bullet_definition = self
+            .text_body_style_defaults
+            .bullet_for_level(self.para_level);
+        self.in_ln_spc = false;
+        self.runs.clear();
+        self.first_run_marker_style_override = None;
+    }
+
     /// Self-closing paragraph, bullet, run-property, and typeface elements.
     ///
     /// Returns `true` when the element was dispatched here (same contiguous
@@ -3135,6 +3128,10 @@ impl<'a> SlideXmlParser<'a> {
     fn handle_empty_text_body(&mut self, e: &BytesStart<'_>) -> bool {
         let local = e.local_name();
         match local.as_ref() {
+            b"p" if self.in_txbody => {
+                self.open_paragraph();
+                self.handle_end_text_body(b"p");
+            }
             b"rPr" if self.in_run => {
                 self.run_has_explicit_underline = get_attr_str(e, b"u").is_some();
                 extract_rpr_attributes(e, &mut self.run_style);
@@ -3509,10 +3506,25 @@ impl<'a> SlideXmlParser<'a> {
                     paragraph.style.paragraph_mark_text_style =
                         Some(Box::new(self.para_end_run_style.clone()));
                 }
+                let mut mark_font_size_pt = self.para_end_run_style.font_size;
+                if paragraph.runs.is_empty()
+                    && !self.para_declares_end_para_rpr
+                    && self.para_default_run_style
+                        == self
+                            .text_body_style_defaults
+                            .run_style_for_level(self.para_level)
+                {
+                    super::text_body::continue_previous_mark(
+                        self.paragraphs.last(),
+                        &mut paragraph.style,
+                        &mut mark_font_size_pt,
+                    );
+                }
                 self.paragraphs.push(PptxParagraphEntry {
                     paragraph,
                     list_marker: resolved_list_marker,
-                    paragraph_mark_font_size_pt: self.para_end_run_style.font_size,
+                    level: self.para_level,
+                    paragraph_mark_font_size_pt: mark_font_size_pt,
                 });
                 self.in_para = false;
             }

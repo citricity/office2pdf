@@ -1642,6 +1642,7 @@ fn a_letter_spaced_slide_run_declines_the_advance_grid() {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);

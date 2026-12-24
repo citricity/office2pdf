@@ -2063,6 +2063,7 @@ fn ordered_list_literal_counting_symbols_print_as_text() {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         };
         let fixed = generate_typst(&make_doc(vec![make_fixed_page(

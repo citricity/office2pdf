@@ -1206,11 +1206,11 @@ fn test_split_textbox_preserves_alignment() {
         "Text content should be preserved"
     );
 
-    // Verify Typst output contains #align(center)
+    // The line layout gets a centred paragraph.
     let typst_output = crate::render::typst_gen::generate_typst(&doc).unwrap();
     assert!(
-        typst_output.source.contains("#set align(center)"),
-        "Typst output should contain #set align(center) for centered paragraph, got:\n{}",
+        typst_output.source.contains("(al: 1, "),
+        "the paragraph should be laid out centred, got:\n{}",
         typst_output.source,
     );
 }

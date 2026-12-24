@@ -31,8 +31,8 @@ use self::fmt::*;
 use self::lists::{
     ListEojeolWrap, can_render_fixed_text_list_inline, common_text_style,
     fixed_text_paragraph_hanging_indent_pt, fixed_text_paragraph_inset, generate_fixed_text_list,
-    generate_list, generate_list_with_spacing_model, write_common_text_settings,
-    write_fixed_text_default_par_settings,
+    generate_list, generate_list_with_spacing_model, is_pptx_blank_list_item,
+    write_common_text_settings, write_fixed_text_default_par_settings,
 };
 use self::shapes::{
     clamp_ring_corner_radius, generate_shape, shadow_alpha, shadow_outline_outset,
@@ -51,6 +51,8 @@ mod fmt;
 mod icons;
 #[path = "typst_gen_lists.rs"]
 mod lists;
+#[path = "pptx_text_layout.rs"]
+mod pptx_text_layout;
 #[path = "typst_gen_shadow_outline.rs"]
 mod shadow_outline;
 #[path = "typst_gen_shapes.rs"]
@@ -3536,6 +3538,53 @@ fn fixed_raster_placement_y(elem: &FixedElement, page_height_pt: f64) -> f64 {
     }
 }
 
+/// Open a text box's frame: its size, its insets and what it paints behind
+/// the text. The caller closes it with `]`.
+fn write_text_box_frame_open(
+    out: &mut String,
+    text_box: &TextBoxData,
+    outer_width_pt: f64,
+    outer_height_pt: f64,
+    frame_padding: &Insets,
+) {
+    let has_custom_shape: bool = text_box.shape_kind.is_some();
+
+    let _ = write!(
+        out,
+        "#block(width: {}pt, height: {}pt, inset: {}",
+        format_f64(outer_width_pt),
+        format_f64(outer_height_pt),
+        format_insets(frame_padding),
+    );
+    if text_box.no_wrap {
+        out.push_str(", clip: false");
+    }
+    // For non-rectangular shapes, render fill/stroke as a placed background shape.
+    if has_custom_shape {
+        // Transparent outer block — shape background is placed inside.
+    } else {
+        if let Some(fill) = &text_box.fill {
+            write_fill_color(out, fill, text_box.opacity);
+        }
+        write_shape_stroke(out, &text_box.stroke);
+    }
+    out.push_str(")[\n");
+
+    // Render non-rectangular shape background via #place overlay.
+    if let Some(ref shape_kind) = text_box.shape_kind {
+        write_text_box_shape_background(
+            out,
+            shape_kind,
+            outer_width_pt,
+            outer_height_pt,
+            frame_padding,
+            text_box.fill.as_ref(),
+            text_box.opacity,
+            &text_box.stroke,
+        );
+    }
+}
+
 fn generate_fixed_text_box(
     out: &mut String,
     elem: &FixedElement,
@@ -3588,9 +3637,9 @@ fn generate_fixed_text_box(
         inner.text_rotation_deg = None;
         // Remap the insets into the rotated coordinate system: the side a
         // padding lands on after rotation must carry the original value
-        // (e.g. for 270° the original top inset becomes the inner left).
+        // (e.g. for 90° the original top inset becomes the inner left).
         let padding = &text_box.padding;
-        inner.padding = if (rotation - 270.0).abs() < 1.0 {
+        inner.padding = if (rotation - 90.0).abs() < 1.0 {
             crate::ir::Insets {
                 left: padding.top,
                 top: padding.right,
@@ -3641,6 +3690,27 @@ fn generate_fixed_text_box(
 
     let outer_width_pt: f64 = elem.width.max(0.0);
     let outer_height_pt: f64 = elem.height.max(0.0);
+    if let Some(body) = text_box.powerpoint.as_deref() {
+        let mut text = String::new();
+        if pptx_text_layout::write_text_body(
+            &mut text,
+            text_box,
+            body,
+            outer_width_pt,
+            outer_height_pt,
+        ) {
+            write_text_box_frame_open(
+                out,
+                text_box,
+                outer_width_pt,
+                outer_height_pt,
+                &Insets::default(),
+            );
+            out.push_str(&text);
+            out.push_str("]\n");
+            return Ok(());
+        }
+    }
     let original_inner_width_pt: f64 =
         (outer_width_pt - text_box.padding.left - text_box.padding.right).max(0.0);
     // A title saved with empty hard-break lines on both boundaries still has
@@ -3685,42 +3755,13 @@ fn generate_fixed_text_box(
     };
     let text_box_id: usize = ctx.next_text_box_id();
 
-    let has_custom_shape: bool = text_box.shape_kind.is_some();
-
-    let _ = write!(
+    write_text_box_frame_open(
         out,
-        "#block(width: {}pt, height: {}pt, inset: {}",
-        format_f64(outer_width_pt),
-        format_f64(outer_height_pt),
-        format_insets(&frame_padding),
+        text_box,
+        outer_width_pt,
+        outer_height_pt,
+        &frame_padding,
     );
-    if text_box.no_wrap {
-        out.push_str(", clip: false");
-    }
-    // For non-rectangular shapes, render fill/stroke as a placed background shape.
-    if has_custom_shape {
-        // Transparent outer block — shape background is placed inside.
-    } else {
-        if let Some(fill) = &text_box.fill {
-            write_fill_color(out, fill, text_box.opacity);
-        }
-        write_shape_stroke(out, &text_box.stroke);
-    }
-    out.push_str(")[\n");
-
-    // Render non-rectangular shape background via #place overlay.
-    if let Some(ref shape_kind) = text_box.shape_kind {
-        write_text_box_shape_background(
-            out,
-            shape_kind,
-            outer_width_pt,
-            outer_height_pt,
-            &frame_padding,
-            text_box.fill.as_ref(),
-            text_box.opacity,
-            &text_box.stroke,
-        );
-    }
     if insets_exceed_frame {
         // Close the paint-only frame. What follows is a sibling of it, so the
         // seat below is measured from the frame's own top-left corner and the

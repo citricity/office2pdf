@@ -1173,18 +1173,16 @@ fn a_role_paragraph_is_seated_by_its_own_face_alone() {
     let source = crate::render::typst_gen::generate_typst(&doc)
         .unwrap()
         .source;
-    let seats: Vec<f64> = emitted_line_box_top_edges_pt(&source);
-
-    assert_eq!(
-        seats,
-        vec![
-            (major_em * name_size_pt).round(),
-            (minor_em * role_size_pt).round(),
-        ],
-        "each paragraph seats on its own face's share of the 1.2em box; \
-         sharing them would seat the role line at \
-         {shared:?}",
-        shared = (shared_em * role_size_pt).round(),
+    let seats: Vec<f64> = emitted_ascents_pt(&source);
+    let expected = [major_em * name_size_pt, minor_em * role_size_pt];
+    assert!(
+        seats.len() == 2
+            && seats
+                .iter()
+                .zip(expected)
+                .all(|(seat, expected)| (seat - expected).abs() < 0.001),
+        "each paragraph seats on its own face's share of the 1.2em box \
+         ({expected:?}), got {seats:?}"
     );
 }
 
@@ -1198,11 +1196,11 @@ fn discriminating_size_pt(alone_em: f64, shared_em: f64) -> f64 {
         .expect("the two models must round apart at some slide size")
 }
 
-/// Every `top-edge:` the generated source states, in points and in order.
-fn emitted_line_box_top_edges_pt(source: &str) -> Vec<f64> {
+/// The ascent of every text style the generated source states, in points.
+fn emitted_ascents_pt(source: &str) -> Vec<f64> {
     source
-        .split("top-edge: ")
+        .split(", z: ")
         .skip(1)
-        .filter_map(|rest| rest.split_once("pt")?.0.parse().ok())
+        .filter_map(|rest| rest.split_once(", a: ")?.1.split_once(',')?.0.parse().ok())
         .collect()
 }

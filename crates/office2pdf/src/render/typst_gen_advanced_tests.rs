@@ -1255,6 +1255,7 @@ fn test_vert_text_box_remaps_insets() {
         auto_fit: false,
         text_rotation_deg: Some(270.0),
         shape_rotation_deg: None,
+        powerpoint: None,
     };
     let elem = FixedElement {
         x: 0.0,

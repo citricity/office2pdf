@@ -2327,6 +2327,45 @@ pub struct TextBoxData {
     /// `<p:grpSp>`. Unlike `text_rotation_deg` the content lays out in the
     /// unrotated width x height box and the result is turned as a unit.
     pub shape_rotation_deg: Option<f64>,
+    /// What PowerPoint's own line layout needs beside `content`; only the
+    /// PPTX parser sets it.
+    pub powerpoint: Option<Box<PowerPointTextBody>>,
+}
+
+/// The parts of a DrawingML text body its blocks do not carry.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PowerPointTextBody {
+    /// One entry per paragraph of the text box's `content`, list items
+    /// included, in source order.
+    pub paragraphs: Vec<PowerPointParagraph>,
+    /// `<a:bodyPr anchorCtr="1">`: the block, as wide as its widest line, is
+    /// centred between the left and right insets.
+    pub anchor_center: bool,
+    /// `<a:bodyPr numCol>`, at least 1.
+    pub columns: u32,
+    /// `<a:bodyPr spcCol>` in points.
+    pub column_gap_pt: f64,
+    /// `vert="eaVert"`: East Asian characters stand upright in the turned
+    /// line.
+    pub upright_east_asian: bool,
+}
+
+/// The marker and end mark of one [`PowerPointTextBody`] paragraph.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PowerPointParagraph {
+    pub marker: Option<PowerPointMarker>,
+    /// The paragraph mark's font, which shares the last line's box. `None`
+    /// when the paragraph states no mark of its own.
+    pub mark_font_family: Option<String>,
+    /// The paragraph mark's size, which sizes an empty line.
+    pub mark_font_size_pt: f64,
+}
+
+/// A bullet or number, already formatted.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PowerPointMarker {
+    pub text: String,
+    pub style: TextStyle,
 }
 
 /// The kind of list: ordered (numbered) or unordered (bulleted).

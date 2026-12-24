@@ -132,6 +132,7 @@ pub(super) fn write_document_ligature_state(out: &mut String, ligatures: crate::
 /// line's baseline and occupies the same line box as unboxed text without
 /// the seat measurement 0.14 needed (upstream typst#8150).
 pub(super) fn write_powerpoint_advance_grid_helpers(out: &mut String) {
+    super::pptx_text_layout::write_layout_function(out);
     let _ = writeln!(
         out,
         r#"#let o2p-pptx-advance-grid = {POWERPOINT_ADVANCE_GRID_PT}pt
@@ -7255,7 +7256,7 @@ fn write_synthetic_oblique_content(
 /// Builds the ordered list of `#command[` openers that wrap a run's content.
 /// The order matches the original nesting: link > highlight > strike >
 /// underline > super/sub > smallcaps.
-fn collect_formatting_wrappers(run: &Run) -> Vec<String> {
+pub(super) fn collect_formatting_wrappers(run: &Run) -> Vec<String> {
     let style: &TextStyle = &run.style;
     let mut wrappers: Vec<String> = Vec::new();
 
