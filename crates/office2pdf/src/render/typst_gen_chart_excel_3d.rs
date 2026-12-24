@@ -13,11 +13,12 @@ use crate::ir::{ChartAreaGradient, ChartBarShape, ChartView3d};
 /// What the walls and bars keep clear of the plot area: left, top, right and
 /// bottom.
 const SLANTED_INSETS: [f64; 4] = [1.9, 3.0, 3.0, 1.9];
-const PERSPECTIVE_INSET_PT: f64 = 3.0;
-/// The viewer's distance, in units of the box' longest side, at Excel's
-/// default field of view; a narrower one stands farther off.
-const VIEW_DISTANCE: f64 = 3.0;
-const DEFAULT_FIELD: f64 = 30.0;
+/// How much farther than at a distance where the box just fills the plot area
+/// the viewer stands.
+const VIEW_CLEARANCE: f64 = 1.028;
+/// The field of view as the file states it, twice the degrees that the height
+/// of the plot area takes.
+const FIELD_RANGE: std::ops::RangeInclusive<f64> = 1.0..=240.0;
 /// How dark each side of a solid is painted, the front being the series' own
 /// colour.
 const TOP_SHADE: f64 = 0.755;
@@ -112,6 +113,8 @@ pub(super) struct Scene<'a> {
     /// The viewer's distance from the box' centre; `None` with right-angled
     /// axes.
     distance: Option<f64>,
+    /// How far the box' centre stands right of and above the line of sight.
+    pan: (f64, f64),
 }
 
 impl<'a> Scene<'a> {
@@ -139,12 +142,12 @@ impl<'a> Scene<'a> {
         // high as half the categories and series together, in whole ones,
         // out of the categories.
         let share: f64 = if view.in_depth {
-            (((categories + slots) / 2.0).floor() / categories).min(1.0)
+            ((categories + slots) / 2.0).floor() / categories
         } else {
             1.0
         };
         let height: f64 = match view.height_percent {
-            Some(percent) if !horizontal => plot.w * percent / 100.0,
+            Some(percent) if !horizontal => plot.w * share * percent / 100.0,
             _ => plot.h * share,
         };
         let size: Point = [
@@ -160,11 +163,13 @@ impl<'a> Scene<'a> {
             slot: size[2] / slots,
             scale: 1.0,
             shift: (0.0, 0.0),
-            distance: view.perspective.map(|field| {
-                VIEW_DISTANCE * size.iter().copied().fold(0.0, f64::max) * DEFAULT_FIELD
-                    / field.max(1.0)
-            }),
+            distance: None,
+            pan: (0.0, 0.0),
         };
+        if let Some(field) = view.perspective {
+            scene.stand_back(field, plot);
+            return scene;
+        }
         let corners: Vec<(f64, f64)> = (0..8)
             .map(|corner| {
                 scene.page([
@@ -182,11 +187,7 @@ impl<'a> Scene<'a> {
             )
         };
         let ((left, right), (top, bottom)) = (edge(|p| p.0), edge(|p| p.1));
-        let [inset_l, inset_t, inset_r, inset_b] = if scene.distance.is_some() {
-            [PERSPECTIVE_INSET_PT; 4]
-        } else {
-            SLANTED_INSETS
-        };
+        let [inset_l, inset_t, inset_r, inset_b] = SLANTED_INSETS;
         let room: (f64, f64) = (
             (plot.w - inset_l - inset_r).max(1.0),
             (plot.h - inset_t - inset_b).max(1.0),
@@ -198,6 +199,63 @@ impl<'a> Scene<'a> {
             plot.y + inset_t + (room.1 - scale * (bottom + top)) / 2.0,
         );
         scene
+    }
+
+    /// Take the viewer to where the box fills `plot`, seen at `field`: the
+    /// line of sight meets the middle of the plot area, and the box is centred
+    /// between the edges that it would touch from as near as it can be seen
+    /// whole.
+    fn stand_back(&mut self, field: f64, plot: Plot) {
+        let field: f64 = field.clamp(*FIELD_RANGE.start(), *FIELD_RANGE.end());
+        let rise: f64 = (field / 4.0).to_radians().tan();
+        let slopes: (f64, f64) = (rise * plot.w / plot.h.max(1.0), rise);
+        let corners: Vec<Point> = (0..8)
+            .map(|corner| {
+                self.seen([
+                    if corner & 1 == 0 { 0.0 } else { self.size[0] },
+                    if corner & 2 == 0 { 0.0 } else { self.size[1] },
+                    if corner & 4 == 0 { 0.0 } else { self.size[2] },
+                ])
+            })
+            .collect();
+        // How near the viewer may come, and how far off the line of sight the
+        // box' centre then stands.
+        let fit = |axis: usize, slope: f64| -> (f64, f64) {
+            let reach = |side: f64| -> f64 {
+                corners
+                    .iter()
+                    .map(|corner| side * corner[axis] + slope * corner[2])
+                    .fold(f64::MIN, f64::max)
+            };
+            let (after, before): (f64, f64) = (reach(1.0), reach(-1.0));
+            ((after + before) / (2.0 * slope), (before - after) / 2.0)
+        };
+        let (across, up): ((f64, f64), (f64, f64)) = (fit(0, slopes.0), fit(1, slopes.1));
+        let distance: f64 = (VIEW_CLEARANCE * across.0.max(up.0)).max(1.0);
+        self.pan = (across.1, up.1);
+        self.distance = Some(distance);
+        self.scale = plot.h / 2.0 / rise / distance;
+        self.shift = (plot.x + plot.w / 2.0, plot.y + plot.h / 2.0);
+    }
+
+    /// `point` as seen from the front of the turned box: right of its centre,
+    /// above it and nearer than it.
+    fn seen(&self, [x, y, z]: Point) -> Point {
+        let (elevation, turn): (f64, f64) = (
+            self.view.elevation_deg.to_radians(),
+            self.view.turn_deg.to_radians(),
+        );
+        let (x, up, near): (f64, f64, f64) = (
+            x - self.size[0] / 2.0,
+            self.size[1] / 2.0 - y,
+            self.size[2] / 2.0 - z,
+        );
+        let level: f64 = x * turn.sin() + near * turn.cos();
+        [
+            x * turn.cos() - near * turn.sin(),
+            up * elevation.cos() - level * elevation.sin(),
+            up * elevation.sin() + level * elevation.cos(),
+        ]
     }
 
     /// How long the value axis runs on the page, about, less what a 3-D
@@ -219,19 +277,12 @@ impl<'a> Scene<'a> {
         let (at_x, at_y): (f64, f64) = match self.distance {
             None => (x + z * turn.sin(), y - z * elevation.sin()),
             Some(distance) => {
-                let (x, up, near): (f64, f64, f64) = (
-                    x - self.size[0] / 2.0,
-                    self.size[1] / 2.0 - y,
-                    self.size[2] / 2.0 - z,
-                );
-                let turned: (f64, f64) = (
-                    x * turn.cos() - near * turn.sin(),
-                    x * turn.sin() + near * turn.cos(),
-                );
-                let height: f64 = up * elevation.cos() - turned.1 * elevation.sin();
-                let depth: f64 = up * elevation.sin() + turned.1 * elevation.cos();
-                let shrink: f64 = distance / (distance - depth).max(distance / 10.0);
-                (turned.0 * shrink, -height * shrink)
+                let [right, up, near]: Point = self.seen([x, y, z]);
+                let shrink: f64 = distance / (distance - near).max(distance / 10.0);
+                (
+                    (right + self.pan.0) * shrink,
+                    -(up + self.pan.1) * shrink,
+                )
             }
         };
         (
@@ -249,11 +300,12 @@ impl<'a> Scene<'a> {
         match self.distance {
             None => [turn.sin(), -elevation.sin(), -1.0],
             Some(distance) => {
-                let level: f64 = distance * elevation.cos();
+                let (right, up): (f64, f64) = (-self.pan.0, -self.pan.1);
+                let level: f64 = distance * elevation.cos() - up * elevation.sin();
                 let eye: Point = [
-                    self.size[0] / 2.0 + level * turn.sin(),
-                    self.size[1] / 2.0 - distance * elevation.sin(),
-                    self.size[2] / 2.0 - level * turn.cos(),
+                    self.size[0] / 2.0 + level * turn.sin() + right * turn.cos(),
+                    self.size[1] / 2.0 - distance * elevation.sin() - up * elevation.cos(),
+                    self.size[2] / 2.0 - level * turn.cos() + right * turn.sin(),
                 ];
                 [eye[0] - point[0], eye[1] - point[1], eye[2] - point[2]]
             }
