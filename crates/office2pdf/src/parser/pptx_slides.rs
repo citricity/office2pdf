@@ -1038,7 +1038,6 @@ struct ShapeState {
     effects: Effects,
     /// The outer shadow, where the shape's own paint casts it.
     shadow: Option<Shadow>,
-    top_bevel: Option<TopBevel>,
     /// `<a:effectRef idx>` from `<p:style>`, resolved against the theme once
     /// the shape closes (issue #740).
     style_effect_idx: Option<i64>,
@@ -1166,7 +1165,6 @@ impl Default for ShapeState {
             is_wrapped: false,
             effects: Effects::default(),
             shadow: None,
-            top_bevel: None,
             in_sp_pr: false,
             prst_geom: None,
             custom_geometry: Vec::new(),
@@ -1524,7 +1522,6 @@ fn finalize_shape(
             || picture_fill.is_some()
             || shape.shadow.is_some()
             || shape.is_wrapped
-            || shape.top_bevel.is_some()
             || effective_ln_alpha.is_some_and(|alpha| alpha < 1.0)
             || text_box.keeps_upright && shape.rotation_deg.is_some();
         let shape_width = emu_to_pt(shape.cx);
@@ -1564,7 +1561,6 @@ fn finalize_shape(
                         opacity: effective_opacity,
                         stroke_opacity: effective_ln_alpha,
                         shadow: shape.shadow.take(),
-                        top_bevel: shape.top_bevel.take(),
                     }),
                 };
                 elements.extend(paint_paths(background, &painted_paths, line_ends));
@@ -1673,7 +1669,6 @@ fn finalize_shape(
                 opacity: effective_opacity,
                 stroke_opacity: effective_ln_alpha,
                 shadow: shape.shadow.take(),
-                top_bevel: shape.top_bevel.take(),
             }),
         };
         paint_paths(element, &geometry.painted_paths, line_ends)
@@ -2243,7 +2238,6 @@ fn picture_backdrop(pic: &PictureState) -> Option<FixedElement> {
             opacity: pic.fill_alpha,
             stroke_opacity: None,
             shadow: None,
-            top_bevel: None,
         }),
     })
 }

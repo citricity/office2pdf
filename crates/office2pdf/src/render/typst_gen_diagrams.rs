@@ -6208,7 +6208,6 @@ fn write_outlined_user_shape(
         opacity: None,
         stroke_opacity: None,
         shadow: None,
-        top_bevel: None,
     };
     // Only a shadow, which this shape has none of, uses the context.
     generate_shape(out, &drawn, width, height, &mut GenCtx::new());

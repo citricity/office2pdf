@@ -1756,7 +1756,6 @@ fn anchored_text_box(
         opacity: None,
         stroke_opacity: None,
         shadow: None,
-        top_bevel: None,
     });
     crate::ir::SheetTextBox {
         anchor_row: placed.anchor_row,
@@ -1901,7 +1900,6 @@ fn anchored_line_shape(
             opacity: None,
             stroke_opacity: None,
             shadow: None,
-            top_bevel: None,
         },
         clip_window: None,
     }

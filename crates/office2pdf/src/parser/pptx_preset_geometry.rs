@@ -282,7 +282,6 @@ pub(super) fn paint_paths(
             outline.gradient_fill = None;
             outline.pattern_fill = None;
             outline.shadow = None;
-            outline.top_bevel = None;
             outline.kind = ShapeKind::Path {
                 subpaths: path
                     .subpaths
@@ -299,7 +298,6 @@ pub(super) fn paint_paths(
             line.gradient_fill = None;
             line.pattern_fill = None;
             line.shadow = None;
-            line.top_bevel = None;
             line.kind = ShapeKind::Polyline {
                 points: subpath
                     .vertices

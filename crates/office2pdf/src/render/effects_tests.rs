@@ -38,7 +38,6 @@ fn drawn(effects: Effects, rotation_deg: f64) -> Vec<Bounds> {
         opacity: None,
         stroke_opacity: None,
         shadow: None,
-        top_bevel: None,
     };
     let element = |x, y, kind| FixedElement {
         x,

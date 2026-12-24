@@ -2644,7 +2644,6 @@ fn test_docx_page_borders_back_layer_stays_behind_header_artwork() {
                 opacity: None,
                 stroke_opacity: None,
                 shadow: None,
-                top_bevel: None,
             }),
             frame: HeaderFooterFrame {
                 x: Some(10.0),

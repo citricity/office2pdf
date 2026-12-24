@@ -685,7 +685,6 @@ fn slide_path(rings: Vec<(Vec<Point>, bool)>) -> Option<FixedElement> {
             opacity: None,
             stroke_opacity: None,
             shadow: None,
-            top_bevel: None,
         }),
     })
 }
@@ -740,7 +739,6 @@ pub(super) fn split_text_boxes(elements: Vec<FixedElement>) -> Vec<FixedElement>
                     opacity: text_box.opacity.take(),
                     stroke_opacity: None,
                     shadow: None,
-                    top_bevel: None,
                 }),
             });
         }
@@ -840,7 +838,6 @@ pub(super) fn show_scene(
                         *projected = Shape {
                             kind,
                             rotation_deg: None,
-                            top_bevel: None,
                             ..shape
                         };
                     }
