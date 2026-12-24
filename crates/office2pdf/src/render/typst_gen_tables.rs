@@ -16,11 +16,13 @@ pub(super) fn generate_table(
     let enclosing_box_is_aligned: bool = ctx.table_box_is_aligned;
     let enclosing_descent_floor_pt: f64 = ctx.table_bottom_aligned_descent_floor_pt;
     let enclosing_windows_descent: bool = ctx.table_seats_on_windows_descent;
+    let enclosing_right_to_left: bool = ctx.table_right_to_left;
     let enclosing_print_scale: Option<f64> = ctx.table_print_scale;
     ctx.table_default_vertical_align = table.default_vertical_align;
     ctx.table_seats_bottom_aligned_text_on_descender = table.seats_bottom_aligned_text_on_descender;
     ctx.table_bottom_aligned_descent_floor_pt = table.bottom_aligned_descent_floor_pt;
     ctx.table_seats_on_windows_descent = table.seats_on_windows_descent;
+    ctx.table_right_to_left = table.right_to_left;
     ctx.table_print_scale = table.print_scale;
     // `w:tblPr/w:jc` places the table box on the page and says nothing about
     // the text inside it, but Typst inherits `align` into the cells. The cells
@@ -48,6 +50,7 @@ pub(super) fn generate_table(
     ctx.table_seats_bottom_aligned_text_on_descender = enclosing_seats_on_descender;
     ctx.table_bottom_aligned_descent_floor_pt = enclosing_descent_floor_pt;
     ctx.table_seats_on_windows_descent = enclosing_windows_descent;
+    ctx.table_right_to_left = enclosing_right_to_left;
     ctx.table_print_scale = enclosing_print_scale;
     ctx.table_box_is_aligned = enclosing_box_is_aligned;
     ctx.table_depth -= 1;
@@ -67,15 +70,15 @@ fn generate_table_inner(
                 .sheet_print_scale()
                 .filter(|s| *s > 0.0 && *s < 1.0)
                 .unwrap_or(1.0);
-            // A `w` after the id tells the glyph pacing pass this grid paces
-            // on Excel on Windows' device unit rather than the whole point.
-            let windows_grid: &str = if super::text::sheet_advance_grid_step_pt()
-                == super::text::WINDOWS_SHEET_ADVANCE_GRID_PT
-            {
-                crate::render::excel_glyph_pacing::WINDOWS_GRID_LABEL_MARK
-            } else {
-                ""
-            };
+            // A `w` and the device unit after the id tell the glyph pacing
+            // pass this grid paces on Excel on Windows' unit rather than the
+            // whole point.
+            let windows_grid: String = super::text::sheet_device_unit_pt()
+                .map(|unit_pt| {
+                    let mark: &str = crate::render::excel_glyph_pacing::WINDOWS_GRID_LABEL_MARK;
+                    format!("{mark}{unit_pt}")
+                })
+                .unwrap_or_default();
             format!(
                 "{}{id}{windows_grid}-{}",
                 crate::render::excel_fill_paint::SHEET_TABLE_LABEL_PREFIX,
@@ -1618,6 +1621,18 @@ fn generate_table_cell(
                 .unwrap_or(0.0),
             _ => 0.0,
         };
+        let clip_trim: SheetClipTrim = sheet_clip_trim(cell, ctx);
+        // A line cut on both sides moves its clip box, not itself, to the
+        // middle of what is left.
+        let is_centred: bool =
+            horizontal_alignment == Some(Alignment::Center) && merge_window.is_none();
+        let centre_shift_pt: f64 = if is_centred {
+            centre_shift_pt + (clip_trim.left_pt - clip_trim.right_pt) / 2.0
+        } else {
+            centre_shift_pt
+        };
+        // Excel centres the line itself from the edge it is cut at on the left.
+        let line_shift_pt: f64 = if is_centred { clip_trim.left_pt } else { 0.0 } - centre_shift_pt;
         let clip_width_pt: f64 = match continuation_offset_pt.or(merge_window.map(|_| 0.0)) {
             Some(_) => spill_width,
             None => (spill_width
@@ -1634,6 +1649,16 @@ fn generate_table_cell(
                 })
             .max(0.0),
         };
+        let clip_width_pt: f64 = match (opens_on_gridline, horizontal_alignment) {
+            // The box opens on the page-column's edge, and ends at the inset
+            // of a right-aligned line.
+            (false, Some(Alignment::Center)) => {
+                clip_width_pt - clip_trim.left_pt - clip_trim.right_pt
+            }
+            (false, Some(Alignment::Right)) => clip_width_pt - clip_trim.left_pt,
+            _ => clip_width_pt - clip_trim.right_pt,
+        }
+        .max(0.0);
         // `#place` ignores the table's `align:`, so the wrapper must anchor
         // where the cell's effective vertical alignment puts the line. The
         // hardcoded `horizon` centred bottom-aligned titles in tall rows
@@ -1705,9 +1730,9 @@ fn generate_table_cell(
                 "#move(dx: {}pt)[#box(width: measure(o2p-spill).width)[#o2p-spill]]",
                 format_geometry(spill_inset.left - offset_pt)
             ),
-            (None, None) if centre_shift_pt != 0.0 => format!(
+            (None, None) if line_shift_pt != 0.0 => format!(
                 "#move(dx: {}pt)[#box(width: measure(o2p-spill).width)[#o2p-spill]]",
-                format_geometry(-centre_shift_pt)
+                format_geometry(line_shift_pt)
             ),
             (None, None) => "#box(width: measure(o2p-spill).width)[#o2p-spill]".to_string(),
         };
@@ -2142,6 +2167,58 @@ const WINDOWS_OVERFLOW_EDGE_TRIM: WrappedOverflowEdgeTrim = WrappedOverflowEdgeT
 /// overflowing: a line box can outgrow a tight row by a fraction of a point,
 /// and such a cell keeps its own seat.
 const WRAPPED_OVERFLOW_TOLERANCE_PT: f64 = 0.5;
+
+/// How far inside its cell's gridlines a sheet line is cut, in points;
+/// negative past them.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct SheetClipTrim {
+    left_pt: f64,
+    right_pt: f64,
+}
+
+/// Half the width of the gridline between two cells as Windows Excel prints
+/// it, in its device units.
+const WINDOWS_HALF_GRIDLINE_UNITS: f64 = 4.0;
+
+/// Where Windows Excel cuts an unwrapped line against the gridlines on either
+/// side of it.
+///
+/// Its exports cut a cell's line clear of the gridlines, half their width
+/// inside, a merged cell's on them, and one that runs on past the page's last
+/// column half a gridline past it. A letter that only reached into that strip
+/// printed on our side alone, or on Excel's.
+fn sheet_clip_trim(cell: &TableCell, ctx: &GenCtx) -> SheetClipTrim {
+    // On a sheet from right to left a merge's window opens left of the cell.
+    let window_opens_left: bool = cell.merge_window.is_some() && cell.spill_reach_left_pt.is_some();
+    if !ctx.table_seats_on_windows_descent
+        || ctx.sheet_cell_box.is_none()
+        || cell.text_rotation_deg.is_some()
+        || window_opens_left
+    {
+        return SheetClipTrim::default();
+    }
+    let gridline_pt: f64 =
+        WINDOWS_HALF_GRIDLINE_UNITS * super::text::sheet_device_unit_pt().unwrap_or_default();
+    let merged: bool = cell.col_span > 1 || cell.row_span > 1 || cell.merge_window.is_some();
+    let half_gridline_pt: f64 = if merged { 0.0 } else { gridline_pt };
+    let off_page_pt: f64 = if cell.spill_runs_off_page {
+        -gridline_pt
+    } else {
+        half_gridline_pt
+    };
+    // A sheet from right to left runs off its page on the left.
+    if ctx.table_right_to_left {
+        SheetClipTrim {
+            left_pt: off_page_pt,
+            right_pt: half_gridline_pt,
+        }
+    } else {
+        SheetClipTrim {
+            left_pt: half_gridline_pt,
+            right_pt: off_page_pt,
+        }
+    }
+}
 
 fn wrapped_overflow_clip(
     cell: &TableCell,

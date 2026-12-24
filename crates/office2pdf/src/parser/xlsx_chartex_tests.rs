@@ -783,7 +783,7 @@ fn chartex_title_defaults_to_regular_grey_and_keeps_its_own_run_properties() {
     // the title's size.
     assert!(matches!(
         &only_chart(&plain).ex_plot,
-        Some(crate::ir::ChartExPlot::AxisMarks(marks)) if marks.is_empty()
+        Some(crate::ir::ChartExPlot::Classic(_))
     ));
 
     let typed = format!(
@@ -841,7 +841,7 @@ fn chartex_axes_legend_and_area_default_to_excels_chartex_style() {
     ));
 
     let line = r#"<cx:spPr><a:ln w="0"><a:solidFill><a:srgbClr val="B3B3B3"/></a:solidFill></a:ln></cx:spPr>"#;
-    let text = r#"<cx:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1000" b="0"/></a:pPr></a:p></cx:txPr>"#;
+    let text = r#"<cx:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1200" b="0"/></a:pPr><a:endParaRPr lang="en-US" sz="1000"/></a:p></cx:txPr>"#;
     let stated = chartex_space(
         data,
         "Bridge",
@@ -859,6 +859,10 @@ fn chartex_axes_legend_and_area_default_to_excels_chartex_style() {
     let chart = only_chart(&doc);
     assert_eq!(chart.value_axis_text_style.size_pt, Some(10.0));
     assert_eq!(chart.legend_text_style.size_pt, Some(10.0));
+    // The size counts where the end mark states it, not the paragraph.
+    let unmarked = stated.replace(r#" sz="1000"/></a:p>"#, "/></a:p>");
+    let doc = chartex_doc(cells, &unmarked, &[]);
+    assert_eq!(only_chart(&doc).value_axis_text_style.size_pt, Some(9.0));
     // Excel prints a chartEx line of no width not at all.
     assert_eq!(chart.major_gridline_line, ChartLine::Suppressed);
     assert_eq!(chart.value_axis_line, ChartLine::Suppressed);
@@ -984,4 +988,211 @@ fn a_hierarchy_with_very_many_levels_does_not_overflow_the_stack() {
         &[],
     );
     assert!(!rendered(&doc).is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// The Windows layout: Excel's own exports of the same charts, 360pt x 216pt.
+// ---------------------------------------------------------------------------
+
+/// The Typst source of a chartEx chart of `values` over `names`, laid out for
+/// Windows.
+fn windows_source(
+    names: &[&str],
+    values: &[f64],
+    series: &str,
+    axes: &str,
+    legend: &str,
+) -> String {
+    let point = |(at, value): (usize, String)| format!(r#"<cx:pt idx="{at}">{value}</cx:pt>"#);
+    let level = |points: Vec<String>| -> String {
+        let count: usize = points.len();
+        let points: String = points.into_iter().enumerate().map(point).collect();
+        format!(r#"<cx:lvl ptCount="{count}">{points}</cx:lvl>"#)
+    };
+    let mut data = String::new();
+    if !names.is_empty() {
+        let names = level(names.iter().map(ToString::to_string).collect());
+        data += &format!(r#"<cx:strDim type="cat">{names}</cx:strDim>"#);
+    }
+    let numbers = level(values.iter().map(f64::to_string).collect());
+    data += &format!(r#"<cx:numDim type="val">{numbers}</cx:numDim>"#);
+    let mut doc = chartex_doc(
+        &[("A1", "x")],
+        &chartex_space(&data, "Titled", series, axes, legend),
+        &[],
+    );
+    let crate::ir::Page::Sheet(page) = &mut doc.pages[0] else {
+        panic!("expected a sheet page");
+    };
+    let chart = &mut page.charts[0];
+    chart.chart.axis_details.windows_worksheet = true;
+    chart.chart.text_font_family = Some("Calibri".to_string());
+    let placement = chart.placement.as_mut().expect("a placed chart");
+    (placement.width, placement.height) = (360.0, 216.0);
+    rendered(&doc)
+}
+
+/// The number after `key` in `line`.
+fn number_after(line: &str, key: &str) -> f64 {
+    let rest: &str = &line[line.find(key).expect("the key is there") + key.len()..];
+    let end: usize = rest
+        .find(|letter: char| !(letter.is_ascii_digit() || "-.".contains(letter)))
+        .unwrap_or(rest.len());
+    rest[..end].parse().expect("a number")
+}
+
+fn assert_near(found: f64, excel: f64, what: &str) {
+    assert!(
+        (found - excel).abs() < 0.6,
+        "{what}: {found}, Excel {excel}"
+    );
+}
+
+/// The baselines `text` is set on.
+fn baselines(source: &str, text: &str) -> Vec<f64> {
+    source
+        .lines()
+        .filter(|line| line.contains("place(") && line.contains(&format!("[{text}]")))
+        .map(|line| number_after(line, "dy: "))
+        .collect()
+}
+
+/// The filled boxes: left, top, width and height.
+fn boxes(source: &str) -> Vec<[f64; 4]> {
+    source
+        .lines()
+        .filter(|line| line.contains("rect(width: ") && !line.contains("fill: none"))
+        .map(|line| ["dx: ", "dy: ", "rect(width: ", "height: "].map(|key| number_after(line, key)))
+        .collect()
+}
+
+const SIX: [&str; 6] = ["Alpha", "Bravo", "Chart", "Delta", "Early", "Fable"];
+
+/// A rising column's label stands on it and a falling one's hangs from it,
+/// lines join the columns, and the plot starts where Excel's does below the
+/// title and the legend.
+#[test]
+fn a_waterfall_stands_where_excel_for_windows_puts_it() {
+    let source = windows_source(
+        &SIX,
+        &[10.0, 20.0, -5.0, 8.0, 12.0, -7.0],
+        &waterfall_series(""),
+        CX_AXES,
+        r#"<cx:legend pos="t" align="ctr" overlay="0"/>"#,
+    );
+    // The axis' and the column's.
+    let twenty = baselines(&source, "20");
+    assert!(
+        [111.10, 143.14]
+            .iter()
+            .all(|at| twenty.iter().any(|found| (found - at).abs() < 0.6)),
+        "{twenty:?}"
+    );
+    for (text, excel) in [
+        ("Titled", 18.82),
+        ("Increase", 41.9),
+        ("-5", 135.43),
+        ("-7", 100.99),
+        ("50", 63.67),
+        ("45", 76.9),
+        ("Alpha", 208.13),
+    ] {
+        assert_near(baselines(&source, text)[0], excel, text);
+    }
+    let first = boxes(&source)
+        .into_iter()
+        .find(|[_, _, w, _]| *w > 30.0 && *w < 40.0)
+        .expect("a column");
+    for (found, excel) in first.iter().zip([30.36, 166.56, 36.84, 26.4]) {
+        assert_near(*found, excel, "the first column");
+    }
+    let connectors: usize = source
+        .lines()
+        .filter(|line| line.contains("line(end: (18.") && line.contains(", 0pt)"))
+        .count();
+    assert_eq!(connectors, 5, "one line between two columns");
+}
+
+/// A waterfall may run below zero, which its two stacked piles cannot show.
+#[test]
+fn a_waterfall_runs_below_zero() {
+    let source = windows_source(
+        &SIX,
+        &[-10.0, 5.0, -20.0, 30.0, -8.0, 4.0],
+        &waterfall_series(""),
+        CX_AXES,
+        "",
+    );
+    for (tick, there) in [("-30", true), ("-35", false), ("10", true), ("15", false)] {
+        assert_eq!(!baselines(&source, tick).is_empty(), there, "{tick}");
+    }
+}
+
+/// A funnel's bars fill its height, their labels in their middle.
+#[test]
+fn a_funnel_fills_its_chart() {
+    let series = r#"<cx:series layoutId="funnel"><cx:dataLabels pos="ctr"><cx:visibility seriesName="0" categoryName="0" value="1"/></cx:dataLabels><cx:dataId val="0"/></cx:series>"#;
+    let axes = r#"<cx:axis id="0"><cx:catScaling gapWidth="0.06"/><cx:tickLabels/></cx:axis>"#;
+    let legend = r#"<cx:legend pos="b" align="ctr" overlay="0"/>"#;
+    let source = windows_source(
+        &SIX,
+        &[100.0, 80.0, 60.0, 40.0, 20.0, 10.0],
+        series,
+        axes,
+        legend,
+    );
+    for (text, excel) in [
+        ("100", 43.2),
+        ("10", 170.98),
+        ("Alpha", 43.2),
+        ("Fable", 170.98),
+    ] {
+        assert_near(baselines(&source, text)[0], excel, text);
+    }
+    let first = boxes(&source)
+        .into_iter()
+        .find(|[_, _, w, _]| *w > 300.0 && *w < 330.0)
+        .expect("the widest bar");
+    for (found, excel) in first.iter().zip([33.36, 28.2, 320.04, 24.0]) {
+        assert_near(*found, excel, "the widest bar");
+    }
+    assert!(source.contains("[Series1]") && !source.contains("[Series2]"));
+}
+
+/// Labels too wide for their slots stand in two rows, then lean, then stand
+/// upright.
+#[test]
+fn chartex_category_labels_are_staggered_before_they_turn() {
+    let source = |names: &[String]| {
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let values: Vec<f64> = vec![5.0; names.len()];
+        windows_source(&names, &values, &waterfall_series(""), CX_AXES, "")
+    };
+    let items =
+        |count: usize| -> Vec<String> { (1..=count).map(|at| format!("Item {at}")).collect() };
+    let rows = source(&items(12));
+    assert_near(baselines(&rows, "Item 1")[0], 208.13, "the lower row");
+    assert_near(baselines(&rows, "Item 2")[0], 197.04, "the upper row");
+    assert!(source(&items(20)).contains("rotate(-60deg"));
+    assert!(source(&items(40)).contains("rotate(-90deg"));
+    let long: Vec<String> = [
+        "Bravo second name",
+        "Alpha",
+        "Chart",
+        "Delta",
+        "Early",
+        "Fable",
+    ]
+    .map(String::from)
+    .to_vec();
+    assert!(source(&long).contains("[Bravo second\u{2026}]"));
+}
+
+/// A histogram's bounds print at most ten digits.
+#[test]
+fn histogram_bounds_print_ten_digits() {
+    let series = r#"<cx:series layoutId="clusteredColumn"><cx:dataId val="0"/><cx:layoutPr><cx:binning intervalClosed="r"><cx:binCount val="3"/></cx:binning></cx:layoutPr></cx:series>"#;
+    let source = windows_source(&[], &[1.0, 4.0, 8.0, 15.0], series, CX_AXES, "");
+    assert!(source.contains("5.666666667") && source.contains("10.33333333"));
+    assert!(!source.contains("5.6666666667") && !source.contains("10.333333333"));
 }

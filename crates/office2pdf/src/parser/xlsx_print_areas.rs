@@ -208,6 +208,8 @@ pub(super) fn print_jobs<'a>(
 
 /// The sheet's print titles as one printed range repeats them.
 pub(super) struct AreaTitles {
+    /// Whether the sheet states any, on whichever side of the range.
+    pub(super) are_stated: bool,
     /// The title rows every page after the first repeats.
     pub(super) rows: Option<(u32, u32)>,
     /// Those of them above the range, which its first page prints too.
@@ -226,6 +228,7 @@ impl AreaTitles {
         let columns: Option<(u32, u32)> =
             titles.cols.and_then(|titles| before(titles, ctx.col_start));
         Self {
+            are_stated: titles.rows.is_some() || titles.cols.is_some(),
             rows: titles
                 .rows
                 .filter(|(start, _)| *start <= row_end)

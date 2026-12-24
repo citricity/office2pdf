@@ -5,7 +5,6 @@ use super::*;
 /// Whether `chart` is a pie or a doughnut drawn here.
 pub(super) fn lays_out(chart: &Chart) -> bool {
     matches!(chart_variant(chart), ChartVariant::PiePlot)
-        && chart.of_pie.is_none()
         && chart
             .series
             .first()
@@ -47,7 +46,7 @@ fn slices(chart: &Chart, series: &crate::ir::ChartSeries, total: f64) -> Vec<Sli
         .collect()
 }
 
-fn outline_stroke(series: &crate::ir::ChartSeries, index: usize) -> String {
+pub(super) fn outline_stroke(series: &crate::ir::ChartSeries, index: usize) -> String {
     match series.point_outlines.get(index).copied().flatten() {
         Some(outline) => format!(
             "{}pt + {}",
@@ -156,6 +155,13 @@ struct Label<'a> {
     placement: Placement,
 }
 
+impl Label<'_> {
+    /// The height of the lines after the first.
+    fn lower_lines_pt(&self) -> f64 {
+        self.drawn.lines.len().saturating_sub(1) as f64 * self.drawn.face.line
+    }
+}
+
 /// The pie as it lies on the page: a circle, or the ellipse and the depth of
 /// a tilted one.
 #[derive(Clone, Copy)]
@@ -173,6 +179,9 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         return;
     };
     let total: f64 = series.present_values().filter(|value| *value > 0.0).sum();
+    if let Some(of_pie) = chart.of_pie.as_ref() {
+        return generate_of_pie(out, chart, series, of_pie, total, frame);
+    }
     let (frame_w, frame_h): (f64, f64) = frame;
     let title = ChartTitle::new(chart, frame_w);
     let legend: Option<Legend> = Legend::new(chart, legend_items(chart, series), frame);
@@ -180,9 +189,10 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         legend.as_ref().map_or((0.0, 0.0, 0.0, 0.0), Legend::bands);
     let doughnut: bool = matches!(chart.chart_type, ChartType::Doughnut);
     let slices: Vec<Slice> = slices(chart, series, total);
+    let percents: Vec<f64> = whole_percents(series, series.values.len(), total);
     let labels: Vec<Option<Label>> = slices
         .iter()
-        .map(|slice| label(chart, series, slice, total, frame))
+        .map(|slice| label(chart, series, slice, (total, &percents), frame))
         .collect();
     let stated: Option<Plot> =
         stated_plot_rect(chart, Some(frame), 0.0).map(|(x, y, w, h)| Plot { x, y, w, h });
@@ -275,6 +285,236 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         if let Some(label) = label {
             write_label(out, series, slice, (*centre, frame), disc, label);
         }
+    }
+    title.write(out, chart, frame);
+    if let Some(legend) = &legend {
+        legend.write(out, chart, frame, title.band);
+    }
+    write_chart_user_shapes(out, chart, frame, 0.0);
+    write_chart_area_end(out, false);
+}
+
+/// What `generate_of_pie` names the slice that stands for the second plot.
+const OTHER_NAME: &str = "Other";
+/// The share of a pie of pie its outside labels leave, where a bar of pie
+/// leaves what a pie does.
+const OF_PIE_OUTSIDE_LABEL_SHARE: f64 = 13.0 / 15.0;
+/// The stroke of the lines from the "Other" slice to the second plot.
+const SERIES_LINE: &str = "0.5pt + rgb(0, 0, 0)";
+/// From a bar's side to the box of a label beside it.
+const BAR_LABEL_GAP_PT: f64 = 3.2;
+/// The widest gap and second plot the schema allows, in percent.
+const MAX_GAP_PERCENT: f64 = 500.0;
+const MAX_SECOND_SIZE_PERCENT: f64 = 200.0;
+
+/// Draw a pie of pie or a bar of pie: the points that stay clockwise from the
+/// foot of an "Other" slice centred on three o'clock, and the rest in a second
+/// plot to its right. The two are as large as the plot area lets them be and
+/// stand in its middle.
+fn generate_of_pie(
+    out: &mut String,
+    chart: &Chart,
+    series: &crate::ir::ChartSeries,
+    of_pie: &crate::ir::ChartOfPie,
+    total: f64,
+    frame: (f64, f64),
+) {
+    use std::f64::consts::{PI, TAU};
+    let (frame_w, frame_h): (f64, f64) = frame;
+    let title = ChartTitle::new(chart, frame_w);
+    let legend: Option<Legend> = Legend::new(chart, legend_items(chart, series), frame);
+    let (left, top, right, foot): (f64, f64, f64, f64) =
+        legend.as_ref().map_or((0.0, 0.0, 0.0, 0.0), Legend::bands);
+
+    let count: usize = series.values.len();
+    let value = |index: usize| -> f64 {
+        series
+            .value_at_point(index)
+            .filter(|value| *value > 0.0)
+            .unwrap_or(0.0)
+    };
+    let moved: Vec<bool> = of_pie.second_plot_points(&series.values);
+    let moves = |index: &usize| moved.get(*index).copied().unwrap_or(false);
+    let other: f64 = (0..count).filter(moves).map(value).sum();
+    // The "Other" slice is a point of its own, after the last one.
+    let mut posed: Chart = chart.clone();
+    posed.categories.resize(count, String::new());
+    posed.categories.push(OTHER_NAME.to_string());
+    if let Some(names) = posed.axis_details.names_as_written.as_mut() {
+        names.categories.resize(count, String::new());
+        names.categories.push(OTHER_NAME.to_string());
+    }
+    if let Some(series) = posed.series.first_mut() {
+        series.values.push(other);
+    }
+    let Some(posed_series) = posed.series.first() else {
+        return;
+    };
+
+    let half_other: f64 = (other / total).min(1.0) * PI;
+    let arranged = |points: &mut dyn Iterator<Item = usize>, whole: f64| -> Vec<Slice> {
+        let mut start: f64 = half_other;
+        points
+            .filter(|index| value(*index) > 0.0)
+            .map(|index| {
+                let slice = Slice {
+                    index,
+                    start,
+                    sweep: value(index) / whole * TAU,
+                };
+                start += slice.sweep;
+                slice
+            })
+            .collect()
+    };
+    let mut first: Vec<Slice> = arranged(&mut (0..count).filter(|index| !moves(index)), total);
+    let second: Vec<Slice> = arranged(&mut (0..count).filter(moves), other);
+    if other > 0.0 {
+        first.push(Slice {
+            index: count,
+            start: -half_other,
+            sweep: 2.0 * half_other,
+        });
+    }
+    let percents: Vec<f64> = whole_percents(series, count, total);
+    let label_of = |slice: &Slice| label(&posed, posed_series, slice, (total, &percents), frame);
+    let first_labels: Vec<Option<Label>> = first.iter().map(label_of).collect();
+    let second_labels: Vec<Option<Label>> = second.iter().map(label_of).collect();
+
+    let area: Plot = stated_plot_rect(chart, Some(frame), 0.0).map_or(
+        Plot {
+            x: left + PLOT_INSET_PT,
+            y: title.band + top + PLOT_INSET_PT,
+            w: frame_w - left - right - 2.0 * PLOT_INSET_PT,
+            h: frame_h - title.band - top - foot - 2.0 * PLOT_INSET_PT,
+        },
+        |(x, y, w, h)| Plot { x, y, w, h },
+    );
+    // Every extent below is in radii of the first pie.
+    let percent = |stated: f64, most: f64, absent: f64| -> f64 {
+        if stated.is_finite() {
+            stated.max(0.0).min(most) / 100.0
+        } else {
+            absent
+        }
+    };
+    let gap: f64 = percent(of_pie.gap_width_percent, MAX_GAP_PERCENT, 1.0);
+    let size: f64 = percent(of_pie.second_size_percent, MAX_SECOND_SIZE_PERCENT, 0.75);
+    let bar: bool = matches!(of_pie.kind, crate::ir::ChartOfPieKind::Bar);
+    let (gap, second_w): (f64, f64) = if bar {
+        (gap / 2.0, size)
+    } else {
+        (gap, 2.0 * size)
+    };
+    let across: f64 = 2.0 + gap + second_w;
+    let outside: bool = first_labels
+        .iter()
+        .chain(&second_labels)
+        .flatten()
+        .any(|label| matches!(label.placement, Placement::Outside | Placement::BestFit));
+    let share: f64 = match (outside, bar) {
+        (false, _) => 1.0,
+        (true, true) => OUTSIDE_LABEL_SHARE,
+        (true, false) => OF_PIE_OUTSIDE_LABEL_SHARE,
+    };
+    let radius: f64 = (area.w / across)
+        .min(area.h / (2.0 * size).max(2.0))
+        .max(MIN_PLOT_PT / 2.0)
+        * share;
+    let disc_of = |radius: f64| Disc {
+        rx: radius,
+        ry: radius,
+        hole: 0.0,
+        depth: 0.0,
+    };
+    let middle: f64 = area.y + area.h / 2.0;
+    let centre: (f64, f64) = (area.x + (area.w - across * radius) / 2.0 + radius, middle);
+    let second_left: f64 = centre.0 + radius * (1.0 + gap);
+    // Never a circle without a radius, which labels are measured by.
+    let second_disc: Disc = disc_of((size * radius).max(0.01));
+    let second_centre: (f64, f64) = (second_left + second_disc.rx, middle);
+    let bar_box = Plot {
+        x: second_left,
+        y: middle - size * radius,
+        w: size * radius,
+        h: 2.0 * size * radius,
+    };
+
+    write_chart_area(out, chart, frame);
+    if of_pie.series_lines && other > 0.0 {
+        let edge: (f64, f64) = (radius * half_other.cos(), radius * half_other.sin());
+        for side in [-1.0, 1.0] {
+            let from: (f64, f64) = (centre.0 + edge.0, centre.1 + side * edge.1);
+            // To the bar's corner, or to where the line touches the pie.
+            let to: (f64, f64) = if bar {
+                (bar_box.x, middle + side * size * radius)
+            } else {
+                let (dx, dy): (f64, f64) = (from.0 - second_centre.0, from.1 - middle);
+                let turn: f64 = (second_disc.rx / dx.hypot(dy).max(second_disc.rx)).acos();
+                let angle: f64 = dy.atan2(dx) - side * turn;
+                (
+                    second_centre.0 + second_disc.rx * angle.cos(),
+                    middle + second_disc.rx * angle.sin(),
+                )
+            };
+            write_rule(out, from, to, SERIES_LINE);
+        }
+    }
+    for slice in &first {
+        write_slice(out, &posed, posed_series, slice, centre, disc_of(radius));
+    }
+    // Where each point of a bar stands, top to bottom.
+    let mut drop: f64 = bar_box.y;
+    let steps: Vec<Plot> = second
+        .iter()
+        .map(|slice| {
+            let step = Plot {
+                y: drop,
+                h: slice.sweep / TAU * bar_box.h,
+                ..bar_box
+            };
+            drop += step.h;
+            step
+        })
+        .collect();
+    for (slice, step) in second.iter().zip(&steps) {
+        if bar {
+            let _ = writeln!(
+                out,
+                "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, fill: {}, stroke: {}))",
+                format_f64(step.x),
+                format_f64(step.y),
+                format_f64(step.w),
+                format_f64(step.h),
+                slice_color(&posed, posed_series, slice.index),
+                outline_stroke(posed_series, slice.index),
+            );
+        } else {
+            write_slice(out, &posed, posed_series, slice, second_centre, second_disc);
+        }
+    }
+    for (slice, label) in first.iter().zip(&first_labels) {
+        if let Some(label) = label {
+            let place = (centre, frame);
+            write_label(out, posed_series, slice, place, disc_of(radius), label);
+        }
+    }
+    for ((slice, step), label) in second.iter().zip(&steps).zip(&second_labels) {
+        let Some(label) = label else { continue };
+        if !bar {
+            let place = (second_centre, frame);
+            write_label(out, posed_series, slice, place, second_disc, label);
+            continue;
+        }
+        let x: f64 = match label.placement {
+            Placement::Center => step.x + step.w / 2.0,
+            Placement::InsideEnd => step.right() - INSIDE_LABEL_GAP_PT - label.half_w,
+            Placement::Outside | Placement::BestFit => {
+                step.right() + BAR_LABEL_GAP_PT + label.half_w
+            }
+        };
+        let y: f64 = step.y + step.h / 2.0;
+        label.drawn.write(out, (x, y), (step.right(), y));
     }
     title.write(out, chart, frame);
     if let Some(legend) = &legend {
@@ -433,10 +673,22 @@ fn write_slice_walls(
 const OUTSIDE_LABEL_SHARE: f64 = 0.86;
 /// From the pie's edge to the box of a label outside it, and to that of one
 /// inside.
-const OUTSIDE_LABEL_GAP_PT: f64 = 4.2;
 const OUTSIDE_LABEL_SIDE_GAP_PT: f64 = 6.1;
 const OUTSIDE_LABEL_END_GAP_PT: f64 = 4.9;
 const INSIDE_LABEL_GAP_PT: f64 = 3.6;
+/// How far a label outside may reach into the pie before it is moved aside.
+const OUTSIDE_LABEL_OVERLAP_PT: f64 = 4.0;
+/// Excel's best fit, measured on 150 labels: how far off the pie's edge it
+/// tries a label, how far the label may stick out of its slice, how finely it
+/// looks for room, and how wide labels lean and hang.
+/// A label it puts outside stays this far inside the chart.
+const BEST_FIT_MARGIN_PT: f64 = 3.0;
+const BEST_FIT_RIM_PT: f64 = 1.4;
+const BEST_FIT_SPILL_PT: f64 = 4.0;
+const BEST_FIT_STEP_RAD: f64 = std::f64::consts::PI / 180.0;
+const BEST_FIT_LEAN: f64 = 0.25;
+const BEST_FIT_LEVEL_HALF_W_PT: f64 = 11.5;
+const BEST_FIT_HANG: f64 = 0.2;
 /// How much of its area a tilted pie fills.
 const TILTED_PIE_SHARE: f64 = 0.972;
 /// The light on a slice's cut face.
@@ -445,14 +697,44 @@ const CUT_FACE_SHADE: f64 = 0.45;
 const RIM_STEP_RAD: f64 = 0.05;
 const RIM_STOPS: usize = 8;
 
+/// The whole percents Excel for Windows prints for a pie's points, which add
+/// up to 100: where the rounded ones do not, the points furthest from their
+/// rounded share give way, the first ones first.
+fn whole_percents(series: &crate::ir::ChartSeries, points: usize, total: f64) -> Vec<f64> {
+    let shares: Vec<f64> = (0..points)
+        .map(|index| {
+            series
+                .value_at_point(index)
+                .filter(|value| *value > 0.0 && total > 0.0)
+                .map_or(0.0, |value| value / total * 100.0)
+        })
+        .collect();
+    let mut whole: Vec<f64> = shares.iter().map(|share| share.round()).collect();
+    let missing: f64 = 100.0 - whole.iter().sum::<f64>();
+    if !missing.is_finite() || missing.abs() > points as f64 {
+        return whole;
+    }
+    let step: f64 = missing.signum();
+    let mut order: Vec<usize> = (0..points).filter(|index| shares[*index] > 0.0).collect();
+    // To a billionth, so that equal shares stay in their order.
+    let short = |index: usize| ((shares[index] - whole[index]) * step * 1e9).round();
+    order.sort_by(|a, b| short(*b).total_cmp(&short(*a)));
+    order.truncate(missing.abs().round() as usize);
+    for index in order {
+        whole[index] += step;
+    }
+    whole
+}
+
 fn label<'a>(
     chart: &'a Chart,
     series: &'a crate::ir::ChartSeries,
     slice: &Slice,
-    total: f64,
+    (total, percents): (f64, &[f64]),
     frame: (f64, f64),
 ) -> Option<Label<'a>> {
-    let text: String = data_label_text(chart, series, slice.index, total)?;
+    let percent: Option<f64> = percents.get(slice.index).copied();
+    let text: String = data_label_text_sharing(chart, series, slice.index, total, percent)?;
     let drawn = labels::PointLabel::new(chart, series, slice.index, &text, frame);
     let labels: &crate::ir::DataLabels = &series.data_labels;
     let (wider, higher): (f64, f64) = drawn.spread();
@@ -474,23 +756,63 @@ fn label<'a>(
     })
 }
 
-/// Whether a label centred at `at` from the pie's centre stays between the
-/// sides of its slice.
-fn fits_in_slice(slice: &Slice, disc: Disc, label: &Label, at: (f64, f64)) -> bool {
-    // Its text has to, or its box where it has one.
-    let spare: f64 = if label.drawn.is_framed() {
-        0.0
-    } else {
-        TITLE_PADDING_PT / 2.0
-    };
-    [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
-        .iter()
-        .all(|(side, end)| {
-            let x: f64 = (at.0 + side * (label.half_w - spare)) / disc.rx;
-            let y: f64 = (at.1 + end * label.half_h) / disc.ry;
-            let turn: f64 = (y.atan2(x) - slice.start).rem_euclid(std::f64::consts::TAU);
-            turn <= slice.sweep
+/// How far from the pie's centre along `angle` a box of half `(w, h)` goes
+/// before one of its corners is `rim` off the pie's edge, or nothing where it
+/// reaches that already at the centre.
+fn reach_inside(disc: Disc, angle: f64, (w, h): (f64, f64), rim: f64) -> Option<f64> {
+    let flat: f64 = disc.rx / disc.ry;
+    let (ux, uy): (f64, f64) = (angle.cos().abs(), angle.sin().abs() * flat);
+    let (h, radius): (f64, f64) = (h * flat, disc.rx - rim);
+    // The corner `(w + t ux, h + t uy)` on the circle.
+    let (a, b, c): (f64, f64, f64) = (
+        ux * ux + uy * uy,
+        w * ux + h * uy,
+        w * w + h * h - radius * radius,
+    );
+    let reach: f64 = ((b * b - a * c).max(0.0).sqrt() - b) / a;
+    (radius > 0.0 && c < 0.0 && reach.is_finite()).then_some(reach)
+}
+
+/// Whether Excel's best fit keeps `label` in its slice: its box has to stand
+/// between the slice's sides somewhere along the pie's edge,
+/// give or take `BEST_FIT_SPILL_PT`.
+fn fits_in_slice(slice: &Slice, disc: Disc, label: &Label) -> bool {
+    let half: f64 = slice.sweep / 2.0;
+    let middle: f64 = slice.middle();
+    let (w, h): (f64, f64) = (label.half_w, label.half_h);
+    let fits_at = |angle: f64| {
+        reach_inside(disc, angle, (w, h), BEST_FIT_RIM_PT).is_some_and(|reach| {
+            let at: (f64, f64) = (reach * angle.cos(), reach * angle.sin());
+            [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                .iter()
+                .all(|(side, end)| {
+                    let (x, y): (f64, f64) = (at.0 + side * w, at.1 + end * h);
+                    let along: f64 = x * middle.cos() + y * middle.sin();
+                    let across: f64 = (y * middle.cos() - x * middle.sin()).abs();
+                    across * half.cos() - along * half.sin() <= BEST_FIT_SPILL_PT
+                })
         })
+    };
+    let steps: usize = (half / BEST_FIT_STEP_RAD) as usize;
+    (0..=steps).any(|step| {
+        let turn: f64 = step as f64 * BEST_FIT_STEP_RAD;
+        fits_at(middle + turn) || fits_at(middle - turn)
+    })
+}
+
+/// Where best fit puts a label it keeps in its slice: a corner of its box on
+/// the pie's edge. A wide label leans to the side, and hangs lower the wider
+/// it is.
+fn best_fit_inside(slice: &Slice, disc: Disc, label: &Label) -> Option<(f64, f64)> {
+    let (w, h): (f64, f64) = (label.half_w, label.half_h);
+    let lean: f64 = (h / w).min(1.0).powf(BEST_FIT_LEAN);
+    let (uy, ux): (f64, f64) = slice.middle().sin_cos();
+    let angle: f64 = (uy * lean).atan2(ux);
+    let reach: f64 = reach_inside(disc, angle, (w, h), 0.0)?;
+    let hang: f64 = ((w - BEST_FIT_LEVEL_HALF_W_PT) * BEST_FIT_HANG)
+        .max(0.0)
+        .min(label.lower_lines_pt() / 2.0);
+    Some((reach * angle.cos(), reach * angle.sin() + hang))
 }
 
 /// The middle of `label`, moved from `(dx, dy)` off the pie's `centre` where
@@ -503,15 +825,24 @@ fn kept_on_chart(
     label: &Label,
     frame: (f64, f64),
 ) -> (f64, f64) {
-    let within = |at: f64, half: f64, extent: f64| at.min(extent - half).max(half);
+    let margin: f64 = if matches!(label.placement, Placement::BestFit) {
+        BEST_FIT_MARGIN_PT
+    } else {
+        0.0
+    };
+    let within =
+        |at: f64, half: f64, extent: f64| at.min(extent - half - margin).max(half + margin);
     let y: f64 = within(centre.1 + dy, label.half_h, frame.1) - centre.1;
     let mut x: f64 = dx;
     if (y - dy).abs() > 1e-6 {
-        // The pie's half width at the label's inner edge.
-        let level: f64 = ((y.abs() - label.half_h).max(0.0) / disc.ry).min(1.0);
-        let clear: f64 =
-            disc.rx * (1.0 - level * level).sqrt() + label.half_w + OUTSIDE_LABEL_GAP_PT;
-        x = clear.max(dx.abs()).copysign(dx);
+        // The pie's half width at the label's inner edge, less what the label
+        // may cover of it.
+        let cover: f64 = 1.0 - OUTSIDE_LABEL_OVERLAP_PT / disc.rx.max(OUTSIDE_LABEL_OVERLAP_PT);
+        let level: f64 = (y.abs() - label.half_h).max(0.0) / disc.ry;
+        if level < cover {
+            let clear: f64 = disc.rx * (cover * cover - level * level).sqrt() + label.half_w;
+            x = clear.max(dx.abs()).copysign(dx);
+        }
     }
     (within(centre.0 + x, label.half_w, frame.0) - centre.0, y)
 }
@@ -543,7 +874,9 @@ fn write_label(
         Placement::Center => at_middle,
         Placement::InsideEnd => inside,
         Placement::Outside => outside,
-        Placement::BestFit if fits_in_slice(slice, disc, label, inside) => inside,
+        Placement::BestFit if fits_in_slice(slice, disc, label) => {
+            best_fit_inside(slice, disc, label).unwrap_or(outside)
+        }
         Placement::BestFit => outside,
     };
     let (dx, dy): (f64, f64) = kept_on_chart((dx, dy), centre, disc, label, frame);

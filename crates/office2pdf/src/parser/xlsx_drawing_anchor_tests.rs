@@ -516,6 +516,44 @@ fn a_last_page_column_holding_only_a_picture_prints() {
     assert!(!pages.last().unwrap().images.is_empty());
 }
 
+/// Windows Excel ends a last page-column that holds drawings and no cells at
+/// the lowest page-row they reach: a picture, shape or chart in the first
+/// rows of a three-page sheet prints one page of it, one down to row 60 two.
+/// A drawing that ends on the page-column's own edge counts alike. We printed
+/// the page-column on every page-row.
+#[test]
+fn a_last_page_column_ends_at_its_drawings_on_windows() {
+    // Nine default columns of 51.6pt fit the page.
+    let edge: u32 = 9;
+    let pages_with = |(from_row, to_col, to_row): (u32, u32, u32)| {
+        let data = with_drawing(
+            &workbook(|sheet| {
+                for row in 1..=120u32 {
+                    sheet.get_cell_mut((1, row)).set_value("x");
+                }
+            }),
+            &two_cell_picture((1, from_row), (to_col, to_row)),
+        );
+        crate::convert_bytes(&data, crate::config::Format::Xlsx, &{
+            let mut options = windows_options();
+            options.max_page_columns = None;
+            options
+        })
+        .expect("workbook converts")
+        .metrics
+        .expect("a conversion reports its metrics")
+        .page_count
+    };
+    assert_eq!(
+        pages_with((1, edge - 1, 5)),
+        3,
+        "the first page-column alone"
+    );
+    assert_eq!(pages_with((1, edge + 1, 5)), 4);
+    assert_eq!(pages_with((1, edge, 5)), 4);
+    assert_eq!(pages_with((1, edge + 1, 60)), 5);
+}
+
 // ----- Drawings below the first page of a sheet with cells -----
 
 /// The text of each page `data` converts to.
@@ -845,6 +883,44 @@ fn a_text_box_shrinks_with_its_scaled_sheet() {
     assert_eq!(size(&half), Some(6.0));
 }
 
+/// What a paragraph states in points comes down with its scaled sheet too.
+#[test]
+fn a_text_boxes_indents_and_gaps_shrink_with_its_scaled_sheet() {
+    let anchors: String = format!(
+        "<xdr:twoCellAnchor>{}{}{}<xdr:clientData/></xdr:twoCellAnchor>",
+        from_cell(2, 4),
+        to_cell(5, 10),
+        text_box("Note").replace(
+            "<a:r>",
+            r#"<a:r><a:t>First</a:t></a:r></a:p><a:p><a:pPr marL="457200" indent="-228600"><a:lnSpc><a:spcPts val="1400"/></a:lnSpc><a:spcBef><a:spcPts val="600"/></a:spcBef><a:tabLst><a:tab pos="914400" algn="l"/></a:tabLst></a:pPr><a:r>"#
+        ),
+    );
+    let style = |scale: u32| {
+        let data = with_drawing(
+            &workbook(|sheet| {
+                sheet.get_cell_mut("A1").set_value("Data");
+                sheet.get_page_setup_mut().set_scale(scale);
+            }),
+            &anchors,
+        );
+        let doc = parse(&data);
+        sheet_pages(&doc)[0].text_boxes[0].paragraphs[1]
+            .style
+            .clone()
+    };
+    for (scale, share) in [(100, 1.0), (50, 0.5)] {
+        let style = style(scale);
+        assert_eq!(style.indent_left, Some(36.0 * share));
+        assert_eq!(style.indent_first_line, Some(-18.0 * share));
+        assert_eq!(style.space_before, Some(6.0 * share));
+        assert!(
+            matches!(style.line_spacing, Some(crate::ir::LineSpacing::Exact(points)) if close(points, 14.0 * share)),
+            "{:?}",
+            style.line_spacing
+        );
+    }
+}
+
 /// Windows Excel pages a sheet holding only an Office add-in frame by the
 /// frame's cells, as it would a picture there, though it prints only the
 /// small icon: a frame reaching past the first page-column prints a second,
@@ -966,13 +1042,16 @@ fn drawing_only_sheet_pages_a_turned_text_box_by_its_anchor_box() {
 
 // ----- Cell offsets on Windows Excel's printed grid -----
 
-fn parse_windows(data: &[u8]) -> Document {
-    let options = ConvertOptions {
+fn windows_options() -> ConvertOptions {
+    ConvertOptions {
         layout: crate::config::Layout::Windows,
         xlsx_ui_script: crate::config::XlsxUiScript::Latin,
         ..ConvertOptions::default()
-    };
-    XlsxParser.parse(data, &options).expect("parse").0
+    }
+}
+
+fn parse_windows(data: &[u8]) -> Document {
+    XlsxParser.parse(data, &windows_options()).expect("parse").0
 }
 
 /// A picture anchored 36.75pt x 7.5pt into C3 and ending 29.25pt x 6pt into
@@ -1352,7 +1431,8 @@ fn a_drawing_ending_on_a_page_edge_prints_its_column_beside_cells() {
 
 /// Excel places a drawing on the rows it prints: under a row that wrapped
 /// text makes three lines tall, a picture starts below all three. The row
-/// counted as one line, so the picture lay over the text above it.
+/// counted as one line, so the picture lay over the text above it. Read in
+/// chunks, the sheet places it alike.
 #[test]
 fn a_picture_under_a_wrapped_row_starts_below_its_lines() {
     let top_under = |text: &str| {
@@ -1364,7 +1444,13 @@ fn a_picture_under_a_wrapped_row_starts_below_its_lines() {
             }),
             &two_cell_picture((0, 1), (1, 3)),
         );
-        sheet_pages(&parse_windows(&data))[0].images[0].y_offset_pt
+        let top_pt: f64 = sheet_pages(&parse_windows(&data))[0].images[0].y_offset_pt;
+        let (chunks, _) = XlsxParser
+            .parse_streaming(&data, &windows_options(), 1)
+            .unwrap();
+        let streamed_pt: f64 = sheet_pages(&chunks[0])[0].images[0].y_offset_pt;
+        assert!(close(streamed_pt, top_pt), "{streamed_pt} for {top_pt}");
+        top_pt
     };
     let line_pt: f64 = top_under("one");
     let three_pt: f64 = top_under("one\ntwo\nthree");
@@ -1479,6 +1565,19 @@ fn a_clipping_shape_prints_only_the_lines_that_fit_whole() {
         assert_eq!(printed(height, clip).len(), lines, "{height}pt high");
     }
     assert_eq!(printed(34.0, r#"vertOverflow="overflow""#).len(), 3);
+
+    // The gaps between paragraphs take room as well: 12pt above each.
+    let spaced = paragraphs.replace(
+        "<a:p>",
+        r#"<a:p><a:pPr><a:spcBef><a:spcPts val="1200"/></a:spcBef></a:pPr>"#,
+    );
+    for (height, lines) in [(36.0, 1), (45.0, 1), (48.0, 2), (70.0, 2), (73.0, 3)] {
+        assert_eq!(
+            printed_text(&printed_shape(height, "rect", clip, &spaced)).len(),
+            lines,
+            "{height}pt high with gaps"
+        );
+    }
 
     let centred = printed(40.0, r#"vertOverflow="clip" anchor="ctr""#);
     let top = (40.0 - 2.0 * LINE_PT) / 2.0 + ASCENT_PT;

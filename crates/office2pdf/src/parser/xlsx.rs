@@ -247,8 +247,9 @@ fn sheet_header_margin_pt(
 /// `ConvertOptions::source_path` (the folder only with
 /// `ConvertOptions::allow_folder_printing`), the caller's print date and time (`&D`,
 /// `&T`), and each sheet's section pictures (`&G`).
-#[derive(Default)]
-struct HfSources {
+struct HfSources<'b> {
+    /// The workbook's theme, whose colours `&K` can name.
+    theme: Option<&'b umya_spreadsheet::structs::drawing::Theme>,
     file_name: Option<String>,
     folder_path: Option<String>,
     print_date: Option<String>,
@@ -256,10 +257,15 @@ struct HfSources {
     pictures: std::collections::HashMap<String, xlsx_hf_pictures::SheetHfPictures>,
 }
 
-impl HfSources {
-    fn new(data: &[u8], options: &ConvertOptions) -> Self {
+impl<'b> HfSources<'b> {
+    fn new(
+        data: &[u8],
+        options: &ConvertOptions,
+        theme: &'b umya_spreadsheet::structs::drawing::Theme,
+    ) -> Self {
         let source_path: Option<&std::path::Path> = options.source_path.as_deref();
         Self {
+            theme: Some(theme),
             file_name: source_path
                 .and_then(|path| path.file_stem())
                 .map(|stem| stem.to_string_lossy().into_owned()),
@@ -289,6 +295,7 @@ impl HfSources {
                 story,
                 variant,
             ),
+            theme: self.theme,
         }
     }
 }
@@ -316,7 +323,7 @@ fn sheet_print_header(
     sheet_name: &str,
     declared_margins: Option<&margin_state::DeclaredPrintMargins>,
     normal_font: Option<&xlsx_cells::NormalFont>,
-    sources: &HfSources,
+    sources: &HfSources<'_>,
     warnings: &mut Vec<ConvertWarning>,
 ) -> Option<crate::ir::HeaderFooter> {
     sheet_header_story(
@@ -335,7 +342,7 @@ fn sheet_print_footer(
     sheet_name: &str,
     declared_margins: Option<&margin_state::DeclaredPrintMargins>,
     normal_font: Option<&xlsx_cells::NormalFont>,
-    sources: &HfSources,
+    sources: &HfSources<'_>,
     warnings: &mut Vec<ConvertWarning>,
 ) -> Option<crate::ir::HeaderFooter> {
     sheet_footer_story(
@@ -387,7 +394,7 @@ fn sheet_header_footer_variants(
     sheet_name: &str,
     declared_margins: Option<&margin_state::DeclaredPrintMargins>,
     normal_font: Option<&xlsx_cells::NormalFont>,
-    sources: &HfSources,
+    sources: &HfSources<'_>,
     warnings: &mut Vec<ConvertWarning>,
 ) -> Option<Box<crate::ir::SheetHeaderFooterVariants>> {
     let header_footer = sheet.get_header_footer();
@@ -1479,6 +1486,8 @@ fn page_flow(
         row_starts: Vec::new(),
         over_then_down: print.prints_over_then_down,
         fills_print_area,
+        has_print_titles: ctx.uses_windows_layout() && titles.are_stated,
+        ends_at_drawings: ctx.uses_windows_layout(),
     }
 }
 
@@ -1502,6 +1511,8 @@ fn drawing_only_page_flow(
         row_starts: starts(collect_row_breaks(sheet), fit.map(|fit| fit.pages_tall)),
         over_then_down: print.is_some_and(|print| print.prints_over_then_down),
         fills_print_area: false,
+        has_print_titles: false,
+        ends_at_drawings: false,
     }
 }
 
@@ -1585,6 +1596,7 @@ fn empty_sheet_context(
         wrapped_row_heights_pt: std::collections::HashMap::new(),
         indent_unit_pt: resolve_indent_unit_pt(normal_font),
         hidden,
+        printed_reach: xlsx_cells::PrintedReach::default(),
         // No cell prints text on a sheet without used cells.
         print_full_cell_text: false,
         right_to_left: false,
@@ -1599,6 +1611,8 @@ fn empty_sheet_context(
         heading_tracks: print_headings::HeadingTracks::MAC,
         column_font_rows: windows_metrics::ColumnFontRows::of(sheet, normal_font),
         windows_text_scale: 1.0,
+        is_fitted_to_pages: false,
+        table_ranges: Vec::new(),
     }
 }
 
@@ -2065,7 +2079,7 @@ fn chartsheet_page(
 
 /// What a chartsheet's header and footer are built from.
 struct ChartsheetMarginals<'a> {
-    sources: &'a HfSources,
+    sources: &'a HfSources<'a>,
     normal_font: Option<&'a xlsx_cells::NormalFont>,
     warnings: &'a mut Vec<ConvertWarning>,
 }
@@ -2141,7 +2155,7 @@ impl XlsxParser {
         // crates.io umya v2 drops `thickTop`, so read both row-boundary flags
         // from the package as one printed-track input (issue #1228).
         let row_boundary_points = row_boundaries::extract_row_boundary_points(data, options.layout);
-        let unspanned_style_rows = row_boundaries::extract_unspanned_style_rows(data);
+        let row_style_tags = row_boundaries::extract_row_style_tags(data);
         let rule_formulas = RuleFormulas::new(&book, data);
         let print_setups = fit_to_page::sheets_print_setup(data);
         // Pivot tables that print their row labels again on every page.
@@ -2182,7 +2196,7 @@ impl XlsxParser {
                 options.layout == crate::config::Layout::Windows;
         }
         let mut image_map = extract_images_with_anchors(data, &mut warnings);
-        let hf_sources = HfSources::new(data, options);
+        let hf_sources = HfSources::new(data, options, book.get_theme());
         let mut text_box_map = extract_text_boxes_with_anchors(data);
         let mut line_shape_map = extract_line_shapes_with_anchors(data);
 
@@ -2261,7 +2275,7 @@ impl XlsxParser {
                     Some(book.get_theme()),
                     cell_indents.get(sheet.get_name()),
                     row_boundary_points.get(sheet.get_name()),
-                    unspanned_style_rows.get(sheet.get_name()),
+                    row_style_tags.get(sheet.get_name()),
                     sparklines_by_sheet.get(sheet.get_name()),
                     indexed_colors.as_deref(),
                     !format_properties_less_sheets.contains(sheet.get_name()),
@@ -2479,6 +2493,9 @@ impl XlsxParser {
                 );
                 ctx.windows_text_scale =
                     windows_metrics::sheet_text_scale(sheet, paper_map.as_ref());
+                ctx.is_fitted_to_pages = print_setups
+                    .get(sheet.get_name())
+                    .is_some_and(|setup| setup.fits_to_page);
             }
             // Without a print area the printed range reaches the drawings
             // too (issue #2519).
@@ -2521,6 +2538,27 @@ impl XlsxParser {
 
             let print_titles = find_print_titles(&book, sheet);
             let titles = print_areas::AreaTitles::of(&ctx, print_titles, (row_start, row_end));
+            // Drawings stand on the rows the wrapped text above them grows, so
+            // a sheet with any has its rows built once for their heights,
+            // a chunk at a time like those that print.
+            let has_drawings: bool = chart_map.contains_key(sheet.get_name())
+                || image_map.contains_key(sheet.get_name())
+                || text_box_map.contains_key(sheet.get_name())
+                || line_shape_map.contains_key(sheet.get_name());
+            if has_drawings && ctx.uses_windows_layout() {
+                if let Some((title_start, title_end)) = titles.rows_above {
+                    let rows = titles.build_rows(sheet, &mut ctx, title_start, title_end);
+                    ctx.note_wrapped_rows(&rows, title_start);
+                }
+                for chunk_start in (row_start..=row_end).step_by(chunk_size.max(1)) {
+                    let chunk_end: u32 = chunk_start
+                        .saturating_add(chunk_size as u32)
+                        .saturating_sub(1)
+                        .min(row_end);
+                    let rows = titles.build_rows(sheet, &mut ctx, chunk_start, chunk_end);
+                    ctx.note_wrapped_rows(&rows, chunk_start);
+                }
+            }
             let titles_lead_pt: (f64, f64) = titles.lead_pt(sheet, &ctx);
             let area_place: Option<xlsx_pagination::AreaPlace> = job
                 .area()
@@ -2904,7 +2942,7 @@ impl Parser for XlsxParser {
         // crates.io umya v2 drops `thickTop`, so read both row-boundary flags
         // from the package as one printed-track input (issue #1228).
         let row_boundary_points = row_boundaries::extract_row_boundary_points(data, options.layout);
-        let unspanned_style_rows = row_boundaries::extract_unspanned_style_rows(data);
+        let row_style_tags = row_boundaries::extract_row_style_tags(data);
         let rule_formulas = RuleFormulas::new(&book, data);
         let print_setups = fit_to_page::sheets_print_setup(data);
         // Pivot tables that print their row labels again on every page.
@@ -2946,7 +2984,7 @@ impl Parser for XlsxParser {
                 options.layout == crate::config::Layout::Windows;
         }
         let mut image_map = extract_images_with_anchors(data, &mut warnings);
-        let hf_sources = HfSources::new(data, options);
+        let hf_sources = HfSources::new(data, options, book.get_theme());
         let mut text_box_map = extract_text_boxes_with_anchors(data);
         let mut line_shape_map = extract_line_shapes_with_anchors(data);
 
@@ -3022,7 +3060,7 @@ impl Parser for XlsxParser {
                     Some(book.get_theme()),
                     cell_indents.get(sheet.get_name()),
                     row_boundary_points.get(sheet.get_name()),
-                    unspanned_style_rows.get(sheet.get_name()),
+                    row_style_tags.get(sheet.get_name()),
                     sparklines_by_sheet.get(sheet.get_name()),
                     indexed_colors.as_deref(),
                     !format_properties_less_sheets.contains(sheet.get_name()),
@@ -3235,6 +3273,9 @@ impl Parser for XlsxParser {
                 );
                 ctx.windows_text_scale =
                     windows_metrics::sheet_text_scale(sheet, paper_map.as_ref());
+                ctx.is_fitted_to_pages = print_setups
+                    .get(sheet.get_name())
+                    .is_some_and(|setup| setup.fits_to_page);
             }
             // Without a print area the printed range reaches the drawings
             // too (issue #2519).

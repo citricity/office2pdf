@@ -22,6 +22,7 @@
 use std::fmt::Write as _;
 
 use super::chart_cache::{ReferencedCell, referenced_cells};
+use crate::ir::ChartExClassic;
 
 #[path = "xlsx_chartex_plots.rs"]
 mod plots;
@@ -229,10 +230,15 @@ fn general_text(raw: &str) -> String {
 }
 
 /// `value` in Excel's General format: no trailing zeros, at most ten
-/// significant decimals.
+/// significant digits.
 fn general(value: f64) -> String {
-    let rounded: f64 = (value * 1e10).round() / 1e10;
-    let mut text = format!("{rounded}");
+    let digits: i32 = if value == 0.0 {
+        0
+    } else {
+        value.abs().log10().floor() as i32 + 1
+    };
+    let scale: f64 = 10f64.powi((10 - digits).clamp(0, 10));
+    let mut text = format!("{}", (value * scale).round() / scale);
     if text == "-0" {
         text = "0".to_string();
     }
@@ -432,8 +438,8 @@ fn series_xml(
 /// The text Excel prints a chartEx part's axis labels and legend in where
 /// the part states none (its style part does): 9pt regular #595959.
 const EX_TEXT_TXPR: &str = r#"<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900" b="0"><a:solidFill><a:srgbClr val="595959"/></a:solidFill></a:defRPr></a:pPr></a:p></c:txPr>"#;
-/// A chartEx data label's text where the part states none: 9pt regular.
-const EX_LABEL_TXPR: &str = r#"<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900" b="0"/></a:pPr></a:p></c:txPr>"#;
+/// A chartEx data label's text where the part states none: as its axis labels'.
+const EX_LABEL_TXPR: &str = EX_TEXT_TXPR;
 /// Excel's default chartEx gridline and category axis line: a 0.75pt #D9D9D9
 /// hairline.
 const EX_RULE_SPPR: &str = r#"<c:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></c:spPr>"#;
@@ -463,14 +469,59 @@ fn sp_pr_or(parent: Option<&Node>, default: &str) -> String {
 }
 
 /// `parent`'s own `cx:txPr` as a `c:txPr`, else `default`.
+///
+/// Excel reads the text of a chartEx part off the properties of the paragraph
+/// end mark, or of a run, and prints the default where only the paragraph's
+/// `a:defRPr` states any.
 fn tx_pr_or(parent: Option<&Node>, default: &str) -> String {
-    parent
-        .and_then(|parent| parent.child("txPr"))
-        .map(|tx_pr| {
-            let inner: String = tx_pr.children.iter().map(drawingml_xml).collect();
-            format!("<c:txPr>{inner}</c:txPr>")
-        })
-        .unwrap_or_else(|| default.to_string())
+    let Some(tx_pr) = parent.and_then(|parent| parent.child("txPr")) else {
+        return default.to_string();
+    };
+    let paragraphs = || tx_pr.children_named("p");
+    let Some(stated) = paragraphs()
+        .find_map(|p| p.child("endParaRPr"))
+        .or_else(|| paragraphs().find_map(|p| p.path(&["r", "rPr"])))
+    else {
+        return default.to_string();
+    };
+    let Some(mut def_rpr) = parse_default_run(default) else {
+        return default.to_string();
+    };
+    for (key, value) in &stated.attrs {
+        def_rpr.attrs.retain(|(name, _)| name != key);
+        def_rpr.attrs.push((key.clone(), value.clone()));
+    }
+    let is_fill = |node: &Node| node.name.ends_with("Fill");
+    if stated.children.iter().any(is_fill) {
+        def_rpr.children.retain(|child| !is_fill(child));
+    }
+    let children: String = def_rpr
+        .children
+        .iter()
+        .chain(&stated.children)
+        .map(drawingml_xml)
+        .collect();
+    let attrs: String = def_rpr
+        .attrs
+        .iter()
+        .map(|(key, value)| format!(r#" {key}="{}""#, escape(value)))
+        .collect();
+    let body: String = tx_pr.child("bodyPr").map(drawingml_xml).unwrap_or_default();
+    format!(
+        "<c:txPr>{body}<a:lstStyle/><a:p><a:pPr><a:defRPr{attrs}>{children}</a:defRPr></a:pPr></a:p></c:txPr>"
+    )
+}
+
+/// The `a:defRPr` of one of this module's own `c:txPr` defaults.
+fn parse_default_run(default: &str) -> Option<Node> {
+    let mut body: Node = parse_tree(default)?;
+    let at = |node: &mut Node, name: &str| -> Option<Node> {
+        let index: usize = node.children.iter().position(|child| child.name == name)?;
+        Some(node.children.swap_remove(index))
+    };
+    let mut paragraph: Node = at(&mut body, "p")?;
+    let mut properties: Node = at(&mut paragraph, "pPr")?;
+    at(&mut properties, "defRPr")
 }
 
 /// The chart area's own `cx:spPr`, else Excel's chartEx default, placed
@@ -532,7 +583,7 @@ fn read_axes(plot_area: &Node, book: &umya_spreadsheet::Spreadsheet) -> Axes {
     for axis in plot_area.children_named("axis") {
         let hidden = axis.attr("hidden").is_some_and(|v| v == "1" || v == "true");
         let shown = !hidden && axis.child("tickLabels").is_some();
-        let title = title_xml(axis.child("title"), "Axis Title", "", book);
+        let title = title_xml(axis.child("title"), "Axis Title", EX_TEXT_TXPR, book);
         if let Some(scaling) = axis.child("catScaling") {
             axes.category_title = title;
             axes.category_deleted = !shown;
@@ -579,7 +630,7 @@ fn read_axes(plot_area: &Node, book: &umya_spreadsheet::Spreadsheet) -> Axes {
 pub(super) fn chartex_as_chart_xml(
     xml: &str,
     book: &umya_spreadsheet::Spreadsheet,
-) -> Option<String> {
+) -> Option<(String, ChartExClassic)> {
     let root = parse_tree(xml)?;
     if root.name != "chartSpace" {
         return None;
@@ -705,11 +756,16 @@ pub(super) fn chartex_as_chart_xml(
                 Some("l") => "l",
                 _ => "r",
             };
-            // A waterfall's unpainted base (series 0) has no legend entry.
-            let base_entry = if layout == "waterfall" {
-                r#"<c:legendEntry><c:idx val="0"/><c:delete val="1"/></c:legendEntry>"#
-            } else {
-                ""
+            // The unpainted base of a waterfall or a funnel (series 0) has no
+            // legend entry, nor has a pareto's line (series 1).
+            let base_entry = match layout {
+                "waterfall" | "funnel" => {
+                    r#"<c:legendEntry><c:idx val="0"/><c:delete val="1"/></c:legendEntry>"#
+                }
+                _ if has_pareto_line => {
+                    r#"<c:legendEntry><c:idx val="1"/><c:delete val="1"/></c:legendEntry>"#
+                }
+                _ => "",
             };
             format!(
                 r#"<c:legend><c:legendPos val="{position}"/>{base_entry}<c:overlay val="0"/>{}</c:legend>"#,
@@ -718,6 +774,13 @@ pub(super) fn chartex_as_chart_xml(
         })
         .unwrap_or_default();
 
+    let mut classic = ChartExClassic {
+        connectors: main
+            .path(&["layoutPr", "visibility"])
+            .and_then(|visibility| visibility.attr("connectorLines"))
+            .is_none_or(|shown| shown != "0" && shown != "false"),
+        ..ChartExClassic::default()
+    };
     let (bar_dir, grouping, series, categories, overlap, value_axis_deleted) = match layout {
         "waterfall" => {
             let subtotals: Vec<usize> = main
@@ -758,16 +821,19 @@ pub(super) fn chartex_as_chart_xml(
                 hidden: false,
             };
             let mut running: f64 = 0.0;
+            classic.running = vec![None; count];
             for index in 0..count {
                 let Some(value) = values.number(index) else {
                     continue;
                 };
                 let label = label_for(index, printed_value(index));
                 if subtotals.contains(&index) {
+                    classic.running[index] = Some((0.0, value));
                     running = value;
                     totals.points[index] = Some((value, label));
                     continue;
                 }
+                classic.running[index] = Some((running, running + value));
                 let (low, high) = if value >= 0.0 {
                     (running, running + value)
                 } else {
@@ -805,7 +871,11 @@ pub(super) fn chartex_as_chart_xml(
                 hidden: true,
             };
             let bars = Series {
-                name: series_name.clone(),
+                name: if series_name.is_empty() {
+                    "Series1".to_string()
+                } else {
+                    series_name.clone()
+                },
                 points: order
                     .iter()
                     .map(|&i| {
@@ -884,7 +954,7 @@ pub(super) fn chartex_as_chart_xml(
 
     let mut out = String::new();
     out.push_str(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><c:chart>"#,
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><c:roundedCorners val="0"/><c:chart>"#,
     );
     out.push_str(&title);
     let _ = write!(
@@ -983,7 +1053,7 @@ pub(super) fn chartex_as_chart_xml(
     out.push_str(r#"<c:plotVisOnly val="1"/></c:chart>"#);
     out.push_str(&chart_area_xml(&root));
     out.push_str("</c:chartSpace>");
-    Some(out)
+    Some((out, classic))
 }
 
 /// A histogram's bins over `numbers`, as Excel labels and counts them.

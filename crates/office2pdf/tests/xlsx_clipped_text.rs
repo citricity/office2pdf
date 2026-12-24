@@ -9,7 +9,7 @@
 
 use std::io::{Cursor, Write};
 
-use office2pdf::config::{ConvertOptions, Format};
+use office2pdf::config::{ConvertOptions, Format, Layout};
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -52,6 +52,15 @@ fn sheet(rows: &str, after_data: &str, drawing: bool) -> String {
 /// A one-sheet workbook; `drawing` adds a drawing part and, when it names
 /// one, its chart part.
 fn workbook(sheet_xml: &str, drawing: Option<(&str, Option<&str>)>) -> Vec<u8> {
+    workbook_styled(sheet_xml, drawing, None)
+}
+
+/// [`workbook`] with a styles part.
+fn workbook_styled(
+    sheet_xml: &str,
+    drawing: Option<(&str, Option<&str>)>,
+    styles_xml: Option<&str>,
+) -> Vec<u8> {
     let mut overrides = String::from(
         r#"<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#,
     );
@@ -76,6 +85,14 @@ fn workbook(sheet_xml: &str, drawing: Option<(&str, Option<&str>)>) -> Vec<u8> {
         ),
         ("xl/worksheets/sheet1.xml".into(), sheet_xml.to_string()),
     ];
+    if let Some(styles_xml) = styles_xml {
+        overrides.push_str(r#"<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>"#);
+        parts.push(("xl/styles.xml".into(), styles_xml.to_string()));
+        parts[2].1 = parts[2].1.replace(
+            "</Relationships>",
+            &format!(r#"<Relationship Id="rId2" Type="{REL}/styles" Target="styles.xml"/></Relationships>"#),
+        );
+    }
     if let Some((drawing_xml, chart_xml)) = drawing {
         overrides.push_str(r#"<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>"#);
         parts.push((
@@ -253,4 +270,46 @@ fn a_chart_across_a_page_break_reads_its_labels_on_the_page_they_print_on() {
     assert_eq!(pages_with(&pages, "Charttitle"), [1]);
     assert_eq!(pages_with(&pages, "Catjan"), [2]);
     assert_eq!(pages_with(&pages, "Catfeb"), [2]);
+}
+
+/// A line cut at both edges of its cell shows the letters Windows Excel's own
+/// export shows: it cuts them half a gridline inside the cell. One unit
+/// further out, a sliver of one more letter shows.
+#[test]
+fn windows_cuts_a_cells_line_half_a_gridline_inside_its_edges() {
+    let alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+    // Excel's letters in the middle column, with the cells beside it filled.
+    for (alignment, width, expected) in [
+        ("right", "12.7109375", "xyz0123456789"),
+        ("center", "8.43", "opqrstuvw"),
+    ] {
+        let rows = format!(
+            r#"<row r="1">{}<c r="B1" s="1" t="inlineStr"><is><t>{alphabet}</t></is></c>{}</row>"#,
+            cell("A1", "_"),
+            cell("C1", "_")
+        );
+        let body = sheet(&rows, "", false).replace(
+            COLS,
+            &format!(r#"<cols><col min="2" max="2" width="{width}" customWidth="1"/></cols>"#),
+        );
+        let styles = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="{MAIN}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="{alignment}"/></xf></cellXfs></styleSheet>"#
+        );
+        let options = ConvertOptions {
+            layout: Layout::Windows,
+            ..ConvertOptions::default()
+        };
+        let result = office2pdf::convert_bytes(
+            &workbook_styled(&body, None, Some(&styles)),
+            Format::Xlsx,
+            &options,
+        )
+        .expect("the workbook should convert");
+        let text: String = pdf_extract::extract_text_from_mem(&result.pdf)
+            .expect("the PDF should read")
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        assert_eq!(text, format!("_{expected}_"), "{alignment}");
+    }
 }

@@ -1140,6 +1140,38 @@ fn a_missing_normal_font_prices_the_grid_on_its_stand_in() {
     }
 }
 
+/// `data` without its `xl/styles.xml`.
+fn without_stylesheet(data: &[u8]) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data)).expect("a zip");
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let entry = archive.by_index(index).expect("readable entry");
+        if entry.name().is_ok_and(|name| name != "xl/styles.xml") {
+            zip.raw_copy_file(entry).expect("copied entry");
+        }
+    }
+    zip.finish().expect("finished zip").into_inner()
+}
+
+/// Windows Excel prints a package with no stylesheet part in the Normal font
+/// of a new workbook: rows of 127 units, in Aptos Narrow.
+#[test]
+fn a_workbook_without_a_stylesheet_prints_in_aptos_narrow() {
+    let rows = format!(
+        r#"<row r="1">{}</row><row r="2">{}</row>"#,
+        inline_cell("A1"),
+        inline_cell("A2")
+    );
+    let data = without_stylesheet(&workbook("Calibri", 11.0, "", &rows));
+    let pages = sheet_pages(&data, Layout::Windows);
+
+    assert_edges_match("rows", &row_edges(&pages[0]), &[0.0, 15.24, 30.48]);
+    assert_eq!(
+        cell_font_families(&pages[0])[0].as_deref(),
+        Some("Aptos Narrow")
+    );
+}
+
 /// A workbook whose worksheet (Arial 10 Normal font, columns 7.125 and 5.875
 /// characters, an auto row and a custom 15pt row) is followed by a
 /// chartsheet, the worksheet writing a `<pageSetup>` or not.
@@ -1467,8 +1499,7 @@ fn face_runs(family: &str, size_pt: f64, bold: bool, text: &str) -> Vec<crate::i
 /// Other faces wrap on screen on their own GDI advances by Calibri 11's
 /// rule: the counts are those Windows Excel autofits these cells to, set in
 /// each face under a Calibri 11 Normal font in a 59-pixel (8.43-character)
-/// column. Aptos Narrow, which GDI does not have, takes its unhinted
-/// advances at the screen em.
+/// column.
 #[test]
 fn screen_wrap_counts_other_faces_lines() {
     for (family, size_pt, bold, text, excel_lines) in [
@@ -1532,6 +1563,49 @@ fn screen_wrap_counts_other_faces_lines() {
             screen_wrapped_line_count(&face_runs(family, size_pt, bold, text), 59.0, 0.0, 7.0),
             Some(excel_lines),
             "{family} {size_pt} {text:?}"
+        );
+    }
+}
+
+/// Aptos Narrow, which GDI does not have, wraps on whole pixels like the
+/// rest, and a letter past Latin-1 is as wide as its base letter. Windows
+/// Excel autofits these cells to these lines; the face's unhinted advances
+/// gave each a line more or fewer.
+#[test]
+fn screen_wrap_counts_aptos_narrow_lines_on_whole_pixels() {
+    for (size_pt, bold, text, column_px, excel_lines) in [
+        (
+            11.0,
+            false,
+            "apirr9ed 9Iia ahpnbsf buyhJ EeS akX rsi",
+            93.0,
+            4,
+        ),
+        (
+            11.0,
+            false,
+            "\u{16F}\u{159}b mcsbfk g\u{165}tpm mg\u{10F}pn\u{17E}a\u{10D}\u{16F}\u{165} vkml\u{E1}u\u{161}\u{11B}r fi\u{10D}\u{159}b\u{159}\u{11B}",
+            308.0,
+            2,
+        ),
+        (
+            10.0,
+            false,
+            "the quarter sent every all deliveries need",
+            70.0,
+            4,
+        ),
+        (10.0, true, "Northern all managers the", 70.0, 4),
+    ] {
+        assert_eq!(
+            screen_wrapped_line_count(
+                &face_runs("Aptos Narrow", size_pt, bold, text),
+                column_px,
+                0.0,
+                7.0
+            ),
+            Some(excel_lines),
+            "{size_pt} {text:?}"
         );
     }
 }

@@ -9586,3 +9586,88 @@ fn a_full_mapped_vertically_centred_page_keeps_its_last_row() {
     .1;
     assert_eq!(pages, 1);
 }
+
+#[test]
+fn a_sheet_shapes_mark_stands_apart_from_its_text() {
+    let run = |text: &str| Run {
+        text: text.to_string(),
+        style: TextStyle {
+            font_family: Some("Calibri".to_string()),
+            font_size: Some(11.0),
+            ..TextStyle::default()
+        },
+        href: None,
+        footnote: None,
+        inline_box: None,
+    };
+    let texts = |mark: &str, hang: f64| -> Vec<String> {
+        let paragraph = sheet_shape_paragraph(&Paragraph {
+            style: ParagraphStyle {
+                indent_left: Some(hang),
+                indent_first_line: Some(-hang),
+                has_inline_list_number: true,
+                ..ParagraphStyle::default()
+            },
+            runs: vec![run(mark), run("text")],
+        });
+        paragraph.runs.into_iter().map(|run| run.text).collect()
+    };
+    assert_eq!(texts("1.", 18.0), ["1.", "\t", "text"]);
+    // Excel lets the text follow a mark as wide as its hanging indent.
+    assert_eq!(texts("VIII.", 9.0), ["VIII.", "text"]);
+    assert_eq!(texts("1.", 0.0), ["1.", "text"]);
+}
+
+#[test]
+fn a_sheet_shapes_symbol_font_bullet_prints_the_mark_it_draws() {
+    let mark = |text: &str| {
+        let run = |text: &str, face: &str| Run {
+            text: text.to_string(),
+            style: TextStyle {
+                font_family: Some(face.to_string()),
+                font_size: Some(11.0),
+                ..TextStyle::default()
+            },
+            href: None,
+            footnote: None,
+            inline_box: None,
+        };
+        let paragraph = sheet_shape_paragraph(&Paragraph {
+            style: ParagraphStyle {
+                has_inline_list_number: true,
+                ..ParagraphStyle::default()
+            },
+            runs: vec![run(text, "Wingdings"), run("text", "Calibri")],
+        });
+        let mark: &Run = &paragraph.runs[0];
+        assert_eq!(mark.style.font_size, Some(11.0));
+        (mark.text.clone(), mark.style.font_family.clone())
+    };
+    assert_eq!(mark("\u{fc}"), ("\u{2714}".to_string(), None));
+    assert_eq!(mark("\u{a7}"), ("\u{25aa}".to_string(), None));
+}
+
+#[test]
+fn a_sheet_shapes_stated_line_spacing_seats_its_first_line() {
+    // Windows Excel scales the whole line, the first included.
+    let paragraph = sheet_shape_paragraph(&Paragraph {
+        style: ParagraphStyle {
+            line_spacing: Some(crate::ir::LineSpacing::Exact(24.0)),
+            ..ParagraphStyle::default()
+        },
+        runs: vec![Run {
+            text: "text".to_string(),
+            style: TextStyle {
+                font_size: Some(12.0),
+                ..TextStyle::default()
+            },
+            href: None,
+            footnote: None,
+            inline_box: None,
+        }],
+    });
+    assert!(paragraph.style.line_spacing.is_none());
+    let line = paragraph.style.line_box.expect("a line box");
+    assert!((line.ascent_em + line.descent_em - 2.0).abs() < 1e-9);
+    assert!((line.ascent_em * 12.0 - 18.0).abs() < 1.0, "{line:?}");
+}

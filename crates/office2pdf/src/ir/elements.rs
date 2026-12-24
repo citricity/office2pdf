@@ -677,6 +677,18 @@ pub enum ChartTitleTurn {
     Stacked,
 }
 
+/// What a `<c:bubbleChart>` says about the size of its bubbles.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ChartBubbles {
+    /// `<c:bubbleScale>`, in percent of the automatic size; 100 when absent.
+    pub scale_percent: Option<f64>,
+    /// `<c:sizeRepresents val="w"/>`: a size is a bubble's width, not its
+    /// area.
+    pub by_width: bool,
+    /// `<c:showNegBubbles val="1"/>`: a negative size draws a bubble too.
+    pub show_negative: bool,
+}
+
 /// One axis of a [`ChartXyGroup`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ChartXyAxis {
@@ -769,6 +781,13 @@ pub struct ChartAxisPose {
     pub value_minor_unit: Option<f64>,
 }
 
+/// The names a chart's data goes by.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChartNames {
+    pub categories: Vec<String>,
+    pub series: Vec<Option<String>>,
+}
+
 /// [`Chart::axis_details`].
 #[derive(Debug, Clone, Default)]
 pub struct ChartAxisDetails {
@@ -835,6 +854,12 @@ pub struct ChartAxisDetails {
     /// `<c:legend><c:layout>` stating the legend's place on the chart area,
     /// `(x, y)` as fractions of it.
     pub legend_origin: Option<(f64, f64)>,
+    /// The categories and series names as the file writes them, where the
+    /// category axis or the legend prints them in capitals. Data labels, and
+    /// a legend that names points, print these.
+    pub names_as_written: Option<Box<ChartNames>>,
+    /// How a bubble chart sizes its bubbles.
+    pub bubbles: ChartBubbles,
     /// The width and height that layout states, as fractions of the chart.
     pub legend_size: Option<(f64, f64)>,
     /// `<c:legend><c:overlay val="1"/>`: the legend takes nothing off the plot.
@@ -938,10 +963,11 @@ pub enum ChartExPlot {
     /// `x` counts category bands from the plot's left edge (band `i` spans
     /// `i..i+1`), `y` is a value on the value axis. A box-and-whisker chart
     /// is its boxes, whiskers, means and outliers over an otherwise empty
-    /// column chart that supplies the axes, gridlines and labels. A chartEx
-    /// chart a classic family draws whole (a waterfall, funnel, histogram or
-    /// pareto) has none, but is still laid out as a chartEx.
+    /// column chart that supplies the axes, gridlines and labels.
     AxisMarks(Vec<ChartMark>),
+    /// A chart a classic family draws whole (a waterfall, funnel, histogram
+    /// or pareto), but laid out as a chartEx.
+    Classic(ChartExClassic),
     /// Nested rectangles, each a node's share of its parent's.
     Treemap(Vec<ChartTreeNode>),
     /// Concentric rings, each a node's share of its parent's sweep.
@@ -949,6 +975,16 @@ pub enum ChartExPlot {
     /// A filled map: the regions Excel cached with the chart, shaded on a
     /// colour scale, with that scale as legend and the map credits.
     RegionMap(ChartRegionMap),
+}
+
+/// What [`ChartExPlot::Classic`] needs besides the classic chart.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChartExClassic {
+    /// Where each column of a waterfall starts and ends, by category; `None`
+    /// for a category without one. Empty for the other charts.
+    pub running: Vec<Option<(f64, f64)>>,
+    /// Whether lines join a waterfall's columns.
+    pub connectors: bool,
 }
 
 /// One shape of [`ChartExPlot::AxisMarks`].
@@ -1199,6 +1235,10 @@ pub struct ChartTextStyle {
     /// the run properties because every chart text scope already owns one
     /// `ChartTextStyle` (issue #1012).
     pub ellipsis_overflow: bool,
+    /// `a:defRPr@cap`: whether it is `all`. The parser puts the strings a
+    /// part prints in capitals itself, save those two parts share: see
+    /// [`ChartAxisDetails::names_as_written`].
+    pub all_caps: Option<bool>,
 }
 
 impl ChartTextStyle {
@@ -1265,6 +1305,7 @@ impl ChartTextStyle {
             color,
             alpha,
             ellipsis_overflow: self.ellipsis_overflow || override_style.ellipsis_overflow,
+            all_caps: override_style.all_caps.or(self.all_caps),
         }
     }
 }
@@ -2821,6 +2862,15 @@ pub struct TableCell {
     /// printed, and clips it at the page-column's edge (issue #1381). `None`
     /// on every cell that paints its own line.
     pub spill_continuation_offset_pt: Option<f64>,
+    /// Whether this sheet cell prints nothing and Windows Excel takes it for a
+    /// value all the same: it holds the empty string, or stands in a table.
+    pub counts_as_value: bool,
+    /// Whether this sheet cell's unwrapped line goes on past the last column
+    /// of its page, where the page cuts it rather than a cell.
+    pub spill_runs_off_page: bool,
+    /// Whether the sheet's file states no cell here, so that what the cell
+    /// paints is its row's or its column's own.
+    pub is_unstated: bool,
     /// Set on each page-column's part of a merged cell whose unwrapped line
     /// crosses a page-column boundary: where this part sits in the whole
     /// merge. The renderer lays the line out across the whole merge, as
@@ -2862,6 +2912,11 @@ pub struct TableCell {
     /// -90). The text is set on one line and turned with the row sized to
     /// fit. Never set on Word/PowerPoint cells.
     pub text_rotation_deg: Option<f64>,
+    /// Whether a worksheet cell counts as something to print, where that is
+    /// not what it paints: Excel prints a page for a cell holding an empty
+    /// text, and none for a row style's fill alone past the columns its rows
+    /// span. `None` on every other cell.
+    pub counts_as_printed: Option<bool>,
 }
 
 impl Default for TableCell {
@@ -2882,6 +2937,9 @@ impl Default for TableCell {
             spill_width: None,
             spill_reach_left_pt: None,
             spill_continuation_offset_pt: None,
+            counts_as_value: false,
+            spill_runs_off_page: false,
+            is_unstated: false,
             merge_window: None,
             merge_row_window: None,
             spill_line_extent: None,
@@ -2890,6 +2948,7 @@ impl Default for TableCell {
             row_has_thick_bottom: false,
             wraps_text: false,
             text_rotation_deg: None,
+            counts_as_printed: None,
         }
     }
 }

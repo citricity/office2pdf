@@ -1266,6 +1266,123 @@ fn test_hf_font_color_code_is_stripped() {
     assert_eq!(texts, vec!["top left", "top center", "top right"]);
 }
 
+/// The runs of a header, as text and style.
+fn hf_runs(hf: &HeaderFooter) -> Vec<(String, TextStyle)> {
+    hf.paragraphs
+        .iter()
+        .flat_map(|paragraph| paragraph.elements.iter())
+        .filter_map(|element| match element {
+            HFInline::Run(run) => Some((run.text.clone(), run.style.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Excel writes a theme colour as `&KTTSNNN`: a theme slot and a percentage
+/// of tint, resolved as a cell's `theme`/`tint` pair is. The sign and digits
+/// used to print as text.
+#[test]
+fn a_header_theme_color_code_colors_the_runs_after_it() {
+    let mut book = umya_spreadsheet::new_file();
+    let sheet = book.get_sheet_mut(&0).expect("a sheet");
+    sheet.get_cell_mut("A1").set_value("x");
+    sheet
+        .get_header_footer_mut()
+        .get_odd_header_mut()
+        .set_value("&L&K04+000one&C&K04+080two&R&K01-000three");
+    let mut data = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut data).unwrap();
+
+    let (doc, _warnings) = XlsxParser
+        .parse(&data.into_inner(), &ConvertOptions::default())
+        .unwrap();
+    let header = get_sheet_page(&doc, 0).header.as_ref().expect("a header");
+    let runs: Vec<(String, Option<Color>)> = hf_runs(header)
+        .into_iter()
+        .map(|(text, style)| (text, style.color))
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            ("one".to_string(), Some(Color::new(0x44, 0x72, 0xC4))),
+            ("two".to_string(), Some(Color::new(0xD9, 0xE1, 0xF2))),
+            ("three".to_string(), Some(Color::new(0, 0, 0))),
+        ]
+    );
+}
+
+/// Windows Excel drops the `&K` of a colour code it cannot read and prints
+/// what follows it.
+#[test]
+fn a_malformed_header_color_code_prints_the_text_after_it() {
+    let hf = parse_hf("&L&K04mm&C&K07-01ab").expect("header parsed");
+    assert_eq!(hf_section_texts(&hf), ["04mm", "07-01ab"]);
+}
+
+/// `&I`, `&U`, `&E`, `&S`, `&X` and `&Y` each turn a format on and off again.
+#[test]
+fn header_format_codes_toggle_their_formats() {
+    for (code, is_on) in [
+        (
+            "I",
+            (|style| style.italic == Some(true)) as fn(&TextStyle) -> bool,
+        ),
+        ("U", |style| style.underline == Some(true)),
+        ("E", |style| style.underline == Some(true)),
+        ("S", |style| style.strikethrough == Some(true)),
+        ("X", |style| {
+            style.vertical_align == Some(crate::ir::VerticalTextAlign::Superscript)
+        }),
+        ("Y", |style| {
+            style.vertical_align == Some(crate::ir::VerticalTextAlign::Subscript)
+        }),
+    ] {
+        let hf = parse_hf(&format!("&L&{code}on&{code}off")).expect("header parsed");
+        let runs: Vec<(String, bool)> = hf_runs(&hf)
+            .into_iter()
+            .map(|(text, style)| (text, is_on(&style)))
+            .collect();
+        assert_eq!(
+            runs,
+            [("on".to_string(), true), ("off".to_string(), false)],
+            "&{code}"
+        );
+    }
+}
+
+/// `+` and `-` name the theme's headings and body faces.
+#[test]
+fn a_header_theme_font_code_takes_the_theme_face() {
+    let normal_font = NormalFont {
+        family: "Arial".to_string(),
+        size_pt: 10.0,
+        color: None,
+        theme_scheme: None,
+        layout: crate::config::Layout::Windows,
+        chartsheet_print_grid: false,
+        windows_stand_in: None,
+        theme_ui_script_faces: ThemeUiScriptFaces {
+            minor: Some("Tahoma".to_string()),
+            major: Some("Georgia".to_string()),
+        },
+    };
+    let hf = parse_hf_format_string(
+        r#"&L&"Verdana,Bold"a&"-,Regular"b&"+,Italic"c"#,
+        "Sheet1",
+        Some(&normal_font),
+        &mut Vec::new(),
+    )
+    .expect("header parsed");
+    let families: Vec<Option<String>> = hf_runs(&hf)
+        .into_iter()
+        .map(|(_, style)| style.font_family)
+        .collect();
+    assert_eq!(
+        families,
+        ["Verdana", "Tahoma", "Georgia"].map(|face| Some(face.to_string()))
+    );
+}
+
 // --- Header/footer font and size codes (issue #633) ---
 
 /// The style of the first run of the first section.

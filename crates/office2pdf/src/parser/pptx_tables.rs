@@ -555,6 +555,9 @@ impl<'a> PptxTableParser<'a> {
         };
 
         self.cells.push(TableCell {
+            counts_as_value: false,
+            spill_runs_off_page: false,
+            is_unstated: false,
             content: group_pptx_text_blocks(std::mem::take(&mut self.cell_text_entries)),
             col_span,
             row_span,
@@ -587,6 +590,7 @@ impl<'a> PptxTableParser<'a> {
             row_has_thick_bottom: false,
             wraps_text: false,
             text_rotation_deg: None,
+            counts_as_printed: None,
         });
         self.row_no_fill_cells.push(self.cell_fill_suppressed);
         self.row_suppressed_cell_borders

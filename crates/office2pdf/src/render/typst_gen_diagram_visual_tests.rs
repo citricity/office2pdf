@@ -1622,6 +1622,7 @@ fn every_legend_family_uses_the_legends_own_run_properties() {
         color: Some(Color::new(0xC0, 0x2A, 0x7A)),
         alpha: None,
         ellipsis_overflow: false,
+        all_caps: None,
     };
     for (chart_type, label) in [
         (ChartType::Column, "Text"),
@@ -2269,6 +2270,62 @@ fn the_enabled_parts_are_joined_by_the_separator() {
         source.contains("Text; DOCX; 4"),
         "series, category, then value, joined by the separator, got:\n{source}"
     );
+}
+
+/// Labels follow their own capitals, whatever the axis and the legend do
+/// (Windows Excel).
+#[test]
+fn labels_print_names_as_written_unless_they_state_capitals() {
+    let label = |own: Option<bool>, space: Option<bool>| {
+        let mut chart = labelled_chart(DataLabels {
+            show_category: true,
+            show_series: true,
+            separator: "; ".to_string(),
+            text_style: crate::ir::ChartTextStyle {
+                all_caps: own,
+                ..Default::default()
+            },
+            ..DataLabels::default()
+        });
+        chart.text_style.all_caps = space;
+        chart.axis_details.names_as_written = Some(Box::new(crate::ir::ChartNames {
+            categories: vec!["Docx".to_string()],
+            series: vec![Some("Text".to_string())],
+        }));
+        chart.series[0].name = Some("TEXT".to_string());
+        crate::render::typst_gen::diagrams::data_label_text(&chart, &chart.series[0], 0, 3.0)
+    };
+    assert_eq!(label(None, None).as_deref(), Some("Text; Docx"));
+    assert_eq!(label(Some(true), None).as_deref(), Some("TEXT; DOCX"));
+    assert_eq!(label(None, Some(true)).as_deref(), Some("TEXT; DOCX"));
+    assert_eq!(
+        label(Some(false), Some(true)).as_deref(),
+        Some("Text; Docx")
+    );
+}
+
+/// Two series whose names differ only in their capitals keep their own names
+/// under an axis that prints capitals.
+#[test]
+fn labels_name_their_own_series_where_capitals_make_two_alike() {
+    let mut chart = labelled_chart(DataLabels {
+        show_series: true,
+        ..DataLabels::default()
+    });
+    let twin: ChartSeries = chart.series[0].clone();
+    chart.series.push(twin);
+    for series in &mut chart.series {
+        series.name = Some("TEXT".to_string());
+    }
+    chart.axis_details.names_as_written = Some(Box::new(crate::ir::ChartNames {
+        categories: vec!["Docx".to_string()],
+        series: vec![Some("Text".to_string()), Some("text".to_string())],
+    }));
+    let label = |at: usize| {
+        crate::render::typst_gen::diagrams::data_label_text(&chart, &chart.series[at], 0, 3.0)
+    };
+    assert_eq!(label(0).as_deref(), Some("Text"));
+    assert_eq!(label(1).as_deref(), Some("text"));
 }
 
 /// A percent takes the decimals of the labels' own format.
@@ -4714,6 +4771,7 @@ fn sized_bar_chart(size_pt: f64) -> Chart {
         color: None,
         alpha: None,
         ellipsis_overflow: false,
+        all_caps: None,
     };
     chart
 }
@@ -4771,6 +4829,7 @@ fn title_run_style(
         color,
         alpha: None,
         ellipsis_overflow: false,
+        all_caps: None,
     }
 }
 
@@ -5084,6 +5143,7 @@ fn category_labels_take_the_axis_weight() {
         color: None,
         alpha: None,
         ellipsis_overflow: false,
+        all_caps: None,
     };
     let source: String = chart_source(chart);
     assert!(
@@ -5102,6 +5162,7 @@ fn an_axis_size_overrides_the_chart_space_size_for_that_axis_only() {
         color: None,
         alpha: None,
         ellipsis_overflow: false,
+        all_caps: None,
     };
     let source: String = chart_source(chart);
     assert_eq!(emitted_text_sizes(&source, "Q1"), vec![9.0]);
@@ -5211,6 +5272,7 @@ fn bar_chart_at(size_pt: Option<f64>, categories: &[&str]) -> Chart {
         color: None,
         alpha: None,
         ellipsis_overflow: false,
+        all_caps: None,
     };
     chart
 }

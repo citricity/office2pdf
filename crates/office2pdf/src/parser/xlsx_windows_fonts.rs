@@ -19,28 +19,45 @@ use super::xlsx_cells::ThemeFontSlot;
 /// another face. A family in neither list is not known to be missing and
 /// keeps its present handling, though an invented name follows this rule too.
 const ABSENT: &[&str] = &[
+    "\"google sans\"",
+    "andale wt",
     "arial ce",
     "arial cyr",
     "arial unicode ms",
     "calibri (corps)",
+    "calibri (corps)_x0000_",
     "carlito",
     "clear sans",
+    "comic sans ms1",
     "compasse",
+    "compasse light",
+    "cooper blk bt",
+    "courier",
     "courier new ce",
+    "czcionka tekstu podstawowego",
     "dejavu sans",
     "freesans",
     "frutiger 45 light",
     "futura lt bt",
     "ge inspira sans",
+    "geneva",
     "helv",
+    "helvetica neue",
     "helveticaneue lightext",
     "inter",
     "liberation mono",
     "liberation sans",
     "liberation serif",
+    "linux biolinum g",
+    "lohit devanagari",
     "lucida sans regular",
     "ms sans serif",
+    "noto sans cjk sc",
     "noto sans display",
+    "noto sans sc regular",
+    "ntharmonica",
+    "optima",
+    "pt taj mahal",
     "technika",
     "times new roman ce",
     "tms rmn",
@@ -50,7 +67,10 @@ const ABSENT: &[&str] = &[
 /// Excel prints them in Calibri whatever their class.
 const NOT_DOWNLOADED: &[&str] = &[
     "algerian",
+    "arial rounded mt bold",
+    "britannic bold",
     "cooper black",
+    "franklin gothic book",
     "lato",
     "lucida sans typewriter",
     "montserrat",
@@ -151,6 +171,21 @@ mod tests {
         assert_eq!(
             windows_substitute_family(font("Tms Rmn", None), None),
             Some("Times New Roman")
+        );
+    }
+
+    #[test]
+    fn a_noto_face_under_its_file_name_prints_in_arial() {
+        // Windows Excel sizes the grid of a "Noto Sans SC Regular" 11 Normal
+        // font on Arial 11: rows of 114 units, 9.3-character columns of 472.
+        let normal = DeclaredFont {
+            charset: Some(1),
+            ..font("Noto Sans SC Regular", None)
+        };
+        assert_eq!(windows_substitute_family(normal, None), Some("Arial"));
+        assert_eq!(
+            windows_substitute_family(font("Courier", Some(3)), None),
+            Some("Courier New")
         );
     }
 

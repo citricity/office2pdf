@@ -632,7 +632,7 @@ fn test_sheet_line_extent_prices_every_glyph_on_a_whole_point() {
         ] {
             for size_pt in [9.0, 11.0, 12.0, 14.5] {
                 let runs = line(text, family, size_pt);
-                let SheetLineExtent::Measured(width_pt) = sheet_line_extent(&runs, None, 0.0)
+                let SheetLineExtent::Measured(width_pt) = sheet_line_extent(&runs, None, 1.0, 0.0)
                 else {
                     continue;
                 };
@@ -661,8 +661,8 @@ fn test_sheet_line_extent_prices_every_glyph_on_a_whole_point() {
     // The extent is measured from the cell's own left gridline, so the inset
     // its text begins after is part of it.
     let runs = line("Customer Group Developer", "DejaVu Sans Mono", 12.0);
-    let bare = sheet_line_extent(&runs, None, 0.0);
-    let inset = sheet_line_extent(&runs, None, 3.0);
+    let bare = sheet_line_extent(&runs, None, 1.0, 0.0);
+    let inset = sheet_line_extent(&runs, None, 1.0, 3.0);
     match (bare, inset) {
         (SheetLineExtent::Measured(bare_pt), SheetLineExtent::Measured(inset_pt)) => assert!(
             (inset_pt - bare_pt - 3.0).abs() < 1e-9,
@@ -680,7 +680,7 @@ fn test_sheet_line_extent_prices_every_glyph_on_a_whole_point() {
     let unresolvable = line("Customer Group Developer", "No Such Face 8f2a1c", 12.0);
     assert!(
         matches!(
-            sheet_line_extent(&unresolvable, None, 0.0),
+            sheet_line_extent(&unresolvable, None, 1.0, 0.0),
             SheetLineExtent::Estimated(_)
         ),
         "an unresolvable face cannot be reported as measured"

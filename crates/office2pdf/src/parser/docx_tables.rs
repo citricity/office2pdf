@@ -1108,6 +1108,9 @@ fn resolve_vmerge_and_build_rows(raw_rows: &[RawRow]) -> Vec<TableRow> {
                         spill_width: None,
                         spill_reach_left_pt: None,
                         spill_continuation_offset_pt: None,
+                        counts_as_value: false,
+                        spill_runs_off_page: false,
+                        is_unstated: false,
                         merge_window: None,
                         merge_row_window: None,
                         spill_line_extent: None,
@@ -1116,6 +1119,7 @@ fn resolve_vmerge_and_build_rows(raw_rows: &[RawRow]) -> Vec<TableRow> {
                         row_has_thick_bottom: false,
                         wraps_text: false,
                         text_rotation_deg: None,
+                        counts_as_printed: None,
                     });
                 }
                 _ => {
@@ -1135,6 +1139,9 @@ fn resolve_vmerge_and_build_rows(raw_rows: &[RawRow]) -> Vec<TableRow> {
                         spill_width: None,
                         spill_reach_left_pt: None,
                         spill_continuation_offset_pt: None,
+                        counts_as_value: false,
+                        spill_runs_off_page: false,
+                        is_unstated: false,
                         merge_window: None,
                         merge_row_window: None,
                         spill_line_extent: None,
@@ -1143,6 +1150,7 @@ fn resolve_vmerge_and_build_rows(raw_rows: &[RawRow]) -> Vec<TableRow> {
                         row_has_thick_bottom: false,
                         wraps_text: false,
                         text_rotation_deg: None,
+                        counts_as_printed: None,
                     });
                 }
             }

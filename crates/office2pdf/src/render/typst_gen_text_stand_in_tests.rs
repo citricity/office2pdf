@@ -24,10 +24,10 @@ fn a_stand_in_painted_aptos_narrow_run_reserves_aptos_narrow_width() {
             .expect("Aptos Narrow covers Basic Latin");
     assert_eq!(reserved, aptos_narrow);
 
-    let step_pt: f64 = 72.0 / 600.0;
-    let tracking_pt: f64 = reservation_tracking_pt(&calibri_em, &reserved, 11.0, 1.0, step_pt)
+    let unit_pt: Option<f64> = Some(72.0 / 600.0);
+    let tracking_pt: f64 = reservation_tracking_pt(&calibri_em, &reserved, 11.0, 1.0, unit_pt)
         .expect("the stand-in is wider, so the run is corrected");
-    let reserved_first_gap_pt: f64 = round_half_up_to_grid(aptos_narrow[0] * 11.0, step_pt);
+    let reserved_first_gap_pt: f64 = sheet_glyph_advance_pt(aptos_narrow[0], 11.0, 1.0, unit_pt);
     assert!(
         (calibri_em[0] * 11.0 + tracking_pt - reserved_first_gap_pt).abs() < 1e-9,
         "the first origin step is Aptos Narrow's rounded advance"

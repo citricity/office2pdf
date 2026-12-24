@@ -4756,3 +4756,62 @@ fn preset_and_system_colours_paint_a_series() {
     let outline = series.outline.as_ref().expect("an outline");
     assert_eq!((outline.color, outline.alpha), (Color::black(), Some(0.5)));
 }
+
+/// `cap="all"` prints a chart's strings in capitals, wherever the text
+/// properties that say so stand, and `cap="none"` takes it back.
+#[test]
+fn text_set_in_capitals_is_printed_in_them() {
+    let title = |paragraph: &str, run: &str| {
+        format!(
+            r#"<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:pPr><a:defRPr {paragraph}/></a:pPr><a:r><a:rPr {run}/><a:t>Straße one</a:t></a:r></a:p><a:p><a:r><a:t>Two</a:t></a:r></a:p></c:rich></c:tx></c:title>"#
+        )
+    };
+    let capitals = r#"<c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr cap="all"/></a:pPr></a:p></c:txPr>"#;
+    let part = |title: &str, axis: &str, legend: &str, space: &str| {
+        let xml = format!(
+            r#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart>{title}<c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:tx><c:v>First</c:v></c:tx><c:cat><c:strLit><c:pt idx="0"><c:v>North</c:v></c:pt></c:strLit></c:cat><c:val><c:numLit><c:pt idx="0"><c:v>3</c:v></c:pt></c:numLit></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/>{axis}</c:catAx><c:valAx><c:axId val="2"/></c:valAx></c:plotArea><c:legend>{legend}</c:legend></c:chart>{space}</c:chartSpace>"#
+        );
+        let chart = parse_chart_xml(&xml, &SchemeColors::empty()).expect("chart parses");
+        (
+            chart.title.clone().unwrap_or_default(),
+            chart.axis_details.title_paragraph_starts.clone(),
+            chart.categories[0].clone(),
+            chart.series[0].name.clone().unwrap_or_default(),
+        )
+    };
+    let of = |title: &str, starts: &[usize], category: &str, name: &str| {
+        (
+            title.to_string(),
+            starts.to_vec(),
+            category.to_string(),
+            name.to_string(),
+        )
+    };
+
+    let plain = part(&title("", ""), "", "", "");
+    let start = "Straße one".len();
+    assert_eq!(plain, of("Straße oneTwo", &[start], "North", "First"));
+    for styled in [title(r#"cap="all""#, ""), title("", r#"cap="all""#)] {
+        assert_eq!(
+            part(&styled, "", "", ""),
+            of("STRASSE ONETWO", &["STRASSE ONE".len()], "North", "First")
+        );
+    }
+    assert_eq!(
+        part(&title(r#"cap="all""#, r#"cap="none""#), "", "", ""),
+        plain
+    );
+    assert_eq!(
+        part(&title("", ""), capitals, capitals, ""),
+        of("Straße oneTwo", &[start], "NORTH", "FIRST")
+    );
+    assert_eq!(
+        part("", "", "", capitals),
+        of("FIRST", &[], "NORTH", "FIRST")
+    );
+    // The automatic title keeps the name a legend puts in capitals.
+    assert_eq!(
+        part("", "", capitals, ""),
+        of("First", &[], "North", "FIRST")
+    );
+}

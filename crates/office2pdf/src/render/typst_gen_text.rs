@@ -2,6 +2,7 @@ use std::fmt::Write;
 
 use unicode_normalization::UnicodeNormalization;
 
+use crate::render::excel_glyph_pacing::{WINDOWS_SHEET_ADVANCE_GRID_PT, sheet_glyph_advance_pt};
 use crate::render::font_subst;
 
 use super::*;
@@ -65,14 +66,6 @@ const POWERPOINT_ADVANCE_GRID_PT: f64 = 0.125;
 /// does not share it — no `docx` golden mock's export puts its origins on
 /// whole points.
 const SHEET_ADVANCE_GRID_PT: f64 = 1.0;
-
-/// Excel on Windows prints a sheet at printer resolution, 600 dpi, and
-/// advances each glyph by its font advance rounded to a whole device unit,
-/// not a whole point (issue #2591). Measured on Excel for Microsoft 365
-/// exports through a 600-dpi driver: 52 of 61 Calibri 12 advances of one
-/// line, and 36 of 48 of another sheet's Calibri 11, sat on the rounded
-/// device unit, the rest one unit off (hinting) or at a cell boundary.
-pub(super) const WINDOWS_SHEET_ADVANCE_GRID_PT: f64 = 72.0 / 600.0;
 
 /// Native Excel PDF positions resolve on a 1/300-inch grid. A symmetric
 /// multi-row centre gives an unmatched half-grid to the lower half, as the
@@ -2150,7 +2143,7 @@ fn word_natural_line_em(runs: &[Run], word_pitch_em: f64) -> f64 {
 
 /// The font size Word resolves a paragraph's line box against: the largest
 /// size among its runs, falling back to the Word default when unset.
-fn paragraph_font_size_pt(runs: &[Run]) -> f64 {
+pub(super) fn paragraph_font_size_pt(runs: &[Run]) -> f64 {
     largest_font_size_pt(runs.iter().filter_map(|run| run.style.font_size))
 }
 
@@ -5488,6 +5481,11 @@ fn generate_runs_with_metrics(
             .and_then(|_| split_overlong_latin_token(&token, measure_pt, sheet_wrap))
         {
             units.push(WordUnit::OverlongLatin(chunks));
+        } else if let Some(parts) = sheet_wrap
+            .then(|| sheet_word_parts(&token, measure_pt))
+            .flatten()
+        {
+            units.extend(parts.into_iter().map(WordUnit::FramedEojeol));
         } else if let Some(WordUnit::Plain(unframed)) = units.last_mut() {
             unframed.extend(token);
         } else {
@@ -5680,6 +5678,7 @@ fn split_overlong_latin_token(
         let is_bold = effective_font_weight(&piece.run.style)
             .is_some_and(|weight| weight != "regular" && weight != "light");
         let grid_scale: Option<f64> = sheet_wrap.then(sheet_advance_grid_scale).flatten();
+        let device_unit_pt: Option<f64> = sheet_device_unit_pt();
         let painted_em: Vec<f64> = crate::render::pdf::glyph_advances_em_with_typst_fallback(
             &family_chain,
             is_bold,
@@ -5701,7 +5700,7 @@ fn split_overlong_latin_token(
             .map(|(character, advance_em)| {
                 let advance_pt: f64 = match grid_scale {
                     Some(scale) => {
-                        windows_printer_advance_pt(advance_em, font_size_pt / scale) * scale
+                        sheet_glyph_advance_pt(advance_em, font_size_pt, scale, device_unit_pt)
                     }
                     None => advance_em * font_size_pt,
                 };
@@ -5714,7 +5713,7 @@ fn split_overlong_latin_token(
     // Excel fits a sheet line one device unit past the cell's insets, as it
     // fits a number (see `WindowsNumericFit`).
     let measure_pt: f64 = match sheet_wrap.then(sheet_advance_grid_scale).flatten() {
-        Some(scale) => measure_pt + WINDOWS_SHEET_ADVANCE_GRID_PT * scale,
+        Some(_) => measure_pt + sheet_device_unit_pt().unwrap_or_default(),
         None => measure_pt,
     };
     if token_advance_pt <= measure_pt {
@@ -5772,12 +5771,84 @@ fn split_overlong_latin_token(
     (chunks.len() > 1).then_some(chunks)
 }
 
-/// Points Excel on Windows advances a glyph of `advance_em` by at `size_pt`:
-/// the advance at the printer's integer ppem, rounded to a whole device unit
-/// (`printed_text_units` in the XLSX parser).
-fn windows_printer_advance_pt(advance_em: f64, size_pt: f64) -> f64 {
-    let printer_ppem: f64 = (size_pt / WINDOWS_SHEET_ADVANCE_GRID_PT + 0.5).floor();
-    (advance_em * printer_ppem + 0.5).floor() * WINDOWS_SHEET_ADVANCE_GRID_PT
+/// The parts Windows Excel may put on lines of their own of a worksheet word
+/// that Typst would break elsewhere: one ending after each hyphen, digits
+/// after it or not. Each part is framed, so that Typst breaks between parts
+/// and nowhere inside one.
+///
+/// Typst follows Unicode's line breaking, which keeps `1234-567` whole and
+/// breaks after a slash, a question mark or a dash; Excel breaks the first
+/// after its hyphen and the others not at all. `None` for a word both break
+/// alike, for one in a script Excel breaks by its own rules, and for one with
+/// a part that does not fit the line.
+fn sheet_word_parts(
+    token: &[EojeolPiece],
+    measure_pt: Option<f64>,
+) -> Option<Vec<Vec<EojeolPiece>>> {
+    let measure_pt: f64 = measure_pt?;
+    if token.iter().any(|piece| piece.run.footnote.is_some()) {
+        return None;
+    }
+    let word: Vec<char> = token
+        .iter()
+        .flat_map(|piece| piece.run.text.chars())
+        .collect();
+    let is_latin = |ch: char| !ch.is_alphanumeric() || ch <= '\u{24F}';
+    // Each part costs a frame. No page shows a word of this many in full.
+    const MOST_PARTS: usize = 1_000;
+    if word.iter().filter(|ch| **ch == '-').count() > MOST_PARTS {
+        return None;
+    }
+    if !word.iter().all(|&ch| is_latin(ch)) || !typst_breaks_sheet_word_elsewhere(&word) {
+        return None;
+    }
+
+    let mut parts: Vec<Vec<EojeolPiece>> = vec![Vec::new()];
+    let mut after_hyphen: bool = false;
+    for piece in token {
+        // An empty run still emits its wrappers.
+        if piece.run.text.is_empty() {
+            parts.last_mut()?.push(EojeolPiece {
+                run_index: piece.run_index,
+                run: piece.run.clone(),
+            });
+        }
+        for ch in piece.run.text.chars() {
+            if after_hyphen {
+                parts.push(Vec::new());
+            }
+            push_overlong_character(parts.last_mut()?, piece, ch);
+            after_hyphen = ch == '-';
+        }
+    }
+    parts
+        .iter()
+        .all(|part| eojeol_advance_pt(part).is_some_and(|advance_pt| advance_pt <= measure_pt))
+        .then_some(parts)
+}
+
+/// Whether Unicode's line breaking, which Typst follows, may break a Latin
+/// `word` where Excel does not, or keep it whole where Excel breaks it.
+fn typst_breaks_sheet_word_elsewhere(word: &[char]) -> bool {
+    let last_alphanumeric: usize = (word.iter())
+        .rposition(|ch| ch.is_alphanumeric())
+        .unwrap_or(0);
+    word.windows(2).enumerate().any(|(index, pair)| {
+        let [ch, next] = [pair[0], pair[1]];
+        match ch {
+            // Both break between a hyphen that ends letters or digits and a
+            // letter.
+            '-' => index == 0 || !word[index - 1].is_alphanumeric() || !next.is_alphabetic(),
+            // Neither breaks after these inside a word.
+            '.' | ',' | ':' | ';' | '\'' | '"' | '_' | '@' | '#' | '&' | '*' | '(' | '[' => false,
+            // A closing sign may end the word, with others after it.
+            _ => {
+                !ch.is_alphanumeric() && index < last_alphanumeric
+                    // Unicode also breaks before a dash.
+                    || matches!(next, '\u{2014}')
+            }
+        }
+    })
 }
 
 /// Whether every part of a word that ends at a hyphen, or at the word's end,
@@ -7621,11 +7692,11 @@ thread_local! {
     /// unscaled sheet or inside a drawing that is scaled as a whole.
     static SHEET_ADVANCE_GRID_SCALE: std::cell::Cell<Option<f64>> =
         const { std::cell::Cell::new(None) };
-    /// The sheet-space quantum sheet glyph advances round to: Excel for
-    /// Mac's whole point, or [`WINDOWS_SHEET_ADVANCE_GRID_PT`] inside a
-    /// Windows-layout sheet. See [`with_windows_sheet_advance_grid`].
-    static SHEET_ADVANCE_GRID_STEP: std::cell::Cell<f64> =
-        const { std::cell::Cell::new(SHEET_ADVANCE_GRID_PT) };
+    /// Excel on Windows' device unit inside a Windows-layout sheet, whose
+    /// glyph advances round to it; `None` where they round to Excel for Mac's
+    /// whole point. See [`with_windows_sheet_advance_grid`].
+    static SHEET_DEVICE_UNIT: std::cell::Cell<Option<f64>> =
+        const { std::cell::Cell::new(None) };
     /// Whether the document being generated is laid out by Word's pre-2013
     /// engine, whose East Asian justification never compresses a line to fit
     /// one more token. See [`with_legacy_word_justification`].
@@ -7713,18 +7784,19 @@ pub(super) fn with_sheet_advance_grid<T>(
 
 /// Run `operation` with sheet glyph advances rounding to Excel on Windows'
 /// device unit ([`WINDOWS_SHEET_ADVANCE_GRID_PT`]) when `windows`, else to
-/// the whole point, restoring the enclosing step even when generation panics.
+/// the whole point, restoring the enclosing state even when generation panics.
+/// `page_scale` is what the page is shrunk by once laid out: a device unit of
+/// the paper is that much larger in the layout.
 pub(super) fn with_windows_sheet_advance_grid<T>(
     windows: bool,
+    page_scale: f64,
     operation: impl FnOnce() -> T,
 ) -> T {
-    let step: f64 = if windows {
-        WINDOWS_SHEET_ADVANCE_GRID_PT
-    } else {
-        SHEET_ADVANCE_GRID_PT
-    };
-    SHEET_ADVANCE_GRID_STEP.with(|grid| {
-        let previous: f64 = grid.replace(step);
+    let unit_pt: Option<f64> = windows
+        .then(|| WINDOWS_SHEET_ADVANCE_GRID_PT / page_scale)
+        .filter(|unit_pt| unit_pt.is_finite() && *unit_pt > 0.0);
+    SHEET_DEVICE_UNIT.with(|grid| {
+        let previous: Option<f64> = grid.replace(unit_pt);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation));
         grid.set(previous);
         match result {
@@ -7734,9 +7806,10 @@ pub(super) fn with_windows_sheet_advance_grid<T>(
     })
 }
 
-/// The quantum sheet glyph advances currently round to, in sheet points.
-pub(super) fn sheet_advance_grid_step_pt() -> f64 {
-    SHEET_ADVANCE_GRID_STEP.with(std::cell::Cell::get)
+/// The device unit sheet glyph advances currently round to, in points of the
+/// page being laid out, or `None` where they round to whole sheet points.
+pub(super) fn sheet_device_unit_pt() -> Option<f64> {
+    SHEET_DEVICE_UNIT.with(std::cell::Cell::get)
 }
 
 /// Whether codegen is currently inside a sheet's grid — [`with_sheet_advance_grid`]'s
@@ -7789,32 +7862,31 @@ fn sheet_advance_grid_tracking_pt(style: &TextStyle, text: &str) -> Option<f64> 
         &reserved_advances_em,
         size_pt,
         scale,
-        sheet_advance_grid_step_pt(),
+        sheet_device_unit_pt(),
     )
 }
 
 /// The uniform spacing that makes a run painted on `painted_em` span the
-/// gaps of `reserved_em` rounded to `step_pt` in sheet space; see
+/// gaps of `reserved_em` as Excel rounds them; see
 /// [`sheet_advance_grid_tracking_pt`].
 fn reservation_tracking_pt(
     painted_em: &[f64],
     reserved_em: &[f64],
     size_pt: f64,
     scale: f64,
-    step_pt: f64,
+    device_unit_pt: Option<f64>,
 ) -> Option<f64> {
     let gap_advances_em: &[f64] = painted_em.split_last()?.1;
     if gap_advances_em.is_empty() || reserved_em.len() != painted_em.len() {
         return None;
     }
-    let sheet_size_pt: f64 = size_pt / scale;
     let natural_pt: f64 = gap_advances_em
         .iter()
         .map(|advance| advance * size_pt)
         .sum();
     let quantized_pt: f64 = reserved_em[..gap_advances_em.len()]
         .iter()
-        .map(|advance| round_half_up_to_grid(advance * sheet_size_pt, step_pt) * scale)
+        .map(|advance| sheet_glyph_advance_pt(*advance, size_pt, scale, device_unit_pt))
         .sum();
     let gaps: f64 = gap_advances_em.len() as f64;
     let tracking_pt: f64 = (quantized_pt - natural_pt) / gaps;
@@ -7874,13 +7946,11 @@ pub(super) fn sheet_trailing_advance_space_pt(style: &ParagraphStyle, runs: &[Ru
         &run.text
     };
     let size_pt: f64 = run.style.font_size.filter(|size| *size > 0.0)?;
-    let sheet_size_pt: f64 = size_pt / scale;
     let advances_em: Vec<f64> = sheet_advance_grid_glyph_advances_em(&run.style, shaped)?;
     let natural_pt: f64 = advances_em.last()? * size_pt;
-    let rounded_pt: f64 = round_half_up_to_grid(
-        advances_em.last()? * sheet_size_pt,
-        sheet_advance_grid_step_pt(),
-    ) * scale;
+    let device_unit_pt: Option<f64> = sheet_device_unit_pt();
+    let rounded_pt: f64 =
+        sheet_glyph_advance_pt(*advances_em.last()?, size_pt, scale, device_unit_pt);
     let mut space_pt: f64 = rounded_pt - natural_pt;
 
     if let Some(reserved_glyphs) = style.sheet_number_format_reserved_glyphs.as_deref()
@@ -7889,9 +7959,7 @@ pub(super) fn sheet_trailing_advance_space_pt(style: &ParagraphStyle, runs: &[Ru
     {
         space_pt += reserved_advances_em
             .iter()
-            .map(|advance| {
-                round_half_up_to_grid(advance * sheet_size_pt, sheet_advance_grid_step_pt()) * scale
-            })
+            .map(|advance| sheet_glyph_advance_pt(*advance, size_pt, scale, device_unit_pt))
             .sum::<f64>();
     }
 
@@ -7906,14 +7974,12 @@ pub(super) fn sheet_number_format_reserved_width_pt(
 ) -> Option<f64> {
     let scale: f64 = sheet_advance_grid_scale()?;
     let size_pt: f64 = style.font_size.filter(|size| *size > 0.0)?;
-    let sheet_size_pt: f64 = size_pt / scale;
+    let device_unit_pt: Option<f64> = sheet_device_unit_pt();
     let advances_em: Vec<f64> = sheet_advance_grid_glyph_advances_em(style, reserved_glyphs)?;
     Some(
         advances_em
             .iter()
-            .map(|advance| {
-                round_half_up_to_grid(advance * sheet_size_pt, sheet_advance_grid_step_pt()) * scale
-            })
+            .map(|advance| sheet_glyph_advance_pt(*advance, size_pt, scale, device_unit_pt))
             .sum(),
     )
 }
@@ -8006,7 +8072,7 @@ pub(super) fn centered_sheet_line_start_shift_pt(
         let advances_em: Vec<f64> = sheet_advance_grid_glyph_advances_em(&run.style, shaped)?;
         let (last_advance_em, gap_advances_em) = advances_em.split_last()?;
         let rounded_sheet_pt = |advance_em: &f64| -> f64 {
-            round_half_up_to_grid(advance_em * sheet_size_pt, sheet_advance_grid_step_pt())
+            sheet_glyph_advance_pt(*advance_em, size_pt, scale, sheet_device_unit_pt()) / scale
         };
         let gaps_sheet_pt: f64 = gap_advances_em.iter().map(rounded_sheet_pt).sum();
         whole_point_width_sheet_pt += gaps_sheet_pt + rounded_sheet_pt(last_advance_em);
@@ -8076,12 +8142,6 @@ fn sheet_advance_grid_glyph_advances_em(style: &TextStyle, text: &str) -> Option
             .then(|| crate::render::pdf::glyph_advances_em(east_asian, bold, text))
             .flatten()
     })
-}
-
-/// `value` rounded to the nearest multiple of `grid`, halves away from zero —
-/// the rule Excel's own column metrics take (issue #621).
-fn round_half_up_to_grid(value_pt: f64, grid_pt: f64) -> f64 {
-    (value_pt / grid_pt).round() * grid_pt
 }
 
 /// The inter-glyph spacing this run is set with: what the source states, or

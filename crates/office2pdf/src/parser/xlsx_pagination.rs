@@ -113,6 +113,12 @@ pub(super) struct PageFlow {
     /// Whether the pages belong to a print area, whose every page prints,
     /// blank or not.
     pub(super) fills_print_area: bool,
+    /// Whether the sheet states print titles. Windows Excel then ends no
+    /// page-column early.
+    pub(super) has_print_titles: bool,
+    /// Whether a last page-column with drawings and no cells ends at their
+    /// last page, as Windows Excel's does, rather than running down the rows.
+    pub(super) ends_at_drawings: bool,
 }
 
 /// A sheet page built but not yet split into printed pages.
@@ -178,20 +184,31 @@ pub(super) fn split_settled_area(
 ) -> ColumnSplit {
     let over_then_down: bool = parts.first().is_some_and(|part| part.flow.over_then_down);
     let fills_print_area: bool = parts.first().is_some_and(|part| part.flow.fills_print_area);
+    let has_print_titles: bool = parts.first().is_some_and(|part| part.flow.has_print_titles);
+    let ends_at_drawings: bool = parts.first().is_some_and(|part| part.flow.ends_at_drawings);
+    let used_end: usize = (parts.iter())
+        .map(|part| used_column_end(&part.page.table))
+        .max()
+        .unwrap_or(0);
     let mut clipped_page_columns: usize = 0;
     let mut parts: Vec<PageColumns> = parts
         .into_iter()
         .map(|part| {
-            let split = split_page_columns(part, header_footer_scales_with_doc, max_page_columns);
+            let split = split_page_columns(
+                part,
+                used_end,
+                header_footer_scales_with_doc,
+                max_page_columns,
+            );
             clipped_page_columns = clipped_page_columns.max(split.clipped_page_columns);
             split
         })
         .collect();
-    if !fills_print_area {
+    if !fills_print_area && !has_print_titles {
         if over_then_down {
             end_page_row_at_last_ink(&mut parts);
         } else {
-            end_sequence_at_last_ink(&mut parts);
+            end_sequence_at_last_ink(&mut parts, ends_at_drawings);
         }
     }
     // Each part's page-columns, each with its page-rows where the renderer
@@ -510,14 +527,26 @@ struct PageColumnInk {
     /// edge: nothing of the drawing shows there, but the printed range
     /// reaches the column its anchor names.
     ends_a_drawing: bool,
+    /// The rows down to such a drawing's foot, where the page-column ends at
+    /// its drawings ([`PageFlow::ends_at_drawings`]).
+    rows_to_ended_drawing: usize,
+}
+
+impl PageColumnInk {
+    /// Whether the page-column runs down every row for a drawing.
+    fn keeps_all_rows(&self) -> bool {
+        self.ends_a_drawing && self.rows_to_ended_drawing == 0
+    }
 }
 
 /// Split a page into its page-columns. Its `page_top_labels` go in first,
 /// once the sheet is scaled: a sheet whose pivot tables repeat their row
 /// labels at the top of each printed page (see [`super::pivot_titles`]) has
-/// them in the first row of every page after the first.
+/// them in the first row of every page after the first. `used_end` is one past
+/// the last column any part of the sheet uses.
 fn split_page_columns(
     part: UnsplitPage,
+    used_end: usize,
     header_footer_scales_with_doc: bool,
     max_page_columns: Option<usize>,
 ) -> PageColumns {
@@ -584,8 +613,13 @@ fn split_page_columns(
         // the columns past the cap always lose something.
         let clip_start: usize = groups[printed_groups].0;
         let clip_edge_pt: f64 = page.table.column_widths[..clip_start].iter().sum();
-        let cells_inked: bool =
-            slice_table_columns(&page.table, (clip_start, column_count), 0).inked_row_count > 0;
+        let cells_inked: bool = slice_table_columns(
+            &page.table,
+            (clip_start, column_count),
+            &ContinuationReach::Everywhere,
+        )
+        .inked_row_count
+            > 0;
         let charts_inked: bool = page.charts.iter().any(|chart| {
             chart.placement.is_some_and(|placement| {
                 placement.x_offset_pt + placement.width * placement.print_scale > clip_edge_pt
@@ -607,36 +641,50 @@ fn split_page_columns(
     let row_floors: Vec<Option<f64>> = shared_auto_row_heights(&page.table, body_height_pt);
 
     let title_table: Option<Table> = title_columns.map(|(start, end)| {
-        let mut table = slice_table_columns(&page.table, (start, end), 0).table;
+        let mut table =
+            slice_table_columns(&page.table, (start, end), &ContinuationReach::Everywhere).table;
         apply_row_floors(&mut table, &row_floors);
         table
     });
 
+    let text_columns: Option<TextColumns> = page
+        .table
+        .seats_on_windows_descent
+        .then(|| TextColumns::of(&page.table, body_height_pt, used_end));
+
     let mut result: Vec<SheetPage> = Vec::with_capacity(groups.len());
     let mut inks: Vec<PageColumnInk> = Vec::with_capacity(groups.len());
     for (index, &(start, end)) in groups.iter().enumerate() {
-        // A line short of the last printed column ends at a manual break, on
-        // every page-column past it.
-        let spills_from: usize = flow
-            .column_starts
-            .iter()
-            .copied()
-            .filter(|manual| *manual <= start)
-            .max()
-            .unwrap_or(0);
+        let continuation_reach: ContinuationReach = match &text_columns {
+            Some(text_columns) => text_columns.continuation_reach((start, end)),
+            // A line short of the last printed column ends at a manual break,
+            // on every page-column past it.
+            None => ContinuationReach::FromColumn(
+                flow.column_starts
+                    .iter()
+                    .copied()
+                    .filter(|manual| *manual <= start)
+                    .max()
+                    .unwrap_or(0),
+            ),
+        };
         let ColumnGroupSlice {
             mut table,
             inked_row_count,
             repeated_titles_inked,
-        } = slice_table_columns(&page.table, (start, end), spills_from);
+        } = slice_table_columns(&page.table, (start, end), &continuation_reach);
         apply_row_floors(&mut table, &row_floors);
         let window_left_pt: f64 = page.table.column_widths[..start].iter().sum();
+        let ended_drawing_foot_pt: Option<f64> = (index + 1 == groups.len())
+            .then(|| foot_of_drawings_ending_at(&page, window_left_pt))
+            .flatten();
         inks.push(PageColumnInk {
             row_count: inked_row_count,
             titles_inked: repeated_titles_inked,
-            ends_a_drawing: inked_row_count == 0
-                && index + 1 == groups.len()
-                && drawing_ends_at(&page, window_left_pt),
+            ends_a_drawing: inked_row_count == 0 && ended_drawing_foot_pt.is_some(),
+            rows_to_ended_drawing: ended_drawing_foot_pt
+                .filter(|_| flow.ends_at_drawings)
+                .map_or(0, |foot_pt| rows_down_to(&page.table, foot_pt).max(1)),
         });
         // Excel repeats title columns on pages that no longer show them.
         let mut repeated_title_width_pt: f64 = 0.0;
@@ -1281,20 +1329,29 @@ fn drawings_reach_past(page: &SheetPage, edge_pt: f64) -> bool {
         .any(reaches)
 }
 
-/// Whether a drawing of `page` ends on `edge_pt`, the left edge of a column
-/// its two-cell anchor then names as its last.
-fn drawing_ends_at(page: &SheetPage, edge_pt: f64) -> bool {
+/// The lowest foot of the drawings of `page` that end on `edge_pt`, the left
+/// edge of a column their two-cell anchors then name as their last; `None`
+/// where none does.
+fn foot_of_drawings_ending_at(page: &SheetPage, edge_pt: f64) -> Option<f64> {
     /// Far below a printed column, above the rounding of a scaled sum.
     const EDGE_TOLERANCE_PT: f64 = 0.01;
-    let ends_there =
-        |(x_pt, width_pt): (f64, f64)| (x_pt + width_pt - edge_pt).abs() < EDGE_TOLERANCE_PT;
-    page.images
-        .iter()
-        .map(PagedDrawing::horizontal_extent)
-        .chain(page.text_boxes.iter().map(PagedDrawing::horizontal_extent))
-        .chain(page.shapes.iter().map(PagedDrawing::horizontal_extent))
-        .chain(page.charts.iter().map(PagedDrawing::horizontal_extent))
-        .any(ends_there)
+    fn feet<T: PagedDrawing>(drawings: &[T], edge_pt: f64) -> impl Iterator<Item = f64> + '_ {
+        drawings
+            .iter()
+            .filter(move |drawing| {
+                let (x_pt, width_pt) = drawing.horizontal_extent();
+                (x_pt + width_pt - edge_pt).abs() < EDGE_TOLERANCE_PT
+            })
+            .map(|drawing| {
+                let (y_pt, height_pt) = drawing.vertical_extent();
+                y_pt + height_pt
+            })
+    }
+    feet(&page.images, edge_pt)
+        .chain(feet(&page.text_boxes, edge_pt))
+        .chain(feet(&page.shapes, edge_pt))
+        .chain(feet(&page.charts, edge_pt))
+        .max_by(f64::total_cmp)
 }
 
 /// Scale the edges a drawing is cut at with the grid.
@@ -1350,6 +1407,34 @@ fn scale_shape_geometry(shape: &mut crate::ir::Shape, scale: f64) {
 /// default of 11pt.
 const TEXT_BOX_DEFAULT_FONT_SIZE_PT: f64 = 11.0;
 
+/// Scale what a paragraph's style states in points: its indents, its gaps,
+/// its tab stops and a line height that is no share of the text.
+fn scale_paragraph_measures(style: &mut crate::ir::ParagraphStyle, scale: f64) {
+    use crate::ir::LineSpacing;
+
+    for points in [
+        &mut style.indent_left,
+        &mut style.indent_right,
+        &mut style.indent_first_line,
+        &mut style.space_before,
+        &mut style.space_after,
+        &mut style.default_tab_stop_pt,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        *points *= scale;
+    }
+    for stop in style.tab_stops.iter_mut().flatten() {
+        stop.position *= scale;
+    }
+    if let Some(LineSpacing::Exact(points) | LineSpacing::AtLeast(points)) =
+        style.line_spacing.as_mut()
+    {
+        *points *= scale;
+    }
+}
+
 /// Shrink a text box or shape with its scaled sheet: its place, its box,
 /// its outline and its text, as Excel prints every drawing at the sheet's
 /// print scale.
@@ -1372,6 +1457,7 @@ fn scale_sheet_text_box(text_box: &mut crate::ir::SheetTextBox, scale: f64) {
         scale_shape_geometry(shape, scale);
     }
     for paragraph in &mut text_box.paragraphs {
+        scale_paragraph_measures(&mut paragraph.style, scale);
         if let Some(mark) = paragraph.style.paragraph_mark_text_style.as_mut() {
             let size: f64 = mark.font_size.unwrap_or(TEXT_BOX_DEFAULT_FONT_SIZE_PT);
             mark.font_size = Some(size * scale);
@@ -1384,9 +1470,13 @@ fn scale_sheet_text_box(text_box: &mut crate::ir::SheetTextBox, scale: f64) {
 }
 
 /// Whether a cell paints anything of its own: text, a fill, a border, or a
-/// conditional-format decoration. A continued line is judged by
+/// conditional-format decoration. A cell that says whether it counts as
+/// printed is taken at its word. A continued line is judged by
 /// [`SpillContinuation::paints`] where it is placed.
 fn cell_carries_ink(cell: &TableCell) -> bool {
+    if let Some(counts) = cell.counts_as_printed {
+        return counts;
+    }
     cell_carries_text(cell)
         || cell.background.is_some()
         || cell.border.as_ref().is_some_and(|border| {
@@ -1425,7 +1515,9 @@ fn cell_carries_ink(cell: &TableCell) -> bool {
 /// page-column that carries a chart continuation and no inked cell keeps its
 /// rows too: the chart is ink and the tile prints, and so does one carrying
 /// a picture, text box or shape. One with both keeps its rows down to the
-/// lowest drawing.
+/// lowest drawing, and with `ends_at_drawings` so does one with drawings
+/// alone: Windows Excel prints a page-column that a picture, shape or chart
+/// in its first rows reaches on the first page-row only.
 ///
 /// Its caller skips this altogether when the last page-column's repeated
 /// print-title rows carry ink: they print on every page-row, so every page
@@ -1441,19 +1533,23 @@ fn cell_carries_ink(cell: &TableCell) -> bool {
 /// run on to its foot, past the last inked row.
 ///
 /// A print area is another matter: Windows Excel prints every page of it, so
-/// its caller drops none.
-fn end_sequence_at_last_ink(parts: &mut [PageColumns]) {
+/// its caller drops none. Nor does it on a sheet with print titles, rows or
+/// columns, whose last page-column Windows Excel prints on every page-row
+/// even where the titles do not reach it.
+fn end_sequence_at_last_ink(parts: &mut [PageColumns], ends_at_drawings: bool) {
     for part in parts.iter_mut().rev() {
         let ink: PageColumnInk = part.inks.last().copied().unwrap_or_default();
-        if ink.titles_inked || ink.ends_a_drawing || part.pages.len() <= 1 {
+        if ink.titles_inked || ink.keeps_all_rows() || part.pages.len() <= 1 {
             return;
         }
         let Some(last) = part.pages.last_mut() else {
             return;
         };
-        if ink.row_count > 0 {
+        let has_drawing: bool = ink.rows_to_ended_drawing > 0 || carries_drawings(last);
+        if ink.row_count > 0 || (ends_at_drawings && has_drawing) {
             let mut kept: usize = ink
                 .row_count
+                .max(ink.rows_to_ended_drawing)
                 .max(last.table.header_row_count)
                 .max(rows_down_to_drawings(last));
             if last.table.prints_gridlines || last.table.prints_headings {
@@ -1489,8 +1585,8 @@ fn end_page_row_at_last_ink(parts: &mut [PageColumns]) {
         };
         let last_page_start: usize = starts.last().copied().unwrap_or(0);
         if ink.titles_inked
-            || ink.ends_a_drawing
-            || ink.row_count > last_page_start
+            || ink.keeps_all_rows()
+            || ink.row_count.max(ink.rows_to_ended_drawing) > last_page_start
             || (carries_drawings(page) && rows_down_to_drawings(page) > last_page_start)
         {
             return;
@@ -1537,8 +1633,13 @@ fn rows_down_to_drawings(page: &SheetPage) -> usize {
         .max(lowest_pt(&page.text_boxes))
         .max(lowest_pt(&page.shapes))
         .max(lowest_pt(&page.charts));
+    rows_down_to(&page.table, bottom_pt)
+}
+
+/// How many of `table`'s rows begin above `bottom_pt`.
+fn rows_down_to(table: &Table, bottom_pt: f64) -> usize {
     let mut row_top_pt: f64 = 0.0;
-    page.table
+    table
         .rows
         .iter()
         .take_while(|row| {
@@ -1999,6 +2100,128 @@ struct SpillContinuation<'a> {
     remaining_pt: f64,
 }
 
+/// Which of the lines that run past a page-column boundary go on on the
+/// page-column after it.
+enum ContinuationReach {
+    Everywhere,
+    /// Those of a cell from this column on, and those that reach the sheet's
+    /// last printed column.
+    FromColumn(usize),
+    /// Those that reach this column, by table row; none on a row without one.
+    ToColumnOnRow(Vec<Option<usize>>),
+}
+
+/// Call `visit` with each cell of `table`, its row and the columns it covers.
+fn for_each_placed_cell(table: &Table, mut visit: impl FnMut(usize, (usize, usize), &TableCell)) {
+    let column_count: usize = table.column_widths.len();
+    let mut rowspan_remaining: Vec<u32> = vec![0; column_count];
+    for (row_index, row) in table.rows.iter().enumerate() {
+        let mut column: usize = 0;
+        for cell in &row.cells {
+            while column < column_count && rowspan_remaining[column] > 0 {
+                rowspan_remaining[column] -= 1;
+                column += 1;
+            }
+            if column >= column_count {
+                break;
+            }
+            let end: usize = (column + cell.col_span.max(1) as usize).min(column_count);
+            if cell.row_span > 1 {
+                rowspan_remaining[column..end].fill(cell.row_span - 1);
+            }
+            visit(row_index, (column, end), cell);
+            column = end;
+        }
+        for remaining in &mut rowspan_remaining[column.min(column_count)..] {
+            *remaining = remaining.saturating_sub(1);
+        }
+    }
+}
+
+/// One past the last column a cell of `table` uses. A row's fill runs on over
+/// the cells past the used range, and column letters are no cells.
+fn used_column_end(table: &Table) -> usize {
+    let strip: usize = RepeatedRows::of(table).strip;
+    let mut used_end: usize = 0;
+    for_each_placed_cell(table, |row_index, (_, end), cell| {
+        if row_index >= strip && cell_carries_ink(cell) && !cell.is_unstated {
+            used_end = used_end.max(end);
+        }
+    });
+    used_end
+}
+
+/// Where the values of a sheet's cells stand, by printed page.
+struct TextColumns {
+    row_count: usize,
+    /// How many columns the sheet prints, those a line runs over included.
+    column_count: usize,
+    /// Row ranges, one a printed page; the whole table when the pages are not
+    /// known.
+    pages: Vec<std::ops::Range<usize>>,
+    /// The columns some cell with a value covers, in order, for each of
+    /// `pages`.
+    by_page: Vec<std::collections::BTreeSet<usize>>,
+    /// One past the last column of the sheet's used range, whichever part of
+    /// the sheet these rows are.
+    used_end: usize,
+}
+
+impl TextColumns {
+    fn of(table: &Table, body_height_pt: f64, used_end: usize) -> Self {
+        let row_count: usize = table.rows.len();
+        let column_count: usize = table.column_widths.len();
+        let starts: Vec<usize> = page_start_rows(table, body_height_pt).unwrap_or_default();
+        let mut bounds: Vec<usize> = vec![0];
+        bounds.extend(starts);
+        bounds.push(row_count);
+        let pages: Vec<std::ops::Range<usize>> =
+            bounds.windows(2).map(|pair| pair[0]..pair[1]).collect();
+
+        let strip: usize = RepeatedRows::of(table).strip;
+        let mut by_page: Vec<std::collections::BTreeSet<usize>> =
+            vec![Default::default(); pages.len()];
+        let mut page: usize = 0;
+        for_each_placed_cell(table, |row_index, (column, end), cell| {
+            while pages.get(page).is_some_and(|rows| rows.end <= row_index) {
+                page += 1;
+            }
+            // The column letters of printed headings are no cells.
+            if row_index >= strip
+                && cell_holds_a_value(cell)
+                && let Some(text) = by_page.get_mut(page)
+            {
+                text.extend(column..end);
+            }
+        });
+        Self {
+            row_count,
+            column_count,
+            pages,
+            by_page,
+            used_end,
+        }
+    }
+
+    /// The lines Windows Excel draws again on the page-column `[start, end)`:
+    /// those that reach the first column holding a value on that page. On a
+    /// page that runs on past the used range its last column serves as well,
+    /// and any other page without a value of its own shows no line.
+    fn continuation_reach(&self, (start, end): (usize, usize)) -> ContinuationReach {
+        // The used range may also end with the page and only a line's text run
+        // on past it.
+        let runs_past: bool =
+            end > self.used_end || (end == self.used_end && end < self.column_count);
+        let past_used_range: Option<usize> = runs_past.then(|| end - 1);
+        let mut columns: Vec<Option<usize>> = vec![None; self.row_count];
+        for (rows, text) in self.pages.iter().zip(&self.by_page) {
+            let column: Option<usize> = text.range(start..end).next().copied().or(past_used_range);
+            columns[rows.clone()].fill(column);
+        }
+        ContinuationReach::ToColumnOnRow(columns)
+    }
+}
+
 /// The continuation `cell`, starting at column `cell_start` before
 /// `boundary`, sends past that boundary — `None` when it ends first.
 ///
@@ -2073,6 +2296,11 @@ fn cell_carries_text(cell: &TableCell) -> bool {
     })
 }
 
+/// Whether a cell holds a value, an empty string included.
+fn cell_holds_a_value(cell: &TableCell) -> bool {
+    cell.counts_as_value || cell_carries_text(cell)
+}
+
 /// Build a table containing only columns `[start, end)`, truncating cell
 /// spans at the group boundary. A merged cell that starts before the group
 /// keeps its geometry (background/border); its content is described below.
@@ -2080,9 +2308,7 @@ fn cell_carries_text(cell: &TableCell) -> bool {
 /// An unmerged cell whose unwrapped line spills past the boundary is printed
 /// again on this page-column: Excel redraws the whole line in the group's
 /// first cell, shifted left by the width it already printed, and clips it at
-/// the page-column's edge, unless the source lies before column
-/// `spills_from`, at a manual column break, and the line ends before the last
-/// printed column. On the native export of
+/// the page-column's edge, where `continuation_reach` lets it. On the native export of
 /// `tests/fixtures/xlsx/customers_overflow_strip.xlsx` every tail on the strip
 /// sits exactly the first page-column's 450pt to the left of where the same
 /// word stands on page 1 (issue #1381). The continuation keeps the source's
@@ -2101,11 +2327,13 @@ fn cell_carries_text(cell: &TableCell) -> bool {
 fn slice_table_columns(
     table: &Table,
     (start, end): (usize, usize),
-    spills_from: usize,
+    continuation_reach: &ContinuationReach,
 ) -> ColumnGroupSlice {
     let column_count: usize = table.column_widths.len();
     // Tracks rows still covered by a row-spanning cell, per column.
     let mut rowspan_remaining: Vec<usize> = vec![0; column_count];
+    // Sums of the same column widths can differ by an ulp.
+    const PAGE_EDGE_TOLERANCE_PT: f64 = 1e-6;
     let group_width: f64 = table.column_widths[start..end].iter().sum();
 
     let mut rows: Vec<TableRow> = Vec::with_capacity(table.rows.len());
@@ -2150,8 +2378,15 @@ fn slice_table_columns(
             if cell_end <= start {
                 if let Some(continuation) = spill_continuation_past(cell, cell_start, start, table)
                 {
-                    let goes_on: bool = cell_start >= spills_from
-                        || line_reaches(cell, cell_start, column_count - 1, table);
+                    let goes_on: bool = match continuation_reach {
+                        ContinuationReach::Everywhere => true,
+                        ContinuationReach::FromColumn(column) => {
+                            cell_start >= *column
+                                || line_reaches(cell, cell_start, column_count - 1, table)
+                        }
+                        ContinuationReach::ToColumnOnRow(columns) => columns[row_index]
+                            .is_some_and(|column| line_reaches(cell, cell_start, column, table)),
+                    };
                     pending_continuation = Some((continuation, goes_on));
                 } else if cell_carries_text(cell) || span > 1 {
                     pending_continuation = None;
@@ -2177,6 +2412,7 @@ fn slice_table_columns(
                         offset_pt: table.column_widths[cell_start..overlap_start].iter().sum(),
                         width_pt: table.column_widths[cell_start..cell_end].iter().sum(),
                     });
+                    sliced.spill_runs_off_page = cell_end > end;
                 } else if straddles && span > 1 && cell.wraps_text {
                     // A wrapped merge crossing a page-column boundary: Excel
                     // wraps the text at the whole merge's width and prints on
@@ -2204,6 +2440,7 @@ fn slice_table_columns(
                     let after: f64 = table.column_widths[cell_end.min(end)..end].iter().sum();
                     if let Some(left) = sliced.spill_reach_left_pt {
                         let right: f64 = (spill - own - left).max(0.0);
+                        sliced.spill_runs_off_page = right > after + PAGE_EDGE_TOLERANCE_PT;
                         let left: f64 = left.min(before);
                         sliced.spill_reach_left_pt = Some(left);
                         sliced.spill_width = Some(own + left + right.min(after));
@@ -2211,6 +2448,7 @@ fn slice_table_columns(
                         sliced.spill_width = Some(spill.min(own + before));
                     } else {
                         let available: f64 = table.column_widths[overlap_start..end].iter().sum();
+                        sliced.spill_runs_off_page = spill > available + PAGE_EDGE_TOLERANCE_PT;
                         sliced.spill_width = Some(spill.min(available));
                     }
                 }
@@ -2229,8 +2467,8 @@ fn slice_table_columns(
                     && !cell_carries_text(cell)
                     && let Some((continuation, goes_on)) = pending_continuation.take()
                 {
-                    // A line that ends at a manual break still makes the
-                    // rows it would have run on over count as used.
+                    // A line that is not drawn here still makes the rows it
+                    // would have run on over count as used.
                     cell_paints = true;
                     if !goes_on {
                         row_paints = true;
@@ -2241,6 +2479,8 @@ fn slice_table_columns(
                     }
                     sliced.content = continuation.source.content.clone();
                     sliced.spill_width = Some(continuation.remaining_pt.min(group_width));
+                    sliced.spill_runs_off_page =
+                        continuation.remaining_pt > group_width + PAGE_EDGE_TOLERANCE_PT;
                     sliced.spill_continuation_offset_pt = Some(continuation.offset_pt);
                     sliced.padding = continuation.source.padding;
                     sliced.vertical_align = continuation.source.vertical_align;

@@ -223,6 +223,103 @@ fn a_top_right_legend_takes_its_rows_off_the_plots_top_too() {
     assert_insets(&source, FRAME, [19.4, 61.6, 41.6, 29.2]);
 }
 
+/// A legend whose file states its box fills it: rows as high as the box lets
+/// them be, and as few columns as give the same rows.
+#[test]
+fn a_legend_spreads_over_the_box_the_file_states() {
+    let names = ["One", "Two", "Three", "Four", "Five", "Six"];
+    let start_of = |source: &str, name: &str| -> f64 {
+        let line: &str = source
+            .lines()
+            .find(|line| line.ends_with(&format!("[{name}]]])")))
+            .unwrap_or_else(|| panic!("{name} is printed: {source}"));
+        number_after(line, "dx: ").expect("the text is placed")
+    };
+    // Its position, its box, and where Excel starts the text of each entry.
+    for (count, position, [x, y, w, h], excel) in [
+        (
+            4,
+            "r",
+            [0.65, 0.2, 0.2, 0.4],
+            vec![(263.4, 56.9), (263.4, 78.5), (263.4, 100.1), (263.4, 121.7)],
+        ),
+        // Two columns of two.
+        (
+            4,
+            "r",
+            [0.65, 0.2, 0.3, 0.4],
+            vec![(254.4, 67.7), (308.4, 67.7), (254.4, 110.9), (308.4, 110.9)],
+        ),
+        // No room for the fourth.
+        (
+            4,
+            "r",
+            [0.75, 0.05, 0.2, 0.15],
+            vec![(299.0, 19.0), (299.0, 29.9), (299.0, 40.7)],
+        ),
+        // Three columns, though four would fit.
+        (
+            6,
+            "b",
+            [0.1, 0.75, 0.4, 0.2],
+            vec![
+                (54.9, 175.7),
+                (102.9, 175.7),
+                (150.9, 175.7),
+                (54.9, 197.3),
+                (102.9, 197.3),
+                (150.9, 197.3),
+            ],
+        ),
+        // One row, the entries equally far apart.
+        (
+            6,
+            "b",
+            [0.1, 0.75, 0.6, 0.2],
+            vec![
+                (54.7, 186.5),
+                (89.2, 186.5),
+                (124.0, 186.5),
+                (165.2, 186.5),
+                (201.4, 186.5),
+                (235.3, 186.5),
+            ],
+        ),
+    ] {
+        let cats = categories("C", 4);
+        let drawn: String = names[..count]
+            .iter()
+            .enumerate()
+            .map(|(at, name)| {
+                series(at, "", &cats, &[4.0, 7.0, 3.0, 6.0]).replace(
+                    &format!("<c:v>S{}</c:v>", at + 1),
+                    &format!("<c:v>{name}</c:v>"),
+                )
+            })
+            .collect();
+        let axes: String = axis("catAx", (1, 2), "b", "", "") + &axis("valAx", (2, 1), "l", "", "");
+        let layout = format!(
+            r#"<c:legend><c:legendPos val="{position}"/><c:layout><c:manualLayout><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="{x}"/><c:y val="{y}"/><c:w val="{w}"/><c:h val="{h}"/></c:manualLayout></c:layout>{}</c:legend>"#,
+            text_size(1000)
+        );
+        let source = source_in(
+            &part("", &bars("col", &drawn, &axes), &layout),
+            (360.0, 216.0),
+        );
+        let entries = names[..count]
+            .iter()
+            .filter(|name| source.contains(&format!("[{name}]")));
+        assert_eq!(entries.count(), excel.len(), "{source}");
+        for (name, (x, y)) in names.iter().zip(excel) {
+            let at: (f64, f64) = (start_of(&source, name), baseline_of(&source, name));
+            assert!(
+                (at.0 - x).abs() < 0.5 && (at.1 - y).abs() < 0.3,
+                "{position} {w} {name}: {at:?} for {x}, {y}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_secondary_axis_prints_its_title() {
     let cats = categories("C", 4);
@@ -538,6 +635,195 @@ fn label_parts_without_a_separator_are_joined_as_excel_joins_them() {
     let source = source_in(&part("", &pie("pieChart", &labels, ""), ""), FRAME);
     assert!(
         source.contains("[P1]") && source.contains("[40%]"),
+        "{source}"
+    );
+}
+
+/// Best fit keeps a label in its slice where it fits there, a corner on the
+/// pie's edge, and else puts it outside, clear of the pie.
+#[test]
+fn best_fit_labels_stand_where_excel_puts_them() {
+    let cats: Vec<String> = [
+        "Foxtrot",
+        "Elephant",
+        "Cargo ship",
+        "Bravo",
+        "Cargo ship",
+        "Elephant",
+        "Hot",
+        "Cargo ship",
+    ]
+    .map(String::from)
+    .to_vec();
+    let values = [47.0, 42.0, 37.0, 26.0, 24.0, 20.0, 12.0, 8.0];
+    let labels = format!(
+        r#"<c:dLbls>{}<c:dLblPos val="bestFit"/><c:showCatName val="1"/><c:showPercent val="1"/></c:dLbls>"#,
+        text_size(1000)
+    );
+    let plot = format!(
+        r#"<c:pieChart>{}</c:pieChart>"#,
+        series(0, &labels, &cats, &values)
+    );
+    let source = source_in(&part("", &plot, ""), (360.0, 216.0));
+    // The middle and the baseline of each label's second line.
+    for (percent, x, y) in [
+        ("22%", 218.8, 71.3),
+        ("19%", 237.0, 142.5),
+        ("17%", 180.3, 184.5),
+        ("12%", 128.7, 159.0),
+        ("11%", 122.5, 117.7),
+        ("9%", 96.0, 50.2),
+        ("6%", 154.4, 57.0),
+        ("4%", 139.0, 26.2),
+    ] {
+        let line: &str = source
+            .lines()
+            .find(|line| line.ends_with(&format!("[{percent}]]])")))
+            .unwrap_or_else(|| panic!("{percent} is printed: {source}"));
+        let middle: f64 = left_of(&source, percent)
+            + number_after(line, "box(width: ").expect("the text has a box") / 2.0;
+        let baseline: f64 = baseline_of(&source, percent);
+        assert!(
+            (middle - x).abs() < 7.0 && (baseline - y).abs() < 3.0,
+            "{percent}: {middle}, {baseline} for {x}, {y}"
+        );
+    }
+}
+
+/// Excel for Windows prints whole percents that add up to 100.
+#[test]
+fn a_pies_whole_percents_add_up_to_a_hundred() {
+    let printed = |values: &[f64], format: &str| -> Vec<String> {
+        let labels = format!(r#"<c:dLbls>{format}<c:showPercent val="1"/></c:dLbls>"#);
+        let plot = format!(
+            r#"<c:pieChart>{}</c:pieChart>"#,
+            series(0, &labels, &categories("P", values.len()), values)
+        );
+        let source = source_in(&part("", &plot, ""), FRAME);
+        source
+            .split('[')
+            .filter_map(|text| text.split_once("%]"))
+            .map(|(percent, _)| percent.to_string())
+            .collect()
+    };
+    for (values, excel) in [
+        (vec![1.0; 3], "34 33 33"),
+        (vec![1.0; 7], "15 15 14 14 14 14 14"),
+        (vec![1.0; 8], "12 12 12 12 13 13 13 13"),
+        (vec![1.0, 2.0, 4.0, 8.0, 16.0, 33.0], "2 3 6 12 25 52"),
+        (
+            vec![7.0, 7.0, 7.0, 9.0, 9.0, 9.0, 1.0],
+            "14 14 14 19 19 18 2",
+        ),
+    ] {
+        for format in ["", r#"<c:numFmt formatCode="0%" sourceLinked="0"/>"#] {
+            assert_eq!(printed(&values, format).join(" "), excel, "{format}");
+        }
+    }
+    let format = r#"<c:numFmt formatCode="0.0%" sourceLinked="0"/>"#;
+    assert_eq!(printed(&[1.0; 3], format).join(" "), "33.3 33.3 33.3");
+}
+
+/// A pie of pie, or a bar of pie, of six points in Excel's probe chart.
+fn of_pie_source(kind: &str, labels: &str, settings: &str) -> String {
+    let labels: String = if labels.is_empty() {
+        String::new()
+    } else {
+        shown_labels(labels)
+    };
+    let plot = format!(
+        r#"<c:ofPieChart><c:ofPieType val="{kind}"/><c:varyColors val="1"/>{}{settings}<c:serLines/></c:ofPieChart>"#,
+        series(
+            0,
+            &labels,
+            &categories("P", 6),
+            &[30.0, 25.0, 20.0, 10.0, 8.0, 4.0]
+        ),
+    );
+    source_in(&part("", &plot, ""), (360.0, 216.0))
+}
+
+/// The middle and radius of each slice, in the order they are drawn.
+fn slice_circles(source: &str) -> Vec<(f64, f64)> {
+    source
+        .lines()
+        .filter(|line| line.contains("curve.move((") && line.contains("curve.line(("))
+        .map(|slice| {
+            let point = |key: &str| -> (f64, f64) {
+                let rest: &str = &slice[slice.find(key).expect("the slice has it") + key.len()..];
+                (
+                    number_after(rest, "").expect("an x"),
+                    number_after(rest, ", ").expect("a y"),
+                )
+            };
+            let (centre, rim) = (point("curve.move(("), point("curve.line(("));
+            (centre.0, (rim.0 - centre.0).hypot(rim.1 - centre.1))
+        })
+        .collect()
+}
+
+/// The two plots of a pie of pie are laid out like any other Windows chart:
+/// as large as the area inside the chart, less a share for outside labels.
+#[test]
+fn a_pie_of_pie_stands_where_excel_puts_it() {
+    // Settings, then the first pie's middle and radius and the second's.
+    for (labels, settings, excel) in [
+        ("", "", [86.1, 75.1, 292.7, 56.3]),
+        ("", r#"<c:gapWidth val="50"/>"#, [95.5, 84.5, 285.6, 63.4]),
+        (
+            "",
+            r#"<c:secondPieSize val="50"/>"#,
+            [95.5, 84.5, 306.7, 42.3],
+        ),
+        (r#"<c:showVal val="1"/>"#, "", [98.6, 65.1, 277.7, 48.8]),
+        (
+            r#"<c:dLblPos val="ctr"/><c:showVal val="1"/>"#,
+            "",
+            [86.1, 75.1, 292.7, 56.3],
+        ),
+    ] {
+        let source = of_pie_source("pie", labels, settings);
+        let circles = slice_circles(&source);
+        assert_eq!(circles.len(), 7, "{source}");
+        let (first, second) = (circles[0], circles[6]);
+        for (ours, excel) in [first.0, first.1, second.0, second.1].iter().zip(excel) {
+            assert!(
+                (ours - excel).abs() < 0.15,
+                "{labels}{settings}: {ours} for {excel}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_bar_of_pies_labels_stand_beside_the_bar() {
+    let source = of_pie_source("bar", r#"<c:showVal val="1"/>"#, "");
+    let first = slice_circles(&source)[0];
+    assert!(
+        (first.0 - 127.8).abs() < 0.15 && (first.1 - 83.5).abs() < 0.15,
+        "{first:?}"
+    );
+    let bar: f64 = source
+        .lines()
+        .filter(|line| line.contains("rect(width: 62.5"))
+        .find_map(|line| number_after(line, "dx: "))
+        .unwrap_or_else(|| panic!("the bar: {source}"));
+    assert!((bar - 253.1).abs() < 0.15, "{bar}");
+    let label: &str = source
+        .lines()
+        .find(|line| line.ends_with("[8]]])"))
+        .expect("the point's label");
+    let middle: f64 = left_of(&source, "8") + number_after(label, "box(width: ").unwrap() / 2.0;
+    assert!((middle - 324.3).abs() < 0.5, "{middle}");
+}
+
+/// The slice that stands for the second plot prints a label of its own.
+#[test]
+fn the_other_slice_is_labelled() {
+    let labels = r#"<c:showCatName val="1"/><c:showPercent val="1"/>"#;
+    let source = of_pie_source("pie", labels, "");
+    assert!(
+        source.contains("[Other]") && source.contains("[12%]"),
         "{source}"
     );
 }
@@ -997,4 +1283,205 @@ fn numbers_no_axis_can_hold_still_draw() {
             }
         }
     }
+}
+
+/// A bubble chart of `points`, each an X value, a Y value and a size, in
+/// Excel's probe chart: 360 by 216, its axis labels at 10pt.
+fn bubbles_source(points: &[(f64, f64, f64)], settings: &str) -> String {
+    let column =
+        |pick: fn(&(f64, f64, f64)) -> f64| numbers(&points.iter().map(pick).collect::<Vec<f64>>());
+    bubble_part(
+        &format!(
+            "<c:xVal>{}</c:xVal><c:yVal>{}</c:yVal><c:bubbleSize>{}</c:bubbleSize>",
+            column(|point| point.0),
+            column(|point| point.1),
+            column(|point| point.2),
+        ),
+        settings,
+    )
+}
+
+fn bubble_part(data: &str, settings: &str) -> String {
+    let xml = part(
+        "",
+        &format!(
+            r#"<c:bubbleChart><c:varyColors val="0"/><c:ser><c:idx val="0"/><c:order val="0"/>{data}</c:ser>{settings}<c:axId val="1"/><c:axId val="2"/></c:bubbleChart>{}{}"#,
+            axis("valAx", (1, 2), "b", "", ""),
+            axis("valAx", (2, 1), "l", "", ""),
+        ),
+        "",
+    )
+    .replace(r#"sz="900""#, r#"sz="1000""#);
+    source_in(&xml, (360.0, 216.0))
+}
+
+/// The numbers down the left of the plot and those along its foot.
+fn axis_numbers(source: &str) -> (Vec<f64>, Vec<f64>) {
+    let mut rows: (Vec<f64>, Vec<f64>) = Default::default();
+    for line in source.lines().filter(|line| line.ends_with("]]])")) {
+        let text: &str = &line[line.rfind(")[").expect("a text") + 2..line.len() - 4];
+        let Ok(number) = text.replace('\\', "").parse::<f64>() else {
+            continue;
+        };
+        if line.contains("#align(right)") {
+            rows.0.push(number);
+        } else {
+            rows.1.push(number);
+        }
+    }
+    rows
+}
+
+fn bubble_widths(source: &str) -> Vec<f64> {
+    source
+        .lines()
+        .filter(|line| line.contains("circle(radius: "))
+        .map(|line| 2.0 * number_after(line, "circle(radius: ").expect("a radius"))
+        .collect()
+}
+
+/// The automatic axes of a bubble chart stand back from the points by a share
+/// of their span that grows with the bubbles.
+#[test]
+fn bubble_axes_leave_room_for_the_bubbles() {
+    let ends = |numbers: &[f64]| (numbers[0], *numbers.last().expect("labels"), numbers.len());
+    let line = |x: (f64, f64), y: (f64, f64)| [(x.0, y.0, 1.0), (x.1, y.1, 1.0)];
+    // The points, the settings, and the first, last and count of the labels
+    // of the X and of the Y axis.
+    type Axis = (f64, f64, usize);
+    type Case<'a> = ([(f64, f64, f64); 2], &'a str, Axis, Axis);
+    let cases: [Case; 9] = [
+        // Points that share a value count from zero.
+        (
+            line((1.0, 1.0), (1.0, 5.0)),
+            "",
+            (0.0, 1.2, 7),
+            (0.0, 6.0, 7),
+        ),
+        (
+            line((1.0, 5.0), (1.0, 5.0)),
+            "",
+            (0.0, 6.0, 7),
+            (0.0, 6.0, 7),
+        ),
+        (
+            line((1.0, 5.0), (1.0, 5.0)),
+            r#"<c:bubbleScale val="200"/>"#,
+            (-1.0, 7.0, 9),
+            (-1.0, 7.0, 9),
+        ),
+        (
+            line((10.0, 50.0), (8.0, 40.0)),
+            "",
+            (0.0, 60.0, 7),
+            (0.0, 50.0, 11),
+        ),
+        (
+            line((0.0, 100.0), (0.0, 100.0)),
+            "",
+            (-20.0, 120.0, 8),
+            (-20.0, 120.0, 8),
+        ),
+        (
+            line((100.0, 104.0), (1000.0, 1040.0)),
+            "",
+            (99.0, 105.0, 7),
+            (990.0, 1050.0, 7),
+        ),
+        (
+            line((-3.0, 2.0), (-20.0, 30.0)),
+            "",
+            (-4.0, 3.0, 8),
+            (-30.0, 40.0, 8),
+        ),
+        (
+            line((1.0, 3.0), (0.0, 4.0)),
+            "",
+            (0.0, 3.5, 8),
+            (-1.0, 5.0, 7),
+        ),
+        (
+            line((120.0, 800.0), (150.0, 800.0)),
+            "",
+            (-200.0, 1000.0, 7),
+            (0.0, 1000.0, 11),
+        ),
+    ];
+    for (points, settings, x, y) in cases {
+        let (left, foot) = axis_numbers(&bubbles_source(&points, settings));
+        assert_eq!((ends(&foot), ends(&left)), (x, y), "{points:?}");
+    }
+}
+
+/// The largest bubble takes 3/13 of the shorter side inside the chart, and
+/// the others a share of it by area, or by width where the part says so.
+#[test]
+fn bubbles_are_sized_by_the_chart() {
+    let points: Vec<(f64, f64, f64)> = [10.0, 20.0, 30.0, 40.0, 50.0]
+        .iter()
+        .enumerate()
+        .map(|(at, size)| (at as f64 + 1.0, at as f64 + 1.0, *size))
+        .collect();
+    for (settings, excel) in [
+        ("", [21.26, 30.07, 36.83, 42.52, 47.53]),
+        (
+            r#"<c:bubbleScale val="50"/>"#,
+            [12.01, 16.99, 20.81, 24.03, 26.87],
+        ),
+        (
+            r#"<c:sizeRepresents val="w"/>"#,
+            [9.51, 19.01, 28.53, 38.03, 47.53],
+        ),
+    ] {
+        let source = bubbles_source(&points, settings);
+        for (ours, excel) in bubble_widths(&source).iter().zip(excel) {
+            assert!(
+                (ours - excel).abs() < 0.05,
+                "{settings}: {ours} for {excel}"
+            );
+        }
+        assert!(!source.contains("+ white"), "{source}");
+    }
+    let negative = [(1.0, 1.0, 4.0), (2.0, 2.0, -2.0), (3.0, 3.0, 1.0)];
+    assert_eq!(bubble_widths(&bubbles_source(&negative, "")).len(), 2);
+    let shown = bubbles_source(&negative, r#"<c:showNegBubbles val="1"/>"#);
+    assert_eq!(bubble_widths(&shown).len(), 3);
+}
+
+/// Sizes with neither X nor Y values draw no bubble, but keep their axes.
+#[test]
+fn bubbles_without_a_place_leave_the_axes() {
+    let sizes = numbers(&[1.0, 2.0, 3.0, 4.0, 5.0]);
+    let source = bubble_part(&format!("<c:bubbleSize>{sizes}</c:bubbleSize>"), "");
+    assert!(bubble_widths(&source).is_empty(), "{source}");
+    let (left, foot) = axis_numbers(&source);
+    assert_eq!(foot, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+    assert_eq!((left[0], left[8], left.len()), (-0.2, 1.4, 9));
+}
+
+/// The slice that stands for the moved points is named "Other", also where the
+/// chart keeps the categories' names as the file writes them on the side.
+#[test]
+fn a_pie_of_pie_names_its_other_slice_beside_names_kept_as_written() {
+    let values: [f64; 6] = [30.0, 25.0, 20.0, 15.0, 6.0, 4.0];
+    let plot = format!(
+        r#"<c:ofPieChart><c:ofPieType val="pie"/><c:varyColors val="1"/>{}</c:ofPieChart>"#,
+        series(0, "", &categories("Part", values.len()), &values),
+    );
+    let mut chart = windows_chart(&part("", &plot, ""));
+    chart.series[0].data_labels = crate::ir::DataLabels {
+        show_category: true,
+        ..Default::default()
+    };
+    // A file may name more categories than the series has points.
+    let mut names: Vec<String> = chart.categories.clone();
+    names.push("Spare".to_string());
+    chart.axis_details.names_as_written = Some(Box::new(crate::ir::ChartNames {
+        categories: names,
+        series: Vec::new(),
+    }));
+    let mut source = String::new();
+    generate_chart_in(&mut source, &chart, Some((400.0, 300.0)));
+    assert!(source.contains("[Other]"), "{source}");
+    assert!(!source.contains("Spare"), "{source}");
 }

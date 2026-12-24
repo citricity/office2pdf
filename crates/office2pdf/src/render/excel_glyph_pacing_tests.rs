@@ -172,7 +172,7 @@ fn a_reserved_sheet_run_seats_every_glyph_on_the_grid() {
 #[test]
 fn a_windows_layout_sheet_paces_on_device_units() {
     const DEVICE_UNIT_PT: f64 = 72.0 / 600.0;
-    let windows_id: String = format!("0{}", super::WINDOWS_GRID_LABEL_MARK);
+    let windows_id: String = format!("0{}{DEVICE_UNIT_PT}", super::WINDOWS_GRID_LABEL_MARK);
     let natural: PlacedGlyphRun =
         compiled_cell_run(&sheet_cell_source_with_id(0.0, 1.0, &windows_id), false);
     assert!(
@@ -218,7 +218,7 @@ fn a_windows_layout_sheet_paces_on_device_units() {
             .split(&format!("<{SHEET_TABLE_LABEL_PREFIX}"))
             .skip(1)
             .filter_map(|label| label.split_once('-'))
-            .any(|(id, _)| id.ends_with(super::WINDOWS_GRID_LABEL_MARK))
+            .any(|(id, _)| id.contains(super::WINDOWS_GRID_LABEL_MARK))
     };
     assert!(
         marked(crate::config::Layout::Windows),
@@ -352,4 +352,39 @@ fn fitted_sheet_scale(source: &str) -> Option<f64> {
         .split(&format!("<{SHEET_TABLE_LABEL_PREFIX}"))
         .nth(1)?;
     label[..label.find('>')?].rsplit('-').next()?.parse().ok()
+}
+
+/// Excel on Windows prints a sheet with the printer's font, at a whole number
+/// of 0.12pt device units to the em, and rounds each advance there: at the
+/// size on the page, not the one the sheet states. These are the digit
+/// advances of its own exports, in device units.
+#[test]
+fn a_windows_advance_rounds_at_the_printers_whole_ppem() {
+    let units = |advance_em: f64, size_pt: f64, scale: f64| -> f64 {
+        super::sheet_glyph_advance_pt(advance_em, size_pt, scale, Some(0.12)) / 0.12
+    };
+    let calibri_digit: f64 = 1038.0 / 2048.0;
+    let arial_digit: f64 = 1139.0 / 2048.0;
+    for (advance_em, size_pt, scale, expected) in [
+        (calibri_digit, 11.0, 1.0, 47.0),
+        (arial_digit, 10.0, 1.0, 46.0),
+        (arial_digit, 9.2, 0.92, 43.0),
+        (arial_digit, 6.8, 0.68, 32.0),
+        (calibri_digit, 7.7, 0.7, 32.0),
+        (calibri_digit, 10.12, 0.92, 43.0),
+    ] {
+        let printed: f64 = units(advance_em, size_pt, scale);
+        assert!(
+            (printed - expected).abs() < 1e-9,
+            "{advance_em}em at {size_pt}pt: {printed} units, Excel's are {expected}"
+        );
+    }
+    // An A4 sheet mapped onto Letter is laid out at 11pt and shrunk to 92%:
+    // its digits print 43 units of the paper wide.
+    let unit_pt: f64 = 0.12 / 0.92;
+    let mapped_pt: f64 = super::sheet_glyph_advance_pt(calibri_digit, 11.0, 1.0, Some(unit_pt));
+    assert!((mapped_pt * 0.92 / 0.12 - 43.0).abs() < 1e-9, "{mapped_pt}");
+    // The Mac's grid is a whole sheet point, whatever the print scale.
+    let mac_pt: f64 = super::sheet_glyph_advance_pt(calibri_digit, 5.5, 0.5, None);
+    assert!((mac_pt - 3.0).abs() < 1e-9, "{mac_pt}");
 }
