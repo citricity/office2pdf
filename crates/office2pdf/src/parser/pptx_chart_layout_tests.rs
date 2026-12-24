@@ -705,7 +705,16 @@ fn the_picture_behind_a_chart_is_found() {
         )
     };
     let found = |xml: &str| super::super::charts::chart_area_picture(xml);
-    assert_eq!(found(&xml("", picture)).as_deref(), Some("rId3"));
+    let fill = |placement: &str| {
+        Some(format!(
+            r#"<a:blipFill><a:blip r:embed="rId3"/>{placement}</a:blipFill>"#
+        ))
+    };
+    let stretch = "<a:stretch><a:fillRect/></a:stretch>";
+    assert_eq!(found(&xml("", picture)), fill(stretch));
+    let tile = r#"<a:tile tx="0" sx="50000" algn="ctr"/>"#;
+    let repeated = xml("", &picture.replace(stretch, tile));
+    assert_eq!(found(&repeated), fill(tile));
     assert_eq!(found(&xml(picture, "")), None);
 }
 
