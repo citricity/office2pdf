@@ -1499,8 +1499,7 @@ fn face_runs(family: &str, size_pt: f64, bold: bool, text: &str) -> Vec<crate::i
 /// Other faces wrap on screen on their own GDI advances by Calibri 11's
 /// rule: the counts are those Windows Excel autofits these cells to, set in
 /// each face under a Calibri 11 Normal font in a 59-pixel (8.43-character)
-/// column. Aptos Narrow, which GDI does not have, takes its unhinted
-/// advances at the screen em.
+/// column.
 #[test]
 fn screen_wrap_counts_other_faces_lines() {
     for (family, size_pt, bold, text, excel_lines) in [
@@ -1564,6 +1563,49 @@ fn screen_wrap_counts_other_faces_lines() {
             screen_wrapped_line_count(&face_runs(family, size_pt, bold, text), 59.0, 0.0, 7.0),
             Some(excel_lines),
             "{family} {size_pt} {text:?}"
+        );
+    }
+}
+
+/// Aptos Narrow, which GDI does not have, wraps on whole pixels like the
+/// rest, and a letter past Latin-1 is as wide as its base letter. Windows
+/// Excel autofits these cells to these lines; the face's unhinted advances
+/// gave each a line more or fewer.
+#[test]
+fn screen_wrap_counts_aptos_narrow_lines_on_whole_pixels() {
+    for (size_pt, bold, text, column_px, excel_lines) in [
+        (
+            11.0,
+            false,
+            "apirr9ed 9Iia ahpnbsf buyhJ EeS akX rsi",
+            93.0,
+            4,
+        ),
+        (
+            11.0,
+            false,
+            "\u{16F}\u{159}b mcsbfk g\u{165}tpm mg\u{10F}pn\u{17E}a\u{10D}\u{16F}\u{165} vkml\u{E1}u\u{161}\u{11B}r fi\u{10D}\u{159}b\u{159}\u{11B}",
+            308.0,
+            2,
+        ),
+        (
+            10.0,
+            false,
+            "the quarter sent every all deliveries need",
+            70.0,
+            4,
+        ),
+        (10.0, true, "Northern all managers the", 70.0, 4),
+    ] {
+        assert_eq!(
+            screen_wrapped_line_count(
+                &face_runs("Aptos Narrow", size_pt, bold, text),
+                column_px,
+                0.0,
+                7.0
+            ),
+            Some(excel_lines),
+            "{size_pt} {text:?}"
         );
     }
 }

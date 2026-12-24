@@ -131,47 +131,58 @@ fn screen_ppem(size_pt: f64) -> f64 {
 ///
 /// GDI's hinted advances (`GetCharWidth32W`) of Arial, Calibri, Segoe UI,
 /// Tahoma, Times New Roman and Verdana are measured at the pixel ems of their
-/// common sizes (see `screen_advances`); past Latin-1 a character takes the
-/// face's advance at the screen em, rounded, which is GDI's own width for 247
-/// of Calibri's 255 Cyrillic glyphs. Excel lays out Aptos Narrow, a cloud
-/// face GDI does not have, at its unhinted advances: those fit 205 of 221
-/// rows of Windows Excel exports of wrapped Aptos Narrow 11 cells, where no
-/// rounding of them fits more.
+/// common sizes, and Aptos Narrow's off Excel's autofit (see
+/// `screen_advances`). Past Latin-1 an accented letter takes its base
+/// letter's advance, and any other character the face's own at the screen em,
+/// rounded, which is GDI's width for 247 of Calibri's 255 Cyrillic glyphs.
+/// Aptos Narrow is rounded so at its other sizes too: that is the measured
+/// advance of 386 of its 388 ASCII advances at 10 and 12 points.
 fn screen_advances_px(family: &str, size_pt: f64, bold: bool, text: &str) -> Option<Vec<f64>> {
     let ppem: f64 = screen_ppem(size_pt);
-    if family.eq_ignore_ascii_case(APTOS_NARROW_FAMILY) {
-        return Some(
-            crate::render::sheet_stand_in_advances::reference_advances_em(family, bold, text)?
-                .into_iter()
-                .map(|advance_em| advance_em * ppem)
-                .collect(),
-        );
-    }
-    let table: &[u8; 224] = screen_advances::SCREEN_ADVANCES
+    let table: Option<&[u8; 224]> = screen_advances::SCREEN_ADVANCES
         .iter()
         .find(|(face, table_ppem, table_bold, _)| {
             face.eq_ignore_ascii_case(family)
                 && f64::from(*table_ppem) == ppem
                 && *table_bold == bold
         })
-        .map(|(_, _, _, table)| table)?;
+        .map(|(_, _, _, table)| table);
+    let is_aptos_narrow: bool = family.eq_ignore_ascii_case(APTOS_NARROW_FAMILY);
+    if table.is_none() && !is_aptos_narrow {
+        return None;
+    }
+    let measured_px = |ch: char| -> Option<f64> {
+        let index: usize = (ch as usize).checked_sub(0x20)?;
+        table?.get(index).map(|advance| f64::from(*advance))
+    };
     text.chars()
-        .map(
-            |ch| match (ch as usize).checked_sub(0x20).filter(|i| *i < 224) {
-                Some(index) => Some(f64::from(table[index])),
-                None => {
-                    let advance_em: f64 = crate::render::pdf::glyph_advances_em(
-                        family,
-                        bold,
-                        ch.encode_utf8(&mut [0; 4]),
-                    )?
-                    .first()
-                    .copied()?;
-                    Some(round_half_up(advance_em * ppem))
-                }
-            },
-        )
+        .map(|ch| {
+            if let Some(advance_px) = measured_px(ch).or_else(|| measured_px(base_letter(ch)?)) {
+                return Some(advance_px);
+            }
+            let mut utf8: [u8; 4] = [0; 4];
+            let ch: &str = ch.encode_utf8(&mut utf8);
+            let advances_em: Vec<f64> = if is_aptos_narrow {
+                crate::render::sheet_stand_in_advances::reference_advances_em(family, bold, ch)?
+            } else {
+                crate::render::pdf::glyph_advances_em(family, bold, ch)?
+            };
+            Some(round_half_up(advances_em.first()? * ppem))
+        })
         .collect()
+}
+
+/// The unaccented Latin letter `ch` is drawn on, for a letter past Latin-1.
+fn base_letter(ch: char) -> Option<char> {
+    use unicode_normalization::UnicodeNormalization;
+
+    let base: char = match ch {
+        '\u{111}' => 'd',
+        '\u{131}' => 'i',
+        '\u{142}' => 'l',
+        _ => ch.nfd().next()?,
+    };
+    base.is_ascii_alphabetic().then_some(base)
 }
 
 /// The line count Excel on Windows autofits a wrapped cell's row to, from
