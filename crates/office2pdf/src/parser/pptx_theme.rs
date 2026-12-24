@@ -1,5 +1,5 @@
 use super::*;
-use crate::ir::{GradientFill, GradientStop};
+use crate::ir::{GradientFill, GradientStop, LinearAxis};
 use crate::parser::units;
 use crate::parser::xml_util::OOXML_XML_VERSION;
 
@@ -721,12 +721,20 @@ fn gradient_path(element: &BytesStart<'_>) -> GradientPath {
 }
 
 /// Read `<a:fillToRect>` or `<a:tileRect>`, whose attributes are insets.
-fn bound_gradient_path(path: &mut Option<GradientPath>, element: &BytesStart<'_>) {
-    let Some(path) = path else {
-        return;
-    };
+fn bound_gradient(
+    path: &mut Option<GradientPath>,
+    axis: &mut LinearAxis,
+    element: &BytesStart<'_>,
+) {
     let inset = |key: &[u8]| {
         (get_attr_i64(element, key).unwrap_or(0) as f64 / 100_000.0).clamp(-100.0, 100.0)
+    };
+    let is_tile: bool = element.local_name().as_ref() == b"tileRect";
+    let Some(path) = path else {
+        if is_tile {
+            axis.insets = [inset(b"l"), inset(b"t"), inset(b"r"), inset(b"b")];
+        }
+        return;
     };
     let edges: [f64; 4] = [
         inset(b"l"),
@@ -734,7 +742,7 @@ fn bound_gradient_path(path: &mut Option<GradientPath>, element: &BytesStart<'_>
         1.0 - inset(b"r"),
         1.0 - inset(b"b"),
     ];
-    if element.local_name().as_ref() == b"tileRect" {
+    if is_tile {
         path.bounds = edges;
     } else {
         path.focus = edges;
@@ -757,6 +765,7 @@ fn printed_gradient(
     mut stops: Vec<GradientStop>,
     angle: f64,
     path: Option<GradientPath>,
+    axis: LinearAxis,
 ) -> GradientFill {
     let shares_position = |stops: &[GradientStop]| {
         stops
@@ -785,6 +794,8 @@ fn printed_gradient(
         angle,
         path,
         eased,
+        axis,
+        window: None,
     }
 }
 
@@ -805,6 +816,7 @@ pub(super) fn parse_background_gradient(
     let mut stops: Vec<GradientStop> = Vec::new();
     let mut angle: f64 = 0.0;
     let mut path: Option<GradientPath> = None;
+    let mut axis = LinearAxis::default();
 
     loop {
         match reader.read_event() {
@@ -836,12 +848,14 @@ pub(super) fn parse_background_gradient(
                     }
                     b"path" if in_grad_fill => path = Some(gradient_path(e)),
                     b"fillToRect" | b"tileRect" if in_grad_fill => {
-                        bound_gradient_path(&mut path, e);
+                        bound_gradient(&mut path, &mut axis, e);
                     }
                     b"lin" if in_grad_fill => {
                         if let Some(ang) = get_attr_i64(e, b"ang") {
                             angle = ang as f64 / 60_000.0;
                         }
+                        axis.scaled =
+                            get_attr_str(e, b"scaled").is_some_and(|it| it == "1" || it == "true");
                     }
                     _ => {}
                 }
@@ -851,7 +865,7 @@ pub(super) fn parse_background_gradient(
                 match local.as_ref() {
                     b"bg" => {
                         if !stops.is_empty() {
-                            return Some(printed_gradient(stops, angle, path));
+                            return Some(printed_gradient(stops, angle, path, axis));
                         }
                         return None;
                     }
@@ -883,6 +897,7 @@ pub(super) fn parse_shape_gradient_fill(
     let mut stops: Vec<GradientStop> = Vec::new();
     let mut angle: f64 = 0.0;
     let mut path: Option<GradientPath> = None;
+    let mut axis = LinearAxis::default();
     let mut depth: usize = 1;
 
     loop {
@@ -914,11 +929,13 @@ pub(super) fn parse_shape_gradient_fill(
                         stops.extend(gradient_stop(current_pos, &paint));
                     }
                     b"path" => path = Some(gradient_path(e)),
-                    b"fillToRect" | b"tileRect" => bound_gradient_path(&mut path, e),
+                    b"fillToRect" | b"tileRect" => bound_gradient(&mut path, &mut axis, e),
                     b"lin" => {
                         if let Some(ang) = get_attr_i64(e, b"ang") {
                             angle = ang as f64 / 60_000.0;
                         }
+                        axis.scaled =
+                            get_attr_str(e, b"scaled").is_some_and(|it| it == "1" || it == "true");
                     }
                     _ => {}
                 }
@@ -929,7 +946,7 @@ pub(super) fn parse_shape_gradient_fill(
                     if stops.is_empty() {
                         return None;
                     }
-                    return Some(printed_gradient(stops, angle, path));
+                    return Some(printed_gradient(stops, angle, path, axis));
                 }
                 let local = e.local_name();
                 match local.as_ref() {

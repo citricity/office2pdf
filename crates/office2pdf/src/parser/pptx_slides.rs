@@ -772,7 +772,9 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
             size: slide_size,
             elements,
             background_color: background.color,
-            background_gradient: background.gradient,
+            background_gradient: background
+                .gradient
+                .map(|gradient| gradient.laid_out(slide_size.width, slide_size.height)),
             links,
         }),
         warnings,
@@ -1318,7 +1320,7 @@ fn finalize_shape(
     let is_opaque: bool = effective_opacity.is_none_or(|opacity| opacity >= 1.0);
     let effective_gradient_fill = effective_gradient_fill.map(|gradient| GradientFill {
         eased: gradient.eased && is_opaque && !context.choices.not_powerpoint,
-        ..gradient
+        ..gradient.laid_out(shape.cx as f64, shape.cy as f64)
     });
 
     // The outline is shared by solid/gradient shape paint and by an ordinary

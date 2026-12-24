@@ -112,7 +112,10 @@ pub(super) fn parse_powerpoint_table(
     let mut table = PowerPointTable {
         lines: table_lines(&source, format, &owners),
         background: if source.other_background.is_empty() {
-            stated_paint(source.background.or_else(|| format.background.clone()))
+            stated_paint(
+                source.background.or_else(|| format.background.clone()),
+                size,
+            )
         } else {
             other_paint(source.other_background, size, ctx)
         },
@@ -148,10 +151,12 @@ fn align_patterns(table: &mut PowerPointTable, (x, y): (f64, f64)) {
     }
 }
 
-fn stated_paint(fill: Option<StatedFill>) -> PowerPointTableFill {
+fn stated_paint(fill: Option<StatedFill>, (width, height): (f64, f64)) -> PowerPointTableFill {
     let (color, gradient, alpha) = match fill {
         Some(StatedFill::Solid(color, alpha)) => (Some(color), None, alpha),
-        Some(StatedFill::Gradient(gradient, alpha)) => (None, Some(*gradient), alpha),
+        Some(StatedFill::Gradient(gradient, alpha)) => {
+            (None, Some(gradient.laid_out(width, height)), alpha)
+        }
         Some(StatedFill::Hidden) | None => (None, None, None),
     };
     PowerPointTableFill {
@@ -294,7 +299,10 @@ fn lay_out_cell(
     let (other, text) = painted(part.elements);
     let fill = if cell.other_fill.is_empty() {
         let stated = cell.fill.clone();
-        stated_paint(stated.or_else(|| format.fill(&source.shape, row, column)))
+        stated_paint(
+            stated.or_else(|| format.fill(&source.shape, row, column)),
+            (width, height),
+        )
     } else {
         other
     };

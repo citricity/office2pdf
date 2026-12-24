@@ -60,7 +60,55 @@ const GAMMA: f64 = 2.2;
 /// Measured on PowerPoint's own two-colour gradients: the blend is the area
 /// under a normal curve cut off two deviations from its middle, and the
 /// colours are mixed as light, with a gamma of 2.2.
+///
+/// Where the fill shows only part of the gradient, or more than all of it,
+/// they are the stops of what it shows.
 pub(super) fn drawn_stops(gradient: &GradientFill) -> Vec<GradientStop> {
+    let stops: Vec<GradientStop> = whole_stops(gradient);
+    let Some((from, to)) = gradient.window.filter(|(from, to)| to > from) else {
+        return stops;
+    };
+    let mut seen = vec![stop_at(&stops, from)];
+    seen.extend(
+        stops
+            .iter()
+            .filter(|stop| stop.position > from && stop.position < to)
+            .cloned(),
+    );
+    seen.push(stop_at(&stops, to));
+    for stop in &mut seen {
+        stop.position = ((stop.position - from) / (to - from)).clamp(0.0, 1.0);
+    }
+    seen
+}
+
+/// The colour of a gradient at `position`, which may lie outside it.
+fn stop_at(stops: &[GradientStop], position: f64) -> GradientStop {
+    let after: usize = stops.partition_point(|stop| stop.position <= position);
+    let to: &GradientStop = &stops[after.min(stops.len() - 1)];
+    let from: &GradientStop = &stops[after.max(1) - 1];
+    let span: f64 = to.position - from.position;
+    let share: f64 = if span > 0.0 {
+        ((position - from.position) / span).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let mix = |a: u8, b: u8| (f64::from(a) + (f64::from(b) - f64::from(a)) * share).round() as u8;
+    GradientStop {
+        position,
+        color: Color::new(
+            mix(from.color.r, to.color.r),
+            mix(from.color.g, to.color.g),
+            mix(from.color.b, to.color.b),
+        ),
+        alpha: (from.alpha.is_some() || to.alpha.is_some()).then(|| {
+            let (from, to) = (from.alpha.unwrap_or(1.0), to.alpha.unwrap_or(1.0));
+            from + (to - from) * share
+        }),
+    }
+}
+
+fn whole_stops(gradient: &GradientFill) -> Vec<GradientStop> {
     let stops: Vec<GradientStop> = full_range_stops(&gradient.stops);
     let ([from, to], true) = (stops.as_slice(), gradient.eased) else {
         return stops;
@@ -440,5 +488,57 @@ mod tests {
         let mut cut = cut_to(&ring, &band);
         cut.sort_by(|a, b| a.partial_cmp(b).unwrap());
         assert_eq!(cut, vec![(5.0, 0.0), (5.0, 5.0), (10.0, 0.0), (10.0, 5.0)]);
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+    use crate::ir::LinearAxis;
+
+    fn red_to_blue(angle: f64, axis: LinearAxis) -> GradientFill {
+        let stop = |position: f64, color: Color| GradientStop {
+            position,
+            color,
+            alpha: None,
+        };
+        GradientFill {
+            stops: vec![
+                stop(0.0, Color::new(200, 0, 0)),
+                stop(1.0, Color::new(0, 0, 200)),
+            ],
+            angle,
+            axis,
+            ..GradientFill::default()
+        }
+    }
+
+    #[test]
+    fn a_tile_wider_than_the_fill_shows_only_part_of_the_gradient() {
+        let axis = LinearAxis {
+            insets: [0.0, 0.0, -1.0, 0.0],
+            ..LinearAxis::default()
+        };
+        let drawn = drawn_stops(&red_to_blue(0.0, axis).laid_out(300.0, 100.0));
+        assert_eq!(drawn[0].color, Color::new(200, 0, 0));
+        assert_eq!(drawn.last().unwrap().color, Color::new(100, 0, 100));
+        assert_eq!(drawn.last().unwrap().position, 1.0);
+    }
+
+    #[test]
+    fn a_scaled_angle_is_measured_on_a_square() {
+        let axis = LinearAxis {
+            scaled: true,
+            ..LinearAxis::default()
+        };
+        let laid_out = red_to_blue(45.0, axis).laid_out(300.0, 100.0);
+        assert!(
+            (laid_out.angle - 71.565).abs() < 0.001,
+            "{}",
+            laid_out.angle
+        );
+        assert_eq!(laid_out.window, None);
+        let upright = red_to_blue(90.0, axis).laid_out(300.0, 100.0);
+        assert!((upright.angle - 90.0).abs() < 0.001);
     }
 }

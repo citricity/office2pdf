@@ -515,6 +515,7 @@ fn test_gradient_single_stop_fallback_to_solid() {
             angle: 0.0,
             path: None,
             eased: false,
+            ..GradientFill::default()
         }),
         links: Vec::new(),
     });
@@ -557,6 +558,7 @@ fn test_gradient_two_stops_still_works() {
             angle: 90.0,
             path: None,
             eased: false,
+            ..GradientFill::default()
         }),
         links: Vec::new(),
     });

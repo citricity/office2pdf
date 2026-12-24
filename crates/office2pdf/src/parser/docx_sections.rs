@@ -2216,6 +2216,7 @@ pub(in crate::parser) fn parse_docx_shape_gradient(
         angle,
         path: None,
         eased: false,
+        ..crate::ir::GradientFill::default()
     })
 }
 

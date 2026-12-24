@@ -922,6 +922,7 @@ fn test_gradient_background_codegen() {
             angle: 90.0,
             path: None,
             eased: false,
+            ..GradientFill::default()
         }),
         links: Vec::new(),
     });
@@ -980,6 +981,7 @@ fn test_gradient_background_no_angle_codegen() {
             angle: 0.0,
             path: None,
             eased: false,
+            ..GradientFill::default()
         }),
         links: Vec::new(),
     });
@@ -1023,6 +1025,7 @@ fn test_gradient_shape_fill_codegen() {
                 angle: 45.0,
                 path: None,
                 eased: false,
+                ..GradientFill::default()
             }),
             pattern_fill: None,
             stroke: None,
@@ -1078,6 +1081,7 @@ fn translucent_gradient_ellipse() -> FixedElement {
                 angle: 270.0,
                 path: None,
                 eased: false,
+                ..GradientFill::default()
             }),
             pattern_fill: None,
             stroke: Some(BorderSide {
@@ -1728,6 +1732,7 @@ fn test_gradient_prefers_over_solid_fill() {
             angle: 180.0,
             path: None,
             eased: false,
+            ..GradientFill::default()
         }),
         links: Vec::new(),
     });
@@ -1775,6 +1780,7 @@ fn test_gradient_unsorted_stops_rendered_in_sorted_order() {
             angle: 90.0,
             path: None,
             eased: false,
+            ..GradientFill::default()
         }),
         links: Vec::new(),
     });
