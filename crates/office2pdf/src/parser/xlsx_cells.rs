@@ -6003,7 +6003,8 @@ pub(super) fn build_rows_for_range(
                     cell_padding,
                 );
 
-            let content = if runs.is_empty() {
+            let holds_no_text: bool = runs.is_empty();
+            let content = if holds_no_text {
                 Vec::new()
             } else {
                 vec![Block::Paragraph(Paragraph {
@@ -6085,6 +6086,9 @@ pub(super) fn build_rows_for_range(
                 spill_width,
                 spill_reach_left_pt,
                 spill_continuation_offset_pt: None,
+                holds_empty_string: holds_no_text
+                    && umya_cell
+                        .is_some_and(|cell| !cell_is_blank_for_spill(cell, ctx.number_display)),
                 merge_window: None,
                 merge_row_window: None,
                 spill_line_extent,

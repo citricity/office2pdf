@@ -399,9 +399,62 @@ fn a_line_short_of_the_last_printed_column_ends_at_a_manual_column_break() {
             .iter()
             .any(|page| row_texts(page, 0).iter().any(|text| !text.is_empty()))
     };
-    assert!(continued("H2", ""), "it goes on past an automatic break");
+    assert!(continued("E2", ""), "it goes on past an automatic break");
+    assert!(!continued("H2", ""), "no value where the line runs");
     assert!(!continued("H2", COLUMN_BREAK));
     assert!(continued("D2", COLUMN_BREAK), "it reaches the last column");
+}
+
+/// Windows Excel draws a line that crosses into the next page again there only
+/// where it reaches the first column with a value on that page, or the page's
+/// last column past the used range. Its own export of each sheet decides
+/// these cases.
+#[test]
+fn a_line_goes_on_only_to_a_column_with_a_value_on_the_page() {
+    // Twenty-character columns, four to a page. Row 1's line ends in column E
+    // and row 2's in column G.
+    let continued = |more: &str| -> Vec<(usize, usize)> {
+        let long = |repeats: usize| "a long line ".repeat(repeats);
+        let xml = format!(
+            r#"<cols><col min="1" max="16" width="20" customWidth="1"/></cols><sheetData>{}{}{more}</sheetData>{MARGINS}"#,
+            row(1, &text_cell("A1", 0, &long(10))),
+            row(2, &text_cell("A2", 0, &long(14))),
+        );
+        printed_pages(&sheet_xlsx(&xml, ""))
+            .iter()
+            .enumerate()
+            .skip(1)
+            .flat_map(|(index, page)| {
+                (0..2)
+                    .filter(|row| row_texts(page, *row).iter().any(|text| !text.is_empty()))
+                    .map(move |row| (index + 1, row + 1))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let far = |cells: &str| row(9, &format!("{cells}{}", text_cell("L9", 0, "z")));
+    assert_eq!(continued(""), [(2, 2)], "past the used range");
+    assert_eq!(continued(&far("")), [], "a page without a value");
+    assert_eq!(continued(&far(&text_cell("F9", 0, "z"))), [(2, 2)]);
+    assert_eq!(continued(&far(&text_cell("E9", 0, "z"))), [(2, 1), (2, 2)]);
+    assert_eq!(
+        continued(&far(r#"<c r="E9" t="str"><f>""</f><v></v></c>"#)),
+        [(2, 1), (2, 2)],
+        "an empty string is a value"
+    );
+    assert_eq!(
+        continued(&far(r#"<c r="E9" s="1"/>"#)),
+        [],
+        "a style is not"
+    );
+    let lower_page = format!(
+        "{}{}",
+        row(9, &text_cell("L9", 0, "z")),
+        row(70, &text_cell("E70", 0, "z"))
+    );
+    assert_eq!(continued(&lower_page), [], "a value on the page below");
+    let last_used = row(9, &text_cell("H9", 0, "z"));
+    assert_eq!(continued(&last_used), [], "neither line reaches H");
 }
 
 /// Windows Excel repeats a fill-aligned text up to the cell's right edge, not

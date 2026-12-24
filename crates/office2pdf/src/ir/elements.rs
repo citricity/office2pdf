@@ -2862,6 +2862,9 @@ pub struct TableCell {
     /// printed, and clips it at the page-column's edge (issue #1381). `None`
     /// on every cell that paints its own line.
     pub spill_continuation_offset_pt: Option<f64>,
+    /// Whether this sheet cell holds the empty string: it prints nothing, but
+    /// it is a value, unlike a cell that only carries a style.
+    pub holds_empty_string: bool,
     /// Set on each page-column's part of a merged cell whose unwrapped line
     /// crosses a page-column boundary: where this part sits in the whole
     /// merge. The renderer lays the line out across the whole merge, as
@@ -2928,6 +2931,7 @@ impl Default for TableCell {
             spill_width: None,
             spill_reach_left_pt: None,
             spill_continuation_offset_pt: None,
+            holds_empty_string: false,
             merge_window: None,
             merge_row_window: None,
             spill_line_extent: None,

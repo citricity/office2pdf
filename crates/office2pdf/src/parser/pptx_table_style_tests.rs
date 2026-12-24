@@ -162,6 +162,7 @@ fn test_apply_table_style_first_row_gets_header_fill_and_text_color() {
                 minimum_height: None,
                 cells: vec![TableCell {
                     counts_as_printed: None,
+                    holds_empty_string: false,
                     content: vec![Block::Paragraph(Paragraph {
                         style: ParagraphStyle::default(),
                         runs: vec![Run {
@@ -202,6 +203,7 @@ fn test_apply_table_style_first_row_gets_header_fill_and_text_color() {
                 minimum_height: None,
                 cells: vec![TableCell {
                     counts_as_printed: None,
+                    holds_empty_string: false,
                     content: vec![Block::Paragraph(Paragraph {
                         style: ParagraphStyle::default(),
                         runs: vec![Run {
@@ -305,6 +307,7 @@ fn test_apply_table_style_banded_rows_skip_first_row() {
             minimum_height: None,
             cells: vec![TableCell {
                 counts_as_printed: None,
+                holds_empty_string: false,
                 content: vec![Block::Paragraph(Paragraph {
                     style: ParagraphStyle::default(),
                     runs: vec![Run {
@@ -414,6 +417,7 @@ fn test_apply_table_style_explicit_cell_fill_not_overridden() {
             minimum_height: None,
             cells: vec![TableCell {
                 counts_as_printed: None,
+                holds_empty_string: false,
                 content: vec![Block::Paragraph(Paragraph {
                     style: ParagraphStyle::default(),
                     runs: vec![Run {
@@ -491,6 +495,7 @@ fn test_apply_table_style_missing_style_id_is_noop() {
             minimum_height: None,
             cells: vec![TableCell {
                 counts_as_printed: None,
+                holds_empty_string: false,
                 content: vec![],
                 col_span: 1,
                 row_span: 1,
