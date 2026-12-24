@@ -3839,7 +3839,7 @@ fn consecutive_fractional_slide_paragraph_tops_snap_within_story() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn marketing_report_bullets_snap_each_absolute_baseline() {
+fn marketing_report_bullets_advance_evenly() {
     use crate::internal::{Parser, PptxParser};
 
     let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -3862,29 +3862,14 @@ fn marketing_report_bullets_snap_each_absolute_baseline() {
         })
         .collect();
 
-    for (needle, actual) in ["Webinar", "Localized", "Brand", "Next:"]
-        .into_iter()
-        .zip(&baselines)
-    {
+    // PowerPoint for Windows rounds no baseline: 24pt lines and 1.6pt apart.
+    for pair in baselines.windows(2) {
         assert!(
-            (actual - actual.round()).abs() < 0.01,
-            "{needle}'s absolute baseline must snap to a whole point, got {actual}pt; \
-             baselines={baselines:?}\n{}",
+            (pair[1] - pair[0] - 30.4).abs() < 0.01,
+            "even advances expected: {baselines:?}\n{}",
             output.source
         );
     }
-    let advances: Vec<f64> = baselines.windows(2).map(|pair| pair[1] - pair[0]).collect();
-    assert!(
-        advances
-            .iter()
-            .any(|advance| (*advance - 30.0).abs() < 0.01)
-            && advances
-                .iter()
-                .any(|advance| (*advance - 31.0).abs() < 0.01),
-        "the real fixture's fractional 30.4pt advance must produce both 30pt \
-         and 31pt painted steps, got {advances:?}\n{}",
-        output.source
-    );
 }
 
 #[test]
@@ -4022,10 +4007,9 @@ fn smaller_slide_paragraph_keeps_powerpoints_boundary_line_box() {
     let rendered_percentage_gap_pt = (citation_baseline_pt - studies_baseline_pt)
         - (no_gap_citation_baseline_pt - no_gap_studies_baseline_pt);
     assert!(
-        (rendered_percentage_gap_pt - 4.0).abs() < 1e-9
-            || (rendered_percentage_gap_pt - 5.0).abs() < 1e-9,
+        (rendered_percentage_gap_pt - 4.8).abs() < 0.01,
         "the exact 4.8pt inherited paragraph gap must move the painted citation \
-         baseline by either adjacent whole-point delta after absolute snapping, got \
+         baseline, got \
          {rendered_percentage_gap_pt}pt; \
          with-gap baselines=({studies_baseline_pt}, {citation_baseline_pt}), \
          no-gap baselines=({no_gap_studies_baseline_pt}, \

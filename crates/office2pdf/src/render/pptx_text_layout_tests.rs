@@ -6,7 +6,7 @@ use super::*;
 use crate::ir::{PowerPointMarker, PowerPointParagraph};
 
 const FACE: &str = "Libertinus Serif";
-const MONO: &str = "DejaVu Sans Mono";
+const OTHER: &str = "New Computer Modern";
 /// Where every test puts its box on the 900 x 500 slide.
 const LEFT: f64 = 300.0;
 const TOP: f64 = 50.0;
@@ -310,12 +310,12 @@ fn space_before_the_first_and_after_the_last_paragraph_is_dropped() {
 #[test]
 fn a_line_is_as_high_as_its_own_largest_run_and_shares_its_fonts_boxes() {
     let lines = Text::of(vec![
-        vec![run("ab ", FACE, 12.0), run("cd", MONO, 30.0)],
+        vec![run("ab ", FACE, 12.0), run("cd", OTHER, 30.0)],
         vec![run("ef", FACE, 12.0)],
     ])
     .lines();
-    let above = ascent(FACE, 12.0).max(ascent(MONO, 30.0));
-    let below = descent(FACE, 12.0).max(descent(MONO, 30.0));
+    let above = ascent(FACE, 12.0).max(ascent(OTHER, 30.0));
+    let below = descent(FACE, 12.0).max(descent(OTHER, 30.0));
     let first = 36.0 * above / (above + below);
     assert_baselines(&lines, &[first, 36.0 + ascent(FACE, 12.0)]);
 }
@@ -404,6 +404,7 @@ fn text_follows_a_marker_wider_than_its_hanging_indent() {
                 body.paragraphs[0].marker = Some(PowerPointMarker {
                     text: marker.to_string(),
                     style: run("", FACE, 20.0).style,
+                    picture: None,
                 });
             })
             .glyphs()
@@ -490,8 +491,8 @@ fn hostile_numbers_still_give_a_page() {
 }
 
 #[test]
-fn text_that_needs_reordering_is_left_to_typst() {
-    let text = Text::new(&["\u{5D0}\u{5D1}"]);
+fn text_whose_breaks_need_a_dictionary_is_left_to_typst() {
+    let text = Text::new(&["\u{E01}\u{E02}"]);
     let body = text
         .text_box
         .powerpoint
@@ -503,7 +504,47 @@ fn text_that_needs_reordering_is_left_to_typst() {
         &text.text_box,
         &body,
         100.0,
-        100.0
+        100.0,
+        &mut GenCtx::new(),
     ));
     assert!(out.is_empty());
+}
+
+#[test]
+fn a_right_to_left_paragraph_starts_at_the_right_edge() {
+    let text = Text::new(&["aa\tbb"]).style(|style| {
+        style.direction = Some(crate::ir::TextDirection::Rtl);
+        style.alignment = Some(Alignment::Right);
+        style.indent_left = Some(30.0);
+        style.indent_first_line = Some(0.0);
+    });
+    let glyphs = text.glyphs();
+    let x_of = |character: &str| {
+        let glyph = glyphs.iter().find(|glyph| glyph.character == character);
+        glyph.expect("printed").x - LEFT
+    };
+    assert_near(x_of("a"), 300.0 - 30.0 - advance("aa", 20.0));
+    // The tab stop is measured from the right too.
+    assert_near(x_of("b"), 300.0 - 72.0 - advance("bb", 20.0));
+}
+
+#[test]
+fn a_soft_hyphen_prints_only_where_the_line_breaks() {
+    let word = "aaaa\u{AD}bbbb";
+    assert_eq!(texts(Text::new(&[word]).lines()), ["aaaabbbb"]);
+    let narrow = Text::new(&[word]).size(advance("aaaa-", 20.0) + 2.0, 200.0);
+    assert_eq!(texts(narrow.lines()), ["aaaa-", "bbbb"]);
+}
+
+#[test]
+fn letter_spacing_is_rounded_to_an_eighth_of_a_point() {
+    let next_x = |spacing: f64| {
+        let mut spaced = run("aaaa", FACE, 20.0);
+        spaced.style.letter_spacing = Some(spacing);
+        let glyphs = Text::of(vec![vec![spaced, run("b", FACE, 20.0)]]).glyphs();
+        let next = glyphs.iter().find(|glyph| glyph.character == "b");
+        next.expect("printed").x - LEFT
+    };
+    assert_near(next_x(0.05), advance("aaaa", 20.0));
+    assert_near(next_x(0.2), advance("aaaa", 20.0) + 4.0 * 0.25);
 }

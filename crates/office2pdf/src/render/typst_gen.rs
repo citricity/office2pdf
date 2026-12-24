@@ -29,10 +29,10 @@ use self::diagrams::{
 };
 use self::fmt::*;
 use self::lists::{
-    ListEojeolWrap, can_render_fixed_text_list_inline, common_text_style,
-    fixed_text_paragraph_hanging_indent_pt, fixed_text_paragraph_inset, generate_fixed_text_list,
-    generate_list, generate_list_with_spacing_model, is_pptx_blank_list_item,
-    write_common_text_settings, write_fixed_text_default_par_settings,
+    ListEojeolWrap, PPTX_BLANK_LIST_ITEM_SENTINEL, can_render_fixed_text_list_inline,
+    common_text_style, fixed_text_paragraph_hanging_indent_pt, fixed_text_paragraph_inset,
+    generate_fixed_text_list, generate_list, generate_list_with_spacing_model,
+    is_pptx_blank_list_item, write_common_text_settings, write_fixed_text_default_par_settings,
 };
 use self::shapes::{
     clamp_ring_corner_radius, generate_shape, shadow_alpha, shadow_outline_outset,
@@ -51,6 +51,8 @@ mod fmt;
 mod icons;
 #[path = "typst_gen_lists.rs"]
 mod lists;
+#[path = "pptx_fonts.rs"]
+mod pptx_fonts;
 #[path = "pptx_table_layout.rs"]
 mod pptx_table_layout;
 #[path = "pptx_text_layout.rs"]
@@ -850,6 +852,7 @@ fn generate_pages(doc: &Document, options: &ConvertOptions) -> Result<TypstOutpu
         write_powerpoint_advance_grid_helpers(&mut out);
         out.push('\n');
     }
+    let layout_functions_at = out.len();
 
     if float_wrap::document_has_body_float(doc) {
         float_wrap::write_float_wrap_helper(&mut out);
@@ -870,6 +873,16 @@ fn generate_pages(doc: &Document, options: &ConvertOptions) -> Result<TypstOutpu
     with_linkable_pages(linkable_pages, || {
         generate_page_sequence(doc, &alignment_plan, &mut out, &mut ctx, options)
     })?;
+    if doc.pages.iter().any(|page| matches!(page, Page::Fixed(_)))
+        && ["o2p-pptx-body(", "o2p-pptx-table("]
+            .iter()
+            .any(|call| out[layout_functions_at..].contains(call))
+    {
+        let mut functions = String::new();
+        pptx_text_layout::write_layout_function(&mut functions);
+        pptx_table_layout::write_layout_function(&mut functions);
+        out.insert_str(layout_functions_at, &functions);
+    }
     Ok(TypstOutput {
         source: out,
         images: ctx.images,
@@ -3461,7 +3474,7 @@ fn generate_fixed_element(
             if table
                 .powerpoint
                 .as_deref()
-                .is_some_and(|table| pptx_table_layout::write_table(out, table)) => {}
+                .is_some_and(|table| pptx_table_layout::write_table(out, table, ctx)) => {}
         FixedElementKind::Table(table) => {
             let enclosing = ctx.table_uses_powerpoint_line_box;
             ctx.table_uses_powerpoint_line_box = true;
@@ -3705,6 +3718,7 @@ fn generate_fixed_text_box(
             body,
             outer_width_pt,
             outer_height_pt,
+            ctx,
         ) {
             write_text_box_frame_open(
                 out,

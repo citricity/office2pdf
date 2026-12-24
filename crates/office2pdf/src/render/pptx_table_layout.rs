@@ -39,8 +39,8 @@ fn numbers(values: &[f64]) -> String {
 
 /// Write `table` at the top left corner of its frame. Returns whether it did:
 /// a table with a text the layout cannot set is left to the caller.
-pub(super) fn write_table(out: &mut String, table: &PowerPointTable) -> bool {
-    let mut styles = Styles::default();
+pub(super) fn write_table(out: &mut String, table: &PowerPointTable, ctx: &mut GenCtx) -> bool {
+    let mut styles = Styles::new(ctx);
     let mut cells = String::new();
     for cell in &table.cells {
         if write_cell(&mut cells, cell, table, &mut styles).is_none() {
@@ -69,7 +69,7 @@ fn write_cell(
     out: &mut String,
     cell: &PowerPointTableCell,
     table: &PowerPointTable,
-    styles: &mut Styles,
+    styles: &mut Styles<'_>,
 ) -> Option<()> {
     let text = &cell.text;
     let body = text.powerpoint.as_deref()?;

@@ -1,6 +1,5 @@
 // PowerPoint's own line layout (see pptx_text_layout.rs for the rules).
 // Every length is a number of points until a line is placed.
-// Every length is a number of points until a line is placed.
 
 // The lines of a text in columns `w` wide. Needs a context.
 #let o2p-pptx-lines(styles, w, paras, wrap) = {
@@ -25,12 +24,17 @@
           chars.insert(key, a)
         }
         nominal += a
-        snapped += calc.round(a / grid) * grid
+        snapped += calc.round(a * st.w / grid) * grid
         n += 1
       }
       let kerned = if n > 1 and it.at(0) != 1 and not st.u {
         measure((st.i)(it.at(2))).width / 1pt - nominal - (n - 1) * st.t
       } else { 0 }
+      if st.c and it.at(0) != 1 {
+        // Joined letters are as wide as their word is.
+        row.push((measure((st.i)(it.at(2))).width / 1pt + n * st.t, st.t))
+        continue
+      }
       row.push((snapped + kerned + n * st.t, st.t + (snapped - nominal) / calc.max(n, 1)))
     }
     widths.push(row)
@@ -128,7 +132,7 @@
                 let rest = ""
                 let full = false
                 for c in it.at(2).clusters() {
-                  let a = calc.round(chars.at(str(it.at(1)) + c) / grid) * grid + st.t
+                  let a = calc.round(chars.at(str(it.at(1)) + c) * st.w / grid) * grid + st.t
                   if not full and (fits(used + a) or (cur == 0 and part == "")) {
                     part += c
                     used += a
@@ -158,6 +162,12 @@
         }
       }
       if end > 0 {
+        if end == 1 and i < items.len() and items.at(i).at(3) == 2 and frags.len() > 0 {
+          let s = frags.last().at(0)
+          let a = measure((styles.at(s).i)("-")).width / 1pt
+          frags.push((s, "-", (a, styles.at(s).t), false))
+          vis = cur + a
+        }
         if end == 3 {
           done = true
           if size == 0 { size = p.mz; asc = p.ma * size; desc = p.md * size }
@@ -175,7 +185,7 @@
           before: if lines.len() == 0 { 0 } else { gap-before },
           start: segs.first().at(0),
           end: segs.last().at(0) + vis,
-          limit: limit, mr: p.mr, al: p.al,
+          limit: limit, mr: p.mr, al: if p.rtl { (2, 1, 0, 3).at(p.al) } else { p.al }, rtl: p.rtl,
           stretch: p.al == 3 and end < 3 and segs.len() == 1 + int(marked and lines.len() == 0),
         ))
         gap-before = 0
@@ -282,9 +292,13 @@
             (st.o)((st.i)(run))
           }
         }
-        place(top + left, dx: (dx + x) * 1pt, dy: (y + l.seat - l.asc) * 1pt,
-          box(width: (calc.max(width, 0) * 1.2 + 200) * 1pt, {
-            set text(top-edge: l.asc * 1pt, bottom-edge: -l.desc * 1pt)
+        let room = calc.max(width, 0) * 1.2 + 200
+        // Right to left, everything is measured from the right edge.
+        let at = if l.rtl { 2 * ci * (w + gap) + w - dx - x - room } else { dx + x }
+        place(top + left, dx: at * 1pt, dy: (y + l.seat - l.asc) * 1pt,
+          box(width: room * 1pt, {
+            set text(top-edge: l.asc * 1pt, bottom-edge: -l.desc * 1pt, dir: if l.rtl { rtl } else { ltr })
+            set align(start)
             body
           }))
       }

@@ -1180,6 +1180,37 @@ pub fn is_primary_font_available(font_family: &str) -> bool {
     })
 }
 
+/// Whether the substitution table names faces for this very family, beyond
+/// those of its class.
+pub(crate) fn has_named_substitutes(font_family: &str) -> bool {
+    table_entry(&normalized_lookup_key(font_family)).is_some()
+}
+
+/// Whether the document or the caller brought the font along.
+pub(crate) fn is_supplied_font(font_family: &str) -> bool {
+    ACTIVE_FONT_CONTEXT.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .is_some_and(|context| context.is_user_family(font_family))
+    })
+}
+
+/// Whether a bold request finds a heavy enough face. On Windows a member such
+/// as `Calibri Light` or `Arial Black` is a family of its own, without a bold.
+pub(crate) fn has_bold_face(font_family: &str) -> bool {
+    const HEAVY: u16 = 600;
+    const BLACK: u16 = 900;
+    if let Some(weight) = weight_stated_by_family_name(font_family) {
+        return (HEAVY..BLACK).contains(&weight.to_number());
+    }
+    ACTIVE_FONT_CONTEXT.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .and_then(|context| context.face_weights(font_family))
+            .is_none_or(|weights| weights.iter().any(|weight| *weight >= HEAVY))
+    })
+}
+
 /// The East Asian script a run's text is written in, as font selection sees it.
 ///
 /// A run states a family; the text states a script, and the two need not agree.

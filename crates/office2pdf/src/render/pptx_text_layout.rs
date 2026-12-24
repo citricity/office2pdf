@@ -22,6 +22,8 @@
 //!   when it is wider than the whole line. Trailing spaces hang.
 //! - The text starts at `marL`, or behind the marker if that is wider than
 //!   the hanging indent.
+//! - A right-to-left paragraph is laid out from the right edge, `marL` on the
+//!   right; `algn` still names the side of the page.
 //! - Overflowing text keeps its anchor: centred text overflows both ways,
 //!   bottom-anchored text upwards.
 
@@ -29,7 +31,7 @@ use std::fmt::Write;
 
 use super::lists::renderable_unordered_marker;
 use super::*;
-use crate::ir::{PairKerning, PowerPointTextBody};
+use crate::ir::{MarkerPicture, PairKerning, PowerPointTextBody};
 use crate::render::font_subst;
 
 const LAYOUT_FUNCTION: &str = include_str!("pptx_text_layout.typ");
@@ -82,22 +84,30 @@ fn script(character: char) -> Script {
     }
 }
 
-/// Scripts whose shaping, order or line breaks need more than characters laid
-/// side by side; Typst keeps laying those out.
+/// Scripts whose shaping or line breaks need more than words laid side by
+/// side; Typst keeps laying those out.
 fn needs_complex_layout(text: &str) -> bool {
     text.chars().any(|character| {
         matches!(
             character as u32,
-            0x0590..=0x109F
+            0x0700..=0x074F | 0x0780..=0x109F
                 | 0x1780..=0x17FF
                 | 0x1900..=0x1CFF
                 | 0xA800..=0xA95F
                 | 0xA980..=0xABFF
-                | 0xFB1D..=0xFDFF
-                | 0xFE70..=0xFEFE
                 | 0x10800..=0x10FFF
                 | 0x11000..=0x11FFF
                 | 0x1E800..=0x1EFFF
+        )
+    })
+}
+
+/// Whether a word's letters join, so that only the whole of it has a width.
+fn is_joined(text: &str) -> bool {
+    text.chars().any(|character| {
+        matches!(
+            character as u32,
+            0x0600..=0x06FF | 0x0750..=0x077F | 0xFB50..=0xFDFF | 0xFE70..=0xFEFE
         )
     })
 }
@@ -124,19 +134,49 @@ fn paragraphs(blocks: &[Block]) -> Option<Vec<&Paragraph>> {
 }
 
 /// The styles of one text box, as the layout function reads them.
-#[derive(Default)]
-pub(super) struct Styles {
+pub(super) struct Styles<'a> {
     pub(super) source: String,
-    count: usize,
-    keys: Vec<(
-        TextStyle,
-        Option<crate::ir::LinkTarget>,
-        Script,
-        font_subst::TextScript,
-    )>,
+    /// What each style sets; nothing for a picture's.
+    keys: Vec<Option<StyleKey>>,
+    ctx: &'a mut GenCtx,
 }
 
-impl Styles {
+type StyleKey = (
+    TextStyle,
+    Option<crate::ir::LinkTarget>,
+    Script,
+    font_subst::TextScript,
+    bool,
+);
+
+/// The height of a bullet's picture in its font size, whatever the font.
+const MARKER_PICTURE_EM: f64 = 0.7;
+
+impl<'a> Styles<'a> {
+    pub(super) fn new(ctx: &'a mut GenCtx) -> Self {
+        Self {
+            source: String::new(),
+            keys: Vec::new(),
+            ctx,
+        }
+    }
+
+    /// The style that draws `picture`, standing on the baseline, for its text.
+    fn picture(&mut self, picture: &MarkerPicture, style: &TextStyle) -> usize {
+        let path = self
+            .ctx
+            .add_image(&ImageData::plain(picture.data.clone(), picture.format));
+        let size = font_size(style);
+        let _ = writeln!(
+            self.source,
+            "(i: it => {{ let g = image(\"{path}\", height: {}pt); box(width: measure(g).width, height: 0pt, place(bottom + left, g)) }}, o: it => it, z: {}, a: 0, d: 0, t: 0, k: false, u: false, c: false, w: 1),",
+            number(size * MARKER_PICTURE_EM),
+            number(size),
+        );
+        self.keys.push(None);
+        self.keys.len() - 1
+    }
+
     /// The style that sets `text`, a part of `run`.
     fn index(&mut self, run: &Run, text: &str, upright: bool) -> usize {
         let script = text.chars().next().map_or(Script::Latin, script);
@@ -145,25 +185,44 @@ impl Styles {
             run.href.clone(),
             script,
             font_subst::text_script(text),
+            is_joined(text),
         );
-        if let Some(index) = self.keys.iter().position(|seen| *seen == key) {
+        if let Some(index) = self
+            .keys
+            .iter()
+            .position(|seen| seen.as_ref() == Some(&key))
+        {
             return index;
         }
-        self.keys.push(key);
-        self.count += 1;
+        self.keys.push(Some(key));
 
         let size = font_size(&run.style);
+        let mut style = run.style.clone();
+        style.font_family = style
+            .font_family
+            .map(|family| pptx_fonts::printed_family(&family).to_string());
+        // Letter spacing keeps to the grid of the advances.
+        let spacing = (run.style.letter_spacing.unwrap_or(0.0) * 8.0).round() / 8.0;
+        style.letter_spacing = (spacing != 0.0).then_some(spacing);
+        let mut advance = 1.0;
+        let outline = pptx_fonts::synthetic_bold_pt(&style, size).map(|width| {
+            advance = pptx_fonts::synthetic_bold_advance(
+                style.font_family.as_deref().unwrap_or_default(),
+            );
+            style.bold = None;
+            let paint = style.color.as_ref().map_or("black".to_string(), rgb);
+            format!(", stroke: {}pt + {paint}", number(width))
+        });
         let family = font_subst::painted_family_for_text(
-            run.style
+            style
                 .font_family
                 .as_deref()
                 .unwrap_or(crate::defaults::TYPST_DEFAULT_FONT_FAMILY),
-            run.style.east_asian_font_family.as_deref(),
+            style.east_asian_font_family.as_deref(),
             text,
         );
         let (ascent, descent) = line_shares(&family);
-        let slant = needs_slant(&run.style, text);
-        let mut style = run.style.clone();
+        let slant = needs_slant(&style, text);
         // PowerPoint kerns only the text a `kern` threshold asks for.
         style.pair_kerning.get_or_insert(PairKerning::Never);
         if slant {
@@ -171,20 +230,28 @@ impl Styles {
         }
         let mut params = String::new();
         write_text_params_for_text(&mut params, &style, text);
+        params.push_str(outline.as_deref().unwrap_or_default());
         let wrappers = collect_formatting_wrappers(run);
+        // Text without a fill takes its room and prints nothing.
+        let hide = if style.color_alpha.is_some_and(|alpha| alpha <= 0.0) {
+            "hide"
+        } else {
+            ""
+        };
         let _ = writeln!(
             self.source,
-            "(i: it => text({params}{}it), o: it => [{}#it{}], z: {z}, a: {}, d: {}, t: {}, k: {slant}, u: {}),",
+            "(i: it => {hide}(text({params}{}it)), o: it => [{}#it{}], z: {z}, a: {}, d: {}, t: {}, k: {slant}, u: {}, c: {}, w: {advance}),",
             if params.is_empty() { "" } else { ", " },
             wrappers.concat(),
             "]".repeat(wrappers.len()),
             number(ascent * size),
             number(descent * size),
-            number(run.style.letter_spacing.unwrap_or(0.0)),
+            number(spacing),
             upright && script == Script::EastAsian,
+            is_joined(text),
             z = number(size),
         );
-        self.count - 1
+        self.keys.len() - 1
     }
 }
 
@@ -211,30 +278,44 @@ fn font_size(style: &TextStyle) -> f64 {
 
 /// A font's ascent and descent in the 1.2em line, in em.
 fn line_shares(family: &str) -> (f64, f64) {
+    // Its Windows release has other metrics than the one Office for Mac brings.
+    if family.trim().eq_ignore_ascii_case("Lucida Sans Unicode") {
+        return (0.8135, 0.3865);
+    }
     crate::render::pdf::powerpoint_line_box_em_for_families(&[family])
         .filter(|(ascent, descent)| ascent.is_finite() && descent.is_finite())
         .unwrap_or((0.95, 0.25))
 }
 
-/// The items of one paragraph: `(kind, style, text, joined to the item
-/// before)`, where kind 0 is a word, 1 spaces, 2 a tab, 3 a line break and 4
+/// The items of one paragraph: `(kind, style, text, link)`, where a link of 1
+/// joins a word to the item before and of 2 prints a hyphen if the line breaks
+/// between them, and kind 0 is a word, 1 spaces, 2 a tab, 3 a line break and 4
 /// the marker.
-struct Items<'a> {
+struct Items<'a, 'b> {
     out: &'a mut String,
-    styles: &'a mut Styles,
+    styles: &'a mut Styles<'b>,
     upright: bool,
     /// Whether the line may break before the next word.
     breakable: bool,
+    /// Whether a soft hyphen comes before the next word.
+    hyphenated: bool,
 }
 
-impl Items<'_> {
+impl Items<'_, '_> {
     fn item(&mut self, kind: u8, style: usize, text: &str, joined: bool) {
         let _ = write!(
             self.out,
             "({kind}, {style}, \"{}\", {}),",
             escape_typst_string(text),
-            u8::from(joined)
+            if joined {
+                1
+            } else if self.hyphenated && kind == 0 {
+                2
+            } else {
+                0
+            }
         );
+        self.hyphenated = false;
     }
 
     fn run(&mut self, run: &Run) {
@@ -277,6 +358,7 @@ impl Items<'_> {
                 '\u{000B}' | '\n' | '\r' => 3,
                 // PowerPoint neither prints nor breaks at a zero width space.
                 '\u{200B}' | '\u{FEFF}' => 5,
+                '\u{00AD}' => 6,
                 _ => 0,
             };
             if kind != 0 {
@@ -288,7 +370,7 @@ impl Items<'_> {
                     let start = *word_start.get_or_insert(offset);
                     let following = characters.peek().map(|(_, following)| *following);
                     let break_after = script(character) == Script::EastAsian
-                        || matches!(character, '-' | '\u{00AD}' | '\u{2013}' | '\u{2014}')
+                        || matches!(character, '-' | '\u{2013}' | '\u{2014}')
                         || following.is_some_and(|c| script(c) == Script::EastAsian);
                     if break_after {
                         self.word(run, Some(start), next);
@@ -314,6 +396,10 @@ impl Items<'_> {
                     let style = self.styles.index(run, "", self.upright);
                     self.item(kind, style, "", false);
                     self.breakable = true;
+                }
+                6 => {
+                    self.breakable = true;
+                    self.hyphenated = true;
                 }
                 _ => {}
             }
@@ -415,7 +501,9 @@ fn write_paragraph(
     let (mark_ascent, mark_descent) = extra
         .mark_font_family
         .as_deref()
-        .map_or((0.0, 0.0), line_shares);
+        .map_or((0.0, 0.0), |family| {
+            line_shares(pptx_fonts::printed_family(family))
+        });
     let alignment = match style.alignment {
         Some(Alignment::Center) => 1,
         Some(Alignment::Right) => 2,
@@ -450,8 +538,9 @@ fn write_paragraph(
     }
     let _ = writeln!(
         out,
-        "(al: {alignment}, ml: {}, ind: {}, mr: {}, bef: {}, aft: {}, sp: ({spacing_kind}, {}), \
+        "(al: {alignment}, rtl: {}, ml: {}, ind: {}, mr: {}, bef: {}, aft: {}, sp: ({spacing_kind}, {}), \
          dtab: {}, tabs: ({tabs}), mz: {}, ma: {}, md: {}, items: ({items})),",
+        style.direction == Some(crate::ir::TextDirection::Rtl),
         number(style.indent_left.unwrap_or(0.0)),
         number(style.indent_first_line.unwrap_or(0.0)),
         number(style.indent_right.unwrap_or(0.0)),
@@ -470,19 +559,18 @@ fn write_paragraph(
 pub(super) fn paragraphs_source(
     text_box: &TextBoxData,
     body: &PowerPointTextBody,
-    styles: &mut Styles,
+    styles: &mut Styles<'_>,
 ) -> Option<String> {
     let Some(paragraphs) = paragraphs(&text_box.content) else {
         return None;
     };
     if paragraphs.len() != body.paragraphs.len()
         || paragraphs.iter().any(|paragraph| {
-            paragraph.style.direction == Some(crate::ir::TextDirection::Rtl)
-                || paragraph.runs.iter().any(|run| {
-                    run.footnote.is_some()
-                        || run.inline_box.is_some()
-                        || needs_complex_layout(&run.text)
-                })
+            paragraph.runs.iter().any(|run| {
+                run.footnote.is_some()
+                    || run.inline_box.is_some()
+                    || needs_complex_layout(&run.text)
+            })
         })
     {
         return None;
@@ -497,8 +585,16 @@ pub(super) fn paragraphs_source(
             styles: &mut *styles,
             upright: body.upright_east_asian,
             breakable: true,
+            hyphenated: false,
         };
-        if let Some(marker) = extra
+        if let Some((marker, picture)) = extra
+            .marker
+            .as_ref()
+            .and_then(|marker| Some((marker, marker.picture.as_ref()?)))
+        {
+            let style = writer.styles.picture(picture, &marker.style);
+            writer.item(4, style, "\u{2022}", false);
+        } else if let Some(marker) = extra
             .marker
             .as_ref()
             .filter(|marker| !marker.text.is_empty())
@@ -521,7 +617,11 @@ pub(super) fn paragraphs_source(
             writer.item(4, style, &run.text, false);
         }
         if !blank {
-            for run in &paragraph.runs {
+            for run in paragraph
+                .runs
+                .iter()
+                .filter(|run| run.text != PPTX_BLANK_LIST_ITEM_SENTINEL)
+            {
                 writer.run(run);
             }
         }
@@ -547,8 +647,9 @@ pub(super) fn write_text_body(
     body: &PowerPointTextBody,
     width: f64,
     height: f64,
+    ctx: &mut GenCtx,
 ) -> bool {
-    let mut styles = Styles::default();
+    let mut styles = Styles::new(ctx);
     let Some(source) = paragraphs_source(text_box, body, &mut styles) else {
         return false;
     };

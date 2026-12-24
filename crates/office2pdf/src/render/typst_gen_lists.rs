@@ -2,7 +2,7 @@ use super::*;
 use crate::ir::{ListMarkerSuffix, NumberingPattern};
 use crate::numbering::format_roman_counter as roman_marker;
 
-const PPTX_BLANK_LIST_ITEM_SENTINEL: &str = "\u{E000}\u{E001}";
+pub(super) const PPTX_BLANK_LIST_ITEM_SENTINEL: &str = "\u{E000}\u{E001}";
 
 pub(super) fn is_pptx_blank_list_item(paragraph: &Paragraph) -> bool {
     paragraph.runs.len() == 1
