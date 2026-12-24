@@ -7252,6 +7252,23 @@ fn write_synthetic_oblique_content(
     out.push(']');
 }
 
+/// The weight `style` asks a font for, as the compiler counts it.
+pub(super) fn typst_font_weight(style: &TextStyle) -> Option<typst::text::FontWeight> {
+    effective_font_weight(style).map(|weight| {
+        typst::text::FontWeight::from_number(match weight {
+            "thin" => 100,
+            "extralight" => 200,
+            "light" => 300,
+            "medium" => 500,
+            "semibold" => 600,
+            "bold" => 700,
+            "extrabold" => 800,
+            "black" => 900,
+            _ => 400,
+        })
+    })
+}
+
 /// Builds the ordered list of `#command[` openers that wrap a run's content.
 /// The order matches the original nesting: link > highlight > strike >
 /// underline > super/sub > smallcaps.
@@ -7274,22 +7291,9 @@ pub(super) fn collect_formatting_wrappers(run: &Run) -> Vec<String> {
                     style.east_asian_font_family.as_deref(),
                     &run.text,
                 );
-                let weight = effective_font_weight(style).map(|weight| {
-                    typst::text::FontWeight::from_number(match weight {
-                        "thin" => 100,
-                        "extralight" => 200,
-                        "light" => 300,
-                        "medium" => 500,
-                        "semibold" => 600,
-                        "bold" => 700,
-                        "extrabold" => 800,
-                        "black" => 900,
-                        _ => 400,
-                    })
-                });
                 crate::render::pdf::font_highlight_edges_em(
                     &family,
-                    weight,
+                    typst_font_weight(style),
                     style.italic == Some(true),
                 )
             })

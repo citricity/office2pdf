@@ -73,6 +73,8 @@ mod charts;
 mod compatibility;
 #[path = "pptx_custom_geometry.rs"]
 pub(crate) mod custom_geometry;
+#[path = "pptx_date_fields.rs"]
+mod date_fields;
 #[path = "pptx_diagrams.rs"]
 mod diagrams;
 #[path = "pptx_duotone.rs"]

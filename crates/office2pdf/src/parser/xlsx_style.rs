@@ -178,7 +178,10 @@ pub(super) fn extract_cell_text_style(
         bold,
         italic,
         underline,
+        underline_style: None,
+        underline_color: None,
         strikethrough,
+        double_strikethrough: None,
         color,
         // `xf/font/color` states no opacity, so cell ink is always opaque.
         color_alpha: None,

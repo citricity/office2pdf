@@ -376,6 +376,9 @@ pub(super) fn extract_run_style_from_json(rp: &serde_json::Value) -> TextStyle {
 
     TextStyle {
         line_box: None,
+        underline_style: None,
+        underline_color: None,
+        double_strikethrough: None,
         bold: rp.get("bold").and_then(serde_json::Value::as_bool),
         italic: rp.get("italic").and_then(serde_json::Value::as_bool),
         underline: rp

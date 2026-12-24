@@ -43,7 +43,7 @@ const MAX_ARC_SAMPLES: usize = 512;
 /// These are edge coordinates rather than insets: `(0, 0, 1, 1)` is the
 /// full box. Keeping them normalized makes the parsed geometry independent
 /// of whether its caller measured the shape in EMU or points.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(crate) struct GeometryTextRect {
     pub(crate) left: f64,
     pub(crate) top: f64,
@@ -322,15 +322,14 @@ fn resolve_text_rect(
     let top = resolve(b"t")?;
     let right = resolve(b"r")?;
     let bottom = resolve(b"b")?;
-    if right < left || bottom < top {
-        return None;
-    }
 
+    // It may reach past the shape, and one the wrong way round is empty, at
+    // its first edge.
     Some(GeometryTextRect {
-        left: (left / extent.width).clamp(0.0, 1.0),
-        top: (top / extent.height).clamp(0.0, 1.0),
-        right: (right / extent.width).clamp(0.0, 1.0),
-        bottom: (bottom / extent.height).clamp(0.0, 1.0),
+        left: left / extent.width,
+        top: top / extent.height,
+        right: right.max(left) / extent.width,
+        bottom: bottom.max(top) / extent.height,
     })
 }
 
