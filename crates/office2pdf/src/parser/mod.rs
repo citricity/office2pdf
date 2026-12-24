@@ -16,6 +16,7 @@ pub(crate) mod metafile;
 pub(crate) mod omml;
 pub mod pptx;
 pub(crate) mod smartart;
+pub(crate) mod smartart_layout;
 pub(crate) mod units;
 pub(crate) mod wmf;
 pub mod xlsx;

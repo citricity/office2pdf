@@ -10575,69 +10575,28 @@ fn generate_chart_table(out: &mut String, chart: &Chart) {
     let _ = writeln!(out, ")\n");
 }
 
-/// Generate Typst markup for a SmartArt diagram.
-///
-/// Renders SmartArt as a visually distinct bordered box with:
-/// - Hierarchy items (varying depths): indented tree with depth-based padding
-/// - Flat items (all same depth): numbered steps with arrows
+/// The text of a diagram that could not be laid out, one line per point.
+/// PowerPoint draws no frame, title or numbering of its own, so neither
+/// does this.
 pub(super) fn generate_smartart(out: &mut String, smartart: &SmartArt, width: f64, height: f64) {
+    if smartart.items.is_empty() {
+        return;
+    }
     let _ = writeln!(
         out,
-        "#block(width: {}pt, height: {}pt, stroke: 1pt + rgb(70, 130, 180), radius: 4pt, inset: 10pt, fill: rgb(245, 248, 255))[",
+        "#block(width: {}pt, height: {}pt, inset: 10pt)[",
         format_f64(width),
         format_f64(height),
     );
-    let _ = writeln!(
-        out,
-        "#align(center)[#text(size: 11pt, weight: \"bold\", fill: rgb(70, 130, 180))[SmartArt Diagram]]\n"
-    );
-
-    if smartart.items.is_empty() {
-        out.push_str("]\n");
-        return;
-    }
-
-    let has_hierarchy: bool = smartart.items.iter().any(|node| node.depth > 0);
-
-    if has_hierarchy {
-        generate_smartart_hierarchy(out, smartart);
-    } else {
-        generate_smartart_steps(out, smartart);
-    }
-
-    out.push_str("]\n");
-}
-
-fn generate_smartart_hierarchy(out: &mut String, smartart: &SmartArt) {
     for node in &smartart.items {
-        let escaped: String = escape_typst(&node.text);
-        if node.depth == 0 {
-            let _ = writeln!(out, "#text(weight: \"bold\")[{escaped}]");
-        } else {
-            let indent: f64 = node.depth as f64 * 16.0;
-            let branch: &str = if node.depth == 1 { "├" } else { "└" };
-            let _ = writeln!(
-                out,
-                "#pad(left: {}pt)[{branch} {escaped}]",
-                format_f64(indent),
-            );
-        }
-    }
-}
-
-fn generate_smartart_steps(out: &mut String, smartart: &SmartArt) {
-    for (index, node) in smartart.items.iter().enumerate() {
-        let escaped: String = escape_typst(&node.text);
-        let step_number: usize = index + 1;
         let _ = writeln!(
             out,
-            "#box(stroke: 0.5pt + rgb(70, 130, 180), radius: 3pt, inset: 6pt)[#text(weight: \"bold\")[{}. ] {escaped}]",
-            step_number,
+            "#pad(left: {}pt)[{}]",
+            format_f64(node.depth as f64 * 16.0),
+            escape_typst(&node.text),
         );
-        if index + 1 < smartart.items.len() {
-            let _ = writeln!(out, "#align(center)[#text(size: 14pt)[↓]]");
-        }
     }
+    out.push_str("]\n");
 }
 
 #[cfg(test)]

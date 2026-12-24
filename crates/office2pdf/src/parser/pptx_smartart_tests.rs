@@ -40,6 +40,26 @@ fn build_test_pptx_with_smartart(
     data_rid: &str,
     data_xml: &str,
 ) -> Vec<u8> {
+    build_test_pptx_with_diagram_parts(
+        slide_cx_emu,
+        slide_cy_emu,
+        slide_xml,
+        data_rid,
+        data_xml,
+        &[],
+    )
+}
+
+/// The same package with more parts, as (relationship of the slide's, name in
+/// `ppt/diagrams`, content). A part without a relationship is just stored.
+fn build_test_pptx_with_diagram_parts(
+    slide_cx_emu: i64,
+    slide_cy_emu: i64,
+    slide_xml: &str,
+    data_rid: &str,
+    data_xml: &str,
+    parts: &[(&str, &str, &[u8])],
+) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let opts = zip::write::SimpleFileOptions::default();
 
@@ -71,8 +91,15 @@ fn build_test_pptx_with_smartart(
     zip.start_file("ppt/slides/slide1.xml", opts).unwrap();
     zip.write_all(slide_xml.as_bytes()).unwrap();
 
+    let more_rels: String = parts
+        .iter()
+        .filter(|(rid, ..)| !rid.is_empty())
+        .map(|(rid, name, _)| {
+            format!(r#"<Relationship Id="{rid}" Type="urn:part" Target="../diagrams/{name}"/>"#)
+        })
+        .collect();
     let slide_rels = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="{data_rid}" Type="http://schemas.microsoft.com/office/2007/relationships/diagramData" Target="../diagrams/data1.xml"/></Relationships>"#
+        r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="{data_rid}" Type="http://schemas.microsoft.com/office/2007/relationships/diagramData" Target="../diagrams/data1.xml"/>{more_rels}</Relationships>"#
     );
     zip.start_file("ppt/slides/_rels/slide1.xml.rels", opts)
         .unwrap();
@@ -80,6 +107,11 @@ fn build_test_pptx_with_smartart(
 
     zip.start_file("ppt/diagrams/data1.xml", opts).unwrap();
     zip.write_all(data_xml.as_bytes()).unwrap();
+    for (_, name, content) in parts {
+        zip.start_file(format!("ppt/diagrams/{name}"), opts)
+            .unwrap();
+        zip.write_all(content).unwrap();
+    }
 
     zip.finish().unwrap().into_inner()
 }
@@ -240,8 +272,14 @@ fn smartart_drawing_cache_preserves_text_body_list_and_run_styles() {
         minor_font: Some("Calibri".to_string()),
         ..ThemeData::default()
     };
-    let elements =
-        slides::parse_smartart_drawing(drawing_xml, &theme, &default_color_map(), 10.0, 20.0);
+    let elements = slides::parse_smartart_drawing(
+        drawing_xml,
+        &theme,
+        &default_color_map(),
+        &Default::default(),
+        10.0,
+        20.0,
+    );
     let text_box = elements
         .iter()
         .find_map(|element| match &element.kind {
@@ -302,4 +340,132 @@ fn smartart_drawing_cache_preserves_text_body_list_and_run_styles() {
     assert_eq!(first_paragraph.runs[0].style.font_size, Some(17.0));
     assert_eq!(first_paragraph.runs[0].style.bold, Some(false));
     assert_eq!(first_paragraph.runs[0].style.color, Some(Color::black()));
+}
+
+const ROW_LAYOUT: &str = r#"<dgm:layoutDef xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><dgm:layoutNode name="row"><dgm:alg type="lin"/><dgm:shape/><dgm:constrLst><dgm:constr type="w" for="ch" forName="box" refType="w"/><dgm:constr type="h" for="ch" forName="box" refType="h"/></dgm:constrLst><dgm:forEach axis="ch" ptType="node"><dgm:layoutNode name="box" styleLbl="node1"><dgm:alg type="tx"/><dgm:shape type="rect"/><dgm:presOf axis="desOrSelf" ptType="node"/></dgm:layoutNode></dgm:forEach></dgm:layoutNode></dgm:layoutDef>"#;
+
+fn cached_drawing(shapes: &str) -> String {
+    format!(
+        r#"<dsp:drawing xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><dsp:spTree><dsp:nvGrpSpPr/><dsp:grpSpPr/>{shapes}</dsp:spTree></dsp:drawing>"#
+    )
+}
+
+fn data_with_drawing(items: &[&str], drawing_rid: &str) -> String {
+    make_smartart_data_xml(items).replace(
+        "</dgm:dataModel>",
+        &format!(
+            r#"<dgm:extLst><a:ext uri="x"><dsp:dataModelExt xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" relId="{drawing_rid}"/></a:ext></dgm:extLst></dgm:dataModel>"#
+        ),
+    )
+}
+
+fn parse_page(data: &[u8]) -> FixedPage {
+    let (doc, _warnings) = PptxParser.parse(data, &ConvertOptions::default()).unwrap();
+    first_fixed_page(&doc).clone()
+}
+
+fn text_of(element: &FixedElement) -> String {
+    let FixedElementKind::TextBox(text_box) = &element.kind else {
+        return String::new();
+    };
+    format!("{:?}", text_box.content)
+}
+
+#[test]
+fn a_diagram_without_cached_shapes_is_laid_out_from_its_definition() {
+    let frame = make_smartart_graphic_frame(914_400, 914_400, 3_600_000, 1_800_000, "rId5");
+    let slide_xml = make_slide_xml(&[frame]);
+    let empty = cached_drawing("");
+    let layout = ("rId99", "layout1.xml", ROW_LAYOUT.as_bytes());
+    for (data_xml, parts) in [
+        (make_smartart_data_xml(&["One", "Two"]), vec![layout]),
+        (
+            data_with_drawing(&["One", "Two"], "rId50"),
+            vec![layout, ("rId50", "drawing1.xml", empty.as_bytes())],
+        ),
+    ] {
+        let page = parse_page(&build_test_pptx_with_diagram_parts(
+            SLIDE_CX, SLIDE_CY, &slide_xml, "rId5", &data_xml, &parts,
+        ));
+        assert!(
+            !page
+                .elements
+                .iter()
+                .any(|element| matches!(element.kind, FixedElementKind::SmartArt(_)))
+        );
+        let width = emu_to_pt(1_800_000);
+        for (index, text) in ["One", "Two"].into_iter().enumerate() {
+            let shape = page
+                .elements
+                .iter()
+                .find(|element| text_of(element).contains(text))
+                .expect("a shape for each point");
+            assert!((shape.width - width).abs() < 0.1);
+            assert!((shape.x - 72.0 - index as f64 * width).abs() < 0.1);
+        }
+    }
+}
+
+#[test]
+fn a_diagram_keeps_its_place_in_the_stacking_order() {
+    let frame = make_smartart_graphic_frame(0, 0, 3_600_000, 1_800_000, "rId5");
+    let below = make_text_box(0, 0, 500_000, 200_000, "Below");
+    let above = make_text_box(0, 0, 500_000, 200_000, "Above");
+    let page = parse_page(&build_test_pptx_with_diagram_parts(
+        SLIDE_CX,
+        SLIDE_CY,
+        &make_slide_xml(&[below, frame, above]),
+        "rId5",
+        &make_smartart_data_xml(&["Inside"]),
+        &[("rId99", "layout1.xml", ROW_LAYOUT.as_bytes())],
+    ));
+    let at = |text: &str| {
+        page.elements
+            .iter()
+            .position(|element| text_of(element).contains(text))
+            .unwrap()
+    };
+    assert!(at("Below") < at("Inside") && at("Inside") < at("Above"));
+}
+
+#[test]
+fn a_cached_shapes_picture_comes_from_the_drawings_relationships() {
+    let frame = make_smartart_graphic_frame(0, 0, 3_600_000, 1_800_000, "rId5");
+    let drawing = cached_drawing(
+        r#"<dsp:sp modelId="p"><dsp:nvSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvSpPr/></dsp:nvSpPr><dsp:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="900000" cy="900000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></dsp:spPr></dsp:sp>"#,
+    );
+    let rels = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="picture.png"/></Relationships>"#;
+    let mut picture = Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(1, 1)
+        .write_to(&mut picture, image::ImageFormat::Png)
+        .unwrap();
+    let picture: Vec<u8> = picture.into_inner();
+    let page = parse_page(&build_test_pptx_with_diagram_parts(
+        SLIDE_CX,
+        SLIDE_CY,
+        &make_slide_xml(&[frame]),
+        "rId5",
+        &data_with_drawing(&["One"], "rId50"),
+        &[
+            ("rId50", "drawing1.xml", drawing.as_bytes()),
+            ("", "_rels/drawing1.xml.rels", rels),
+            ("", "picture.png", &picture),
+        ],
+    ));
+    assert!(
+        page.elements
+            .iter()
+            .any(|element| matches!(element.kind, FixedElementKind::Image(_)))
+    );
+}
+
+/// PowerPoint prints no diagram whose frame is hidden.
+#[test]
+fn a_hidden_diagram_is_left_out() {
+    let frame = make_smartart_graphic_frame(0, 0, 914_400, 914_400, "rId5");
+    assert_eq!(smartart::scan_smartart_refs(&frame).len(), 1);
+    let hidden = frame.replacen("<p:cNvPr ", r#"<p:cNvPr hidden="1" "#, 1);
+    assert_ne!(hidden, frame);
+    assert!(smartart::scan_smartart_refs(&hidden).is_empty());
+    assert_eq!(smartart::scan_smartart_refs(&(hidden + &frame)).len(), 1);
 }

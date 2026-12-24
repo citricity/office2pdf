@@ -795,13 +795,8 @@ fn test_smartart_codegen_flat_numbered_steps() {
 
     let output = generate_typst(&doc).unwrap();
     assert!(
-        output.source.contains("stroke:"),
-        "Expected bordered box, got:\n{}",
-        output.source
-    );
-    assert!(
-        output.source.contains("SmartArt Diagram"),
-        "Expected SmartArt header, got:\n{}",
+        !output.source.contains("SmartArt Diagram") && !output.source.contains("1. "),
+        "Expected no invented title or numbering, got:\n{}",
         output.source
     );
     assert!(
@@ -881,8 +876,8 @@ fn test_smartart_codegen_empty_items() {
 
     let output = generate_typst(&doc).unwrap();
     assert!(
-        output.source.contains("SmartArt Diagram"),
-        "Expected SmartArt header even for empty SmartArt"
+        !output.source.contains("SmartArt Diagram"),
+        "PowerPoint prints nothing for an empty diagram"
     );
 }
 

@@ -283,6 +283,66 @@ pub(super) fn expand_cached_presets(
         .map_err(|error| ConvertError::Parse(error.to_string()))
 }
 
+/// Where a preset puts its text, `[x, y, width, height]` within a shape of
+/// that size, and in the same units.
+///
+/// `adjustments` are the preset's adjust values in the order it declares
+/// them; the ones left out keep their defaults.
+pub(crate) fn preset_text_rectangle(
+    preset: &str,
+    adjustments: &[Option<f64>],
+    width: f64,
+    height: f64,
+) -> Option<[f64; 4]> {
+    /// Guides divide in integers, so evaluate at EMU-like magnitudes.
+    const SCALE: f64 = 36_000.0;
+    let span = definitions().get(preset)?;
+    let mut reader = Reader::from_str(&DEFINITIONS[span.clone()]);
+    let mut guides = super::geometry_guides::GuideList::new(
+        super::geometry_guides::ShapeExtent::new(width * SCALE, height * SCALE),
+    );
+    let mut in_adjustments = false;
+    let mut adjustment = 0;
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(element) | Event::Empty(element) => match element.local_name().as_ref() {
+                b"avLst" => in_adjustments = true,
+                b"gdLst" => in_adjustments = false,
+                b"gd" => {
+                    let element = definition_guide(&element, None);
+                    let name = get_attr_str(&element, b"name")?;
+                    let mut formula = get_attr_str(&element, b"fmla")?;
+                    if in_adjustments {
+                        if let Some(Some(value)) = adjustments.get(adjustment) {
+                            formula = format!("val {value}");
+                        }
+                        adjustment += 1;
+                    }
+                    guides.define(&name, &formula);
+                }
+                b"rect" => {
+                    let edge = |name: &[u8]| -> Option<f64> {
+                        guides
+                            .resolve(&get_attr_str(&element, name)?)
+                            .map(|value| value / SCALE)
+                    };
+                    let (left, top) = (edge(b"l")?, edge(b"t")?);
+                    let (right, bottom) = (edge(b"r")?, edge(b"b")?);
+                    return (right > left && bottom > top).then_some([
+                        left,
+                        top,
+                        right - left,
+                        bottom - top,
+                    ]);
+                }
+                _ => {}
+            },
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

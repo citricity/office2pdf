@@ -59,13 +59,15 @@ pub(super) fn parse_cached_drawing_part<R: Read + std::io::Seek>(
 }
 
 #[path = "pptx_cached_presets.rs"]
-mod cached_presets;
+pub(crate) mod cached_presets;
 #[path = "pptx_charts.rs"]
 mod charts;
 #[path = "pptx_compatibility.rs"]
 mod compatibility;
 #[path = "pptx_custom_geometry.rs"]
 pub(crate) mod custom_geometry;
+#[path = "pptx_diagrams.rs"]
+mod diagrams;
 #[path = "pptx_duotone.rs"]
 mod duotone;
 #[path = "pptx_geometry_guides.rs"]

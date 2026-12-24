@@ -2,8 +2,8 @@ use super::custom_geometry::{GeometryTextRect, PaintedPath};
 use super::duotone::{read_duotone, recolor};
 use super::group_frame::{GroupFrame, Placement, place_in_groups};
 use super::package::{
-    load_chart_data, load_slide_images, load_smartart_data, parse_rels_xml, rels_path_for,
-    resolve_layout_master_paths, resolve_relative_path, scan_chart_refs,
+    load_chart_data, load_slide_images, load_smartart_data, resolve_layout_master_paths,
+    scan_chart_refs,
 };
 use super::placeholders::PlaceholderGeometryMap;
 use super::preset_geometry::{
@@ -125,40 +125,30 @@ fn parse_layer_elements<R: Read + std::io::Seek>(
 
 // ── Embedded object helpers ─────────────────────────────────────────────
 
-/// Collect SmartArt elements referenced by the slide XML.
+/// The shapes of each diagram on the slide, by its data relationship, in the
+/// slide's order.
 fn collect_smartart_elements<R: Read + std::io::Seek>(
     slide_xml: &str,
     slide_path: &str,
     archive: &mut ZipArchive<R>,
     theme: &ThemeData,
     color_map: &ColorMapData,
-) -> Vec<FixedElement> {
+) -> Vec<(String, Vec<FixedElement>)> {
     let smartart_refs = smartart::scan_smartart_refs(slide_xml);
     if smartart_refs.is_empty() {
         return Vec::new();
     }
 
     let smartart_data = load_smartart_data(slide_path, archive);
-    let mut elements: Vec<FixedElement> = Vec::new();
+    let mut diagrams: Vec<(String, Vec<FixedElement>)> = Vec::new();
     for sa_ref in &smartart_refs {
-        // Prefer the pre-rendered drawing cache (the real shapes PowerPoint
-        // laid out); fall back to a structured node list when absent.
-        let drawing_elems: Vec<FixedElement> =
-            load_smartart_drawing_xml(slide_path, archive, &sa_ref.data_rid)
-                .map(|xml| {
-                    parse_smartart_drawing(
-                        &xml,
-                        theme,
-                        color_map,
-                        emu_to_pt(sa_ref.x),
-                        emu_to_pt(sa_ref.y),
-                    )
-                })
-                .unwrap_or_default();
-        if !drawing_elems.is_empty() {
-            elements.extend(drawing_elems);
-        } else if let Some(items) = smartart_data.get(&sa_ref.data_rid) {
-            elements.push(FixedElement {
+        // The plain node list is for diagrams nothing else can place.
+        let mut shapes: Vec<FixedElement> =
+            super::diagrams::diagram_elements(slide_path, archive, sa_ref, theme, color_map);
+        if shapes.is_empty()
+            && let Some(items) = smartart_data.get(&sa_ref.data_rid)
+        {
+            shapes.push(FixedElement {
                 x: emu_to_pt(sa_ref.x),
                 y: emu_to_pt(sa_ref.y),
                 width: emu_to_pt(sa_ref.cx),
@@ -168,44 +158,13 @@ fn collect_smartart_elements<R: Read + std::io::Seek>(
                 }),
             });
         }
+        diagrams.push((sa_ref.data_rid.clone(), shapes));
     }
-    elements
+    diagrams
 }
 
-/// Resolve the SmartArt drawing cache (`diagrams/drawingN.xml`) for a
-/// diagram: slide rels(data_rid) → data XML → dataModelExt relId → slide
-/// rels(drawing_rid) → drawing XML.
-fn load_smartart_drawing_xml<R: Read + std::io::Seek>(
-    slide_path: &str,
-    archive: &mut ZipArchive<R>,
-    data_rid: &str,
-) -> Option<String> {
-    let rels_xml: String = read_zip_entry(archive, &rels_path_for(slide_path)).ok()?;
-    let rels: HashMap<String, String> = parse_rels_xml(&rels_xml);
-    let slide_dir: &str = slide_path
-        .rsplit_once('/')
-        .map(|(dir, _)| dir)
-        .unwrap_or("");
-
-    let data_target: &str = rels.get(data_rid)?;
-    let data_path: String = match data_target.strip_prefix('/') {
-        Some(stripped) => stripped.to_string(),
-        None => resolve_relative_path(slide_dir, data_target),
-    };
-    let data_xml: String = read_zip_entry(archive, &data_path).ok()?;
-
-    // <dsp:dataModelExt relId="rIdN"> names the drawing relationship (in the
-    // slide's rels, not the data part's).
-    let drawing_rid: String = extract_data_model_ext_rel_id(&data_xml)?;
-    let drawing_target: &str = rels.get(&drawing_rid)?;
-    let drawing_path: String = match drawing_target.strip_prefix('/') {
-        Some(stripped) => stripped.to_string(),
-        None => resolve_relative_path(slide_dir, drawing_target),
-    };
-    read_zip_entry(archive, &drawing_path).ok()
-}
-
-fn extract_data_model_ext_rel_id(data_xml: &str) -> Option<String> {
+/// The relationship by which a diagram's data part names its cached drawing.
+pub(super) fn extract_data_model_ext_rel_id(data_xml: &str) -> Option<String> {
     let mut reader = Reader::from_str(data_xml);
     loop {
         match reader.read_event() {
@@ -233,12 +192,11 @@ pub(super) fn parse_smartart_drawing(
     drawing_xml: &str,
     theme: &ThemeData,
     color_map: &ColorMapData,
+    images: &SlideImageMap,
     frame_x_pt: f64,
     frame_y_pt: f64,
 ) -> Vec<FixedElement> {
-    let images: SlideImageMap = SlideImageMap::new();
-    let Ok((mut elements, _warnings)) =
-        parse_cached_drawing(drawing_xml, theme, color_map, &images)
+    let Ok((mut elements, _warnings)) = parse_cached_drawing(drawing_xml, theme, color_map, images)
     else {
         return Vec::new();
     };
@@ -755,35 +713,41 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
     elements.extend(slide_part.elements);
     links.extend(slide_part.links);
 
-    // Embedded objects
-    elements.extend(collect_smartart_elements(
+    // A diagram or a chart stands in front of the shapes before it and behind
+    // those after it. One in a group has no place of its own and stays in
+    // front.
+    let diagrams = collect_smartart_elements(
         &chain.slide_xml,
         slide_path,
         archive,
         theme,
         &chain.slide_color_map,
-    ));
-    // A chart stands in front of the shapes before it and behind those after
-    // it; the last one goes in first, so the places of the others hold. One
-    // in a group has no place of its own and stays in front.
-    for (rid, chart) in collect_chart_elements(
+    );
+    let charts = collect_chart_elements(
         &chain.slide_xml,
         slide_path,
         archive,
         theme,
         &chain.slide_color_map,
-    )
-    .into_iter()
-    .rev()
-    {
+    );
+    let mut frames: Vec<(usize, Vec<FixedElement>)> = diagrams
+        .into_iter()
+        .chain(charts)
+        .map(|(rid, shapes)| {
+            let place = slide_part.frame_slots.iter().position(|(of, _)| *of == rid);
+            (place.unwrap_or(usize::MAX), shapes)
+        })
+        .collect();
+    frames.sort_by_key(|(place, _)| *place);
+    // The last one goes in first, so the places of the others hold.
+    for (place, shapes) in frames.into_iter().rev() {
         let slot: usize = slide_part
-            .chart_slots
-            .iter()
-            .find(|(of, _)| *of == rid)
+            .frame_slots
+            .get(place)
             .map_or(elements.len(), |(_, before)| {
                 (slide_from + before).min(elements.len())
             });
-        elements.splice(slot..slot, chart);
+        elements.splice(slot..slot, shapes);
     }
 
     // Slide show ink lies over everything else.
@@ -2545,7 +2509,7 @@ struct SlideXmlParser<'a> {
     gf: GraphicFrameState,
     /// The VML shape of the `p:control` being read, until its `p:pic` comes.
     control_shape: Option<String>,
-    chart_slots: Vec<(String, usize)>,
+    frame_slots: Vec<(String, usize)>,
 }
 
 impl<'a> SlideXmlParser<'a> {
@@ -2607,7 +2571,7 @@ impl<'a> SlideXmlParser<'a> {
             in_graphic_frame: false,
             gf: GraphicFrameState::default(),
             control_shape: None,
-            chart_slots: Vec::new(),
+            frame_slots: Vec::new(),
         }
     }
 
@@ -3439,7 +3403,7 @@ impl<'a> SlideXmlParser<'a> {
             && e.local_name().as_ref() == b"chart"
             && let Some(rid) = get_attr_str(e, b"r:id")
         {
-            self.chart_slots.push((rid, self.elements.len()));
+            self.frame_slots.push((rid, self.elements.len()));
         }
         if e.local_name().as_ref() == b"prstTxWarp" && self.in_shape && self.in_txbody {
             self.shape.text_warp = TextWarp::read(e, None);
@@ -4368,8 +4332,9 @@ pub(super) struct ParsedSlidePart {
     pub(super) elements: Vec<FixedElement>,
     pub(super) warnings: Vec<ConvertWarning>,
     pub(super) links: Vec<crate::ir::LinkArea>,
-    /// Each chart's relationship and the elements it stands in front of.
-    chart_slots: Vec<(String, usize)>,
+    /// The relationship of each top-level chart and diagram, in the order the
+    /// slide names them, with how many elements stand behind it.
+    frame_slots: Vec<(String, usize)>,
 }
 
 /// Parse selected slide XML, keeping the shapes' click actions as link areas.
@@ -4521,6 +4486,10 @@ pub(super) fn parse_slide_xml_inner<'a>(
             Ok(Event::Empty(ref e)) => {
                 if e.local_name().as_ref() == b"hlinkClick" {
                     observe_click_action(ctx, e, &mut parser, &mut shape_links);
+                } else if e.local_name().as_ref() == b"relIds"
+                    && let Some(data_rid) = get_attr_str(e, b"r:dm")
+                {
+                    parser.frame_slots.push((data_rid, parser.elements.len()));
                 }
                 parser.handle_empty(e);
             }
@@ -4554,13 +4523,13 @@ pub(super) fn parse_slide_xml_inner<'a>(
         }
     }
 
-    let chart_slots: Vec<(String, usize)> = std::mem::take(&mut parser.chart_slots);
+    let frame_slots: Vec<(String, usize)> = std::mem::take(&mut parser.frame_slots);
     let (elements, warnings) = parser.finish();
     Ok(ParsedSlidePart {
         elements,
         warnings,
         links: shape_links.areas,
-        chart_slots,
+        frame_slots,
     })
 }
 
