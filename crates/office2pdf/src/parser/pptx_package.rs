@@ -74,48 +74,91 @@ pub(super) fn load_slide_images<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
 ) -> SlideImageMap {
     let mut images = SlideImageMap::new();
-    let slide_rels_path: String = rels_path_for(slide_path);
-
-    let rels_xml = match read_zip_entry(archive, &slide_rels_path) {
-        Ok(xml) => xml,
-        Err(_) => return images,
+    let Ok(rels_xml) = read_zip_entry(archive, &rels_path_for(slide_path)) else {
+        return images;
     };
-
-    let slide_dir: &str = slide_path
-        .rsplit_once('/')
-        .map(|(dir, _)| dir)
-        .unwrap_or("");
-    let rels: HashMap<String, Relationship> = parse_relationships_xml(&rels_xml);
-
-    for (id, rel) in rels {
+    for (id, rel) in parse_relationships_xml(&rels_xml) {
         if !is_image_relationship(rel.rel_type.as_deref(), &rel.target) {
             continue;
         }
+        if let Some(asset) = load_image_asset(slide_path, &rel.target, archive) {
+            images.insert(id, asset);
+        }
+    }
 
-        let image_path: String = if let Some(stripped) = rel.target.strip_prefix('/') {
-            stripped.to_string()
-        } else {
-            resolve_relative_path(slide_dir, &rel.target)
-        };
-
-        if let Ok(mut file) = archive.by_name(&image_path) {
-            let mut data = Vec::new();
-            if file.read_to_end(&mut data).is_ok() {
-                let (data, source): (Vec<u8>, SlideImageSource) =
-                    normalize_slide_image_asset(&rel.target, data);
-                images.insert(
-                    id,
-                    SlideImageAsset {
-                        path: image_path,
-                        data,
-                        source,
-                    },
-                );
+    // The pictures only the legacy drawing names, by shape id.
+    for (part, xml) in vml_parts(slide_path, archive) {
+        let shapes = super::vml::parse_shapes(&xml);
+        if shapes.iter().all(|shape| shape.image.is_none()) {
+            continue;
+        }
+        let rels = read_zip_entry(archive, &rels_path_for(&part))
+            .map(|xml| parse_rels_xml(&xml))
+            .unwrap_or_default();
+        for shape in shapes {
+            let Some(target) = shape.image.as_ref().and_then(|id| rels.get(id)) else {
+                continue;
+            };
+            if let Some(mut asset) = load_image_asset(&part, target, archive) {
+                asset.vml = Some(shape.frame());
+                images.insert(shape.key, asset);
             }
         }
     }
 
     images
+}
+
+/// The part `target` names in a relationship of `part`.
+fn target_path(part: &str, target: &str) -> String {
+    match target.strip_prefix('/') {
+        Some(absolute) => absolute.to_string(),
+        None => resolve_relative_path(part.rsplit_once('/').map_or("", |(dir, _)| dir), target),
+    }
+}
+
+fn load_image_asset<R: Read + std::io::Seek>(
+    part: &str,
+    target: &str,
+    archive: &mut ZipArchive<R>,
+) -> Option<SlideImageAsset> {
+    let path = target_path(part, target);
+    let mut data = Vec::new();
+    archive.by_name(&path).ok()?.read_to_end(&mut data).ok()?;
+    let (data, source) = normalize_slide_image_asset(target, data);
+    Some(SlideImageAsset {
+        path,
+        data,
+        source,
+        vml: None,
+    })
+}
+
+/// The path and XML of the legacy VML drawings a slide part refers to.
+pub(super) fn vml_parts<R: Read + std::io::Seek>(
+    slide_path: &str,
+    archive: &mut ZipArchive<R>,
+) -> Vec<(String, String)> {
+    let Ok(rels_xml) = read_zip_entry(archive, &rels_path_for(slide_path)) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<String> = parse_relationships_xml(&rels_xml)
+        .into_values()
+        .filter(|rel| {
+            rel.rel_type
+                .as_deref()
+                .is_some_and(|kind| kind.ends_with("/vmlDrawing"))
+        })
+        .map(|rel| target_path(slide_path, &rel.target))
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let xml = read_zip_entry(archive, &path).ok()?;
+            Some((path, xml))
+        })
+        .collect()
 }
 
 /// Pre-load SmartArt diagram data for a slide by scanning its .rels file.
@@ -555,6 +598,15 @@ fn image_format_from_ext(path: &str) -> Option<ImageFormat> {
 }
 
 fn normalize_slide_image_asset(target: &str, data: Vec<u8>) -> (Vec<u8>, SlideImageSource) {
+    // By content: decks carry EMF data in a `.wmf` part and PNG data in an
+    // `.emf` part, and PowerPoint draws both.
+    if crate::parser::metafile::is_metafile(&data) {
+        return match crate::parser::metafile::convert_to_svg(&data) {
+            Some(svg) => (svg, SlideImageSource::Supported(ImageFormat::Svg)),
+            None => (data, SlideImageSource::Unsupported),
+        };
+    }
+
     if let Some(format) = image_format_from_ext(target) {
         if format == ImageFormat::Svg {
             return (data, SlideImageSource::Supported(format));
@@ -571,7 +623,10 @@ fn normalize_slide_image_asset(target: &str, data: Vec<u8>) -> (Vec<u8>, SlideIm
         return (svg, SlideImageSource::Supported(ImageFormat::Svg));
     }
 
-    (data, SlideImageSource::Unsupported)
+    match crate::parser::drawingml::validated_raster_format(&data) {
+        Some(format) => (data, SlideImageSource::Supported(format)),
+        None => (data, SlideImageSource::Unsupported),
+    }
 }
 
 fn is_image_relationship(rel_type: Option<&str>, target: &str) -> bool {

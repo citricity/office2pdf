@@ -88,6 +88,8 @@ mod tables;
 mod text;
 #[path = "pptx_theme.rs"]
 mod theme;
+#[path = "pptx_vml.rs"]
+mod vml;
 
 /// Relationship metadata from a `.rels` file.
 #[derive(Debug, Clone)]
@@ -102,6 +104,8 @@ struct SlideImageAsset {
     path: String,
     data: Vec<u8>,
     source: SlideImageSource,
+    /// The frame a legacy VML shape gives the picture it names.
+    vml: Option<vml::VmlFrame>,
 }
 
 impl SlideImageAsset {

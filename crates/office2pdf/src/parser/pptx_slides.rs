@@ -661,6 +661,9 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
         &chain.slide_color_map,
     ));
 
+    // Slide show ink lies over everything else.
+    elements.extend(super::vml::ink_elements(slide_path, archive));
+
     if let Some((layer_path, rid)) = &background.image
         && let Some(element) = build_background_image_element(layer_path, rid, slide_size, archive)
     {
@@ -836,6 +839,9 @@ struct GraphicFrameState {
     cx: i64,
     cy: i64,
     in_xfrm: bool,
+    /// The legacy VML shape an OLE object without a `p:pic` is drawn by.
+    ole_shape: Option<String>,
+    has_picture: bool,
 }
 
 impl GraphicFrameState {
@@ -1494,6 +1500,17 @@ fn finalize_picture(
             } else {
                 (asset.data.clone(), format)
             };
+            let data: Vec<u8> = if format == ImageFormat::Svg {
+                let (_, _, kept_width, kept_height) =
+                    crop_kept_fractions(pic.crop).unwrap_or((0.0, 0.0, 1.0, 1.0));
+                crate::parser::metafile::resolve_hairlines(
+                    data,
+                    emu_to_pt(pic.cx) / kept_width,
+                    emu_to_pt(pic.cy) / kept_height,
+                )
+            } else {
+                data
+            };
             let (data, format) = match pic.blip_alpha {
                 Some(alpha) if alpha < 1.0 => {
                     crate::parser::drawingml::apply_image_alpha(&data, alpha)
@@ -2122,6 +2139,8 @@ struct SlideXmlParser<'a> {
     // ── Graphic frame state (`<p:graphicFrame>`) ────────────────────
     in_graphic_frame: bool,
     gf: GraphicFrameState,
+    /// The VML shape of the `p:control` being read, until its `p:pic` comes.
+    control_shape: Option<String>,
 }
 
 impl<'a> SlideXmlParser<'a> {
@@ -2183,6 +2202,7 @@ impl<'a> SlideXmlParser<'a> {
 
             in_graphic_frame: false,
             gf: GraphicFrameState::default(),
+            control_shape: None,
         }
     }
 
@@ -2212,7 +2232,8 @@ impl<'a> SlideXmlParser<'a> {
                 self.in_graphic_frame = true;
                 self.gf.reset();
             }
-            b"xfrm" if self.in_graphic_frame && !self.in_shape => {
+            // An OLE object's preview picture has a transform of its own.
+            b"xfrm" if self.in_graphic_frame && !self.in_shape && !self.in_pic => {
                 self.gf.in_xfrm = true;
             }
             b"tbl" if self.in_graphic_frame => {
@@ -2237,6 +2258,12 @@ impl<'a> SlideXmlParser<'a> {
                         kind: FixedElementKind::Table(table),
                     });
                 }
+            }
+            b"oleObj" if self.in_graphic_frame => {
+                self.gf.ole_shape = get_attr_str(e, b"spid");
+            }
+            b"control" if !self.in_shape && !self.in_pic => {
+                self.control_shape = get_attr_str(e, b"spid");
             }
             b"grpSp" if !self.in_shape && !self.in_pic && !self.in_graphic_frame => {
                 if let Ok((group_elems, group_warnings)) =
@@ -2797,6 +2824,8 @@ impl<'a> SlideXmlParser<'a> {
         let local = e.local_name();
         match local.as_ref() {
             b"pic" if !self.in_shape && !self.in_pic => {
+                self.gf.has_picture = true;
+                self.control_shape = None;
                 self.in_pic = true;
                 self.pic.reset();
             }
@@ -2912,6 +2941,13 @@ impl<'a> SlideXmlParser<'a> {
             b"ext" if self.pic.in_xfrm => {
                 self.pic.cx = get_attr_i64(e, b"cx").unwrap_or(0);
                 self.pic.cy = get_attr_i64(e, b"cy").unwrap_or(0);
+            }
+            b"oleObj" if self.in_graphic_frame => {
+                self.gf.ole_shape = get_attr_str(e, b"spid");
+            }
+            b"control" if !self.in_shape && !self.in_pic => {
+                self.control_shape = get_attr_str(e, b"spid");
+                self.finish_control();
             }
             b"off" if self.gf.in_xfrm => {
                 self.gf.x = get_attr_i64(e, b"x").unwrap_or(0);
@@ -3665,13 +3701,64 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"graphicFrame" if self.in_graphic_frame => {
                 self.in_graphic_frame = false;
+                if !self.gf.has_picture
+                    && let Some(shape) = self.gf.ole_shape.take()
+                {
+                    let frame = [self.gf.x, self.gf.y, self.gf.cx, self.gf.cy];
+                    self.push_vml_picture(&shape, Some(frame));
+                }
             }
+            b"control" if self.control_shape.is_some() => self.finish_control(),
             b"xfrm" if self.gf.in_xfrm => {
                 self.gf.in_xfrm = false;
             }
             _ => return false,
         }
         true
+    }
+
+    /// Draw a control that carried no `p:pic` from its legacy VML shape.
+    fn finish_control(&mut self) {
+        if let Some(shape) = self.control_shape.take() {
+            self.push_vml_picture(&shape, None);
+        }
+    }
+
+    /// Draw the picture of a legacy VML shape, in `frame` (EMU) or else where
+    /// the shape itself is.
+    fn push_vml_picture(&mut self, spid: &str, frame: Option<[i64; 4]>) {
+        let key: String = super::vml::shape_key(spid);
+        let Some(vml) = self
+            .ctx
+            .images
+            .get(&key)
+            .and_then(|asset| asset.vml.as_ref())
+        else {
+            return;
+        };
+        let bounds = vml
+            .bounds
+            .map(|bounds| bounds.map(|points| (points * 12_700.0).round() as i64));
+        let Some([x, y, cx, cy]) = frame.filter(|&[_, _, cx, cy]| cx > 0 && cy > 0).or(bounds)
+        else {
+            return;
+        };
+        let mut picture = PictureState {
+            x,
+            y,
+            cx,
+            cy,
+            blip_embed: Some(key),
+            ..PictureState::default()
+        };
+        if let Some(stroke) = &vml.stroke {
+            picture.ln_color = Some(stroke.color);
+            picture.ln_width_emu = (stroke.width * 12_700.0).round() as i64;
+        }
+        let (element, warnings) =
+            finalize_picture(&picture, self.ctx.images, self.ctx.warning_context);
+        self.warnings.extend(warnings);
+        self.elements.extend(element);
     }
 
     /// Consume the parser and return the accumulated results.
