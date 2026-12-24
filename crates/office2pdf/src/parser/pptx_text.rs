@@ -1225,8 +1225,9 @@ pub(super) fn push_pptx_soft_line_break_with_style(runs: &mut Vec<Run>, style: &
 
 pub(super) fn decode_pptx_text_event(text: &quick_xml::events::BytesText<'_>) -> Option<String> {
     let decoded = text.decode().ok()?;
-    let unescaped = unescape_xml_text(decoded.as_ref()).ok()?;
-    Some(unescaped.into_owned())
+    // XML reads a line ending as one line feed, whichever way it is written.
+    let decoded = decoded.replace("\r\n", "\n").replace('\r', "\n");
+    Some(unescape_xml_text(&decoded).ok()?.into_owned())
 }
 
 fn normalize_pptx_run_boundary_spacing(previous: Option<&Run>, run: &mut Run) {

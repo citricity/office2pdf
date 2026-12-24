@@ -161,6 +161,10 @@ fn placeholders_of_a_master_without_text_styles_keep_powerpoints_sizes() {
     assert_eq!(body.first_run().font_size, Some(28.0));
     assert_eq!(body.first_marker().expect("a bullet").text, "\u{2022}");
 
+    let subtitle = Deck::of(shape(r#"<p:ph type="subTitle" idx="1"/>"#, ""));
+    assert_eq!(subtitle.first_run().font_size, Some(44.0));
+    assert!(subtitle.first_marker().is_none());
+
     let mut empty = Deck::of(shape(r#"<p:ph type="title"/>"#, ""));
     empty.text_styles = "<p:txStyles><p:titleStyle/><p:bodyStyle/><p:otherStyle/></p:txStyles>";
     let title = empty.first_run();
@@ -295,4 +299,18 @@ fn spacing_in_points_is_whole() {
         (style.space_before, style.space_after),
         (Some(7.0), Some(4.0))
     );
+}
+
+#[test]
+fn a_line_ending_inside_a_run_is_one_character() {
+    let text = |ending: &str| {
+        let xml = shape("", "").replace("<a:t>x</a:t>", &format!("<a:t>a{ending}b</a:t>"));
+        let boxes = Deck::of(xml).text_boxes();
+        let Block::Paragraph(paragraph) = &boxes[0].content[0] else {
+            panic!("expected a paragraph");
+        };
+        paragraph.runs[0].text.chars().count()
+    };
+    assert_eq!(text("\n"), 3);
+    assert_eq!(text("\r\n"), 3);
 }

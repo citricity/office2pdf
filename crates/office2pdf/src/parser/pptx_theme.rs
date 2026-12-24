@@ -96,6 +96,9 @@ pub(super) struct PptxMasterTextStyles {
     /// The text of table cells: `otherStyle`, but always in the theme's minor
     /// font and text colour.
     pub(super) table: PptxTextBodyStyleDefaults,
+    /// Whether the master states no `bodyStyle`: PowerPoint then sets a
+    /// subtitle as a title.
+    pub(super) subtitle_is_title: bool,
 }
 
 /// The font of a list style that states nothing.
@@ -131,7 +134,10 @@ fn empty_style() -> PptxTextBodyStyleDefaults {
 /// own blank presentation.
 fn missing_styles(theme: &ThemeData) -> PptxMasterTextStyles {
     const BODY_SIZES_PT: [f64; 9] = [28.0, 24.0, 20.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0];
-    let mut styles = PptxMasterTextStyles::default();
+    let mut styles = PptxMasterTextStyles {
+        subtitle_is_title: true,
+        ..Default::default()
+    };
     let spacing = Some(LineSpacing::Proportional(0.9));
     // It gives titles a first level only.
     styles.title = empty_style();
@@ -169,6 +175,7 @@ pub(super) fn parse_master_text_styles(
                     styles.title = parse_pptx_list_style(&mut reader, theme, color_map);
                 }
                 b"bodyStyle" => {
+                    styles.subtitle_is_title = false;
                     styles.body = parse_pptx_list_style(&mut reader, theme, color_map);
                 }
                 b"otherStyle" => {
@@ -178,7 +185,10 @@ pub(super) fn parse_master_text_styles(
             },
             Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
                 b"titleStyle" => styles.title = empty_style(),
-                b"bodyStyle" => styles.body = empty_style(),
+                b"bodyStyle" => {
+                    styles.subtitle_is_title = false;
+                    styles.body = empty_style();
+                }
                 _ => {}
             },
             Ok(Event::Eof) => break,

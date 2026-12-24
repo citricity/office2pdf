@@ -172,6 +172,9 @@ impl PlaceholderGeometryMap {
             ph_type.or_else(|| layout.and_then(|entry| entry.ph_type.as_deref()));
         let mut defaults: PptxTextBodyStyleDefaults = match normalized_master_type(ph_type) {
             "title" => self.master_text_styles.title.clone(),
+            _ if ph_type == Some("subTitle") && self.master_text_styles.subtitle_is_title => {
+                self.master_text_styles.title.clone()
+            }
             "body" => self.master_text_styles.body.clone(),
             _ => self.master_text_styles.other.clone(),
         };
