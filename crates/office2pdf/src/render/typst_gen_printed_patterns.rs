@@ -119,11 +119,11 @@ pub(super) fn write_printed_pattern(out: &mut String, pattern: &PatternFill, ori
             0.0
         }
     };
-    let _ = write!(
+    let _ = writeln!(
         out,
         "tiling(size: ({TILE_PT}pt, {TILE_PT}pt), {{ let tile = image(bytes(({pixels})), \
          format: (encoding: \"rgb8\", width: 16, height: 16), scaling: \"pixelated\", \
-         width: {TILE_PT}pt, height: {TILE_PT}pt)\n"
+         width: {TILE_PT}pt, height: {TILE_PT}pt)"
     );
     let (left, top) = (shift(origin.0), shift(origin.1));
     for y in [top, top + TILE_PT] {

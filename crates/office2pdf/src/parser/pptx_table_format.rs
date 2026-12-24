@@ -688,7 +688,7 @@ impl<'a> FormatReader<'a> {
             });
             line.color(&ParsedColor {
                 color: styled.or(color.color),
-                ..color.clone()
+                ..*color
             });
             return;
         }
