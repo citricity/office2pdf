@@ -70,6 +70,8 @@ pub(crate) mod custom_geometry;
 pub(crate) mod geometry_guides;
 #[path = "pptx_links.rs"]
 mod links;
+#[path = "pptx_master_theme.rs"]
+mod master_theme;
 #[path = "pptx_package.rs"]
 mod package;
 #[path = "pptx_placeholders.rs"]
@@ -515,6 +517,7 @@ impl Parser for PptxParser {
 
         let mut warnings = Vec::new();
         // The predicted page of each slide that actually printed, in order.
+        let mut master_themes = master_theme::MasterThemes::new(&rel_map);
         let mut printed_predicted_pages: Vec<usize> = Vec::with_capacity(deck.page_count);
 
         // Parse each slide in order, skipping broken slides with warnings
@@ -532,12 +535,20 @@ impl Parser for PptxParser {
                 let slide_path: String = slide_part_path(target);
 
                 let slide_label = format!("slide {slide_number}");
+                let slide_resources = match master_themes.of_slide(&slide_path, &mut archive) {
+                    Some((theme, table_styles)) => PresentationResources {
+                        theme,
+                        table_styles,
+                        ..presentation_resources
+                    },
+                    None => presentation_resources,
+                };
                 match parse_single_slide(
                     &slide_path,
                     &slide_label,
                     slide_number,
                     slide_size,
-                    &presentation_resources,
+                    &slide_resources,
                     &mut archive,
                     options.include_hidden_slides,
                 ) {

@@ -1239,3 +1239,35 @@ fn a_slides_own_color_map_turns_the_masters_background() {
         Some(Color::new(0x10, 0x20, 0x30))
     );
 }
+
+/// A slide takes the theme of its own master, not the presentation's.
+#[test]
+fn a_slide_takes_the_theme_of_its_own_master() {
+    const NS: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main""#;
+    let tree = "<p:cSld><p:bg><p:bgPr><a:solidFill><a:schemeClr val=\"accent1\"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree/></p:cSld>";
+    let part = |tag: &str| format!("<p:{tag} {NS}>{tree}</p:{tag}>");
+    let deck: Vec<u8> = build_test_pptx_with_theme_layout_master(
+        SLIDE_CX,
+        SLIDE_CY,
+        &part("sld"),
+        &part("sldLayout"),
+        &part("sldMaster"),
+        &make_theme_xml(&[("accent1", "FF0000")], "Arial", "Arial"),
+    );
+    let background = |deck: &[u8]| {
+        let (doc, _) = PptxParser.parse(deck, &ConvertOptions::default()).unwrap();
+        first_fixed_page(&doc).background_color
+    };
+    assert_eq!(background(&deck), Some(Color::new(255, 0, 0)));
+
+    let mut zip = zip::ZipWriter::new_append(Cursor::new(deck)).unwrap();
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("ppt/theme/theme2.xml", options).unwrap();
+    zip.write_all(make_theme_xml(&[("accent1", "00FF00")], "Arial", "Arial").as_bytes())
+        .unwrap();
+    zip.start_file("ppt/slideMasters/_rels/slideMaster1.xml.rels", options)
+        .unwrap();
+    zip.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme2.xml"/></Relationships>"#).unwrap();
+    let deck: Vec<u8> = zip.finish().unwrap().into_inner();
+    assert_eq!(background(&deck), Some(Color::new(0, 255, 0)));
+}
