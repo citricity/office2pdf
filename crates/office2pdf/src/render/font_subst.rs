@@ -789,7 +789,7 @@ fn table_entry(normalized_family: &str) -> Option<(FamilyClass, &'static [&'stat
         "consolas" => (Monospace, &["Inconsolata"]),
         "trebuchet ms" => (SansSerif, &["Sarchet", "Ubuntu"]),
         "century gothic" => (SansSerif, &["Sartury Emo"]),
-        "arial black" => (SansSerif, &["Sarial"]),
+        "arial black" => (SansSerif, &["Sarero"]),
         "impact" => (SansSerif, &["Oswald"]),
         // LibreOffice 25.2 resolves the unembedded display faces in the
         // Office poster template from issue #1458 to Noto Serif 2.015. Keep

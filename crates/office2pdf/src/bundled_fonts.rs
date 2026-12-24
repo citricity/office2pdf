@@ -180,11 +180,11 @@ pub(crate) static OFFICE_STAND_INS: [OfficeStandIn; 8] = [
             include_bytes!("../fonts/SarturyEmo-Bold.ttf"),
         ],
     ),
-    // Filed as `Sarial` at weight 900, as Arial Black is filed under `Arial`.
+    // Filed as `Sarero` at weight 900, as Arial Black is filed under `Arial`.
     OfficeStandIn::new(
         "arial black",
-        "Sarial",
-        &[include_bytes!("../fonts/SarialBlack-Regular.ttf")],
+        "Sarero",
+        &[include_bytes!("../fonts/SareroBlack-Regular.ttf")],
     ),
 ];
 

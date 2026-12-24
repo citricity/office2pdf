@@ -133,7 +133,7 @@ FAMILIES = (
         ),
     ),
     Family(
-        "Sarial Black",
+        "Sarero Black",
         "Arial Black",
         ARCHIVO,
         (Style("Regular", 900, 900, "arial-black-regular"),),

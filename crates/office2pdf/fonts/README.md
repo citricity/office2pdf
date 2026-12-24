@@ -164,7 +164,7 @@ Fonts.
 - `ComicRelief-Bold.ttf` SHA-256: `33aee007212b696afd57d50c901135cd723cd188f7ad98f3a1c572ea64e8f0d5`
 - License: SIL Open Font License 1.1; see `ComicRelief-LICENSE.txt`
 
-## Sartos, Sarchet, Sartury Emo and Sarial Black 0.1
+## Sartos, Sarchet, Sartury Emo and Sarero Black 0.1
 
 These are made here, by `scripts/build_sartos.py`, each to stand in for one
 Office font:
@@ -175,7 +175,7 @@ Office font:
 | Sartos Narrow | Aptos Narrow | Noto Sans | 743 |
 | Sarchet | Trebuchet MS | Noto Sans | 556 |
 | Sartury Emo | Century Gothic | Outfit | 328 |
-| Sarial Black | Arial Black | Archivo | 418 |
+| Sarero Black | Arial Black | Archivo | 418 |
 
 Each letter is the free font's own, scaled to the Office font's x-height and
 cap height, taken from the free font's width axis (or widened, for Outfit,
@@ -184,12 +184,12 @@ unit. Of the Office font only those numbers and its line metrics are used; no
 outline, kerning or other table is. Sartos Narrow is scaled to the x-height
 alone. A character that a stand-in lacks comes from the next font in the chain.
 
-Sarchet, Sartury Emo and Sarial Black are painted only where the host has not
+Sarchet, Sartury Emo and Sarero Black are painted only where the host has not
 the Office font. Sartos and Sartos Narrow are painted also where it has: a
 host's own Aptos is not used, so that output does not depend on the host
 (issue #1463). A copy the document embeds or the caller supplies always wins.
 
-There is no italic, so italic text is slanted by the converter. Sarial Black
+There is no italic, so italic text is slanted by the converter. Sarero Black
 has one weight, as Arial Black does.
 
 - `Sartos-Regular.ttf` SHA-256: `f9f2d21e7ff0e06766ba21178ffc024be1c595c0fff673a7116468be99204512`
@@ -200,10 +200,10 @@ has one weight, as Arial Black does.
 - `Sarchet-Bold.ttf` SHA-256: `0f08296eaaf6e8542543e0844cbe1e282a3d8e0b5cb3b7137a598ab35f6c5a66`
 - `SarturyEmo-Regular.ttf` SHA-256: `ec185202c36724952188cb4986adc6b27af27e02dcaaf0c93b0a796fcdde1fdf`
 - `SarturyEmo-Bold.ttf` SHA-256: `7afcb04ebd9b627a4e2602ea7547e1e85a54c6af94e37dbe2bed81049e0b52cb`
-- `SarialBlack-Regular.ttf` SHA-256: `c9d0c27df98aa3abf88ae23ee3dbcca570e35940d9b39d309254eec5321be6df`
+- `SareroBlack-Regular.ttf` SHA-256: `5fcd347675f196e531c074c639c4df847638a33ace02bf09e55ae3c64d287a5b`
 - License: SIL Open Font License 1.1; see `SartosNarrow-LICENSE.txt` (Sartos,
   Sartos Narrow and Sarchet), `SarturyEmo-LICENSE.txt` and
-  `SarialBlack-LICENSE.txt`
+  `SareroBlack-LICENSE.txt`
 
 Rebuild with HarfBuzz 15.0.0's `hb-subset` and these files in one folder:
 
