@@ -974,6 +974,7 @@ impl<'a> PptxTableParser<'a> {
             | SolidFillCtx::RunHighlight
             | SolidFillCtx::EndParaHighlight
             | SolidFillCtx::ParagraphDefaultHighlight
+            | SolidFillCtx::PicFill
             | SolidFillCtx::None => {}
         }
     }

@@ -154,6 +154,7 @@ enum SolidFillCtx {
     /// Bullet marker color (inside `<a:buClr>`).
     BulletFill,
     /// Picture border color (inside `<p:pic>/<p:spPr>/<a:ln>`).
+    PicFill,
     PicLineFill,
 }
 

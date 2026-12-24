@@ -4,6 +4,7 @@ use super::package::{
 };
 use super::placeholders::PlaceholderGeometryMap;
 use super::*;
+use crate::parser::drawingml::ImageColorChange;
 use crate::parser::xml_util::OOXML_XML_VERSION;
 
 // ── Slide inheritance chain ─────────────────────────────────────────────
@@ -788,6 +789,17 @@ struct PictureState {
     blip_alpha: Option<f64>,
     /// True when `<a:blip><a:grayscl/>` applies a grayscale picture effect.
     blip_grayscale: bool,
+    /// `<a:clrChange>`, Office's "set transparent colour".
+    blip_color_change: Option<ImageColorChange>,
+    /// The image fills a shape, whose line runs astride its edge; a picture's
+    /// own line lies outside.
+    is_shape_fill: bool,
+    /// The picture has a three-dimensional form (`a:sp3d`), which PowerPoint
+    /// builds from a line astride the edge too.
+    is_solid: bool,
+    /// The paint behind the picture, seen where the picture is transparent.
+    fill: Option<Color>,
+    fill_alpha: Option<f64>,
     /// Preset geometry name from `<a:prstGeom prst>` ("crop to shape").
     prst_geom: Option<String>,
     /// Subpaths flattened from `<a:custGeom>`, normalized to the picture box.
@@ -806,6 +818,8 @@ struct PictureState {
     img_layer_embeds: Vec<String>,
     crop: Option<ImageCrop>,
     fill_rect: Option<crate::ir::ImageFillRect>,
+    /// The margin a source crop past the picture's edges leaves empty.
+    crop_margin: Option<crate::ir::ImageFillRect>,
     /// Clockwise rotation from `a:xfrm/@rot` (issue #682).
     rotation_deg: Option<f64>,
     /// Picture-frame mirrors from `a:xfrm` (issue #1017).
@@ -908,6 +922,8 @@ struct ShapeState {
     /// Source crop from the shape fill's `<a:srcRect>`.
     blip_crop: Option<ImageCrop>,
     blip_fill_rect: Option<crate::ir::ImageFillRect>,
+    /// The margin a source crop past the image's edges leaves empty.
+    blip_crop_margin: Option<crate::ir::ImageFillRect>,
     in_blip_fill: bool,
     in_xfrm: bool,
     in_text_xfrm: bool,
@@ -995,6 +1011,7 @@ impl Default for ShapeState {
             blip_grayscale: false,
             blip_crop: None,
             blip_fill_rect: None,
+            blip_crop_margin: None,
             in_blip_fill: false,
             in_xfrm: false,
             in_text_xfrm: false,
@@ -1149,7 +1166,8 @@ fn finalize_shape(
     };
     let mut picture_fill: Option<FixedElement> = if !shape.use_bg_fill && shape.blip_embed.is_some()
     {
-        let picture = PictureState {
+        let mut picture = PictureState {
+            is_shape_fill: true,
             x: shape.x,
             y: shape.y,
             cx: shape.cx,
@@ -1158,9 +1176,10 @@ fn finalize_shape(
             blip_alpha: shape.blip_alpha,
             blip_grayscale: shape.blip_grayscale,
             prst_geom: shape.prst_geom.clone(),
+            prst_adj: shape.adj_values.first().map(|value| value / 100_000.0),
             custom_geometry: shape.custom_geometry.clone(),
             crop: shape.blip_crop,
-            fill_rect: shape.blip_fill_rect,
+            fill_rect: shape.blip_fill_rect.or(shape.blip_crop_margin),
             rotation_deg: shape.rotation_deg,
             flip_h: shape.flip_h,
             flip_v: shape.flip_v,
@@ -1173,6 +1192,9 @@ fn finalize_shape(
             shadow: shape.shadow.clone(),
             ..PictureState::default()
         };
+        if picture.custom_geometry.is_empty() {
+            picture.custom_geometry = preset_clip_path(&picture);
+        }
         let (element, picture_warnings) = finalize_picture(&picture, images, warning_context);
         warnings.extend(picture_warnings);
         element
@@ -1489,16 +1511,28 @@ fn finalize_picture(
         ImageStrokeOutline {
             geometry,
             opacity: pic.ln_alpha,
+            is_outside: !(pic.is_shape_fill || pic.is_solid),
         }
     });
     let element = selected_asset.and_then(|asset| {
         asset.format().map(|format| {
             let mut clip_shape = picture_clip_shape(pic.prst_geom.as_deref(), pic.prst_adj);
+            let (data, format) = match pic.blip_color_change {
+                Some(change) if format == ImageFormat::Svg => (
+                    crate::parser::metafile::change_color(&asset.data, change)
+                        .unwrap_or_else(|| asset.data.clone()),
+                    format,
+                ),
+                Some(change) => {
+                    crate::parser::drawingml::apply_image_color_change(&asset.data, change)
+                        .unwrap_or_else(|| (asset.data.clone(), format))
+                }
+                None => (asset.data.clone(), format),
+            };
             let (data, format) = if pic.blip_grayscale {
-                crate::parser::drawingml::apply_image_grayscale(&asset.data)
-                    .unwrap_or_else(|| (asset.data.clone(), format))
+                crate::parser::drawingml::apply_image_grayscale(&data).unwrap_or((data, format))
             } else {
-                (asset.data.clone(), format)
+                (data, format)
             };
             let (data, format) = match pic.blip_alpha {
                 Some(alpha) if alpha < 1.0 => {
@@ -1583,6 +1617,136 @@ fn finalize_picture(
     (element, picture_warnings)
 }
 
+/// The outline a preset other than the plain, rounded and elliptic ones crops
+/// a picture to; empty when there is none.
+fn preset_clip_path(pic: &PictureState) -> Vec<crate::ir::Subpath> {
+    let Some(preset) = pic.prst_geom.as_deref().filter(|&preset| {
+        preset != "rect" && picture_clip_shape(Some(preset), pic.prst_adj).is_none()
+    }) else {
+        return Vec::new();
+    };
+    let adjusts: Vec<f64> = pic
+        .prst_adj
+        .map(|value| value * 100_000.0)
+        .into_iter()
+        .collect();
+    match prst_to_shape_kind(
+        preset,
+        emu_to_pt(pic.cx),
+        emu_to_pt(pic.cy),
+        false,
+        false,
+        ArrowHead::None,
+        ArrowHead::None,
+        &adjusts,
+    ) {
+        ShapeKind::Polygon { vertices } => vec![crate::ir::Subpath::closed_outline(vertices)],
+        ShapeKind::Path { subpaths } => subpaths,
+        // No outline of our own: the preset's definition has it.
+        _ => super::cached_presets::preset_outline(
+            preset,
+            pic.prst_adj,
+            pic.cx as f64,
+            pic.cy as f64,
+        ),
+    }
+}
+
+/// What PowerPoint paints under a picture: its own fill, or, for a picture
+/// that is only linked or names no image, the blank frame that says so.
+fn picture_backdrop(pic: &PictureState) -> Option<FixedElement> {
+    /// The frame's line, a device pixel of PowerPoint's own output.
+    const MISSING_PICTURE_LINE_PT: f64 = 0.14;
+    let is_missing =
+        pic.blip_embed.is_none() && pic.svg_blip_embed.is_none() && pic.img_layer_embeds.is_empty();
+    let fill = if is_missing {
+        Color::white()
+    } else {
+        pic.fill?
+    };
+    let (width, height) = (emu_to_pt(pic.cx), emu_to_pt(pic.cy));
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let kind = if is_missing {
+        ShapeKind::Rectangle
+    } else if pic.custom_geometry.is_empty() {
+        match picture_clip_shape(pic.prst_geom.as_deref(), pic.prst_adj) {
+            Some(ImageClipShape::Ellipse) => ShapeKind::Ellipse,
+            Some(ImageClipShape::RoundedRect(radius_fraction)) => {
+                ShapeKind::RoundedRectangle { radius_fraction }
+            }
+            None => ShapeKind::Rectangle,
+        }
+    } else {
+        ShapeKind::Path {
+            subpaths: pic.custom_geometry.clone(),
+        }
+    };
+    Some(FixedElement {
+        x: emu_to_pt(pic.x),
+        y: emu_to_pt(pic.y),
+        width,
+        height,
+        kind: FixedElementKind::Shape(Shape {
+            kind,
+            fill: Some(fill),
+            gradient_fill: None,
+            pattern_fill: None,
+            stroke: is_missing.then(|| BorderSide {
+                width: MISSING_PICTURE_LINE_PT,
+                color: Color::black(),
+                style: BorderLineStyle::Solid,
+                join: LineJoin::default(),
+                cap: LineCap::default(),
+            }),
+            rotation_deg: pic.rotation_deg,
+            opacity: pic.fill_alpha.filter(|_| !is_missing),
+            stroke_opacity: None,
+            shadow: None,
+            top_bevel: None,
+        }),
+    })
+}
+
+/// `<a:clrChange>`, whose start tag has just been read.
+fn parse_color_change(
+    reader: &mut Reader<&[u8]>,
+    theme: &ThemeData,
+    color_map: &ColorMapData,
+) -> Option<ImageColorChange> {
+    let mut sides: [Option<ParsedColor>; 2] = [None, None];
+    let mut side = 0usize;
+    loop {
+        let color = match reader.read_event() {
+            Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
+                b"clrFrom" => {
+                    side = 0;
+                    continue;
+                }
+                b"clrTo" => {
+                    side = 1;
+                    continue;
+                }
+                _ => parse_color_from_start(reader, e, theme, color_map),
+            },
+            Ok(Event::Empty(ref e)) => parse_color_from_empty(e, theme, color_map),
+            Ok(Event::End(ref e)) if e.local_name().as_ref() == b"clrChange" => break,
+            Ok(Event::Eof) | Err(_) => return None,
+            _ => continue,
+        };
+        sides[side].get_or_insert(color);
+    }
+    let [Some(from), Some(to)] = sides else {
+        return None;
+    };
+    Some(ImageColorChange {
+        from: from.color?,
+        to: to.color?,
+        to_alpha: (to.alpha.unwrap_or(1.0).clamp(0.0, 1.0) * 255.0).round() as u8,
+    })
+}
+
 /// Map a picture's preset geometry to a renderable clip shape
 /// (PowerPoint "crop to shape"); unsupported geometries clip nothing.
 fn picture_clip_shape(
@@ -1616,6 +1780,27 @@ fn parse_fill_rect(element: &BytesStart<'_>) -> Option<crate::ir::ImageFillRect>
         top: fraction(b"t"),
         right: fraction(b"r"),
         bottom: fraction(b"b"),
+    };
+    (rect != crate::ir::ImageFillRect::default()).then_some(rect)
+}
+
+/// A negative `a:srcRect` side takes the source rectangle past the picture's
+/// edge, so the picture covers only part of its frame: the share of the frame
+/// left empty on each side.
+fn parse_crop_margin(element: &BytesStart<'_>) -> Option<crate::ir::ImageFillRect> {
+    let sides = parse_fill_rect(element)?;
+    let width = 1.0 - sides.left - sides.right;
+    let height = 1.0 - sides.top - sides.bottom;
+    let covers = |length: f64| length.is_finite() && length > 0.0;
+    if !(covers(width) && covers(height)) {
+        return None;
+    }
+    let margin = |side: f64, length: f64| (-side).max(0.0) / length;
+    let rect = crate::ir::ImageFillRect {
+        left: margin(sides.left, width),
+        top: margin(sides.top, height),
+        right: margin(sides.right, width),
+        bottom: margin(sides.bottom, height),
     };
     (rect != crate::ir::ImageFillRect::default()).then_some(rect)
 }
@@ -1986,6 +2171,10 @@ fn apply_solid_fill_color(
         SolidFillCtx::BulletFill => {
             bullet_def.color = parsed.color.map(PptxBulletColorSource::Explicit);
         }
+        SolidFillCtx::PicFill => {
+            pic.fill = parsed.color;
+            pic.fill_alpha = parsed.alpha;
+        }
         SolidFillCtx::PicLineFill => {
             pic.ln_color = parsed.color;
             pic.ln_alpha = parsed.alpha;
@@ -2326,6 +2515,17 @@ impl<'a> SlideXmlParser<'a> {
                         self.pic.cy as f64,
                     ),
                 );
+            }
+            b"clrChange" if self.in_pic => {
+                self.pic.blip_color_change =
+                    parse_color_change(reader, self.ctx.theme, self.ctx.color_map);
+            }
+            // Its children say how deep; the empty form says nothing.
+            b"sp3d" if self.in_pic && self.pic.in_sp_pr => self.pic.is_solid = true,
+            // The extension keeps the effects, fill and line switched off
+            // (`a14:hiddenEffects`), which are not to be drawn.
+            b"extLst" if self.in_pic && self.pic.in_sp_pr => {
+                crate::parser::xml_util::skip_element(reader, b"extLst");
             }
             b"effectLst" if self.in_pic && self.pic.in_sp_pr => {
                 self.pic.shadow = parse_effect_list(reader, self.ctx.theme, self.ctx.color_map);
@@ -2723,6 +2923,7 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"srcRect" if self.shape.in_blip_fill => {
                 self.shape.blip_crop = parse_src_rect(e);
+                self.shape.blip_crop_margin = parse_crop_margin(e);
             }
             b"fillRect" if self.shape.in_blip_fill => {
                 self.shape.blip_fill_rect = parse_fill_rect(e);
@@ -2844,6 +3045,9 @@ impl<'a> SlideXmlParser<'a> {
             b"solidFill" if self.in_pic && self.pic.in_ln => {
                 self.solid_fill_ctx = SolidFillCtx::PicLineFill;
             }
+            b"solidFill" if self.in_pic && self.pic.in_sp_pr => {
+                self.solid_fill_ctx = SolidFillCtx::PicFill;
+            }
             b"prstDash" if self.in_pic && self.pic.in_ln => {
                 self.pic.ln_dash_style = get_attr_str(e, b"val")
                     .as_deref()
@@ -2855,7 +3059,7 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"blipFill" if self.in_pic => {}
             b"blip" if self.in_pic => {
-                self.pic.blip_embed = get_attr_str(e, b"r:embed");
+                self.pic.blip_embed = get_attr_str(e, b"r:embed").filter(|id| !id.is_empty());
             }
             b"alphaModFix" if self.in_pic => {
                 if let Some(alpha) = crate::parser::drawingml::parse_alpha_mod_fix(e) {
@@ -2878,6 +3082,7 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"srcRect" if self.in_pic => {
                 self.pic.crop = parse_src_rect(e);
+                self.pic.crop_margin = parse_crop_margin(e);
             }
             b"fillRect" if self.in_pic => {
                 self.pic.fill_rect = parse_fill_rect(e);
@@ -2947,7 +3152,7 @@ impl<'a> SlideXmlParser<'a> {
                 self.gf.cy = get_attr_i64(e, b"cy").unwrap_or(0);
             }
             b"blip" if self.in_pic => {
-                self.pic.blip_embed = get_attr_str(e, b"r:embed");
+                self.pic.blip_embed = get_attr_str(e, b"r:embed").filter(|id| !id.is_empty());
             }
             b"alphaModFix" if self.in_pic => {
                 if let Some(alpha) = crate::parser::drawingml::parse_alpha_mod_fix(e) {
@@ -2970,6 +3175,7 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"srcRect" if self.in_pic => {
                 self.pic.crop = parse_src_rect(e);
+                self.pic.crop_margin = parse_crop_margin(e);
             }
             b"fillRect" if self.in_pic => {
                 self.pic.fill_rect = parse_fill_rect(e);
@@ -3106,6 +3312,7 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"srcRect" if self.shape.in_blip_fill => {
                 self.shape.blip_crop = parse_src_rect(e);
+                self.shape.blip_crop_margin = parse_crop_margin(e);
             }
             b"fillRect" if self.shape.in_blip_fill => {
                 self.shape.blip_fill_rect = parse_fill_rect(e);
@@ -3668,6 +3875,11 @@ impl<'a> SlideXmlParser<'a> {
                     self.pic.custom_geometry = inherited.subpaths.to_vec();
                     self.pic.prst_geom = Some(inherited.preset.unwrap_or("rect").to_string());
                 }
+                self.pic.fill_rect = self.pic.fill_rect.or(self.pic.crop_margin);
+                if self.pic.custom_geometry.is_empty() {
+                    self.pic.custom_geometry = preset_clip_path(&self.pic);
+                }
+                self.elements.extend(picture_backdrop(&self.pic));
                 let (element, picture_warnings) =
                     finalize_picture(&self.pic, self.ctx.images, self.ctx.warning_context);
                 self.warnings.extend(picture_warnings);

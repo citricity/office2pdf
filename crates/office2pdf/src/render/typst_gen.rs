@@ -3340,6 +3340,7 @@ fn generate_fixed_element(
         }
         FixedElementKind::Image(img) => {
             if let Some(ref shadow) = img.shadow {
+                let shadow_stroke = shapes::picture_shadow_stroke(img);
                 let dir_rad = shadow.direction.to_radians();
                 let dx = shadow.distance * dir_rad.cos();
                 let dy = shadow.distance * dir_rad.sin();
@@ -3352,20 +3353,20 @@ fn generate_fixed_element(
                         ctx,
                         &ShapeKind::Rectangle,
                         (elem.width, elem.height),
-                        &img.stroke,
+                        &shadow_stroke,
                         shadow,
                         shapes::ShadowSource::OPAQUE,
                         (dx, dy),
                     );
                 } else {
-                    // A picture's `a:ln` straddles its frame exactly as a shape's
-                    // does, so the silhouette PowerPoint casts is the frame grown
-                    // by half that width (issue #1057).
-                    let outline_outset: f64 = shadow_outline_outset(&img.stroke);
+                    // PowerPoint casts the shadow of the stroked silhouette, the
+                    // frame grown by as much as the line reaches past it
+                    // (issue #1057).
+                    let outline_outset: f64 = shadow_outline_outset(&shadow_stroke);
                     // …and it turns the frame's corners the way that `a:ln`'s
                     // join does, so the shadow duplicate carries the same arc
                     // rather than a mitre (issue #1138).
-                    let silhouette_radius: f64 = shadow_silhouette_corner_radius(&img.stroke);
+                    let silhouette_radius: f64 = shadow_silhouette_corner_radius(&shadow_stroke);
                     let alpha: u8 = shadow_alpha(shadow);
                     {
                         let expansion = outline_outset;

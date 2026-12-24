@@ -119,15 +119,18 @@ fn an_ole_objects_preview_is_drawn_with_its_crop_and_outline() {
 
 #[test]
 fn an_ole_object_without_a_picture_is_drawn_from_the_legacy_drawing() {
+    let object =
+        r#"<p:oleObj spid="_x0000_s1026" r:id="rId7" progId="Sheet"><p:embed/></p:oleObj>"#;
     let elements = parse(
-        &ole_frame(
-            r#"<p:oleObj spid="_x0000_s1026" r:id="rId7" progId="Sheet"><p:embed/></p:oleObj>"#,
-        ),
+        &ole_frame(object),
         vml_drawing(
             r##"<v:shape id="_x0000_s1026" type="#_x0000_t75" style='position:absolute;left:1pt;top:2pt;width:3pt;height:4pt'><v:imagedata o:relid="rId1" o:title=""/></v:shape>"##,
         ),
     );
     assert_eq!(elements.len(), 1);
+    // The other spelling of the id: a named shape.
+    let named = r##"<v:shape id="Object_x0020_1" o:spid="_x0000_s1026" type="#_x0000_t75" style="width:3pt;height:4pt"><v:imagedata o:relid="rId1"/></v:shape>"##;
+    assert_eq!(parse(&ole_frame(object), vml_drawing(named)).len(), 1);
     // The frame is where the slide says, not where the drawing does.
     assert_eq!(bounds(&elements[0]), [100.0, 50.0, 200.0, 100.0]);
     assert_green(&elements[0]);
@@ -197,4 +200,144 @@ fn damaged_legacy_drawings_draw_nothing() {
     ] {
         assert!(parse("", vml_drawing(shape)).is_empty(), "{shape}");
     }
+}
+
+#[test]
+fn a_metafiles_faces_make_the_conversion_look_for_fonts() {
+    let page = |format: ImageFormat, data: &[u8]| {
+        let mut elements = parse(
+            &preview(r#"<a:blip r:embed="rId3"/>"#, ""),
+            vec![image("rId3", "image1.bmp", make_test_bmp())],
+        );
+        let FixedElementKind::Image(picture) = &mut elements[0].kind else {
+            panic!("the picture is drawn");
+        };
+        picture.format = format;
+        picture.data = data.to_vec().into();
+        let slide = make_slide_xml(&[]);
+        let data = build_test_pptx_with_images(SLIDE_CX, SLIDE_CY, &[(slide, Vec::new())]);
+        let (mut doc, _) = PptxParser.parse(&data, &ConvertOptions::default()).unwrap();
+        let Page::Fixed(page) = &mut doc.pages[0] else {
+            panic!("a slide is a fixed page");
+        };
+        page.elements = elements;
+        crate::render::font_subst::document_requests_font_families(&doc)
+    };
+    assert!(page(
+        ImageFormat::Svg,
+        br#"<svg><text font-family="'Calibri'"/></svg>"#
+    ));
+    assert!(!page(ImageFormat::Svg, b"<svg><path/></svg>"));
+    assert!(!page(ImageFormat::Bmp, &make_test_bmp()));
+}
+
+#[test]
+fn effects_a_picture_keeps_switched_off_are_not_drawn() {
+    let hidden = r#"<a:extLst><a:ext uri="{AF507438-7753-43E0-B8FC-AC1667EBCBE1}"><a14:hiddenEffects xmlns:a14="urn:a14"><a:effectLst><a:outerShdw dist="35921" dir="2700000"><a:srgbClr val="808080"/></a:outerShdw></a:effectLst></a14:hiddenEffects></a:ext><a:ext uri="{909E8E84-426E-40DD-AFC4-6F175D3DCCD1}"><a14:hiddenFill xmlns:a14="urn:a14"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a14:hiddenFill></a:ext></a:extLst>"#;
+    let elements = parse(
+        &preview(r#"<a:blip r:embed="rId3"/>"#, hidden),
+        vec![image("rId3", "image1.bmp", make_test_bmp())],
+    );
+    assert_eq!(elements.len(), 1);
+    assert!(get_image(&elements[0]).shadow.is_none());
+}
+
+#[test]
+fn a_pictures_own_fill_lies_under_it() {
+    let elements = parse(
+        &preview(
+            r#"<a:blip r:embed="rId3"/>"#,
+            r#"<a:solidFill><a:srgbClr val="FFFF00"/></a:solidFill><a:ln><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:ln>"#,
+        ),
+        vec![image("rId3", "image1.bmp", make_test_bmp())],
+    );
+    assert_eq!(elements.len(), 2);
+    assert_eq!(get_shape(&elements[0]).fill, Some(Color::new(255, 255, 0)));
+    assert_eq!(bounds(&elements[0]), bounds(&elements[1]));
+    let stroke = get_image(&elements[1]).stroke.clone().unwrap();
+    assert_eq!(stroke.color, Color::new(0, 0, 255));
+}
+
+#[test]
+fn a_picture_without_an_image_of_its_own_leaves_a_blank_frame() {
+    for blip in [r#"<a:blip r:link="rId3"/>"#, ""] {
+        let elements = parse(&preview(blip, ""), Vec::new());
+        assert_eq!(elements.len(), 1);
+        assert_eq!(bounds(&elements[0]), [100.0, 50.0, 200.0, 100.0]);
+        let frame = get_shape(&elements[0]);
+        assert_eq!(frame.fill, Some(Color::white()));
+        assert_eq!(frame.stroke.as_ref().unwrap().color, Color::black());
+    }
+}
+
+#[test]
+fn a_preset_outline_crops_the_picture() {
+    let picture =
+        preview(r#"<a:blip r:embed="rId3"/>"#, "").replace(r#"prst="rect""#, r#"prst="triangle""#);
+    let elements = parse(&picture, vec![image("rId3", "image1.wmf", green_wmf())]);
+    let svg = String::from_utf8_lossy(&get_image(&elements[0]).data).into_owned();
+    assert!(svg.contains("<clipPath"), "{svg}");
+
+    // A preset we draw no outline of our own for comes from its definition.
+    let picture = preview(r#"<a:blip r:embed="rId3"/>"#, "")
+        .replace(r#"prst="rect""#, r#"prst="parallelogram""#);
+    let elements = parse(&picture, vec![image("rId3", "image1.wmf", green_wmf())]);
+    let svg = String::from_utf8_lossy(&get_image(&elements[0]).data).into_owned();
+    assert!(svg.contains("<clipPath"), "{svg}");
+}
+
+#[test]
+fn a_crop_past_the_edges_leaves_a_margin() {
+    // The source rectangle is twice as wide as the picture.
+    let picture = preview(r#"<a:blip r:embed="rId3"/>"#, "").replace(
+        r#"<a:blip r:embed="rId3"/>"#,
+        r#"<a:blip r:embed="rId3"/><a:srcRect l="-50000" r="-50000" b="50000"/><a:stretch/>"#,
+    );
+    let elements = parse(&picture, vec![image("rId3", "image1.wmf", green_wmf())]);
+    let image = get_image(&elements[0]);
+    let margin = image.fill_rect.expect("a margin");
+    assert_eq!((margin.left, margin.right), (0.25, 0.25));
+    assert_eq!((margin.top, margin.bottom), (0.0, 0.0));
+    assert_eq!(image.crop.map(|crop| crop.bottom), Some(0.5));
+}
+
+#[test]
+fn a_transparent_colour_leaves_the_picture() {
+    let blip = r#"<a:blip r:embed="rId3"><a:clrChange><a:clrFrom><a:srgbClr val="FF0000"/></a:clrFrom><a:clrTo><a:srgbClr val="FF0000"><a:alpha val="0"/></a:srgbClr></a:clrTo></a:clrChange></a:blip>"#;
+    let elements = parse(
+        &preview(blip, ""),
+        vec![image("rId3", "image1.bmp", make_test_bmp())],
+    );
+    let pixels = image::load_from_memory(&get_image(&elements[0]).data)
+        .unwrap()
+        .into_rgba8();
+    assert_eq!(pixels.get_pixel(0, 0).0[3], 0);
+
+    let green = blip.replace("FF0000", "00FF00");
+    let elements = parse(
+        &preview(&green, ""),
+        vec![image("rId3", "image1.wmf", green_wmf())],
+    );
+    let svg = String::from_utf8_lossy(&get_image(&elements[0]).data).into_owned();
+    assert!(
+        svg.contains("fill=\"none\"") && !svg.contains("#00ff00"),
+        "{svg}"
+    );
+}
+
+#[test]
+fn a_flat_pictures_line_lies_outside_and_a_solid_ones_astride() {
+    let is_outside = |solid: &str| {
+        let properties = format!(
+            r#"<a:ln w="38100"><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:ln>{solid}"#
+        );
+        let picture = preview(r#"<a:blip r:embed="rId3"/>"#, &properties);
+        let elements = parse(&picture, vec![image("rId3", "image1.wmf", green_wmf())]);
+        let outline = get_image(&elements[0]).stroke_outline.clone();
+        outline.expect("a line").is_outside
+    };
+    assert!(is_outside(""));
+    assert!(!is_outside(
+        r#"<a:sp3d><a:bevelT w="25400" h="19050"/></a:sp3d>"#
+    ));
 }
