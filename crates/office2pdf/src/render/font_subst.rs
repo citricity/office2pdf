@@ -723,11 +723,12 @@ fn table_entry(normalized_family: &str) -> Option<(FamilyClass, &'static [&'stat
     use FamilyClass::{Monospace, SansSerif, Serif};
     Some(match normalized_family {
         "calibri" => (SansSerif, &["Carlito", "Liberation Sans"]),
-        // LibreOffice 25.2 resolves the unembedded Aptos footer in the Office
-        // poster fixture to Noto Sans 2.015. The paint-chain builder also
+        // The bundled Sartos has Aptos's own widths. Noto Sans 2.015, which
+        // LibreOffice 25.2 resolves the Aptos footer of the Office poster
+        // fixture to, has the characters it lacks. The paint-chain builder also
         // suppresses an incidental host Aptos while preserving a caller- or
         // package-provided face (issue #1463).
-        "aptos" => (SansSerif, &["Noto Sans"]),
+        "aptos" => (SansSerif, &["Sartos", "Noto Sans"]),
         // The bundled Sartos Narrow has Aptos Narrow's own widths. It is named
         // `Sartos` here because the book files it so, at a condensed stretch.
         // Calibri is left out: one from an Office folder would rank above it.
@@ -786,7 +787,9 @@ fn table_entry(normalized_family: &str) -> Option<(FamilyClass, &'static [&'stat
         "tahoma" => (SansSerif, &["Wine Tahoma", "Liberation Sans", "Arimo"]),
         "georgia" => (Serif, &["DejaVu Serif"]),
         "consolas" => (Monospace, &["Inconsolata"]),
-        "trebuchet ms" => (SansSerif, &["Ubuntu"]),
+        "trebuchet ms" => (SansSerif, &["Sarchet", "Ubuntu"]),
+        "century gothic" => (SansSerif, &["Sartury Emo"]),
+        "arial black" => (SansSerif, &["Sarero"]),
         "impact" => (SansSerif, &["Oswald"]),
         // LibreOffice 25.2 resolves the unembedded display faces in the
         // Office poster template from issue #1458 to Noto Serif 2.015. Keep
@@ -1949,7 +1952,7 @@ fn visit_block_fonts(block: &Block, visitor: &mut impl FnMut(&str, &str) -> bool
     }
 }
 
-/// Offer the chart default and axis faces to the visitor with their text sample.
+/// Offer every face a chart names to the visitor with the chart's text sample.
 ///
 /// Chart strings decide each face's fallback chain as a run's text does.
 /// A document whose *only* font request
@@ -1962,6 +1965,20 @@ pub(super) fn visit_chart_fonts(
     visitor: &mut impl FnMut(&str, &str) -> bool,
 ) -> bool {
     let sample: String = chart.text_sample();
+    let typefaces: &crate::ir::ChartTypefaces = &chart.axis_details.typefaces;
+    let label_faces = chart.series.iter().flat_map(|series| {
+        let labels = &series.data_labels;
+        let points = labels.points.iter().filter_map(|point| point.look.as_ref());
+        points
+            .map(|look| look.typeface.as_deref())
+            .chain(
+                series
+                    .trendlines
+                    .iter()
+                    .map(|trend| trend.label.typeface.as_deref()),
+            )
+            .chain([labels.typeface.as_deref()])
+    });
     [
         chart.text_font_family.as_deref(),
         chart.category_axis_text_font_family.as_deref(),
@@ -1971,8 +1988,15 @@ pub(super) fn visit_chart_fonts(
             .secondary_value_axis
             .as_ref()
             .and_then(|axis| axis.text_font_family.as_deref()),
+        typefaces.title.as_deref(),
+        typefaces.category_title.as_deref(),
+        typefaces.value_title.as_deref(),
+        typefaces.secondary_value_title.as_deref(),
+        typefaces.legend.as_deref(),
+        typefaces.data_table.as_deref(),
     ]
     .into_iter()
+    .chain(label_faces)
     .flatten()
     .all(|family| visitor(family, &sample))
 }

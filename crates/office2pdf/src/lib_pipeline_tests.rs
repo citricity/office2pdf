@@ -314,7 +314,7 @@ fn bundled_sans_families_are_loaded_only_for_their_document_requests() {
         let mut fonts = load_additional_fonts(&options).expect("load default fonts");
         for _ in 0..2 {
             extend_office_stand_ins(&mut fonts, &document(stand_in.requested), |_| false);
-            assert_eq!(count(&fonts), 2, "{}", stand_in.family);
+            assert_eq!(count(&fonts), stand_in.fonts().len(), "{}", stand_in.family);
         }
         let mut on_host = load_additional_fonts(&options).expect("load default fonts");
         extend_office_stand_ins(&mut on_host, &document(stand_in.requested), |family| {
@@ -327,6 +327,14 @@ fn bundled_sans_families_are_loaded_only_for_their_document_requests() {
             stand_in.requested
         );
     }
+
+    // Aptos and Aptos Narrow have stand-ins of one family; both must load.
+    let mut both = load_additional_fonts(&options).expect("load default fonts");
+    for family in ["Aptos", "Aptos Narrow", "Aptos"] {
+        extend_office_stand_ins(&mut both, &document(family), |_| false);
+    }
+    let sartos = both.iter().filter(|font| font.info().family == "Sartos");
+    assert_eq!(sartos.count(), 4);
 }
 
 #[test]

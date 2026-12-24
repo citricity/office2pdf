@@ -2700,3 +2700,45 @@ fn a_changed_font_directory_rebuilds_the_font_set_kept_for_the_compiler() {
         "the compiler's font set holds the added font"
     );
 }
+
+/// Before a conversion has fonts of its own, as while a file is being parsed,
+/// text has to be measured on the bundled face that will be painted.
+#[test]
+fn a_family_the_host_lacks_is_measured_on_its_bundled_stand_in() {
+    for (requested, family, bold) in [
+        ("century gothic", "Sartury Emo", false),
+        ("century gothic", "Sartury Emo", true),
+        ("aptos", "Sartos", false),
+        ("aptos narrow", "Sartos Narrow", true),
+    ] {
+        let stand_in = crate::bundled_fonts::OFFICE_STAND_INS
+            .iter()
+            .find(|stand_in| stand_in.requested == requested)
+            .expect("the family has a stand-in");
+        let own = stand_in
+            .fonts()
+            .iter()
+            .find(|font| (font.info().variant.weight.to_number() == 700) == bold)
+            .expect("the stand-in has both weights");
+        // The host has no family of the stand-in's name.
+        assert_eq!(
+            glyph_advances_em(family, bold, "Budget 26"),
+            font_glyph_advances_em(own, "Budget 26"),
+            "{family}"
+        );
+    }
+}
+
+/// A host's own Aptos is not painted, so its stand-in must load beside it.
+#[test]
+fn a_hosts_own_aptos_does_not_count_as_one_to_paint() {
+    assert!(!host_has_family(&[], "aptos"));
+    for dir in crate::render::font_context::default_font_search_paths() {
+        let (book, _) = discover_fonts(std::slice::from_ref(dir), false, false);
+        assert_eq!(
+            host_has_family(std::slice::from_ref(dir), "aptos"),
+            book.contains_family("aptos"),
+            "a copy the caller supplies counts"
+        );
+    }
+}

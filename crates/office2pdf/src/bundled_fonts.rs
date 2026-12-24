@@ -65,6 +65,22 @@ pub(crate) fn selawik_fonts() -> &'static [Font] {
     })
 }
 
+/// The face of the bundled stand-in family `family` nearest to `variant`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn office_stand_in_face(
+    family: &str,
+    variant: typst::text::FontVariant,
+) -> Option<Font> {
+    let faces: Vec<&Font> = OFFICE_STAND_INS
+        .iter()
+        .filter(|stand_in| stand_in.family.eq_ignore_ascii_case(family))
+        .flat_map(|stand_in| stand_in.fonts())
+        .collect();
+    let book = typst::text::FontBook::from_fonts(faces.iter().copied());
+    let index = book.select(&family.to_lowercase(), variant)?;
+    faces.get(index).map(|face| (*face).clone())
+}
+
 /// A free family that stands in for one Office family on a host without it.
 ///
 /// Each was kept because it lands Windows Excel's sheets closer to Excel's own
@@ -76,13 +92,17 @@ pub(crate) struct OfficeStandIn {
     pub(crate) requested: &'static str,
     /// The bundled family's own name, which leads the Office family's chain.
     pub(crate) family: &'static str,
-    /// The regular and the bold face.
-    faces: [&'static [u8]; 2],
+    /// The regular and the bold face, or the only one.
+    faces: &'static [&'static [u8]],
     parsed: OnceLock<Vec<Font>>,
 }
 
 impl OfficeStandIn {
-    const fn new(requested: &'static str, family: &'static str, faces: [&'static [u8]; 2]) -> Self {
+    const fn new(
+        requested: &'static str,
+        family: &'static str,
+        faces: &'static [&'static [u8]],
+    ) -> Self {
         Self {
             requested,
             family,
@@ -94,15 +114,15 @@ impl OfficeStandIn {
     /// The family's faces, parsed once.
     pub(crate) fn fonts(&self) -> &[Font] {
         self.parsed
-            .get_or_init(|| crate::render::pdf::load_fonts_from_bytes(self.faces))
+            .get_or_init(|| crate::render::pdf::load_fonts_from_bytes(self.faces.iter().copied()))
     }
 }
 
-pub(crate) static OFFICE_STAND_INS: [OfficeStandIn; 4] = [
+pub(crate) static OFFICE_STAND_INS: [OfficeStandIn; 8] = [
     OfficeStandIn::new(
         "tahoma",
         "Wine Tahoma",
-        [
+        &[
             include_bytes!("../fonts/WineTahoma.ttf"),
             include_bytes!("../fonts/WineTahoma-Bold.ttf"),
         ],
@@ -110,7 +130,7 @@ pub(crate) static OFFICE_STAND_INS: [OfficeStandIn; 4] = [
     OfficeStandIn::new(
         "verdana",
         "DejaVu Sans Office",
-        [
+        &[
             include_bytes!("../fonts/DejaVuSansOffice.ttf"),
             include_bytes!("../fonts/DejaVuSansOffice-Bold.ttf"),
         ],
@@ -118,7 +138,7 @@ pub(crate) static OFFICE_STAND_INS: [OfficeStandIn; 4] = [
     OfficeStandIn::new(
         "comic sans ms",
         "Comic Relief",
-        [
+        &[
             include_bytes!("../fonts/ComicRelief-Regular.ttf"),
             include_bytes!("../fonts/ComicRelief-Bold.ttf"),
         ],
@@ -127,14 +147,44 @@ pub(crate) static OFFICE_STAND_INS: [OfficeStandIn; 4] = [
     // stretch. No host has a family called `Aptos Narrow` either, for the same
     // reason, and a host's own copy is not painted (issue #1463), so this one
     // loads wherever the family is asked for. A copy the caller or the
-    // document supplies still leads the chain.
+    // document supplies still leads the chain. The same goes for Aptos.
     OfficeStandIn::new(
         "aptos narrow",
         "Sartos",
-        [
+        &[
             include_bytes!("../fonts/SartosNarrow-Regular.ttf"),
             include_bytes!("../fonts/SartosNarrow-Bold.ttf"),
         ],
+    ),
+    OfficeStandIn::new(
+        "aptos",
+        "Sartos",
+        &[
+            include_bytes!("../fonts/Sartos-Regular.ttf"),
+            include_bytes!("../fonts/Sartos-Bold.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "trebuchet ms",
+        "Sarchet",
+        &[
+            include_bytes!("../fonts/Sarchet-Regular.ttf"),
+            include_bytes!("../fonts/Sarchet-Bold.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "century gothic",
+        "Sartury Emo",
+        &[
+            include_bytes!("../fonts/SarturyEmo-Regular.ttf"),
+            include_bytes!("../fonts/SarturyEmo-Bold.ttf"),
+        ],
+    ),
+    // Filed as `Sarero` at weight 900, as Arial Black is filed under `Arial`.
+    OfficeStandIn::new(
+        "arial black",
+        "Sarero",
+        &[include_bytes!("../fonts/SareroBlack-Regular.ttf")],
     ),
 ];
 
@@ -227,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn every_office_stand_in_has_a_regular_and_a_bold_face_that_leads_its_chain() {
+    fn every_office_stand_in_has_its_faces_and_leads_its_chain() {
         for stand_in in &OFFICE_STAND_INS {
             let fonts = stand_in.fonts();
             let mut weights: Vec<u16> = fonts
@@ -235,7 +285,13 @@ mod tests {
                 .map(|font| font.info().variant.weight.to_number())
                 .collect();
             weights.sort_unstable();
-            assert_eq!(weights, vec![400, 700], "{}", stand_in.family);
+            // Arial Black is one face, and has no bold.
+            let expected: &[u16] = if stand_in.requested == "arial black" {
+                &[900]
+            } else {
+                &[400, 700]
+            };
+            assert_eq!(weights, expected, "{}", stand_in.family);
             for font in fonts {
                 assert_eq!(font.info().family, stand_in.family);
                 for character in ['A', 'z', '0', 'É', '€'] {
@@ -310,6 +366,60 @@ mod tests {
                 checked += 1;
             }
             assert_eq!(checked, 743, "every character of the face is checked");
+        }
+    }
+
+    /// Every character of the made stand-ins keeps the Office font's width.
+    #[test]
+    fn the_made_stand_ins_have_the_office_fonts_metrics() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../scripts/stand_in_targets.json"
+        );
+        let text = std::fs::read_to_string(path).expect("the numbers they are made from");
+        let targets: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        for (requested, styles, characters) in [
+            ("aptos", &["aptos-regular", "aptos-bold"][..], 989),
+            (
+                "trebuchet ms",
+                &["trebuchet-ms-regular", "trebuchet-ms-bold"],
+                556,
+            ),
+            (
+                "century gothic",
+                &["century-gothic-regular", "century-gothic-bold"],
+                328,
+            ),
+            ("arial black", &["arial-black-regular"], 418),
+        ] {
+            let stand_in = OFFICE_STAND_INS
+                .iter()
+                .find(|stand_in| stand_in.requested == requested)
+                .expect("a bundled stand-in");
+            assert_eq!(stand_in.fonts().len(), styles.len());
+            for (font, style) in stand_in.fonts().iter().zip(styles) {
+                let target = &targets[*style];
+                let instance = crate::render::pdf::measured_instance(font);
+                let ttf = instance.ttf();
+                assert_eq!(Some(i64::from(ttf.ascender())), target["ascent"].as_i64());
+                assert_eq!(Some(i64::from(ttf.descender())), target["descent"].as_i64());
+                let advances = target["advances"].as_array().expect("advances");
+                let mut checked = 0;
+                for (character, advance) in target["characters"]
+                    .as_str()
+                    .expect("characters")
+                    .chars()
+                    .zip(advances)
+                {
+                    let Some(glyph) = ttf.glyph_index(character) else {
+                        continue;
+                    };
+                    let units = ttf.glyph_hor_advance(glyph).map(u64::from);
+                    assert_eq!(units, advance.as_u64(), "{style} {character:?}");
+                    checked += 1;
+                }
+                assert_eq!(checked, characters, "{style}");
+            }
         }
     }
 

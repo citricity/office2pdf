@@ -668,10 +668,16 @@ fn get_fonts_for_extra_paths(font_paths: &[PathBuf]) -> Arc<CachedFontData> {
     cached
 }
 
-/// Whether the font set a conversion with these font directories compiles
-/// against, the host's fonts included, has `family`.
+/// Whether a conversion with these font directories of its own paints `family`
+/// in a real copy: one of theirs or, but for Aptos, one of the host's.
+///
+/// A host's own Aptos is never painted (issue #1463), so it is as good as absent.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn host_has_family(font_dirs: &[PathBuf], family: &str) -> bool {
+    if family.eq_ignore_ascii_case("aptos") {
+        let (book, _) = discover_fonts(font_dirs, false, false);
+        return book.contains_family("aptos");
+    }
     let search_paths = super::font_context::conversion_search_paths(font_dirs);
     get_fonts_for_extra_paths(&search_paths)
         .book
@@ -2924,15 +2930,30 @@ fn face_advance_em(
     let data = get_fonts_for_extra_paths(super::font_context::default_font_search_paths());
     let advance: Option<f64> = super::font_subst::family_candidates(family)
         .iter()
-        .find_map(|candidate| data.book.select(&candidate.to_lowercase(), variant))
-        .and_then(|index| data.fonts.get(index))
-        .and_then(|slot| slot.get())
+        .find_map(|candidate| host_or_bundled_face(&data, candidate, variant))
         .and_then(|font| advance_for(&font));
     cache
         .lock()
         .expect("face advance cache mutex should not be poisoned")
         .insert(key, advance);
     advance
+}
+
+/// The face of `candidate` the host has, else the bundled stand-in of that name.
+///
+/// A parser measures text before the document's stand-ins are loaded, and has
+/// to measure it on the face that will be painted.
+#[cfg(not(target_arch = "wasm32"))]
+fn host_or_bundled_face(
+    data: &CachedFontData,
+    candidate: &str,
+    variant: typst::text::FontVariant,
+) -> Option<typst::text::Font> {
+    data.book
+        .select(&candidate.to_lowercase(), variant)
+        .and_then(|index| data.fonts.get(index))
+        .and_then(|slot| slot.get())
+        .or_else(|| crate::bundled_fonts::office_stand_in_face(candidate, variant))
 }
 
 /// Total horizontal advance of `text`, in em units, on the face `family`
@@ -3003,9 +3024,7 @@ pub(crate) fn glyph_advances_em(family: &str, bold: bool, text: &str) -> Option<
                 let resolved: Option<typst::text::Font> =
                     super::font_subst::family_candidates(family)
                         .iter()
-                        .find_map(|candidate| data.book.select(&candidate.to_lowercase(), variant))
-                        .and_then(|index| data.fonts.get(index))
-                        .and_then(|slot| slot.get());
+                        .find_map(|candidate| host_or_bundled_face(&data, candidate, variant));
                 cache
                     .lock()
                     .expect("resolved face cache mutex should not be poisoned")

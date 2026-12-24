@@ -1789,6 +1789,81 @@ fn test_document_requests_font_families_true_for_a_chart_only_document() {
     assert_eq!(faces, ["Cambria", "Arial", "Georgia"]);
     chart.secondary_value_axis = None;
 
+    // So are the faces of its titles, its legend, its table and its labels.
+    let named = |name: &str| Some(name.to_string());
+    chart.series = vec![crate::ir::ChartSeries {
+        x_values: Vec::new(),
+        bubble_sizes: Vec::new(),
+        line_hidden: false,
+        legend_hidden: false,
+        outline: None,
+        area_paint: None,
+        smooth: None,
+        line_dash: None,
+        point_outlines: Vec::new(),
+        invert_if_negative: None,
+        trendlines: vec![crate::ir::ChartTrendline {
+            label: crate::ir::ChartTrendLabel {
+                typeface: named("Trend"),
+                ..Default::default()
+            },
+            ..Default::default()
+        }],
+        error_bars: Vec::new(),
+        name: None,
+        values: Vec::new(),
+        fill: None,
+        fill_mode: crate::ir::ChartFillMode::Automatic,
+        point_fill_modes: Vec::new(),
+        point_fills: Vec::new(),
+        data_labels: crate::ir::DataLabels {
+            typeface: named("Labels"),
+            points: vec![crate::ir::PointDataLabel {
+                look: Some(crate::ir::DataLabelLook {
+                    typeface: named("Point"),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        number_format: None,
+        plot_type: None,
+        value_axis: crate::ir::ChartValueAxisRole::Primary,
+        marker_symbol: None,
+        marker_style: Default::default(),
+        line_width_pt: None,
+        line_geometry: Default::default(),
+        explosion: Default::default(),
+    }];
+    chart.axis_details.typefaces = crate::ir::ChartTypefaces {
+        title: named("Title"),
+        category_title: named("Category"),
+        value_title: named("Value"),
+        secondary_value_title: named("Secondary"),
+        legend: named("Legend"),
+        data_table: named("Table"),
+    };
+    let mut faces = Vec::new();
+    assert!(visit_chart_fonts(&chart, &mut |family, _| {
+        faces.push(family.to_string());
+        true
+    }));
+    let own = [
+        "Title",
+        "Category",
+        "Value",
+        "Secondary",
+        "Legend",
+        "Table",
+        "Point",
+        "Trend",
+        "Labels",
+    ];
+    assert_eq!(faces[2..], own);
+    chart.series.clear();
+    chart.axis_details.typefaces = Default::default();
+
     // A chart that names nothing still asks for nothing.
     chart.category_axis_text_font_family = None;
     chart.value_axis_text_font_family = None;
@@ -1825,7 +1900,6 @@ fn named_sans_serif_families_get_a_sans_serif_fallback_chain() {
     for family in [
         "Microsoft Sans Serif",
         "Franklin Gothic Demi",
-        "Century Gothic",
         "Akzidenz Grotesk",
     ] {
         let substitutes = substitutes(family)
@@ -1889,8 +1963,8 @@ fn corbel_resolves_to_a_sans_serif_face() {
 fn the_aptos_family_resolves_to_a_sans_serif_face() {
     assert_eq!(
         substitutes("Aptos"),
-        Some(&["Noto Sans"][..]),
-        "base Aptos must use the pinned LibreOffice-compatible face"
+        Some(&["Sartos", "Noto Sans"][..]),
+        "base Aptos must use the bundled face with its widths"
     );
     assert_eq!(
         substitutes("Aptos Narrow"),

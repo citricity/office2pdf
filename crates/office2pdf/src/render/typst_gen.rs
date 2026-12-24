@@ -9604,6 +9604,7 @@ fn unembedded_aptos_width_scale(text_box: &TextBoxData) -> Option<f64> {
     });
     if !has_only_plain_aptos_runs
         || crate::render::font_subst::is_primary_font_available("Aptos")
+        || crate::render::font_subst::is_primary_font_available("Sartos")
         || !crate::render::font_subst::is_primary_font_available("Noto Sans")
     {
         return None;
