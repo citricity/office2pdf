@@ -451,9 +451,12 @@ pub(crate) fn prst_to_shape_kind(
                 ],
             }
         }
-        "triangle" => ShapeKind::Polygon {
-            vertices: vec![(0.5, 0.0), (1.0, 1.0), (0.0, 1.0)],
-        },
+        "triangle" => {
+            let apex: f64 = adj_values.first().copied().unwrap_or(50_000.0) / 100_000.0;
+            ShapeKind::Polygon {
+                vertices: vec![(apex.clamp(0.0, 1.0), 0.0), (1.0, 1.0), (0.0, 1.0)],
+            }
+        }
         "rtTriangle" => ShapeKind::Polygon {
             vertices: vec![(0.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
         },
@@ -856,9 +859,9 @@ fn arrow_vertices(dir: ArrowDir, width: f64, height: f64, adj_values: &[f64]) ->
         ArrowDir::Right | ArrowDir::Left => (width, height),
         ArrowDir::Up | ArrowDir::Down => (height, width),
     };
-    let shaft_thickness = (adj_values.first().copied().unwrap_or(50_000.0) * short_side
-        / 100_000.0)
-        .clamp(0.0, cross);
+    // The shaft is a share of the arrow's breadth, the head one of its short side.
+    let shaft_thickness =
+        (adj_values.first().copied().unwrap_or(50_000.0) * cross / 100_000.0).clamp(0.0, cross);
     let head_length = (adj_values.get(1).copied().unwrap_or(50_000.0) * short_side / 100_000.0)
         .clamp(0.0, length);
     let shaft_half = if cross > f64::EPSILON {
