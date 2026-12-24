@@ -216,6 +216,8 @@ pub(crate) fn apply_color_transforms(color: Color, transforms: &[ColorTransform]
     );
 
     // Then apply the hue, saturation, and luminance transforms in HSL space.
+    // Saturation may pass full: PowerPoint paints #00ADDC with `satMod` 135%
+    // and `shade` 94% as #00BDFB, clipping the channels and not the saturation.
     let has_hsl_transforms: bool = transforms.iter().any(|t| {
         matches!(
             t,
@@ -239,10 +241,10 @@ pub(crate) fn apply_color_transforms(color: Color, transforms: &[ColorTransform]
                 hue += value;
             }
             ColorTransform::SatMod(value) => {
-                saturation = (saturation * value).clamp(0.0, 1.0);
+                saturation = (saturation * value).max(0.0);
             }
             ColorTransform::SatOff(value) => {
-                saturation = (saturation + value).clamp(0.0, 1.0);
+                saturation = (saturation + value).max(0.0);
             }
             ColorTransform::LumMod(value) => {
                 lightness = (lightness * value).clamp(0.0, 1.0);
@@ -254,7 +256,6 @@ pub(crate) fn apply_color_transforms(color: Color, transforms: &[ColorTransform]
         }
     }
 
-    saturation = saturation.clamp(0.0, 1.0);
     hue = hue.rem_euclid(360.0);
     hsl_to_rgb(hue, saturation, lightness)
 }
