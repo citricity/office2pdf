@@ -258,6 +258,30 @@ pub enum FixedElementKind {
     /// made every `FixedElement` pay for it (clippy's
     /// `large_enum_variant`).
     Chart(Box<super::elements::Chart>),
+    /// An element drawn turned, sheared or squashed.
+    Projected(Box<ProjectedElement>),
+}
+
+/// What a [`ProjectedElement`]'s matrix leaves in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectionPivot {
+    /// The centre of the element's box.
+    Frame,
+    /// The centre of the block its text fills inside the box.
+    Text,
+}
+
+/// An element under a linear map, as a slide's 3-D camera shows it.
+#[derive(Debug, Clone)]
+pub struct ProjectedElement {
+    /// The element itself. Its size is laid out; its position is not used.
+    pub element: FixedElement,
+    /// `[xx, xy, yx, yy]`, y running down: a point `(x, y)` from the pivot
+    /// lands at `(xx·x + xy·y, yx·x + yy·y)`.
+    pub matrix: [f64; 4],
+    pub pivot: ProjectionPivot,
+    /// Clockwise turn of the whole box about its centre, after the matrix.
+    pub rotation_deg: f64,
 }
 
 /// A spreadsheet sheet page (XLSX sheets).

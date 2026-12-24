@@ -3269,13 +3269,35 @@ pub struct GradientStop {
     pub color: Color,
 }
 
-/// A linear gradient fill.
-#[derive(Debug, Clone)]
+/// What a gradient spreads outwards as (`a:path/@path`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GradientPathShape {
+    Circle,
+    Rectangle,
+    /// The outline it fills.
+    Shape,
+}
+
+/// A gradient running from a focus to the edge of its box. Rectangles are
+/// left, top, right and bottom as shares of the filled box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GradientPath {
+    pub shape: GradientPathShape,
+    /// Where the first stop lies (`a:fillToRect`).
+    pub focus: [f64; 4],
+    /// Where the last stop lies (`a:tileRect`).
+    pub bounds: [f64; 4],
+}
+
+/// A linear gradient fill, or one that spreads from a focus.
+#[derive(Debug, Clone, Default)]
 pub struct GradientFill {
     /// Gradient color stops, ordered by position.
     pub stops: Vec<GradientStop>,
     /// Angle of the linear gradient in degrees (0 = left-to-right, 90 = top-to-bottom).
     pub angle: f64,
+    /// Set for a gradient that spreads from a focus; `angle` is then unused.
+    pub path: Option<GradientPath>,
 }
 
 /// One of the preset DrawingML patterns from `ST_PresetPatternVal`.
@@ -3632,6 +3654,26 @@ pub enum ArrowHead {
     #[default]
     None,
     Triangle,
+    /// An end drawn at the type and size its `a:headEnd`/`a:tailEnd` states.
+    Sized(LineEnd),
+}
+
+/// The outline of a sized line end (`a:tailEnd/@type`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineEndKind {
+    Triangle,
+    Stealth,
+    Diamond,
+    Oval,
+    Arrow,
+}
+
+/// A line end with its `w` and `len`, as multiples of the line width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineEnd {
+    pub kind: LineEndKind,
+    pub width: u8,
+    pub length: u8,
 }
 
 #[cfg(test)]

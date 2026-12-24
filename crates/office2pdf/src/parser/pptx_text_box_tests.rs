@@ -469,7 +469,7 @@ fn test_body_pr_vert_sets_text_rotation() {
     let (doc, _warnings) = parser.parse(&data, &ConvertOptions::default()).unwrap();
     let page = first_fixed_page(&doc);
     let text_box = text_box_data(&page.elements[0]);
-    assert_eq!(text_box.text_rotation_deg, Some(270.0));
+    assert_eq!(text_box.text_rotation_deg, Some(90.0));
 }
 
 #[test]
@@ -482,7 +482,7 @@ fn test_body_pr_vert270_sets_reverse_rotation() {
     let (doc, _warnings) = parser.parse(&data, &ConvertOptions::default()).unwrap();
     let page = first_fixed_page(&doc);
     let text_box = text_box_data(&page.elements[0]);
-    assert_eq!(text_box.text_rotation_deg, Some(90.0));
+    assert_eq!(text_box.text_rotation_deg, Some(270.0));
 }
 
 #[test]
@@ -513,8 +513,8 @@ fn test_vert_text_in_rotated_pentagon_uses_text_rect_and_keeps_anchor() {
             .expect("text overlay present");
         let (element, text_box) = overlay;
 
-        assert_eq!(text_box.text_rotation_deg, Some(270.0));
-        assert_eq!(text_box.shape_rotation_deg, None);
+        assert_eq!(text_box.text_rotation_deg, Some(90.0));
+        assert_eq!(text_box.shape_rotation_deg, Some(180.0));
         assert_eq!(text_box.vertical_align, expected_alignment);
         assert!((element.x - 21.320_092_374_282_623).abs() < 1e-9);
         assert!((element.y - 0.000_263_493_677_863_380_07).abs() < 1e-9);
@@ -525,7 +525,7 @@ fn test_vert_text_in_rotated_pentagon_uses_text_rect_and_keeps_anchor() {
 }
 
 #[test]
-fn test_vert_text_in_rotated_preset_keeps_body_orientation() {
+fn test_vert_text_in_rotated_preset_turns_with_the_shape() {
     let shape = r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="P"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm rot="10800000"><a:off x="0" y="0"/><a:ext cx="1417740" cy="1317072"/></a:xfrm><a:prstGeom prst="pentagon"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr vert="vert" anchor="t"/><a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="en-US"/><a:t>text</a:t></a:r></a:p></p:txBody></p:sp>"#;
     let slide = make_slide_xml(&[shape.to_string()]);
     let data = build_test_pptx(SLIDE_CX, SLIDE_CY, &[slide]);
@@ -551,15 +551,16 @@ fn test_vert_text_in_rotated_preset_keeps_body_orientation() {
         .expect("text overlay present");
 
     assert_eq!(background.rotation_deg, Some(180.0));
-    assert_eq!(text_box.text_rotation_deg, Some(270.0));
+    assert_eq!(text_box.text_rotation_deg, Some(90.0));
     assert_eq!(
-        text_box.shape_rotation_deg, None,
-        "a preset background keeps the shape rotation, but its explicit vertical body keeps its own reading direction"
+        text_box.shape_rotation_deg,
+        Some(180.0),
+        "vertical text turns with its shape, as PowerPoint draws it at 0, 30 and 90 degrees"
     );
 }
 
 #[test]
-fn test_vert_text_in_angled_preset_keeps_full_box_fallback() {
+fn test_vert_text_in_angled_preset_uses_the_text_rectangle() {
     let shape = r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="P"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm rot="2700000"><a:off x="0" y="0"/><a:ext cx="1417740" cy="1317072"/></a:xfrm><a:prstGeom prst="pentagon"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr vert="vert" anchor="t"/><a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="en-US"/><a:t>text</a:t></a:r></a:p></p:txBody></p:sp>"#;
     let slide = make_slide_xml(&[shape.to_string()]);
     let data = build_test_pptx(SLIDE_CX, SLIDE_CY, &[slide]);
@@ -576,11 +577,11 @@ fn test_vert_text_in_angled_preset_keeps_full_box_fallback() {
         })
         .expect("text overlay present");
 
-    assert_eq!(text_box.vertical_align, TextBoxVerticalAlign::Center);
-    assert_eq!(element.x, 0.0);
-    assert_eq!(element.y, 0.0);
-    assert!((element.width - 111.633_070_866_141_73).abs() < 1e-9);
-    assert!((element.height - 103.706_456_692_913_39).abs() < 1e-9);
+    // The text keeps its anchor, inside the preset's own text rectangle, and
+    // turns with the shape.
+    assert_eq!(text_box.vertical_align, TextBoxVerticalAlign::Top);
+    assert_eq!(text_box.shape_rotation_deg, Some(45.0));
+    assert!(element.width < 111.633_070_866_141_73);
 }
 
 #[test]

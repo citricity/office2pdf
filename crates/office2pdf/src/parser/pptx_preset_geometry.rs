@@ -1,0 +1,289 @@
+//! The outline, per-path paint and text rectangle of a shape's geometry.
+//!
+//! PowerPoint evaluates every `a:prstGeom` from the ECMA-376 preset
+//! definitions: several paths, some lighter or darker than the fill, some only
+//! stroked, and a text rectangle of its own. The handful of outlines with a
+//! primitive of their own (rectangle, ellipse, line, …) keep it; the rest come
+//! from those definitions, as does every preset's text rectangle.
+
+use crate::ir::{ArrowHead, FixedElement, FixedElementKind, Shape, ShapeKind, Subpath};
+use crate::parser::units::emu_to_pt;
+
+use super::custom_geometry::{
+    GeometryTextRect, PaintedPath, ParsedCustomGeometry, PathPaint, PathTone, parse_preset_geometry,
+};
+use super::geometry_guides::ShapeExtent;
+
+/// A geometry resolved for one shape box, its flips already applied.
+pub(super) struct ResolvedGeometry {
+    pub(super) kind: ShapeKind,
+    /// The paths to paint one by one, or empty where `kind` alone says it all.
+    pub(super) painted_paths: Vec<PaintedPath>,
+    pub(super) text_rect: Option<GeometryTextRect>,
+}
+
+/// What resolving a geometry needs to know about its shape.
+pub(super) struct GeometrySource<'a> {
+    pub(super) preset: &'a str,
+    /// Extents in EMU.
+    pub(super) width: i64,
+    pub(super) height: i64,
+    pub(super) flip_h: bool,
+    pub(super) flip_v: bool,
+    pub(super) head_end: ArrowHead,
+    pub(super) tail_end: ArrowHead,
+    pub(super) adjustments: &'a [(String, f64)],
+}
+
+/// Evaluate a preset's definition, or `None` for a name ECMA-376 does not
+/// define or a box without an extent.
+pub(super) fn evaluate_preset(
+    preset: &str,
+    width: i64,
+    height: i64,
+    adjustments: &[(String, f64)],
+) -> Option<ParsedCustomGeometry> {
+    if width < 0 || height < 0 || (width == 0 && height == 0) {
+        return None;
+    }
+    let definition: &str = super::cached_presets::definition(preset)?;
+    Some(parse_preset_geometry(
+        definition,
+        ShapeExtent::new(width as f64, height as f64),
+        adjustments,
+    ))
+}
+
+fn is_connector(preset: &str) -> bool {
+    preset.starts_with("bentConnector") || preset.starts_with("curvedConnector")
+}
+
+/// Whether the outline keeps the renderer's own primitive.
+fn keeps_native_outline(preset: &str, flipped: bool) -> bool {
+    match preset {
+        "rect" | "ellipse" | "roundRect" | "line" | "straightConnector1" => true,
+        "bentConnector2" | "bentConnector3" => true,
+        // `bracePair` keeps its filled body and stroked braces apart.
+        "bracePair" => true,
+        "homePlate"
+        | "chevron"
+        | "triangle"
+        | "rtTriangle"
+        | "diamond"
+        | "rightArrow"
+        | "leftArrow"
+        | "pie"
+        | "wedgeRectCallout"
+        | "wedgeRoundRectCallout" => !flipped,
+        _ => false,
+    }
+}
+
+/// Resolve a `<a:prstGeom>`.
+pub(super) fn resolve_preset(source: &GeometrySource<'_>) -> ResolvedGeometry {
+    let native = || -> ShapeKind {
+        let values: Vec<f64> = source.adjustments.iter().map(|(_, value)| *value).collect();
+        super::shapes::prst_to_shape_kind(
+            source.preset,
+            emu_to_pt(source.width),
+            emu_to_pt(source.height),
+            source.flip_h,
+            source.flip_v,
+            source.head_end,
+            source.tail_end,
+            &values,
+        )
+    };
+    let evaluated: Option<ParsedCustomGeometry> = evaluate_preset(
+        source.preset,
+        source.width,
+        source.height,
+        source.adjustments,
+    );
+    let text_rect: Option<GeometryTextRect> = evaluated
+        .as_ref()
+        .and_then(|geometry| geometry.text_rect)
+        .map(|rect| flip_text_rect(rect, source.flip_h, source.flip_v))
+        .filter(|rect| !is_full_box(rect));
+    let outline = evaluated.filter(|geometry| {
+        !keeps_native_outline(source.preset, source.flip_h || source.flip_v)
+            && !geometry.subpaths.is_empty()
+    });
+    let Some(geometry) = outline else {
+        return ResolvedGeometry {
+            kind: native(),
+            painted_paths: Vec::new(),
+            text_rect,
+        };
+    };
+    let mut resolved = resolve_paths(geometry.subpaths, geometry.painted_paths, source);
+    if is_connector(source.preset) {
+        // A connector only strokes, whatever its style's fill says.
+        for path in &mut resolved.painted_paths {
+            path.paint.tone = PathTone::Unfilled;
+        }
+    }
+    ResolvedGeometry {
+        text_rect,
+        ..resolved
+    }
+}
+
+/// Resolve a `<a:custGeom>` already flattened to subpaths.
+pub(super) fn resolve_paths(
+    mut subpaths: Vec<Subpath>,
+    mut painted_paths: Vec<PaintedPath>,
+    source: &GeometrySource<'_>,
+) -> ResolvedGeometry {
+    flip_subpaths(&mut subpaths, source.flip_h, source.flip_v);
+    for path in &mut painted_paths {
+        flip_subpaths(&mut path.subpaths, source.flip_h, source.flip_v);
+    }
+    // Line ends sit on an open outline, which is painted on its own.
+    let has_ends: bool = source.head_end != ArrowHead::None || source.tail_end != ArrowHead::None;
+    if painted_paths.is_empty() && has_ends && subpaths.iter().any(|subpath| !subpath.closed) {
+        painted_paths = vec![PaintedPath {
+            subpaths: subpaths.clone(),
+            paint: PathPaint::default(),
+        }];
+    }
+    ResolvedGeometry {
+        kind: ShapeKind::Path { subpaths },
+        painted_paths,
+        text_rect: None,
+    }
+}
+
+/// DrawingML applies `flipH`/`flipV` about the shape box's centre, and a path
+/// normalized to that box mirrors on each axis (issue #1418).
+fn flip_subpaths(subpaths: &mut [Subpath], flip_h: bool, flip_v: bool) {
+    for vertex in subpaths
+        .iter_mut()
+        .flat_map(|subpath| &mut subpath.vertices)
+    {
+        if flip_h {
+            vertex.0 = 1.0 - vertex.0;
+        }
+        if flip_v {
+            vertex.1 = 1.0 - vertex.1;
+        }
+    }
+}
+
+/// The text rectangle belongs to the geometry and mirrors with it.
+pub(super) fn flip_text_rect(
+    rect: GeometryTextRect,
+    flip_h: bool,
+    flip_v: bool,
+) -> GeometryTextRect {
+    let mut flipped = rect;
+    if flip_h {
+        flipped.left = 1.0 - rect.right;
+        flipped.right = 1.0 - rect.left;
+    }
+    if flip_v {
+        flipped.top = 1.0 - rect.bottom;
+        flipped.bottom = 1.0 - rect.top;
+    }
+    flipped
+}
+
+fn is_full_box(rect: &GeometryTextRect) -> bool {
+    const SLACK: f64 = 1e-6;
+    rect.left.abs() < SLACK
+        && rect.top.abs() < SLACK
+        && (rect.right - 1.0).abs() < SLACK
+        && (rect.bottom - 1.0).abs() < SLACK
+}
+
+/// Split a shape into one element per painted path, in the order the geometry
+/// lists them, or keep it whole where it has just the one paint.
+pub(super) fn paint_paths(
+    element: FixedElement,
+    painted_paths: &[PaintedPath],
+    ends: (ArrowHead, ArrowHead),
+) -> Vec<FixedElement> {
+    if painted_paths.is_empty() {
+        return vec![element];
+    }
+    let FixedElementKind::Shape(shape) = &element.kind else {
+        return vec![element];
+    };
+    let mut shadow = shape.shadow.clone();
+    let has_ends: bool = ends.0 != ArrowHead::None || ends.1 != ArrowHead::None;
+    let mut elements: Vec<FixedElement> = Vec::new();
+    let mut push = |shape: Shape| {
+        elements.push(FixedElement {
+            x: element.x,
+            y: element.y,
+            width: element.width,
+            height: element.height,
+            kind: FixedElementKind::Shape(shape),
+        });
+    };
+    for path in painted_paths {
+        let filled: bool = path.paint.tone != PathTone::Unfilled
+            && (shape.fill.is_some()
+                || shape.gradient_fill.is_some()
+                || shape.pattern_fill.is_some());
+        let stroked: bool = path.paint.stroked && shape.stroke.is_some();
+        if !filled && !stroked {
+            continue;
+        }
+        let ended: Vec<&Subpath> = path
+            .subpaths
+            .iter()
+            .filter(|subpath| has_ends && stroked && !subpath.closed)
+            .collect();
+        let mut toned: Shape = shape.clone();
+        toned.kind = ShapeKind::Path {
+            subpaths: path.subpaths.clone(),
+        };
+        toned.shadow = if filled || painted_paths.len() == 1 {
+            shadow.take()
+        } else {
+            None
+        };
+        if filled {
+            toned.fill = shape.fill.map(|color| path.paint.tone.apply(color));
+            if let Some(gradient) = &mut toned.gradient_fill {
+                for stop in &mut gradient.stops {
+                    stop.color = path.paint.tone.apply(stop.color);
+                }
+            }
+        } else {
+            toned.fill = None;
+            toned.gradient_fill = None;
+            toned.pattern_fill = None;
+        }
+        if !stroked || !ended.is_empty() {
+            toned.stroke = None;
+        }
+        if toned.stroke.is_some() || filled {
+            push(toned.clone());
+        }
+        for subpath in ended {
+            let mut line: Shape = shape.clone();
+            line.fill = None;
+            line.gradient_fill = None;
+            line.pattern_fill = None;
+            line.shadow = None;
+            line.top_bevel = None;
+            line.kind = ShapeKind::Polyline {
+                points: subpath
+                    .vertices
+                    .iter()
+                    .map(|(x, y)| (x * element.width, y * element.height))
+                    .collect(),
+                head_end: ends.0,
+                tail_end: ends.1,
+            };
+            push(line);
+        }
+    }
+    elements
+}
+
+#[cfg(test)]
+#[path = "pptx_preset_geometry_tests.rs"]
+mod tests;

@@ -111,7 +111,11 @@ pub(super) fn remap_page_links(page: &mut FixedPage, remap: &dyn Fn(usize) -> Op
     page.links
         .retain_mut(|area| remap_target(&mut area.target, remap));
     for element in &mut page.elements {
-        match &mut element.kind {
+        let kind: &mut FixedElementKind = match &mut element.kind {
+            FixedElementKind::Projected(projected) => &mut projected.element.kind,
+            kind => kind,
+        };
+        match kind {
             FixedElementKind::TextBox(text_box) => remap_blocks(&mut text_box.content, remap),
             FixedElementKind::Table(table) => remap_table(table, remap),
             _ => {}

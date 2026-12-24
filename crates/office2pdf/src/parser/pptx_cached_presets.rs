@@ -49,6 +49,13 @@ fn definitions() -> &'static HashMap<String, Range<usize>> {
     })
 }
 
+/// The `avLst`, `gdLst`, `rect` and `pathLst` ECMA-376 gives a preset.
+pub(super) fn definition(preset: &str) -> Option<&'static str> {
+    definitions()
+        .get(preset)
+        .map(|span| &DEFINITIONS[span.clone()])
+}
+
 fn lacks_native_outline(preset: &str) -> bool {
     preset != "rect"
         && matches!(

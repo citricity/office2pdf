@@ -53,6 +53,8 @@ impl ShapeExtent {
 pub(crate) struct GuideList {
     extent: ShapeExtent,
     values: HashMap<String, f64>,
+    /// Adjust values the shape states, which win over a preset's defaults.
+    adjustments: HashMap<String, f64>,
 }
 
 impl GuideList {
@@ -60,7 +62,14 @@ impl GuideList {
         Self {
             extent,
             values: HashMap::new(),
+            adjustments: HashMap::new(),
         }
+    }
+
+    /// Hold a shape's own adjust values, so that the preset's `<a:avLst>`
+    /// defaults of the same name do not replace them.
+    pub(crate) fn override_adjustments(&mut self, adjustments: &[(String, f64)]) {
+        self.adjustments = adjustments.iter().cloned().collect();
     }
 
     /// Evaluate one `<a:gd name= fmla=>` and bind its result.
@@ -69,7 +78,8 @@ impl GuideList {
     /// defined before it, which is how a list of a hundred entries builds a
     /// corner radius out of the adjust value at its head.
     pub(crate) fn define(&mut self, name: &str, formula: &str) {
-        if let Some(value) = self.evaluate(formula) {
+        let stated: Option<f64> = self.adjustments.get(name).copied();
+        if let Some(value) = stated.or_else(|| self.evaluate(formula)) {
             self.values.insert(name.to_string(), value);
         }
     }
@@ -145,7 +155,8 @@ fn apply(operator: &str, operands: &[f64]) -> Option<f64> {
     match (operator, operands) {
         ("val", [x]) => Some(*x),
         ("*/", [x, y, z]) => Some(x * y / z),
-        ("+-", [x, y, z]) => Some(x + y - z),
+        // Some preset definitions pad the formula with a fourth operand.
+        ("+-", [x, y, z] | [x, y, z, _]) => Some(x + y - z),
         ("+/", [x, y, z]) => Some((x + y) / z),
         // "If x > 0, then y, else z."
         ("?:", [x, y, z]) => Some(if *x > 0.0 { *y } else { *z }),

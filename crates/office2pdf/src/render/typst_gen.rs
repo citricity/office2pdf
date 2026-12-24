@@ -49,8 +49,14 @@ mod diagrams;
 mod fmt;
 #[path = "typst_gen_icons.rs"]
 mod icons;
+#[path = "typst_gen_line_ends.rs"]
+mod line_ends;
 #[path = "typst_gen_lists.rs"]
 mod lists;
+#[path = "typst_gen_path_gradients.rs"]
+mod path_gradients;
+#[path = "typst_gen_projection.rs"]
+mod projection;
 #[path = "typst_gen_shadow_outline.rs"]
 mod shadow_outline;
 #[path = "typst_gen_shapes.rs"]
@@ -1824,6 +1830,16 @@ fn generate_fixed_page(
         );
         write_gradient_fill(out, gradient, None);
         let _ = writeln!(out, ")");
+        if let Some(path) = &gradient.path {
+            path_gradients::write_path_gradient(
+                out,
+                gradient,
+                path,
+                &ShapeKind::Rectangle,
+                (size.width, size.height),
+                None,
+            );
+        }
     } else if let Some(ref bg) = page.background_color {
         let _ = writeln!(
             out,
@@ -3468,6 +3484,9 @@ fn generate_fixed_element(
             // way every other fixed element already honours its own.
             generate_chart_in(out, chart, Some((elem.width, elem.height)));
             write_chart_user_pictures(out, chart, (elem.width, elem.height), ctx);
+        }
+        FixedElementKind::Projected(projected) => {
+            projection::write_projected(out, projected, ctx)?;
         }
     }
 

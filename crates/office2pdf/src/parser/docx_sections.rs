@@ -2207,7 +2207,11 @@ pub(in crate::parser) fn parse_docx_shape_gradient(
             _ => {}
         }
     }
-    (stops.len() >= 2).then_some(crate::ir::GradientFill { stops, angle })
+    (stops.len() >= 2).then_some(crate::ir::GradientFill {
+        stops,
+        angle,
+        path: None,
+    })
 }
 
 fn attribute_f64(element: &quick_xml::events::BytesStart<'_>, name: &[u8]) -> Option<f64> {

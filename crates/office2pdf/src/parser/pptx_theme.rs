@@ -509,6 +509,15 @@ pub(super) fn parse_background_color(
     theme: &ThemeData,
     color_map: &ColorMapData,
 ) -> Option<Color> {
+    parse_background_paint(xml, theme, color_map)?.color
+}
+
+/// The solid paint of a `<p:bg>`, alpha included.
+pub(super) fn parse_background_paint(
+    xml: &str,
+    theme: &ThemeData,
+    color_map: &ColorMapData,
+) -> Option<ParsedColor> {
     let mut reader = Reader::from_str(xml);
     let mut in_bg = false;
     let mut in_bg_pr = false;
@@ -523,7 +532,7 @@ pub(super) fn parse_background_color(
                     b"bgPr" if in_bg => in_bg_pr = true,
                     b"solidFill" if in_bg_pr => in_solid_fill = true,
                     b"srgbClr" | b"schemeClr" | b"sysClr" if in_solid_fill => {
-                        return parse_color_from_start(&mut reader, e, theme, color_map).color;
+                        return Some(parse_color_from_start(&mut reader, e, theme, color_map));
                     }
                     _ => {}
                 }
@@ -532,7 +541,7 @@ pub(super) fn parse_background_color(
                 let local = e.local_name();
                 match local.as_ref() {
                     b"srgbClr" | b"schemeClr" | b"sysClr" if in_solid_fill => {
-                        return parse_color_from_empty(e, theme, color_map).color;
+                        return Some(parse_color_from_empty(e, theme, color_map));
                     }
                     _ => {}
                 }
@@ -555,6 +564,41 @@ pub(super) fn parse_background_color(
     None
 }
 
+/// Start a `<a:path>` gradient, which spreads from the middle until its
+/// `<a:fillToRect>` says otherwise.
+fn gradient_path(element: &BytesStart<'_>) -> GradientPath {
+    GradientPath {
+        shape: match get_attr_str(element, b"path").as_deref() {
+            Some("circle") => GradientPathShape::Circle,
+            Some("rect") => GradientPathShape::Rectangle,
+            _ => GradientPathShape::Shape,
+        },
+        focus: [0.5; 4],
+        bounds: [0.0, 0.0, 1.0, 1.0],
+    }
+}
+
+/// Read `<a:fillToRect>` or `<a:tileRect>`, whose attributes are insets.
+fn bound_gradient_path(path: &mut Option<GradientPath>, element: &BytesStart<'_>) {
+    let Some(path) = path else {
+        return;
+    };
+    let inset = |key: &[u8]| {
+        (get_attr_i64(element, key).unwrap_or(0) as f64 / 100_000.0).clamp(-100.0, 100.0)
+    };
+    let edges: [f64; 4] = [
+        inset(b"l"),
+        inset(b"t"),
+        1.0 - inset(b"r"),
+        1.0 - inset(b"b"),
+    ];
+    if element.local_name().as_ref() == b"tileRect" {
+        path.bounds = edges;
+    } else {
+        path.focus = edges;
+    }
+}
+
 /// Parse gradient fill from a `<p:bg>` element within a slide/layout/master XML.
 pub(super) fn parse_background_gradient(
     xml: &str,
@@ -571,6 +615,7 @@ pub(super) fn parse_background_gradient(
 
     let mut stops: Vec<GradientStop> = Vec::new();
     let mut angle: f64 = 0.0;
+    let mut path: Option<GradientPath> = None;
 
     loop {
         match reader.read_event() {
@@ -580,6 +625,7 @@ pub(super) fn parse_background_gradient(
                     b"bg" => in_bg = true,
                     b"bgPr" if in_bg => in_bg_pr = true,
                     b"gradFill" if in_bg_pr => in_grad_fill = true,
+                    b"path" if in_grad_fill => path = Some(gradient_path(e)),
                     b"gsLst" if in_grad_fill => in_gs_lst = true,
                     b"gs" if in_gs_lst => {
                         in_gs = true;
@@ -609,6 +655,10 @@ pub(super) fn parse_background_gradient(
                             });
                         }
                     }
+                    b"path" if in_grad_fill => path = Some(gradient_path(e)),
+                    b"fillToRect" | b"tileRect" if in_grad_fill => {
+                        bound_gradient_path(&mut path, e);
+                    }
                     b"lin" if in_grad_fill => {
                         if let Some(ang) = get_attr_i64(e, b"ang") {
                             angle = ang as f64 / 60_000.0;
@@ -622,7 +672,7 @@ pub(super) fn parse_background_gradient(
                 match local.as_ref() {
                     b"bg" => {
                         if !stops.is_empty() {
-                            return Some(GradientFill { stops, angle });
+                            return Some(GradientFill { stops, angle, path });
                         }
                         return None;
                     }
@@ -653,6 +703,7 @@ pub(super) fn parse_shape_gradient_fill(
     let mut current_pos: f64 = 0.0;
     let mut stops: Vec<GradientStop> = Vec::new();
     let mut angle: f64 = 0.0;
+    let mut path: Option<GradientPath> = None;
     let mut depth: usize = 1;
 
     loop {
@@ -661,6 +712,7 @@ pub(super) fn parse_shape_gradient_fill(
                 depth += 1;
                 let local = e.local_name();
                 match local.as_ref() {
+                    b"path" => path = Some(gradient_path(e)),
                     b"gsLst" => in_gs_lst = true,
                     b"gs" if in_gs_lst => {
                         in_gs = true;
@@ -692,6 +744,8 @@ pub(super) fn parse_shape_gradient_fill(
                             });
                         }
                     }
+                    b"path" => path = Some(gradient_path(e)),
+                    b"fillToRect" | b"tileRect" => bound_gradient_path(&mut path, e),
                     b"lin" => {
                         if let Some(ang) = get_attr_i64(e, b"ang") {
                             angle = ang as f64 / 60_000.0;
@@ -706,7 +760,7 @@ pub(super) fn parse_shape_gradient_fill(
                     if stops.is_empty() {
                         return None;
                     }
-                    return Some(GradientFill { stops, angle });
+                    return Some(GradientFill { stops, angle, path });
                 }
                 let local = e.local_name();
                 match local.as_ref() {

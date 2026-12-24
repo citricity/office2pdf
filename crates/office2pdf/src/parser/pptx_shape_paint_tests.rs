@@ -1,0 +1,223 @@
+//! How shapes, lines and backgrounds are painted, each case read off a
+//! PowerPoint export of the same markup.
+
+use super::theme_tests::build_test_pptx_with_layout_master;
+use super::*;
+use crate::ir::{GradientPathShape, LineEnd, LineEndKind, ProjectionPivot};
+
+const XFRM: &str =
+    r#"<a:xfrm><a:off x="1270000" y="1270000"/><a:ext cx="2540000" cy="1270000"/></a:xfrm>"#;
+const RECT: &str = r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#;
+const BLUE: &str = r#"<a:solidFill><a:srgbClr val="0000FF"/></a:solidFill>"#;
+
+fn sp(attributes: &str, properties: &str, body: &str) -> String {
+    format!(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="s"{attributes}/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>{properties}</p:spPr>{body}</p:sp>"#
+    )
+}
+
+fn text(body_pr: &str, run_pr: &str) -> String {
+    format!(
+        r#"<p:txBody>{body_pr}<a:p><a:r><a:rPr lang="en-US">{run_pr}</a:rPr><a:t>AB</a:t></a:r></a:p></p:txBody>"#
+    )
+}
+
+fn parse(data: &[u8]) -> FixedPage {
+    let (document, _warnings) = PptxParser.parse(data, &ConvertOptions::default()).unwrap();
+    first_fixed_page(&document).clone()
+}
+
+fn page(shapes: &[String]) -> FixedPage {
+    parse(&build_test_pptx(
+        SLIDE_CX,
+        SLIDE_CY,
+        &[make_slide_xml(shapes)],
+    ))
+}
+
+fn page_with_background(background: &str) -> FixedPage {
+    parse(&build_test_pptx(
+        SLIDE_CX,
+        SLIDE_CY,
+        &[make_slide_xml_with_bg(background, &[])],
+    ))
+}
+
+fn stroke_width(line: &str) -> f64 {
+    let shape = sp("", &format!("{XFRM}{RECT}{BLUE}{line}"), "");
+    let page = page(&[shape]);
+    get_shape(&page.elements[0]).stroke.as_ref().unwrap().width
+}
+
+#[test]
+fn a_line_without_a_width_is_three_quarters_of_a_point() {
+    assert_eq!(stroke_width(&format!("<a:ln>{BLUE}</a:ln>")), 0.75);
+}
+
+#[test]
+fn a_line_of_no_width_is_still_a_hairline() {
+    assert_eq!(stroke_width(&format!(r#"<a:ln w="0">{BLUE}</a:ln>"#)), 0.14);
+}
+
+#[test]
+fn hidden_objects_and_hidden_groups_are_left_out() {
+    let shown = sp("", &format!("{XFRM}{RECT}{BLUE}"), "");
+    let hidden = sp(r#" hidden="1""#, &format!("{XFRM}{RECT}{BLUE}"), "");
+    let group = format!(
+        r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="9" name="g" hidden="true"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{shown}</p:grpSp>"#
+    );
+    assert_eq!(page(&[hidden, group, shown]).elements.len(), 1);
+}
+
+#[test]
+fn a_translucent_background_lies_over_white() {
+    let page = page_with_background(
+        r#"<p:bg><p:bgPr><a:solidFill><a:srgbClr val="FF0000"><a:alpha val="25000"/></a:srgbClr></a:solidFill><a:effectLst/></p:bgPr></p:bg>"#,
+    );
+    assert_eq!(page.background_color, Some(Color::new(255, 191, 191)));
+}
+
+#[test]
+fn a_path_gradient_keeps_its_focus_and_its_bounds() {
+    let page = page_with_background(
+        r#"<p:bg><p:bgPr><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:path path="circle"><a:fillToRect r="100000" b="100000"/></a:path><a:tileRect l="-100000" t="-100000"/></a:gradFill><a:effectLst/></p:bgPr></p:bg>"#,
+    );
+    let path = page.background_gradient.unwrap().path.unwrap();
+    assert_eq!(path.shape, GradientPathShape::Circle);
+    assert_eq!(path.focus, [0.0; 4]);
+    assert_eq!(path.bounds, [-1.0, -1.0, 1.0, 1.0]);
+}
+
+/// `a:uFill` colours the underline, not the text over it.
+#[test]
+fn an_underlines_fill_leaves_the_text_alone() {
+    let run = r#"<a:solidFill><a:srgbClr val="00FF00"/></a:solidFill><a:uFill><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:uFill>"#;
+    let page = page(&[sp("", &format!("{XFRM}{RECT}"), &text("<a:bodyPr/>", run))]);
+    let Block::Paragraph(paragraph) = &text_box_blocks(&page.elements[0])[0] else {
+        panic!("expected a paragraph");
+    };
+    assert_eq!(paragraph.runs[0].style.color, Some(Color::new(0, 255, 0)));
+}
+
+#[test]
+fn an_upside_down_flip_turns_the_text_half_round() {
+    for (flip, turn) in [(r#"flipV="1""#, Some(180.0)), (r#"flipH="1""#, None)] {
+        let xfrm = XFRM.replace("<a:xfrm>", &format!("<a:xfrm {flip}>"));
+        let page = page(&[sp("", &format!("{xfrm}{RECT}"), &text("<a:bodyPr/>", ""))]);
+        assert_eq!(text_box_data(&page.elements[0]).shape_rotation_deg, turn);
+    }
+}
+
+#[test]
+fn a_line_end_keeps_its_type_and_size() {
+    let line = format!(
+        r#"{XFRM}<a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="12700">{BLUE}<a:headEnd type="oval" w="sm" len="lg"/><a:tailEnd type="stealth"/></a:ln>"#
+    );
+    let page = page(&[sp("", &line, "")]);
+    let ShapeKind::Line {
+        head_end, tail_end, ..
+    } = &get_shape(&page.elements[0]).kind
+    else {
+        panic!("expected a line");
+    };
+    let end = |kind, width, length| {
+        ArrowHead::Sized(LineEnd {
+            kind,
+            width,
+            length,
+        })
+    };
+    assert_eq!(*head_end, end(LineEndKind::Oval, 2, 5));
+    assert_eq!(*tail_end, end(LineEndKind::Stealth, 3, 3));
+}
+
+fn layered(slide_attribute: &str, layout_attribute: &str) -> usize {
+    let part = |root: &str, attribute: &str| {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><p:{root} xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"{attribute}><p:cSld><p:spTree>{}</p:spTree></p:cSld></p:{root}>"#,
+            sp("", &format!("{XFRM}{RECT}{BLUE}"), "")
+        )
+    };
+    parse(&build_test_pptx_with_layout_master(
+        SLIDE_CX,
+        SLIDE_CY,
+        &part("sld", slide_attribute),
+        &part("sldLayout", layout_attribute),
+        &part("sldMaster", ""),
+    ))
+    .elements
+    .len()
+}
+
+#[test]
+fn a_part_can_turn_off_the_shapes_behind_it() {
+    let off = r#" showMasterSp="0""#;
+    assert_eq!(layered("", ""), 3);
+    assert_eq!(layered("", off), 2);
+    assert_eq!(layered(off, ""), 1);
+    assert_eq!(layered(r#" showMasterSp="1""#, ""), 3);
+}
+
+fn scene(camera: &str) -> String {
+    format!(
+        r#"<a:scene3d><a:camera prst="{camera}</a:camera><a:lightRig rig="contrasting" dir="t"/></a:scene3d>"#
+    )
+}
+
+/// A camera that only revolves turns the shape and its text together, on top
+/// of the shape's own turn.
+#[test]
+fn a_revolving_camera_turns_shape_and_text() {
+    let camera = scene(r#"orthographicFront"><a:rot lat="0" lon="0" rev="5400000"/>"#);
+    let xfrm = XFRM.replace("<a:xfrm>", r#"<a:xfrm rot="1800000">"#);
+    let page = page(&[sp(
+        "",
+        &format!("{xfrm}{RECT}{BLUE}{camera}"),
+        &text("<a:bodyPr/>", ""),
+    )]);
+    let turn = page
+        .elements
+        .iter()
+        .find_map(|element| match &element.kind {
+            FixedElementKind::TextBox(text_box) => text_box.shape_rotation_deg,
+            _ => None,
+        });
+    assert_eq!(turn, Some(300.0));
+}
+
+#[test]
+fn a_tilting_camera_projects_shape_and_text() {
+    let camera = scene(r#"orthographicFront"><a:rot lat="0" lon="3600000" rev="0"/>"#);
+    let page = page(&[sp(
+        "",
+        &format!("{XFRM}{RECT}{BLUE}{camera}"),
+        &text("<a:bodyPr/>", ""),
+    )]);
+    assert_eq!(page.elements.len(), 2);
+    // 200pt across seen at 60 degrees is 100pt across.
+    assert!((page.elements[0].width - 100.0).abs() < 1e-6);
+    let FixedElementKind::Projected(projected) = &page.elements[1].kind else {
+        panic!("expected projected text");
+    };
+    assert_eq!(projected.pivot, ProjectionPivot::Frame);
+    assert!((projected.matrix[0] - 0.5).abs() < 1e-6);
+}
+
+/// The body's own camera leaves the shape as it was.
+#[test]
+fn a_text_camera_turns_the_text_alone() {
+    let camera = scene(r#"orthographicFront"><a:rot lat="0" lon="0" rev="5400000"/>"#);
+    let page = page(&[sp(
+        "",
+        &format!("{XFRM}{RECT}{BLUE}"),
+        &text(&format!("<a:bodyPr>{camera}</a:bodyPr>"), ""),
+    )]);
+    let shape = get_shape(&page.elements[0]);
+    assert_eq!((shape.rotation_deg, page.elements[0].width), (None, 200.0));
+    let FixedElementKind::Projected(projected) = &page.elements[1].kind else {
+        panic!("expected projected text");
+    };
+    assert_eq!(projected.pivot, ProjectionPivot::Text);
+    // A quarter turn anticlockwise: right becomes up.
+    assert!((projected.matrix[2] + 1.0).abs() < 1e-6);
+}

@@ -1013,8 +1013,8 @@ pub(super) fn parse_pptx_body_props(e: &quick_xml::events::BytesStart) -> PptxBo
     PptxBodyProps {
         text_rotation_deg: get_attr_str(e, b"vert").map(|vert| match vert.as_str() {
             // "vert" runs top-to-bottom (90° cw), "vert270" bottom-to-top.
-            "vert" | "eaVert" | "mongolianVert" => Some(270.0),
-            "vert270" => Some(90.0),
+            "vert" | "eaVert" | "mongolianVert" => Some(90.0),
+            "vert270" => Some(270.0),
             _ => None,
         }),
         padding_left: get_attr_i64(e, b"lIns").map(emu_to_pt),
