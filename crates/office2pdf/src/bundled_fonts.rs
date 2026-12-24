@@ -294,7 +294,7 @@ mod tests {
             let ttf = instance.ttf();
             assert_eq!((ttf.ascender(), ttf.descender()), (1923, -577));
             let mut checked = 0;
-            for character in (' '..='\u{2122}').filter(|character| !character.is_control()) {
+            for character in (' '..='\u{FFFF}').filter(|character| !character.is_control()) {
                 let (Some(glyph), Some(expected)) = (
                     ttf.glyph_index(character),
                     crate::render::sheet_stand_in_advances::reference_advances_em(
@@ -309,7 +309,7 @@ mod tests {
                 assert_eq!(f64::from(units) / 2048.0, expected[0], "{character:?}");
                 checked += 1;
             }
-            assert!(checked > 700, "{checked} characters checked");
+            assert_eq!(checked, 743, "every character of the face is checked");
         }
     }
 
