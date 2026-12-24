@@ -1168,6 +1168,9 @@ fn write_shape_params(out: &mut String, shape: &Shape, width: f64, height: f64) 
         write_gradient_fill(out, gradient, shape.opacity);
     } else if let Some(fill) = &shape.fill {
         write_fill_color(out, fill, shape.opacity);
+    } else if shape.stroke.is_none() {
+        // Typst outlines a shape that has neither.
+        out.push_str(", stroke: none");
     }
     write_translucent_shape_stroke(out, &shape.stroke, shape.stroke_opacity);
 }
