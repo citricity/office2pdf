@@ -454,7 +454,7 @@ fn scan_layer_placeholders(
                 } else if current
                     .as_ref()
                     .is_some_and(|state| state.in_solid_fill && state.fill.is_none())
-                    && matches!(e.local_name().as_ref(), b"srgbClr" | b"schemeClr")
+                    && crate::parser::drawingml::is_color(e.local_name().as_ref())
                 {
                     // A colour with children, e.g. `<a:schemeClr><a:alpha/></a:schemeClr>`.
                     let parsed = parse_color_from_start(&mut reader, e, theme, color_map);
@@ -474,7 +474,7 @@ fn scan_layer_placeholders(
                 if current
                     .as_ref()
                     .is_some_and(|state| state.in_solid_fill && state.fill.is_none())
-                    && matches!(e.local_name().as_ref(), b"srgbClr" | b"schemeClr")
+                    && crate::parser::drawingml::is_color(e.local_name().as_ref())
                 {
                     let parsed = parse_color_from_empty(e, theme, color_map);
                     if let Some(state) = current.as_mut()

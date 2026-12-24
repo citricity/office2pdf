@@ -629,13 +629,13 @@ pub(super) fn parse_pptx_list_style(
                     b"solidFill" if state.active_run_target.is_some() => {
                         state.is_in_run_fill = true;
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if state.is_in_run_fill => {
+                    name if crate::parser::drawingml::is_color(name) && state.is_in_run_fill => {
                         state.handle_run_color_start(reader, e, theme, color_map);
                     }
                     b"latin" | b"ea" | b"cs" if state.active_run_target.is_some() => {
                         state.handle_typeface(e, theme);
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if state.is_in_bullet_fill => {
+                    name if crate::parser::drawingml::is_color(name) && state.is_in_bullet_fill => {
                         state.handle_bullet_color_start(reader, e, theme, color_map);
                     }
                     _ => {
@@ -679,13 +679,13 @@ pub(super) fn parse_pptx_list_style(
                     b"defRPr" if state.active_paragraph_target.is_some() => {
                         state.handle_default_run_props_empty(e);
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if state.is_in_run_fill => {
+                    name if crate::parser::drawingml::is_color(name) && state.is_in_run_fill => {
                         state.handle_run_color_empty(e, theme, color_map);
                     }
                     b"latin" | b"ea" | b"cs" if state.active_run_target.is_some() => {
                         state.handle_typeface(e, theme);
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if state.is_in_bullet_fill => {
+                    name if crate::parser::drawingml::is_color(name) && state.is_in_bullet_fill => {
                         state.handle_bullet_color_empty(e, theme, color_map);
                     }
                     _ => {

@@ -471,10 +471,7 @@ pub(super) fn builtin_table_format(
 }
 
 pub(super) fn is_color(element: &BytesStart<'_>) -> bool {
-    matches!(
-        element.local_name().as_ref(),
-        b"srgbClr" | b"schemeClr" | b"sysClr" | b"scrgbClr" | b"prstClr" | b"hslClr"
-    )
+    crate::parser::drawingml::is_color(element.local_name().as_ref())
 }
 
 /// What the colour being read paints.
