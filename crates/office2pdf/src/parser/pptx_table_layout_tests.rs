@@ -230,3 +230,25 @@ fn hostile_tables_stay_bounded() {
     );
     assert_eq!(table.cells.len(), 1);
 }
+
+#[test]
+fn a_right_to_left_table_starts_at_its_right_edge() {
+    let table = table(
+        &styled(GRID).replace("<a:tblPr", r#"<a:tblPr rtl="1""#),
+        3,
+        &[vec![
+            plain("a"),
+            cell(r#"gridSpan="2""#, "<a:tcPr/>", "b"),
+            cell(r#"hMerge="1""#, "<a:tcPr/>", ""),
+        ]],
+    );
+    let columns: Vec<_> = table.cells.iter().map(|cell| cell.column).collect();
+    assert_eq!(columns, [2, 0]);
+    let mut inner: Vec<_> = lines(&table)
+        .into_iter()
+        .filter(|line| line.0)
+        .map(|line| line.1)
+        .collect();
+    inner.sort_unstable();
+    assert_eq!(inner, [0, 2, 3]);
+}

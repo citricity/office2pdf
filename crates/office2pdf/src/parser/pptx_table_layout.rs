@@ -38,6 +38,7 @@ struct Cell<'a> {
 #[derive(Default)]
 struct Source<'a> {
     shape: TableShape,
+    right_to_left: bool,
     style_id: Option<String>,
     column_widths: Vec<f64>,
     row_heights: Vec<f64>,
@@ -96,7 +97,8 @@ pub(super) fn parse_powerpoint_table(
         }
     }
 
-    Some(PowerPointTable {
+    let mirrored = source.right_to_left;
+    let mut table = PowerPointTable {
         lines: table_lines(&source, format, &owners),
         background: match format.background {
             Some(StatedFill::Solid(color, alpha)) => Some((color, alpha)),
@@ -105,7 +107,27 @@ pub(super) fn parse_powerpoint_table(
         column_widths: source.column_widths,
         row_heights: source.row_heights,
         cells,
-    })
+    };
+    if mirrored {
+        mirror(&mut table, shape.columns);
+    }
+    Some(table)
+}
+
+/// Put the first column of a right-to-left table at its right edge.
+fn mirror(table: &mut PowerPointTable, columns: usize) {
+    table.column_widths.reverse();
+    for cell in &mut table.cells {
+        cell.column = columns - cell.column - cell.column_span;
+    }
+    for line in &mut table.lines {
+        if line.vertical {
+            line.index = columns - line.index;
+        } else {
+            (line.from, line.to) = (columns - line.to, columns - line.from);
+            std::mem::swap(&mut line.extends_before_pt, &mut line.extends_after_pt);
+        }
+    }
 }
 
 /// The cell's text, read as the text box it is laid out as.
@@ -493,6 +515,7 @@ fn read_table<'a>(xml: &'a str, ctx: &SlideParseContext<'_>) -> Option<Source<'a
                         ..Cell::default()
                     }),
                     b"txBody" if !is_empty => part = Part::Text,
+                        source.right_to_left = is_on(element, b"rtl");
                     b"tcPr" => {
                         let cell = source.rows.last_mut()?.last_mut()?;
                         cell.margins = [b"marL", b"marT", b"marR", b"marB"]
