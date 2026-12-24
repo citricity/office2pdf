@@ -165,6 +165,34 @@ Fonts.
 - `ComicRelief-Bold.ttf` SHA-256: `33aee007212b696afd57d50c901135cd723cd188f7ad98f3a1c572ea64e8f0d5`
 - License: SIL Open Font License 1.1; see `ComicRelief-LICENSE.txt`
 
+## Sartos Narrow 0.1
+
+`SartosNarrow-Regular.ttf` and `SartosNarrow-Bold.ttf` stand in for Aptos
+Narrow, the default font of a new Excel workbook. They are made here, by
+`scripts/build_sartos.py`, from Noto Sans: scaled to Aptos Narrow's x-height,
+with each letter taken from Noto Sans's own width axis and spaced so that its
+advance is Aptos Narrow's, to the unit. Only widths, the x-height and the line
+metrics come from Aptos Narrow; no outline, kerning or other table does.
+
+They load whenever a document requests Aptos Narrow, also on a host that has
+it: a host's own copy is not painted, so that output does not depend on the
+host (issue #1463). A copy the document embeds or the caller supplies wins.
+
+There are 743 characters (Latin, Greek and Cyrillic) and no italic, so italic
+text is slanted by the converter.
+
+- Source: `NotoSans[wdth,wght].ttf` from <https://github.com/google/fonts/tree/2984c575fdce412ee02b2baaba67672b9a9434d8/ofl/notosans>
+- Source SHA-256: `bfb7bb691513f12e734dc346c03a03f784912432d7e3fa8e56efcf906fe86b3d`
+- `SartosNarrow-Regular.ttf` SHA-256: `4261cbfa868daa90d298a96b4af96107eaa373525ed053105ad63aea727f68ee`
+- `SartosNarrow-Bold.ttf` SHA-256: `028e0e617c74dd9374578a87e9375c245ab98de80ef509e5825cc808b0216687`
+- License: SIL Open Font License 1.1; see `SartosNarrow-LICENSE.txt`
+
+Rebuild with HarfBuzz 15.0.0's `hb-subset`:
+
+```sh
+python3 scripts/build_sartos.py 'NotoSans[wdth,wght].ttf' crates/office2pdf/fonts
+```
+
 ## Noto Serif 2.015
 
 `NotoSerif-Regular.ttf` and `NotoSerif-Bold.ttf` are the unhinted static

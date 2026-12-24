@@ -1892,7 +1892,12 @@ fn the_aptos_family_resolves_to_a_sans_serif_face() {
         Some(&["Noto Sans"][..]),
         "base Aptos must use the pinned LibreOffice-compatible face"
     );
-    for family in ["Aptos Display", "Aptos Narrow", "Aptos SemiBold"] {
+    assert_eq!(
+        substitutes("Aptos Narrow"),
+        Some(&["Sartos"][..]),
+        "Aptos Narrow must use the bundled face with its widths"
+    );
+    for family in ["Aptos Display", "Aptos SemiBold"] {
         let subs = substitutes(family).unwrap_or_else(|| panic!("{family} should substitute"));
         assert!(
             subs.contains(&"Liberation Sans"),
@@ -2590,7 +2595,13 @@ fn aptos_width_members_preserve_explicit_font_input_policy() {
                     None
                 );
             } else {
-                assert!(paint.starts_with("(\"Liberation Sans\""), "{paint}");
+                // Aptos Narrow has a bundled stand-in, not in this font book.
+                let first: &str = if family == "Aptos Narrow" {
+                    "Sartos"
+                } else {
+                    "Liberation Sans"
+                };
+                assert!(paint.starts_with(&format!("(\"{first}\"")), "{paint}");
                 assert_eq!(
                     resolve_available_fallback(family, TextScript::Latin, &context).as_deref(),
                     Some("Liberation Sans")

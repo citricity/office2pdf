@@ -98,7 +98,7 @@ impl OfficeStandIn {
     }
 }
 
-pub(crate) static OFFICE_STAND_INS: [OfficeStandIn; 3] = [
+pub(crate) static OFFICE_STAND_INS: [OfficeStandIn; 4] = [
     OfficeStandIn::new(
         "tahoma",
         "Wine Tahoma",
@@ -121,6 +121,19 @@ pub(crate) static OFFICE_STAND_INS: [OfficeStandIn; 3] = [
         [
             include_bytes!("../fonts/ComicRelief-Regular.ttf"),
             include_bytes!("../fonts/ComicRelief-Bold.ttf"),
+        ],
+    ),
+    // Sartos Narrow, which Typst's book files as `Sartos` at a condensed
+    // stretch. No host has a family called `Aptos Narrow` either, for the same
+    // reason, and a host's own copy is not painted (issue #1463), so this one
+    // loads wherever the family is asked for. A copy the caller or the
+    // document supplies still leads the chain.
+    OfficeStandIn::new(
+        "aptos narrow",
+        "Sartos",
+        [
+            include_bytes!("../fonts/SartosNarrow-Regular.ttf"),
+            include_bytes!("../fonts/SartosNarrow-Bold.ttf"),
         ],
     ),
 ];
@@ -266,6 +279,37 @@ mod tests {
                     "{requested}: {advances:?} against {expected:?}"
                 );
             }
+        }
+    }
+
+    /// Every character the advance tables hold keeps Aptos Narrow's width.
+    #[test]
+    fn sartos_narrow_has_aptos_narrows_advances() {
+        let stand_in = OFFICE_STAND_INS
+            .iter()
+            .find(|stand_in| stand_in.requested == "aptos narrow")
+            .expect("a bundled stand-in");
+        for (font, bold) in stand_in.fonts().iter().zip([false, true]) {
+            let instance = crate::render::pdf::measured_instance(font);
+            let ttf = instance.ttf();
+            assert_eq!((ttf.ascender(), ttf.descender()), (1923, -577));
+            let mut checked = 0;
+            for character in (' '..='\u{2122}').filter(|character| !character.is_control()) {
+                let (Some(glyph), Some(expected)) = (
+                    ttf.glyph_index(character),
+                    crate::render::sheet_stand_in_advances::reference_advances_em(
+                        "Aptos Narrow",
+                        bold,
+                        character.encode_utf8(&mut [0; 4]),
+                    ),
+                ) else {
+                    continue;
+                };
+                let units = ttf.glyph_hor_advance(glyph).expect("an advance");
+                assert_eq!(f64::from(units) / 2048.0, expected[0], "{character:?}");
+                checked += 1;
+            }
+            assert!(checked > 700, "{checked} characters checked");
         }
     }
 
