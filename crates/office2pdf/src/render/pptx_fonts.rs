@@ -403,6 +403,36 @@ pub(super) fn printed_east_asian_family(family: &str) -> &str {
     }
 }
 
+/// The underlines of East Asian fonts a machine may lack: how far below the
+/// baseline they start and how thick they are, in em.
+const EAST_ASIAN_UNDERLINES: &[(&str, [f64; 2])] = &[
+    ("ms gothic", [0.1, 0.05]),
+    ("simsun", [0.0859, 0.0469]),
+    ("malgun gothic", [0.0996, 0.0498]),
+];
+
+/// The underline of text naming the East Asian font `family`, as
+/// [`EAST_ASIAN_UNDERLINES`] states them. A font that PowerPoint lacks counts
+/// as the one it prints Latin text in for it. `rules_of` reads a font's rules.
+pub(super) fn underline_em(family: &str, rules_of: impl Fn(&str) -> Option<[f64; 4]>) -> [f64; 2] {
+    let printed = if is_east_asian_family(family) {
+        family
+    } else {
+        printed_family(family)
+    };
+    let measured = |family: &str| {
+        let name = family.trim().to_lowercase();
+        EAST_ASIAN_UNDERLINES
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, underline)| *underline)
+    };
+    rules_of(printed)
+        .map(|[below, thickness, ..]| [below, thickness])
+        .or_else(|| measured(printed))
+        .unwrap_or([0.1133, 0.0654])
+}
+
 /// The font PowerPoint draws `text` in when `family` has none of it, if this
 /// machine has that one.
 pub(super) fn family_for_missing_glyphs(family: &str, text: &str) -> Option<&'static str> {
