@@ -18,7 +18,8 @@ use crate::ir::{
     ListLevelStyle, MathEquation, NumberingPattern, Page, PageSize, PairKerning, Paragraph,
     ParagraphStyle, PatternFill, PatternPreset, Run, Shadow, Shape, ShapeKind, SmartArt,
     SmartArtNode, StyleSheet, TabAlignment, TabLeader, TabStop, Table, TableBorderPaintModel,
-    TableCell, TableRow, TextBoxData, TextBoxVerticalAlign, TextDirection, TextStyle, TopBevel,
+    TableCell, TableRow, TextBoxData, TextBoxVerticalAlign, TextDirection, TextOverflow, TextStyle,
+    TopBevel,
 };
 use crate::parser::Parser;
 use crate::parser::smartart;
@@ -42,10 +43,9 @@ use self::theme::{
     ColorMapData, ParsedColor, PptxMasterTextStyles, ThemeData, default_color_map,
     parse_background_blip_fill, parse_background_gradient, parse_background_paint,
     parse_background_picture_ref, parse_background_ref, parse_color_from_empty,
-    parse_color_from_start, parse_default_text_style, parse_effect_list, parse_master_color_map,
+    parse_color_from_start, parse_default_text_style, parse_master_color_map,
     parse_master_text_styles, parse_shape_gradient_fill, parse_shape_pattern_fill, parse_theme_xml,
-    resolve_effect_ref, resolve_effect_ref_top_bevel, resolve_effective_color_map,
-    resolve_fill_ref, resolve_scheme_color, resolve_theme_font,
+    resolve_effective_color_map, resolve_fill_ref, resolve_scheme_color, resolve_theme_font,
 };
 pub(super) use self::theme::{ThemeLineStyle, drawingml_line_join, parse_theme_line_styles};
 
@@ -82,10 +82,14 @@ mod date_fields;
 mod diagrams;
 #[path = "pptx_duotone.rs"]
 mod duotone;
+#[path = "pptx_effects.rs"]
+mod effects;
 #[path = "pptx_geometry_guides.rs"]
 pub(crate) mod geometry_guides;
 #[path = "pptx_group_frame.rs"]
 mod group_frame;
+#[path = "pptx_lighting.rs"]
+mod lighting;
 #[path = "pptx_links.rs"]
 mod links;
 #[path = "pptx_math.rs"]

@@ -87,7 +87,7 @@
         let key = str(it.at(1)) + c
         let a = chars.at(key, default: none)
         if a == none {
-          a = if st.u { st.z } else { measure((st.i)(c)).width / 1pt }
+          a = if st.u { st.r } else { measure((st.i)(c)).width / 1pt }
           chars.insert(key, a)
         }
         nominal += a
@@ -396,8 +396,41 @@
   }
 }
 
-// Place lines in a box `h` high.
-#let o2p-pptx-place(styles, w, h, lines, anchor: 0, center: false, wrap: true, cols: 1, gap: 0) = {
+// The first lines, as many as fit whole in `h` and one at least. With an
+// ellipsis the last of them gives up letters for it when any are left out.
+#let o2p-pptx-cut(styles, h, lines, ellipsis) = {
+  let n = lines.len()
+  while n > 1 and o2p-pptx-height(lines.slice(0, n)) > h + 0.02 { n -= 1 }
+  if n >= lines.len() { return lines }
+  let kept = lines.slice(0, n)
+  let last = kept.pop()
+  if ellipsis and last.segs.last().at(1).len() > 0 {
+    let (x, frags, width, tab) = last.segs.pop()
+    let s = frags.last().at(0)
+    let st = styles.at(s)
+    let mark = measure((st.i)("…")).width / 1pt + st.t
+    let cut = ()
+    for (fs, t, m, space, back) in frags {
+        // Maths and joined clusters stay whole.
+        if m.len() > 2 { cut.push((fs, t, m, space, back)); continue }
+      for c in t.clusters() {
+        let fst = styles.at(fs)
+        cut.push((fs, c, (if space { m.at(0) / t.clusters().len() } else if fst.u { fst.r + fst.t } else { measure((fst.i)(c)).width / 1pt + m.at(1) }, m.at(1)), space, back))
+      }
+    }
+    let used = cut.map(f => f.at(2).at(0)).sum(default: 0)
+    while cut.len() > 0 and (cut.last().at(3) or x + used + mark > last.limit + 0.02) {
+      used -= cut.pop().at(2).at(0)
+    }
+    cut.push((s, "…", (mark, st.t), false, frags.last().at(4)))
+    last.segs.push((x, cut, used + mark, tab))
+    last.end = x + used + mark
+  }
+  kept + (last,)
+}
+
+// Place lines in a box `h` high, from its bottom up when they run `back`.
+#let o2p-pptx-place(styles, w, h, lines, anchor: 0, center: false, wrap: true, cols: 1, gap: 0, back: false) = {
   if lines.len() == 0 { return }
   let eps = 0.02
   let column-gap = gap
@@ -429,6 +462,7 @@
     let y = head
     for (li, l) in col.enumerate() {
       if li > 0 or l.outer { y += l.before }
+      let top-y = if back { h - y - l.adv } else { y }
       let limit = if center { widest - l.mr } else { l.limit }
       let dx = if l.al == 1 { (limit - l.at("reach", default: l.end)) / 2 } else if l.al == 2 { limit - l.end } else { 0 }
       // Without room for a letter, every line starts where the first one does.
@@ -494,7 +528,9 @@
                   }
                 } else if st.u {
                   for c in t.clusters() {
-                    box(width: (st.z + gap) * 1pt, height: 0pt, place(top + left, dy: -0.842 * st.z * 1pt, rotate(-90deg, box(width: st.z * 1pt, height: st.z * 1pt, text(top-edge: 0.859em, bottom-edge: -0.141em, c)))))
+                    if c == "…" { text(c); continue }
+                    // Turned about its corner: the middle of a box of no height is not its own.
+                    box(width: (st.r + gap) * 1pt, height: 0pt, place(top + left, dy: (st.r - st.x) * 1pt, rotate(-90deg, origin: top + left, box(width: st.r * 1pt, height: st.r * 1pt, align(std.center, text(top-edge: st.b * 1pt, bottom-edge: (st.b - st.r) * 1pt, c))))))
                   }
                 } else if st.k {
                   box(skew(ax: -18.778deg, origin: bottom + left, text(tracking: (m.at(1) + gap) * 1pt, bottom-edge: "baseline", t)))
@@ -533,7 +569,7 @@
             at = end
           }
           let room = calc.max(across, 0) * 1.2 + 200
-          place(top + std.left, dx: (if back { left + across - room } else { left }) * 1pt, dy: (y + l.seat - l.asc) * 1pt,
+          place(top + std.left, dx: (if back { left + across - room } else { left }) * 1pt, dy: (top-y + l.seat - l.asc) * 1pt,
             box(width: room * 1pt, {
               set text(top-edge: l.asc * 1pt, bottom-edge: -l.desc * 1pt, dir: if back { rtl } else { ltr })
               set align(start)
@@ -550,13 +586,14 @@
           } else { (start, end, tab) })
         }
       }
-      o2p-pptx-rules(styles, pieces, y + l.seat)
+      o2p-pptx-rules(styles, pieces, top-y + l.seat)
       y += l.adv
     }
   }
 }
 
-#let o2p-pptx-body(styles, w, h, paras, anchor: 0, center: false, wrap: true, cols: 1, gap: 0) = context {
+#let o2p-pptx-body(styles, w, h, paras, anchor: 0, center: false, wrap: true, cols: 1, gap: 0, back: false, over: 0) = context {
   let lines = o2p-pptx-lines(styles, w, paras, wrap)
-  o2p-pptx-place(styles, w, h, lines, anchor: anchor, center: center, wrap: wrap, cols: cols, gap: gap)
+  if over > 0 and cols == 1 { lines = o2p-pptx-cut(styles, h, lines, over == 2) }
+  o2p-pptx-place(styles, w, h, lines, anchor: anchor, center: center, wrap: wrap, cols: cols, gap: gap, back: back)
 }

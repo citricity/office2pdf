@@ -1,5 +1,5 @@
 use super::*;
-use crate::ir::{Justification, UnderlinePattern, UnderlineStyle};
+use crate::ir::{Justification, UnderlinePattern, UnderlineStyle, UprightCharacters};
 
 /// Overwrite each `Option` field in `target` with `source` when the source is `Some`.
 /// Fields that require `.clone()` must be listed after a `;` separator.
@@ -659,6 +659,12 @@ pub(super) fn parse_pptx_list_style(
                             super::text_paint::fill_with_gradient(style, reader, theme, color_map);
                         }
                     }
+                    b"effectLst" if state.active_run_target.is_some() => {
+                        if let Some(target) = state.active_run_target {
+                            let style: &mut TextStyle = state.run_style_mut(target);
+                            super::text_paint::cast_effects(style, reader, theme, color_map);
+                        }
+                    }
                     b"ln" if state.active_run_target.is_some() => {
                         if let Some(target) = state.active_run_target {
                             let style: &mut TextStyle = state.run_style_mut(target);
@@ -720,6 +726,11 @@ pub(super) fn parse_pptx_list_style(
                     }
                     b"defRPr" if state.active_paragraph_target.is_some() => {
                         state.handle_default_run_props_empty(e);
+                    }
+                    b"effectLst" if state.active_run_target.is_some() => {
+                        if let Some(target) = state.active_run_target {
+                            state.run_style_mut(target).effects = Some(Box::default());
+                        }
                     }
                     b"noFill" if state.active_run_target.is_some() => {
                         if let Some(target) = state.active_run_target {
@@ -885,8 +896,9 @@ pub(super) struct PptxTextBoxSettings {
     /// normal autofit.
     pub(super) normal_autofit_line_spacing_reduction: Option<f64>,
     pub(super) text_rotation_deg: Option<f64>,
-    /// `vert="eaVert"`: East Asian characters stand upright.
-    pub(super) upright_east_asian: bool,
+    /// What `vert` keeps upright, and whether its lines start at the left.
+    pub(super) upright: UprightCharacters,
+    pub(super) lines_from_left: bool,
     /// `upright="1"`: the text does not turn with its shape.
     pub(super) keeps_upright: bool,
     /// `anchorCtr="1"`.
@@ -895,6 +907,7 @@ pub(super) struct PptxTextBoxSettings {
     /// `numCol`, at least 1, and `spcCol` in points.
     pub(super) columns: u32,
     pub(super) column_gap_pt: f64,
+    pub(super) overflow: TextOverflow,
 }
 
 impl Default for PptxTextBoxSettings {
@@ -907,12 +920,14 @@ impl Default for PptxTextBoxSettings {
             unscaled_autofit: false,
             normal_autofit_line_spacing_reduction: None,
             text_rotation_deg: None,
-            upright_east_asian: false,
+            upright: UprightCharacters::None,
+            lines_from_left: false,
             keeps_upright: false,
             anchor_center: false,
             keeps_outer_spacing: false,
             columns: 1,
             column_gap_pt: 0.0,
+            overflow: TextOverflow::Shown,
         }
     }
 }
@@ -1035,12 +1050,14 @@ pub(super) struct PptxBodyProps {
     pub(super) padding_bottom: Option<f64>,
     pub(super) vertical_align: Option<TextBoxVerticalAlign>,
     pub(super) no_wrap: Option<bool>,
-    pub(super) upright_east_asian: Option<bool>,
+    pub(super) upright: Option<UprightCharacters>,
+    pub(super) lines_from_left: Option<bool>,
     pub(super) keeps_upright: Option<bool>,
     pub(super) anchor_center: Option<bool>,
     pub(super) keeps_outer_spacing: Option<bool>,
     pub(super) columns: Option<u32>,
     pub(super) column_gap_pt: Option<f64>,
+    pub(super) overflow: Option<TextOverflow>,
 }
 
 impl PptxBodyProps {
@@ -1055,12 +1072,14 @@ impl PptxBodyProps {
             padding_bottom,
             vertical_align,
             no_wrap,
-            upright_east_asian,
+            upright,
+            lines_from_left,
             keeps_upright,
             anchor_center,
             keeps_outer_spacing,
             columns,
             column_gap_pt,
+            overflow,
         } = *nearer;
         self.text_rotation_deg = text_rotation_deg.or(self.text_rotation_deg);
         self.padding_left = padding_left.or(self.padding_left);
@@ -1069,12 +1088,14 @@ impl PptxBodyProps {
         self.padding_bottom = padding_bottom.or(self.padding_bottom);
         self.vertical_align = vertical_align.or(self.vertical_align);
         self.no_wrap = no_wrap.or(self.no_wrap);
-        self.upright_east_asian = upright_east_asian.or(self.upright_east_asian);
+        self.upright = upright.or(self.upright);
+        self.lines_from_left = lines_from_left.or(self.lines_from_left);
         self.keeps_upright = keeps_upright.or(self.keeps_upright);
         self.anchor_center = anchor_center.or(self.anchor_center);
         self.keeps_outer_spacing = keeps_outer_spacing.or(self.keeps_outer_spacing);
         self.columns = columns.or(self.columns);
         self.column_gap_pt = column_gap_pt.or(self.column_gap_pt);
+        self.overflow = overflow.or(self.overflow);
     }
 
     pub(super) fn apply_to(&self, settings: &mut PptxTextBoxSettings) {
@@ -1099,8 +1120,11 @@ impl PptxBodyProps {
         if let Some(no_wrap) = self.no_wrap {
             settings.no_wrap = no_wrap;
         }
-        if let Some(upright) = self.upright_east_asian {
-            settings.upright_east_asian = upright;
+        if let Some(upright) = self.upright {
+            settings.upright = upright;
+        }
+        if let Some(from_left) = self.lines_from_left {
+            settings.lines_from_left = from_left;
         }
         if let Some(upright) = self.keeps_upright {
             settings.keeps_upright = upright;
@@ -1117,14 +1141,18 @@ impl PptxBodyProps {
         if let Some(gap) = self.column_gap_pt {
             settings.column_gap_pt = gap;
         }
+        if let Some(overflow) = self.overflow {
+            settings.overflow = overflow;
+        }
     }
 }
 
 pub(super) fn parse_pptx_body_props(e: &quick_xml::events::BytesStart) -> PptxBodyProps {
+    let vert: Option<String> = get_attr_str(e, b"vert");
     PptxBodyProps {
-        text_rotation_deg: get_attr_str(e, b"vert").map(|vert| match vert.as_str() {
+        text_rotation_deg: vert.as_deref().map(|vert| match vert {
             // "vert" runs top-to-bottom (90° cw), "vert270" bottom-to-top.
-            "vert" | "eaVert" | "mongolianVert" => Some(90.0),
+            "vert" | "eaVert" | "mongolianVert" | "wordArtVert" | "wordArtVertRtl" => Some(90.0),
             "vert270" => Some(270.0),
             _ => None,
         }),
@@ -1138,7 +1166,14 @@ pub(super) fn parse_pptx_body_props(e: &quick_xml::events::BytesStart) -> PptxBo
             _ => TextBoxVerticalAlign::Top,
         }),
         no_wrap: get_attr_str(e, b"wrap").map(|wrap| wrap == "none"),
-        upright_east_asian: get_attr_str(e, b"vert").map(|vert| vert == "eaVert"),
+        upright: vert.as_deref().map(|vert| match vert {
+            "eaVert" | "mongolianVert" => UprightCharacters::EastAsian,
+            "wordArtVert" | "wordArtVertRtl" => UprightCharacters::All,
+            _ => UprightCharacters::None,
+        }),
+        lines_from_left: vert
+            .as_deref()
+            .map(|vert| matches!(vert, "wordArtVert" | "mongolianVert")),
         keeps_upright: get_attr_str(e, b"upright").map(|value| value == "1" || value == "true"),
         anchor_center: get_attr_str(e, b"anchorCtr").map(|value| value == "1" || value == "true"),
         keeps_outer_spacing: get_attr_str(e, b"spcFirstLastPara")
@@ -1146,6 +1181,11 @@ pub(super) fn parse_pptx_body_props(e: &quick_xml::events::BytesStart) -> PptxBo
         // ST_TextColumnCount stops at 16.
         columns: get_attr_i64(e, b"numCol").map(|count| count.clamp(1, 16) as u32),
         column_gap_pt: get_attr_i64(e, b"spcCol").map(|gap| emu_to_pt(gap.max(0))),
+        overflow: get_attr_str(e, b"vertOverflow").map(|overflow| match overflow.as_str() {
+            "clip" => TextOverflow::Cut,
+            "ellipsis" => TextOverflow::Ellipsis,
+            _ => TextOverflow::Shown,
+        }),
     }
 }
 

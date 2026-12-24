@@ -17,7 +17,8 @@
 
 use std::collections::HashMap;
 
-use super::theme::resolve_theme_line_color;
+use super::effects::read_effects;
+use super::theme::{resolve_effects_ref, resolve_theme_line_color};
 use super::*;
 use crate::ir::PowerPointTableShadow;
 
@@ -436,8 +437,9 @@ pub(super) fn table_shadow(
     theme: &ThemeData,
     color_map: &ColorMapData,
 ) -> Option<PowerPointTableShadow> {
-    let mut table_shadow =
-        parse_effect_list(&mut Reader::from_str(effects), theme, color_map).map(unscaled)?;
+    let mut table_shadow = read_effects(&mut Reader::from_str(effects), theme, color_map)
+        .unposed_shadow()
+        .map(unscaled)?;
     let mut reader = Reader::from_str(effects);
     while let Ok(event) = reader.read_event() {
         match event {
@@ -701,7 +703,8 @@ impl<'a> FormatReader<'a> {
                 self.set_fill(self.fill_of(value, color.alpha));
             } else if self.in_background && paints == Paints::Effect {
                 self.format.shadow =
-                    resolve_effect_ref(self.style_index, Some(value), self.theme, self.color_map)
+                    resolve_effects_ref(self.style_index, Some(value), self.theme, self.color_map)
+                        .and_then(|effects| effects.unposed_shadow())
                         .map(unscaled);
             }
             return;

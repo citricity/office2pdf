@@ -527,8 +527,9 @@ pub struct ConvertOptions {
     pub include_hidden_slides: bool,
     /// Print PPTX shapes, pictures, tables, charts and diagrams that are
     /// hidden (`<p:cNvPr hidden="1">`, off in the Selection Pane), and
-    /// everything a hidden group holds. Defaults to `false`: PowerPoint leaves
-    /// them out of its PDF export.
+    /// everything a hidden group holds, as well as the lines of a text that a
+    /// box set to `vertOverflow="clip"` or `"ellipsis"` has no room for.
+    /// Defaults to `false`: PowerPoint leaves them out of its PDF export.
     pub include_hidden_objects: bool,
     /// Shrink PPTX text until it fits a box set to "Shrink text on overflow"
     /// for which the file saves no scale. Defaults to `false`: PowerPoint fits

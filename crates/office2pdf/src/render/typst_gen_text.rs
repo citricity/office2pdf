@@ -7299,6 +7299,15 @@ pub(super) fn collect_formatting_wrappers(run: &Run) -> Vec<String> {
     let style: &TextStyle = &run.style;
     let mut wrappers: Vec<String> = Vec::new();
 
+    if let Some(effects) = style.effects.as_ref().filter(|effects| !effects.is_empty())
+        && let Ok(effects) = serde_json::to_string(effects)
+    {
+        use crate::render::effects::TEXT_EFFECTS_MARKER;
+        wrappers.push(format!(
+            "#(it => metadata(\"{TEXT_EFFECTS_MARKER}{}\") + it + metadata(\"{TEXT_EFFECTS_MARKER}\"))[",
+            escape_typst_string(&effects),
+        ));
+    }
     if let Some(destination) = run.href.as_ref().and_then(link_destination) {
         wrappers.push(format!("#link({destination})["));
     }

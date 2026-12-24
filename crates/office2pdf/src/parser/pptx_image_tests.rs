@@ -386,6 +386,8 @@ pub(super) fn build_test_pptx_with_images(
 pub(super) fn get_image(elem: &FixedElement) -> &ImageData {
     match &elem.kind {
         FixedElementKind::Image(img) => img,
+        // A picture with effects of its own, which has nothing else in it.
+        FixedElementKind::Effected(effected) => get_image(&effected.body[0]),
         other => panic!("Expected Image, got {other:?}"),
     }
 }

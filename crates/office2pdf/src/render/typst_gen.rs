@@ -3526,6 +3526,9 @@ fn generate_fixed_element(
         FixedElementKind::Warped(warped) => {
             projection::write_warped(out, warped, ctx)?;
         }
+        FixedElementKind::Effected(effected) => {
+            projection::write_effected(out, effected, (elem.width, elem.height), ctx)?;
+        }
     }
 
     out.push_str("]\n");
@@ -3640,6 +3643,24 @@ fn write_text_box_frame_open(
     }
 }
 
+/// Keep text a tenth of a degree off an exact diagonal, on its steeper side.
+///
+/// Viewers built on MuPDF run a font's hinting program for turned text too,
+/// and the programs of Calibri and Carlito go wrong at 45 degrees and just
+/// short of it: their glyphs fill the page. The turn moves the end of a line of
+/// 200 points by a third of a point.
+fn off_the_diagonal(degrees: f64) -> f64 {
+    const NUDGE_DEG: f64 = 0.1;
+    let past: f64 = degrees.rem_euclid(180.0);
+    if (past - 45.0).abs() < NUDGE_DEG {
+        degrees - past + 45.0 + NUDGE_DEG
+    } else if (past - 135.0).abs() < NUDGE_DEG {
+        degrees - past + 135.0 - NUDGE_DEG
+    } else {
+        degrees
+    }
+}
+
 fn generate_fixed_text_box(
     out: &mut String,
     elem: &FixedElement,
@@ -3660,6 +3681,12 @@ fn generate_fixed_text_box(
     // the region is unaffected: the shift is exactly what `origin: center`
     // resolved to there.
     if let Some(rotation) = text_box.shape_rotation_deg.filter(|deg| *deg != 0.0) {
+        let rotation: f64 = if text_box.powerpoint.is_some() {
+            let within: f64 = text_box.text_rotation_deg.unwrap_or(0.0);
+            off_the_diagonal(rotation + within) - within
+        } else {
+            rotation
+        };
         let mut inner: TextBoxData = text_box.clone();
         inner.shape_rotation_deg = None;
         let (dx, dy): (f64, f64) = centre_pivot_shift(
