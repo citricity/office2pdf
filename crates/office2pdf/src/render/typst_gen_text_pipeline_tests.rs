@@ -413,6 +413,7 @@ fn test_generate_shape_shadow_all_kinds() {
                     stroke: None,
                     opacity: None,
                     stroke_opacity: None,
+                    stroke_gradient: None,
                     shadow: Some(shadow.clone()),
                     rotation_deg: None,
                 }),

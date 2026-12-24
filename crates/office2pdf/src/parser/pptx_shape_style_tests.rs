@@ -1668,3 +1668,32 @@ fn a_line_style_without_paint_draws_no_outline() {
     assert!(stroke(0, true).is_none());
     assert!(stroke(1, false).is_none());
 }
+
+/// A line's own gradient wins over the style's colour, and a plain colour
+/// or `a:noFill` stated for the line leaves none.
+#[test]
+fn a_line_keeps_its_gradient() {
+    let line = |fill: &str| {
+        styled_shape_xml(
+            2,
+            0,
+            &format!(r#"<a:ln w="63500">{fill}</a:ln>"#),
+            r#"<a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef>"#,
+            r#"<a:schemeClr val="accent1"/>"#,
+        )
+    };
+    let shapes = parse_styled_shapes(vec![
+        line(
+            r#"<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill>"#,
+        ),
+        line(r#"<a:solidFill><a:srgbClr val="00FF00"/></a:solidFill>"#),
+        line("<a:noFill/>"),
+    ]);
+    let gradient = shapes[0].stroke_gradient.as_ref().expect("a gradient");
+    assert_eq!((gradient.stops.len(), gradient.angle), (2, 90.0));
+    assert_eq!(
+        shapes[0].stroke.as_ref().unwrap().color,
+        Color::new(255, 0, 0)
+    );
+    assert!(shapes[1].stroke_gradient.is_none() && shapes[2].stroke_gradient.is_none());
+}

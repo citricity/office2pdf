@@ -354,6 +354,9 @@ fn apply_arc(element: &BytesStart, guides: &GuideList, current: &mut Vec<(f64, f
     ) else {
         return;
     };
+    // Office goes round once at most.
+    let swing_angle_units: f64 =
+        swing_angle_units.clamp(-2.0 * HALF_TURN_UNITS, 2.0 * HALF_TURN_UNITS);
 
     // The angles are those of rays from the centre, not the ellipse's own
     // parameter; the two differ between the axes when the radii do.

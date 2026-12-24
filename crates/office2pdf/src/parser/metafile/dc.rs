@@ -301,6 +301,9 @@ pub(super) struct DeviceContext {
     /// The 96 dpi pixel PowerPoint plays the metafile at, in device units: no
     /// pen draws thinner.
     pub(super) screen_pixel: f64,
+    /// Whether the records stand in for EMF+ ones, whose lines they fill as
+    /// outlines already as wide as the line.
+    pub(super) widened_lines: bool,
     pub(super) state: State,
     saved: Vec<State>,
     /// The path bracket being built, then the last one that ended.
@@ -324,6 +327,7 @@ impl DeviceContext {
             // 96 dots per inch, until a header says otherwise.
             pixels_per_mm: (96.0 / 25.4, 96.0 / 25.4),
             screen_pixel: 1.0,
+            widened_lines: false,
             state: State {
                 world: IDENTITY,
                 mapping: Mapping {
@@ -551,6 +555,11 @@ impl DeviceContext {
             let scale = (a * d - b * c).abs().sqrt();
             let width = pen.width * scale;
             let thin = !width.is_finite() || width <= self.screen_pixel;
+            // The hair round an outline in its own colour is not to be seen in
+            // PowerPoint, which draws the EMF+ line itself.
+            if thin && self.widened_lines && brush == Some(pen.color) {
+                return;
+            }
             let unit = if thin { self.screen_pixel } else { width };
             let mut attributes = format!("stroke=\"{}\" ", recolor(pen.color, rop2).hex());
             if thin {

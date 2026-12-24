@@ -2643,6 +2643,7 @@ fn test_docx_page_borders_back_layer_stays_behind_header_artwork() {
                 rotation_deg: None,
                 opacity: None,
                 stroke_opacity: None,
+                stroke_gradient: None,
                 shadow: None,
             }),
             frame: HeaderFooterFrame {

@@ -128,6 +128,7 @@ fn a_closed_part_beside_an_open_one_with_ends_keeps_its_outline() {
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: None,
         }),
     };

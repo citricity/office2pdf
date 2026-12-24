@@ -9,11 +9,11 @@
 
 use typst::foundations::Value;
 use typst::introspection::{MetadataElem, Tag};
-use typst::layout::{Abs, Frame, FrameItem, GroupItem, Point, Ratio, Size, Transform};
+use typst::layout::{Abs, Axes, Frame, FrameItem, GroupItem, Point, Ratio, Size, Transform};
 use typst::model::Destination;
 use typst::syntax::Span;
 use typst::text::{Glyph, TextItem};
-use typst::visualize::{Color, Curve, CurveItem, FillRule, Geometry, Paint, Shape};
+use typst::visualize::{Color, Curve, CurveItem, FillRule, Geometry, Gradient, Paint, Shape};
 use typst_layout::Page;
 
 use super::effects::{run_effects, surrounded};
@@ -249,8 +249,9 @@ fn warp_box(frame: &mut Frame, warp: &Warp) -> Transform {
         frame.translate(Point::with_x(Abs::pt(home - left)));
     }
     let mut ink = Frame::hard(frame.size());
+    let covered: Option<(Point, Point)> = outline_box(&drawn);
     for shape in drawn {
-        ink.push(Point::zero(), FrameItem::Shape(shape, Span::detached()));
+        push_shape(&mut ink, shape, covered);
     }
     let reached: Option<Bounds> = ink_bounds(&ink, Transform::identity());
     if let (Some(link), Some([left, top, right, bottom])) = (link, reached) {
@@ -276,6 +277,45 @@ fn warp_box(frame: &mut Frame, warp: &Warp) -> Transform {
             .map(|letter| (Point::zero(), FrameItem::Group(letter))),
     );
     turned
+}
+
+/// The corners of the box round everything drawn, lines left out.
+fn outline_box(shapes: &[Shape]) -> Option<(Point, Point)> {
+    shapes
+        .iter()
+        .map(|shape| shape.bbox(false))
+        .map(|bounds| (bounds.min, bounds.max))
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+}
+
+/// Draw a shape, its gradient spanning all the warped text: PowerPoint fits a
+/// linear one to the box round the letters and a circle round that box.
+fn push_shape(ink: &mut Frame, mut shape: Shape, covered: Option<(Point, Point)>) {
+    let circle: bool = match &shape.fill {
+        Some(Paint::Gradient(gradient)) => {
+            // From the middle; any other focus is stated as shares of the box.
+            matches!(gradient, Gradient::Radial(radial) if radial.center == Axes::splat(Ratio::new(0.5)))
+        }
+        _ => {
+            ink.push(Point::zero(), FrameItem::Shape(shape, Span::detached()));
+            return;
+        }
+    };
+    let Some((mut min, max)) = covered else {
+        return;
+    };
+    let mut size: Size = (max - min).to_size();
+    if circle {
+        let across: Abs = Abs::pt(size.x.to_pt().hypot(size.y.to_pt()));
+        min += Point::new((size.x - across) / 2.0, (size.y - across) / 2.0);
+        size = Size::splat(across);
+    }
+    if let Geometry::Curve(curve) = &mut shape.geometry {
+        curve.translate(Point::new(-min.x, -min.y));
+    }
+    let mut container = Frame::hard(size);
+    container.push(Point::zero(), FrameItem::Shape(shape, Span::detached()));
+    ink.push_frame(min, container);
 }
 
 /// A linear map `[xx, xy, yx, yy]` about the middle of a box.

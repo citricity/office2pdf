@@ -3843,6 +3843,9 @@ pub struct Shape {
     /// Outline opacity from the line paint's `<a:alpha>`, independent of the
     /// fill's. `None` keeps the outline opaque.
     pub stroke_opacity: Option<f64>,
+    /// A gradient that paints the outline, over the box round it, line
+    /// included. `stroke` then holds its first colour.
+    pub stroke_gradient: Option<Box<GradientFill>>,
     /// Outer shadow effect.
     pub shadow: Option<Shadow>,
 }

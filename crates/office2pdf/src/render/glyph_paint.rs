@@ -13,7 +13,39 @@ use typst_layout::Page;
 
 use super::shapes::write_gradient_fill;
 use super::{format_f64, rgb, rgb_with_alpha};
-use crate::ir::{GlyphFill, TextStyle};
+use crate::ir::{GlyphFill, GradientFill, TextStyle};
+
+/// The Typst gradient for letters and lines, which are no shape that a path
+/// gradient's bands could fill: it spreads as a circle instead, and from a
+/// focus off the middle as an ellipse that reaches the farthest sides.
+pub(super) fn spreading_gradient(gradient: &GradientFill) -> String {
+    let mut fill = String::new();
+    write_gradient_fill(&mut fill, gradient, None);
+    if let Some(path) = &gradient.path {
+        fill = fill.replacen("gradient.linear(", "gradient.radial(", 1);
+        if let Some(angle) = fill.find(", angle:")
+            && let Some(end) = fill[angle..].find("deg")
+        {
+            fill.replace_range(angle..angle + end + 3, "");
+        }
+        let [left, top, right, bottom] = path.focus;
+        let (x, y) = ((left + 1.0 - right) / 2.0, (top + 1.0 - bottom) / 2.0);
+        if ((x - 0.5).abs() > 1e-6 || (y - 0.5).abs() > 1e-6)
+            && (0.0..=1.0).contains(&x)
+            && (0.0..=1.0).contains(&y)
+        {
+            fill.truncate(fill.len() - 1);
+            let _ = write!(
+                fill,
+                ", center: ({}%, {}%), radius: {}%)",
+                format_f64(x * 100.0),
+                format_f64(y * 100.0),
+                format_f64(x.max(1.0 - x).max(y).max(1.0 - y) * 100.0)
+            );
+        }
+    }
+    fill
+}
 
 /// The `fill` of a run whose glyphs are not in one plain colour.
 pub(super) fn glyph_fill_param(style: &TextStyle) -> Option<String> {
@@ -22,16 +54,7 @@ pub(super) fn glyph_fill_param(style: &TextStyle) -> Option<String> {
         GlyphFill::Hollow => param.push_str("rgb(0, 0, 0, 0)"),
         GlyphFill::Gradient(gradient) if gradient.stops.len() < 2 => return None,
         GlyphFill::Gradient(gradient) => {
-            let mut fill = String::new();
-            write_gradient_fill(&mut fill, gradient, None);
-            if gradient.path.is_some() {
-                fill = fill.replacen("gradient.linear(", "gradient.radial(", 1);
-                if let Some(angle) = fill.find(", angle:")
-                    && let Some(end) = fill[angle..].find("deg")
-                {
-                    fill.replace_range(angle..angle + end + 3, "");
-                }
-            }
+            let mut fill: String = spreading_gradient(gradient);
             fill.truncate(fill.len() - 1);
             param.push_str(&fill);
             param.push_str(", relative: \"parent\")");
