@@ -2591,6 +2591,10 @@ pub(super) struct PrintedReach {
     /// something to print only this far: a yellow row 1 beside an empty
     /// styled H7 prints pages out to H, and none beside an H17.
     row_block_ends: HashMap<u32, u32>,
+    /// Where such a row holds a cell of its own at its block's end: the last
+    /// column before it that holds none, zero where every one does. A cell
+    /// takes the place of the row's style, whatever its own format.
+    row_style_ends: HashMap<u32, u32>,
 }
 
 impl PrintedReach {
@@ -2601,19 +2605,35 @@ impl PrintedReach {
     ) -> Self {
         let row_style_tags = row_style_tags.cloned().unwrap_or_default();
         let mut row_block_ends: HashMap<u32, u32> = HashMap::new();
+        let mut row_style_ends: HashMap<u32, u32> = HashMap::new();
         if is_windows {
+            let mut cells: HashSet<(u32, u32)> = HashSet::new();
             row_block_ends.clone_from(row_style_tags.block_span_ends());
             for cell in sheet.get_cell_collection() {
                 let coordinate = cell.get_coordinate();
                 let block: u32 = super::row_boundaries::row_block(*coordinate.get_row_num());
                 let end: &mut u32 = row_block_ends.entry(block).or_default();
                 *end = (*coordinate.get_col_num()).max(*end);
+                if row_style_tags.formats_row(*coordinate.get_row_num()) {
+                    cells.insert((*coordinate.get_row_num(), *coordinate.get_col_num()));
+                }
+            }
+            for &(row, _) in &cells {
+                row_style_ends.entry(row).or_insert_with(|| {
+                    let block: u32 = super::row_boundaries::row_block(row);
+                    let end: u32 = row_block_ends.get(&block).copied().unwrap_or(0);
+                    (1..=end)
+                        .rev()
+                        .find(|&col| !cells.contains(&(row, col)))
+                        .unwrap_or(0)
+                });
             }
         }
         Self {
             is_windows,
             row_style_tags,
             row_block_ends,
+            row_style_ends,
         }
     }
 
@@ -2625,7 +2645,11 @@ impl PrintedReach {
                 return 0;
             }
             let block: u32 = super::row_boundaries::row_block(row);
-            self.row_block_ends.get(&block).copied().unwrap_or(0)
+            self.row_style_ends
+                .get(&row)
+                .or_else(|| self.row_block_ends.get(&block))
+                .copied()
+                .unwrap_or(0)
         } else if self.row_style_tags.spans(row) {
             MAX_XLSX_COLUMNS
         } else {

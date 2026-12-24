@@ -167,6 +167,25 @@ fn a_filled_row_style_prints_as_far_as_its_block_of_rows() {
     }
 }
 
+/// A row's own style stands only where the row holds no cell of its own, so
+/// its fill prints out to the last such column.
+#[test]
+fn a_filled_row_style_stops_at_the_rows_own_cells() {
+    for (cells, expected) in [("DEFGH", 1), ("GH", 2), ("EFGH", 2), ("DEFG", 3)] {
+        let cells: String = cells
+            .chars()
+            .map(|column| format!(r#"<c r="{column}1"/>"#))
+            .collect();
+        let rows =
+            format!(r#"<row r="1" spans="1:8" s="1" customFormat="1">{THREE_CELLS}{cells}</row>"#);
+        assert_eq!(
+            page_count(&workbook(COLUMNS, &rows, "")),
+            expected,
+            "{rows}"
+        );
+    }
+}
+
 /// The last page-column ends at its last page that counts: rows filled only
 /// by a style whose block stops short of it print no page of it.
 #[test]
