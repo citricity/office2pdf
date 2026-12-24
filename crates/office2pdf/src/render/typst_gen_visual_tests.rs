@@ -2931,3 +2931,34 @@ fn drawingml_highlight_covers_the_selected_faces_natural_line_box() {
         }
     });
 }
+
+/// Office starts the dashes of a rectangle at its bottom left corner and those
+/// of a rounded one at the top of its left side, and its line runs along the
+/// stated radius, where Typst's `rect` takes half the line's width off.
+#[test]
+fn outlines_start_and_round_as_office_draws_them() {
+    let source = |kind: ShapeKind, style: BorderLineStyle| -> String {
+        let mut element = make_shape_element(0.0, 0.0, 100.0, 50.0, kind, None, None);
+        let FixedElementKind::Shape(shape) = &mut element.kind else {
+            unreachable!()
+        };
+        shape.stroke = Some(BorderSide {
+            width: 4.0,
+            color: Color::black(),
+            style,
+            join: LineJoin::Round,
+            cap: Default::default(),
+        });
+        let doc = make_doc(vec![make_fixed_page(200.0, 100.0, vec![element])]);
+        generate_typst(&doc).unwrap().source
+    };
+    let dashed = source(ShapeKind::Rectangle, BorderLineStyle::Dashed);
+    assert!(dashed.contains("curve.move((0pt, 50pt))"), "{dashed}");
+    assert!(source(ShapeKind::Rectangle, BorderLineStyle::Solid).contains("#rect("));
+    let rounded = ShapeKind::RoundedRectangle {
+        radius_fraction: 0.2,
+    };
+    let rounded = source(rounded, BorderLineStyle::Solid);
+    assert!(rounded.contains("curve.move((0pt, 10pt))"), "{rounded}");
+    assert!(rounded.contains("(10pt, 0pt)"), "{rounded}");
+}

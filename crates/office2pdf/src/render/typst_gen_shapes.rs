@@ -4,6 +4,8 @@ use super::shadow_outline::{CornerReach, OffsetCorner, arc_beziers, offset_ring}
 use super::*;
 use crate::ir::Subpath;
 
+type Point = (f64, f64);
+
 pub(super) fn generate_shape(
     out: &mut String,
     shape: &Shape,
@@ -77,6 +79,13 @@ pub(super) fn generate_shape(
     let shape: &Shape = turned.as_ref().unwrap_or(shape);
 
     match &shape.kind {
+        // The corners carry no dash of their own, so where the dashes start
+        // shows: at the bottom left, running right.
+        ShapeKind::Rectangle if shape.stroke.as_ref().is_some_and(is_dashed) => {
+            let corners = vec![(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)];
+            let outline = Subpath::closed_outline(corners);
+            write_subpath_curve(out, shape, width, height, &[outline]);
+        }
         ShapeKind::Rectangle => {
             out.push_str("#rect(");
             write_shape_params(out, shape, width, height);
@@ -184,6 +193,15 @@ pub(super) fn generate_shape(
                     write_arrowhead_at(out, &shape.stroke, shape.stroke_opacity, second, first);
                 }
             }
+        }
+        ShapeKind::RoundedRectangle { radius_fraction }
+            if casting_stroke(&shape.stroke).is_some() && *radius_fraction > 0.0 =>
+        {
+            let radius: f64 = radius_fraction * width.min(height);
+            out.push_str("#curve(");
+            write_rounded_outline(out, (0.0, 0.0), (width, height), radius);
+            write_shape_paint(out, shape);
+            out.push_str(")\n");
         }
         ShapeKind::RoundedRectangle { radius_fraction } => {
             let radius = radius_fraction * width.min(height);
@@ -1107,6 +1125,71 @@ fn write_shape_params(out: &mut String, shape: &Shape, width: f64, height: f64) 
         format_f64(width),
         format_f64(height),
     );
+    write_shape_paint(out, shape);
+}
+
+/// A rounded rectangle as `curve` segments, from the left side's top on and
+/// clockwise, as Office draws and dashes it. The line runs along the stated
+/// radius; Typst's `rect` would take half the line's width off it.
+fn write_rounded_outline(out: &mut String, (x, y): Point, (width, height): Point, radius: f64) {
+    /// How far a quarter circle's handles reach, as a share of its radius.
+    const HANDLE: f64 = 0.552_284_75;
+    let radius: f64 = radius.clamp(0.0, 0.5 * width.min(height).max(0.0));
+    let rest: f64 = radius * (1.0 - HANDLE);
+    let (right, bottom) = (x + width, y + height);
+    let at = |(x, y): Point| format!("({}pt, {}pt)", format_f64(x), format_f64(y));
+    let _ = write!(out, "curve.move({})", at((x, y + radius)));
+    let corners: [(Point, Point, Point, Point); 4] = [
+        (
+            (x, y + rest),
+            (x + rest, y),
+            (x + radius, y),
+            (right - radius, y),
+        ),
+        (
+            (right - rest, y),
+            (right, y + rest),
+            (right, y + radius),
+            (right, bottom - radius),
+        ),
+        (
+            (right, bottom - rest),
+            (right - rest, bottom),
+            (right - radius, bottom),
+            (x + radius, bottom),
+        ),
+        (
+            (x + rest, bottom),
+            (x, bottom - rest),
+            (x, bottom - radius),
+            (x, y + radius),
+        ),
+    ];
+    for (index, (first, second, end, next)) in corners.into_iter().enumerate() {
+        let _ = write!(
+            out,
+            ", curve.cubic({}, {}, {})",
+            at(first),
+            at(second),
+            at(end)
+        );
+        if index < 3 {
+            let _ = write!(out, ", curve.line({})", at(next));
+        }
+    }
+    out.push_str(", curve.close()");
+}
+
+fn is_dashed(stroke: &BorderSide) -> bool {
+    stroke.width > 0.0
+        && !matches!(
+            stroke.style,
+            BorderLineStyle::Solid | BorderLineStyle::None | BorderLineStyle::Double
+        )
+}
+
+/// The `fill` and `stroke` of a shape.
+fn write_shape_paint(out: &mut String, shape: &Shape) {
     if let Some(pattern) = &shape.pattern_fill {
         out.push_str(", fill: ");
         write_pattern_fill(out, pattern);
@@ -1315,6 +1398,26 @@ pub(super) fn write_image_outline(out: &mut String, image: &ImageData, width: f6
         0.0
     };
     let is_path = matches!(geometry, ImageOutlineGeometry::Path { .. });
+    // Typst takes half the line's width off a corner's radius.
+    let rounded: Option<f64> = match geometry {
+        ImageOutlineGeometry::RoundedRectangle { radius_fraction } => {
+            Some(radius_fraction * width.min(height) + outset)
+        }
+        _ => None,
+    };
+    if let Some(radius) = rounded.filter(|radius| *radius > 0.0) {
+        let size: Point = (width + 2.0 * outset, height + 2.0 * outset);
+        let _ = write!(
+            out,
+            "#place(top + left, dx: {0}pt, dy: {0}pt)[#curve(",
+            format_f64(-outset)
+        );
+        write_rounded_outline(out, (0.0, 0.0), size, radius);
+        out.push_str(", stroke: ");
+        write_image_line_paint(out, stroke, outline);
+        out.push_str(")]\n");
+        return;
+    }
     let is_moved = outset > 0.0 && !is_path;
     if is_moved {
         let _ = write!(
@@ -1337,6 +1440,20 @@ pub(super) fn write_image_outline(out: &mut String, image: &ImageData, width: f6
         );
     }
     out.push_str("fill: none, stroke: ");
+    write_image_line_paint(out, stroke, outline);
+    if let ImageOutlineGeometry::Path { subpaths } = geometry {
+        for subpath in outset_subpaths(subpaths, width, height, outset) {
+            write_curve_subpath(out, 1.0, 1.0, &subpath);
+        }
+    }
+    out.push_str(if is_moved { ")]\n" } else { ")\n" });
+}
+
+fn write_image_line_paint(
+    out: &mut String,
+    stroke: &BorderSide,
+    outline: Option<&crate::ir::ImageStrokeOutline>,
+) {
     if let Some(opacity) = outline.and_then(|outline| outline.opacity) {
         let paint = rgb_with_alpha(
             &stroke.color,
@@ -1346,22 +1463,6 @@ pub(super) fn write_image_outline(out: &mut String, image: &ImageData, width: f6
     } else {
         write_image_border_stroke(out, stroke);
     }
-    match geometry {
-        ImageOutlineGeometry::RoundedRectangle { radius_fraction } => {
-            let _ = write!(
-                out,
-                ", radius: {}pt",
-                format_f64(radius_fraction * width.min(height) + outset)
-            );
-        }
-        ImageOutlineGeometry::Path { subpaths } => {
-            for subpath in outset_subpaths(subpaths, width, height, outset) {
-                write_curve_subpath(out, 1.0, 1.0, &subpath);
-            }
-        }
-        _ => {}
-    }
-    out.push_str(if is_moved { ")]\n" } else { ")\n" });
 }
 
 /// Write polygon vertex coordinates scaled to actual dimensions.
@@ -2021,6 +2122,18 @@ pub(super) fn write_text_box_shape_background(
         format_f64(padding.top),
     );
     match shape_kind {
+        ShapeKind::RoundedRectangle { radius_fraction }
+            if casting_stroke(stroke).is_some() && *radius_fraction > 0.0 =>
+        {
+            let radius: f64 = radius_fraction * width.min(height);
+            out.push_str("#curve(");
+            write_rounded_outline(out, (0.0, 0.0), (width, height), radius);
+            if let Some(c) = fill {
+                write_fill_color(out, c, opacity);
+            }
+            write_shape_stroke(out, stroke);
+            out.push(')');
+        }
         ShapeKind::RoundedRectangle { radius_fraction } => {
             let radius: f64 = radius_fraction * width.min(height);
             let _ = write!(
