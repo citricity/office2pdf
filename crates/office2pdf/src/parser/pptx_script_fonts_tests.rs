@@ -94,6 +94,24 @@ fn digits_follow_a_complex_language_and_letters_do_not() {
 }
 
 #[test]
+fn marks_of_a_right_to_left_language_take_its_font_outside_latin_text() {
+    let properties = r#"<a:rPr lang="he-IL"><a:cs typeface="David"/>"#;
+    assert_eq!(
+        parts(properties, "(\u{5D0}), \u{5D1} ab, cd."),
+        [
+            part("(\u{5D0}), \u{5D1} ", "David"),
+            part("ab, cd", "Calibri"),
+            part(".", "David")
+        ]
+    );
+    let hindi = r#"<a:rPr lang="hi-IN"><a:cs typeface="Mangal"/>"#;
+    assert_eq!(
+        parts(hindi, "\u{915}, \u{916} ab."),
+        [part("\u{915}, \u{916}", "Mangal"), part(" ab.", "Calibri")]
+    );
+}
+
+#[test]
 fn east_asian_text_takes_the_font_of_its_language() {
     let (kana, hangul) = ("\u{3042}", "\u{D55C}");
     let english_beside_japanese = r#"<a:rPr lang="en-US" altLang="ja-JP">"#;

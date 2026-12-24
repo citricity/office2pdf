@@ -220,6 +220,20 @@ impl RunFonts<'_> {
     }
 }
 
+/// Whether spaces and marks between `before` and `after`, the nearest letters
+/// or digits of a run in `language`, take its complex script font.
+fn marks_are_complex(language: &str, before: Option<Slot>, after: Option<Slot>) -> bool {
+    let is_complex = |slot| matches!(slot, Some(Slot::Complex(_)));
+    if matches!(language, "Hebr" | "Arab") {
+        // All but those of a Latin passage.
+        let is_inner = before.is_some() && after.is_some();
+        let is_latin = [before, after].contains(&Some(Slot::Latin));
+        !is_inner || !is_latin || is_complex(before) || is_complex(after)
+    } else {
+        is_complex(before) && is_complex(after)
+    }
+}
+
 /// Split `run` where its text changes font, each part naming its own.
 pub(super) fn split_by_script(mut run: Run, theme: &ThemeData) -> Vec<Run> {
     let stated = run.style.script_fonts.take();
@@ -241,13 +255,15 @@ pub(super) fn split_by_script(mut run: Run, theme: &ThemeData) -> Vec<Run> {
     let language = fonts.stated.language;
     let named = fonts.east_asian();
     // The font change each character asks for; `None` leaves the run's own.
-    let change = |character: char| -> Option<(bool, String)> {
+    let complex_language = language.filter(|script| !is_east_asian(script));
+    let change = |character: char, marks_are_complex: bool| -> Option<(bool, String)> {
         let kind = slot(character);
         match kind {
+            Slot::Latin | Slot::Quote if marks_are_complex && !character.is_alphanumeric() => {
+                complex_language.map(|script| (true, fonts.complex(script)))
+            }
             Slot::Complex(script) => Some((true, fonts.complex(script))),
-            Slot::Digit => language
-                .filter(|script| !is_east_asian(script))
-                .map(|script| (true, fonts.complex(script))),
+            Slot::Digit => complex_language.map(|script| (true, fonts.complex(script))),
             Slot::Symbol => fonts
                 .stated
                 .symbol
@@ -268,8 +284,20 @@ pub(super) fn split_by_script(mut run: Run, theme: &ThemeData) -> Vec<Run> {
     };
 
     let mut parts: Vec<(Option<(bool, String)>, String)> = Vec::new();
-    for character in run.text.chars() {
-        let font = change(character);
+    // The letter or digit nearest to each character, before and after it.
+    let nearest = |last: &mut Option<Slot>, character: char| {
+        if character.is_alphanumeric() {
+            *last = Some(slot(character));
+        }
+        Some(*last)
+    };
+    let mut after: Vec<_> = run.text.chars().rev().scan(None, nearest).collect();
+    after.reverse();
+    let before = run.text.chars().scan(None, nearest);
+    for ((character, before), after) in run.text.chars().zip(before).zip(after) {
+        let marks_are_complex =
+            complex_language.is_some_and(|language| marks_are_complex(language, before, after));
+        let font = change(character, marks_are_complex);
         // Latin text can keep an East Asian font it does not use.
         let fits = |last: &Option<(bool, String)>| match (last, &font) {
             (Some((false, _)), None) | (None, Some((false, _))) => true,
