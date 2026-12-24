@@ -59,12 +59,17 @@
   })
 }
 
+// PowerPoint prints on a grid of 600 dots an inch.
+#let o2p-dot = 0.12
+#let o2p-dots(length) = calc.round(length / o2p-dot) * o2p-dot
+
 // The letters of a part of a line. An equation stands as one.
 #let o2p-pptx-count(f) = if f.at(2).len() > 3 { 1 } else { f.at(1).clusters().len() }
 
 // The lines of a text in columns `w` wide. Needs a context.
 #let o2p-pptx-lines(styles, w, paras, wrap) = {
-  let grid = 0.125
+  // Letters keep to eighths of a point, spaced ones to the printer's dots.
+  let snap(advance, st) = if st.t == 0 { calc.round(advance * 8) / 8 } else { calc.round(advance / o2p-dot) * o2p-dot }
   let eps = 0.02
   // Width of each item, and the tracking that sets its glyphs on the grid.
   let chars = (:)
@@ -91,7 +96,7 @@
           chars.insert(key, a)
         }
         nominal += a
-        let b = calc.round(a * st.w / grid) * grid
+        let b = snap(a * st.w, st)
         snapped += b
         packed += calc.max(b + st.t, 0)
         n += 1
@@ -111,6 +116,26 @@
       }
       row.push((snapped + kerned + n * st.t, st.t + (snapped - nominal) / calc.max(n, 1)))
     }
+    // A single space is kerned with the letters beside it.
+    for i in range(1, calc.max(p.items.len() - 1, 1)) {
+      let (before, it, next) = p.items.slice(i - 1, i + 2)
+      if it.at(0) != 1 or it.at(2) != " " or before.at(0) != 0 or next.at(0) != 0 { continue }
+      let (s, st, blank) = (str(before.at(1)), styles.at(before.at(1)), styles.at(it.at(1)))
+      if next.at(1) != before.at(1) or st.u or st.c or it.at(5) { continue }
+      if (st.z, st.a, st.t) != (blank.z, blank.a, blank.t) { continue }
+      let (first, last) = (before.at(2).clusters().last(), next.at(2).clusters().first())
+      let key = s + first + " " + last
+      let kern = chars.at(key, default: none)
+      if kern == none {
+        let apart = chars.at(s + first) + chars.at(s + last) + chars.at(str(it.at(1)) + " ")
+        // Letters drawn into one another have no width to measure.
+        kern = if apart + 2 * st.t > 0 {
+          measure((st.i)(first + " " + last)).width / 1pt - apart - 2 * st.t
+        } else { 0 }
+        chars.insert(key, kern)
+      }
+      row.at(i).at(0) += kern
+    }
     widths.push(row)
   }
 
@@ -123,6 +148,7 @@
     let ws = widths.at(pi)
     let of-before = lines.len()
     let limit = w - p.mr
+    let natural = p.at("natural", default: false)
     // No indent starts a line outside its box.
     let first = calc.max(p.ml + p.ind, 0)
     let i = 0
@@ -170,6 +196,7 @@
           if k == 3 {
             end = 2
             if frags.len() == 0 and size == 0 { asc = st.a; desc = st.d; size = st.z }
+            if it.at(3) == 1 { asc = calc.max(asc, st.a); desc = calc.max(desc, st.d); size = calc.max(size, st.z) }
             i += 1
           } else if k == 1 {
             frags.push((it.at(1), it.at(2), ws.at(i), true, it.at(5)))
@@ -237,7 +264,7 @@
                   let rest = ""
                   let full = false
                   for c in it.at(2).clusters() {
-                    let a = calc.max(calc.round(chars.at(str(it.at(1)) + c) * st.w / grid) * grid + st.t, 0)
+                    let a = calc.max(snap(chars.at(str(it.at(1)) + c) * st.w, st) + st.t, 0)
                     if not full and (fits(used + a) or (cur == 0 and part == "")) {
                       part += c
                       used += a
@@ -268,6 +295,8 @@
           }
         }
         if end > 0 {
+          // Without wrapping, the spaces that end a line count towards it.
+          if not wrap { vis = cur }
           if end == 1 and i < items.len() and items.at(i).at(3) == 2 and frags.len() > 0 {
             let s = frags.last().at(0)
             let a = measure((styles.at(s).i)("-")).width / 1pt
@@ -277,10 +306,12 @@
           if end == 3 {
             done = true
             if size == 0 { size = p.mz; asc = p.ma * size; desc = p.md * size }
-            asc = calc.max(asc, p.ma * size)
-            desc = calc.max(desc, p.md * size)
+            if not natural {
+              asc = calc.max(asc, p.ma * size)
+              desc = calc.max(desc, p.md * size)
+            }
           }
-          let full = 1.2 * size
+          let full = if natural { asc + desc } else { 1.2 * size }
           let k = full / calc.max(asc + desc, 0.001)
           desc *= k
           asc *= k
@@ -300,7 +331,7 @@
           let seat = if towers { adv - desc } else if adv > full + 0.0001 { floor } else { calc.max(adv - desc, floor) }
           segs.push((seg-x(kind, pos, prev, vis), frags, vis, none))
           lines.push((
-            adv: adv, seat: seat, desc: desc, asc: asc, segs: segs,
+            adv: adv, seat: seat, drop: o2p-dots(seat), desc: desc, asc: asc, segs: segs,
             before: gap-before,
             outer: p.outer,
             after: if p.outer and pi + 1 == paras.len() { p.aft } else { 0 },
@@ -368,9 +399,10 @@
       if level.len() > 0 { parts = level }
       let across = parts.map(p => p.at(0)).sum()
       let t = parts.map(p => p.at(0) * p.at(1).t).sum() / across
-      let top = y + parts.map(p => p.at(0) * p.at(1).y).sum() / across
+      let top = y + o2p-dots(parts.map(p => p.at(0) * p.at(1).y).sum() / across)
       let width = to - from
       if t <= 0 { continue }
+      t = calc.max(o2p-dots(t), o2p-dot)
       let at(dx, dy, it) = place(std.top + left, dx: (from + dx) * 1pt, dy: (top + dy) * 1pt, it)
       place(std.top + left, (styles.at(s).i)(context {
         let paint = if rule.c == none { text.fill } else { rule.c }
@@ -582,7 +614,7 @@
             at = end
           }
           let room = calc.max(across, 0) * 1.2 + 200
-          place(top + std.left, dx: (if back { left + across - room } else { left }) * 1pt, dy: (top-y + l.seat - l.asc) * 1pt,
+          place(top + std.left, dx: (if back { left + across - room } else { left }) * 1pt, dy: (top-y + l.drop - l.asc) * 1pt,
             box(width: room * 1pt, {
               set text(top-edge: l.asc * 1pt, bottom-edge: -l.desc * 1pt, dir: if back { rtl } else { ltr })
               set align(start)
@@ -599,7 +631,7 @@
           } else { (start, end, tab) })
         }
       }
-      o2p-pptx-rules(styles, pieces, top-y + l.seat)
+      o2p-pptx-rules(styles, pieces, top-y + l.drop)
       y += l.adv
     }
   }

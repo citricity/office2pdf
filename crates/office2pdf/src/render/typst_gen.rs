@@ -3778,6 +3778,7 @@ fn generate_fixed_text_box(
             &mut text,
             text_box,
             body,
+            elem.y,
             outer_width_pt,
             outer_height_pt,
             ctx,

@@ -1,5 +1,5 @@
 use super::*;
-use crate::ir::{Effects, GradientFill, GradientStop, LinearAxis};
+use crate::ir::{Effects, GradientFill, GradientStop, LinearAxis, PairKerning};
 use crate::parser::xml_util::OOXML_XML_VERSION;
 
 /// Parsed theme data from ppt/theme/theme1.xml.
@@ -109,6 +109,10 @@ pub(super) struct PptxMasterTextStyles {
 /// The font of a list style that states nothing.
 const EMPTY_STYLE_FONT: &str = "Arial";
 
+/// The pair kerning of the list styles PowerPoint uses where a file has none,
+/// and of the text of SmartArt.
+pub(super) const BUILT_IN_KERNING: PairKerning = PairKerning::AtOrAbovePt(12.0);
+
 /// Read the presentation's `defaultTextStyle`.
 pub(super) fn parse_default_text_style(
     xml: &str,
@@ -121,10 +125,21 @@ pub(super) fn parse_default_text_style(
             Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"defaultTextStyle" => {
                 return parse_pptx_list_style(&mut reader, theme, color_map);
             }
-            Ok(Event::Eof) | Err(_) => return PptxTextBodyStyleDefaults::default(),
+            Ok(Event::Empty(ref e)) if e.local_name().as_ref() == b"defaultTextStyle" => {
+                return PptxTextBodyStyleDefaults::default();
+            }
+            Ok(Event::Eof) | Err(_) => return built_in_style(),
             _ => {}
         }
     }
+}
+
+/// What PowerPoint's own list style states and one in the file that leaves it
+/// out does not: text of 12pt and more is kerned.
+fn built_in_style() -> PptxTextBodyStyleDefaults {
+    let mut style = PptxTextBodyStyleDefaults::default();
+    style.default_run.pair_kerning = Some(BUILT_IN_KERNING);
+    style
 }
 
 /// An empty `titleStyle` or `bodyStyle`.
@@ -141,11 +156,13 @@ fn missing_styles(theme: &ThemeData) -> PptxMasterTextStyles {
     const BODY_SIZES_PT: [f64; 9] = [28.0, 24.0, 20.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0];
     let mut styles = PptxMasterTextStyles {
         subtitle_is_title: true,
+        table: built_in_style(),
         ..Default::default()
     };
     let spacing = Some(LineSpacing::Proportional(0.9));
     // It gives titles a first level only.
     styles.title = empty_style();
+    styles.title.default_run.pair_kerning = Some(BUILT_IN_KERNING);
     let title = styles.title.levels.entry(0).or_default();
     title.paragraph.line_spacing = spacing;
     title.run.font_size = Some(44.0);
@@ -154,6 +171,7 @@ fn missing_styles(theme: &ThemeData) -> PptxMasterTextStyles {
     let body = &mut styles.body;
     body.default_paragraph.line_spacing = spacing;
     body.default_run.font_family.clone_from(&theme.minor_font);
+    body.default_run.pair_kerning = Some(BUILT_IN_KERNING);
     body.default_bullet.kind = Some(PptxBulletKind::Character("\u{2022}".to_string()));
     body.default_bullet.font = Some(PptxBulletFontSource::Explicit(EMPTY_STYLE_FONT.to_string()));
     for (level, size) in (0u32..).zip(BODY_SIZES_PT) {

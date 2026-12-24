@@ -152,6 +152,25 @@ fn a_text_box_follows_the_presentation_and_not_the_masters_other_style() {
 }
 
 #[test]
+fn text_is_kerned_by_default_only_where_the_file_has_no_list_style() {
+    let built_in = Some(PairKerning::AtOrAbovePt(12.0));
+    let mut text = Deck::of(shape("", ""));
+    assert_eq!(text.first_run().pair_kerning, built_in);
+    text.default_text_style = "<p:defaultTextStyle/>";
+    assert_eq!(text.first_run().pair_kerning, None);
+
+    for placeholder in [r#"<p:ph type="title"/>"#, r#"<p:ph idx="1"/>"#] {
+        let mut deck = Deck::of(shape(placeholder, ""));
+        assert_eq!(deck.first_run().pair_kerning, built_in);
+        deck.text_styles = "<p:txStyles><p:titleStyle/><p:bodyStyle/></p:txStyles>";
+        assert_eq!(deck.first_run().pair_kerning, None);
+    }
+
+    let stated = Deck::of(shape("", r#"<a:rPr kern="0"/>"#)).first_run();
+    assert_eq!(stated.pair_kerning, Some(PairKerning::Never));
+}
+
+#[test]
 fn placeholders_of_a_master_without_text_styles_keep_powerpoints_sizes() {
     let title = Deck::of(shape(r#"<p:ph type="title"/>"#, "")).first_run();
     assert_eq!(title.font_size, Some(44.0));

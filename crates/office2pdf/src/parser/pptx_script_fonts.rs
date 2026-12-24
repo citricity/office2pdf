@@ -324,6 +324,10 @@ pub(super) fn split_by_script(mut run: Run, theme: &ThemeData) -> Vec<Run> {
             match font {
                 Some((true, family)) => part.style.font_family = Some(family),
                 Some((false, family)) => part.style.east_asian_font_family = Some(family),
+                // Its underline is that font's all the same.
+                None if part.style.underline == Some(true) => {
+                    part.style.east_asian_font_family.clone_from(&named);
+                }
                 None => {}
             }
             part

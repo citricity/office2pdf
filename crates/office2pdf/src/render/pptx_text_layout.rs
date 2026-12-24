@@ -6,15 +6,18 @@
 //! measures them, fills the lines and places each one.
 //!
 //! The rules, measured on synthetic decks exported by PowerPoint 16 for
-//! Windows (sizes in points, nothing rounded):
+//! Windows (sizes in points; only what is said to is rounded):
 //!
 //! - A line is 1.2 times its largest run high, whatever the font. Its
 //!   baseline divides that height as the fonts' `usWin` ascent and descent do;
 //!   with several fonts each is first scaled to 1.2 times its own size. The
 //!   paragraph mark's font counts on the last line. A bullet never does.
+//!   In SmartArt a line is as high as its fonts are, whatever its mark's.
 //! - `lnSpc` changes the advance and keeps the descent, but the baseline is
 //!   never higher than three quarters of the advance; above 100% it is
 //!   exactly there. The last line ends at its plain descent.
+//! - It prints at 600 dots an inch: a baseline's seat in its line, the place
+//!   and thickness of a rule and the spacing of letters are whole dots.
 //! - The first paragraph's space before and the last one's space after are
 //!   dropped; between paragraphs the two add up.
 //! - Lines are filled greedily. They break after a space, a hyphen and a dash
@@ -49,6 +52,9 @@ const SMALL_CAPS_SCALE: f64 = 0.8;
 /// finite: PowerPoint itself stops at 4000pt text and 56 inch slides.
 const MAX_FONT_SIZE_PT: f64 = 4_000.0;
 const MAX_LENGTH_PT: f64 = 100_000.0;
+
+/// PowerPoint prints on a grid of 600 dots an inch.
+const DOT_PT: f64 = 0.12;
 
 /// The distance of tab stops a paragraph does not state.
 const DEFAULT_TAB_PT: f64 = 72.0;
@@ -161,6 +167,8 @@ pub(super) struct Styles<'a> {
     keys: Vec<Option<StyleKey>>,
     /// What tells one rule from the next: its paint, kind and height.
     rules: Vec<RuleKey>,
+    /// Whether a line is as high as its fonts are.
+    natural_lines: bool,
     ctx: &'a mut GenCtx,
 }
 
@@ -190,6 +198,7 @@ impl<'a> Styles<'a> {
             source: String::new(),
             keys: Vec::new(),
             rules: Vec::new(),
+            natural_lines: false,
             ctx,
         }
     }
@@ -252,8 +261,8 @@ impl<'a> Styles<'a> {
         style.east_asian_font_family = style
             .east_asian_font_family
             .map(|family| pptx_fonts::printed_east_asian_family(&family).to_string());
-        // Letter spacing keeps to the grid of the advances.
-        let spacing = (run.style.letter_spacing.unwrap_or(0.0) * 8.0).round() / 8.0;
+        // Letter spacing is a whole number of the printer's dots.
+        let spacing = (run.style.letter_spacing.unwrap_or(0.0) / DOT_PT).round() * DOT_PT;
         style.letter_spacing = (spacing != 0.0).then_some(spacing);
         let mut advance = 1.0;
         // PowerPoint thickens no text that it paints as a shape.
@@ -278,7 +287,9 @@ impl<'a> Styles<'a> {
             style.east_asian_font_family.as_deref(),
             text,
         );
-        let (ascent, descent) = line_shares(&family);
+        let named = style.font_family.as_deref().unwrap_or(&family);
+        let measured = windows_shares(named).map_or(family.as_ref(), |_| named);
+        let (ascent, descent) = shares_of(measured, self.natural_lines);
         let slant = needs_slant(&style, text);
         // PowerPoint kerns only the text a `kern` threshold asks for.
         style.pair_kerning.get_or_insert(PairKerning::Never);
@@ -343,19 +354,23 @@ impl<'a> Styles<'a> {
     ///
     /// PowerPoint hangs a rule from the height its font states instead of
     /// centring it there. A raised run shares the rule of its neighbours; a
-    /// lowered one has its own, and so has every struck one.
+    /// lowered one has its own, and so has every struck one. Text that names an
+    /// East Asian font takes the underline of that one, whatever its script.
     fn rules_of(&mut self, style: &TextStyle, family: &str, size: f64) -> (String, String) {
         let is_underlined = style.underline == Some(true);
         let is_struck = style.strikethrough == Some(true);
         if !is_underlined && !is_struck {
             return ("none".to_string(), "none".to_string());
         }
-        let [below, thickness, above, strike_thickness] = crate::render::pdf::font_rules_em(
-            family,
-            typst_font_weight(style),
-            style.italic == Some(true),
-        )
-        .unwrap_or([0.11, 0.06, 0.25, 0.05]);
+        let rules_of = |family: &str| {
+            let (weight, is_italic) = (typst_font_weight(style), style.italic == Some(true));
+            crate::render::pdf::font_rules_em(family, weight, is_italic)
+        };
+        let [mut below, mut thickness, above, strike_thickness] =
+            rules_of(family).unwrap_or([0.11, 0.06, 0.25, 0.05]);
+        if let Some(family) = style.east_asian_font_family.as_deref() {
+            [below, thickness] = pptx_fonts::underline_em(family, rules_of);
+        }
         let raise = style
             .baseline_shift
             .map_or(0.0, |BaselineShiftEm(shift)| length(shift * size));
@@ -507,8 +522,27 @@ fn font_size(style: &TextStyle) -> f64 {
     }
 }
 
+/// The ascent and descent in em of fonts that Windows measures otherwise than
+/// the font that stands in for them states, or than a face of the same family.
+const WINDOWS_SHARES: &[(&str, (f64, f64))] = &[
+    ("Aptos", (0.939, 0.2817)),
+    ("Aptos Narrow", (0.939, 0.2817)),
+    ("Arial Black", (1.1006, 0.3096)),
+];
+
+fn windows_shares(family: &str) -> Option<(f64, f64)> {
+    WINDOWS_SHARES
+        .iter()
+        .find(|(known, _)| known.eq_ignore_ascii_case(family.trim()))
+        .map(|(_, shares)| *shares)
+}
+
 /// A font's ascent and descent in the 1.2em line, in em.
 fn line_shares(family: &str) -> (f64, f64) {
+    if let Some((ascent, descent)) = windows_shares(family) {
+        let scale = 1.2 / (ascent + descent);
+        return (ascent * scale, descent * scale);
+    }
     // The font states room for the tallest formula; a line of text in it takes
     // no more than this.
     if family.trim().eq_ignore_ascii_case("Cambria Math") {
@@ -519,10 +553,31 @@ fn line_shares(family: &str) -> (f64, f64) {
         .unwrap_or((0.95, 0.25))
 }
 
+/// A font's own ascent and descent in em, as Windows measures it, the gap it
+/// asks for between lines counted above.
+fn natural_line_shares(family: &str) -> (f64, f64) {
+    if let Some(shares) = windows_shares(family) {
+        return shares;
+    }
+    crate::render::pdf::font_chart_band_metrics_em(family)
+        .map(|(ascent, descent, height)| (height.max(ascent + descent) - descent, descent))
+        .filter(|(ascent, descent)| ascent.is_finite() && descent.is_finite())
+        .unwrap_or((0.95, 0.25))
+}
+
+fn shares_of(family: &str, natural_lines: bool) -> (f64, f64) {
+    if natural_lines {
+        natural_line_shares(family)
+    } else {
+        line_shares(family)
+    }
+}
+
 /// The items of one paragraph: `(kind, style, text, link, splits)`, where a
 /// link of 1 joins a word to the item before, of 2 prints a hyphen if the line
 /// breaks between them and of 3 joins it past the end of the line if need be;
-/// a word that splits fills the line it does not fit. Kind 0 is a word, 1
+/// a word that splits fills the line it does not fit. A line break of link 1
+/// is as high as text. Kind 0 is a word, 1
 /// spaces, 2 a tab, 3 a line break, 4 the marker and 5 a part of an equation,
 /// whose text is Typst maths. A last field says whether
 /// the item runs from right to left.
@@ -691,7 +746,10 @@ impl Items<'_, '_> {
                 }
                 2 | 3 => {
                     let style = self.styles.index(run, "", self.upright);
-                    self.item(kind, style, "", Join::Free, false);
+                    // Unlike `a:br`, a line feed in the text counts for its line.
+                    let counts = matches!(character, '\n' | '\r');
+                    let join = if counts { Join::Kept } else { Join::Free };
+                    self.item(kind, style, "", join, false);
                     self.breaks.gap();
                     self.breakable = true;
                 }
@@ -827,18 +885,18 @@ fn write_paragraph(
     out: &mut String,
     style: &ParagraphStyle,
     extra: &crate::ir::PowerPointParagraph,
-    outer: bool,
+    body: &PowerPointTextBody,
     items: &str,
-    upright: UprightCharacters,
 ) {
+    let outer = body.keeps_outer_spacing;
     let mut mark_size = extra.mark_font_size_pt.clamp(0.1, MAX_FONT_SIZE_PT);
     let (mut mark_ascent, mut mark_descent) = extra
         .mark_font_family
         .as_deref()
         .map_or((0.0, 0.0), |family| {
-            line_shares(pptx_fonts::printed_family(family))
+            shares_of(pptx_fonts::printed_family(family), body.natural_lines)
         });
-    if upright == UprightCharacters::All {
+    if body.upright == UprightCharacters::All {
         let family = extra.mark_font_family.as_deref().unwrap_or("Arial");
         let cell = Cell::stacked(pptx_fonts::printed_family(family), mark_size);
         mark_size = cell.height / 1.2;
@@ -882,14 +940,16 @@ fn write_paragraph(
         };
         let _ = write!(tabs, "({}, {kind}),", number(stop.position));
     }
-    let together = if extra.lines_start_together {
-        "together: true, "
-    } else {
-        ""
-    };
+    let mut flags = String::new();
+    if extra.lines_start_together {
+        flags.push_str("together: true, ");
+    }
+    if body.natural_lines {
+        flags.push_str("natural: true, ");
+    }
     let _ = writeln!(
         out,
-        "({together}al: {alignment}, fi: {fill}, rtl: {}, ml: {}, ind: {}, mr: {}, bef: {}, aft: {}, outer: {outer}, sp: ({spacing_kind}, {}), \
+        "({flags}al: {alignment}, fi: {fill}, rtl: {}, ml: {}, ind: {}, mr: {}, bef: {}, aft: {}, outer: {outer}, sp: ({spacing_kind}, {}), \
          dtab: {}, tabs: ({tabs}), mz: {}, ma: {}, md: {}, items: ({items})),",
         style.direction == Some(crate::ir::TextDirection::Rtl),
         number(style.indent_left.unwrap_or(0.0)),
@@ -925,6 +985,7 @@ pub(super) fn paragraphs_source(
         return None;
     }
 
+    styles.natural_lines = body.natural_lines;
     let mut source = String::new();
     for (paragraph, extra) in paragraphs.iter().zip(&body.paragraphs) {
         let blank = is_pptx_blank_list_item(paragraph);
@@ -983,14 +1044,7 @@ pub(super) fn paragraphs_source(
                 writer.run(run);
             }
         }
-        write_paragraph(
-            &mut source,
-            &paragraph.style,
-            extra,
-            body.keeps_outer_spacing,
-            &items,
-            body.upright,
-        );
+        write_paragraph(&mut source, &paragraph.style, extra, body, &items);
     }
     Some(source)
 }
@@ -1014,6 +1068,12 @@ pub(super) fn anchor_code(anchor: TextBoxVerticalAlign) -> u8 {
     }
 }
 
+/// How far below its place PowerPoint prints text that stands `y` down a page:
+/// it stretches the text of a page by a five thousandth, and rounds down it.
+fn page_drift(y: f64) -> f64 {
+    0.012 + 0.0002 * y.clamp(0.0, MAX_FONT_SIZE_PT)
+}
+
 /// Write the text of a slide's text box, laid out as PowerPoint does, placed
 /// relative to the box's top left corner. Returns whether it did: a text it
 /// cannot lay out is left to the caller.
@@ -1021,6 +1081,7 @@ pub(super) fn write_text_body(
     out: &mut String,
     text_box: &TextBoxData,
     body: &PowerPointTextBody,
+    page_top: f64,
     width: f64,
     height: f64,
     ctx: &mut GenCtx,
@@ -1035,6 +1096,7 @@ pub(super) fn write_text_body(
     let padding = &text_box.padding;
     let (x, inner_width) = seat(padding.left, width - padding.left - padding.right);
     let (y, inner_height) = seat(padding.top, height - padding.top - padding.bottom);
+    let y = y + page_drift(page_top + height / 2.0);
     let columns = body.columns.max(1);
     let gap = length(body.column_gap_pt).max(0.0);
     let column_width = ((inner_width - gap * f64::from(columns - 1)) / f64::from(columns)).max(0.0);

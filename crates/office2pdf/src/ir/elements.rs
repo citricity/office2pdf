@@ -2404,6 +2404,9 @@ pub struct PowerPointTextBody {
     pub column_gap_pt: f64,
     /// Which characters stand upright in a turned line.
     pub upright: UprightCharacters,
+    /// A line is as high as its fonts are, as in SmartArt, and not 1.2 times
+    /// their size.
+    pub natural_lines: bool,
     /// The lines of a turned text follow one another from left to right.
     pub lines_from_left: bool,
     pub overflow: TextOverflow,

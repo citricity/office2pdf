@@ -90,6 +90,7 @@ pub(super) fn powerpoint_text_body(
         columns: settings.columns,
         column_gap_pt: settings.column_gap_pt,
         upright: settings.upright,
+        natural_lines: false,
         lines_from_left: settings.lines_from_left,
         overflow: settings.overflow,
     }

@@ -77,3 +77,17 @@ fn a_light_face_made_bold_sets_narrower() {
     assert_eq!(synthetic_bold_advance("Calibri Light"), 0.982);
     assert_eq!(synthetic_bold_advance("Arial Black"), 1.0);
 }
+
+#[test]
+fn the_underline_of_a_missing_east_asian_font_is_its_stand_ins() {
+    let rules = |family: &str| match family {
+        "Verdana" => Some([0.0879, 0.0586, 0.3, 0.1]),
+        "Yu Gothic" => Some([0.2, 0.06, 0.3, 0.1]),
+        _ => None,
+    };
+    assert_eq!(underline_em("DejaVu Sans", rules), [0.0879, 0.0586]);
+    assert_eq!(underline_em("Yu Gothic", rules), [0.2, 0.06]);
+    // Measured, for a machine without the font.
+    assert_eq!(underline_em("SimSun", rules), [0.0859, 0.0469]);
+    assert_eq!(underline_em("No Such Font", rules), [0.1133, 0.0654]);
+}

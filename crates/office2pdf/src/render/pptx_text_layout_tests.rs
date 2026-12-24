@@ -338,6 +338,99 @@ fn lines_advance_by_a_fifth_more_than_their_size_from_an_unrounded_seat() {
 }
 
 #[test]
+fn a_space_is_kerned_with_the_letters_beside_it() {
+    // None of the embedded faces kerns a space.
+    let face = "Times New Roman";
+    if !font_subst::is_primary_font_available(face) {
+        return;
+    }
+    let width = |kerning, text: &str| {
+        let mut run = run(text, face, 100.0);
+        run.style.pair_kerning = Some(kerning);
+        let glyphs = Text::of(vec![vec![run]]).size(800.0, 200.0).glyphs();
+        glyphs.last().expect("printed").x - LEFT
+    };
+    let kerned =
+        |text| width(PairKerning::Never, text) - width(PairKerning::AtOrAbovePt(1.0), text);
+    assert!(kerned("A V") > 5.0, "{}", kerned("A V"));
+    assert_near(kerned("n n"), 0.0);
+}
+
+#[test]
+fn a_space_between_letters_drawn_into_one_another_does_not_push_them_apart() {
+    let mut tight = run("ab cd ef", FACE, 18.0);
+    tight.style.letter_spacing = Some(-4000.0);
+    let glyphs = Text::of(vec![vec![tight, run("end", FACE, 18.0)]]).glyphs();
+    let far = glyphs
+        .iter()
+        .map(|glyph| glyph.x - LEFT)
+        .fold(0.0, f64::max);
+    assert!(far < 40.0, "{far}");
+    assert!(
+        glyphs
+            .iter()
+            .all(|glyph| (glyph.y - glyphs[0].y).abs() < 0.1)
+    );
+}
+
+#[test]
+fn a_stand_in_keeps_the_seat_of_the_font_it_replaces() {
+    for (family, seat) in [("Aptos", 0.923), ("Arial Black", 0.9366)] {
+        let line = Text::of(vec![vec![run("H", family, 100.0)]])
+            .lines()
+            .remove(0);
+        assert!((line.2 - seat * 100.0).abs() < 0.2, "{family}: {line:?}");
+    }
+}
+
+#[test]
+fn the_spaces_that_end_a_line_count_where_text_does_not_wrap() {
+    let start = |text: &str, no_wrap| {
+        Text::of(vec![vec![run(text, FACE, 40.0)]])
+            .boxed(|text_box| text_box.no_wrap = no_wrap)
+            .style(|style| style.alignment = Some(Alignment::Right))
+            .lines()
+            .remove(0)
+            .1
+    };
+    assert!(start("ab", true) - start("ab  ", true) > 10.0);
+    assert_near(start("ab", false), start("ab  ", false));
+}
+
+#[test]
+fn a_line_feed_in_the_text_counts_for_its_line_and_a_break_does_not() {
+    let baselines = |end: &str| {
+        let runs =
+            ["a", end, "b"].map(|text| run(text, FACE, if text == end { 40.0 } else { 20.0 }));
+        Text::of(vec![runs.to_vec()]).lines()
+    };
+    let small = ascent(FACE, 20.0);
+    assert_baselines(&baselines("\u{B}"), &[small, small + 24.0]);
+    assert_baselines(&baselines("\n"), &[ascent(FACE, 40.0), 48.0 + small]);
+}
+
+#[test]
+fn a_line_of_smartart_is_as_high_as_its_font() {
+    let (above, below) = natural_line_shares(FACE);
+    let height = (above + below) * 40.0;
+    assert!((height - 48.0).abs() > 1.0, "tells the two rules apart");
+    let lines = |spacing| {
+        Text::of(vec![vec![run("ab\ncd", FACE, 40.0)]])
+            .body(|body| {
+                body.natural_lines = true;
+                body.paragraphs[0].mark_font_family = Some(OTHER.to_string());
+            })
+            .style(|style| style.line_spacing = Some(LineSpacing::Proportional(spacing)))
+            .lines()
+    };
+    let tight = 0.9 * height;
+    let seat = tight - below * 40.0;
+    assert_baselines(&lines(0.9), &[seat, seat + tight]);
+    let wide = 1.5 * height;
+    assert_baselines(&lines(1.5), &[0.75 * wide, 1.75 * wide]);
+}
+
+#[test]
 fn line_spacing_keeps_the_descent_down_to_three_quarters_of_the_advance() {
     let plain = 24.0;
     let descent = descent(FACE, 20.0);
@@ -626,6 +719,7 @@ fn text_whose_breaks_need_a_dictionary_is_left_to_typst() {
         &mut out,
         &text.text_box,
         &body,
+        0.0,
         100.0,
         100.0,
         &mut GenCtx::new(),
@@ -659,8 +753,13 @@ fn a_soft_hyphen_prints_only_where_the_line_breaks() {
     assert_eq!(texts(narrow.lines()), ["aaaa-", "bbbb"]);
 }
 
+/// A length in whole dots of a printer with 600 an inch.
+fn dots(length: f64) -> f64 {
+    (length / 0.12).round() * 0.12
+}
+
 #[test]
-fn letter_spacing_is_rounded_to_an_eighth_of_a_point() {
+fn spaced_letters_keep_to_the_printers_dots() {
     let next_x = |spacing: f64| {
         let mut spaced = run("aaaa", FACE, 20.0);
         spaced.style.letter_spacing = Some(spacing);
@@ -669,7 +768,7 @@ fn letter_spacing_is_rounded_to_an_eighth_of_a_point() {
         next.expect("printed").x - LEFT
     };
     assert_near(next_x(0.05), advance("aaaa", 20.0));
-    assert_near(next_x(0.2), advance("aaaa", 20.0) + 4.0 * 0.25);
+    assert_near(next_x(0.2), 4.0 * (dots(advance("a", 20.0)) + 0.24));
 }
 
 #[test]
@@ -677,7 +776,7 @@ fn no_spacing_takes_a_letter_back_past_the_one_before() {
     let mut tight = run("mi", FACE, 20.0);
     tight.style.letter_spacing = Some(-10.0);
     let glyphs = Text::of(vec![vec![tight, run("b", FACE, 20.0)]]).glyphs();
-    let after_m = advance("m", 20.0) - 10.0;
+    let after_m = dots(advance("m", 20.0)) - dots(10.0);
     assert!(after_m > 0.0 && advance("i", 20.0) < 10.0);
     assert_near(glyphs[1].x - LEFT, after_m);
     assert_near(glyphs[2].x - LEFT, after_m);
@@ -754,7 +853,10 @@ fn assert_rules(rules: &[[f64; 4]], expected: &[[f64; 4]]) {
 fn a_rule_hangs_from_the_height_its_font_states() {
     let [below, thickness, above, struck] =
         crate::render::pdf::font_rules_em(FACE, None, false).expect("the embedded face");
-    let (top, t) = (ascent(FACE, 20.0) + below * 20.0, thickness * 20.0);
+    let (top, t) = (
+        dots(ascent(FACE, 20.0)) + dots(below * 20.0),
+        dots(thickness * 20.0),
+    );
     let width = advance("aa", 20.0);
     let rules = |pattern, heavy| Text::of(vec![vec![ruled("aa", 20.0, pattern, heavy)]]).rules();
     assert_rules(
@@ -780,7 +882,10 @@ fn a_rule_hangs_from_the_height_its_font_states() {
     let mut twice = run("aa", FACE, 20.0);
     twice.style.strikethrough = Some(true);
     twice.style.double_strikethrough = Some(true);
-    let (top, t) = (ascent(FACE, 20.0) - above * 20.0, struck * 20.0);
+    let (top, t) = (
+        dots(ascent(FACE, 20.0)) - dots(above * 20.0),
+        dots(struck * 20.0),
+    );
     assert_rules(
         &Text::of(vec![vec![twice]]).rules(),
         &[
@@ -791,9 +896,37 @@ fn a_rule_hangs_from_the_height_its_font_states() {
 }
 
 #[test]
+fn baselines_and_rules_keep_to_the_printers_dots() {
+    let [below, thickness, ..] =
+        crate::render::pdf::font_rules_em(FACE, None, false).expect("the embedded face");
+    for size in [11.0, 13.0, 17.0, 23.0] {
+        let text = || Text::of(vec![vec![ruled("a", size, UnderlinePattern::Solid, false)]]);
+        let drift = page_drift(TOP + 100.0);
+        let baseline = dots(ascent(FACE, size)) + drift;
+        let glyph = text().glyphs().remove(0);
+        assert!((glyph.y - TOP - baseline).abs() < 0.02, "{size}: {glyph:?}");
+        let [_, top, _, bottom] = text().rules()[0];
+        let seat = baseline + dots(below * size);
+        assert!((top - seat).abs() < 0.02, "{size}: {top}, not {seat}");
+        assert!((bottom - top - dots(thickness * size)).abs() < 0.02);
+    }
+}
+
+#[test]
+fn an_east_asian_font_sets_the_underline_of_all_text() {
+    let mut latin = ruled("aa", 40.0, UnderlinePattern::Solid, false);
+    latin.style.east_asian_font_family = Some("SimSun-like, and missing".to_string());
+    let [_, top, _, bottom] = Text::of(vec![vec![latin]]).rules()[0];
+    // As Calibri states them, which is what PowerPoint prints for the font.
+    assert_near(top, ascent(FACE, 40.0) + 0.1133 * 40.0);
+    assert_near(bottom - top, 0.0654 * 40.0);
+}
+
+#[test]
 fn dashes_alternate_with_gaps_up_to_the_end_of_the_text() {
-    let t =
-        20.0 * crate::render::pdf::font_rules_em(FACE, None, false).expect("the embedded face")[1];
+    let thickness =
+        crate::render::pdf::font_rules_em(FACE, None, false).expect("the embedded face")[1];
+    let t = dots(20.0 * thickness);
     let run = ruled("aaaa", 20.0, UnderlinePattern::DotDash, false);
     let rules = Text::of(vec![vec![run]]).rules();
     assert_near(rules[0][2], 3.0 * t);
