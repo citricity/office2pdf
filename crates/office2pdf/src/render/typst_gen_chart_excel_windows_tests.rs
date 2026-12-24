@@ -1350,7 +1350,14 @@ fn bubble_axes_leave_room_for_the_bubbles() {
     // of the X and of the Y axis.
     type Axis = (f64, f64, usize);
     type Case<'a> = ([(f64, f64, f64); 2], &'a str, Axis, Axis);
-    let cases: [Case; 8] = [
+    let cases: [Case; 9] = [
+        // Points that share a value count from zero.
+        (
+            line((1.0, 1.0), (1.0, 5.0)),
+            "",
+            (0.0, 1.2, 7),
+            (0.0, 6.0, 7),
+        ),
         (
             line((1.0, 5.0), (1.0, 5.0)),
             "",

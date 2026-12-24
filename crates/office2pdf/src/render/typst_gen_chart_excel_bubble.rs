@@ -57,7 +57,7 @@ pub(super) fn value_scale(
         (0.0, PLACELESS_REACH)
     };
     // Whether the axis starts, or ends, at zero.
-    let from_zero: bool = min >= 0.0 && min <= max * ZERO_SHARE;
+    let from_zero: bool = min >= 0.0 && (min == max || min <= max * ZERO_SHARE);
     let to_zero: bool = max <= 0.0;
     let span: f64 = if to_zero {
         -min
