@@ -501,6 +501,40 @@ fn a_hidden_diagram_is_left_out() {
     assert_eq!(smartart::scan_smartart_refs(&(hidden + &frame)).len(), 1);
 }
 
+/// A group places the diagrams and charts in it, and each is laid out in the
+/// size that gives its frame.
+#[test]
+fn a_group_places_the_diagram_in_it() {
+    let frame = make_smartart_graphic_frame(1_000_000, 500_000, 2_000_000, 1_000_000, "rId5");
+    let grouped = |inner: &str| {
+        format!(
+            r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="9" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="3000000" y="2000000"/><a:ext cx="4000000" cy="500000"/><a:chOff x="1000000" y="0"/><a:chExt cx="8000000" cy="1000000"/></a:xfrm></p:grpSpPr>{inner}</p:grpSp>"#
+        )
+    };
+    let place = |xml: &str| {
+        let refs = smartart::scan_smartart_refs(xml);
+        (refs[0].x, refs[0].y, refs[0].cx, refs[0].cy)
+    };
+    assert_eq!(place(&frame), (1_000_000, 500_000, 2_000_000, 1_000_000));
+    let once = grouped(&frame);
+    assert_eq!(place(&once), (3_000_000, 2_250_000, 1_000_000, 500_000));
+    assert_eq!(
+        place(&grouped(&once)),
+        (4_000_000, 3_125_000, 500_000, 250_000)
+    );
+    let chart = once.replace("<dgm:relIds", r#"<c:chart r:id="rId7"/><dgm:relIds"#);
+    let charts = super::package::scan_chart_refs(&chart);
+    assert_eq!(
+        (charts[0].x, charts[0].y, charts[0].cx, charts[0].cy),
+        (3_000_000, 2_250_000, 1_000_000, 500_000)
+    );
+    // What follows the group stands where it says.
+    assert_eq!(
+        smartart::scan_smartart_refs(&(once + &frame))[1].x,
+        1_000_000
+    );
+}
+
 /// The text rectangle saved for a shape is where its warp is fitted, and the
 /// options reach a diagram's text like any other.
 #[test]

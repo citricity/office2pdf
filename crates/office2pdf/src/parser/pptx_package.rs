@@ -1,7 +1,7 @@
 use crate::parser::chart_style::parse_chart_with_style;
 
 use super::*;
-use crate::parser::xml_util::HiddenGroups;
+use crate::parser::xml_util::OpenGroups;
 
 /// Build the .rels path for a given file path.
 ///
@@ -211,7 +211,7 @@ pub(super) fn scan_chart_refs(slide_xml: &str) -> Vec<ChartRef> {
 
     let mut in_graphic_frame = false;
     let mut hidden = false;
-    let mut groups = HiddenGroups::default();
+    let mut groups = OpenGroups::default();
     let mut graphic_frame_x: i64 = 0;
     let mut graphic_frame_y: i64 = 0;
     let mut graphic_frame_cx: i64 = 0;
@@ -257,11 +257,17 @@ pub(super) fn scan_chart_refs(slide_xml: &str) -> Vec<ChartRef> {
                     }
                     b"chart" if in_graphic_frame && !hidden => {
                         if let Some(chart_rid) = get_attr_str(element, b"r:id") {
+                            let [x, y, cx, cy] = groups.place([
+                                graphic_frame_x,
+                                graphic_frame_y,
+                                graphic_frame_cx,
+                                graphic_frame_cy,
+                            ]);
                             refs.push(ChartRef {
-                                x: graphic_frame_x,
-                                y: graphic_frame_y,
-                                cx: graphic_frame_cx,
-                                cy: graphic_frame_cy,
+                                x,
+                                y,
+                                cx,
+                                cy,
                                 chart_rid,
                             });
                         }
