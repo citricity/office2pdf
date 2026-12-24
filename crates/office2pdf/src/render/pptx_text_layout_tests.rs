@@ -305,6 +305,20 @@ fn space_before_the_first_and_after_the_last_paragraph_is_dropped() {
         .lines();
     let last = 200.0 - descent(FACE, 20.0);
     assert_baselines(&bottom, &[last - 36.0, last]);
+
+    // Unless the body asks for both.
+    let kept = |align: TextBoxVerticalAlign| {
+        text()
+            .boxed(|text_box| {
+                text_box.vertical_align = align;
+                text_box.powerpoint.as_mut().unwrap().keeps_outer_spacing = true;
+            })
+            .lines()
+    };
+    let top = first + 7.0;
+    assert_baselines(&kept(TextBoxVerticalAlign::Top), &[top, top + 36.0]);
+    let last = last - 5.0;
+    assert_baselines(&kept(TextBoxVerticalAlign::Bottom), &[last - 36.0, last]);
 }
 
 #[test]

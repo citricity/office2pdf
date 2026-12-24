@@ -52,7 +52,7 @@
     let first = calc.max(p.ml + p.ind, 0)
     let i = 0
     let marked = items.len() > 0 and items.first().at(0) == 4
-    let gap-before = if pi == 0 { 0 } else { after + p.bef }
+    let gap-before = if pi > 0 { after + p.bef } else if p.outer { p.bef } else { 0 }
     after = p.aft
 
     let start = if marked { calc.min(p.ml, first) } else { first }
@@ -190,7 +190,9 @@
         segs.push((seg-x(kind, pos, prev, vis), frags, vis))
         lines.push((
           adv: adv, seat: seat, desc: desc, asc: asc * k, segs: segs,
-          before: if lines.len() == 0 { 0 } else { gap-before },
+          before: gap-before,
+          outer: p.outer,
+          after: if p.outer and pi + 1 == paras.len() { p.aft } else { 0 },
           start: segs.first().at(0),
           end: segs.last().at(0) + vis,
           limit: limit, mr: p.mr, al: if p.rtl { (2, 1, 0, 3).at(p.al) } else { p.al }, rtl: p.rtl,
@@ -218,7 +220,7 @@
 #let o2p-pptx-height(lines) = {
   let y = 0
   for (n, l) in lines.enumerate() {
-    y += (if n == 0 { 0 } else { l.before }) + (if n + 1 == lines.len() { l.seat + l.desc } else { l.adv })
+    y += (if n == 0 and not l.outer { 0 } else { l.before }) + (if n + 1 == lines.len() { l.seat + l.desc + l.after } else { l.adv })
   }
   y
 }
@@ -254,7 +256,7 @@
   for (ci, col) in col-lines.enumerate() {
     let y = head
     for (li, l) in col.enumerate() {
-      if li > 0 { y += l.before }
+      if li > 0 or l.outer { y += l.before }
       let limit = if center { widest - l.mr } else { l.limit }
       let dx = if l.al == 1 { (limit - l.end) / 2 } else if l.al == 2 { limit - l.end } else { 0 }
       // Without room for a letter, every line starts where the first one does.

@@ -85,6 +85,7 @@ pub(super) fn powerpoint_text_body(
             })
             .collect(),
         anchor_center: settings.anchor_center,
+        keeps_outer_spacing: settings.keeps_outer_spacing,
         columns: settings.columns,
         column_gap_pt: settings.column_gap_pt,
         upright_east_asian: settings.upright_east_asian,

@@ -861,6 +861,7 @@ pub(super) struct PptxTextBoxSettings {
     pub(super) upright_east_asian: bool,
     /// `anchorCtr="1"`.
     pub(super) anchor_center: bool,
+    pub(super) keeps_outer_spacing: bool,
     /// `numCol`, at least 1, and `spcCol` in points.
     pub(super) columns: u32,
     pub(super) column_gap_pt: f64,
@@ -878,6 +879,7 @@ impl Default for PptxTextBoxSettings {
             text_rotation_deg: None,
             upright_east_asian: false,
             anchor_center: false,
+            keeps_outer_spacing: false,
             columns: 1,
             column_gap_pt: 0.0,
         }
@@ -1004,6 +1006,7 @@ pub(super) struct PptxBodyProps {
     pub(super) no_wrap: Option<bool>,
     pub(super) upright_east_asian: Option<bool>,
     pub(super) anchor_center: Option<bool>,
+    pub(super) keeps_outer_spacing: Option<bool>,
     pub(super) columns: Option<u32>,
     pub(super) column_gap_pt: Option<f64>,
 }
@@ -1022,6 +1025,7 @@ impl PptxBodyProps {
             no_wrap,
             upright_east_asian,
             anchor_center,
+            keeps_outer_spacing,
             columns,
             column_gap_pt,
         } = *nearer;
@@ -1034,6 +1038,7 @@ impl PptxBodyProps {
         self.no_wrap = no_wrap.or(self.no_wrap);
         self.upright_east_asian = upright_east_asian.or(self.upright_east_asian);
         self.anchor_center = anchor_center.or(self.anchor_center);
+        self.keeps_outer_spacing = keeps_outer_spacing.or(self.keeps_outer_spacing);
         self.columns = columns.or(self.columns);
         self.column_gap_pt = column_gap_pt.or(self.column_gap_pt);
     }
@@ -1066,6 +1071,9 @@ impl PptxBodyProps {
         if let Some(center) = self.anchor_center {
             settings.anchor_center = center;
         }
+        if let Some(keeps) = self.keeps_outer_spacing {
+            settings.keeps_outer_spacing = keeps;
+        }
         if let Some(columns) = self.columns {
             settings.columns = columns;
         }
@@ -1095,6 +1103,8 @@ pub(super) fn parse_pptx_body_props(e: &quick_xml::events::BytesStart) -> PptxBo
         no_wrap: get_attr_str(e, b"wrap").map(|wrap| wrap == "none"),
         upright_east_asian: get_attr_str(e, b"vert").map(|vert| vert == "eaVert"),
         anchor_center: get_attr_str(e, b"anchorCtr").map(|value| value == "1" || value == "true"),
+        keeps_outer_spacing: get_attr_str(e, b"spcFirstLastPara")
+            .map(|value| value == "1" || value == "true"),
         // ST_TextColumnCount stops at 16.
         columns: get_attr_i64(e, b"numCol").map(|count| count.clamp(1, 16) as u32),
         column_gap_pt: get_attr_i64(e, b"spcCol").map(|gap| emu_to_pt(gap.max(0))),

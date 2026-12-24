@@ -2375,6 +2375,9 @@ pub struct PowerPointTextBody {
     /// `<a:bodyPr anchorCtr="1">`: the block, as wide as its widest line, is
     /// centred between the left and right insets.
     pub anchor_center: bool,
+    /// `<a:bodyPr spcFirstLastPara="1">`: the space before the first paragraph
+    /// and after the last one counts too.
+    pub keeps_outer_spacing: bool,
     /// `<a:bodyPr numCol>`, at least 1.
     pub columns: u32,
     /// `<a:bodyPr spcCol>` in points.
