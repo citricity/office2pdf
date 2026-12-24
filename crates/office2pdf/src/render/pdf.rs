@@ -925,6 +925,7 @@ fn apply_completed_frame_passes_with(document: &mut PagedDocument, drop_clipped_
     // Before clipping is looked at: warped text is not clipped to its box.
     super::warped_text::warp_marked_text(&mut pages);
     super::typst_gen::fit_text_gradients(&mut pages);
+    super::symbol_text::name_symbols(&mut pages);
     // Once every glyph sits where it paints, and before the blank-page check,
     // so a page whose only text was clipped out of sight counts as blank.
     if drop_clipped_glyphs {

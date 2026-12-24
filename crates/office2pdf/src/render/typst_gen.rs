@@ -1879,6 +1879,7 @@ fn generate_fixed_page(
         );
     }
     out.push('\n');
+    let _ = writeln!(out, "#metadata(\"{}\")", super::symbol_text::MARKER);
 
     let occluding_images: Vec<(usize, &FixedElement)> = page
         .elements
