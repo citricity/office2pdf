@@ -47,6 +47,8 @@ use super::font_context::FontSearchContext;
 mod diagrams;
 #[path = "typst_gen_fmt.rs"]
 mod fmt;
+#[path = "glyph_paint.rs"]
+mod glyph_paint;
 #[path = "typst_gen_icons.rs"]
 mod icons;
 #[path = "typst_gen_line_ends.rs"]
@@ -65,6 +67,7 @@ mod shapes;
 mod tables;
 #[path = "typst_gen_text.rs"]
 mod text;
+pub(in crate::render) use glyph_paint::fit_text_gradients;
 
 // The DOCX table min-content measurement routes East Asian codepoints to the
 // run's `w:eastAsia` face the same way rendering does (issue #624).

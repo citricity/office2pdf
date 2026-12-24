@@ -89,6 +89,8 @@ mod table_styles;
 mod tables;
 #[path = "pptx_text.rs"]
 mod text;
+#[path = "pptx_text_paint.rs"]
+mod text_paint;
 #[path = "pptx_text_warp.rs"]
 mod text_warp;
 #[path = "pptx_theme.rs"]

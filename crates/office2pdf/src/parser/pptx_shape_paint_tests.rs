@@ -3,7 +3,7 @@
 
 use super::theme_tests::build_test_pptx_with_layout_master;
 use super::*;
-use crate::ir::{GradientPathShape, LineEnd, LineEndKind, ProjectionPivot};
+use crate::ir::{GlyphFill, GradientPathShape, LineEnd, LineEndKind, ProjectionPivot};
 
 const XFRM: &str =
     r#"<a:xfrm><a:off x="1270000" y="1270000"/><a:ext cx="2540000" cy="1270000"/></a:xfrm>"#;
@@ -259,4 +259,70 @@ fn a_warp_keeps_its_name_and_adjustments() {
             .iter()
             .any(|element| matches!(element.kind, FixedElementKind::Warped(_)))
     );
+}
+
+#[test]
+fn a_runs_gradient_and_outline_are_kept() {
+    let shape = |properties: &str| {
+        let shape = sp(
+            "",
+            &format!("{XFRM}{RECT}"),
+            &format!(
+                r#"<p:txBody><a:bodyPr/><a:p><a:r><a:rPr>{properties}</a:rPr><a:t>x</a:t></a:r></a:p></p:txBody>"#
+            ),
+        );
+        let page = page(&[shape]);
+        let text = text_box_data(page.elements.last().unwrap());
+        let Block::Paragraph(paragraph) = &text.content[0] else {
+            panic!("expected a paragraph");
+        };
+        paragraph.runs[0].style.clone()
+    };
+    let red = r#"<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>"#;
+    let blue = r#"<a:solidFill><a:srgbClr val="0000FF"/></a:solidFill>"#;
+
+    // The outline's colour is not the text's.
+    let style = shape(&format!(r#"<a:ln w="12700">{red}</a:ln>{blue}"#));
+    assert_eq!(style.color, Some(Color::new(0, 0, 255)));
+    let outline = style.glyph_outline.unwrap();
+    assert_eq!((outline.width, outline.color), (1.0, Color::new(255, 0, 0)));
+
+    let style = shape(&format!(r#"<a:ln w="12700">{red}</a:ln><a:noFill/>"#));
+    assert_eq!(style.glyph_fill.as_deref(), Some(&GlyphFill::Hollow));
+
+    let style = shape(
+        r#"<a:ln/><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill>"#,
+    );
+    assert!(style.glyph_outline.is_none());
+    assert!(matches!(
+        style.glyph_fill.as_deref(),
+        Some(GlyphFill::Gradient(gradient)) if gradient.angle == 90.0 && gradient.stops.len() == 2
+    ));
+}
+
+/// A body's scene turns about its text, bulleted or not.
+#[test]
+fn a_bulleted_body_turns_about_the_middle_of_its_text() {
+    let body = |bullet: &str| {
+        let paragraph = format!(
+            r#"<a:p><a:pPr marL="342900" indent="-342900">{bullet}</a:pPr><a:r><a:rPr sz="2000"/><a:t>HE</a:t></a:r></a:p>"#
+        );
+        format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="a"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="1270000" y="1270000"/><a:ext cx="3810000" cy="3810000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr><a:scene3d><a:camera prst="orthographicFront"><a:rot lat="3600000" lon="0" rev="0"/></a:camera><a:lightRig rig="threePt" dir="t"/></a:scene3d></a:bodyPr>{}</p:txBody></p:sp>"#,
+            paragraph.repeat(3)
+        )
+    };
+    let top = |bullet: &str| {
+        let deck = build_test_pptx(SLIDE_CX, SLIDE_CY, &[make_slide_xml(&[body(bullet)])]);
+        let (document, _warnings) = PptxParser.parse(&deck, &ConvertOptions::default()).unwrap();
+        let output = crate::render::typst_gen::generate_typst(&document).unwrap();
+        let runs = crate::render::pdf::compiled_text_runs(&output.source, 0).unwrap();
+        runs.iter()
+            .filter(|run| run.text == "HE")
+            .map(|run| run.baseline_pt)
+            .fold(f64::INFINITY, f64::min)
+    };
+    let plain: f64 = top("");
+    let bulleted: f64 = top(r#"<a:buChar char="-"/>"#);
+    assert!((plain - bulleted).abs() < 2.0, "{plain} {bulleted}");
 }

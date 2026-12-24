@@ -57,7 +57,7 @@ pub(super) fn write_projected(
     out.push_str("#context {\n");
     match (&element.kind, projected.pivot) {
         (FixedElementKind::TextBox(text_box), ProjectionPivot::Text) => {
-            write_text_pivot(out, text_box, (width, height))?;
+            write_text_pivot(out, text_box, (width, height), ctx)?;
         }
         _ => {
             let _ = writeln!(
@@ -195,25 +195,20 @@ fn write_text_pivot(
     out: &mut String,
     text_box: &TextBoxData,
     (width, height): (f64, f64),
+    ctx: &mut GenCtx,
 ) -> Result<(), ConvertError> {
     let padding: &Insets = &text_box.padding;
     let inner: (f64, f64) = (
         (width - padding.left - padding.right).max(0.0),
         (height - padding.top - padding.bottom).max(0.0),
     );
-    let paragraphs: Vec<&Paragraph> = text_box
-        .content
-        .iter()
-        .filter_map(|block| match block {
-            Block::Paragraph(paragraph) => Some(paragraph),
-            _ => None,
-        })
-        .collect();
+    let first: Option<Alignment> = text_box.content.first().and_then(|block| match block {
+        Block::Paragraph(paragraph) => paragraph.style.alignment,
+        Block::List(list) => list.items.first()?.content.first()?.style.alignment,
+        _ => None,
+    });
     let (along, down): (f64, f64) = (
-        match paragraphs
-            .first()
-            .and_then(|paragraph| paragraph.style.alignment)
-        {
+        match first {
             Some(Alignment::Center) => 0.5,
             Some(Alignment::Right) => 1.0,
             _ => 0.0,
@@ -229,13 +224,32 @@ fn write_text_pivot(
         let _ = write!(out, "width: {}pt, ", format_f64(inner.0));
     }
     out.push('[');
-    for paragraph in paragraphs {
-        let mut plain: Paragraph = paragraph.clone();
-        plain.style.alignment = None;
-        generate_fixed_text_paragraph(out, &plain, None, true, PowerPointBaselineMode::Disabled)?;
+    write_powerpoint_relative_baseline_scope_open(out);
+    for block in &text_box.content {
+        match block {
+            Block::Paragraph(paragraph) => {
+                let mut plain: Paragraph = paragraph.clone();
+                plain.style.alignment = None;
+                generate_fixed_text_paragraph(
+                    out,
+                    &plain,
+                    None,
+                    true,
+                    PowerPointBaselineMode::Disabled,
+                )?;
+            }
+            block => generate_fixed_text_box_block(
+                out,
+                block,
+                ctx,
+                Some(inner.0),
+                text_box.no_wrap,
+                PowerPointBaselineMode::Top,
+            )?,
+        }
         out.push('\n');
     }
-    out.push_str("])\n");
+    out.push_str("] }])\n");
     let _ = writeln!(
         out,
         "let pivot = ({}pt + {} * ({}pt - text-block.width) + text-block.width / 2, \

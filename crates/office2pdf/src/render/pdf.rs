@@ -924,6 +924,7 @@ fn apply_completed_frame_passes_with(document: &mut PagedDocument, drop_clipped_
     super::excel_paper_map::map_marked_pages(&mut pages);
     // Before clipping is looked at: warped text is not clipped to its box.
     super::warped_text::warp_marked_text(&mut pages);
+    super::typst_gen::fit_text_gradients(&mut pages);
     // Once every glyph sits where it paints, and before the blank-page check,
     // so a page whose only text was clipped out of sight counts as blank.
     if drop_clipped_glyphs {
@@ -1917,7 +1918,7 @@ impl FontSource {
 }
 
 /// Minimal World implementation providing Typst compiler with source, fonts, and images.
-struct MinimalWorld {
+pub(super) struct MinimalWorld {
     library: LazyHash<Library>,
     font_source: FontSource,
     source: Source,
@@ -1937,7 +1938,7 @@ impl MinimalWorld {
     /// a process-wide cache, avoiding expensive filesystem scanning on repeated calls.
     /// Resolved extra font path sets are also cached by path list.
     #[cfg(not(target_arch = "wasm32"))]
-    fn new(source_text: &str, images: &[ImageAsset], font_paths: &[PathBuf]) -> Self {
+    pub(super) fn new(source_text: &str, images: &[ImageAsset], font_paths: &[PathBuf]) -> Self {
         let font_source = if font_paths.is_empty() {
             FontSource::Cached(get_system_fonts())
         } else {

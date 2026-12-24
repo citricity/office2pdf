@@ -496,6 +496,10 @@ pub struct TextStyle {
     /// `color` rather than folded into it, because the composite depends on the
     /// backdrop, which the parser cannot see.
     pub color_alpha: Option<f64>,
+    /// How the glyphs are filled where `color` alone does not say.
+    pub glyph_fill: Option<Box<GlyphFill>>,
+    /// The line drawn along the glyphs' edges (`a:rPr/a:ln`).
+    pub glyph_outline: Option<GlyphOutline>,
     /// Text highlight background color.
     pub highlight: Option<Color>,
     /// Superscript or subscript vertical alignment.
@@ -537,6 +541,23 @@ pub struct TextStyle {
     pub ligatures: Option<Ligatures>,
 }
 
+/// A fill of glyphs other than one plain colour.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GlyphFill {
+    Gradient(super::GradientFill),
+    /// `a:noFill`.
+    Hollow,
+}
+
+/// A line along the edges of glyphs; no line at all when it has no width.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlyphOutline {
+    /// In points.
+    pub width: f64,
+    pub color: Color,
+    pub alpha: Option<f64>,
+}
+
 impl TextStyle {
     /// Merge fields from `other` into `self`. For each field, if `other` has
     /// `Some(value)`, it overwrites `self`'s value. Fields that are `None` in
@@ -572,6 +593,10 @@ impl TextStyle {
         if other.color.is_some() {
             self.color = other.color;
             self.color_alpha = other.color_alpha;
+            self.glyph_fill = other.glyph_fill.clone();
+        }
+        if other.glyph_outline.is_some() {
+            self.glyph_outline = other.glyph_outline;
         }
         if other.highlight.is_some() {
             self.highlight = other.highlight;

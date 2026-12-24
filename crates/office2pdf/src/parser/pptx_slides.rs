@@ -9,6 +9,7 @@ use super::preset_geometry::{
     GeometrySource, ResolvedGeometry, flip_text_rect, paint_paths, resolve_paths, resolve_preset,
 };
 use super::scene3d::{Scene3d, SceneFrame, show_scene, show_text_scene};
+use super::text_paint::{fill_with_gradient, leave_unfilled, outline_glyphs};
 use super::text_warp::{TextWarp, turn_text, warp_text};
 use super::*;
 use crate::parser::xml_util::OOXML_XML_VERSION;
@@ -2045,14 +2046,17 @@ fn apply_solid_fill_color(
         SolidFillCtx::RunFill => {
             run_style.color = parsed.color;
             run_style.color_alpha = parsed.alpha;
+            run_style.glyph_fill = None;
         }
         SolidFillCtx::EndParaFill => {
             end_run_style.color = parsed.color;
             end_run_style.color_alpha = parsed.alpha;
+            end_run_style.glyph_fill = None;
         }
         SolidFillCtx::ParagraphDefaultFill => {
             paragraph_default_style.color = parsed.color;
             paragraph_default_style.color_alpha = parsed.alpha;
+            paragraph_default_style.glyph_fill = None;
         }
         SolidFillCtx::RunHighlight => run_style.highlight = parsed.color,
         SolidFillCtx::EndParaHighlight => end_run_style.highlight = parsed.color,
@@ -2189,7 +2193,6 @@ struct SlideXmlParser<'a> {
     in_end_para_rpr: bool,
     /// Inside the open paragraph's `<a:pPr>/<a:defRPr>`.
     in_para_default_rpr: bool,
-    in_text_line: bool,
     solid_fill_ctx: SolidFillCtx,
     /// Inside `<a:lnRef>` within `<p:style>` — for resolving fallback line color.
     in_style_ln_ref: bool,
@@ -2255,7 +2258,6 @@ impl<'a> SlideXmlParser<'a> {
             rpr_typefaces: PptxRunPropertyTypefaces::default(),
             in_end_para_rpr: false,
             in_para_default_rpr: false,
-            in_text_line: false,
             solid_fill_ctx: SolidFillCtx::None,
             in_style_ln_ref: false,
             in_style_fill_ref: false,
@@ -2415,6 +2417,19 @@ impl<'a> SlideXmlParser<'a> {
     /// Returns `true` when the element was dispatched here. The sub-handlers
     /// preserve the original single-match arm order: each owns a contiguous
     /// slice of it, so guard overlap between slices keeps its old priority.
+    /// The style of the run properties being read, if any are.
+    fn open_run_style(&mut self) -> Option<&mut TextStyle> {
+        if self.in_rpr {
+            Some(&mut self.run_style)
+        } else if self.in_end_para_rpr {
+            Some(&mut self.para_end_run_style)
+        } else if self.in_para_default_rpr {
+            Some(&mut self.para_default_run_style)
+        } else {
+            None
+        }
+    }
+
     fn handle_start_shape_tree(&mut self, reader: &mut Reader<&[u8]>, e: &BytesStart<'_>) -> bool {
         let local = e.local_name();
         match local.as_ref() {
@@ -2814,16 +2829,25 @@ impl<'a> SlideXmlParser<'a> {
                 self.para_declares_end_para_rpr = true;
                 extract_rpr_attributes(e, &mut self.para_end_run_style);
             }
-            b"ln" if self.in_rpr || self.in_end_para_rpr || self.in_para_default_rpr => {
-                self.in_text_line = true;
+            b"ln" if self.open_run_style().is_some() => {
+                let (theme, color_map) = (self.ctx.theme, self.ctx.color_map);
+                if let Some(style) = self.open_run_style() {
+                    outline_glyphs(style, reader, e, theme, color_map);
+                }
             }
-            b"solidFill" if self.in_rpr && !self.in_text_line => {
+            b"gradFill" if self.open_run_style().is_some() => {
+                let (theme, color_map) = (self.ctx.theme, self.ctx.color_map);
+                if let Some(style) = self.open_run_style() {
+                    fill_with_gradient(style, reader, theme, color_map);
+                }
+            }
+            b"solidFill" if self.in_rpr => {
                 self.solid_fill_ctx = SolidFillCtx::RunFill;
             }
-            b"solidFill" if self.in_end_para_rpr && !self.in_text_line => {
+            b"solidFill" if self.in_end_para_rpr => {
                 self.solid_fill_ctx = SolidFillCtx::EndParaFill;
             }
-            b"solidFill" if self.in_para_default_rpr && !self.in_text_line => {
+            b"solidFill" if self.in_para_default_rpr => {
                 self.solid_fill_ctx = SolidFillCtx::ParagraphDefaultFill;
             }
             b"highlight" if self.in_rpr => {
@@ -3315,8 +3339,10 @@ impl<'a> SlideXmlParser<'a> {
                 self.para_declares_end_para_rpr = true;
                 extract_rpr_attributes(e, &mut self.para_end_run_style);
             }
-            b"ln" if self.in_rpr || self.in_end_para_rpr || self.in_para_default_rpr => {
-                self.in_text_line = true;
+            b"noFill" if self.open_run_style().is_some() => {
+                if let Some(style) = self.open_run_style() {
+                    leave_unfilled(style);
+                }
             }
             b"pPr" if self.in_para && !self.in_run => {
                 self.para_level = extract_paragraph_level(e);
@@ -3749,9 +3775,6 @@ impl<'a> SlideXmlParser<'a> {
             b"defRPr" if self.in_para_default_rpr => {
                 self.in_para_default_rpr = false;
                 self.para_end_run_style = self.para_default_run_style.clone();
-            }
-            b"ln" if self.in_text_line => {
-                self.in_text_line = false;
             }
             b"lnSpc" if self.in_ln_spc => {
                 self.in_ln_spc = false;

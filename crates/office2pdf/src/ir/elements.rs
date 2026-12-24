@@ -3261,7 +3261,7 @@ pub struct SmartArt {
 }
 
 /// A single stop in a gradient fill.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GradientStop {
     /// Position along the gradient axis, from 0.0 (start) to 1.0 (end).
     pub position: f64,
@@ -3290,7 +3290,7 @@ pub struct GradientPath {
 }
 
 /// A linear gradient fill, or one that spreads from a focus.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct GradientFill {
     /// Gradient color stops, ordered by position.
     pub stops: Vec<GradientStop>,

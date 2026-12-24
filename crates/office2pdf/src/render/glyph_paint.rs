@@ -1,0 +1,189 @@
+//! Glyphs painted with a gradient or an outline, as PowerPoint paints them.
+//!
+//! PowerPoint runs a text gradient over each line's share of the run: from the
+//! first glyph's left to the last one's right, and from the font's ascent to
+//! its descent. Typst can only relate a text gradient to the container, so once
+//! the lines are known each share is put into a container of its own size.
+
+use std::fmt::Write as _;
+
+use typst::layout::{Abs, Frame, FrameItem, Point, Size};
+use typst::visualize::{Geometry, Gradient, Paint};
+use typst_layout::Page;
+
+use super::shapes::write_gradient_fill;
+use super::{format_f64, rgb, rgb_with_alpha};
+use crate::ir::{GlyphFill, TextStyle};
+
+/// The `fill` of a run whose glyphs are not in one plain colour.
+pub(super) fn glyph_fill_param(style: &TextStyle) -> Option<String> {
+    let mut param = String::from("fill: ");
+    match style.glyph_fill.as_deref()? {
+        GlyphFill::Hollow => param.push_str("rgb(0, 0, 0, 0)"),
+        GlyphFill::Gradient(gradient) if gradient.stops.len() < 2 => return None,
+        GlyphFill::Gradient(gradient) => {
+            let mut fill = String::new();
+            write_gradient_fill(&mut fill, gradient, None);
+            if gradient.path.is_some() {
+                fill = fill.replacen("gradient.linear(", "gradient.radial(", 1);
+                if let Some(angle) = fill.find(", angle:")
+                    && let Some(end) = fill[angle..].find("deg")
+                {
+                    fill.replace_range(angle..angle + end + 3, "");
+                }
+            }
+            fill.truncate(fill.len() - 1);
+            param.push_str(&fill);
+            param.push_str(", relative: \"parent\")");
+        }
+    }
+    Some(param)
+}
+
+/// The `stroke` of a run whose glyphs are outlined.
+pub(super) fn glyph_outline_param(style: &TextStyle) -> Option<String> {
+    let outline = style.glyph_outline?;
+    if outline.width <= 0.0 || !outline.width.is_finite() {
+        return None;
+    }
+    let paint: String = match outline.alpha {
+        Some(alpha) => rgb_with_alpha(
+            &outline.color,
+            (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+        ),
+        None => rgb(&outline.color),
+    };
+    let mut param = String::new();
+    let _ = write!(
+        param,
+        "stroke: (paint: {paint}, thickness: {}pt, join: \"round\")",
+        format_f64(outline.width)
+    );
+    Some(param)
+}
+
+/// The gradient of a text item's own fill, if it is stated over its container.
+fn text_gradient(item: &FrameItem) -> Option<&Gradient> {
+    match item {
+        FrameItem::Text(text) => match &text.fill {
+            Paint::Gradient(gradient) => Some(gradient),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// One line's share of a gradient.
+struct Share {
+    gradient: Gradient,
+    baseline: Abs,
+    min: Point,
+    max: Point,
+    frame: Frame,
+}
+
+impl Share {
+    fn covers(&self, gradient: &Gradient, baseline: Abs) -> bool {
+        (self.baseline - baseline).abs() < Abs::pt(0.01) && self.gradient == *gradient
+    }
+}
+
+pub(in crate::render) fn fit_text_gradients(pages: &mut [Page]) {
+    for page in pages.iter_mut() {
+        if holds_text_gradient(&page.frame) {
+            fit_frame(&mut page.frame);
+        }
+    }
+}
+
+fn holds_text_gradient(frame: &Frame) -> bool {
+    frame.items().any(|(_, item)| match item {
+        FrameItem::Group(group) => holds_text_gradient(&group.frame),
+        item => text_gradient(item).is_some(),
+    })
+}
+
+fn fit_frame(frame: &mut Frame) {
+    enum Slot {
+        Item(Point, FrameItem),
+        Share(usize),
+    }
+    let mut slots: Vec<Slot> = Vec::new();
+    let mut shares: Vec<Share> = Vec::new();
+    for (position, item) in frame.items() {
+        let position: Point = *position;
+        if let FrameItem::Group(group) = item {
+            let mut group = group.clone();
+            if holds_text_gradient(&group.frame) {
+                fit_frame(&mut group.frame);
+            }
+            slots.push(Slot::Item(position, FrameItem::Group(group)));
+            continue;
+        }
+        if let FrameItem::Text(text) = item
+            && let Some(gradient) = text_gradient(item)
+        {
+            let metrics = text.font.metrics();
+            let min = Point::new(position.x, position.y - metrics.ascender.at(text.size));
+            let max = Point::new(
+                position.x + text.width(),
+                position.y - metrics.descender.at(text.size),
+            );
+            match shares.last_mut() {
+                Some(share) if share.covers(gradient, position.y) => {
+                    share.min = share.min.min(min);
+                    share.max = share.max.max(max);
+                    share.frame.push(position, item.clone());
+                }
+                _ => {
+                    let mut own = Frame::hard(Size::zero());
+                    own.push(position, item.clone());
+                    slots.push(Slot::Share(shares.len()));
+                    shares.push(Share {
+                        gradient: gradient.clone(),
+                        baseline: position.y,
+                        min,
+                        max,
+                        frame: own,
+                    });
+                }
+            }
+            continue;
+        }
+        // An underline or a strike carries its text's paint.
+        if let FrameItem::Shape(shape, _) = item
+            && matches!(shape.geometry, Geometry::Line(_))
+            && let Some(Paint::Gradient(gradient)) = shape.stroke.as_ref().map(|s| &s.paint)
+            && let Some(share) = shares.last_mut()
+            && share.gradient == *gradient
+        {
+            share.frame.push(position, item.clone());
+            continue;
+        }
+        slots.push(Slot::Item(position, item.clone()));
+    }
+    let mut shares: Vec<Option<Share>> = shares.into_iter().map(Some).collect();
+    frame.clear();
+    for slot in slots {
+        match slot {
+            Slot::Item(position, item) => frame.push(position, item),
+            Slot::Share(index) => {
+                let Some(mut share) = shares[index].take() else {
+                    continue;
+                };
+                share
+                    .frame
+                    .translate(Point::new(-share.min.x, -share.min.y));
+                share.frame.set_size(Size::new(
+                    share.max.x - share.min.x,
+                    share.max.y - share.min.y,
+                ));
+                frame.push_frame(share.min, share.frame);
+            }
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "glyph_paint_tests.rs"]
+mod tests;
