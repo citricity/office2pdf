@@ -32,7 +32,14 @@ const ROUND_SIDES: usize = 32;
 const MAX_ROUND_BARS: usize = 5_000;
 /// From the depth axis to its labels, with right-angled axes and without.
 const SLANTED_DEPTH_LABEL_PT: f64 = 11.8;
-const DEPTH_LABEL_PT: f64 = 9.2;
+const DEPTH_LABEL_PT: f64 = 5.9;
+/// What the latter adds for the text size, and for that and how flat the axis
+/// lies on the page: measured at 17 poses.
+const DEPTH_LABEL_SIZE_SHARE: f64 = 0.05;
+const DEPTH_LABEL_SLOPE_SHARE: f64 = 0.41;
+/// How far across to how far down the depth axis runs where its labels hang
+/// under it: between 1.1 and 2.2.
+const FLAT_DEPTH_AXIS: f64 = 1.6;
 /// What the depth axis' labels take off the plot besides the widest.
 const DEPTH_LABEL_TRAIL_PT: f64 = 1.7;
 
@@ -150,8 +157,13 @@ impl<'a> Scene<'a> {
             Some(percent) if !horizontal => plot.w * share * percent / 100.0,
             _ => plot.h * share,
         };
+        // Bars lie along the width, which the percentage then measures.
+        let width: f64 = match view.height_percent {
+            Some(percent) if horizontal => plot.h * share * percent / 100.0,
+            _ => plot.w,
+        };
         let size: Point = [
-            plot.w,
+            width,
             height,
             slots * slot_of(if horizontal { height } else { plot.w }),
         ];
@@ -279,10 +291,7 @@ impl<'a> Scene<'a> {
             Some(distance) => {
                 let [right, up, near]: Point = self.seen([x, y, z]);
                 let shrink: f64 = distance / (distance - near).max(distance / 10.0);
-                (
-                    (right + self.pan.0) * shrink,
-                    -(up + self.pan.1) * shrink,
-                )
+                ((right + self.pan.0) * shrink, -(up + self.pan.1) * shrink)
             }
         };
         (
@@ -778,6 +787,16 @@ impl<'a> Scene<'a> {
         }
     }
 
+    /// [`Face::axis_seat`]; on a slide a label beside an axis in perspective is
+    /// not lifted.
+    pub(super) fn axis_seat(&self, face: &Face) -> f64 {
+        if self.chart.axis_details.on_slide && self.distance.is_some() {
+            face.seat()
+        } else {
+            face.axis_seat(self.chart)
+        }
+    }
+
     /// Where the value `share` of the way along its axis is labelled from.
     pub(super) fn value_place(&self, share: f64) -> (f64, f64) {
         if self.horizontal {
@@ -805,17 +824,38 @@ impl<'a> Scene<'a> {
         }
     }
 
+    /// [`Self::category_place`] of a label reaching `half_w` to either side:
+    /// under a sloping axis it hangs low enough for its corner to clear it.
+    pub(super) fn label_under_axis(&self, index: usize, crossing: f64, half_w: f64) -> (f64, f64) {
+        let (x, y): (f64, f64) = self.category_place(index, crossing);
+        let near: (f64, f64) = self.page([0.0, self.size[1], 0.0]);
+        let far: (f64, f64) = self.page([self.size[0], self.size[1], 0.0]);
+        let across: f64 = (far.0 - near.0).abs().max(1.0);
+        let slope: f64 = ((far.1 - near.1).abs() / across).min(1.0);
+        (x, y + half_w * slope)
+    }
+
     /// The series' names down the depth axis.
     pub(super) fn write_depth_labels(&self, out: &mut String, face: &Face) {
         if !names_series(self.chart, &self.view) {
             return;
         }
         let attrs: String = chart_category_text_attrs(self.chart);
+        let corner: f64 = {
+            let (near, back) = (
+                self.page([self.size[0], self.size[1], 0.0]),
+                self.page([self.size[0], self.size[1], self.size[2]]),
+            );
+            (back.0 - near.0).abs() / (back.1 - near.1).abs().max(0.1)
+        };
+        // The flatter the axis, the farther a label beside it stands off for
+        // its corner to clear it; past a point it hangs under the axis.
         let gap: f64 = if self.distance.is_some() {
-            DEPTH_LABEL_PT
+            DEPTH_LABEL_PT + (DEPTH_LABEL_SIZE_SHARE + DEPTH_LABEL_SLOPE_SHARE * corner) * face.size
         } else {
             SLANTED_DEPTH_LABEL_PT
         };
+        let under: bool = self.distance.is_some() && corner > FLAT_DEPTH_AXIS;
         // Names closer than a line show every other one, or fewer.
         let foot = |back: f64| self.page([self.size[0], self.size[1], back]).1;
         let pitch: f64 = (foot(0.0) - foot(self.slot)).abs().max(0.1);
@@ -824,10 +864,16 @@ impl<'a> Scene<'a> {
             let name: String = series_name(self.chart, s);
             let (x, y): (f64, f64) =
                 self.page([self.size[0], self.size[1], (s as f64 + 0.5) * self.slot]);
+            let (place, anchor): ((f64, f64), Anchor) = if under {
+                let lower: f64 = face.width(&name) / 2.0 / corner;
+                ((x, y + face.drop() + lower), Anchor::Center)
+            } else {
+                ((x + gap, y + self.axis_seat(face)), Anchor::Left)
+            };
             write_text(
                 out,
-                (x + gap, y + face.axis_seat(self.chart)),
-                Anchor::Left,
+                place,
+                anchor,
                 face.width(&name),
                 face.size,
                 &attrs,
