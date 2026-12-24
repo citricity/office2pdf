@@ -888,20 +888,16 @@ fn test_a_run_without_cap_leaves_casing_unset() {
     assert_eq!(style.small_caps, None);
 }
 
-/// `<a:spAutoFit/>` and `<a:normAutofit/>` are different requests
-/// (ECMA-376 §21.1.2.1.2 / §21.1.2.1.3) and only the second one shrinks text
-/// (issue #898).
-///
-/// - *shape autofit* grows the **shape** to the text; the run keeps its
-///   declared size, and PowerPoint saves the grown box.
-/// - *normal autofit* shrinks the **text** on overflow, by the `fontScale`
-///   and `lnSpcReduction` it states.
+/// PowerPoint fits a text only while somebody edits it. An export prints the
+/// declared sizes of a file that saved no `fontScale`, whichever autofit it
+/// asks for: `<a:spAutoFit/>` grows the shape (issue #898), and a bare
+/// `<a:normAutofit/>` overflows.
 ///
 /// The deck in #841 puts `<a:spAutoFit/>` on a 9.6pt-tall box holding 8pt
 /// text, and we scaled the run to 4.9pt to make it fit one line.
 #[test]
-fn sp_auto_fit_does_not_shrink_text_but_norm_autofit_does() {
-    for (autofit, expected_scaling) in [("<a:spAutoFit/>", false), ("<a:normAutofit/>", true)] {
+fn no_autofit_without_a_saved_scale_shrinks_text() {
+    for autofit in ["<a:spAutoFit/>", "<a:normAutofit/>"] {
         let shape = format!(
             r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="T"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="63500" y="6672580"/><a:ext cx="855663" cy="121920"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr horzOverflow="overflow" lIns="0" tIns="0" rIns="0" bIns="0">{autofit}</a:bodyPr><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="800"/><a:t>Sensitivity: Internal</a:t></a:r></a:p></p:txBody></p:sp>"#
         );
@@ -914,12 +910,11 @@ fn sp_auto_fit_does_not_shrink_text_but_norm_autofit_does() {
         let FixedElementKind::TextBox(ref text_box) = page.elements[0].kind else {
             panic!("expected a text box");
         };
-        assert_eq!(
-            text_box.auto_fit,
-            expected_scaling,
-            "{autofit} must {} request text scaling",
-            if expected_scaling { "" } else { "not" }
-        );
+        assert!(!text_box.auto_fit, "{autofit} must not scale the text");
+        let Block::Paragraph(paragraph) = &text_box.content[0] else {
+            panic!("expected a paragraph");
+        };
+        assert_eq!(paragraph.runs[0].style.font_size, Some(8.0));
     }
 }
 
@@ -1100,4 +1095,49 @@ fn normal_autofit_does_not_reduce_percentage_paragraph_spacing() {
     assert!((second.style.space_before.unwrap() - 4.8).abs() < 1e-9);
     assert_eq!(first.style.space_after_percent, None);
     assert_eq!(second.style.space_before_percent, None);
+}
+
+fn text_box_with_list_style(list_style: &str, paragraphs: &str) -> TextBoxData {
+    let shape = format!(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="T"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="4000000" cy="2000000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle>{list_style}</a:lstStyle>{paragraphs}</p:txBody></p:sp>"#
+    );
+    let slide = make_slide_xml(&[shape]);
+    let data = build_test_pptx(SLIDE_CX, SLIDE_CY, &[slide]);
+    let (doc, _) = PptxParser
+        .parse(&data, &ConvertOptions::default())
+        .expect("the synthetic deck should parse");
+    text_box_data(&first_fixed_page(&doc).elements[0]).clone()
+}
+
+#[test]
+fn an_empty_paragraph_without_an_end_mark_continues_the_text_before_it() {
+    let text_box = text_box_with_list_style(
+        "",
+        concat!(
+            r#"<a:p/><a:p><a:r><a:rPr sz="3000"/><a:t>a</a:t></a:r></a:p>"#,
+            r#"<a:p/><a:p/><a:p><a:endParaRPr lang="en-US"/></a:p>"#,
+        ),
+    );
+    let sizes: Vec<f64> = text_box
+        .powerpoint
+        .expect("a slide's text box")
+        .paragraphs
+        .iter()
+        .map(|paragraph| paragraph.mark_font_size_pt)
+        .collect();
+    assert_eq!(sizes[0], 18.0);
+    assert_eq!(sizes[2..], [30.0, 30.0, 18.0]);
+}
+
+#[test]
+fn paragraph_properties_of_def_ppr_set_no_paragraph() {
+    let text_box = text_box_with_list_style(
+        r#"<a:defPPr marR="51206400" algn="r"><a:defRPr/></a:defPPr>"#,
+        r#"<a:p><a:r><a:rPr/><a:t>a</a:t></a:r></a:p>"#,
+    );
+    let Block::Paragraph(paragraph) = &text_box.content[0] else {
+        panic!("expected a paragraph");
+    };
+    assert_eq!(paragraph.style.indent_right, None);
+    assert_ne!(paragraph.style.alignment, Some(Alignment::Right));
 }

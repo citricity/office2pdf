@@ -288,8 +288,8 @@ impl<'a> PptxTableParser<'a> {
                 self.cell_background_alpha = None;
                 self.cell_fill_suppressed = true;
             }
-            b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
-                if self.solid_fill_context != SolidFillCtx::None =>
+            name if crate::parser::drawingml::is_color(name)
+                && self.solid_fill_context != SolidFillCtx::None =>
             {
                 self.apply_color_start(reader, e);
             }
@@ -311,8 +311,8 @@ impl<'a> PptxTableParser<'a> {
                     self.column_widths.push(emu_to_pt(width));
                 }
             }
-            b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
-                if self.solid_fill_context != SolidFillCtx::None =>
+            name if crate::parser::drawingml::is_color(name)
+                && self.solid_fill_context != SolidFillCtx::None =>
             {
                 self.apply_color_empty(e);
             }
@@ -482,6 +482,7 @@ impl<'a> PptxTableParser<'a> {
     fn finish(self) -> Table {
         let header_row_count: usize = if self.table_props.first_row { 1 } else { 0 };
         let mut table = Table {
+            powerpoint: None,
             rows: self.rows,
             column_widths: self.column_widths,
             header_row_count,
@@ -685,6 +686,7 @@ impl<'a> PptxTableParser<'a> {
                 runs: paragraph_runs,
             },
             list_marker: resolved_list_marker,
+            level: self.paragraph_level,
             paragraph_mark_font_size_pt: self.paragraph_end_run_style.font_size,
         });
         self.is_in_paragraph = false;
@@ -770,7 +772,10 @@ impl<'a> PptxTableParser<'a> {
                 }
             }
             b"br" => {
-                push_pptx_soft_line_break(&mut self.runs, &self.paragraph_default_run_style);
+                push_pptx_soft_line_break_with_style(
+                    &mut self.runs,
+                    &self.paragraph_default_run_style,
+                );
             }
             _ => return false,
         }
@@ -831,8 +836,8 @@ impl<'a> PptxTableParser<'a> {
             b"solidFill" if self.is_in_paragraph_default_run_properties => {
                 self.solid_fill_context = SolidFillCtx::ParagraphDefaultFill;
             }
-            b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
-                if self.solid_fill_context != SolidFillCtx::None =>
+            name if crate::parser::drawingml::is_color(name)
+                && self.solid_fill_context != SolidFillCtx::None =>
             {
                 self.apply_color_start(reader, e);
             }

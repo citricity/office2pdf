@@ -2361,6 +2361,54 @@ pub struct TextBoxData {
     /// `<p:grpSp>`. Unlike `text_rotation_deg` the content lays out in the
     /// unrotated width x height box and the result is turned as a unit.
     pub shape_rotation_deg: Option<f64>,
+    /// What PowerPoint's own line layout needs beside `content`; only the
+    /// PPTX parser sets it.
+    pub powerpoint: Option<Box<PowerPointTextBody>>,
+}
+
+/// The parts of a DrawingML text body its blocks do not carry.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PowerPointTextBody {
+    /// One entry per paragraph of the text box's `content`, list items
+    /// included, in source order.
+    pub paragraphs: Vec<PowerPointParagraph>,
+    /// `<a:bodyPr anchorCtr="1">`: the block, as wide as its widest line, is
+    /// centred between the left and right insets.
+    pub anchor_center: bool,
+    /// `<a:bodyPr numCol>`, at least 1.
+    pub columns: u32,
+    /// `<a:bodyPr spcCol>` in points.
+    pub column_gap_pt: f64,
+    /// `vert="eaVert"`: East Asian characters stand upright in the turned
+    /// line.
+    pub upright_east_asian: bool,
+}
+
+/// The marker and end mark of one [`PowerPointTextBody`] paragraph.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PowerPointParagraph {
+    pub marker: Option<PowerPointMarker>,
+    /// The paragraph mark's font, which shares the last line's box. `None`
+    /// when the paragraph states no mark of its own.
+    pub mark_font_family: Option<String>,
+    /// The paragraph mark's size, which sizes an empty line.
+    pub mark_font_size_pt: f64,
+}
+
+/// A bullet or number, already formatted.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PowerPointMarker {
+    pub text: String,
+    pub style: TextStyle,
+    /// The picture drawn in place of the text.
+    pub picture: Option<MarkerPicture>,
+}
+
+/// A bullet's picture. The marker's font size decides how large it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkerPicture {
+    pub data: ImageBytes,
+    pub format: ImageFormat,
 }
 
 /// The kind of list: ordered (numbered) or unordered (bulleted).
@@ -2481,9 +2529,53 @@ pub(crate) const PAGE_NUMBER_FIELD_CHAR: char = '\u{11}';
 /// document's page count.
 pub(crate) const TOTAL_PAGES_FIELD_CHAR: char = '\u{12}';
 
+/// A slide's table as PowerPoint lays it out.
+#[derive(Debug, Clone, Default)]
+pub struct PowerPointTable {
+    pub column_widths: Vec<f64>,
+    /// The stated heights; a row grows to its text.
+    pub row_heights: Vec<f64>,
+    pub background: Option<(Color, Option<f64>)>,
+    pub cells: Vec<PowerPointTableCell>,
+    /// In painting order.
+    pub lines: Vec<PowerPointTableLine>,
+}
+
+/// A cell that is not merged into another.
+#[derive(Debug, Clone)]
+pub struct PowerPointTableCell {
+    pub row: usize,
+    pub column: usize,
+    pub row_span: usize,
+    pub column_span: usize,
+    /// The text with the cell's margins, anchor and direction.
+    pub text: TextBoxData,
+    pub fill: Option<Color>,
+    pub fill_alpha: Option<f64>,
+    pub gradient_fill: Option<GradientFill>,
+}
+
+/// A piece of a grid line, from one crossing line to another.
+#[derive(Debug, Clone)]
+pub struct PowerPointTableLine {
+    pub vertical: bool,
+    /// The grid line: 0 is the table's left or top edge.
+    pub index: usize,
+    /// The crossing lines it runs between.
+    pub from: usize,
+    pub to: usize,
+    /// How far it reaches past those lines.
+    pub extends_before_pt: f64,
+    pub extends_after_pt: f64,
+    pub side: BorderSide,
+}
+
 /// A table.
 #[derive(Debug, Clone, Default)]
 pub struct Table {
+    /// Set by the PPTX parser: what PowerPoint's own table layout needs. The
+    /// other fields then only serve a text it cannot lay out.
+    pub powerpoint: Option<Box<PowerPointTable>>,
     pub rows: Vec<TableRow>,
     pub column_widths: Vec<f64>,
     /// Number of leading rows that should repeat as the table header.
@@ -3215,6 +3307,30 @@ pub struct ImageData {
     /// (flow documents). A picture is a glyph-like inline object, so it starts
     /// where that paragraph's line of text would.
     pub paragraph_indent: Option<ImageParagraphIndent>,
+}
+
+impl ImageData {
+    /// The whole picture, upright and undecorated.
+    pub(crate) fn plain(data: ImageBytes, format: ImageFormat) -> Self {
+        Self {
+            data,
+            rotation_deg: None,
+            flip_h: false,
+            flip_v: false,
+            format,
+            width: None,
+            height: None,
+            crop: None,
+            stroke: None,
+            stroke_outline: None,
+            alignment: None,
+            clip_shape: None,
+            fill_rect: None,
+            shadow: None,
+            paragraph_spacing: None,
+            paragraph_indent: None,
+        }
+    }
 }
 
 /// The `w:ind` of the paragraph that held an inline picture, in points.

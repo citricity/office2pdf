@@ -54,6 +54,7 @@ fn test_table_simple_2x2() {
 #[test]
 fn test_table_with_default_cell_padding() {
     let table = Table {
+        powerpoint: None,
         rows: vec![TableRow {
             cant_split: false,
             minimum_height: None,
@@ -114,6 +115,7 @@ fn test_table_cell_with_padding_override() {
         ..TableCell::default()
     };
     let table = Table {
+        powerpoint: None,
         rows: vec![TableRow {
             cant_split: false,
             minimum_height: None,
@@ -155,6 +157,7 @@ fn test_table_cell_with_padding_override() {
 #[test]
 fn test_table_alignment_center_wraps_table() {
     let table = Table {
+        powerpoint: None,
         rows: vec![TableRow {
             cant_split: false,
             minimum_height: None,
@@ -2162,6 +2165,7 @@ fn test_unaligned_table_emits_no_alignment_reset() {
 #[test]
 fn a_row_minimum_height_emits_a_strut_rather_than_a_fixed_row() {
     let table = Table {
+        powerpoint: None,
         rows: vec![TableRow {
             cant_split: false,
             cells: vec![make_text_cell("Left"), make_text_cell("Right")],

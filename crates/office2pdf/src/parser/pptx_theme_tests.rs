@@ -1144,7 +1144,7 @@ fn neither_paragraph_of_a_name_and_role_pair_takes_the_others_face() {
 #[test]
 fn a_role_paragraph_is_seated_by_its_own_face_alone() {
     let major: &str = "Libertinus Serif";
-    let minor: &str = "DejaVu Sans Mono";
+    let minor: &str = "New Computer Modern";
     let (Some((major_em, _)), Some((minor_em, _)), Some((shared_em, _))) = (
         crate::render::pdf::powerpoint_line_box_em(major),
         crate::render::pdf::powerpoint_line_box_em(minor),
@@ -1173,18 +1173,16 @@ fn a_role_paragraph_is_seated_by_its_own_face_alone() {
     let source = crate::render::typst_gen::generate_typst(&doc)
         .unwrap()
         .source;
-    let seats: Vec<f64> = emitted_line_box_top_edges_pt(&source);
-
-    assert_eq!(
-        seats,
-        vec![
-            (major_em * name_size_pt).round(),
-            (minor_em * role_size_pt).round(),
-        ],
-        "each paragraph seats on its own face's share of the 1.2em box; \
-         sharing them would seat the role line at \
-         {shared:?}",
-        shared = (shared_em * role_size_pt).round(),
+    let seats: Vec<f64> = emitted_ascents_pt(&source);
+    let expected = [major_em * name_size_pt, minor_em * role_size_pt];
+    assert!(
+        seats.len() == 2
+            && seats
+                .iter()
+                .zip(expected)
+                .all(|(seat, expected)| (seat - expected).abs() < 0.001),
+        "each paragraph seats on its own face's share of the 1.2em box \
+         ({expected:?}), got {seats:?}"
     );
 }
 
@@ -1198,12 +1196,12 @@ fn discriminating_size_pt(alone_em: f64, shared_em: f64) -> f64 {
         .expect("the two models must round apart at some slide size")
 }
 
-/// Every `top-edge:` the generated source states, in points and in order.
-fn emitted_line_box_top_edges_pt(source: &str) -> Vec<f64> {
+/// The ascent of every text style the generated source states, in points.
+fn emitted_ascents_pt(source: &str) -> Vec<f64> {
     source
-        .split("top-edge: ")
+        .split(", z: ")
         .skip(1)
-        .filter_map(|rest| rest.split_once("pt")?.0.parse().ok())
+        .filter_map(|rest| rest.split_once(", a: ")?.1.split_once(',')?.0.parse().ok())
         .collect()
 }
 
@@ -1272,12 +1270,11 @@ fn a_slide_takes_the_theme_of_its_own_master() {
     assert_eq!(background(&deck), Some(Color::new(0, 255, 0)));
     // The pictures of that theme are found through its own part.
     let mut archive = zip::ZipArchive::new(Cursor::new(deck)).unwrap();
-    let presentation_rels =
-        std::collections::HashMap::from([("rId1".to_string(), "theme/theme1.xml".to_string())]);
-    let mut themes = crate::parser::pptx::master_theme::MasterThemes::new(&presentation_rels);
-    let (theme, _) = themes
-        .of_slide("ppt/slides/slide1.xml", &mut archive)
-        .unwrap();
+    let theme = crate::parser::pptx::package::load_master_theme(
+        "ppt/slideMasters/slideMaster1.xml",
+        &mut archive,
+    )
+    .unwrap();
     assert_eq!(theme.part, "ppt/theme/theme2.xml");
 }
 

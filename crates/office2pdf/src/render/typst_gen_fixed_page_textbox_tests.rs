@@ -802,6 +802,7 @@ fn test_fixed_page_text_box_multiple_paragraphs_preserve_breaks() {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -943,6 +944,7 @@ fn test_fixed_page_text_box_ordered_list_preserves_textbox_styling() {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -1136,8 +1138,7 @@ fn test_fixed_page_text_box_compact_list_items_use_full_width_blocks() {
                     no_wrap: false,
                 auto_fit: false,
             text_rotation_deg: None,
-            shape_rotation_deg: None,
-            }),
+            shape_rotation_deg: None, powerpoint: None, }),
         }],
     )]);
     let output = generate_typst(&doc).unwrap();
@@ -1209,8 +1210,7 @@ fn test_fixed_page_text_box_compact_list_preserves_hanging_indent() {
                     no_wrap: false,
                 auto_fit: false,
             text_rotation_deg: None,
-            shape_rotation_deg: None,
-            }),
+            shape_rotation_deg: None, powerpoint: None, }),
         }],
     )]);
     let output = generate_typst(&doc).unwrap();
@@ -1283,8 +1283,7 @@ fn test_fixed_page_text_box_compact_list_preserves_marker_origin_offset() {
                     no_wrap: false,
                 auto_fit: false,
             text_rotation_deg: None,
-            shape_rotation_deg: None,
-            }),
+            shape_rotation_deg: None, powerpoint: None, }),
         }],
     )]);
     let output = generate_typst(&doc).unwrap();
@@ -1373,6 +1372,7 @@ fn test_fixed_page_text_box_compact_bulleted_list_uses_custom_marker_style() {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -1497,6 +1497,7 @@ fn test_fixed_page_text_box_dash_bullets_use_generic_list_path() {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -1567,6 +1568,7 @@ fn test_fixed_page_text_box_compact_list_preserves_soft_line_breaks() {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -1616,6 +1618,7 @@ fn test_fixed_page_text_box_soft_line_break_before_parenthesis_compiles() {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -1674,6 +1677,7 @@ fn test_fixed_page_text_box_grid_word_before_parenthesised_run_compiles() {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -1736,6 +1740,7 @@ fn test_fixed_page_text_box_with_solid_fill() {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -1788,6 +1793,7 @@ fn test_fixed_page_text_box_with_fill_and_stroke() {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -1841,6 +1847,7 @@ fn test_fixed_page_text_box_with_fill_and_opacity() {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -1894,6 +1901,7 @@ fn test_fixed_page_text_box_with_polygon_shape_kind() {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -1990,6 +1998,7 @@ fn test_fixed_page_text_box_no_wrap_centered_text_uses_inline_box() {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -2051,6 +2060,7 @@ fn test_fixed_page_text_box_no_wrap_keeps_mixed_latin_cjk_searchable() {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -2102,6 +2112,7 @@ fn test_fixed_page_text_box_no_wrap_still_strips_the_kinsoku_marker() {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -2155,6 +2166,7 @@ fn test_fixed_page_text_box_no_wrap_keeps_cjk_title_extractable() {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -2222,6 +2234,7 @@ fn test_fixed_page_text_box_no_wrap_keeps_latin_text_extractable() {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -2280,6 +2293,7 @@ fn test_fixed_page_text_box_no_wrap_keeps_mixed_script_titles_unbroken() {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -2352,6 +2366,7 @@ fn test_fixed_page_text_box_no_wrap_preserves_mixed_script_titles_across_runs() 
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -2408,6 +2423,7 @@ fn test_fixed_page_text_box_auto_fit_short_text_uses_scale_to_fit() {
                 auto_fit: true,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -2499,6 +2515,7 @@ fn test_fixed_page_text_box_no_wrap_auto_fit_uses_scale_to_fit() {
                 auto_fit: true,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -2573,6 +2590,7 @@ fn test_fixed_page_text_box_mixed_font_header_uses_scale_to_fit() {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -2645,6 +2663,7 @@ fn test_fixed_page_text_box_mixed_font_header_with_tight_leading_uses_scale_to_f
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -2721,6 +2740,7 @@ fn test_fixed_page_text_box_wrapped_centered_paragraph_scales_to_fit_height() {
                 auto_fit: true,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -2819,6 +2839,7 @@ fn test_fixed_page_text_box_ordered_grid_normalizes_marker_spacing() {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -3818,7 +3839,7 @@ fn consecutive_fractional_slide_paragraph_tops_snap_within_story() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn marketing_report_bullets_snap_each_absolute_baseline() {
+fn marketing_report_bullets_advance_evenly() {
     use crate::internal::{Parser, PptxParser};
 
     let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -3841,29 +3862,14 @@ fn marketing_report_bullets_snap_each_absolute_baseline() {
         })
         .collect();
 
-    for (needle, actual) in ["Webinar", "Localized", "Brand", "Next:"]
-        .into_iter()
-        .zip(&baselines)
-    {
+    // PowerPoint for Windows rounds no baseline: 24pt lines and 1.6pt apart.
+    for pair in baselines.windows(2) {
         assert!(
-            (actual - actual.round()).abs() < 0.01,
-            "{needle}'s absolute baseline must snap to a whole point, got {actual}pt; \
-             baselines={baselines:?}\n{}",
+            (pair[1] - pair[0] - 30.4).abs() < 0.01,
+            "even advances expected: {baselines:?}\n{}",
             output.source
         );
     }
-    let advances: Vec<f64> = baselines.windows(2).map(|pair| pair[1] - pair[0]).collect();
-    assert!(
-        advances
-            .iter()
-            .any(|advance| (*advance - 30.0).abs() < 0.01)
-            && advances
-                .iter()
-                .any(|advance| (*advance - 31.0).abs() < 0.01),
-        "the real fixture's fractional 30.4pt advance must produce both 30pt \
-         and 31pt painted steps, got {advances:?}\n{}",
-        output.source
-    );
 }
 
 #[test]
@@ -4001,10 +4007,9 @@ fn smaller_slide_paragraph_keeps_powerpoints_boundary_line_box() {
     let rendered_percentage_gap_pt = (citation_baseline_pt - studies_baseline_pt)
         - (no_gap_citation_baseline_pt - no_gap_studies_baseline_pt);
     assert!(
-        (rendered_percentage_gap_pt - 4.0).abs() < 1e-9
-            || (rendered_percentage_gap_pt - 5.0).abs() < 1e-9,
+        (rendered_percentage_gap_pt - 4.8).abs() < 0.01,
         "the exact 4.8pt inherited paragraph gap must move the painted citation \
-         baseline by either adjacent whole-point delta after absolute snapping, got \
+         baseline, got \
          {rendered_percentage_gap_pt}pt; \
          with-gap baselines=({studies_baseline_pt}, {citation_baseline_pt}), \
          no-gap baselines=({no_gap_studies_baseline_pt}, \
@@ -4794,6 +4799,7 @@ fn a_short_box_without_autofit_does_not_scale_its_text() {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);
@@ -4946,6 +4952,7 @@ fn aptos_text_box_document(text: &str, width_pt: f64) -> crate::ir::Document {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )])
@@ -6402,13 +6409,14 @@ fn pptx_centered_wrapped_title_without_norm_autofit_keeps_26pt_glyphs() {
         2,
         "the fixture title must wrap to two physical lines, got {baselines_pt:?}"
     );
-    // pdf_extract reports bottom-origin coordinates; these are PowerPoint's
-    // 65.04pt and 34.08pt baselines measured from the slide top.
+    // pdf_extract reports bottom-origin coordinates. These are the baselines
+    // of PowerPoint for Windows, which seats a line where its metrics put it;
+    // the Mac's export rounds them to 65.04pt and 34.08pt from the slide top.
     for (actual_baseline_pt, expected_baseline_pt) in
-        baselines_pt.iter().zip([474.96_f64, 505.92_f64])
+        baselines_pt.iter().zip([474.40_f64, 505.60_f64])
     {
         assert!(
-            (actual_baseline_pt - expected_baseline_pt).abs() < 0.5,
+            (actual_baseline_pt - expected_baseline_pt).abs() < 0.1,
             "the centered overflow should keep PowerPoint's baseline at {expected_baseline_pt:.2}pt, got {actual_baseline_pt:.3}pt"
         );
     }
@@ -6437,9 +6445,9 @@ fn pptx_centered_wrapped_title_with_norm_autofit_still_shrinks() {
             }),
         _ => None,
     });
-    text_box
-        .expect("the synthetic slide should contain its title box")
-        .auto_fit = true;
+    let text_box = text_box.expect("the synthetic slide should contain its title box");
+    text_box.auto_fit = true;
+    text_box.powerpoint = None;
 
     let pdf_bytes = crate::render_document(&document)
         .expect("the auto-fit title document should convert to PDF");

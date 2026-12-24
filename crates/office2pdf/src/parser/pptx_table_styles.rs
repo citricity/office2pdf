@@ -41,6 +41,9 @@ pub(super) struct PptxTableStyleDef {
     pub(super) last_row: Option<TableCellRegionStyle>,
     pub(super) first_col: Option<TableCellRegionStyle>,
     pub(super) last_col: Option<TableCellRegionStyle>,
+    /// The whole definition, as PowerPoint's table layout reads it. The
+    /// regions above serve tables that layout leaves to the plain path.
+    pub(super) format: Option<Box<super::table_format::TableFormat>>,
 }
 
 /// Map from style ID (GUID string) to parsed table style definition.
@@ -167,6 +170,9 @@ pub(super) fn parse_table_styles_xml(
             _ => {}
         }
     }
+    for (id, format) in super::table_format::parse_table_formats(xml, theme, color_map) {
+        styles.entry(id).or_default().format = Some(Box::new(format));
+    }
 
     styles
 }
@@ -243,8 +249,8 @@ fn parse_region_style(
                     in_font_ref = true;
                     style.text_font_family = table_style_font_ref(e, theme);
                 }
-                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
-                    if current_border_side.is_some() =>
+                name if crate::parser::drawingml::is_color(name)
+                    && current_border_side.is_some() =>
                 {
                     let parsed: ParsedColor = parse_color_from_start(reader, e, theme, color_map);
                     if let (Some((side, width)), Some(color)) =
@@ -253,26 +259,26 @@ fn parse_region_style(
                         set_region_border(&mut style.borders, side, *width, color);
                     }
                 }
-                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
-                    if in_solid_fill || in_fill_ref =>
+                name if crate::parser::drawingml::is_color(name)
+                    && (in_solid_fill || in_fill_ref) =>
                 {
                     let parsed: ParsedColor = parse_color_from_start(reader, e, theme, color_map);
                     style.fill = parsed.color;
                     style.fill_alpha = parsed.color.and(parsed.alpha);
                 }
-                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_font_ref => {
+                name if crate::parser::drawingml::is_color(name) && in_font_ref => {
                     let parsed: ParsedColor = parse_color_from_start(reader, e, theme, color_map);
                     font_ref_color = parsed.color;
                 }
-                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_tc_tx_style => {
+                name if crate::parser::drawingml::is_color(name) && in_tc_tx_style => {
                     let parsed: ParsedColor = parse_color_from_start(reader, e, theme, color_map);
                     direct_text_color = parsed.color;
                 }
                 _ => {}
             },
             Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
-                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
-                    if current_border_side.is_some() =>
+                name if crate::parser::drawingml::is_color(name)
+                    && current_border_side.is_some() =>
                 {
                     let parsed: ParsedColor = parse_color_from_empty(e, theme, color_map);
                     if let (Some((side, width)), Some(color)) =
@@ -281,18 +287,18 @@ fn parse_region_style(
                         set_region_border(&mut style.borders, side, *width, color);
                     }
                 }
-                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
-                    if in_solid_fill || in_fill_ref =>
+                name if crate::parser::drawingml::is_color(name)
+                    && (in_solid_fill || in_fill_ref) =>
                 {
                     let parsed: ParsedColor = parse_color_from_empty(e, theme, color_map);
                     style.fill = parsed.color;
                     style.fill_alpha = parsed.color.and(parsed.alpha);
                 }
-                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_font_ref => {
+                name if crate::parser::drawingml::is_color(name) && in_font_ref => {
                     let parsed: ParsedColor = parse_color_from_empty(e, theme, color_map);
                     font_ref_color = parsed.color;
                 }
-                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_tc_tx_style => {
+                name if crate::parser::drawingml::is_color(name) && in_tc_tx_style => {
                     let parsed: ParsedColor = parse_color_from_empty(e, theme, color_map);
                     direct_text_color = parsed.color;
                 }
@@ -711,6 +717,7 @@ fn medium_style_2_def(accent: Color, lt1: Color, dk1: Color) -> PptxTableStyleDe
     };
 
     PptxTableStyleDef {
+        format: None,
         whole_table: Some(TableCellRegionStyle {
             fill: Some(tint_color(accent, 0.1)),
             fill_alpha: None,

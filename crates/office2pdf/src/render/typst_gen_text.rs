@@ -7255,7 +7255,7 @@ fn write_synthetic_oblique_content(
 /// Builds the ordered list of `#command[` openers that wrap a run's content.
 /// The order matches the original nesting: link > highlight > strike >
 /// underline > super/sub > smallcaps.
-fn collect_formatting_wrappers(run: &Run) -> Vec<String> {
+pub(super) fn collect_formatting_wrappers(run: &Run) -> Vec<String> {
     let style: &TextStyle = &run.style;
     let mut wrappers: Vec<String> = Vec::new();
 

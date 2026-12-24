@@ -82,6 +82,13 @@ impl FontSearchContext {
             .is_some_and(|weights| weights.contains(&weight.to_number()))
     }
 
+    /// The weights `family` ships, if it is there.
+    pub(crate) fn face_weights(&self, family: &str) -> Option<Vec<u16>> {
+        self.family_weights
+            .get(&normalize_family_name(family))
+            .map(|weights| weights.iter().copied().collect())
+    }
+
     /// Whether `family` ships a face on `stretch`'s side of normal width.
     ///
     /// A width member is filed under its base family at the stretch its OS/2

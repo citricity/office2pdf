@@ -31,7 +31,7 @@ pub(super) struct ThemeData {
 }
 
 /// Effective scheme-color aliases for a slide part.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct ColorMapData {
     pub(super) aliases: HashMap<String, String>,
 }
@@ -93,7 +93,75 @@ pub(super) fn parse_master_color_map(xml: &str) -> ColorMapData {
 pub(super) struct PptxMasterTextStyles {
     pub(super) title: PptxTextBodyStyleDefaults,
     pub(super) body: PptxTextBodyStyleDefaults,
+    /// The text of everything that is neither a title nor a body placeholder:
+    /// the presentation's `defaultTextStyle`. PowerPoint takes nothing for it
+    /// from the master's `otherStyle`.
     pub(super) other: PptxTextBodyStyleDefaults,
+    /// The text of table cells: `otherStyle`, but always in the theme's minor
+    /// font and text colour.
+    pub(super) table: PptxTextBodyStyleDefaults,
+    /// Whether the master states no `bodyStyle`: PowerPoint then sets a
+    /// subtitle as a title.
+    pub(super) subtitle_is_title: bool,
+}
+
+/// The font of a list style that states nothing.
+const EMPTY_STYLE_FONT: &str = "Arial";
+
+/// Read the presentation's `defaultTextStyle`.
+pub(super) fn parse_default_text_style(
+    xml: &str,
+    theme: &ThemeData,
+    color_map: &ColorMapData,
+) -> PptxTextBodyStyleDefaults {
+    let mut reader = Reader::from_str(xml);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"defaultTextStyle" => {
+                return parse_pptx_list_style(&mut reader, theme, color_map);
+            }
+            Ok(Event::Eof) | Err(_) => return PptxTextBodyStyleDefaults::default(),
+            _ => {}
+        }
+    }
+}
+
+/// An empty `titleStyle` or `bodyStyle`.
+fn empty_style() -> PptxTextBodyStyleDefaults {
+    let mut style = PptxTextBodyStyleDefaults::default();
+    style.default_run.font_size = Some(18.0);
+    style.default_run.font_family = Some(EMPTY_STYLE_FONT.to_string());
+    style
+}
+
+/// The styles of a master that states none, which are those of PowerPoint's
+/// own blank presentation.
+fn missing_styles(theme: &ThemeData) -> PptxMasterTextStyles {
+    const BODY_SIZES_PT: [f64; 9] = [28.0, 24.0, 20.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0];
+    let mut styles = PptxMasterTextStyles {
+        subtitle_is_title: true,
+        ..Default::default()
+    };
+    let spacing = Some(LineSpacing::Proportional(0.9));
+    // It gives titles a first level only.
+    styles.title = empty_style();
+    let title = styles.title.levels.entry(0).or_default();
+    title.paragraph.line_spacing = spacing;
+    title.run.font_size = Some(44.0);
+    title.run.font_family.clone_from(&theme.major_font);
+
+    let body = &mut styles.body;
+    body.default_paragraph.line_spacing = spacing;
+    body.default_run.font_family.clone_from(&theme.minor_font);
+    body.default_bullet.kind = Some(PptxBulletKind::Character("\u{2022}".to_string()));
+    body.default_bullet.font = Some(PptxBulletFontSource::Explicit(EMPTY_STYLE_FONT.to_string()));
+    for (level, size) in (0u32..).zip(BODY_SIZES_PT) {
+        let style = body.levels.entry(level).or_default();
+        style.run.font_size = Some(size);
+        style.paragraph.indent_left = Some(18.0 + 36.0 * f64::from(level));
+        style.paragraph.indent_first_line = Some(-18.0);
+    }
+    styles
 }
 
 pub(super) fn parse_master_text_styles(
@@ -102,7 +170,7 @@ pub(super) fn parse_master_text_styles(
     color_map: &ColorMapData,
 ) -> PptxMasterTextStyles {
     let mut reader = Reader::from_str(xml);
-    let mut styles = PptxMasterTextStyles::default();
+    let mut styles = missing_styles(theme);
 
     loop {
         match reader.read_event() {
@@ -111,10 +179,19 @@ pub(super) fn parse_master_text_styles(
                     styles.title = parse_pptx_list_style(&mut reader, theme, color_map);
                 }
                 b"bodyStyle" => {
+                    styles.subtitle_is_title = false;
                     styles.body = parse_pptx_list_style(&mut reader, theme, color_map);
                 }
                 b"otherStyle" => {
-                    styles.other = parse_pptx_list_style(&mut reader, theme, color_map);
+                    styles.table = parse_pptx_list_style(&mut reader, theme, color_map);
+                }
+                _ => {}
+            },
+            Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
+                b"titleStyle" => styles.title = empty_style(),
+                b"bodyStyle" => {
+                    styles.subtitle_is_title = false;
+                    styles.body = empty_style();
                 }
                 _ => {}
             },
@@ -124,6 +201,16 @@ pub(super) fn parse_master_text_styles(
         }
     }
 
+    let text_color = resolve_scheme_color(theme, color_map, "tx1");
+    let table = &mut styles.table;
+    for run in std::iter::once(&mut table.default_run)
+        .chain(table.levels.values_mut().map(|level| &mut level.run))
+    {
+        run.font_family.clone_from(&theme.minor_font);
+        run.east_asian_font_family = None;
+        run.color = text_color;
+        run.color_alpha = None;
+    }
     styles
 }
 
@@ -461,7 +548,7 @@ fn background_style<'t>(
                     in_bg_ref = true;
                     style_index = get_attr_i64(e, b"idx").unwrap_or(0);
                 }
-                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_bg_ref => {
+                name if crate::parser::drawingml::is_color(name) && in_bg_ref => {
                     base_color = parse_color_from_start(&mut reader, e, theme, color_map).color;
                 }
                 _ => {}
@@ -471,7 +558,7 @@ fn background_style<'t>(
                     in_bg_ref = true;
                     style_index = get_attr_i64(e, b"idx").unwrap_or(0);
                 }
-                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_bg_ref => {
+                name if crate::parser::drawingml::is_color(name) && in_bg_ref => {
                     base_color = parse_color_from_empty(e, theme, color_map).color;
                 }
                 _ => {}
@@ -586,7 +673,7 @@ pub(super) fn parse_background_paint(
                     b"bg" => in_bg = true,
                     b"bgPr" if in_bg => in_bg_pr = true,
                     b"solidFill" if in_bg_pr => in_solid_fill = true,
-                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_solid_fill => {
+                    name if crate::parser::drawingml::is_color(name) && in_solid_fill => {
                         return Some(parse_color_from_start(&mut reader, e, theme, color_map));
                     }
                     _ => {}
@@ -595,7 +682,7 @@ pub(super) fn parse_background_paint(
             Ok(Event::Empty(ref e)) => {
                 let local = e.local_name();
                 match local.as_ref() {
-                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_solid_fill => {
+                    name if crate::parser::drawingml::is_color(name) && in_solid_fill => {
                         return Some(parse_color_from_empty(e, theme, color_map));
                     }
                     _ => {}
@@ -686,7 +773,7 @@ pub(super) fn parse_background_gradient(
                         in_gs = true;
                         current_pos = get_attr_i64(e, b"pos").unwrap_or(0) as f64 / 100_000.0;
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_gs => {
+                    name if crate::parser::drawingml::is_color(name) && in_gs => {
                         if let Some(color) =
                             parse_color_from_start(&mut reader, e, theme, color_map).color
                         {
@@ -702,7 +789,7 @@ pub(super) fn parse_background_gradient(
             Ok(Event::Empty(ref e)) => {
                 let local = e.local_name();
                 match local.as_ref() {
-                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_gs => {
+                    name if crate::parser::drawingml::is_color(name) && in_gs => {
                         if let Some(color) = parse_color_from_empty(e, theme, color_map).color {
                             stops.push(GradientStop {
                                 position: current_pos,
@@ -773,7 +860,7 @@ pub(super) fn parse_shape_gradient_fill(
                         in_gs = true;
                         current_pos = get_attr_i64(e, b"pos").unwrap_or(0) as f64 / 100_000.0;
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_gs => {
+                    name if crate::parser::drawingml::is_color(name) && in_gs => {
                         if let Some(color) =
                             parse_color_from_start(reader, e, theme, color_map).color
                         {
@@ -791,7 +878,7 @@ pub(super) fn parse_shape_gradient_fill(
             Ok(Event::Empty(ref e)) => {
                 let local = e.local_name();
                 match local.as_ref() {
-                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_gs => {
+                    name if crate::parser::drawingml::is_color(name) && in_gs => {
                         if let Some(color) = parse_color_from_empty(e, theme, color_map).color {
                             stops.push(GradientStop {
                                 position: current_pos,
@@ -858,7 +945,7 @@ pub(super) fn parse_shape_pattern_fill(
                 match e.local_name().as_ref() {
                     b"fgClr" => target = Some(Target::Foreground),
                     b"bgClr" => target = Some(Target::Background),
-                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if target.is_some() => {
+                    name if crate::parser::drawingml::is_color(name) && target.is_some() => {
                         let color = parse_color_from_start(reader, e, theme, color_map).color;
                         match target {
                             Some(Target::Foreground) => foreground = color,
@@ -872,10 +959,7 @@ pub(super) fn parse_shape_pattern_fill(
                 }
             }
             Ok(Event::Empty(ref e)) => {
-                if matches!(
-                    e.local_name().as_ref(),
-                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
-                ) {
+                if crate::parser::drawingml::is_color(e.local_name().as_ref()) {
                     let color = parse_color_from_empty(e, theme, color_map).color;
                     match target {
                         Some(Target::Foreground) => foreground = color,
@@ -1050,7 +1134,7 @@ pub(super) fn parse_effect_list(
                         shdw_color = None;
                         shdw_opacity = 1.0;
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_outer_shdw => {
+                    name if crate::parser::drawingml::is_color(name) && in_outer_shdw => {
                         let parsed = parse_color_from_start(reader, e, theme, color_map);
                         shdw_color = parsed.color;
                         if let Some(alpha) = parsed.alpha {
@@ -1077,7 +1161,7 @@ pub(super) fn parse_effect_list(
                             opacity: 1.0,
                         });
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_outer_shdw => {
+                    name if crate::parser::drawingml::is_color(name) && in_outer_shdw => {
                         let parsed = parse_color_from_empty(e, theme, color_map);
                         shdw_color = parsed.color;
                         if let Some(alpha) = parsed.alpha {

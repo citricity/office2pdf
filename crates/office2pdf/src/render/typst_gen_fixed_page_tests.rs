@@ -172,6 +172,14 @@ fn test_fixed_page_rectangle_shape() {
     assert!(output.source.contains("rgb(255, 0, 0)"));
 }
 
+/// Typst outlines a shape that states neither paint.
+#[test]
+fn a_shape_without_fill_or_line_prints_nothing() {
+    let shape = make_shape_element(0.0, 0.0, 9.0, 9.0, ShapeKind::Rectangle, None, None);
+    let output = generate_typst(&make_doc(vec![make_fixed_page(99.0, 99.0, vec![shape])]));
+    assert!(output.unwrap().source.contains("stroke: none"));
+}
+
 #[test]
 fn test_fixed_page_ellipse_shape() {
     let doc = make_doc(vec![make_fixed_page(

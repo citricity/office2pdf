@@ -226,7 +226,7 @@ fn test_body_placeholder_resolves_inherited_percentage_spacing_by_level() {
 }
 
 #[test]
-fn test_footer_placeholder_inherits_master_other_style() {
+fn test_footer_placeholder_ignores_master_other_style() {
     let other_style =
         r#"<p:otherStyle><a:lvl1pPr><a:defRPr sz="1200"/></a:lvl1pPr></p:otherStyle>"#;
     let slide = make_slide(&[make_plain_placeholder_sp(
@@ -239,7 +239,7 @@ fn test_footer_placeholder_inherits_master_other_style() {
 
     let doc = parse_document(&data);
     let runs = collect_runs(&doc);
-    assert_eq!(run_for(&runs, "Footer text").1.font_size, Some(12.0));
+    assert_eq!(run_for(&runs, "Footer text").1.font_size, Some(18.0));
 }
 
 // ── Layout placeholder lstStyle overrides ────────────────────────────

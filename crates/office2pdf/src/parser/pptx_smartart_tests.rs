@@ -328,7 +328,8 @@ fn smartart_drawing_cache_preserves_text_body_list_and_run_styles() {
     assert_eq!(first_paragraph.style.alignment, Some(Alignment::Left));
     assert_eq!(first_paragraph.style.indent_left, Some(20.0));
     assert_eq!(first_paragraph.style.indent_first_line, Some(-10.0));
-    assert_eq!(first_paragraph.style.space_after, Some(2.5));
+    // 250 hundredths of a point, printed as whole points.
+    assert_eq!(first_paragraph.style.space_after, Some(3.0));
     assert!(matches!(
         first_paragraph.style.line_spacing,
         Some(LineSpacing::Proportional(value)) if (value - 0.9).abs() < 1e-9

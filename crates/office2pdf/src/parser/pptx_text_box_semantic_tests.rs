@@ -960,7 +960,7 @@ fn test_text_box_font_ref_default_color_is_not_overridden_by_run_line_fill() {
 }
 
 #[test]
-fn test_non_placeholder_shape_inherits_master_other_style_run_defaults() {
+fn test_non_placeholder_shape_ignores_master_other_style_run_defaults() {
     let slide_shape = concat!(
         r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="Caption"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>"#,
         r#"<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000000" cy="500000"/></a:xfrm></p:spPr>"#,
@@ -995,13 +995,13 @@ fn test_non_placeholder_shape_inherits_master_other_style_run_defaults() {
         paragraph
             .runs
             .iter()
-            .all(|run| run.style.font_family.as_deref() == Some("Pretendard"))
+            .all(|run| run.style.font_family.as_deref() != Some("Pretendard"))
     );
     assert!(
         paragraph
             .runs
             .iter()
-            .all(|run| run.style.color == Some(Color::new(0x22, 0x44, 0x66)))
+            .all(|run| run.style.color != Some(Color::new(0x22, 0x44, 0x66)))
     );
 }
 

@@ -50,7 +50,7 @@ pub(super) fn outline_glyphs(
     while let Ok(event) = reader.read_event() {
         match event {
             Event::Start(ref element) => match element.local_name().as_ref() {
-                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" => {
+                name if crate::parser::drawingml::is_color(name) => {
                     // Reads the element's end too.
                     let color = parse_color_from_start(reader, element, theme, color_map);
                     paint.get_or_insert(color);
@@ -61,7 +61,7 @@ pub(super) fn outline_glyphs(
                 }
             },
             Event::Empty(ref element) => match element.local_name().as_ref() {
-                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" => {
+                name if crate::parser::drawingml::is_color(name) => {
                     paint.get_or_insert(parse_color_from_empty(element, theme, color_map));
                 }
                 name => is_unpainted |= name == b"noFill",

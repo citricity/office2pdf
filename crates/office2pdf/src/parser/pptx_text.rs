@@ -535,6 +535,10 @@ impl ListStyleParseState {
         match local_name {
             b"lstStyle" | b"otherStyle" | b"titleStyle" | b"bodyStyle" => return true,
             b"defPPr" => {
+                // PowerPoint sets no paragraph by the properties `defPPr`
+                // states: a `marR` as wide as the slide there leaves its text
+                // unbroken.
+                self.defaults.default_paragraph = ParagraphStyle::default();
                 self.active_paragraph_target = None;
                 self.is_in_line_spacing = false;
                 self.paragraph_spacing_target = None;
@@ -639,16 +643,20 @@ pub(super) fn parse_pptx_list_style(
                             super::text_paint::outline_glyphs(style, reader, e, theme, color_map);
                         }
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if state.is_in_run_fill => {
+                    name if crate::parser::drawingml::is_color(name) && state.is_in_run_fill => {
                         state.handle_run_color_start(reader, e, theme, color_map);
                     }
                     b"latin" | b"ea" | b"cs" if state.active_run_target.is_some() => {
                         state.handle_typeface(e, theme);
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
-                        if state.is_in_bullet_fill =>
-                    {
+                    name if crate::parser::drawingml::is_color(name) && state.is_in_bullet_fill => {
                         state.handle_bullet_color_start(reader, e, theme, color_map);
+                    }
+                    b"buBlip" => {
+                        let kind = parse_pptx_bullet_picture(reader);
+                        if let Some(target) = state.active_paragraph_target {
+                            state.bullet_style_mut(target).kind = kind;
+                        }
                     }
                     _ => {
                         state.dispatch_bullet_element(local_name, e, theme);
@@ -659,9 +667,6 @@ pub(super) fn parse_pptx_list_style(
                 let local = e.local_name();
                 let local_name: &[u8] = local.as_ref();
                 match local_name {
-                    b"defPPr" => {
-                        extract_paragraph_props(e, &mut state.defaults.default_paragraph);
-                    }
                     name if parse_pptx_list_style_level(name).is_some() => {
                         let level: u32 = parse_pptx_list_style_level(name).unwrap();
                         extract_paragraph_props(
@@ -699,15 +704,13 @@ pub(super) fn parse_pptx_list_style(
                             super::text_paint::leave_unfilled(state.run_style_mut(target));
                         }
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if state.is_in_run_fill => {
+                    name if crate::parser::drawingml::is_color(name) && state.is_in_run_fill => {
                         state.handle_run_color_empty(e, theme, color_map);
                     }
                     b"latin" | b"ea" | b"cs" if state.active_run_target.is_some() => {
                         state.handle_typeface(e, theme);
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
-                        if state.is_in_bullet_fill =>
-                    {
+                    name if crate::parser::drawingml::is_color(name) && state.is_in_bullet_fill => {
                         state.handle_bullet_color_empty(e, theme, color_map);
                     }
                     _ => {
@@ -738,14 +741,16 @@ pub(super) fn extract_paragraph_props(
             "l" => Some(Alignment::Left),
             "ctr" => Some(Alignment::Center),
             "r" => Some(Alignment::Right),
-            "just" => Some(Alignment::Justify),
+            "just" | "justLow" | "dist" | "thaiDist" => Some(Alignment::Justify),
             _ => None,
         };
     }
-    if let Some(val) = get_attr_str(e, b"rtl")
-        && (val == "1" || val == "true")
-    {
-        style.direction = Some(TextDirection::Rtl);
+    if let Some(val) = get_attr_str(e, b"rtl") {
+        style.direction = Some(if val == "1" || val == "true" {
+            TextDirection::Rtl
+        } else {
+            TextDirection::Ltr
+        });
     }
     if let Some(value) = get_attr_i64(e, b"marL") {
         style.indent_left = Some(emu_to_pt(value));
@@ -792,12 +797,17 @@ pub(super) fn extract_pptx_line_spacing_pct(
     }
 }
 
+/// `a:spcPts` counts hundredths of a point; PowerPoint spaces text by whole ones.
+fn whole_points(hundredths: i64) -> f64 {
+    (hundredths as f64 / 100.0).round()
+}
+
 pub(super) fn extract_pptx_line_spacing_pts(
     e: &quick_xml::events::BytesStart,
     style: &mut ParagraphStyle,
 ) {
     if let Some(value) = get_attr_i64(e, b"val") {
-        style.line_spacing = Some(LineSpacing::Exact(value as f64 / 100.0));
+        style.line_spacing = Some(LineSpacing::Exact(whole_points(value)));
     }
 }
 
@@ -807,7 +817,7 @@ pub(super) fn extract_pptx_space_points(
     target: &mut Option<f64>,
 ) {
     if let Some(value) = get_attr_i64(e, b"val") {
-        *target = Some(value as f64 / 100.0);
+        *target = Some(whole_points(value));
     }
 }
 
@@ -829,17 +839,21 @@ pub(super) struct PptxTextBoxSettings {
     pub(super) padding: Insets,
     pub(super) vertical_align: TextBoxVerticalAlign,
     pub(super) no_wrap: bool,
-    pub(super) auto_fit: bool,
     /// PowerPoint's completed normal-autofit answer, as a fraction of each
     /// run's declared font size; the scaled size paints at a whole point (see
-    /// [`round_pptx_scaled_font_size`]). `None` leaves font sizes unscaled;
-    /// dynamic fitting is requested only when both saved autofit values are
-    /// absent.
+    /// [`round_pptx_scaled_font_size`]). `None` leaves font sizes unscaled.
     pub(super) normal_autofit_font_scale: Option<f64>,
     /// Fraction subtracted from the original percentage line spacing by
     /// normal autofit.
     pub(super) normal_autofit_line_spacing_reduction: Option<f64>,
     pub(super) text_rotation_deg: Option<f64>,
+    /// `vert="eaVert"`: East Asian characters stand upright.
+    pub(super) upright_east_asian: bool,
+    /// `anchorCtr="1"`.
+    pub(super) anchor_center: bool,
+    /// `numCol`, at least 1, and `spcCol` in points.
+    pub(super) columns: u32,
+    pub(super) column_gap_pt: f64,
 }
 
 impl Default for PptxTextBoxSettings {
@@ -848,19 +862,14 @@ impl Default for PptxTextBoxSettings {
             padding: default_pptx_text_box_padding(),
             vertical_align: TextBoxVerticalAlign::Top,
             no_wrap: false,
-            auto_fit: false,
             normal_autofit_font_scale: None,
             normal_autofit_line_spacing_reduction: None,
             text_rotation_deg: None,
+            upright_east_asian: false,
+            anchor_center: false,
+            columns: 1,
+            column_gap_pt: 0.0,
         }
-    }
-}
-
-impl PptxTextBoxSettings {
-    pub(super) fn requests_dynamic_autofit(&self) -> bool {
-        self.auto_fit
-            && self.normal_autofit_font_scale.is_none()
-            && self.normal_autofit_line_spacing_reduction.is_none()
     }
 }
 
@@ -877,7 +886,6 @@ pub(super) fn extract_pptx_normal_autofit(
     element: &quick_xml::events::BytesStart,
     settings: &mut PptxTextBoxSettings,
 ) {
-    settings.auto_fit = true;
     settings.normal_autofit_font_scale = get_attr_str(element, b"fontScale")
         .and_then(|value| parse_drawingml_percentage(&value))
         .filter(|value| (0.01..=1.0).contains(value));
@@ -981,6 +989,10 @@ pub(super) struct PptxBodyProps {
     pub(super) padding_bottom: Option<f64>,
     pub(super) vertical_align: Option<TextBoxVerticalAlign>,
     pub(super) no_wrap: Option<bool>,
+    pub(super) upright_east_asian: Option<bool>,
+    pub(super) anchor_center: Option<bool>,
+    pub(super) columns: Option<u32>,
+    pub(super) column_gap_pt: Option<f64>,
 }
 
 impl PptxBodyProps {
@@ -995,6 +1007,10 @@ impl PptxBodyProps {
             padding_bottom,
             vertical_align,
             no_wrap,
+            upright_east_asian,
+            anchor_center,
+            columns,
+            column_gap_pt,
         } = *nearer;
         self.text_rotation_deg = text_rotation_deg.or(self.text_rotation_deg);
         self.padding_left = padding_left.or(self.padding_left);
@@ -1003,6 +1019,10 @@ impl PptxBodyProps {
         self.padding_bottom = padding_bottom.or(self.padding_bottom);
         self.vertical_align = vertical_align.or(self.vertical_align);
         self.no_wrap = no_wrap.or(self.no_wrap);
+        self.upright_east_asian = upright_east_asian.or(self.upright_east_asian);
+        self.anchor_center = anchor_center.or(self.anchor_center);
+        self.columns = columns.or(self.columns);
+        self.column_gap_pt = column_gap_pt.or(self.column_gap_pt);
     }
 
     pub(super) fn apply_to(&self, settings: &mut PptxTextBoxSettings) {
@@ -1024,10 +1044,20 @@ impl PptxBodyProps {
         if let Some(align) = self.vertical_align {
             settings.vertical_align = align;
         }
-        // `wrap="square"` is the default and says nothing, so only the
-        // no-wrap answer is carried; a nearer layer cannot turn it back off.
-        if self.no_wrap == Some(true) {
-            settings.no_wrap = true;
+        if let Some(no_wrap) = self.no_wrap {
+            settings.no_wrap = no_wrap;
+        }
+        if let Some(upright) = self.upright_east_asian {
+            settings.upright_east_asian = upright;
+        }
+        if let Some(center) = self.anchor_center {
+            settings.anchor_center = center;
+        }
+        if let Some(columns) = self.columns {
+            settings.columns = columns;
+        }
+        if let Some(gap) = self.column_gap_pt {
+            settings.column_gap_pt = gap;
         }
     }
 }
@@ -1050,6 +1080,11 @@ pub(super) fn parse_pptx_body_props(e: &quick_xml::events::BytesStart) -> PptxBo
             _ => TextBoxVerticalAlign::Top,
         }),
         no_wrap: get_attr_str(e, b"wrap").map(|wrap| wrap == "none"),
+        upright_east_asian: get_attr_str(e, b"vert").map(|vert| vert == "eaVert"),
+        anchor_center: get_attr_str(e, b"anchorCtr").map(|value| value == "1" || value == "true"),
+        // ST_TextColumnCount stops at 16.
+        columns: get_attr_i64(e, b"numCol").map(|count| count.clamp(1, 16) as u32),
+        column_gap_pt: get_attr_i64(e, b"spcCol").map(|gap| emu_to_pt(gap.max(0))),
     }
 }
 
@@ -1194,14 +1229,6 @@ pub(super) fn insert_hangul_kinsoku_break_markers(runs: &mut [Run]) {
 /// The primary slide XML parser applies a blank-paragraph exception: because
 /// no text run sizes its empty lines, it keeps the break's own formatting and
 /// the paragraph-mark style (issue #1917).
-pub(super) fn push_pptx_soft_line_break(runs: &mut Vec<Run>, paragraph_default: &TextStyle) {
-    let style: TextStyle = runs.last().map_or_else(
-        || paragraph_default.clone(),
-        |previous| previous.style.clone(),
-    );
-    push_pptx_soft_line_break_with_style(runs, &style);
-}
-
 pub(super) fn push_pptx_soft_line_break_with_style(runs: &mut Vec<Run>, style: &TextStyle) {
     push_pptx_run(
         runs,
@@ -1215,28 +1242,11 @@ pub(super) fn push_pptx_soft_line_break_with_style(runs: &mut Vec<Run>, style: &
     );
 }
 
-/// Restore break-run inheritance on paragraphs whose text determines line
-/// metrics. A blank paragraph instead keeps each `<a:br>` style because its
-/// empty line has no visible run to supply those metrics (#1917).
-pub(super) fn restore_pptx_soft_line_break_styles(runs: &mut [Run], paragraph_default: &TextStyle) {
-    let mut preceding_style: TextStyle = paragraph_default.clone();
-    for run in runs {
-        if run
-            .text
-            .chars()
-            .all(|character| character == PPTX_SOFT_LINE_BREAK_CHAR)
-        {
-            run.style = preceding_style.clone();
-        } else {
-            preceding_style = run.style.clone();
-        }
-    }
-}
-
 pub(super) fn decode_pptx_text_event(text: &quick_xml::events::BytesText<'_>) -> Option<String> {
     let decoded = text.decode().ok()?;
-    let unescaped = unescape_xml_text(decoded.as_ref()).ok()?;
-    Some(unescaped.into_owned())
+    // XML reads a line ending as one line feed, whichever way it is written.
+    let decoded = decoded.replace("\r\n", "\n").replace('\r', "\n");
+    Some(unescape_xml_text(&decoded).ok()?.into_owned())
 }
 
 fn normalize_pptx_run_boundary_spacing(previous: Option<&Run>, run: &mut Run) {
@@ -1325,11 +1335,14 @@ pub(super) fn resolve_pptx_marker_style(
     // even when the first run explicitly turns its own underline off.
     style.underline = default_run_style.underline;
 
-    match bullet.font.as_ref() {
-        Some(PptxBulletFontSource::FollowText) | None => {}
-        Some(PptxBulletFontSource::Explicit(font_family)) => {
-            style.font_family = Some(font_family.clone());
-        }
+    // A number is set in the text's own face whatever `<a:buFont>` says; a
+    // bullet of a stated face takes neither the text's weight nor its slant.
+    if let Some(PptxBulletFontSource::Explicit(font_family)) = bullet.font.as_ref()
+        && !matches!(bullet.kind, Some(PptxBulletKind::AutoNumber(_)))
+    {
+        style.font_family = Some(font_family.clone());
+        style.bold = None;
+        style.italic = None;
     }
 
     match bullet.color.as_ref() {
@@ -1375,6 +1388,13 @@ pub(super) fn resolve_pptx_list_marker(
             level,
             marker_text: character.clone(),
             marker_style,
+            picture: None,
+        }),
+        PptxBulletKind::Picture(bullet) => Some(PptxListMarker::Unordered {
+            level,
+            marker_text: "\u{2022}".to_string(),
+            marker_style,
+            picture: bullet.picture.clone(),
         }),
         PptxBulletKind::AutoNumber(auto_numbering) => Some(PptxListMarker::Ordered {
             auto_numbering: auto_numbering.clone(),
@@ -1401,9 +1421,29 @@ pub(super) fn parse_pptx_auto_numbering(
 
     PptxAutoNumbering {
         level,
+        scheme: get_attr_str(e, b"type").unwrap_or_else(|| "arabicPeriod".to_string()),
         numbering_pattern,
         start_at,
     }
+}
+
+/// Read the open `<a:buBlip>` to its end.
+pub(super) fn parse_pptx_bullet_picture(reader: &mut Reader<&[u8]>) -> Option<PptxBulletKind> {
+    let mut relationship = None;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e) | Event::Empty(ref e)) if e.local_name().as_ref() == b"blip" => {
+                relationship = get_attr_str(e, b"r:embed");
+            }
+            Ok(Event::End(ref e)) if e.local_name().as_ref() == b"buBlip" => break,
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    Some(PptxBulletKind::Picture(PptxBulletPicture {
+        relationship: relationship?,
+        picture: None,
+    }))
 }
 
 pub(super) fn parse_pptx_bullet_marker(

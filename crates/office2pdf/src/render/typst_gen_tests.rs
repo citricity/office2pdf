@@ -173,6 +173,7 @@ fn make_text_box(x: f64, y: f64, w: f64, h: f64, text: &str) -> FixedElement {
             auto_fit: false,
             text_rotation_deg: None,
             shape_rotation_deg: None,
+            powerpoint: None,
         }),
     }
 }
@@ -233,6 +234,7 @@ fn make_fixed_text_box(
             auto_fit: false,
             text_rotation_deg: None,
             shape_rotation_deg: None,
+            powerpoint: None,
         }),
     }
 }

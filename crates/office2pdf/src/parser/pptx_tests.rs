@@ -154,6 +154,17 @@ fn first_fixed_page(doc: &Document) -> &FixedPage {
     }
 }
 
+/// The elements of a slide holding only `shape`, for tests outside this module.
+pub(super) fn parse_slide_elements(shape: &str) -> Vec<FixedElement> {
+    let slide = make_slide_xml(&[shape.to_string()]);
+    let theme = theme_tests::make_theme_xml(&standard_theme_colors(), "Calibri Light", "Calibri");
+    let data = theme_tests::build_test_pptx_with_theme(SLIDE_CX, SLIDE_CY, &[slide], &theme);
+    let (doc, _) = PptxParser
+        .parse(&data, &ConvertOptions::default())
+        .expect("the synthetic deck should parse");
+    first_fixed_page(&doc).elements.clone()
+}
+
 fn text_box_data(elem: &FixedElement) -> &TextBoxData {
     match &elem.kind {
         FixedElementKind::TextBox(text_box) => text_box,
@@ -483,6 +494,8 @@ fn test_shapes_and_text_boxes_mixed() {
     assert!(matches!(&page.elements[1].kind, FixedElementKind::Shape(_)));
 }
 
+#[path = "pptx_inheritance_tests.rs"]
+mod inheritance_tests;
 #[path = "pptx_theme_tests.rs"]
 mod theme_tests;
 use self::theme_tests::{
