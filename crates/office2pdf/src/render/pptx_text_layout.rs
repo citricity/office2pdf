@@ -467,10 +467,12 @@ fn printable_marker(text: &str, style: &TextStyle) -> (String, TextStyle) {
         let code = character as u32 & 0xFF;
         if let Some(glyph) = char::from_u32(0xF000 + code) {
             let glyph = glyph.to_string();
-            if font_subst::is_primary_font_available(family)
-                && crate::render::pdf::glyph_advances_em(family, false, &glyph).is_some()
-            {
-                return (glyph, style.clone());
+            if let Some(family) = pptx_fonts::symbol_family(family, &glyph) {
+                let style = TextStyle {
+                    font_family: Some(family.to_string()),
+                    ..style.clone()
+                };
+                return (glyph, style);
             }
         }
         if let Some(look_alike) = wingdings_look_alike(family, code) {

@@ -328,6 +328,23 @@ fn bundled_sans_families_are_loaded_only_for_their_document_requests() {
         );
     }
 
+    // Slides have more of them, which leave Word's and Excel's text alone.
+    let loaded = |document: &Document| {
+        let mut fonts = Vec::new();
+        extend_office_stand_ins(&mut fonts, document, |_| false);
+        fonts.len()
+    };
+    let mut slides = document("Calibri Light");
+    assert_eq!(loaded(&slides), 0);
+    slides.pages.push(Page::Fixed(FixedPage {
+        size: PageSize::default(),
+        elements: Vec::new(),
+        background_color: None,
+        background_gradient: None,
+        links: Vec::new(),
+    }));
+    assert_eq!(loaded(&slides), 1);
+
     // Aptos and Aptos Narrow have stand-ins of one family; both must load.
     let mut both = load_additional_fonts(&options).expect("load default fonts");
     for family in ["Aptos", "Aptos Narrow", "Aptos"] {

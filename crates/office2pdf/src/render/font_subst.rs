@@ -2224,6 +2224,51 @@ fn collect_document_font_requests(doc: &Document) -> BTreeSet<FontRequest> {
     fonts
 }
 
+/// The fonts slides name beside those of their runs: the bullets', the
+/// paragraph marks' and the East Asian ones.
+fn collect_slide_fonts(doc: &Document) -> BTreeSet<FontRequest> {
+    let mut fonts = BTreeSet::new();
+    let mut add = |text_box: &crate::ir::TextBoxData| {
+        for paragraph in text_box.powerpoint.iter().flat_map(|body| &body.paragraphs) {
+            let marker = paragraph.marker.as_ref();
+            if let Some(family) = marker.and_then(|marker| marker.style.font_family.clone()) {
+                fonts.insert((family, TextScript::Latin));
+            }
+            if let Some(family) = paragraph.mark_font_family.clone() {
+                fonts.insert((family, TextScript::Latin));
+            }
+        }
+        let paragraphs = text_box.content.iter().flat_map(|block| match block {
+            Block::Paragraph(paragraph) => std::slice::from_ref(paragraph).iter().collect(),
+            Block::List(list) => (list.items.iter().flat_map(|item| &item.content)).collect(),
+            _ => Vec::new(),
+        });
+        for run in paragraphs.flat_map(|paragraph: &Paragraph| &paragraph.runs) {
+            let script = text_script(&run.text);
+            if let Some(family) = run.style.east_asian_font_family.clone()
+                && script != TextScript::Latin
+            {
+                fonts.insert((family, script));
+            }
+        }
+    };
+    for page in &doc.pages {
+        let Page::Fixed(page) = page else { continue };
+        for element in &page.elements {
+            match unprojected(&element.kind) {
+                FixedElementKind::TextBox(text_box) => add(text_box),
+                FixedElementKind::Table(table) => table
+                    .powerpoint
+                    .iter()
+                    .flat_map(|table| &table.cells)
+                    .for_each(|cell| add(&cell.text)),
+                _ => {}
+            }
+        }
+    }
+    fonts
+}
+
 /// Whether this document names one of the unembedded poster faces whose
 /// reproducible fallback is the bundled Noto Serif 2.015 (issue #1458).
 ///
@@ -2249,64 +2294,80 @@ pub(crate) fn document_requests_bundled_noto_sans(doc: &Document) -> bool {
         .any(|(family, _)| normalized_lookup_key(&family) == "aptos")
 }
 
-/// Every family this document names, as a font lookup spells it.
+/// Every family this document names, as a font lookup spells it, and those
+/// PowerPoint prints in place of the ones a deck names.
 pub(crate) fn requested_family_keys(doc: &Document) -> BTreeSet<String> {
-    collect_document_font_requests(doc)
+    let mut keys: BTreeSet<String> = collect_document_font_requests(doc)
         .into_iter()
+        .chain(collect_slide_fonts(doc))
         .map(|(family, _)| normalized_lookup_key(&family))
-        .collect()
+        .collect();
+    if is_presentation(doc) {
+        let printed: Vec<&str> = keys
+            .iter()
+            .flat_map(|family| crate::render::typst_gen::slide_font_stand_ins(family))
+            .collect();
+        keys.extend(printed.into_iter().map(normalized_lookup_key));
+    }
+    keys
+}
+
+pub(crate) fn is_presentation(doc: &Document) -> bool {
+    doc.pages.iter().any(|page| matches!(page, Page::Fixed(_)))
 }
 
 /// Whether this document names Segoe UI, whose bundled OFL fallback is
 /// Selawik 1.01 (issue #1472). Regular Basic Latin advances match, but its
 /// line metrics differ from the source face (#1603).
 pub(crate) fn document_requests_bundled_selawik(doc: &Document) -> bool {
-    collect_document_font_requests(doc)
-        .into_iter()
-        .any(|(family, _)| normalized_lookup_key(&family) == "segoe ui")
+    requested_family_keys(doc).contains("segoe ui")
 }
 
 pub(crate) fn document_requests_font_families(doc: &Document) -> bool {
-    doc.pages.iter().any(|page| match page {
-        Page::Flow(page) | Page::FlowContinuous(page) => {
-            page.header
-                .as_ref()
-                .is_some_and(header_footer_requests_font_family)
-                || page
-                    .footer
+    collect_slide_fonts(doc)
+        .iter()
+        .any(|(family, _)| !font_family_uses_context_free_fallbacks(family, ""))
+        || doc.pages.iter().any(|page| match page {
+            Page::Flow(page) | Page::FlowContinuous(page) => {
+                page.header
                     .as_ref()
                     .is_some_and(header_footer_requests_font_family)
-                || page.content.iter().any(block_requests_font_family)
-        }
-        Page::Fixed(page) => page
-            .elements
-            .iter()
-            .any(|element| match unprojected(&element.kind) {
-                FixedElementKind::TextBox(text_box) => {
-                    text_box.content.iter().any(block_requests_font_family)
-                }
-                FixedElementKind::Table(table) => table_requests_font_family(table),
-                // A slide whose only font request is a chart's face still needs the
-                // context resolved (#668).
-                FixedElementKind::Chart(chart) => {
-                    !visit_chart_fonts(chart, &mut font_family_uses_context_free_fallbacks)
-                }
-                // A replayed metafile names its faces inside the picture.
-                FixedElementKind::Image(image) => {
-                    const FAMILY: &[u8] = b"font-family=";
-                    image.format == crate::ir::ImageFormat::Svg
-                        && image
-                            .data
-                            .windows(FAMILY.len())
-                            .any(|bytes| bytes == FAMILY)
-                }
-                FixedElementKind::Shape(_)
-                | FixedElementKind::SmartArt(_)
-                | FixedElementKind::Projected(_)
-                | FixedElementKind::Warped(_) => false,
-            }),
-        Page::Sheet(page) => {
-            page.header_footer_stories()
+                    || page
+                        .footer
+                        .as_ref()
+                        .is_some_and(header_footer_requests_font_family)
+                    || page.content.iter().any(block_requests_font_family)
+            }
+            Page::Fixed(page) => {
+                page.elements
+                    .iter()
+                    .any(|element| match unprojected(&element.kind) {
+                        FixedElementKind::TextBox(text_box) => {
+                            text_box.content.iter().any(block_requests_font_family)
+                        }
+                        FixedElementKind::Table(table) => table_requests_font_family(table),
+                        // A slide whose only font request is a chart's face still needs the
+                        // context resolved (#668).
+                        FixedElementKind::Chart(chart) => {
+                            !visit_chart_fonts(chart, &mut font_family_uses_context_free_fallbacks)
+                        }
+                        // A replayed metafile names its faces inside the picture.
+                        FixedElementKind::Image(image) => {
+                            const FAMILY: &[u8] = b"font-family=";
+                            image.format == crate::ir::ImageFormat::Svg
+                                && image
+                                    .data
+                                    .windows(FAMILY.len())
+                                    .any(|bytes| bytes == FAMILY)
+                        }
+                        FixedElementKind::Shape(_)
+                        | FixedElementKind::SmartArt(_)
+                        | FixedElementKind::Projected(_)
+                        | FixedElementKind::Warped(_) => false,
+                    })
+            }
+            Page::Sheet(page) => {
+                page.header_footer_stories()
                 .any(header_footer_requests_font_family)
                 || table_requests_font_family(&page.table)
                 // Worksheet drawings carry their own runs; a workbook whose
@@ -2321,8 +2382,8 @@ pub(crate) fn document_requests_font_families(doc: &Document) -> bool {
                         &mut font_family_uses_context_free_fallbacks,
                     )
                 })
-        }
-    })
+            }
+        })
 }
 
 fn sheet_text_box_requests_font_family(text_box: &crate::ir::SheetTextBox) -> bool {

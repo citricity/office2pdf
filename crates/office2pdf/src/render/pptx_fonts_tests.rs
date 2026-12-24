@@ -14,9 +14,9 @@ fn a_font_nobody_has_prints_in_calibri() {
         assert_eq!(printed_family("Arial"), "Arial");
         // Missing here, but a Windows font: its own substitutes stand in.
         assert_eq!(printed_family("Cambria"), "Cambria");
-        assert_eq!(printed_family("Garamond"), "Times New Roman");
+        assert_eq!(printed_family("Garamond"), "Sarmond");
         assert_eq!(printed_family("Segoe UI Semibold"), "Segoe UI");
-        assert_eq!(printed_family("Wingdings"), "Wingdings");
+        assert_eq!(printed_family("Wingdings 2"), "Wingdings 2");
         assert_eq!(printed_family("Helvetica Neue"), "Arial");
         assert_eq!(printed_family("맑은 고딕"), "Malgun Gothic");
         assert_eq!(printed_family("Futura Medium"), "Century Gothic");

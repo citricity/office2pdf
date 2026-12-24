@@ -59,6 +59,7 @@ mod lists;
 mod path_gradients;
 #[path = "pptx_fonts.rs"]
 mod pptx_fonts;
+pub(crate) use pptx_fonts::slide_font_stand_ins;
 #[path = "pptx_line_breaks.rs"]
 mod pptx_line_breaks;
 #[path = "pptx_table_layout.rs"]

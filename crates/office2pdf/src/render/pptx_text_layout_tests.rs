@@ -256,6 +256,25 @@ fn assert_baselines(lines: &[(String, f64, f64)], expected: &[f64]) {
 }
 
 #[test]
+fn a_symbol_font_bullet_prints_its_glyph_and_reads_as_powerpoints() {
+    // No other font is asked for, and a machine may lack this one.
+    for (family, code, look_alike) in [
+        ("Symbol", "\u{F02D}", "\u{2212}"),
+        ("Wingdings", "\u{A7}", "\u{25AA}"),
+    ] {
+        let text = Text::new(&["ab"]).body(|body| {
+            body.paragraphs[0].marker = Some(PowerPointMarker {
+                text: code.to_string(),
+                style: run("", family, 20.0).style,
+                picture: None,
+            });
+        });
+        let read: String = text.glyphs().into_iter().map(|g| g.character).collect();
+        assert_eq!(read, format!("{look_alike}ab"));
+    }
+}
+
+#[test]
 fn lines_advance_by_a_fifth_more_than_their_size_from_an_unrounded_seat() {
     let mut text = Text::new(&["ab", "cd", "ef"]);
     for block in &mut text.text_box.content {

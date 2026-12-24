@@ -249,18 +249,23 @@ const APPLE_FONTS: &[&str] = &[
 ];
 
 /// Fonts Windows or Office installs that have no substitutes of their own
-/// here, with what to print where they are missing.
+/// here, with what to print where they are missing. The first ones are the
+/// stand-ins made or bundled for slides, see `fonts/README.md`.
 const INSTALLED: &[(&str, &str)] = &[
+    ("calibri light", "Sarlite"),
+    ("franklin gothic medium", "Sarklin"),
+    ("garamond", "Sarmond"),
+    ("lucida sans unicode", "Sarcida"),
+    ("segoe ui light", "Selawik Light"),
+    ("symbol", "Wine Symbol"),
+    ("wingdings", "Wine Wingdings"),
     ("book antiqua", "Times New Roman"),
     ("bookman old style", "Times New Roman"),
     ("cambria math", "Cambria"),
     ("century", "Times New Roman"),
     ("century schoolbook", "Times New Roman"),
     ("constantia", "Cambria"),
-    ("franklin gothic medium", "Arial"),
-    ("garamond", "Times New Roman"),
     ("lucida console", "Consolas"),
-    ("lucida sans unicode", "Verdana"),
     ("leelawadee ui", "Segoe UI"),
     ("microsoft sans serif", "Arial"),
     ("nirmala ui", "Segoe UI"),
@@ -283,6 +288,24 @@ const SYMBOLS: &[&str] = &[
 /// Substituted here, but not Windows fonts.
 const SUBSTITUTED_ELSEWHERE: &[&str] = &["lato", "raleway", "pretendard"];
 
+/// The symbol font to draw `glyph` of `family` with: itself, or the bundled one
+/// where it is missing.
+pub(super) fn symbol_family<'a>(family: &'a str, glyph: &str) -> Option<&'a str> {
+    let has = |family: &str| {
+        is_primary_font_available(family)
+            && crate::render::pdf::glyph_advances_em(family, false, glyph).is_some()
+    };
+    let bundled = match family.trim().to_lowercase().as_str() {
+        "symbol" => Some("Wine Symbol"),
+        "wingdings" => Some("Wine Wingdings"),
+        _ => None,
+    };
+    [Some(family), bundled]
+        .into_iter()
+        .flatten()
+        .find(|family| has(family))
+}
+
 /// The family PowerPoint prints Latin text naming `family` in.
 pub(super) fn printed_family(family: &str) -> &str {
     let name = family.trim().to_lowercase();
@@ -295,6 +318,9 @@ pub(super) fn printed_family(family: &str) -> &str {
     if APPLE_FONTS.contains(&name.as_str()) {
         return FALLBACK_FAMILY;
     }
+    if let Some(stand_in) = missing_stand_in(&name) {
+        return stand_in;
+    }
     let is_known = is_primary_font_available(family)
         || SYMBOLS.contains(&name.as_str())
         // A name in another script is an East Asian font's own.
@@ -305,8 +331,21 @@ pub(super) fn printed_family(family: &str) -> &str {
     } else if name.starts_with("segoe ui ") {
         "Segoe UI"
     } else {
-        missing_stand_in(&name).unwrap_or(FALLBACK_FAMILY)
+        FALLBACK_FAMILY
     }
+}
+
+/// The fonts that may print in place of `family`, whichever this machine has.
+pub(crate) fn slide_font_stand_ins(family: &str) -> Vec<&'static str> {
+    let name = family.trim().to_lowercase();
+    let listed = |name: &str| {
+        let found = INSTALLED.iter().find(|(missing, _)| *missing == name);
+        found.map(|(_, stand_in)| *stand_in)
+    };
+    let first = stand_in(&name);
+    let second = listed(&first.map_or(name.clone(), str::to_lowercase));
+    let base = name.starts_with("segoe ui ").then_some("Segoe UI");
+    first.into_iter().chain(second).chain(base).collect()
 }
 
 /// What PowerPoint prints for a font called `name` that Windows lacks, where
@@ -381,10 +420,11 @@ pub(super) fn family_for_missing_glyphs(family: &str, text: &str) -> Option<&'st
 /// The share of its regular advances that text made bold with an outline takes:
 /// a light face sets narrower, measured on Calibri Light and Candara Light.
 pub(super) fn synthetic_bold_advance(family: &str) -> f64 {
-    let is_light = family
-        .to_lowercase()
-        .split_whitespace()
-        .any(|word| word == "light");
+    let is_light = family == "Sarlite"
+        || family
+            .to_lowercase()
+            .split_whitespace()
+            .any(|word| word == "light");
     if is_light { 0.982 } else { 1.0 }
 }
 

@@ -111,8 +111,8 @@ fn named(text: &TextItem) -> Option<TextItem> {
 /// What `text` reads as in `family`, and where each of its bytes moves to.
 fn reading(family: &str, text: &str) -> Option<(String, Vec<u16>)> {
     let table = match family {
-        "Symbol" => SYMBOL,
-        "Wingdings" => WINGDINGS,
+        "Symbol" | "Wine Symbol" => SYMBOL,
+        "Wingdings" | "Wine Wingdings" => WINGDINGS,
         _ => return None,
     };
     let mut offsets: Vec<u16> = Vec::with_capacity(text.len() + 1);
@@ -120,6 +120,11 @@ fn reading(family: &str, text: &str) -> Option<(String, Vec<u16>)> {
     for character in text.chars() {
         let start = u16::try_from(reading.len()).ok()?;
         offsets.extend(std::iter::repeat_n(start, character.len_utf8()));
+        // A letter typed in the font stands for the glyph of the same number.
+        let character = match u32::from(character) {
+            code @ 0x21..=0xFF => char::from_u32(0xF000 + code).unwrap_or(character),
+            _ => character,
+        };
         let look_alike = table.iter().find(|(code, _)| *code == character);
         reading.push(look_alike.map_or(character, |(_, look_alike)| *look_alike));
     }
