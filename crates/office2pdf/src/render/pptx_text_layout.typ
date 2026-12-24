@@ -128,7 +128,10 @@
       let kern = chars.at(key, default: none)
       if kern == none {
         let apart = chars.at(s + first) + chars.at(s + last) + chars.at(str(it.at(1)) + " ")
-        kern = measure((st.i)(first + " " + last)).width / 1pt - apart - 2 * st.t
+        // Letters drawn into one another have no width to measure.
+        kern = if apart + 2 * st.t > 0 {
+          measure((st.i)(first + " " + last)).width / 1pt - apart - 2 * st.t
+        } else { 0 }
         chars.insert(key, kern)
       }
       row.at(i).at(0) += kern

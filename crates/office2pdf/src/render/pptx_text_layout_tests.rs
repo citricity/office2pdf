@@ -357,6 +357,23 @@ fn a_space_is_kerned_with_the_letters_beside_it() {
 }
 
 #[test]
+fn a_space_between_letters_drawn_into_one_another_does_not_push_them_apart() {
+    let mut tight = run("ab cd ef", FACE, 18.0);
+    tight.style.letter_spacing = Some(-4000.0);
+    let glyphs = Text::of(vec![vec![tight, run("end", FACE, 18.0)]]).glyphs();
+    let far = glyphs
+        .iter()
+        .map(|glyph| glyph.x - LEFT)
+        .fold(0.0, f64::max);
+    assert!(far < 40.0, "{far}");
+    assert!(
+        glyphs
+            .iter()
+            .all(|glyph| (glyph.y - glyphs[0].y).abs() < 0.1)
+    );
+}
+
+#[test]
 fn a_stand_in_keeps_the_seat_of_the_font_it_replaces() {
     for (family, seat) in [("Aptos", 0.923), ("Arial Black", 0.9366)] {
         let line = Text::of(vec![vec![run("H", family, 100.0)]])
