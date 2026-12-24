@@ -48,7 +48,8 @@
     let items = p.items
     let ws = widths.at(pi)
     let limit = w - p.mr
-    let first = p.ml + p.ind
+    // No indent starts a line outside its box.
+    let first = calc.max(p.ml + p.ind, 0)
     let i = 0
     let marked = items.len() > 0 and items.first().at(0) == 4
     let gap-before = if pi == 0 { 0 } else { after + p.bef }
@@ -70,7 +71,9 @@
       let s = items.first().at(1)
       segs.push((start, ((s, items.first().at(2), ws.first(), false),), ws.first().at(0)))
       prev = start + ws.first().at(0)
-      pos = calc.max(p.ml, first, prev)
+      // The text hangs by its whole indent even where the marker could not.
+      let hung = first - p.ind
+      pos = calc.max(p.ml, first, prev, if hung < limit { hung } else { 0 })
       i = 1
     }
     let done = false

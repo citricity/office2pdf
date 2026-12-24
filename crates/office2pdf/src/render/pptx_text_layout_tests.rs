@@ -412,9 +412,24 @@ fn text_follows_a_marker_wider_than_its_hanging_indent() {
     let hanging = marked(-30.0, "1.");
     assert_near(hanging[0].x - LEFT, 0.0);
     assert_near(hanging[2].x - LEFT, 30.0);
+    // The margin holds 30 of the 40 points, but the text still hangs by 40.
+    let wide = marked(-40.0, "1.");
+    assert_near(wide[0].x - LEFT, 0.0);
+    assert_near(wide[2].x - LEFT, 40.0);
     let narrow = marked(-5.0, "1.");
     assert_near(narrow[0].x - LEFT, 25.0);
     assert_near(narrow[2].x - LEFT, 25.0 + advance("1.", 20.0));
+}
+
+#[test]
+fn an_indent_wider_than_its_margin_starts_at_the_edge() {
+    let glyphs = Text::new(&["ab"])
+        .style(|style| {
+            style.indent_left = Some(20.0);
+            style.indent_first_line = Some(-4_000.0);
+        })
+        .glyphs();
+    assert_near(glyphs[0].x - LEFT, 0.0);
 }
 
 #[test]
