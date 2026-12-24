@@ -1,8 +1,10 @@
 mod document;
+mod effects;
 mod elements;
 mod style;
 
 pub use document::*;
+pub use effects::*;
 pub use elements::*;
 pub use style::*;
 

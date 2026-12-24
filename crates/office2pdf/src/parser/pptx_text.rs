@@ -1,4 +1,5 @@
 use super::*;
+use crate::ir::UprightCharacters;
 
 /// Overwrite each `Option` field in `target` with `source` when the source is `Some`.
 /// Fields that require `.clone()` must be listed after a `;` separator.
@@ -637,6 +638,12 @@ pub(super) fn parse_pptx_list_style(
                             super::text_paint::fill_with_gradient(style, reader, theme, color_map);
                         }
                     }
+                    b"effectLst" if state.active_run_target.is_some() => {
+                        if let Some(target) = state.active_run_target {
+                            let style: &mut TextStyle = state.run_style_mut(target);
+                            super::text_paint::cast_effects(style, reader, theme, color_map);
+                        }
+                    }
                     b"ln" if state.active_run_target.is_some() => {
                         if let Some(target) = state.active_run_target {
                             let style: &mut TextStyle = state.run_style_mut(target);
@@ -698,6 +705,11 @@ pub(super) fn parse_pptx_list_style(
                     }
                     b"defRPr" if state.active_paragraph_target.is_some() => {
                         state.handle_default_run_props_empty(e);
+                    }
+                    b"effectLst" if state.active_run_target.is_some() => {
+                        if let Some(target) = state.active_run_target {
+                            state.run_style_mut(target).effects = Some(Box::default());
+                        }
                     }
                     b"noFill" if state.active_run_target.is_some() => {
                         if let Some(target) = state.active_run_target {
@@ -857,8 +869,9 @@ pub(super) struct PptxTextBoxSettings {
     /// normal autofit.
     pub(super) normal_autofit_line_spacing_reduction: Option<f64>,
     pub(super) text_rotation_deg: Option<f64>,
-    /// `vert="eaVert"`: East Asian characters stand upright.
-    pub(super) upright_east_asian: bool,
+    /// What `vert` keeps upright, and whether its lines start at the left.
+    pub(super) upright: UprightCharacters,
+    pub(super) lines_from_left: bool,
     /// `anchorCtr="1"`.
     pub(super) anchor_center: bool,
     /// `numCol`, at least 1, and `spcCol` in points.
@@ -876,7 +889,8 @@ impl Default for PptxTextBoxSettings {
             unscaled_autofit: false,
             normal_autofit_line_spacing_reduction: None,
             text_rotation_deg: None,
-            upright_east_asian: false,
+            upright: UprightCharacters::None,
+            lines_from_left: false,
             anchor_center: false,
             columns: 1,
             column_gap_pt: 0.0,
@@ -1002,7 +1016,8 @@ pub(super) struct PptxBodyProps {
     pub(super) padding_bottom: Option<f64>,
     pub(super) vertical_align: Option<TextBoxVerticalAlign>,
     pub(super) no_wrap: Option<bool>,
-    pub(super) upright_east_asian: Option<bool>,
+    pub(super) upright: Option<UprightCharacters>,
+    pub(super) lines_from_left: Option<bool>,
     pub(super) anchor_center: Option<bool>,
     pub(super) columns: Option<u32>,
     pub(super) column_gap_pt: Option<f64>,
@@ -1020,7 +1035,8 @@ impl PptxBodyProps {
             padding_bottom,
             vertical_align,
             no_wrap,
-            upright_east_asian,
+            upright,
+            lines_from_left,
             anchor_center,
             columns,
             column_gap_pt,
@@ -1032,7 +1048,8 @@ impl PptxBodyProps {
         self.padding_bottom = padding_bottom.or(self.padding_bottom);
         self.vertical_align = vertical_align.or(self.vertical_align);
         self.no_wrap = no_wrap.or(self.no_wrap);
-        self.upright_east_asian = upright_east_asian.or(self.upright_east_asian);
+        self.upright = upright.or(self.upright);
+        self.lines_from_left = lines_from_left.or(self.lines_from_left);
         self.anchor_center = anchor_center.or(self.anchor_center);
         self.columns = columns.or(self.columns);
         self.column_gap_pt = column_gap_pt.or(self.column_gap_pt);
@@ -1060,8 +1077,11 @@ impl PptxBodyProps {
         if let Some(no_wrap) = self.no_wrap {
             settings.no_wrap = no_wrap;
         }
-        if let Some(upright) = self.upright_east_asian {
-            settings.upright_east_asian = upright;
+        if let Some(upright) = self.upright {
+            settings.upright = upright;
+        }
+        if let Some(from_left) = self.lines_from_left {
+            settings.lines_from_left = from_left;
         }
         if let Some(center) = self.anchor_center {
             settings.anchor_center = center;
@@ -1076,10 +1096,11 @@ impl PptxBodyProps {
 }
 
 pub(super) fn parse_pptx_body_props(e: &quick_xml::events::BytesStart) -> PptxBodyProps {
+    let vert: Option<String> = get_attr_str(e, b"vert");
     PptxBodyProps {
-        text_rotation_deg: get_attr_str(e, b"vert").map(|vert| match vert.as_str() {
+        text_rotation_deg: vert.as_deref().map(|vert| match vert {
             // "vert" runs top-to-bottom (90° cw), "vert270" bottom-to-top.
-            "vert" | "eaVert" | "mongolianVert" => Some(90.0),
+            "vert" | "eaVert" | "mongolianVert" | "wordArtVert" | "wordArtVertRtl" => Some(90.0),
             "vert270" => Some(270.0),
             _ => None,
         }),
@@ -1093,7 +1114,14 @@ pub(super) fn parse_pptx_body_props(e: &quick_xml::events::BytesStart) -> PptxBo
             _ => TextBoxVerticalAlign::Top,
         }),
         no_wrap: get_attr_str(e, b"wrap").map(|wrap| wrap == "none"),
-        upright_east_asian: get_attr_str(e, b"vert").map(|vert| vert == "eaVert"),
+        upright: vert.as_deref().map(|vert| match vert {
+            "eaVert" | "mongolianVert" => UprightCharacters::EastAsian,
+            "wordArtVert" | "wordArtVertRtl" => UprightCharacters::All,
+            _ => UprightCharacters::None,
+        }),
+        lines_from_left: vert
+            .as_deref()
+            .map(|vert| matches!(vert, "wordArtVert" | "mongolianVert")),
         anchor_center: get_attr_str(e, b"anchorCtr").map(|value| value == "1" || value == "true"),
         // ST_TextColumnCount stops at 16.
         columns: get_attr_i64(e, b"numCol").map(|count| count.clamp(1, 16) as u32),

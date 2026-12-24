@@ -1,4 +1,5 @@
 use super::*;
+use crate::ir::UprightCharacters;
 
 #[test]
 fn test_text_box_extraction() {
@@ -1140,4 +1141,25 @@ fn paragraph_properties_of_def_ppr_set_no_paragraph() {
     };
     assert_eq!(paragraph.style.indent_right, None);
     assert_ne!(paragraph.style.alignment, Some(Alignment::Right));
+}
+
+#[test]
+fn a_vertical_writing_mode_says_what_stands_upright_and_where_lines_start() {
+    for (vert, upright, from_left) in [
+        ("vert", UprightCharacters::None, false),
+        ("eaVert", UprightCharacters::EastAsian, false),
+        ("mongolianVert", UprightCharacters::EastAsian, true),
+        ("wordArtVert", UprightCharacters::All, true),
+        ("wordArtVertRtl", UprightCharacters::All, false),
+    ] {
+        let shape = format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="V"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="2743200"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr vert="{vert}"/><a:p><a:r><a:rPr lang="en-US"/><a:t>Up</a:t></a:r></a:p></p:txBody></p:sp>"#
+        );
+        let data = build_test_pptx(SLIDE_CX, SLIDE_CY, &[make_slide_xml(&[shape])]);
+        let (doc, _warnings) = PptxParser.parse(&data, &ConvertOptions::default()).unwrap();
+        let text_box = text_box_data(&first_fixed_page(&doc).elements[0]);
+        let body = text_box.powerpoint.as_ref().unwrap();
+        assert_eq!(text_box.text_rotation_deg, Some(90.0), "{vert}");
+        assert_eq!((body.upright, body.lines_from_left), (upright, from_left));
+    }
 }

@@ -548,6 +548,8 @@ pub struct TextStyle {
     pub glyph_fill: Option<Box<GlyphFill>>,
     /// The line drawn along the glyphs' edges (`a:rPr/a:ln`).
     pub glyph_outline: Option<GlyphOutline>,
+    /// The shadow, glow and so on of the glyphs (`a:rPr/a:effectLst`).
+    pub effects: Option<Box<super::Effects>>,
     /// The language whose marks a slide's text keeps from its lines' edges.
     pub line_language: Option<LineLanguage>,
     /// Text highlight background color.
@@ -647,6 +649,9 @@ impl TextStyle {
         }
         if other.glyph_outline.is_some() {
             self.glyph_outline = other.glyph_outline;
+        }
+        if other.effects.is_some() {
+            self.effects = other.effects.clone();
         }
         if other.line_language.is_some() {
             self.line_language = other.line_language;

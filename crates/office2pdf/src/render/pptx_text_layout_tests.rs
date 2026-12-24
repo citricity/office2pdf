@@ -563,3 +563,79 @@ fn letter_spacing_is_rounded_to_an_eighth_of_a_point() {
     assert_near(next_x(0.05), advance("aaaa", 20.0));
     assert_near(next_x(0.2), advance("aaaa", 20.0) + 4.0 * 0.25);
 }
+
+/// `vert="wordArtVert"`: every character has a row of its font's line and a
+/// sixth, and the columns follow one another from the left.
+#[test]
+fn stacked_letters_stand_upright_in_columns() {
+    let (up, down) =
+        crate::render::pdf::font_windows_metrics_em(FACE).expect("the embedded face measures");
+    let row: f64 = (up + down) * 7.0 / 6.0 * 20.0;
+    let first: f64 = (up + (up + down) / 6.0) * 20.0;
+    let stacked = |from_left: bool| {
+        Text::new(&["ab cd"])
+            .body(|body| {
+                body.upright = UprightCharacters::All;
+                body.lines_from_left = from_left;
+            })
+            .boxed(|text_box| text_box.text_rotation_deg = Some(90.0))
+            .size(300.0, 4.5 * row)
+            .glyphs()
+    };
+    let glyphs = stacked(true);
+    let text: String = glyphs
+        .iter()
+        .map(|glyph| glyph.character.as_str())
+        .collect();
+    assert_eq!(text, "abcd");
+    assert!(glyphs.iter().all(|glyph| glyph.angle.abs() < 0.01));
+    // The space keeps its row, so the fourth row is the first word's second
+    // neighbour's, and only the last letter starts a column.
+    for (glyph, rows) in glyphs.iter().zip([0.0, 1.0, 3.0, 0.0]) {
+        assert_near(glyph.y - TOP, first + rows * row);
+    }
+    let middle = |glyph: &Glyph| glyph.x - LEFT + advance(&glyph.character, 20.0) / 2.0;
+    assert!((middle(&glyphs[0]) - row / 2.0).abs() < 0.3);
+    assert!((middle(&glyphs[3]) - row * 1.5).abs() < 0.3);
+
+    let from_right = stacked(false);
+    assert!((middle(&from_right[0]) - (300.0 - row / 2.0)).abs() < 0.3);
+    assert!((middle(&from_right[3]) - (300.0 - row * 1.5)).abs() < 0.3);
+}
+
+/// `vert="eaVert"`: an East Asian character stands in the middle of its turned
+/// line, directly after what comes before it.
+#[test]
+fn upright_east_asian_characters_stay_in_their_line() {
+    let glyphs = Text::new(&["a\u{65E5}\u{672C}"])
+        .body(|body| body.upright = UprightCharacters::EastAsian)
+        .boxed(|text_box| text_box.text_rotation_deg = Some(90.0))
+        .glyphs();
+    let start: f64 = TOP + advance("a", 20.0);
+    let upright: Vec<&Glyph> = glyphs
+        .iter()
+        .filter(|glyph| glyph.angle.abs() < 0.01)
+        .collect();
+    // No host needs an East Asian font to run the rest.
+    for (index, glyph) in upright.iter().enumerate() {
+        assert_near(glyph.y, start + index as f64 * 20.0 + 0.859 * 20.0);
+        assert!(glyph.x > LEFT + 300.0 - 1.2 * 20.0 && glyph.x + 20.0 < LEFT + 300.0 + 0.1);
+    }
+}
+
+/// MuPDF's viewers garble some fonts turned by exactly 45 degrees.
+#[test]
+fn turned_text_keeps_off_the_exact_diagonal() {
+    let angle = |turn: f64| {
+        let glyphs = Text::new(&["a"])
+            .size(60.0, 60.0)
+            .boxed(|text_box| text_box.shape_rotation_deg = Some(turn))
+            .glyphs();
+        glyphs[0].angle
+    };
+    for turn in [45.0, 135.0, 315.0] {
+        let off: f64 = (angle(turn) - turn).abs();
+        assert!((0.01..0.05).contains(&off), "{turn}: {off}");
+    }
+    assert!((angle(30.0) - 30.0).abs() < 0.005);
+}

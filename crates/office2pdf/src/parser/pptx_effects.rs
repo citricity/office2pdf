@@ -1,0 +1,219 @@
+//! `a:effectLst`, the shadows, glows and reflections of a shape, a picture or
+//! a run, and how they wrap a shape's finished elements.
+
+use quick_xml::Reader;
+use quick_xml::events::{BytesStart, Event};
+
+use super::super::xml_util::{get_attr_i64, get_attr_str};
+use super::theme::{ColorMapData, ParsedColor, ThemeData, parse_color_from_empty};
+use crate::ir::{
+    EffectPose, EffectShadow, EffectedElement, Effects, FixedElement, FixedElementKind, Glow,
+    Reflection,
+};
+use crate::parser::units::emu_to_pt;
+
+fn points(e: &BytesStart<'_>, name: &[u8]) -> f64 {
+    emu_to_pt(get_attr_i64(e, name).unwrap_or(0))
+}
+
+/// A `ST_PositiveFixedPercentage` or the like, as a share of one.
+fn share(e: &BytesStart<'_>, name: &[u8], default: f64) -> f64 {
+    get_attr_i64(e, name).map_or(default, |value| value as f64 / 100_000.0)
+}
+
+fn degrees(e: &BytesStart<'_>, name: &[u8]) -> f64 {
+    get_attr_i64(e, name).unwrap_or(0) as f64 / 60_000.0
+}
+
+fn pose(e: &BytesStart<'_>) -> EffectPose {
+    let anchor: (f64, f64) = match get_attr_str(e, b"algn").as_deref() {
+        Some("tl") => (0.0, 0.0),
+        Some("t") => (0.5, 0.0),
+        Some("tr") => (1.0, 0.0),
+        Some("l") => (0.0, 0.5),
+        Some("ctr") => (0.5, 0.5),
+        Some("r") => (1.0, 0.5),
+        Some("bl") => (0.0, 1.0),
+        Some("br") => (1.0, 1.0),
+        _ => (0.5, 1.0),
+    };
+    // PowerPoint itself writes nothing steeper; near a right angle the tangent
+    // would throw the shadow off any page.
+    let skew = |name: &[u8]| degrees(e, name).clamp(-89.0, 89.0);
+    let scale = |name: &[u8]| share(e, name, 1.0).clamp(-20.0, 20.0);
+    EffectPose {
+        distance: points(e, b"dist"),
+        direction_deg: degrees(e, b"dir"),
+        scale: (scale(b"sx"), scale(b"sy")),
+        skew_deg: (skew(b"kx"), skew(b"ky")),
+        anchor,
+        turns_with_shape: get_attr_str(e, b"rotWithShape")
+            .is_none_or(|value| value != "0" && value != "false"),
+    }
+}
+
+/// Read an `a:effectLst` whose start was just read, to its end.
+pub(super) fn read_effects(
+    reader: &mut Reader<&[u8]>,
+    theme: &ThemeData,
+    color_map: &ColorMapData,
+) -> Effects {
+    let mut effects = Effects::default();
+    let mut depth: usize = 1;
+    while let Ok(event) = reader.read_event() {
+        match event {
+            Event::Start(ref e) => match e.local_name().as_ref() {
+                b"outerShdw" | b"innerShdw" | b"glow" => {
+                    let start: BytesStart<'_> = e.to_owned();
+                    let color: Option<ParsedColor> = read_color(reader, theme, color_map);
+                    take_colored(&mut effects, &start, color);
+                }
+                name => {
+                    depth += 1;
+                    if name == b"reflection" {
+                        effects.reflection = Some(reflection(e));
+                    }
+                }
+            },
+            Event::Empty(ref e) => match e.local_name().as_ref() {
+                b"outerShdw" | b"innerShdw" | b"glow" => {
+                    let black = ParsedColor {
+                        color: Some(crate::ir::Color::black()),
+                        ..ParsedColor::default()
+                    };
+                    take_colored(&mut effects, e, Some(black));
+                }
+                b"reflection" => effects.reflection = Some(reflection(e)),
+                b"softEdge" => {
+                    effects.soft_edge = Some(points(e, b"rad")).filter(|radius| *radius > 0.0);
+                }
+                _ => {}
+            },
+            Event::End(_) => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    effects
+}
+
+/// The colour in an effect whose start was just read, to that effect's end.
+fn read_color(
+    reader: &mut Reader<&[u8]>,
+    theme: &ThemeData,
+    color_map: &ColorMapData,
+) -> Option<ParsedColor> {
+    let mut color: Option<ParsedColor> = None;
+    let mut depth: usize = 1;
+    while let Ok(event) = reader.read_event() {
+        match event {
+            Event::Start(ref e) if crate::parser::drawingml::is_color(e.local_name().as_ref()) => {
+                // Reads the colour's end too.
+                color = Some(super::theme::parse_color_from_start(
+                    reader, e, theme, color_map,
+                ));
+            }
+            Event::Start(_) => depth += 1,
+            Event::Empty(ref e) if crate::parser::drawingml::is_color(e.local_name().as_ref()) => {
+                color = Some(parse_color_from_empty(e, theme, color_map));
+            }
+            Event::End(_) => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    color
+}
+
+fn take_colored(effects: &mut Effects, e: &BytesStart<'_>, color: Option<ParsedColor>) {
+    let Some(parsed) = color else { return };
+    let Some(paint) = parsed.color else { return };
+    let color: [u8; 3] = [paint.r, paint.g, paint.b];
+    let opacity: f64 = parsed.alpha.unwrap_or(1.0).clamp(0.0, 1.0);
+    let shadow = || EffectShadow {
+        blur_radius: points(e, b"blurRad").max(0.0),
+        color,
+        opacity,
+        pose: pose(e),
+    };
+    match e.local_name().as_ref() {
+        b"outerShdw" => effects.outer_shadow = Some(shadow()),
+        b"innerShdw" => effects.inner_shadow = Some(shadow()),
+        _ => {
+            effects.glow = Some(Glow {
+                radius: points(e, b"rad"),
+                color,
+                opacity,
+            })
+            .filter(|glow| glow.radius > 0.0);
+        }
+    }
+}
+
+fn reflection(e: &BytesStart<'_>) -> Reflection {
+    Reflection {
+        blur_radius: points(e, b"blurRad").max(0.0),
+        start: (share(e, b"stA", 1.0), share(e, b"stPos", 0.0)),
+        end: (share(e, b"endA", 0.0), share(e, b"endPos", 1.0)),
+        pose: pose(e),
+    }
+}
+
+/// Whether an element is text, on its own or shown by a camera.
+fn is_text(kind: &FixedElementKind) -> bool {
+    match kind {
+        FixedElementKind::TextBox(text_box) => {
+            text_box.fill.is_none()
+                && text_box
+                    .stroke
+                    .as_ref()
+                    .is_none_or(|line| line.style == crate::ir::BorderLineStyle::None)
+        }
+        FixedElementKind::Warped(_) => true,
+        FixedElementKind::Projected(projected) => is_text(&projected.element.kind),
+        _ => false,
+    }
+}
+
+/// Wrap a shape's or picture's finished elements in its effects.
+pub(super) fn wrap_in_effects(
+    elements: Vec<FixedElement>,
+    effects: Effects,
+    (x, y, width, height): (f64, f64, f64, f64),
+    rotation_deg: f64,
+    is_filled: bool,
+) -> Vec<FixedElement> {
+    if effects.is_empty() || elements.is_empty() {
+        return elements;
+    }
+    let (mut text, mut body): (Vec<FixedElement>, Vec<FixedElement>) = elements
+        .into_iter()
+        .partition(|element| is_text(&element.kind));
+    for element in text.iter_mut().chain(&mut body) {
+        element.x -= x;
+        element.y -= y;
+    }
+    vec![FixedElement {
+        x,
+        y,
+        width,
+        height,
+        kind: FixedElementKind::Effected(Box::new(EffectedElement {
+            body,
+            text,
+            text_casts: !is_filled,
+            effects,
+            rotation_deg,
+        })),
+    }]
+}

@@ -20,7 +20,7 @@
         let key = str(it.at(1)) + c
         let a = chars.at(key, default: none)
         if a == none {
-          a = if st.u { st.z } else { measure((st.i)(c)).width / 1pt }
+          a = if st.u { st.r } else { measure((st.i)(c)).width / 1pt }
           chars.insert(key, a)
         }
         nominal += a
@@ -223,8 +223,8 @@
   y
 }
 
-// Place lines in a box `h` high.
-#let o2p-pptx-place(styles, w, h, lines, anchor: 0, center: false, wrap: true, cols: 1, gap: 0) = {
+// Place lines in a box `h` high, from its bottom up when they run `back`.
+#let o2p-pptx-place(styles, w, h, lines, anchor: 0, center: false, wrap: true, cols: 1, gap: 0, back: false) = {
   if lines.len() == 0 { return }
   let eps = 0.02
 
@@ -286,7 +286,8 @@
                   text(tracking: 0pt, spacing: (m.at(0) / t.len() + extra) * 1pt, t)
                 } else if st.u {
                   for c in t.clusters() {
-                    box(width: st.z * 1pt, height: 0pt, place(top + left, dy: -0.842 * st.z * 1pt, rotate(-90deg, box(width: st.z * 1pt, height: st.z * 1pt, text(top-edge: 0.859em, bottom-edge: -0.141em, c)))))
+                    // Turned about its corner: the middle of a box of no height is not its own.
+                    box(width: st.r * 1pt, height: 0pt, place(top + left, dy: (st.r - st.x) * 1pt, rotate(-90deg, origin: top + left, box(width: st.r * 1pt, height: st.r * 1pt, align(std.center, text(top-edge: st.b * 1pt, bottom-edge: (st.b - st.r) * 1pt, c))))))
                   }
                 } else if st.k {
                   box(skew(ax: -18.778deg, origin: bottom + left, text(tracking: m.at(1) * 1pt, bottom-edge: "baseline", t)))
@@ -303,7 +304,7 @@
         let room = calc.max(width, 0) * 1.2 + 200
         // Right to left, everything is measured from the right edge.
         let at = if l.rtl { 2 * ci * (w + gap) + w - dx - x - room } else { dx + x }
-        place(top + left, dx: at * 1pt, dy: (y + l.seat - l.asc) * 1pt,
+        place(top + left, dx: at * 1pt, dy: ((if back { h - y - l.adv } else { y }) + l.seat - l.asc) * 1pt,
           box(width: room * 1pt, {
             set text(top-edge: l.asc * 1pt, bottom-edge: -l.desc * 1pt, dir: if l.rtl { rtl } else { ltr })
             set align(start)
@@ -315,7 +316,7 @@
   }
 }
 
-#let o2p-pptx-body(styles, w, h, paras, anchor: 0, center: false, wrap: true, cols: 1, gap: 0) = context {
+#let o2p-pptx-body(styles, w, h, paras, anchor: 0, center: false, wrap: true, cols: 1, gap: 0, back: false) = context {
   let lines = o2p-pptx-lines(styles, w, paras, wrap)
-  o2p-pptx-place(styles, w, h, lines, anchor: anchor, center: center, wrap: wrap, cols: cols, gap: gap)
+  o2p-pptx-place(styles, w, h, lines, anchor: anchor, center: center, wrap: wrap, cols: cols, gap: gap, back: back)
 }

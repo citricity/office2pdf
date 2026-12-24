@@ -3,9 +3,12 @@
 use std::fmt::Write;
 
 use super::*;
-use crate::ir::{ProjectedElement, ProjectionPivot, WarpedText};
+use crate::ir::{
+    EffectedElement, ProjectedElement, ProjectionPivot, UprightCharacters, WarpedText,
+};
+use crate::render::effects::{EFFECTS_MARKER, ShapeEffects};
 use crate::render::warp_outline::{is_known_warp, runs_along_tracks};
-use crate::render::warped_text::warp_marker;
+use crate::render::warped_text::{Fit, warp_marker};
 
 /// Typst has no matrix transform, so the map is taken apart into a turn of a
 /// horizontal shear of a stretch: `R(turn) · Shear(shear) · diag(x, y)`.
@@ -54,6 +57,10 @@ pub(super) fn write_projected(
         );
     }
 
+    // Both turns count when it comes to the diagonal.
+    let turn_deg: f64 =
+        off_the_diagonal(factors.turn_deg + projected.rotation_deg) - projected.rotation_deg;
+
     out.push_str("#context {\n");
     match (&element.kind, projected.pivot) {
         (FixedElementKind::TextBox(text_box), ProjectionPivot::Text) => {
@@ -74,7 +81,7 @@ pub(super) fn write_projected(
          skew(ax: {}deg, origin: top + left, reflow: false, \
          scale(x: {}%, y: {}%, origin: top + left, reflow: false, \
          move(dx: -pivot.at(0), dy: -pivot.at(1), box(width: {}pt, height: {}pt)[#place(top + left)[",
-        format_f64(factors.turn_deg),
+        format_f64(turn_deg),
         format_f64(factors.shear_deg),
         format_f64(factors.stretch.0 * 100.0),
         format_f64(factors.stretch.1 * 100.0),
@@ -129,15 +136,26 @@ pub(super) fn write_warped(
     if let FixedElementKind::TextBox(text_box) = &mut element.kind
         && is_known_warp(&warped.preset)
     {
-        // Vertical text is wrapped to the box's height and then warped level.
-        if text_box.text_rotation_deg.take().is_some() {
+        let fit = Fit {
+            wraps: !text_box.no_wrap,
+            fills_track: warped.fills_track,
+        };
+        // Stacked letters are warped as they stand. Other vertical text is
+        // wrapped to the box's height and then warped level.
+        let is_stacked: bool = text_box
+            .powerpoint
+            .as_ref()
+            .is_some_and(|body| body.upright == UprightCharacters::All);
+        if !is_stacked && text_box.text_rotation_deg.take().is_some() {
             std::mem::swap(&mut element.width, &mut element.height);
         }
         // Text on a track never wraps: it is set smaller when it is too long.
         text_box.no_wrap |= runs_along_tracks(&warped.preset);
         // Only the text's own shape counts, so an unwrapped line may have all
         // the room it needs.
-        if text_box.no_wrap {
+        if text_box.no_wrap && is_stacked {
+            element.height = UNWRAPPED_WIDTH_PT;
+        } else if text_box.no_wrap {
             element.width = UNWRAPPED_WIDTH_PT;
         }
         text_box.auto_fit = false;
@@ -147,6 +165,7 @@ pub(super) fn write_warped(
             (width, height),
             &line_alignments(&text_box.content),
             &warped.adjustments,
+            fit,
         );
         let _ = write!(
             out,
@@ -163,6 +182,45 @@ pub(super) fn write_warped(
     if turned {
         out.push_str("]]\n");
     }
+    Ok(())
+}
+
+/// Put a shape and its text in boxes marked for [`super::super::effects`] to
+/// draw their effects around.
+pub(super) fn write_effected(
+    out: &mut String,
+    effected: &EffectedElement,
+    (width, height): (f64, f64),
+    ctx: &mut GenCtx,
+) -> Result<(), ConvertError> {
+    let marker = ShapeEffects {
+        effects: effected.effects.clone(),
+        centre: (width / 2.0, height / 2.0),
+        rotation_deg: effected.rotation_deg,
+        text_casts: effected.text_casts,
+    };
+    let open = |out: &mut String| {
+        let _ = write!(
+            out,
+            "#place(top + left, box(width: {0}pt, height: {0}pt, clip: true)[",
+            format_f64(UNWRAPPED_WIDTH_PT),
+        );
+    };
+    open(out);
+    let _ = write!(
+        out,
+        "#place(top + left, metadata(\"{EFFECTS_MARKER}{}\"))",
+        escape_typst_string(&serde_json::to_string(&marker).unwrap_or_default()),
+    );
+    for elements in [&effected.body, &effected.text] {
+        open(out);
+        for element in elements {
+            // Off the slide's own bottom edge nothing is cut short here.
+            generate_fixed_element(out, element, UNWRAPPED_WIDTH_PT, ctx)?;
+        }
+        out.push_str("])\n");
+    }
+    out.push_str("])\n");
     Ok(())
 }
 

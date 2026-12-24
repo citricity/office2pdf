@@ -33,7 +33,7 @@ use std::fmt::Write;
 use super::lists::renderable_unordered_marker;
 use super::pptx_line_breaks::{Join, LineBreaks};
 use super::*;
-use crate::ir::{LineLanguage, MarkerPicture, PairKerning, PowerPointTextBody};
+use crate::ir::{LineLanguage, MarkerPicture, PairKerning, PowerPointTextBody, UprightCharacters};
 use crate::render::font_subst;
 
 const LAYOUT_FUNCTION: &str = include_str!("pptx_text_layout.typ");
@@ -175,7 +175,7 @@ impl<'a> Styles<'a> {
         let size = font_size(style);
         let _ = writeln!(
             self.source,
-            "(i: it => {{ let g = image(\"{path}\", height: {}pt); box(width: measure(g).width, height: 0pt, place(bottom + left, g)) }}, o: it => it, z: {}, a: 0, d: 0, t: 0, k: false, u: false, c: false, w: 1),",
+            "(i: it => {{ let g = image(\"{path}\", height: {}pt); box(width: measure(g).width, height: 0pt, place(bottom + left, g)) }}, o: it => it, z: {}, a: 0, d: 0, t: 0, k: false, u: false, r: 0, b: 0, x: 0, c: false, w: 1),",
             number(size * MARKER_PICTURE_EM),
             number(size),
         );
@@ -184,7 +184,7 @@ impl<'a> Styles<'a> {
     }
 
     /// The style that sets `text`, a part of `run`.
-    fn index(&mut self, run: &Run, text: &str, upright: bool) -> usize {
+    fn index(&mut self, run: &Run, text: &str, upright: UprightCharacters) -> usize {
         let script = text.chars().next().map_or(Script::Latin, script);
         let key = (
             TextStyle {
@@ -214,13 +214,19 @@ impl<'a> Styles<'a> {
         let spacing = (run.style.letter_spacing.unwrap_or(0.0) * 8.0).round() / 8.0;
         style.letter_spacing = (spacing != 0.0).then_some(spacing);
         let mut advance = 1.0;
-        let outline = pptx_fonts::synthetic_bold_pt(&style, size).map(|width| {
+        // PowerPoint thickens no text that it paints as a shape.
+        let is_plain: bool = style.color_alpha.is_none_or(|alpha| alpha >= 1.0)
+            && !matches!(
+                style.glyph_fill.as_deref(),
+                Some(crate::ir::GlyphFill::Gradient(_))
+            );
+        let outline = pptx_fonts::synthetic_bold_pt(&style, size).and_then(|width| {
             advance = pptx_fonts::synthetic_bold_advance(
                 style.font_family.as_deref().unwrap_or_default(),
             );
             style.bold = None;
             let paint = style.color.as_ref().map_or("black".to_string(), rgb);
-            format!(", stroke: {}pt + {paint}", number(width))
+            is_plain.then(|| format!(", stroke: {}pt + {paint}", number(width)))
         });
         let family = font_subst::painted_family_for_text(
             style
@@ -247,20 +253,75 @@ impl<'a> Styles<'a> {
         } else {
             ""
         };
+        let mut size = size;
+        let (mut ascent, mut descent) = (ascent * size, descent * size);
+        let cell = match upright {
+            UprightCharacters::All => {
+                let cell = Cell::stacked(&family, size);
+                // The line is as wide as its rows are high.
+                size = cell.height / 1.2;
+                (ascent, descent) = (cell.above, cell.height - cell.above);
+                Some(cell)
+            }
+            UprightCharacters::EastAsian if script == Script::EastAsian => {
+                Some(Cell::in_turned_line(size))
+            }
+            _ => None,
+        };
+        let is_upright = cell.is_some();
+        let cell = cell.unwrap_or_default();
         let _ = writeln!(
             self.source,
-            "(i: it => {hide}(text({params}{}it)), o: it => [{}#it{}], z: {z}, a: {}, d: {}, t: {}, k: {slant}, u: {}, c: {}, w: {advance}),",
+            "(i: it => {hide}(text({params}{}it)), o: it => [{}#it{}], z: {z}, a: {}, d: {}, t: {}, k: {slant}, u: {is_upright}, r: {}, b: {}, x: {}, c: {}, w: {advance}),",
             if params.is_empty() { "" } else { ", " },
             wrappers.concat(),
             "]".repeat(wrappers.len()),
-            number(ascent * size),
-            number(descent * size),
+            number(ascent),
+            number(descent),
             number(spacing),
-            upright && script == Script::EastAsian,
+            number(cell.height),
+            number(cell.baseline),
+            number(cell.above),
             is_joined(text),
             z = number(size),
         );
         self.keys.len() - 1
+    }
+}
+
+/// The square a character stands upright in within a turned line, in points.
+#[derive(Default)]
+struct Cell {
+    /// Its height, which is how far along the line it reaches.
+    height: f64,
+    /// From its top to the character's baseline.
+    baseline: f64,
+    /// How far it reaches over the line's own baseline.
+    above: f64,
+}
+
+impl Cell {
+    fn in_turned_line(size: f64) -> Self {
+        Self {
+            height: size,
+            baseline: 0.859 * size,
+            above: 0.842 * size,
+        }
+    }
+
+    /// The row of a stacked character: its font's Windows line and a sixth of
+    /// that above, as measured with Calibri, Arial and MS Gothic.
+    fn stacked(family: &str, size: f64) -> Self {
+        let (ascent, descent) =
+            crate::render::pdf::font_windows_metrics_em(family).unwrap_or((0.95, 0.25));
+        let line = ascent + descent;
+        let height = line * 7.0 / 6.0 * size;
+        Self {
+            height,
+            baseline: (ascent + line / 6.0) * size,
+            // What the layout gives a line of 100% above its baseline.
+            above: 0.75 * height,
+        }
     }
 }
 
@@ -304,7 +365,7 @@ fn line_shares(family: &str) -> (f64, f64) {
 struct Items<'a, 'b> {
     out: &'a mut String,
     styles: &'a mut Styles<'b>,
-    upright: bool,
+    upright: UprightCharacters,
     /// Whether the line may break before the next word.
     breakable: bool,
     breaks: LineBreaks,
@@ -381,7 +442,8 @@ impl Items<'_, '_> {
                 0 => {
                     let start = *word_start.get_or_insert(offset);
                     let following = characters.peek().map(|(_, following)| *following);
-                    let break_after = script(character) == Script::EastAsian
+                    let break_after = self.upright == UprightCharacters::All
+                        || script(character) == Script::EastAsian
                         || matches!(character, '-' | '\u{2013}' | '\u{2014}')
                         || following.is_some_and(|c| script(c) == Script::EastAsian);
                     if break_after {
@@ -427,6 +489,12 @@ impl Items<'_, '_> {
             return;
         };
         let text = &run.text[start..end];
+        if self.upright == UprightCharacters::All {
+            // A stack breaks between any two characters.
+            let style = self.styles.index(run, text, self.upright);
+            self.item(0, style, text, Join::Free, false);
+            return;
+        }
         let script = text.chars().next().map_or(Script::Latin, script);
         let language = run.style.line_language.unwrap_or(LineLanguage::Other);
         let next = run.text[end..].chars().next().or(self.following);
@@ -521,13 +589,22 @@ fn write_paragraph(
     style: &ParagraphStyle,
     extra: &crate::ir::PowerPointParagraph,
     items: &str,
+    upright: UprightCharacters,
 ) {
-    let (mark_ascent, mark_descent) = extra
+    let mut mark_size = extra.mark_font_size_pt.clamp(0.1, MAX_FONT_SIZE_PT);
+    let (mut mark_ascent, mut mark_descent) = extra
         .mark_font_family
         .as_deref()
         .map_or((0.0, 0.0), |family| {
             line_shares(pptx_fonts::printed_family(family))
         });
+    if upright == UprightCharacters::All {
+        let family = extra.mark_font_family.as_deref().unwrap_or("Arial");
+        let cell = Cell::stacked(pptx_fonts::printed_family(family), mark_size);
+        mark_size = cell.height / 1.2;
+        mark_ascent = cell.above / mark_size;
+        mark_descent = (cell.height - cell.above) / mark_size;
+    }
     let alignment = match style.alignment {
         Some(Alignment::Center) => 1,
         Some(Alignment::Right) => 2,
@@ -572,7 +649,7 @@ fn write_paragraph(
         number(style.space_after.unwrap_or(0.0)),
         number(spacing.max(0.0)),
         number(default_tab),
-        number(extra.mark_font_size_pt.clamp(0.1, MAX_FONT_SIZE_PT)),
+        number(mark_size),
         number(mark_ascent),
         number(mark_descent),
     );
@@ -605,7 +682,7 @@ pub(super) fn paragraphs_source(
         let mut writer = Items {
             out: &mut items,
             styles: &mut *styles,
-            upright: body.upright_east_asian,
+            upright: body.upright,
             breakable: true,
             breaks: LineBreaks::new(paragraph.style.line_break_rules),
             following: None,
@@ -635,9 +712,7 @@ pub(super) fn paragraphs_source(
                 footnote: None,
                 inline_box: None,
             };
-            let style = writer
-                .styles
-                .index(&run, &marker.text, body.upright_east_asian);
+            let style = writer.styles.index(&run, &marker.text, body.upright);
             writer.item(4, style, &run.text, Join::Free, false);
         }
         if !blank {
@@ -651,7 +726,7 @@ pub(super) fn paragraphs_source(
                 writer.run(run);
             }
         }
-        write_paragraph(&mut source, &paragraph.style, extra, &items);
+        write_paragraph(&mut source, &paragraph.style, extra, &items, body.upright);
     }
     Some(source)
 }
@@ -698,7 +773,7 @@ pub(super) fn write_text_body(
     let column_width = ((inner_width - gap * f64::from(columns - 1)) / f64::from(columns)).max(0.0);
     let _ = writeln!(
         out,
-        "#place(top + left, dx: {}pt, dy: {}pt, o2p-pptx-body(({}), {}, {}, ({source}), anchor: {}, center: {}, wrap: {}, cols: {}, gap: {}))",
+        "#place(top + left, dx: {}pt, dy: {}pt, o2p-pptx-body(({}), {}, {}, ({source}), anchor: {}, center: {}, wrap: {}, cols: {}, gap: {}, back: {}))",
         number(x),
         number(y),
         styles.source,
@@ -709,6 +784,7 @@ pub(super) fn write_text_body(
         !text_box.no_wrap,
         columns,
         number(gap),
+        body.lines_from_left,
     );
     true
 }

@@ -33,7 +33,7 @@ use tracing::debug;
 use typst::text::{FontStretch, FontWeight};
 
 use crate::ir::{
-    Block, Document, FixedElementKind, HFInline, HeaderFooter, Page, Paragraph, Table,
+    Block, Document, FixedElement, FixedElementKind, HFInline, HeaderFooter, Page, Paragraph, Table,
 };
 
 use super::font_context::FontSearchContext;
@@ -2141,6 +2141,21 @@ fn unprojected(kind: &FixedElementKind) -> &FixedElementKind {
     }
 }
 
+/// What a slide's elements hold, looking into those with effects.
+fn held_kinds(elements: &[FixedElement]) -> Vec<&FixedElementKind> {
+    elements
+        .iter()
+        .flat_map(|element| match &element.kind {
+            FixedElementKind::Effected(effected) => {
+                let mut kinds = held_kinds(&effected.body);
+                kinds.extend(held_kinds(&effected.text));
+                kinds
+            }
+            kind => vec![unprojected(kind)],
+        })
+        .collect()
+}
+
 fn collect_block_fonts(block: &Block, fonts: &mut BTreeSet<FontRequest>) {
     visit_block_fonts(block, &mut |font, text| {
         fonts.insert((font.to_string(), text_script(text)));
@@ -2179,8 +2194,8 @@ fn collect_document_font_requests(doc: &Document) -> BTreeSet<FontRequest> {
                 }
             }
             Page::Fixed(page) => {
-                for element in &page.elements {
-                    match unprojected(&element.kind) {
+                for kind in held_kinds(&page.elements) {
+                    match kind {
                         FixedElementKind::TextBox(text_box) => {
                             for block in &text_box.content {
                                 collect_block_fonts(block, &mut fonts);
@@ -2197,7 +2212,8 @@ fn collect_document_font_requests(doc: &Document) -> BTreeSet<FontRequest> {
                         | FixedElementKind::Shape(_)
                         | FixedElementKind::SmartArt(_)
                         | FixedElementKind::Projected(_)
-                        | FixedElementKind::Warped(_) => {}
+                        | FixedElementKind::Warped(_)
+                        | FixedElementKind::Effected(_) => {}
                     }
                 }
             }
@@ -2278,10 +2294,9 @@ pub(crate) fn document_requests_font_families(doc: &Document) -> bool {
                     .is_some_and(header_footer_requests_font_family)
                 || page.content.iter().any(block_requests_font_family)
         }
-        Page::Fixed(page) => page
-            .elements
-            .iter()
-            .any(|element| match unprojected(&element.kind) {
+        Page::Fixed(page) => held_kinds(&page.elements)
+            .into_iter()
+            .any(|kind| match kind {
                 FixedElementKind::TextBox(text_box) => {
                     text_box.content.iter().any(block_requests_font_family)
                 }
@@ -2303,7 +2318,8 @@ pub(crate) fn document_requests_font_families(doc: &Document) -> bool {
                 FixedElementKind::Shape(_)
                 | FixedElementKind::SmartArt(_)
                 | FixedElementKind::Projected(_)
-                | FixedElementKind::Warped(_) => false,
+                | FixedElementKind::Warped(_)
+                | FixedElementKind::Effected(_) => false,
             }),
         Page::Sheet(page) => {
             page.header_footer_stories()

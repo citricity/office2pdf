@@ -2726,6 +2726,7 @@ fn a_warped_drawing_label_requests_its_font() {
         element: label,
         preset: "textArchUp".to_string(),
         adjustments: Vec::new(),
+        fills_track: false,
         rotation_deg: 0.0,
     })));
     let group = Block::DrawingGroup(Box::new(crate::ir::DrawingGroup {

@@ -184,6 +184,7 @@ pub(super) fn extract_cell_text_style(
         color_alpha: None,
         glyph_fill: None,
         glyph_outline: None,
+        effects: None,
         line_language: None,
         highlight: None,
         vertical_align: None,

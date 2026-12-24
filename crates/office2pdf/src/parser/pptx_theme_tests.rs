@@ -791,7 +791,7 @@ fn theme_xml_with_effect_styles() -> &'static str {
 #[test]
 fn effect_ref_resolves_the_first_theme_effect_style() {
     let theme = parse_theme_xml(theme_xml_with_effect_styles());
-    let shadow = resolve_effect_ref(1, None, &theme, &default_color_map())
+    let shadow = theme::resolve_effect_ref(1, None, &theme, &default_color_map())
         .expect("idx 1 resolves to the first effect style");
 
     assert!((shadow.blur_radius - emu_to_pt(40000)).abs() < 1e-9);
@@ -809,7 +809,7 @@ fn effect_ref_resolves_the_first_theme_effect_style() {
 #[test]
 fn effect_ref_resolves_each_index_to_its_own_entry() {
     let theme = parse_theme_xml(theme_xml_with_effect_styles());
-    let shadow = resolve_effect_ref(2, None, &theme, &default_color_map())
+    let shadow = theme::resolve_effect_ref(2, None, &theme, &default_color_map())
         .expect("idx 2 resolves to the second effect style");
 
     assert!((shadow.blur_radius - emu_to_pt(76200)).abs() < 1e-9);
@@ -825,7 +825,7 @@ fn effect_ref_resolves_each_index_to_its_own_entry() {
 fn effect_ref_binds_its_color_to_the_placeholder() {
     let theme = parse_theme_xml(theme_xml_with_effect_styles());
     let reference_color = Color::new(0x44, 0x72, 0xC4);
-    let shadow = resolve_effect_ref(3, Some(reference_color), &theme, &default_color_map())
+    let shadow = theme::resolve_effect_ref(3, Some(reference_color), &theme, &default_color_map())
         .expect("idx 3 resolves to the third effect style");
 
     assert_eq!(shadow.color, reference_color);
@@ -849,8 +849,8 @@ fn effect_ref_resolves_the_theme_top_bevel() {
 #[test]
 fn effect_ref_index_zero_and_out_of_range_resolve_to_nothing() {
     let theme = parse_theme_xml(theme_xml_with_effect_styles());
-    assert!(resolve_effect_ref(0, None, &theme, &default_color_map()).is_none());
-    assert!(resolve_effect_ref(4, None, &theme, &default_color_map()).is_none());
+    assert!(theme::resolve_effect_ref(0, None, &theme, &default_color_map()).is_none());
+    assert!(theme::resolve_effect_ref(4, None, &theme, &default_color_map()).is_none());
 }
 
 /// A shape whose only effect is the `<p:style>` reference gets the theme's
@@ -1324,7 +1324,9 @@ fn a_shadow_takes_a_named_colour() {
     );
     reader.read_event().unwrap();
     let shadow =
-        parse_effect_list(&mut reader, &ThemeData::default(), &ColorMapData::default()).unwrap();
+        effects::read_effects(&mut reader, &ThemeData::default(), &ColorMapData::default())
+            .unposed_shadow()
+            .unwrap();
     assert_eq!(shadow.color, Color::new(0, 0, 0));
     assert!((shadow.opacity - 0.4).abs() < 1e-9);
     assert!((shadow.blur_radius - 4.0).abs() < 1e-9);

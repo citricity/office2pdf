@@ -1,3 +1,4 @@
+use super::effects::EffectedElement;
 use super::elements::Block;
 use super::style::StyleSheet;
 
@@ -262,6 +263,8 @@ pub enum FixedElementKind {
     Projected(Box<ProjectedElement>),
     /// WordArt: a text box whose text is fitted to a warp.
     Warped(Box<WarpedText>),
+    /// A shape or picture with a glow, a reflection and the like.
+    Effected(Box<EffectedElement>),
 }
 
 /// A text box and the `a:prstTxWarp` its text is fitted to.
@@ -273,6 +276,8 @@ pub struct WarpedText {
     pub preset: String,
     /// The `a:avLst` values by name.
     pub adjustments: Vec<(String, f64)>,
+    /// `fromWordArt="1"`: text along a curve is as large as the curve holds.
+    pub fills_track: bool,
     /// Clockwise turn of the whole box about its centre.
     pub rotation_deg: f64,
 }

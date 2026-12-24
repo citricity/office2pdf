@@ -2379,9 +2379,22 @@ pub struct PowerPointTextBody {
     pub columns: u32,
     /// `<a:bodyPr spcCol>` in points.
     pub column_gap_pt: f64,
-    /// `vert="eaVert"`: East Asian characters stand upright in the turned
-    /// line.
-    pub upright_east_asian: bool,
+    /// Which characters stand upright in a turned line.
+    pub upright: UprightCharacters,
+    /// The lines of a turned text follow one another from left to right.
+    pub lines_from_left: bool,
+}
+
+/// Which characters of a turned line PowerPoint keeps upright.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UprightCharacters {
+    #[default]
+    None,
+    /// `vert="eaVert"` and `"mongolianVert"`.
+    EastAsian,
+    /// `vert="wordArtVert"` and `"wordArtVertRtl"`: every character has a row
+    /// of its own, whole words or not.
+    All,
 }
 
 /// The marker and end mark of one [`PowerPointTextBody`] paragraph.
