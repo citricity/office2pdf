@@ -62,6 +62,7 @@ fn numbered(level: u32, scheme: &str, start_at: Option<u32>) -> PptxParagraphEnt
 
 fn bulleted(level: u32) -> PptxParagraphEntry {
     let marker = PptxListMarker::Unordered {
+        picture: None,
         level,
         marker_text: "*".to_string(),
         marker_style: None,

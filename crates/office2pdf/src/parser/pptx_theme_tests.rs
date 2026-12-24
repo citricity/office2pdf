@@ -1144,7 +1144,7 @@ fn neither_paragraph_of_a_name_and_role_pair_takes_the_others_face() {
 #[test]
 fn a_role_paragraph_is_seated_by_its_own_face_alone() {
     let major: &str = "Libertinus Serif";
-    let minor: &str = "DejaVu Sans Mono";
+    let minor: &str = "New Computer Modern";
     let (Some((major_em, _)), Some((minor_em, _)), Some((shared_em, _))) = (
         crate::render::pdf::powerpoint_line_box_em(major),
         crate::render::pdf::powerpoint_line_box_em(minor),

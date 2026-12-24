@@ -67,7 +67,9 @@ pub(super) fn powerpoint_text_body(
         paragraphs: entries
             .iter()
             .map(|entry| {
-                let is_blank = !text::pptx_paragraph_has_visible_content(&entry.paragraph);
+                // A space or a line break is text enough for a marker.
+                let is_blank = pptx_paragraph_is_blank_list_item(&entry.paragraph)
+                    || entry.paragraph.runs.iter().all(|run| run.text.is_empty());
                 PowerPointParagraph {
                     marker: numbering.marker(entry, is_blank),
                     mark_font_family: entry
@@ -116,12 +118,14 @@ impl Numbering {
             PptxListMarker::Unordered {
                 marker_text,
                 marker_style,
+                picture,
                 ..
             } => {
                 self.levels[level] = None;
                 Some(PowerPointMarker {
                     text: marker_text.clone(),
                     style: marker_style.clone().unwrap_or_default(),
+                    picture: picture.clone(),
                 })
             }
             PptxListMarker::Ordered {
@@ -138,6 +142,7 @@ impl Numbering {
                 Some(PowerPointMarker {
                     text: format_auto_number(&auto_numbering.scheme, number),
                     style: marker_style.clone().unwrap_or_default(),
+                    picture: None,
                 })
             }
         }

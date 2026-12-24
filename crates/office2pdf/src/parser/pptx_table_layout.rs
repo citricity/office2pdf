@@ -40,6 +40,8 @@ struct Source<'a> {
     shape: TableShape,
     right_to_left: bool,
     style_id: Option<String>,
+    /// The table's own fill, under its cells.
+    background: Option<StatedFill>,
     column_widths: Vec<f64>,
     row_heights: Vec<f64>,
     rows: Vec<Vec<Cell<'a>>>,
@@ -100,7 +102,7 @@ pub(super) fn parse_powerpoint_table(
     let mirrored = source.right_to_left;
     let mut table = PowerPointTable {
         lines: table_lines(&source, format, &owners),
-        background: match format.background {
+        background: match source.background.or(format.background) {
             Some(StatedFill::Solid(color, alpha)) => Some((color, alpha)),
             _ => None,
         },
@@ -155,10 +157,11 @@ fn lay_out_cell(
             color.r, color.g, color.b
         )
     });
-    let font = match text.theme_font.as_deref() {
-        Some("major") => r#"<latin typeface="+mj-lt"/><ea typeface="+mj-ea"/>"#,
-        Some("minor") => r#"<latin typeface="+mn-lt"/><ea typeface="+mn-ea"/>"#,
-        _ => "",
+    let font = match (text.latin_font.as_deref(), text.theme_font.as_deref()) {
+        (Some(font), _) => format!(r#"<latin typeface="{}"/>"#, quick_xml::escape::escape(font)),
+        (None, Some("major")) => r#"<latin typeface="+mj-lt"/><ea typeface="+mj-ea"/>"#.to_string(),
+        (None, Some("minor")) => r#"<latin typeface="+mn-lt"/><ea typeface="+mn-ea"/>"#.to_string(),
+        _ => String::new(),
     };
     for level in 1..=9 {
         let _ = write!(
@@ -197,7 +200,11 @@ fn lay_out_cell(
         cell.list_style,
         paragraphs,
     );
-    let part = parse_slide_xml_inner(&xml, ctx, false, None).ok()?;
+    let ctx = SlideParseContext {
+        inherited_text_body_defaults: ctx.table_text_defaults,
+        ..*ctx
+    };
+    let part = parse_slide_xml_inner(&xml, &ctx, false, None).ok()?;
     let mut text_box = None;
     let mut gradient = None;
     for element in part.elements {
@@ -490,8 +497,25 @@ fn read_table<'a>(xml: &'a str, ctx: &SlideParseContext<'_>) -> Option<Source<'a
                     }
                     continue;
                 }
+                if in_solid_fill && is_color(element) {
+                    let color = if is_empty {
+                        parse_color_from_empty(element, ctx.theme, ctx.color_map)
+                    } else {
+                        parse_color_from_start(&mut reader, element, ctx.theme, ctx.color_map)
+                    };
+                    if let Some(value) = color.color {
+                        source.background = Some(StatedFill::Solid(value, color.alpha));
+                    }
+                    continue;
+                }
                 match local {
+                    b"solidFill" => in_solid_fill = !is_empty,
+                    b"noFill" => source.background = Some(StatedFill::Hidden),
+                    b"effectLst" if !is_empty => {
+                        reader.read_to_end(element.name()).ok()?;
+                    }
                     b"tblPr" => {
+                        source.right_to_left = is_on(element, b"rtl");
                         source.shape = TableShape {
                             first_row: is_on(element, b"firstRow"),
                             last_row: is_on(element, b"lastRow"),
@@ -515,7 +539,6 @@ fn read_table<'a>(xml: &'a str, ctx: &SlideParseContext<'_>) -> Option<Source<'a
                         ..Cell::default()
                     }),
                     b"txBody" if !is_empty => part = Part::Text,
-                        source.right_to_left = is_on(element, b"rtl");
                     b"tcPr" => {
                         let cell = source.rows.last_mut()?.last_mut()?;
                         cell.margins = [b"marL", b"marT", b"marR", b"marB"]

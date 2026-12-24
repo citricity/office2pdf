@@ -121,18 +121,39 @@ impl PlaceholderGeometryMap {
         layout_xml: Option<&str>,
         master_xml: Option<&str>,
         theme: &ThemeData,
-        layout_color_map: &ColorMapData,
-        master_color_map: &ColorMapData,
+        color_map: &ColorMapData,
         master_text_styles: PptxMasterTextStyles,
     ) -> Self {
         Self {
             layout: layout_xml
-                .map(|xml| scan_layer_placeholders(xml, theme, layout_color_map))
+                .map(|xml| scan_layer_placeholders(xml, theme, color_map))
                 .unwrap_or_default(),
             master: master_xml
-                .map(|xml| scan_layer_placeholders(xml, theme, master_color_map))
+                .map(|xml| scan_layer_placeholders(xml, theme, color_map))
                 .unwrap_or_default(),
             master_text_styles,
+        }
+    }
+
+    /// Look up the bullet pictures the layout or the master states.
+    pub(super) fn resolve_bullet_pictures(
+        &mut self,
+        is_master: bool,
+        images: &super::SlideImageMap,
+    ) {
+        let entries = if is_master {
+            self.master_text_styles
+                .title
+                .resolve_bullet_pictures(images);
+            self.master_text_styles.body.resolve_bullet_pictures(images);
+            &mut self.master
+        } else {
+            &mut self.layout
+        };
+        for entry in entries {
+            if let Some(defaults) = &mut entry.text_defaults {
+                defaults.resolve_bullet_pictures(images);
+            }
         }
     }
 
@@ -144,18 +165,25 @@ impl PlaceholderGeometryMap {
         ph_type: Option<&str>,
         ph_idx: Option<&str>,
     ) -> PptxTextBodyStyleDefaults {
+        // A placeholder stating neither type nor index has index 0, which is
+        // the layout's title: PowerPoint then sets it as a title.
+        let layout: Option<&LayerPlaceholder> = find_in_layer(&self.layout, ph_type, ph_idx);
+        let ph_type: Option<&str> =
+            ph_type.or_else(|| layout.and_then(|entry| entry.ph_type.as_deref()));
         let mut defaults: PptxTextBodyStyleDefaults = match normalized_master_type(ph_type) {
             "title" => self.master_text_styles.title.clone(),
             "body" => self.master_text_styles.body.clone(),
             _ => self.master_text_styles.other.clone(),
         };
-        if let Some(overlay) =
-            find_in_master(&self.master, ph_type).and_then(|entry| entry.text_defaults.as_ref())
-        {
-            defaults.merge_from(overlay);
-        }
-        if let Some(overlay) = find_in_layer(&self.layout, ph_type, ph_idx)
-            .and_then(|entry| entry.text_defaults.as_ref())
+        // The master's placeholder is reached through the layout's, except by
+        // a placeholder its layout no longer has.
+        let master = (layout.is_some() || ph_idx == Some(ORPHAN_IDX))
+            .then(|| find_in_master(&self.master, ph_type))
+            .flatten();
+        for overlay in [master, layout]
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.text_defaults.as_ref())
         {
             defaults.merge_from(overlay);
         }
@@ -243,6 +271,9 @@ impl PlaceholderGeometryMap {
         find_in_master(&self.master, ph_type).and_then(PlaceholderShapeGeometry::of)
     }
 }
+
+/// The index PowerPoint gives a placeholder that lost its layout's.
+const ORPHAN_IDX: &str = "4294967295";
 
 /// `title` and `ctrTitle` are interchangeable for matching purposes.
 fn is_title_family(ph_type: Option<&str>) -> bool {

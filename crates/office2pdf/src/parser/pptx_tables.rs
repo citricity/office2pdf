@@ -772,7 +772,10 @@ impl<'a> PptxTableParser<'a> {
                 }
             }
             b"br" => {
-                push_pptx_soft_line_break(&mut self.runs, &self.paragraph_default_run_style);
+                push_pptx_soft_line_break_with_style(
+                    &mut self.runs,
+                    &self.paragraph_default_run_style,
+                );
             }
             _ => return false,
         }

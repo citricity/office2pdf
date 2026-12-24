@@ -638,6 +638,12 @@ pub(super) fn parse_pptx_list_style(
                     name if crate::parser::drawingml::is_color(name) && state.is_in_bullet_fill => {
                         state.handle_bullet_color_start(reader, e, theme, color_map);
                     }
+                    b"buBlip" => {
+                        let kind = parse_pptx_bullet_picture(reader);
+                        if let Some(target) = state.active_paragraph_target {
+                            state.bullet_style_mut(target).kind = kind;
+                        }
+                    }
                     _ => {
                         state.dispatch_bullet_element(local_name, e, theme);
                     }
@@ -720,10 +726,12 @@ pub(super) fn extract_paragraph_props(
             _ => None,
         };
     }
-    if let Some(val) = get_attr_str(e, b"rtl")
-        && (val == "1" || val == "true")
-    {
-        style.direction = Some(TextDirection::Rtl);
+    if let Some(val) = get_attr_str(e, b"rtl") {
+        style.direction = Some(if val == "1" || val == "true" {
+            TextDirection::Rtl
+        } else {
+            TextDirection::Ltr
+        });
     }
     if let Some(value) = get_attr_i64(e, b"marL") {
         style.indent_left = Some(emu_to_pt(value));
@@ -770,12 +778,17 @@ pub(super) fn extract_pptx_line_spacing_pct(
     }
 }
 
+/// `a:spcPts` counts hundredths of a point; PowerPoint spaces text by whole ones.
+fn whole_points(hundredths: i64) -> f64 {
+    (hundredths as f64 / 100.0).round()
+}
+
 pub(super) fn extract_pptx_line_spacing_pts(
     e: &quick_xml::events::BytesStart,
     style: &mut ParagraphStyle,
 ) {
     if let Some(value) = get_attr_i64(e, b"val") {
-        style.line_spacing = Some(LineSpacing::Exact(value as f64 / 100.0));
+        style.line_spacing = Some(LineSpacing::Exact(whole_points(value)));
     }
 }
 
@@ -785,7 +798,7 @@ pub(super) fn extract_pptx_space_points(
     target: &mut Option<f64>,
 ) {
     if let Some(value) = get_attr_i64(e, b"val") {
-        *target = Some(value as f64 / 100.0);
+        *target = Some(whole_points(value));
     }
 }
 
@@ -1197,14 +1210,6 @@ pub(super) fn insert_hangul_kinsoku_break_markers(runs: &mut [Run]) {
 /// The primary slide XML parser applies a blank-paragraph exception: because
 /// no text run sizes its empty lines, it keeps the break's own formatting and
 /// the paragraph-mark style (issue #1917).
-pub(super) fn push_pptx_soft_line_break(runs: &mut Vec<Run>, paragraph_default: &TextStyle) {
-    let style: TextStyle = runs.last().map_or_else(
-        || paragraph_default.clone(),
-        |previous| previous.style.clone(),
-    );
-    push_pptx_soft_line_break_with_style(runs, &style);
-}
-
 pub(super) fn push_pptx_soft_line_break_with_style(runs: &mut Vec<Run>, style: &TextStyle) {
     push_pptx_run(
         runs,
@@ -1216,24 +1221,6 @@ pub(super) fn push_pptx_soft_line_break_with_style(runs: &mut Vec<Run>, style: &
             inline_box: None,
         },
     );
-}
-
-/// Restore break-run inheritance on paragraphs whose text determines line
-/// metrics. A blank paragraph instead keeps each `<a:br>` style because its
-/// empty line has no visible run to supply those metrics (#1917).
-pub(super) fn restore_pptx_soft_line_break_styles(runs: &mut [Run], paragraph_default: &TextStyle) {
-    let mut preceding_style: TextStyle = paragraph_default.clone();
-    for run in runs {
-        if run
-            .text
-            .chars()
-            .all(|character| character == PPTX_SOFT_LINE_BREAK_CHAR)
-        {
-            run.style = preceding_style.clone();
-        } else {
-            preceding_style = run.style.clone();
-        }
-    }
 }
 
 pub(super) fn decode_pptx_text_event(text: &quick_xml::events::BytesText<'_>) -> Option<String> {
@@ -1380,6 +1367,13 @@ pub(super) fn resolve_pptx_list_marker(
             level,
             marker_text: character.clone(),
             marker_style,
+            picture: None,
+        }),
+        PptxBulletKind::Picture(bullet) => Some(PptxListMarker::Unordered {
+            level,
+            marker_text: "\u{2022}".to_string(),
+            marker_style,
+            picture: bullet.picture.clone(),
         }),
         PptxBulletKind::AutoNumber(auto_numbering) => Some(PptxListMarker::Ordered {
             auto_numbering: auto_numbering.clone(),
@@ -1410,6 +1404,25 @@ pub(super) fn parse_pptx_auto_numbering(
         numbering_pattern,
         start_at,
     }
+}
+
+/// Read the open `<a:buBlip>` to its end.
+pub(super) fn parse_pptx_bullet_picture(reader: &mut Reader<&[u8]>) -> Option<PptxBulletKind> {
+    let mut relationship = None;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e) | Event::Empty(ref e)) if e.local_name().as_ref() == b"blip" => {
+                relationship = get_attr_str(e, b"r:embed");
+            }
+            Ok(Event::End(ref e)) if e.local_name().as_ref() == b"buBlip" => break,
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    Some(PptxBulletKind::Picture(PptxBulletPicture {
+        relationship: relationship?,
+        picture: None,
+    }))
 }
 
 pub(super) fn parse_pptx_bullet_marker(

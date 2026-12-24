@@ -1,3 +1,6 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use super::package::{
     load_chart_data, load_slide_images, load_smartart_data, parse_rels_xml, rels_path_for,
     resolve_layout_master_paths, resolve_relative_path, scan_chart_refs,
@@ -11,13 +14,11 @@ use crate::parser::xml_util::OOXML_XML_VERSION;
 /// Resolved XML content and color maps for the master -> layout -> slide chain.
 struct SlideInheritanceChain {
     slide_xml: String,
-    slide_color_map: ColorMapData,
+    color_map: ColorMapData,
     layout_path: Option<String>,
     layout_xml: Option<String>,
-    layout_color_map: Option<ColorMapData>,
     master_path: Option<String>,
     master_xml: Option<String>,
-    master_color_map: ColorMapData,
     master_text_styles: PptxMasterTextStyles,
 }
 
@@ -25,12 +26,13 @@ struct SlideInheritanceChain {
 /// resolving each layer's effective color map from a single master base.
 fn resolve_inheritance_chain<R: Read + std::io::Seek>(
     slide_path: &str,
+    (layout_path, master_path): (Option<String>, Option<String>),
     theme: &ThemeData,
+    presentation_xml: &str,
     archive: &mut ZipArchive<R>,
 ) -> Result<SlideInheritanceChain, ConvertError> {
     let slide_xml: String = read_zip_entry(archive, slide_path)?;
     let slide_xml = super::compatibility::select_alternate_content(&slide_xml)?.into_owned();
-    let (layout_path, master_path) = resolve_layout_master_paths(slide_path, archive);
 
     let master_xml: Option<String> = master_path
         .as_ref()
@@ -50,25 +52,28 @@ fn resolve_inheritance_chain<R: Read + std::io::Seek>(
         .as_deref()
         .map(parse_master_color_map)
         .unwrap_or_else(default_color_map);
-    let master_text_styles: PptxMasterTextStyles = master_xml
+    // One map colors the whole slide, what it takes from its layout and master
+    // included: its own, else its layout's, else its master's.
+    let color_map: ColorMapData = resolve_effective_color_map(
+        &slide_xml,
+        &layout_xml.as_deref().map_or_else(
+            || master_color_map.clone(),
+            |xml| resolve_effective_color_map(xml, &master_color_map),
+        ),
+    );
+    let mut master_text_styles: PptxMasterTextStyles = master_xml
         .as_deref()
-        .map(|xml| parse_master_text_styles(xml, theme, &master_color_map))
+        .map(|xml| parse_master_text_styles(xml, theme, &color_map))
         .unwrap_or_default();
-
-    let slide_color_map: ColorMapData = resolve_effective_color_map(&slide_xml, &master_color_map);
-    let layout_color_map: Option<ColorMapData> = layout_xml
-        .as_deref()
-        .map(|xml| resolve_effective_color_map(xml, &master_color_map));
+    master_text_styles.other = parse_default_text_style(presentation_xml, theme, &color_map);
 
     Ok(SlideInheritanceChain {
         slide_xml,
-        slide_color_map,
+        color_map,
         layout_path,
         layout_xml,
-        layout_color_map,
         master_path,
         master_xml,
-        master_color_map,
         master_text_styles,
     })
 }
@@ -79,7 +84,7 @@ struct SlideLayer<'a> {
     xml: &'a str,
     color_map: &'a ColorMapData,
     label: &'a str,
-    text_style_defaults: &'a PptxTextBodyStyleDefaults,
+    text_styles: &'a PptxMasterTextStyles,
 }
 
 /// Parse elements from a single inheritance layer (master or layout).
@@ -101,7 +106,8 @@ fn parse_layer_elements<R: Read + std::io::Seek>(
         theme,
         color_map: layer.color_map,
         warning_context: layer.label,
-        inherited_text_body_defaults: layer.text_style_defaults,
+        inherited_text_body_defaults: &layer.text_styles.other,
+        table_text_defaults: &layer.text_styles.table,
         table_styles,
         default_text_size_pt,
         background,
@@ -261,6 +267,7 @@ pub(super) fn parse_cached_drawing(
         color_map,
         warning_context: "SmartArt drawing cache",
         inherited_text_body_defaults: &inherited_text_body_defaults,
+        table_text_defaults: &inherited_text_body_defaults,
         table_styles: &table_styles,
         default_text_size_pt: None,
         background: &background,
@@ -380,7 +387,7 @@ fn collect_chart_elements<R: Read + std::io::Seek>(
 
 /// Resolved slide background: an optional solid color and gradient, plus an
 /// optional picture fill given as (owning layer part path, image rel id).
-struct ResolvedBackground {
+pub(super) struct ResolvedBackground {
     color: Option<Color>,
     gradient: Option<GradientFill>,
     image: Option<(String, String)>,
@@ -395,28 +402,20 @@ fn resolve_slide_background(
     slide_path: &str,
     theme: &ThemeData,
 ) -> ResolvedBackground {
-    let layers: [(Option<&str>, &str, &ColorMapData); 3] = [
-        (
-            Some(chain.slide_xml.as_str()),
-            slide_path,
-            &chain.slide_color_map,
-        ),
+    let color_map = &chain.color_map;
+    let layers: [(Option<&str>, &str); 3] = [
+        (Some(chain.slide_xml.as_str()), slide_path),
         (
             chain.layout_xml.as_deref(),
             chain.layout_path.as_deref().unwrap_or(""),
-            chain
-                .layout_color_map
-                .as_ref()
-                .unwrap_or(&chain.master_color_map),
         ),
         (
             chain.master_xml.as_deref(),
             chain.master_path.as_deref().unwrap_or(""),
-            &chain.master_color_map,
         ),
     ];
 
-    for (layer_xml, layer_path, color_map) in layers {
+    for (layer_xml, layer_path) in layers {
         let Some(xml) = layer_xml else { continue };
 
         if let Some(gradient) = parse_background_gradient(xml, theme, color_map) {
@@ -529,9 +528,24 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
         theme,
         table_styles,
         default_text_size_pt,
+        presentation_xml,
         deck,
+        master_themes,
     } = *presentation;
-    let chain: SlideInheritanceChain = resolve_inheritance_chain(slide_path, theme, archive)?;
+    let part_paths = resolve_layout_master_paths(slide_path, archive);
+    let master_theme = part_paths
+        .1
+        .as_deref()
+        .and_then(|path| master_themes.get(path, archive));
+    let theme = master_theme
+        .as_deref()
+        .map_or(theme, |master| &master.theme);
+    let chain: SlideInheritanceChain =
+        resolve_inheritance_chain(slide_path, part_paths, theme, presentation_xml, archive)?;
+    let master_table_styles = master_theme
+        .as_deref()
+        .map(|master| master.table_styles(&chain.color_map, archive));
+    let table_styles = master_table_styles.as_deref().unwrap_or(table_styles);
 
     if !include_hidden_slides && is_hidden_slide(&chain.slide_xml) {
         tracing::debug!(slide = slide_label, "skipping hidden slide");
@@ -559,25 +573,34 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
     let slide_images: SlideImageMap = load_slide_images(slide_path, archive);
     let mut warnings: Vec<ConvertWarning> = Vec::new();
 
-    let placeholder_geometry: PlaceholderGeometryMap = PlaceholderGeometryMap::build(
+    let mut placeholder_geometry: PlaceholderGeometryMap = PlaceholderGeometryMap::build(
         chain.layout_xml.as_deref(),
         chain.master_xml.as_deref(),
         theme,
-        chain
-            .layout_color_map
-            .as_ref()
-            .unwrap_or(&chain.master_color_map),
-        &chain.master_color_map,
+        &chain.color_map,
         chain.master_text_styles.clone(),
     );
+
+    for (path, xml, is_master) in [
+        (&chain.layout_path, &chain.layout_xml, false),
+        (&chain.master_path, &chain.master_xml, true),
+    ] {
+        if let (Some(path), Some(xml)) = (path, xml)
+            && xml.contains("buBlip")
+        {
+            placeholder_geometry
+                .resolve_bullet_pictures(is_master, &load_slide_images(path, archive));
+        }
+    }
 
     let slide_ctx = SlideParseContext {
         images: &slide_images,
         slide_number,
         theme,
-        color_map: &chain.slide_color_map,
+        color_map: &chain.color_map,
         warning_context: slide_label,
         inherited_text_body_defaults: &chain.master_text_styles.other,
+        table_text_defaults: &chain.master_text_styles.table,
         table_styles,
         default_text_size_pt,
         background: &background,
@@ -599,9 +622,9 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
             SlideLayer {
                 path,
                 xml,
-                color_map: &chain.master_color_map,
+                color_map: &chain.color_map,
                 label: &master_label,
-                text_style_defaults: &chain.master_text_styles.other,
+                text_styles: &chain.master_text_styles,
             },
             theme,
             slide_number,
@@ -619,16 +642,15 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
     // Layout layer (middle)
     if let Some(ref path) = chain.layout_path
         && let Some(ref xml) = chain.layout_xml
-        && let Some(ref color_map) = chain.layout_color_map
     {
         let layout_label: String = format!("{slide_label} layout");
         let layout_part: ParsedSlidePart = parse_layer_elements(
             SlideLayer {
                 path,
                 xml,
-                color_map,
+                color_map: &chain.color_map,
                 label: &layout_label,
-                text_style_defaults: &chain.master_text_styles.other,
+                text_styles: &chain.master_text_styles,
             },
             theme,
             slide_number,
@@ -653,14 +675,14 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
         slide_path,
         archive,
         theme,
-        &chain.slide_color_map,
+        &chain.color_map,
     ));
     elements.extend(collect_chart_elements(
         &chain.slide_xml,
         slide_path,
         archive,
         theme,
-        &chain.slide_color_map,
+        &chain.color_map,
     ));
 
     if let Some((layer_path, rid)) = &background.image
@@ -1185,6 +1207,9 @@ fn finalize_shape(
             .any(|entry| !entry.paragraph.runs.is_empty());
 
     let mut elements = if has_text {
+        // A shape of no width that states no geometry keeps its text on one line.
+        let no_wrap = text_box.no_wrap
+            || shape.cx == 0 && shape.prst_geom.is_none() && shape.custom_geometry.is_empty();
         super::text_body::resolve_default_text_styles(paragraphs, context.theme);
         apply_pptx_saved_normal_autofit(paragraphs, &text_box);
         let powerpoint = super::text_body::powerpoint_text_body(paragraphs, &text_box);
@@ -1323,7 +1348,7 @@ fn finalize_shape(
                     opacity: None,
                     stroke: None,
                     shape_kind: None,
-                    no_wrap: text_box.no_wrap,
+                    no_wrap,
                     // PowerPoint fits text only while it is edited: an export
                     // paints the scale the file saved, and full size without one.
                     auto_fit: false,
@@ -1347,7 +1372,7 @@ fn finalize_shape(
                     opacity: effective_opacity,
                     stroke,
                     shape_kind: None,
-                    no_wrap: text_box.no_wrap,
+                    no_wrap,
                     // PowerPoint fits text only while it is edited: an export
                     // paints the scale the file saved, and full size without one.
                     auto_fit: false,
@@ -1987,6 +2012,55 @@ fn apply_solid_fill_color(
 
 // ── SlideXmlParser state machine ────────────────────────────────────────
 
+/// The theme of a slide master, with the table styles resolved with it so far:
+/// one set for each color map its slides use.
+pub(super) struct MasterTheme {
+    theme: ThemeData,
+    table_styles: RefCell<Vec<(ColorMapData, Rc<table_styles::TableStyleMap>)>>,
+}
+
+impl MasterTheme {
+    fn table_styles<R: Read + std::io::Seek>(
+        &self,
+        color_map: &ColorMapData,
+        archive: &mut ZipArchive<R>,
+    ) -> Rc<table_styles::TableStyleMap> {
+        let mut resolved = self.table_styles.borrow_mut();
+        if let Some((_, styles)) = resolved.iter().find(|(known, _)| known == color_map) {
+            return Rc::clone(styles);
+        }
+        let styles = Rc::new(load_table_styles(archive, &self.theme, color_map));
+        resolved.push((color_map.clone(), Rc::clone(&styles)));
+        styles
+    }
+}
+
+/// The masters' themes read so far, by the master's path. `None` marks a
+/// master without a theme that can be read.
+#[derive(Default)]
+pub(super) struct MasterThemes(RefCell<HashMap<String, Option<Rc<MasterTheme>>>>);
+
+impl MasterThemes {
+    fn get<R: Read + std::io::Seek>(
+        &self,
+        master_path: &str,
+        archive: &mut ZipArchive<R>,
+    ) -> Option<Rc<MasterTheme>> {
+        self.0
+            .borrow_mut()
+            .entry(master_path.to_string())
+            .or_insert_with(|| {
+                load_master_theme(master_path, archive).map(|theme| {
+                    Rc::new(MasterTheme {
+                        theme,
+                        table_styles: RefCell::default(),
+                    })
+                })
+            })
+            .clone()
+    }
+}
+
 /// Deck-level resources that are identical for every slide.
 ///
 /// Bundled so `parse_single_slide` takes them as one value; passing them
@@ -1998,6 +2072,8 @@ pub(super) struct PresentationResources<'a> {
     /// `p:defaultTextStyle/a:lvl1pPr/a:defRPr/@sz`, the size a text body falls
     /// back to when its own chain declares none (issue #675).
     pub(super) default_text_size_pt: Option<f64>,
+    pub(super) presentation_xml: &'a str,
+    pub(super) master_themes: &'a MasterThemes,
     /// The page each printed slide occupies, for slide links (issue #2473).
     pub(super) deck: &'a super::links::DeckPages,
 }
@@ -2015,12 +2091,14 @@ pub(super) struct SlideParseContext<'a> {
     pub(super) color_map: &'a ColorMapData,
     pub(super) warning_context: &'a str,
     pub(super) inherited_text_body_defaults: &'a PptxTextBodyStyleDefaults,
+    /// The same for a table's cells.
+    pub(super) table_text_defaults: &'a PptxTextBodyStyleDefaults,
     pub(super) table_styles: &'a table_styles::TableStyleMap,
     /// `p:defaultTextStyle/a:lvl1pPr/a:defRPr/@sz`, the size a text body
     /// falls back to when its own chain declares none (issue #675).
     pub(super) default_text_size_pt: Option<f64>,
     /// Resolved slide fill for shapes that set `useBgFill="1"`.
-    background: &'a ResolvedBackground,
+    pub(super) background: &'a ResolvedBackground,
     /// Click actions of the part being parsed, as shown on the page it prints
     /// on. `None` where no link can be resolved (embedded drawings).
     pub(super) links: Option<&'a super::links::PartLinks<'a>>,
@@ -2186,6 +2264,17 @@ impl<'a> SlideXmlParser<'a> {
     /// Handle an `Event::Start` element by trying each domain sub-handler in
     /// the original dispatch order.
     fn handle_start(&mut self, reader: &mut Reader<&[u8]>, e: &BytesStart<'_>) {
+        // An underline has a paint of its own, which is not the text's.
+        if matches!(e.local_name().as_ref(), b"uFill" | b"uLn")
+            && (self.in_rpr || self.in_end_para_rpr || self.in_para_default_rpr)
+        {
+            crate::parser::xml_util::skip_element(reader, e.local_name().as_ref());
+            return;
+        }
+        if e.local_name().as_ref() == b"buBlip" && self.in_para && !self.in_run {
+            self.para_bullet_definition.kind = parse_pptx_bullet_picture(reader);
+            return;
+        }
         let _ = self.handle_start_frames_tables_groups(reader, e)
             || self.handle_start_shape_tree(reader, e)
             || self.handle_start_text_body(reader, e)
@@ -3158,8 +3247,11 @@ impl<'a> SlideXmlParser<'a> {
                 self.para_declares_end_para_rpr = true;
                 extract_rpr_attributes(e, &mut self.para_end_run_style);
             }
-            b"ln" if self.in_rpr || self.in_end_para_rpr || self.in_para_default_rpr => {
-                self.in_text_line = true;
+            b"noFill" if self.in_rpr && !self.in_text_line => {
+                self.run_style.color_alpha = Some(0.0);
+            }
+            b"noFill" if self.in_para_default_rpr && !self.in_text_line => {
+                self.para_default_run_style.color_alpha = Some(0.0);
             }
             b"pPr" if self.in_para && !self.in_run => {
                 self.para_level = extract_paragraph_level(e);
@@ -3259,7 +3351,7 @@ impl<'a> SlideXmlParser<'a> {
                 }
             }
             b"br" if self.in_para && !self.in_run => {
-                push_pptx_soft_line_break(&mut self.runs, &self.para_default_run_style);
+                push_pptx_soft_line_break_with_style(&mut self.runs, &self.para_default_run_style);
             }
             b"hlinkClick" if self.in_rpr => {
                 if self.run_marker_style_before_hyperlink.is_none() {
@@ -3486,6 +3578,7 @@ impl<'a> SlideXmlParser<'a> {
                 self.run_field_type = None;
             }
             b"p" if self.in_para => {
+                self.para_bullet_definition.resolve_picture(self.ctx.images);
                 let resolved_list_marker = resolve_pptx_list_marker(
                     &self.para_bullet_definition,
                     self.para_level,
@@ -3514,12 +3607,9 @@ impl<'a> SlideXmlParser<'a> {
                     style: paragraph_style,
                     runs: paragraph_runs,
                 };
-                if pptx_paragraph_has_visible_content(&paragraph) {
-                    super::text::restore_pptx_soft_line_break_styles(
-                        &mut paragraph.runs,
-                        &self.para_default_run_style,
-                    );
-                } else if self.para_declares_end_para_rpr {
+                if !pptx_paragraph_has_visible_content(&paragraph)
+                    && self.para_declares_end_para_rpr
+                {
                     paragraph.style.paragraph_mark_text_style =
                         Some(Box::new(self.para_end_run_style.clone()));
                 }

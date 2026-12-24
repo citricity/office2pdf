@@ -2366,6 +2366,15 @@ pub struct PowerPointParagraph {
 pub struct PowerPointMarker {
     pub text: String,
     pub style: TextStyle,
+    /// The picture drawn in place of the text.
+    pub picture: Option<MarkerPicture>,
+}
+
+/// A bullet's picture. The marker's font size decides how large it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkerPicture {
+    pub data: ImageBytes,
+    pub format: ImageFormat,
 }
 
 /// The kind of list: ordered (numbered) or unordered (bulleted).
@@ -3262,6 +3271,30 @@ pub struct ImageData {
     /// (flow documents). A picture is a glyph-like inline object, so it starts
     /// where that paragraph's line of text would.
     pub paragraph_indent: Option<ImageParagraphIndent>,
+}
+
+impl ImageData {
+    /// The whole picture, upright and undecorated.
+    pub(crate) fn plain(data: ImageBytes, format: ImageFormat) -> Self {
+        Self {
+            data,
+            rotation_deg: None,
+            flip_h: false,
+            flip_v: false,
+            format,
+            width: None,
+            height: None,
+            crop: None,
+            stroke: None,
+            stroke_outline: None,
+            alignment: None,
+            clip_shape: None,
+            fill_rect: None,
+            shadow: None,
+            paragraph_spacing: None,
+            paragraph_indent: None,
+        }
+    }
 }
 
 /// The `w:ind` of the paragraph that held an inline picture, in points.

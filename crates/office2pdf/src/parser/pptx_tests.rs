@@ -493,6 +493,8 @@ fn test_shapes_and_text_boxes_mixed() {
     assert!(matches!(&page.elements[1].kind, FixedElementKind::Shape(_)));
 }
 
+#[path = "pptx_inheritance_tests.rs"]
+mod inheritance_tests;
 #[path = "pptx_theme_tests.rs"]
 mod theme_tests;
 use self::theme_tests::{

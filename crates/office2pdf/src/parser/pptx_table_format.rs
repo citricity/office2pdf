@@ -148,6 +148,8 @@ pub(super) struct RegionText {
     pub(super) color: Option<Color>,
     /// `major` or `minor`.
     pub(super) theme_font: Option<String>,
+    /// A typeface stated by name, which beats the theme's.
+    pub(super) latin_font: Option<String>,
 }
 
 /// The regions of a style from the lowest layer to the highest.
@@ -286,8 +288,9 @@ impl TableFormat {
             text.bold = text.bold.or(stated.bold);
             text.italic = text.italic.or(stated.italic);
             text.color = text.color.or(stated.color);
-            if text.theme_font.is_none() {
+            if text.theme_font.is_none() && text.latin_font.is_none() {
                 text.theme_font.clone_from(&stated.theme_font);
+                text.latin_font.clone_from(&stated.latin_font);
             }
         }
         text
@@ -551,6 +554,9 @@ impl<'a> FormatReader<'a> {
             b"fontRef" => {
                 style.text.theme_font = get_attr_str(element, b"idx");
                 self.paints = Paints::FontReference;
+            }
+            b"latin" if self.paints == Paints::Text => {
+                style.text.latin_font = get_attr_str(element, b"typeface");
             }
             b"left" | b"right" | b"top" | b"bottom" | b"insideH" | b"insideV" => {
                 self.line = Some(LineReader::default());

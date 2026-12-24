@@ -475,6 +475,25 @@ pub(super) fn load_theme<R: Read + std::io::Seek>(
     parse_theme_xml(&theme_xml)
 }
 
+/// The theme a slide master names, if it names one that can be read.
+pub(super) fn load_master_theme<R: Read + std::io::Seek>(
+    master_path: &str,
+    archive: &mut ZipArchive<R>,
+) -> Option<ThemeData> {
+    let rels = read_zip_entry(archive, &rels_path_for(master_path)).ok()?;
+    let theme = parse_relationships_xml(&rels)
+        .into_values()
+        .find(|relationship| {
+            relationship
+                .rel_type
+                .as_deref()
+                .is_some_and(|kind| kind.ends_with("/theme"))
+        })?;
+    let directory = master_path.rsplit_once('/').map_or("", |(path, _)| path);
+    let path = resolve_relative_path(directory, &theme.target);
+    Some(parse_theme_xml(&read_zip_entry(archive, &path).ok()?))
+}
+
 /// Color map of one of the presentation's slide masters.
 ///
 /// `ppt/tableStyles.xml` is a presentation-level part with no master of its
@@ -486,10 +505,8 @@ pub(super) fn load_theme<R: Read + std::io::Seek>(
 /// lowest-sorting target is taken rather than whichever the table yields
 /// first — an arbitrary pick would make the chosen master vary between runs.
 ///
-/// TODO(multi-master): the table-style map is built once for the whole
-/// presentation, so it cannot hold a per-master mapping. A deck whose masters
-/// disagree on `bg1` needs the map resolved per slide instead; until then one
-/// master's mapping is applied to every table in the deck.
+/// Only for slides without a master of their own that can be read; the others
+/// take their master's (see `MasterTheme`).
 pub(super) fn load_master_color_map<R: Read + std::io::Seek>(
     rel_map: &HashMap<String, String>,
     archive: &mut ZipArchive<R>,

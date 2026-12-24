@@ -25,8 +25,9 @@ use crate::parser::smartart;
 use crate::parser::units::emu_to_pt;
 
 use self::package::{
-    load_master_color_map, load_table_styles, load_theme, parse_default_language,
-    parse_default_text_size_pt, parse_presentation_xml, parse_rels_xml, read_zip_entry,
+    load_master_color_map, load_master_theme, load_table_styles, load_theme,
+    parse_default_language, parse_default_text_size_pt, parse_presentation_xml, parse_rels_xml,
+    read_zip_entry,
 };
 #[cfg(test)]
 use self::package::{resolve_relative_path, scan_chart_refs};
@@ -40,8 +41,8 @@ use self::text::*;
 use self::theme::{
     ColorMapData, ParsedColor, PptxMasterTextStyles, ThemeData, default_color_map,
     parse_background_color, parse_background_gradient, parse_background_image_rid,
-    parse_background_ref, parse_color_from_empty, parse_color_from_start, parse_effect_list,
-    parse_master_color_map, parse_master_text_styles, parse_shape_gradient_fill,
+    parse_background_ref, parse_color_from_empty, parse_color_from_start, parse_default_text_style,
+    parse_effect_list, parse_master_color_map, parse_master_text_styles, parse_shape_gradient_fill,
     parse_shape_pattern_fill, parse_theme_xml, resolve_effect_ref, resolve_effect_ref_top_bevel,
     resolve_effective_color_map, resolve_fill_ref, resolve_scheme_color, resolve_theme_font,
 };
@@ -212,6 +213,14 @@ enum PptxBulletKind {
     None,
     Character(String),
     AutoNumber(PptxAutoNumbering),
+    Picture(PptxBulletPicture),
+}
+
+/// A bullet's picture, named by a relationship of the part that states it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PptxBulletPicture {
+    relationship: String,
+    picture: Option<crate::ir::MarkerPicture>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,6 +250,22 @@ struct PptxBulletDefinition {
     size: Option<PptxBulletSizeSource>,
 }
 
+impl PptxBulletDefinition {
+    /// Look up a picture no other part has resolved yet.
+    fn resolve_picture(&mut self, images: &SlideImageMap) {
+        if let Some(PptxBulletKind::Picture(bullet)) = &mut self.kind
+            && bullet.picture.is_none()
+            && let Some(asset) = images.get(&bullet.relationship)
+            && let Some(format) = asset.format()
+        {
+            bullet.picture = Some(crate::ir::MarkerPicture {
+                data: asset.data.clone().into(),
+                format,
+            });
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum PptxListMarker {
     Ordered {
@@ -251,6 +276,7 @@ enum PptxListMarker {
         level: u32,
         marker_text: String,
         marker_style: Option<TextStyle>,
+        picture: Option<crate::ir::MarkerPicture>,
     },
 }
 
@@ -452,6 +478,14 @@ impl PptxTextBodyStyleDefaults {
         }
     }
 
+    /// Look up the pictures of the bullets in the part that stated them.
+    fn resolve_bullet_pictures(&mut self, images: &SlideImageMap) {
+        self.default_bullet.resolve_picture(images);
+        for level in self.levels.values_mut() {
+            level.bullet.resolve_picture(images);
+        }
+    }
+
     fn merge_from(&mut self, overlay: &PptxTextBodyStyleDefaults) {
         self.default_paragraph
             .merge_from(&overlay.default_paragraph);
@@ -511,10 +545,13 @@ impl Parser for PptxParser {
         let deck: links::DeckPages =
             predict_deck_pages(&slide_rids, &rel_map, options, &mut archive);
 
+        let master_themes = slides::MasterThemes::default();
         let presentation_resources = PresentationResources {
             theme: &theme,
             table_styles: &table_styles,
             default_text_size_pt,
+            presentation_xml: &pres_xml,
+            master_themes: &master_themes,
             deck: &deck,
         };
 

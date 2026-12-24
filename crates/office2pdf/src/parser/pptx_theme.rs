@@ -27,7 +27,7 @@ pub(super) struct ThemeData {
 }
 
 /// Effective scheme-color aliases for a slide part.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct ColorMapData {
     pub(super) aliases: HashMap<String, String>,
 }
@@ -89,7 +89,69 @@ pub(super) fn parse_master_color_map(xml: &str) -> ColorMapData {
 pub(super) struct PptxMasterTextStyles {
     pub(super) title: PptxTextBodyStyleDefaults,
     pub(super) body: PptxTextBodyStyleDefaults,
+    /// The text of everything that is neither a title nor a body placeholder:
+    /// the presentation's `defaultTextStyle`. PowerPoint takes nothing for it
+    /// from the master's `otherStyle`.
     pub(super) other: PptxTextBodyStyleDefaults,
+    /// The text of table cells: `otherStyle`, but always in the theme's minor
+    /// font and text colour.
+    pub(super) table: PptxTextBodyStyleDefaults,
+}
+
+/// The font of a list style that states nothing.
+const EMPTY_STYLE_FONT: &str = "Arial";
+
+/// Read the presentation's `defaultTextStyle`.
+pub(super) fn parse_default_text_style(
+    xml: &str,
+    theme: &ThemeData,
+    color_map: &ColorMapData,
+) -> PptxTextBodyStyleDefaults {
+    let mut reader = Reader::from_str(xml);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"defaultTextStyle" => {
+                return parse_pptx_list_style(&mut reader, theme, color_map);
+            }
+            Ok(Event::Eof) | Err(_) => return PptxTextBodyStyleDefaults::default(),
+            _ => {}
+        }
+    }
+}
+
+/// An empty `titleStyle` or `bodyStyle`.
+fn empty_style() -> PptxTextBodyStyleDefaults {
+    let mut style = PptxTextBodyStyleDefaults::default();
+    style.default_run.font_size = Some(18.0);
+    style.default_run.font_family = Some(EMPTY_STYLE_FONT.to_string());
+    style
+}
+
+/// The styles of a master that states none, which are those of PowerPoint's
+/// own blank presentation.
+fn missing_styles(theme: &ThemeData) -> PptxMasterTextStyles {
+    const BODY_SIZES_PT: [f64; 9] = [28.0, 24.0, 20.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0];
+    let mut styles = PptxMasterTextStyles::default();
+    let spacing = Some(LineSpacing::Proportional(0.9));
+    // It gives titles a first level only.
+    styles.title = empty_style();
+    let title = styles.title.levels.entry(0).or_default();
+    title.paragraph.line_spacing = spacing;
+    title.run.font_size = Some(44.0);
+    title.run.font_family.clone_from(&theme.major_font);
+
+    let body = &mut styles.body;
+    body.default_paragraph.line_spacing = spacing;
+    body.default_run.font_family.clone_from(&theme.minor_font);
+    body.default_bullet.kind = Some(PptxBulletKind::Character("\u{2022}".to_string()));
+    body.default_bullet.font = Some(PptxBulletFontSource::Explicit(EMPTY_STYLE_FONT.to_string()));
+    for (level, size) in (0u32..).zip(BODY_SIZES_PT) {
+        let style = body.levels.entry(level).or_default();
+        style.run.font_size = Some(size);
+        style.paragraph.indent_left = Some(18.0 + 36.0 * f64::from(level));
+        style.paragraph.indent_first_line = Some(-18.0);
+    }
+    styles
 }
 
 pub(super) fn parse_master_text_styles(
@@ -98,7 +160,7 @@ pub(super) fn parse_master_text_styles(
     color_map: &ColorMapData,
 ) -> PptxMasterTextStyles {
     let mut reader = Reader::from_str(xml);
-    let mut styles = PptxMasterTextStyles::default();
+    let mut styles = missing_styles(theme);
 
     loop {
         match reader.read_event() {
@@ -110,8 +172,13 @@ pub(super) fn parse_master_text_styles(
                     styles.body = parse_pptx_list_style(&mut reader, theme, color_map);
                 }
                 b"otherStyle" => {
-                    styles.other = parse_pptx_list_style(&mut reader, theme, color_map);
+                    styles.table = parse_pptx_list_style(&mut reader, theme, color_map);
                 }
+                _ => {}
+            },
+            Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
+                b"titleStyle" => styles.title = empty_style(),
+                b"bodyStyle" => styles.body = empty_style(),
                 _ => {}
             },
             Ok(Event::Eof) => break,
@@ -120,6 +187,16 @@ pub(super) fn parse_master_text_styles(
         }
     }
 
+    let text_color = resolve_scheme_color(theme, color_map, "tx1");
+    let table = &mut styles.table;
+    for run in std::iter::once(&mut table.default_run)
+        .chain(table.levels.values_mut().map(|level| &mut level.run))
+    {
+        run.font_family.clone_from(&theme.minor_font);
+        run.east_asian_font_family = None;
+        run.color = text_color;
+        run.color_alpha = None;
+    }
     styles
 }
 
