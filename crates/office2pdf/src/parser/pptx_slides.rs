@@ -1653,12 +1653,15 @@ fn preset_clip_path(pic: &PictureState) -> Vec<crate::ir::Subpath> {
 }
 
 /// What PowerPoint paints under a picture: its own fill, or, for a picture
-/// that is only linked or names no image, the blank frame that says so.
-fn picture_backdrop(pic: &PictureState) -> Option<FixedElement> {
+/// that is only linked or whose image the package lacks, the blank frame that
+/// says so.
+fn picture_backdrop(pic: &PictureState, images: &SlideImageMap) -> Option<FixedElement> {
     /// The frame's line, a device pixel of PowerPoint's own output.
     const MISSING_PICTURE_LINE_PT: f64 = 0.14;
-    let is_missing =
-        pic.blip_embed.is_none() && pic.svg_blip_embed.is_none() && pic.img_layer_embeds.is_empty();
+    let is_missing = !(pic.blip_embed.iter())
+        .chain(&pic.svg_blip_embed)
+        .chain(&pic.img_layer_embeds)
+        .any(|id| images.contains_key(id));
     let fill = if is_missing {
         Color::white()
     } else {
@@ -3879,7 +3882,8 @@ impl<'a> SlideXmlParser<'a> {
                 if self.pic.custom_geometry.is_empty() {
                     self.pic.custom_geometry = preset_clip_path(&self.pic);
                 }
-                self.elements.extend(picture_backdrop(&self.pic));
+                self.elements
+                    .extend(picture_backdrop(&self.pic, self.ctx.images));
                 let (element, picture_warnings) =
                     finalize_picture(&self.pic, self.ctx.images, self.ctx.warning_context);
                 self.warnings.extend(picture_warnings);

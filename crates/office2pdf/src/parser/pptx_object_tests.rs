@@ -260,7 +260,11 @@ fn a_pictures_own_fill_lies_under_it() {
 
 #[test]
 fn a_picture_without_an_image_of_its_own_leaves_a_blank_frame() {
-    for blip in [r#"<a:blip r:link="rId3"/>"#, ""] {
+    for blip in [
+        r#"<a:blip r:link="rId3"/>"#,
+        r#"<a:blip r:embed="rId3"/>"#,
+        "",
+    ] {
         let elements = parse(&preview(blip, ""), Vec::new());
         assert_eq!(elements.len(), 1);
         assert_eq!(bounds(&elements[0]), [100.0, 50.0, 200.0, 100.0]);
