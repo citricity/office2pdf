@@ -45,15 +45,17 @@ fn resolve_inheritance_chain<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
 ) -> Result<SlideInheritanceChain, ConvertError> {
     let slide_xml: String = read_zip_entry(archive, slide_path)?;
-    let read_layer = |xml: &str| -> Result<String, ConvertError> {
-        let xml = super::compatibility::select_alternate_content(xml)?;
+    let extended_charts: Vec<String> =
+        super::package::drawn_extended_charts(slide_path, &slide_xml, archive);
+    let read_layer = |xml: &str, extended_charts: &[String]| -> Result<String, ConvertError> {
+        let xml = super::compatibility::select_alternate_content_with(xml, extended_charts)?;
         Ok(if choices.include_hidden_objects {
             super::shapes::show_hidden_drawings(&xml)
         } else {
             xml.into_owned()
         })
     };
-    let slide_xml = read_layer(&slide_xml)?;
+    let slide_xml = read_layer(&slide_xml, &extended_charts)?;
 
     let master_xml: Option<String> = master_path
         .as_ref()
@@ -62,8 +64,8 @@ fn resolve_inheritance_chain<R: Read + std::io::Seek>(
         .as_ref()
         .and_then(|path| read_zip_entry(archive, path).ok());
 
-    let master_xml = master_xml.map(|xml| read_layer(&xml)).transpose()?;
-    let layout_xml = layout_xml.map(|xml| read_layer(&xml)).transpose()?;
+    let master_xml = master_xml.map(|xml| read_layer(&xml, &[])).transpose()?;
+    let layout_xml = layout_xml.map(|xml| read_layer(&xml, &[])).transpose()?;
 
     let master_color_map: ColorMapData = master_xml
         .as_deref()

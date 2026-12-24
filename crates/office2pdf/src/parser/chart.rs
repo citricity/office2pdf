@@ -653,7 +653,7 @@ pub(super) fn parse_chart_xml_with_defaults(
     }
 
     let value_axis_number_format: Option<String> =
-        resolved_value_axis_number_format(grouping, &value_axis);
+        resolved_value_axis_number_format(grouping, &value_axis, series.first());
     let mut chart = Chart {
         chart_type,
         hole_size_percent,
@@ -785,6 +785,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                 title_paragraph_starts,
                 windows_worksheet: false,
                 on_slide: false,
+                ex_label_pt: None,
                 radar_filled: false,
                 unkerned: false,
                 category_levels: Vec::new(),
@@ -831,7 +832,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                 _ => ValueAxisSide::Right,
             },
             deleted: axis.deleted,
-            number_format: resolved_value_axis_number_format(grouping, &axis),
+            number_format: resolved_value_axis_number_format(grouping, &axis, None),
             major_unit: axis.major_unit,
             min: axis.min,
             max: axis.max,
@@ -1634,9 +1635,22 @@ fn labels_keep_to_edge(position: Option<&str>) -> bool {
 /// on Excel for Microsoft 365 on Windows: a linked `General`, `0%` or `0.0%`
 /// and an absent `<c:numFmt>` all print `0%` to `100%`; an unlinked `0.00`
 /// prints `0.00` to `1.00`.
-fn resolved_value_axis_number_format(grouping: ChartGrouping, axis: &Axis) -> Option<String> {
+///
+/// Elsewhere a linked axis prints the format its first series' values carry:
+/// the code the axis itself states is only a copy, which may be stale.
+fn resolved_value_axis_number_format(
+    grouping: ChartGrouping,
+    axis: &Axis,
+    first_series: Option<&ChartSeries>,
+) -> Option<String> {
     if !matches!(grouping, ChartGrouping::PercentStacked) {
-        return axis.number_format.clone();
+        let source: Option<&String> = first_series
+            .and_then(|series| series.number_format.as_ref())
+            .filter(|_| axis.unlinked_number_format.is_none());
+        return source
+            .filter(|_| axis.number_format.is_some())
+            .or(axis.number_format.as_ref())
+            .cloned();
     }
     Some(
         axis.unlinked_number_format

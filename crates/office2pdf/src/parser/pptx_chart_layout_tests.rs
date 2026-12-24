@@ -91,6 +91,26 @@ fn deck(chart: &str, theme_override: Option<&str>) -> Vec<u8> {
     deck_with(chart, theme_override, ("", ""))
 }
 
+/// `deck` with parts of `extra` added, or put in the place of its own.
+fn with_parts(deck: &[u8], extra: &[(&str, &str)]) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(deck)).unwrap();
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    for at in 0..archive.len() {
+        let mut entry = archive.by_index(at).unwrap();
+        let name: String = entry.name().expect("entry name").into_owned();
+        if extra.iter().all(|(own, _)| *own != name) {
+            zip.start_file(&name, options).unwrap();
+            std::io::copy(&mut entry, &mut zip).unwrap();
+        }
+    }
+    for (name, content) in extra {
+        zip.start_file(*name, options).unwrap();
+        zip.write_all(content.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
 /// [`deck`] with shapes before and after the chart's frame.
 fn deck_with(chart: &str, theme_override: Option<&str>, (before, after): (&str, &str)) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -445,8 +465,153 @@ fn an_old_chart_style_draws_plain_axis_lines() {
     );
     assert!(drawn(&old, None).1.contains("0.75pt + rgb(0, 0, 0)"));
     let (_, source) = drawn(&new, None);
-    assert!(source.contains("0.75pt + rgb(134, 134, 134)"));
+    // Half the luminance of the tint, as the theme's first line style asks.
+    let shaded: &str = "0.75pt + rgb(69, 69, 69)";
+    assert!(source.contains(shaded), "{source}");
     assert!(!source.contains("0.75pt + rgb(0, 0, 0)"));
+
+    // Office 2007 knew no other way to name a style.
+    let of_2007: Vec<u8> = with_parts(
+        &deck(&old, None),
+        &[(
+            "docProps/app.xml",
+            "<Properties><AppVersion>12.0000</AppVersion></Properties>",
+        )],
+    );
+    let (_, source) = drawn_with(&of_2007, &ConvertOptions::default());
+    assert!(source.contains(shaded), "{source}");
+    assert!(!source.contains("0.75pt + rgb(0, 0, 0)"));
+}
+
+/// The lines a chart leaves unstyled are as heavy as the theme's first line.
+#[test]
+fn automatic_chart_lines_take_the_themes_first_line_width() {
+    let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[30.0, 90.0], 18);
+    let thin: Vec<u8> = with_parts(
+        &deck(&xml, None),
+        &[(
+            "ppt/theme/theme1.xml",
+            &theme().replace(r#"<a:ln w="9525">"#, r#"<a:ln w="6350">"#),
+        )],
+    );
+    let (_, source) = drawn_with(&thin, &ConvertOptions::default());
+    assert!(source.contains("0.5pt + rgb(0, 0, 0)"), "{source}");
+    assert!(!source.contains("0.75pt + rgb("), "{source}");
+}
+
+/// A title whose text is empty, or that takes an empty series name, is not
+/// drawn on a slide.
+#[test]
+fn an_empty_chart_title_is_not_drawn() {
+    let titled = |title: &str, series: &str| -> String {
+        chart_xml(2, COLUMNS, &names(&["A", "B"]), &[30.0, 90.0], 18)
+            .replace(r#"<c:autoTitleDeleted val="1"/>"#, title)
+            .replace(
+                r#"<c:order val="0"/>"#,
+                &format!(
+                    r#"<c:order val="0"/><c:tx><c:strRef><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>{series}</c:v></c:pt></c:strCache></c:strRef></c:tx>"#
+                ),
+            )
+    };
+    let shows_title = |xml: &str, text: &str| has_label(&drawn(xml, None).1, text);
+    let automatic = r#"<c:title><c:overlay val="0"/></c:title>"#;
+    assert!(shows_title(&titled(automatic, "Named"), "Named"));
+    assert!(!shows_title(&titled(automatic, ""), "Chart Title"));
+    let empty = r#"<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:endParaRPr/></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>"#;
+    assert!(!shows_title(&titled(empty, "Named"), "Named"));
+}
+
+/// A value axis linked to its source prints the format of the first series'
+/// values; the code it states itself is a copy that may be stale.
+#[test]
+fn a_linked_value_axis_prints_its_series_format() {
+    let axis = |linked: u8| -> String {
+        chart_xml(2, COLUMNS, &names(&["A", "B"]), &[0.25, 0.5], 18)
+            .replace(
+                r#"</c:cat><c:val><c:numRef><c:numCache>"#,
+                r#"</c:cat><c:val><c:numRef><c:numCache><c:formatCode>0.00%</c:formatCode>"#,
+            )
+            .replace(
+                r#"<c:majorGridlines/>"#,
+                &format!(
+                    r#"<c:majorGridlines/><c:numFmt formatCode="0.0%" sourceLinked="{linked}"/>"#
+                ),
+            )
+    };
+    let source: String = drawn(&axis(1), None).1;
+    assert!(has_label(&source, "50.00%"), "{source}");
+    assert!(has_label(&drawn(&axis(0), None).1, "50.0%"));
+}
+
+const EXTENDED: &str = "http://schemas.microsoft.com/office/drawing/2014/chartex";
+
+/// A deck whose slide shows an extended chart of `layout`, with a shape
+/// beside it for older versions.
+fn extended_deck(layout: &str) -> Vec<u8> {
+    let slide: String = format!(
+        r#"<p:sld {NS}><p:cSld><p:spTree><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="cx1" xmlns:cx1="http://schemas.microsoft.com/office/drawing/2015/9/8/chartex"><p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="c"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="1524000" y="1397000"/><a:ext cx="6096000" cy="4064000"/></p:xfrm><a:graphic><a:graphicData uri="{EXTENDED}"><cx:chart xmlns:cx="{EXTENDED}" r:id="rId1"/></a:graphicData></a:graphic></p:graphicFrame></mc:Choice><mc:Fallback><p:sp><p:nvSpPr><p:cNvPr id="3" name="s"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="3000000" cy="900000"/></a:xfrm><a:prstGeom prst="rect"/></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>Fallback</a:t></a:r></a:p></p:txBody></p:sp></mc:Fallback></mc:AlternateContent></p:spTree></p:cSld></p:sld>"#
+    );
+    let point = |at: usize, text: &str| format!(r#"<cx:pt idx="{at}">{text}</cx:pt>"#);
+    let leaves: String = (0..3).map(|at| point(at, &format!("Leaf{at}"))).collect();
+    let branches: String = ["Low", "High", "High"]
+        .iter()
+        .enumerate()
+        .map(|(at, name)| point(at, name))
+        .collect();
+    let sizes: String = [1, 5, 4]
+        .iter()
+        .enumerate()
+        .map(|(at, size)| point(at, &size.to_string()))
+        .collect();
+    let chart: String = format!(
+        r#"<cx:chartSpace xmlns:cx="{EXTENDED}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cx:chartData><cx:data id="0"><cx:strDim type="cat"><cx:lvl ptCount="3">{leaves}</cx:lvl><cx:lvl ptCount="3">{branches}</cx:lvl></cx:strDim><cx:numDim type="size"><cx:lvl ptCount="3" formatCode="General">{sizes}</cx:lvl></cx:numDim></cx:data></cx:chartData><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="{layout}"><cx:dataLabels pos="ctr"><cx:visibility seriesName="0" categoryName="1" value="0"/></cx:dataLabels><cx:dataId val="0"/></cx:series></cx:plotAreaRegion></cx:plotArea></cx:chart></cx:chartSpace>"#
+    );
+    let style = r#"<cs:chartStyle xmlns:cs="http://schemas.microsoft.com/office/drawing/2012/chartStyle" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cs:chartArea><cs:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></cs:spPr></cs:chartArea><cs:dataLabel><cs:fontRef idx="minor"><a:schemeClr val="lt1"/></cs:fontRef><cs:defRPr sz="1300"/></cs:dataLabel></cs:chartStyle>"#;
+    with_parts(
+        &deck("<c:chartSpace/>", None),
+        &[
+            ("ppt/slides/slide1.xml", &slide),
+            ("ppt/charts/chart1.xml", &chart),
+            (
+                "ppt/charts/_rels/chart1.xml.rels",
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.microsoft.com/office/2011/relationships/chartStyle" Target="style1.xml"/></Relationships>"#,
+            ),
+            ("ppt/charts/style1.xml", style),
+        ],
+    )
+}
+
+/// PowerPoint draws an extended chart, at its chart style's text size and
+/// with no frame of its own.
+#[test]
+fn an_extended_chart_on_a_slide_is_drawn() {
+    let (chart, source) = drawn_with(&extended_deck("sunburst"), &ConvertOptions::default());
+    let chart: Chart = chart.expect("the chart is drawn");
+    let Some(crate::ir::ChartExPlot::Sunburst(branches)) = &chart.ex_plot else {
+        panic!("expected a sunburst, got {:?}", chart.ex_plot);
+    };
+    // The largest comes first and keeps the colour of its place in the data.
+    assert_eq!(
+        (branches[0].name.as_str(), branches[0].color_index),
+        ("High", 1)
+    );
+    assert_eq!(
+        (branches[1].name.as_str(), branches[1].color_index),
+        ("Low", 0)
+    );
+    assert_eq!(branches[0].children[0].color_index, 1);
+    assert!(source.contains("text(size: 13pt, fill: white)"), "{source}");
+    assert!(source.contains("0.75pt + white"));
+    assert!(!source.contains("rgb(217, 217, 217)"), "{source}");
+    assert!(!source.contains("Fallback"));
+}
+
+/// One of a kind this cannot draw leaves the picture kept beside it.
+#[test]
+fn an_unknown_extended_chart_leaves_its_fallback() {
+    let (chart, source) = drawn_with(&extended_deck("unheardOf"), &ConvertOptions::default());
+    assert!(chart.is_none());
+    assert!(source.contains("Fallback"));
 }
 
 /// Chart text is kerned only where the chart says from which size.

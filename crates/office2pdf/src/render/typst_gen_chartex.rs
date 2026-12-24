@@ -13,8 +13,24 @@ const EX_PLOT_INSET_PT: f64 = 5.8;
 const EX_PLOT_TOP_TITLED_PT: f64 = 26.5;
 /// Excel's chartEx data label size, in points.
 const EX_LABEL_PT: f64 = 9.0;
+
+/// The size the labels of `chart` print at.
+fn label_pt(chart: &Chart) -> f64 {
+    chart.axis_details.ex_label_pt.unwrap_or(EX_LABEL_PT)
+}
 /// The white rule Excel draws between treemap cells and sunburst segments.
 const EX_SEPARATOR_PT: f64 = 1.5;
+/// The same line on a slide.
+const EX_SLIDE_SEPARATOR_PT: f64 = 0.75;
+
+/// The white line between the pieces of `chart`.
+fn separator_pt(chart: &Chart) -> f64 {
+    if chart.axis_details.on_slide {
+        EX_SLIDE_SEPARATOR_PT
+    } else {
+        EX_SEPARATOR_PT
+    }
+}
 /// A label's inset from its treemap cell's left edge, and its baseline's
 /// height above the cell's bottom (leaves) or below its top (parents).
 const TREEMAP_LABEL_X_PT: f64 = 3.8;
@@ -249,9 +265,9 @@ pub(super) fn write_axis_marks(
                     out,
                     "#place(top + left, dx: {}pt, dy: {}pt, box(height: {}pt)[#align(horizon)[#text(size: {}pt, fill: {fill})[{}]]])",
                     format_f64(x(*lx) + dx_pt),
-                    format_f64(y(*ly) - EX_LABEL_PT * 0.6),
-                    format_f64(EX_LABEL_PT * 1.2),
-                    format_f64(EX_LABEL_PT),
+                    format_f64(y(*ly) - label_pt(chart) * 0.6),
+                    format_f64(label_pt(chart) * 1.2),
+                    format_f64(label_pt(chart)),
                     escape_typst(text),
                 );
             }
@@ -447,13 +463,14 @@ fn approx_text_w(text: &str, size_pt: f64) -> f64 {
     text.chars().count() as f64 * size_pt * 0.5
 }
 
-fn write_label(out: &mut String, x: f64, baseline: f64, text: &str) {
+fn write_label(out: &mut String, chart: &Chart, (x, baseline): (f64, f64), text: &str) {
+    let size: f64 = label_pt(chart);
     let _ = writeln!(
         out,
         "#place(top + left, dx: {}pt, dy: {}pt, text(size: {}pt, fill: white, top-edge: \"ascender\", bottom-edge: \"baseline\")[{}])",
         format_f64(x),
-        format_f64(baseline - EX_LABEL_PT * 0.75),
-        format_f64(EX_LABEL_PT),
+        format_f64(baseline - size * 0.75),
+        format_f64(size),
         escape_typst(text),
     );
 }
@@ -468,12 +485,15 @@ fn write_treemap(out: &mut String, chart: &Chart, nodes: &[ChartTreeNode], plot:
     for (node, cell) in nodes.iter().zip(&cells) {
         if !node.children.is_empty()
             && !node.label.is_empty()
-            && approx_text_w(&node.label, EX_LABEL_PT) <= cell.w
+            && approx_text_w(&node.label, label_pt(chart)) <= cell.w
         {
             write_label(
                 out,
-                cell.x + TREEMAP_LABEL_X_PT,
-                cell.y + TREEMAP_PARENT_BASELINE_PT,
+                chart,
+                (
+                    cell.x + TREEMAP_LABEL_X_PT,
+                    cell.y + TREEMAP_PARENT_BASELINE_PT,
+                ),
                 &node.label,
             );
         }
@@ -505,13 +525,16 @@ fn write_treemap_node(out: &mut String, chart: &Chart, node: &ChartTreeNode, cel
         format_f64(EX_SEPARATOR_PT),
     );
     if !node.label.is_empty()
-        && approx_text_w(&node.label, EX_LABEL_PT) + TREEMAP_LABEL_X_PT <= cell.w
-        && cell.h >= EX_LABEL_PT * 1.2
+        && approx_text_w(&node.label, label_pt(chart)) + TREEMAP_LABEL_X_PT <= cell.w
+        && cell.h >= label_pt(chart) * 1.2
     {
         write_label(
             out,
-            cell.x + TREEMAP_LABEL_X_PT,
-            cell.y + cell.h - TREEMAP_LABEL_BASELINE_PT,
+            chart,
+            (
+                cell.x + TREEMAP_LABEL_X_PT,
+                cell.y + cell.h - TREEMAP_LABEL_BASELINE_PT,
+            ),
             &node.label,
         );
     }
@@ -556,7 +579,7 @@ fn write_sunburst(out: &mut String, chart: &Chart, nodes: &[ChartTreeNode], plot
     for label in labels {
         // Centred on its segment's middle and turned about that point, the
         // label wraps in the ring's width.
-        let box_h: f64 = SUNBURST_LABEL_LINES * EX_LABEL_PT * LINE_H_EM;
+        let box_h: f64 = SUNBURST_LABEL_LINES * label_pt(chart) * LINE_H_EM;
         let _ = writeln!(
             out,
             "#place(top + left, dx: {}pt, dy: {}pt, rotate({}deg, box(width: {}pt, height: {}pt)[#align(center + horizon)[#text(size: {}pt, fill: white)[{}]]]))",
@@ -565,7 +588,7 @@ fn write_sunburst(out: &mut String, chart: &Chart, nodes: &[ChartTreeNode], plot
             format_f64(label.angle_deg),
             format_f64(label.width),
             format_f64(box_h),
-            format_f64(EX_LABEL_PT),
+            format_f64(label_pt(chart)),
             escape_typst(&label.text),
         );
     }
@@ -632,18 +655,24 @@ fn write_sunburst_level(
                 lum_mod: 1.0,
             },
         );
-        write_ring_segment(out, at.centre, (inner, outer), start, sweep, &fill);
+        let ring: Ring = Ring {
+            centre: at.centre,
+            inner,
+            outer,
+            line_pt: separator_pt(chart),
+        };
+        write_ring_segment(out, &ring, start, sweep, &fill);
         let mid_radius: f64 = (inner + outer) / 2.0;
         let mid_angle: f64 = start + sweep / 2.0;
         // Excel prints a label where its lines, wrapped in the ring's width,
         // fit across the segment's arc.
         let width: f64 = (at.ring - 2.0 * SUNBURST_LABEL_PAD_PT).max(1.0);
-        let lines: f64 = (approx_text_w(&node.label, EX_LABEL_PT) / width)
+        let lines: f64 = (approx_text_w(&node.label, label_pt(chart)) / width)
             .ceil()
             .max(1.0);
         if !node.label.is_empty()
             && lines <= SUNBURST_LABEL_LINES
-            && lines * EX_LABEL_PT * LINE_H_EM <= mid_radius * sweep.abs()
+            && lines * label_pt(chart) * LINE_H_EM <= mid_radius * sweep.abs()
         {
             labels.push(RadialLabel {
                 x: at.centre.0 + mid_radius * mid_angle.cos(),
@@ -671,15 +700,22 @@ fn write_sunburst_level(
     }
 }
 
-/// A ring segment between two radii, filled and outlined in white.
-fn write_ring_segment(
-    out: &mut String,
+/// One ring of a sunburst and the weight of its segments' outline.
+struct Ring {
     centre: (f64, f64),
-    (inner, outer): (f64, f64),
-    start: f64,
-    sweep: f64,
-    fill: &str,
-) {
+    inner: f64,
+    outer: f64,
+    line_pt: f64,
+}
+
+/// A ring segment between two radii, filled and outlined in white.
+fn write_ring_segment(out: &mut String, ring: &Ring, start: f64, sweep: f64, fill: &str) {
+    let Ring {
+        centre,
+        inner,
+        outer,
+        line_pt,
+    } = *ring;
     // Polylines at about two degrees a step are indistinguishable from arcs
     // at chart sizes.
     let steps: usize = ((sweep.abs() / 0.035).ceil() as usize).max(1);
@@ -702,7 +738,7 @@ fn write_ring_segment(
         out,
         &points,
         fill,
-        &format!("{}pt + white", format_f64(EX_SEPARATOR_PT)),
+        &format!("{}pt + white", format_f64(line_pt)),
     );
 }
 

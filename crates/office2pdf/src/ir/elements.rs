@@ -828,6 +828,9 @@ pub struct ChartAxisDetails {
     pub windows_worksheet: bool,
     /// Set for a chart on a slide.
     pub on_slide: bool,
+    /// The size of the labels an extended chart draws itself, where its chart
+    /// style states one, in points.
+    pub ex_label_pt: Option<f64>,
     /// Whether a radar's series are filled.
     pub radar_filled: bool,
     /// The text states no `kern`, so PowerPoint sets it without kerning.
