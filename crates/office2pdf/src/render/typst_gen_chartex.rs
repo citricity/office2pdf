@@ -522,7 +522,7 @@ fn write_treemap_node(out: &mut String, chart: &Chart, node: &ChartTreeNode, cel
         format_f64(cell.y),
         format_f64(cell.w),
         format_f64(cell.h),
-        format_f64(EX_SEPARATOR_PT),
+        format_f64(separator_pt(chart)),
     );
     if !node.label.is_empty()
         && approx_text_w(&node.label, label_pt(chart)) + TREEMAP_LABEL_X_PT <= cell.w

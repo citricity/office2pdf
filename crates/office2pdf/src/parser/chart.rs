@@ -1653,6 +1653,7 @@ fn resolved_value_axis_number_format(
         return source
             .filter(|_| axis.number_format.is_some())
             .or(axis.number_format.as_ref())
+            .or(axis.unlinked_number_format.as_ref())
             .cloned();
     }
     Some(

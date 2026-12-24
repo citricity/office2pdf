@@ -1198,7 +1198,13 @@ fn value_axis_number_format(chart: &Chart, role: crate::ir::ChartValueAxisRole) 
             .as_ref()
             .and_then(|axis| axis.number_format.as_deref()),
     };
-    stated.or_else(|| axis_series(chart, role).find_map(|series| series.number_format.as_deref()))
+    match stated {
+        // Stated as the axis' own, it is a format like any other, and not the
+        // want of one that the data's format fills.
+        Some(format) if format.eq_ignore_ascii_case("General") => None,
+        Some(format) => Some(format),
+        None => axis_series(chart, role).find_map(|series| series.number_format.as_deref()),
+    }
 }
 
 /// The series read against the value axis `role` names (issue #1374).

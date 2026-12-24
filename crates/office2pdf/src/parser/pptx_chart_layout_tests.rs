@@ -544,7 +544,7 @@ fn an_empty_chart_title_is_not_drawn() {
 /// values; the code it states itself is a copy that may be stale.
 #[test]
 fn a_linked_value_axis_prints_its_series_format() {
-    let axis = |linked: u8| -> String {
+    let axis = |stated: &str| -> String {
         chart_xml(2, COLUMNS, &names(&["A", "B"]), &[0.25, 0.5], 18)
             .replace(
                 r#"</c:cat><c:val><c:numRef><c:numCache>"#,
@@ -552,14 +552,24 @@ fn a_linked_value_axis_prints_its_series_format() {
             )
             .replace(
                 r#"<c:majorGridlines/>"#,
-                &format!(
-                    r#"<c:majorGridlines/><c:numFmt formatCode="0.0%" sourceLinked="{linked}"/>"#
-                ),
+                &format!("<c:majorGridlines/>{stated}"),
             )
     };
-    let source: String = drawn(&axis(1), None).1;
-    assert!(has_label(&source, "50.00%"), "{source}");
-    assert!(has_label(&drawn(&axis(0), None).1, "50.0%"));
+    let label = |stated: &str, text: &str| has_label(&drawn(&axis(stated), None).1, text);
+    assert!(label(
+        r#"<c:numFmt formatCode="0.0%" sourceLinked="1"/>"#,
+        "50.00%"
+    ));
+    assert!(label(
+        r#"<c:numFmt formatCode="0.0%" sourceLinked="0"/>"#,
+        "50.0%"
+    ));
+    // Without a format of its own it is linked; `General` of its own is one.
+    assert!(label("", "50.00%"));
+    assert!(label(
+        r#"<c:numFmt formatCode="General" sourceLinked="0"/>"#,
+        "0.5"
+    ));
 }
 
 const EXTENDED: &str = "http://schemas.microsoft.com/office/drawing/2014/chartex";
@@ -623,6 +633,11 @@ fn an_extended_chart_on_a_slide_is_drawn() {
     assert!(source.contains("0.75pt + white"));
     assert!(!source.contains("rgb(217, 217, 217)"), "{source}");
     assert!(!source.contains("Fallback"));
+
+    // The lines between a treemap's cells are as thin as those of a sunburst.
+    let (_, treemap) = drawn_with(&extended_deck("treemap"), &ConvertOptions::default());
+    assert!(treemap.contains("0.75pt + white"), "{treemap}");
+    assert!(!treemap.contains("1.5pt + white"));
 }
 
 /// One of a kind this cannot draw leaves the picture kept beside it.
