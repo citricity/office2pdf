@@ -437,7 +437,7 @@ fn read_step(input: &mut Input, code: usize) -> Option<(i16, i16)> {
     let up = code >> 1;
     let (x, y, up) = match code {
         0..10 => (0, ((code & 14) << 7) + input.byte()?, code),
-        10..20 => (((code - 10 & 14) << 7) + input.byte()?, 0, code),
+        10..20 => ((((code - 10) & 14) << 7) + input.byte()?, 0, code),
         20..84 => {
             let (base, byte) = (code - 20, input.byte()?);
             (
@@ -449,8 +449,8 @@ fn read_step(input: &mut Input, code: usize) -> Option<(i16, i16)> {
         84..120 => {
             let base = code - 84;
             (
-                1 + (base / 12 << 8) + input.byte()?,
-                1 + (base % 12 >> 2 << 8) + input.byte()?,
+                1 + ((base / 12) << 8) + input.byte()?,
+                1 + (((base % 12) >> 2) << 8) + input.byte()?,
                 up,
             )
         }

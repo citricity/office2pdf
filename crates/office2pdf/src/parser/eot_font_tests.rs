@@ -160,10 +160,8 @@ fn a_packed_font_gets_its_glyph_tables_back() {
     let glyf = table(&font, b"glyf").unwrap();
     assert_eq!(loca[..2], [0, 0]);
     let shorts = |bytes: &[u8]| -> Vec<i16> {
-        let pairs = bytes.chunks_exact(2);
-        pairs
-            .map(|pair| i16::from_be_bytes([pair[0], pair[1]]))
-            .collect()
+        let (pairs, _) = bytes.as_chunks::<2>();
+        pairs.iter().map(|pair| i16::from_be_bytes(*pair)).collect()
     };
     let triangle = &glyf[loca[1]..loca[2]];
     assert_eq!(shorts(&triangle[..14]), [1, 0, 0, 200, 300, 2, 0]);
