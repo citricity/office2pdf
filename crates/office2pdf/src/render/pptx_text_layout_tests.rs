@@ -367,6 +367,20 @@ fn a_stand_in_keeps_the_seat_of_the_font_it_replaces() {
 }
 
 #[test]
+fn the_spaces_that_end_a_line_count_where_text_does_not_wrap() {
+    let start = |text: &str, no_wrap| {
+        Text::of(vec![vec![run(text, FACE, 40.0)]])
+            .boxed(|text_box| text_box.no_wrap = no_wrap)
+            .style(|style| style.alignment = Some(Alignment::Right))
+            .lines()
+            .remove(0)
+            .1
+    };
+    assert!(start("ab", true) - start("ab  ", true) > 10.0);
+    assert_near(start("ab", false), start("ab  ", false));
+}
+
+#[test]
 fn a_line_feed_in_the_text_counts_for_its_line_and_a_break_does_not() {
     let baselines = |end: &str| {
         let runs =
