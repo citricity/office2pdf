@@ -66,6 +66,18 @@ const LEGEND_ROW_LEAD_PT: f64 = 8.6;
 const SIDE_LEGEND_SHARE: f64 = 0.345;
 /// How far right of the chart area's middle a legend row is centred.
 const LEGEND_ROW_SHIFT_PT: f64 = 1.8;
+/// In a box the file states: what an entry takes beyond its key and name, and
+/// on top of that beside the plot; from a column's middle, and from a gap in
+/// a lone row, to a key; and the least height of a row, over the text size.
+const BOX_ENTRY_SPACE_PT: f64 = 3.15;
+const BOX_SIDE_ENTRY_SPACE_PT: f64 = 3.0;
+const BOX_COLUMN_LEAD_PT: f64 = 2.7;
+const BOX_ROW_LEAD_PT: f64 = 4.2;
+const BOX_ROW_SHARE: f64 = 1.04;
+/// Where a legend starts of which the file states only the corner.
+const STATED_COLUMN_LEAD_PT: f64 = 5.0;
+const STATED_ROW_LIFT_PT: f64 = 0.6;
+const STATED_ROW_SPACE_PT: f64 = 0.6;
 /// Between the plot and a side legend's keys: squares, then line samples.
 const SIDE_LEGEND_LEAD_PT: (f64, f64) = (16.0, 15.6);
 /// How a side legend's lead follows its text size, per point beyond 10pt.
@@ -849,6 +861,9 @@ struct Legend<'a> {
     key_gap: f64,
     /// The rows of a horizontal legend: entry indices.
     rows: Vec<Vec<usize>>,
+    /// How many columns the entries fill in a stated box, one row of them
+    /// running on without columns.
+    box_columns: usize,
     overlay: bool,
     /// The box the file places the legend in; its extent is zero where the
     /// file states only the corner.
@@ -965,6 +980,7 @@ impl<'a> Legend<'a> {
             key_w,
             key_gap,
             rows: Vec::new(),
+            box_columns: 1,
             overlay: chart.axis_details.legend_overlay,
             stated: chart.axis_details.legend_origin.map(|(x, y)| {
                 let (w, h) = chart.axis_details.legend_size.unwrap_or_default();
@@ -976,25 +992,20 @@ impl<'a> Legend<'a> {
                 }
             }),
         };
-        if legend.in_rows() {
-            legend.rows = match legend.stated.filter(|stated| stated.w > 0.0) {
-                // A stated box is filled with as many columns as it holds.
-                Some(stated) => {
-                    let columns: usize =
-                        ((stated.w / legend.widest_entry()).floor() as usize).max(1);
-                    (0..legend.entries.len())
-                        .collect::<Vec<usize>>()
-                        .chunks(columns)
-                        .map(<[usize]>::to_vec)
-                        .collect()
-                }
-                None => legend.break_rows(frame.0 - 2.0 * PLOT_INSET_PT),
-            };
-        } else {
+        if legend.position.is_horizontal() {
+            legend.rows = legend.break_rows(frame.0 - 2.0 * PLOT_INSET_PT);
+        }
+        let boxed: Option<Plot> = legend.stated_box();
+        if let Some(stated) = boxed {
+            legend.box_columns = legend.columns_in(stated.w);
+        }
+        if boxed.map_or(!legend.position.is_horizontal(), |_| {
+            legend.box_columns == 1
+        }) {
             if lists_last_series_first(chart) {
                 legend.entries[..series_entries].reverse();
             }
-            legend.wrap_names(legend.stated.map_or(
+            legend.wrap_names(boxed.map_or(
                 frame.0 * SIDE_LEGEND_SHARE - SIDE_LEGEND_TRAIL_PT,
                 |stated| stated.w - SIDE_LEGEND_TRAIL_PT / 2.0,
             ));
@@ -1048,12 +1059,35 @@ impl<'a> Legend<'a> {
         self.face.line + SIDE_LEGEND_ROW_PT
     }
 
-    /// Whether the entries run in rows: a legend above or below the plot, or
-    /// one in a stated box that holds them all side by side.
-    fn in_rows(&self) -> bool {
-        match self.stated {
-            Some(stated) if stated.w > 0.0 => 2.0 * self.widest_entry() <= stated.w,
-            _ => self.position.is_horizontal(),
+    /// The box the file states with a size.
+    fn stated_box(&self) -> Option<Plot> {
+        self.stated
+            .filter(|stated| stated.w > 0.0 && stated.h > 0.0)
+    }
+
+    /// How many columns the entries fill in a stated box `width` wide: one row
+    /// where they all fit side by side, else as few columns as keep the rows
+    /// that the most columns would give.
+    fn columns_in(&self, width: f64) -> usize {
+        let count: usize = self.entries.len();
+        let taken: f64 = self.entries.iter().map(|entry| entry.width).sum::<f64>()
+            + count as f64 * BOX_ENTRY_SPACE_PT;
+        if taken <= width {
+            return count;
+        }
+        let space: f64 = BOX_ENTRY_SPACE_PT + self.side_space();
+        let most: usize =
+            ((width / (self.widest_entry() + space)).floor() as usize).clamp(1, count);
+        count.div_ceil(count.div_ceil(most))
+    }
+
+    /// What an entry of a legend beside the plot takes on top of one above or
+    /// below it.
+    fn side_space(&self) -> f64 {
+        if self.position.is_horizontal() {
+            0.0
+        } else {
+            BOX_SIDE_ENTRY_SPACE_PT
         }
     }
 
@@ -1117,7 +1151,9 @@ impl<'a> Legend<'a> {
             chart,
             &chart.axis_details.typefaces.legend,
         );
-        if self.in_rows() {
+        if let Some(stated) = self.stated_box() {
+            self.write_box(out, chart, stated, &attrs);
+        } else if self.position.is_horizontal() {
             self.write_rows(out, chart, frame, title_band, &attrs);
         } else {
             self.write_column(out, chart, frame, title_band, &attrs);
@@ -1132,40 +1168,21 @@ impl<'a> Legend<'a> {
         title_band: f64,
         attrs: &str,
     ) {
-        let boxed: Option<Plot> = self.stated.filter(|stated| stated.w > 0.0);
-        // A stated box spreads its rows over its height.
-        let pitch: f64 = boxed.filter(|stated| stated.h > 0.0).map_or_else(
-            || self.row_pitch(),
-            |stated| stated.h / self.rows.len() as f64,
-        );
+        let pitch: f64 = self.row_pitch();
         let below: f64 = (self.rows.len() - 1) as f64 * pitch;
-        let first: f64 = match (boxed, self.stated, self.position) {
-            (Some(stated), _, _) => stated.y + stated.h / 2.0 - below / 2.0 + self.face.seat(),
-            (None, Some(stated), _) => stated.y + LEGEND_ROW_BAND_PT / 4.0 + self.face.ascent,
-            (None, None, LegendPosition::Top) => title_band + LEGEND_ROW_LEAD_PT + self.face.ascent,
+        let first: f64 = match (self.stated, self.position) {
+            (Some(stated), _) => {
+                stated.y + LEGEND_ROW_BAND_PT / 4.0 + self.face.ascent - STATED_ROW_LIFT_PT
+            }
+            (None, LegendPosition::Top) => title_band + LEGEND_ROW_LEAD_PT + self.face.ascent,
             _ => h - LEGEND_ROW_TRAIL_PT - self.face.descent - below,
         };
-        let trailing: f64 = match boxed {
-            // A stated box spreads its entries out evenly.
-            Some(stated) => {
-                let row: &[usize] = &self.rows[0];
-                let taken: f64 = if self.rows.len() > 1 {
-                    row.len() as f64 * self.widest_entry()
-                } else {
-                    row.iter().map(|index| self.entries[*index].width).sum()
-                };
-                ((stated.w - taken) / (row.len() + 1) as f64).max(0.0)
-            }
-            None => self.trailing(&(0..self.entries.len()).collect::<Vec<usize>>()),
-        };
+        let mut trailing: f64 = self.trailing(&(0..self.entries.len()).collect::<Vec<usize>>());
+        if self.stated.is_some() {
+            trailing += STATED_ROW_SPACE_PT;
+        }
         let columns: Option<f64> = (self.rows.len() > 1).then(|| self.widest_entry() + trailing);
-        // Rows a stated box has no height for are left out.
-        let shown: usize = boxed
-            .filter(|stated| stated.h > 0.0)
-            .map_or(self.rows.len(), |stated| {
-                (stated.h / self.face.line).floor().max(1.0) as usize
-            });
-        for (number, row) in self.rows.iter().take(shown).enumerate() {
+        for (number, row) in self.rows.iter().enumerate() {
             let row_w: f64 = match columns {
                 Some(column) => column * self.rows[0].len() as f64 - trailing,
                 None => {
@@ -1175,16 +1192,54 @@ impl<'a> Legend<'a> {
                         + row.len().saturating_sub(1) as f64 * trailing
                 }
             };
-            let mut x: f64 = match (boxed, self.stated) {
-                (Some(stated), _) => stated.x + stated.w / 2.0 + LEGEND_ROW_SHIFT_PT - row_w / 2.0,
-                (None, Some(stated)) => stated.x + LEGEND_ROW_BAND_PT / 4.0,
-                _ => w / 2.0 + LEGEND_ROW_SHIFT_PT - row_w / 2.0,
+            let mut x: f64 = match self.stated {
+                Some(stated) => stated.x + trailing,
+                None => w / 2.0 + LEGEND_ROW_SHIFT_PT - row_w / 2.0,
             };
             for index in row {
                 let entry: &LegendEntry = &self.entries[*index];
                 self.write_entry(out, chart, entry, x, first + number as f64 * pitch, attrs);
                 x += columns.unwrap_or(entry.width + trailing);
             }
+        }
+    }
+
+    /// Spread the entries over the box the file states: as many rows as it has
+    /// room for, all as high, and columns all as wide, or one row whose
+    /// entries stand equally far apart.
+    fn write_box(&self, out: &mut String, chart: &Chart, stated: Plot, attrs: &str) {
+        let count: usize = self.entries.len();
+        let lines: usize = self
+            .entries
+            .iter()
+            .map(|entry| entry.lines.len())
+            .max()
+            .unwrap_or(1);
+        let lower_lines: f64 = lines.saturating_sub(1) as f64 * self.face.line;
+        let columns: usize = self.box_columns.clamp(1, count);
+        let least: f64 = BOX_ROW_SHARE * self.face.size + lower_lines;
+        let rows: usize = ((stated.h / least).floor() as usize).clamp(1, count.div_ceil(columns));
+        let row_h: f64 = stated.h / rows as f64;
+        let baseline = |row: usize| {
+            stated.y + (row as f64 + 0.5) * row_h - lower_lines / 2.0 + self.key_drop()
+        };
+        if columns == count && count > 1 {
+            let taken: f64 = self.entries.iter().map(|entry| entry.width).sum::<f64>()
+                + count as f64 * BOX_ENTRY_SPACE_PT;
+            let gap: f64 = ((stated.w - taken) / (count + 1) as f64).max(0.0);
+            let mut x: f64 = stated.x + gap + BOX_ROW_LEAD_PT;
+            for entry in &self.entries {
+                self.write_entry(out, chart, entry, x, baseline(0), attrs);
+                x += entry.width + BOX_ENTRY_SPACE_PT + gap;
+            }
+            return;
+        }
+        let column_w: f64 = stated.w / columns as f64;
+        let lead: f64 =
+            (column_w - self.widest_entry() - self.side_space()) / 2.0 + BOX_COLUMN_LEAD_PT;
+        for (at, entry) in self.entries.iter().take(rows * columns).enumerate() {
+            let x: f64 = stated.x + (at % columns) as f64 * column_w + lead;
+            self.write_entry(out, chart, entry, x, baseline(at / columns), attrs);
         }
     }
 
@@ -1196,14 +1251,10 @@ impl<'a> Legend<'a> {
         title_band: f64,
         attrs: &str,
     ) {
-        let (top, foot): (f64, f64) = match self.stated.filter(|stated| stated.h > 0.0) {
-            Some(stated) => (stated.y, stated.y + stated.h),
-            None => (title_band, h),
-        };
-        let room: f64 = if self.stated.is_some() {
-            foot - top
-        } else {
-            foot - top - PLOT_INSET_PT
+        let (top, foot): (f64, f64) = (title_band, h);
+        let room: f64 = match self.stated {
+            Some(_) => h,
+            None => foot - top - PLOT_INSET_PT,
         };
         let mut shown: usize = 0;
         let mut height: f64 = 0.0;
@@ -1215,15 +1266,12 @@ impl<'a> Legend<'a> {
             shown += 1;
         }
         let x: f64 = match (self.stated, self.position) {
-            (Some(stated), _) if stated.w > 0.0 => {
-                stated.x + (stated.w - self.widest_entry()) / 2.0
-            }
-            (Some(stated), _) => stated.x + LEGEND_ROW_BAND_PT / 4.0,
+            (Some(stated), _) => stated.x + STATED_COLUMN_LEAD_PT,
             (None, LegendPosition::Left) => SIDE_LEGEND_TRAIL_PT,
             _ => w - SIDE_LEGEND_TRAIL_PT - self.widest_entry(),
         };
         let mut y: f64 = match (self.stated, self.position) {
-            (Some(stated), _) if stated.h <= 0.0 => stated.y,
+            (Some(stated), _) => stated.y,
             (None, LegendPosition::TopRight) => {
                 top + LEGEND_ROW_LEAD_PT + 0.3 - SIDE_LEGEND_ROW_PT / 2.0
             }

@@ -223,6 +223,103 @@ fn a_top_right_legend_takes_its_rows_off_the_plots_top_too() {
     assert_insets(&source, FRAME, [19.4, 61.6, 41.6, 29.2]);
 }
 
+/// A legend whose file states its box fills it: rows as high as the box lets
+/// them be, and as few columns as give the same rows.
+#[test]
+fn a_legend_spreads_over_the_box_the_file_states() {
+    let names = ["One", "Two", "Three", "Four", "Five", "Six"];
+    let start_of = |source: &str, name: &str| -> f64 {
+        let line: &str = source
+            .lines()
+            .find(|line| line.ends_with(&format!("[{name}]]])")))
+            .unwrap_or_else(|| panic!("{name} is printed: {source}"));
+        number_after(line, "dx: ").expect("the text is placed")
+    };
+    // Its position, its box, and where Excel starts the text of each entry.
+    for (count, position, [x, y, w, h], excel) in [
+        (
+            4,
+            "r",
+            [0.65, 0.2, 0.2, 0.4],
+            vec![(263.4, 56.9), (263.4, 78.5), (263.4, 100.1), (263.4, 121.7)],
+        ),
+        // Two columns of two.
+        (
+            4,
+            "r",
+            [0.65, 0.2, 0.3, 0.4],
+            vec![(254.4, 67.7), (308.4, 67.7), (254.4, 110.9), (308.4, 110.9)],
+        ),
+        // No room for the fourth.
+        (
+            4,
+            "r",
+            [0.75, 0.05, 0.2, 0.15],
+            vec![(299.0, 19.0), (299.0, 29.9), (299.0, 40.7)],
+        ),
+        // Three columns, though four would fit.
+        (
+            6,
+            "b",
+            [0.1, 0.75, 0.4, 0.2],
+            vec![
+                (54.9, 175.7),
+                (102.9, 175.7),
+                (150.9, 175.7),
+                (54.9, 197.3),
+                (102.9, 197.3),
+                (150.9, 197.3),
+            ],
+        ),
+        // One row, the entries equally far apart.
+        (
+            6,
+            "b",
+            [0.1, 0.75, 0.6, 0.2],
+            vec![
+                (54.7, 186.5),
+                (89.2, 186.5),
+                (124.0, 186.5),
+                (165.2, 186.5),
+                (201.4, 186.5),
+                (235.3, 186.5),
+            ],
+        ),
+    ] {
+        let cats = categories("C", 4);
+        let drawn: String = names[..count]
+            .iter()
+            .enumerate()
+            .map(|(at, name)| {
+                series(at, "", &cats, &[4.0, 7.0, 3.0, 6.0]).replace(
+                    &format!("<c:v>S{}</c:v>", at + 1),
+                    &format!("<c:v>{name}</c:v>"),
+                )
+            })
+            .collect();
+        let axes: String = axis("catAx", (1, 2), "b", "", "") + &axis("valAx", (2, 1), "l", "", "");
+        let layout = format!(
+            r#"<c:legend><c:legendPos val="{position}"/><c:layout><c:manualLayout><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="{x}"/><c:y val="{y}"/><c:w val="{w}"/><c:h val="{h}"/></c:manualLayout></c:layout>{}</c:legend>"#,
+            text_size(1000)
+        );
+        let source = source_in(
+            &part("", &bars("col", &drawn, &axes), &layout),
+            (360.0, 216.0),
+        );
+        let entries = names[..count]
+            .iter()
+            .filter(|name| source.contains(&format!("[{name}]")));
+        assert_eq!(entries.count(), excel.len(), "{source}");
+        for (name, (x, y)) in names.iter().zip(excel) {
+            let at: (f64, f64) = (start_of(&source, name), baseline_of(&source, name));
+            assert!(
+                (at.0 - x).abs() < 0.5 && (at.1 - y).abs() < 0.3,
+                "{position} {w} {name}: {at:?} for {x}, {y}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_secondary_axis_prints_its_title() {
     let cats = categories("C", 4);
