@@ -2304,6 +2304,30 @@ fn labels_print_names_as_written_unless_they_state_capitals() {
     );
 }
 
+/// Two series whose names differ only in their capitals keep their own names
+/// under an axis that prints capitals.
+#[test]
+fn labels_name_their_own_series_where_capitals_make_two_alike() {
+    let mut chart = labelled_chart(DataLabels {
+        show_series: true,
+        ..DataLabels::default()
+    });
+    let twin: ChartSeries = chart.series[0].clone();
+    chart.series.push(twin);
+    for series in &mut chart.series {
+        series.name = Some("TEXT".to_string());
+    }
+    chart.axis_details.names_as_written = Some(Box::new(crate::ir::ChartNames {
+        categories: vec!["Docx".to_string()],
+        series: vec![Some("Text".to_string()), Some("text".to_string())],
+    }));
+    let label = |at: usize| {
+        crate::render::typst_gen::diagrams::data_label_text(&chart, &chart.series[at], 0, 3.0)
+    };
+    assert_eq!(label(0).as_deref(), Some("Text"));
+    assert_eq!(label(1).as_deref(), Some("text"));
+}
+
 /// A percent takes the decimals of the labels' own format.
 #[test]
 fn percent_labels_print_in_the_labels_format() {

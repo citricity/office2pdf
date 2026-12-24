@@ -340,6 +340,10 @@ fn generate_of_pie(
     let mut posed: Chart = chart.clone();
     posed.categories.resize(count, String::new());
     posed.categories.push(OTHER_NAME.to_string());
+    if let Some(names) = posed.axis_details.names_as_written.as_mut() {
+        names.categories.resize(count, String::new());
+        names.categories.push(OTHER_NAME.to_string());
+    }
     if let Some(series) = posed.series.first_mut() {
         series.values.push(other);
     }

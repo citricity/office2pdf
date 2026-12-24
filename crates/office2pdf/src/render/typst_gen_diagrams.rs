@@ -2754,7 +2754,9 @@ pub(super) fn data_label_text_sharing(
     let series_part = || {
         let written = || {
             let names: &crate::ir::ChartNames = chart.axis_details.names_as_written.as_deref()?;
-            let at: usize = (chart.series.iter()).position(|one| one.name == series.name)?;
+            let mut all = chart.series.iter();
+            let at: usize = (all.clone().position(|one| std::ptr::eq(one, series)))
+                .or_else(|| all.position(|one| one.name == series.name))?;
             names.series.get(at).cloned().flatten()
         };
         let name: String = written().or_else(|| series.name.clone())?;

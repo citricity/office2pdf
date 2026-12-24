@@ -1458,3 +1458,30 @@ fn bubbles_without_a_place_leave_the_axes() {
     assert_eq!(foot, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
     assert_eq!((left[0], left[8], left.len()), (-0.2, 1.4, 9));
 }
+
+/// The slice that stands for the moved points is named "Other", also where the
+/// chart keeps the categories' names as the file writes them on the side.
+#[test]
+fn a_pie_of_pie_names_its_other_slice_beside_names_kept_as_written() {
+    let values: [f64; 6] = [30.0, 25.0, 20.0, 15.0, 6.0, 4.0];
+    let plot = format!(
+        r#"<c:ofPieChart><c:ofPieType val="pie"/><c:varyColors val="1"/>{}</c:ofPieChart>"#,
+        series(0, "", &categories("Part", values.len()), &values),
+    );
+    let mut chart = windows_chart(&part("", &plot, ""));
+    chart.series[0].data_labels = crate::ir::DataLabels {
+        show_category: true,
+        ..Default::default()
+    };
+    // A file may name more categories than the series has points.
+    let mut names: Vec<String> = chart.categories.clone();
+    names.push("Spare".to_string());
+    chart.axis_details.names_as_written = Some(Box::new(crate::ir::ChartNames {
+        categories: names,
+        series: Vec::new(),
+    }));
+    let mut source = String::new();
+    generate_chart_in(&mut source, &chart, Some((400.0, 300.0)));
+    assert!(source.contains("[Other]"), "{source}");
+    assert!(!source.contains("Spare"), "{source}");
+}
