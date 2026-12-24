@@ -2693,6 +2693,24 @@ impl LegendBox {
     }
 }
 
+/// Whether the chart part `style` sets prints its text in capitals.
+fn prints_capitals(chart: &Chart, style: crate::ir::ChartTextStyle) -> bool {
+    chart.text_style.overridden_by(style).all_caps == Some(true)
+}
+
+fn in_capitals_if(capitals: bool, text: String) -> String {
+    if capitals { text.to_uppercase() } else { text }
+}
+
+/// The category at `index` as the file writes it, whatever the axis makes of
+/// it.
+fn category_as_written(chart: &Chart, index: usize) -> Option<String> {
+    (chart.axis_details.names_as_written.as_deref())
+        .and_then(|names| names.categories.get(index))
+        .or_else(|| chart.categories.get(index))
+        .cloned()
+}
+
 /// The text one data label prints, or `None` when the series prints none.
 ///
 /// Office joins the enabled parts with the series' separator in the order
@@ -2732,8 +2750,18 @@ pub(super) fn data_label_text_sharing(
         return None;
     }
     let value: f64 = series.value_at_point(category_index)?;
-    let series_part = || series.name.clone();
-    let category_part = || chart.categories.get(category_index).cloned();
+    let capitals: bool = prints_capitals(chart, labels.text_style);
+    let series_part = || {
+        let written = || {
+            let names: &crate::ir::ChartNames = chart.axis_details.names_as_written.as_deref()?;
+            let at: usize = (chart.series.iter()).position(|one| one.name == series.name)?;
+            names.series.get(at).cloned().flatten()
+        };
+        let name: String = written().or_else(|| series.name.clone())?;
+        Some(in_capitals_if(capitals, name))
+    };
+    let category_part =
+        || category_as_written(chart, category_index).map(|name| in_capitals_if(capitals, name));
     let format: Option<&str> = match point.and_then(|point| point.number_format.as_deref()) {
         Some("General") => None,
         own => own.or_else(|| series_label_number_format(series)),
@@ -6690,13 +6718,20 @@ fn axis_legend_items(chart: &Chart) -> Vec<AxisLegendItem> {
         && let [only] = series
         && !only.legend_hidden
     {
+        let capitals: bool = prints_capitals(chart, chart.legend_text_style);
         return chart
             .categories
             .iter()
             .enumerate()
             .map(|(index, category)| AxisLegendItem {
                 series: 0,
-                name: formatted_category_axis_label(chart, category),
+                name: in_capitals_if(
+                    capitals,
+                    formatted_category_axis_label(
+                        chart,
+                        &category_as_written(chart, index).unwrap_or_else(|| category.clone()),
+                    ),
+                ),
                 color: category_color(
                     only,
                     index,

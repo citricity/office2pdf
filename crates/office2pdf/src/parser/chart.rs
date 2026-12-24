@@ -794,6 +794,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                 chart_style: style,
                 rounded_corners,
                 legend_origin,
+                names_as_written: None,
                 bubbles,
                 legend_size,
                 legend_overlay,
@@ -885,12 +886,29 @@ fn set_in_capitals(chart: &mut Chart) {
         capitals(chart.legend_text_style),
         capitals(chart.category_axis_text_style),
     );
-    if (by_point && names) || (!by_point && points) {
+    let raises_series: bool = names && !by_point;
+    let raises_points: bool = if by_point { names } else { points };
+    if !raises_series && !raises_points {
+        return;
+    }
+    chart.axis_details.names_as_written = Some(Box::new(crate::ir::ChartNames {
+        categories: chart.categories.clone(),
+        series: chart.series.iter().map(|one| one.name.clone()).collect(),
+    }));
+    if raises_points {
         for category in &mut chart.categories {
             *category = category.to_uppercase();
         }
     }
-    if names && !by_point {
+    if raises_series {
+        // The automatic title keeps the name as it is written.
+        if let ([only], None, false) = (
+            chart.series.as_slice(),
+            &chart.title,
+            chart.auto_title_deleted,
+        ) {
+            chart.title = only.name.clone();
+        }
         for series in &mut chart.series {
             raise(&mut series.name);
         }

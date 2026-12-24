@@ -143,11 +143,13 @@ struct ExLegend<'a> {
 }
 
 impl<'a> ExLegend<'a> {
-    fn new(chart: &'a Chart) -> Option<Self> {
+    /// Names are cut to what a chart `frame_w` wide has room for: its whole
+    /// width in a row, and the share a legend may take beside its plot.
+    fn new(chart: &'a Chart, frame_w: f64) -> Option<Self> {
         if !chart.has_legend {
             return None;
         }
-        let entries: Vec<(String, String, String)> = axis_legend_items(chart)
+        let mut entries: Vec<(String, String, String)> = axis_legend_items(chart)
             .into_iter()
             .map(|item| {
                 let series: &crate::ir::ChartSeries = &chart.series[item.series];
@@ -158,14 +160,21 @@ impl<'a> ExLegend<'a> {
                 )
             })
             .collect();
-        (!entries.is_empty()).then(|| ExLegend {
-            entries,
-            face: Face::new(
-                part_face(chart, &chart.axis_details.typefaces.legend),
-                chart_legend_text_is_bold(chart),
-                chart_legend_text_pt(chart),
-            ),
-        })
+        let face = Face::new(
+            part_face(chart, &chart.axis_details.typefaces.legend),
+            chart_legend_text_is_bold(chart),
+            chart_legend_text_pt(chart),
+        );
+        let room: f64 = if chart.legend_position.is_horizontal() {
+            frame_w - 2.0 * EDGE_PT
+        } else {
+            SIDE_LEGEND_SHARE * frame_w
+        };
+        let longest: f64 = room - LEGEND_KEY_PT - LEGEND_KEY_GAP_PT;
+        for (name, _, _) in &mut entries {
+            shorten(name, &face, longest.max(0.0));
+        }
+        (!entries.is_empty()).then_some(ExLegend { entries, face })
     }
 
     fn entry_width(&self, name: &str) -> f64 {
@@ -301,7 +310,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, plan: &ChartExClassic, f
     } else {
         title.lines.len() as f64 * title.face.line + BAND_GAP_PT
     };
-    let legend: Option<ExLegend> = ExLegend::new(chart);
+    let legend: Option<ExLegend> = ExLegend::new(chart, frame_w);
     let (legend_l, legend_t, legend_r, legend_b): (f64, f64, f64, f64) =
         legend.as_ref().map_or((0.0, 0.0, 0.0, 0.0), |legend| {
             legend.bands(chart.legend_position)

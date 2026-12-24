@@ -2272,6 +2272,38 @@ fn the_enabled_parts_are_joined_by_the_separator() {
     );
 }
 
+/// Labels follow their own capitals, whatever the axis and the legend do
+/// (Windows Excel).
+#[test]
+fn labels_print_names_as_written_unless_they_state_capitals() {
+    let label = |own: Option<bool>, space: Option<bool>| {
+        let mut chart = labelled_chart(DataLabels {
+            show_category: true,
+            show_series: true,
+            separator: "; ".to_string(),
+            text_style: crate::ir::ChartTextStyle {
+                all_caps: own,
+                ..Default::default()
+            },
+            ..DataLabels::default()
+        });
+        chart.text_style.all_caps = space;
+        chart.axis_details.names_as_written = Some(Box::new(crate::ir::ChartNames {
+            categories: vec!["Docx".to_string()],
+            series: vec![Some("Text".to_string())],
+        }));
+        chart.series[0].name = Some("TEXT".to_string());
+        crate::render::typst_gen::diagrams::data_label_text(&chart, &chart.series[0], 0, 3.0)
+    };
+    assert_eq!(label(None, None).as_deref(), Some("Text; Docx"));
+    assert_eq!(label(Some(true), None).as_deref(), Some("TEXT; DOCX"));
+    assert_eq!(label(None, Some(true)).as_deref(), Some("TEXT; DOCX"));
+    assert_eq!(
+        label(Some(false), Some(true)).as_deref(),
+        Some("Text; Docx")
+    );
+}
+
 /// A percent takes the decimals of the labels' own format.
 #[test]
 fn percent_labels_print_in_the_labels_format() {

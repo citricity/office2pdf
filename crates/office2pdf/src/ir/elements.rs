@@ -781,6 +781,13 @@ pub struct ChartAxisPose {
     pub value_minor_unit: Option<f64>,
 }
 
+/// The names a chart's data goes by.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChartNames {
+    pub categories: Vec<String>,
+    pub series: Vec<Option<String>>,
+}
+
 /// [`Chart::axis_details`].
 #[derive(Debug, Clone, Default)]
 pub struct ChartAxisDetails {
@@ -847,6 +854,10 @@ pub struct ChartAxisDetails {
     /// `<c:legend><c:layout>` stating the legend's place on the chart area,
     /// `(x, y)` as fractions of it.
     pub legend_origin: Option<(f64, f64)>,
+    /// The categories and series names as the file writes them, where the
+    /// category axis or the legend prints them in capitals. Data labels, and
+    /// a legend that names points, print these.
+    pub names_as_written: Option<Box<ChartNames>>,
     /// How a bubble chart sizes its bubbles.
     pub bubbles: ChartBubbles,
     /// The width and height that layout states, as fractions of the chart.
@@ -1224,8 +1235,9 @@ pub struct ChartTextStyle {
     /// the run properties because every chart text scope already owns one
     /// `ChartTextStyle` (issue #1012).
     pub ellipsis_overflow: bool,
-    /// `a:defRPr@cap`: whether it is `all`. The parser prints the strings in
-    /// capitals itself, so a renderer has nothing left to do.
+    /// `a:defRPr@cap`: whether it is `all`. The parser puts the strings a
+    /// part prints in capitals itself, save those two parts share: see
+    /// [`ChartAxisDetails::names_as_written`].
     pub all_caps: Option<bool>,
 }
 

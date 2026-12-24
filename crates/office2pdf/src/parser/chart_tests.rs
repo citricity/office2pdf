@@ -4809,4 +4809,9 @@ fn text_set_in_capitals_is_printed_in_them() {
         part("", "", "", capitals),
         of("FIRST", &[], "NORTH", "FIRST")
     );
+    // The automatic title keeps the name a legend puts in capitals.
+    assert_eq!(
+        part("", "", capitals, ""),
+        of("First", &[], "North", "FIRST")
+    );
 }
