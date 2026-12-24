@@ -164,6 +164,19 @@ fn every_path_of_a_multi_path_geometry_is_returned() {
     assert_eq!(paths[1].len(), 4, "the square follows it");
 }
 
+/// The accent callouts write their bar as `moveTo close lnTo`.
+#[test]
+fn drawing_on_after_a_close_starts_at_the_closed_subpaths_first_point() {
+    let paths = parse(
+        r#"<a:custGeom><a:pathLst><a:path w="100" h="100">
+            <a:moveTo><a:pt x="50" y="0"/></a:moveTo>
+            <a:close/>
+            <a:lnTo><a:pt x="50" y="100"/></a:lnTo>
+        </a:path></a:pathLst></a:custGeom>"#,
+    );
+    assert_eq!(paths, vec![vec![(0.5, 0.0), (0.5, 1.0)]]);
+}
+
 #[test]
 fn a_geometry_with_no_usable_path_returns_nothing() {
     assert!(parse(r#"<a:custGeom><a:pathLst/></a:custGeom>"#).is_empty());
@@ -175,17 +188,6 @@ fn a_geometry_with_no_usable_path_returns_nothing() {
         parse(
             r#"<a:custGeom><a:pathLst><a:path w="100" h="100">
                 <a:moveTo><a:pt x="0" y="0"/></a:moveTo>
-            </a:path></a:pathLst></a:custGeom>"#
-        )
-        .is_empty()
-    );
-    // Two points enclose no area, so a closed outline of two is dropped.
-    assert!(
-        parse(
-            r#"<a:custGeom><a:pathLst><a:path w="100" h="100">
-                <a:moveTo><a:pt x="0" y="0"/></a:moveTo>
-                <a:lnTo><a:pt x="100" y="100"/></a:lnTo>
-                <a:close/>
             </a:path></a:pathLst></a:custGeom>"#
         )
         .is_empty()

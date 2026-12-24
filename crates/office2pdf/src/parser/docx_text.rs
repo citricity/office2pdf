@@ -413,6 +413,8 @@ pub(super) fn extract_run_style_from_json(rp: &serde_json::Value) -> TextStyle {
         }),
         // `w:rPr/w:color` is a bare hex value with no opacity channel.
         color_alpha: None,
+        glyph_fill: None,
+        glyph_outline: None,
         highlight: rp
             .get("highlight")
             .and_then(serde_json::Value::as_str)

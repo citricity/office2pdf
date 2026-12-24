@@ -204,6 +204,7 @@ pub(super) fn scan_chart_refs(slide_xml: &str) -> Vec<ChartRef> {
     let mut reader = Reader::from_str(slide_xml);
 
     let mut in_graphic_frame = false;
+    let mut hidden = false;
     let mut graphic_frame_x: i64 = 0;
     let mut graphic_frame_y: i64 = 0;
     let mut graphic_frame_cx: i64 = 0;
@@ -215,11 +216,15 @@ pub(super) fn scan_chart_refs(slide_xml: &str) -> Vec<ChartRef> {
             Ok(Event::Start(ref element)) => match element.local_name().as_ref() {
                 b"graphicFrame" if !in_graphic_frame => {
                     in_graphic_frame = true;
+                    hidden = false;
                     graphic_frame_x = 0;
                     graphic_frame_y = 0;
                     graphic_frame_cx = 0;
                     graphic_frame_cy = 0;
                     in_graphic_frame_transform = false;
+                }
+                b"cNvPr" if in_graphic_frame => {
+                    hidden |= super::shapes::is_hidden_drawing(element);
                 }
                 b"xfrm" if in_graphic_frame => {
                     in_graphic_frame_transform = true;
@@ -227,6 +232,9 @@ pub(super) fn scan_chart_refs(slide_xml: &str) -> Vec<ChartRef> {
                 _ => {}
             },
             Ok(Event::Empty(ref element)) => match element.local_name().as_ref() {
+                b"cNvPr" if in_graphic_frame => {
+                    hidden |= super::shapes::is_hidden_drawing(element);
+                }
                 b"off" if in_graphic_frame_transform => {
                     graphic_frame_x = get_attr_i64(element, b"x").unwrap_or(0);
                     graphic_frame_y = get_attr_i64(element, b"y").unwrap_or(0);
@@ -235,7 +243,7 @@ pub(super) fn scan_chart_refs(slide_xml: &str) -> Vec<ChartRef> {
                     graphic_frame_cx = get_attr_i64(element, b"cx").unwrap_or(0);
                     graphic_frame_cy = get_attr_i64(element, b"cy").unwrap_or(0);
                 }
-                b"chart" if in_graphic_frame => {
+                b"chart" if in_graphic_frame && !hidden => {
                     if let Some(chart_rid) = get_attr_str(element, b"r:id") {
                         refs.push(ChartRef {
                             x: graphic_frame_x,
@@ -541,7 +549,9 @@ pub(super) fn load_theme<R: Read + std::io::Seek>(
         return ThemeData::default();
     };
 
-    parse_theme_xml(&theme_xml)
+    let mut theme: ThemeData = parse_theme_xml(&theme_xml);
+    theme.part = theme_path;
+    theme
 }
 
 /// Color map of one of the presentation's slide masters.

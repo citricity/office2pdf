@@ -1,8 +1,18 @@
+use super::custom_geometry::{GeometryTextRect, PaintedPath};
+use super::duotone::{read_duotone, recolor};
+use super::group_frame::{GroupFrame, Placement, place_in_groups};
 use super::package::{
     load_chart_data, load_slide_images, load_smartart_data, parse_rels_xml, rels_path_for,
     resolve_layout_master_paths, resolve_relative_path, scan_chart_refs,
 };
 use super::placeholders::PlaceholderGeometryMap;
+use super::preset_geometry::{
+    GeometrySource, ResolvedGeometry, flip_text_rect, paint_paths, resolve_paths, resolve_preset,
+};
+use super::scene3d::{Scene3d, SceneFrame, show_scene, show_text_scene};
+use super::text_paint::{fill_with_gradient, leave_unfilled, outline_glyphs};
+use super::text_warp::{TextWarp, turn_text, warp_text};
+use super::tiled_fill::{PictureTile, background_tile, read_tile, repeat_picture};
 use super::*;
 use crate::parser::drawingml::ImageColorChange;
 use crate::parser::xml_util::OOXML_XML_VERSION;
@@ -107,6 +117,7 @@ fn parse_layer_elements<R: Read + std::io::Seek>(
         default_text_size_pt,
         background,
         links,
+        groups: &[],
     };
     // Skip placeholder shapes in master/layout layers.
     parse_slide_xml_inner(layer.xml, &ctx, true, None).unwrap_or_default()
@@ -266,6 +277,7 @@ pub(super) fn parse_cached_drawing(
         default_text_size_pt: None,
         background: &background,
         links: None,
+        groups: &[],
     };
     let parsed: ParsedSlidePart = parse_slide_xml_inner(&drawing_xml, &ctx, false, None)?;
     preset_warnings.extend(parsed.warnings);
@@ -349,8 +361,16 @@ fn collect_chart_elements<R: Read + std::io::Seek>(
         let (x, y): (f64, f64) = (emu_to_pt(c_ref.x), emu_to_pt(c_ref.y));
         let (width, height): (f64, f64) = (emu_to_pt(c_ref.cx), emu_to_pt(c_ref.cy));
         if let Some((part, rid)) = picture
-            && let Some(behind) =
-                build_background_image_element(part, rid, PageSize { width, height }, archive)
+            && let Some(behind) = build_background_image_element(
+                &BackgroundPicture {
+                    layer_path: part.clone(),
+                    rid: rid.clone(),
+                    tile: None,
+                    duotone: None,
+                },
+                PageSize { width, height },
+                archive,
+            )
         {
             elements.push(FixedElement { x, y, ..behind });
         }
@@ -373,10 +393,10 @@ fn collect_chart_elements<R: Read + std::io::Seek>(
 
 /// Resolved slide background: an optional solid color and gradient, plus an
 /// optional picture fill given as (owning layer part path, image rel id).
-struct ResolvedBackground {
+pub(super) struct ResolvedBackground {
     color: Option<Color>,
     gradient: Option<GradientFill>,
-    image: Option<(String, String)>,
+    image: Option<BackgroundPicture>,
 }
 
 /// Resolve the slide background by checking slide -> layout -> master in
@@ -424,9 +444,14 @@ fn resolve_slide_background(
                 image: None,
             };
         }
-        if let Some(color) = parse_background_color(xml, theme, color_map) {
+        if let Some(color) = parse_background_paint(xml, theme, color_map) {
+            // The page is white behind a translucent background.
+            let color: Option<Color> = color.color.map(|paint| match color.alpha {
+                Some(alpha) => over_white(paint, alpha),
+                None => paint,
+            });
             return ResolvedBackground {
-                color: Some(color),
+                color,
                 gradient: None,
                 image: None,
             };
@@ -435,7 +460,26 @@ fn resolve_slide_background(
             return ResolvedBackground {
                 color: None,
                 gradient: None,
-                image: Some((layer_path.to_string(), rid)),
+                image: Some(BackgroundPicture {
+                    layer_path: layer_path.to_string(),
+                    rid,
+                    tile: background_tile(xml),
+                    duotone: background_duotone(xml, theme, color_map),
+                }),
+            };
+        }
+        if let Some((fill, colored)) = parse_background_picture_ref(xml, theme, color_map)
+            && let Some(rid) = parse_background_image_rid(&fill)
+        {
+            return ResolvedBackground {
+                color: None,
+                gradient: None,
+                image: Some(BackgroundPicture {
+                    layer_path: theme.part.clone(),
+                    rid,
+                    tile: background_tile(&fill),
+                    duotone: background_duotone(&fill, &colored, color_map),
+                }),
             };
         }
         if let Some((color, gradient)) = parse_background_ref(xml, theme, color_map) {
@@ -454,23 +498,67 @@ fn resolve_slide_background(
     }
 }
 
+fn over_white(color: Color, alpha: f64) -> Color {
+    let alpha: f64 = alpha.clamp(0.0, 1.0);
+    let mix = |channel: u8| (f64::from(channel) * alpha + 255.0 * (1.0 - alpha)).round() as u8;
+    Color::new(mix(color.r), mix(color.g), mix(color.b))
+}
+
+/// A picture-fill background, by the part that names it.
+#[derive(Clone)]
+pub(super) struct BackgroundPicture {
+    layer_path: String,
+    rid: String,
+    tile: Option<(PictureTile, Option<ImageCrop>)>,
+    duotone: Option<[Color; 2]>,
+}
+
+fn background_duotone(
+    xml: &str,
+    theme: &ThemeData,
+    color_map: &ColorMapData,
+) -> Option<[Color; 2]> {
+    let mut reader: Reader<&[u8]> = Reader::from_str(xml);
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(ref e) if e.local_name().as_ref() == b"duotone" => {
+                return read_duotone(&mut reader, theme, color_map);
+            }
+            Event::Start(ref e) if e.local_name().as_ref() == b"spTree" => return None,
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
+}
+
 /// Build a full-page image element for a picture-fill background.
 fn build_background_image_element<R: Read + std::io::Seek>(
-    layer_path: &str,
-    rid: &str,
+    background: &BackgroundPicture,
     slide_size: PageSize,
     archive: &mut ZipArchive<R>,
 ) -> Option<FixedElement> {
-    let images: SlideImageMap = load_slide_images(layer_path, archive);
-    let asset = images.get(rid)?;
+    let images: SlideImageMap = load_slide_images(&background.layer_path, archive);
+    let asset = images.get(&background.rid)?;
     let format = asset.format()?;
+    let box_size: (f64, f64) = (slide_size.width, slide_size.height);
+    let (mut data, mut format) = (asset.data.clone(), format);
+    if let Some((tile, crop)) = &background.tile
+        && let Some(repeated) = repeat_picture(&data, *crop, tile, box_size)
+    {
+        (data, format) = (repeated, ImageFormat::Png);
+    }
+    if let Some(colors) = background.duotone
+        && let Some(recolored) = recolor(&data, colors)
+    {
+        (data, format) = (recolored, ImageFormat::Png);
+    }
     Some(FixedElement {
         x: 0.0,
         y: 0.0,
         width: slide_size.width,
         height: slide_size.height,
         kind: FixedElementKind::Image(ImageData {
-            data: asset.data.clone().into(),
+            data: data.into(),
             format,
             rotation_deg: None,
             flip_h: false,
@@ -491,6 +579,22 @@ fn build_background_image_element<R: Read + std::io::Seek>(
 }
 
 // ── Public entry point ──────────────────────────────────────────────────
+
+/// Whether a slide's or layout's root element keeps the shapes of the parts
+/// behind it (`showMasterSp`, on unless it says otherwise).
+fn shows_master_shapes(xml: &str) -> bool {
+    let mut reader: Reader<&[u8]> = Reader::from_str(xml);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
+                return get_attr_str(e, b"showMasterSp")
+                    .is_none_or(|value| value != "0" && value != "false");
+            }
+            Ok(Event::Eof) | Err(_) => return true,
+            _ => {}
+        }
+    }
+}
 
 /// True when the slide's root `<p:sld>` element carries `show="0"` or
 /// `show="false"` — PowerPoint omits such hidden slides from PDF export.
@@ -580,6 +684,7 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
         default_text_size_pt,
         background: &background,
         links: Some(&slide_links),
+        groups: &[],
     };
     let slide_part: ParsedSlidePart =
         parse_slide_xml_with_links(&chain.slide_xml, &slide_ctx, Some(&placeholder_geometry))?;
@@ -587,9 +692,14 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
 
     let mut elements: Vec<FixedElement> = Vec::new();
     let mut links: Vec<crate::ir::LinkArea> = Vec::new();
+    // `showMasterSp="0"` leaves out the shapes behind a part: the layout's and
+    // the master's for a slide, the master's for a layout.
+    let slide_shows_master: bool = shows_master_shapes(&chain.slide_xml);
 
     // Master layer (bottom)
-    if let Some(ref path) = chain.master_path
+    if slide_shows_master
+        && chain.layout_xml.as_deref().is_none_or(shows_master_shapes)
+        && let Some(ref path) = chain.master_path
         && let Some(ref xml) = chain.master_xml
     {
         let master_label: String = format!("{slide_label} master");
@@ -614,7 +724,8 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
     }
 
     // Layout layer (middle)
-    if let Some(ref path) = chain.layout_path
+    if slide_shows_master
+        && let Some(ref path) = chain.layout_path
         && let Some(ref xml) = chain.layout_xml
         && let Some(ref color_map) = chain.layout_color_map
     {
@@ -678,8 +789,8 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
     // Slide show ink lies over everything else.
     elements.extend(super::vml::ink_elements(slide_path, archive));
 
-    if let Some((layer_path, rid)) = &background.image
-        && let Some(element) = build_background_image_element(layer_path, rid, slide_size, archive)
+    if let Some(picture) = &background.image
+        && let Some(element) = build_background_image_element(picture, slide_size, archive)
     {
         // Picture-fill backgrounds render as a full-page image behind
         // everything else on the slide.
@@ -787,11 +898,15 @@ fn select_picture_asset(
 /// Accumulated state for a `<p:pic>` element.
 #[derive(Default)]
 struct PictureState {
+    /// The camera and solid of `<p:spPr>`.
+    scene: Option<Scene3d>,
     x: i64,
     y: i64,
     cx: i64,
     cy: i64,
     has_placeholder: bool,
+    /// `<p:cNvPr hidden="1">`.
+    hidden: bool,
     ph_type: Option<String>,
     ph_idx: Option<String>,
     /// True when the slide itself provides `<a:xfrm>`; placeholders without
@@ -802,6 +917,7 @@ struct PictureState {
     blip_alpha: Option<f64>,
     /// True when `<a:blip><a:grayscl/>` applies a grayscale picture effect.
     blip_grayscale: bool,
+    blip_duotone: Option<[Color; 2]>,
     /// `<a:clrChange>`, Office's "set transparent colour".
     blip_color_change: Option<ImageColorChange>,
     /// The image fills a shape, whose line runs astride its edge; a picture's
@@ -856,11 +972,34 @@ impl PictureState {
     fn reset(&mut self) {
         *self = Self::default();
     }
+
+    fn place_in_groups(&mut self, groups: &[GroupFrame]) {
+        if groups.is_empty() {
+            return;
+        }
+        let placed = place_in_groups(
+            groups,
+            Placement {
+                x: self.x,
+                y: self.y,
+                cx: self.cx,
+                cy: self.cy,
+                rotation_deg: self.rotation_deg,
+                flip_h: self.flip_h,
+                flip_v: self.flip_v,
+            },
+        );
+        (self.x, self.y, self.cx, self.cy) = (placed.x, placed.y, placed.cx, placed.cy);
+        self.rotation_deg = placed.rotation_deg;
+        (self.flip_h, self.flip_v) = (placed.flip_h, placed.flip_v);
+    }
 }
 
 /// Accumulated state for a `<p:graphicFrame>` element.
 #[derive(Default)]
 struct GraphicFrameState {
+    /// `<p:cNvPr hidden="1">`.
+    hidden: bool,
     x: i64,
     y: i64,
     cx: i64,
@@ -932,9 +1071,11 @@ struct ShapeState {
     blip_alpha: Option<f64>,
     /// True when `<a:blip><a:grayscl/>` applies a grayscale shape-fill effect.
     blip_grayscale: bool,
+    blip_duotone: Option<[Color; 2]>,
     /// Source crop from the shape fill's `<a:srcRect>`.
     blip_crop: Option<ImageCrop>,
     blip_fill_rect: Option<crate::ir::ImageFillRect>,
+    blip_tile: Option<PictureTile>,
     /// The margin a source crop past the image's edges leaves empty.
     blip_crop_margin: Option<crate::ir::ImageFillRect>,
     in_blip_fill: bool,
@@ -942,7 +1083,8 @@ struct ShapeState {
     in_text_xfrm: bool,
     cached_text_transform: Option<CachedTextTransform>,
     in_ln: bool,
-    ln_width_emu: i64,
+    /// `a:ln/@w`, or `None` when the line states no width of its own.
+    ln_width_emu: Option<i64>,
     ln_color: Option<Color>,
     ln_alpha: Option<f64>,
     ln_dash_style: BorderLineStyle,
@@ -958,8 +1100,21 @@ struct ShapeState {
     head_end: ArrowHead,
     /// Arrowhead at line end.
     tail_end: ArrowHead,
-    /// Preset adjustment values from `<a:avLst><a:gd>`, in document order.
-    adj_values: Vec<f64>,
+    /// Preset adjustments from `<a:avLst><a:gd>`, in document order.
+    adjustments: Vec<(String, f64)>,
+    /// The custom geometry's paths where they differ in paint.
+    painted_paths: Vec<super::custom_geometry::PaintedPath>,
+    /// `<p:cNvPr hidden="1">`.
+    hidden: bool,
+    /// The camera and solid of `<p:spPr>`.
+    scene: Option<Scene3d>,
+    /// The `rot` of `<a:bodyPr>`, clockwise in degrees, which turns the text
+    /// within the shape.
+    text_turn_deg: f64,
+    /// The `<a:prstTxWarp>` of `<a:bodyPr>`.
+    text_warp: Option<TextWarp>,
+    /// The camera of `<a:bodyPr>`, which turns the text alone.
+    text_scene: Option<Scene3d>,
     /// Fallback line color from `<p:style><a:lnRef>` scheme reference.
     style_ln_color: Option<Color>,
     /// `<a:alpha>` on that reference colour. It paints only with the line
@@ -1022,15 +1177,17 @@ impl Default for ShapeState {
             blip_embed: None,
             blip_alpha: None,
             blip_grayscale: false,
+            blip_duotone: None,
             blip_crop: None,
             blip_fill_rect: None,
+            blip_tile: None,
             blip_crop_margin: None,
             in_blip_fill: false,
             in_xfrm: false,
             in_text_xfrm: false,
             cached_text_transform: None,
             in_ln: false,
-            ln_width_emu: 0,
+            ln_width_emu: None,
             ln_color: None,
             ln_alpha: None,
             ln_dash_style: BorderLineStyle::Solid,
@@ -1038,7 +1195,13 @@ impl Default for ShapeState {
             ln_cap: None,
             head_end: ArrowHead::None,
             tail_end: ArrowHead::None,
-            adj_values: Vec::new(),
+            adjustments: Vec::new(),
+            painted_paths: Vec::new(),
+            hidden: false,
+            scene: None,
+            text_scene: None,
+            text_turn_deg: 0.0,
+            text_warp: None,
             style_ln_color: None,
             style_ln_alpha: None,
             style_ln_idx: None,
@@ -1059,9 +1222,35 @@ impl ShapeState {
     fn reset(&mut self) {
         *self = Self::default();
     }
+
+    fn place_in_groups(&mut self, groups: &[GroupFrame]) {
+        if groups.is_empty() {
+            return;
+        }
+        let placed = place_in_groups(
+            groups,
+            Placement {
+                x: self.x,
+                y: self.y,
+                cx: self.cx,
+                cy: self.cy,
+                rotation_deg: self.rotation_deg,
+                flip_h: self.flip_h,
+                flip_v: self.flip_v,
+            },
+        );
+        (self.x, self.y, self.cx, self.cy) = (placed.x, placed.y, placed.cx, placed.cy);
+        self.rotation_deg = placed.rotation_deg;
+        (self.flip_h, self.flip_v) = (placed.flip_h, placed.flip_v);
+    }
 }
 
 // ── Finalization helpers ────────────────────────────────────────────────
+
+/// The width of an `a:ln` that states none.
+const DEFAULT_LINE_WIDTH_EMU: i64 = 9525;
+/// What a line of zero width prints at: 0.14pt, as PowerPoint's PDFs show.
+const HAIRLINE_WIDTH_EMU: i64 = 1778;
 
 /// Finalize a shape element when `</p:sp>` is reached.
 /// Returns elements to add. Text shapes that require the shape/picture
@@ -1084,13 +1273,13 @@ fn finalize_shape(
         .and_then(|idx| theme_line_styles.get(idx - 1));
     // Outline width: explicit `<a:ln w>` when present, otherwise the theme
     // line style referenced by `<a:lnRef idx>` (issue #318).
-    let effective_ln_width_emu: i64 = if shape.ln_width_emu > 0 {
-        shape.ln_width_emu
-    } else {
-        referenced_line_style
-            .map(|style| style.width_emu)
-            .unwrap_or(shape.ln_width_emu)
-    };
+    // With neither, DrawingML's default is 9525 EMU, and a zero width is the
+    // thinnest line PowerPoint prints.
+    let effective_ln_width_emu: i64 = shape
+        .ln_width_emu
+        .or_else(|| referenced_line_style.map(|style| style.width_emu))
+        .unwrap_or(DEFAULT_LINE_WIDTH_EMU)
+        .max(HAIRLINE_WIDTH_EMU);
     let effective_ln_width_pt: f64 = emu_to_pt(effective_ln_width_emu);
     // Corner join: the shape's own `a:ln` child, else the referenced theme
     // line's, else DrawingML's round default (issue #1090).
@@ -1188,8 +1377,12 @@ fn finalize_shape(
             blip_embed: shape.blip_embed.clone(),
             blip_alpha: shape.blip_alpha,
             blip_grayscale: shape.blip_grayscale,
+            blip_duotone: shape.blip_duotone,
             prst_geom: shape.prst_geom.clone(),
-            prst_adj: shape.adj_values.first().map(|value| value / 100_000.0),
+            prst_adj: shape
+                .adjustments
+                .first()
+                .map(|(_, value)| value / 100_000.0),
             custom_geometry: shape.custom_geometry.clone(),
             crop: shape.blip_crop,
             fill_rect: shape.blip_fill_rect.or(shape.blip_crop_margin),
@@ -1208,6 +1401,13 @@ fn finalize_shape(
         if picture.custom_geometry.is_empty() {
             picture.custom_geometry = preset_clip_path(&picture);
         }
+        let repeated: Option<SlideImageMap> = shape
+            .blip_tile
+            .and_then(|tile| repeat_shape_picture(&picture, images, &tile));
+        if repeated.is_some() {
+            (picture.crop, picture.fill_rect) = (None, None);
+        }
+        let images: &SlideImageMap = repeated.as_ref().unwrap_or(images);
         let (element, picture_warnings) = finalize_picture(&picture, images, warning_context);
         warnings.extend(picture_warnings);
         element
@@ -1218,6 +1418,8 @@ fn finalize_shape(
     let has_text = paragraphs
         .iter()
         .any(|entry| !entry.paragraph.runs.is_empty());
+    let geometry: Option<ResolvedGeometry> = shape_geometry(shape);
+    let line_ends: (ArrowHead, ArrowHead) = (shape.head_end, shape.tail_end);
 
     let mut elements = if has_text {
         apply_pptx_saved_normal_autofit(paragraphs, &text_box);
@@ -1244,34 +1446,18 @@ fn finalize_shape(
             || effective_ln_alpha.is_some_and(|alpha| alpha < 1.0);
         let shape_width = emu_to_pt(shape.cx);
         let shape_height = emu_to_pt(shape.cy);
-        let has_geometry_text_rect = shape.custom_text_rect.is_some()
-            || shape.prst_geom.as_deref().is_some_and(|geom| {
-                preset_text_rect_insets(geom, shape_width, shape_height, &shape.adj_values)
-                    .is_some()
-            });
-        let text_shape_kind: Option<ShapeKind> = shape
-            .prst_geom
-            .as_deref()
-            .and_then(|geom| {
-                if let Some(kind) = custom_geometry_kind(shape) {
-                    return Some(kind);
+        let geometry_text_rect: Option<GeometryTextRect> =
+            geometry.as_ref().and_then(|geometry| geometry.text_rect);
+        let painted_paths: Vec<PaintedPath> = geometry
+            .as_ref()
+            .map(|geometry| geometry.painted_paths.clone())
+            .unwrap_or_default();
+        let text_shape_kind: Option<ShapeKind> = geometry
+            .and_then(|geometry| match geometry.kind {
+                ShapeKind::Rectangle if !needs_shape_background && geometry_text_rect.is_none() => {
+                    None
                 }
-                let kind: ShapeKind = prst_to_shape_kind(
-                    geom,
-                    shape_width,
-                    shape_height,
-                    shape.flip_h,
-                    shape.flip_v,
-                    shape.head_end,
-                    shape.tail_end,
-                    &shape.adj_values,
-                );
-                match kind {
-                    ShapeKind::Rectangle if !needs_shape_background && !has_geometry_text_rect => {
-                        None
-                    }
-                    other => Some(other),
-                }
+                other => Some(other),
             })
             .or_else(|| picture_fill.is_some().then_some(ShapeKind::Rectangle));
         let mut elements: Vec<FixedElement> = Vec::new();
@@ -1280,7 +1466,7 @@ fn finalize_shape(
             if let Some(picture) = picture_fill.take() {
                 elements.push(picture);
             } else {
-                elements.push(FixedElement {
+                let background = FixedElement {
                     x: emu_to_pt(shape.x),
                     y: emu_to_pt(shape.y),
                     width: emu_to_pt(shape.cx),
@@ -1297,71 +1483,31 @@ fn finalize_shape(
                         shadow: shape.shadow.take(),
                         top_bevel: shape.top_bevel.take(),
                     }),
-                });
+                };
+                elements.extend(paint_paths(background, &painted_paths, line_ends));
             }
             // Transparent text overlay (no fill, no stroke). DrawingML
             // anchors shape text inside the preset geometry's text rectangle,
             // in addition to the bodyPr margins (issues #286 and #676).
             let shape_x = emu_to_pt(shape.x);
             let shape_y = emu_to_pt(shape.y);
-            let geometry_text_rect = shape.prst_geom.as_deref().and_then(|geom| {
-                let rotation_deg = shape.rotation_deg.unwrap_or(0.0).rem_euclid(360.0);
-                // A transparent overlay cannot represent an independently
-                // oriented geometry rectangle. Limit this exact model to
-                // transforms that preserve its axes; other rotations retain
-                // the previous full-box safety fallback.
-                let preserves_axes =
-                    rotation_deg.abs() < 1e-9 || (rotation_deg - 180.0).abs() < 1e-9;
-                if !preserves_axes {
-                    return None;
-                }
-                let insets = shape
-                    .custom_text_rect
-                    .map(|rect| Insets {
-                        left: rect.left * shape_width,
-                        top: rect.top * shape_height,
-                        right: (1.0 - rect.right) * shape_width,
-                        bottom: (1.0 - rect.bottom) * shape_height,
-                    })
-                    .or_else(|| {
-                        preset_text_rect_insets(geom, shape_width, shape_height, &shape.adj_values)
-                    });
-                insets.map(|insets| {
-                    let rect_width = (shape_width - insets.left - insets.right).max(0.0);
-                    let rect_height = (shape_height - insets.top - insets.bottom).max(0.0);
-                    let rect_center_x = shape_x + insets.left + rect_width / 2.0;
-                    let rect_center_y = shape_y + insets.top + rect_height / 2.0;
-                    let shape_center_x = shape_x + shape_width / 2.0;
-                    let shape_center_y = shape_y + shape_height / 2.0;
-                    // The text body's reading direction is independent from
-                    // a:xfrm (issue #992), but the preset text rectangle is
-                    // part of the geometry and its center follows that
-                    // transform (issue #676).
-                    let rotation = rotation_deg.to_radians();
-                    let (sin, cos) = rotation.sin_cos();
-                    let dx = rect_center_x - shape_center_x;
-                    let dy = rect_center_y - shape_center_y;
-                    let rotated_center_x = shape_center_x + dx * cos - dy * sin;
-                    let rotated_center_y = shape_center_y + dx * sin + dy * cos;
-                    (
-                        rotated_center_x - rect_width / 2.0,
-                        rotated_center_y - rect_height / 2.0,
-                        rect_width,
-                        rect_height,
-                    )
-                })
+            let geometry_text_rect = geometry_text_rect.map(|rect| {
+                let rect_width = ((rect.right - rect.left) * shape_width).max(0.0);
+                let rect_height = ((rect.bottom - rect.top) * shape_height).max(0.0);
+                // The text rectangle turns with the shape about the shape's
+                // centre (issue #676).
+                let dx = (rect.left + rect.right - 1.0) / 2.0 * shape_width;
+                let dy = (rect.top + rect.bottom - 1.0) / 2.0 * shape_height;
+                let (sin, cos) = shape.rotation_deg.unwrap_or(0.0).to_radians().sin_cos();
+                (
+                    shape_x + shape_width / 2.0 + dx * cos - dy * sin - rect_width / 2.0,
+                    shape_y + shape_height / 2.0 + dx * sin + dy * cos - rect_height / 2.0,
+                    rect_width,
+                    rect_height,
+                )
             });
             let (overlay_x, overlay_y, overlay_width, overlay_height) =
                 geometry_text_rect.unwrap_or((shape_x, shape_y, shape_width, shape_height));
-            // Preserve the old safety approximation for presets whose text
-            // rectangle is not modelled yet: edge-anchoring rotated text to
-            // the full shape box can put it on a sloped boundary.
-            let overlay_vertical_align =
-                if text_box.text_rotation_deg.is_some() && geometry_text_rect.is_none() {
-                    TextBoxVerticalAlign::Center
-                } else {
-                    text_box.vertical_align
-                };
             elements.push(FixedElement {
                 x: overlay_x,
                 y: overlay_y,
@@ -1370,7 +1516,7 @@ fn finalize_shape(
                 kind: FixedElementKind::TextBox(TextBoxData {
                     content: blocks,
                     padding: text_box.padding,
-                    vertical_align: overlay_vertical_align,
+                    vertical_align: text_box.vertical_align,
                     fill: None,
                     opacity: None,
                     stroke: None,
@@ -1378,15 +1524,7 @@ fn finalize_shape(
                     no_wrap: text_box.no_wrap,
                     auto_fit: text_box.requests_dynamic_autofit(),
                     text_rotation_deg: text_box.text_rotation_deg,
-                    // A preset's geometry rotates independently from an
-                    // explicit vertical text body. Composing the same xfrm
-                    // rotation into that transparent overlay reverses the
-                    // vertical reading direction (issue #992).
-                    shape_rotation_deg: if text_box.text_rotation_deg.is_some() {
-                        None
-                    } else {
-                        shape.rotation_deg
-                    },
+                    shape_rotation_deg: text_rotation(shape),
                 }),
             });
         } else {
@@ -1407,28 +1545,17 @@ fn finalize_shape(
                     no_wrap: text_box.no_wrap,
                     auto_fit: text_box.requests_dynamic_autofit(),
                     text_rotation_deg: text_box.text_rotation_deg,
-                    shape_rotation_deg: shape.rotation_deg,
+                    shape_rotation_deg: text_rotation(shape),
                 }),
             });
         }
         elements
     } else if let Some(picture) = picture_fill {
         vec![picture]
-    } else if let Some(ref geom) = shape.prst_geom {
+    } else if let Some(geometry) = geometry {
         let width: f64 = emu_to_pt(shape.cx);
         let height: f64 = emu_to_pt(shape.cy);
-        let kind: ShapeKind = custom_geometry_kind(shape).unwrap_or_else(|| {
-            prst_to_shape_kind(
-                geom,
-                width,
-                height,
-                shape.flip_h,
-                shape.flip_v,
-                shape.head_end,
-                shape.tail_end,
-                &shape.adj_values,
-            )
-        });
+        let kind: ShapeKind = geometry.kind;
         // A shape that states no paint at all shows nothing; without a word
         // on its line the renderer would give it one of its own.
         let is_unpainted: bool = effective_fill.is_none()
@@ -1445,7 +1572,7 @@ fn finalize_shape(
         });
         // Use explicit line color, falling back to style-based color from
         // <p:style><a:lnRef> - unless <a:ln><a:noFill/> disabled the line.
-        vec![FixedElement {
+        let element = FixedElement {
             x: emu_to_pt(shape.x),
             y: emu_to_pt(shape.y),
             width,
@@ -1462,7 +1589,8 @@ fn finalize_shape(
                 shadow: shape.shadow.take(),
                 top_bevel: shape.top_bevel.take(),
             }),
-        }]
+        };
+        paint_paths(element, &geometry.painted_paths, line_ends)
     } else {
         Vec::new()
     };
@@ -1472,32 +1600,70 @@ fn finalize_shape(
     elements
 }
 
-/// The path a shape's `<a:custGeom>` flattened to, or `None` when the geometry
-/// yielded nothing usable and the rectangle fallback stands (issue #855).
+/// Ready a shape or picture for its camera. One that keeps it in the slide's
+/// plane only adds to its turn; for any other the turn moves to the frame, to
+/// be made after the projection.
+fn stage_scene(
+    scene: Option<Scene3d>,
+    (x, y, cx, cy): (i64, i64, i64, i64),
+    rotation_deg: &mut Option<f64>,
+) -> Option<(Scene3d, SceneFrame)> {
+    let scene: Scene3d = scene?;
+    let frame = SceneFrame {
+        x: emu_to_pt(x),
+        y: emu_to_pt(y),
+        width: emu_to_pt(cx),
+        height: emu_to_pt(cy),
+        rotation_deg: rotation_deg.unwrap_or(0.0),
+    };
+    if !scene.faces_viewer() {
+        *rotation_deg = None;
+    } else if scene.flat_turn() != 0.0 {
+        *rotation_deg = Some((frame.rotation_deg + scene.flat_turn()).rem_euclid(360.0));
+    }
+    Some((scene, frame))
+}
+
+/// The outline a shape draws in its box, flips applied: its `<a:custGeom>`
+/// where that flattened to something (issue #855), else its preset.
 ///
-/// Every subpath rides in one [`ShapeKind::Path`], filled under the even-odd
-/// rule: a geometry is one path however many subpaths it holds, so an inner
-/// boundary carves a hole (issue #870). Concatenating them into a single ring
-/// instead welded each outline's end to the next one's start (issue #866).
-fn custom_geometry_kind(shape: &ShapeState) -> Option<ShapeKind> {
-    (!shape.custom_geometry.is_empty()).then(|| {
-        let mut subpaths = shape.custom_geometry.clone();
-        // DrawingML applies `flipH`/`flipV` about the shape box's centre. A
-        // custom path is already normalized to that box, so mirroring each
-        // normalized axis completes the shape transform (issue #1418).
-        for vertex in subpaths
-            .iter_mut()
-            .flat_map(|subpath| &mut subpath.vertices)
-        {
-            if shape.flip_h {
-                vertex.0 = 1.0 - vertex.0;
-            }
-            if shape.flip_v {
-                vertex.1 = 1.0 - vertex.1;
-            }
-        }
-        ShapeKind::Path { subpaths }
-    })
+/// Every subpath of a custom geometry with one paint rides in one
+/// [`ShapeKind::Path`], filled under the even-odd rule: an inner boundary
+/// carves a hole (issues #866, #870).
+fn shape_geometry(shape: &ShapeState) -> Option<ResolvedGeometry> {
+    let preset: &str = shape.prst_geom.as_deref()?;
+    let source = GeometrySource {
+        preset,
+        width: shape.cx,
+        height: shape.cy,
+        flip_h: shape.flip_h,
+        flip_v: shape.flip_v,
+        head_end: shape.head_end,
+        tail_end: shape.tail_end,
+        adjustments: &shape.adjustments,
+    };
+    if shape.custom_geometry.is_empty() {
+        return Some(resolve_preset(&source));
+    }
+    let mut geometry = resolve_paths(
+        shape.custom_geometry.clone(),
+        shape.painted_paths.clone(),
+        &source,
+    );
+    geometry.text_rect = shape
+        .custom_text_rect
+        .map(|rect| flip_text_rect(rect, shape.flip_h, shape.flip_v));
+    Some(geometry)
+}
+
+/// Text turns with its shape, and an upside-down flip turns it half round;
+/// a sideways flip leaves it readable.
+fn text_rotation(shape: &ShapeState) -> Option<f64> {
+    if shape.flip_v {
+        Some((shape.rotation_deg.unwrap_or(0.0) + 180.0).rem_euclid(360.0))
+    } else {
+        shape.rotation_deg
+    }
 }
 
 /// Finalize a picture element when `</p:pic>` is reached.
@@ -1555,6 +1721,13 @@ fn finalize_picture(
                         .unwrap_or_else(|| (asset.data.clone(), format))
                 }
                 None => (asset.data.clone(), format),
+            };
+            let (data, format) = match pic.blip_duotone {
+                Some(colors) if format != ImageFormat::Svg => match recolor(&data, colors) {
+                    Some(recolored) => (recolored, ImageFormat::Png),
+                    None => (data, format),
+                },
+                _ => (data, format),
             };
             let (data, format) = if pic.blip_grayscale {
                 crate::parser::drawingml::apply_image_grayscale(&data).unwrap_or((data, format))
@@ -1644,6 +1817,25 @@ fn finalize_picture(
     (element, picture_warnings)
 }
 
+/// The picture of a shape's fill, repeated over the shape.
+fn repeat_shape_picture(
+    picture: &PictureState,
+    images: &SlideImageMap,
+    tile: &PictureTile,
+) -> Option<SlideImageMap> {
+    let rid: &String = picture.blip_embed.as_ref()?;
+    let asset = images.get(rid)?;
+    let size: (f64, f64) = (emu_to_pt(picture.cx), emu_to_pt(picture.cy));
+    let data: Vec<u8> = repeat_picture(&asset.data, picture.crop, tile, size)?;
+    let repeated = SlideImageAsset {
+        path: asset.path.clone(),
+        data,
+        source: SlideImageSource::Supported(ImageFormat::Png),
+        vml: None,
+    };
+    Some(SlideImageMap::from([(rid.clone(), repeated)]))
+}
+
 /// The outline a preset other than the plain, rounded and elliptic ones crops
 /// a picture to; empty when there is none.
 fn preset_clip_path(pic: &PictureState) -> Vec<crate::ir::Subpath> {
@@ -1657,7 +1849,7 @@ fn preset_clip_path(pic: &PictureState) -> Vec<crate::ir::Subpath> {
         .map(|value| value * 100_000.0)
         .into_iter()
         .collect();
-    match prst_to_shape_kind(
+    match super::shapes::prst_to_shape_kind(
         preset,
         emu_to_pt(pic.cx),
         emu_to_pt(pic.cy),
@@ -2184,14 +2376,17 @@ fn apply_solid_fill_color(
         SolidFillCtx::RunFill => {
             run_style.color = parsed.color;
             run_style.color_alpha = parsed.alpha;
+            run_style.glyph_fill = None;
         }
         SolidFillCtx::EndParaFill => {
             end_run_style.color = parsed.color;
             end_run_style.color_alpha = parsed.alpha;
+            end_run_style.glyph_fill = None;
         }
         SolidFillCtx::ParagraphDefaultFill => {
             paragraph_default_style.color = parsed.color;
             paragraph_default_style.color_alpha = parsed.alpha;
+            paragraph_default_style.glyph_fill = None;
         }
         SolidFillCtx::RunHighlight => run_style.highlight = parsed.color,
         SolidFillCtx::EndParaHighlight => end_run_style.highlight = parsed.color,
@@ -2248,10 +2443,12 @@ pub(super) struct SlideParseContext<'a> {
     /// falls back to when its own chain declares none (issue #675).
     pub(super) default_text_size_pt: Option<f64>,
     /// Resolved slide fill for shapes that set `useBgFill="1"`.
-    background: &'a ResolvedBackground,
+    pub(super) background: &'a ResolvedBackground,
     /// Click actions of the part being parsed, as shown on the page it prints
     /// on. `None` where no link can be resolved (embedded drawings).
     pub(super) links: Option<&'a super::links::PartLinks<'a>>,
+    /// The groups around the shapes being parsed, outermost first.
+    pub(super) groups: &'a [super::group_frame::GroupFrame],
 }
 
 /// Bundles the 20+ mutable state variables of the slide XML event loop
@@ -2330,7 +2527,6 @@ struct SlideXmlParser<'a> {
     in_end_para_rpr: bool,
     /// Inside the open paragraph's `<a:pPr>/<a:defRPr>`.
     in_para_default_rpr: bool,
-    in_text_line: bool,
     solid_fill_ctx: SolidFillCtx,
     /// Inside `<a:lnRef>` within `<p:style>` — for resolving fallback line color.
     in_style_ln_ref: bool,
@@ -2399,7 +2595,6 @@ impl<'a> SlideXmlParser<'a> {
             rpr_typefaces: PptxRunPropertyTypefaces::default(),
             in_end_para_rpr: false,
             in_para_default_rpr: false,
-            in_text_line: false,
             solid_fill_ctx: SolidFillCtx::None,
             in_style_ln_ref: false,
             in_style_fill_ref: false,
@@ -2419,11 +2614,74 @@ impl<'a> SlideXmlParser<'a> {
     /// Handle an `Event::Start` element by trying each domain sub-handler in
     /// the original dispatch order.
     fn handle_start(&mut self, reader: &mut Reader<&[u8]>, e: &BytesStart<'_>) {
+        self.observe_visibility(e);
+        // An underline has a paint of its own, which is not the text's.
+        if matches!(e.local_name().as_ref(), b"uFill" | b"uLn")
+            && (self.in_rpr || self.in_end_para_rpr || self.in_para_default_rpr)
+        {
+            crate::parser::xml_util::skip_element(reader, e.local_name().as_ref());
+            return;
+        }
+        if self.handle_scene3d(e, Some(reader)) {
+            return;
+        }
+        if e.local_name().as_ref() == b"prstTxWarp" && self.in_shape && self.in_txbody {
+            self.shape.text_warp = TextWarp::read(e, Some(reader));
+            return;
+        }
         let _ = self.handle_start_frames_tables_groups(reader, e)
             || self.handle_start_shape_tree(reader, e)
             || self.handle_start_text_body(reader, e)
             || self.handle_start_fill_colors_and_style_refs(reader, e)
             || self.handle_start_picture(e);
+    }
+
+    /// Read an `<a:scene3d>` or `<a:sp3d>`. `reader` is given for a start tag,
+    /// whose contents are then read too.
+    fn handle_scene3d(&mut self, e: &BytesStart<'_>, reader: Option<&mut Reader<&[u8]>>) -> bool {
+        let is_scene: bool = match e.local_name().as_ref() {
+            b"scene3d" => true,
+            b"sp3d" => false,
+            _ => return false,
+        };
+        let slot: &mut Option<Scene3d> = if self.in_shape && self.in_txbody {
+            &mut self.shape.text_scene
+        } else if self.in_shape && self.shape.in_sp_pr {
+            &mut self.shape.scene
+        } else if self.in_pic && self.pic.in_sp_pr {
+            // Its children say how deep; the empty form says nothing.
+            self.pic.is_solid |= !is_scene && reader.is_some();
+            &mut self.pic.scene
+        } else {
+            return false;
+        };
+        let scene: &mut Scene3d = slot.get_or_insert_default();
+        if !is_scene {
+            scene.read_solid(e);
+        }
+        if let Some(reader) = reader {
+            if is_scene {
+                scene.read_scene(reader);
+            } else {
+                scene.read_solid_colors(reader, self.ctx.theme, self.ctx.color_map);
+            }
+        }
+        true
+    }
+
+    /// Note an object's own `<p:cNvPr hidden="1">`, which PowerPoint honours
+    /// by leaving the object out.
+    fn observe_visibility(&mut self, e: &BytesStart<'_>) {
+        if e.local_name().as_ref() != b"cNvPr" || !super::shapes::is_hidden_drawing(e) {
+            return;
+        }
+        if self.in_shape {
+            self.shape.hidden = true;
+        } else if self.in_pic {
+            self.pic.hidden = true;
+        } else if self.in_graphic_frame {
+            self.gf.hidden = true;
+        }
     }
 
     /// Graphic frames, embedded tables, and shape groups.
@@ -2447,6 +2705,18 @@ impl<'a> SlideXmlParser<'a> {
                 self.gf.in_xfrm = true;
             }
             b"tbl" if self.in_graphic_frame => {
+                let placed = place_in_groups(
+                    self.ctx.groups,
+                    Placement {
+                        x: self.gf.x,
+                        y: self.gf.y,
+                        cx: self.gf.cx,
+                        cy: self.gf.cy,
+                        ..Placement::default()
+                    },
+                );
+                (self.gf.x, self.gf.y) = (placed.x, placed.y);
+                (self.gf.cx, self.gf.cy) = (placed.cx, placed.cy);
                 if let Ok(mut table) = parse_pptx_table(
                     reader,
                     self.ctx.theme,
@@ -2460,13 +2730,15 @@ impl<'a> SlideXmlParser<'a> {
                     // rows from their content; preserve those floors instead
                     // of scaling them to the graphic frame's `cy` (#1253, #2013).
                     table.use_content_driven_row_heights = true;
-                    self.elements.push(FixedElement {
-                        x: emu_to_pt(self.gf.x),
-                        y: emu_to_pt(self.gf.y),
-                        width: emu_to_pt(self.gf.cx),
-                        height: emu_to_pt(self.gf.cy),
-                        kind: FixedElementKind::Table(table),
-                    });
+                    if !self.gf.hidden {
+                        self.elements.push(FixedElement {
+                            x: emu_to_pt(self.gf.x),
+                            y: emu_to_pt(self.gf.y),
+                            width: emu_to_pt(self.gf.cx),
+                            height: emu_to_pt(self.gf.cy),
+                            kind: FixedElementKind::Table(table),
+                        });
+                    }
                 }
             }
             b"oleObj" if self.in_graphic_frame => {
@@ -2493,6 +2765,19 @@ impl<'a> SlideXmlParser<'a> {
     /// Returns `true` when the element was dispatched here. The sub-handlers
     /// preserve the original single-match arm order: each owns a contiguous
     /// slice of it, so guard overlap between slices keeps its old priority.
+    /// The style of the run properties being read, if any are.
+    fn open_run_style(&mut self) -> Option<&mut TextStyle> {
+        if self.in_rpr {
+            Some(&mut self.run_style)
+        } else if self.in_end_para_rpr {
+            Some(&mut self.para_end_run_style)
+        } else if self.in_para_default_rpr {
+            Some(&mut self.para_default_run_style)
+        } else {
+            None
+        }
+    }
+
     fn handle_start_shape_tree(&mut self, reader: &mut Reader<&[u8]>, e: &BytesStart<'_>) -> bool {
         let local = e.local_name();
         match local.as_ref() {
@@ -2548,12 +2833,16 @@ impl<'a> SlideXmlParser<'a> {
                     ),
                 );
             }
+            b"duotone" if self.in_pic => {
+                self.pic.blip_duotone = read_duotone(reader, self.ctx.theme, self.ctx.color_map);
+            }
+            b"duotone" if self.shape.in_blip_fill => {
+                self.shape.blip_duotone = read_duotone(reader, self.ctx.theme, self.ctx.color_map);
+            }
             b"clrChange" if self.in_pic => {
                 self.pic.blip_color_change =
                     parse_color_change(reader, self.ctx.theme, self.ctx.color_map);
             }
-            // Its children say how deep; the empty form says nothing.
-            b"sp3d" if self.in_pic && self.pic.in_sp_pr => self.pic.is_solid = true,
             // The extension keeps the effects, fill and line switched off
             // (`a14:hiddenEffects`), which are not to be drawn.
             b"extLst" if self.in_pic && self.pic.in_sp_pr => {
@@ -2589,6 +2878,7 @@ impl<'a> SlideXmlParser<'a> {
                     ),
                 );
                 self.shape.custom_geometry = geometry.subpaths;
+                self.shape.painted_paths = geometry.painted_paths;
                 self.shape.custom_text_rect = geometry.text_rect;
                 self.shape.prst_geom = Some("rect".to_string());
             }
@@ -2630,7 +2920,7 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"ln" if self.shape.in_sp_pr => {
                 self.shape.in_ln = true;
-                self.shape.ln_width_emu = get_attr_i64(e, b"w").unwrap_or(12700);
+                self.shape.ln_width_emu = get_attr_i64(e, b"w");
                 self.shape.ln_dash_style = BorderLineStyle::Solid;
                 self.shape.ln_join = None;
                 self.shape.ln_cap = crate::parser::drawingml::line_cap(e);
@@ -2645,10 +2935,10 @@ impl<'a> SlideXmlParser<'a> {
                 self.shape.ln_join = drawingml_line_join(local.as_ref());
             }
             b"tailEnd" if self.shape.in_ln => {
-                self.shape.tail_end = parse_arrow_head(get_attr_str(e, b"type").as_deref());
+                self.shape.tail_end = parse_line_end(e);
             }
             b"headEnd" if self.shape.in_ln => {
-                self.shape.head_end = parse_arrow_head(get_attr_str(e, b"type").as_deref());
+                self.shape.head_end = parse_line_end(e);
             }
             b"solidFill" if self.shape.in_ln => {
                 self.solid_fill_ctx = SolidFillCtx::LineFill;
@@ -2713,6 +3003,7 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"bodyPr" if self.in_shape && self.in_txbody => {
                 extract_pptx_text_box_body_props(e, &mut self.text_box);
+                self.shape.text_turn_deg = get_attr_i64(e, b"rot").unwrap_or(0) as f64 / 60_000.0;
             }
             // Only `<a:normAutofit/>` shrinks text. `<a:spAutoFit/>` grows the
             // shape to the text and leaves the run's declared size alone
@@ -2901,16 +3192,25 @@ impl<'a> SlideXmlParser<'a> {
                 self.para_declares_end_para_rpr = true;
                 extract_rpr_attributes(e, &mut self.para_end_run_style);
             }
-            b"ln" if self.in_rpr || self.in_end_para_rpr || self.in_para_default_rpr => {
-                self.in_text_line = true;
+            b"ln" if self.open_run_style().is_some() => {
+                let (theme, color_map) = (self.ctx.theme, self.ctx.color_map);
+                if let Some(style) = self.open_run_style() {
+                    outline_glyphs(style, reader, e, theme, color_map);
+                }
             }
-            b"solidFill" if self.in_rpr && !self.in_text_line => {
+            b"gradFill" if self.open_run_style().is_some() => {
+                let (theme, color_map) = (self.ctx.theme, self.ctx.color_map);
+                if let Some(style) = self.open_run_style() {
+                    fill_with_gradient(style, reader, theme, color_map);
+                }
+            }
+            b"solidFill" if self.in_rpr => {
                 self.solid_fill_ctx = SolidFillCtx::RunFill;
             }
-            b"solidFill" if self.in_end_para_rpr && !self.in_text_line => {
+            b"solidFill" if self.in_end_para_rpr => {
                 self.solid_fill_ctx = SolidFillCtx::EndParaFill;
             }
-            b"solidFill" if self.in_para_default_rpr && !self.in_text_line => {
+            b"solidFill" if self.in_para_default_rpr => {
                 self.solid_fill_ctx = SolidFillCtx::ParagraphDefaultFill;
             }
             b"highlight" if self.in_rpr => {
@@ -2959,6 +3259,9 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"fillRect" if self.shape.in_blip_fill => {
                 self.shape.blip_fill_rect = parse_fill_rect(e);
+            }
+            b"tile" if self.shape.in_blip_fill => {
+                self.shape.blip_tile = Some(read_tile(e));
             }
             b"blip" if self.shape.in_blip_fill => {
                 self.shape.blip_embed = get_attr_str(e, b"r:embed");
@@ -3069,7 +3372,9 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"ln" if self.in_pic && self.pic.in_sp_pr => {
                 self.pic.in_ln = true;
-                self.pic.ln_width_emu = get_attr_i64(e, b"w").unwrap_or(12700);
+                self.pic.ln_width_emu = get_attr_i64(e, b"w")
+                    .unwrap_or(DEFAULT_LINE_WIDTH_EMU)
+                    .max(HAIRLINE_WIDTH_EMU);
                 self.pic.ln_dash_style = BorderLineStyle::Solid;
                 self.pic.ln_join = None;
                 self.pic.ln_cap = crate::parser::drawingml::line_cap(e);
@@ -3127,13 +3432,19 @@ impl<'a> SlideXmlParser<'a> {
     /// Handle an `Event::Empty` element by trying each domain sub-handler in
     /// the original dispatch order.
     fn handle_empty(&mut self, e: &BytesStart<'_>) {
+        self.observe_visibility(e);
         if self.in_graphic_frame
             && e.local_name().as_ref() == b"chart"
             && let Some(rid) = get_attr_str(e, b"r:id")
         {
             self.chart_slots.push((rid, self.elements.len()));
         }
-        let _ = self.handle_empty_geometry_and_picture(e)
+        if e.local_name().as_ref() == b"prstTxWarp" && self.in_shape && self.in_txbody {
+            self.shape.text_warp = TextWarp::read(e, None);
+            return;
+        }
+        let _ = self.handle_scene3d(e, None)
+            || self.handle_empty_geometry_and_picture(e)
             || self.handle_empty_shape_props(e)
             || self.handle_empty_fill_colors_and_style_refs(e)
             || self.handle_empty_text_body(e);
@@ -3253,6 +3564,7 @@ impl<'a> SlideXmlParser<'a> {
             // Handle self-closing <a:bodyPr anchor="ctr"/> (no child elements).
             b"bodyPr" if self.in_shape && self.in_txbody => {
                 extract_pptx_text_box_body_props(e, &mut self.text_box);
+                self.shape.text_turn_deg = get_attr_i64(e, b"rot").unwrap_or(0) as f64 / 60_000.0;
             }
             // Only `<a:normAutofit/>` shrinks text. `<a:spAutoFit/>` grows the
             // shape to the text and leaves the run's declared size alone
@@ -3290,7 +3602,7 @@ impl<'a> SlideXmlParser<'a> {
                 self.shape.prst_geom = Some("rect".to_string());
             }
             b"ln" if self.shape.in_sp_pr => {
-                self.shape.ln_width_emu = get_attr_i64(e, b"w").unwrap_or(12700);
+                self.shape.ln_width_emu = get_attr_i64(e, b"w");
                 self.shape.ln_cap = crate::parser::drawingml::line_cap(e);
             }
             b"prstDash" if self.shape.in_ln => {
@@ -3303,10 +3615,10 @@ impl<'a> SlideXmlParser<'a> {
                 self.shape.ln_join = drawingml_line_join(local.as_ref());
             }
             b"tailEnd" if self.shape.in_ln => {
-                self.shape.tail_end = parse_arrow_head(get_attr_str(e, b"type").as_deref());
+                self.shape.tail_end = parse_line_end(e);
             }
             b"headEnd" if self.shape.in_ln => {
-                self.shape.head_end = parse_arrow_head(get_attr_str(e, b"type").as_deref());
+                self.shape.head_end = parse_line_end(e);
             }
             // Preset adjustment values, in `<a:avLst>` document order.
             b"gd" if self.in_shape && self.shape.in_sp_pr => {
@@ -3315,7 +3627,8 @@ impl<'a> SlideXmlParser<'a> {
                     .and_then(|f| f.strip_prefix("val "))
                     .and_then(|s| s.parse::<f64>().ok())
                 {
-                    self.shape.adj_values.push(val);
+                    let name: String = get_attr_str(e, b"name").unwrap_or_default();
+                    self.shape.adjustments.push((name, val));
                 }
             }
             // `<a:noFill/>` inside `<p:spPr>` (not inside `<a:ln>`) explicitly disables fill.
@@ -3354,6 +3667,9 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"fillRect" if self.shape.in_blip_fill => {
                 self.shape.blip_fill_rect = parse_fill_rect(e);
+            }
+            b"tile" if self.shape.in_blip_fill => {
+                self.shape.blip_tile = Some(read_tile(e));
             }
             b"fontRef" if self.in_shape && !self.shape.in_sp_pr && !self.in_txbody => {
                 self.shape.style_font_family = match get_attr_str(e, b"idx").as_deref() {
@@ -3414,8 +3730,10 @@ impl<'a> SlideXmlParser<'a> {
                 self.para_declares_end_para_rpr = true;
                 extract_rpr_attributes(e, &mut self.para_end_run_style);
             }
-            b"ln" if self.in_rpr || self.in_end_para_rpr || self.in_para_default_rpr => {
-                self.in_text_line = true;
+            b"noFill" if self.open_run_style().is_some() => {
+                if let Some(style) = self.open_run_style() {
+                    leave_unfilled(style);
+                }
             }
             b"pPr" if self.in_para && !self.in_run => {
                 self.para_level = extract_paragraph_level(e);
@@ -3689,14 +4007,39 @@ impl<'a> SlideXmlParser<'a> {
                         // rectangle fallback that guards a degenerate path.
                         self.shape.prst_geom = Some(inherited.preset.unwrap_or("rect").to_string());
                     }
-                    if !(self.skip_placeholders && self.shape.has_placeholder) {
-                        let elements = finalize_shape(
+                    self.shape.place_in_groups(self.ctx.groups);
+                    if !(self.shape.hidden
+                        || (self.skip_placeholders && self.shape.has_placeholder))
+                    {
+                        let staged = stage_scene(
+                            self.shape
+                                .scene
+                                .take()
+                                .filter(|_| self.shape.cached_text_transform.is_none()),
+                            (self.shape.x, self.shape.y, self.shape.cx, self.shape.cy),
+                            &mut self.shape.rotation_deg,
+                        );
+                        let text_scene: Option<Scene3d> = self.shape.text_scene.take();
+                        let mut elements = finalize_shape(
                             &mut self.shape,
                             &mut self.paragraphs,
                             self.text_box,
                             &self.ctx,
                             &mut self.warnings,
                         );
+                        if self.shape.text_turn_deg != 0.0 {
+                            elements = turn_text(elements, self.shape.text_turn_deg);
+                        }
+                        if let Some(warp) = self.shape.text_warp.take() {
+                            elements = warp_text(elements, &warp);
+                        }
+                        // A shape's own camera also shows its text, and the
+                        // text's is then not used on top of it.
+                        if let Some((scene, frame)) = staged {
+                            elements = show_scene(elements, &scene, frame);
+                        } else if let Some(scene) = text_scene {
+                            elements = show_text_scene(elements, &scene);
+                        }
                         self.elements.extend(apply_cached_text_transform(
                             elements,
                             self.shape.cached_text_transform,
@@ -3824,9 +4167,6 @@ impl<'a> SlideXmlParser<'a> {
                 self.in_para_default_rpr = false;
                 self.para_end_run_style = self.para_default_run_style.clone();
             }
-            b"ln" if self.in_text_line => {
-                self.in_text_line = false;
-            }
             b"lnSpc" if self.in_ln_spc => {
                 self.in_ln_spc = false;
             }
@@ -3913,17 +4253,26 @@ impl<'a> SlideXmlParser<'a> {
                     self.pic.custom_geometry = inherited.subpaths.to_vec();
                     self.pic.prst_geom = Some(inherited.preset.unwrap_or("rect").to_string());
                 }
+                self.pic.place_in_groups(self.ctx.groups);
+                let staged = stage_scene(
+                    self.pic.scene.take(),
+                    (self.pic.x, self.pic.y, self.pic.cx, self.pic.cy),
+                    &mut self.pic.rotation_deg,
+                );
                 self.pic.fill_rect = self.pic.fill_rect.or(self.pic.crop_margin);
                 if self.pic.custom_geometry.is_empty() {
                     self.pic.custom_geometry = preset_clip_path(&self.pic);
                 }
-                self.elements
-                    .extend(picture_backdrop(&self.pic, self.ctx.images));
+                let backdrop = picture_backdrop(&self.pic, self.ctx.images);
                 let (element, picture_warnings) =
                     finalize_picture(&self.pic, self.ctx.images, self.ctx.warning_context);
                 self.warnings.extend(picture_warnings);
-                if let Some(element) = element {
-                    self.elements.push(element);
+                if !self.pic.hidden {
+                    let shown = backdrop.into_iter().chain(element).collect();
+                    self.elements.extend(match staged {
+                        Some((scene, frame)) => show_scene(shown, &scene, frame),
+                        None => shown,
+                    });
                 }
                 self.in_pic = false;
             }

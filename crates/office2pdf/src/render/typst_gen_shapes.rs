@@ -41,6 +41,28 @@ pub(super) fn generate_shape(
         );
     }
 
+    let without_gradient: Option<Shape> = shape
+        .gradient_fill
+        .as_ref()
+        .filter(|_| shape.pattern_fill.is_none())
+        .and_then(|gradient| {
+            let path = gradient.path.as_ref()?;
+            super::path_gradients::write_path_gradient(
+                out,
+                gradient,
+                path,
+                &shape.kind,
+                (width, height),
+                shape.opacity,
+            );
+            Some(Shape {
+                fill: None,
+                gradient_fill: None,
+                ..shape.clone()
+            })
+        });
+    let shape: &Shape = without_gradient.as_ref().unwrap_or(shape);
+
     match &shape.kind {
         ShapeKind::Rectangle => {
             out.push_str("#rect(");
@@ -62,6 +84,17 @@ pub(super) fn generate_shape(
         } => {
             let ((start_x, start_y), (end_x, end_y)) =
                 rotated_line_points(*x1, *y1, *x2, *y2, width, height, shape.rotation_deg);
+            if is_sized(head_end) || is_sized(tail_end) {
+                super::line_ends::write_line_with_ends(
+                    out,
+                    &shape.stroke,
+                    shape.stroke_opacity,
+                    &[(start_x, start_y), (end_x, end_y)],
+                    *head_end,
+                    *tail_end,
+                );
+                return;
+            }
             let has_arrowheads: bool = *tail_end != ArrowHead::None || *head_end != ArrowHead::None;
             // When arrowheads follow the line, wrap everything in #place()
             // so that Typst overlays them at the same origin instead of
@@ -109,6 +142,17 @@ pub(super) fn generate_shape(
         } => {
             let rotated_points: Vec<(f64, f64)> =
                 rotate_points(points, width, height, shape.rotation_deg);
+            if is_sized(head_end) || is_sized(tail_end) {
+                super::line_ends::write_line_with_ends(
+                    out,
+                    &shape.stroke,
+                    shape.stroke_opacity,
+                    &rotated_points,
+                    *head_end,
+                    *tail_end,
+                );
+                return;
+            }
             write_polyline(out, &shape.stroke, shape.stroke_opacity, &rotated_points);
             if rotated_points.len() >= 2 {
                 if *tail_end != ArrowHead::None {
@@ -147,6 +191,10 @@ pub(super) fn generate_shape(
     if use_typst_rotation {
         out.push_str("]]\n");
     }
+}
+
+fn is_sized(end: &ArrowHead) -> bool {
+    matches!(end, ArrowHead::Sized(_))
 }
 
 /// Approximate an orthographic circular top bevel with four inset faces.
@@ -1188,7 +1236,7 @@ pub(super) fn write_shape_stroke(out: &mut String, stroke: &Option<BorderSide>) 
 
 /// [`write_shape_stroke`] for a line paint that may carry its own alpha,
 /// which composites the outline at that opacity (issue #2159).
-fn write_translucent_shape_stroke(
+pub(super) fn write_translucent_shape_stroke(
     out: &mut String,
     stroke: &Option<BorderSide>,
     opacity: Option<f64>,
@@ -1500,19 +1548,7 @@ pub(super) fn write_gradient_fill(out: &mut String, gradient: &GradientFill, opa
         }
         return;
     }
-    let mut sorted_stops = gradient.stops.clone();
-    sorted_stops.sort_by(|a, b| {
-        a.position
-            .partial_cmp(&b.position)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    // Typst requires first stop at 0% and last stop at 100%.
-    if let Some(first) = sorted_stops.first_mut() {
-        first.position = 0.0;
-    }
-    if let Some(last) = sorted_stops.last_mut() {
-        last.position = 1.0;
-    }
+    let sorted_stops = super::path_gradients::full_range_stops(&gradient.stops);
     out.push_str("gradient.linear(");
     for (i, stop) in sorted_stops.iter().enumerate() {
         if i > 0 {

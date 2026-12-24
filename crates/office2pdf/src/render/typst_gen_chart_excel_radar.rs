@@ -90,7 +90,9 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let scale: ValueScale = value_scale(chart, ChartValueAxisRole::Primary, area.h / 2.0, false);
     let turn = |index: usize| -> f64 { index as f64 / spokes as f64 * std::f64::consts::TAU };
     let place = |index: usize, share: f64| -> (f64, f64) {
-        let share: f64 = share.max(0.0).min(1.0) * radius;
+        // A value that is not a number sits at the centre.
+        let share: f64 = if share.is_nan() { 0.0 } else { share };
+        let share: f64 = share.clamp(0.0, 1.0) * radius;
         (
             centre.0 + share * turn(index).sin(),
             centre.1 - share * turn(index).cos(),

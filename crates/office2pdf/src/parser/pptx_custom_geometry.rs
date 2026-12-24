@@ -51,9 +51,78 @@ pub(crate) struct GeometryTextRect {
     pub(crate) bottom: f64,
 }
 
+/// How one `<a:path fill=>` shades the shape's own fill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum PathTone {
+    #[default]
+    Normal,
+    /// `fill="none"`: the path only strokes.
+    Unfilled,
+    Lighten,
+    LightenLess,
+    Darken,
+    DarkenLess,
+}
+
+impl PathTone {
+    fn from_attribute(value: Option<&str>) -> Self {
+        match value {
+            Some("none") => Self::Unfilled,
+            Some("lighten") => Self::Lighten,
+            Some("lightenLess") => Self::LightenLess,
+            Some("darken") => Self::Darken,
+            Some("darkenLess") => Self::DarkenLess,
+            _ => Self::Normal,
+        }
+    }
+
+    /// The tinted or shaded colour PowerPoint paints: 40% (20% for the
+    /// "less" forms) of the way to white, or to black.
+    pub(crate) fn apply(self, color: crate::ir::Color) -> crate::ir::Color {
+        let (target, amount): (f64, f64) = match self {
+            Self::Normal | Self::Unfilled => return color,
+            Self::Lighten => (255.0, 0.4),
+            Self::LightenLess => (255.0, 0.2),
+            Self::Darken => (0.0, 0.4),
+            Self::DarkenLess => (0.0, 0.2),
+        };
+        let mix = |channel: u8| -> u8 {
+            (f64::from(channel) * (1.0 - amount) + target * amount).round() as u8
+        };
+        crate::ir::Color::new(mix(color.r), mix(color.g), mix(color.b))
+    }
+}
+
+/// The paint one `<a:path>` asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PathPaint {
+    pub(crate) tone: PathTone,
+    pub(crate) stroked: bool,
+}
+
+impl Default for PathPaint {
+    fn default() -> Self {
+        Self {
+            tone: PathTone::Normal,
+            stroked: true,
+        }
+    }
+}
+
+/// The subpaths of one `<a:path>` and how they are painted.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PaintedPath {
+    pub(crate) subpaths: Vec<Subpath>,
+    pub(crate) paint: PathPaint,
+}
+
 /// The parts of `<a:custGeom>` used by a shape with text.
 pub(crate) struct ParsedCustomGeometry {
     pub(crate) subpaths: Vec<Subpath>,
+    /// The same subpaths grouped by the `<a:path>` that holds them. Empty when
+    /// every path takes the plain fill and stroke, so that one
+    /// [`crate::ir::ShapeKind::Path`] says it all.
+    pub(crate) painted_paths: Vec<PaintedPath>,
     pub(crate) text_rect: Option<GeometryTextRect>,
 }
 
@@ -92,14 +161,33 @@ pub(crate) fn parse_custom_geometry(
     parse_custom_geometry_with_text_rect(reader, extent).subpaths
 }
 
+/// Evaluate one preset's `avLst`/`gdLst`/`rect`/`pathLst` with the shape's own
+/// adjustments standing in for the preset's defaults.
+pub(crate) fn parse_preset_geometry(
+    definition: &str,
+    extent: ShapeExtent,
+    adjustments: &[(String, f64)],
+) -> ParsedCustomGeometry {
+    let mut guides = GuideList::new(extent);
+    guides.override_adjustments(adjustments);
+    parse_geometry(&mut Reader::from_str(definition), extent, guides)
+}
+
 /// Parse both the drawable paths and the explicit geometry text rectangle.
 pub(crate) fn parse_custom_geometry_with_text_rect(
     reader: &mut Reader<&[u8]>,
     extent: ShapeExtent,
 ) -> ParsedCustomGeometry {
+    parse_geometry(reader, extent, GuideList::new(extent))
+}
+
+fn parse_geometry(
+    reader: &mut Reader<&[u8]>,
+    extent: ShapeExtent,
+    mut guides: GuideList,
+) -> ParsedCustomGeometry {
     let mut depth: usize = 1;
     let mut builder = SubpathBuilder::new(extent);
-    let mut guides = GuideList::new(extent);
     let mut text_rect: Option<GeometryTextRect> = None;
     // `a:pt` children accumulate here; a curve command reads its control
     // points from the list once the command closes.
@@ -182,8 +270,15 @@ pub(crate) fn parse_custom_geometry_with_text_rect(
         }
     }
 
+    let paths: Vec<PaintedPath> = builder.finish();
+    let subpaths: Vec<Subpath> = paths
+        .iter()
+        .flat_map(|path| path.subpaths.iter().cloned())
+        .collect();
+    let plain: bool = paths.iter().all(|path| path.paint == PathPaint::default());
     ParsedCustomGeometry {
-        subpaths: builder.finish(),
+        subpaths,
+        painted_paths: if plain { Vec::new() } else { paths },
         text_rect,
     }
 }
@@ -261,14 +356,29 @@ fn apply_arc(element: &BytesStart, guides: &GuideList, current: &mut Vec<(f64, f
         return;
     };
 
+    // The angles are those of rays from the centre, not the ellipse's own
+    // parameter; the two differ between the axes when the radii do.
+    let parametric = |angle_units: f64| -> f64 {
+        let turns: f64 = (angle_units / HALF_TURN_UNITS).round();
+        let angle: f64 = to_radians(angle_units - turns * HALF_TURN_UNITS);
+        if radius_x <= 0.0 || radius_y <= 0.0 {
+            return angle_units;
+        }
+        let parameter: f64 = (radius_x * angle.sin()).atan2(radius_y * angle.cos());
+        parameter / std::f64::consts::PI * HALF_TURN_UNITS + turns * HALF_TURN_UNITS
+    };
+    let start: f64 = parametric(start_angle_units);
     append_sampled_arc(
         current,
         radius_x,
         radius_y,
-        start_angle_units,
-        swing_angle_units,
+        start,
+        parametric(start_angle_units + swing_angle_units) - start,
     );
 }
+
+/// Half a turn in 60000ths of a degree.
+const HALF_TURN_UNITS: f64 = 10_800_000.0;
 
 /// Append a DrawingML elliptical arc to a path as sampled line vertices.
 ///
@@ -323,7 +433,10 @@ fn arc_sample_count(swing: f64) -> usize {
 /// against.
 struct SubpathBuilder {
     extent: ShapeExtent,
-    paths: Vec<Subpath>,
+    paths: Vec<PaintedPath>,
+    paint: PathPaint,
+    /// The next subpath opens a new `<a:path>`.
+    opens_path: bool,
     vertices: Vec<(f64, f64)>,
     /// `a:close` on the subpath being collected. It must travel with the
     /// vertices rather than be inferred from them: an elbow connector's last
@@ -339,13 +452,22 @@ impl SubpathBuilder {
         Self {
             extent,
             paths: Vec::new(),
+            paint: PathPaint::default(),
+            opens_path: true,
             vertices: Vec::new(),
             closed: false,
             space: extent,
         }
     }
 
+    /// The subpath to draw into. `a:close` leaves the pen at the subpath's
+    /// first point, so drawing on without a `moveTo` starts the next one there.
     fn vertices(&mut self) -> &mut Vec<(f64, f64)> {
+        if self.closed {
+            let pen: Option<(f64, f64)> = self.vertices.first().copied();
+            self.start_subpath();
+            self.vertices.extend(pen);
+        }
         &mut self.vertices
     }
 
@@ -366,6 +488,12 @@ impl SubpathBuilder {
             .filter(|value| *value > 0.0)
             .unwrap_or(self.extent.height);
         self.space = ShapeExtent::new(width, height);
+        self.opens_path = true;
+        self.paint = PathPaint {
+            tone: PathTone::from_attribute(get_attr_str(element, b"fill").as_deref()),
+            stroked: get_attr_str(element, b"stroke")
+                .is_none_or(|value| value != "0" && value != "false"),
+        };
     }
 
     fn end_path(&mut self) {
@@ -379,11 +507,12 @@ impl SubpathBuilder {
             return;
         }
         let vertices: Vec<(f64, f64)> = std::mem::take(&mut self.vertices);
-        let closed: bool = std::mem::take(&mut self.closed);
+        // Closing a line traces it back over itself, which adds nothing.
+        let closed: bool = std::mem::take(&mut self.closed) && vertices.len() > 2;
         if !self.space.spans_an_axis() {
             return;
         }
-        self.paths.push(Subpath {
+        let subpath = Subpath {
             vertices: vertices
                 .into_iter()
                 .map(|(x, y)| {
@@ -394,7 +523,18 @@ impl SubpathBuilder {
                 })
                 .collect(),
             closed,
-        });
+        };
+        if !subpath.encloses_or_draws() {
+            return;
+        }
+        match self.paths.last_mut().filter(|_| !self.opens_path) {
+            Some(path) => path.subpaths.push(subpath),
+            None => self.paths.push(PaintedPath {
+                subpaths: vec![subpath],
+                paint: self.paint,
+            }),
+        }
+        self.opens_path = false;
     }
 
     /// `a:close` returns to the subpath's first point. The renderer closes the
@@ -404,19 +544,20 @@ impl SubpathBuilder {
             return;
         }
         self.closed = true;
-        if let (Some(first), Some(last)) = (
-            self.vertices.first().copied(),
-            self.vertices.last().copied(),
-        ) && (first.0 - last.0).abs() < f64::EPSILON
+        if self.vertices.len() > 1
+            && let (Some(first), Some(last)) = (
+                self.vertices.first().copied(),
+                self.vertices.last().copied(),
+            )
+            && (first.0 - last.0).abs() < f64::EPSILON
             && (first.1 - last.1).abs() < f64::EPSILON
         {
             self.vertices.pop();
         }
     }
 
-    fn finish(mut self) -> Vec<Subpath> {
+    fn finish(mut self) -> Vec<PaintedPath> {
         self.start_subpath();
-        self.paths.retain(Subpath::encloses_or_draws);
         self.paths
     }
 }

@@ -528,6 +528,8 @@ mod preset_shape_tests;
 
 #[path = "pptx_connector_tests.rs"]
 mod connector_tests;
+#[path = "pptx_shape_paint_tests.rs"]
+mod shape_paint_tests;
 
 #[path = "pptx_placeholder_geometry_tests.rs"]
 mod placeholder_geometry_tests;

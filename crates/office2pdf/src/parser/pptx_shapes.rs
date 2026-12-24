@@ -1,6 +1,7 @@
 use super::custom_geometry::append_sampled_arc;
+use super::group_frame::GroupFrame;
 use super::*;
-use crate::ir::Subpath;
+use crate::ir::{LineEnd, LineEndKind, Subpath};
 
 /// Map an `a:prstDash` preset to `BorderLineStyle`, one variant per preset.
 ///
@@ -25,217 +26,6 @@ pub(in crate::parser) fn pptx_dash_to_border_style(val: &str) -> BorderLineStyle
     }
 }
 
-/// Group shape coordinate transform.
-///
-/// Maps child coordinates from the group's internal coordinate space
-/// to the parent (slide or outer group) coordinate space.
-#[derive(Debug, Default)]
-struct GroupTransform {
-    /// Group position on parent, in EMU.
-    off_x: i64,
-    off_y: i64,
-    /// Group extent (size) on parent, in EMU.
-    ext_cx: i64,
-    ext_cy: i64,
-    /// Child coordinate space origin, in EMU.
-    ch_off_x: i64,
-    ch_off_y: i64,
-    /// Child coordinate space extent, in EMU.
-    ch_ext_cx: i64,
-    ch_ext_cy: i64,
-    /// Group rotation in degrees (clockwise), from the group xfrm `rot`.
-    rot_deg: f64,
-}
-
-impl GroupTransform {
-    fn transform_line_point(
-        &self,
-        element: &FixedElement,
-        point: (f64, f64),
-        child_rotation_radians: f64,
-        scale_x: f64,
-        scale_y: f64,
-    ) -> (f64, f64) {
-        let element_center_x: f64 = element.x + element.width / 2.0;
-        let element_center_y: f64 = element.y + element.height / 2.0;
-        let local_x: f64 = point.0 - element.width / 2.0;
-        let local_y: f64 = point.1 - element.height / 2.0;
-        let (child_sin, child_cos): (f64, f64) = child_rotation_radians.sin_cos();
-        let child_x: f64 = element_center_x + local_x * child_cos - local_y * child_sin;
-        let child_y: f64 = element_center_y + local_x * child_sin + local_y * child_cos;
-
-        let offset_x_pt: f64 = emu_to_pt(self.off_x);
-        let offset_y_pt: f64 = emu_to_pt(self.off_y);
-        let child_offset_x_pt: f64 = emu_to_pt(self.ch_off_x);
-        let child_offset_y_pt: f64 = emu_to_pt(self.ch_off_y);
-        let mut parent_x: f64 = offset_x_pt + (child_x - child_offset_x_pt) * scale_x;
-        let mut parent_y: f64 = offset_y_pt + (child_y - child_offset_y_pt) * scale_y;
-
-        if self.rot_deg != 0.0 {
-            let group_center_x: f64 = offset_x_pt + emu_to_pt(self.ext_cx) / 2.0;
-            let group_center_y: f64 = offset_y_pt + emu_to_pt(self.ext_cy) / 2.0;
-            let dx: f64 = parent_x - group_center_x;
-            let dy: f64 = parent_y - group_center_y;
-            let (group_sin, group_cos): (f64, f64) = self.rot_deg.to_radians().sin_cos();
-            parent_x = group_center_x + dx * group_cos - dy * group_sin;
-            parent_y = group_center_y + dx * group_sin + dy * group_cos;
-        }
-
-        (parent_x, parent_y)
-    }
-
-    /// Apply the transform to a `FixedElement` whose coordinates are already in points.
-    fn apply(&self, elem: &mut FixedElement) {
-        let scale_x = if self.ch_ext_cx != 0 {
-            self.ext_cx as f64 / self.ch_ext_cx as f64
-        } else {
-            1.0
-        };
-        let scale_y = if self.ch_ext_cy != 0 {
-            self.ext_cy as f64 / self.ch_ext_cy as f64
-        } else {
-            1.0
-        };
-
-        // A child rotation and non-uniform group scaling do not commute. Bake
-        // the transformed endpoints into parent coordinates so rotated
-        // connectors keep the group's true vertical and horizontal scale.
-        let transformed_line_points: Option<[(f64, f64); 2]> = if (scale_x - scale_y).abs() > 1e-9 {
-            match &elem.kind {
-                FixedElementKind::Shape(shape)
-                    if shape
-                        .rotation_deg
-                        .is_some_and(|rotation| rotation.rem_euclid(360.0).abs() > 1e-9) =>
-                {
-                    match &shape.kind {
-                        ShapeKind::Line { x1, y1, x2, y2, .. } => {
-                            let rotation_radians: f64 =
-                                shape.rotation_deg.unwrap_or_default().to_radians();
-                            Some([
-                                self.transform_line_point(
-                                    elem,
-                                    (*x1, *y1),
-                                    rotation_radians,
-                                    scale_x,
-                                    scale_y,
-                                ),
-                                self.transform_line_point(
-                                    elem,
-                                    (*x2, *y2),
-                                    rotation_radians,
-                                    scale_x,
-                                    scale_y,
-                                ),
-                            ])
-                        }
-                        _ => None,
-                    }
-                }
-                _ => None,
-            }
-        } else {
-            None
-        };
-
-        if let Some(points) = transformed_line_points {
-            let min_x: f64 = points[0].0.min(points[1].0);
-            let min_y: f64 = points[0].1.min(points[1].1);
-            let max_x: f64 = points[0].0.max(points[1].0);
-            let max_y: f64 = points[0].1.max(points[1].1);
-            elem.x = min_x;
-            elem.y = min_y;
-            elem.width = max_x - min_x;
-            elem.height = max_y - min_y;
-
-            if let FixedElementKind::Shape(shape) = &mut elem.kind {
-                if let ShapeKind::Line { x1, y1, x2, y2, .. } = &mut shape.kind {
-                    *x1 = points[0].0 - min_x;
-                    *y1 = points[0].1 - min_y;
-                    *x2 = points[1].0 - min_x;
-                    *y2 = points[1].1 - min_y;
-                }
-                shape.rotation_deg = None;
-            }
-            return;
-        }
-
-        let off_x_pt = emu_to_pt(self.off_x);
-        let off_y_pt = emu_to_pt(self.off_y);
-        let ch_off_x_pt = emu_to_pt(self.ch_off_x);
-        let ch_off_y_pt = emu_to_pt(self.ch_off_y);
-
-        elem.x = off_x_pt + (elem.x - ch_off_x_pt) * scale_x;
-        elem.y = off_y_pt + (elem.y - ch_off_y_pt) * scale_y;
-        elem.width *= scale_x;
-        elem.height *= scale_y;
-
-        // Scale inner ImageData dimensions so the rendered image matches
-        // the group-transformed size, not the raw child-space size.
-        if let FixedElementKind::Image(ref mut img) = elem.kind {
-            if let Some(ref mut w) = img.width {
-                *w *= scale_x;
-            }
-            if let Some(ref mut h) = img.height {
-                *h *= scale_y;
-            }
-            if let Some(ref mut stroke) = img.stroke {
-                stroke.width *= (scale_x + scale_y) / 2.0;
-            }
-        }
-
-        // Line and polyline geometry is baked in child-space points; scale
-        // them with the group, or hairline axes collapse to sub-pixel stubs.
-        if let FixedElementKind::Shape(ref mut shape) = elem.kind {
-            match &mut shape.kind {
-                ShapeKind::Line { x1, y1, x2, y2, .. } => {
-                    *x1 *= scale_x;
-                    *x2 *= scale_x;
-                    *y1 *= scale_y;
-                    *y2 *= scale_y;
-                }
-                ShapeKind::Polyline { points, .. } => {
-                    for (x, y) in points.iter_mut() {
-                        *x *= scale_x;
-                        *y *= scale_y;
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        // Compose the group's own rotation: orbit the child's center around
-        // the group center and add the angle to the child's own rotation:
-        // a group turns what is inside it, not just where it sits.
-        if self.rot_deg != 0.0 {
-            let group_center_x = off_x_pt + emu_to_pt(self.ext_cx) / 2.0;
-            let group_center_y = off_y_pt + emu_to_pt(self.ext_cy) / 2.0;
-            let element_center_x = elem.x + elem.width / 2.0;
-            let element_center_y = elem.y + elem.height / 2.0;
-            let radians = self.rot_deg.to_radians();
-            let (sin, cos) = radians.sin_cos();
-            let dx = element_center_x - group_center_x;
-            let dy = element_center_y - group_center_y;
-            let rotated_x = group_center_x + dx * cos - dy * sin;
-            let rotated_y = group_center_y + dx * sin + dy * cos;
-            elem.x = rotated_x - elem.width / 2.0;
-            elem.y = rotated_y - elem.height / 2.0;
-            match elem.kind {
-                FixedElementKind::Shape(ref mut shape) => {
-                    shape.rotation_deg = Some(shape.rotation_deg.unwrap_or(0.0) + self.rot_deg);
-                }
-                FixedElementKind::TextBox(ref mut text_box) => {
-                    text_box.shape_rotation_deg =
-                        Some(text_box.shape_rotation_deg.unwrap_or(0.0) + self.rot_deg);
-                }
-                FixedElementKind::Image(ref mut image) => {
-                    image.rotation_deg = Some(image.rotation_deg.unwrap_or(0.0) + self.rot_deg);
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
 /// Parse a `<p:grpSp>` group shape from the reader.
 ///
 /// Called right after the `<p:grpSp>` start tag has been consumed.
@@ -247,7 +37,8 @@ pub(super) fn parse_group_shape<'a>(
     xml: &str,
     ctx: &SlideParseContext<'a>,
 ) -> Result<(Vec<FixedElement>, Vec<ConvertWarning>), ConvertError> {
-    let mut transform = GroupTransform::default();
+    let mut frame = GroupFrame::default();
+    let mut hidden: bool = false;
     let mut in_xfrm = false;
     let mut header_depth: usize = 0;
     let mut children_start = reader.buffer_position() as usize;
@@ -260,9 +51,11 @@ pub(super) fn parse_group_shape<'a>(
                 b"grpSpPr" if header_depth == 0 => header_depth = 1,
                 b"xfrm" if header_depth == 1 => {
                     in_xfrm = true;
-                    if let Some(rot) = get_attr_i64(e, b"rot") {
-                        transform.rot_deg = rot as f64 / 60_000.0;
-                    }
+                    frame.read_transform(e);
+                }
+                b"cNvPr" if header_depth == 1 => {
+                    hidden = is_hidden_drawing(e);
+                    header_depth += 1;
                 }
                 _ if header_depth > 0 => header_depth += 1,
                 _ => break,
@@ -272,21 +65,18 @@ pub(super) fn parse_group_shape<'a>(
                     children_start = reader.buffer_position() as usize;
                     break;
                 }
+                b"cNvPr" if header_depth == 1 => hidden = is_hidden_drawing(e),
                 b"off" if in_xfrm => {
-                    transform.off_x = get_attr_i64(e, b"x").unwrap_or(0);
-                    transform.off_y = get_attr_i64(e, b"y").unwrap_or(0);
+                    frame.off = emu_pair(e, b"x", b"y");
                 }
                 b"ext" if in_xfrm => {
-                    transform.ext_cx = get_attr_i64(e, b"cx").unwrap_or(0);
-                    transform.ext_cy = get_attr_i64(e, b"cy").unwrap_or(0);
+                    frame.ext = emu_pair(e, b"cx", b"cy");
                 }
                 b"chOff" if in_xfrm => {
-                    transform.ch_off_x = get_attr_i64(e, b"x").unwrap_or(0);
-                    transform.ch_off_y = get_attr_i64(e, b"y").unwrap_or(0);
+                    frame.child_off = emu_pair(e, b"x", b"y");
                 }
                 b"chExt" if in_xfrm => {
-                    transform.ch_ext_cx = get_attr_i64(e, b"cx").unwrap_or(0);
-                    transform.ch_ext_cy = get_attr_i64(e, b"cy").unwrap_or(0);
+                    frame.child_ext = emu_pair(e, b"cx", b"cy");
                 }
                 _ => {}
             },
@@ -323,7 +113,7 @@ pub(super) fn parse_group_shape<'a>(
                 group_depth -= 1;
                 if group_depth == 0 {
                     let children_xml = &xml[children_start..position];
-                    if children_xml.trim().is_empty() {
+                    if hidden || children_xml.trim().is_empty() {
                         return Ok((Vec::new(), Vec::new()));
                     }
 
@@ -333,12 +123,15 @@ pub(super) fn parse_group_shape<'a>(
 
                     // TODO(#2482): the children's own click actions are dropped here;
                     // carry their link areas out through the group transform.
-                    let parsed = super::slides::parse_slide_xml_inner(&wrapped, ctx, false, None)?;
-                    let mut child_elements = parsed.elements;
-                    for element in &mut child_elements {
-                        transform.apply(element);
-                    }
-                    return Ok((child_elements, parsed.warnings));
+                    let mut groups: Vec<GroupFrame> = ctx.groups.to_vec();
+                    groups.push(frame);
+                    let child_ctx = SlideParseContext {
+                        groups: &groups,
+                        ..*ctx
+                    };
+                    let parsed =
+                        super::slides::parse_slide_xml_inner(&wrapped, &child_ctx, false, None)?;
+                    return Ok((parsed.elements, parsed.warnings));
                 }
             }
             Ok(Event::Eof) => return Ok((Vec::new(), Vec::new())),
@@ -350,6 +143,20 @@ pub(super) fn parse_group_shape<'a>(
             _ => {}
         }
     }
+}
+
+/// A group's position or extent. A length beyond DrawingML's own range would
+/// only lose its precision on the way back to EMU.
+fn emu_pair(element: &quick_xml::events::BytesStart, first: &[u8], second: &[u8]) -> (f64, f64) {
+    const LIMIT: i64 = 1 << 40;
+    let read = |key: &[u8]| get_attr_i64(element, key).unwrap_or(0).clamp(-LIMIT, LIMIT) as f64;
+    (read(first), read(second))
+}
+
+/// `<p:cNvPr hidden="1">`: PowerPoint leaves the object, and everything a
+/// hidden group holds, out of the page.
+pub(super) fn is_hidden_drawing(element: &quick_xml::events::BytesStart) -> bool {
+    get_attr_str(element, b"hidden").is_some_and(|value| value == "1" || value == "true")
 }
 
 fn parse_crop_fraction(e: &quick_xml::events::BytesStart, key: &[u8]) -> f64 {
@@ -1083,10 +890,26 @@ fn bent_connector4_points(
     vec![(x1, y1), (mid_x, y1), (mid_x, mid_y), (x2, mid_y), (x2, y2)]
 }
 
-/// Parse OOXML arrowhead type attribute to IR ArrowHead.
-pub(super) fn parse_arrow_head(type_val: Option<&str>) -> ArrowHead {
-    match type_val {
-        Some("triangle" | "stealth" | "arrow" | "diamond" | "oval") => ArrowHead::Triangle,
-        _ => ArrowHead::None,
-    }
+/// Read an `<a:headEnd>` or `<a:tailEnd>`.
+///
+/// A small, medium or large end is 2, 3 or 5 line widths across or long.
+pub(super) fn parse_line_end(element: &quick_xml::events::BytesStart) -> ArrowHead {
+    let kind: LineEndKind = match get_attr_str(element, b"type").as_deref() {
+        Some("triangle") => LineEndKind::Triangle,
+        Some("stealth") => LineEndKind::Stealth,
+        Some("diamond") => LineEndKind::Diamond,
+        Some("oval") => LineEndKind::Oval,
+        Some("arrow") => LineEndKind::Arrow,
+        _ => return ArrowHead::None,
+    };
+    let size = |key: &[u8]| match get_attr_str(element, key).as_deref() {
+        Some("sm") => 2,
+        Some("lg") => 5,
+        _ => 3,
+    };
+    ArrowHead::Sized(LineEnd {
+        kind,
+        width: size(b"w"),
+        length: size(b"len"),
+    })
 }

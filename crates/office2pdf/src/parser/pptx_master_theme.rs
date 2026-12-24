@@ -68,7 +68,8 @@ fn load<R: Read + Seek>(
     if Some(&theme_path) == presentation_theme {
         return None;
     }
-    let theme: ThemeData = parse_theme_xml(&read_zip_entry(archive, &theme_path).ok()?);
+    let mut theme: ThemeData = parse_theme_xml(&read_zip_entry(archive, &theme_path).ok()?);
+    theme.part = theme_path;
     let color_map = read_zip_entry(archive, master_path).map_or_else(
         |_| super::default_color_map(),
         |xml| super::parse_master_color_map(&xml),

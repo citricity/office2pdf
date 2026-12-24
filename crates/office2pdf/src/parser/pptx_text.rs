@@ -447,6 +447,7 @@ impl ListStyleParseState {
             let style: &mut TextStyle = self.run_style_mut(target);
             style.color = parsed.color;
             style.color_alpha = parsed.alpha;
+            style.glyph_fill = None;
         }
     }
 
@@ -463,6 +464,7 @@ impl ListStyleParseState {
             // A self-closing colour carries no `<a:alpha>` child, so it states
             // full opacity and clears any inherited half-tone.
             style.color_alpha = parsed.alpha;
+            style.glyph_fill = None;
         }
     }
 
@@ -625,6 +627,18 @@ pub(super) fn parse_pptx_list_style(
                     b"solidFill" if state.active_run_target.is_some() => {
                         state.is_in_run_fill = true;
                     }
+                    b"gradFill" if state.active_run_target.is_some() => {
+                        if let Some(target) = state.active_run_target {
+                            let style: &mut TextStyle = state.run_style_mut(target);
+                            super::text_paint::fill_with_gradient(style, reader, theme, color_map);
+                        }
+                    }
+                    b"ln" if state.active_run_target.is_some() => {
+                        if let Some(target) = state.active_run_target {
+                            let style: &mut TextStyle = state.run_style_mut(target);
+                            super::text_paint::outline_glyphs(style, reader, e, theme, color_map);
+                        }
+                    }
                     b"srgbClr" | b"schemeClr" | b"sysClr" if state.is_in_run_fill => {
                         state.handle_run_color_start(reader, e, theme, color_map);
                     }
@@ -677,6 +691,11 @@ pub(super) fn parse_pptx_list_style(
                     }
                     b"defRPr" if state.active_paragraph_target.is_some() => {
                         state.handle_default_run_props_empty(e);
+                    }
+                    b"noFill" if state.active_run_target.is_some() => {
+                        if let Some(target) = state.active_run_target {
+                            super::text_paint::leave_unfilled(state.run_style_mut(target));
+                        }
                     }
                     b"srgbClr" | b"schemeClr" | b"sysClr" if state.is_in_run_fill => {
                         state.handle_run_color_empty(e, theme, color_map);
@@ -1013,8 +1032,8 @@ pub(super) fn parse_pptx_body_props(e: &quick_xml::events::BytesStart) -> PptxBo
     PptxBodyProps {
         text_rotation_deg: get_attr_str(e, b"vert").map(|vert| match vert.as_str() {
             // "vert" runs top-to-bottom (90° cw), "vert270" bottom-to-top.
-            "vert" | "eaVert" | "mongolianVert" => Some(270.0),
-            "vert270" => Some(90.0),
+            "vert" | "eaVert" | "mongolianVert" => Some(90.0),
+            "vert270" => Some(270.0),
             _ => None,
         }),
         padding_left: get_attr_i64(e, b"lIns").map(emu_to_pt),
@@ -1314,6 +1333,7 @@ pub(super) fn resolve_pptx_marker_style(
         Some(PptxBulletColorSource::Explicit(color)) => {
             style.color = Some(*color);
             style.color_alpha = None;
+            style.glyph_fill = None;
         }
     }
 
@@ -1607,6 +1627,7 @@ pub(super) fn apply_pptx_hyperlink_style(
         // The resolved theme colour retains no alpha, so clear any inherited
         // or run-local half-tone rather than compositing the theme RGB at it.
         style.color_alpha = None;
+        style.glyph_fill = None;
     }
     if !has_explicit_underline {
         style.underline = Some(true);

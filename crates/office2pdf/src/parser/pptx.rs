@@ -13,12 +13,12 @@ use crate::error::{ConvertError, ConvertWarning};
 use crate::ir::{
     Alignment, ArrowHead, BaselineShiftEm, Block, BorderLineStyle, BorderSide, CellBorder,
     CellVerticalAlign, Chart, Color, Document, FixedElement, FixedElementKind, FixedPage,
-    GradientFill, ImageClipShape, ImageCrop, ImageData, ImageFormat, Insets, LineCap, LineJoin,
-    LineSpacing, List, ListItem, ListKind, ListLevelStyle, NumberingPattern, Page, PageSize,
-    PairKerning, Paragraph, ParagraphStyle, PatternFill, PatternPreset, Run, Shadow, Shape,
-    ShapeKind, SmartArt, SmartArtNode, StyleSheet, TabAlignment, TabLeader, TabStop, Table,
-    TableBorderPaintModel, TableCell, TableRow, TextBoxData, TextBoxVerticalAlign, TextDirection,
-    TextStyle, TopBevel,
+    GradientFill, GradientPath, GradientPathShape, ImageClipShape, ImageCrop, ImageData,
+    ImageFormat, Insets, LineCap, LineJoin, LineSpacing, List, ListItem, ListKind, ListLevelStyle,
+    NumberingPattern, Page, PageSize, PairKerning, Paragraph, ParagraphStyle, PatternFill,
+    PatternPreset, Run, Shadow, Shape, ShapeKind, SmartArt, SmartArtNode, StyleSheet, TabAlignment,
+    TabLeader, TabStop, Table, TableBorderPaintModel, TableCell, TableRow, TextBoxData,
+    TextBoxVerticalAlign, TextDirection, TextStyle, TopBevel,
 };
 use crate::parser::Parser;
 use crate::parser::smartart;
@@ -30,20 +30,18 @@ use self::package::{
 };
 #[cfg(test)]
 use self::package::{resolve_relative_path, scan_chart_refs};
-use self::shapes::{
-    parse_arrow_head, parse_group_shape, parse_src_rect, pptx_dash_to_border_style,
-    preset_text_rect_insets, prst_to_shape_kind,
-};
+use self::shapes::{parse_group_shape, parse_line_end, parse_src_rect, pptx_dash_to_border_style};
 use self::slides::{PresentationResources, SlideParseContext, parse_single_slide};
 use self::tables::{parse_pptx_table, scale_pptx_table_columns_to_frame};
 use self::text::*;
 use self::theme::{
     ColorMapData, ParsedColor, PptxMasterTextStyles, ThemeData, default_color_map,
-    parse_background_color, parse_background_gradient, parse_background_image_rid,
-    parse_background_ref, parse_color_from_empty, parse_color_from_start, parse_effect_list,
-    parse_master_color_map, parse_master_text_styles, parse_shape_gradient_fill,
-    parse_shape_pattern_fill, parse_theme_xml, resolve_effect_ref, resolve_effect_ref_top_bevel,
-    resolve_effective_color_map, resolve_fill_ref, resolve_scheme_color, resolve_theme_font,
+    parse_background_gradient, parse_background_image_rid, parse_background_paint,
+    parse_background_picture_ref, parse_background_ref, parse_color_from_empty,
+    parse_color_from_start, parse_effect_list, parse_master_color_map, parse_master_text_styles,
+    parse_shape_gradient_fill, parse_shape_pattern_fill, parse_theme_xml, resolve_effect_ref,
+    resolve_effect_ref_top_bevel, resolve_effective_color_map, resolve_fill_ref,
+    resolve_scheme_color, resolve_theme_font,
 };
 pub(super) use self::theme::{ThemeLineStyle, drawingml_line_join, parse_theme_line_styles};
 
@@ -68,8 +66,12 @@ mod charts;
 mod compatibility;
 #[path = "pptx_custom_geometry.rs"]
 pub(crate) mod custom_geometry;
+#[path = "pptx_duotone.rs"]
+mod duotone;
 #[path = "pptx_geometry_guides.rs"]
 pub(crate) mod geometry_guides;
+#[path = "pptx_group_frame.rs"]
+mod group_frame;
 #[path = "pptx_links.rs"]
 mod links;
 #[path = "pptx_master_theme.rs"]
@@ -78,6 +80,10 @@ mod master_theme;
 mod package;
 #[path = "pptx_placeholders.rs"]
 mod placeholders;
+#[path = "pptx_preset_geometry.rs"]
+mod preset_geometry;
+#[path = "pptx_scene3d.rs"]
+mod scene3d;
 #[path = "pptx_shapes.rs"]
 pub(crate) mod shapes;
 #[path = "pptx_sheet_text.rs"]
@@ -90,8 +96,14 @@ mod table_styles;
 mod tables;
 #[path = "pptx_text.rs"]
 mod text;
+#[path = "pptx_text_paint.rs"]
+mod text_paint;
+#[path = "pptx_text_warp.rs"]
+mod text_warp;
 #[path = "pptx_theme.rs"]
 mod theme;
+#[path = "pptx_tiled_fill.rs"]
+mod tiled_fill;
 #[path = "pptx_vml.rs"]
 mod vml;
 

@@ -1,4 +1,18 @@
 use super::*;
+use crate::parser::pptx::shapes::prst_to_shape_kind;
+
+/// An outline evaluated from the preset definitions arrives as a path; one
+/// closed ring of it is a polygon.
+fn as_polygon(kind: &ShapeKind) -> ShapeKind {
+    match kind {
+        ShapeKind::Path { subpaths } if subpaths.len() == 1 && subpaths[0].closed => {
+            ShapeKind::Polygon {
+                vertices: subpaths[0].vertices.clone(),
+            }
+        }
+        other => other.clone(),
+    }
+}
 
 #[test]
 fn test_shape_triangle() {
@@ -19,7 +33,7 @@ fn test_shape_triangle() {
 
     let page = first_fixed_page(&doc);
     let shape = get_shape(&page.elements[0]);
-    match &shape.kind {
+    match &as_polygon(&shape.kind) {
         ShapeKind::Polygon { vertices } => {
             assert_eq!(vertices.len(), 3, "Triangle should have 3 vertices");
             assert!((vertices[0].0 - 0.5).abs() < 0.01);
@@ -49,7 +63,7 @@ fn test_shape_right_triangle() {
 
     let page = first_fixed_page(&doc);
     let shape = get_shape(&page.elements[0]);
-    match &shape.kind {
+    match &as_polygon(&shape.kind) {
         ShapeKind::Polygon { vertices } => {
             assert_eq!(vertices.len(), 3, "Right triangle should have 3 vertices");
             assert!(vertices[0].0.abs() < 0.01);
@@ -106,7 +120,7 @@ fn test_shape_diamond() {
 
     let page = first_fixed_page(&doc);
     let shape = get_shape(&page.elements[0]);
-    match &shape.kind {
+    match &as_polygon(&shape.kind) {
         ShapeKind::Polygon { vertices } => assert_eq!(vertices.len(), 4),
         other => panic!("Expected Polygon for diamond, got {other:?}"),
     }
@@ -122,7 +136,7 @@ fn test_shape_pentagon() {
 
     let page = first_fixed_page(&doc);
     let shape = get_shape(&page.elements[0]);
-    match &shape.kind {
+    match &as_polygon(&shape.kind) {
         ShapeKind::Polygon { vertices } => assert_eq!(vertices.len(), 5),
         other => panic!("Expected Polygon for pentagon, got {other:?}"),
     }
@@ -138,7 +152,7 @@ fn test_shape_hexagon() {
 
     let page = first_fixed_page(&doc);
     let shape = get_shape(&page.elements[0]);
-    match &shape.kind {
+    match &as_polygon(&shape.kind) {
         ShapeKind::Polygon { vertices } => assert_eq!(vertices.len(), 6),
         other => panic!("Expected Polygon for hexagon, got {other:?}"),
     }
@@ -154,7 +168,7 @@ fn test_shape_octagon() {
 
     let page = first_fixed_page(&doc);
     let shape = get_shape(&page.elements[0]);
-    match &shape.kind {
+    match &as_polygon(&shape.kind) {
         ShapeKind::Polygon { vertices } => assert_eq!(vertices.len(), 8),
         other => panic!("Expected Polygon for octagon, got {other:?}"),
     }
@@ -179,7 +193,7 @@ fn test_shape_right_arrow() {
 
     let page = first_fixed_page(&doc);
     let shape = get_shape(&page.elements[0]);
-    match &shape.kind {
+    match &as_polygon(&shape.kind) {
         ShapeKind::Polygon { vertices } => {
             assert_eq!(vertices.len(), 7);
             let rightmost = vertices
@@ -203,7 +217,7 @@ fn test_shape_right_arrow_uses_short_side_for_default_head_length() {
 
     let page = first_fixed_page(&doc);
     let shape = get_shape(&page.elements[0]);
-    let ShapeKind::Polygon { vertices } = &shape.kind else {
+    let ShapeKind::Polygon { vertices } = &as_polygon(&shape.kind) else {
         panic!("Expected Polygon for rightArrow, got {:?}", shape.kind);
     };
 
@@ -224,7 +238,7 @@ fn test_shape_right_arrow_applies_adjustment_guides() {
 
     let page = first_fixed_page(&doc);
     let shape = get_shape(&page.elements[0]);
-    let ShapeKind::Polygon { vertices } = &shape.kind else {
+    let ShapeKind::Polygon { vertices } = &as_polygon(&shape.kind) else {
         panic!("Expected Polygon for rightArrow, got {:?}", shape.kind);
     };
 
@@ -243,7 +257,7 @@ fn test_shape_left_arrow() {
 
     let page = first_fixed_page(&doc);
     let shape = get_shape(&page.elements[0]);
-    match &shape.kind {
+    match &as_polygon(&shape.kind) {
         ShapeKind::Polygon { vertices } => {
             assert_eq!(vertices.len(), 7);
             let leftmost = vertices
@@ -267,10 +281,13 @@ fn test_shape_up_arrow() {
 
     let page = first_fixed_page(&doc);
     let shape = get_shape(&page.elements[0]);
-    match &shape.kind {
+    match &as_polygon(&shape.kind) {
         ShapeKind::Polygon { vertices } => {
             assert_eq!(vertices.len(), 7);
-            assert!((vertices[1].1 - 0.25).abs() < 1e-9, "{vertices:?}");
+            assert!(
+                vertices.iter().any(|vertex| vertex.1 == 0.25),
+                "{vertices:?}"
+            );
         }
         other => panic!("Expected Polygon for upArrow, got {other:?}"),
     }
@@ -286,10 +303,13 @@ fn test_shape_down_arrow() {
 
     let page = first_fixed_page(&doc);
     let shape = get_shape(&page.elements[0]);
-    match &shape.kind {
+    match &as_polygon(&shape.kind) {
         ShapeKind::Polygon { vertices } => {
             assert_eq!(vertices.len(), 7);
-            assert!((vertices[1].1 - 0.75).abs() < 1e-9, "{vertices:?}");
+            assert!(
+                vertices.iter().any(|vertex| vertex.1 == 0.75),
+                "{vertices:?}"
+            );
         }
         other => panic!("Expected Polygon for downArrow, got {other:?}"),
     }
@@ -314,7 +334,7 @@ fn test_shape_star5() {
 
     let page = first_fixed_page(&doc);
     let shape = get_shape(&page.elements[0]);
-    match &shape.kind {
+    match &as_polygon(&shape.kind) {
         ShapeKind::Polygon { vertices } => assert_vertices_approx(
             vertices,
             &[
@@ -345,7 +365,7 @@ fn test_shape_star5_applies_adjustment_guide() {
 
     let page = first_fixed_page(&doc);
     let shape = get_shape(&page.elements[0]);
-    let ShapeKind::Polygon { vertices } = &shape.kind else {
+    let ShapeKind::Polygon { vertices } = &as_polygon(&shape.kind) else {
         panic!("Expected Polygon for star5, got {:?}", shape.kind);
     };
     assert_vertices_approx(
@@ -375,7 +395,7 @@ fn test_shape_star4() {
 
     let page = first_fixed_page(&doc);
     let shape = get_shape(&page.elements[0]);
-    match &shape.kind {
+    match &as_polygon(&shape.kind) {
         ShapeKind::Polygon { vertices } => assert_vertices_approx(
             vertices,
             &[
@@ -403,7 +423,7 @@ fn test_shape_star6() {
 
     let page = first_fixed_page(&doc);
     let shape = get_shape(&page.elements[0]);
-    match &shape.kind {
+    match &as_polygon(&shape.kind) {
         ShapeKind::Polygon { vertices } => assert_vertices_approx(
             vertices,
             &[
@@ -458,7 +478,7 @@ fn test_shape_home_plate() {
 
     let page = first_fixed_page(&doc);
     let shape = get_shape(&page.elements[0]);
-    match &shape.kind {
+    match &as_polygon(&shape.kind) {
         ShapeKind::Polygon { vertices } => {
             assert_eq!(vertices.len(), 5, "homePlate should have 5 vertices");
             // First vertex is top-left (0, 0)
@@ -490,7 +510,7 @@ fn test_shape_home_plate_square() {
 
     let page = first_fixed_page(&doc);
     let shape = get_shape(&page.elements[0]);
-    match &shape.kind {
+    match &as_polygon(&shape.kind) {
         ShapeKind::Polygon { vertices } => {
             assert_eq!(vertices.len(), 5);
             // For square with default adj=50000: notch_x = 1.0 - 0.5 = 0.5
@@ -501,13 +521,13 @@ fn test_shape_home_plate_square() {
 }
 
 #[test]
-fn test_unsupported_preset_falls_back_to_rectangle() {
+fn test_unknown_preset_falls_back_to_rectangle() {
     let shape = make_shape(
         0,
         0,
         2_000_000,
         2_000_000,
-        "cloudCallout",
+        "notAPreset",
         Some("AABBCC"),
         None,
         None,
@@ -576,7 +596,7 @@ fn test_shape_chevron() {
 
     let page = first_fixed_page(&doc);
     let shape = get_shape(&page.elements[0]);
-    match &shape.kind {
+    match &as_polygon(&shape.kind) {
         ShapeKind::Polygon { vertices } => {
             assert_eq!(vertices.len(), 6, "chevron should have 6 vertices");
             // Pointed right edge at (1.0, 0.5)

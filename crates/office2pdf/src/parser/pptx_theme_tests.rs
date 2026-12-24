@@ -1270,4 +1270,51 @@ fn a_slide_takes_the_theme_of_its_own_master() {
     zip.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme2.xml"/></Relationships>"#).unwrap();
     let deck: Vec<u8> = zip.finish().unwrap().into_inner();
     assert_eq!(background(&deck), Some(Color::new(0, 255, 0)));
+    // The pictures of that theme are found through its own part.
+    let mut archive = zip::ZipArchive::new(Cursor::new(deck)).unwrap();
+    let presentation_rels =
+        std::collections::HashMap::from([("rId1".to_string(), "theme/theme1.xml".to_string())]);
+    let mut themes = crate::parser::pptx::master_theme::MasterThemes::new(&presentation_rels);
+    let (theme, _) = themes
+        .of_slide("ppt/slides/slide1.xml", &mut archive)
+        .unwrap();
+    assert_eq!(theme.part, "ppt/theme/theme2.xml");
+}
+
+/// A background reference can name a picture among the theme's fills; its
+/// colour takes the place of the fill's placeholder.
+#[test]
+fn a_background_reference_finds_a_theme_picture() {
+    let theme = ThemeData {
+        bg_fill_styles: vec![
+            r#"<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>"#.to_string(),
+            r#"<a:blipFill><a:blip r:embed="rId7"/><a:tile sx="50000" sy="50000"/></a:blipFill>"#
+                .to_string(),
+        ],
+        ..ThemeData::default()
+    };
+    let reference = |index: u32| {
+        format!(r#"<p:bg><p:bgRef idx="{index}"><a:srgbClr val="102030"/></p:bgRef></p:bg>"#)
+    };
+    let color_map = ColorMapData::default();
+    let (fill, colored) =
+        parse_background_picture_ref(&reference(1002), &theme, &color_map).unwrap();
+    assert_eq!(parse_background_image_rid(&fill).as_deref(), Some("rId7"));
+    assert_eq!(colored.colors["phClr"], Color::new(0x10, 0x20, 0x30));
+    assert!(parse_background_picture_ref(&reference(1001), &theme, &color_map).is_none());
+    assert!(parse_background_picture_ref(&reference(1009), &theme, &color_map).is_none());
+}
+
+/// PowerPoint prints no chart whose frame is hidden.
+#[test]
+fn a_hidden_chart_is_left_out() {
+    let frame = |hidden: &str| {
+        format!(
+            r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name=""{hidden}/></p:nvGraphicFramePr><c:chart r:id="rId2"/></p:graphicFrame>"#
+        )
+    };
+    let refs = |xml: &str| crate::parser::pptx::package::scan_chart_refs(xml).len();
+    assert_eq!(refs(&frame("")), 1);
+    assert_eq!(refs(&frame(r#" hidden="1""#)), 0);
+    assert_eq!(refs(&(frame(r#" hidden="1""#) + &frame(""))), 1);
 }

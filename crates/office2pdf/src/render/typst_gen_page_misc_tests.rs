@@ -7404,6 +7404,7 @@ fn a_behind_text_header_banner_is_drawn_on_the_background_layer() {
                     },
                 ],
                 angle: 32.0,
+                path: None,
             }),
             pattern_fill: None,
             stroke: None,

@@ -1698,7 +1698,21 @@ fn polygon_shadow_uses_its_exact_outline_as_the_gaussian_source() {
         .iter()
         .filter(|svg| svg.contains("<polygon points=\""))
         .collect();
-    assert_eq!(polygon_shadows.len(), 5, "five polygons beside one rect");
+    // The star comes from its preset definition, which writes a path.
+    let star: Vec<&&str> = shadows
+        .iter()
+        .filter(|svg| svg.contains("<path d=\"M "))
+        .collect();
+    assert_eq!(
+        (polygon_shadows.len(), star.len()),
+        (4, 1),
+        "four polygons and a star beside one rect"
+    );
+    assert_eq!(
+        star[0].matches(" L ").count(),
+        9,
+        "the star should keep its ten vertices"
+    );
     assert!(
         shadows.iter().all(|svg| {
             (svg_number_attr(svg, "stdDeviation") - 20.0 / 3.0).abs() < 1e-9
