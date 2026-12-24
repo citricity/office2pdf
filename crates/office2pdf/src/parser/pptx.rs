@@ -31,7 +31,9 @@ use self::package::{
 };
 #[cfg(test)]
 use self::package::{resolve_relative_path, scan_chart_refs};
-use self::shapes::{parse_group_shape, parse_line_end, parse_src_rect, pptx_dash_to_border_style};
+use self::shapes::{
+    parse_group_shape, parse_line_end, parse_src_rect, pptx_dash_to_border_style, with_custom_dash,
+};
 use self::slides::{PresentationResources, SlideParseContext, parse_single_slide};
 use self::tables::{parse_pptx_table, scale_pptx_table_columns_to_frame};
 use self::text::*;
@@ -85,6 +87,8 @@ mod group_frame;
 mod links;
 #[path = "pptx_package.rs"]
 mod package;
+#[path = "pptx_picture_style.rs"]
+mod picture_style;
 #[path = "pptx_placeholders.rs"]
 mod placeholders;
 #[path = "pptx_preset_geometry.rs"]

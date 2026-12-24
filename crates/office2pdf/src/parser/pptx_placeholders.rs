@@ -75,6 +75,8 @@ struct LayerPlaceholder {
     /// was drawn for painted a template's curved panel as its bounding
     /// rectangle (issue #1029).
     shape_geometry: Vec<crate::ir::Subpath>,
+    /// How each path of it is painted, where they differ.
+    painted_paths: Vec<super::custom_geometry::PaintedPath>,
     /// `<a:prstGeom prst>` on the placeholder's `<p:spPr>`. A preset band
     /// (e.g. `roundRect`) inherits along the same chain as a custom path.
     prst_geom: Option<String>,
@@ -88,6 +90,7 @@ struct LayerPlaceholder {
 /// when neither layer stated one.
 pub(super) struct PlaceholderShapeGeometry<'a> {
     pub(super) subpaths: &'a [crate::ir::Subpath],
+    pub(super) painted_paths: &'a [super::custom_geometry::PaintedPath],
     pub(super) preset: Option<&'a str>,
 }
 
@@ -96,6 +99,7 @@ impl PlaceholderShapeGeometry<'_> {
         (!entry.shape_geometry.is_empty() || entry.prst_geom.is_some()).then_some(
             PlaceholderShapeGeometry {
                 subpaths: &entry.shape_geometry,
+                painted_paths: &entry.painted_paths,
                 preset: entry.prst_geom.as_deref(),
             },
         )
@@ -388,6 +392,7 @@ fn scan_layer_placeholders(
         fill: Option<PlaceholderFill>,
         explicit_no_fill: bool,
         shape_geometry: Vec<crate::ir::Subpath>,
+        painted_paths: Vec<super::custom_geometry::PaintedPath>,
         prst_geom: Option<String>,
         properties: String,
         properties_from: usize,
@@ -507,10 +512,13 @@ fn scan_layer_placeholders(
                         current.as_ref().and_then(|state| state.cx).unwrap_or(0) as f64,
                         current.as_ref().and_then(|state| state.cy).unwrap_or(0) as f64,
                     );
-                    let subpaths: Vec<crate::ir::Subpath> =
-                        super::custom_geometry::parse_custom_geometry(&mut reader, extent);
+                    let geometry = super::custom_geometry::parse_custom_geometry_with_text_rect(
+                        &mut reader,
+                        extent,
+                    );
                     if let Some(state) = current.as_mut() {
-                        state.shape_geometry = subpaths;
+                        state.shape_geometry = geometry.subpaths;
+                        state.painted_paths = geometry.painted_paths;
                     }
                 } else if current
                     .as_ref()
@@ -585,6 +593,7 @@ fn scan_layer_placeholders(
                             fill: state.fill,
                             explicit_no_fill: state.explicit_no_fill,
                             shape_geometry: state.shape_geometry,
+                            painted_paths: state.painted_paths,
                             prst_geom: state.prst_geom,
                             properties: state.properties,
                         });

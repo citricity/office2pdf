@@ -26,6 +26,30 @@ pub(in crate::parser) fn pptx_dash_to_border_style(val: &str) -> BorderLineStyle
     }
 }
 
+/// Add one `<a:ds>` of an `<a:custDash>` to a line's style.
+pub(super) fn with_custom_dash(style: BorderLineStyle, dash: &BytesStart<'_>) -> BorderLineStyle {
+    let mut stated: [u16; 8] = match style {
+        BorderLineStyle::Custom(stated) => stated,
+        _ => [0; 8],
+    };
+    // Lengths are thousandths of a per cent of the line's width.
+    let length = |name: &[u8]| {
+        let share: i64 = get_attr_i64(dash, name).unwrap_or(0) / 1_000;
+        share.clamp(0, i64::from(u16::MAX)) as u16
+    };
+    if let Some(slot) = stated.chunks_mut(2).find(|pair| *pair == [0, 0]) {
+        slot.copy_from_slice(&[length(b"d"), length(b"sp")]);
+    }
+    BorderLineStyle::Custom(stated)
+}
+
+fn is_own_fill(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"solidFill" | b"gradFill" | b"pattFill" | b"blipFill" | b"noFill"
+    )
+}
+
 /// Parse a `<p:grpSp>` group shape from the reader.
 ///
 /// Called right after the `<p:grpSp>` start tag has been consumed.
@@ -51,7 +75,7 @@ pub(super) fn parse_group_shape<'a>(
         let position = reader.buffer_position() as usize;
         match reader.read_event() {
             Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
-                b"solidFill" | b"gradFill" | b"pattFill" | b"blipFill" if header_depth == 1 => {
+                name if header_depth == 1 && is_own_fill(name) => {
                     fill_from = position;
                     header_depth += 1;
                 }
@@ -95,7 +119,7 @@ pub(super) fn parse_group_shape<'a>(
                     break;
                 }
                 b"nvGrpSpPr" if header_depth == 1 => header_depth = 0,
-                b"solidFill" | b"gradFill" | b"pattFill" | b"blipFill" if header_depth == 2 => {
+                name if header_depth == 2 && is_own_fill(name) => {
                     fill = xml.get(fill_from..reader.buffer_position() as usize);
                     header_depth -= 1;
                 }
@@ -117,6 +141,7 @@ pub(super) fn parse_group_shape<'a>(
     // of them, groups included, take this group's fill.
     let mut group_depth: usize = 1;
     let mut in_inner_header: bool = false;
+    let mut states_fill: bool = false;
     let mut children_xml = String::new();
     let mut copied: usize = children_start;
     loop {
@@ -127,14 +152,30 @@ pub(super) fn parse_group_shape<'a>(
             }
             Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"grpSpPr" => {
                 in_inner_header = group_depth == 2;
+                states_fill = false;
+            }
+            Ok(Event::Start(ref e) | Event::Empty(ref e))
+                if in_inner_header && is_own_fill(e.local_name().as_ref()) =>
+            {
+                states_fill = true;
             }
             Ok(Event::End(ref e)) if e.local_name().as_ref() == b"grpSpPr" => {
+                // A group that says nothing hands on the fill around it.
+                if in_inner_header
+                    && !states_fill
+                    && let Some(fill) = fill
+                {
+                    children_xml.push_str(&xml[copied..position]);
+                    children_xml.push_str(fill);
+                    copied = position;
+                }
                 in_inner_header = false;
             }
             Ok(Event::Empty(ref e))
                 if e.local_name().as_ref() == b"grpFill"
                     && (group_depth == 1 || in_inner_header) =>
             {
+                states_fill = true;
                 if let Some(fill) = fill {
                     children_xml.push_str(&xml[copied..position]);
                     children_xml.push_str(fill);

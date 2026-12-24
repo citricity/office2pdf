@@ -130,8 +130,13 @@ fn shapes_take_the_fill_of_the_group_they_ask() {
     let (is_red, is_blue) = (Some(Color::new(255, 0, 0)), Some(Color::new(0, 0, 255)));
     assert_eq!(fills_in(&group(red, &asks)), [is_red]);
     // A group within asks the one around it, or has a fill of its own.
-    let nested = [group("<a:grpFill/>", &asks), group(blue, &asks)].concat();
-    assert_eq!(fills_in(&group(red, &nested)), [is_red, is_blue]);
+    let nested = [
+        group("<a:grpFill/>", &asks),
+        group("", &asks),
+        group(blue, &asks),
+    ]
+    .concat();
+    assert_eq!(fills_in(&group(red, &nested)), [is_red, is_red, is_blue]);
     assert_eq!(fills_in(&group("", &asks)), [None]);
 }
 
@@ -177,6 +182,13 @@ fn a_placeholder_takes_its_layouts_outline() {
         outline(r#"<a:ln><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:ln>"#),
         Some((2.0, Color::new(0, 0, 255)))
     );
+    let styled = placeholder("").replace(
+        "</p:sp>",
+        r#"<p:style><a:lnRef idx="1"><a:srgbClr val="FF0000"/></a:lnRef></p:style></p:sp>"#,
+    );
+    let page = page_of(&make_slide_xml("", &styled), &layout, &make_master_xml(""));
+    let stroke = shapes(&page)[0].stroke.clone().unwrap();
+    assert_eq!(stroke.color, Color::new(255, 0, 0));
 }
 
 #[test]
@@ -193,4 +205,87 @@ fn a_picture_fill_that_says_no_mode_is_repeated() {
     assert!(repeats(""));
     assert!(repeats("<a:tile/>"));
     assert!(!repeats("<a:stretch/>"));
+}
+
+#[test]
+fn a_picture_takes_what_its_style_says() {
+    let picture = |properties: &str, blip: &str| {
+        format!(
+            r#"<p:pic><p:nvPicPr><p:cNvPr id="5" name=""/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill>{blip}</p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm>{properties}</p:spPr><p:style><a:lnRef idx="1"><a:srgbClr val="FF0000"/></a:lnRef><a:fillRef idx="1"><a:srgbClr val="00FF00"/></a:fillRef><a:effectRef idx="0"/></p:style></p:pic>"#
+        )
+    };
+    let theme = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:fmtScheme name=""><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="38100"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst></a:fmtScheme></a:themeElements></a:theme>"#;
+    let elements = |picture: String| {
+        let deck = build_test_pptx_with_bg_layers(
+            &make_slide_xml("", &picture),
+            &make_layout_xml(""),
+            &make_master_xml(""),
+        );
+        parse_first_page(&with_theme(&deck, theme)).elements
+    };
+    let line = |element: &FixedElement| {
+        let stroke = image(element).stroke.as_ref()?;
+        Some((stroke.width, stroke.color))
+    };
+    let red = Some((3.0, Color::new(255, 0, 0)));
+    let embedded = r#"<a:blip r:embed="rId9"/>"#;
+    let styled = elements(picture("", embedded));
+    assert_eq!(styled.len(), 2);
+    let FixedElementKind::Shape(behind) = &styled[0].kind else {
+        panic!("{:?}", styled[0].kind);
+    };
+    assert_eq!(behind.fill, Some(Color::new(0, 255, 0)));
+    assert_eq!(line(&styled[1]), red);
+    let plain = elements(picture("<a:noFill/><a:ln><a:noFill/></a:ln>", embedded));
+    assert_eq!((plain.len(), line(&plain[0])), (1, None));
+    // One without an image keeps its line round the empty box.
+    let missing = elements(picture("", ""));
+    assert_eq!((missing.len(), line(&missing[0])), (1, red));
+}
+
+#[test]
+fn a_custom_dash_keeps_its_lengths() {
+    let line = r#"<a:ln w="25400"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:custDash><a:ds d="300000" sp="100000"/><a:ds d="50000" sp="200000"/></a:custDash></a:ln>"#;
+    let page = page_of(
+        &make_slide_xml("", &shape_xml("", line)),
+        &make_layout_xml(""),
+        &make_master_xml(""),
+    );
+    let stroke = shapes(&page)[0].stroke.clone().unwrap();
+    assert_eq!(
+        stroke.style,
+        BorderLineStyle::Custom([300, 100, 50, 200, 0, 0, 0, 0])
+    );
+}
+
+#[test]
+fn a_placeholder_takes_its_layouts_paths_and_draws_no_line_of_its_own() {
+    let placeholder = |properties: &str| {
+        format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="4" name=""/><p:cNvSpPr/><p:nvPr><p:ph type="pic" idx="7"/></p:nvPr></p:nvSpPr><p:spPr>{properties}</p:spPr></p:sp>"#
+        )
+    };
+    let paths = r#"<a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm><a:custGeom><a:pathLst><a:path w="4" h="4"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="1" y="0"/></a:lnTo><a:lnTo><a:pt x="1" y="4"/></a:lnTo><a:close/></a:path><a:path w="4" h="4" fill="none"><a:moveTo><a:pt x="3" y="0"/></a:moveTo><a:lnTo><a:pt x="4" y="0"/></a:lnTo><a:lnTo><a:pt x="4" y="4"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>"#;
+    let shapes_of = |layout: &str, slide: &str| {
+        let layout =
+            make_layout_xml("").replace("</p:spTree>", &(placeholder(layout) + "</p:spTree>"));
+        let page = page_of(
+            &make_slide_xml("", &placeholder(slide)),
+            &layout,
+            &make_master_xml(""),
+        );
+        shapes(&page).into_iter().cloned().collect::<Vec<_>>()
+    };
+    let inherited = shapes_of(paths, "");
+    let filled: Vec<&Shape> = inherited.iter().filter(|it| it.fill.is_some()).collect();
+    assert_eq!(filled.len(), 1);
+    let ShapeKind::Path { subpaths, .. } = &filled[0].kind else {
+        panic!("{:?}", filled[0].kind);
+    };
+    assert_eq!(subpaths.len(), 1);
+
+    let own = r#"<a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm><a:prstGeom prst="chevron"/>"#;
+    assert!(shapes_of("", own).iter().all(|shape| {
+        shape.stroke.as_ref().map(|stroke| stroke.style) == Some(BorderLineStyle::None)
+    }));
 }

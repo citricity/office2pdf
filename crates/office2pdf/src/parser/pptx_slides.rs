@@ -896,8 +896,16 @@ struct PictureState {
     /// The picture has a three-dimensional form (`a:sp3d`), which PowerPoint
     /// builds from a line astride the edge too.
     is_solid: bool,
+    /// The picture's `<p:style>`, for what `<p:spPr>` does not say.
+    style: Option<super::picture_style::PictureStyle>,
+    ln_states_width: bool,
+    /// `<a:noFill/>`, for the line and for the fill, and `<a:effectLst>`.
+    explicit_no_line: bool,
+    explicit_no_fill: bool,
+    has_direct_effect_lst: bool,
     /// The paint behind the picture, seen where the picture is transparent.
     fill: Option<Color>,
+    gradient_fill: Option<GradientFill>,
     fill_alpha: Option<f64>,
     /// Preset geometry name from `<a:prstGeom prst>` ("crop to shape").
     prst_geom: Option<String>,
@@ -1282,11 +1290,7 @@ fn finalize_shape(
         background.gradient.clone()
     } else {
         shape.gradient_fill.clone()
-    }
-    .map(|gradient| GradientFill {
-        eased: gradient.eased && !context.choices.not_powerpoint,
-        ..gradient
-    });
+    };
     let effective_pattern_fill: Option<PatternFill> = if shape.use_bg_fill {
         None
     } else {
@@ -1311,6 +1315,11 @@ fn finalize_shape(
     } else {
         shape.opacity
     };
+    let is_opaque: bool = effective_opacity.is_none_or(|opacity| opacity >= 1.0);
+    let effective_gradient_fill = effective_gradient_fill.map(|gradient| GradientFill {
+        eased: gradient.eased && is_opaque && !context.choices.not_powerpoint,
+        ..gradient
+    });
 
     // The outline is shared by solid/gradient shape paint and by an ordinary
     // shape's picture fill. Building it once also lets the picture reuse the
@@ -1329,14 +1338,15 @@ fn finalize_shape(
     } else {
         shape.style_ln_color.and(shape.style_ln_alpha)
     };
+    let no_line = BorderSide {
+        width: 0.0,
+        color: Color::black(),
+        style: BorderLineStyle::None,
+        join: effective_ln_join,
+        cap: effective_ln_cap,
+    };
     let stroke: Option<BorderSide> = if shape.explicit_no_line {
-        Some(BorderSide {
-            width: 0.0,
-            color: Color::black(),
-            style: BorderLineStyle::None,
-            join: effective_ln_join,
-            cap: effective_ln_cap,
-        })
+        Some(no_line.clone())
     } else {
         effective_ln_color.map(|color| BorderSide {
             width: effective_ln_width_pt,
@@ -1346,6 +1356,12 @@ fn finalize_shape(
             cap: effective_ln_cap,
         })
     };
+    // A shape that states no paint at all shows nothing; without a word on its
+    // line the renderer would give it one of its own.
+    let is_unpainted: bool = effective_fill.is_none()
+        && effective_gradient_fill.is_none()
+        && effective_pattern_fill.is_none();
+    let drawn_stroke: Option<BorderSide> = stroke.clone().or(is_unpainted.then_some(no_line));
     // The background's own picture, or the shape's: PowerPoint repeats the
     // former over the shape, where it lies on the page.
     let page_picture: Option<(SlideImageMap, PictureState)> = shape
@@ -1491,7 +1507,7 @@ fn finalize_shape(
                         fill: effective_fill,
                         gradient_fill: effective_gradient_fill.clone(),
                         pattern_fill: effective_pattern_fill,
-                        stroke: stroke.clone(),
+                        stroke: drawn_stroke,
                         rotation_deg: shape.rotation_deg,
                         opacity: effective_opacity,
                         stroke_opacity: effective_ln_alpha,
@@ -1573,20 +1589,6 @@ fn finalize_shape(
         let width: f64 = emu_to_pt(shape.cx);
         let height: f64 = emu_to_pt(shape.cy);
         let kind: ShapeKind = geometry.kind;
-        // A shape that states no paint at all shows nothing; without a word
-        // on its line the renderer would give it one of its own.
-        let is_unpainted: bool = effective_fill.is_none()
-            && effective_gradient_fill.is_none()
-            && effective_pattern_fill.is_none();
-        let stroke: Option<BorderSide> = stroke.or_else(|| {
-            is_unpainted.then(|| BorderSide {
-                width: 0.0,
-                color: Color::black(),
-                style: BorderLineStyle::None,
-                join: effective_ln_join,
-                cap: effective_ln_cap,
-            })
-        });
         // Use explicit line color, falling back to style-based color from
         // <p:style><a:lnRef> - unless <a:ln><a:noFill/> disabled the line.
         let element = FixedElement {
@@ -1599,7 +1601,7 @@ fn finalize_shape(
                 fill: effective_fill,
                 gradient_fill: effective_gradient_fill,
                 pattern_fill: effective_pattern_fill,
-                stroke,
+                stroke: drawn_stroke,
                 rotation_deg: shape.rotation_deg,
                 opacity: effective_opacity,
                 stroke_opacity: effective_ln_alpha,
@@ -1648,12 +1650,15 @@ fn inherit_paint(shape: &mut ShapeState, properties: &str, context: &SlideParseC
         }
     }
     let layer: ShapeState = parser.shape;
-    if shape.ln_color.is_none() && !shape.explicit_no_line {
+    // The slide's own style counts before what the layers state directly.
+    let has_styled_line: bool = shape.style_ln_idx.is_some();
+    let has_styled_fill: bool = shape.style_fill_idx.is_some_and(|index| index > 0);
+    if shape.ln_color.is_none() && !shape.explicit_no_line && !has_styled_line {
         shape.explicit_no_line = layer.explicit_no_line;
         shape.ln_color = layer.ln_color;
         shape.ln_alpha = layer.ln_alpha;
     }
-    if shape.ln_width_emu.is_none() {
+    if shape.ln_width_emu.is_none() && !has_styled_line {
         shape.ln_width_emu = layer.ln_width_emu;
         shape.ln_join = shape.ln_join.or(layer.ln_join);
         shape.ln_cap = shape.ln_cap.or(layer.ln_cap);
@@ -1666,7 +1671,8 @@ fn inherit_paint(shape: &mut ShapeState, properties: &str, context: &SlideParseC
         || shape.pattern_fill.is_some()
         || shape.blip_embed.is_some()
         || shape.explicit_no_fill
-        || shape.use_bg_fill;
+        || shape.use_bg_fill
+        || has_styled_fill;
     // A flat colour comes by `PlaceholderGeometryMap::lookup_fill`.
     if !is_filled && layer.fill.is_none() {
         shape.explicit_no_fill = layer.explicit_no_fill;
@@ -2002,28 +2008,103 @@ fn preset_clip_path(pic: &PictureState) -> Vec<crate::ir::Subpath> {
     }
 }
 
-/// What PowerPoint paints under a picture: its own fill, or, for a picture
-/// that is only linked or whose image the package lacks, the blank frame that
-/// says so.
-fn picture_backdrop(pic: &PictureState, images: &SlideImageMap) -> Option<FixedElement> {
-    /// The frame's line, a device pixel of PowerPoint's own output.
-    const MISSING_PICTURE_LINE_PT: f64 = 0.14;
-    let is_missing = !(pic.blip_embed.iter())
+/// Fill in from the picture's `<p:style>` what it does not say itself: a line,
+/// a fill to show through it and a shadow.
+fn apply_picture_style(pic: &mut PictureState, context: &SlideParseContext<'_>) {
+    let Some(style) = pic.style.take() else {
+        return;
+    };
+    let (theme, color_map) = (context.theme, context.color_map);
+    let color = |reference: &super::picture_style::StyleReference| {
+        reference
+            .color
+            .as_ref()
+            .and_then(|color| Some((color.color?, color.alpha)))
+    };
+    if let Some(line) = style
+        .line
+        .index
+        .checked_sub(1)
+        .and_then(|at| theme.line_styles.get(at))
+        && !pic.explicit_no_line
+    {
+        if pic.ln_color.is_none()
+            && let Some((color, alpha)) = color(&style.line)
+        {
+            (pic.ln_color, pic.ln_alpha) = (Some(color), alpha);
+        }
+        if !pic.ln_states_width {
+            pic.ln_width_emu = line.width_emu.max(HAIRLINE_WIDTH_EMU);
+        }
+        pic.ln_join = pic.ln_join.or(line.join);
+        pic.ln_cap = pic.ln_cap.or(line.cap);
+    }
+    let own_color = color(&style.fill);
+    if pic.fill.is_none()
+        && !pic.explicit_no_fill
+        && let Some((fill, gradient)) = resolve_fill_ref(
+            style.fill.index,
+            own_color.map(|(color, _)| color),
+            theme,
+            color_map,
+        )
+    {
+        pic.fill = fill;
+        pic.fill_alpha = own_color.and_then(|(_, alpha)| alpha);
+        pic.gradient_fill = gradient;
+    }
+    if !pic.has_direct_effect_lst {
+        pic.shadow = resolve_effect_ref(
+            style.effect.index as i64,
+            color(&style.effect).map(|(color, _)| color),
+            theme,
+            color_map,
+        );
+    }
+}
+
+/// Whether a picture is only linked, names no image or one the package lacks.
+fn is_missing_picture(pic: &PictureState, images: &SlideImageMap) -> bool {
+    !(pic.blip_embed.iter())
         .chain(&pic.svg_blip_embed)
         .chain(&pic.img_layer_embeds)
-        .any(|id| images.contains_key(id));
-    let fill = if is_missing {
-        Color::white()
-    } else {
-        pic.fill?
-    };
+        .any(|id| images.contains_key(id))
+}
+
+/// The box PowerPoint shows for such a picture, in the picture's own line.
+fn missing_picture(pic: &mut PictureState, warning_context: &str) -> Option<FixedElement> {
+    const NAME: &str = "missing";
     let (width, height) = (emu_to_pt(pic.cx), emu_to_pt(pic.cy));
     if width <= 0.0 || height <= 0.0 {
         return None;
     }
-    let kind = if is_missing {
-        ShapeKind::Rectangle
-    } else if pic.custom_geometry.is_empty() {
+    let asset = SlideImageAsset {
+        path: NAME.to_string(),
+        data: super::picture_style::blank_picture(width, height),
+        source: SlideImageSource::Supported(ImageFormat::Svg),
+        vml: None,
+    };
+    pic.blip_embed = Some(NAME.to_string());
+    (pic.svg_blip_embed, pic.has_live_feed_properties) = (None, false);
+    pic.img_layer_embeds.clear();
+    (pic.blip_alpha, pic.blip_duotone, pic.blip_color_change) = (None, None, None);
+    pic.blip_grayscale = false;
+    (pic.crop, pic.fill_rect, pic.prst_geom) = (None, None, None);
+    pic.custom_geometry.clear();
+    let images = SlideImageMap::from([(NAME.to_string(), asset)]);
+    finalize_picture(pic, &images, warning_context).0
+}
+
+/// What PowerPoint paints under a picture: its own fill.
+fn picture_backdrop(pic: &PictureState) -> Option<FixedElement> {
+    if pic.fill.is_none() && pic.gradient_fill.is_none() {
+        return None;
+    }
+    let (width, height) = (emu_to_pt(pic.cx), emu_to_pt(pic.cy));
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let kind = if pic.custom_geometry.is_empty() {
         match picture_clip_shape(pic.prst_geom.as_deref(), pic.prst_adj) {
             Some(ImageClipShape::Ellipse) => ShapeKind::Ellipse,
             Some(ImageClipShape::RoundedRect(radius_fraction)) => {
@@ -2043,18 +2124,12 @@ fn picture_backdrop(pic: &PictureState, images: &SlideImageMap) -> Option<FixedE
         height,
         kind: FixedElementKind::Shape(Shape {
             kind,
-            fill: Some(fill),
-            gradient_fill: None,
+            fill: pic.fill,
+            gradient_fill: pic.gradient_fill.clone(),
             pattern_fill: None,
-            stroke: is_missing.then(|| BorderSide {
-                width: MISSING_PICTURE_LINE_PT,
-                color: Color::black(),
-                style: BorderLineStyle::Solid,
-                join: LineJoin::default(),
-                cap: LineCap::default(),
-            }),
+            stroke: None,
             rotation_deg: pic.rotation_deg,
-            opacity: pic.fill_alpha.filter(|_| !is_missing),
+            opacity: pic.fill_alpha,
             stroke_opacity: None,
             shadow: None,
             top_bevel: None,
@@ -2956,7 +3031,10 @@ impl<'a> SlideXmlParser<'a> {
                     table.powerpoint = self
                         .xml
                         .get(start..reader.buffer_position() as usize)
-                        .and_then(|xml| super::table_layout::parse_powerpoint_table(xml, &self.ctx))
+                        .and_then(|xml| {
+                            let origin = (emu_to_pt(self.gf.x), emu_to_pt(self.gf.y));
+                            super::table_layout::parse_powerpoint_table(xml, origin, &self.ctx)
+                        })
                         .map(Box::new);
                     if !self.gf.hidden {
                         self.elements.push(FixedElement {
@@ -3077,7 +3155,15 @@ impl<'a> SlideXmlParser<'a> {
             b"extLst" if self.in_pic && self.pic.in_sp_pr => {
                 crate::parser::xml_util::skip_element(reader, b"extLst");
             }
+            b"style" if self.in_pic => {
+                self.pic.style = Some(super::picture_style::read_picture_style(
+                    reader,
+                    self.ctx.theme,
+                    self.ctx.color_map,
+                ));
+            }
             b"effectLst" if self.in_pic && self.pic.in_sp_pr => {
+                self.pic.has_direct_effect_lst = true;
                 self.pic.shadow = parse_effect_list(reader, self.ctx.theme, self.ctx.color_map);
             }
             b"gd" if self.in_pic && self.pic.in_prst_geom => {
@@ -3154,6 +3240,9 @@ impl<'a> SlideXmlParser<'a> {
                 self.shape.ln_dash_style = BorderLineStyle::Solid;
                 self.shape.ln_join = None;
                 self.shape.ln_cap = crate::parser::drawingml::line_cap(e);
+            }
+            b"ds" if self.shape.in_ln => {
+                self.shape.ln_dash_style = with_custom_dash(self.shape.ln_dash_style, e);
             }
             b"prstDash" if self.shape.in_ln => {
                 self.shape.ln_dash_style = get_attr_str(e, b"val")
@@ -3588,6 +3677,7 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"ln" if self.in_pic && self.pic.in_sp_pr => {
                 self.pic.in_ln = true;
+                self.pic.ln_states_width = get_attr_i64(e, b"w").is_some();
                 self.pic.ln_width_emu = get_attr_i64(e, b"w")
                     .unwrap_or(DEFAULT_LINE_WIDTH_EMU)
                     .max(HAIRLINE_WIDTH_EMU);
@@ -3600,6 +3690,14 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"solidFill" if self.in_pic && self.pic.in_sp_pr => {
                 self.solid_fill_ctx = SolidFillCtx::PicFill;
+            }
+            b"noFill" if self.in_pic && self.pic.in_ln => self.pic.explicit_no_line = true,
+            b"noFill" if self.in_pic && self.pic.in_sp_pr => self.pic.explicit_no_fill = true,
+            b"effectLst" if self.in_pic && self.pic.in_sp_pr => {
+                self.pic.has_direct_effect_lst = true;
+            }
+            b"ds" if self.in_pic && self.pic.in_ln => {
+                self.pic.ln_dash_style = with_custom_dash(self.pic.ln_dash_style, e);
             }
             b"prstDash" if self.in_pic && self.pic.in_ln => {
                 self.pic.ln_dash_style = get_attr_str(e, b"val")
@@ -3746,6 +3844,14 @@ impl<'a> SlideXmlParser<'a> {
             b"fillRect" if self.in_pic => {
                 self.pic.fill_rect = parse_fill_rect(e);
             }
+            b"noFill" if self.in_pic && self.pic.in_ln => self.pic.explicit_no_line = true,
+            b"noFill" if self.in_pic && self.pic.in_sp_pr => self.pic.explicit_no_fill = true,
+            b"effectLst" if self.in_pic && self.pic.in_sp_pr => {
+                self.pic.has_direct_effect_lst = true;
+            }
+            b"ds" if self.in_pic && self.pic.in_ln => {
+                self.pic.ln_dash_style = with_custom_dash(self.pic.ln_dash_style, e);
+            }
             b"prstDash" if self.in_pic && self.pic.in_ln => {
                 self.pic.ln_dash_style = get_attr_str(e, b"val")
                     .as_deref()
@@ -3821,6 +3927,9 @@ impl<'a> SlideXmlParser<'a> {
             b"ln" if self.shape.in_sp_pr => {
                 self.shape.ln_width_emu = get_attr_i64(e, b"w");
                 self.shape.ln_cap = crate::parser::drawingml::line_cap(e);
+            }
+            b"ds" if self.shape.in_ln => {
+                self.shape.ln_dash_style = with_custom_dash(self.shape.ln_dash_style, e);
             }
             b"prstDash" if self.shape.in_ln => {
                 self.shape.ln_dash_style = get_attr_str(e, b"val")
@@ -4264,6 +4373,7 @@ impl<'a> SlideXmlParser<'a> {
                         )
                     {
                         self.shape.custom_geometry = inherited.subpaths.to_vec();
+                        self.shape.painted_paths = inherited.painted_paths.to_vec();
                         // Mirror the slide-side custGeom convention: a preset
                         // name when the layer stated one, otherwise the
                         // rectangle fallback that guards a degenerate path.
@@ -4552,10 +4662,15 @@ impl<'a> SlideXmlParser<'a> {
                 if self.pic.custom_geometry.is_empty() {
                     self.pic.custom_geometry = preset_clip_path(&self.pic);
                 }
-                let backdrop = picture_backdrop(&self.pic, self.ctx.images);
-                let (element, picture_warnings) =
+                apply_picture_style(&mut self.pic, &self.ctx);
+                let is_missing: bool = is_missing_picture(&self.pic, self.ctx.images);
+                let backdrop = picture_backdrop(&self.pic).filter(|_| !is_missing);
+                let (mut element, picture_warnings) =
                     finalize_picture(&self.pic, self.ctx.images, self.ctx.warning_context);
                 self.warnings.extend(picture_warnings);
+                if is_missing {
+                    element = missing_picture(&mut self.pic, self.ctx.warning_context);
+                }
                 // An OLE object's preview is hidden with its frame.
                 if !(self.pic.hidden || self.in_graphic_frame && self.gf.hidden) {
                     let shown = backdrop.into_iter().chain(element).collect();

@@ -2535,7 +2535,8 @@ pub struct PowerPointTable {
     pub column_widths: Vec<f64>,
     /// The stated heights; a row grows to its text.
     pub row_heights: Vec<f64>,
-    pub background: Option<(Color, Option<f64>)>,
+    pub background: PowerPointTableFill,
+    pub shadow: Option<PowerPointTableShadow>,
     pub cells: Vec<PowerPointTableCell>,
     /// In painting order.
     pub lines: Vec<PowerPointTableLine>,
@@ -2550,12 +2551,29 @@ pub struct PowerPointTableCell {
     pub column_span: usize,
     /// The text with the cell's margins, anchor and direction.
     pub text: TextBoxData,
-    pub fill: Option<Color>,
-    pub fill_alpha: Option<f64>,
-    pub gradient_fill: Option<GradientFill>,
-    pub pattern_fill: Option<PatternFill>,
+    pub fill: PowerPointTableFill,
+}
+
+/// What a cell or the whole table is filled with. A gradient or pattern beats
+/// the colour; a picture lies over either.
+#[derive(Debug, Clone, Default)]
+pub struct PowerPointTableFill {
+    pub color: Option<Color>,
+    pub alpha: Option<f64>,
+    pub gradient: Option<GradientFill>,
+    pub pattern: Option<PatternFill>,
     /// A picture stretched over the cell, however high its row becomes.
-    pub picture_fill: Option<Box<ImageData>>,
+    pub picture: Option<Box<ImageData>>,
+}
+
+/// The shadow a table's fills and lines cast, but not its text.
+#[derive(Debug, Clone)]
+pub struct PowerPointTableShadow {
+    pub shadow: Shadow,
+    /// Its size as a share of the table's, across and down.
+    pub scale: (f64, f64),
+    /// The point it is scaled about, as a share of the table's size.
+    pub anchor: (f64, f64),
 }
 
 /// A piece of a grid line, from one crossing line to another.
@@ -2571,6 +2589,7 @@ pub struct PowerPointTableLine {
     pub extends_before_pt: f64,
     pub extends_after_pt: f64,
     pub side: BorderSide,
+    pub alpha: Option<f64>,
 }
 
 /// A table.
@@ -3129,6 +3148,9 @@ pub enum BorderLineStyle {
     SystemDashDotDot,
     /// DrawingML `lgDashDotDot`.
     LargeDashDotDot,
+    /// DrawingML `custDash`: dashes and gaps in turn, in hundredths of the
+    /// line's width, up to the first pair of zeros.
+    Custom([u16; 8]),
 }
 
 /// How a stroke turns a corner.

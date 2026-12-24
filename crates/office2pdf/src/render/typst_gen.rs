@@ -8558,9 +8558,10 @@ fn format_insets(insets: &Insets) -> String {
 fn border_line_style_to_typst(style: BorderLineStyle) -> &'static str {
     match style {
         BorderLineStyle::Solid => "solid",
-        BorderLineStyle::Dashed | BorderLineStyle::SystemDash | BorderLineStyle::LargeDash => {
-            "dashed"
-        }
+        BorderLineStyle::Dashed
+        | BorderLineStyle::SystemDash
+        | BorderLineStyle::LargeDash
+        | BorderLineStyle::Custom(_) => "dashed",
         BorderLineStyle::Dotted | BorderLineStyle::SystemDot => "dotted",
         BorderLineStyle::DashDot
         | BorderLineStyle::DashDotDot

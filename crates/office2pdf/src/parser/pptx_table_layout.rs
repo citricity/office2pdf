@@ -6,10 +6,13 @@ use std::fmt::Write;
 use super::slides::parse_slide_xml_inner;
 use super::table_format::{
     LineReader, Side, StatedFill, StatedLine, TableFormat, TableShape, builtin_table_format,
-    is_color,
+    is_color, table_shadow,
 };
 use super::*;
-use crate::ir::{PowerPointTable, PowerPointTableCell, PowerPointTableLine};
+use crate::ir::{
+    PowerPointTable, PowerPointTableCell, PowerPointTableFill, PowerPointTableLine,
+    PowerPointTableShadow,
+};
 
 /// Grid positions one table may have. A larger one is left to the plain path.
 const MAX_GRID_CELLS: usize = 250_000;
@@ -42,15 +45,19 @@ struct Source<'a> {
     style_id: Option<String>,
     /// The table's own fill, under its cells.
     background: Option<StatedFill>,
+    /// Likewise, as written where it is a gradient, pattern or picture.
+    other_background: &'a str,
+    shadow: Option<PowerPointTableShadow>,
     column_widths: Vec<f64>,
     row_heights: Vec<f64>,
     rows: Vec<Vec<Cell<'a>>>,
 }
 
-/// Lay out the table whose `<a:tbl>` content is `xml`, its end tag included.
-/// `None` leaves it to the plain path.
+/// Lay out the table whose `<a:tbl>` content is `xml`, its end tag included,
+/// in a frame at `origin`. `None` leaves it to the plain path.
 pub(super) fn parse_powerpoint_table(
     xml: &str,
+    origin: (f64, f64),
     ctx: &SlideParseContext<'_>,
 ) -> Option<PowerPointTable> {
     let source = read_table(&xml[..xml.rfind("</")?], ctx)?;
@@ -69,9 +76,7 @@ pub(super) fn parse_powerpoint_table(
         (None, Some(id)) => builtin_table_format(id, ctx.theme, ctx.color_map),
         _ => None,
     };
-    let plain = TableFormat::plain_grid(
-        resolve_scheme_color(ctx.theme, ctx.color_map, "tx1").unwrap_or(Color::black()),
-    );
+    let plain = TableFormat::default();
     let format = known.or(builtin.as_ref()).unwrap_or(&plain);
 
     let mut cells = Vec::new();
@@ -100,12 +105,18 @@ pub(super) fn parse_powerpoint_table(
     }
 
     let mirrored = source.right_to_left;
+    let size = (
+        source.column_widths.iter().sum(),
+        source.row_heights.iter().sum(),
+    );
     let mut table = PowerPointTable {
         lines: table_lines(&source, format, &owners),
-        background: match source.background.or(format.background) {
-            Some(StatedFill::Solid(color, alpha)) => Some((color, alpha)),
-            _ => None,
+        background: if source.other_background.is_empty() {
+            stated_paint(source.background.or_else(|| format.background.clone()))
+        } else {
+            other_paint(source.other_background, size, ctx)
         },
+        shadow: source.shadow.or_else(|| format.shadow.clone()),
         column_widths: source.column_widths,
         row_heights: source.row_heights,
         cells,
@@ -113,7 +124,82 @@ pub(super) fn parse_powerpoint_table(
     if mirrored {
         mirror(&mut table, shape.columns);
     }
+    align_patterns(&mut table, origin);
     Some(table)
+}
+
+/// Patterns are aligned to the page. Here a row is as high as it says: one
+/// that its text makes higher shifts those below it.
+fn align_patterns(table: &mut PowerPointTable, (x, y): (f64, f64)) {
+    let align = |fill: &mut PowerPointTableFill, x: f64, y: f64| {
+        if let Some(origin) = fill
+            .pattern
+            .as_mut()
+            .and_then(|pattern| pattern.page_origin.as_mut())
+        {
+            *origin = (x, y);
+        }
+    };
+    align(&mut table.background, x, y);
+    for cell in &mut table.cells {
+        let left: f64 = table.column_widths[..cell.column].iter().sum();
+        let top: f64 = table.row_heights[..cell.row].iter().sum();
+        align(&mut cell.fill, x + left, y + top);
+    }
+}
+
+fn stated_paint(fill: Option<StatedFill>) -> PowerPointTableFill {
+    let (color, gradient, alpha) = match fill {
+        Some(StatedFill::Solid(color, alpha)) => (Some(color), None, alpha),
+        Some(StatedFill::Gradient(gradient, alpha)) => (None, Some(*gradient), alpha),
+        Some(StatedFill::Hidden) | None => (None, None, None),
+    };
+    PowerPointTableFill {
+        color,
+        alpha,
+        gradient,
+        ..PowerPointTableFill::default()
+    }
+}
+
+/// A gradient, pattern or picture fill, read as a shape's of that size.
+fn other_paint(
+    fill: &str,
+    (width, height): (f64, f64),
+    ctx: &SlideParseContext<'_>,
+) -> PowerPointTableFill {
+    let xml = format!(
+        concat!(
+            r#"<sp><nvSpPr><cNvPr id="0" name=""/><cNvSpPr/><nvPr/></nvSpPr><spPr>"#,
+            r#"<xfrm><off x="0" y="0"/><ext cx="{}" cy="{}"/></xfrm>"#,
+            r#"<prstGeom prst="rect"/>{}</spPr></sp>"#,
+        ),
+        pt_to_emu(width),
+        pt_to_emu(height),
+        fill
+    );
+    let elements = parse_slide_xml_inner(&xml, ctx, false, None)
+        .map(|part| part.elements)
+        .unwrap_or_default();
+    painted(elements).0
+}
+
+/// The fill of a shape read for the table, and its text.
+fn painted(elements: Vec<FixedElement>) -> (PowerPointTableFill, Option<TextBoxData>) {
+    let mut fill = PowerPointTableFill::default();
+    let mut text_box = None;
+    for element in elements {
+        match element.kind {
+            FixedElementKind::TextBox(text) => text_box = Some(text),
+            FixedElementKind::Shape(shape) => {
+                fill.gradient = shape.gradient_fill;
+                fill.pattern = shape.pattern_fill;
+            }
+            FixedElementKind::Image(image) => fill.picture = Some(Box::new(image)),
+            _ => {}
+        }
+    }
+    (fill, text_box)
 }
 
 /// Put the first column of a right-to-left table at its right edge.
@@ -205,37 +291,20 @@ fn lay_out_cell(
         ..*ctx
     };
     let part = parse_slide_xml_inner(&xml, &ctx, false, None).ok()?;
-    let mut text_box = None;
-    let (mut gradient_fill, mut pattern_fill, mut picture_fill) = (None, None, None);
-    for element in part.elements {
-        match element.kind {
-            FixedElementKind::TextBox(text) => text_box = Some(text),
-            FixedElementKind::Shape(shape) => {
-                gradient_fill = shape.gradient_fill;
-                pattern_fill = shape.pattern_fill;
-            }
-            FixedElementKind::Image(image) => picture_fill = Some(Box::new(image)),
-            _ => {}
-        }
-    }
-    let fill = cell
-        .fill
-        .or_else(|| format.fill(&source.shape, row, column));
-    let (fill, fill_alpha) = match fill {
-        Some(StatedFill::Solid(color, alpha)) if cell.other_fill.is_empty() => (Some(color), alpha),
-        _ => (None, None),
+    let (other, text) = painted(part.elements);
+    let fill = if cell.other_fill.is_empty() {
+        let stated = cell.fill.clone();
+        stated_paint(stated.or_else(|| format.fill(&source.shape, row, column)))
+    } else {
+        other
     };
     Some(PowerPointTableCell {
         row,
         column,
         row_span,
         column_span,
-        text: text_box?,
+        text: text?,
         fill,
-        fill_alpha,
-        gradient_fill,
-        pattern_fill,
-        picture_fill,
     })
 }
 
@@ -263,9 +332,10 @@ fn table_lines(
             None => line,
         }
     };
-    let drawn = |line: Option<&StatedLine>| match line {
-        Some(StatedLine::Drawn(side)) => Some(side.clone()),
-        _ => None,
+    let unstated = StatedLine::unstated();
+    let drawn = |line: Option<&StatedLine>| match line.unwrap_or(&unstated) {
+        StatedLine::Drawn(side, alpha) => Some((side.clone(), *alpha)),
+        StatedLine::Hidden => None,
     };
     // `vertical[line][row]` and `horizontal[line][column]`.
     let mut vertical = vec![vec![None; shape.rows]; shape.columns + 1];
@@ -286,10 +356,12 @@ fn table_lines(
                         after.map(|_| ((row, line), Side::Left)),
                     )
                 })),
-                None => drawn(after.and_then(|cell| {
-                    stated(cell, Side::Left)
-                        .or_else(|| format.edge(shape, (row, line), Side::Left, None))
-                })),
+                None => after.and_then(|cell| {
+                    drawn(
+                        stated(cell, Side::Left)
+                            .or_else(|| format.edge(shape, (row, line), Side::Left, None)),
+                    )
+                }),
             };
         }
     }
@@ -309,10 +381,12 @@ fn table_lines(
                         after.map(|_| ((line, column), Side::Top)),
                     )
                 })),
-                None => drawn(after.and_then(|cell| {
-                    stated(cell, Side::Top)
-                        .or_else(|| format.edge(shape, (line, column), Side::Top, None))
-                })),
+                None => after.and_then(|cell| {
+                    drawn(
+                        stated(cell, Side::Top)
+                            .or_else(|| format.edge(shape, (line, column), Side::Top, None)),
+                    )
+                }),
             };
         }
     }
@@ -338,13 +412,16 @@ fn table_lines(
     lines
 }
 
+/// A line and its opacity.
+type Line = (BorderSide, Option<f64>);
+
 /// Write the runs of equal segments of one grid line. A line reaches over the
 /// lines it meets, and at a change the wider of the two parts does.
 fn join_lines(
     vertical: bool,
     index: usize,
-    own: &[Vec<Option<BorderSide>>],
-    crossing: &[Vec<Option<BorderSide>>],
+    own: &[Vec<Option<Line>>],
+    crossing: &[Vec<Option<Line>>],
     lines: &mut Vec<PowerPointTableLine>,
 ) {
     let segments = &own[index];
@@ -354,12 +431,12 @@ fn join_lines(
             segment
                 .and_then(|segment| crossing[at].get(segment))
                 .and_then(Option::as_ref)
-                .map_or(0.0, |side| side.width)
+                .map_or(0.0, |(side, _)| side.width)
         };
         width(index.checked_sub(1)).max(width(Some(index))) / 2.0
     };
-    let width = |segment: Option<&Option<BorderSide>>| {
-        segment.and_then(Option::as_ref).map(|side| side.width)
+    let width = |segment: Option<&Option<Line>>| {
+        segment.and_then(Option::as_ref).map(|(side, _)| side.width)
     };
     let mut from = 0;
     while from < segments.len() {
@@ -367,7 +444,7 @@ fn join_lines(
         while to < segments.len() && segments[to] == segments[from] {
             to += 1;
         }
-        if let Some(side) = &segments[from] {
+        if let Some((side, alpha)) = &segments[from] {
             let before = match width(from.checked_sub(1).and_then(|at| segments.get(at))) {
                 Some(previous) if previous >= side.width => -reach(from),
                 _ => reach(from),
@@ -384,6 +461,7 @@ fn join_lines(
                 extends_before_pt: before,
                 extends_after_pt: after,
                 side: side.clone(),
+                alpha: *alpha,
             });
         }
         from = to;
@@ -517,8 +595,15 @@ fn read_table<'a>(xml: &'a str, ctx: &SlideParseContext<'_>) -> Option<Source<'a
                 match local {
                     b"solidFill" => in_solid_fill = !is_empty,
                     b"noFill" => source.background = Some(StatedFill::Hidden),
+                    b"gradFill" | b"blipFill" | b"pattFill" if !is_empty => {
+                        reader.read_to_end(element.name()).ok()?;
+                        source.other_background =
+                            xml.get(start..reader.buffer_position() as usize)?;
+                    }
                     b"effectLst" if !is_empty => {
                         reader.read_to_end(element.name()).ok()?;
+                        let effects = xml.get(end..reader.buffer_position() as usize)?;
+                        source.shadow = table_shadow(effects, ctx.theme, ctx.color_map);
                     }
                     b"tblPr" => {
                         source.right_to_left = is_on(element, b"rtl");

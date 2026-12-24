@@ -403,6 +403,13 @@ pub(super) fn parse_presentation_xml(xml: &str) -> Result<(PageSize, Vec<String>
     Ok((slide_size, slide_rids))
 }
 
+/// PowerPoint prints at 600 dots an inch and makes its pages whole dots.
+fn printed_length(points: f64) -> f64 {
+    const DOT_PT: f64 = 0.12;
+    // Written back as hundredths, which the dots are whole numbers of.
+    ((points / DOT_PT + 0.5).floor() * 12.0) / 100.0
+}
+
 fn handle_presentation_element(
     element: &quick_xml::events::BytesStart,
     slide_size: &mut PageSize,
@@ -413,8 +420,8 @@ fn handle_presentation_element(
             let cx: i64 = get_attr_i64(element, b"cx").unwrap_or(9_144_000);
             let cy: i64 = get_attr_i64(element, b"cy").unwrap_or(6_858_000);
             *slide_size = PageSize {
-                width: emu_to_pt(cx),
-                height: emu_to_pt(cy),
+                width: printed_length(emu_to_pt(cx)),
+                height: printed_length(emu_to_pt(cy)),
             };
         }
         b"sldId" => {
