@@ -289,3 +289,27 @@ fn a_placeholder_takes_its_layouts_paths_and_draws_no_line_of_its_own() {
         shape.stroke.as_ref().map(|stroke| stroke.style) == Some(BorderLineStyle::None)
     }));
 }
+
+#[test]
+fn a_layouts_fill_counts_before_its_masters_none() {
+    let title = |properties: &str| {
+        format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name=""/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr>{properties}</p:spPr></p:sp>"#
+        )
+    };
+    let place = r#"<a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm>"#;
+    let within = |xml: String, shape: String| xml.replace("</p:spTree>", &(shape + "</p:spTree>"));
+    let green = r#"<a:solidFill><a:srgbClr val="00CC99"/></a:solidFill>"#;
+    let page = page_of(
+        &make_slide_xml("", &title("")),
+        &within(make_layout_xml(""), title(&format!("{place}{green}"))),
+        &within(
+            make_master_xml(""),
+            title(&format!(
+                r#"{place}<a:prstGeom prst="rect"/><a:noFill/><a:ln><a:noFill/></a:ln>"#
+            )),
+        ),
+    );
+    let fills: Vec<Option<Color>> = shapes(&page).iter().map(|shape| shape.fill).collect();
+    assert_eq!(fills, [Some(Color::new(0, 0xCC, 0x99))]);
+}

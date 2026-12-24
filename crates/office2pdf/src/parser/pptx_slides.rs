@@ -1630,11 +1630,18 @@ fn stated_pattern(element: &BytesStart<'_>) -> PatternPreset {
 }
 
 /// Take from a layout's or master's placeholder what a slide's own copy does
-/// not say about its outline, and the fills that are not one flat colour.
+/// not say about its outline and its fill.
 fn inherit_paint(shape: &mut ShapeState, properties: &str, context: &SlideParseContext<'_>) {
-    if !["<a:ln", "<a:gradFill", "<a:pattFill", "<p:style"]
-        .iter()
-        .any(|tag| properties.contains(tag))
+    if ![
+        "<a:ln",
+        "<a:noFill",
+        "<a:solidFill",
+        "<a:gradFill",
+        "<a:pattFill",
+        "<p:style",
+    ]
+    .iter()
+    .any(|tag| properties.contains(tag))
     {
         return;
     }
@@ -1675,15 +1682,13 @@ fn inherit_paint(shape: &mut ShapeState, properties: &str, context: &SlideParseC
         || shape.explicit_no_fill
         || shape.use_bg_fill
         || has_styled_fill;
-    // A flat colour comes by `PlaceholderGeometryMap::lookup_fill`.
-    if !is_filled && layer.fill.is_none() {
-        shape.explicit_no_fill = layer.explicit_no_fill;
-    }
+    // Here too, or a master's `noFill` would hide the layout's flat colour.
     if !is_filled {
+        shape.explicit_no_fill = layer.explicit_no_fill && layer.fill.is_none();
         shape.gradient_fill = layer.gradient_fill;
         shape.pattern_fill = layer.pattern_fill;
-        if shape.gradient_fill.is_some() || shape.pattern_fill.is_some() {
-            shape.fill = layer.fill;
+        shape.fill = layer.fill;
+        if shape.opacity.is_none() {
             shape.opacity = layer.opacity;
         }
     }
