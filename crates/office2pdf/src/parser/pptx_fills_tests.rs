@@ -207,6 +207,52 @@ fn a_picture_fill_that_says_no_mode_is_repeated() {
     assert!(!repeats("<a:stretch/>"));
 }
 
+/// The overlay darkens the picture once that is recoloured, and is not
+/// recoloured itself.
+#[test]
+fn an_overlay_lies_on_the_recoloured_picture() {
+    let fill = r#"<a:blipFill><a:blip r:embed="rId9"><a:grayscl/></a:blip><a:stretch/></a:blipFill><a:effectLst><a:fillOverlay blend="mult"><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="FF0000"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill></a:fillOverlay></a:effectLst>"#;
+    let page = page_of(
+        &make_slide_xml("", &shape_xml("", fill)),
+        &make_layout_xml(""),
+        &make_master_xml(""),
+    );
+    let shown = image::load_from_memory(&image(&page.elements[0]).data)
+        .unwrap()
+        .into_rgb8();
+    let [red, green, blue] = shown.get_pixel(0, 0).0;
+    assert!(red > 0 && green == 0 && blue == 0, "{red} {green} {blue}");
+}
+
+const GRADIENT_LINE: &str = r#"<a:ln w="63500"><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"><a:alpha val="0"/></a:srgbClr></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill></a:ln>"#;
+
+/// Neither an image nor a text box can have a gradient for its line, so a
+/// shape beside it does.
+#[test]
+fn a_gradient_line_goes_round_pictures_and_text() {
+    let page = |shape: String| {
+        page_of(
+            &make_slide_xml("", &shape),
+            &make_layout_xml(""),
+            &make_master_xml(""),
+        )
+    };
+    let filled = page(shape_xml(
+        "",
+        &format!(r#"<a:blipFill><a:blip r:embed="rId9"/><a:stretch/></a:blipFill>{GRADIENT_LINE}"#),
+    ));
+    assert!(image(&filled.elements[0]).stroke.is_none());
+    let outline = &shapes(&filled)[0];
+    assert_eq!(outline.stroke_gradient.as_ref().unwrap().stops.len(), 2);
+    assert_eq!(outline.stroke_opacity, Some(0.0));
+
+    let written = page(shape_xml("", GRADIENT_LINE).replace(
+        "</p:sp>",
+        "<p:txBody><a:bodyPr/><a:p><a:r><a:t>Word</a:t></a:r></a:p></p:txBody></p:sp>",
+    ));
+    assert!(shapes(&written)[0].stroke_gradient.is_some());
+}
+
 #[test]
 fn a_picture_takes_what_its_style_says() {
     let picture = |properties: &str, blip: &str| {

@@ -182,12 +182,14 @@ pub(super) fn repeat_picture(
     Some(out.into_inner())
 }
 
-/// A picture filling a box, multiplied by a linear gradient over that box
-/// (`a:fillOverlay blend="mult"`), as a PNG.
+/// A picture multiplied by a linear gradient over the box it fills
+/// (`a:fillOverlay blend="mult"`), as a PNG. Its sides lie at `shown` across
+/// and down the box: at 0 and 1 unless it is cropped or inset.
 pub(super) fn multiply_picture(
     data: &[u8],
     overlay: &GradientFill,
     (width, height): (f64, f64),
+    [(left, right), (top, bottom)]: [(f64, f64); 2],
 ) -> Option<Vec<u8>> {
     if overlay.path.is_some() || overlay.stops.is_empty() || !(width > 0.0 && height > 0.0) {
         return None;
@@ -204,10 +206,9 @@ pub(super) fn multiply_picture(
     let mut picture = image::load_from_memory(data).ok()?.into_rgba8();
     let (across, down) = (f64::from(picture.width()), f64::from(picture.height()));
     for (x, y, pixel) in picture.enumerate_pixels_mut() {
-        let at: f64 = 0.5
-            + (((f64::from(x) + 0.5) / across - 0.5) * width * cos
-                + ((f64::from(y) + 0.5) / down - 0.5) * height * sin)
-                / reach;
+        let across: f64 = left + (f64::from(x) + 0.5) / across * (right - left);
+        let down: f64 = top + (f64::from(y) + 0.5) / down * (bottom - top);
+        let at: f64 = 0.5 + ((across - 0.5) * width * cos + (down - 0.5) * height * sin) / reach;
         let at: f64 = (from + at * (to - from)).clamp(0.0, 1.0);
         let factor: &[f64; 3] = &factors[(at * STEPS as f64).round() as usize];
         for (value, factor) in pixel.0.iter_mut().zip(factor) {

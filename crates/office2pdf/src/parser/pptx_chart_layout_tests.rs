@@ -1057,6 +1057,11 @@ fn a_stated_end_carries_the_ticks() {
     for text in ["480", "500", "660"] {
         assert!(has_label(&source, text), "{text}: {source}");
     }
+    assert!(!has_label(&source, "680") && !has_label(&source, "700"));
+    // The axis ends beside the data also where the unit fits its start.
+    let source = scaled(&[100.5, 100.8, 101.0], r#"<c:min val="100"/>"#);
+    assert!(has_label(&source, "101.2"), "{source}");
+    assert!(!has_label(&source, "101.4") && !has_label(&source, "120"));
     // A multiple of the unit moves nothing.
     let source = scaled(&[5.0, 60.0, 95.0], r#"<c:max val="100"/>"#);
     assert!(has_label(&source, "0") && has_label(&source, "100"));
@@ -1100,6 +1105,20 @@ fn a_row_of_clustered_bars_lists_the_last_first() {
     };
     assert!(listed(COLUMNS));
     assert!(!listed(BARS));
+
+    // Its trendline stays behind the series.
+    let xml: String = chart_xml(2, BARS, &names(&["A", "B"]), &[3.0, 9.0], 10)
+        .replace(
+            "<c:cat>",
+            r#"<c:trendline><c:name>Trend</c:name><c:trendlineType val="linear"/></c:trendline><c:cat>"#,
+        )
+        .replace(
+            r#"<c:order val="0"/>"#,
+            r#"<c:order val="0"/><c:tx><c:v>Series</c:v></c:tx>"#,
+        )
+        .replace("</c:plotArea>", &legend("b", ""));
+    let (_, source) = drawn(&xml, None);
+    assert!(label_place(&source, "Series").0 < label_place(&source, "Trend").0);
 }
 
 const PIE: (&str, &str) = ("pieChart", "");

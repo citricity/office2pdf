@@ -700,3 +700,62 @@ fn inset_page_sized_picture_keeps_text_visible_in_its_unfilled_margin() {
             .contains("Visible margin caption")
     );
 }
+
+/// A line's points are turned before they are drawn, and its gradient with
+/// them; a bent one is painted as a whole.
+#[test]
+fn a_lines_gradient_turns_with_it() {
+    let source = |kind: ShapeKind| {
+        let stop = |position: f64, red: u8| GradientStop {
+            position,
+            color: Color::new(red, 0, 0),
+            alpha: None,
+        };
+        let line = Shape {
+            kind,
+            fill: None,
+            gradient_fill: None,
+            pattern_fill: None,
+            stroke: Some(BorderSide {
+                width: 5.0,
+                color: Color::new(0, 0, 0),
+                style: BorderLineStyle::Solid,
+                join: LineJoin::default(),
+                cap: LineCap::default(),
+            }),
+            rotation_deg: Some(90.0),
+            opacity: None,
+            stroke_opacity: None,
+            stroke_gradient: Some(Box::new(GradientFill {
+                stops: vec![stop(0.0, 0), stop(1.0, 255)],
+                ..GradientFill::default()
+            })),
+            shadow: None,
+        };
+        let element = FixedElement {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 50.0,
+            kind: FixedElementKind::Shape(line),
+        };
+        let doc = make_doc(vec![make_fixed_page(960.0, 540.0, vec![element])]);
+        generate_typst(&doc).unwrap().source
+    };
+    let straight = source(ShapeKind::Line {
+        x1: 0.0,
+        y1: 25.0,
+        x2: 100.0,
+        y2: 25.0,
+        head_end: ArrowHead::None,
+        tail_end: ArrowHead::None,
+    });
+    assert!(straight.contains("angle: 90deg"), "{straight}");
+    let bent = source(ShapeKind::Polyline {
+        points: vec![(0.0, 0.0), (50.0, 0.0), (50.0, 50.0), (100.0, 50.0)],
+        head_end: ArrowHead::None,
+        tail_end: ArrowHead::None,
+    });
+    assert!(bent.contains("angle: 90deg"), "{bent}");
+    assert_eq!(bent.matches("gradient.linear").count(), 1, "{bent}");
+}

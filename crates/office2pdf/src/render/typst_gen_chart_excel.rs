@@ -1109,7 +1109,9 @@ impl<'a> Legend<'a> {
             && chart.chart_type == ChartType::Bar
             && chart.grouping == ChartGrouping::Clustered
         {
-            legend.entries.reverse();
+            // Trendlines follow the series, whichever way those run.
+            let series: usize = families.iter().map(|(len, _)| len).sum();
+            legend.entries[..series].reverse();
         }
         if boxed.map_or(!legend.position.is_horizontal(), |_| {
             legend.box_columns == 1

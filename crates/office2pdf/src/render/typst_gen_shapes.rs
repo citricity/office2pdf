@@ -62,6 +62,19 @@ pub(super) fn generate_shape(
             })
         });
     let shape: &Shape = without_gradient.as_ref().unwrap_or(shape);
+    // A line's points are turned here, not on the page, so its paint has to be.
+    let turned: Option<Shape> = (!use_typst_rotation)
+        .then_some(shape.rotation_deg)
+        .flatten()
+        .zip(shape.stroke_gradient.as_deref())
+        .map(|(degrees, gradient)| Shape {
+            stroke_gradient: Some(Box::new(GradientFill {
+                angle: (gradient.angle + degrees).rem_euclid(360.0),
+                ..gradient.clone()
+            })),
+            ..shape.clone()
+        });
+    let shape: &Shape = turned.as_ref().unwrap_or(shape);
 
     match &shape.kind {
         ShapeKind::Rectangle => {
@@ -143,7 +156,10 @@ pub(super) fn generate_shape(
         } => {
             let rotated_points: Vec<(f64, f64)> =
                 rotate_points(points, width, height, shape.rotation_deg);
-            if is_sized(head_end) || is_sized(tail_end) {
+            // As one curve, or a gradient would start again on each segment.
+            let is_one_curve: bool = shape.stroke_gradient.is_some()
+                && (*head_end, *tail_end) == (ArrowHead::None, ArrowHead::None);
+            if is_sized(head_end) || is_sized(tail_end) || is_one_curve {
                 super::line_ends::write_line_with_ends(
                     out,
                     &shape.stroke,

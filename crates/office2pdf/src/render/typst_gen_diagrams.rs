@@ -3457,7 +3457,10 @@ fn counted_from_stated_end(
             Some(units) => ValueScale::plain(max - units * scale.step, max, scale.step),
             None => scale,
         },
-        (Some(min), None) if min == scale.min && odd(min) => match units(high - min) {
+        // From a minimum above zero the unit was counted without the maximum,
+        // which is still the one for an axis from zero.
+        (Some(min), None) if min == scale.min && (min > 0.0 || odd(min)) => match units(high - min)
+        {
             Some(units) => ValueScale::plain(min, min + units * scale.step, scale.step),
             None => scale,
         },

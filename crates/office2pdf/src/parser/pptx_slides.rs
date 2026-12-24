@@ -881,6 +881,8 @@ fn select_picture_asset(
 /// Accumulated state for a `<p:pic>` element.
 #[derive(Default)]
 struct PictureState {
+    /// What the `<a:fillOverlay>` of the shape it fills multiplies it by.
+    fill_overlay: Option<GradientFill>,
     /// The camera and solid of `<p:spPr>`.
     scene: Option<Scene3d>,
     x: i64,
@@ -1473,7 +1475,8 @@ fn finalize_shape(
             custom_geometry: shape.custom_geometry.clone(),
             rotation_deg: shape.rotation_deg,
             ln_width_emu: effective_ln_width_emu,
-            ln_color: effective_ln_color,
+            // A picture has no gradient outline of its own: see below.
+            ln_color: effective_ln_color.filter(|_| ln_gradient.is_none()),
             ln_alpha: effective_ln_alpha,
             ln_dash_style: shape.ln_dash_style,
             ln_join: Some(effective_ln_join),
@@ -1492,12 +1495,9 @@ fn finalize_shape(
             (picture.crop, picture.fill_rect) = (None, None);
         }
         let images: &SlideImageMap = repeated.as_ref().unwrap_or(images);
-        let overlaid: Option<SlideImageMap> = shape
-            .fill_overlay
-            .as_ref()
-            .filter(|_| !shape.use_bg_fill && picture.crop.is_none() && picture.fill_rect.is_none())
-            .and_then(|overlay| overlay_shape_picture(&picture, images, overlay));
-        let images: &SlideImageMap = overlaid.as_ref().unwrap_or(images);
+        if !shape.use_bg_fill {
+            picture.fill_overlay = shape.fill_overlay.take();
+        }
         let (element, picture_warnings) = finalize_picture(&picture, images, warning_context);
         warnings.extend(picture_warnings);
         element
@@ -1511,6 +1511,30 @@ fn finalize_shape(
             .any(|entry| !entry.paragraph.runs.is_empty());
     let geometry: Option<ResolvedGeometry> = shape_geometry(shape, context.choices.not_powerpoint);
     let line_ends: (ArrowHead, ArrowHead) = (shape.head_end, shape.tail_end);
+    let picture_outline: Option<FixedElement> = picture_fill
+        .is_some()
+        .then(|| ln_gradient.clone())
+        .flatten()
+        .map(|gradient| FixedElement {
+            x: emu_to_pt(shape.x),
+            y: emu_to_pt(shape.y),
+            width: emu_to_pt(shape.cx),
+            height: emu_to_pt(shape.cy),
+            kind: FixedElementKind::Shape(Shape {
+                kind: geometry
+                    .as_ref()
+                    .map_or(ShapeKind::Rectangle, |geometry| geometry.kind.clone()),
+                fill: None,
+                gradient_fill: None,
+                pattern_fill: None,
+                stroke: drawn_stroke.clone(),
+                rotation_deg: shape.rotation_deg,
+                opacity: None,
+                stroke_opacity: effective_ln_alpha,
+                stroke_gradient: Some(Box::new(gradient)),
+                shadow: None,
+            }),
+        });
 
     let mut elements = if has_text {
         // A shape of no width that states no geometry keeps its text on one line.
@@ -1551,6 +1575,7 @@ fn finalize_shape(
             || shape.shadow.is_some()
             || shape.is_wrapped
             || effective_ln_alpha.is_some_and(|alpha| alpha < 1.0)
+            || ln_gradient.is_some()
             || text_box.keeps_upright && shape.rotation_deg.is_some();
         let shape_width = emu_to_pt(shape.cx);
         let shape_height = emu_to_pt(shape.cy);
@@ -1573,6 +1598,7 @@ fn finalize_shape(
             // Shape background element (picture, or vector fill + geometry).
             if let Some(picture) = picture_fill.take() {
                 elements.push(picture);
+                elements.extend(picture_outline);
             } else {
                 let background = FixedElement {
                     x: emu_to_pt(shape.x),
@@ -1676,7 +1702,7 @@ fn finalize_shape(
         }
         elements
     } else if let Some(picture) = picture_fill {
-        vec![picture]
+        [picture].into_iter().chain(picture_outline).collect()
     } else if let Some(geometry) = geometry {
         let width: f64 = emu_to_pt(shape.cx);
         let height: f64 = emu_to_pt(shape.cy);
@@ -1978,6 +2004,15 @@ fn finalize_picture(
                 Some(recolored) if format != ImageFormat::Svg => (recolored, ImageFormat::Png),
                 _ => (data, format),
             };
+            let (data, format) = match &pic.fill_overlay {
+                Some(overlay) if format != ImageFormat::Svg => {
+                    let size: (f64, f64) = (emu_to_pt(pic.cx), emu_to_pt(pic.cy));
+                    let shown = shown_part(pic.crop, pic.fill_rect);
+                    multiply_picture(&data, overlay, size, shown)
+                        .map_or((data, format), |darkened| (darkened, ImageFormat::Png))
+                }
+                _ => (data, format),
+            };
             let (data, format) = match pic.blip_alpha {
                 Some(alpha) if alpha < 1.0 => {
                     crate::parser::drawingml::apply_image_alpha(&data, alpha)
@@ -2107,17 +2142,19 @@ fn repeat_shape_picture(
     Some(png_in_place_of(rid, asset, data))
 }
 
-/// The picture of a shape's fill under the gradient that darkens it.
-fn overlay_shape_picture(
-    picture: &PictureState,
-    images: &SlideImageMap,
-    overlay: &GradientFill,
-) -> Option<SlideImageMap> {
-    let rid: &String = picture.blip_embed.as_ref()?;
-    let asset = images.get(rid)?;
-    let size: (f64, f64) = (emu_to_pt(picture.cx), emu_to_pt(picture.cy));
-    let data: Vec<u8> = multiply_picture(&asset.data, overlay, size)?;
-    Some(png_in_place_of(rid, asset, data))
+/// Where in its frame, across and down as shares of it, a picture's two sides
+/// come to lie when it is cropped and then inset.
+fn shown_part(crop: Option<ImageCrop>, inset: Option<crate::ir::ImageFillRect>) -> [(f64, f64); 2] {
+    let (crop, inset) = (crop.unwrap_or_default(), inset.unwrap_or_default());
+    [
+        (crop.left, crop.right, inset.left, inset.right),
+        (crop.top, crop.bottom, inset.top, inset.bottom),
+    ]
+    .map(|(before, after, from, to)| {
+        let kept: f64 = (1.0 - before - after).max(1e-6);
+        let scale: f64 = (1.0 - from - to) / kept;
+        (from - before * scale, from + (1.0 - before) * scale)
+    })
 }
 
 fn png_in_place_of(rid: &str, asset: &SlideImageAsset, data: Vec<u8>) -> SlideImageMap {
@@ -3500,7 +3537,7 @@ impl<'a> SlideXmlParser<'a> {
                     parse_shape_gradient_fill(reader, self.ctx.theme, self.ctx.color_map);
                 if let Some(gradient) = &self.shape.ln_gradient {
                     self.shape.ln_color = gradient.stops.first().map(|stop| stop.color);
-                    self.shape.ln_alpha = None;
+                    self.shape.ln_alpha = gradient.stops.first().and_then(|stop| stop.alpha);
                 }
             }
             b"solidFill" if self.shape.in_ln => {
