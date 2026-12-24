@@ -226,9 +226,22 @@ fn chart_text_font_scope(chart: &Chart) -> Option<String> {
     let family: &str = chart.text_font_family.as_deref()?;
     let sample: String = chart.text_sample();
     Some(format!(
-        "#set text(font: {})\n",
-        font_subst::font_for_mixed_script_text(family, &sample)
+        "#set text({})\n",
+        chart_face_attrs(chart.host, family, &sample)
     ))
+}
+
+/// The font list for `text` in `family`, with the width a slide's chart takes
+/// from a name such as `Arial Narrow`, as slide text does.
+fn chart_face_attrs(host: crate::ir::ChartHost, family: &str, text: &str) -> String {
+    let font: String = font_subst::font_for_mixed_script_text(family, text);
+    match font_subst::stretch_stated_by_family_name(family) {
+        Some(stretch) if host == crate::ir::ChartHost::Presentation => format!(
+            "font: {font}, stretch: {}%",
+            format_f64(stretch.to_ratio().get() * 100.0)
+        ),
+        _ => format!("font: {font}"),
+    }
 }
 
 /// Emit the chart's own markup, without the atomicity wrapper.
@@ -1185,7 +1198,13 @@ fn value_axis_number_format(chart: &Chart, role: crate::ir::ChartValueAxisRole) 
             .as_ref()
             .and_then(|axis| axis.number_format.as_deref()),
     };
-    stated.or_else(|| axis_series(chart, role).find_map(|series| series.number_format.as_deref()))
+    match stated {
+        // Stated as the axis' own, it is a format like any other, and not the
+        // want of one that the data's format fills.
+        Some(format) if format.eq_ignore_ascii_case("General") => None,
+        Some(format) => Some(format),
+        None => axis_series(chart, role).find_map(|series| series.number_format.as_deref()),
+    }
 }
 
 /// The series read against the value axis `role` names (issue #1374).
@@ -1715,8 +1734,8 @@ fn chart_axis_font_attrs(
     if let Some(family) = family {
         let _ = write!(
             attrs,
-            ", font: {}",
-            font_subst::font_for_mixed_script_text(family, &chart.text_sample())
+            ", {}",
+            chart_face_attrs(chart.host, family, &chart.text_sample())
         );
     }
     attrs
@@ -3304,6 +3323,14 @@ fn value_scale_for_axis(
         (None, Some(_)) if chart.axis_details.windows_worksheet && stated_max.is_some() => {
             stated_interval_unit(max - min)
         }
+        // PowerPoint counts from a stated minimum above zero up to the cleared
+        // data, not up to a maximum that is already rounded.
+        (None, Some(_)) if chart.axis_details.on_slide && stated_max.is_none() && min > 0.0 => {
+            let low: f64 = chart_auto_positive_min_value(chart, role);
+            let top: f64 = chart_auto_max_value(chart, role);
+            let cleared: f64 = top + (top - low) / AXIS_HEADROOM_DIVISOR - min;
+            nice_axis(if cleared > 0.0 { cleared } else { max - min }).1
+        }
         (None, Some(_)) => nice_axis(max - min).1,
         (None, None) => auto_step,
     };
@@ -3393,7 +3420,52 @@ fn excel_value_scale_for_axis(
     } else {
         (0.0, data_max + data_max / AXIS_HEADROOM_DIVISOR)
     };
-    thinned_for_label_density(chart, role, scale, cleared, run)
+    let scale: ValueScale = thinned_for_label_density(chart, role, scale, cleared, run);
+    if chart.axis_details.on_slide && !percent {
+        counted_from_stated_end(chart, role, scale, cleared)
+    } else {
+        scale
+    }
+}
+
+/// `scale` with its automatic end a whole number of units from the end that the
+/// file states, as PowerPoint draws it: a maximum of 95 over data from zero
+/// ticks at -5, 5, ..., 95. An end that is a multiple of the unit leaves the
+/// ticks where they are.
+fn counted_from_stated_end(
+    chart: &Chart,
+    role: crate::ir::ChartValueAxisRole,
+    scale: ValueScale,
+    (low, high): (f64, f64),
+) -> ValueScale {
+    /// More units than any axis shows; past it the scale is left alone.
+    const MOST_UNITS: f64 = 1000.0;
+    let (min, max, _) = stated_value_axis_scaling(chart, role);
+    let odd = |end: f64| -> bool {
+        let units: f64 = end / scale.step;
+        (units - units.round()).abs() > 1e-6
+    };
+    let units = |span: f64| -> Option<f64> {
+        let units: f64 = (span / scale.step - 1e-9).ceil().max(1.0);
+        (units <= MOST_UNITS).then_some(units)
+    };
+    match (
+        min.filter(|end| end.is_finite()),
+        max.filter(|end| end.is_finite()),
+    ) {
+        (None, Some(max)) if max == scale.max && odd(max) => match units(max - low) {
+            Some(units) => ValueScale::plain(max - units * scale.step, max, scale.step),
+            None => scale,
+        },
+        // From a minimum above zero the unit was counted without the maximum,
+        // which is still the one for an axis from zero.
+        (Some(min), None) if min == scale.min && (min > 0.0 || odd(min)) => match units(high - min)
+        {
+            Some(units) => ValueScale::plain(min, min + units * scale.step, scale.step),
+            None => scale,
+        },
+        _ => scale,
+    }
 }
 
 /// How long a value axis runs on the page, for Excel's label-density rule.
@@ -3464,9 +3536,8 @@ const EXCEL_VERTICAL_UNIT_EM: f64 = 1.2;
 const EXCEL_VERTICAL_UNIT_SLACK_EM: f64 = 1.125;
 /// The same on a slide: ten intervals of 18pt labels keep 235.6pt.
 const SLIDE_VERTICAL_UNITS: (f64, f64) = (EXCEL_VERTICAL_UNIT_EM, 1.085);
-/// The same along the axis of a 3-D plot, whose place is automatic or stated.
+/// The same along the axis of a 3-D plot.
 const SLIDE_3D_UNITS: (f64, f64) = (1.12, 2.0);
-const SLIDE_STATED_3D_UNITS: (f64, f64) = (1.12, 0.8);
 const EXCEL_HORIZONTAL_UNIT_EM: f64 = 3.78;
 const WINDOWS_HORIZONTAL_UNIT_EM: f64 = 3.48;
 const EXCEL_HORIZONTAL_UNIT_SLACK_EM: f64 = 0.2;
@@ -6194,8 +6265,8 @@ fn write_outlined_user_shape(
         rotation_deg: None,
         opacity: None,
         stroke_opacity: None,
+        stroke_gradient: None,
         shadow: None,
-        top_bevel: None,
     };
     // Only a shadow, which this shape has none of, uses the context.
     generate_shape(out, &drawn, width, height, &mut GenCtx::new());

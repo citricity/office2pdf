@@ -98,7 +98,7 @@ impl<'a> PointLabel<'a> {
             from_edge: point.map_or((false, false), |point| point.offset_from_edge),
             sized: size.is_some(),
             frame,
-            attrs: with_face_for(chart_axis_text_attrs(chart, style), text, typeface),
+            attrs: with_face_for(chart_axis_text_attrs(chart, style), chart, text, typeface),
         };
         label.measure();
         if let Some((w, h)) = size {
@@ -231,8 +231,8 @@ impl<'a> PointLabel<'a> {
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: None,
-            top_bevel: None,
         };
         let _ = write!(
             out,

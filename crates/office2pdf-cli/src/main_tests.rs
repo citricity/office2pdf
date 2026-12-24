@@ -555,6 +555,25 @@ fn test_cli_pptx_opt_outs_are_off_unless_asked() {
 }
 
 #[test]
+fn test_cli_slide_date_is_the_conversion_unless_told_otherwise() {
+    assert_eq!(default_slide_date(None), SlideDate::Export);
+    assert_eq!(default_slide_date(Some("soon")), SlideDate::Export);
+    let moment = SlideMoment::from_unix_seconds(1_797_447_180);
+    assert_eq!(
+        default_slide_date(Some("1797447180")),
+        SlideDate::At(moment)
+    );
+
+    let read = |date: &str| {
+        let cli = Cli::try_parse_from(["office2pdf", "--slide-date", date, "slides.pptx"])?;
+        Ok::<_, clap::Error>(build_convert_options(&cli, None, None, None).slide_date)
+    };
+    assert_eq!(read("stored").unwrap(), SlideDate::Stored);
+    assert_eq!(read("2026-12-16T18:53").unwrap(), SlideDate::At(moment));
+    assert!(read("yesterday").is_err());
+}
+
+#[test]
 fn test_cli_default_paper_is_unset_by_default() {
     let cli = Cli::try_parse_from(["office2pdf", "prices.xlsx"]).unwrap();
     let options = build_convert_options(&cli, None, None, None);

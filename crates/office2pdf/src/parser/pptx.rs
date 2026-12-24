@@ -14,11 +14,11 @@ use crate::ir::{
     Alignment, ArrowHead, BaselineShiftEm, Block, BorderLineStyle, BorderSide, CellBorder,
     CellVerticalAlign, Chart, Color, Document, FixedElement, FixedElementKind, FixedPage,
     GradientFill, GradientPath, GradientPathShape, ImageClipShape, ImageCrop, ImageData,
-    ImageFormat, Insets, LineCap, LineJoin, LineSpacing, List, ListItem, ListKind, ListLevelStyle,
-    NumberingPattern, Page, PageSize, PairKerning, Paragraph, ParagraphStyle, PatternFill,
-    PatternPreset, Run, Shadow, Shape, ShapeKind, SmartArt, SmartArtNode, StyleSheet, TabAlignment,
-    TabLeader, TabStop, Table, TableBorderPaintModel, TableCell, TableRow, TextBoxData,
-    TextBoxVerticalAlign, TextDirection, TextStyle, TopBevel,
+    ImageFormat, InlineTextBox, Insets, LineCap, LineJoin, LineSpacing, List, ListItem, ListKind,
+    ListLevelStyle, MathEquation, NumberingPattern, Page, PageSize, PairKerning, Paragraph,
+    ParagraphStyle, PatternFill, PatternPreset, Run, Shadow, Shape, ShapeKind, SmartArt,
+    SmartArtNode, StyleSheet, TabAlignment, TabLeader, TabStop, Table, TableBorderPaintModel,
+    TableCell, TableRow, TextBoxData, TextBoxVerticalAlign, TextDirection, TextOverflow, TextStyle,
 };
 use crate::parser::Parser;
 use crate::parser::smartart;
@@ -31,18 +31,20 @@ use self::package::{
 };
 #[cfg(test)]
 use self::package::{resolve_relative_path, scan_chart_refs};
-use self::shapes::{parse_group_shape, parse_line_end, parse_src_rect, pptx_dash_to_border_style};
+use self::script_fonts::{ThemeScriptFonts, parse_theme_script_fonts};
+use self::shapes::{
+    parse_group_shape, parse_line_end, parse_src_rect, pptx_dash_to_border_style, with_custom_dash,
+};
 use self::slides::{PresentationResources, SlideParseContext, parse_single_slide};
 use self::tables::{parse_pptx_table, scale_pptx_table_columns_to_frame};
 use self::text::*;
 use self::theme::{
     ColorMapData, ParsedColor, PptxMasterTextStyles, ThemeData, default_color_map,
-    parse_background_gradient, parse_background_image_rid, parse_background_paint,
+    parse_background_blip_fill, parse_background_gradient, parse_background_paint,
     parse_background_picture_ref, parse_background_ref, parse_color_from_empty,
-    parse_color_from_start, parse_default_text_style, parse_effect_list, parse_master_color_map,
+    parse_color_from_start, parse_default_text_style, parse_master_color_map,
     parse_master_text_styles, parse_shape_gradient_fill, parse_shape_pattern_fill, parse_theme_xml,
-    resolve_effect_ref, resolve_effect_ref_top_bevel, resolve_effective_color_map,
-    resolve_fill_ref, resolve_scheme_color, resolve_theme_font,
+    resolve_effective_color_map, resolve_fill_ref, resolve_scheme_color, resolve_theme_font,
 };
 pub(super) use self::theme::{ThemeLineStyle, drawingml_line_join, parse_theme_line_styles};
 
@@ -73,24 +75,36 @@ mod charts;
 mod compatibility;
 #[path = "pptx_custom_geometry.rs"]
 pub(crate) mod custom_geometry;
+#[path = "pptx_date_fields.rs"]
+mod date_fields;
 #[path = "pptx_diagrams.rs"]
 mod diagrams;
 #[path = "pptx_duotone.rs"]
 mod duotone;
+#[path = "pptx_effects.rs"]
+mod effects;
 #[path = "pptx_geometry_guides.rs"]
 pub(crate) mod geometry_guides;
 #[path = "pptx_group_frame.rs"]
 mod group_frame;
+#[path = "pptx_lighting.rs"]
+mod lighting;
 #[path = "pptx_links.rs"]
 mod links;
+#[path = "pptx_math.rs"]
+mod math;
 #[path = "pptx_package.rs"]
 mod package;
+#[path = "pptx_picture_style.rs"]
+mod picture_style;
 #[path = "pptx_placeholders.rs"]
 mod placeholders;
 #[path = "pptx_preset_geometry.rs"]
 mod preset_geometry;
 #[path = "pptx_scene3d.rs"]
 mod scene3d;
+#[path = "pptx_script_fonts.rs"]
+mod script_fonts;
 #[path = "pptx_shapes.rs"]
 pub(crate) mod shapes;
 #[path = "pptx_sheet_text.rs"]
@@ -199,6 +213,8 @@ struct PptxParagraphEntry {
     /// determine percentage paragraph spacing when present; this is the
     /// fallback that lets an empty paragraph resolve the same rule.
     paragraph_mark_font_size_pt: Option<f64>,
+    /// See [`PowerPointParagraph::lines_start_together`].
+    lines_start_together: bool,
 }
 
 const PPTX_DEFAULT_TEXT_BOX_LEFT_RIGHT_INSET_PT: f64 = 7.2;
@@ -777,7 +793,7 @@ struct ChartRef {
 
 /// Map from relationship ID → parsed Chart data.
 /// The slide's charts by relationship id, each with the part and the
-/// relationship id of the picture behind it, if it has one.
+/// `a:blipFill` of the picture behind it, if it has one.
 type ChartMap = HashMap<String, (Chart, Option<(String, String)>)>;
 
 // Re-export shared XML utilities so submodules can use `super::get_attr_str` etc.

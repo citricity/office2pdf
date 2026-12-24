@@ -9,24 +9,30 @@
 
 use typst::foundations::Value;
 use typst::introspection::{MetadataElem, Tag};
-use typst::layout::{Abs, Frame, FrameItem, Point, Transform};
+use typst::layout::{Abs, Axes, Frame, FrameItem, GroupItem, Point, Ratio, Size, Transform};
+use typst::model::Destination;
 use typst::syntax::Span;
-use typst::text::TextItem;
-use typst::visualize::{Color, Curve, CurveItem, FillRule, Geometry, Paint, Shape};
+use typst::text::{Glyph, TextItem};
+use typst::visualize::{Color, Curve, CurveItem, FillRule, Geometry, Gradient, Paint, Shape};
 use typst_layout::Page;
 
+use super::effects::{run_effects, surrounded};
+use super::frame_raster::{Bounds, ink_bounds};
 use super::warp_outline::{Course, Dot, Rail, Stack, Track, WarpOutline, warp_outline};
 
 /// What the metadata of a box of warped text starts with.
 pub(super) const WARP_MARKER: &str = "o2p-warp";
 
 /// The marker's text: the preset, the box, each line's alignment as a share of
-/// the free width before it, and the adjustments.
+/// the free width before it, the adjustments, a letter for each [`Fit`], and
+/// the matrix of the camera that looks at the text.
 pub(super) fn warp_marker(
     preset: &str,
     (width, height): (f64, f64),
     alignments: &[f64],
     adjustments: &[(String, f64)],
+    fit: Fit,
+    camera: Option<[f64; 4]>,
 ) -> String {
     let alignments: Vec<String> = alignments.iter().map(f64::to_string).collect();
     let adjustments: Vec<String> = adjustments
@@ -34,16 +40,32 @@ pub(super) fn warp_marker(
         .map(|(name, value)| format!("{name}={value}"))
         .collect();
     format!(
-        "{WARP_MARKER}|{preset}|{width}|{height}|{}|{}",
+        "{WARP_MARKER}|{preset}|{width}|{height}|{}|{}|{}{}|{}",
         alignments.join(","),
-        adjustments.join(",")
+        adjustments.join(","),
+        if fit.wraps { "w" } else { "" },
+        if fit.fills_track { "f" } else { "" },
+        camera
+            .map(|matrix| matrix.map(|value| value.to_string()).join(","))
+            .unwrap_or_default(),
     )
 }
 
+/// What besides the outline sets the size of the text.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Fit {
+    /// Its lines wrap, which drops the spaces at their ends.
+    pub(super) wraps: bool,
+    /// Converted from old WordArt, whose text is as large as its track holds.
+    pub(super) fills_track: bool,
+}
+
 struct Warp {
+    fit: Fit,
     width: f64,
     outline: WarpOutline,
     alignments: Vec<f64>,
+    camera: Option<[f64; 4]>,
 }
 
 fn parse_marker(text: &str) -> Option<Warp> {
@@ -67,10 +89,21 @@ fn parse_marker(text: &str) -> Option<Warp> {
             Some((name.to_string(), value.parse().ok()?))
         })
         .collect();
+    let flags: &str = parts.next().unwrap_or_default();
+    let camera: Vec<f64> = parts
+        .next()?
+        .split(',')
+        .filter_map(|value| value.parse().ok())
+        .collect();
     Some(Warp {
+        fit: Fit {
+            wraps: flags.contains('w'),
+            fills_track: flags.contains('f'),
+        },
         width,
         outline: warp_outline(preset, &adjustments, (width, height))?,
         alignments,
+        camera: camera.try_into().ok(),
     })
 }
 
@@ -120,7 +153,8 @@ fn warp_frame(frame: &mut Frame) {
         match own_marker(&group.frame).filter(|_| group.clip.is_some()) {
             Some(warp) => {
                 group.clip = None;
-                warp_box(&mut group.frame, &warp);
+                let turned: Transform = warp_box(&mut group.frame, &warp);
+                group.transform = group.transform.pre_concat(turned);
             }
             None => warp_frame(&mut group.frame),
         }
@@ -157,39 +191,146 @@ struct Line {
     left: f64,
     right: f64,
     pieces: Vec<Inked>,
+    /// The advances of its glyphs, blank ones among them.
+    letters: Vec<Letter>,
+}
+
+/// One glyph to read, whatever is drawn for it.
+struct Letter {
+    text: TextItem,
+    reach: Reach,
+    baseline: f64,
+}
+
+/// Where along its line a glyph starts and ends.
+#[derive(Debug, Clone, Copy)]
+struct Reach {
+    left: f64,
+    right: f64,
+    is_space: bool,
 }
 
 /// More glyphs than any WordArt holds; past it the text is left as it is.
 const MOST_GLYPHS: usize = 20_000;
 
-fn warp_box(frame: &mut Frame, warp: &Warp) {
+/// Draw the text of a box along its warp. Returns how the camera shows it: its
+/// map leaves the middle of the drawn letters in place.
+fn warp_box(frame: &mut Frame, warp: &Warp) -> Transform {
     let mut lines: Vec<Line> = Vec::new();
     let mut glyphs: usize = 0;
     collect(frame, Transform::identity(), &mut lines, &mut glyphs);
     if glyphs == 0 || glyphs > MOST_GLYPHS {
-        return;
+        return Transform::identity();
     }
     lines.sort_by(|a, b| a.baseline.total_cmp(&b.baseline));
     let lines: Vec<Line> = join_lines(lines);
+    let mut placed: Vec<GroupItem> = Vec::new();
     let drawn: Vec<Shape> = match &warp.outline {
-        WarpOutline::Bands(bands) => stretch(&lines, bands),
-        WarpOutline::Courses(courses) => follow(&lines, courses, &warp.alignments),
+        WarpOutline::Bands(bands) => stretch(&lines, bands, warp.fit.wraps),
+        WarpOutline::Courses(courses) => follow(&lines, courses, warp, &mut placed),
     };
+    let effects = run_effects(frame);
+    // Straight text and its links part ways here, so all of it gets the link.
+    let link: Option<Destination> = (!placed.is_empty()).then(|| first_link(frame)).flatten();
     clear_ink(frame);
+    if !placed.is_empty() {
+        // Text along a track is read where its letters stand.
+        frame.clear();
+    }
     // Text that does not wrap was laid out in a wider box; bring it home.
     let left: f64 = lines
         .iter()
         .map(|line| line.left)
         .fold(f64::INFINITY, f64::min);
     let right: f64 = lines.iter().map(|line| line.right).fold(left, f64::max);
-    if left > warp.width || right > warp.width {
+    if placed.is_empty() && (left > warp.width || right > warp.width) {
         let share: f64 = warp.alignments.first().copied().unwrap_or(0.0);
         let home: f64 = share * (warp.width - (right - left)).max(0.0);
         frame.translate(Point::with_x(Abs::pt(home - left)));
     }
+    let mut ink = Frame::hard(frame.size());
+    let covered: Option<(Point, Point)> = outline_box(&drawn);
     for shape in drawn {
-        frame.push(Point::zero(), FrameItem::Shape(shape, Span::detached()));
+        push_shape(&mut ink, shape, covered);
     }
+    let reached: Option<Bounds> = ink_bounds(&ink, Transform::identity());
+    if let (Some(link), Some([left, top, right, bottom])) = (link, reached) {
+        let size = Size::new(Abs::pt(right - left), Abs::pt(bottom - top));
+        frame.push(
+            Point::new(Abs::pt(left), Abs::pt(top)),
+            FrameItem::Link(link, size),
+        );
+    }
+    let turned: Transform = warp
+        .camera
+        .zip(reached)
+        .map_or(Transform::identity(), |(matrix, bounds)| {
+            shown_about(matrix, bounds)
+        });
+    match effects {
+        Some(effects) => frame.push_multiple(surrounded(ink, effects)),
+        None => frame.push_frame(Point::zero(), ink),
+    }
+    frame.push_multiple(
+        placed
+            .into_iter()
+            .map(|letter| (Point::zero(), FrameItem::Group(letter))),
+    );
+    turned
+}
+
+/// The corners of the box round everything drawn, lines left out.
+fn outline_box(shapes: &[Shape]) -> Option<(Point, Point)> {
+    shapes
+        .iter()
+        .map(|shape| shape.bbox(false))
+        .map(|bounds| (bounds.min, bounds.max))
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+}
+
+/// Draw a shape, its gradient spanning all the warped text: PowerPoint fits a
+/// linear one to the box round the letters and a circle round that box.
+fn push_shape(ink: &mut Frame, mut shape: Shape, covered: Option<(Point, Point)>) {
+    let circle: bool = match &shape.fill {
+        Some(Paint::Gradient(gradient)) => {
+            // From the middle; any other focus is stated as shares of the box.
+            matches!(gradient, Gradient::Radial(radial) if radial.center == Axes::splat(Ratio::new(0.5)))
+        }
+        _ => {
+            ink.push(Point::zero(), FrameItem::Shape(shape, Span::detached()));
+            return;
+        }
+    };
+    let Some((mut min, max)) = covered else {
+        return;
+    };
+    let mut size: Size = (max - min).to_size();
+    if circle {
+        let across: Abs = Abs::pt(size.x.to_pt().hypot(size.y.to_pt()));
+        min += Point::new((size.x - across) / 2.0, (size.y - across) / 2.0);
+        size = Size::splat(across);
+    }
+    if let Geometry::Curve(curve) = &mut shape.geometry {
+        curve.translate(Point::new(-min.x, -min.y));
+    }
+    let mut container = Frame::hard(size);
+    container.push(Point::zero(), FrameItem::Shape(shape, Span::detached()));
+    ink.push_frame(min, container);
+}
+
+/// A linear map `[xx, xy, yx, yy]` about the middle of a box.
+fn shown_about([xx, xy, yx, yy]: [f64; 4], [left, top, right, bottom]: Bounds) -> Transform {
+    let (x, y) = (Abs::pt((left + right) / 2.0), Abs::pt((top + bottom) / 2.0));
+    Transform::translate(x, y)
+        .pre_concat(Transform {
+            sx: Ratio::new(xx),
+            ky: Ratio::new(yx),
+            kx: Ratio::new(xy),
+            sy: Ratio::new(yy),
+            tx: Abs::zero(),
+            ty: Abs::zero(),
+        })
+        .pre_concat(Transform::translate(-x, -y))
 }
 
 /// Gather each text item as a line of its own.
@@ -231,6 +372,8 @@ fn text_line(text: &TextItem, at: Transform) -> Line {
     let origin: Dot = dot(Point::zero().transform(at));
     let mut pen: f64 = 0.0;
     let mut pieces: Vec<Inked> = Vec::new();
+    let mut letters: Vec<Letter> = Vec::new();
+    let mut cluster: Option<std::ops::Range<usize>> = None;
     for glyph in &text.glyphs {
         let advance: f64 = glyph.x_advance.at(text.size).to_pt();
         let offset: Dot = (
@@ -261,6 +404,31 @@ fn text_line(text: &TextItem, at: Transform) -> Line {
                 is_rule: false,
             });
         }
+        // Glyphs that stand for the same characters are read once. A mark over
+        // a letter may be an item of its own, with the text of both.
+        let is_mark: bool = advance == 0.0
+            && (text.text.get(glyph.range())).is_some_and(|read| read.chars().count() > 1);
+        if is_mark {
+            continue;
+        }
+        if cluster.as_ref() == Some(&glyph.range())
+            && let Some(last) = letters.last_mut()
+        {
+            last.reach.right += advance;
+            pen += advance;
+            continue;
+        }
+        let read = letter(text, glyph);
+        cluster = read.is_some().then(|| glyph.range());
+        letters.extend(read.map(|text| Letter {
+            reach: Reach {
+                left: origin.0 + pen,
+                right: origin.0 + pen + advance,
+                is_space: text.text.trim().is_empty(),
+            },
+            text,
+            baseline: origin.1,
+        }));
         pen += advance;
     }
     Line {
@@ -270,7 +438,22 @@ fn text_line(text: &TextItem, at: Transform) -> Line {
         left: origin.0,
         right: origin.0 + pen,
         pieces,
+        letters,
     }
+}
+
+/// A clear text of this one glyph.
+fn letter(text: &TextItem, glyph: &Glyph) -> Option<TextItem> {
+    let characters: &str = text.text.get(glyph.range())?;
+    let mut glyph: Glyph = glyph.clone();
+    glyph.range = 0..u16::try_from(characters.len()).ok()?;
+    Some(TextItem {
+        fill: Paint::Solid(Color::from_u8(0, 0, 0, 0)),
+        stroke: None,
+        text: characters.into(),
+        glyphs: vec![glyph],
+        ..text.clone()
+    })
 }
 
 /// How far above its baseline PowerPoint hangs a line on a track, in ems: a
@@ -374,6 +557,7 @@ fn join_lines(items: Vec<Line>) -> Vec<Line> {
                 line.left = line.left.min(item.left);
                 line.right = line.right.max(item.right);
                 line.pieces.extend(item.pieces);
+                line.letters.extend(item.letters);
             }
             _ => lines.push(item),
         }
@@ -395,13 +579,32 @@ fn shares(count: usize, parts: usize) -> Vec<std::ops::Range<usize>> {
         .collect()
 }
 
+/// How far a line reaches to either side, where spaces at its ends count: one
+/// before the text whole, and one after it whole too unless the text wraps,
+/// which leaves it no more than the advance of the last letter.
+fn spaced_ends(line: &[Reach], wraps: bool) -> Option<(Option<f64>, Option<f64>)> {
+    let first: usize = line.iter().position(|letter| !letter.is_space)?;
+    let last: usize = line.iter().rposition(|letter| !letter.is_space)?;
+    let left = (first > 0).then_some(line[0].left);
+    let right = line[last + 1..]
+        .last()
+        .map(|end| if wraps { line[last].right } else { end.right });
+    Some((left, right))
+}
+
 /// Stretch the text's ink over the bands. The ink's width is that of all the
 /// lines, its height that of the lines in each band.
-fn stretch(lines: &[Line], bands: &[(Rail, Rail)]) -> Vec<Shape> {
+fn stretch(lines: &[Line], bands: &[(Rail, Rail)], wraps: bool) -> Vec<Shape> {
     let everything: Option<[f64; 4]> = ink_box(lines);
-    let Some([left, _, right, _]) = everything.filter(|ink| ink[2] > ink[0]) else {
+    let Some([mut left, _, mut right, _]) = everything.filter(|ink| ink[2] > ink[0]) else {
         return Vec::new();
     };
+    for line in lines {
+        let reaches: Vec<Reach> = line.letters.iter().map(|letter| letter.reach).collect();
+        let (start, end) = spaced_ends(&reaches, wraps).unwrap_or_default();
+        left = left.min(start.unwrap_or(left));
+        right = right.max(end.unwrap_or(right));
+    }
     // Several bands give every line the reach of the tallest and deepest.
     let reach: Option<(f64, f64)> = (bands.len() > 1).then(|| {
         lines
@@ -525,7 +728,95 @@ fn bend_outline(outline: &[Stroke], bend: &impl Fn(Dot) -> Dot) -> Vec<Stroke> {
 }
 
 /// Run the lines along the courses, each glyph turned but not bent.
-fn follow(lines: &[Line], courses: &[Course], alignments: &[f64]) -> Vec<Shape> {
+fn follow(
+    lines: &[Line],
+    courses: &[Course],
+    warp: &Warp,
+    letters: &mut Vec<GroupItem>,
+) -> Vec<Shape> {
+    // Text too long for its track is set smaller, all of it alike, and with it
+    // the distance from line to line. That moves the tracks a little.
+    let mut scale: f64 = 1.0;
+    let mut placed: Vec<(usize, Track)> = Vec::new();
+    for _ in 0..FITTING_ROUNDS {
+        placed = tracks(lines, courses, scale);
+        let fitting: f64 = placed
+            .iter()
+            .map(|(index, track)| track.length() / (lines[*index].right - lines[*index].left))
+            .filter(|share| share.is_finite())
+            .fold(f64::INFINITY, f64::min);
+        let next: f64 = if !fitting.is_finite() {
+            1.0
+        } else if warp.fit.fills_track {
+            fitting
+        } else {
+            fitting.min(1.0)
+        };
+        let settled: bool = (next - scale).abs() < 1e-4;
+        scale = next;
+        if settled {
+            break;
+        }
+    }
+    let mut drawn: Vec<Shape> = Vec::new();
+    for (index, track) in &placed {
+        let line: &Line = &lines[*index];
+        let free: f64 = track.length() - (line.right - line.left) * scale;
+        let indent: f64 = free * warp.alignments.get(*index).copied().unwrap_or(0.0);
+        let turned = |middle: f64, baseline: f64, (px, py): Dot| -> Dot {
+            let ((x, y), (across, down)) = track.at(indent + (middle - line.left) * scale);
+            let dx: f64 = (px - middle) * scale;
+            let dy: f64 = (py - baseline - line.rise) * scale;
+            (x + across * dx - down * dy, y + down * dx + across * dy)
+        };
+        paint(
+            line.pieces.iter().map(|piece| {
+                let turn = |at: Dot| turned(piece.middle, piece.baseline, at);
+                let bend = |(px, py): Dot| -> Dot {
+                    let ((x, y), (across, down)) = track.at(indent + (px - line.left) * scale);
+                    let dy: f64 = (py - piece.baseline - line.rise) * scale;
+                    (x - down * dy, y + across * dy)
+                };
+                let outline: Vec<Stroke> = if piece.is_rule {
+                    bend_outline(&piece.outline, &bend)
+                } else {
+                    turn_outline(&piece.outline, &turn)
+                };
+                (piece, outline)
+            }),
+            &mut drawn,
+        );
+        for letter in &line.letters {
+            let Reach { left, right, .. } = letter.reach;
+            let middle: f64 = (left + right) / 2.0;
+            let start: Dot = turned(middle, letter.baseline, (left, letter.baseline));
+            let (_, (across, down)) = track.at(indent + (middle - line.left) * scale);
+            let mut text: TextItem = letter.text.clone();
+            text.size *= scale;
+            let mut frame = Frame::hard(Size::zero());
+            frame.push(Point::zero(), FrameItem::Text(text));
+            let mut group = GroupItem::new(frame);
+            group.transform = Transform {
+                sx: Ratio::new(across),
+                ky: Ratio::new(down),
+                kx: Ratio::new(-down),
+                sy: Ratio::new(across),
+                tx: Abs::pt(start.0),
+                ty: Abs::pt(start.1),
+            };
+            if start.0.is_finite() && start.1.is_finite() && scale > 0.0 {
+                letters.push(group);
+            }
+        }
+    }
+    drawn
+}
+
+/// How often the size of the text and the length of its tracks are matched.
+const FITTING_ROUNDS: usize = 12;
+
+/// The track of each line, the lines set at `scale` of their size.
+fn tracks(lines: &[Line], courses: &[Course], scale: f64) -> Vec<(usize, Track)> {
     let mut placed: Vec<(usize, Track)> = Vec::new();
     for (course, share) in courses.iter().zip(shares(lines.len(), courses.len())) {
         // Where a line meets its track.
@@ -548,7 +839,7 @@ fn follow(lines: &[Line], courses: &[Course], alignments: &[f64]) -> Vec<Shape> 
             }
         };
         for index in share {
-            let above: f64 = level - hang(&lines[index]);
+            let above: f64 = (level - hang(&lines[index])) * scale;
             let outside: f64 = match course.stack {
                 Stack::First => -above,
                 Stack::Last | Stack::Middle => above,
@@ -556,48 +847,7 @@ fn follow(lines: &[Line], courses: &[Course], alignments: &[f64]) -> Vec<Shape> 
             placed.push((index, course.track(outside)));
         }
     }
-    // Text too long for its track is set smaller, all of it alike.
-    let scale: f64 = placed
-        .iter()
-        .map(|(index, track)| {
-            let width: f64 = lines[*index].right - lines[*index].left;
-            if width > track.length() {
-                track.length() / width
-            } else {
-                1.0
-            }
-        })
-        .fold(1.0, f64::min);
-    let mut drawn: Vec<Shape> = Vec::new();
-    for (index, track) in &placed {
-        let line: &Line = &lines[*index];
-        let free: f64 = track.length() - (line.right - line.left) * scale;
-        let indent: f64 = free * alignments.get(*index).copied().unwrap_or(0.0);
-        paint(
-            line.pieces.iter().map(|piece| {
-                let ((x, y), (across, down)) =
-                    track.at(indent + (piece.middle - line.left) * scale);
-                let turn = |(px, py): Dot| -> Dot {
-                    let dx: f64 = (px - piece.middle) * scale;
-                    let dy: f64 = (py - piece.baseline - line.rise) * scale;
-                    (x + across * dx - down * dy, y + down * dx + across * dy)
-                };
-                let bend = |(px, py): Dot| -> Dot {
-                    let ((x, y), (across, down)) = track.at(indent + (px - line.left) * scale);
-                    let dy: f64 = (py - piece.baseline - line.rise) * scale;
-                    (x - down * dy, y + across * dy)
-                };
-                let outline: Vec<Stroke> = if piece.is_rule {
-                    bend_outline(&piece.outline, &bend)
-                } else {
-                    turn_outline(&piece.outline, &turn)
-                };
-                (piece, outline)
-            }),
-            &mut drawn,
-        );
-    }
-    drawn
+    placed
 }
 
 fn turn_outline(outline: &[Stroke], turn: &impl Fn(Dot) -> Dot) -> Vec<Stroke> {
@@ -654,7 +904,15 @@ fn paint<'a>(pieces: impl Iterator<Item = (&'a Inked, Vec<Stroke>)>, drawn: &mut
 }
 
 /// Keep the text for readers and leave its ink to the outlines.
-fn clear_ink(frame: &mut Frame) {
+fn first_link(frame: &Frame) -> Option<Destination> {
+    frame.items().find_map(|(_, item)| match item {
+        FrameItem::Group(group) => first_link(&group.frame),
+        FrameItem::Link(link, _) => Some(link.clone()),
+        _ => None,
+    })
+}
+
+pub(super) fn clear_ink(frame: &mut Frame) {
     let mut items: Vec<(Point, FrameItem)> = Vec::new();
     for (position, item) in frame.items() {
         let kept: FrameItem = match item {

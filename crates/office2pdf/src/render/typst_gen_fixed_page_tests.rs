@@ -276,8 +276,8 @@ fn test_shape_rotation_codegen() {
                 rotation_deg: Some(90.0),
                 opacity: None,
                 stroke_opacity: None,
+                stroke_gradient: None,
                 shadow: None,
-                top_bevel: None,
             }),
         }],
     )]);
@@ -305,8 +305,8 @@ fn shape_rotation_keeps_the_declared_box_center_as_its_pivot() {
                 rotation_deg: Some(90.0),
                 opacity: None,
                 stroke_opacity: None,
+                stroke_gradient: None,
                 shadow: None,
-                top_bevel: None,
             }),
         }],
     )]);
@@ -340,8 +340,8 @@ fn test_shape_opacity_codegen() {
                 rotation_deg: None,
                 opacity: Some(0.5),
                 stroke_opacity: None,
+                stroke_gradient: None,
                 shadow: None,
-                top_bevel: None,
             }),
         }],
     )]);
@@ -368,8 +368,8 @@ fn test_shape_rotation_and_opacity_codegen() {
                 rotation_deg: Some(45.0),
                 opacity: Some(0.75),
                 stroke_opacity: None,
+                stroke_gradient: None,
                 shadow: None,
-                top_bevel: None,
             }),
         }],
     )]);
@@ -458,8 +458,8 @@ fn test_line_arrowhead_uses_place_overlay() {
                 rotation_deg: None,
                 opacity: None,
                 stroke_opacity: None,
+                stroke_gradient: None,
                 shadow: None,
-                top_bevel: None,
             }),
         }],
     )]);
@@ -502,8 +502,8 @@ fn test_polyline_segments_use_place_overlay() {
                 rotation_deg: None,
                 opacity: None,
                 stroke_opacity: None,
+                stroke_gradient: None,
                 shadow: None,
-                top_bevel: None,
             }),
         }],
     )]);
@@ -553,8 +553,8 @@ fn test_rotated_polyline_pre_rotates_points_without_typst_rotate_wrapper() {
                 rotation_deg: Some(270.0),
                 opacity: None,
                 stroke_opacity: None,
+                stroke_gradient: None,
                 shadow: None,
-                top_bevel: None,
             }),
         }],
     )]);
@@ -699,4 +699,71 @@ fn inset_page_sized_picture_keeps_text_visible_in_its_unfilled_margin() {
             .join(" ")
             .contains("Visible margin caption")
     );
+}
+
+/// A line's points are turned before they are drawn, and its gradient with
+/// them; a bent one is painted as a whole.
+#[test]
+fn a_lines_gradient_turns_with_it() {
+    let source = |kind: ShapeKind| {
+        let stop = |position: f64, red: u8| GradientStop {
+            position,
+            color: Color::new(red, 0, 0),
+            alpha: None,
+        };
+        let line = Shape {
+            kind,
+            fill: None,
+            gradient_fill: None,
+            pattern_fill: None,
+            stroke: Some(BorderSide {
+                width: 5.0,
+                color: Color::new(0, 0, 0),
+                style: BorderLineStyle::Solid,
+                join: LineJoin::default(),
+                cap: LineCap::default(),
+            }),
+            rotation_deg: Some(90.0),
+            opacity: None,
+            stroke_opacity: None,
+            stroke_gradient: Some(Box::new(GradientFill {
+                stops: vec![stop(0.0, 0), stop(1.0, 255)],
+                ..GradientFill::default()
+            })),
+            shadow: None,
+        };
+        let element = FixedElement {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 50.0,
+            kind: FixedElementKind::Shape(line),
+        };
+        let doc = make_doc(vec![make_fixed_page(960.0, 540.0, vec![element])]);
+        generate_typst(&doc).unwrap().source
+    };
+    let straight = source(ShapeKind::Line {
+        x1: 0.0,
+        y1: 25.0,
+        x2: 100.0,
+        y2: 25.0,
+        head_end: ArrowHead::None,
+        tail_end: ArrowHead::None,
+    });
+    assert!(straight.contains("angle: 90deg"), "{straight}");
+    let bent = source(ShapeKind::Polyline {
+        points: vec![(0.0, 0.0), (50.0, 0.0), (50.0, 50.0), (100.0, 50.0)],
+        head_end: ArrowHead::None,
+        tail_end: ArrowHead::None,
+    });
+    assert!(bent.contains("angle: 90deg"), "{bent}");
+    assert_eq!(bent.matches("gradient.linear").count(), 1, "{bent}");
+    // An arrowhead of no stated size does not cost the line its gradient.
+    let arrow = source(ShapeKind::Polyline {
+        points: vec![(0.0, 0.0), (50.0, 0.0), (50.0, 50.0), (100.0, 50.0)],
+        head_end: ArrowHead::None,
+        tail_end: ArrowHead::Triangle,
+    });
+    assert_eq!(arrow.matches("gradient.linear(").count(), 1, "{arrow}");
+    assert!(arrow.contains("#polygon("), "{arrow}");
 }

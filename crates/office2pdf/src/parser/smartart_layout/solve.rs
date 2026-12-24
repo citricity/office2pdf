@@ -29,6 +29,8 @@ pub(super) struct State {
     pub(super) shrink: [f64; 2],
     /// The size the user set the shape's text to, which nothing changes.
     pub(super) fixed_font: Option<f64>,
+    /// How far each side of a pyramid's level leans in.
+    pub(super) slant: Option<f64>,
     /// Whether another shape's font size sets this one's, primary first.
     pub(super) is_tied: [bool; 2],
     /// Whether the height is defined as equal to the width, and by how much
@@ -69,6 +71,7 @@ impl Default for State {
             scale: [1.0; 2],
             shrink: [1.0; 2],
             fixed_font: None,
+            slant: None,
             is_tied: [false; 2],
             is_square: false,
             is_given: [false; 2],
@@ -1503,6 +1506,8 @@ impl<'a, 'm> Solver<'a, 'm> {
             for part in self.nodes[child].children.clone() {
                 self.nodes[part].solve.size = [width, height];
                 self.nodes[part].solve.at = [0.0; 2];
+                // The level's sides lie on the triangle's.
+                self.nodes[part].solve.slant = Some(size[0] * share / 2.0);
             }
         }
         self.nodes[index].solve.content = size;

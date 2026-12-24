@@ -1755,8 +1755,8 @@ fn anchored_text_box(
         rotation_deg: (geometry.rotation_deg != 0.0).then_some(geometry.rotation_deg),
         opacity: None,
         stroke_opacity: None,
+        stroke_gradient: None,
         shadow: None,
-        top_bevel: None,
     });
     crate::ir::SheetTextBox {
         anchor_row: placed.anchor_row,
@@ -1900,8 +1900,8 @@ fn anchored_line_shape(
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: None,
-            top_bevel: None,
         },
         clip_window: None,
     }
