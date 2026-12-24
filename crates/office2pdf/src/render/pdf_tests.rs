@@ -778,6 +778,21 @@ fn a_listed_family_this_host_lacks_is_measured_by_its_reference_hhea() {
         Some(tahoma),
         "the family name is matched as Office matches it, case-insensitively"
     );
+    for (family, stand_in, ascender, descender) in [
+        ("Verdana", "DejaVu Sans Office", 2059, -430),
+        ("Comic Sans MS", "Comic Relief", 2257, -597),
+    ] {
+        assert_eq!(
+            reference_hhea_unless_own_face(family, Some(stand_in)),
+            Some(HheaMetrics {
+                ascender,
+                descender,
+                line_gap: 0,
+                units_per_em: 2048,
+            }),
+            "{family} must keep its own line on {stand_in}"
+        );
+    }
     for own in ["Tahoma", "tahoma"] {
         assert_eq!(
             reference_hhea_unless_own_face("Tahoma", Some(own)),
@@ -787,8 +802,8 @@ fn a_listed_family_this_host_lacks_is_measured_by_its_reference_hhea() {
     }
     for (family, resolved) in [
         ("Arial", Some("Liberation Sans")),
-        ("Verdana", Some("DejaVu Sans")),
-        ("Verdana", None),
+        ("Georgia", Some("DejaVu Serif")),
+        ("Georgia", None),
     ] {
         assert_eq!(
             reference_hhea_unless_own_face(family, resolved),

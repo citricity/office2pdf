@@ -156,27 +156,28 @@ fn monotype_brand_name_is_not_misclassified_as_monospace() {
 #[test]
 fn test_comic_sans_substitutes() {
     let subs = substitutes("Comic Sans MS").expect("Comic Sans MS should have substitutes");
-    assert!(subs.contains(&"Comic Neue"));
+    assert_eq!(subs, ["Comic Relief", "Comic Neue"]);
 }
 
 #[test]
 fn test_verdana_substitutes() {
     let subs = substitutes("Verdana").expect("Verdana should have substitutes");
-    assert!(subs.contains(&"DejaVu Sans"));
+    assert_eq!(subs, ["DejaVu Sans Office", "DejaVu Sans"]);
 }
 
 #[test]
-fn tahoma_resolves_through_the_arial_metric_sans_chain() {
+fn tahoma_resolves_through_its_metric_twin_then_the_arial_chain() {
     // Tahoma's name carries no class token and the DOCX reader keeps no
     // declared class, so an unlisted Tahoma fell to the default serif (issue
     // #2235). Over the lines Word set in Tahoma 10 in the issue's docxide
     // cases, Liberation Sans runs 2.9% wide and DejaVu Sans, Verdana's stand-in,
-    // 13.2%, so Tahoma follows Arial's chain rather than Verdana's.
+    // 13.2%, so Tahoma follows Arial's chain rather than Verdana's. The bundled
+    // Wine Tahoma has Tahoma's own widths, so it leads.
     for family in ["Tahoma", "tahoma", "TAHOMA"] {
         assert_eq!(
             substitutes(family),
-            Some(&["Liberation Sans", "Arimo"][..]),
-            "{family} must take the Arial-metric sans chain"
+            Some(&["Wine Tahoma", "Liberation Sans", "Arimo"][..]),
+            "{family} must take its metric twin, then the Arial-metric sans chain"
         );
     }
 }
@@ -729,7 +730,7 @@ fn test_font_with_fallbacks_single_named_substitute_then_the_class_tail() {
     let result = font_with_fallbacks_for_text("Comic Sans MS", "");
     assert_eq!(
         result,
-        r#"("Comic Sans MS", "Comic Neue", "Liberation Sans", "Calibri", "Arimo", "DejaVu Sans", "Helvetica")"#
+        r#"("Comic Sans MS", "Comic Relief", "Comic Neue", "Liberation Sans", "Calibri", "Arimo", "DejaVu Sans", "Helvetica")"#
     );
 }
 
@@ -741,7 +742,7 @@ fn a_missing_tahoma_paints_from_sans_faces_only() {
     let result = font_with_fallbacks_for_text("Tahoma", "");
     assert_eq!(
         result,
-        r#"("Tahoma", "Liberation Sans", "Arimo", "Calibri", "DejaVu Sans", "Helvetica")"#
+        r#"("Tahoma", "Wine Tahoma", "Liberation Sans", "Arimo", "Calibri", "DejaVu Sans", "Helvetica")"#
     );
 }
 

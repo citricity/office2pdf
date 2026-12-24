@@ -2642,6 +2642,7 @@ const WINDOWS_REFERENCE_LINE_METRICS: &[(&str, f64, f64)] = &[
     ("times new roman", 1825.0, 443.0),
     ("verdana", 2059.0, 430.0),
     ("tahoma", 2049.0, 423.0),
+    ("comic sans ms", 2257.0, 597.0),
     ("cambria", 1946.0, 455.0),
     ("courier new", 1705.0, 615.0),
     ("segoe ui", 2210.0, 640.0),

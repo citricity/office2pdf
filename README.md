@@ -49,7 +49,8 @@ cargo install office2pdf-cli --locked --no-default-features
 ```
 
 Native font discovery, document-embedded fonts, caller-provided fonts, and
-Office-specific bundled Noto/Selawik fallbacks remain available. Documents that
+Office-specific bundled fallbacks (see `crates/office2pdf/fonts/README.md`) remain
+available. Documents that
 use Typst's fonts may render differently; supply suitable fonts with
 `ConvertOptions::font_paths` / `font_bytes` (CLI: `--font-path`). Equations need
 a suitable math font installed when Typst's math fonts are omitted.

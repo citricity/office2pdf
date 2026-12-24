@@ -668,6 +668,16 @@ fn get_fonts_for_extra_paths(font_paths: &[PathBuf]) -> Arc<CachedFontData> {
     cached
 }
 
+/// Whether the font set a conversion with these font directories compiles
+/// against, the host's fonts included, has `family`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn host_has_family(font_dirs: &[PathBuf], family: &str) -> bool {
+    let search_paths = super::font_context::conversion_search_paths(font_dirs);
+    get_fonts_for_extra_paths(&search_paths)
+        .book
+        .contains_family(&family.to_lowercase())
+}
+
 /// Get or initialize cached embedded-only fonts.
 fn get_embedded_fonts() -> &'static CachedFontData {
     EMBEDDED_FONTS.get_or_init(|| {
@@ -2418,16 +2428,32 @@ impl HheaMetrics {
 /// Tahoma is read from the Tahoma and Tahoma Bold subsets Microsoft Word
 /// exports embed, in docxide-pdf's `page-header-ordinary-marker` and
 /// `rehab_centre_physio_posting` references; both weights declare 2049/-423/0
-/// at 2048 units per em. Liberation Sans, its paint substitute since issue
-/// #2235, declares 1854/-434/67, which advanced each single-spaced Tahoma line
+/// at 2048 units per em. Liberation Sans, its paint substitute where the
+/// bundled Wine Tahoma is not loaded (issue #2235), declares 1854/-434/67, which advanced each single-spaced Tahoma line
 /// 4.7% short. Converting that reference's own document with the subset on
 /// `--font-path` puts both of its lines within 0.1pt of Word's baselines
 /// (issue #2247).
+///
+/// Verdana and Comic Sans MS declare the same line in `hhea` and in OS/2's
+/// `usWin*`, while their bundled stand-ins declare 1901/-483/0 and
+/// 2160/-697/0.
 fn reference_hhea(family: &str) -> Option<HheaMetrics> {
     match family.trim().to_ascii_lowercase().as_str() {
         "tahoma" => Some(HheaMetrics {
             ascender: 2049,
             descender: -423,
+            line_gap: 0,
+            units_per_em: 2048,
+        }),
+        "verdana" => Some(HheaMetrics {
+            ascender: 2059,
+            descender: -430,
+            line_gap: 0,
+            units_per_em: 2048,
+        }),
+        "comic sans ms" => Some(HheaMetrics {
+            ascender: 2257,
+            descender: -597,
             line_gap: 0,
             units_per_em: 2048,
         }),

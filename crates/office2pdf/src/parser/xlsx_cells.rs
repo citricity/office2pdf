@@ -1826,7 +1826,7 @@ pub(super) fn reference_digit_advance_em(family: &str, bold: bool) -> Option<f64
         // Tahoma's bold digits (1304/2048em) are ~17% wider than regular
         // (1118/2048em), read from the Tahoma and Tahoma Bold subsets a
         // Microsoft Word export embeds. Without these a host lacking Tahoma
-        // priced its columns on Liberation Sans, its paint substitute, and
+        // priced its columns on Liberation Sans, then its paint substitute, and
         // a 10pt column unit rounded to 6pt where Tahoma gives 5pt (issue
         // #2235).
         "tahoma" => Some(if bold { 0.63671875 } else { 0.5458984375 }),
