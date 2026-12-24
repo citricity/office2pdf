@@ -1474,6 +1474,22 @@ fn plan_categories(chart: &Chart, face: &Face, plot_w: f64, free_h: f64) -> Cate
     plan
 }
 
+/// Cut turned labels that run past `room` below a plot whose place is stated,
+/// which cannot make way for them.
+fn cut_to_room(plan: &mut CategoryPlan, face: &Face, room: f64) {
+    let Some(deg) = plan.turn else { return };
+    let turn: f64 = deg.to_radians();
+    let reach: f64 = room - face.label_gap() - (face.ascent + face.descent) * turn.cos().abs();
+    let longest: f64 = reach / turn.sin().abs().max(0.01);
+    // With no room for a few letters the labels are left to overrun.
+    if longest < 2.0 * face.size {
+        return;
+    }
+    for line in plan.labels.iter_mut().flat_map(|(_, lines)| lines) {
+        shorten(line, face, longest);
+    }
+}
+
 /// Cut `text` short with an ellipsis where it is wider than `max_w`.
 fn shorten(text: &mut String, face: &Face, max_w: f64) {
     if face.width(text) <= max_w {
@@ -2173,6 +2189,9 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let free_h: f64 = frame_h - title_band - legend_t - band_b;
     let mut plan: Option<CategoryPlan> = (category_labels && !horizontal && !xy)
         .then(|| plan_categories(chart, &category_face, plot_w, free_h));
+    if let (Some(stated), Some(plan), true) = (stated, &mut plan, details.on_slide) {
+        cut_to_room(plan, &category_face, frame_h - band_b - stated.bottom());
+    }
     if stated.is_none() && details.on_slide && points_on_ticks(chart) {
         // The labels at either end keep clear of the chart area's edges.
         for _ in 0..2 {

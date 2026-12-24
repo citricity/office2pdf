@@ -856,6 +856,31 @@ fn a_legend_of_lines_keeps_its_distance() {
     assert!(wide - narrow > 3.0, "{narrow} {wide}");
 }
 
+/// Upright labels under a plot whose place is stated are cut where the chart
+/// ends.
+#[test]
+fn upright_labels_are_cut_at_the_charts_foot() {
+    let upright = |height: f64| {
+        let layout = format!(
+            r#"<c:plotArea><c:layout><c:manualLayout><c:layoutTarget val="inner"/><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="0.1"/><c:y val="0.05"/><c:w val="0.8"/><c:h val="{height}"/></c:manualLayout></c:layout>"#
+        );
+        let xml: String = chart_xml(2, COLUMNS, &names(&["Longlabels", "B"]), &[3.0, 9.0], 18)
+            .replace("<c:plotArea><c:layout/>", &layout)
+            .replacen(
+                "<c:crossAx",
+                r#"<c:txPr><a:bodyPr rot="-5400000"/><a:p><a:pPr><a:defRPr sz="1800"/></a:pPr></a:p></c:txPr><c:crossAx"#,
+                1,
+            );
+        drawn(&xml, None).1
+    };
+    assert!(has_label(&upright(0.5), "Longlabels"));
+    let cut: String = upright(0.75);
+    assert!(
+        !has_label(&cut, "Longlabels") && cut.contains('\u{2026}'),
+        "{cut}"
+    );
+}
+
 /// Beside the plot, each family of a combined chart lists its own series:
 /// the stacked columns last to first, and the areas before all of them.
 #[test]
