@@ -161,8 +161,9 @@ pub(super) fn extend_office_stand_ins(
         if !requested.contains(stand_in.requested)
             || has_family(stand_in.requested)
             || fonts.iter().any(|font| {
-                let family: &str = &font.info().family;
-                family == stand_in.family || family.eq_ignore_ascii_case(stand_in.requested)
+                // Two stand-ins may be members of one family.
+                stand_in.fonts().iter().any(|own| own.info() == font.info())
+                    || font.info().family.eq_ignore_ascii_case(stand_in.requested)
             })
         {
             continue;

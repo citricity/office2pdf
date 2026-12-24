@@ -155,7 +155,8 @@ office2pdf report.docx --font-path /usr/share/fonts/custom
 ```
 
 Font names such as `Arial Narrow` select the family's width member when available.
-Aptos and its width members require an explicit font input.
+Aptos and Aptos Narrow are drawn in bundled stand-ins with the same letter
+widths unless you supply the fonts themselves.
 
 On macOS, `office2pdf` automatically searches fonts bundled in Microsoft Office
 applications before falling back to regular system fonts. Where a face under
