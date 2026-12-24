@@ -87,6 +87,12 @@ pub(super) fn without_headroom(mut chart: Chart) -> Chart {
     chart
 }
 
+/// How much farther than 10pt names those of `size` stand from the depth axis
+/// of a chart in perspective: measured at 14pt and 18pt.
+fn larger_text_gap(size: f64) -> f64 {
+    0.55 * (size - 10.0).max(0.0)
+}
+
 /// The room the names along the depth axis take beside the plot.
 pub(super) fn depth_labels_width(chart: &Chart, view: &ChartView3d, face: &Face) -> f64 {
     if !names_series(chart, view) {
@@ -95,7 +101,7 @@ pub(super) fn depth_labels_width(chart: &Chart, view: &ChartView3d, face: &Face)
     let names: Vec<String> = (0..chart.series.len())
         .map(|s| series_name(chart, s))
         .collect();
-    face.widest(&names) + DEPTH_LABEL_TRAIL_PT
+    face.widest(&names) + DEPTH_LABEL_TRAIL_PT + larger_text_gap(face.size)
 }
 
 fn names_series(chart: &Chart, view: &ChartView3d) -> bool {
@@ -851,7 +857,9 @@ impl<'a> Scene<'a> {
         // The flatter the axis, the farther a label beside it stands off for
         // its corner to clear it; past a point it hangs under the axis.
         let gap: f64 = if self.distance.is_some() {
-            DEPTH_LABEL_PT + (DEPTH_LABEL_SIZE_SHARE + DEPTH_LABEL_SLOPE_SHARE * corner) * face.size
+            DEPTH_LABEL_PT
+                + larger_text_gap(face.size)
+                + (DEPTH_LABEL_SIZE_SHARE + DEPTH_LABEL_SLOPE_SHARE * corner) * face.size
         } else {
             SLANTED_DEPTH_LABEL_PT
         };

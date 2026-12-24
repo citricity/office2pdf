@@ -452,15 +452,6 @@ fn picture_fill(rid: &str, placement: &str) -> String {
     format!(r#"<a:blipFill><a:blip r:embed="{rid}"/>{placement}</a:blipFill>"#)
 }
 
-/// Whether any text of the chart states a size to kern from: `kern="1200"`,
-/// as opposed to none or `kern="0"`.
-fn states_kerning(chart_xml: &str) -> bool {
-    chart_xml
-        .split(" kern=\"")
-        .skip(1)
-        .any(|rest| !rest.starts_with("0\""))
-}
-
 /// Whether the chart may hold Hebrew, Arabic or their like. The shaper returns
 /// the glyphs of such text out of order when its kerning is switched off, and
 /// panics over it in a debug build. A character reference is not looked up
@@ -524,7 +515,8 @@ const MAX_CATEGORIES: usize = 100_000;
 /// levels of a multi-level category axis, and whether a radar is filled.
 pub(super) fn apply_slide_details(chart: &mut Chart, chart_xml: &str, absent_is_true: bool) {
     chart.axis_details.on_slide = true;
-    chart.axis_details.unkerned = !states_kerning(chart_xml) && !may_run_right_to_left(chart_xml);
+    // PowerPoint kerns the titles alone, whatever the chart's text states.
+    chart.axis_details.unkerned = !may_run_right_to_left(chart_xml);
     let (title, legend) = overlays_stated(chart_xml);
     if absent_is_true {
         chart.axis_details.title_overlay |= !title;

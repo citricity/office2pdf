@@ -648,14 +648,15 @@ fn an_unknown_extended_chart_leaves_its_fallback() {
     assert!(source.contains("Fallback"));
 }
 
-/// Chart text is kerned only where the chart says from which size.
+/// PowerPoint prints chart text without kerning, whatever size the file states
+/// it from.
 #[test]
-fn chart_text_is_kerned_only_where_it_says_so() {
+fn chart_text_is_not_kerned() {
     let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[30.0, 90.0], 18);
     let off = "#set text(kerning: false)";
     assert!(drawn(&xml, None).1.contains(off));
     let kerned: String = xml.replace(r#"sz="1800""#, r#"sz="1800" kern="1200""#);
-    assert!(!drawn(&kerned, None).1.contains(off));
+    assert!(drawn(&kerned, None).1.contains(off));
     // The shaper mixes right-to-left text up without its kerning.
     let hebrew: String = xml.replace("<c:v>A<", "<c:v>\u{5e9}\u{5dc}\u{5d5}\u{5dd}<");
     assert!(!drawn(&hebrew, None).1.contains(off));
@@ -764,7 +765,8 @@ fn a_labelled_doughnut_is_smaller() {
             .fold(0.0, |reach, y| f64::max(reach, 160.0 - y))
     };
     let share: f64 = reach(&labelled) / reach(&ring(""));
-    assert!((share - 0.86).abs() < 1e-3, "{share}");
+    // Seven eighths of the chart, less the margin: 129 of 149 points.
+    assert!((share - 129.0 / 149.0).abs() < 1e-3, "{share}");
 }
 
 /// An automatic marker grows with its line.
@@ -1272,4 +1274,184 @@ fn hidden_category_labels_keep_the_unit() {
             .count()
     };
     assert_eq!(count(&shown), count(&hidden));
+}
+
+/// Labels outside a pie stand off by a share of its radius.
+#[test]
+fn labels_stand_off_a_pie_by_a_share_of_its_radius() {
+    let labels = r#"<c:dLbls><c:dLblPos val="outEnd"/><c:showVal val="1"/></c:dLbls><c:cat>"#;
+    let xml: String = chart_xml(2, PIE, &names(&["A", "B"]), &[7.0, 7.0], 10)
+        .replacen("<c:cat>", labels, 1)
+        .replace(r#"<c:v>7</c:v>"#, r#"<c:v>50</c:v>"#);
+    let source: String = drawn(&xml, None).1;
+    // The first half's label stands right of the pie: a radius of 129 and a
+    // twentieth past the chart's middle, and half its own width of 16.
+    let line = source.lines().find(|line| has_label(line, "50")).unwrap();
+    let width: f64 = line
+        .split("width: ")
+        .nth(1)
+        .unwrap()
+        .split("pt")
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let middle: f64 = label_place(line, "50").0 + width / 2.0;
+    assert!(
+        (middle - (240.0 + 1.05 * 129.0 + 8.0)).abs() < 1.0,
+        "{line}"
+    );
+}
+
+/// The runs of a title that look different keep their looks, and those of a
+/// title of one look are set as one string.
+#[test]
+fn a_titles_runs_keep_their_looks() {
+    let titled = |second: &str| {
+        let title: String = format!(
+            r#"<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:rPr sz="2000" b="1"/><a:t>Large</a:t></a:r><a:r><a:rPr {second}/><a:t>small</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>"#
+        );
+        let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[3.0, 9.0], 10)
+            .replace(r#"<c:autoTitleDeleted val="1"/>"#, &title);
+        drawn(&xml, None).1
+    };
+    let mixed = titled(r#"sz="900" b="0" i="1" u="sng""#);
+    let run = |text: &str| mixed.lines().find(|line| has_label(line, text));
+    assert!(run("Large").unwrap().contains("20pt"), "{mixed}");
+    let small: &str = run("small").unwrap();
+    assert!(small.contains("9pt") && small.contains("italic"), "{small}");
+    assert!(has_label(&titled(r#"sz="2000" b="1""#), "Largesmall"));
+}
+
+/// Labels print the texts of the cells the file names for them.
+#[test]
+fn labels_print_the_cells_they_name() {
+    let range = r#"<c:extLst><c:ext uri="{02D57815-91ED-43cb-92C2-25804820EDAC}" xmlns:c15="http://schemas.microsoft.com/office/drawing/2012/chart"><c15:datalabelsRange><c15:f>S!$A$1:$A$2</c15:f><c15:dlblRangeCache><c:ptCount val="2"/><c:pt idx="0"><c:v>First</c:v></c:pt><c:pt idx="1"><c:v>Second</c:v></c:pt></c15:dlblRangeCache></c15:datalabelsRange></c:ext></c:extLst></c:ser>"#;
+    let shown = r#"<c:dLbls><c:showVal val="0"/><c:extLst><c:ext uri="{CE6537A1-D6FC-4f65-9D91-7224C49458BB}" xmlns:c15="http://schemas.microsoft.com/office/drawing/2012/chart"><c15:showDataLabelsRange val="1"/></c:ext></c:extLst></c:dLbls><c:cat>"#;
+    let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[3.0, 9.0], 10)
+        .replacen("<c:cat>", shown, 1)
+        .replace("</c:ser>", range);
+    let source: String = drawn(&xml, None).1;
+    assert!(has_label(&source, "First") && has_label(&source, "Second"));
+}
+
+/// The spaces a number format keeps beside a value are printed.
+#[test]
+fn a_formats_padding_is_printed() {
+    let formatted = |code: &str| {
+        let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[3.0, 9.0], 10).replace(
+            r#"<c:axPos val="l"/><c:majorGridlines/>"#,
+            &format!(
+                r#"<c:axPos val="l"/><c:majorGridlines/><c:numFmt formatCode="{code}" sourceLinked="0"/>"#
+            ),
+        );
+        drawn(&xml, None).1
+    };
+    let right = |source: &str| label_place(source, "A").0;
+    let plain: String = formatted("0");
+    let padded: String = formatted("0_)");
+    assert!(has_label(&plain, "10"));
+    // The plot begins further right by the space.
+    assert!(right(&padded) > right(&plain) + 0.5);
+}
+
+/// Values below zero do not add to what a stack reaches above it.
+#[test]
+fn a_stacks_end_counts_the_positive_values() {
+    let stacked = (
+        "barChart",
+        r#"<c:barDir val="col"/><c:grouping val="stacked"/>"#,
+    );
+    let one: String = chart_xml(2, stacked, &names(&["A", "B"]), &[30.0, 90.0], 10);
+    let from: usize = one.find("<c:ser>").unwrap();
+    let to: usize = one.find("</c:ser>").unwrap() + "</c:ser>".len();
+    let below: String = one[from..to]
+        .replace(r#"val="0"/>"#, r#"val="1"/>"#)
+        .replace("<c:v>30<", "<c:v>-80<")
+        .replace("<c:v>90<", "<c:v>-80<");
+    let source: String = drawn(&format!("{}{below}{}", &one[..to], &one[to..]), None).1;
+    assert!(has_label(&source, "100") && has_label(&source, "-100"));
+    assert!(!has_label(&source, "120"));
+}
+
+/// Lines stacked over columns run at their sums, on the columns' axis.
+#[test]
+fn lines_stacked_over_columns_add_up() {
+    let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[30.0, 90.0], 10);
+    let line = |grouping: &str| {
+        let series = |at: u32| {
+            format!(
+                r#"<c:ser><c:idx val="{at}"/><c:order val="{at}"/>{}</c:ser>"#,
+                values("val", &[40.0, 20.0])
+            )
+        };
+        let lines: String = format!(
+            r#"</c:barChart><c:lineChart><c:grouping val="{grouping}"/>{}{}<c:axId val="1"/><c:axId val="2"/></c:lineChart>"#,
+            series(1),
+            series(2)
+        );
+        let (chart, source) = drawn(&xml.replace("</c:barChart>", &lines), None);
+        assert!(has_label(&source, "0"), "{source}");
+        chart.unwrap().series[2].values.clone()
+    };
+    assert_eq!(line("standard"), [40.0, 20.0]);
+    assert_eq!(line("stacked"), [80.0, 40.0]);
+    assert_eq!(line("percentStacked"), [1.0, 1.0]);
+
+    // Columns of much the same height still stand on zero where a line laid
+    // over them runs near it.
+    let level: String = chart_xml(
+        2,
+        (
+            COLUMNS.0,
+            r#"<c:barDir val="col"/><c:grouping val="stacked"/>"#,
+        ),
+        &names(&["A", "B"]),
+        &[88.0, 90.0],
+        10,
+    );
+    let over: String = format!(
+        r#"</c:barChart><c:lineChart><c:grouping val="standard"/><c:ser><c:idx val="1"/><c:order val="1"/>{}</c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart>"#,
+        values("val", &[1.0, 1.0])
+    );
+    assert!(!has_label(&drawn(&level, None).1, "0"));
+    assert!(has_label(
+        &drawn(&level.replace("</c:barChart>", &over), None).1,
+        "0"
+    ));
+}
+
+/// A legend below the plot spreads its entries over a fifth more than they
+/// take, and stands in columns where one row has no room for them.
+#[test]
+fn a_legends_rows_line_up_in_columns() {
+    let listed = |many: usize, name: &str| {
+        let one: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[3.0, 9.0], 10);
+        let from: usize = one.find("<c:ser>").unwrap();
+        let to: usize = one.find("</c:ser>").unwrap() + "</c:ser>".len();
+        let series: String = (0..many)
+            .map(|at| {
+                one[from..to].replace(
+                    r#"<c:idx val="0"/><c:order val="0"/>"#,
+                    &format!(
+                        r#"<c:idx val="{at}"/><c:order val="{at}"/><c:tx><c:v>{name}{at}</c:v></c:tx>"#
+                    ),
+                )
+            })
+            .collect();
+        let xml: String = format!("{}{series}{}", &one[..from], &one[to..])
+            .replace("</c:plotArea>", &legend("b", ""));
+        drawn(&xml, None).1
+    };
+    let row = listed(3, "Name");
+    let at = |source: &str, text: &str| label_place(source, text);
+    assert_eq!(at(&row, "Name0").1, at(&row, "Name2").1);
+    let grid = listed(5, "A rather long name of one series ");
+    let named = |at_index: usize| {
+        at(
+            &grid,
+            &format!("A rather long name of one series {at_index}"),
+        )
+    };
+    assert!(named(2).1 > named(0).1 && (named(2).0 - named(0).0).abs() < 0.01);
 }

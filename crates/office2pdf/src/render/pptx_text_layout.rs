@@ -530,7 +530,7 @@ const WINDOWS_SHARES: &[(&str, (f64, f64))] = &[
     ("Arial Black", (1.1006, 0.3096)),
 ];
 
-fn windows_shares(family: &str) -> Option<(f64, f64)> {
+pub(super) fn windows_shares(family: &str) -> Option<(f64, f64)> {
     WINDOWS_SHARES
         .iter()
         .find(|(known, _)| known.eq_ignore_ascii_case(family.trim()))
