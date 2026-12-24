@@ -3372,8 +3372,11 @@ impl<'a> SlideXmlParser<'a> {
             // the Empty-event arms below would miss them.
             name if crate::parser::drawingml::is_color(name) && self.in_style_ln_ref => {
                 let parsed = parse_color_from_start(reader, e, self.ctx.theme, self.ctx.color_map);
-                self.shape.style_ln_color = parsed.color;
-                self.shape.style_ln_alpha = parsed.alpha;
+                // Style 0 is "no line", whatever colour stands beside it.
+                if self.shape.style_ln_idx.is_some() {
+                    self.shape.style_ln_color = parsed.color;
+                    self.shape.style_ln_alpha = parsed.alpha;
+                }
             }
             name if crate::parser::drawingml::is_color(name) && self.in_style_fill_ref => {
                 let parsed = parse_color_from_start(reader, e, self.ctx.theme, self.ctx.color_map);
@@ -3770,8 +3773,11 @@ impl<'a> SlideXmlParser<'a> {
             }
             name if crate::parser::drawingml::is_color(name) && self.in_style_ln_ref => {
                 let parsed = parse_color_from_empty(e, self.ctx.theme, self.ctx.color_map);
-                self.shape.style_ln_color = parsed.color;
-                self.shape.style_ln_alpha = parsed.alpha;
+                // Style 0 is "no line", whatever colour stands beside it.
+                if self.shape.style_ln_idx.is_some() {
+                    self.shape.style_ln_color = parsed.color;
+                    self.shape.style_ln_alpha = parsed.alpha;
+                }
             }
             name if crate::parser::drawingml::is_color(name) && self.in_style_effect_ref => {
                 let parsed = parse_color_from_empty(e, self.ctx.theme, self.ctx.color_map);
