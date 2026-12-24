@@ -457,6 +457,9 @@ fn chart_text_is_kerned_only_where_it_says_so() {
     assert!(drawn(&xml, None).1.contains(off));
     let kerned: String = xml.replace(r#"sz="1800""#, r#"sz="1800" kern="1200""#);
     assert!(!drawn(&kerned, None).1.contains(off));
+    // The shaper mixes right-to-left text up without its kerning.
+    let hebrew: String = xml.replace("<c:v>A<", "<c:v>\u{5e9}\u{5dc}\u{5d5}\u{5dd}<");
+    assert!(!drawn(&hebrew, None).1.contains(off));
     // A title is, up to its hyphens.
     let titled: String = xml.replace(
         r#"<c:autoTitleDeleted val="1"/>"#,

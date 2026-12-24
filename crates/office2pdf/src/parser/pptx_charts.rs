@@ -354,6 +354,20 @@ fn states_kerning(chart_xml: &str) -> bool {
         .any(|rest| !rest.starts_with("0\""))
 }
 
+/// Whether the chart may hold Hebrew, Arabic or their like. The shaper returns
+/// the glyphs of such text out of order when its kerning is switched off, and
+/// panics over it in a debug build. A character reference is not looked up
+/// but counts as one.
+fn may_run_right_to_left(chart_xml: &str) -> bool {
+    chart_xml.contains("&#")
+        || chart_xml.chars().any(|character| {
+            matches!(
+                u32::from(character),
+                0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFC | 0x1_0800..=0x1_0FFF | 0x1_E800..=0x1_EFFF
+            )
+        })
+}
+
 /// Whether the chart's title and its legend, where it has them, state
 /// `c:overlay`.
 fn overlays_stated(chart_xml: &str) -> (bool, bool) {
@@ -403,7 +417,7 @@ const MAX_CATEGORIES: usize = 100_000;
 /// levels of a multi-level category axis, and whether a radar is filled.
 pub(super) fn apply_slide_details(chart: &mut Chart, chart_xml: &str, absent_is_true: bool) {
     chart.axis_details.on_slide = true;
-    chart.axis_details.unkerned = !states_kerning(chart_xml);
+    chart.axis_details.unkerned = !states_kerning(chart_xml) && !may_run_right_to_left(chart_xml);
     let (title, legend) = overlays_stated(chart_xml);
     if absent_is_true {
         chart.axis_details.title_overlay |= !title;
