@@ -33,17 +33,19 @@ fn a_marker_reads_back() {
             wraps: true,
             fills_track: false,
         },
+        Some([0.0, -1.0, 1.0, 0.0]),
     );
     let warp: Warp = parse_marker(&marker).unwrap();
     assert_eq!(warp.alignments, vec![0.5, 1.0]);
     assert!(warp.fit.wraps && !warp.fit.fills_track);
     assert!(matches!(warp.outline, WarpOutline::Bands(_)));
+    assert_eq!(warp.camera, Some([0.0, -1.0, 1.0, 0.0]));
     assert!(parse_marker("o2p-warp|textWave1|x|y||").is_none());
 }
 
 /// The text runs of a page with this text in a warped box of 200 by 100 points.
 fn warped(preset: &str, fit: Fit, text: &str) -> Vec<crate::render::pdf::PlacedTextRun> {
-    let marker: String = warp_marker(preset, (200.0, 100.0), &[0.5], &[], fit);
+    let marker: String = warp_marker(preset, (200.0, 100.0), &[0.5], &[], fit, None);
     let source: String = format!(
         "#set text(font: \"Libertinus Serif\", size: 20pt)\n\
          #box(width: 200pt, height: 100pt, clip: true)[#place(top + left, metadata(\"{marker}\"))\
@@ -97,4 +99,14 @@ fn spaces_at_the_ends_of_a_line_count() {
     assert_eq!(line("ab  ", true), (None, Some(2.0)));
     assert_eq!(line("ab  ", false), (None, Some(4.0)));
     assert_eq!(line("  ", false), (None, None));
+}
+
+/// A camera's map leaves the middle of the drawn letters in place.
+#[test]
+fn a_camera_turns_the_letters_about_their_middle() {
+    let transform = shown_about([0.0, -1.0, 1.0, 0.0], [10.0, 20.0, 50.0, 40.0]);
+    let at = |x: f64, y: f64| dot(Point::new(Abs::pt(x), Abs::pt(y)).transform(transform));
+    let near = |a: Dot, b: Dot| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9;
+    assert!(near(at(30.0, 30.0), (30.0, 30.0)));
+    assert!(near(at(50.0, 30.0), (30.0, 50.0)));
 }

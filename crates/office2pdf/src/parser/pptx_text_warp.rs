@@ -88,6 +88,7 @@ pub(super) fn warp_text(
                     adjustments: warp.adjustments.clone(),
                     fills_track,
                     rotation_deg,
+                    camera: None,
                 })),
             }
         })

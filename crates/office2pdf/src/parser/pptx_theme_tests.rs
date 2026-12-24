@@ -832,16 +832,21 @@ fn effect_ref_binds_its_color_to_the_placeholder() {
 }
 
 /// The theme effect style keeps its `scene3d`/`sp3d` siblings alongside the
-/// already-supported shadow. This is the 5 x 2pt top bevel used by
-/// `customGeo.pptx` page 44 (issue #1298).
+/// shadow: the 5 x 2pt top bevel of `customGeo.pptx` page 44 (issue #1298).
 #[test]
 fn effect_ref_resolves_the_theme_top_bevel() {
     let theme = parse_theme_xml(theme_xml_with_effect_styles());
-    let bevel = resolve_effect_ref_top_bevel(3, &theme)
-        .expect("idx 3 resolves its orthographic three-point top bevel");
+    let scene = |index: i64| scene3d::effect_style_scene(index, &theme, &default_color_map());
+    let relief = scene(3)
+        .and_then(|scene| scene.relief())
+        .expect("idx 3 has an orthographic three-point top bevel");
+    let bevel = relief.bevel.expect("a relief of a bevel");
 
     assert!((bevel.width - 5.0).abs() < 1e-9);
     assert!((bevel.height - 2.0).abs() < 1e-9);
+    for without in [0, 1, 4] {
+        assert!(scene(without).is_none());
+    }
 }
 
 /// `idx="0"` means no effect, and an index past the list resolves to nothing
@@ -883,7 +888,7 @@ fn first_shape_shadow(slide: &str) -> Option<Shadow> {
         })
 }
 
-fn first_shape_top_bevel(slide: &str) -> Option<TopBevel> {
+fn first_shape_relief(slide: &str) -> Option<crate::ir::Relief> {
     let data = build_test_pptx_with_theme_layout_master(
         9144000,
         6858000,
@@ -900,7 +905,7 @@ fn first_shape_top_bevel(slide: &str) -> Option<TopBevel> {
             _ => Vec::new(),
         })
         .find_map(|element| match element.kind {
-            FixedElementKind::Shape(ref shape) => shape.top_bevel.clone(),
+            FixedElementKind::Effected(ref effected) => effected.effects.relief.clone(),
             _ => None,
         })
 }
@@ -925,10 +930,10 @@ fn styled_shape_inherits_the_theme_top_bevel_through_effect_ref() {
         r#"<a:lnRef idx="2"><a:schemeClr val="accent1"/></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="3"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef>"#,
     );
 
-    let bevel = first_shape_top_bevel(&slide).expect("the theme bevel reaches the shape");
+    let relief = first_shape_relief(&slide).expect("the theme bevel reaches the shape");
+    let bevel = relief.bevel.unwrap();
     assert!((bevel.width - 5.0).abs() < 1e-9);
     assert!((bevel.height - 2.0).abs() < 1e-9);
-    assert!((bevel.light_rig_rotation_deg - 20.0).abs() < 1e-9);
 }
 
 /// An `<a:effectLst/>` of the shape's own means "no effect" and must win over

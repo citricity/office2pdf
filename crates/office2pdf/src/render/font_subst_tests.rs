@@ -2728,6 +2728,7 @@ fn a_warped_drawing_label_requests_its_font() {
         adjustments: Vec::new(),
         fills_track: false,
         rotation_deg: 0.0,
+        camera: None,
     })));
     let group = Block::DrawingGroup(Box::new(crate::ir::DrawingGroup {
         width: 10.0,

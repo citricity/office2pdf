@@ -14,7 +14,7 @@ use super::placeholders::PlaceholderGeometryMap;
 use super::preset_geometry::{
     GeometrySource, ResolvedGeometry, flip_text_rect, paint_paths, resolve_paths, resolve_preset,
 };
-use super::scene3d::{Scene3d, SceneFrame, show_scene, show_text_scene};
+use super::scene3d::{Scene3d, SceneFrame, effect_style_scene, show_scene, show_text_scene};
 use super::text_paint::{cast_effects, fill_with_gradient, leave_unfilled, outline_glyphs};
 use super::text_warp::{TextWarp, turn_text, warp_text};
 use super::theme::{resolve_effects_ref, resolve_theme_line_color};
@@ -1793,6 +1793,14 @@ fn finalize_picture(
             } else {
                 data
             };
+            let is_masked: bool =
+                !pic.custom_geometry.is_empty() || clip_shape == Some(ImageClipShape::Ellipse);
+            let (data, format) = if is_masked && format != ImageFormat::Svg {
+                fine_enough_to_mask(&data, (emu_to_pt(pic.cx), emu_to_pt(pic.cy)))
+                    .unwrap_or((data, format))
+            } else {
+                (data, format)
+            };
             // Typst's corner radius expresses a rounded rectangle and nothing
             // else, so the crops it cannot draw are clipped out here instead:
             // baked into the alpha mask for a raster, wrapped in a
@@ -2114,6 +2122,40 @@ fn picture_mask_source_frame(
         width / fill_width,
         height / fill_height,
     )
+}
+
+/// Samples per point a mask's edge needs to look smooth.
+const MASK_SAMPLES_PER_PT: f64 = 2.0;
+const MAX_MASK_SIDE: f64 = 2400.0;
+
+/// A bitmap coarser than the edge it is to be cut along, each sample repeated
+/// until it is fine enough. `None` when it already is.
+fn fine_enough_to_mask(
+    data: &[u8],
+    (width_pt, height_pt): (f64, f64),
+) -> Option<(Vec<u8>, ImageFormat)> {
+    let picture = image::load_from_memory(data).ok()?;
+    let times = |samples: u32, length: f64| {
+        let wanted: f64 = (length * MASK_SAMPLES_PER_PT).min(MAX_MASK_SIDE);
+        (wanted / f64::from(samples.max(1))).ceil().max(1.0) as u32
+    };
+    let (across, down) = (
+        times(picture.width(), width_pt),
+        times(picture.height(), height_pt),
+    );
+    if across == 1 && down == 1 {
+        return None;
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    picture
+        .resize_exact(
+            picture.width() * across,
+            picture.height() * down,
+            image::imageops::FilterType::Nearest,
+        )
+        .write_to(&mut out, image::ImageFormat::Png)
+        .ok()?;
+    Some((out.into_inner(), ImageFormat::Png))
 }
 
 /// Zero the alpha outside the inscribed ellipse and re-encode as PNG.
@@ -2535,7 +2577,7 @@ pub(super) struct SlideChoices {
     straighten_wordart: bool,
     /// Leave text to the layout Word's and Excel's own text goes through, and
     /// draw nothing warped or seen by a camera, which only slides show.
-    not_powerpoint: bool,
+    pub(super) not_powerpoint: bool,
 }
 
 impl SlideChoices {
@@ -4115,8 +4157,10 @@ impl<'a> SlideXmlParser<'a> {
                             )
                             .unwrap_or_default();
                         }
-                        self.shape.top_bevel =
-                            resolve_effect_ref_top_bevel(effect_idx, self.ctx.theme);
+                        if self.shape.scene.is_none() {
+                            self.shape.scene =
+                                effect_style_scene(effect_idx, self.ctx.theme, self.ctx.color_map);
+                        }
                     }
                     // A fill style can be a gradient rather than the flat
                     // child color. Resolve it only when spPr supplied no fill
@@ -4203,7 +4247,7 @@ impl<'a> SlideXmlParser<'a> {
                     if !(self.shape.hidden
                         || (self.skip_placeholders && self.shape.has_placeholder))
                     {
-                        let effects: Effects = std::mem::take(&mut self.shape.effects);
+                        let mut effects: Effects = std::mem::take(&mut self.shape.effects);
                         let is_filled: bool = self.shape.is_filled();
                         let authored_turn: Option<f64> = self.shape.rotation_deg;
                         let staged = stage_scene(
@@ -4215,6 +4259,7 @@ impl<'a> SlideXmlParser<'a> {
                             (self.shape.x, self.shape.y, self.shape.cx, self.shape.cy),
                             &mut self.shape.rotation_deg,
                         );
+                        effects.relief = staged.as_ref().and_then(|(scene, _)| scene.relief());
                         let text_scene: Option<Scene3d> = self
                             .shape
                             .text_scene
@@ -4236,9 +4281,13 @@ impl<'a> SlideXmlParser<'a> {
                         self.shape.shadow = if self.ctx.choices.not_powerpoint {
                             effects.unposed_shadow()
                         } else {
-                            effects
-                                .plain_shadow()
-                                .filter(|_| is_upright && !casts_text && !self.shape.is_line())
+                            // A picture's shadow is that of what it shows.
+                            effects.plain_shadow().filter(|_| {
+                                is_upright
+                                    && !casts_text
+                                    && !self.shape.is_line()
+                                    && self.shape.blip_embed.is_none()
+                            })
                         };
                         self.shape.is_wrapped = !effects.is_empty()
                             && self.shape.shadow.is_none()
@@ -4274,9 +4323,13 @@ impl<'a> SlideXmlParser<'a> {
                         }
                         // A shape's own camera also shows its text, and the
                         // text's is then not used on top of it.
+                        let is_turned: bool = staged
+                            .as_ref()
+                            .is_some_and(|(scene, _)| !scene.faces_viewer());
                         if let Some((scene, frame)) = staged {
                             elements = show_scene(elements, &scene, frame);
-                        } else if let Some(scene) = text_scene {
+                        }
+                        if let Some(scene) = text_scene.filter(|_| !is_turned) {
                             elements = show_text_scene(elements, &scene);
                         }
                         if self.shape.is_wrapped {
@@ -4506,7 +4559,7 @@ impl<'a> SlideXmlParser<'a> {
                     self.pic.prst_geom = Some(inherited.preset.unwrap_or("rect").to_string());
                 }
                 self.pic.place_in_groups(self.ctx.groups);
-                let effects: Effects = std::mem::take(&mut self.pic.effects);
+                let mut effects: Effects = std::mem::take(&mut self.pic.effects);
                 let authored_turn: Option<f64> = self.pic.rotation_deg;
                 let staged = stage_scene(
                     self.pic
@@ -4516,6 +4569,7 @@ impl<'a> SlideXmlParser<'a> {
                     (self.pic.x, self.pic.y, self.pic.cx, self.pic.cy),
                     &mut self.pic.rotation_deg,
                 );
+                effects.relief = staged.as_ref().and_then(|(scene, _)| scene.relief());
                 self.pic.fill_rect = self.pic.fill_rect.or(self.pic.crop_margin);
                 if self.pic.custom_geometry.is_empty() {
                     self.pic.custom_geometry = preset_clip_path(&self.pic);
@@ -5136,6 +5190,19 @@ mod picture_mask_tests {
             &svg[..svg.len().min(600)]
         );
     }
+    #[test]
+    fn a_coarse_bitmap_is_made_finer_before_it_is_masked() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(20, 300)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+        let (finer, _) = super::fine_enough_to_mask(&png, (100.0, 100.0)).unwrap();
+        let finer = image::load_from_memory(&finer).unwrap();
+        assert_eq!((finer.width(), finer.height()), (200, 300));
+        assert!(super::fine_enough_to_mask(&png, (10.0, 100.0)).is_none());
+    }
+
     #[test]
     fn source_crop_and_destination_stretch_preserve_custom_mask_coordinates() {
         let half = vec![crate::ir::Subpath::closed_outline(vec![

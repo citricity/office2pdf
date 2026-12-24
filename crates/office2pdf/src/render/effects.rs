@@ -16,6 +16,10 @@
 //!   and blurs that by a sixth.
 //! - The shape casts its shadow with its glow and soft edge.
 //! - A run's reflection hangs from its line's baseline.
+//! - The lengths of a run's effects are stated for type of about 72 points and
+//!   grow with the type's size to the power 0.69, a reflection's distance in
+//!   its own way ([`mirror_drop`]). WordArt drawn along a warp takes them as
+//!   they stand, like a shape.
 
 use resvg::tiny_skia::{ColorU8, Pixmap};
 use typst::foundations::{Bytes, Value};
@@ -29,6 +33,7 @@ use typst::visualize::{
 use typst_layout::Page;
 
 use super::frame_raster::{Bounds, Grid, Ink, Plane, draw, ink_bounds, join};
+use super::relief::raise;
 use crate::ir::{EffectPose, EffectShadow, Effects, Glow, Reflection};
 
 /// What the metadata of a shape with effects starts with.
@@ -132,7 +137,14 @@ pub(super) fn surrounded(ink: Frame, effects: Effects) -> Vec<(Point, FrameItem)
 
 fn draw_in(frame: &mut Frame, transform: Transform, run: &mut Option<Effects>) {
     let mut items: Vec<(Point, FrameItem)> = frame.items().cloned().collect();
+    // The run each item stands in. A group may open one, or stand in one that
+    // was opened beside it.
+    let mut runs: Vec<Option<Effects>> = Vec::with_capacity(items.len());
     for (position, item) in &mut items {
+        if let Some(text) = marker(item).and_then(|text| text.strip_prefix(TEXT_EFFECTS_MARKER)) {
+            *run = serde_json::from_str(text).ok();
+        }
+        runs.push(run.clone());
         let FrameItem::Group(group) = item else {
             continue;
         };
@@ -152,7 +164,7 @@ fn draw_in(frame: &mut Frame, transform: Transform, run: &mut Option<Effects>) {
         }
     }
     frame.clear();
-    frame.push_multiple(draw_runs(items, transform, run));
+    frame.push_multiple(draw_runs(items, transform, &runs));
 }
 
 // ── Shapes ──────────────────────────────────────────────────────────────
@@ -194,7 +206,11 @@ fn draw_around(frame: &mut Frame, shape: &ShapeEffects) {
     if let Some(reflection) = &effects.reflection {
         let axes = axes(&reflection.pose);
         if let Some(bounds) = bounds(&every, axes) {
-            add_layer(&mut add, reflect(&every, axes, bounds, reflection), axes);
+            add_layer(
+                &mut add,
+                reflect(&every, axes, bounds, 0.0, reflection),
+                axes,
+            );
         }
     }
     if let Some(shadow) = &effects.outer_shadow {
@@ -220,6 +236,12 @@ fn draw_around(frame: &mut Frame, shape: &ShapeEffects) {
             }
         }
     }
+    if let Some(relief) = &effects.relief {
+        let holds_picture: bool = solid.iter().any(|(frame, _)| holds_picture(frame));
+        // The light turns with the shape.
+        let layer = raise(&under(&solid, turned), relief, holds_picture);
+        add_layer(&mut add, layer, turned);
+    }
     if let Some(shadow) = &effects.inner_shadow {
         let axes = axes(&shadow.pose);
         add_layer(&mut add, sink(&solid, axes, shadow), axes);
@@ -229,6 +251,13 @@ fn draw_around(frame: &mut Frame, shape: &ShapeEffects) {
     }
     frame.clear();
     frame.push_multiple(items);
+}
+
+fn holds_picture(frame: &Frame) -> bool {
+    frame.items().any(|(_, item)| match item {
+        FrameItem::Group(group) => holds_picture(&group.frame),
+        item => matches!(item, FrameItem::Image(..)),
+    })
 }
 
 /// The outermost clipped boxes of a frame, unclipped.
@@ -455,14 +484,15 @@ fn sink(frames: &[(&Frame, Transform)], axes: Transform, shadow: &EffectShadow) 
 }
 
 /// The mirror image under what the frames show, `source` being the box it is
-/// mirrored about and fades over.
+/// mirrored about and, from `gap` below it, fades over.
 fn reflect(
     frames: &[(&Frame, Transform)],
     axes: Transform,
     source: Bounds,
+    gap: f64,
     reflection: &Reflection,
 ) -> Option<Layer> {
-    let height: f64 = source[3] - source[1];
+    let height: f64 = source[3] - source[1] + gap;
     let pose: Transform = posed(&reflection.pose, source);
     let back: Transform = pose.invert()?;
     let sigma: f64 = reflection.blur_radius * BLUR_SIGMA;
@@ -492,7 +522,7 @@ fn reflect(
             Abs::pt(grid.top + place(index / columns)),
         )
         .transform(back);
-        let kept: f64 = strength((source[3] - point.y.to_pt()) / height.max(1e-6));
+        let kept: f64 = strength((source[3] + gap - point.y.to_pt()) / height.max(1e-6));
         let color = pixel.demultiply();
         let alpha: u8 = (f64::from(color.alpha()) * kept).round().clamp(0.0, 255.0) as u8;
         *pixel = ColorU8::from_rgba(color.red(), color.green(), color.blue(), alpha).premultiply();
@@ -544,22 +574,67 @@ struct RunShare {
     span: (usize, usize),
     /// How far above the baseline the line's type reaches.
     rise: f64,
+    /// The size of its largest type.
+    size: f64,
+    /// How far down the baseline a reflection stands per point of its `dist`.
+    drop: f64,
+}
+
+/// What the lengths of a run's effects are multiplied by.
+fn length_share(size: f64) -> f64 {
+    0.982 * (size / 72.0).max(0.0).powf(0.69)
+}
+
+/// How far a reflection is moved down for each point of its `dist`: measured
+/// at sizes from 8 to 96 in Arial, Times New Roman and Calibri.
+fn mirror_drop(text: &TextItem) -> f64 {
+    let face = text.font.ttf();
+    let descent: f64 = -f64::from(face.descender()) / text.font.units_per_em();
+    text.size.to_pt() / 36.0 * (1.0 + 5.0 * descent.clamp(0.0, 1.0))
+}
+
+impl RunShare {
+    /// The run's effects at the size of its type.
+    fn scaled(&self) -> Effects {
+        let share: f64 = length_share(self.size);
+        let shadow = |shadow: EffectShadow| EffectShadow {
+            blur_radius: shadow.blur_radius * share,
+            pose: EffectPose {
+                distance: shadow.pose.distance * share,
+                ..shadow.pose
+            },
+            ..shadow
+        };
+        Effects {
+            outer_shadow: self.effects.outer_shadow.map(shadow),
+            inner_shadow: self.effects.inner_shadow.map(shadow),
+            glow: self.effects.glow.map(|glow| Glow {
+                radius: glow.radius * share,
+                ..glow
+            }),
+            reflection: self.effects.reflection.map(|reflection| Reflection {
+                blur_radius: reflection.blur_radius * share,
+                pose: EffectPose {
+                    distance: reflection.pose.distance * self.drop,
+                    ..reflection.pose
+                },
+                ..reflection
+            }),
+            ..self.effects.clone()
+        }
+    }
 }
 
 /// Add the effects of the runs whose text stands right among `items`.
-/// `current` carries the run that is open from one frame to the next.
+/// `runs` holds the effects of the run each item stands in.
 fn draw_runs(
     items: Vec<(Point, FrameItem)>,
     transform: Transform,
-    current: &mut Option<Effects>,
+    runs: &[Option<Effects>],
 ) -> Vec<(Point, FrameItem)> {
     let mut shares: Vec<RunShare> = Vec::new();
-    for (index, (position, item)) in items.iter().enumerate() {
-        if let Some(text) = marker(item).and_then(|text| text.strip_prefix(TEXT_EFFECTS_MARKER)) {
-            *current = serde_json::from_str(text).ok();
-            continue;
-        }
-        let (Some(effects), FrameItem::Text(text)) = (current.as_ref(), item) else {
+    for (index, ((position, item), run)) in items.iter().zip(runs).enumerate() {
+        let (Some(effects), FrameItem::Text(text)) = (run, item) else {
             continue;
         };
         if is_clear(text) {
@@ -574,6 +649,8 @@ fn draw_runs(
                 share.frame.push(*position, item.clone());
                 share.span.1 = index;
                 share.rise = share.rise.max(rise);
+                share.size = share.size.max(text.size.to_pt());
+                share.drop = share.drop.max(mirror_drop(text));
             }
             _ => {
                 let mut frame = Frame::hard(Size::zero());
@@ -584,6 +661,8 @@ fn draw_runs(
                     frame,
                     span: (index, index),
                     rise,
+                    size: text.size.to_pt(),
+                    drop: mirror_drop(text),
                 });
             }
         }
@@ -596,6 +675,7 @@ fn draw_runs(
     let mut below: Vec<(usize, FrameItem)> = Vec::new();
     let mut above: Vec<(usize, FrameItem)> = Vec::new();
     for share in &shares {
+        let effects: Effects = share.scaled();
         let frames = [(&share.frame, Transform::identity())];
         let axes = |pose: &EffectPose| {
             if pose.turns_with_shape || turned == 0.0 {
@@ -605,29 +685,34 @@ fn draw_runs(
             }
         };
         let mut under = |item: FrameItem| below.push((share.span.0, item));
-        if let Some(reflection) = &share.effects.reflection
+        if let Some(reflection) = &effects.reflection
             && let Some([left, _, right, _]) = bounds(&frames, Transform::identity())
         {
             let baseline: f64 = share.baseline.to_pt();
             let source: Bounds = [left, baseline - share.rise, right, baseline];
-            let layer = reflect(&frames, Transform::identity(), source, reflection);
+            // It fades from halfway between the letters and their image.
+            let gap: f64 = reflection.pose.distance.max(0.0) / 2.0;
+            let layer = reflect(&frames, Transform::identity(), source, gap, reflection);
             add_layer(&mut under, layer, Transform::identity());
         }
-        if let Some(shadow) = &share.effects.outer_shadow {
+        if let Some(shadow) = &effects.outer_shadow {
             let axes = axes(&shadow.pose);
-            add_layer(
-                &mut under,
-                cast(&frames, axes, shadow, &share.effects),
-                axes,
-            );
+            add_layer(&mut under, cast(&frames, axes, shadow, &effects), axes);
         }
-        if let Some(glow) = &share.effects.glow {
+        if let Some(glow) = &effects.glow {
             let axes = Transform::identity();
             add_layer(&mut under, shine(&frames, axes, glow), axes);
         }
-        if let Some(shadow) = &share.effects.inner_shadow {
+        let mut over = |item: FrameItem| above.push((share.span.1, item));
+        if let Some(relief) = &effects.relief {
+            add_layer(
+                &mut over,
+                raise(&frames, relief, false),
+                Transform::identity(),
+            );
+        }
+        if let Some(shadow) = &effects.inner_shadow {
             let axes = axes(&shadow.pose);
-            let mut over = |item: FrameItem| above.push((share.span.1, item));
             add_layer(&mut over, sink(&frames, axes, shadow), axes);
         }
     }

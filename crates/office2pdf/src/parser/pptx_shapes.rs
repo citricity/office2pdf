@@ -1,7 +1,8 @@
 use super::custom_geometry::append_sampled_arc;
+use super::effects::{read_effects, wrap_group_in_effects};
 use super::group_frame::GroupFrame;
 use super::*;
-use crate::ir::{LineEnd, LineEndKind, Subpath};
+use crate::ir::{Effects, LineEnd, LineEndKind, Subpath};
 
 /// Map an `a:prstDash` preset to `BorderLineStyle`, one variant per preset.
 ///
@@ -39,6 +40,7 @@ pub(super) fn parse_group_shape<'a>(
 ) -> Result<(Vec<FixedElement>, Vec<ConvertWarning>), ConvertError> {
     let mut frame = GroupFrame::default();
     let mut hidden: bool = false;
+    let mut effects = Effects::default();
     let mut in_xfrm = false;
     let mut header_depth: usize = 0;
     let mut children_start = reader.buffer_position() as usize;
@@ -56,6 +58,10 @@ pub(super) fn parse_group_shape<'a>(
                 b"cNvPr" if header_depth == 1 => {
                     hidden = is_hidden_drawing(e);
                     header_depth += 1;
+                }
+                // Reads the list's end too.
+                b"effectLst" if header_depth == 1 => {
+                    effects = read_effects(reader, ctx.theme, ctx.color_map);
                 }
                 _ if header_depth > 0 => header_depth += 1,
                 _ => break,
@@ -131,7 +137,12 @@ pub(super) fn parse_group_shape<'a>(
                     };
                     let parsed =
                         super::slides::parse_slide_xml_inner(&wrapped, &child_ctx, false, None)?;
-                    return Ok((parsed.elements, parsed.warnings));
+                    let elements: Vec<FixedElement> = if ctx.choices.not_powerpoint {
+                        parsed.elements
+                    } else {
+                        wrap_group_in_effects(parsed.elements, effects, &groups)
+                    };
+                    return Ok((elements, parsed.warnings));
                 }
             }
             Ok(Event::Eof) => return Ok((Vec::new(), Vec::new())),

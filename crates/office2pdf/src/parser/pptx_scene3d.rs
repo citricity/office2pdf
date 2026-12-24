@@ -9,12 +9,15 @@
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
+use super::lighting::{Rows, lighting, material, turn_rows};
 use super::*;
-use crate::ir::{ProjectedElement, ProjectionPivot, Subpath};
+use crate::ir::{
+    Bevel, BevelShape, Depth, Direction, Effects, Lighting, Material, ProjectedElement,
+    ProjectionPivot, Relief, Shade, Subpath,
+};
 use crate::parser::xml_util::{get_attr_i64, get_attr_str};
 
 type Point = (f64, f64);
-type Rows = [[f64; 3]; 3];
 
 /// Distance of a perspective camera is this over `tan(fov / 2)`, in points,
 /// whatever the slide's size.
@@ -30,6 +33,20 @@ const LONGEST_DEPTH: f64 = 7200.0;
 /// An outline with more edges than this casts no sides.
 const MAX_SIDE_EDGES: usize = 4000;
 const CURVE_STEPS: usize = 24;
+
+/// How far a rig that states no `a:rot` is turned, by its `a:lightRig/@dir`.
+fn side_turn_deg(side: &str) -> f64 {
+    match side {
+        "tr" => 45.0,
+        "r" => 90.0,
+        "br" => 135.0,
+        "b" => 180.0,
+        "bl" => 225.0,
+        "l" => 270.0,
+        "tl" => 315.0,
+        _ => 0.0,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Lens {
@@ -49,7 +66,12 @@ pub(super) struct Scene3d {
     /// Latitude, longitude and revolution in degrees.
     turn: (f64, f64, f64),
     zoom: f64,
+    /// A legacy camera takes its lights along.
+    carries_lights: bool,
     rig: Option<String>,
+    rig_turn: (f64, f64, f64),
+    material: Material,
+    bevel: Option<Bevel>,
     /// How far in front of the slide the shape stands.
     lift: f64,
     depth: f64,
@@ -65,7 +87,11 @@ impl Default for Scene3d {
             lens: Lens::Straight,
             turn: (0.0, 0.0, 0.0),
             zoom: 1.0,
+            carries_lights: false,
             rig: None,
+            rig_turn: (0.0, 0.0, 0.0),
+            material: Material::default(),
+            bevel: None,
             lift: 0.0,
             depth: 0.0,
             depth_color: None,
@@ -167,6 +193,7 @@ impl Scene3d {
     /// Read `<a:scene3d>`, whose start tag has just been read.
     pub(super) fn read_scene(&mut self, reader: &mut Reader<&[u8]>) {
         let mut in_camera: bool = false;
+        let mut in_rig: bool = false;
         loop {
             let event = reader.read_event();
             let is_start: bool = matches!(event, Ok(Event::Start(_)));
@@ -177,21 +204,30 @@ impl Scene3d {
                             in_camera = is_start;
                             self.read_camera(e);
                         }
-                        b"rot" if in_camera => {
+                        b"rot" if in_camera || in_rig => {
                             let degrees = |key: &[u8]| {
                                 (get_attr_i64(e, key).unwrap_or(0) as f64 / 60_000.0)
                                     .rem_euclid(360.0)
                             };
-                            self.turn = (degrees(b"lat"), degrees(b"lon"), degrees(b"rev"));
+                            let turn = (degrees(b"lat"), degrees(b"lon"), degrees(b"rev"));
+                            if in_camera {
+                                self.turn = turn;
+                            } else {
+                                self.rig_turn = turn;
+                            }
                         }
                         b"lightRig" => {
+                            in_rig = is_start;
                             self.rig = Some(get_attr_str(e, b"rig").unwrap_or_default());
+                            let side = get_attr_str(e, b"dir").unwrap_or_default();
+                            self.rig_turn = (0.0, 0.0, side_turn_deg(&side));
                         }
                         _ => {}
                     }
                 }
                 Ok(Event::End(ref e)) => match e.local_name().as_ref() {
                     b"camera" => in_camera = false,
+                    b"lightRig" => in_rig = false,
                     b"scene3d" => return,
                     _ => {}
                 },
@@ -202,7 +238,9 @@ impl Scene3d {
     }
 
     fn read_camera(&mut self, element: &BytesStart<'_>) {
-        let (lens, turn) = preset_camera(&get_attr_str(element, b"prst").unwrap_or_default());
+        let preset: String = get_attr_str(element, b"prst").unwrap_or_default();
+        let (lens, turn) = preset_camera(&preset);
+        self.carries_lights = preset.starts_with("legacy");
         self.lens = lens;
         self.turn = turn;
         if let (Lens::Perspective(_), Some(fov)) = (lens, get_attr_i64(element, b"fov")) {
@@ -219,11 +257,33 @@ impl Scene3d {
         self.lift = points(b"z").clamp(-LONGEST_DEPTH, LONGEST_DEPTH);
         self.depth = points(b"extrusionH").clamp(0.0, LONGEST_DEPTH);
         self.contour_width = points(b"contourW").clamp(0.0, LONGEST_DEPTH);
-        self.wireframe =
-            get_attr_str(element, b"prstMaterial").as_deref() == Some("legacyWireframe");
+        let preset: String = get_attr_str(element, b"prstMaterial").unwrap_or_default();
+        self.wireframe = preset == "legacyWireframe";
+        self.material = material(&preset);
     }
 
-    /// Read the colours inside `<a:sp3d>`, whose start tag has been read.
+    fn read_bevel(&mut self, element: &BytesStart<'_>) {
+        // What PowerPoint takes for a size left out.
+        const DEFAULT_SIZE: i64 = 76_200;
+        let points = |key: &[u8]| {
+            emu_to_pt(get_attr_i64(element, key).unwrap_or(DEFAULT_SIZE)).clamp(0.0, LONGEST_DEPTH)
+        };
+        let shape: Option<BevelShape> = match get_attr_str(element, b"prst") {
+            Some(preset) => BevelShape::from_preset(&preset),
+            None => Some(BevelShape::default()),
+        };
+        let (width, height) = (points(b"w"), points(b"h"));
+        self.bevel = shape
+            .filter(|_| width > 0.0 && height > 0.0)
+            .map(|shape| Bevel {
+                width,
+                height,
+                shape,
+            });
+    }
+
+    /// Read the bevel and the colours inside `<a:sp3d>`, whose start tag has
+    /// been read.
     pub(super) fn read_solid_colors(
         &mut self,
         reader: &mut Reader<&[u8]>,
@@ -235,6 +295,10 @@ impl Scene3d {
         loop {
             let color: Option<Color> = match reader.read_event() {
                 Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
+                    b"bevelT" => {
+                        self.read_bevel(e);
+                        None
+                    }
                     b"extrusionClr" => {
                         in_depth_color = true;
                         None
@@ -248,6 +312,10 @@ impl Scene3d {
                     }
                     _ => None,
                 },
+                Ok(Event::Empty(ref e)) if e.local_name().as_ref() == b"bevelT" => {
+                    self.read_bevel(e);
+                    None
+                }
                 Ok(Event::Empty(ref e)) if in_depth_color || in_contour_color => {
                     parse_color_from_empty(e, theme, color_map).color
                 }
@@ -287,224 +355,118 @@ impl Scene3d {
     }
 
     fn rows(&self) -> Rows {
-        let (lat, lon, rev) = self.turn;
-        let (sin_a, cos_a) = lat.to_radians().sin_cos();
-        let (sin_b, cos_b) = (-lon).to_radians().sin_cos();
-        let (sin_c, cos_c) = rev.to_radians().sin_cos();
-        // Rx(lat) · Ry(-lon)
-        let tilted: Rows = [
-            [cos_b, 0.0, sin_b],
-            [sin_a * sin_b, cos_a, -sin_a * cos_b],
-            [-cos_a * sin_b, sin_a, cos_a * cos_b],
-        ];
-        let turned = |k: usize| {
-            (
-                cos_c * tilted[0][k] - sin_c * tilted[1][k],
-                sin_c * tilted[0][k] + cos_c * tilted[1][k],
-            )
-        };
-        let (a, b, c) = (turned(0), turned(1), turned(2));
-        [[a.0, b.0, c.0], [a.1, b.1, c.1], tilted[2]]
+        turn_rows(self.turn)
     }
 
-    fn front_shade(&self, rows: &Rows) -> FrontShade {
-        match self.rig.as_deref() {
-            Some(rig) => front_shade(rig, [rows[0][2], rows[1][2], rows[2][2]]),
-            None => FrontShade {
-                diffuse: 1.0,
-                gloss: 0.0,
+    /// The light on the shape, or `None` where the scene has no light rig.
+    fn lighting(&self) -> Option<Lighting> {
+        // A bevel without a rig is lit by the ordinary one.
+        let rig: &str = match &self.rig {
+            Some(rig) => rig,
+            None if self.bevel.is_some() || self.depth > 0.0 => "threePt",
+            None => return None,
+        };
+        let towards_camera: Direction = match self.lens {
+            Lens::Oblique(x, y) => [x, y, 1.0],
+            _ => [0.0, 0.0, 1.0],
+        };
+        Some(lighting(
+            rig,
+            self.rig_turn,
+            &self.rows(),
+            towards_camera,
+            // A legacy camera's revolution turns the lights with the shape.
+            self.carries_lights
+                .then(|| turn_rows((self.turn.0, self.turn.1, 0.0)))
+                .as_ref(),
+            self.material,
+        ))
+    }
+
+    /// The bevel of a shape that faces the viewer.
+    pub(super) fn relief(&self) -> Option<Relief> {
+        let bevel: Bevel = self
+            .bevel
+            .filter(|_| self.faces_viewer() && !self.wireframe)?;
+        Some(Relief {
+            lighting: self.lighting()?,
+            bevel: Some(bevel),
+            depth: None,
+            contour: self.contour(),
+        })
+    }
+
+    fn contour(&self) -> Option<(f64, [u8; 3])> {
+        self.contour_color
+            .filter(|_| self.contour_width > 0.0)
+            .map(|color| (self.contour_width, [color.r, color.g, color.b]))
+    }
+
+    /// The form this camera shows letters in. They are laid out flat, so what
+    /// lies behind them is given in the directions `matrix` then projects.
+    fn text_relief(&self, projection: &Projection, matrix: [f64; 4]) -> Option<Relief> {
+        let rgb = |color: Color| [color.r, color.g, color.b];
+        let depth: Option<Depth> = (self.depth > 0.0 && projection.rows[2][2] > 0.0)
+            .then(|| {
+                let (front, back) = (
+                    projection.see((0.0, 0.0), 0.0),
+                    projection.see((0.0, 0.0), self.depth),
+                );
+                let (x, y) = (back.0 - front.0, back.1 - front.1);
+                let area: f64 = matrix[0] * matrix[3] - matrix[1] * matrix[2];
+                if area.abs() < 0.02 {
+                    return None;
+                }
+                let shift: Point = (
+                    (matrix[3] * x - matrix[1] * y) / area,
+                    (matrix[0] * y - matrix[2] * x) / area,
+                );
+                (shift.0.hypot(shift.1) > 0.05).then_some(Depth {
+                    shift,
+                    color: self.depth_color.map(rgb),
+                })
+            })
+            .flatten();
+        // Letters with no thickness have no edge to run a contour along.
+        let contour: Option<(f64, [u8; 3])> = self
+            .contour()
+            .filter(|_| self.bevel.is_some() || self.depth > 0.0);
+        if self.wireframe || self.bevel.is_none() && depth.is_none() && contour.is_none() {
+            return None;
+        }
+        Some(Relief {
+            lighting: self.lighting()?,
+            bevel: self.bevel,
+            depth,
+            contour,
+        })
+    }
+}
+
+/// The bevel a theme's `a:effectStyle` gives a shape, beside its shadow.
+pub(super) fn effect_style_scene(
+    index: i64,
+    theme: &ThemeData,
+    color_map: &ColorMapData,
+) -> Option<Scene3d> {
+    let place: usize = usize::try_from(index.checked_sub(1)?).ok()?;
+    let mut reader = Reader::from_str(theme.effect_styles.get(place)?);
+    let mut scene = Scene3d::default();
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
+                b"scene3d" => scene.read_scene(&mut reader),
+                b"sp3d" => {
+                    scene.read_solid(e);
+                    scene.read_solid_colors(&mut reader, theme, color_map);
+                }
+                _ => {}
             },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
         }
     }
-}
-
-/// How a rig lights the front face: its own colour scaled, plus white.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct FrontShade {
-    diffuse: f64,
-    gloss: f64,
-}
-
-impl FrontShade {
-    fn apply(self, color: Color) -> Color {
-        let lit = |channel: u8| {
-            (f64::from(channel) * self.diffuse + self.gloss)
-                .clamp(0.0, 255.0)
-                .round() as u8
-        };
-        Color::new(lit(color.r), lit(color.g), lit(color.b))
-    }
-}
-
-/// White a rig adds to a front face, for latitudes and then longitudes of
-/// -60, -30, 0, 30 and 60 degrees.
-type GlossTable = [[u8; 5]; 5];
-
-fn front_table(rig: &str) -> (f64, GlossTable) {
-    match rig {
-        "threePt" => (
-            1.04,
-            [
-                [2, 15, 44, 52, 25],
-                [0, 7, 53, 70, 20],
-                [0, 0, 5, 8, 1],
-                [7, 14, 8, 1, 0],
-                [27, 38, 29, 13, 3],
-            ],
-        ),
-        "twoPt" => (
-            0.99,
-            [
-                [18, 22, 16, 8, 2],
-                [2, 4, 2, 0, 0],
-                [0, 0, 6, 16, 4],
-                [0, 0, 28, 62, 24],
-                [0, 2, 14, 22, 12],
-            ],
-        ),
-        "harsh" => (
-            0.84,
-            [
-                [0, 0, 2, 16, 32],
-                [0, 0, 0, 20, 62],
-                [0, 0, 0, 3, 17],
-                [0, 0, 1, 20, 55],
-                [0, 0, 5, 24, 44],
-            ],
-        ),
-        "soft" => (
-            0.97,
-            [
-                [21, 41, 36, 13, 2],
-                [13, 45, 35, 5, 0],
-                [0, 4, 2, 0, 0],
-                [0; 5],
-                [0; 5],
-            ],
-        ),
-        "balanced" => (
-            0.95,
-            [
-                [60, 38, 18, 8, 4],
-                [8, 2, 0, 0, 0],
-                [0, 0, 8, 22, 6],
-                [0, 2, 38, 80, 32],
-                [0, 4, 18, 30, 16],
-            ],
-        ),
-        "contrasting" | "glow" => (
-            1.0,
-            [
-                [0; 5],
-                [7, 0, 0, 0, 7],
-                [24, 0, 0, 0, 24],
-                [7, 0, 0, 0, 7],
-                [0; 5],
-            ],
-        ),
-        "flat" => (
-            1.0,
-            [
-                [12, 25, 42, 51, 45],
-                [0, 0, 3, 5, 3],
-                [0, 0, 0, 1, 22],
-                [0, 0, 0, 40, 95],
-                [0, 0, 10, 66, 95],
-            ],
-        ),
-        "brightRoom" => (
-            1.0,
-            [
-                [0; 5],
-                [0; 5],
-                [0; 5],
-                [0, 6, 26, 31, 11],
-                [8, 32, 65, 71, 42],
-            ],
-        ),
-        "morning" => (
-            0.85,
-            [
-                [0; 5],
-                [6, 0, 0, 0, 0],
-                [6, 0, 0, 0, 4],
-                [0, 0, 0, 6, 32],
-                [0, 0, 2, 10, 26],
-            ],
-        ),
-        rig if rig.starts_with("legacyFlat") => (0.75, [[0; 5]; 5]),
-        _ => (1.0, [[0; 5]; 5]),
-    }
-}
-
-/// `normal` is the front face's, x right, y up and z towards the viewer.
-fn front_shade(rig: &str, normal: [f64; 3]) -> FrontShade {
-    let (diffuse, table) = front_table(rig);
-    // The camera angles that turn a face to this normal.
-    let lat: f64 = (-normal[1]).atan2(normal[2].abs()).to_degrees();
-    let lon: f64 = (-normal[0]).clamp(-1.0, 1.0).asin().to_degrees();
-    let place = |angle: f64| {
-        let cell: f64 = (angle.clamp(-60.0, 60.0) + 60.0) / 30.0;
-        let low: usize = (cell.floor() as usize).min(3);
-        (low, cell - low as f64)
-    };
-    let ((row, down), (column, along)) = (place(lat), place(lon));
-    let at = |r: usize, c: usize| f64::from(table[r][c]);
-    let gloss: f64 = (at(row, column) * (1.0 - along) + at(row, column + 1) * along) * (1.0 - down)
-        + (at(row + 1, column) * (1.0 - along) + at(row + 1, column + 1) * along) * down;
-    // The back of a shape faces away from the lights in front of it.
-    let diffuse: f64 = if normal[2] < 0.0 {
-        diffuse * 0.75
-    } else {
-        diffuse
-    };
-    FrontShade { diffuse, gloss }
-}
-
-/// How bright a rig makes a side facing right, up-right and so on round, in
-/// steps of 30 degrees.
-fn side_table(rig: &str) -> [f64; 12] {
-    match rig {
-        "twoPt" => [
-            0.32, 0.42, 0.51, 0.51, 0.44, 0.43, 0.58, 0.72, 0.78, 0.68, 0.44, 0.27,
-        ],
-        "harsh" => [
-            0.27, 0.27, 0.42, 0.78, 1.06, 1.32, 1.44, 1.38, 1.11, 0.85, 0.48, 0.27,
-        ],
-        "soft" => [
-            0.78, 0.90, 0.97, 0.96, 0.87, 0.72, 0.60, 0.49, 0.41, 0.42, 0.52, 0.66,
-        ],
-        "balanced" => [
-            1.03, 1.23, 1.29, 1.11, 0.74, 0.46, 0.55, 0.73, 0.80, 0.80, 0.68, 0.67,
-        ],
-        "contrasting" => [1.0; 12],
-        "flat" => [
-            1.78, 1.37, 1.23, 1.24, 1.0, 1.0, 1.0, 1.01, 1.01, 1.24, 1.23, 1.37,
-        ],
-        "brightRoom" => [
-            1.96, 1.92, 1.75, 1.60, 1.97, 2.12, 2.12, 2.12, 1.97, 1.60, 1.75, 1.93,
-        ],
-        "glow" => [
-            1.67, 1.61, 1.36, 1.13, 1.51, 1.86, 1.96, 1.87, 1.51, 1.13, 1.36, 1.61,
-        ],
-        "morning" => [
-            0.83, 0.80, 0.58, 0.32, 0.25, 0.68, 1.13, 1.41, 1.35, 1.01, 0.67, 0.67,
-        ],
-        rig if rig.starts_with("legacyFlat") => [
-            0.85, 0.83, 0.70, 0.61, 0.70, 0.83, 0.85, 0.83, 0.70, 0.61, 0.70, 0.83,
-        ],
-        _ => [
-            0.16, 0.12, 0.44, 0.72, 0.78, 0.69, 0.72, 0.96, 1.19, 1.17, 1.0, 0.45,
-        ],
-    }
-}
-
-fn side_shade(rig: &str, x: f64, y: f64) -> f64 {
-    let table: [f64; 12] = side_table(rig);
-    let cell: f64 = y.atan2(x).to_degrees().rem_euclid(360.0) / 30.0;
-    let low: usize = cell.floor() as usize % 12;
-    let along: f64 = cell - cell.floor();
-    table[low] * (1.0 - along) + table[(low + 1) % 12] * along
+    scene.bevel.is_some().then_some(scene)
 }
 
 /// The upright box a shape fills on the slide, and its clockwise turn there.
@@ -716,12 +678,20 @@ fn no_line() -> BorderSide {
     }
 }
 
+fn lit(color: Color, shade: Shade) -> Color {
+    Color::new(
+        shade.apply(color.r),
+        shade.apply(color.g),
+        shade.apply(color.b),
+    )
+}
+
 /// Lighten a shape's paint the way the scene's rig does.
-fn light(shape: &mut Shape, shade: FrontShade) {
-    shape.fill = shape.fill.map(|color| shade.apply(color));
+fn light(shape: &mut Shape, shade: Shade) {
+    shape.fill = shape.fill.map(|color| lit(color, shade));
     if let Some(gradient) = &mut shape.gradient_fill {
         for stop in &mut gradient.stops {
-            stop.color = shade.apply(stop.color);
+            stop.color = lit(stop.color, shade);
         }
     }
 }
@@ -778,12 +748,16 @@ pub(super) fn show_scene(
         return elements;
     }
     let projection = Projection::new(scene, &frame);
-    let shade: FrontShade = scene.front_shade(&projection.rows);
     let seen_from_behind: bool = projection.rows[2][2] < 0.0;
+    // A bevelled front is lit when it is drawn.
+    let shade: Option<Shade> = scene
+        .lighting()
+        .filter(|_| scene.relief().is_none())
+        .map(|lighting| lighting.shade([0.0, 0.0, if seen_from_behind { -1.0 } else { 1.0 }]));
     let mut elements: Vec<FixedElement> = split_text_boxes(elements);
     let contour: Option<BorderSide> = scene
         .contour_color
-        .filter(|_| scene.contour_width > 0.0)
+        .filter(|_| scene.contour_width > 0.0 && scene.relief().is_none())
         .map(|color| BorderSide {
             width: scene.contour_width,
             color,
@@ -793,7 +767,9 @@ pub(super) fn show_scene(
         });
     for element in &mut elements {
         if let FixedElementKind::Shape(shape) = &mut element.kind {
-            light(shape, shade);
+            if let Some(shade) = shade {
+                light(shape, shade);
+            }
             let lined: bool = shape
                 .stroke
                 .as_ref()
@@ -805,14 +781,20 @@ pub(super) fn show_scene(
     }
 
     let mut shown: Vec<FixedElement> = side_faces(&elements, scene, &projection);
-    if scene.wireframe && scene.depth > 0.0 {
+    if scene.wireframe {
         return shown;
     }
     if scene.faces_viewer() {
         shown.extend(elements);
         return shown;
     }
-    let depth: f64 = if seen_from_behind { scene.depth } else { 0.0 };
+    // The outline lies at the foot of a bevel.
+    let foot: f64 = scene.bevel.map_or(0.0, |bevel| bevel.height);
+    let depth: f64 = if seen_from_behind {
+        foot + scene.depth
+    } else {
+        foot
+    };
     for element in elements {
         let middle: Point = (
             element.x + element.width / 2.0 - projection.centre.0,
@@ -879,7 +861,14 @@ pub(super) fn show_text_scene(elements: Vec<FixedElement>, scene: &Scene3d) -> V
         height: 0.0,
         rotation_deg: 0.0,
     };
-    let matrix: [f64; 4] = Projection::new(scene, &frame).slope((0.0, 0.0));
+    let projection = Projection::new(scene, &frame);
+    let matrix: [f64; 4] = projection.slope((0.0, 0.0));
+    let mut elements: Vec<FixedElement> = elements;
+    if let Some(relief) = scene.text_relief(&projection, matrix) {
+        for element in &mut elements {
+            emboss(element, &relief);
+        }
+    }
     let unmoved: bool = [1.0, 0.0, 0.0, 1.0]
         .iter()
         .zip(matrix)
@@ -889,6 +878,10 @@ pub(super) fn show_text_scene(elements: Vec<FixedElement>, scene: &Scene3d) -> V
     }
     let mut elements: Vec<FixedElement> = split_text_boxes(elements);
     for element in &mut elements {
+        if let FixedElementKind::Warped(warped) = &mut element.kind {
+            warped.camera = Some(matrix);
+            continue;
+        }
         let FixedElementKind::TextBox(text_box) = &mut element.kind else {
             continue;
         };
@@ -913,13 +906,49 @@ pub(super) fn show_text_scene(elements: Vec<FixedElement>, scene: &Scene3d) -> V
     elements
 }
 
+/// Give the letters of an element a relief, its bullets included.
+fn emboss(element: &mut FixedElement, relief: &Relief) {
+    let text_box: &mut TextBoxData = match &mut element.kind {
+        FixedElementKind::TextBox(text_box) => text_box,
+        FixedElementKind::Warped(warped) => return emboss(&mut warped.element, relief),
+        _ => return,
+    };
+    let raise = |style: &mut TextStyle| {
+        let effects: &mut Box<Effects> = style.effects.get_or_insert_default();
+        effects.relief = Some(relief.clone());
+    };
+    for block in &mut text_box.content {
+        let paragraphs: Vec<&mut Paragraph> = match block {
+            Block::Paragraph(paragraph) => vec![paragraph],
+            Block::List(list) => list
+                .items
+                .iter_mut()
+                .flat_map(|item| &mut item.content)
+                .collect(),
+            _ => continue,
+        };
+        for run in paragraphs.into_iter().flat_map(|own| &mut own.runs) {
+            raise(&mut run.style);
+        }
+    }
+    for paragraph in text_box
+        .powerpoint
+        .iter_mut()
+        .flat_map(|body| &mut body.paragraphs)
+    {
+        if let Some(marker) = &mut paragraph.marker {
+            raise(&mut marker.style);
+        }
+    }
+}
+
 /// The faces an extrusion adds behind the front one, farthest first.
 fn side_faces(
     elements: &[FixedElement],
     scene: &Scene3d,
     projection: &Projection,
 ) -> Vec<FixedElement> {
-    if scene.depth <= 0.0 {
+    if scene.depth <= 0.0 && !scene.wireframe {
         return Vec::new();
     }
     // Seen straight on, the front hides the rest.
@@ -969,12 +998,21 @@ fn side_faces(
         element.x + element.width / 2.0 - projection.centre.0,
         element.y + element.height / 2.0 - projection.centre.1,
     );
+    // A wire frame runs along the outer edge of the line.
+    let line: f64 = match &element.kind {
+        FixedElementKind::Shape(Shape {
+            stroke: Some(line), ..
+        }) if scene.wireframe && line.style != BorderLineStyle::None => line.width,
+        _ => 0.0,
+    };
+    let grown = |size: f64| (size + line) / size.max(1e-3);
+    let (across, down) = (grown(element.width), grown(element.height));
     let rings: Vec<(Vec<Point>, bool)> = rings
         .into_iter()
         .map(|(ring, closed)| {
             let ring = ring
                 .into_iter()
-                .map(|(x, y)| (x + middle.0, y + middle.1))
+                .map(|(x, y)| (x * across + middle.0, y * down + middle.1))
                 .collect();
             (ring, closed)
         })
@@ -985,13 +1023,19 @@ fn side_faces(
 
     struct Face {
         points: Vec<(Point, Point)>,
-        shade: f64,
+        shade: Shade,
         depth: f64,
         edges: usize,
     }
     /// Neighbouring edges this alike in brightness share one face.
     const SHADE_STEP: f64 = 0.03;
-    let rig: &str = scene.rig.as_deref().unwrap_or("threePt");
+    let alike = |a: Shade, b: Shade| {
+        (a.scale - b.scale).abs() + (a.white - b.white).abs() / 255.0 < SHADE_STEP
+    };
+    let Some(lighting) = scene.lighting() else {
+        return Vec::new();
+    };
+    let foot: f64 = scene.bevel.map_or(0.0, |bevel| bevel.height);
     let mut faces: Vec<Face> = Vec::new();
     for (ring, closed) in &rings {
         let count: usize = ring.len();
@@ -1010,25 +1054,21 @@ fn side_faces(
             }
             // The side's normal, y up, turned to face the viewer.
             let (nx, ny) = (dy / length, dx / length);
-            let row = |r: &[f64; 3]| r[0] * nx + r[1] * ny;
-            let (front, back) = (projection.see(from, 0.0), projection.see(from, scene.depth));
-            let next: Point = projection.see(to, 0.0);
+            let (front, back) = (
+                projection.see(from, foot),
+                projection.see(from, foot + scene.depth),
+            );
+            let next: Point = projection.see(to, foot);
             let turned_away: bool = (next.0 - front.0) * (back.1 - front.1)
                 - (next.1 - front.1) * (back.0 - front.0)
                 > 0.0;
             let sign: f64 = if turned_away { -1.0 } else { 1.0 };
-            let shade: f64 = side_shade(
-                rig,
-                sign * row(&projection.rows[0]),
-                sign * row(&projection.rows[1]),
-            );
+            let shade: Shade = lighting.shade([sign * nx, sign * ny, 0.0]);
             let middle: Point = ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0);
             let depth: f64 = projection.depth_of(middle, scene.depth / 2.0);
-            let end: (Point, Point) = (next, projection.see(to, scene.depth));
+            let end: (Point, Point) = (next, projection.see(to, foot + scene.depth));
             match &mut open {
-                Some((face, facing))
-                    if *facing == turned_away && (face.shade - shade).abs() < SHADE_STEP =>
-                {
+                Some((face, facing)) if *facing == turned_away && alike(face.shade, shade) => {
                     face.points.push(end);
                     face.depth += depth;
                     face.edges += 1;
@@ -1057,26 +1097,20 @@ fn side_faces(
             outline.extend(face.points.iter().rev().map(|pair| pair.1));
             let mut element: FixedElement = slide_path(vec![(outline, true)])?;
             if let FixedElementKind::Shape(shape) = &mut element.kind {
-                shape.fill = Some(
-                    FrontShade {
-                        diffuse: face.shade,
-                        gloss: 0.0,
-                    }
-                    .apply(color),
-                );
+                shape.fill = Some(lit(color, face.shade));
             }
             Some(element)
         })
         .collect()
 }
 
-/// A legacy wire frame: the edges alone, in hairlines.
+/// A legacy wire frame: the edges alone, in thin black lines.
 fn wireframe(
     rings: &[(Vec<Point>, bool)],
     scene: &Scene3d,
     projection: &Projection,
 ) -> Vec<FixedElement> {
-    /// A smooth outline has no corners to join front to back at.
+    /// A smooth outline is joined front to back at every other of its points.
     const MAX_CORNERS: usize = 12;
     let mut lines: Vec<(Vec<Point>, bool)> = Vec::new();
     for (ring, closed) in rings {
@@ -1086,16 +1120,18 @@ fn wireframe(
                 .collect()
         };
         lines.push((seen(0.0), *closed));
-        lines.push((seen(scene.depth), *closed));
-        if ring.len() <= MAX_CORNERS {
-            lines.extend(ring.iter().map(|&corner| {
-                let ends = vec![
-                    projection.see(corner, 0.0),
-                    projection.see(corner, scene.depth),
-                ];
-                (ends, false)
-            }));
+        if scene.depth <= 0.0 {
+            continue;
         }
+        lines.push((seen(scene.depth), *closed));
+        let apart: usize = if ring.len() <= MAX_CORNERS { 1 } else { 2 };
+        lines.extend(ring.iter().step_by(apart).map(|&corner| {
+            let ends = vec![
+                projection.see(corner, 0.0),
+                projection.see(corner, scene.depth),
+            ];
+            (ends, false)
+        }));
     }
     let mut element: Option<FixedElement> = slide_path(lines);
     if let Some(FixedElement {
@@ -1104,7 +1140,7 @@ fn wireframe(
     }) = &mut element
     {
         shape.stroke = Some(BorderSide {
-            width: 0.24,
+            width: 0.52,
             color: Color::black(),
             style: BorderLineStyle::Solid,
             join: LineJoin::default(),

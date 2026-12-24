@@ -166,6 +166,7 @@ pub(super) fn write_warped(
             &line_alignments(&text_box.content),
             &warped.adjustments,
             fit,
+            warped.camera,
         );
         let _ = write!(
             out,

@@ -41,8 +41,7 @@ use self::theme::{
     parse_background_picture_ref, parse_background_ref, parse_color_from_empty,
     parse_color_from_start, parse_default_text_style, parse_master_color_map,
     parse_master_text_styles, parse_shape_gradient_fill, parse_shape_pattern_fill, parse_theme_xml,
-    resolve_effect_ref_top_bevel, resolve_effective_color_map, resolve_fill_ref,
-    resolve_scheme_color, resolve_theme_font,
+    resolve_effective_color_map, resolve_fill_ref, resolve_scheme_color, resolve_theme_font,
 };
 pub(super) use self::theme::{ThemeLineStyle, drawingml_line_join, parse_theme_line_styles};
 
@@ -83,6 +82,8 @@ mod effects;
 pub(crate) mod geometry_guides;
 #[path = "pptx_group_frame.rs"]
 mod group_frame;
+#[path = "pptx_lighting.rs"]
+mod lighting;
 #[path = "pptx_links.rs"]
 mod links;
 #[path = "pptx_package.rs"]

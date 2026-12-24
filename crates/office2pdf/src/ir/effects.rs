@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Color, FixedElement, Shadow};
+use super::{Color, FixedElement, Relief, Shadow};
 
 /// How a shadow or a reflection is laid out from what casts it.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -57,6 +57,9 @@ pub struct Effects {
     pub reflection: Option<Reflection>,
     /// `a:softEdge/@rad` in points.
     pub soft_edge: Option<f64>,
+    /// The form `a:sp3d` gives the front, which is drawn over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relief: Option<Relief>,
 }
 
 impl Effects {

@@ -5,6 +5,7 @@ use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
 use super::super::xml_util::{get_attr_i64, get_attr_str};
+use super::group_frame::{GroupFrame, Placement, place_in_groups};
 use super::theme::{ColorMapData, ParsedColor, ThemeData, parse_color_from_empty};
 use crate::ir::{
     EffectPose, EffectShadow, EffectedElement, Effects, FixedElement, FixedElementKind, Glow,
@@ -63,20 +64,22 @@ pub(super) fn read_effects(
     while let Ok(event) = reader.read_event() {
         match event {
             Event::Start(ref e) => match e.local_name().as_ref() {
-                b"outerShdw" | b"innerShdw" | b"glow" => {
+                b"outerShdw" | b"innerShdw" | b"prstShdw" | b"glow" => {
                     let start: BytesStart<'_> = e.to_owned();
                     let color: Option<ParsedColor> = read_color(reader, theme, color_map);
                     take_colored(&mut effects, &start, color);
                 }
                 name => {
                     depth += 1;
-                    if name == b"reflection" {
-                        effects.reflection = Some(reflection(e));
+                    match name {
+                        b"reflection" => effects.reflection = Some(reflection(e)),
+                        b"softEdge" => effects.soft_edge = soft_edge(e),
+                        _ => {}
                     }
                 }
             },
             Event::Empty(ref e) => match e.local_name().as_ref() {
-                b"outerShdw" | b"innerShdw" | b"glow" => {
+                b"outerShdw" | b"innerShdw" | b"prstShdw" | b"glow" => {
                     let black = ParsedColor {
                         color: Some(crate::ir::Color::black()),
                         ..ParsedColor::default()
@@ -84,9 +87,7 @@ pub(super) fn read_effects(
                     take_colored(&mut effects, e, Some(black));
                 }
                 b"reflection" => effects.reflection = Some(reflection(e)),
-                b"softEdge" => {
-                    effects.soft_edge = Some(points(e, b"rad")).filter(|radius| *radius > 0.0);
-                }
+                b"softEdge" => effects.soft_edge = soft_edge(e),
                 _ => {}
             },
             Event::End(_) => {
@@ -149,6 +150,15 @@ fn take_colored(effects: &mut Effects, e: &BytesStart<'_>, color: Option<ParsedC
     match e.local_name().as_ref() {
         b"outerShdw" => effects.outer_shadow = Some(shadow()),
         b"innerShdw" => effects.inner_shadow = Some(shadow()),
+        b"prstShdw" => {
+            // Of the twenty, the ones that are only moved; `shdw13`'s fainter
+            // second shadow twice as far away is left out.
+            let is_moved: bool = matches!(
+                get_attr_str(e, b"prst").as_deref(),
+                Some("shdw1" | "shdw2" | "shdw5" | "shdw6" | "shdw13" | "shdw14")
+            );
+            effects.outer_shadow = effects.outer_shadow.or(is_moved.then(shadow));
+        }
         _ => {
             effects.glow = Some(Glow {
                 radius: points(e, b"rad"),
@@ -158,6 +168,10 @@ fn take_colored(effects: &mut Effects, e: &BytesStart<'_>, color: Option<ParsedC
             .filter(|glow| glow.radius > 0.0);
         }
     }
+}
+
+fn soft_edge(e: &BytesStart<'_>) -> Option<f64> {
+    Some(points(e, b"rad")).filter(|radius| *radius > 0.0)
 }
 
 fn reflection(e: &BytesStart<'_>) -> Reflection {
@@ -214,6 +228,49 @@ pub(super) fn wrap_in_effects(
             text_casts: !is_filled,
             effects,
             rotation_deg,
+        })),
+    }]
+}
+
+/// Wrap what a group holds in the effects of the group, which it has as one.
+pub(super) fn wrap_group_in_effects(
+    mut elements: Vec<FixedElement>,
+    effects: Effects,
+    groups: &[GroupFrame],
+) -> Vec<FixedElement> {
+    let Some((group, outer)) = groups.split_last() else {
+        return elements;
+    };
+    if effects.is_empty() || elements.is_empty() {
+        return elements;
+    }
+    let placed = place_in_groups(
+        outer,
+        Placement {
+            x: group.off.0 as i64,
+            y: group.off.1 as i64,
+            cx: group.ext.0 as i64,
+            cy: group.ext.1 as i64,
+            rotation_deg: Some(group.rotation_deg),
+            ..Placement::default()
+        },
+    );
+    let (x, y) = (emu_to_pt(placed.x), emu_to_pt(placed.y));
+    for element in &mut elements {
+        element.x -= x;
+        element.y -= y;
+    }
+    vec![FixedElement {
+        x,
+        y,
+        width: emu_to_pt(placed.cx),
+        height: emu_to_pt(placed.cy),
+        kind: FixedElementKind::Effected(Box::new(EffectedElement {
+            body: elements,
+            text: Vec::new(),
+            text_casts: false,
+            effects,
+            rotation_deg: placed.rotation_deg.unwrap_or(0.0),
         })),
     }]
 }

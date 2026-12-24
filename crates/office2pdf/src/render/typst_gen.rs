@@ -3636,17 +3636,19 @@ fn write_text_box_frame_open(
     }
 }
 
-/// Keep text a fiftieth of a degree off an exact diagonal.
+/// Keep text a tenth of a degree off an exact diagonal, on its steeper side.
 ///
 /// Viewers built on MuPDF run a font's hinting program for turned text too,
-/// and the programs of Calibri and Carlito go wrong at exactly 45 degrees:
-/// their glyphs fill the page. The turn moves a line of 200 points by 0.07
-/// at its end.
+/// and the programs of Calibri and Carlito go wrong at 45 degrees and just
+/// short of it: their glyphs fill the page. The turn moves the end of a line of
+/// 200 points by a third of a point.
 fn off_the_diagonal(degrees: f64) -> f64 {
-    const TOO_CLOSE_DEG: f64 = 0.01;
-    const NUDGE_DEG: f64 = 0.02;
-    if (degrees.rem_euclid(90.0) - 45.0).abs() < TOO_CLOSE_DEG {
-        degrees + NUDGE_DEG
+    const NUDGE_DEG: f64 = 0.1;
+    let past: f64 = degrees.rem_euclid(180.0);
+    if (past - 45.0).abs() < NUDGE_DEG {
+        degrees - past + 45.0 + NUDGE_DEG
+    } else if (past - 135.0).abs() < NUDGE_DEG {
+        degrees - past + 135.0 - NUDGE_DEG
     } else {
         degrees
     }
@@ -3673,7 +3675,8 @@ fn generate_fixed_text_box(
     // resolved to there.
     if let Some(rotation) = text_box.shape_rotation_deg.filter(|deg| *deg != 0.0) {
         let rotation: f64 = if text_box.powerpoint.is_some() {
-            off_the_diagonal(rotation)
+            let within: f64 = text_box.text_rotation_deg.unwrap_or(0.0);
+            off_the_diagonal(rotation + within) - within
         } else {
             rotation
         };

@@ -280,6 +280,9 @@ pub struct WarpedText {
     pub fills_track: bool,
     /// Clockwise turn of the whole box about its centre.
     pub rotation_deg: f64,
+    /// How a 3-D camera shows the letters, as in [`ProjectedElement::matrix`]
+    /// about their middle.
+    pub camera: Option<[f64; 4]>,
 }
 
 /// What a [`ProjectedElement`]'s matrix leaves in place.

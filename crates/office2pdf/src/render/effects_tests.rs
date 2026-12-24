@@ -225,3 +225,30 @@ fn a_marker_that_is_no_effect_is_left_alone() {
     let runs = crate::render::pdf::compiled_text_runs(source, 0).unwrap();
     assert_eq!(runs.len(), 1);
 }
+
+/// The lengths of a run's effects follow the size of its type.
+#[test]
+fn text_effects_grow_with_the_type() {
+    for (size, share) in [(8.0, 0.219), (18.0, 0.375), (36.0, 0.606), (72.0, 0.981)] {
+        assert!((length_share(size) - share).abs() < 0.015, "{size}");
+    }
+}
+
+/// Text with a gradient stands in a frame of its own by the time its effects
+/// are drawn, beside the marker of its run.
+#[test]
+fn text_with_a_gradient_has_its_effects_too() {
+    let effects = serde_json::to_string(&shadow(0.0, pose(5.0, 90.0))).unwrap();
+    let shadows = |fill: &str| {
+        let source = format!(
+            "#metadata({:?})#text(fill: {fill}, size: 40pt)[ab]#metadata({:?})#text(fill: {fill})[cd]",
+            format!("{TEXT_EFFECTS_MARKER}{effects}"),
+            TEXT_EFFECTS_MARKER,
+        );
+        crate::render::pdf::compiled_image_boxes(&source, &[], 0)
+            .unwrap()
+            .len()
+    };
+    assert_eq!(shadows("red"), 1);
+    assert_eq!(shadows("gradient.linear(red, blue)"), 1);
+}

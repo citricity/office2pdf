@@ -16,19 +16,22 @@ use typst::visualize::{Color, Curve, CurveItem, FillRule, Geometry, Paint, Shape
 use typst_layout::Page;
 
 use super::effects::{run_effects, surrounded};
+use super::frame_raster::{Bounds, ink_bounds};
 use super::warp_outline::{Course, Dot, Rail, Stack, Track, WarpOutline, warp_outline};
 
 /// What the metadata of a box of warped text starts with.
 pub(super) const WARP_MARKER: &str = "o2p-warp";
 
 /// The marker's text: the preset, the box, each line's alignment as a share of
-/// the free width before it, the adjustments, and a letter for each [`Fit`].
+/// the free width before it, the adjustments, a letter for each [`Fit`], and
+/// the matrix of the camera that looks at the text.
 pub(super) fn warp_marker(
     preset: &str,
     (width, height): (f64, f64),
     alignments: &[f64],
     adjustments: &[(String, f64)],
     fit: Fit,
+    camera: Option<[f64; 4]>,
 ) -> String {
     let alignments: Vec<String> = alignments.iter().map(f64::to_string).collect();
     let adjustments: Vec<String> = adjustments
@@ -36,11 +39,14 @@ pub(super) fn warp_marker(
         .map(|(name, value)| format!("{name}={value}"))
         .collect();
     format!(
-        "{WARP_MARKER}|{preset}|{width}|{height}|{}|{}|{}{}",
+        "{WARP_MARKER}|{preset}|{width}|{height}|{}|{}|{}{}|{}",
         alignments.join(","),
         adjustments.join(","),
         if fit.wraps { "w" } else { "" },
         if fit.fills_track { "f" } else { "" },
+        camera
+            .map(|matrix| matrix.map(|value| value.to_string()).join(","))
+            .unwrap_or_default(),
     )
 }
 
@@ -58,6 +64,7 @@ struct Warp {
     width: f64,
     outline: WarpOutline,
     alignments: Vec<f64>,
+    camera: Option<[f64; 4]>,
 }
 
 fn parse_marker(text: &str) -> Option<Warp> {
@@ -82,6 +89,11 @@ fn parse_marker(text: &str) -> Option<Warp> {
         })
         .collect();
     let flags: &str = parts.next().unwrap_or_default();
+    let camera: Vec<f64> = parts
+        .next()?
+        .split(',')
+        .filter_map(|value| value.parse().ok())
+        .collect();
     Some(Warp {
         fit: Fit {
             wraps: flags.contains('w'),
@@ -90,6 +102,7 @@ fn parse_marker(text: &str) -> Option<Warp> {
         width,
         outline: warp_outline(preset, &adjustments, (width, height))?,
         alignments,
+        camera: camera.try_into().ok(),
     })
 }
 
@@ -139,7 +152,8 @@ fn warp_frame(frame: &mut Frame) {
         match own_marker(&group.frame).filter(|_| group.clip.is_some()) {
             Some(warp) => {
                 group.clip = None;
-                warp_box(&mut group.frame, &warp);
+                let turned: Transform = warp_box(&mut group.frame, &warp);
+                group.transform = group.transform.pre_concat(turned);
             }
             None => warp_frame(&mut group.frame),
         }
@@ -198,12 +212,14 @@ struct Reach {
 /// More glyphs than any WordArt holds; past it the text is left as it is.
 const MOST_GLYPHS: usize = 20_000;
 
-fn warp_box(frame: &mut Frame, warp: &Warp) {
+/// Draw the text of a box along its warp. Returns how the camera shows it: its
+/// map leaves the middle of the drawn letters in place.
+fn warp_box(frame: &mut Frame, warp: &Warp) -> Transform {
     let mut lines: Vec<Line> = Vec::new();
     let mut glyphs: usize = 0;
     collect(frame, Transform::identity(), &mut lines, &mut glyphs);
     if glyphs == 0 || glyphs > MOST_GLYPHS {
-        return;
+        return Transform::identity();
     }
     lines.sort_by(|a, b| a.baseline.total_cmp(&b.baseline));
     let lines: Vec<Line> = join_lines(lines);
@@ -233,6 +249,12 @@ fn warp_box(frame: &mut Frame, warp: &Warp) {
     for shape in drawn {
         ink.push(Point::zero(), FrameItem::Shape(shape, Span::detached()));
     }
+    let turned: Transform = warp
+        .camera
+        .zip(ink_bounds(&ink, Transform::identity()))
+        .map_or(Transform::identity(), |(matrix, bounds)| {
+            shown_about(matrix, bounds)
+        });
     match effects {
         Some(effects) => frame.push_multiple(surrounded(ink, effects)),
         None => frame.push_frame(Point::zero(), ink),
@@ -242,6 +264,22 @@ fn warp_box(frame: &mut Frame, warp: &Warp) {
             .into_iter()
             .map(|letter| (Point::zero(), FrameItem::Group(letter))),
     );
+    turned
+}
+
+/// A linear map `[xx, xy, yx, yy]` about the middle of a box.
+fn shown_about([xx, xy, yx, yy]: [f64; 4], [left, top, right, bottom]: Bounds) -> Transform {
+    let (x, y) = (Abs::pt((left + right) / 2.0), Abs::pt((top + bottom) / 2.0));
+    Transform::translate(x, y)
+        .pre_concat(Transform {
+            sx: Ratio::new(xx),
+            ky: Ratio::new(yx),
+            kx: Ratio::new(xy),
+            sy: Ratio::new(yy),
+            tx: Abs::zero(),
+            ty: Abs::zero(),
+        })
+        .pre_concat(Transform::translate(-x, -y))
 }
 
 /// Gather each text item as a line of its own.

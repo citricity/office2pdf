@@ -508,6 +508,33 @@ fn raster_pixmap(picture: &image::DynamicImage, across: f32, down: f32) -> Optio
     Some(pixmap)
 }
 
+/// The outlines of the glyphs and filled shapes of frames, in samples.
+pub(super) fn outlines(frames: &[(&Frame, Transform)], grid: Grid) -> Vec<tiny_skia::Path> {
+    fn gather(frame: &Frame, transform: tiny_skia::Transform, paths: &mut Vec<tiny_skia::Path>) {
+        for (position, item) in frame.items() {
+            let at = transform.pre_translate(position.x.to_pt() as f32, position.y.to_pt() as f32);
+            let path: Option<tiny_skia::Path> = match item {
+                FrameItem::Group(group) => {
+                    gather(&group.frame, at.pre_concat(skia(group.transform)), paths);
+                    None
+                }
+                FrameItem::Text(text) => text_path(text),
+                FrameItem::Shape(shape, _) if shape.fill.is_some() => {
+                    geometry_path(&shape.geometry)
+                }
+                _ => None,
+            };
+            paths.extend(path.and_then(|path| path.transform(at)));
+        }
+    }
+    let mut paths: Vec<tiny_skia::Path> = Vec::new();
+    for (frame, transform) in frames {
+        let at = skia(*transform).post_concat(grid.to_samples());
+        gather(frame, at, &mut paths);
+    }
+    paths
+}
+
 /// The box all ink of a frame lies in, lines included.
 pub(super) fn ink_bounds(frame: &Frame, transform: Transform) -> Option<Bounds> {
     let mut bounds: Option<Bounds> = None;
@@ -676,13 +703,40 @@ impl Plane {
     /// where `reach` is negative, the outside of the bitmap counting as clear.
     pub(super) fn grow(&mut self, reach: f64) {
         let inward: bool = reach < 0.0;
-        // Distance of each sample to the nearest covered one, or to the
-        // nearest clear one when shrinking.
+        let distance: Vec<f64> = self.squared_distances(0.5, inward);
+        let reach: f64 = reach.abs();
+        for (sample, squared) in self.samples.iter_mut().zip(distance) {
+            let over: f64 = (reach + 0.5 - squared.sqrt()).clamp(0.0, 1.0);
+            *sample = if inward { 1.0 - over } else { over } as f32;
+        }
+    }
+}
+
+impl Plane {
+    /// How far each covered sample lies from the edge, in samples.
+    pub(super) fn distance_inside(&self) -> Self {
+        // Something half clear all over has its edge where it is less so.
+        let most: f32 = self.samples.iter().copied().fold(0.0, f32::max);
+        let distances: Vec<f64> = self.squared_distances(most / 2.0, true);
+        Self {
+            width: self.width,
+            height: self.height,
+            samples: distances
+                .into_iter()
+                .map(|squared| (squared.sqrt() - 0.5).max(0.0) as f32)
+                .collect(),
+        }
+    }
+
+    /// The square of each sample's distance to the nearest covered one, or to
+    /// the nearest clear one for `inward`. A covered sample has at least
+    /// `threshold`.
+    fn squared_distances(&self, threshold: f32, inward: bool) -> Vec<f64> {
         let mut distance: Vec<f64> = self
             .samples
             .iter()
             .map(|sample| {
-                if (*sample >= 0.5) != inward {
+                if (*sample >= threshold) != inward {
                     0.0
                 } else {
                     f64::INFINITY
@@ -705,11 +759,7 @@ impl Plane {
                 distance[y * width + x] = *value;
             }
         }
-        let reach: f64 = reach.abs();
-        for (sample, squared) in self.samples.iter_mut().zip(distance) {
-            let over: f64 = (reach + 0.5 - squared.sqrt()).clamp(0.0, 1.0);
-            *sample = if inward { 1.0 - over } else { over } as f32;
-        }
+        distance
     }
 }
 
