@@ -2381,6 +2381,9 @@ pub struct PowerPointTextBody {
     /// `<a:bodyPr anchorCtr="1">`: the block, as wide as its widest line, is
     /// centred between the left and right insets.
     pub anchor_center: bool,
+    /// `<a:bodyPr spcFirstLastPara="1">`: the space before the first paragraph
+    /// and after the last one counts too.
+    pub keeps_outer_spacing: bool,
     /// `<a:bodyPr numCol>`, at least 1.
     pub columns: u32,
     /// `<a:bodyPr spcCol>` in points.
@@ -2541,7 +2544,8 @@ pub struct PowerPointTable {
     pub column_widths: Vec<f64>,
     /// The stated heights; a row grows to its text.
     pub row_heights: Vec<f64>,
-    pub background: Option<(Color, Option<f64>)>,
+    pub background: PowerPointTableFill,
+    pub shadow: Option<PowerPointTableShadow>,
     pub cells: Vec<PowerPointTableCell>,
     /// In painting order.
     pub lines: Vec<PowerPointTableLine>,
@@ -2556,12 +2560,29 @@ pub struct PowerPointTableCell {
     pub column_span: usize,
     /// The text with the cell's margins, anchor and direction.
     pub text: TextBoxData,
-    pub fill: Option<Color>,
-    pub fill_alpha: Option<f64>,
-    pub gradient_fill: Option<GradientFill>,
-    pub pattern_fill: Option<PatternFill>,
+    pub fill: PowerPointTableFill,
+}
+
+/// What a cell or the whole table is filled with. A gradient or pattern beats
+/// the colour; a picture lies over either.
+#[derive(Debug, Clone, Default)]
+pub struct PowerPointTableFill {
+    pub color: Option<Color>,
+    pub alpha: Option<f64>,
+    pub gradient: Option<GradientFill>,
+    pub pattern: Option<PatternFill>,
     /// A picture stretched over the cell, however high its row becomes.
-    pub picture_fill: Option<Box<ImageData>>,
+    pub picture: Option<Box<ImageData>>,
+}
+
+/// The shadow a table's fills and lines cast, but not its text.
+#[derive(Debug, Clone)]
+pub struct PowerPointTableShadow {
+    pub shadow: Shadow,
+    /// Its size as a share of the table's, across and down.
+    pub scale: (f64, f64),
+    /// The point it is scaled about, as a share of the table's size.
+    pub anchor: (f64, f64),
 }
 
 /// A piece of a grid line, from one crossing line to another.
@@ -2577,6 +2598,7 @@ pub struct PowerPointTableLine {
     pub extends_before_pt: f64,
     pub extends_after_pt: f64,
     pub side: BorderSide,
+    pub alpha: Option<f64>,
 }
 
 /// A table.
@@ -3135,6 +3157,9 @@ pub enum BorderLineStyle {
     SystemDashDotDot,
     /// DrawingML `lgDashDotDot`.
     LargeDashDotDot,
+    /// DrawingML `custDash`: dashes and gaps in turn, in hundredths of the
+    /// line's width, up to the first pair of zeros.
+    Custom([u16; 8]),
 }
 
 /// How a stroke turns a corner.
@@ -3428,6 +3453,8 @@ pub struct GradientStop {
     pub position: f64,
     /// Color at this stop.
     pub color: Color,
+    /// Opacity at this stop, 0.0 to 1.0; `None` is opaque.
+    pub alpha: Option<f64>,
 }
 
 /// What a gradient spreads outwards as (`a:path/@path`).
@@ -3459,6 +3486,67 @@ pub struct GradientFill {
     pub angle: f64,
     /// Set for a gradient that spreads from a focus; `angle` is then unused.
     pub path: Option<GradientPath>,
+    /// The way from one colour to the other eases in and out and is mixed as
+    /// light, as PowerPoint draws a plain two-colour gradient.
+    pub eased: bool,
+    /// How a linear gradient lies on its shape, until [`Self::laid_out`].
+    pub axis: LinearAxis,
+    /// The part of a linear gradient the fill shows, where it is not all.
+    pub window: Option<(f64, f64)>,
+}
+
+/// What `<a:lin>` and `<a:tileRect>` say besides the angle.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LinearAxis {
+    /// The angle is measured on a square, which is then stretched.
+    pub scaled: bool,
+    /// How far the gradient's box lies inside the shape's, from the left, top,
+    /// right and bottom, as shares of it.
+    pub insets: [f64; 4],
+}
+
+impl GradientFill {
+    /// The gradient on a fill of that size.
+    pub fn laid_out(self, width: f64, height: f64) -> Self {
+        let LinearAxis { scaled, insets } = self.axis;
+        if self.axis == LinearAxis::default()
+            || self.path.is_some()
+            || !(width > 0.0 && height > 0.0)
+        {
+            return self;
+        }
+        let [left, top, right, bottom] = insets;
+        let (tile_width, tile_height) =
+            (width * (1.0 - left - right), height * (1.0 - top - bottom));
+        let (mut sin, mut cos) = self.angle.to_radians().sin_cos();
+        if scaled {
+            (sin, cos) = (sin * tile_width, cos * tile_height);
+            let length: f64 = sin.hypot(cos);
+            (sin, cos) = (sin / length, cos / length);
+        }
+        let tile_reach: f64 = (tile_width * cos).abs() + (tile_height * sin).abs();
+        let has_tile: bool = tile_width > 0.0 && tile_height > 0.0 && insets != [0.0; 4];
+        let window = has_tile.then(|| {
+            let reach: f64 = (width * cos).abs() + (height * sin).abs();
+            // From the middle of the gradient's box to the middle of the fill.
+            let shift: f64 =
+                width * (right - left) / 2.0 * cos + height * (bottom - top) / 2.0 * sin;
+            (
+                0.5 + (shift - reach / 2.0) / tile_reach,
+                0.5 + (shift + reach / 2.0) / tile_reach,
+            )
+        });
+        Self {
+            angle: if scaled {
+                sin.atan2(cos).to_degrees().rem_euclid(360.0)
+            } else {
+                self.angle
+            },
+            axis: LinearAxis::default(),
+            window,
+            ..self
+        }
+    }
 }
 
 /// One of the preset DrawingML patterns from `ST_PresetPatternVal`.
@@ -3647,6 +3735,9 @@ pub struct PatternFill {
     pub preset: PatternPreset,
     pub foreground: Color,
     pub background: Color,
+    /// Where on its page the filled box lies, for a pattern printed as
+    /// PowerPoint's bitmap, which keeps to the page; `None` for one drawn.
+    pub page_origin: Option<(f64, f64)>,
 }
 
 /// An outer shadow effect on a shape.

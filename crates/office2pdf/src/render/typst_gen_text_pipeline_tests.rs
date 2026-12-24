@@ -510,9 +510,12 @@ fn test_gradient_single_stop_fallback_to_solid() {
             stops: vec![GradientStop {
                 position: 0.5,
                 color: Color::new(255, 128, 0),
+                alpha: None,
             }],
             angle: 0.0,
             path: None,
+            eased: false,
+            ..GradientFill::default()
         }),
         links: Vec::new(),
     });
@@ -544,14 +547,18 @@ fn test_gradient_two_stops_still_works() {
                 GradientStop {
                     position: 0.0,
                     color: Color::new(255, 0, 0),
+                    alpha: None,
                 },
                 GradientStop {
                     position: 1.0,
                     color: Color::new(0, 0, 255),
+                    alpha: None,
                 },
             ],
             angle: 90.0,
             path: None,
+            eased: false,
+            ..GradientFill::default()
         }),
         links: Vec::new(),
     });

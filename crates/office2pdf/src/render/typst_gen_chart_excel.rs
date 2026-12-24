@@ -3559,21 +3559,9 @@ fn dash_array(
     width_pt: f64,
     cap: Option<crate::ir::LineCap>,
 ) -> Option<String> {
-    let capped: f64 = match cap {
-        Some(crate::ir::LineCap::Round | crate::ir::LineCap::Square) => width_pt,
-        _ => 0.0,
-    };
-    let lengths: Vec<String> = fmt::drawingml_dash_array_pt(dash, width_pt)?
-        .iter()
-        .enumerate()
-        .map(|(at, length)| {
-            let drawn: f64 = if at % 2 == 0 {
-                (length - capped).max(0.0)
-            } else {
-                length + capped
-            };
-            format!("{}pt", format_f64(drawn))
-        })
+    let dashes = fmt::drawingml_dash_array_pt(dash, width_pt)?;
+    let lengths: Vec<String> = fmt::capped_dash_array(&dashes, width_pt, cap.unwrap_or_default())
+        .map(|length| format!("{}pt", format_f64(length)))
         .collect();
     Some(format!("({})", lengths.join(", ")))
 }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::ir::{GradientFill, GradientStop};
+use crate::ir::{GradientFill, GradientStop, LinearAxis};
 use crate::parser::units;
 use crate::parser::xml_util::OOXML_XML_VERSION;
 
@@ -469,37 +469,36 @@ fn extract_style_list_entries(xml: &str, list_tag: &[u8]) -> Vec<String> {
     entries
 }
 
-/// Parse the image relationship id of a `<p:bg><p:bgPr><a:blipFill>` picture
-/// background from a slide/layout/master XML.
-pub(super) fn parse_background_image_rid(xml: &str) -> Option<String> {
+/// The `<a:blipFill>` of a `<p:bg><p:bgPr>` picture background in a slide,
+/// layout or master, as written, if it names a picture.
+pub(super) fn parse_background_blip_fill(xml: &str) -> Option<&str> {
     let mut reader = Reader::from_str(xml);
-    let mut in_bg = false;
     let mut in_bg_pr = false;
-    let mut in_blip_fill = false;
+    let mut names_picture = false;
+    let mut from: Option<usize> = None;
 
     loop {
-        match reader.read_event() {
-            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
-                b"bg" => in_bg = true,
-                b"bgPr" if in_bg => in_bg_pr = true,
-                b"blipFill" if in_bg_pr => in_blip_fill = true,
-                b"blip" if in_blip_fill => {
-                    return get_attr_str(e, b"r:embed");
+        let position = reader.buffer_position() as usize;
+        match reader.read_event().ok()? {
+            Event::Start(ref e) | Event::Empty(ref e) => match e.local_name().as_ref() {
+                b"spTree" => return None,
+                b"bgPr" => in_bg_pr = true,
+                b"blipFill" if in_bg_pr => from = Some(position),
+                b"blip" if from.is_some() => names_picture = get_attr_str(e, b"r:embed").is_some(),
+                _ => {}
+            },
+            Event::End(ref e) => match e.local_name().as_ref() {
+                b"bg" => return None,
+                b"blipFill" if from.is_some() => {
+                    let to = reader.buffer_position() as usize;
+                    return xml.get(from?..to).filter(|_| names_picture);
                 }
                 _ => {}
             },
-            Ok(Event::End(ref e)) => match e.local_name().as_ref() {
-                b"bg" => return None,
-                b"bgPr" => in_bg_pr = false,
-                b"blipFill" => in_blip_fill = false,
-                _ => {}
-            },
-            Ok(Event::Eof) | Err(_) => break,
+            Event::Eof => return None,
             _ => {}
         }
     }
-
-    None
 }
 
 /// Resolve a `<p:bg><p:bgRef idx="N">` background reference against the
@@ -726,12 +725,20 @@ fn gradient_path(element: &BytesStart<'_>) -> GradientPath {
 }
 
 /// Read `<a:fillToRect>` or `<a:tileRect>`, whose attributes are insets.
-fn bound_gradient_path(path: &mut Option<GradientPath>, element: &BytesStart<'_>) {
-    let Some(path) = path else {
-        return;
-    };
+fn bound_gradient(
+    path: &mut Option<GradientPath>,
+    axis: &mut LinearAxis,
+    element: &BytesStart<'_>,
+) {
     let inset = |key: &[u8]| {
         (get_attr_i64(element, key).unwrap_or(0) as f64 / 100_000.0).clamp(-100.0, 100.0)
+    };
+    let is_tile: bool = element.local_name().as_ref() == b"tileRect";
+    let Some(path) = path else {
+        if is_tile {
+            axis.insets = [inset(b"l"), inset(b"t"), inset(b"r"), inset(b"b")];
+        }
+        return;
     };
     let edges: [f64; 4] = [
         inset(b"l"),
@@ -739,10 +746,60 @@ fn bound_gradient_path(path: &mut Option<GradientPath>, element: &BytesStart<'_>
         1.0 - inset(b"r"),
         1.0 - inset(b"b"),
     ];
-    if element.local_name().as_ref() == b"tileRect" {
+    if is_tile {
         path.bounds = edges;
     } else {
         path.focus = edges;
+    }
+}
+
+/// A gradient's stop, if its colour is known.
+fn gradient_stop(position: f64, paint: &ParsedColor) -> Option<GradientStop> {
+    Some(GradientStop {
+        position,
+        color: paint.color?,
+        alpha: paint.alpha.filter(|alpha| *alpha < 1.0),
+    })
+}
+
+/// A gradient as PowerPoint draws it. Of the stops at one position only the
+/// first counts, once the outermost ones reach the ends; two opaque colours at
+/// the very ends ease into each other.
+fn printed_gradient(
+    mut stops: Vec<GradientStop>,
+    angle: f64,
+    path: Option<GradientPath>,
+    axis: LinearAxis,
+) -> GradientFill {
+    let shares_position = |stops: &[GradientStop]| {
+        stops
+            .windows(2)
+            .any(|pair| pair[0].position == pair[1].position)
+    };
+    stops.sort_by(|a, b| a.position.total_cmp(&b.position));
+    if shares_position(&stops) {
+        if let Some(last) = stops.last().cloned().filter(|stop| stop.position < 1.0) {
+            stops.push(GradientStop {
+                position: 1.0,
+                ..last
+            });
+        }
+        stops.dedup_by(|later, earlier| later.position == earlier.position);
+    }
+    let eased: bool = matches!(
+        stops.as_slice(),
+        [from, to] if from.position == 0.0
+            && to.position == 1.0
+            && from.alpha.is_none()
+            && to.alpha.is_none()
+    );
+    GradientFill {
+        stops,
+        angle,
+        path,
+        eased,
+        axis,
+        window: None,
     }
 }
 
@@ -763,6 +820,7 @@ pub(super) fn parse_background_gradient(
     let mut stops: Vec<GradientStop> = Vec::new();
     let mut angle: f64 = 0.0;
     let mut path: Option<GradientPath> = None;
+    let mut axis = LinearAxis::default();
 
     loop {
         match reader.read_event() {
@@ -779,14 +837,8 @@ pub(super) fn parse_background_gradient(
                         current_pos = get_attr_i64(e, b"pos").unwrap_or(0) as f64 / 100_000.0;
                     }
                     name if crate::parser::drawingml::is_color(name) && in_gs => {
-                        if let Some(color) =
-                            parse_color_from_start(&mut reader, e, theme, color_map).color
-                        {
-                            stops.push(GradientStop {
-                                position: current_pos,
-                                color,
-                            });
-                        }
+                        let paint = parse_color_from_start(&mut reader, e, theme, color_map);
+                        stops.extend(gradient_stop(current_pos, &paint));
                     }
                     _ => {}
                 }
@@ -795,21 +847,19 @@ pub(super) fn parse_background_gradient(
                 let local = e.local_name();
                 match local.as_ref() {
                     name if crate::parser::drawingml::is_color(name) && in_gs => {
-                        if let Some(color) = parse_color_from_empty(e, theme, color_map).color {
-                            stops.push(GradientStop {
-                                position: current_pos,
-                                color,
-                            });
-                        }
+                        let paint = parse_color_from_empty(e, theme, color_map);
+                        stops.extend(gradient_stop(current_pos, &paint));
                     }
                     b"path" if in_grad_fill => path = Some(gradient_path(e)),
                     b"fillToRect" | b"tileRect" if in_grad_fill => {
-                        bound_gradient_path(&mut path, e);
+                        bound_gradient(&mut path, &mut axis, e);
                     }
                     b"lin" if in_grad_fill => {
                         if let Some(ang) = get_attr_i64(e, b"ang") {
                             angle = ang as f64 / 60_000.0;
                         }
+                        axis.scaled =
+                            get_attr_str(e, b"scaled").is_some_and(|it| it == "1" || it == "true");
                     }
                     _ => {}
                 }
@@ -819,7 +869,7 @@ pub(super) fn parse_background_gradient(
                 match local.as_ref() {
                     b"bg" => {
                         if !stops.is_empty() {
-                            return Some(GradientFill { stops, angle, path });
+                            return Some(printed_gradient(stops, angle, path, axis));
                         }
                         return None;
                     }
@@ -851,6 +901,7 @@ pub(super) fn parse_shape_gradient_fill(
     let mut stops: Vec<GradientStop> = Vec::new();
     let mut angle: f64 = 0.0;
     let mut path: Option<GradientPath> = None;
+    let mut axis = LinearAxis::default();
     let mut depth: usize = 1;
 
     loop {
@@ -866,14 +917,8 @@ pub(super) fn parse_shape_gradient_fill(
                         current_pos = get_attr_i64(e, b"pos").unwrap_or(0) as f64 / 100_000.0;
                     }
                     name if crate::parser::drawingml::is_color(name) && in_gs => {
-                        if let Some(color) =
-                            parse_color_from_start(reader, e, theme, color_map).color
-                        {
-                            stops.push(GradientStop {
-                                position: current_pos,
-                                color,
-                            });
-                        }
+                        let paint = parse_color_from_start(reader, e, theme, color_map);
+                        stops.extend(gradient_stop(current_pos, &paint));
                         // `parse_color_from_start` consumes the matching end tag too.
                         depth = depth.saturating_sub(1);
                     }
@@ -884,19 +929,17 @@ pub(super) fn parse_shape_gradient_fill(
                 let local = e.local_name();
                 match local.as_ref() {
                     name if crate::parser::drawingml::is_color(name) && in_gs => {
-                        if let Some(color) = parse_color_from_empty(e, theme, color_map).color {
-                            stops.push(GradientStop {
-                                position: current_pos,
-                                color,
-                            });
-                        }
+                        let paint = parse_color_from_empty(e, theme, color_map);
+                        stops.extend(gradient_stop(current_pos, &paint));
                     }
                     b"path" => path = Some(gradient_path(e)),
-                    b"fillToRect" | b"tileRect" => bound_gradient_path(&mut path, e),
+                    b"fillToRect" | b"tileRect" => bound_gradient(&mut path, &mut axis, e),
                     b"lin" => {
                         if let Some(ang) = get_attr_i64(e, b"ang") {
                             angle = ang as f64 / 60_000.0;
                         }
+                        axis.scaled =
+                            get_attr_str(e, b"scaled").is_some_and(|it| it == "1" || it == "true");
                     }
                     _ => {}
                 }
@@ -907,7 +950,7 @@ pub(super) fn parse_shape_gradient_fill(
                     if stops.is_empty() {
                         return None;
                     }
-                    return Some(GradientFill { stops, angle, path });
+                    return Some(printed_gradient(stops, angle, path, axis));
                 }
                 let local = e.local_name();
                 match local.as_ref() {
@@ -991,6 +1034,7 @@ pub(super) fn parse_shape_pattern_fill(
         preset,
         foreground: foreground.unwrap_or_else(Color::black),
         background: background.unwrap_or_else(Color::white),
+        page_origin: None,
     }
 }
 

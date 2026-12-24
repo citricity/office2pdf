@@ -1537,28 +1537,32 @@ fn write_polygon(
 /// `opacity` scales every stop alike, the way a shape's fill opacity masks its
 /// whole resolved gradient (issue #2159).
 pub(super) fn write_gradient_fill(out: &mut String, gradient: &GradientFill, opacity: Option<f64>) {
-    let paint = |color: &Color| -> String {
-        match opacity {
-            Some(opacity) => rgb_with_alpha(color, opacity_byte(opacity)),
-            None => rgb(color),
+    let paint = |stop: &crate::ir::GradientStop| -> String {
+        match super::path_gradients::combined_alpha(stop.alpha, opacity) {
+            Some(opacity) => rgb_with_alpha(&stop.color, opacity_byte(opacity)),
+            None => rgb(&stop.color),
         }
     };
     // Typst requires at least 2 stops for gradient.linear().
     // Fall back to solid fill if fewer than 2 stops.
     if gradient.stops.len() < 2 {
         if let Some(stop) = gradient.stops.first() {
-            out.push_str(&paint(&stop.color));
+            out.push_str(&paint(stop));
         }
         return;
     }
-    let sorted_stops = super::path_gradients::full_range_stops(&gradient.stops);
+    let sorted_stops = super::path_gradients::drawn_stops(gradient);
     out.push_str("gradient.linear(");
     for (i, stop) in sorted_stops.iter().enumerate() {
         if i > 0 {
             out.push_str(", ");
         }
-        let pos_pct = (stop.position * 100.0).round() as i64;
-        let _ = write!(out, "({}, {}%)", paint(&stop.color), pos_pct);
+        let _ = write!(
+            out,
+            "({}, {}%)",
+            paint(stop),
+            format_f64((stop.position * 100_000.0).round() / 1000.0)
+        );
     }
     if gradient.angle.abs() > 0.001 {
         let _ = write!(out, ", angle: {}deg", format_f64(gradient.angle));
@@ -1575,6 +1579,10 @@ pub(super) fn write_gradient_fill(out: &mut String, gradient: &GradientFill, opa
 /// The line-family presets use vector strokes. The remaining presets use
 /// compact vector motifs so they stay resolution-independent in the PDF.
 pub(super) fn write_pattern_fill(out: &mut String, pattern: &PatternFill) {
+    if let Some(origin) = pattern.page_origin {
+        super::printed_patterns::write_printed_pattern(out, pattern, origin);
+        return;
+    }
     use PatternPreset::*;
 
     let tile_size = match pattern.preset {

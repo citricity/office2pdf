@@ -268,9 +268,8 @@ fn a_picture_without_an_image_of_its_own_leaves_a_blank_frame() {
         let elements = parse(&preview(blip, ""), Vec::new());
         assert_eq!(elements.len(), 1);
         assert_eq!(bounds(&elements[0]), [100.0, 50.0, 200.0, 100.0]);
-        let frame = get_shape(&elements[0]);
-        assert_eq!(frame.fill, Some(Color::white()));
-        assert_eq!(frame.stroke.as_ref().unwrap().color, Color::black());
+        let frame = String::from_utf8_lossy(&get_image(&elements[0]).data).into_owned();
+        assert!(frame.contains(r##"stroke="#000""##), "{frame}");
     }
 }
 

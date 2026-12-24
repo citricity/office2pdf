@@ -31,13 +31,15 @@ use self::package::{
 };
 #[cfg(test)]
 use self::package::{resolve_relative_path, scan_chart_refs};
-use self::shapes::{parse_group_shape, parse_line_end, parse_src_rect, pptx_dash_to_border_style};
+use self::shapes::{
+    parse_group_shape, parse_line_end, parse_src_rect, pptx_dash_to_border_style, with_custom_dash,
+};
 use self::slides::{PresentationResources, SlideParseContext, parse_single_slide};
 use self::tables::{parse_pptx_table, scale_pptx_table_columns_to_frame};
 use self::text::*;
 use self::theme::{
     ColorMapData, ParsedColor, PptxMasterTextStyles, ThemeData, default_color_map,
-    parse_background_gradient, parse_background_image_rid, parse_background_paint,
+    parse_background_blip_fill, parse_background_gradient, parse_background_paint,
     parse_background_picture_ref, parse_background_ref, parse_color_from_empty,
     parse_color_from_start, parse_default_text_style, parse_effect_list, parse_master_color_map,
     parse_master_text_styles, parse_shape_gradient_fill, parse_shape_pattern_fill, parse_theme_xml,
@@ -85,6 +87,8 @@ mod group_frame;
 mod links;
 #[path = "pptx_package.rs"]
 mod package;
+#[path = "pptx_picture_style.rs"]
+mod picture_style;
 #[path = "pptx_placeholders.rs"]
 mod placeholders;
 #[path = "pptx_preset_geometry.rs"]

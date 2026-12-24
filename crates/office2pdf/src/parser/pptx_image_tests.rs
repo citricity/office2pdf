@@ -930,8 +930,10 @@ fn test_image_missing_rid_draws_a_blank_frame() {
     let page = first_fixed_page(&doc);
     // PowerPoint shows the box it has no image for, white with a thin line.
     assert_eq!(page.elements.len(), 1);
-    let frame = get_shape(&page.elements[0]);
-    assert_eq!(frame.fill, Some(Color::white()));
+    let FixedElementKind::Image(frame) = &page.elements[0].kind else {
+        panic!("{:?}", page.elements[0].kind);
+    };
+    assert_eq!(frame.format, ImageFormat::Svg);
 }
 
 #[test]

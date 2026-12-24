@@ -520,6 +520,7 @@ fn write_paragraph(
     out: &mut String,
     style: &ParagraphStyle,
     extra: &crate::ir::PowerPointParagraph,
+    outer: bool,
     items: &str,
 ) {
     let (mark_ascent, mark_descent) = extra
@@ -562,7 +563,7 @@ fn write_paragraph(
     }
     let _ = writeln!(
         out,
-        "(al: {alignment}, rtl: {}, ml: {}, ind: {}, mr: {}, bef: {}, aft: {}, sp: ({spacing_kind}, {}), \
+        "(al: {alignment}, rtl: {}, ml: {}, ind: {}, mr: {}, bef: {}, aft: {}, outer: {outer}, sp: ({spacing_kind}, {}), \
          dtab: {}, tabs: ({tabs}), mz: {}, ma: {}, md: {}, items: ({items})),",
         style.direction == Some(crate::ir::TextDirection::Rtl),
         number(style.indent_left.unwrap_or(0.0)),
@@ -651,7 +652,13 @@ pub(super) fn paragraphs_source(
                 writer.run(run);
             }
         }
-        write_paragraph(&mut source, &paragraph.style, extra, &items);
+        write_paragraph(
+            &mut source,
+            &paragraph.style,
+            extra,
+            body.keeps_outer_spacing,
+            &items,
+        );
     }
     Some(source)
 }

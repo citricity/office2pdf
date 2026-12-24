@@ -4011,6 +4011,7 @@ fn parse_shape_properties(
                             preset,
                             foreground: foreground.unwrap_or_else(Color::black),
                             background: background.unwrap_or_else(Color::white),
+                            page_origin: None,
                         }));
                 }
             }

@@ -91,12 +91,42 @@ pub(super) fn drawingml_dash_array_pt(style: BorderLineStyle, width_pt: f64) -> 
         BorderLineStyle::LargeDashDot => &[8.0, 3.0, 1.0, 3.0],
         BorderLineStyle::LargeDashDotDot => &[8.0, 3.0, 1.0, 3.0, 1.0, 3.0],
         BorderLineStyle::SystemDashDotDot => &[3.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        BorderLineStyle::Custom(stated) => {
+            let lengths: Vec<f64> = stated
+                .chunks(2)
+                .take_while(|pair| pair != &[0, 0])
+                .flatten()
+                .map(|share| f64::from(*share) / 100.0 * w)
+                .collect();
+            // Gaps of nothing leave a solid line.
+            let has_gap: bool = lengths.iter().skip(1).step_by(2).any(|gap| *gap > 0.0);
+            return has_gap.then_some(lengths);
+        }
         BorderLineStyle::DashDotDot
         | BorderLineStyle::Solid
         | BorderLineStyle::Double
         | BorderLineStyle::None => return None,
     };
     Some(multiples.iter().map(|m| m * w).collect())
+}
+
+/// The dash array of a line whose caps lie within its dashes.
+pub(super) fn capped_dash_array(
+    array: &[f64],
+    width_pt: f64,
+    cap: LineCap,
+) -> impl Iterator<Item = f64> + '_ {
+    let capped: f64 = match cap {
+        LineCap::Flat => 0.0,
+        LineCap::Round | LineCap::Square => width_pt,
+    };
+    array.iter().enumerate().map(move |(at, length)| {
+        if at % 2 == 0 {
+            (length - capped).max(0.0)
+        } else {
+            length + capped
+        }
+    })
 }
 
 /// The Typst `join` keyword for a DrawingML corner join.
@@ -138,15 +168,19 @@ fn drawingml_cap_name(cap: LineCap) -> Option<&'static str> {
 /// `cap="flat"`, `1,1,1` with `cap="rnd"` and `2,2,2` with `cap="sq"`, so the
 /// extension past each endpoint is the renderer's own half-width — PowerPoint
 /// emits the PDF cap operator rather than baking the geometry into a path.
+///
+/// A round or square cap adds half the width to each end of a dash, so Office
+/// shortens the dashes, and lengthens the gaps, by the width: PowerPoint for
+/// Windows writes a 10pt `dash` with a round cap as `[30 40]`, not `[40 30]`,
+/// and Excel does the same.
 pub(super) fn drawingml_stroke_value_with_paint(side: &BorderSide, paint: &str) -> String {
     let mut parts: Vec<String> = vec![
         format!("paint: {paint}"),
         format!("thickness: {}pt", format_f64(side.width)),
     ];
     if let Some(array) = drawingml_dash_array_pt(side.style, side.width) {
-        let lengths: Vec<String> = array
-            .iter()
-            .map(|len| format!("{}pt", format_f64(*len)))
+        let lengths: Vec<String> = capped_dash_array(&array, side.width, side.cap)
+            .map(|len| format!("{}pt", format_f64(len)))
             .collect();
         parts.push(format!("dash: ({})", lengths.join(", ")));
     } else if !matches!(side.style, BorderLineStyle::Solid | BorderLineStyle::None) {

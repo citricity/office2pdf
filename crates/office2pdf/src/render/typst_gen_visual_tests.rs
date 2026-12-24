@@ -911,14 +911,18 @@ fn test_gradient_background_codegen() {
                 GradientStop {
                     position: 0.0,
                     color: Color::new(255, 0, 0),
+                    alpha: None,
                 },
                 GradientStop {
                     position: 1.0,
                     color: Color::new(0, 0, 255),
+                    alpha: None,
                 },
             ],
             angle: 90.0,
             path: None,
+            eased: false,
+            ..GradientFill::default()
         }),
         links: Vec::new(),
     });
@@ -966,14 +970,18 @@ fn test_gradient_background_no_angle_codegen() {
                 GradientStop {
                     position: 0.0,
                     color: Color::new(255, 255, 255),
+                    alpha: None,
                 },
                 GradientStop {
                     position: 1.0,
                     color: Color::new(0, 0, 0),
+                    alpha: None,
                 },
             ],
             angle: 0.0,
             path: None,
+            eased: false,
+            ..GradientFill::default()
         }),
         links: Vec::new(),
     });
@@ -1006,14 +1014,18 @@ fn test_gradient_shape_fill_codegen() {
                     GradientStop {
                         position: 0.0,
                         color: Color::new(0, 128, 0),
+                        alpha: None,
                     },
                     GradientStop {
                         position: 1.0,
                         color: Color::new(0, 0, 128),
+                        alpha: None,
                     },
                 ],
                 angle: 45.0,
                 path: None,
+                eased: false,
+                ..GradientFill::default()
             }),
             pattern_fill: None,
             stroke: None,
@@ -1058,14 +1070,18 @@ fn translucent_gradient_ellipse() -> FixedElement {
                     GradientStop {
                         position: 0.0,
                         color: Color::new(0, 128, 0),
+                        alpha: None,
                     },
                     GradientStop {
                         position: 1.0,
                         color: Color::new(0, 0, 128),
+                        alpha: None,
                     },
                 ],
                 angle: 270.0,
                 path: None,
+                eased: false,
+                ..GradientFill::default()
             }),
             pattern_fill: None,
             stroke: Some(BorderSide {
@@ -1145,6 +1161,7 @@ fn test_light_upward_diagonal_pattern_fill_codegen() {
                 preset: PatternPreset::LightUpwardDiagonal,
                 foreground: Color::new(0, 0, 255),
                 background: Color::new(255, 255, 255),
+                page_origin: None,
             }),
             stroke: None,
             rotation_deg: None,
@@ -1196,6 +1213,7 @@ fn test_all_pattern_presets_compile_to_pdf() {
                     preset,
                     foreground: Color::new(0, 0, 255),
                     background: Color::new(255, 255, 255),
+                    page_origin: None,
                 }),
                 stroke: None,
                 rotation_deg: None,
@@ -1703,14 +1721,18 @@ fn test_gradient_prefers_over_solid_fill() {
                 GradientStop {
                     position: 0.0,
                     color: Color::new(255, 0, 0),
+                    alpha: None,
                 },
                 GradientStop {
                     position: 1.0,
                     color: Color::new(0, 0, 255),
+                    alpha: None,
                 },
             ],
             angle: 180.0,
             path: None,
+            eased: false,
+            ..GradientFill::default()
         }),
         links: Vec::new(),
     });
@@ -1742,18 +1764,23 @@ fn test_gradient_unsorted_stops_rendered_in_sorted_order() {
                 GradientStop {
                     position: 1.0,
                     color: Color::new(0, 0, 255),
+                    alpha: None,
                 },
                 GradientStop {
                     position: 0.5,
                     color: Color::new(0, 255, 0),
+                    alpha: None,
                 },
                 GradientStop {
                     position: 0.0,
                     color: Color::new(255, 0, 0),
+                    alpha: None,
                 },
             ],
             angle: 90.0,
             path: None,
+            eased: false,
+            ..GradientFill::default()
         }),
         links: Vec::new(),
     });

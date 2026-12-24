@@ -65,6 +65,8 @@ mod pptx_line_breaks;
 mod pptx_table_layout;
 #[path = "pptx_text_layout.rs"]
 mod pptx_text_layout;
+#[path = "typst_gen_printed_patterns.rs"]
+mod printed_patterns;
 #[path = "typst_gen_projection.rs"]
 mod projection;
 #[path = "typst_gen_shadow_outline.rs"]
@@ -8556,9 +8558,10 @@ fn format_insets(insets: &Insets) -> String {
 fn border_line_style_to_typst(style: BorderLineStyle) -> &'static str {
     match style {
         BorderLineStyle::Solid => "solid",
-        BorderLineStyle::Dashed | BorderLineStyle::SystemDash | BorderLineStyle::LargeDash => {
-            "dashed"
-        }
+        BorderLineStyle::Dashed
+        | BorderLineStyle::SystemDash
+        | BorderLineStyle::LargeDash
+        | BorderLineStyle::Custom(_) => "dashed",
         BorderLineStyle::Dotted | BorderLineStyle::SystemDot => "dotted",
         BorderLineStyle::DashDot
         | BorderLineStyle::DashDotDot

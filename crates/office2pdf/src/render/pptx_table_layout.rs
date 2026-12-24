@@ -9,13 +9,19 @@
 //!   Turned text wraps at the row height and never grows the row.
 //! - Fills are painted first, then the inner lines, vertical before
 //!   horizontal, then the outline. Lines are centred on the grid.
+//! - Each fill and line casts the table's shadow on its own; the text casts
+//!   none. A shadow that is neither blurred nor transparent is drawn in shapes,
+//!   any other as a bitmap, in which PowerPoint swaps red and blue.
 
 use std::fmt::Write;
 
 use super::pptx_text_layout::{Styles, anchor_code, number, paragraphs_source};
-use super::shapes::{write_gradient_fill, write_pattern_fill};
+use super::shapes::{shadow_blur_sigma, write_gradient_fill, write_pattern_fill};
 use super::*;
-use crate::ir::{PowerPointTable, PowerPointTableCell, PowerPointTableLine};
+use crate::ir::{
+    PowerPointTable, PowerPointTableCell, PowerPointTableFill, PowerPointTableLine,
+    PowerPointTableShadow,
+};
 
 const LAYOUT_FUNCTION: &str = include_str!("pptx_table_layout.typ");
 
@@ -51,18 +57,73 @@ pub(super) fn write_table(out: &mut String, table: &PowerPointTable, ctx: &mut G
     for line in &table.lines {
         write_line(&mut lines, line);
     }
+    let background = fill_source(&table.background, &mut styles);
+    let shadow = table
+        .shadow
+        .as_ref()
+        .map_or("none".to_string(), shadow_source);
     let _ = writeln!(
         out,
-        "#o2p-pptx-table(({}), ({}), ({}), {}, ({cells}), ({lines}))",
+        "#o2p-pptx-table(({}), ({}), ({}), ({background}), {shadow}, ({cells}), ({lines}))",
         styles.source,
         numbers(&table.column_widths),
         numbers(&table.row_heights),
-        table
-            .background
-            .as_ref()
-            .map_or("none".to_string(), |(color, alpha)| paint(color, *alpha)),
     );
     true
+}
+
+/// The fill as the entries `fill`, `picture` and `alpha` of a dictionary.
+fn fill_source(fill: &PowerPointTableFill, styles: &mut Styles<'_>) -> String {
+    let mut source = String::new();
+    match (&fill.gradient, &fill.pattern, &fill.color) {
+        (Some(gradient), ..) => write_gradient_fill(&mut source, gradient, fill.alpha),
+        (None, Some(pattern), _) => write_pattern_fill(&mut source, pattern),
+        (None, None, Some(color)) => source = paint(color, fill.alpha),
+        (None, None, None) => {}
+    }
+    if source.is_empty() {
+        source.push_str("none");
+    }
+    let picture = fill.picture.as_deref().map_or("none".to_string(), |image| {
+        let part = image.fill_rect.unwrap_or_default();
+        let share = |value: f64| number(value * 100.0);
+        format!(
+            "(path: \"{}\", x: {}%, y: {}%, w: {}%, h: {}%)",
+            styles.add_image(image),
+            share(part.left),
+            share(part.top),
+            share((1.0 - part.left - part.right).max(0.0)),
+            share((1.0 - part.top - part.bottom).max(0.0)),
+        )
+    });
+    format!(
+        "fill: {source}, picture: {picture}, alpha: {}",
+        opacity(fill.alpha)
+    )
+}
+
+fn opacity(alpha: Option<f64>) -> String {
+    let alpha = alpha.filter(|alpha| alpha.is_finite()).unwrap_or(1.0);
+    number(alpha.clamp(0.0, 1.0))
+}
+
+fn shadow_source(cast: &PowerPointTableShadow) -> String {
+    let shadow = &cast.shadow;
+    let angle = shadow.direction.to_radians();
+    let Color { r, g, b } = shadow.color;
+    format!(
+        "(dx: {}, dy: {}, sx: {}, sy: {}, ax: {}, ay: {}, sigma: {}, alpha: {}, paint: {}, \
+         soft: \"#{b:02x}{g:02x}{r:02x}\")",
+        number(shadow.distance * angle.cos()),
+        number(shadow.distance * angle.sin()),
+        number(cast.scale.0),
+        number(cast.scale.1),
+        number(cast.anchor.0),
+        number(cast.anchor.1),
+        number(shadow_blur_sigma(shadow)),
+        opacity(Some(shadow.opacity)),
+        rgb(&shadow.color),
+    )
 }
 
 fn write_cell(
@@ -84,42 +145,12 @@ fn write_cell(
         Some(turn) if (turn - 270.0).abs() < 1.0 => 270,
         _ => 0,
     };
-    let fill = match (&cell.gradient_fill, &cell.pattern_fill) {
-        (Some(gradient), _) => {
-            let mut source = String::new();
-            write_gradient_fill(&mut source, gradient, None);
-            source
-        }
-        (None, Some(pattern)) => {
-            let mut source = String::new();
-            write_pattern_fill(&mut source, pattern);
-            source
-        }
-        (None, None) => cell
-            .fill
-            .as_ref()
-            .map_or("none".to_string(), |color| paint(color, cell.fill_alpha)),
-    };
-    let picture = cell
-        .picture_fill
-        .as_deref()
-        .map_or("none".to_string(), |image| {
-            let part = image.fill_rect.unwrap_or_default();
-            let share = |value: f64| number(value * 100.0);
-            format!(
-                "(path: \"{}\", x: {}%, y: {}%, w: {}%, h: {}%)",
-                styles.add_image(image),
-                share(part.left),
-                share(part.top),
-                share((1.0 - part.left - part.right).max(0.0)),
-                share((1.0 - part.top - part.bottom).max(0.0)),
-            )
-        });
+    let fill = fill_source(&cell.fill, styles);
     let padding = &text.padding;
     let _ = writeln!(
         out,
         "(row: {}, col: {}, rows: {}, cols: {}, w: {}, left: {}, top: {}, pad: {}, anchor: {}, \
-         center: {}, wrap: {}, turn: {turn}, fill: {}, picture: {picture}, \
+         center: {}, wrap: {}, turn: {turn}, {fill}, \
          paras: ({paragraphs})),",
         cell.row,
         cell.column,
@@ -132,7 +163,6 @@ fn write_cell(
         anchor_code(text.vertical_align),
         body.anchor_center,
         !text.no_wrap,
-        if fill.is_empty() { "none" } else { &fill },
     );
     Some(())
 }
@@ -156,7 +186,7 @@ fn write_line(out: &mut String, line: &PowerPointTableLine) {
     };
     let _ = writeln!(
         out,
-        "({}, {}, {}, {}, {}, {}, {double}, {}, (paint: {}, thickness: {}pt, dash: {dash})),",
+        "({}, {}, {}, {}, {}, {}, {double}, {}, (paint: {}, thickness: {}pt, dash: {dash}), {}),",
         line.vertical,
         line.index,
         line.from,
@@ -164,8 +194,9 @@ fn write_line(out: &mut String, line: &PowerPointTableLine) {
         number(line.extends_before_pt),
         number(line.extends_after_pt),
         number(side.width),
-        rgb(&side.color),
+        paint(&side.color, line.alpha),
         number(width),
+        opacity(line.alpha),
     );
 }
 
