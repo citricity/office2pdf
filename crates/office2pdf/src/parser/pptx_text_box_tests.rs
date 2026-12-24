@@ -1318,24 +1318,3 @@ fn an_equation_keeps_its_structure_and_its_own_alignment() {
     assert_eq!(paragraphs[1].style.alignment, Some(Alignment::Center));
     assert_eq!(paragraphs[2].style.alignment, Some(Alignment::Right));
 }
-
-#[test]
-fn right_to_left_text_names_its_own_font() {
-    let family = |properties: &str, text: &str| {
-        let shape = format!(
-            r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="S"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1016000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle><a:lvl1pPr><a:defRPr><a:cs typeface="+mn-cs"/></a:defRPr></a:lvl1pPr></a:lstStyle><a:p><a:r><a:rPr>{properties}</a:rPr><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp>"#
-        );
-        let data = build_test_pptx(SLIDE_CX, SLIDE_CY, &[make_slide_xml(&[shape])]);
-        let (doc, _) = PptxParser
-            .parse(&data, &ConvertOptions::default())
-            .expect("the deck");
-        match &text_box_data(&first_fixed_page(&doc).elements[0]).content[0] {
-            Block::Paragraph(paragraph) => paragraph.runs[0].style.font_family.clone(),
-            other => panic!("a paragraph, not {other:?}"),
-        }
-    };
-    let own = r#"<a:cs typeface="David"/>"#;
-    assert_eq!(family(own, "\u{5D0}").as_deref(), Some("David"));
-    assert_ne!(family("", "\u{5D0}").as_deref(), Some("David"));
-    assert_ne!(family(own, "a").as_deref(), Some("David"));
-}

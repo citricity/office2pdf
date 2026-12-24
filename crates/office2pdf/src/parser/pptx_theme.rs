@@ -12,9 +12,6 @@ pub(super) struct ThemeData {
     pub(super) colors: HashMap<String, Color>,
     /// Major (heading) font family name.
     pub(super) major_font: Option<String>,
-    /// What right-to-left text takes for `+mj-cs` and `+mn-cs`.
-    pub(super) major_complex_font: Option<String>,
-    pub(super) minor_complex_font: Option<String>,
     /// Minor (body) font family name.
     pub(super) minor_font: Option<String>,
     /// The fonts for other scripts, where text takes them as on a slide.
@@ -296,43 +293,6 @@ pub(super) fn parse_color_from_start(
     drawingml::parse_color_from_start(reader, element, &scheme_colors(theme, color_map))
 }
 
-/// The complex-script font of one half of the theme's fonts: the `a:cs` it
-/// names, or else the one it lists for Hebrew or Arabic, which Office's own
-/// themes give the same. A theme with none leaves Windows' Arial.
-fn complex_font(xml: &str, part: &[u8]) -> String {
-    let mut reader = Reader::from_str(xml);
-    let mut inside = false;
-    let mut listed: Option<String> = None;
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(element) | Event::Empty(element)) => {
-                let local = element.local_name();
-                if local.as_ref() == part {
-                    inside = true;
-                    continue;
-                }
-                let typeface = get_attr_str(&element, b"typeface")
-                    .map(|typeface| typeface.trim().to_string())
-                    .filter(|typeface| inside && !typeface.is_empty());
-                let script = get_attr_str(&element, b"script");
-                match (local.as_ref(), typeface) {
-                    (b"cs", Some(typeface)) => return typeface,
-                    (b"font", Some(typeface))
-                        if matches!(script.as_deref(), Some("Hebr" | "Arab")) =>
-                    {
-                        listed.get_or_insert(typeface);
-                    }
-                    _ => {}
-                }
-            }
-            Ok(Event::End(element)) if element.local_name().as_ref() == part => break,
-            Ok(Event::Eof) | Err(_) => break,
-            _ => {}
-        }
-    }
-    listed.unwrap_or_else(|| "Arial".to_string())
-}
-
 /// Resolve slide colors from the same palette as other DrawingML consumers.
 pub(super) fn parse_theme_xml(xml: &str) -> ThemeData {
     let fonts = drawingml::parse_theme_font_scheme(xml);
@@ -341,8 +301,6 @@ pub(super) fn parse_theme_xml(xml: &str) -> ThemeData {
     ThemeData {
         part: String::new(),
         colors: drawingml::parse_theme_color_scheme(xml),
-        major_complex_font: Some(complex_font(xml, b"majorFont")),
-        minor_complex_font: Some(complex_font(xml, b"minorFont")),
         major_font: fonts.major_latin.map(trimmed).filter(|s| !s.is_empty()),
         minor_font: fonts.minor_latin.map(trimmed).filter(|s| !s.is_empty()),
         script_fonts: None,
@@ -1309,14 +1267,6 @@ pub(super) fn resolve_theme_font(typeface: &str, theme: &ThemeData) -> String {
             .unwrap_or_else(|| typeface.to_string()),
         "+mn-lt" => theme
             .minor_font
-            .clone()
-            .unwrap_or_else(|| typeface.to_string()),
-        "+mj-cs" => theme
-            .major_complex_font
-            .clone()
-            .unwrap_or_else(|| typeface.to_string()),
-        "+mn-cs" => theme
-            .minor_complex_font
             .clone()
             .unwrap_or_else(|| typeface.to_string()),
         other => other.to_string(),
