@@ -16,6 +16,8 @@ use super::*;
 mod analysis;
 #[path = "typst_gen_chart_excel_bubble.rs"]
 mod bubble;
+#[path = "typst_gen_chart_excel_ex.rs"]
+mod ex;
 #[path = "typst_gen_chart_excel_labels.rs"]
 mod labels;
 #[path = "typst_gen_chart_excel_pie.rs"]
@@ -125,8 +127,10 @@ pub(super) fn lays_out(chart: &Chart) -> bool {
             chart.host,
             crate::ir::ChartHost::Spreadsheet | crate::ir::ChartHost::SpreadsheetChartsheet
         )
-        && chart.ex_plot.is_none()
-        && (pie::lays_out(chart) || plots_on_axes(chart))
+        && match &chart.ex_plot {
+            Some(_) => ex::plan_of(chart).is_some(),
+            None => pie::lays_out(chart) || plots_on_axes(chart),
+        }
 }
 
 fn plots_on_axes(chart: &Chart) -> bool {
@@ -1598,6 +1602,9 @@ fn run_beside_crossing(room: f64, band: f64, share: f64) -> f64 {
 /// Draw `chart` over a frame `(width, height)`.
 pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let chart: &Chart = &with_windows_defaults(chart);
+    if let Some(plan) = ex::plan_of(chart) {
+        return ex::generate(out, chart, plan, frame);
+    }
     if pie::lays_out(chart) {
         return pie::generate(out, chart, frame);
     }
@@ -2202,6 +2209,10 @@ struct ChartTitle<'a> {
 
 impl<'a> ChartTitle<'a> {
     fn new(chart: &'a Chart, frame_w: f64) -> Self {
+        Self::wrapped_at(chart, frame_w * TITLE_WRAP_SHARE - TITLE_PADDING_PT)
+    }
+
+    fn wrapped_at(chart: &'a Chart, max_w: f64) -> Self {
         let face = Face::new(
             part_face(chart, &chart.axis_details.typefaces.title),
             chart
@@ -2217,12 +2228,7 @@ impl<'a> ChartTitle<'a> {
             } else {
                 &[]
             };
-            title_lines(
-                text,
-                starts,
-                &face,
-                frame_w * TITLE_WRAP_SHARE - TITLE_PADDING_PT,
-            )
+            title_lines(text, starts, &face, max_w)
         });
         let band: f64 = if lines.is_empty() || chart.axis_details.title_overlay {
             0.0
@@ -2233,7 +2239,18 @@ impl<'a> ChartTitle<'a> {
     }
 
     /// Set the title, centred on the chart or at the corner it states.
-    fn write(&self, out: &mut String, chart: &Chart, (frame_w, frame_h): (f64, f64)) {
+    fn write(&self, out: &mut String, chart: &Chart, frame: (f64, f64)) {
+        self.write_from(out, chart, frame, TITLE_TOP_PT);
+    }
+
+    /// [`Self::write`], its first line starting `head` down the chart area.
+    fn write_from(
+        &self,
+        out: &mut String,
+        chart: &Chart,
+        (frame_w, frame_h): (f64, f64),
+        head: f64,
+    ) {
         let face: &Face = &self.face;
         let attrs: String = with_part_face(
             chart_area_title_attrs(chart),
@@ -2245,7 +2262,7 @@ impl<'a> ChartTitle<'a> {
                 layout.x * frame_w + STATED_TITLE_INSET_PT.0 + face.widest(&self.lines) / 2.0,
                 layout.y * frame_h + STATED_TITLE_INSET_PT.1,
             ),
-            None => (frame_w / 2.0, TITLE_TOP_PT),
+            None => (frame_w / 2.0, head),
         };
         let first: f64 = top + face.line - face.descent;
         for (index, line) in self.lines.iter().enumerate() {
@@ -2375,6 +2392,15 @@ impl Canvas<'_> {
     /// Where the point `index` of series `s` starts and ends, on its scale.
     fn span(&self, s: usize, index: usize) -> Option<Span> {
         let series: &crate::ir::ChartSeries = &self.chart.series[s];
+        // A waterfall's columns state both their ends; its base is not drawn.
+        if let Some(running) = ex::plan_of(self.chart)
+            .map(|plan| &plan.running)
+            .filter(|running| !running.is_empty())
+        {
+            series.value_at_point(index).filter(|_| s > 0)?;
+            let (base, end): (f64, f64) = (*running.get(index)?)?;
+            return Some(Span { base, end });
+        }
         if !self.stacks(series) {
             let value: f64 = series.value_at_point(index)?;
             return Some(Span {

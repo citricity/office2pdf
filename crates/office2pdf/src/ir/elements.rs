@@ -952,10 +952,11 @@ pub enum ChartExPlot {
     /// `x` counts category bands from the plot's left edge (band `i` spans
     /// `i..i+1`), `y` is a value on the value axis. A box-and-whisker chart
     /// is its boxes, whiskers, means and outliers over an otherwise empty
-    /// column chart that supplies the axes, gridlines and labels. A chartEx
-    /// chart a classic family draws whole (a waterfall, funnel, histogram or
-    /// pareto) has none, but is still laid out as a chartEx.
+    /// column chart that supplies the axes, gridlines and labels.
     AxisMarks(Vec<ChartMark>),
+    /// A chart a classic family draws whole (a waterfall, funnel, histogram
+    /// or pareto), but laid out as a chartEx.
+    Classic(ChartExClassic),
     /// Nested rectangles, each a node's share of its parent's.
     Treemap(Vec<ChartTreeNode>),
     /// Concentric rings, each a node's share of its parent's sweep.
@@ -963,6 +964,16 @@ pub enum ChartExPlot {
     /// A filled map: the regions Excel cached with the chart, shaded on a
     /// colour scale, with that scale as legend and the map credits.
     RegionMap(ChartRegionMap),
+}
+
+/// What [`ChartExPlot::Classic`] needs besides the classic chart.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChartExClassic {
+    /// Where each column of a waterfall starts and ends, by category; `None`
+    /// for a category without one. Empty for the other charts.
+    pub running: Vec<Option<(f64, f64)>>,
+    /// Whether lines join a waterfall's columns.
+    pub connectors: bool,
 }
 
 /// One shape of [`ChartExPlot::AxisMarks`].

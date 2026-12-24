@@ -130,11 +130,13 @@ pub(super) fn extract_charts_with_anchors(
                 // only the renderer's chartEx support draws.
                 let mut ex_plot: Option<crate::ir::ChartExPlot> = None;
                 if chart_xml.contains("schemas.microsoft.com/office/drawing/2014/chartex") {
-                    if let Some(translated) = chartex::chartex_as_chart_xml(&chart_xml, book) {
+                    if let Some((translated, classic)) =
+                        chartex::chartex_as_chart_xml(&chart_xml, book)
+                    {
                         chart_xml = translated;
                         // Nothing to draw over the classic plot, but the
                         // renderer lays it out as Excel lays out a chartEx.
-                        ex_plot = Some(crate::ir::ChartExPlot::AxisMarks(Vec::new()));
+                        ex_plot = Some(crate::ir::ChartExPlot::Classic(classic));
                     } else if let Some((shell, plot)) = chartex::chartex_ex_plot(&chart_xml, book) {
                         chart_xml = shell;
                         ex_plot = Some(plot);

@@ -1,0 +1,715 @@
+//! Waterfalls, funnels, histograms and paretos (chartEx charts a classic
+//! family draws) as Excel on Windows lays them out.
+//!
+//! Excel sets these charts by rules of their own: everything keeps one edge
+//! clearance from the chart area, each part takes its text plus a fixed
+//! padding, and category labels that do not fit side by side are set in two
+//! rows before they lean.
+
+use super::*;
+use crate::ir::{ChartExClassic, ChartExPlot};
+
+/// Clear space between the outermost part on each side and the chart area.
+const EDGE_PT: f64 = 5.47;
+/// Between a tick label, or an axis title, and what stands further in.
+const CLEARANCE_PT: f64 = 6.55;
+/// What a side without labels adds to [`EDGE_PT`].
+const BARE_PT: f64 = 1.07;
+/// Between the title or the legend and the plot's part of the chart.
+const BAND_GAP_PT: f64 = 3.8;
+/// What the title's line leaves of the room between the edge clearances.
+const TITLE_MARGIN_PT: f64 = 8.0;
+/// What a legend's box adds to its row, and to its widest entry.
+const LEGEND_PAD_PT: f64 = 14.0;
+const LEGEND_SIDE_PAD_PT: f64 = 14.4;
+/// From a side legend's box to its keys.
+const LEGEND_KEY_LEAD_PT: f64 = 8.95;
+const LEGEND_KEY_PT: f64 = 7.08;
+const LEGEND_KEY_GAP_PT: f64 = 3.96;
+/// Between the entries along a legend's row, and between a side legend's.
+const LEGEND_ENTRY_GAP_PT: f64 = 7.4;
+const LEGEND_ENTRY_LEAD_PT: f64 = 7.0;
+/// What a second value axis adds beside each axis and above the plot.
+const TWO_AXES_SIDE_PT: f64 = 6.48;
+const TWO_AXES_TOP_PT: f64 = 0.85;
+/// The widest a staggered label is set, over its slot.
+const STAGGER_SHARE: f64 = 1.27;
+/// The narrowest slot whose label is cut to stand in one of two rows, over
+/// the size.
+const CUT_SLOT_EM: f64 = 4.6;
+/// The turns labels lean by, the flattest that holds them first.
+const LEANS_DEG: [f64; 2] = [30.0, 60.0];
+/// How far the first leaning label may push the plot in.
+const LEAN_PUSH_PT: f64 = 5.0;
+/// How far apart leaning labels stand across their lines, over the size.
+const LEAN_PITCH_EM: f64 = 1.56;
+/// The most of the chart's height the category labels take.
+const LABELS_HEIGHT_SHARE: f64 = 0.3;
+/// The narrowest slot every label is shown in, over the size.
+const SHOWN_SLOT_EM: f64 = 0.9;
+
+/// The plan of a chart laid out here.
+pub(super) fn plan_of(chart: &Chart) -> Option<&ChartExClassic> {
+    match &chart.ex_plot {
+        Some(ChartExPlot::Classic(plan)) => Some(plan),
+        _ => None,
+    }
+}
+
+/// `text` cut at a space, an ellipsis after it, to fit in `room`; `None`
+/// where not even its first word does.
+fn cut_at_words(text: &str, room: f64, face: &Face) -> Option<String> {
+    if face.width(text) <= room {
+        return Some(text.to_string());
+    }
+    let ends: Vec<usize> = text.match_indices(' ').map(|(at, _)| at).collect();
+    // Longer cuts are wider, so the last that fits is found by halves.
+    let cut = |end: usize| format!("{}{ELLIPSIS}", text[..end].trim_end());
+    let fitting: usize = ends.partition_point(|end| face.width(&cut(*end)) <= room);
+    fitting
+        .checked_sub(1)
+        .and_then(|last| ends.get(last))
+        .map(|end| cut(*end))
+        .filter(|cut| cut.chars().count() > 1)
+}
+
+/// How far off its place Excel sets a label it cut short.
+fn cut_shift(text: &str, face: &Face) -> f64 {
+    if text.ends_with(ELLIPSIS) {
+        face.width(ELLIPSIS) / 2.0
+    } else {
+        0.0
+    }
+}
+
+/// How the category labels stand under a vertical plot.
+#[derive(Debug, PartialEq)]
+enum Setting {
+    /// Side by side in one row, or alternately in the second one and the
+    /// first.
+    Rows(usize),
+    /// Turned, by these degrees, to read upwards.
+    Turned(f64),
+}
+
+/// `room` is what stands left of the plot for the first one to lean into.
+fn set_categories(texts: &[String], face: &Face, slot: f64, room: f64) -> (Setting, Vec<String>) {
+    if face.widest(texts) <= slot {
+        return (Setting::Rows(1), texts.to_vec());
+    }
+    let cut: Option<Vec<String>> = texts
+        .iter()
+        .map(|text| cut_at_words(text, STAGGER_SHARE * slot, face))
+        .collect();
+    if let Some(cut) = cut
+        && (cut == texts || slot >= CUT_SLOT_EM * face.size)
+    {
+        return (Setting::Rows(2), cut);
+    }
+    // The first label may push the plot in only a little.
+    let first: f64 = texts.first().map_or(0.0, |text| face.width(text));
+    let deg: f64 = LEANS_DEG
+        .into_iter()
+        .find(|deg| {
+            let turn: f64 = deg.to_radians();
+            slot * turn.sin() >= LEAN_PITCH_EM * face.size
+                && first * turn.cos() <= room + slot / 2.0 + LEAN_PUSH_PT
+        })
+        .unwrap_or(90.0);
+    (Setting::Turned(deg), texts.to_vec())
+}
+
+/// The height turned labels take, cutting short those that would take more
+/// than their share of the chart.
+fn turned_height(texts: &mut [String], face: &Face, deg: f64, frame_h: f64) -> f64 {
+    let turn: f64 = deg.to_radians();
+    let across: f64 = (face.ascent + face.descent) * turn.cos();
+    let longest: f64 = ((LABELS_HEIGHT_SHARE * frame_h - across) / turn.sin()).max(0.0);
+    for text in texts.iter_mut() {
+        if face.width(text) > longest {
+            match cut_at_words(text, longest, face) {
+                Some(cut) => *text = cut,
+                None => shorten(text, face, longest),
+            }
+        }
+    }
+    face.widest(texts) * turn.sin() + across
+}
+
+/// The legend: its entries' names and paints.
+struct ExLegend<'a> {
+    entries: Vec<(String, String, String)>,
+    face: Face<'a>,
+}
+
+impl<'a> ExLegend<'a> {
+    fn new(chart: &'a Chart) -> Option<Self> {
+        if !chart.has_legend {
+            return None;
+        }
+        let entries: Vec<(String, String, String)> = axis_legend_items(chart)
+            .into_iter()
+            .map(|item| {
+                let series: &crate::ir::ChartSeries = &chart.series[item.series];
+                (
+                    item.name,
+                    fill_paint(series, &item.color),
+                    bar_outline_stroke(series),
+                )
+            })
+            .collect();
+        (!entries.is_empty()).then(|| ExLegend {
+            entries,
+            face: Face::new(
+                part_face(chart, &chart.axis_details.typefaces.legend),
+                chart_legend_text_is_bold(chart),
+                chart_legend_text_pt(chart),
+            ),
+        })
+    }
+
+    fn entry_width(&self, name: &str) -> f64 {
+        LEGEND_KEY_PT + LEGEND_KEY_GAP_PT + self.face.width(name)
+    }
+
+    fn widest(&self) -> f64 {
+        self.entries
+            .iter()
+            .map(|(name, _, _)| self.entry_width(name))
+            .fold(0.0, f64::max)
+    }
+
+    /// What the legend takes off the plot's `(left, top, right, bottom)`.
+    fn bands(&self, position: LegendPosition) -> (f64, f64, f64, f64) {
+        let side: f64 = self.widest() + LEGEND_SIDE_PAD_PT + BAND_GAP_PT;
+        let row: f64 = self.face.line + LEGEND_PAD_PT + BAND_GAP_PT;
+        match position {
+            LegendPosition::Left => (side, 0.0, 0.0, 0.0),
+            LegendPosition::Right | LegendPosition::TopRight => (0.0, 0.0, side, 0.0),
+            LegendPosition::Top => (0.0, row, 0.0, 0.0),
+            LegendPosition::Bottom => (0.0, 0.0, 0.0, row),
+        }
+    }
+
+    fn write(&self, out: &mut String, chart: &Chart, (w, h): (f64, f64), title_band: f64) {
+        let attrs: String = with_part_face(
+            chart_legend_text_attrs(chart),
+            chart,
+            &chart.axis_details.typefaces.legend,
+        );
+        let half_row: f64 = (self.face.line + LEGEND_PAD_PT) / 2.0;
+        let mut entry = |x: f64, middle: f64, (name, fill, stroke): &(String, String, String)| {
+            let _ = writeln!(
+                out,
+                "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {LEGEND_KEY_PT}pt, height: {LEGEND_KEY_PT}pt, fill: {fill}, stroke: {stroke}))",
+                format_f64(x),
+                format_f64(middle - LEGEND_KEY_PT / 2.0),
+            );
+            write_text(
+                out,
+                (
+                    x + LEGEND_KEY_PT + LEGEND_KEY_GAP_PT,
+                    middle + self.face.seat(),
+                ),
+                Anchor::Left,
+                self.face.width(name),
+                self.face.size,
+                &attrs,
+                &escape_typst(name),
+            );
+        };
+        if chart.legend_position.is_horizontal() {
+            let middle: f64 = if chart.legend_position == LegendPosition::Top {
+                EDGE_PT + title_band + half_row
+            } else {
+                h - EDGE_PT - half_row
+            };
+            let taken: f64 = self
+                .entries
+                .iter()
+                .map(|(name, _, _)| self.entry_width(name))
+                .sum::<f64>()
+                + (self.entries.len() - 1) as f64 * LEGEND_ENTRY_GAP_PT;
+            let mut x: f64 = w / 2.0 + LEGEND_ROW_SHIFT_PT - taken / 2.0;
+            for item in &self.entries {
+                entry(x, middle, item);
+                x += self.entry_width(&item.0) + LEGEND_ENTRY_GAP_PT;
+            }
+            return;
+        }
+        let pitch: f64 = self.face.line + LEGEND_ENTRY_LEAD_PT;
+        let x: f64 = if chart.legend_position == LegendPosition::Left {
+            EDGE_PT + LEGEND_KEY_LEAD_PT
+        } else {
+            w - EDGE_PT - LEGEND_SIDE_PAD_PT - self.widest() + LEGEND_KEY_LEAD_PT
+        };
+        let first: f64 = (title_band + h) / 2.0 - (self.entries.len() - 1) as f64 * pitch / 2.0;
+        for (index, item) in self.entries.iter().enumerate() {
+            entry(x, first + index as f64 * pitch, item);
+        }
+    }
+}
+
+/// The chart whose clustered values reach as far as a waterfall's columns.
+fn spanned_chart(chart: &Chart, plan: &ChartExClassic) -> Chart {
+    let mut spanned: Chart = chart.clone();
+    if plan.running.is_empty() {
+        return spanned;
+    }
+    spanned.grouping = ChartGrouping::Clustered;
+    let ends = |pick: fn(&(f64, f64)) -> f64| -> Vec<f64> {
+        plan.running
+            .iter()
+            .map(|span| span.as_ref().map_or(0.0, pick))
+            .collect()
+    };
+    let sides: [Vec<f64>; 2] = [ends(|span| span.0), ends(|span| span.1)];
+    spanned.series.truncate(sides.len());
+    for (series, values) in spanned.series.iter_mut().zip(sides) {
+        series.values = values;
+    }
+    spanned
+}
+
+/// Draw `chart` over a frame `(width, height)`.
+pub(super) fn generate(out: &mut String, chart: &Chart, plan: &ChartExClassic, frame: (f64, f64)) {
+    let (frame_w, frame_h): (f64, f64) = frame;
+    let details: &crate::ir::ChartAxisDetails = &chart.axis_details;
+    let funnel: bool = matches!(chart.chart_type, ChartType::Bar);
+    let axis_face =
+        |family: Option<&'_ str>, style: ChartTextStyle| -> (Option<String>, bool, f64) {
+            (
+                family.map(str::to_string),
+                chart.text_style.resolved_bold(style).unwrap_or(false),
+                chart_axis_text_pt(chart, style),
+            )
+        };
+    let value: (Option<String>, bool, f64) =
+        axis_face(chart.value_axis_font_family(), chart.value_axis_text_style);
+    let value_face = Face::new(value.0.as_deref(), value.1, value.2);
+    let category: (Option<String>, bool, f64) = axis_face(
+        chart.category_axis_font_family(),
+        chart.category_axis_text_style,
+    );
+    let category_face = Face::new(category.0.as_deref(), category.1, category.2);
+    let value_labels: bool = !funnel && !chart.value_axis_deleted;
+    let category_labels: bool = !chart.category_axis_deleted;
+
+    let title = ChartTitle::wrapped_at(chart, frame_w - 2.0 * EDGE_PT - TITLE_MARGIN_PT);
+    let title_band: f64 = if title.lines.is_empty() {
+        0.0
+    } else {
+        title.lines.len() as f64 * title.face.line + BAND_GAP_PT
+    };
+    let legend: Option<ExLegend> = ExLegend::new(chart);
+    let (legend_l, legend_t, legend_r, legend_b): (f64, f64, f64, f64) =
+        legend.as_ref().map_or((0.0, 0.0, 0.0, 0.0), |legend| {
+            legend.bands(chart.legend_position)
+        });
+    let axis_title = |text: &'_ Option<String>, style: ChartTextStyle| {
+        text.clone().map(|text| {
+            let (_, bold, size) = axis_title_face(chart, style);
+            (text, bold, size, style)
+        })
+    };
+    let value_title = axis_title(&details.stated_value_title, chart.axis_title_styles.value);
+    let category_title = axis_title(
+        &details.stated_category_title,
+        chart.axis_title_styles.category,
+    );
+    let (side_title, foot_title) = if funnel {
+        (category_title, value_title)
+    } else {
+        (value_title, category_title)
+    };
+    let title_line = |title: &Option<(String, bool, f64, ChartTextStyle)>| -> f64 {
+        title.as_ref().map_or(0.0, |(_, bold, size, _)| {
+            Face::new(chart.text_font_family.as_deref(), *bold, *size).line + CLEARANCE_PT
+        })
+    };
+
+    // The second value axis, a pareto's percentages.
+    let secondary: Option<&crate::ir::ChartSecondaryValueAxis> =
+        chart_secondary_axis(chart).filter(|axis| !axis.deleted && !funnel);
+    let (two_side, two_top): (f64, f64) = if secondary.is_some() {
+        (TWO_AXES_SIDE_PT, TWO_AXES_TOP_PT)
+    } else {
+        (0.0, 0.0)
+    };
+    let edge_l: f64 = EDGE_PT + legend_l + title_line(&side_title) + two_side;
+    let edge_r: f64 = EDGE_PT + legend_r + two_side;
+    let top: f64 = EDGE_PT
+        + title_band
+        + legend_t
+        + two_top
+        + if value_labels {
+            value_face.line / 2.0
+        } else {
+            BARE_PT
+        };
+    let floor: f64 = frame_h - EDGE_PT - legend_b - title_line(&foot_title);
+
+    let texts: Vec<String> = chart
+        .categories
+        .iter()
+        .map(|category| formatted_category_axis_label(chart, category))
+        .collect();
+    let count: f64 = texts.len().max(1) as f64;
+    let spanned: Chart = spanned_chart(chart, plan);
+    // Excel needs a little less room for each of these charts' tick labels.
+    let slack: f64 = EXCEL_VERTICAL_UNIT_SLACK_EM * value_face.size;
+    let scales = |plot_h: f64| -> (ValueScale, Option<ValueScale>) {
+        let scale: ValueScale = if funnel {
+            let widest: f64 = (0..chart.categories.len())
+                .map(|index| category_total(chart.series.iter().skip(1), index))
+                .fold(0.0, f64::max);
+            let widest: f64 = if widest > 0.0 { widest } else { 1.0 };
+            ValueScale::plain(0.0, widest, widest)
+        } else {
+            value_scale(&spanned, ChartValueAxisRole::Primary, plot_h + slack, false)
+        };
+        (
+            scale,
+            secondary.map(|_| value_scale(chart, ChartValueAxisRole::Secondary, plot_h, false)),
+        )
+    };
+    let one_row: f64 = if category_labels && !funnel {
+        category_face.line + CLEARANCE_PT
+    } else {
+        BARE_PT
+    };
+    let (mut scale, mut secondary_scale) = scales((floor - one_row - top).max(MIN_PLOT_PT));
+    let secondary_face: Option<Face> = secondary.map(|axis| {
+        Face::new(
+            axis.text_font_family
+                .as_deref()
+                .or(chart.text_font_family.as_deref()),
+            chart
+                .text_style
+                .resolved_bold(axis.text_style)
+                .unwrap_or(false),
+            chart_axis_text_pt(chart, axis.text_style),
+        )
+    });
+    let second_labels = |scale: Option<ValueScale>| -> Vec<String> {
+        scale.map_or_else(Vec::new, |scale| {
+            tick_labels(chart, ChartValueAxisRole::Secondary, scale)
+        })
+    };
+    // Beside a funnel the names take up to a third of the chart.
+    let side_names: Vec<String> = texts
+        .iter()
+        .map(|text| {
+            let room: f64 = frame_w / 3.0 - BAND_GAP_PT;
+            cut_at_words(text, room, &category_face).unwrap_or_else(|| {
+                let mut text: String = text.clone();
+                shorten(&mut text, &category_face, room);
+                text
+            })
+        })
+        .collect();
+    let left_w: Option<f64> = if funnel {
+        let cut: bool = side_names != texts;
+        category_labels.then(|| {
+            if cut {
+                frame_w / 3.0 - BAND_GAP_PT
+            } else {
+                category_face.widest(&side_names)
+            }
+        })
+    } else {
+        value_labels
+            .then(|| value_face.widest(&tick_labels(chart, ChartValueAxisRole::Primary, scale)))
+    };
+    let mut left: f64 = edge_l + left_w.map_or(BARE_PT, |w| w + CLEARANCE_PT);
+    let mut right: f64 = frame_w
+        - edge_r
+        - secondary_face.as_ref().map_or(BARE_PT, |face| {
+            face.widest(&second_labels(secondary_scale)) + CLEARANCE_PT
+        });
+    let slot_of = |left: f64, right: f64| (right - left).max(MIN_PLOT_PT) / count;
+
+    // The category labels of a vertical plot, and what they take under it.
+    let mut setting: Setting = Setting::Rows(1);
+    let mut names: Vec<String> = Vec::new();
+    let mut foot: f64 = one_row;
+    if category_labels && !funnel && !texts.is_empty() {
+        (setting, names) = set_categories(
+            &texts,
+            &category_face,
+            slot_of(left, right),
+            left - EDGE_PT - legend_l,
+        );
+        foot = CLEARANCE_PT
+            + match setting {
+                Setting::Rows(rows) => rows as f64 * category_face.line,
+                Setting::Turned(deg) => turned_height(&mut names, &category_face, deg, frame_h),
+            };
+        // The outermost labels stay clear of the chart area's edges.
+        let half_slot: f64 = slot_of(left, right) / 2.0;
+        let reach = |name: Option<&String>| name.map_or(0.0, |name| category_face.width(name));
+        let (over_l, over_r): (f64, f64) = match setting {
+            Setting::Rows(_) => (reach(names.first()) / 2.0, reach(names.last()) / 2.0),
+            Setting::Turned(deg) => {
+                let turn: f64 = deg.to_radians();
+                let line: f64 = category_face.line / 2.0 * turn.sin();
+                (reach(names.first()) * turn.cos() + line, line)
+            }
+        };
+        left = left.max(EDGE_PT + legend_l + over_l - half_slot);
+        right = right.min(frame_w - EDGE_PT - legend_r - over_r + half_slot);
+    }
+    let plot = Plot {
+        x: left,
+        y: top,
+        w: (right - left).max(MIN_PLOT_PT),
+        h: (floor - foot - top).max(MIN_PLOT_PT),
+    };
+    if foot > one_row {
+        (scale, secondary_scale) = scales(plot.h);
+    }
+
+    write_chart_area(out, chart, frame);
+    write_plot_area(out, chart, plot);
+    let canvas = Canvas {
+        chart,
+        frame,
+        plot,
+        room: (plot.w, plot.h),
+        horizontal: funnel,
+        primary: scale,
+        secondary: secondary_scale,
+        x_scale: None,
+    };
+    if !funnel {
+        canvas.write_gridlines(out);
+    }
+    canvas.write_bars(out);
+    if plan.connectors {
+        write_connectors(out, &canvas, plan);
+    }
+    canvas.write_axes(out);
+    canvas.write_lines(out);
+    write_labels(out, &canvas, plan);
+
+    if value_labels {
+        let attrs: String = chart_value_text_attrs(chart);
+        let labels: Vec<String> = tick_labels(chart, ChartValueAxisRole::Primary, scale);
+        for (tick, text) in scale.ticks().iter().zip(&labels) {
+            write_text(
+                out,
+                (
+                    plot.x - CLEARANCE_PT,
+                    plot.y + (1.0 - scale.fraction(*tick)) * plot.h + value_face.seat(),
+                ),
+                Anchor::Right,
+                value_face.width(text),
+                value_face.size,
+                &attrs,
+                &escape_typst(text),
+            );
+        }
+    }
+    if let (Some(axis), Some(scale), Some(face)) =
+        (secondary, secondary_scale, secondary_face.as_ref())
+    {
+        let attrs: String =
+            chart_axis_font_attrs(chart, axis.text_style, axis.text_font_family.as_deref());
+        for (tick, text) in scale.ticks().iter().zip(&second_labels(secondary_scale)) {
+            write_text(
+                out,
+                (
+                    plot.right() + CLEARANCE_PT,
+                    plot.y + (1.0 - scale.fraction(*tick)) * plot.h + face.seat(),
+                ),
+                Anchor::Left,
+                face.width(text),
+                face.size,
+                &attrs,
+                &escape_typst(text),
+            );
+        }
+    }
+    let attrs: String = chart_category_text_attrs(chart);
+    if funnel && category_labels {
+        let step: usize = (category_face.line / canvas.band()).ceil().max(1.0) as usize;
+        // The bars run upwards, so the first category is the last one here.
+        for (from_top, name) in side_names.iter().rev().enumerate().step_by(step) {
+            write_text(
+                out,
+                (
+                    plot.x - CLEARANCE_PT - cut_shift(name, &category_face),
+                    plot.y + (from_top as f64 + 0.5) * canvas.band() + category_face.seat(),
+                ),
+                Anchor::Right,
+                category_face.width(name),
+                category_face.size,
+                &attrs,
+                &escape_category_axis_label(name),
+            );
+        }
+    }
+    write_names(out, &canvas, &category_face, &setting, &names, &attrs);
+
+    let title_attrs_of = |style: ChartTextStyle, typeface: &Option<String>| {
+        with_part_face(
+            title_attrs(&axis_title_text_args(chart, style)),
+            chart,
+            typeface,
+        )
+    };
+    let typefaces = &details.typefaces;
+    let (side_typeface, foot_typeface) = if funnel {
+        (&typefaces.category_title, &typefaces.value_title)
+    } else {
+        (&typefaces.value_title, &typefaces.category_title)
+    };
+    if let Some((text, bold, size, style)) = &side_title {
+        let face = Face::new(part_face(chart, side_typeface), *bold, *size);
+        write_turned_text(
+            out,
+            (EDGE_PT + legend_l + face.ascent, plot.y + plot.h / 2.0),
+            -90.0,
+            Anchor::Center,
+            (face.width(text), face.size),
+            &title_attrs_of(*style, side_typeface),
+            &escape_typst(text),
+        );
+    }
+    if let Some((text, bold, size, style)) = &foot_title {
+        let face = Face::new(part_face(chart, foot_typeface), *bold, *size);
+        write_text(
+            out,
+            (
+                plot.x + plot.w / 2.0,
+                frame_h - EDGE_PT - legend_b - face.descent,
+            ),
+            Anchor::Center,
+            face.width(text),
+            face.size,
+            &title_attrs_of(*style, foot_typeface),
+            &escape_typst(text),
+        );
+    }
+    title.write_from(out, chart, frame, EDGE_PT);
+    if let Some(legend) = &legend {
+        legend.write(out, chart, frame, title_band);
+    }
+    write_chart_user_shapes(out, chart, frame, 0.0);
+    write_chart_area_end(out, false);
+}
+
+/// Set the category labels under a vertical plot.
+fn write_names(
+    out: &mut String,
+    canvas: &Canvas,
+    face: &Face,
+    setting: &Setting,
+    names: &[String],
+    attrs: &str,
+) {
+    let foot: f64 = canvas.plot.bottom() + CLEARANCE_PT;
+    let step: usize = match setting {
+        Setting::Rows(_) => 1,
+        Setting::Turned(_) => (SHOWN_SLOT_EM * face.size / canvas.band()).ceil().max(1.0) as usize,
+    };
+    for (index, name) in names.iter().enumerate().step_by(step) {
+        let x: f64 = canvas.category_x(index);
+        match setting {
+            Setting::Rows(rows) => {
+                // The first label stands in the lower row.
+                let row: usize = (rows - 1) * usize::from(index % 2 == 0);
+                write_text(
+                    out,
+                    (
+                        x + cut_shift(name, face),
+                        foot + face.ascent + row as f64 * face.line,
+                    ),
+                    Anchor::Center,
+                    face.width(name),
+                    face.size,
+                    attrs,
+                    &escape_category_axis_label(name),
+                );
+            }
+            Setting::Turned(deg) => {
+                let turn: f64 = deg.to_radians();
+                write_turned_text(
+                    out,
+                    (
+                        x + face.seat() * turn.sin(),
+                        foot + face.ascent * turn.cos(),
+                    ),
+                    -deg,
+                    Anchor::Right,
+                    (face.width(name), face.size),
+                    attrs,
+                    &escape_category_axis_label(name),
+                );
+            }
+        }
+    }
+}
+
+/// The lines from each waterfall column to the next, at the running total.
+fn write_connectors(out: &mut String, canvas: &Canvas, plan: &ChartExClassic) {
+    let columns: Vec<(Plot, f64)> = plan
+        .running
+        .iter()
+        .enumerate()
+        .filter_map(|(index, span)| {
+            let (_, end): (f64, f64) = (*span)?;
+            let (_, rect) = canvas
+                .bar_rects(ChartValueAxisRole::Primary, index)
+                .into_iter()
+                .next()?;
+            Some((rect, end))
+        })
+        .collect();
+    for pair in columns.windows(2) {
+        let [(from, end), (to, _)] = pair else {
+            continue;
+        };
+        let y: f64 = canvas.plot.y + (1.0 - canvas.primary.raw_fraction(*end)) * canvas.plot.h;
+        if to.x > from.right() {
+            write_rule(out, (from.right(), y), (to.x, y), CONNECTOR);
+        }
+    }
+}
+
+/// How Excel draws a waterfall's connector lines.
+const CONNECTOR: &str = "0.75pt + rgb(217, 217, 217)";
+
+/// The data labels: past the end of a column, inside a funnel's bar where it
+/// is as high as the text.
+fn write_labels(out: &mut String, canvas: &Canvas, plan: &ChartExClassic) {
+    let chart: &Chart = canvas.chart;
+    for index in 0..chart.categories.len() {
+        for (s, rect) in canvas.bar_rects(ChartValueAxisRole::Primary, index) {
+            let series: &crate::ir::ChartSeries = &chart.series[s];
+            let Some(text) = data_label_text(chart, series, index, 0.0) else {
+                continue;
+            };
+            let label = labels::PointLabel::new(chart, series, index, &text, canvas.frame);
+            let middle: (f64, f64) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+            if canvas.horizontal {
+                if label.text_h <= rect.h {
+                    label.write(out, middle, middle);
+                }
+                continue;
+            }
+            let falls: bool = match plan.running.get(index).copied().flatten() {
+                Some((start, end)) => end < start,
+                None => series
+                    .value_at_point(index)
+                    .is_some_and(|value| value < 0.0),
+            };
+            let y: f64 = if falls {
+                rect.bottom() + label.text_h / 2.0
+            } else {
+                rect.y - label.text_h / 2.0
+            };
+            label.write(out, (middle.0, y), middle);
+        }
+    }
+}
