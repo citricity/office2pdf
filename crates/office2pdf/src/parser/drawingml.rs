@@ -585,32 +585,7 @@ impl ThemeFontScheme {
     pub(crate) fn resolve_chart_text_fonts(&self, chart: &mut crate::ir::Chart) {
         chart.text_font_family =
             self.resolve_chart_text_typeface(chart.text_font_family.as_deref());
-        let secondary_axis_family: Option<&mut Option<String>> = chart
-            .secondary_value_axis
-            .as_mut()
-            .map(|axis| &mut axis.text_font_family);
-        let label_faces = chart.series.iter_mut().flat_map(|series| {
-            series
-                .trendlines
-                .iter_mut()
-                .map(|trend| &mut trend.label.typeface)
-                .chain([&mut series.data_labels.typeface])
-        });
-        let typefaces: &mut crate::ir::ChartTypefaces = &mut chart.axis_details.typefaces;
-        for family in [
-            &mut chart.category_axis_text_font_family,
-            &mut chart.value_axis_text_font_family,
-            &mut typefaces.title,
-            &mut typefaces.category_title,
-            &mut typefaces.value_title,
-            &mut typefaces.secondary_value_title,
-            &mut typefaces.legend,
-            &mut typefaces.data_table,
-        ]
-        .into_iter()
-        .chain(label_faces)
-        .chain(secondary_axis_family)
-        {
+        for family in part_typefaces_mut(chart) {
             *family = family
                 .as_deref()
                 .and_then(|declared| self.resolve_typeface(declared));
@@ -642,6 +617,40 @@ impl ThemeFontScheme {
             None => self.minor_latin.clone(),
         }
     }
+}
+
+/// The typefaces the parts of a chart state for themselves.
+pub(crate) fn part_typefaces_mut(
+    chart: &mut crate::ir::Chart,
+) -> impl Iterator<Item = &mut Option<String>> {
+    let secondary_axis_family: Option<&mut Option<String>> = chart
+        .secondary_value_axis
+        .as_mut()
+        .map(|axis| &mut axis.text_font_family);
+    let label_faces = chart.series.iter_mut().flat_map(|series| {
+        let labels = &mut series.data_labels;
+        let points = labels.points.iter_mut();
+        series
+            .trendlines
+            .iter_mut()
+            .map(|trend| &mut trend.label.typeface)
+            .chain([&mut labels.typeface])
+            .chain(points.filter_map(|point| Some(&mut point.look.as_mut()?.typeface)))
+    });
+    let typefaces: &mut crate::ir::ChartTypefaces = &mut chart.axis_details.typefaces;
+    [
+        &mut chart.category_axis_text_font_family,
+        &mut chart.value_axis_text_font_family,
+        &mut typefaces.title,
+        &mut typefaces.category_title,
+        &mut typefaces.value_title,
+        &mut typefaces.secondary_value_title,
+        &mut typefaces.legend,
+        &mut typefaces.data_table,
+    ]
+    .into_iter()
+    .chain(label_faces)
+    .chain(secondary_axis_family)
 }
 
 /// Parse just the `<a:fontScheme>` Latin typefaces out of a theme part

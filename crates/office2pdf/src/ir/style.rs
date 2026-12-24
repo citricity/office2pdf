@@ -569,9 +569,6 @@ pub struct TextStyle {
     /// the same run. Kept beside `font_family` rather than folded into it,
     /// because a run states both and needs both (issue #575).
     pub east_asian_font_family: Option<String>,
-    /// DrawingML's `a:cs`: the family of a slide's right-to-left letters.
-    /// Only runs that have some carry it.
-    pub complex_font_family: Option<String>,
     pub font_size: Option<f64>,
     /// Baseline-relative line edges for this run, independently of paragraph leading.
     pub line_box: Option<LineBox>,
@@ -602,6 +599,9 @@ pub struct TextStyle {
     pub glyph_outline: Option<GlyphOutline>,
     /// The language whose marks a slide's text keeps from its lines' edges.
     pub line_language: Option<LineLanguage>,
+    /// The fonts a slide's run names for other scripts, until the parser has
+    /// split the run by script.
+    pub script_fonts: Option<Box<ScriptFonts>>,
     /// Text highlight background color.
     pub highlight: Option<Color>,
     /// Superscript or subscript vertical alignment.
@@ -643,6 +643,19 @@ pub struct TextStyle {
     pub ligatures: Option<Ligatures>,
 }
 
+/// What decides the font of a slide's text in other scripts than Latin.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ScriptFonts {
+    /// `a:cs`: the font of Hebrew, Arabic, Indic and South East Asian text.
+    pub complex: Option<String>,
+    /// `a:sym`: the font of a symbol font's codes.
+    pub symbol: Option<String>,
+    /// The script a theme lists fonts under, for the run's `lang`.
+    pub language: Option<&'static str>,
+    /// The same for its `altLang`.
+    pub other_language: Option<&'static str>,
+}
+
 /// A fill of glyphs other than one plain colour.
 #[derive(Debug, Clone, PartialEq)]
 pub enum GlyphFill {
@@ -667,9 +680,6 @@ impl TextStyle {
     pub fn merge_from(&mut self, other: &TextStyle) {
         if other.font_family.is_some() {
             self.font_family = other.font_family.clone();
-        }
-        if other.complex_font_family.is_some() {
-            self.complex_font_family = other.complex_font_family.clone();
         }
         if other.east_asian_font_family.is_some() {
             self.east_asian_font_family = other.east_asian_font_family.clone();
@@ -714,6 +724,19 @@ impl TextStyle {
         }
         if other.line_language.is_some() {
             self.line_language = other.line_language;
+        }
+        if let Some(other) = &other.script_fonts {
+            let fonts = self.script_fonts.get_or_insert_default();
+            if other.complex.is_some() {
+                fonts.complex.clone_from(&other.complex);
+            }
+            if other.symbol.is_some() {
+                fonts.symbol.clone_from(&other.symbol);
+            }
+            if other.language.is_some() || other.other_language.is_some() {
+                fonts.language = other.language;
+                fonts.other_language = other.other_language;
+            }
         }
         if other.highlight.is_some() {
             self.highlight = other.highlight;

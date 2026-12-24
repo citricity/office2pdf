@@ -307,6 +307,25 @@ fn assert_baselines(lines: &[(String, f64, f64)], expected: &[f64]) {
 }
 
 #[test]
+fn a_symbol_font_bullet_prints_its_glyph_and_reads_as_powerpoints() {
+    // No other font is asked for, and a machine may lack this one.
+    for (family, code, look_alike) in [
+        ("Symbol", "\u{F02D}", "\u{2212}"),
+        ("Wingdings", "\u{A7}", "\u{25AA}"),
+    ] {
+        let text = Text::new(&["ab"]).body(|body| {
+            body.paragraphs[0].marker = Some(PowerPointMarker {
+                text: code.to_string(),
+                style: run("", family, 20.0).style,
+                picture: None,
+            });
+        });
+        let read: String = text.glyphs().into_iter().map(|g| g.character).collect();
+        assert_eq!(read, format!("{look_alike}ab"));
+    }
+}
+
+#[test]
 fn lines_advance_by_a_fifth_more_than_their_size_from_an_unrounded_seat() {
     let mut text = Text::new(&["ab", "cd", "ef"]);
     for block in &mut text.text_box.content {
@@ -934,35 +953,4 @@ fn a_long_equation_breaks_at_its_relations_and_its_lines_start_together() {
 
     // Only the last line has the paragraph mark to make room for.
     assert_near(sum[0].2, 0.95 * 20.0);
-}
-
-#[test]
-fn right_to_left_letters_take_the_font_stated_for_them() {
-    let widths = |family: Option<&str>| {
-        let mut runs = letters("\u{5D0}\u{5D0}a");
-        for run in &mut runs {
-            run.style.font_family = Some(OTHER.to_string());
-            run.style.complex_font_family = family.map(str::to_string);
-        }
-        let text = Text::of(vec![runs]);
-        let body = text
-            .text_box
-            .powerpoint
-            .clone()
-            .expect("a slide's text box");
-        let mut out = String::new();
-        assert!(write_text_body(
-            &mut out,
-            &text.text_box,
-            &body,
-            300.0,
-            100.0,
-            &mut GenCtx::new(),
-        ));
-        out
-    };
-    let own = widths(Some(FACE));
-    assert!(own.contains(&format!("\"{FACE}\"")), "{own}");
-    assert!(own.contains(&format!("\"{OTHER}\"")), "{own}");
-    assert!(!widths(None).contains(&format!("\"{FACE}\"")));
 }

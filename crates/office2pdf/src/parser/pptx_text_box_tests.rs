@@ -1330,12 +1330,12 @@ fn right_to_left_text_names_its_own_font() {
             .parse(&data, &ConvertOptions::default())
             .expect("the deck");
         match &text_box_data(&first_fixed_page(&doc).elements[0]).content[0] {
-            Block::Paragraph(paragraph) => paragraph.runs[0].style.complex_font_family.clone(),
+            Block::Paragraph(paragraph) => paragraph.runs[0].style.font_family.clone(),
             other => panic!("a paragraph, not {other:?}"),
         }
     };
     let own = r#"<a:cs typeface="David"/>"#;
     assert_eq!(family(own, "\u{5D0}").as_deref(), Some("David"));
-    assert!(family("", "\u{5D0}").is_some());
-    assert_eq!(family(own, "a"), None);
+    assert_ne!(family("", "\u{5D0}").as_deref(), Some("David"));
+    assert_ne!(family(own, "a").as_deref(), Some("David"));
 }

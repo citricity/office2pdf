@@ -334,7 +334,7 @@ fn part_face<'a>(chart: &'a Chart, own: &'a Option<String>) -> Option<&'a str> {
 /// `attrs` with the typeface a part states for itself.
 fn with_part_face(attrs: String, chart: &Chart, own: &Option<String>) -> String {
     match own {
-        Some(_) => with_face_for(attrs, &chart.text_sample(), own),
+        Some(_) => with_face_for(attrs, chart, &chart.text_sample(), own),
         None => attrs,
     }
 }
@@ -342,12 +342,9 @@ fn with_part_face(attrs: String, chart: &Chart, own: &Option<String>) -> String 
 /// `attrs` with the typeface stated for `text` alone. A data label asks for
 /// its own words: sampling the whole chart for each of its labels grows with
 /// the square of its points.
-fn with_face_for(attrs: String, text: &str, own: &Option<String>) -> String {
+fn with_face_for(attrs: String, chart: &Chart, text: &str, own: &Option<String>) -> String {
     match own {
-        Some(family) => format!(
-            "{attrs}, font: {}",
-            font_subst::font_for_mixed_script_text(family, text)
-        ),
+        Some(family) => format!("{attrs}, {}", chart_face_attrs(chart.host, family, text)),
         None => attrs,
     }
 }

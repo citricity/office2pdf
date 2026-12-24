@@ -232,6 +232,25 @@ fn a_chart_takes_the_colours_of_its_own_theme() {
     assert!(themed.contains("fill: rgb(16, 160, 80)"));
 }
 
+/// The label of one point names the theme's font as any other text does.
+#[test]
+fn a_points_own_label_takes_the_themes_font() {
+    let own: String = format!(
+        r#"<?xml version="1.0"?><a:themeOverride {NS}><a:fontScheme name="f"><a:majorFont><a:latin typeface="Cambria"/></a:majorFont><a:minorFont><a:latin typeface="Arial Narrow"/></a:minorFont></a:fontScheme></a:themeOverride>"#
+    );
+    let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[30.0, 90.0], 18).replacen(
+        "<c:cat>",
+        r#"<c:dLbls><c:dLbl><c:idx val="0"/><c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr><a:latin typeface="+mj-lt"/></a:defRPr></a:pPr></a:p></c:txPr><c:showVal val="1"/></c:dLbl><c:showVal val="1"/></c:dLbls><c:cat>"#,
+        1,
+    );
+    let (chart, source) = drawn(&xml, Some(&own));
+    let chart: Chart = chart.expect("a chart");
+    let look = chart.series[0].data_labels.points[0].look.as_ref();
+    assert_eq!(look.unwrap().typeface.as_deref(), Some("Cambria"));
+    // The width that the chart's font states in its name.
+    assert!(source.contains("stretch: 75%"), "{source}");
+}
+
 /// Styles 17 to 32 fill marks with the theme's third fill style, and cast a
 /// shadow; the plain style 2 does neither.
 #[test]

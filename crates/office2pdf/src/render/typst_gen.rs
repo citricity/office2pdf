@@ -61,6 +61,7 @@ mod path_gradients;
 mod pptx_directions;
 #[path = "pptx_fonts.rs"]
 mod pptx_fonts;
+pub(crate) use pptx_fonts::slide_font_stand_ins;
 #[path = "pptx_line_breaks.rs"]
 mod pptx_line_breaks;
 #[path = "pptx_table_layout.rs"]
@@ -1883,6 +1884,7 @@ fn generate_fixed_page(
         );
     }
     out.push('\n');
+    let _ = writeln!(out, "#metadata(\"{}\")", super::symbol_text::MARKER);
 
     let occluding_images: Vec<(usize, &FixedElement)> = page
         .elements
@@ -3514,8 +3516,9 @@ fn generate_fixed_element(
         FixedElementKind::Chart(chart) => {
             // A slide chart is laid out at its `<p:graphicFrame>` extent, the
             // way every other fixed element already honours its own.
-            generate_chart_in(out, chart, Some((elem.width, elem.height)));
-            write_chart_user_pictures(out, chart, (elem.width, elem.height), ctx);
+            let chart = pptx_fonts::chart_in_printed_fonts(chart);
+            generate_chart_in(out, &chart, Some((elem.width, elem.height)));
+            write_chart_user_pictures(out, &chart, (elem.width, elem.height), ctx);
         }
         FixedElementKind::Projected(projected) => {
             projection::write_projected(out, projected, ctx)?;

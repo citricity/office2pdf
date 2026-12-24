@@ -174,7 +174,6 @@ pub(super) fn extract_cell_text_style(
         font_family,
         // A workbook states one font per cell; XLSX has no per-script slot.
         east_asian_font_family: None,
-        complex_font_family: None,
         font_size,
         bold,
         italic,
@@ -189,6 +188,7 @@ pub(super) fn extract_cell_text_style(
         glyph_fill: None,
         glyph_outline: None,
         line_language: None,
+        script_fonts: None,
         highlight: None,
         vertical_align: None,
         baseline_shift: None,

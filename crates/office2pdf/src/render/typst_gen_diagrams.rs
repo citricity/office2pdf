@@ -226,9 +226,22 @@ fn chart_text_font_scope(chart: &Chart) -> Option<String> {
     let family: &str = chart.text_font_family.as_deref()?;
     let sample: String = chart.text_sample();
     Some(format!(
-        "#set text(font: {})\n",
-        font_subst::font_for_mixed_script_text(family, &sample)
+        "#set text({})\n",
+        chart_face_attrs(chart.host, family, &sample)
     ))
+}
+
+/// The font list for `text` in `family`, with the width a slide's chart takes
+/// from a name such as `Arial Narrow`, as slide text does.
+fn chart_face_attrs(host: crate::ir::ChartHost, family: &str, text: &str) -> String {
+    let font: String = font_subst::font_for_mixed_script_text(family, text);
+    match font_subst::stretch_stated_by_family_name(family) {
+        Some(stretch) if host == crate::ir::ChartHost::Presentation => format!(
+            "font: {font}, stretch: {}%",
+            format_f64(stretch.to_ratio().get() * 100.0)
+        ),
+        _ => format!("font: {font}"),
+    }
 }
 
 /// Emit the chart's own markup, without the atomicity wrapper.
@@ -1715,8 +1728,8 @@ fn chart_axis_font_attrs(
     if let Some(family) = family {
         let _ = write!(
             attrs,
-            ", font: {}",
-            font_subst::font_for_mixed_script_text(family, &chart.text_sample())
+            ", {}",
+            chart_face_attrs(chart.host, family, &chart.text_sample())
         );
     }
     attrs

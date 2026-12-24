@@ -4329,15 +4329,15 @@ impl<'a> SlideXmlParser<'a> {
                     self.ctx.color_map,
                 );
             }
-            b"latin" | b"ea" | b"cs" if self.in_rpr => {
+            b"latin" | b"ea" | b"cs" | b"sym" if self.in_rpr => {
                 self.rpr_typefaces
                     .apply_typeface(e, &mut self.run_style, self.ctx.theme);
             }
-            b"latin" | b"ea" | b"cs" if self.in_end_para_rpr => {
+            b"latin" | b"ea" | b"cs" | b"sym" if self.in_end_para_rpr => {
                 self.rpr_typefaces
                     .apply_typeface(e, &mut self.para_end_run_style, self.ctx.theme);
             }
-            b"latin" | b"ea" | b"cs" if self.in_para_default_rpr => {
+            b"latin" | b"ea" | b"cs" | b"sym" if self.in_para_default_rpr => {
                 self.rpr_typefaces.apply_typeface(
                     e,
                     &mut self.para_default_run_style,
@@ -4680,20 +4680,16 @@ impl<'a> SlideXmlParser<'a> {
                         self.first_run_marker_style_override =
                             self.run_marker_style_before_hyperlink.clone();
                     }
-                    let mut style = self.run_style.clone();
-                    // Text that states no complex-script font has the theme's.
-                    style
-                        .complex_font_family
-                        .get_or_insert_with(|| resolve_theme_font("+mn-cs", self.ctx.theme));
-                    push_pptx_run(
+                    push_pptx_run_by_script(
                         &mut self.runs,
                         Run {
                             text: std::mem::take(&mut self.run_text),
-                            style,
+                            style: self.run_style.clone(),
                             href: self.run_href.clone(),
                             footnote: None,
                             inline_box: None,
                         },
+                        self.ctx.theme,
                     );
                 }
                 self.in_run = false;

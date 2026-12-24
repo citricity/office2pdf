@@ -36,7 +36,7 @@ use super::pptx_line_breaks::{Join, LineBreaks};
 use super::*;
 use crate::ir::{
     EquationOperator, Justification, LineLanguage, MarkerPicture, MathEquation, PairKerning,
-    PowerPointTextBody, UnderlinePattern, UnderlineStyle, is_right_to_left,
+    PowerPointTextBody, UnderlinePattern, UnderlineStyle,
 };
 use crate::render::font_subst;
 
@@ -216,28 +216,20 @@ impl<'a> Styles<'a> {
 
     /// The style that sets `text`, a part of `run`.
     fn index(&mut self, run: &Run, text: &str, upright: bool) -> usize {
-        // Right-to-left letters have a font of their own, where it is there or
-        // Office is known to have it.
-        let complex = run
-            .style
-            .complex_font_family
-            .as_deref()
-            .filter(|_| text.starts_with(is_right_to_left))
-            .filter(|family| {
-                font_subst::is_primary_font_available(family)
-                    || font_subst::has_named_substitutes(family)
-            })
-            .map(|family| {
-                let mut run = run.clone();
-                run.style.font_family = Some(family.to_string());
-                run.style.complex_font_family = None;
-                run
-            });
-        let run = complex.as_ref().unwrap_or(run);
         let script = text.chars().next().map_or(Script::Latin, script);
+        let family = run
+            .style
+            .font_family
+            .as_deref()
+            .map(pptx_fonts::printed_family);
+        let family = family.map(|family| match script {
+            Script::Latin => pptx_fonts::family_for_missing_glyphs(family, text).unwrap_or(family),
+            Script::EastAsian => family,
+        });
         let key = (
             TextStyle {
                 line_language: None,
+                font_family: family.map(str::to_string),
                 ..run.style.clone()
             },
             run.href.clone(),
@@ -256,9 +248,10 @@ impl<'a> Styles<'a> {
 
         let size = font_size(&run.style);
         let mut style = run.style.clone();
-        style.font_family = style
-            .font_family
-            .map(|family| pptx_fonts::printed_family(&family).to_string());
+        style.font_family = family.map(str::to_string);
+        style.east_asian_font_family = style
+            .east_asian_font_family
+            .map(|family| pptx_fonts::printed_east_asian_family(&family).to_string());
         // Letter spacing keeps to the grid of the advances.
         let spacing = (run.style.letter_spacing.unwrap_or(0.0) * 8.0).round() / 8.0;
         style.letter_spacing = (spacing != 0.0).then_some(spacing);
@@ -694,10 +687,12 @@ fn printable_marker(text: &str, style: &TextStyle) -> (String, TextStyle) {
         let code = character as u32 & 0xFF;
         if let Some(glyph) = char::from_u32(0xF000 + code) {
             let glyph = glyph.to_string();
-            if font_subst::is_primary_font_available(family)
-                && crate::render::pdf::glyph_advances_em(family, false, &glyph).is_some()
-            {
-                return (glyph, style.clone());
+            if let Some(family) = pptx_fonts::symbol_family(family, &glyph) {
+                let style = TextStyle {
+                    font_family: Some(family.to_string()),
+                    ..style.clone()
+                };
+                return (glyph, style);
             }
         }
         if let Some(look_alike) = wingdings_look_alike(family, code) {

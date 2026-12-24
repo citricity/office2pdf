@@ -54,11 +54,16 @@ pub(super) fn apply_typeface_to_style(
         b"ea" if style.east_asian_font_family.is_none() => {
             style.east_asian_font_family = Some(resolved());
         }
-        // Not to be folded into the Latin slot: the issue #1333 fixture puts
-        // `<a:cs typeface="Times New Roman"/>` on text that inherits Calibri,
-        // while only its final punctuation declares `<a:latin>`.
-        b"cs" if style.complex_font_family.is_none() => {
-            style.complex_font_family = Some(resolved());
+        // It must not be folded into the Latin slot: the issue #1333 fixture
+        // puts `<a:cs typeface="Times New Roman"/>` on text that inherits
+        // Calibri, while only its final punctuation declares `<a:latin>`.
+        b"cs" => {
+            let fonts = style.script_fonts.get_or_insert_default();
+            fonts.complex.get_or_insert_with(resolved);
+        }
+        b"sym" => {
+            let fonts = style.script_fonts.get_or_insert_default();
+            fonts.symbol.get_or_insert_with(resolved);
         }
         _ => {}
     }
@@ -84,6 +89,7 @@ pub(super) struct PptxRunPropertyTypefaces {
     latin_applied: bool,
     east_asian_applied: bool,
     complex_applied: bool,
+    symbol_applied: bool,
 }
 
 impl PptxRunPropertyTypefaces {
@@ -91,12 +97,10 @@ impl PptxRunPropertyTypefaces {
     /// element opens, so the next declaration in each slot is recognised as
     /// that element's own.
     pub(super) fn enter_run_properties(&mut self) {
-        self.latin_applied = false;
-        self.east_asian_applied = false;
-        self.complex_applied = false;
+        *self = Self::default();
     }
 
-    /// Apply one `<a:latin>`, `<a:ea>` or `<a:cs>` child of the open run
+    /// Apply one `<a:latin>`, `<a:ea>`, `<a:cs>` or `<a:sym>` child of the open run
     /// property element, overriding whatever `style` inherited.
     pub(super) fn apply_typeface(
         &mut self,
@@ -119,12 +123,20 @@ impl PptxRunPropertyTypefaces {
                 apply_typeface_to_style(element, style, theme);
                 self.east_asian_applied |= style.east_asian_font_family.is_some();
             }
-            b"cs" => {
-                if !self.complex_applied {
-                    style.complex_font_family = None;
+            slot @ (b"cs" | b"sym")
+                if get_attr_str(element, b"typeface")
+                    .is_some_and(|typeface| !typeface.trim().is_empty()) =>
+            {
+                let fonts = style.script_fonts.get_or_insert_default();
+                let (applied, family) = if slot == b"cs" {
+                    (&mut self.complex_applied, &mut fonts.complex)
+                } else {
+                    (&mut self.symbol_applied, &mut fonts.symbol)
+                };
+                if !std::mem::replace(applied, true) {
+                    *family = None;
                 }
                 apply_typeface_to_style(element, style, theme);
-                self.complex_applied |= style.complex_font_family.is_some();
             }
             _ => {}
         }
@@ -656,7 +668,7 @@ pub(super) fn parse_pptx_list_style(
                     name if crate::parser::drawingml::is_color(name) && state.is_in_run_fill => {
                         state.handle_run_color_start(reader, e, theme, color_map);
                     }
-                    b"latin" | b"ea" | b"cs" if state.active_run_target.is_some() => {
+                    b"latin" | b"ea" | b"cs" | b"sym" if state.active_run_target.is_some() => {
                         state.handle_typeface(e, theme);
                     }
                     name if crate::parser::drawingml::is_color(name) && state.is_in_bullet_fill => {
@@ -717,7 +729,7 @@ pub(super) fn parse_pptx_list_style(
                     name if crate::parser::drawingml::is_color(name) && state.is_in_run_fill => {
                         state.handle_run_color_empty(e, theme, color_map);
                     }
-                    b"latin" | b"ea" | b"cs" if state.active_run_target.is_some() => {
+                    b"latin" | b"ea" | b"cs" | b"sym" if state.active_run_target.is_some() => {
                         state.handle_typeface(e, theme);
                     }
                     name if crate::parser::drawingml::is_color(name) && state.is_in_bullet_fill => {
@@ -1173,10 +1185,18 @@ pub(super) fn extract_pptx_table_cell_props(
     }
 }
 
-pub(super) fn push_pptx_run(runs: &mut Vec<Run>, mut run: Run) {
-    if !run.text.chars().any(crate::ir::is_right_to_left) {
-        run.style.complex_font_family = None;
+/// Add a slide's run, each script of it in its own font.
+pub(super) fn push_pptx_run_by_script(runs: &mut Vec<Run>, run: Run, theme: &ThemeData) {
+    let mut parts = super::script_fonts::split_by_script(run, theme).into_iter();
+    if let Some(first) = parts.next() {
+        push_pptx_run(runs, first);
     }
+    runs.extend(parts);
+}
+
+pub(super) fn push_pptx_run(runs: &mut Vec<Run>, mut run: Run) {
+    // They have done their work, and tell apart runs that print alike.
+    run.style.script_fonts = None;
     if let Some(previous) = runs.last_mut()
         && previous.style == run.style
         && previous.href == run.href
@@ -1666,6 +1686,7 @@ pub(super) fn pptx_paragraph_has_visible_content(paragraph: &Paragraph) -> bool 
 }
 
 pub(super) fn extract_rpr_attributes(e: &quick_xml::events::BytesStart, style: &mut TextStyle) {
+    super::script_fonts::read_language(e, style);
     // Latin text typed in an East Asian PowerPoint states that language as its
     // other one, and its marks follow it.
     let language = |name| get_attr_str(e, name).map(|tag| crate::ir::LineLanguage::of_tag(&tag));
