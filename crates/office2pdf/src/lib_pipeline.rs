@@ -80,12 +80,7 @@ fn resolve_font_context_with_embedded(
     if !should_resolve_font_context(doc, options, has_embedded) {
         return None;
     }
-    let mut all_paths: Vec<std::path::PathBuf> = options.font_paths.clone();
-    if let Some(dir) = embedded_font_dir
-        && !dir.is_empty()
-    {
-        all_paths.push(dir.path().to_path_buf());
-    }
+    let all_paths = conversion_font_dirs(options, embedded_font_dir);
     Some(
         render::font_context::resolve_font_search_context(&all_paths)
             .with_in_memory_fonts(in_memory_fonts)
@@ -148,6 +143,45 @@ pub(super) fn extend_document_fonts(fonts: &mut Vec<typst::text::Font>, doc: &ir
     {
         fonts.extend_from_slice(crate::bundled_fonts::selawik_fonts());
     }
+}
+
+/// Add the bundled stand-in for each Office family `doc` requests and
+/// `has_family` does not find.
+///
+/// A family the host, the caller or the document supplies needs none, and must
+/// not have one: text is measured on the faces held in memory first, so it
+/// would paint in the real family at the stand-in's widths.
+pub(super) fn extend_office_stand_ins(
+    fonts: &mut Vec<typst::text::Font>,
+    doc: &ir::Document,
+    has_family: impl Fn(&str) -> bool,
+) {
+    let requested = render::font_subst::requested_family_keys(doc);
+    for stand_in in &crate::bundled_fonts::OFFICE_STAND_INS {
+        if !requested.contains(stand_in.requested)
+            || has_family(stand_in.requested)
+            || fonts.iter().any(|font| {
+                let family: &str = &font.info().family;
+                family == stand_in.family || family.eq_ignore_ascii_case(stand_in.requested)
+            })
+        {
+            continue;
+        }
+        fonts.extend_from_slice(stand_in.fonts());
+    }
+}
+
+/// The directories this conversion's own fonts are in: the caller's, then the
+/// one holding the fonts the document embeds.
+#[cfg(not(target_arch = "wasm32"))]
+fn conversion_font_dirs(
+    options: &ConvertOptions,
+    embedded_font_dir: Option<&parser::embedded_fonts::EmbeddedFontDir>,
+) -> Vec<std::path::PathBuf> {
+    let embedded = embedded_font_dir
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| dir.path().to_path_buf());
+    options.font_paths.iter().cloned().chain(embedded).collect()
 }
 
 fn effective_last_resort_family(options: &ConvertOptions) -> Option<&str> {
@@ -241,6 +275,19 @@ pub(super) fn convert_bytes(
     };
     let parse_duration = parse_start.elapsed();
     extend_document_fonts(&mut additional_fonts, &doc);
+    #[cfg(not(target_arch = "wasm32"))]
+    extend_office_stand_ins(&mut additional_fonts, &doc, |family| {
+        render::pdf::host_has_family(
+            &conversion_font_dirs(options, embedded_font_dir.as_ref()),
+            family,
+        )
+    });
+    #[cfg(target_arch = "wasm32")]
+    extend_office_stand_ins(&mut additional_fonts, &doc, |family| {
+        embedded_fonts
+            .iter()
+            .any(|font| font.info().family.eq_ignore_ascii_case(family))
+    });
 
     #[cfg(target_arch = "wasm32")]
     let in_memory_fonts: Vec<typst::text::Font> = embedded_fonts
@@ -700,6 +747,15 @@ fn convert_bytes_streaming_xlsx(
     };
     let parse_duration = parse_start.elapsed();
     extend_document_fonts(&mut additional_fonts, &document);
+    extend_office_stand_ins(&mut additional_fonts, &document, |family| {
+        #[cfg(not(target_arch = "wasm32"))]
+        return render::pdf::host_has_family(&options.font_paths, family);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = family;
+            false
+        }
+    });
 
     let needs_in_memory_font_context = !additional_fonts.is_empty()
         || effective_last_resort_family(options).is_some()
@@ -877,6 +933,9 @@ pub(super) fn render_document(doc: &ir::Document) -> Result<Vec<u8>, ConvertErro
         let options = ConvertOptions::default();
         let mut fonts = load_additional_fonts(&options)?;
         extend_document_fonts(&mut fonts, doc);
+        extend_office_stand_ins(&mut fonts, doc, |family| {
+            render::pdf::host_has_family(&[], family)
+        });
         let font_context = resolve_font_context_with_embedded(doc, &options, None, &fonts);
         let output = render::typst_gen::generate_typst_with_options_and_font_context(
             doc,
@@ -913,6 +972,7 @@ pub(super) fn render_document(doc: &ir::Document) -> Result<Vec<u8>, ConvertErro
         let options = ConvertOptions::default();
         let mut fonts = load_additional_fonts(&options)?;
         extend_document_fonts(&mut fonts, doc);
+        extend_office_stand_ins(&mut fonts, doc, |_| false);
         let font_context = (!fonts.is_empty()
             || render::font_subst::document_requests_font_families(doc))
         .then(|| render::font_context::resolve_font_search_context_from_fonts(&fonts));
@@ -942,6 +1002,7 @@ pub(super) fn render_document(doc: &ir::Document) -> Result<Vec<u8>, ConvertErro
         let options = ConvertOptions::default();
         let mut fonts = load_additional_fonts(&options)?;
         extend_document_fonts(&mut fonts, doc);
+        extend_office_stand_ins(&mut fonts, doc, |_| false);
         let font_context = render::font_context::resolve_font_search_context_from_fonts(&fonts)
             .with_last_resort_family(effective_last_resort_family(&options));
         let output = render::typst_gen::generate_typst_with_options_and_font_context(

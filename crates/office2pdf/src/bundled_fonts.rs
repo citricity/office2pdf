@@ -65,6 +65,66 @@ pub(crate) fn selawik_fonts() -> &'static [Font] {
     })
 }
 
+/// A free family that stands in for one Office family on a host without it.
+///
+/// Each was kept because it lands Windows Excel's sheets closer to Excel's own
+/// PDFs than the faces the chain reached before; see `fonts/README.md`. Its name
+/// is its own: a face loaded for one conversion leads the host's, so one named
+/// `DejaVu Sans` would also lead for every other family whose chain lists that.
+pub(crate) struct OfficeStandIn {
+    /// The Office family it stands in for, as a font lookup spells it.
+    pub(crate) requested: &'static str,
+    /// The bundled family's own name, which leads the Office family's chain.
+    pub(crate) family: &'static str,
+    /// The regular and the bold face.
+    faces: [&'static [u8]; 2],
+    parsed: OnceLock<Vec<Font>>,
+}
+
+impl OfficeStandIn {
+    const fn new(requested: &'static str, family: &'static str, faces: [&'static [u8]; 2]) -> Self {
+        Self {
+            requested,
+            family,
+            faces,
+            parsed: OnceLock::new(),
+        }
+    }
+
+    /// The family's faces, parsed once.
+    pub(crate) fn fonts(&self) -> &[Font] {
+        self.parsed
+            .get_or_init(|| crate::render::pdf::load_fonts_from_bytes(self.faces))
+    }
+}
+
+pub(crate) static OFFICE_STAND_INS: [OfficeStandIn; 3] = [
+    OfficeStandIn::new(
+        "tahoma",
+        "Wine Tahoma",
+        [
+            include_bytes!("../fonts/WineTahoma.ttf"),
+            include_bytes!("../fonts/WineTahoma-Bold.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "verdana",
+        "DejaVu Sans Office",
+        [
+            include_bytes!("../fonts/DejaVuSansOffice.ttf"),
+            include_bytes!("../fonts/DejaVuSansOffice-Bold.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "comic sans ms",
+        "Comic Relief",
+        [
+            include_bytes!("../fonts/ComicRelief-Regular.ttf"),
+            include_bytes!("../fonts/ComicRelief-Bold.ttf"),
+        ],
+    ),
+];
+
 #[cfg(all(feature = "wasm-cjk-font", any(target_arch = "wasm32", test)))]
 pub(crate) const CJK_LAST_RESORT_FAMILY: &str = "Noto Sans CJK SC";
 
@@ -90,6 +150,11 @@ pub(crate) fn cjk_fonts() -> &'static [Font] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TAHOMA_ADVANCES: [[u16; 5]; 2] =
+        [[1075, 1078, 1578, 1118, 640], [1226, 1216, 1829, 1304, 600]];
+    const COMIC_SANS_ADVANCES: [[u16; 5]; 2] =
+        [[1048, 1122, 1808, 1250, 612], [1138, 1145, 1808, 1250, 888]];
 
     #[test]
     fn bundled_noto_serif_has_regular_and_bold_faces() {
@@ -146,6 +211,62 @@ mod tests {
     fn bundled_noto_sans_asset_stays_within_the_documented_size_envelope() {
         assert!(NOTO_SANS_REGULAR_BYTES.len() >= 400_000);
         assert!(NOTO_SANS_REGULAR_BYTES.len() <= 450_000);
+    }
+
+    #[test]
+    fn every_office_stand_in_has_a_regular_and_a_bold_face_that_leads_its_chain() {
+        for stand_in in &OFFICE_STAND_INS {
+            let fonts = stand_in.fonts();
+            let mut weights: Vec<u16> = fonts
+                .iter()
+                .map(|font| font.info().variant.weight.to_number())
+                .collect();
+            weights.sort_unstable();
+            assert_eq!(weights, vec![400, 700], "{}", stand_in.family);
+            for font in fonts {
+                assert_eq!(font.info().family, stand_in.family);
+                for character in ['A', 'z', '0', 'É', '€'] {
+                    assert!(font.info().coverage.contains(character as u32));
+                }
+            }
+            assert_eq!(
+                crate::render::font_subst::substitutes(stand_in.requested)
+                    .and_then(|families| families.first()),
+                Some(&stand_in.family),
+            );
+        }
+    }
+
+    /// The widths decide where a sheet's text wraps, spills and is cut, so the
+    /// two metric twins must keep the originals' advances, to the unit their
+    /// rounding leaves (2048 units per em, read from the Office faces).
+    #[test]
+    fn the_metric_twins_keep_the_originals_advances() {
+        for (requested, expected) in [
+            ("tahoma", TAHOMA_ADVANCES),
+            ("comic sans ms", COMIC_SANS_ADVANCES),
+        ] {
+            let stand_in = OFFICE_STAND_INS
+                .iter()
+                .find(|stand_in| stand_in.requested == requested)
+                .expect("a bundled stand-in");
+            for (font, expected) in stand_in.fonts().iter().zip(expected) {
+                let instance = crate::render::pdf::measured_instance(font);
+                let ttf = instance.ttf();
+                let advances = ['a', 'e', 'M', '0', ' '].map(|character| {
+                    let glyph = ttf.glyph_index(character).expect("a glyph");
+                    let units = ttf.glyph_hor_advance(glyph).expect("an advance");
+                    (f64::from(units) * 2048.0 / f64::from(ttf.units_per_em())).round() as u16
+                });
+                assert!(
+                    advances
+                        .iter()
+                        .zip(expected)
+                        .all(|(advance, original)| advance.abs_diff(original) <= 1),
+                    "{requested}: {advances:?} against {expected:?}"
+                );
+            }
+        }
     }
 
     #[test]

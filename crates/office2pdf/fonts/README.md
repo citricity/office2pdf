@@ -81,6 +81,90 @@ printf '%s  %s\n' \
 The final two checksum commands must report `OK` for the archive, both faces,
 and the license.
 
+## Stand-ins for Tahoma, Verdana and Comic Sans MS
+
+Each pair (Regular and Bold) is loaded only when a document requests the Office
+family it stands in for and neither the host, the document nor the caller
+supplies that family. All three were kept because they land
+Windows Excel sheets closer to Excel's own PDFs than the faces these requests
+reached before, on a host without the Office family.
+
+| Office family | Bundled family | Average width against the original, Regular / Bold |
+|---|---|---|
+| Tahoma | Wine Tahoma | 0.0% / 0.0% |
+| Verdana | DejaVu Sans 2.37 | -0.5% / +0.3% |
+| Comic Sans MS | Comic Relief | 0.0% / 0.0% |
+
+### Wine Tahoma
+
+`WineTahoma.ttf` and `WineTahoma-Bold.ttf` are Wine's `tahoma.ttf` and
+`tahomabd.ttf`, made to Tahoma's widths. They are modified (24 December 2026):
+only the family name is changed, from `Tahoma` to `Wine Tahoma`, by
+`scripts/rename_font.py`, so they never take the place of a real Tahoma. Their
+FontForge sources are `WineTahoma-tahoma.sfd.xz` and
+`WineTahoma-tahomabd.sfd.xz`, as Wine ships them.
+
+- Source: <https://github.com/wine-mirror/wine/tree/8233e7e4bd1561efabb57705300cf413f03c2f64/fonts>
+- Wine's `tahoma.ttf` SHA-256: `f1e0bfc7e7102145f2416fdc19e375fe61d0038910dcf4e8c07750aaaeb8e801`
+- Wine's `tahomabd.ttf` SHA-256: `287d63199b931de89a76ea80551df50f74dba9a9a800034f4eb584887684d272`
+- `WineTahoma.ttf` SHA-256: `97e3ae09943b29cfc19f171f2b186a3677e8a37a04e18ccb2a00091eb04c5366`
+- `WineTahoma-Bold.ttf` SHA-256: `290b4df7dbb30824d64776c93eab11c8d031858f755fd21f20a300ea47c0d54c`
+- License: GNU LGPL 2.1 or later; see `WineTahoma-LICENSE.txt`. Copyright 2004
+  Larry Snyder, based on Bitstream Vera Sans, copyright 2003 Bitstream, Inc.
+
+```sh
+python3 scripts/rename_font.py tahoma.ttf \
+  crates/office2pdf/fonts/WineTahoma.ttf "Wine Tahoma"
+python3 scripts/rename_font.py tahomabd.ttf \
+  crates/office2pdf/fonts/WineTahoma-Bold.ttf "Wine Tahoma"
+```
+
+### DejaVu Sans 2.37
+
+`DejaVuSansOffice.ttf` and `DejaVuSansOffice-Bold.ttf` are the official
+release's `DejaVuSans.ttf` and `DejaVuSans-Bold.ttf`, modified in two ways: cut
+to the characters Verdana has, and renamed to `DejaVu Sans Office`. A bundled
+face leads the host's own, so the whole family under its own name would also
+take over text in other fonts and scripts.
+
+- Release URL: <https://github.com/dejavu-fonts/dejavu-fonts/releases/tag/version_2_37>
+- `dejavu-fonts-ttf-2.37.zip` SHA-256: `7576310b219e04159d35ff61dd4a4ec4cdba4f35c00e002a136f00e96a908b0a`
+- `DejaVuSansOffice.ttf` SHA-256: `c76b8e135e25f3bd4963f459086f970a36f1b3bd1c0460ff311f4301b459ea1a`
+- `DejaVuSansOffice-Bold.ttf` SHA-256: `5dd21176ec519dff6a56fde2935309117e5e944669bdf74a1ba63430bcec2d44`
+- License: Bitstream Vera and Arev licenses, changes in the public domain; see
+  `DejaVu-LICENSE.txt`
+
+Made with HarfBuzz's `hb-subset`; the same for `-Bold`:
+
+```sh
+unicodes="0020-007E,00A0-017F,018F-018F,0192-0192,01A0-01A1,01AF-01B0,01FA-01FF,\
+0218-021B,0259-0259,02C6-02C7,02C9-02C9,02D8-02DD,0300-0301,0303-0303,\
+0309-0309,0323-0323,037E-037E,0384-038A,038C-038C,038E-03A1,03A3-03CE,\
+0401-044F,0451-045F,0490-0493,0496-0497,049A-049D,04A2-04A3,04AE-04B3,\
+04B8-04BB,04D8-04D9,04E8-04E9,0564-0564,0580-0580,0E3F-0E3F,1E80-1E85,\
+1EA0-1EF9,2012-2015,2017-2022,2026-2026,2030-2030,2032-2034,2039-203A,\
+203C-203C,203E-203E,2044-2044,2074-2075,2077-2078,207F-207F,20A0-20B5,\
+2105-2105,2113-2113,2116-2116,2120-2120,2122-2122,2126-2126,212E-212E,\
+215B-215E,2202-2202,2206-2206,220F-220F,2211-2212,2215-2215,2219-221A,\
+221E-221E,222B-222B,2248-2248,2260-2261,2264-2265,2500-2500,2502-2502,\
+250C-250C,2510-2510,2514-2514,2518-2518,25A1-25A1,25AA-25AB,25CA-25CA,\
+25CF-25CF,25E6-25E6,266A-266A,FB01-FB02,FFE5-FFE6,2010-2011,20BF"
+hb-subset DejaVuSans.ttf --unicodes="$unicodes" --name-IDs='*' \
+  --layout-features=kern,mark,mkmk,ccmp,liga,locl -o subset.ttf
+python3 scripts/rename_font.py subset.ttf \
+  crates/office2pdf/fonts/DejaVuSansOffice.ttf "DejaVu Sans Office"
+```
+
+### Comic Relief
+
+`ComicRelief-Regular.ttf` and `ComicRelief-Bold.ttf`, unmodified from Google
+Fonts.
+
+- Source: <https://github.com/google/fonts/tree/0ed65319a02d76e729fbf45ff65349915a26b15e/ofl/comicrelief>
+- `ComicRelief-Regular.ttf` SHA-256: `9ef4958ab06385d91f635f83a15569786b243f9d010cfb3f9a5cdda593c7bc22`
+- `ComicRelief-Bold.ttf` SHA-256: `33aee007212b696afd57d50c901135cd723cd188f7ad98f3a1c572ea64e8f0d5`
+- License: SIL Open Font License 1.1; see `ComicRelief-LICENSE.txt`
+
 ## Noto Serif 2.015
 
 `NotoSerif-Regular.ttf` and `NotoSerif-Bold.ttf` are the unhinted static

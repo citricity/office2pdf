@@ -4,7 +4,7 @@ use super::test_support::{
 };
 use super::*;
 use crate::ir::*;
-use crate::pipeline::{extend_document_fonts, load_additional_fonts};
+use crate::pipeline::{extend_document_fonts, extend_office_stand_ins, load_additional_fonts};
 
 #[test]
 fn test_convert_unsupported_format() {
@@ -301,6 +301,32 @@ fn bundled_sans_families_are_loaded_only_for_their_document_requests() {
         2,
         "several Segoe UI declarations must not duplicate bundled faces"
     );
+
+    for stand_in in &crate::bundled_fonts::OFFICE_STAND_INS {
+        let count = |fonts: &[typst::text::Font]| {
+            fonts
+                .iter()
+                .filter(|font| font.info().family == stand_in.family)
+                .count()
+        };
+        extend_office_stand_ins(&mut unrelated, &document("Calibri"), |_| false);
+        assert_eq!(count(&unrelated), 0, "{}", stand_in.family);
+        let mut fonts = load_additional_fonts(&options).expect("load default fonts");
+        for _ in 0..2 {
+            extend_office_stand_ins(&mut fonts, &document(stand_in.requested), |_| false);
+            assert_eq!(count(&fonts), 2, "{}", stand_in.family);
+        }
+        let mut on_host = load_additional_fonts(&options).expect("load default fonts");
+        extend_office_stand_ins(&mut on_host, &document(stand_in.requested), |family| {
+            family == stand_in.requested
+        });
+        assert_eq!(
+            count(&on_host),
+            0,
+            "a host with {} must not measure it on its stand-in",
+            stand_in.requested
+        );
+    }
 }
 
 #[test]

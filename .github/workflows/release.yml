@@ -199,7 +199,9 @@ jobs:
           staging="office2pdf-${RELEASE_TAG}-${{ matrix.target }}"
           mkdir "${staging}"
           cp "target/${{ matrix.target }}/release/office2pdf" "${staging}/"
-          cp README.md LICENSE "${staging}/"
+          cp README.md LICENSE crates/office2pdf/NOTICE "${staging}/"
+          mkdir "${staging}/font-licenses"
+          cp crates/office2pdf/fonts/{README.md,*.txt,*.sfd.xz} "${staging}/font-licenses/"
           tar czf "${staging}.tar.gz" "${staging}"
           echo "ASSET=${staging}.tar.gz" >> "${GITHUB_ENV}"
 
@@ -210,7 +212,9 @@ jobs:
           $staging = "office2pdf-$env:RELEASE_TAG-${{ matrix.target }}"
           New-Item -ItemType Directory -Path $staging | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/office2pdf.exe" $staging
-          Copy-Item README.md $staging
+          Copy-Item README.md, LICENSE, crates/office2pdf/NOTICE $staging
+          New-Item -ItemType Directory -Path "$staging/font-licenses" | Out-Null
+          Copy-Item crates/office2pdf/fonts/README.md, crates/office2pdf/fonts/*.txt, crates/office2pdf/fonts/*.sfd.xz "$staging/font-licenses"
           Compress-Archive -Path $staging -DestinationPath "$staging.zip"
           Add-Content -Path $env:GITHUB_ENV -Value "ASSET=$staging.zip"
 

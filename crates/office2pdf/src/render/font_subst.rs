@@ -771,14 +771,15 @@ fn table_entry(normalized_family: &str) -> Option<(FamilyClass, &'static [&'stat
         "liberation sans" => (SansSerif, &["Arial", "Arimo"]),
         "liberation mono" => (Monospace, &["Courier New", "Cousine"]),
         "courier new" => (Monospace, &["Liberation Mono", "Cousine"]),
-        "comic sans ms" => (SansSerif, &["Comic Neue"]),
-        "verdana" => (SansSerif, &["DejaVu Sans"]),
+        "comic sans ms" => (SansSerif, &["Comic Relief", "Comic Neue"]),
+        "verdana" => (SansSerif, &["DejaVu Sans Office", "DejaVu Sans"]),
         // Tahoma is Verdana's narrower sibling, so it takes Arial's chain, not
         // Verdana's. Over the lines a Word export set in Tahoma 10 in the
         // docxide-pdf cases of issue #2235, Liberation Sans runs 2.9% wide and
         // DejaVu Sans 13.2%. LibreOffice's VCL.xcu also substitutes Tahoma with
-        // Arial-metric faces, and docxide-pdf paints it in Liberation Sans.
-        "tahoma" => (SansSerif, &["Liberation Sans", "Arimo"]),
+        // Arial-metric faces, and docxide-pdf paints it in Liberation Sans. The
+        // bundled Wine Tahoma has Tahoma's own widths, so it leads both.
+        "tahoma" => (SansSerif, &["Wine Tahoma", "Liberation Sans", "Arimo"]),
         "georgia" => (Serif, &["DejaVu Serif"]),
         "consolas" => (Monospace, &["Inconsolata"]),
         "trebuchet ms" => (SansSerif, &["Ubuntu"]),
@@ -2128,6 +2129,12 @@ fn collect_document_font_requests(doc: &Document) -> BTreeSet<FontRequest> {
                     collect_header_footer_fonts(story, &mut fonts);
                 }
                 collect_table_fonts(&page.table, &mut fonts);
+                for sheet_chart in &page.charts {
+                    visit_chart_fonts(&sheet_chart.chart, &mut |font, text| {
+                        fonts.insert((font.to_string(), text_script(text)));
+                        true
+                    });
+                }
                 for text_box in &page.text_boxes {
                     for paragraph in &text_box.paragraphs {
                         collect_block_fonts(&Block::Paragraph(paragraph.clone()), &mut fonts);
@@ -2163,6 +2170,14 @@ pub(crate) fn document_requests_bundled_noto_sans(doc: &Document) -> bool {
     collect_document_font_requests(doc)
         .into_iter()
         .any(|(family, _)| normalized_lookup_key(&family) == "aptos")
+}
+
+/// Every family this document names, as a font lookup spells it.
+pub(crate) fn requested_family_keys(doc: &Document) -> BTreeSet<String> {
+    collect_document_font_requests(doc)
+        .into_iter()
+        .map(|(family, _)| normalized_lookup_key(&family))
+        .collect()
 }
 
 /// Whether this document names Segoe UI, whose bundled OFL fallback is
@@ -2209,6 +2224,13 @@ pub(crate) fn document_requests_font_families(doc: &Document) -> bool {
                 // font search context, or the compiler never sees the
                 // directories that hold the requested face (issue #461).
                 || page.text_boxes.iter().any(sheet_text_box_requests_font_family)
+                // A sheet's charts name their faces apart from its cells.
+                || page.charts.iter().any(|sheet_chart| {
+                    !visit_chart_fonts(
+                        &sheet_chart.chart,
+                        &mut font_family_uses_context_free_fallbacks,
+                    )
+                })
         }
     })
 }

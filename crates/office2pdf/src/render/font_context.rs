@@ -419,6 +419,13 @@ pub(crate) fn default_font_search_paths() -> &'static [PathBuf] {
     &PATHS
 }
 
+/// The directories a conversion with these font paths searches, in order.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn conversion_search_paths(user_font_paths: &[PathBuf]) -> Vec<PathBuf> {
+    let user_paths = canonicalize_existing_dirs(user_font_paths.iter().cloned());
+    merge_prioritized_paths(default_font_search_paths(), &user_paths)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn resolve_font_search_context(user_font_paths: &[PathBuf]) -> FontSearchContext {
     #[cfg(test)]
