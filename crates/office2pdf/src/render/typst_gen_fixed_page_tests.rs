@@ -758,4 +758,12 @@ fn a_lines_gradient_turns_with_it() {
     });
     assert!(bent.contains("angle: 90deg"), "{bent}");
     assert_eq!(bent.matches("gradient.linear").count(), 1, "{bent}");
+    // An arrowhead of no stated size does not cost the line its gradient.
+    let arrow = source(ShapeKind::Polyline {
+        points: vec![(0.0, 0.0), (50.0, 0.0), (50.0, 50.0), (100.0, 50.0)],
+        head_end: ArrowHead::None,
+        tail_end: ArrowHead::Triangle,
+    });
+    assert_eq!(arrow.matches("gradient.linear(").count(), 1, "{arrow}");
+    assert!(arrow.contains("#polygon("), "{arrow}");
 }

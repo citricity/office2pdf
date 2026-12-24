@@ -332,6 +332,14 @@ mod tests {
         assert_eq!(color((100.0, 50.0)), Color::new(0, 0, 255));
         assert_eq!(color((0.0, 0.0)), Color::new(255, 0, 0));
         assert_eq!(color((50.0, 0.0)), Color::new(128, 0, 128));
+        // Of a gradient shown from its middle on, the line starts in the middle.
+        let shown = GradientFill {
+            window: Some((0.5, 1.0)),
+            ..gradient.clone()
+        };
+        let color = |at: Point| color_under(&shown, &points, at).color;
+        assert_eq!(color((0.0, 0.0)), Color::new(128, 0, 128));
+        assert_eq!(color((100.0, 50.0)), Color::new(0, 0, 255));
         let mut out = String::new();
         let stroke = Some(BorderSide {
             width: 3.0,

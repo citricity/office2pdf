@@ -57,6 +57,7 @@ mod line_ends;
 mod lists;
 #[path = "typst_gen_path_gradients.rs"]
 mod path_gradients;
+pub(crate) use self::path_gradients::drawn_stops;
 #[path = "pptx_directions.rs"]
 mod pptx_directions;
 #[path = "pptx_fonts.rs"]

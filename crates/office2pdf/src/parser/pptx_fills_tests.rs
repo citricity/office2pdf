@@ -211,17 +211,24 @@ fn a_picture_fill_that_says_no_mode_is_repeated() {
 /// recoloured itself.
 #[test]
 fn an_overlay_lies_on_the_recoloured_picture() {
-    let fill = r#"<a:blipFill><a:blip r:embed="rId9"><a:grayscl/></a:blip><a:stretch/></a:blipFill><a:effectLst><a:fillOverlay blend="mult"><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="FF0000"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill></a:fillOverlay></a:effectLst>"#;
-    let page = page_of(
-        &make_slide_xml("", &shape_xml("", fill)),
-        &make_layout_xml(""),
-        &make_master_xml(""),
+    let overlay = r#"<a:effectLst><a:fillOverlay blend="mult"><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="FF0000"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill></a:fillOverlay></a:effectLst>"#;
+    let grey = r#"<a:blip r:embed="rId9"><a:grayscl/></a:blip><a:stretch/>"#;
+    let filled = shape_xml("", &format!("<a:blipFill>{grey}</a:blipFill>{overlay}"));
+    let picture = format!(
+        r#"<p:pic><p:nvPicPr><p:cNvPr id="5" name=""/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill>{grey}</p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm>{overlay}</p:spPr></p:pic>"#
     );
-    let shown = image::load_from_memory(&image(&page.elements[0]).data)
-        .unwrap()
-        .into_rgb8();
-    let [red, green, blue] = shown.get_pixel(0, 0).0;
-    assert!(red > 0 && green == 0 && blue == 0, "{red} {green} {blue}");
+    for object in [filled, picture] {
+        let page = page_of(
+            &make_slide_xml("", &object),
+            &make_layout_xml(""),
+            &make_master_xml(""),
+        );
+        let shown = image::load_from_memory(&image(&page.elements[0]).data)
+            .unwrap()
+            .into_rgb8();
+        let [red, green, blue] = shown.get_pixel(0, 0).0;
+        assert!(red > 0 && green == 0 && blue == 0, "{red} {green} {blue}");
+    }
 }
 
 const GRADIENT_LINE: &str = r#"<a:ln w="63500"><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"><a:alpha val="0"/></a:srgbClr></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill></a:ln>"#;

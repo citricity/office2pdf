@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use super::custom_geometry::{GeometryTextRect, PaintedPath};
 use super::duotone::{PictureTones, read_duotone, recolor};
-use super::effects::{read_effects, read_effects_and_overlay, wrap_in_effects};
+use super::effects::{read_effects_and_overlay, wrap_in_effects};
 use super::group_frame::{GroupFrame, Placement, place_in_groups};
 use super::package::{
     load_chart_data, load_slide_images, load_smartart_data, resolve_layout_master_paths,
@@ -895,7 +895,8 @@ fn select_picture_asset(
 /// Accumulated state for a `<p:pic>` element.
 #[derive(Default)]
 struct PictureState {
-    /// What the `<a:fillOverlay>` of the shape it fills multiplies it by.
+    /// What its `<a:fillOverlay>`, or that of the shape it fills, multiplies
+    /// it by.
     fill_overlay: Option<GradientFill>,
     /// The camera and solid of `<p:spPr>`.
     scene: Option<Scene3d>,
@@ -3450,7 +3451,11 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"effectLst" if self.in_pic && self.pic.in_sp_pr => {
                 self.pic.has_direct_effect_lst = true;
-                self.pic.effects = read_effects(reader, self.ctx.theme, self.ctx.color_map);
+                (self.pic.effects, self.pic.fill_overlay) =
+                    read_effects_and_overlay(reader, self.ctx.theme, self.ctx.color_map);
+                if let Some(overlay) = &mut self.pic.fill_overlay {
+                    overlay.eased &= !self.ctx.choices.not_powerpoint;
+                }
             }
             b"gd" if self.in_pic && self.pic.in_prst_geom => {
                 if self.pic.prst_adj.is_none()
@@ -3514,6 +3519,9 @@ impl<'a> SlideXmlParser<'a> {
                 self.shape.has_direct_effect_lst = true;
                 (self.shape.effects, self.shape.fill_overlay) =
                     read_effects_and_overlay(reader, self.ctx.theme, self.ctx.color_map);
+                if let Some(overlay) = &mut self.shape.fill_overlay {
+                    overlay.eased &= !self.ctx.choices.not_powerpoint;
+                }
             }
             b"extLst" if self.shape.in_sp_pr && !self.in_txbody => {
                 // Office extension payloads such as a16:hiddenLine are not visible shape

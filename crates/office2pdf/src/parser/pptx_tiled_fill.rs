@@ -7,7 +7,7 @@
 use quick_xml::events::BytesStart;
 
 use super::super::xml_util::{get_attr_i64, get_attr_str};
-use crate::ir::{GradientFill, ImageCrop};
+use crate::ir::{GradientFill, GradientStop, ImageCrop};
 use crate::parser::units::emu_to_pt;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -197,11 +197,11 @@ pub(super) fn multiply_picture(
     let overlay: GradientFill = overlay.clone().laid_out(width, height);
     let (sin, cos): (f64, f64) = overlay.angle.to_radians().sin_cos();
     let reach: f64 = (width * cos).abs() + (height * sin).abs();
-    let (from, to): (f64, f64) = overlay.window.unwrap_or((0.0, 1.0));
+    let stops: Vec<GradientStop> = crate::render::typst_gen::drawn_stops(&overlay);
     // The colour at each step of the way, as factors of the picture's.
     const STEPS: usize = 1024;
     let factors: Vec<[f64; 3]> = (0..=STEPS)
-        .map(|step| factor_at(&overlay, step as f64 / STEPS as f64))
+        .map(|step| factor_at(&stops, step as f64 / STEPS as f64))
         .collect();
     let mut picture = image::load_from_memory(data).ok()?.into_rgba8();
     let (across, down) = (f64::from(picture.width()), f64::from(picture.height()));
@@ -209,8 +209,7 @@ pub(super) fn multiply_picture(
         let across: f64 = left + (f64::from(x) + 0.5) / across * (right - left);
         let down: f64 = top + (f64::from(y) + 0.5) / down * (bottom - top);
         let at: f64 = 0.5 + ((across - 0.5) * width * cos + (down - 0.5) * height * sin) / reach;
-        let at: f64 = (from + at * (to - from)).clamp(0.0, 1.0);
-        let factor: &[f64; 3] = &factors[(at * STEPS as f64).round() as usize];
+        let factor: &[f64; 3] = &factors[(at.clamp(0.0, 1.0) * STEPS as f64).round() as usize];
         for (value, factor) in pixel.0.iter_mut().zip(factor) {
             *value = (f64::from(*value) * factor).round() as u8;
         }
@@ -222,24 +221,22 @@ pub(super) fn multiply_picture(
     Some(out.into_inner())
 }
 
-/// What the gradient at `position` leaves of the red, green and blue under it.
-fn factor_at(gradient: &GradientFill, position: f64) -> [f64; 3] {
-    let factor = |stop: &crate::ir::GradientStop| -> [f64; 3] {
+/// What the gradient of `stops` at `position` leaves of the red, green and blue under it.
+fn factor_at(stops: &[GradientStop], position: f64) -> [f64; 3] {
+    let factor = |stop: &GradientStop| -> [f64; 3] {
         let opacity: f64 = stop.alpha.unwrap_or(1.0).clamp(0.0, 1.0);
         [stop.color.r, stop.color.g, stop.color.b]
             .map(|value| 1.0 - opacity + opacity * f64::from(value) / 255.0)
     };
-    let after = gradient
-        .stops
+    let after = stops
         .iter()
         .find(|stop| stop.position >= position)
-        .or(gradient.stops.last());
-    let before = gradient
-        .stops
+        .or(stops.last());
+    let before = stops
         .iter()
         .rev()
         .find(|stop| stop.position <= position)
-        .or(gradient.stops.first());
+        .or(stops.first());
     let (Some(before), Some(after)) = (before, after) else {
         return [1.0; 3];
     };

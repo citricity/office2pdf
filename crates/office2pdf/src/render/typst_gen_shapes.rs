@@ -156,10 +156,7 @@ pub(super) fn generate_shape(
         } => {
             let rotated_points: Vec<(f64, f64)> =
                 rotate_points(points, width, height, shape.rotation_deg);
-            // As one curve, or a gradient would start again on each segment.
-            let is_one_curve: bool = shape.stroke_gradient.is_some()
-                && (*head_end, *tail_end) == (ArrowHead::None, ArrowHead::None);
-            if is_sized(head_end) || is_sized(tail_end) || is_one_curve {
+            if is_sized(head_end) || is_sized(tail_end) {
                 super::line_ends::write_line_with_ends(
                     out,
                     &shape.stroke,
@@ -171,7 +168,20 @@ pub(super) fn generate_shape(
                 );
                 return;
             }
-            write_polyline(out, &shape.stroke, shape.stroke_opacity, &rotated_points);
+            if shape.stroke_gradient.is_some() {
+                // As one curve, or a gradient would start again on each segment.
+                super::line_ends::write_line_with_ends(
+                    out,
+                    &shape.stroke,
+                    shape.stroke_opacity,
+                    shape.stroke_gradient.as_deref(),
+                    &rotated_points,
+                    ArrowHead::None,
+                    ArrowHead::None,
+                );
+            } else {
+                write_polyline(out, &shape.stroke, shape.stroke_opacity, &rotated_points);
+            }
             if rotated_points.len() >= 2 {
                 if *tail_end != ArrowHead::None {
                     let last = rotated_points[rotated_points.len() - 1];

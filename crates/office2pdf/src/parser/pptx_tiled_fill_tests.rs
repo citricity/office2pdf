@@ -150,6 +150,14 @@ fn an_overlay_multiplies_the_picture() {
     let filled = multiply_picture(&picture, &dark, size, [(-1.0, 1.0), (0.0, 1.0)]).unwrap();
     let [red, ..] = at(&filled, 102.0, 5.0);
     assert!(red < 10, "{red}");
+    // PowerPoint mixes the overlay's two colours as light, as in any fill.
+    let mixed = GradientFill {
+        eased: true,
+        ..dark.clone()
+    };
+    let filled = multiply_picture(&picture, &mixed, size, WHOLE).unwrap();
+    let [red, ..] = at(&filled, 98.0, 5.0);
+    assert!((180..=190).contains(&red), "{red}");
     // Half see-through black leaves half.
     let veil = overlay(vec![stop(0.0, 0, Some(0.5)), stop(1.0, 0, Some(0.5))]);
     let filled = multiply_picture(&picture, &veil, size, WHOLE).unwrap();

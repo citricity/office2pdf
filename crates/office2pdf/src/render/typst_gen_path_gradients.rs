@@ -63,7 +63,7 @@ const GAMMA: f64 = 2.2;
 ///
 /// Where the fill shows only part of the gradient, or more than all of it,
 /// they are the stops of what it shows.
-pub(super) fn drawn_stops(gradient: &GradientFill) -> Vec<GradientStop> {
+pub(crate) fn drawn_stops(gradient: &GradientFill) -> Vec<GradientStop> {
     let stops: Vec<GradientStop> = whole_stops(gradient);
     let Some((from, to)) = gradient.window.filter(|(from, to)| to > from) else {
         return stops;
