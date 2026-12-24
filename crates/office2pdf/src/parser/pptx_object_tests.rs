@@ -345,3 +345,22 @@ fn a_flat_pictures_line_lies_outside_and_a_solid_ones_astride() {
         r#"<a:sp3d><a:bevelT w="25400" h="19050"/></a:sp3d>"#
     ));
 }
+
+#[test]
+fn an_empty_text_box_without_paint_draws_no_line() {
+    let shape = r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="b"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="en-US"/></a:p></p:txBody></p:sp>"#;
+    let elements = parse(shape, Vec::new());
+    let outline = get_shape(&elements[0]).stroke.as_ref();
+    assert_eq!(outline.map(|line| line.style), Some(BorderLineStyle::None));
+
+    // Nor does a connector that states no line, which still converts.
+    let connector = shape.replace(r#"prst="rect""#, r#"prst="line""#);
+    let slide = make_slide_xml(&[connector]);
+    let data = build_test_pptx(9_144_000, 6_858_000, &[slide]);
+    let options = ConvertOptions::default();
+    let (document, _) = PptxParser.parse(&data, &options).unwrap();
+    let source = crate::render::typst_gen::generate_typst(&document)
+        .unwrap()
+        .source;
+    assert!(!source.contains("#line("), "{source}");
+}

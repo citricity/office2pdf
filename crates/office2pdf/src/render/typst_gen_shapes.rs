@@ -11,6 +11,15 @@ pub(super) fn generate_shape(
     height: f64,
     ctx: &mut GenCtx,
 ) {
+    // A line without paint is nothing, and Typst's `line` and `curve` of open
+    // paths take no `none` for it.
+    let is_open_path = matches!(
+        shape.kind,
+        ShapeKind::Line { .. } | ShapeKind::Polyline { .. }
+    );
+    if is_open_path && (shape.stroke.as_ref()).is_some_and(|s| s.style == BorderLineStyle::None) {
+        return;
+    }
     // Render shadow as offset duplicate before main shape
     if let Some(shadow) = &shape.shadow {
         write_shadow_shape(out, shape, width, height, shadow, ctx);

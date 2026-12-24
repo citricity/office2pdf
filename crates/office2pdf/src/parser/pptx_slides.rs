@@ -1416,6 +1416,20 @@ fn finalize_shape(
                 &shape.adj_values,
             )
         });
+        // A shape that states no paint at all shows nothing; without a word
+        // on its line the renderer would give it one of its own.
+        let is_unpainted: bool = effective_fill.is_none()
+            && effective_gradient_fill.is_none()
+            && effective_pattern_fill.is_none();
+        let stroke: Option<BorderSide> = stroke.or_else(|| {
+            is_unpainted.then(|| BorderSide {
+                width: 0.0,
+                color: Color::black(),
+                style: BorderLineStyle::None,
+                join: effective_ln_join,
+                cap: effective_ln_cap,
+            })
+        });
         // Use explicit line color, falling back to style-based color from
         // <p:style><a:lnRef> - unless <a:ln><a:noFill/> disabled the line.
         vec![FixedElement {
