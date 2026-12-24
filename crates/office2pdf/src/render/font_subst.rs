@@ -2224,6 +2224,13 @@ pub(crate) fn document_requests_font_families(doc: &Document) -> bool {
                 // font search context, or the compiler never sees the
                 // directories that hold the requested face (issue #461).
                 || page.text_boxes.iter().any(sheet_text_box_requests_font_family)
+                // A sheet's charts name their faces apart from its cells.
+                || page.charts.iter().any(|sheet_chart| {
+                    !visit_chart_fonts(
+                        &sheet_chart.chart,
+                        &mut font_family_uses_context_free_fallbacks,
+                    )
+                })
         }
     })
 }

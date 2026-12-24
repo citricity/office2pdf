@@ -1724,6 +1724,38 @@ fn test_document_requests_font_families_true_for_a_chart_only_document() {
         "a slide chart's face must reach the font-context gate"
     );
 
+    // A worksheet whose cells name no face still has its chart's.
+    let doc = Document {
+        metadata: crate::ir::Metadata::default(),
+        pages: vec![Page::Sheet(crate::ir::SheetPage {
+            name: "Sheet1".to_string(),
+            size: crate::ir::PageSize::default(),
+            margins: crate::ir::Margins::default(),
+            table: Table::default(),
+            header: None,
+            footer: None,
+            header_footer_variants: None,
+            charts: vec![crate::ir::SheetChart {
+                anchor_row: 1,
+                placement: None,
+                chart: chart.clone(),
+            }],
+            images: Vec::new(),
+            text_boxes: Vec::new(),
+            shapes: Vec::new(),
+            paper_map: None,
+        })],
+        styles: crate::ir::StyleSheet::default(),
+    };
+    assert!(
+        document_requests_font_families(&doc),
+        "a worksheet chart's face must reach the font-context gate"
+    );
+    assert!(
+        requested_family_keys(&doc).contains("pretendard"),
+        "a worksheet chart's face must count as asked for"
+    );
+
     // An axis-only request must still trigger font discovery (#1563).
     chart.text_font_family = None;
     chart.category_axis_text_font_family = Some("Cambria".to_string());
