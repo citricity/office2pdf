@@ -139,6 +139,7 @@ office2pdf *.docx --outdir pdfs/
 # With options
 office2pdf slides.pptx --paper a4 --landscape
 office2pdf slides.pptx --include-hidden-slides
+office2pdf slides.pptx --include-hidden-objects --shrink-overflowing-text --straighten-wordart
 office2pdf spreadsheet.xlsx --sheets "Sheet1,Summary"
 office2pdf spreadsheet.xlsx --xlsx-ui-script latin
 office2pdf spreadsheet.xlsx --date-order dmy
@@ -329,6 +330,9 @@ Native Rust callers can use the same per-conversion path through
 | `--xlsx-print-time <TEXT>` | Text the XLSX header/footer field `&T` (print time) prints (default: nothing) |
 | `--slides <RANGE>` | PPTX slide range by source ordinal (e.g. `1-5` or `3`); hidden slides are omitted unless opted in |
 | `--include-hidden-slides` | Include PPTX slides marked `show="0"` or `show="false"` (default: omitted) |
+| `--include-hidden-objects` | Print PPTX objects hidden in the Selection Pane (default: omitted, as PowerPoint exports) |
+| `--shrink-overflowing-text` | Shrink PPTX text to fit a box set to shrink it, where the file saves no scale (default: full size, as PowerPoint exports) |
+| `--straighten-wordart` | Print bent PPTX WordArt as ordinary straight text (default: bent, as PowerPoint exports) |
 | `--font-path <DIR>` | Additional font directory override (repeatable) |
 | `--no-font-index` | Read every installed font on each run (default: a saved font index is kept, see [Font index](#font-index)) |
 
