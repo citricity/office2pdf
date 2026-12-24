@@ -21,6 +21,8 @@ pub(super) struct ThemeData {
     /// Each `<a:fmtScheme>/<a:lnStyleLst>/<a:ln>` entry, for
     /// `<a:lnRef idx="N">` outline resolution.
     pub(super) line_styles: Vec<ThemeLineStyle>,
+    /// Raw XML of the fill inside each of those entries.
+    pub(super) line_style_paints: Vec<String>,
     /// Raw XML of each `<a:fmtScheme>/<a:effectStyleLst>/<a:effectStyle>`
     /// entry, for `<a:effectRef idx="N">` resolution.
     pub(super) effect_styles: Vec<String>,
@@ -48,7 +50,7 @@ pub(super) fn default_color_map() -> ColorMapData {
     ColorMapData { aliases }
 }
 
-fn parse_color_map_attrs(element: &BytesStart<'_>) -> ColorMapData {
+pub(super) fn parse_color_map_attrs(element: &BytesStart<'_>) -> ColorMapData {
     let mut aliases = HashMap::new();
     for key in COLOR_MAP_KEYS {
         if let Some(target) = get_attr_str(element, key.as_bytes()) {
@@ -210,6 +212,10 @@ pub(super) fn parse_theme_xml(xml: &str) -> ThemeData {
         bg_fill_styles: extract_style_list_entries(xml, b"bgFillStyleLst"),
         effect_styles: extract_style_list_entries(xml, b"effectStyleLst"),
         line_styles: extract_line_styles(xml),
+        line_style_paints: extract_style_list_entries(xml, b"lnStyleLst")
+            .iter()
+            .map(|entry| line_paint(entry).unwrap_or_default().to_string())
+            .collect(),
     }
 }
 
@@ -472,6 +478,25 @@ pub(super) fn resolve_fill_ref(
 ) -> Option<(Option<Color>, Option<GradientFill>)> {
     let entry: &str = theme.fill_styles.get(style_index.checked_sub(1)?)?;
     resolve_theme_fill_entry(entry, base_color, theme, color_map)
+}
+
+/// The colour the theme's 1-based line style draws `base_color` with.
+pub(super) fn resolve_theme_line_color(
+    style_index: usize,
+    base_color: Color,
+    theme: &ThemeData,
+    color_map: &ColorMapData,
+) -> Option<Color> {
+    let entry: &str = theme.line_style_paints.get(style_index.checked_sub(1)?)?;
+    resolve_theme_fill_entry(entry, Some(base_color), theme, color_map)?.0
+}
+
+/// The `<a:solidFill>` inside a theme `<a:ln>`.
+fn line_paint(entry: &str) -> Option<&str> {
+    const CLOSE: &str = "</a:solidFill>";
+    let from: usize = entry.find("<a:solidFill>")?;
+    let to: usize = entry[from..].find(CLOSE)? + from + CLOSE.len();
+    entry.get(from..to)
 }
 
 fn resolve_theme_fill_entry(

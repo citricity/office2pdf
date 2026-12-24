@@ -506,6 +506,8 @@ mod group_shape_tests;
 #[path = "pptx_smartart_tests.rs"]
 mod smartart_tests;
 
+#[path = "pptx_chart_layout_tests.rs"]
+mod chart_layout_tests;
 #[path = "pptx_chart_tests.rs"]
 mod chart_tests;
 

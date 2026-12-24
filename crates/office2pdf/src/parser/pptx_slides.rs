@@ -326,55 +326,47 @@ fn collect_chart_elements<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     theme: &ThemeData,
     color_map: &ColorMapData,
-) -> Vec<FixedElement> {
+) -> Vec<(String, Vec<FixedElement>)> {
     let chart_refs = scan_chart_refs(slide_xml);
     if chart_refs.is_empty() {
         return Vec::new();
     }
 
-    // A series with no fill of its own takes the deck's theme accents rather
-    // than the renderer's built-in palette (issue #670).
-    let theme_accents: Vec<Color> = crate::parser::drawingml::theme_accent_palette(&theme.colors);
-    // Chart text resolves its face the same way: the chart part names no theme
-    // of its own, so the deck's font scheme settles both `+mn-lt` and the far
-    // commoner case of a chart that names no face at all (issue #668).
-    let theme_fonts: crate::parser::drawingml::ThemeFontScheme =
-        crate::parser::drawingml::ThemeFontScheme {
-            major_latin: theme.major_font.clone(),
-            minor_latin: theme.minor_font.clone(),
-        };
-    // A series' own `<a:schemeClr>` fill resolves against the deck's theme —
-    // the chart part declares none of its own (issue #876). The slide's colour
-    // map comes with it, since `bg1`/`tx1` are aliases the map settles.
-    let chart_scheme = crate::parser::drawingml::SchemeColors {
-        colors: &theme.colors,
-        aliases: &color_map.aliases,
-    };
-    let chart_data = load_chart_data(
-        slide_path,
-        archive,
-        &chart_scheme,
-        &theme_fonts,
-        &theme.line_styles,
+    let absent_is_true: bool = !crate::parser::chart_style::written_before_office_2010(
+        &read_zip_entry(archive, "docProps/app.xml").unwrap_or_default(),
     );
-    chart_refs
-        .iter()
-        .filter_map(|c_ref| {
-            chart_data.get(&c_ref.chart_rid).map(|chart| {
-                let mut chart: Chart = chart.clone();
-                chart.theme_accent_colors = theme_accents.clone();
-                chart.host = crate::ir::ChartHost::Presentation;
-                theme_fonts.resolve_chart_text_fonts(&mut chart);
-                FixedElement {
-                    x: emu_to_pt(c_ref.x),
-                    y: emu_to_pt(c_ref.y),
-                    width: emu_to_pt(c_ref.cx),
-                    height: emu_to_pt(c_ref.cy),
-                    kind: FixedElementKind::Chart(Box::new(chart)),
-                }
-            })
-        })
-        .collect()
+    let chart_data = load_chart_data(slide_path, archive, theme, color_map, absent_is_true);
+    let mut charts: Vec<(String, Vec<FixedElement>)> = Vec::new();
+    for c_ref in &chart_refs {
+        let mut elements: Vec<FixedElement> = Vec::new();
+        // PowerPoint draws nothing for a chart without a series.
+        let Some((chart, picture)) = chart_data
+            .get(&c_ref.chart_rid)
+            .filter(|(chart, _)| !chart.series.is_empty() || chart.ex_plot.is_some())
+        else {
+            continue;
+        };
+        let (x, y): (f64, f64) = (emu_to_pt(c_ref.x), emu_to_pt(c_ref.y));
+        let (width, height): (f64, f64) = (emu_to_pt(c_ref.cx), emu_to_pt(c_ref.cy));
+        if let Some((part, rid)) = picture
+            && let Some(behind) =
+                build_background_image_element(part, rid, PageSize { width, height }, archive)
+        {
+            elements.push(FixedElement { x, y, ..behind });
+        }
+        let mut chart: Chart = chart.clone();
+        chart.axis_details.windows_worksheet = true;
+        chart.axis_details.absent_is_true = absent_is_true;
+        elements.push(FixedElement {
+            x,
+            y,
+            width,
+            height,
+            kind: FixedElementKind::Chart(Box::new(chart)),
+        });
+        charts.push((c_ref.chart_rid.clone(), elements));
+    }
+    charts
 }
 
 // ── Background resolution ───────────────────────────────────────────────
@@ -648,6 +640,7 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
     }
 
     // Slide layer (top)
+    let slide_from: usize = elements.len();
     elements.extend(slide_part.elements);
     links.extend(slide_part.links);
 
@@ -659,13 +652,28 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
         theme,
         &chain.slide_color_map,
     ));
-    elements.extend(collect_chart_elements(
+    // A chart stands in front of the shapes before it and behind those after
+    // it; the last one goes in first, so the places of the others hold. One
+    // in a group has no place of its own and stays in front.
+    for (rid, chart) in collect_chart_elements(
         &chain.slide_xml,
         slide_path,
         archive,
         theme,
         &chain.slide_color_map,
-    ));
+    )
+    .into_iter()
+    .rev()
+    {
+        let slot: usize = slide_part
+            .chart_slots
+            .iter()
+            .find(|(of, _)| *of == rid)
+            .map_or(elements.len(), |(_, before)| {
+                (slide_from + before).min(elements.len())
+            });
+        elements.splice(slot..slot, chart);
+    }
 
     // Slide show ink lies over everything else.
     elements.extend(super::vml::ink_elements(slide_path, archive));
@@ -2341,6 +2349,7 @@ struct SlideXmlParser<'a> {
     gf: GraphicFrameState,
     /// The VML shape of the `p:control` being read, until its `p:pic` comes.
     control_shape: Option<String>,
+    chart_slots: Vec<(String, usize)>,
 }
 
 impl<'a> SlideXmlParser<'a> {
@@ -2403,6 +2412,7 @@ impl<'a> SlideXmlParser<'a> {
             in_graphic_frame: false,
             gf: GraphicFrameState::default(),
             control_shape: None,
+            chart_slots: Vec::new(),
         }
     }
 
@@ -3117,6 +3127,12 @@ impl<'a> SlideXmlParser<'a> {
     /// Handle an `Event::Empty` element by trying each domain sub-handler in
     /// the original dispatch order.
     fn handle_empty(&mut self, e: &BytesStart<'_>) {
+        if self.in_graphic_frame
+            && e.local_name().as_ref() == b"chart"
+            && let Some(rid) = get_attr_str(e, b"r:id")
+        {
+            self.chart_slots.push((rid, self.elements.len()));
+        }
         let _ = self.handle_empty_geometry_and_picture(e)
             || self.handle_empty_shape_props(e)
             || self.handle_empty_fill_colors_and_style_refs(e)
@@ -3999,6 +4015,8 @@ pub(super) struct ParsedSlidePart {
     pub(super) elements: Vec<FixedElement>,
     pub(super) warnings: Vec<ConvertWarning>,
     pub(super) links: Vec<crate::ir::LinkArea>,
+    /// Each chart's relationship and the elements it stands in front of.
+    chart_slots: Vec<(String, usize)>,
 }
 
 /// Parse selected slide XML, keeping the shapes' click actions as link areas.
@@ -4183,11 +4201,13 @@ pub(super) fn parse_slide_xml_inner<'a>(
         }
     }
 
+    let chart_slots: Vec<(String, usize)> = std::mem::take(&mut parser.chart_slots);
     let (elements, warnings) = parser.finish();
     Ok(ParsedSlidePart {
         elements,
         warnings,
         links: shape_links.areas,
+        chart_slots,
     })
 }
 

@@ -1,0 +1,689 @@
+//! Charts on slides, from the deck to the drawn page.
+
+use super::*;
+use crate::ir::ChartHost;
+
+const NS: &str = r#"xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main""#;
+const RELS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+fn colors(accent1: &str) -> String {
+    let slots: String = [
+        ("dk1", "000000"),
+        ("lt1", "FFFFFF"),
+        ("dk2", "1F497D"),
+        ("lt2", "EEECE1"),
+        ("accent1", accent1),
+        ("accent2", "C0504D"),
+        ("accent3", "9BBB59"),
+        ("accent4", "8064A2"),
+        ("accent5", "4BACC6"),
+        ("accent6", "F79646"),
+    ]
+    .iter()
+    .map(|(slot, color)| format!(r#"<a:{slot}><a:srgbClr val="{color}"/></a:{slot}>"#))
+    .collect();
+    format!(r#"<a:clrScheme name="c">{slots}</a:clrScheme>"#)
+}
+
+/// A theme whose third fill style runs from the plain colour to black, its
+/// first line style halves the colour, and its effects are shadows.
+fn theme() -> String {
+    let plain = r#"<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>"#;
+    let shaded = r#"<a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:schemeClr val="phClr"/></a:gs><a:gs pos="100000"><a:srgbClr val="000000"/></a:gs></a:gsLst><a:lin ang="16200000" scaled="0"/></a:gradFill>"#;
+    let shadow = r#"<a:effectStyle><a:effectLst><a:outerShdw blurRad="40000" dist="23000" dir="5400000"><a:srgbClr val="000000"><a:alpha val="35000"/></a:srgbClr></a:outerShdw></a:effectLst></a:effectStyle>"#;
+    format!(
+        r#"<a:theme {NS} name="t"><a:themeElements>{}<a:fontScheme name="f"><a:majorFont><a:latin typeface="Arial"/></a:majorFont><a:minorFont><a:latin typeface="Arial"/></a:minorFont></a:fontScheme><a:fmtScheme name="s"><a:fillStyleLst>{plain}{plain}{shaded}</a:fillStyleLst><a:lnStyleLst><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"><a:lumMod val="50000"/></a:schemeClr></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst>{shadow}{shadow}{shadow}</a:effectStyleLst><a:bgFillStyleLst>{plain}{plain}{shaded}</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>"#,
+        colors("4080C0")
+    )
+}
+
+fn values(tag: &str, values: &[f64]) -> String {
+    let points: String = values
+        .iter()
+        .enumerate()
+        .map(|(at, value)| format!(r#"<c:pt idx="{at}"><c:v>{value}</c:v></c:pt>"#))
+        .collect();
+    format!(
+        r#"<c:{tag}><c:numRef><c:numCache><c:ptCount val="{}"/>{points}</c:numCache></c:numRef></c:{tag}>"#,
+        values.len()
+    )
+}
+
+fn names(names: &[&str]) -> String {
+    let points: String = names
+        .iter()
+        .enumerate()
+        .map(|(at, name)| format!(r#"<c:pt idx="{at}"><c:v>{name}</c:v></c:pt>"#))
+        .collect();
+    format!(
+        r#"<c:cat><c:strRef><c:strCache><c:ptCount val="{}"/>{points}</c:strCache></c:strRef></c:cat>"#,
+        names.len()
+    )
+}
+
+/// A chart of one series; `family` is its element and what precedes the
+/// series there.
+fn chart_xml(style: u32, family: (&str, &str), category: &str, value: &[f64], pt: u32) -> String {
+    let (tag, head) = family;
+    let (side, foot) = if head.contains(r#"barDir val="bar""#) {
+        ("l", "b")
+    } else {
+        ("b", "l")
+    };
+    format!(
+        r#"<c:chartSpace {NS}><c:roundedCorners val="0"/><c:style val="{style}"/><c:chart><c:autoTitleDeleted val="1"/><c:plotArea><c:layout/><c:{tag}>{head}<c:varyColors val="0"/><c:ser><c:idx val="0"/><c:order val="0"/>{category}{}</c:ser><c:axId val="1"/><c:axId val="2"/></c:{tag}><c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="{side}"/><c:majorTickMark val="out"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="2"/><c:crosses val="autoZero"/><c:noMultiLvlLbl val="0"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="{foot}"/><c:majorGridlines/><c:majorTickMark val="out"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="1"/><c:crosses val="autoZero"/></c:valAx></c:plotArea><c:plotVisOnly val="1"/></c:chart><c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz="{}"/></a:pPr></a:p></c:txPr></c:chartSpace>"#,
+        values("val", value),
+        pt * 100
+    )
+}
+
+const COLUMNS: (&str, &str) = (
+    "barChart",
+    r#"<c:barDir val="col"/><c:grouping val="clustered"/>"#,
+);
+const BARS: (&str, &str) = (
+    "barChart",
+    r#"<c:barDir val="bar"/><c:grouping val="clustered"/>"#,
+);
+
+/// A deck of one slide with one chart, 480 x 320 points.
+fn deck(chart: &str, theme_override: Option<&str>) -> Vec<u8> {
+    deck_with(chart, theme_override, ("", ""))
+}
+
+/// [`deck`] with shapes before and after the chart's frame.
+fn deck_with(chart: &str, theme_override: Option<&str>, (before, after): (&str, &str)) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    let mut part = |name: &str, content: &str| {
+        zip.start_file(name, options).unwrap();
+        zip.write_all(content.as_bytes()).unwrap();
+    };
+    let rels = |entries: &[(&str, &str)]| -> String {
+        let entries: String = entries
+            .iter()
+            .enumerate()
+            .map(|(at, (kind, target))| {
+                format!(
+                    r#"<Relationship Id="rId{}" Type="{RELS}/{kind}" Target="{target}"/>"#,
+                    at + 1
+                )
+            })
+            .collect();
+        format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{entries}</Relationships>"#
+        )
+    };
+    part(
+        "[Content_Types].xml",
+        r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>"#,
+    );
+    part(
+        "_rels/.rels",
+        &rels(&[("officeDocument", "ppt/presentation.xml")]),
+    );
+    part(
+        "ppt/presentation.xml",
+        &format!(
+            r#"<p:presentation {NS}><p:sldSz cx="9144000" cy="6858000"/><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>"#
+        ),
+    );
+    part(
+        "ppt/_rels/presentation.xml.rels",
+        &rels(&[
+            ("slide", "slides/slide1.xml"),
+            ("theme", "theme/theme1.xml"),
+        ]),
+    );
+    part("ppt/theme/theme1.xml", &theme());
+    part(
+        "ppt/slides/slide1.xml",
+        &format!(
+            r#"<p:sld {NS}><p:cSld><p:spTree>{before}<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="c"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="1524000" y="1397000"/><a:ext cx="6096000" cy="4064000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="rId1"/></a:graphicData></a:graphic></p:graphicFrame>{after}</p:spTree></p:cSld></p:sld>"#
+        ),
+    );
+    part(
+        "ppt/slides/_rels/slide1.xml.rels",
+        &rels(&[("chart", "../charts/chart1.xml")]),
+    );
+    part("ppt/charts/chart1.xml", chart);
+    if let Some(theme) = theme_override {
+        part(
+            "ppt/charts/_rels/chart1.xml.rels",
+            &rels(&[("themeOverride", "../theme/themeOverride1.xml")]),
+        );
+        part("ppt/theme/themeOverride1.xml", theme);
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+fn drawn(chart: &str, theme_override: Option<&str>) -> (Option<Chart>, String) {
+    drawn_with(&deck(chart, theme_override), &ConvertOptions::default())
+}
+
+fn drawn_with(deck: &[u8], options: &ConvertOptions) -> (Option<Chart>, String) {
+    let (doc, _) = PptxParser.parse(deck, options).unwrap();
+    let source: String = crate::render::typst_gen::generate_typst(&doc)
+        .unwrap()
+        .source;
+    let chart: Option<Chart> =
+        first_fixed_page(&doc)
+            .elements
+            .iter()
+            .find_map(|element| match &element.kind {
+                FixedElementKind::Chart(chart) => Some((**chart).clone()),
+                _ => None,
+            });
+    (chart, source)
+}
+
+/// The label `text` as the markup sets it.
+fn has_label(source: &str, text: &str) -> bool {
+    let escaped: String = text.replace('/', "\\/").replace('-', "\\-");
+    source.contains(&format!("[{text}]")) || source.contains(&format!("[{escaped}]"))
+}
+
+/// PowerPoint lays a chart out as Excel on Windows does, without a border.
+#[test]
+fn a_slide_chart_takes_the_windows_layout_without_an_outline() {
+    let (chart, source) = drawn(
+        &chart_xml(2, COLUMNS, &names(&["A", "B"]), &[30.0, 90.0], 18),
+        None,
+    );
+    let chart = chart.unwrap();
+    assert_eq!(chart.host, ChartHost::Presentation);
+    assert!(chart.axis_details.windows_worksheet && chart.axis_details.on_slide);
+    assert!(
+        source.contains("#box(width: 480pt, height: 320pt, fill: none, stroke: none)["),
+        "{source}"
+    );
+}
+
+#[test]
+fn a_chart_takes_the_colours_of_its_own_theme() {
+    let own: String = format!(
+        "<?xml version=\"1.0\"?><a:themeOverride {NS}>{}</a:themeOverride>",
+        colors("10A050")
+    );
+    let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[30.0, 90.0], 18);
+    let (_, plain) = drawn(&xml, None);
+    let (_, themed) = drawn(&xml, Some(&own));
+    assert!(plain.contains("fill: rgb(64, 128, 192)"));
+    assert!(themed.contains("fill: rgb(16, 160, 80)"));
+}
+
+/// Styles 17 to 32 fill marks with the theme's third fill style, and cast a
+/// shadow; the plain style 2 does neither.
+#[test]
+fn shaded_chart_styles_take_the_themes_fill_and_shadow() {
+    let xml = |style| chart_xml(style, COLUMNS, &names(&["A", "B"]), &[30.0, 90.0], 18);
+    let (_, plain) = drawn(&xml(2), None);
+    assert!(!plain.contains("gradient.linear") && !plain.contains("rgb(0, 0, 0, 15)"));
+    let (_, shaded) = drawn(&xml(18), None);
+    assert!(
+        shaded.contains("gradient.linear(rgb(64, 128, 192)"),
+        "{shaded}"
+    );
+    assert!(shaded.contains("rgb(0, 0, 0, 15)"));
+}
+
+/// A line takes the theme's first line style, darker than its marker's fill.
+#[test]
+fn an_automatic_line_takes_the_themes_line_style() {
+    let line = ("lineChart", r#"<c:grouping val="standard"/>"#);
+    let (_, source) = drawn(
+        &chart_xml(2, line, &names(&["A", "B"]), &[30.0, 90.0], 18),
+        None,
+    );
+    assert!(source.contains("2.25pt + rgb(32, 64, 96)"), "{source}");
+    assert!(source.contains("fill: rgb(64, 128, 192), stroke: 0.75pt + rgb(32, 64, 96)"));
+}
+
+#[test]
+fn multi_level_categories_are_grouped_under_their_level() {
+    let level = |points: &[(usize, &str)]| -> String {
+        let points: String = points
+            .iter()
+            .map(|(at, name)| format!(r#"<c:pt idx="{at}"><c:v>{name}</c:v></c:pt>"#))
+            .collect();
+        format!("<c:lvl>{points}</c:lvl>")
+    };
+    let category: String = format!(
+        r#"<c:cat><c:multiLvlStrRef><c:multiLvlStrCache><c:ptCount val="4"/>{}{}</c:multiLvlStrCache></c:multiLvlStrRef></c:cat>"#,
+        level(&[(0, "Aa"), (1, "Bb"), (2, "Cc"), (3, "Dd")]),
+        level(&[(0, "First"), (2, "Second")]),
+    );
+    for family in [COLUMNS, BARS] {
+        let (chart, source) = drawn(
+            &chart_xml(2, family, &category, &[3.0, 5.0, 2.0, 4.0], 18),
+            None,
+        );
+        let chart = chart.unwrap();
+        assert_eq!(chart.categories, ["Aa", "Bb", "Cc", "Dd"]);
+        assert_eq!(chart.axis_details.category_levels.len(), 1);
+        for name in ["Aa", "Dd", "First", "Second"] {
+            assert_eq!(source.matches(&format!("[{name}]")).count(), 1, "{name}");
+        }
+        // The groups beside a bar chart read upwards.
+        assert_eq!(source.contains("rotate(-90deg"), family == BARS, "{source}");
+    }
+}
+
+/// The unit follows the chart's width, not what long names leave of it.
+#[test]
+fn a_bar_charts_unit_does_not_follow_its_category_names() {
+    let long: &str = "A rather long category name";
+    for name in ["A", long] {
+        let (_, source) = drawn(
+            &chart_xml(2, BARS, &names(&[name, "B"]), &[30.0, 90.0], 18),
+            None,
+        );
+        assert!(
+            has_label(&source, "20") && !has_label(&source, "10"),
+            "{name}"
+        );
+    }
+}
+
+/// Labels of points standing on the plot's edges keep inside the chart.
+#[test]
+fn end_labels_of_points_on_ticks_narrow_the_plot() {
+    let line = ("lineChart", r#"<c:grouping val="standard"/>"#);
+    let xml: String = chart_xml(
+        2,
+        line,
+        &names(&["A long name", "B", "A long name"]),
+        &[30.0, 90.0, 40.0],
+        10,
+    );
+    let gridline = |source: &str| -> f64 {
+        let from: usize = source.find("line(end: (").unwrap() + "line(end: (".len();
+        source[from..].split("pt").next().unwrap().parse().unwrap()
+    };
+    let (_, between) = drawn(&xml, None);
+    let (_, on_ticks) = drawn(
+        &xml.replace("</c:valAx>", r#"<c:crossBetween val="midCat"/></c:valAx>"#),
+        None,
+    );
+    let narrowed: f64 = gridline(&between) - gridline(&on_ticks);
+    assert!((20.0..70.0).contains(&narrowed), "{narrowed}");
+}
+
+/// A radar's rings end clear of the names round it, and it has no spokes
+/// unless its category axis has gridlines.
+#[test]
+fn a_radar_is_as_large_as_its_labels_leave_room_for() {
+    let radar = ("radarChart", r#"<c:radarStyle val="marker"/>"#);
+    let xml: String = chart_xml(
+        2,
+        radar,
+        &names(&["Aa", "Bb", "Cc", "Dd"]),
+        &[32.0, 28.0, 12.0, 21.0],
+        18,
+    );
+    let (_, source) = drawn(&xml, None);
+    // Arial at 18pt: 160 less its line, 5.8 and 0.31 of the size.
+    assert!(source.contains("polygon(fill: none"), "{source}");
+    assert!(!source.contains("line(end:"));
+    assert!(has_label(&source, "40") && !has_label(&source, "5"));
+    let (_, webbed) = drawn(
+        &xml.replacen(
+            r#"<c:majorTickMark"#,
+            r#"<c:majorGridlines/><c:majorTickMark"#,
+            1,
+        ),
+        None,
+    );
+    assert_eq!(webbed.matches("line(end:").count(), 4);
+}
+
+#[test]
+fn a_chart_without_series_draws_nothing() {
+    let xml: String = format!(
+        r#"<c:chartSpace {NS}><c:chart><c:plotArea><c:layout/><c:barChart><c:barDir val="col"/></c:barChart></c:plotArea></c:chart></c:chartSpace>"#
+    );
+    assert!(drawn(&xml, None).0.is_none());
+}
+
+/// An axis below zero is cleared by a twentieth of the whole span: -2.8
+/// beside 3.5 needs more than -3.
+#[test]
+fn values_below_zero_are_cleared_by_the_whole_span() {
+    let xml = |low: f64| chart_xml(2, COLUMNS, &names(&["A", "B"]), &[3.5, low], 10);
+    assert!(has_label(&drawn(&xml(-2.8), None).1, "-4"));
+    let (_, source) = drawn(&xml(-2.5), None);
+    assert!(has_label(&source, "-3") && !has_label(&source, "-4"));
+}
+
+/// The unit is the one of the automatic plot, however low the stated one is.
+#[test]
+fn a_stated_plot_keeps_the_automatic_unit() {
+    let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[30.0, 90.0], 18).replace(
+        "<c:plotArea><c:layout/>",
+        r#"<c:plotArea><c:layout><c:manualLayout><c:layoutTarget val="inner"/><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="0.1"/><c:y val="0.1"/><c:w val="0.8"/><c:h val="0.4"/></c:manualLayout></c:layout>"#,
+    );
+    let (_, source) = drawn(&xml, None);
+    assert!(has_label(&source, "10") && has_label(&source, "90"));
+}
+
+fn bubbles(widest: f64) -> String {
+    let axis = |id: u8, cross: u8, side: &str| {
+        format!(
+            r#"<c:valAx><c:axId val="{id}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="{side}"/><c:majorTickMark val="out"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="{cross}"/><c:crosses val="autoZero"/></c:valAx>"#
+        )
+    };
+    format!(
+        r#"<c:chartSpace {NS}><c:roundedCorners val="0"/><c:chart><c:autoTitleDeleted val="1"/><c:plotArea><c:layout/><c:bubbleChart><c:varyColors val="0"/><c:ser><c:idx val="0"/><c:order val="0"/>{}{}{}</c:ser><c:bubbleScale val="100"/><c:axId val="1"/><c:axId val="2"/></c:bubbleChart>{}{}</c:plotArea><c:plotVisOnly val="1"/></c:chart><c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz="1000"/></a:pPr></a:p></c:txPr></c:chartSpace>"#,
+        values("xVal", &[0.7, 1.8, widest]),
+        values("yVal", &[7.0, 6.0, 5.0]),
+        values("bubbleSize", &[10.0, 4.0, 8.0]),
+        axis(1, 2, "b"),
+        axis(2, 1, "l"),
+    )
+}
+
+/// A bubble axis reaches a sixth of the points' span past them.
+#[test]
+fn a_bubble_axis_reaches_a_sixth_past_its_points() {
+    assert!(!has_label(&drawn(&bubbles(2.57), None).1, "3.5"));
+    assert!(has_label(&drawn(&bubbles(2.58), None).1, "3.5"));
+}
+
+/// A frame line of a stated width and no paint is not drawn, and a legend
+/// that leaves out `c:overlay` stands over the plot.
+#[test]
+fn what_a_chart_leaves_out_takes_the_schemas_meaning() {
+    let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[30.0, 90.0], 18).replace(
+        "</c:chart>",
+        r#"</c:chart><c:spPr><a:ln w="44450"/></c:spPr>"#,
+    );
+    assert!(drawn(&xml, None).1.contains("fill: none, stroke: none)["));
+
+    let legend = |inside: &str| {
+        chart_xml(2, COLUMNS, &names(&["A", "B"]), &[30.0, 90.0], 18).replace(
+            r#"<c:plotVisOnly"#,
+            &format!(r#"<c:legend><c:legendPos val="r"/>{inside}</c:legend><c:plotVisOnly"#),
+        )
+    };
+    let overlaid = |xml: &str| {
+        let details = drawn(xml, None).0.unwrap().axis_details;
+        (details.legend_overlay, details.title_overlay)
+    };
+    assert_eq!(overlaid(&legend(r#"<c:overlay val="0"/>"#)), (false, false));
+    assert_eq!(overlaid(&legend("<c:layout/>")), (true, false));
+}
+
+/// Styles 41 to 48 are dark: black behind, near-black under the plot, white
+/// text.
+#[test]
+fn the_dark_chart_styles_paint_the_chart_and_its_text() {
+    let (chart, _) = drawn(
+        &chart_xml(42, COLUMNS, &names(&["A", "B"]), &[30.0, 90.0], 18),
+        None,
+    );
+    let chart = chart.unwrap();
+    let grey = |value: u8| Color::new(value, value, value);
+    assert_eq!(
+        chart.chart_area_fill,
+        crate::ir::ChartAreaFill::Solid(grey(0))
+    );
+    assert_eq!(
+        chart.axis_details.plot_area_fill,
+        crate::ir::ChartAreaFill::Solid(grey(0x3f))
+    );
+    assert_eq!(chart.text_style.color, Some(grey(255)));
+}
+
+/// A chart that names its style for old versions alone draws its axes in the
+/// text colour, one that names it for new ones as well in a tint of it.
+#[test]
+fn an_old_chart_style_draws_plain_axis_lines() {
+    let old: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[30.0, 90.0], 18);
+    let new: String = old.replace(
+        r#"<c:style val="2"/>"#,
+        r#"<mc:AlternateContent xmlns:mc="m"><mc:Choice Requires="c14" xmlns:c14="n"><c14:style val="102"/></mc:Choice><mc:Fallback><c:style val="2"/></mc:Fallback></mc:AlternateContent>"#,
+    );
+    assert!(drawn(&old, None).1.contains("0.75pt + rgb(0, 0, 0)"));
+    let (_, source) = drawn(&new, None);
+    assert!(source.contains("0.75pt + rgb(134, 134, 134)"));
+    assert!(!source.contains("0.75pt + rgb(0, 0, 0)"));
+}
+
+/// Chart text is kerned only where the chart says from which size.
+#[test]
+fn chart_text_is_kerned_only_where_it_says_so() {
+    let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[30.0, 90.0], 18);
+    let off = "#set text(kerning: false)";
+    assert!(drawn(&xml, None).1.contains(off));
+    let kerned: String = xml.replace(r#"sz="1800""#, r#"sz="1800" kern="1200""#);
+    assert!(!drawn(&kerned, None).1.contains(off));
+    // A title is, up to its hyphens.
+    let titled: String = xml.replace(
+        r#"<c:autoTitleDeleted val="1"/>"#,
+        r#"<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>Y-Val</a:t></a:r></a:p></c:rich></c:tx></c:title>"#,
+    );
+    let (_, source) = drawn(&titled, None);
+    assert!(source.contains("#text(kerning: true)[Y]#text(kerning: false)["));
+    assert!(source.contains("]#text(kerning: true)[Val]"));
+}
+
+/// The short date follows the machine's order; a two-digit year is printed
+/// as the code says.
+#[test]
+fn a_date_axis_follows_the_date_order() {
+    let days: String = values("cat", &[37_261.0, 37_262.0]).replace(
+        "<c:numCache>",
+        "<c:numCache><c:formatCode>m/d/yyyy</c:formatCode>",
+    );
+    let xml: String = chart_xml(2, COLUMNS, &days, &[30.0, 90.0], 10)
+        .replace("catAx>", "dateAx>")
+        .replacen(
+            "<c:majorTickMark",
+            r#"<c:numFmt formatCode="m/d/yyyy" sourceLinked="1"/><c:majorTickMark"#,
+            1,
+        );
+    let options = ConvertOptions {
+        date_order: crate::config::DateOrder::Dmy,
+        ..ConvertOptions::default()
+    };
+    let (_, source) = drawn_with(&deck(&xml, None), &options);
+    assert!(has_label(&source, "05/01/2002"), "{source}");
+    let short: String = xml.replace("m/d/yyyy", "m/d/yy");
+    let (_, source) = drawn_with(&deck(&short, None), &options);
+    assert!(has_label(&source, "1/5/02"), "{source}");
+}
+
+/// The pieces of a doughnut stand apart as a pie's do.
+#[test]
+fn a_doughnut_explodes() {
+    let ring = |explosion: &str| {
+        format!(
+            r#"<c:chartSpace {NS}><c:roundedCorners val="0"/><c:chart><c:autoTitleDeleted val="1"/><c:plotArea><c:layout/><c:doughnutChart><c:varyColors val="1"/><c:ser><c:idx val="0"/><c:order val="0"/>{explosion}{}</c:ser><c:holeSize val="50"/></c:doughnutChart></c:plotArea></c:chart></c:chartSpace>"#,
+            values("val", &[66.0, 33.0])
+        )
+    };
+    let whole = drawn(&ring(""), None).1;
+    let apart = drawn(&ring(r#"<c:explosion val="25"/>"#), None).1;
+    assert_ne!(whole, apart);
+}
+
+/// A picture stretched over the chart area is found by its relationship; one
+/// that fills a series is not it.
+#[test]
+fn the_picture_behind_a_chart_is_found() {
+    let picture = r#"<c:spPr><a:blipFill><a:blip r:embed="rId3"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></c:spPr>"#;
+    let xml = |series: &str, space: &str| {
+        format!(
+            r#"<c:chartSpace {NS}><c:chart><c:plotArea><c:barChart><c:ser>{series}</c:ser></c:barChart></c:plotArea></c:chart>{space}</c:chartSpace>"#
+        )
+    };
+    let found = |xml: &str| super::super::charts::chart_area_picture(xml);
+    assert_eq!(found(&xml("", picture)).as_deref(), Some("rId3"));
+    assert_eq!(found(&xml(picture, "")), None);
+}
+
+/// An automatic colour goes by `c:idx`, not by the series' place.
+#[test]
+fn a_series_takes_the_accent_of_its_index() {
+    let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[30.0, 90.0], 18);
+    let second: String = xml.replace(r#"<c:idx val="0"/>"#, r#"<c:idx val="1"/>"#);
+    let (_, source) = drawn(&second, None);
+    assert!(source.contains("fill: rgb(192, 80, 77)"), "{source}");
+    assert!(!source.contains("fill: rgb(64, 128, 192)"));
+}
+
+/// A ring with labels is as much smaller as a pie with labels round it.
+#[test]
+fn a_labelled_doughnut_is_smaller() {
+    let ring = |labels: &str| {
+        let xml: String = format!(
+            r#"<c:chartSpace {NS}><c:roundedCorners val="0"/><c:chart><c:autoTitleDeleted val="1"/><c:plotArea><c:layout/><c:doughnutChart><c:varyColors val="1"/><c:ser><c:idx val="0"/><c:order val="0"/>{labels}{}</c:ser><c:holeSize val="50"/></c:doughnutChart></c:plotArea></c:chart></c:chartSpace>"#,
+            values("val", &[66.0, 33.0])
+        );
+        drawn(&xml, None).1
+    };
+    let labelled = ring(r#"<c:dLbls><c:showVal val="1"/></c:dLbls>"#);
+    // From the chart's middle to the ring's top.
+    let reach = |source: &str| -> f64 {
+        source
+            .lines()
+            .filter(|line| line.contains("curve("))
+            .flat_map(|line| line.split("pt, ").skip(1))
+            .filter_map(|rest| rest.split_once("pt)")?.0.parse::<f64>().ok())
+            .fold(0.0, |reach, y| f64::max(reach, 160.0 - y))
+    };
+    let share: f64 = reach(&labelled) / reach(&ring(""));
+    assert!((share - 0.86).abs() < 1e-3, "{share}");
+}
+
+/// An automatic marker grows with its line.
+#[test]
+fn an_automatic_marker_follows_its_line() {
+    let line = ("lineChart", r#"<c:grouping val="standard"/>"#);
+    let xml: String = chart_xml(2, line, &names(&["A", "B"]), &[30.0, 90.0], 18);
+    let wide: String = xml.replace(
+        r#"<c:order val="0"/>"#,
+        r#"<c:order val="0"/><c:spPr><a:ln w="101600"/></c:spPr>"#,
+    );
+    // How far a diamond's side corner stands off its top one.
+    let half = |xml: &str| -> f64 {
+        let source: String = drawn(xml, None).1;
+        let mark = source.split("fill: rgb(64, 128, 192), stroke: ").nth(1);
+        let xs: Vec<f64> = mark
+            .unwrap()
+            .split("(")
+            .skip(2)
+            .take(2)
+            .filter_map(|corner| corner.split_once("pt")?.0.parse().ok())
+            .collect();
+        (xs[1] - xs[0]).abs()
+    };
+    assert!((half(&xml) - 3.5).abs() < 1e-6);
+    assert!((half(&wide) - 9.25).abs() < 1e-6);
+}
+
+/// A shape after the chart's frame stands in front of the chart.
+#[test]
+fn a_chart_keeps_its_place_among_the_shapes() {
+    let shape = |id: u8| {
+        format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="s"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="1524000" y="1397000"/><a:ext cx="127000" cy="127000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></p:spPr></p:sp>"#
+        )
+    };
+    let chart: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[30.0, 90.0], 18);
+    let deck: Vec<u8> = deck_with(&chart, None, (&shape(3), &shape(4)));
+    let (doc, _) = PptxParser.parse(&deck, &ConvertOptions::default()).unwrap();
+    let places: Vec<usize> = first_fixed_page(&doc)
+        .elements
+        .iter()
+        .enumerate()
+        .filter(|(_, element)| matches!(element.kind, FixedElementKind::Chart(_)))
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(first_fixed_page(&doc).elements.len(), 3);
+    assert_eq!(places, [1]);
+}
+
+/// A label beside an axis is lifted by a share of its size: 9.05 and 2.12
+/// tenths above and below its line at 10pt Arial, 0.29 up.
+#[test]
+fn side_labels_are_lifted_by_their_size() {
+    let label = |pt: u32| -> f64 {
+        let source: String = drawn(
+            &chart_xml(2, COLUMNS, &names(&["A", "B"]), &[3.0, 9.0], pt),
+            None,
+        )
+        .1;
+        let line: &str = source.lines().find(|line| line.contains("[10]")).unwrap();
+        let grid: &str = source
+            .lines()
+            .filter(|line| line.contains("line(end: ("))
+            .min_by(|a, b| top_of(a).total_cmp(&top_of(b)))
+            .unwrap();
+        top_of(line) - top_of(grid)
+    };
+    for pt in [10, 20, 30] {
+        let seat: f64 = label(pt) / f64::from(pt);
+        assert!((seat - 0.317).abs() < 0.004, "{pt}: {seat}");
+    }
+}
+
+/// Where the markup places a line, from the chart's top.
+fn top_of(line: &str) -> f64 {
+    line.split("dy: ")
+        .nth(1)
+        .and_then(|rest| rest.split_once("pt")?.0.parse().ok())
+        .unwrap()
+}
+
+/// No gridline runs under an axis, unless the axis is not drawn.
+#[test]
+fn no_gridline_runs_under_an_axis() {
+    let rules = |xml: &str| -> usize {
+        let source: String = drawn(xml, None).1;
+        source
+            .lines()
+            .filter(|line| {
+                line.split_once("line(end: (")
+                    .and_then(|(_, end)| end.split_once("pt")?.0.parse::<f64>().ok())
+                    .is_some_and(|length| length > 100.0)
+            })
+            .count()
+    };
+    let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[3.0, 9.0], 18);
+    // 0 to 10 by ones: ten gridlines and the axis.
+    assert_eq!(rules(&xml), 11);
+    let hidden: String = xml.replacen(r#"<c:delete val="0"/>"#, r#"<c:delete val="1"/>"#, 1);
+    assert_eq!(rules(&hidden), 11);
+}
+
+/// A side legend of line samples keeps its distance at every text size,
+/// where one of squares moves off with it.
+#[test]
+fn a_legend_of_lines_keeps_its_distance() {
+    // From the plot's right edge to the legend's name.
+    let gap = |family: (&str, &str), pt: u32| -> f64 {
+        let xml: String = chart_xml(2, family, &names(&["A", "B"]), &[3.0, 9.0], pt).replace(
+            r#"<c:plotVisOnly"#,
+            r#"<c:legend><c:legendPos val="r"/><c:overlay val="0"/></c:legend><c:plotVisOnly"#,
+        );
+        let source: String = drawn(&xml, None).1;
+        let grid: &str = source
+            .lines()
+            .find(|line| line.contains("line(end: (") && line.contains("rgb(0, 0, 0)"))
+            .unwrap();
+        let number = |text: &str| -> f64 { text.split("pt").next().unwrap().parse().unwrap() };
+        let right: f64 = number(grid.split("dx: ").nth(1).unwrap())
+            + number(grid.split("end: (").nth(1).unwrap());
+        let name: &str = source
+            .lines()
+            .find(|line| line.contains("[Series1]"))
+            .unwrap();
+        number(name.split("dx: ").nth(1).unwrap()) - right
+    };
+    let line = ("lineChart", r#"<c:grouping val="standard"/>"#);
+    let (small, large) = (gap(line, 10), gap(line, 20));
+    let (narrow, wide) = (gap(COLUMNS, 10), gap(COLUMNS, 20));
+    assert!((large - small).abs() < 0.2, "{small} {large}");
+    assert!(wide - narrow > 3.0, "{narrow} {wide}");
+}

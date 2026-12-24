@@ -784,6 +784,10 @@ pub(super) fn parse_chart_xml_with_defaults(
                 title_overlay,
                 title_paragraph_starts,
                 windows_worksheet: false,
+                on_slide: false,
+                radar_filled: false,
+                unkerned: false,
+                category_levels: Vec::new(),
                 absent_is_true: false,
                 pie_view,
                 view_3d: view_3d.map(|view| crate::ir::ChartView3d {
@@ -2864,6 +2868,7 @@ fn parse_single_series(
             line_width_pt,
             line_geometry,
             explosion,
+            style_look: None,
         },
         (categories, category_format),
     )

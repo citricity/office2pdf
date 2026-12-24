@@ -23,6 +23,7 @@ fn test_codegen_chart_bar_visual_bars() {
         title: Some("Sales Report".to_string()),
         categories: vec!["Q1".to_string(), "Q2".to_string()],
         series: vec![ChartSeries {
+            style_look: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -137,6 +138,7 @@ fn test_codegen_chart_axis_ticks_and_no_raw_floats() {
         title: Some("My Bar Chart".to_string()),
         categories: vec!["1st Qtr".to_string(), "2nd Qtr".to_string()],
         series: vec![ChartSeries {
+            style_look: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -239,6 +241,7 @@ fn test_codegen_chart_pie_draws_a_pie() {
         title: Some("Market Share".to_string()),
         categories: vec!["A".to_string(), "B".to_string()],
         series: vec![ChartSeries {
+            style_look: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -346,6 +349,7 @@ fn test_codegen_chart_line_trend_indicators() {
         title: Some("Trends".to_string()),
         categories: vec!["Jan".to_string(), "Feb".to_string(), "Mar".to_string()],
         series: vec![ChartSeries {
+            style_look: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -575,6 +579,7 @@ fn an_axis_chart_that_does_not_fit_moves_to_the_next_page_whole() {
             "Southgate".to_string(),
         ],
         series: vec![ChartSeries {
+            style_look: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -675,6 +680,7 @@ fn a_bordered_chart_box_that_does_not_fit_moves_to_the_next_page_whole() {
         title: Some("Fixture Documents by Format".to_string()),
         categories: vec!["DOCX".to_string(), "PPTX".to_string(), "XLSX".to_string()],
         series: vec![ChartSeries {
+            style_look: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -919,6 +925,7 @@ fn test_codegen_chart_line_plot() {
         categories: vec!["1".to_string(), "2".to_string(), "3".to_string()],
         series: vec![
             ChartSeries {
+                style_look: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -948,6 +955,7 @@ fn test_codegen_chart_line_plot() {
                 explosion: Default::default(),
             },
             ChartSeries {
+                style_look: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -1055,6 +1063,7 @@ fn a_chart_too_tall_for_a_page_still_breaks_rather_than_overflowing() {
         title: Some("Sixty Sample Sites".to_string()),
         categories: categories.clone(),
         series: vec![ChartSeries {
+            style_look: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -1160,6 +1169,7 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
         categories: vec!["DOCX".to_string(), "PPTX".to_string(), "XLSX".to_string()],
         series: vec![
             ChartSeries {
+                style_look: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -1189,6 +1199,7 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
                 explosion: Default::default(),
             },
             ChartSeries {
+                style_look: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -1218,6 +1229,7 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
                 explosion: Default::default(),
             },
             ChartSeries {
+                style_look: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -1247,6 +1259,7 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
                 explosion: Default::default(),
             },
             ChartSeries {
+                style_look: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -1444,6 +1457,7 @@ fn legend_chart(position: LegendPosition) -> Chart {
         categories: vec!["DOCX".to_string(), "PPTX".to_string(), "XLSX".to_string()],
         series: vec![
             ChartSeries {
+                style_look: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -1473,6 +1487,7 @@ fn legend_chart(position: LegendPosition) -> Chart {
                 explosion: Default::default(),
             },
             ChartSeries {
+                style_look: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -1722,6 +1737,7 @@ fn a_declared_series_fill_reaches_the_bars() {
         title: Some("Production LOC by layer".to_string()),
         categories: vec!["parser".to_string(), "render".to_string()],
         series: vec![ChartSeries {
+            style_look: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -1820,6 +1836,7 @@ fn a_series_without_a_fill_still_takes_the_palette() {
         title: None,
         categories: vec!["parser".to_string(), "render".to_string()],
         series: vec![ChartSeries {
+            style_look: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -1912,6 +1929,7 @@ fn per_point_fills_colour_each_bar_separately() {
         title: None,
         categories: vec!["DOCX".to_string(), "PPTX".to_string(), "XLSX".to_string()],
         series: vec![ChartSeries {
+            style_look: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -2011,6 +2029,7 @@ fn axis_titled_chart(category: Option<&str>, value: Option<&str>) -> Chart {
         title: Some("Production LOC by layer".to_string()),
         categories: vec!["parser".to_string(), "render".to_string()],
         series: vec![ChartSeries {
+            style_look: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -2156,6 +2175,7 @@ fn labelled_chart(labels: DataLabels) -> Chart {
         title: None,
         categories: vec!["DOCX".to_string(), "PPTX".to_string()],
         series: vec![ChartSeries {
+            style_look: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -2369,6 +2389,7 @@ fn pie_chart(values: Vec<f64>) -> Chart {
         title: Some("Fixture documents by format".to_string()),
         categories: vec!["DOCX".to_string(), "PPTX".to_string(), "XLSX".to_string()],
         series: vec![ChartSeries {
+            style_look: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -2598,6 +2619,7 @@ fn test_chart_default_gridline_matches_powerpoint() {
         title: None,
         categories: vec!["Q1".to_string(), "Q2".to_string()],
         series: vec![ChartSeries {
+            style_look: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -2799,6 +2821,7 @@ fn tick_mark_chart(
         title: Some("Weekly Throughput".to_string()),
         categories: TICK_MARK_CATEGORIES.map(str::to_string).to_vec(),
         series: vec![ChartSeries {
+            style_look: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -3552,6 +3575,7 @@ fn band_layout_chart(
             .take(series_count)
             .enumerate()
             .map(|(index, values)| ChartSeries {
+                style_look: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -3869,6 +3893,7 @@ fn two_series_bar_chart(theme_accent_colors: Vec<crate::ir::Color>) -> Chart {
         categories: vec!["Q1".to_string()],
         series: vec![
             ChartSeries {
+                style_look: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -3898,6 +3923,7 @@ fn two_series_bar_chart(theme_accent_colors: Vec<crate::ir::Color>) -> Chart {
                 explosion: Default::default(),
             },
             ChartSeries {
+                style_look: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -8490,6 +8516,7 @@ fn test_data_table_prints_a_series_number_format() {
         title: None,
         categories: vec!["Q1".to_string(), "Q2".to_string()],
         series: vec![ChartSeries {
+            style_look: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -8587,6 +8614,7 @@ fn test_data_table_prints_a_declared_thousands_format() {
         title: None,
         categories: vec!["Q1".to_string()],
         series: vec![ChartSeries {
+            style_look: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -8682,6 +8710,7 @@ fn test_data_table_without_a_number_format_prints_plainly() {
         title: None,
         categories: vec!["Q1".to_string()],
         series: vec![ChartSeries {
+            style_look: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -8776,6 +8805,7 @@ fn test_a_currency_axis_label_is_escaped() {
         title: None,
         categories: vec!["Q1".to_string()],
         series: vec![ChartSeries {
+            style_look: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -8872,6 +8902,7 @@ fn single_series_chart(auto_title_deleted: bool) -> Chart {
         title: None,
         categories: vec!["Q1".to_string()],
         series: vec![ChartSeries {
+            style_look: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -8989,6 +9020,7 @@ fn automatic_title_chart(series_names: &[Option<&str>], auto_title_deleted: bool
         series: series_names
             .iter()
             .map(|name| ChartSeries {
+                style_look: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -10050,6 +10082,7 @@ fn a_data_label_declaring_no_size_falls_back_to_the_chart_space() {
 /// column heights alone.
 fn combo_budget_chart() -> Chart {
     let budget = |name: &str, values: Vec<f64>| ChartSeries {
+        style_look: None,
         x_values: Vec::new(),
         bubble_sizes: Vec::new(),
         line_hidden: false,
@@ -10088,6 +10121,7 @@ fn combo_budget_chart() -> Chart {
             budget("Birthday Budget", vec![0.0, 50.0]),
             budget("Holiday Budget", vec![0.0, 100.0]),
             ChartSeries {
+                style_look: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -10362,6 +10396,7 @@ fn combo_line_and_scatter_chart() -> Chart {
         categories: vec!["jan".to_string(), "feb".to_string(), "mar".to_string()],
         series: vec![
             ChartSeries {
+                style_look: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -10391,6 +10426,7 @@ fn combo_line_and_scatter_chart() -> Chart {
                 explosion: Default::default(),
             },
             ChartSeries {
+                style_look: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,

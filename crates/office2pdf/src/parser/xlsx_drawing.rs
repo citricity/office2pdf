@@ -4,7 +4,7 @@ use std::io::Cursor;
 
 use crate::ir::Chart;
 use crate::ir::LineCap;
-use crate::parser::chart_style::parse_chart_with_style;
+use crate::parser::chart_style::{parse_chart_with_style, written_before_office_2010};
 use crate::parser::drawingml::ThemeFontScheme;
 use crate::parser::xml_util;
 
@@ -238,23 +238,11 @@ pub(super) fn extract_charts_with_anchors(
     }
 
     let absent_is_true: bool =
-        !written_before_excel_2010(&read_zip_entry_string(&mut archive, "docProps/app.xml"));
+        !written_before_office_2010(&read_zip_entry_string(&mut archive, "docProps/app.xml"));
     for anchor in result.values_mut().flatten() {
         anchor.chart.axis_details.absent_is_true = absent_is_true;
     }
     result
-}
-
-/// Whether `docProps/app.xml` names a version before Excel 2010 (14.0) as the
-/// workbook's writer. Those left out boolean chart elements that are false,
-/// which the schema reads as true, and Excel still reads their files so; a
-/// file that names no version gets the schema's reading.
-fn written_before_excel_2010(app_xml: &str) -> bool {
-    app_xml
-        .split_once("<AppVersion>")
-        .and_then(|(_, rest)| rest.split(['.', '<']).next())
-        .and_then(|major| major.trim().parse::<u32>().ok())
-        .is_some_and(|major| major < 14)
 }
 
 /// Every chart XML path a sheet's drawing part reaches, whether or not the
@@ -3088,11 +3076,23 @@ fn localized_chart_date_format(
 /// Print every short-date format code `chart` carries in `date_order`; see
 /// [`localized_chart_date_format`].
 pub(super) fn localize_chart_date_formats(chart: &mut Chart, date_order: crate::config::DateOrder) {
+    relabel_chart_dates(chart, |code| localized_chart_date_format(code, date_order));
+}
+
+/// The same for a chart on a slide: PowerPoint reads only the code with a
+/// four-digit year as the machine's short date, and prints `m/d/yy` as it
+/// stands.
+pub(crate) fn localize_slide_chart_dates(chart: &mut Chart, date_order: crate::config::DateOrder) {
+    relabel_chart_dates(chart, |code| {
+        code.contains("yyyy")
+            .then(|| localized_chart_date_format(code, date_order))
+            .flatten()
+    });
+}
+
+fn relabel_chart_dates(chart: &mut Chart, localized: impl Fn(&str) -> Option<&'static str>) {
     let localize = |format: &mut Option<String>| {
-        if let Some(localized) = format
-            .as_deref()
-            .and_then(|code| localized_chart_date_format(code, date_order))
-        {
+        if let Some(localized) = format.as_deref().and_then(&localized) {
             *format = Some(localized.to_string());
         }
     };

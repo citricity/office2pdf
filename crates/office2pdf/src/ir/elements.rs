@@ -822,9 +822,19 @@ pub struct ChartAxisDetails {
     /// prints no labels.
     pub category_labels_hidden: bool,
     /// Set for a chart on a worksheet laid out as Excel on Windows prints it
-    /// (`Layout::Windows`): the renderer takes that Excel's automatic layout
-    /// in place of the Mac calibration.
+    /// (`Layout::Windows`), and for one on a slide, which PowerPoint lays out
+    /// by the same rules: the renderer takes that Excel's automatic layout in
+    /// place of the Mac calibration.
     pub windows_worksheet: bool,
+    /// Set for a chart on a slide.
+    pub on_slide: bool,
+    /// Whether a radar's series are filled.
+    pub radar_filled: bool,
+    /// The text states no `kern`, so PowerPoint sets it without kerning.
+    pub unkerned: bool,
+    /// The levels round the categories of a multi-level category axis, inside
+    /// out: each group's first category and its name.
+    pub category_levels: Vec<Vec<(usize, String)>>,
     /// What Excel takes a boolean chart element for that the file leaves out:
     /// the schema's default, true, unless a version before Excel 2010 wrote
     /// the workbook, which left such elements out for false.
@@ -1910,6 +1920,30 @@ pub struct ChartSeries {
     pub trendlines: Vec<ChartTrendline>,
     /// The series' `<c:errBars>`, in document order.
     pub error_bars: Vec<ChartErrorBars>,
+    /// What the chart's style draws the series' automatic marks with, on a
+    /// slide. `None` paints them in their plain colour.
+    pub style_look: Option<std::sync::Arc<ChartStyleLook>>,
+}
+
+/// What a chart style (`c:style`) makes of a chart's automatic colours.
+#[derive(Debug, Clone, Default)]
+pub struct ChartStyleLook {
+    /// One for each automatic colour, in the order the series take them.
+    pub marks: Vec<ChartMarkLook>,
+    /// The shadow every mark casts.
+    pub shadow: Option<Shadow>,
+    /// The weight of an automatic line, where the style has its own.
+    pub line_pt: Option<f64>,
+}
+
+/// The paints an automatic colour stands for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChartMarkLook {
+    pub color: Color,
+    /// Of a line, and of a marker's outline.
+    pub line: Color,
+    /// Of a bar, an area, a slice or a marker; `None` is the plain colour.
+    pub fill: Option<ChartAreaGradient>,
 }
 
 /// The curve a trendline fits (`<c:trendlineType>`).

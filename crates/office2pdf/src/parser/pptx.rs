@@ -62,6 +62,8 @@ pub(super) fn parse_cached_drawing_part<R: Read + std::io::Seek>(
 
 #[path = "pptx_cached_presets.rs"]
 mod cached_presets;
+#[path = "pptx_charts.rs"]
+mod charts;
 #[path = "pptx_compatibility.rs"]
 mod compatibility;
 #[path = "pptx_custom_geometry.rs"]
@@ -515,9 +517,9 @@ impl Parser for PptxParser {
             deck: &deck,
         };
 
+        let mut master_themes = master_theme::MasterThemes::new(&rel_map);
         let mut warnings = Vec::new();
         // The predicted page of each slide that actually printed, in order.
-        let mut master_themes = master_theme::MasterThemes::new(&rel_map);
         let mut printed_predicted_pages: Vec<usize> = Vec::with_capacity(deck.page_count);
 
         // Parse each slide in order, skipping broken slides with warnings
@@ -556,8 +558,18 @@ impl Parser for PptxParser {
                     // include_hidden_slides is false, matching PowerPoint's
                     // default PDF export behavior.
                     Ok(None) => {}
-                    Ok(Some((page, slide_warnings))) => {
+                    Ok(Some((mut page, slide_warnings))) => {
                         warnings.extend(slide_warnings);
+                        if let Page::Fixed(fixed) = &mut page {
+                            for element in &mut fixed.elements {
+                                if let FixedElementKind::Chart(chart) = &mut element.kind {
+                                    crate::parser::xlsx::xlsx_drawing::localize_slide_chart_dates(
+                                        chart,
+                                        options.date_order,
+                                    );
+                                }
+                            }
+                        }
                         // Emit structured warnings for fallback-rendered elements
                         if let Page::Fixed(ref fp) = page {
                             for elem in &fp.elements {
@@ -705,7 +717,9 @@ struct ChartRef {
 }
 
 /// Map from relationship ID → parsed Chart data.
-type ChartMap = HashMap<String, Chart>;
+/// The slide's charts by relationship id, each with the part and the
+/// relationship id of the picture behind it, if it has one.
+type ChartMap = HashMap<String, (Chart, Option<(String, String)>)>;
 
 // Re-export shared XML utilities so submodules can use `super::get_attr_str` etc.
 use super::xml_util::get_attr_i64;

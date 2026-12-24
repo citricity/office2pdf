@@ -270,9 +270,9 @@ pub(super) fn scan_chart_refs(slide_xml: &str) -> Vec<ChartRef> {
 pub(super) fn load_chart_data<R: Read + std::io::Seek>(
     slide_path: &str,
     archive: &mut ZipArchive<R>,
-    scheme: &crate::parser::drawingml::SchemeColors<'_>,
-    theme_fonts: &crate::parser::drawingml::ThemeFontScheme,
-    theme_line_styles: &[super::ThemeLineStyle],
+    slide_theme: &ThemeData,
+    slide_map: &ColorMapData,
+    absent_is_true: bool,
 ) -> ChartMap {
     let mut charts = ChartMap::new();
 
@@ -302,21 +302,47 @@ pub(super) fn load_chart_data<R: Read + std::io::Seek>(
             resolve_relative_path(slide_dir, target)
         };
 
-        if let Ok(chart_xml) = read_zip_entry(archive, &chart_path)
-            && let Some(mut chart) =
-                parse_chart_with_style(archive, &chart_path, &chart_xml, scheme)
-        {
+        let Ok(chart_xml) = read_zip_entry(archive, &chart_path) else {
+            continue;
+        };
+        let (theme, map): (ThemeData, ColorMapData) =
+            super::charts::chart_theme(archive, &chart_path, &chart_xml, slide_theme, slide_map);
+        // Chart text resolves its face through the font scheme: that settles
+        // both `+mn-lt` and the far commoner case of a chart that names no
+        // face at all (issue #668).
+        let theme_fonts = crate::parser::drawingml::ThemeFontScheme {
+            major_latin: theme.major_font.clone(),
+            minor_latin: theme.minor_font.clone(),
+        };
+        // A series' own `<a:schemeClr>` fill resolves against the theme
+        // (issue #876) through the colour map, since `bg1`/`tx1` are aliases
+        // the map settles.
+        let scheme = crate::parser::drawingml::SchemeColors {
+            colors: &theme.colors,
+            aliases: &map.aliases,
+        };
+        if let Some(mut chart) = parse_chart_with_style(archive, &chart_path, &chart_xml, &scheme) {
+            // A series with no fill of its own takes the theme's accents
+            // rather than the renderer's built-in palette (issue #670).
+            chart.theme_accent_colors =
+                crate::parser::drawingml::theme_accent_palette(&theme.colors);
+            chart.host = crate::ir::ChartHost::Presentation;
+            theme_fonts.resolve_chart_text_fonts(&mut chart);
+            super::charts::apply_slide_details(&mut chart, &chart_xml, absent_is_true);
+            super::charts::apply_style_look(&mut chart, &chart_xml, &theme, &map);
             // The shapes the chart's own drawing part lays over it, which the
             // chart XML can only name through a relationship (issue #1186).
             chart.user_shapes = crate::parser::chart_drawing::load_chart_user_shapes(
                 archive,
                 &chart_path,
                 &chart_xml,
-                scheme,
-                theme_fonts,
-                theme_line_styles,
+                &scheme,
+                &theme_fonts,
+                &theme.line_styles,
             );
-            charts.insert(id.clone(), chart);
+            let picture: Option<(String, String)> =
+                super::charts::chart_area_picture(&chart_xml).map(|rid| (chart_path, rid));
+            charts.insert(id.clone(), (chart, picture));
         }
     }
 
@@ -474,7 +500,7 @@ pub(super) fn parse_default_language(xml: &str) -> Option<crate::ir::DocumentLan
         .find_map(|tag| crate::ir::DocumentLanguage::from_office_tag(tag))
 }
 
-fn parse_relationships_xml(xml: &str) -> HashMap<String, Relationship> {
+pub(super) fn parse_relationships_xml(xml: &str) -> HashMap<String, Relationship> {
     crate::parser::xml_util::parse_relationships(xml)
         .into_iter()
         .map(|entry| {
