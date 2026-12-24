@@ -37,7 +37,7 @@ use self::tables::{parse_pptx_table, scale_pptx_table_columns_to_frame};
 use self::text::*;
 use self::theme::{
     ColorMapData, ParsedColor, PptxMasterTextStyles, ThemeData, default_color_map,
-    parse_background_gradient, parse_background_image_rid, parse_background_paint,
+    parse_background_blip_fill, parse_background_gradient, parse_background_paint,
     parse_background_picture_ref, parse_background_ref, parse_color_from_empty,
     parse_color_from_start, parse_default_text_style, parse_effect_list, parse_master_color_map,
     parse_master_text_styles, parse_shape_gradient_fill, parse_shape_pattern_fill, parse_theme_xml,

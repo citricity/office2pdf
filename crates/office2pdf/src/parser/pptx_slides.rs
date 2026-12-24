@@ -16,7 +16,7 @@ use super::preset_geometry::{
 use super::scene3d::{Scene3d, SceneFrame, show_scene, show_text_scene};
 use super::text_paint::{fill_with_gradient, leave_unfilled, outline_glyphs};
 use super::text_warp::{TextWarp, turn_text, warp_text};
-use super::tiled_fill::{PictureTile, background_tile, read_tile, repeat_picture};
+use super::tiled_fill::{PictureTile, read_tile, repeat_picture};
 use super::*;
 use crate::parser::drawingml::ImageColorChange;
 use crate::parser::xml_util::OOXML_XML_VERSION;
@@ -221,11 +221,7 @@ pub(super) fn parse_cached_drawing(
     let table_styles: table_styles::TableStyleMap = table_styles::TableStyleMap::new();
     let inherited_text_body_defaults: PptxTextBodyStyleDefaults =
         PptxTextBodyStyleDefaults::default();
-    let background: ResolvedBackground = ResolvedBackground {
-        color: None,
-        gradient: None,
-        image: None,
-    };
+    let background: ResolvedBackground = ResolvedBackground::default();
     let ctx = SlideParseContext {
         images,
         slide_number: 1,
@@ -324,13 +320,10 @@ fn collect_chart_elements<R: Read + std::io::Seek>(
         let (width, height): (f64, f64) = (emu_to_pt(c_ref.cx), emu_to_pt(c_ref.cy));
         if let Some((part, rid)) = picture
             && let Some(behind) = build_background_image_element(
-                &BackgroundPicture {
-                    layer_path: part.clone(),
-                    rid: rid.clone(),
-                    tile: None,
-                    duotone: None,
-                },
+                &BackgroundPicture::stretched(part.clone(), rid),
                 PageSize { width, height },
+                theme,
+                color_map,
                 archive,
             )
         {
@@ -354,11 +347,13 @@ fn collect_chart_elements<R: Read + std::io::Seek>(
 // ── Background resolution ───────────────────────────────────────────────
 
 /// Resolved slide background: an optional solid color and gradient, plus an
-/// optional picture fill given as (owning layer part path, image rel id).
+/// optional picture fill, and that fill laid over the page once it is.
+#[derive(Default)]
 pub(super) struct ResolvedBackground {
     color: Option<Color>,
     gradient: Option<GradientFill>,
     image: Option<BackgroundPicture>,
+    painted: Option<FixedElement>,
 }
 
 /// Resolve the slide background by checking slide -> layout -> master in
@@ -390,7 +385,7 @@ fn resolve_slide_background(
             return ResolvedBackground {
                 color: gradient.stops.first().map(|s| s.color),
                 gradient: Some(gradient),
-                image: None,
+                ..ResolvedBackground::default()
             };
         }
         if let Some(color) = parse_background_paint(xml, theme, color_map) {
@@ -401,49 +396,45 @@ fn resolve_slide_background(
             });
             return ResolvedBackground {
                 color,
-                gradient: None,
-                image: None,
+                ..ResolvedBackground::default()
             };
         }
-        if let Some(rid) = parse_background_image_rid(xml) {
+        if let Some(fill) = parse_background_blip_fill(xml) {
             return ResolvedBackground {
-                color: None,
-                gradient: None,
                 image: Some(BackgroundPicture {
                     layer_path: layer_path.to_string(),
-                    rid,
-                    tile: background_tile(xml),
-                    duotone: background_duotone(xml, theme, color_map),
+                    fill: fill.to_string(),
+                    placeholder_color: None,
                 }),
+                ..ResolvedBackground::default()
             };
         }
         if let Some((fill, colored)) = parse_background_picture_ref(xml, theme, color_map)
-            && let Some(rid) = parse_background_image_rid(&fill)
+            && let Some(fill) = parse_background_blip_fill(&fill)
         {
             return ResolvedBackground {
-                color: None,
-                gradient: None,
                 image: Some(BackgroundPicture {
                     layer_path: theme.part.clone(),
-                    rid,
-                    tile: background_tile(&fill),
-                    duotone: background_duotone(&fill, &colored, color_map),
+                    fill: fill.to_string(),
+                    placeholder_color: colored.colors.get("phClr").copied(),
                 }),
+                ..ResolvedBackground::default()
             };
         }
         if let Some((color, gradient)) = parse_background_ref(xml, theme, color_map) {
             return ResolvedBackground {
                 color,
                 gradient,
-                image: None,
+                ..ResolvedBackground::default()
             };
         }
     }
 
+    // Without a word on the background PowerPoint paints the page with the
+    // slide's own first background colour.
     ResolvedBackground {
-        color: None,
-        gradient: None,
-        image: None,
+        color: super::theme::resolve_scheme_color(theme, color_map, "bg1"),
+        ..ResolvedBackground::default()
     }
 }
 
@@ -453,78 +444,76 @@ fn over_white(color: Color, alpha: f64) -> Color {
     Color::new(mix(color.r), mix(color.g), mix(color.b))
 }
 
-/// A picture-fill background, by the part that names it.
+/// A picture-fill background, by the part that names its picture.
 #[derive(Clone)]
 pub(super) struct BackgroundPicture {
     layer_path: String,
-    rid: String,
-    tile: Option<(PictureTile, Option<ImageCrop>)>,
-    duotone: Option<[Color; 2]>,
+    /// The `<a:blipFill>` as written.
+    fill: String,
+    /// The colour a theme reference gives a fill of the theme's.
+    placeholder_color: Option<Color>,
 }
 
-fn background_duotone(
-    xml: &str,
-    theme: &ThemeData,
-    color_map: &ColorMapData,
-) -> Option<[Color; 2]> {
-    let mut reader: Reader<&[u8]> = Reader::from_str(xml);
-    loop {
-        match reader.read_event().ok()? {
-            Event::Start(ref e) if e.local_name().as_ref() == b"duotone" => {
-                return read_duotone(&mut reader, theme, color_map);
-            }
-            Event::Start(ref e) if e.local_name().as_ref() == b"spTree" => return None,
-            Event::Eof => return None,
-            _ => {}
+impl BackgroundPicture {
+    /// The picture stretched over its box.
+    fn stretched(layer_path: String, rid: &str) -> Self {
+        let rid: String = rid
+            .chars()
+            .filter(|letter| !matches!(letter, '"' | '<' | '&'))
+            .collect();
+        Self {
+            layer_path,
+            fill: format!(
+                r#"<a:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>"#
+            ),
+            placeholder_color: None,
         }
     }
 }
 
-/// Build a full-page image element for a picture-fill background.
+/// The picture a picture-fill background paints over its page, as a shape of
+/// the page's size with that fill would.
 fn build_background_image_element<R: Read + std::io::Seek>(
     background: &BackgroundPicture,
     slide_size: PageSize,
+    theme: &ThemeData,
+    color_map: &ColorMapData,
     archive: &mut ZipArchive<R>,
 ) -> Option<FixedElement> {
     let images: SlideImageMap = load_slide_images(&background.layer_path, archive);
-    let asset = images.get(&background.rid)?;
-    let format = asset.format()?;
-    let box_size: (f64, f64) = (slide_size.width, slide_size.height);
-    let (mut data, mut format) = (asset.data.clone(), format);
-    if let Some((tile, crop)) = &background.tile
-        && let Some(repeated) = repeat_picture(&data, *crop, tile, box_size)
-    {
-        (data, format) = (repeated, ImageFormat::Png);
-    }
-    if let Some(colors) = background.duotone
-        && let Some(recolored) = recolor(&data, colors)
-    {
-        (data, format) = (recolored, ImageFormat::Png);
-    }
-    Some(FixedElement {
-        x: 0.0,
-        y: 0.0,
-        width: slide_size.width,
-        height: slide_size.height,
-        kind: FixedElementKind::Image(ImageData {
-            data: data.into(),
-            format,
-            rotation_deg: None,
-            flip_h: false,
-            flip_v: false,
-            width: Some(slide_size.width),
-            height: Some(slide_size.height),
-            crop: None,
-            stroke: None,
-            alignment: None,
-            stroke_outline: None,
-            clip_shape: None,
-            fill_rect: None,
-            shadow: None,
-            paragraph_spacing: None,
-            paragraph_indent: None,
-        }),
-    })
+    let colored: Option<ThemeData> = background.placeholder_color.map(|color| {
+        let mut theme: ThemeData = theme.clone();
+        theme.colors.insert("phClr".to_string(), color);
+        theme
+    });
+    let defaults = PptxTextBodyStyleDefaults::default();
+    let ctx = SlideParseContext {
+        images: &images,
+        slide_number: 1,
+        theme: colored.as_ref().unwrap_or(theme),
+        color_map,
+        warning_context: "background",
+        inherited_text_body_defaults: &defaults,
+        table_text_defaults: &defaults,
+        table_styles: &table_styles::TableStyleMap::new(),
+        default_text_size_pt: None,
+        background: &ResolvedBackground::default(),
+        links: None,
+        groups: &[],
+        choices: SlideChoices::default(),
+    };
+    let emu = |length: f64| (length * 12_700.0).round() as i64;
+    let page: String = format!(
+        r#"<r><p:sp><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{}" cy="{}"/></a:xfrm><a:prstGeom prst="rect"/>{}</p:spPr></p:sp></r>"#,
+        emu(slide_size.width),
+        emu(slide_size.height),
+        background.fill,
+    );
+    let parsed: ParsedSlidePart = parse_slide_xml_inner(&page, &ctx, false, None).ok()?;
+    parsed
+        .elements
+        .into_iter()
+        .find(|element| matches!(element.kind, FixedElementKind::Image(_)))
 }
 
 // ── Public entry point ──────────────────────────────────────────────────
@@ -611,7 +600,10 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
         return Ok(None);
     }
 
-    let background: ResolvedBackground = resolve_slide_background(&chain, slide_path, theme);
+    let mut background: ResolvedBackground = resolve_slide_background(&chain, slide_path, theme);
+    background.painted = background.image.as_ref().and_then(|picture| {
+        build_background_image_element(picture, slide_size, theme, &chain.color_map, archive)
+    });
 
     // Each layer resolves its click actions through its own relationships,
     // on the page this slide prints on (issue #2473).
@@ -769,9 +761,7 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
     // Slide show ink lies over everything else.
     elements.extend(super::vml::ink_elements(slide_path, archive));
 
-    if let Some(picture) = &background.image
-        && let Some(element) = build_background_image_element(picture, slide_size, archive)
-    {
+    if let Some(element) = background.painted {
         // Picture-fill backgrounds render as a full-page image behind
         // everything else on the slide.
         elements.insert(0, element);
@@ -1277,9 +1267,8 @@ fn finalize_shape(
         .or_else(|| referenced_line_style.and_then(|style| style.cap))
         .unwrap_or_default();
 
-    // Solid/gradient backgrounds replace the shape's direct and style fills.
-    // This path does not map a slide-background picture into shape geometry,
-    // so picture backgrounds remain page-level images here.
+    // The background replaces the shape's direct and style fills; its picture
+    // is laid over the shape below, where it lies on the page.
     let effective_fill: Option<Color> = if shape.use_bg_fill {
         background.color
     } else if shape.fill.is_some() {
@@ -1293,11 +1282,19 @@ fn finalize_shape(
         background.gradient.clone()
     } else {
         shape.gradient_fill.clone()
-    };
+    }
+    .map(|gradient| GradientFill {
+        eased: gradient.eased && !context.choices.not_powerpoint,
+        ..gradient
+    });
     let effective_pattern_fill: Option<PatternFill> = if shape.use_bg_fill {
         None
     } else {
-        shape.pattern_fill
+        shape.pattern_fill.map(|pattern| PatternFill {
+            page_origin: (!context.choices.not_powerpoint)
+                .then(|| (emu_to_pt(shape.x), emu_to_pt(shape.y))),
+            ..pattern
+        })
     };
     // A `<p:style>` reference colour's `<a:alpha>` travels with the fill that
     // colour paints, the theme gradient included: PowerPoint masks the whole
@@ -1349,29 +1346,49 @@ fn finalize_shape(
             cap: effective_ln_cap,
         })
     };
-    let mut picture_fill: Option<FixedElement> = if !shape.use_bg_fill && shape.blip_embed.is_some()
-    {
+    // The background's own picture, or the shape's: PowerPoint repeats the
+    // former over the shape, where it lies on the page.
+    let page_picture: Option<(SlideImageMap, PictureState)> = shape
+        .use_bg_fill
+        .then(|| background_behind(shape, background.painted.as_ref()?))
+        .flatten();
+    let (page_images, fill): (SlideImageMap, Option<PictureState>) = match page_picture {
+        Some((images, picture)) => (images, Some(picture)),
+        None if shape.use_bg_fill || shape.blip_embed.is_none() => (SlideImageMap::new(), None),
+        None => (
+            SlideImageMap::new(),
+            Some(PictureState {
+                blip_embed: shape.blip_embed.clone(),
+                blip_alpha: shape.blip_alpha,
+                blip_grayscale: shape.blip_grayscale,
+                blip_duotone: shape.blip_duotone,
+                crop: shape.blip_crop,
+                fill_rect: shape.blip_fill_rect.or(shape.blip_crop_margin),
+                flip_h: shape.flip_h,
+                flip_v: shape.flip_v,
+                ..PictureState::default()
+            }),
+        ),
+    };
+    let images: &SlideImageMap = if page_images.is_empty() {
+        images
+    } else {
+        &page_images
+    };
+    let mut picture_fill: Option<FixedElement> = if let Some(fill) = fill {
         let mut picture = PictureState {
             is_shape_fill: true,
             x: shape.x,
             y: shape.y,
             cx: shape.cx,
             cy: shape.cy,
-            blip_embed: shape.blip_embed.clone(),
-            blip_alpha: shape.blip_alpha,
-            blip_grayscale: shape.blip_grayscale,
-            blip_duotone: shape.blip_duotone,
             prst_geom: shape.prst_geom.clone(),
             prst_adj: shape
                 .adjustments
                 .first()
                 .map(|(_, value)| value / 100_000.0),
             custom_geometry: shape.custom_geometry.clone(),
-            crop: shape.blip_crop,
-            fill_rect: shape.blip_fill_rect.or(shape.blip_crop_margin),
             rotation_deg: shape.rotation_deg,
-            flip_h: shape.flip_h,
-            flip_v: shape.flip_v,
             ln_width_emu: effective_ln_width_emu,
             ln_color: effective_ln_color,
             ln_alpha: effective_ln_alpha,
@@ -1379,13 +1396,14 @@ fn finalize_shape(
             ln_join: Some(effective_ln_join),
             ln_cap: Some(effective_ln_cap),
             shadow: shape.shadow.clone(),
-            ..PictureState::default()
+            ..fill
         };
         if picture.custom_geometry.is_empty() {
             picture.custom_geometry = preset_clip_path(&picture);
         }
         let repeated: Option<SlideImageMap> = shape
             .blip_tile
+            .filter(|_| !shape.use_bg_fill)
             .and_then(|tile| repeat_shape_picture(&picture, images, &tile));
         if repeated.is_some() {
             (picture.crop, picture.fill_rect) = (None, None);
@@ -1597,6 +1615,120 @@ fn finalize_shape(
         super::shapes::separate_brace_pair_fill(&mut elements);
     }
     elements
+}
+
+/// The preset an `<a:pattFill>` names, or the one PowerPoint takes for none.
+fn stated_pattern(element: &BytesStart<'_>) -> PatternPreset {
+    get_attr_str(element, b"prst")
+        .as_deref()
+        .and_then(PatternPreset::from_ooxml)
+        .unwrap_or(PatternPreset::Percent5)
+}
+
+/// Take from a layout's or master's placeholder what a slide's own copy does
+/// not say about its outline, and the fills that are not one flat colour.
+fn inherit_paint(shape: &mut ShapeState, properties: &str, context: &SlideParseContext<'_>) {
+    if !["<a:ln", "<a:gradFill", "<a:pattFill", "<p:style"]
+        .iter()
+        .any(|tag| properties.contains(tag))
+    {
+        return;
+    }
+    let mut parser = SlideXmlParser::new(properties, *context);
+    parser.in_shape = true;
+    parser.shape.depth = 1;
+    let mut reader = Reader::from_str(properties);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => parser.handle_start(&mut reader, e),
+            Ok(Event::Empty(ref e)) => parser.handle_empty(e),
+            Ok(Event::End(ref e)) => parser.handle_end(e.local_name().as_ref()),
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    let layer: ShapeState = parser.shape;
+    if shape.ln_color.is_none() && !shape.explicit_no_line {
+        shape.explicit_no_line = layer.explicit_no_line;
+        shape.ln_color = layer.ln_color;
+        shape.ln_alpha = layer.ln_alpha;
+    }
+    if shape.ln_width_emu.is_none() {
+        shape.ln_width_emu = layer.ln_width_emu;
+        shape.ln_join = shape.ln_join.or(layer.ln_join);
+        shape.ln_cap = shape.ln_cap.or(layer.ln_cap);
+    }
+    if shape.ln_dash_style == BorderLineStyle::Solid {
+        shape.ln_dash_style = layer.ln_dash_style;
+    }
+    let is_filled: bool = shape.fill.is_some()
+        || shape.gradient_fill.is_some()
+        || shape.pattern_fill.is_some()
+        || shape.blip_embed.is_some()
+        || shape.explicit_no_fill
+        || shape.use_bg_fill;
+    // A flat colour comes by `PlaceholderGeometryMap::lookup_fill`.
+    if !is_filled && layer.fill.is_none() {
+        shape.explicit_no_fill = layer.explicit_no_fill;
+    }
+    if !is_filled {
+        shape.gradient_fill = layer.gradient_fill;
+        shape.pattern_fill = layer.pattern_fill;
+        if shape.gradient_fill.is_some() || shape.pattern_fill.is_some() {
+            shape.fill = layer.fill;
+            shape.opacity = layer.opacity;
+        }
+    }
+    if shape.style_ln_idx.is_none() && shape.style_ln_color.is_none() {
+        shape.style_ln_idx = layer.style_ln_idx;
+        shape.style_ln_color = layer.style_ln_color;
+        shape.style_ln_alpha = layer.style_ln_alpha;
+    }
+    if shape.style_fill_idx.is_none() && shape.style_fill_color.is_none() {
+        shape.style_fill_idx = layer.style_fill_idx;
+        shape.style_fill_color = layer.style_fill_color;
+        shape.style_fill_alpha = layer.style_fill_alpha;
+    }
+}
+
+/// The page's background picture as the fill of a shape that shows it
+/// (`useBgFill`), where it lies on the page. A turned shape would turn it too,
+/// and gets none.
+fn background_behind(
+    shape: &ShapeState,
+    background: &FixedElement,
+) -> Option<(SlideImageMap, PictureState)> {
+    const NAME: &str = "background";
+    let FixedElementKind::Image(image) = &background.kind else {
+        return None;
+    };
+    let (width, height) = (emu_to_pt(shape.cx), emu_to_pt(shape.cy));
+    if width <= 0.0 || height <= 0.0 || shape.rotation_deg.is_some_and(|turn| turn != 0.0) {
+        return None;
+    }
+    let inset = image.fill_rect.unwrap_or_default();
+    let left: f64 = background.x + inset.left * background.width - emu_to_pt(shape.x);
+    let top: f64 = background.y + inset.top * background.height - emu_to_pt(shape.y);
+    let across: f64 = (1.0 - inset.left - inset.right) * background.width;
+    let down: f64 = (1.0 - inset.top - inset.bottom) * background.height;
+    let asset = SlideImageAsset {
+        path: NAME.to_string(),
+        data: image.data.to_vec(),
+        source: SlideImageSource::Supported(image.format),
+        vml: None,
+    };
+    let picture = PictureState {
+        blip_embed: Some(NAME.to_string()),
+        crop: image.crop,
+        fill_rect: Some(crate::ir::ImageFillRect {
+            left: left / width,
+            top: top / height,
+            right: 1.0 - (left + across) / width,
+            bottom: 1.0 - (top + down) / height,
+        }),
+        ..PictureState::default()
+    };
+    Some((SlideImageMap::from([(NAME.to_string(), asset)]), picture))
 }
 
 /// Ready a shape or picture for its camera. One that keeps it in the slide's
@@ -2998,12 +3130,13 @@ impl<'a> SlideXmlParser<'a> {
                 }
             }
             b"pattFill" if self.shape.in_sp_pr && !self.shape.in_ln && !self.in_rpr => {
-                self.shape.pattern_fill = get_attr_str(e, b"prst")
-                    .as_deref()
-                    .and_then(PatternPreset::from_ooxml)
-                    .map(|preset| {
-                        parse_shape_pattern_fill(reader, preset, self.ctx.theme, self.ctx.color_map)
-                    });
+                let preset = stated_pattern(e);
+                self.shape.pattern_fill = Some(parse_shape_pattern_fill(
+                    reader,
+                    preset,
+                    self.ctx.theme,
+                    self.ctx.color_map,
+                ));
             }
             b"effectLst" if self.shape.in_sp_pr && !self.shape.in_ln => {
                 self.shape.has_direct_effect_lst = true;
@@ -3330,7 +3463,10 @@ impl<'a> SlideXmlParser<'a> {
         match local.as_ref() {
             b"blipFill" if self.shape.in_sp_pr && !self.shape.in_ln => {
                 self.shape.in_blip_fill = true;
+                // A fill that says neither `stretch` nor `tile` is repeated.
+                self.shape.blip_tile = Some(PictureTile::default());
             }
+            b"stretch" if self.shape.in_blip_fill => self.shape.blip_tile = None,
             b"srcRect" if self.shape.in_blip_fill => {
                 self.shape.blip_crop = parse_src_rect(e);
                 self.shape.blip_crop_margin = parse_crop_margin(e);
@@ -3712,8 +3848,17 @@ impl<'a> SlideXmlParser<'a> {
                     self.shape.adjustments.push((name, val));
                 }
             }
-            // `<a:noFill/>` inside `<p:spPr>` (not inside `<a:ln>`) explicitly disables fill.
-            b"noFill" if self.shape.in_sp_pr && !self.shape.in_ln => {
+            // `<a:noFill/>` inside `<p:spPr>` (not inside `<a:ln>`) explicitly disables fill,
+            // as does the fill of a group that has none.
+            b"pattFill" if self.shape.in_sp_pr && !self.shape.in_ln => {
+                self.shape.pattern_fill = Some(PatternFill {
+                    preset: stated_pattern(e),
+                    foreground: Color::black(),
+                    background: Color::white(),
+                    page_origin: None,
+                });
+            }
+            b"noFill" | b"grpFill" if self.shape.in_sp_pr && !self.shape.in_ln => {
                 self.shape.explicit_no_fill = true;
             }
             b"noFill" if self.shape.in_ln => {
@@ -3731,6 +3876,7 @@ impl<'a> SlideXmlParser<'a> {
     fn handle_empty_fill_colors_and_style_refs(&mut self, e: &BytesStart<'_>) -> bool {
         let local = e.local_name();
         match local.as_ref() {
+            b"stretch" if self.shape.in_blip_fill => self.shape.blip_tile = None,
             b"blip" if self.shape.in_blip_fill => {
                 self.shape.blip_embed = get_attr_str(e, b"r:embed");
             }
@@ -4014,6 +4160,14 @@ impl<'a> SlideXmlParser<'a> {
                         self.shape.cx = geometry.cx;
                         self.shape.cy = geometry.cy;
                         self.shape.rotation_deg = geometry.rotation_deg;
+                    }
+                    if self.shape.has_placeholder
+                        && let Some(map) = self.placeholder_geometry
+                    {
+                        let (of, idx) = (self.shape.ph_type.clone(), self.shape.ph_idx.clone());
+                        for properties in map.lookup_properties(of.as_deref(), idx.as_deref()) {
+                            inherit_paint(&mut self.shape, properties, &self.ctx);
+                        }
                     }
                     // A `<p:style>` effect reference fills in only where the
                     // shape stated no effect of its own (issues #740, #1298).

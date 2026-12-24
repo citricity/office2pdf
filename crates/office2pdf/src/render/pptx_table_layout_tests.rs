@@ -190,6 +190,7 @@ fn a_picture_and_a_pattern_fill_their_cells() {
         preset: crate::ir::PatternPreset::Percent50,
         foreground: Color::new(255, 0, 0),
         background: Color::new(0, 255, 0),
+        page_origin: None,
     });
     let table = PowerPointTable {
         column_widths: vec![60.0, 60.0],

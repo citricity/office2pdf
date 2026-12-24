@@ -65,6 +65,8 @@ mod pptx_line_breaks;
 mod pptx_table_layout;
 #[path = "pptx_text_layout.rs"]
 mod pptx_text_layout;
+#[path = "typst_gen_printed_patterns.rs"]
+mod printed_patterns;
 #[path = "typst_gen_projection.rs"]
 mod projection;
 #[path = "typst_gen_shadow_outline.rs"]

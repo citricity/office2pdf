@@ -3422,6 +3422,8 @@ pub struct GradientStop {
     pub position: f64,
     /// Color at this stop.
     pub color: Color,
+    /// Opacity at this stop, 0.0 to 1.0; `None` is opaque.
+    pub alpha: Option<f64>,
 }
 
 /// What a gradient spreads outwards as (`a:path/@path`).
@@ -3453,6 +3455,9 @@ pub struct GradientFill {
     pub angle: f64,
     /// Set for a gradient that spreads from a focus; `angle` is then unused.
     pub path: Option<GradientPath>,
+    /// The way from one colour to the other eases in and out and is mixed as
+    /// light, as PowerPoint draws a plain two-colour gradient.
+    pub eased: bool,
 }
 
 /// One of the preset DrawingML patterns from `ST_PresetPatternVal`.
@@ -3641,6 +3646,9 @@ pub struct PatternFill {
     pub preset: PatternPreset,
     pub foreground: Color,
     pub background: Color,
+    /// Where on its page the filled box lies, for a pattern printed as
+    /// PowerPoint's bitmap, which keeps to the page; `None` for one drawn.
+    pub page_origin: Option<(f64, f64)>,
 }
 
 /// An outer shadow effect on a shape.

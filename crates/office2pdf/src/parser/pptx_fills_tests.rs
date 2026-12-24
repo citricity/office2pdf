@@ -1,0 +1,196 @@
+//! Fills as PowerPoint paints them: backgrounds, groups, gradients and what a
+//! placeholder takes from its layout.
+
+use super::*;
+
+fn page_of(slide: &str, layout: &str, master: &str) -> FixedPage {
+    parse_first_page(&build_test_pptx_with_bg_layers(slide, layout, master))
+}
+
+fn shape_xml(attributes: &str, properties: &str) -> String {
+    format!(
+        r#"<p:sp{attributes}><p:nvSpPr><p:cNvPr id="2" name=""/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="1270000" y="1270000"/><a:ext cx="2540000" cy="1270000"/></a:xfrm><a:prstGeom prst="rect"/>{properties}</p:spPr></p:sp>"#
+    )
+}
+
+fn shapes(page: &FixedPage) -> Vec<&Shape> {
+    page.elements
+        .iter()
+        .filter_map(|element| match &element.kind {
+            FixedElementKind::Shape(shape) => Some(shape),
+            _ => None,
+        })
+        .collect()
+}
+
+fn image(element: &FixedElement) -> &ImageData {
+    let FixedElementKind::Image(image) = &element.kind else {
+        panic!("{:?}", element.kind);
+    };
+    image
+}
+
+const INSET_PICTURE: &str = r#"<p:bg><p:bgPr><a:blipFill><a:blip r:embed="rId9"><a:alphaModFix amt="50000"/></a:blip><a:srcRect l="25000"/><a:stretch><a:fillRect t="10000" b="-10000"/></a:stretch></a:blipFill><a:effectLst/></p:bgPr></p:bg>"#;
+
+#[test]
+fn a_background_picture_keeps_its_place_crop_and_opacity() {
+    let page = page_of(
+        &make_slide_xml(INSET_PICTURE, ""),
+        &make_layout_xml(""),
+        &make_master_xml(""),
+    );
+    let picture = image(&page.elements[0]);
+    let rect = picture.fill_rect.expect("an inset");
+    assert_eq!((rect.top, rect.bottom), (0.1, -0.1));
+    assert_eq!(picture.crop.map(|crop| crop.left), Some(0.25));
+    let pixels = image::load_from_memory(&picture.data).unwrap().into_rgba8();
+    assert!(pixels.get_pixel(0, 0).0[3].abs_diff(128) <= 1);
+}
+
+#[test]
+fn a_shape_showing_the_background_repeats_its_picture_in_place() {
+    let page = page_of(
+        &make_slide_xml(
+            &make_picture_fill_bg(),
+            &shape_xml(r#" useBgFill="1""#, "<a:ln><a:noFill/></a:ln>"),
+        ),
+        &make_layout_xml(""),
+        &make_master_xml(""),
+    );
+    let element = &page.elements[1];
+    let rect = image(element).fill_rect.expect("the page around the shape");
+    let left = element.x + rect.left * element.width;
+    let right = element.x + (1.0 - rect.right) * element.width;
+    let bottom = element.y + (1.0 - rect.bottom) * element.height;
+    assert!(left.abs() < 1e-6);
+    assert!((right - page.size.width).abs() < 1e-6);
+    assert!((bottom - page.size.height).abs() < 1e-6);
+}
+
+#[test]
+fn a_page_without_a_background_takes_the_first_background_colour() {
+    // A layout may turn the colours round for its slides.
+    let layout = make_layout_xml("").replace(
+        "</p:sldLayout>",
+        r#"<p:clrMapOvr><a:overrideClrMapping bg1="accent1" tx1="lt1" bg2="dk2" tx2="lt2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/></p:clrMapOvr></p:sldLayout>"#,
+    );
+    let theme = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name=""><a:accent1><a:srgbClr val="102030"/></a:accent1></a:clrScheme></a:themeElements></a:theme>"#;
+    let data = with_theme(
+        &build_test_pptx_with_bg_layers(&make_slide_xml("", ""), &layout, &make_master_xml("")),
+        theme,
+    );
+    assert_eq!(
+        parse_first_page(&data).background_color,
+        Some(Color::new(0x10, 0x20, 0x30))
+    );
+}
+
+/// The deck with a theme for its presentation.
+fn with_theme(deck: &[u8], theme: &str) -> Vec<u8> {
+    use std::io::Read;
+    let mut from = zip::ZipArchive::new(Cursor::new(deck)).unwrap();
+    let mut to = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = FileOptions::default();
+    for index in 0..from.len() {
+        let mut part = from.by_index(index).unwrap();
+        let mut data = Vec::new();
+        part.read_to_end(&mut data).unwrap();
+        if part.name().unwrap() == "ppt/_rels/presentation.xml.rels" {
+            let relationships = String::from_utf8(data).unwrap();
+            data = relationships.replace("</Relationships>", r#"<Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/></Relationships>"#).into_bytes();
+        }
+        to.start_file(part.name().unwrap(), options).unwrap();
+        to.write_all(&data).unwrap();
+    }
+    to.start_file("ppt/theme/theme1.xml", options).unwrap();
+    to.write_all(theme.as_bytes()).unwrap();
+    to.finish().unwrap().into_inner()
+}
+
+fn group(fill: &str, children: &str) -> String {
+    format!(
+        r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="3" name=""/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/><a:chOff x="0" y="0"/><a:chExt cx="100" cy="100"/></a:xfrm>{fill}</p:grpSpPr>{children}</p:grpSp>"#
+    )
+}
+
+fn fills_in(group: &str) -> Vec<Option<Color>> {
+    let page = page_of(
+        &make_slide_xml("", group),
+        &make_layout_xml(""),
+        &make_master_xml(""),
+    );
+    shapes(&page).iter().map(|shape| shape.fill).collect()
+}
+
+#[test]
+fn shapes_take_the_fill_of_the_group_they_ask() {
+    let red = r#"<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>"#;
+    let blue = r#"<a:solidFill><a:srgbClr val="0000FF"><a:lumMod val="100000"/></a:srgbClr></a:solidFill>"#;
+    let asks = shape_xml("", "<a:grpFill/>");
+    let (is_red, is_blue) = (Some(Color::new(255, 0, 0)), Some(Color::new(0, 0, 255)));
+    assert_eq!(fills_in(&group(red, &asks)), [is_red]);
+    // A group within asks the one around it, or has a fill of its own.
+    let nested = [group("<a:grpFill/>", &asks), group(blue, &asks)].concat();
+    assert_eq!(fills_in(&group(red, &nested)), [is_red, is_blue]);
+    assert_eq!(fills_in(&group("", &asks)), [None]);
+}
+
+#[test]
+fn a_gradient_stop_keeps_its_opacity() {
+    let fill = r#"<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"><a:alpha val="25000"/></a:srgbClr></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill>"#;
+    let page = page_of(
+        &make_slide_xml("", &shape_xml("", fill)),
+        &make_layout_xml(""),
+        &make_master_xml(""),
+    );
+    let gradient = shapes(&page)[0].gradient_fill.as_ref().expect("a gradient");
+    let alphas: Vec<Option<f64>> = gradient.stops.iter().map(|stop| stop.alpha).collect();
+    assert_eq!(alphas, [Some(0.25), None]);
+}
+
+#[test]
+fn a_placeholder_takes_its_layouts_outline() {
+    let placeholder = |properties: &str| {
+        format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="4" name=""/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="7"/></p:nvPr></p:nvSpPr><p:spPr>{properties}</p:spPr></p:sp>"#
+        )
+    };
+    let layout = make_layout_xml("").replace(
+        "</p:spTree>",
+        &(placeholder(r#"<a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm><a:prstGeom prst="ellipse"/><a:ln w="25400"><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:ln>"#) + "</p:spTree>"),
+    );
+    let outline = |properties: &str| {
+        let page = page_of(
+            &make_slide_xml("", &placeholder(properties)),
+            &layout,
+            &make_master_xml(""),
+        );
+        shapes(&page)
+            .first()
+            .and_then(|shape| shape.stroke.clone())
+            .filter(|stroke| stroke.style != BorderLineStyle::None)
+            .map(|stroke| (stroke.width, stroke.color))
+    };
+    assert_eq!(outline(""), Some((2.0, Color::new(0, 255, 0))));
+    assert_eq!(outline("<a:ln><a:noFill/></a:ln>"), None);
+    assert_eq!(
+        outline(r#"<a:ln><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:ln>"#),
+        Some((2.0, Color::new(0, 0, 255)))
+    );
+}
+
+#[test]
+fn a_picture_fill_that_says_no_mode_is_repeated() {
+    let repeats = |mode: &str| {
+        let fill = format!(r#"<a:blipFill><a:blip r:embed="rId9"/>{mode}</a:blipFill>"#);
+        let page = page_of(
+            &make_slide_xml("", &shape_xml("", &fill)),
+            &make_layout_xml(""),
+            &make_master_xml(""),
+        );
+        image(&page.elements[0]).format == ImageFormat::Png
+    };
+    assert!(repeats(""));
+    assert!(repeats("<a:tile/>"));
+    assert!(!repeats("<a:stretch/>"));
+}

@@ -78,6 +78,9 @@ struct LayerPlaceholder {
     /// `<a:prstGeom prst>` on the placeholder's `<p:spPr>`. A preset band
     /// (e.g. `roundRect`) inherits along the same chain as a custom path.
     prst_geom: Option<String>,
+    /// The placeholder's `<p:spPr>` and `<p:style>` as written, for what is
+    /// only read when a slide's own shape asks for it.
+    properties: String,
 }
 
 /// The shape geometry a slide placeholder inherits from its layout or master
@@ -257,6 +260,22 @@ impl PlaceholderGeometryMap {
             .and_then(|m| m.fill)
     }
 
+    /// The `<p:spPr>` and `<p:style>` a slide placeholder inherits from,
+    /// layout first, then master.
+    pub(super) fn lookup_properties(
+        &self,
+        ph_type: Option<&str>,
+        ph_idx: Option<&str>,
+    ) -> impl Iterator<Item = &str> {
+        let layout = find_in_layer(&self.layout, ph_type, ph_idx);
+        let master_type = layout.map_or(ph_type, |entry| entry.ph_type.as_deref());
+        let master = find_in_master(&self.master, master_type);
+        layout
+            .into_iter()
+            .chain(master)
+            .map(|entry| entry.properties.as_str())
+    }
+
     /// The shape geometry a slide placeholder inherits, layout first, then
     /// master — the same chain as the fill it is painted with (issue #1029).
     pub(super) fn lookup_shape_geometry(
@@ -370,6 +389,8 @@ fn scan_layer_placeholders(
         explicit_no_fill: bool,
         shape_geometry: Vec<crate::ir::Subpath>,
         prst_geom: Option<String>,
+        properties: String,
+        properties_from: usize,
         text_defaults: Option<PptxTextBodyStyleDefaults>,
         body_props: PptxBodyProps,
         has_body_props: bool,
@@ -465,8 +486,14 @@ fn scan_layer_placeholders(
     let mut current: Option<Current> = None;
 
     loop {
+        let position = reader.buffer_position() as usize;
         match reader.read_event() {
             Ok(Event::Start(ref e)) => {
+                if matches!(e.local_name().as_ref(), b"spPr" | b"style")
+                    && let Some(state) = current.as_mut()
+                {
+                    state.properties_from = position;
+                }
                 if e.local_name().as_ref() == b"lstStyle" && current.is_some() {
                     let defaults: PptxTextBodyStyleDefaults =
                         parse_pptx_list_style(&mut reader, theme, color_map);
@@ -524,6 +551,14 @@ fn scan_layer_placeholders(
                 }
             }
             Ok(Event::End(ref e)) => match e.local_name().as_ref() {
+                b"style" => {
+                    if let Some(state) = current.as_mut() {
+                        let to = reader.buffer_position() as usize;
+                        state
+                            .properties
+                            .push_str(xml.get(state.properties_from..to).unwrap_or_default());
+                    }
+                }
                 b"sp" | b"pic" => {
                     if let Some(state) = current.take()
                         && state.has_ph
@@ -551,12 +586,17 @@ fn scan_layer_placeholders(
                             explicit_no_fill: state.explicit_no_fill,
                             shape_geometry: state.shape_geometry,
                             prst_geom: state.prst_geom,
+                            properties: state.properties,
                         });
                     }
                 }
                 b"spPr" => {
                     if let Some(state) = current.as_mut() {
                         state.in_sp_pr = false;
+                        let to = reader.buffer_position() as usize;
+                        state
+                            .properties
+                            .push_str(xml.get(state.properties_from..to).unwrap_or_default());
                     }
                 }
                 b"xfrm" => {

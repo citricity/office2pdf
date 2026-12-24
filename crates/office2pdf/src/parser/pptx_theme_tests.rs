@@ -1296,7 +1296,10 @@ fn a_background_reference_finds_a_theme_picture() {
     let color_map = ColorMapData::default();
     let (fill, colored) =
         parse_background_picture_ref(&reference(1002), &theme, &color_map).unwrap();
-    assert_eq!(parse_background_image_rid(&fill).as_deref(), Some("rId7"));
+    assert_eq!(
+        parse_background_blip_fill(&fill),
+        Some(theme.bg_fill_styles[1].as_str())
+    );
     assert_eq!(colored.colors["phClr"], Color::new(0x10, 0x20, 0x30));
     assert!(parse_background_picture_ref(&reference(1001), &theme, &color_map).is_none());
     assert!(parse_background_picture_ref(&reference(1009), &theme, &color_map).is_none());
