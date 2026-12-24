@@ -35,8 +35,8 @@ use super::pptx_directions::directions;
 use super::pptx_line_breaks::{Join, LineBreaks};
 use super::*;
 use crate::ir::{
-    Justification, LineLanguage, MarkerPicture, PairKerning, PowerPointTextBody, UnderlinePattern,
-    UnderlineStyle,
+    EquationOperator, Justification, LineLanguage, MarkerPicture, MathEquation, PairKerning,
+    PowerPointTextBody, UnderlinePattern, UnderlineStyle, is_right_to_left,
 };
 use crate::render::font_subst;
 
@@ -139,6 +139,21 @@ fn paragraphs(blocks: &[Block]) -> Option<Vec<&Paragraph>> {
     Some(paragraphs)
 }
 
+/// The parts of the equation a run holds.
+fn equations(run: &Run) -> Option<Vec<&MathEquation>> {
+    let equations: Vec<&MathEquation> = run
+        .inline_box
+        .as_deref()?
+        .content
+        .iter()
+        .map(|block| match block {
+            Block::MathEquation(equation) => Some(equation),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    (!equations.is_empty()).then_some(equations)
+}
+
 /// The styles of one text box, as the layout function reads them.
 pub(super) struct Styles<'a> {
     pub(super) source: String,
@@ -201,6 +216,24 @@ impl<'a> Styles<'a> {
 
     /// The style that sets `text`, a part of `run`.
     fn index(&mut self, run: &Run, text: &str, upright: bool) -> usize {
+        // Right-to-left letters have a font of their own, where it is there or
+        // Office is known to have it.
+        let complex = run
+            .style
+            .complex_font_family
+            .as_deref()
+            .filter(|_| text.starts_with(is_right_to_left))
+            .filter(|family| {
+                font_subst::is_primary_font_available(family)
+                    || font_subst::has_named_substitutes(family)
+            })
+            .map(|family| {
+                let mut run = run.clone();
+                run.style.font_family = Some(family.to_string());
+                run.style.complex_font_family = None;
+                run
+            });
+        let run = complex.as_ref().unwrap_or(run);
         let script = text.chars().next().map_or(Script::Latin, script);
         let key = (
             TextStyle {
@@ -422,9 +455,10 @@ fn font_size(style: &TextStyle) -> f64 {
 
 /// A font's ascent and descent in the 1.2em line, in em.
 fn line_shares(family: &str) -> (f64, f64) {
-    // Its Windows release has other metrics than the one Office for Mac brings.
-    if family.trim().eq_ignore_ascii_case("Lucida Sans Unicode") {
-        return (0.8135, 0.3865);
+    // The font states room for the tallest formula; a line of text in it takes
+    // no more than this.
+    if family.trim().eq_ignore_ascii_case("Cambria Math") {
+        return (0.9744, 0.2183);
     }
     crate::render::pdf::powerpoint_line_box_em_for_families(&[family])
         .filter(|(ascent, descent)| ascent.is_finite() && descent.is_finite())
@@ -435,7 +469,8 @@ fn line_shares(family: &str) -> (f64, f64) {
 /// link of 1 joins a word to the item before, of 2 prints a hyphen if the line
 /// breaks between them and of 3 joins it past the end of the line if need be;
 /// a word that splits fills the line it does not fit. Kind 0 is a word, 1
-/// spaces, 2 a tab, 3 a line break and 4 the marker. A last field says whether
+/// spaces, 2 a tab, 3 a line break, 4 the marker and 5 a part of an equation,
+/// whose text is Typst maths. A last field says whether
 /// the item runs from right to left.
 struct Items<'a, 'b> {
     out: &'a mut String,
@@ -473,7 +508,44 @@ impl Items<'_, '_> {
         self.hyphenated = false;
     }
 
+    /// Write an equation: an item for each part a line may end after.
+    fn equation(&mut self, run: &Run, equations: &[&MathEquation]) {
+        // Its size and paint are the run's; its font is its own.
+        let mut styled = run.clone();
+        styled.style.font_family = Some("Cambria Math".to_string());
+        styled.style.east_asian_font_family = None;
+        styled.style.letter_spacing = None;
+        let style = self.styles.index(&styled, "x", false);
+        let mut link = u8::from(!self.breakable);
+        for equation in equations {
+            // The room before its operator, which the start of a line drops.
+            let lead = match equation.opens_with {
+                EquationOperator::None => 0.0,
+                EquationOperator::Binary => 4.0 / 18.0,
+                EquationOperator::Relation => 5.0 / 18.0,
+            };
+            let content = if equation.display {
+                format!("$#math.display(${}$)$", equation.content)
+            } else {
+                format!("${}$", equation.content)
+            };
+            let _ = write!(
+                self.out,
+                "(5, {style}, {content}, {link}, false, {}, {lead}, {}),",
+                self.backwards,
+                equation.opens_with == EquationOperator::Relation
+            );
+            link = 0;
+        }
+        self.breaks.gap();
+        self.breakable = false;
+    }
+
     fn run(&mut self, run: &Run) {
+        if let Some(equations) = equations(run) {
+            self.equation(run, &equations);
+            return;
+        }
         if run.style.small_caps == Some(true) && run.style.all_caps != Some(true) {
             self.small_caps(run);
         } else if run.style.all_caps == Some(true) {
@@ -731,9 +803,14 @@ fn write_paragraph(
         };
         let _ = write!(tabs, "({}, {kind}),", number(stop.position));
     }
+    let together = if extra.lines_start_together {
+        "together: true, "
+    } else {
+        ""
+    };
     let _ = writeln!(
         out,
-        "(al: {alignment}, fi: {fill}, rtl: {}, ml: {}, ind: {}, mr: {}, bef: {}, aft: {}, sp: ({spacing_kind}, {}), \
+        "({together}al: {alignment}, fi: {fill}, rtl: {}, ml: {}, ind: {}, mr: {}, bef: {}, aft: {}, sp: ({spacing_kind}, {}), \
          dtab: {}, tabs: ({tabs}), mz: {}, ma: {}, md: {}, items: ({items})),",
         style.direction == Some(crate::ir::TextDirection::Rtl),
         number(style.indent_left.unwrap_or(0.0)),
@@ -761,7 +838,7 @@ pub(super) fn paragraphs_source(
         || paragraphs.iter().any(|paragraph| {
             paragraph.runs.iter().any(|run| {
                 run.footnote.is_some()
-                    || run.inline_box.is_some()
+                    || run.inline_box.is_some() && equations(run).is_none()
                     || needs_complex_layout(&run.text)
             })
         })

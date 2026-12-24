@@ -1403,7 +1403,7 @@ fn finalize_shape(
         || paragraphs
             .iter()
             .any(|entry| !entry.paragraph.runs.is_empty());
-    let geometry: Option<ResolvedGeometry> = shape_geometry(shape);
+    let geometry: Option<ResolvedGeometry> = shape_geometry(shape, context.choices.not_powerpoint);
     let line_ends: (ArrowHead, ArrowHead) = (shape.head_end, shape.tail_end);
 
     let mut elements = if has_text {
@@ -1646,7 +1646,7 @@ fn stage_scene(
 /// Every subpath of a custom geometry with one paint rides in one
 /// [`ShapeKind::Path`], filled under the even-odd rule: an inner boundary
 /// carves a hole (issues #866, #870).
-fn shape_geometry(shape: &ShapeState) -> Option<ResolvedGeometry> {
+fn shape_geometry(shape: &ShapeState, not_powerpoint: bool) -> Option<ResolvedGeometry> {
     let preset: &str = shape.prst_geom.as_deref()?;
     let source = GeometrySource {
         preset,
@@ -1666,9 +1666,12 @@ fn shape_geometry(shape: &ShapeState) -> Option<ResolvedGeometry> {
         shape.painted_paths.clone(),
         &source,
     );
-    // One that states no rectangle holds its text at its top left corner.
-    let text_rect = shape.custom_text_rect.unwrap_or_default();
-    geometry.text_rect = Some(flip_text_rect(text_rect, shape.flip_h, shape.flip_v));
+    // One that states no rectangle holds its text at its top left corner; a
+    // cached diagram shape states where its text goes on its own.
+    let text_rect = shape.custom_text_rect.or_else(|| {
+        (shape.cached_text_transform.is_none() && !not_powerpoint).then(GeometryTextRect::default)
+    });
+    geometry.text_rect = text_rect.map(|rect| flip_text_rect(rect, shape.flip_h, shape.flip_v));
     Some(geometry)
 }
 
@@ -2627,6 +2630,13 @@ struct SlideXmlParser<'a> {
     /// The `lang` of that field's `<a:rPr>`.
     run_field_language: Option<String>,
 
+    /// The first run of the equation being read, and where its XML starts.
+    equation: Option<(usize, usize)>,
+    /// How the paragraph's `m:oMathPara` aligns its equation.
+    /// Where the equations of the paragraph stand, and whether the lines of a
+    /// wrapped one start together.
+    equation_alignment: Option<(Alignment, bool)>,
+
     // ── Inline tracking flags ───────────────────────────────────────
     in_text: bool,
     in_rpr: bool,
@@ -2701,6 +2711,8 @@ impl<'a> SlideXmlParser<'a> {
             run_href: None,
             first_run_marker_style_override: None,
 
+            equation: None,
+            equation_alignment: None,
             in_text: false,
             in_rpr: false,
             rpr_typefaces: PptxRunPropertyTypefaces::default(),
@@ -3854,6 +3866,48 @@ impl<'a> SlideXmlParser<'a> {
         self.in_ln_spc = false;
         self.runs.clear();
         self.first_run_marker_style_override = None;
+        self.equation = None;
+        self.equation_alignment = None;
+    }
+
+    /// An equation starts: `position` is where its contents start in the XML.
+    fn open_equation(&mut self, position: usize) {
+        if self.in_para && !self.ctx.choices.not_powerpoint {
+            self.equation = Some((self.runs.len(), position));
+        }
+    }
+
+    /// An equation ends. Its runs, read as plain text for want of anything
+    /// better, give way to one that holds the equation in the first one's
+    /// style.
+    fn close_equation(&mut self, xml: &str, position: usize) {
+        let Some((first, start)) = self.equation.take() else {
+            return;
+        };
+        let display = self.equation_alignment.is_some();
+        let parts = xml
+            .get(start..position)
+            .and_then(|xml| Some(&xml[..xml.rfind("</")?]))
+            .map(|xml| super::math::typst_math(xml, display))
+            .unwrap_or_default();
+        if parts.is_empty() || first >= self.runs.len() {
+            return;
+        }
+        let read = self.runs.split_off(first);
+        self.runs.push(Run {
+            text: read.iter().map(|run| run.text.as_str()).collect(),
+            style: read[0].style.clone(),
+            href: read[0].href.clone(),
+            footnote: None,
+            inline_box: Some(Box::new(InlineTextBox {
+                content: parts.into_iter().map(Block::MathEquation).collect(),
+                width: 0.0,
+                height: 0.0,
+                padding: Insets::default(),
+                stroke: None,
+                fill: None,
+            })),
+        });
     }
 
     /// Self-closing paragraph, bullet, run-property, and typeface elements.
@@ -4265,6 +4319,15 @@ impl<'a> SlideXmlParser<'a> {
                     ),
                 );
                 insert_hangul_kinsoku_break_markers(&mut paragraph_runs);
+                let mut lines_start_together = false;
+                if let Some((alignment, together)) = self.equation_alignment.take()
+                    && paragraph_runs.iter().all(|run| {
+                        run.inline_box.is_some() || run.text.chars().all(char::is_whitespace)
+                    })
+                {
+                    paragraph_style.alignment = Some(alignment);
+                    lines_start_together = together;
+                }
                 // `a:tab pos` is measured from the text origin — the box edge
                 // plus `lIns` — not from the box edge itself: the native
                 // export of customGeo.pptx page 46 lands its value run at
@@ -4299,6 +4362,7 @@ impl<'a> SlideXmlParser<'a> {
                     list_marker: resolved_list_marker,
                     level: self.para_level,
                     paragraph_mark_font_size_pt: mark_font_size_pt,
+                    lines_start_together,
                 });
                 self.in_para = false;
             }
@@ -4327,11 +4391,16 @@ impl<'a> SlideXmlParser<'a> {
                         self.first_run_marker_style_override =
                             self.run_marker_style_before_hyperlink.clone();
                     }
+                    let mut style = self.run_style.clone();
+                    // Text that states no complex-script font has the theme's.
+                    style
+                        .complex_font_family
+                        .get_or_insert_with(|| resolve_theme_font("+mn-cs", self.ctx.theme));
                     push_pptx_run(
                         &mut self.runs,
                         Run {
                             text: std::mem::take(&mut self.run_text),
-                            style: self.run_style.clone(),
+                            style,
                             href: self.run_href.clone(),
                             footnote: None,
                             inline_box: None,
@@ -4701,6 +4770,10 @@ pub(super) fn parse_slide_xml_inner<'a>(
                     observe_click_action(ctx, e, &mut parser, &mut shape_links);
                 } else if matches!(local, b"r" | b"fld") {
                     parser.run_href = None;
+                } else if local == b"oMath" {
+                    parser.open_equation(reader.buffer_position() as usize);
+                } else if local == b"oMathPara" && !ctx.choices.not_powerpoint {
+                    parser.equation_alignment = Some((Alignment::Center, true));
                 }
                 parser.handle_start(&mut reader, e);
             }
@@ -4712,6 +4785,15 @@ pub(super) fn parse_slide_xml_inner<'a>(
                     && let Some(data_rid) = get_attr_str(e, b"r:dm")
                 {
                     parser.frame_slots.push((data_rid, parser.elements.len()));
+                } else if e.local_name().as_ref() == b"jc"
+                    && let Some(alignment) = &mut parser.equation_alignment
+                {
+                    *alignment = match get_attr_str(e, b"m:val").as_deref() {
+                        Some("left") => (Alignment::Left, false),
+                        Some("right") => (Alignment::Right, false),
+                        Some("center") => (Alignment::Center, false),
+                        _ => (Alignment::Center, true),
+                    };
                 }
                 parser.handle_empty(e);
             }
@@ -4729,6 +4811,9 @@ pub(super) fn parse_slide_xml_inner<'a>(
                 let local = e.local_name();
                 let local = local.as_ref();
                 parser.handle_end(local);
+                if local == b"oMath" {
+                    parser.close_equation(xml, reader.buffer_position() as usize);
+                }
                 if is_linkable_shape(local) {
                     shape_links.close_shape(&parser.elements);
                 } else if local == b"cNvPr" && shape_links.in_non_visual_props > 0 {

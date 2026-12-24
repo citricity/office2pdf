@@ -1275,3 +1275,67 @@ fn a_date_field_prints_the_date_it_is_asked_for() {
     assert_ne!(today[0], "stored");
     assert_eq!(today[1], "stored");
 }
+
+#[test]
+fn an_equation_keeps_its_structure_and_its_own_alignment() {
+    let fraction = r#"<m:oMath><m:f><m:num><m:r><a:rPr lang="en-US" sz="3000"/><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f></m:oMath>"#;
+    let shape = format!(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="S"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1016000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>so </a:t></a:r><a14:m>{fraction}</a14:m><a:r><a:t>.</a:t></a:r></a:p><a:p><a:pPr algn="r"/><a14:m><m:oMathPara>{fraction}</m:oMathPara></a14:m></a:p><a:p><a14:m><m:oMathPara><m:oMathParaPr><m:jc m:val="right"/></m:oMathParaPr>{fraction}</m:oMathPara></a14:m></a:p></p:txBody></p:sp>"#
+    );
+    let data = build_test_pptx(SLIDE_CX, SLIDE_CY, &[make_slide_xml(&[shape])]);
+    let (doc, _) = PptxParser
+        .parse(&data, &ConvertOptions::default())
+        .expect("the deck");
+    let text_box = text_box_data(&first_fixed_page(&doc).elements[0]);
+    let paragraphs: Vec<&Paragraph> = text_box
+        .content
+        .iter()
+        .map(|block| match block {
+            Block::Paragraph(paragraph) => paragraph,
+            other => panic!("a paragraph, not {other:?}"),
+        })
+        .collect();
+    let equations = |paragraph: &Paragraph| -> Vec<Option<(bool, bool)>> {
+        let runs = paragraph.runs.iter();
+        runs.map(|run| {
+            run.inline_box
+                .as_ref()
+                .map(|equation| match equation.content.as_slice() {
+                    [Block::MathEquation(math)] => (math.content.contains("frac"), math.display),
+                    other => panic!("an equation, not {other:?}"),
+                })
+        })
+        .collect()
+    };
+    assert_eq!(
+        equations(paragraphs[0]),
+        [None, Some((true, false)), None],
+        "the text around it stays"
+    );
+    assert_eq!(paragraphs[0].runs[1].style.font_size, Some(30.0));
+    assert_eq!(equations(paragraphs[1]), [Some((true, true))]);
+    // On its own it stands in the middle, whatever the paragraph says.
+    assert_eq!(paragraphs[1].style.alignment, Some(Alignment::Center));
+    assert_eq!(paragraphs[2].style.alignment, Some(Alignment::Right));
+}
+
+#[test]
+fn right_to_left_text_names_its_own_font() {
+    let family = |properties: &str, text: &str| {
+        let shape = format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="S"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1016000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle><a:lvl1pPr><a:defRPr><a:cs typeface="+mn-cs"/></a:defRPr></a:lvl1pPr></a:lstStyle><a:p><a:r><a:rPr>{properties}</a:rPr><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp>"#
+        );
+        let data = build_test_pptx(SLIDE_CX, SLIDE_CY, &[make_slide_xml(&[shape])]);
+        let (doc, _) = PptxParser
+            .parse(&data, &ConvertOptions::default())
+            .expect("the deck");
+        match &text_box_data(&first_fixed_page(&doc).elements[0]).content[0] {
+            Block::Paragraph(paragraph) => paragraph.runs[0].style.complex_font_family.clone(),
+            other => panic!("a paragraph, not {other:?}"),
+        }
+    };
+    let own = r#"<a:cs typeface="David"/>"#;
+    assert_eq!(family(own, "\u{5D0}").as_deref(), Some("David"));
+    assert!(family("", "\u{5D0}").is_some());
+    assert_eq!(family(own, "a"), None);
+}

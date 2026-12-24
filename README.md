@@ -12,7 +12,7 @@ No LibreOffice, no Chromium, no Docker — just a single binary powered by [Typs
 ## Features
 
 - **DOCX** — paragraphs, inline formatting (bold/italic/underline/color), tables (including floating tables), Word body-flow inline text boxes with paragraphs/tables/pictures, images, drawing shapes, ordered/nested lists, syntax-highlighted code, headers/footers, page setup
-- **PPTX** — slides, text boxes, shapes, tables (with theme-based table styles), images, slide masters, speaker notes, gradient backgrounds, shadow/reflection effects, clickable hyperlinks (URLs and slide jumps on text runs and shapes, including those inherited from layouts and masters); hidden slides are omitted by default and can be included explicitly
+- **PPTX** — slides, text boxes, equations, shapes, tables (with theme-based table styles), images, slide masters, speaker notes, gradient backgrounds, shadow/reflection effects, clickable hyperlinks (URLs and slide jumps on text runs and shapes, including those inherited from layouts and masters); hidden slides are omitted by default and can be included explicitly
 - **XLSX** — sheets (hidden ones skipped, as Excel does), chartsheets (one page-sized chart each, with its header and footer), cell formatting including accounting currency alignment, merged cells, column widths, row heights, print scaling, Excel tables (built-in style banding, header/foot rules, bold header), conditional formatting (DataBar, IconSet, and formula rules), formula results recalculated as Excel recalculates them on open when another program last saved the workbook
 - **PDF/A** — archival-compliant output via `--pdf-a` (PDF/A-2b) or `--pdf-a=<LEVEL>` for PDF/A-1, -2, -3 and -4 levels (`ConvertOptions::pdf_standard` in the library)
 - **Embedded font extraction** — fonts embedded in PPTX/DOCX are automatically extracted, deobfuscated, and used during conversion
@@ -343,7 +343,7 @@ Native Rust callers can use the same per-conversion path through
 | Format | Status | Key Features |
 |--------|--------|-------------|
 | DOCX | Supported | Text, tables (including floating tables), Word body-flow inline text boxes with paragraphs/tables/pictures, images, drawing shapes, lists, code highlighting, headers/footers, page setup |
-| PPTX | Supported | Slides, text boxes, shapes, tables, images, masters, gradients, effects, hyperlinks |
+| PPTX | Supported | Slides, text boxes, equations, shapes, tables, images, masters, gradients, effects, hyperlinks |
 | XLSX | Supported | Sheets, formatting, merged cells, column/row sizing, conditional formatting |
 
 An inline DOCX picture that shares its paragraph with text stays on that text's

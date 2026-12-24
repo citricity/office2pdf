@@ -228,7 +228,7 @@ impl Text {
             .collect()
     }
 
-    fn printed(self) -> Glyphs {
+    fn document(self) -> Document {
         let page = Page::Fixed(FixedPage {
             size: PageSize {
                 width: 900.0,
@@ -245,12 +245,15 @@ impl Text {
             background_gradient: None,
             links: Vec::new(),
         });
-        let document = Document {
+        Document {
             metadata: crate::ir::Metadata::default(),
             pages: vec![page],
             styles: crate::ir::StyleSheet::default(),
-        };
-        let pdf = crate::render_document(&document).expect("the slide should render");
+        }
+    }
+
+    fn printed(self) -> Glyphs {
+        let pdf = crate::render_document(&self.document()).expect("the slide should render");
         let pdf = pdf_extract::Document::load_mem(&pdf).expect("the PDF should load");
         let mut glyphs = Glyphs::default();
         pdf_extract::output_doc_page(&pdf, &mut glyphs, 1).expect("the page should be readable");
@@ -335,6 +338,30 @@ fn line_spacing_keeps_the_descent_down_to_three_quarters_of_the_advance() {
             .style(|style| style.line_spacing = Some(spacing))
             .lines();
         assert_baselines(&lines, &[seat, seat + advance]);
+    }
+}
+
+/// Measured with Lucida Sans Unicode, whose ascent is .7137 of its height, at
+/// ten spacings from 50% to 200%.
+#[test]
+fn a_font_with_a_low_ascent_sits_as_much_higher_at_every_spacing() {
+    // Typst's own fonts all reach three quarters; its shares go in by hand.
+    let (above, short) = (0.7137 * 24.0, (0.75 - 0.7137) * 24.0);
+    let shares = |above: f64, below: f64| format!("a: {above}, d: {below}");
+    for spacing in [0.5, 0.8, 1.0, 1.5] {
+        let document = Text::new(&["ab"])
+            .style(|style| style.line_spacing = Some(LineSpacing::Proportional(spacing)))
+            .document();
+        let source = crate::render::typst_gen::generate_typst(&document)
+            .expect("the slide should be written")
+            .source;
+        let own = shares(ascent(FACE, 20.0), descent(FACE, 20.0));
+        assert_eq!(source.matches(&own).count(), 1, "{own}");
+        let source = source.replace(&own, &shares(above, 24.0 - above));
+        let pdf = crate::render::pdf::compile_to_pdf(&source, &[], None, &[], false, false)
+            .expect("the slide should compile");
+        let seat = glyph_positions(&pdf)[0].1 - TOP;
+        assert_near(seat, 0.75 * 24.0 * spacing - short);
     }
 }
 
@@ -786,4 +813,142 @@ fn a_right_to_left_language_turns_its_marks_and_digits() {
     let kept = hebrew("1 2\u{5D0}", LineLanguage::Other);
     assert_near(x_of(&kept, "1"), 0.0);
     assert!(x_of(&kept, "\u{5D0}") > x_of(&kept, "2"));
+}
+
+/// A run holding `parts` of an equation.
+fn equation(parts: &[&str], display: bool) -> Run {
+    let mut run = run("x", FACE, 20.0);
+    run.inline_box = Some(Box::new(crate::ir::InlineTextBox {
+        content: parts
+            .iter()
+            .map(|part| {
+                Block::MathEquation(MathEquation {
+                    content: (*part).to_string(),
+                    display,
+                    opens_with: EquationOperator::None,
+                })
+            })
+            .collect(),
+        width: 0.0,
+        height: 0.0,
+        padding: Insets::default(),
+        stroke: None,
+        fill: None,
+    }));
+    run
+}
+
+#[test]
+fn an_equation_stands_on_the_line_and_makes_room_for_itself() {
+    let around = |parts: &[&str]| {
+        let glyphs = Text::of(vec![
+            vec![
+                run("a", FACE, 20.0),
+                equation(parts, true),
+                run("b", FACE, 20.0),
+            ],
+            vec![run("c", FACE, 20.0)],
+        ])
+        .glyphs();
+        let at = |character: &str| {
+            let glyph = glyphs.iter().find(|glyph| glyph.character == character);
+            let glyph = glyph.expect("printed");
+            (glyph.x - LEFT, glyph.y - TOP)
+        };
+        (at("a"), at("b"), at("c"))
+    };
+    let (a, b, c) = around(&["\\u{3d}"]);
+    assert_near(a.1, b.1);
+    assert!(b.0 > a.0 + advance("a", 20.0) + 5.0);
+    // A plain one is as high as its text.
+    assert!((c.1 - a.1 - 24.0).abs() < 0.3, "{a:?} {c:?}");
+
+    let fraction = "#math.frac($\\u{3d}$, $\\u{3d}$)";
+    let (tall, _, below) = around(&[fraction]);
+    assert!(tall.1 > a.1 + 5.0, "{tall:?}");
+    assert!(below.1 - tall.1 > 24.0 + 5.0, "{below:?}");
+}
+
+/// Measured with six wrapped equations, each at five alignments.
+#[test]
+fn a_long_equation_breaks_at_its_relations_and_its_lines_start_together() {
+    // Terms 40pt wide, each after an operator but the first.
+    let term = |opens_with| {
+        let space = match opens_with {
+            EquationOperator::None => "",
+            _ => "#math.class(\"normal\", box())",
+        };
+        let sign = match opens_with {
+            EquationOperator::None => "",
+            EquationOperator::Binary => "\\u{2b}",
+            EquationOperator::Relation => "\\u{3d}",
+        };
+        Block::MathEquation(MathEquation {
+            content: format!("{space}{sign}#h(40pt)\\u{{2e}}"),
+            display: true,
+            opens_with,
+        })
+    };
+    use EquationOperator::{Binary, None, Relation};
+    let lines = |terms: &[EquationOperator], together: bool| {
+        let mut run = equation(&["x"], true);
+        let held = run.inline_box.as_mut().expect("an equation");
+        held.content = terms.iter().map(|opens_with| term(*opens_with)).collect();
+        Text::of(vec![vec![run]])
+            .size(210.0, 200.0)
+            .style(|style| style.alignment = Some(Alignment::Center))
+            .body(|body| body.paragraphs[0].lines_start_together = together)
+            .lines()
+    };
+    let signs = |lines: &[(String, f64, f64)]| -> Vec<String> {
+        lines.iter().map(|line| line.0.clone()).collect()
+    };
+
+    // The equals sign goes down although it and its term would fit.
+    let wrapped = lines(&[None, Binary, Relation, Binary, Binary], true);
+    assert_eq!(signs(&wrapped), [".+.", "=.+.+."]);
+    // Without one, the line ends where it is full.
+    let sum = lines(&[None, Binary, Binary, Binary, Binary], true);
+    assert_eq!(signs(&sum), [".+.+.", "+.+."]);
+
+    // The first starts with 40pt of nothing, the second with its sign: the
+    // room before an operator is dropped at the start of a line.
+    assert_near(wrapped[0].1 - 40.0, wrapped[1].1);
+    let apart = lines(&[None, Binary, Relation, Binary, Binary], false);
+    assert!(apart[0].1 - 40.0 > apart[1].1 + 10.0, "{apart:?}");
+    assert_near(apart[1].1, wrapped[1].1);
+
+    // Only the last line has the paragraph mark to make room for.
+    assert_near(sum[0].2, 0.95 * 20.0);
+}
+
+#[test]
+fn right_to_left_letters_take_the_font_stated_for_them() {
+    let widths = |family: Option<&str>| {
+        let mut runs = letters("\u{5D0}\u{5D0}a");
+        for run in &mut runs {
+            run.style.font_family = Some(OTHER.to_string());
+            run.style.complex_font_family = family.map(str::to_string);
+        }
+        let text = Text::of(vec![runs]);
+        let body = text
+            .text_box
+            .powerpoint
+            .clone()
+            .expect("a slide's text box");
+        let mut out = String::new();
+        assert!(write_text_body(
+            &mut out,
+            &text.text_box,
+            &body,
+            300.0,
+            100.0,
+            &mut GenCtx::new(),
+        ));
+        out
+    };
+    let own = widths(Some(FACE));
+    assert!(own.contains(&format!("\"{FACE}\"")), "{own}");
+    assert!(own.contains(&format!("\"{OTHER}\"")), "{own}");
+    assert!(!widths(None).contains(&format!("\"{FACE}\"")));
 }

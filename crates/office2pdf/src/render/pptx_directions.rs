@@ -12,7 +12,7 @@
 //!
 //! The paragraph's own direction only orders the stretches this makes.
 
-use crate::ir::{LineLanguage, Run};
+use crate::ir::{LineLanguage, Run, is_right_to_left};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Class {
@@ -28,12 +28,7 @@ enum Class {
 fn class(character: char) -> Class {
     match character as u32 {
         0x0660..=0x0669 | 0x06F0..=0x06F9 => Class::Digit,
-        0x0590..=0x08FF
-        | 0x200F
-        | 0xFB1D..=0xFDFF
-        | 0xFE70..=0xFEFE
-        | 0x10800..=0x10FFF
-        | 0x1E800..=0x1EFFF => Class::Right,
+        _ if is_right_to_left(character) => Class::Right,
         0x200E => Class::Left,
         _ if character.is_ascii_digit() => Class::Digit,
         _ if character.is_whitespace() => Class::Space,

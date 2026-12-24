@@ -698,6 +698,7 @@ impl<'a> PptxTableParser<'a> {
             list_marker: resolved_list_marker,
             level: self.paragraph_level,
             paragraph_mark_font_size_pt: self.paragraph_end_run_style.font_size,
+            lines_start_together: false,
         });
         self.is_in_paragraph = false;
     }

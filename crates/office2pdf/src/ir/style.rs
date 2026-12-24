@@ -569,6 +569,9 @@ pub struct TextStyle {
     /// the same run. Kept beside `font_family` rather than folded into it,
     /// because a run states both and needs both (issue #575).
     pub east_asian_font_family: Option<String>,
+    /// DrawingML's `a:cs`: the family of a slide's right-to-left letters.
+    /// Only runs that have some carry it.
+    pub complex_font_family: Option<String>,
     pub font_size: Option<f64>,
     /// Baseline-relative line edges for this run, independently of paragraph leading.
     pub line_box: Option<LineBox>,
@@ -664,6 +667,9 @@ impl TextStyle {
     pub fn merge_from(&mut self, other: &TextStyle) {
         if other.font_family.is_some() {
             self.font_family = other.font_family.clone();
+        }
+        if other.complex_font_family.is_some() {
+            self.complex_font_family = other.complex_font_family.clone();
         }
         if other.east_asian_font_family.is_some() {
             self.east_asian_font_family = other.east_asian_font_family.clone();
@@ -837,4 +843,19 @@ pub enum ListMarkerSuffix {
     Tab,
     Space,
     Nothing,
+}
+
+/// Whether a character is of a script written from right to left.
+pub(crate) fn is_right_to_left(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x0590..=0x065F
+            | 0x066A..=0x06EF
+            | 0x06FA..=0x08FF
+            | 0x200F
+            | 0xFB1D..=0xFDFF
+            | 0xFE70..=0xFEFE
+            | 0x10800..=0x10FFF
+            | 0x1E800..=0x1EFFF
+    )
 }

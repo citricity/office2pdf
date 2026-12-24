@@ -54,11 +54,12 @@ pub(super) fn apply_typeface_to_style(
         b"ea" if style.east_asian_font_family.is_none() => {
             style.east_asian_font_family = Some(resolved());
         }
-        // TextStyle does not yet carry DrawingML's complex-script slot. It
-        // must not be folded into the Latin slot: the issue #1333 fixture puts
+        // Not to be folded into the Latin slot: the issue #1333 fixture puts
         // `<a:cs typeface="Times New Roman"/>` on text that inherits Calibri,
         // while only its final punctuation declares `<a:latin>`.
-        b"cs" => {}
+        b"cs" if style.complex_font_family.is_none() => {
+            style.complex_font_family = Some(resolved());
+        }
         _ => {}
     }
 }
@@ -82,6 +83,7 @@ pub(super) fn apply_typeface_to_style(
 pub(super) struct PptxRunPropertyTypefaces {
     latin_applied: bool,
     east_asian_applied: bool,
+    complex_applied: bool,
 }
 
 impl PptxRunPropertyTypefaces {
@@ -91,6 +93,7 @@ impl PptxRunPropertyTypefaces {
     pub(super) fn enter_run_properties(&mut self) {
         self.latin_applied = false;
         self.east_asian_applied = false;
+        self.complex_applied = false;
     }
 
     /// Apply one `<a:latin>`, `<a:ea>` or `<a:cs>` child of the open run
@@ -116,7 +119,13 @@ impl PptxRunPropertyTypefaces {
                 apply_typeface_to_style(element, style, theme);
                 self.east_asian_applied |= style.east_asian_font_family.is_some();
             }
-            // `<a:cs>` fills no slot; see `apply_typeface_to_style`.
+            b"cs" => {
+                if !self.complex_applied {
+                    style.complex_font_family = None;
+                }
+                apply_typeface_to_style(element, style, theme);
+                self.complex_applied |= style.complex_font_family.is_some();
+            }
             _ => {}
         }
     }
@@ -1154,19 +1163,23 @@ pub(super) fn extract_pptx_table_cell_props(
     }
 }
 
-pub(super) fn push_pptx_run(runs: &mut Vec<Run>, run: Run) {
+pub(super) fn push_pptx_run(runs: &mut Vec<Run>, mut run: Run) {
+    if !run.text.chars().any(crate::ir::is_right_to_left) {
+        run.style.complex_font_family = None;
+    }
     if let Some(previous) = runs.last_mut()
         && previous.style == run.style
         && previous.href == run.href
         // Slides carry no notes, so both sides are `None` here; comparing
               // presence keeps the merge total without requiring `Run: PartialEq`.
         && previous.footnote.is_none() == run.footnote.is_none()
+        && previous.inline_box.is_none()
+        && run.inline_box.is_none()
     {
         previous.text.push_str(&run.text);
         return;
     }
 
-    let mut run = run;
     normalize_pptx_run_boundary_spacing(runs.last(), &mut run);
     runs.push(run);
 }

@@ -1329,3 +1329,18 @@ fn a_shadow_takes_a_named_colour() {
     assert!((shadow.opacity - 0.4).abs() < 1e-9);
     assert!((shadow.blur_radius - 4.0).abs() < 1e-9);
 }
+
+#[test]
+fn right_to_left_text_takes_the_themes_own_font() {
+    let theme = |major: &str, minor: &str| {
+        parse_theme_xml(&format!(
+            r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:fontScheme name="F"><a:majorFont><a:latin typeface="Aptos"/><a:cs typeface="{major}"/><a:font script="Jpan" typeface="Meiryo"/><a:font script="Hebr" typeface="David"/></a:majorFont><a:minorFont><a:latin typeface="Aptos"/><a:cs typeface=""/>{minor}</a:minorFont></a:fontScheme></a:themeElements></a:theme>"#
+        ))
+    };
+    let listed = theme("", r#"<a:font script="Arab" typeface="Tahoma"/>"#);
+    assert_eq!(resolve_theme_font("+mj-cs", &listed), "David");
+    assert_eq!(resolve_theme_font("+mn-cs", &listed), "Tahoma");
+    let stated = theme("Gisha", "");
+    assert_eq!(resolve_theme_font("+mj-cs", &stated), "Gisha");
+    assert_eq!(resolve_theme_font("+mn-cs", &stated), "Arial");
+}

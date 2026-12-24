@@ -6614,6 +6614,9 @@ fn write_inline_text_box(
     exact_line_ascent_pt: Option<f64>,
     ctx: &mut super::GenCtx,
 ) -> Result<(), ConvertError> {
+    if write_equation(out, inline_box) {
+        return Ok(());
+    }
     let padding: &Insets = &inline_box.padding;
     let drawing_spacing_pt: f64 = if inline_box
         .content
@@ -6678,7 +6681,27 @@ fn write_inline_text_box(
     Ok(())
 }
 
+/// Write a slide's equation, which has no box of its own, in the line.
+/// Returns whether the box holds one.
+fn write_equation(out: &mut String, inline_box: &InlineTextBox) -> bool {
+    let is_equation = inline_box
+        .content
+        .iter()
+        .all(|block| matches!(block, Block::MathEquation(_)));
+    if is_equation {
+        for block in &inline_box.content {
+            if let Block::MathEquation(equation) = block {
+                let _ = write!(out, "${}$", equation.content);
+            }
+        }
+    }
+    is_equation && !inline_box.content.is_empty()
+}
+
 fn write_inline_text_box_without_context(out: &mut String, inline_box: &InlineTextBox) {
+    if write_equation(out, inline_box) {
+        return;
+    }
     // Legacy markup-only callers have no image registry or block-generation
     // context. DOCX flow paragraphs, table cells, lists, and headers use the
     // context-aware writer above; this path remains for paragraph-only metric
