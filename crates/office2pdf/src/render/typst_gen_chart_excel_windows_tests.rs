@@ -542,6 +542,57 @@ fn label_parts_without_a_separator_are_joined_as_excel_joins_them() {
     );
 }
 
+/// Best fit keeps a label in its slice where it fits there, a corner on the
+/// pie's edge, and else puts it outside, clear of the pie.
+#[test]
+fn best_fit_labels_stand_where_excel_puts_them() {
+    let cats: Vec<String> = [
+        "Foxtrot",
+        "Elephant",
+        "Cargo ship",
+        "Bravo",
+        "Cargo ship",
+        "Elephant",
+        "Hot",
+        "Cargo ship",
+    ]
+    .map(String::from)
+    .to_vec();
+    let values = [47.0, 42.0, 37.0, 26.0, 24.0, 20.0, 12.0, 8.0];
+    let labels = format!(
+        r#"<c:dLbls>{}<c:dLblPos val="bestFit"/><c:showCatName val="1"/><c:showPercent val="1"/></c:dLbls>"#,
+        text_size(1000)
+    );
+    let plot = format!(
+        r#"<c:pieChart>{}</c:pieChart>"#,
+        series(0, &labels, &cats, &values)
+    );
+    let source = source_in(&part("", &plot, ""), (360.0, 216.0));
+    // The middle and the baseline of each label's second line.
+    for (percent, x, y) in [
+        ("22%", 218.8, 71.3),
+        ("19%", 237.0, 142.5),
+        ("17%", 180.3, 184.5),
+        ("12%", 128.7, 159.0),
+        ("11%", 122.5, 117.7),
+        ("9%", 96.0, 50.2),
+        ("6%", 154.4, 57.0),
+        ("4%", 139.0, 26.2),
+    ] {
+        let line: &str = source
+            .lines()
+            .find(|line| line.ends_with(&format!("[{percent}]]])")))
+            .unwrap_or_else(|| panic!("{percent} is printed: {source}"));
+        let middle: f64 = left_of(&source, percent)
+            + number_after(line, "box(width: ").expect("the text has a box") / 2.0;
+        let baseline: f64 = baseline_of(&source, percent);
+        assert!(
+            (middle - x).abs() < 7.0 && (baseline - y).abs() < 3.0,
+            "{percent}: {middle}, {baseline} for {x}, {y}"
+        );
+    }
+}
+
 /// Excel for Windows prints whole percents that add up to 100.
 #[test]
 fn a_pies_whole_percents_add_up_to_a_hundred() {

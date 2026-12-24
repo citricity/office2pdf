@@ -139,10 +139,6 @@ impl<'a> PointLabel<'a> {
             .is_some_and(|preset| preset.starts_with("wedge"))
     }
 
-    pub(super) fn is_framed(&self) -> bool {
-        self.frame.is_some()
-    }
-
     fn preset(&self) -> Option<&str> {
         self.frame.and_then(|frame| frame.preset.as_deref())
     }

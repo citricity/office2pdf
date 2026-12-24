@@ -155,6 +155,13 @@ struct Label<'a> {
     placement: Placement,
 }
 
+impl Label<'_> {
+    /// The height of the lines after the first.
+    fn lower_lines_pt(&self) -> f64 {
+        self.drawn.lines.len().saturating_sub(1) as f64 * self.drawn.face.line
+    }
+}
+
 /// The pie as it lies on the page: a circle, or the ellipse and the depth of
 /// a tilted one.
 #[derive(Clone, Copy)]
@@ -662,10 +669,22 @@ fn write_slice_walls(
 const OUTSIDE_LABEL_SHARE: f64 = 0.86;
 /// From the pie's edge to the box of a label outside it, and to that of one
 /// inside.
-const OUTSIDE_LABEL_GAP_PT: f64 = 4.2;
 const OUTSIDE_LABEL_SIDE_GAP_PT: f64 = 6.1;
 const OUTSIDE_LABEL_END_GAP_PT: f64 = 4.9;
 const INSIDE_LABEL_GAP_PT: f64 = 3.6;
+/// How far a label outside may reach into the pie before it is moved aside.
+const OUTSIDE_LABEL_OVERLAP_PT: f64 = 4.0;
+/// Excel's best fit, measured on 150 labels: how far off the pie's edge it
+/// tries a label, how far the label may stick out of its slice, how finely it
+/// looks for room, and how wide labels lean and hang.
+/// A label it puts outside stays this far inside the chart.
+const BEST_FIT_MARGIN_PT: f64 = 3.0;
+const BEST_FIT_RIM_PT: f64 = 1.4;
+const BEST_FIT_SPILL_PT: f64 = 4.0;
+const BEST_FIT_STEP_RAD: f64 = std::f64::consts::PI / 180.0;
+const BEST_FIT_LEAN: f64 = 0.25;
+const BEST_FIT_LEVEL_HALF_W_PT: f64 = 11.5;
+const BEST_FIT_HANG: f64 = 0.2;
 /// How much of its area a tilted pie fills.
 const TILTED_PIE_SHARE: f64 = 0.972;
 /// The light on a slice's cut face.
@@ -733,23 +752,63 @@ fn label<'a>(
     })
 }
 
-/// Whether a label centred at `at` from the pie's centre stays between the
-/// sides of its slice.
-fn fits_in_slice(slice: &Slice, disc: Disc, label: &Label, at: (f64, f64)) -> bool {
-    // Its text has to, or its box where it has one.
-    let spare: f64 = if label.drawn.is_framed() {
-        0.0
-    } else {
-        TITLE_PADDING_PT / 2.0
-    };
-    [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
-        .iter()
-        .all(|(side, end)| {
-            let x: f64 = (at.0 + side * (label.half_w - spare)) / disc.rx;
-            let y: f64 = (at.1 + end * label.half_h) / disc.ry;
-            let turn: f64 = (y.atan2(x) - slice.start).rem_euclid(std::f64::consts::TAU);
-            turn <= slice.sweep
+/// How far from the pie's centre along `angle` a box of half `(w, h)` goes
+/// before one of its corners is `rim` off the pie's edge, or nothing where it
+/// reaches that already at the centre.
+fn reach_inside(disc: Disc, angle: f64, (w, h): (f64, f64), rim: f64) -> Option<f64> {
+    let flat: f64 = disc.rx / disc.ry;
+    let (ux, uy): (f64, f64) = (angle.cos().abs(), angle.sin().abs() * flat);
+    let (h, radius): (f64, f64) = (h * flat, disc.rx - rim);
+    // The corner `(w + t ux, h + t uy)` on the circle.
+    let (a, b, c): (f64, f64, f64) = (
+        ux * ux + uy * uy,
+        w * ux + h * uy,
+        w * w + h * h - radius * radius,
+    );
+    let reach: f64 = ((b * b - a * c).max(0.0).sqrt() - b) / a;
+    (radius > 0.0 && c < 0.0 && reach.is_finite()).then_some(reach)
+}
+
+/// Whether Excel's best fit keeps `label` in its slice: its box has to stand
+/// between the slice's sides somewhere along the pie's edge,
+/// give or take `BEST_FIT_SPILL_PT`.
+fn fits_in_slice(slice: &Slice, disc: Disc, label: &Label) -> bool {
+    let half: f64 = slice.sweep / 2.0;
+    let middle: f64 = slice.middle();
+    let (w, h): (f64, f64) = (label.half_w, label.half_h);
+    let fits_at = |angle: f64| {
+        reach_inside(disc, angle, (w, h), BEST_FIT_RIM_PT).is_some_and(|reach| {
+            let at: (f64, f64) = (reach * angle.cos(), reach * angle.sin());
+            [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                .iter()
+                .all(|(side, end)| {
+                    let (x, y): (f64, f64) = (at.0 + side * w, at.1 + end * h);
+                    let along: f64 = x * middle.cos() + y * middle.sin();
+                    let across: f64 = (y * middle.cos() - x * middle.sin()).abs();
+                    across * half.cos() - along * half.sin() <= BEST_FIT_SPILL_PT
+                })
         })
+    };
+    let steps: usize = (half / BEST_FIT_STEP_RAD) as usize;
+    (0..=steps).any(|step| {
+        let turn: f64 = step as f64 * BEST_FIT_STEP_RAD;
+        fits_at(middle + turn) || fits_at(middle - turn)
+    })
+}
+
+/// Where best fit puts a label it keeps in its slice: a corner of its box on
+/// the pie's edge. A wide label leans to the side, and hangs lower the wider
+/// it is.
+fn best_fit_inside(slice: &Slice, disc: Disc, label: &Label) -> Option<(f64, f64)> {
+    let (w, h): (f64, f64) = (label.half_w, label.half_h);
+    let lean: f64 = (h / w).min(1.0).powf(BEST_FIT_LEAN);
+    let (uy, ux): (f64, f64) = slice.middle().sin_cos();
+    let angle: f64 = (uy * lean).atan2(ux);
+    let reach: f64 = reach_inside(disc, angle, (w, h), 0.0)?;
+    let hang: f64 = ((w - BEST_FIT_LEVEL_HALF_W_PT) * BEST_FIT_HANG)
+        .max(0.0)
+        .min(label.lower_lines_pt() / 2.0);
+    Some((reach * angle.cos(), reach * angle.sin() + hang))
 }
 
 /// The middle of `label`, moved from `(dx, dy)` off the pie's `centre` where
@@ -762,15 +821,24 @@ fn kept_on_chart(
     label: &Label,
     frame: (f64, f64),
 ) -> (f64, f64) {
-    let within = |at: f64, half: f64, extent: f64| at.min(extent - half).max(half);
+    let margin: f64 = if matches!(label.placement, Placement::BestFit) {
+        BEST_FIT_MARGIN_PT
+    } else {
+        0.0
+    };
+    let within =
+        |at: f64, half: f64, extent: f64| at.min(extent - half - margin).max(half + margin);
     let y: f64 = within(centre.1 + dy, label.half_h, frame.1) - centre.1;
     let mut x: f64 = dx;
     if (y - dy).abs() > 1e-6 {
-        // The pie's half width at the label's inner edge.
-        let level: f64 = ((y.abs() - label.half_h).max(0.0) / disc.ry).min(1.0);
-        let clear: f64 =
-            disc.rx * (1.0 - level * level).sqrt() + label.half_w + OUTSIDE_LABEL_GAP_PT;
-        x = clear.max(dx.abs()).copysign(dx);
+        // The pie's half width at the label's inner edge, less what the label
+        // may cover of it.
+        let cover: f64 = 1.0 - OUTSIDE_LABEL_OVERLAP_PT / disc.rx.max(OUTSIDE_LABEL_OVERLAP_PT);
+        let level: f64 = (y.abs() - label.half_h).max(0.0) / disc.ry;
+        if level < cover {
+            let clear: f64 = disc.rx * (cover * cover - level * level).sqrt() + label.half_w;
+            x = clear.max(dx.abs()).copysign(dx);
+        }
     }
     (within(centre.0 + x, label.half_w, frame.0) - centre.0, y)
 }
@@ -802,7 +870,9 @@ fn write_label(
         Placement::Center => at_middle,
         Placement::InsideEnd => inside,
         Placement::Outside => outside,
-        Placement::BestFit if fits_in_slice(slice, disc, label, inside) => inside,
+        Placement::BestFit if fits_in_slice(slice, disc, label) => {
+            best_fit_inside(slice, disc, label).unwrap_or(outside)
+        }
         Placement::BestFit => outside,
     };
     let (dx, dy): (f64, f64) = kept_on_chart((dx, dy), centre, disc, label, frame);
