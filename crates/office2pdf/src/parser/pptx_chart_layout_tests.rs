@@ -856,6 +856,40 @@ fn a_legend_of_lines_keeps_its_distance() {
     assert!(wide - narrow > 3.0, "{narrow} {wide}");
 }
 
+/// Beside the plot, each family of a combined chart lists its own series:
+/// the stacked columns last to first, and the areas before all of them.
+#[test]
+fn a_legend_turns_round_the_stacked_columns_alone() {
+    let area = ("areaChart", r#"<c:grouping val="standard"/>"#);
+    let one = |at: usize, value: f64| {
+        format!(
+            r#"<c:ser><c:idx val="{at}"/><c:order val="{at}"/><c:tx><c:v>Name{at}</c:v></c:tx>{}{}</c:ser>"#,
+            names(&["A", "B"]),
+            values("val", &[value, value])
+        )
+    };
+    let xml: String = chart_xml(2, area, "", &[1.0], 10);
+    let from: usize = xml.find("<c:ser>").unwrap();
+    let to: usize = xml.find("</c:ser>").unwrap() + "</c:ser>".len();
+    let axes = r#"<c:axId val="1"/><c:axId val="2"/>"#;
+    let columns: String = format!(
+        r#"<c:barChart><c:barDir val="col"/><c:grouping val="stacked"/>{}{}<c:overlap val="100"/>{axes}</c:barChart><c:catAx>"#,
+        one(0, 2.0),
+        one(1, 3.0)
+    );
+    let combined: String = format!("{}{}{}", &xml[..from], one(2, 1.0), &xml[to..])
+        .replacen("<c:catAx>", &columns, 1)
+        .replace(
+            "<c:plotVisOnly",
+            r#"<c:legend><c:legendPos val="r"/><c:overlay val="0"/></c:legend><c:plotVisOnly"#,
+        )
+        // The first group's grouping counts for the whole chart.
+        .replace(r#"grouping val="standard""#, r#"grouping val="stacked""#);
+    let source: String = drawn(&combined, None).1;
+    let at = |name: &str| source.find(&format!("[{name}]")).expect(name);
+    assert!(at("Name2") < at("Name1") && at("Name1") < at("Name0"));
+}
+
 /// Where the plot's foot lies: the lowest of its level gridlines.
 fn plot_foot(source: &str) -> f64 {
     source

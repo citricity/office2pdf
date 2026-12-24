@@ -925,11 +925,11 @@ enum LegendKey {
     },
 }
 
-/// Whether a legend beside the plot lists the last series first, so its order
-/// follows the series' up the plot: stacked columns and areas and clustered
-/// bars.
-fn lists_last_series_first(chart: &Chart) -> bool {
-    match chart.chart_type {
+/// Whether a legend beside the plot lists the last series of a family first,
+/// so its order follows the series' up the plot: stacked columns and areas and
+/// clustered bars.
+fn lists_last_series_first(chart: &Chart, family: &ChartType) -> bool {
+    match family {
         ChartType::Bar => chart.grouping == ChartGrouping::Clustered,
         ChartType::Column | ChartType::Area => chart.grouping != ChartGrouping::Clustered,
         _ => false,
@@ -969,14 +969,22 @@ impl<'a> Legend<'a> {
             chart_legend_text_pt(chart),
         );
         // The plot area's families are listed in the order they are painted.
-        items.sort_by_key(
-            |item| match chart.plot_type_of(&chart.series[item.series]) {
-                ChartType::Area => 0,
-                ChartType::Bar | ChartType::Column => 1,
-                ChartType::Line => 2,
-                _ => 3,
-            },
-        );
+        let family = |item: &AxisLegendItem| match chart.plot_type_of(&chart.series[item.series]) {
+            ChartType::Area => 0,
+            ChartType::Bar | ChartType::Column => 1,
+            ChartType::Line => 2,
+            _ => 3,
+        };
+        items.sort_by_key(family);
+        // Each family's entries, and whether it lists its last one first.
+        let families: Vec<(usize, bool)> = items
+            .chunk_by(|a, b| family(a) == family(b))
+            .map(|run| {
+                let series: &crate::ir::ChartSeries = &chart.series[run[0].series];
+                let kind: &ChartType = chart.plot_type_of(series);
+                (run.len(), lists_last_series_first(chart, kind))
+            })
+            .collect();
         // A 3-D line is a ribbon, keyed by its colour like a bar.
         let is_line = |series: &crate::ir::ChartSeries| {
             three_d::view_of(chart).is_none()
@@ -1000,7 +1008,6 @@ impl<'a> Legend<'a> {
                     .map(move |trend| (trend, analysis::trend_name(trend, &name)))
             })
             .collect();
-        let series_entries: usize = items.len();
         let wide_keys: bool = items
             .iter()
             .filter(|item| !item.by_point)
@@ -1095,8 +1102,12 @@ impl<'a> Legend<'a> {
         if boxed.map_or(!legend.position.is_horizontal(), |_| {
             legend.box_columns == 1
         }) {
-            if lists_last_series_first(chart) {
-                legend.entries[..series_entries].reverse();
+            let mut from: usize = 0;
+            for (len, last_first) in families {
+                if last_first {
+                    legend.entries[from..from + len].reverse();
+                }
+                from += len;
             }
             legend.wrap_names(boxed.map_or(
                 frame.0 * SIDE_LEGEND_SHARE - SIDE_LEGEND_TRAIL_PT,
