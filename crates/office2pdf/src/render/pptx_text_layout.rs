@@ -287,7 +287,9 @@ impl<'a> Styles<'a> {
             style.east_asian_font_family.as_deref(),
             text,
         );
-        let (ascent, descent) = shares_of(&family, self.natural_lines);
+        let named = style.font_family.as_deref().unwrap_or(&family);
+        let measured = windows_shares(named).map_or(family.as_ref(), |_| named);
+        let (ascent, descent) = shares_of(measured, self.natural_lines);
         let slant = needs_slant(&style, text);
         // PowerPoint kerns only the text a `kern` threshold asks for.
         style.pair_kerning.get_or_insert(PairKerning::Never);
@@ -520,8 +522,27 @@ fn font_size(style: &TextStyle) -> f64 {
     }
 }
 
+/// The ascent and descent in em of fonts that Windows measures otherwise than
+/// the font that stands in for them states, or than a face of the same family.
+const WINDOWS_SHARES: &[(&str, (f64, f64))] = &[
+    ("Aptos", (0.939, 0.2817)),
+    ("Aptos Narrow", (0.939, 0.2817)),
+    ("Arial Black", (1.1006, 0.3096)),
+];
+
+fn windows_shares(family: &str) -> Option<(f64, f64)> {
+    WINDOWS_SHARES
+        .iter()
+        .find(|(known, _)| known.eq_ignore_ascii_case(family.trim()))
+        .map(|(_, shares)| *shares)
+}
+
 /// A font's ascent and descent in the 1.2em line, in em.
 fn line_shares(family: &str) -> (f64, f64) {
+    if let Some((ascent, descent)) = windows_shares(family) {
+        let scale = 1.2 / (ascent + descent);
+        return (ascent * scale, descent * scale);
+    }
     // The font states room for the tallest formula; a line of text in it takes
     // no more than this.
     if family.trim().eq_ignore_ascii_case("Cambria Math") {
@@ -535,6 +556,9 @@ fn line_shares(family: &str) -> (f64, f64) {
 /// A font's own ascent and descent in em, as Windows measures it, the gap it
 /// asks for between lines counted above.
 fn natural_line_shares(family: &str) -> (f64, f64) {
+    if let Some(shares) = windows_shares(family) {
+        return shares;
+    }
     crate::render::pdf::font_chart_band_metrics_em(family)
         .map(|(ascent, descent, height)| (height.max(ascent + descent) - descent, descent))
         .filter(|(ascent, descent)| ascent.is_finite() && descent.is_finite())

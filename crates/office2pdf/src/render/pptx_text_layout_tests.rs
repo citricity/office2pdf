@@ -357,6 +357,16 @@ fn a_space_is_kerned_with_the_letters_beside_it() {
 }
 
 #[test]
+fn a_stand_in_keeps_the_seat_of_the_font_it_replaces() {
+    for (family, seat) in [("Aptos", 0.923), ("Arial Black", 0.9366)] {
+        let line = Text::of(vec![vec![run("H", family, 100.0)]])
+            .lines()
+            .remove(0);
+        assert!((line.2 - seat * 100.0).abs() < 0.2, "{family}: {line:?}");
+    }
+}
+
+#[test]
 fn a_line_feed_in_the_text_counts_for_its_line_and_a_break_does_not() {
     let baselines = |end: &str| {
         let runs =
