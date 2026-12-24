@@ -278,3 +278,23 @@ fn windows_theme_less_wrapped_cell_breaks_a_long_word_on_aptos_narrow_advances()
         "Windows Excel's lines"
     );
 }
+
+/// A cell that does not wrap keeps its line whole in a column a fraction of a
+/// point too narrow for it, whichever way the text's width is worked out.
+#[test]
+fn windows_unwrapped_cell_never_breaks_a_line_that_barely_overflows() {
+    for pixel in 0..24 {
+        let width: f64 = 15.0 + f64::from(pixel) / 7.0;
+        let data = workbook_styled(
+            &["General/Cumulative"],
+            r#"vertical="top""#,
+            "",
+            "<b/>",
+            &width.to_string(),
+        );
+        let Some(lines) = printed_lines(&data, &format!("unwrapped_{pixel}")) else {
+            return;
+        };
+        assert_eq!(lines, ["General/Cumulative"], "a column of {width}");
+    }
+}

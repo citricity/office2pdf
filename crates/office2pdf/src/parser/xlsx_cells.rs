@@ -3664,7 +3664,18 @@ fn compute_spill_width(
     // (issue #1109).
     let horizontal_inset: f64 =
         cell_padding.left + cell_padding.right + ctx.cell_indent_pt(col_idx, row_idx);
-    if estimate_text_width_pt(runs) <= own_width - horizontal_inset {
+    // The line is laid out at its measured width on Windows, and one taken to
+    // fit that did not would break onto a second line.
+    let estimated_width: f64 = estimate_text_width_pt(runs);
+    let text_width: f64 = ctx
+        .normal_font
+        .as_ref()
+        .filter(|font| font.uses_windows_layout())
+        .and_then(|font| measured_text_width_pt(runs, Some(font)))
+        .map_or(estimated_width, |measured| {
+            estimated_width.max(measured + 0.01)
+        });
+    if text_width <= own_width - horizontal_inset {
         return None;
     }
 
@@ -3694,7 +3705,7 @@ fn compute_spill_width(
             Some(alignment @ (crate::ir::Alignment::Center | crate::ir::Alignment::Right))
                 if !is_number && !is_rotated =>
             {
-                let needed_width: f64 = estimate_text_width_pt(runs) + horizontal_inset;
+                let needed_width: f64 = text_width + horizontal_inset;
                 centred_or_right_spill(
                     sheet,
                     ctx,
@@ -3734,7 +3745,7 @@ fn compute_spill_width(
             extract_cell_alignment(cell).0 == Some(crate::ir::Alignment::Right)
         });
     if !blocked && !ends_at_the_grid {
-        let needed_width: f64 = estimate_text_width_pt(runs) + 4.0;
+        let needed_width: f64 = text_width + 4.0;
         if needed_width > total_width {
             total_width = needed_width;
             has_empty_neighbor = true;
