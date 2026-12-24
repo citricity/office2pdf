@@ -2111,7 +2111,7 @@ struct TextColumns {
     /// The columns some cell with a value begins on, in order, for each of
     /// `pages`.
     by_page: Vec<std::collections::BTreeSet<usize>>,
-    /// One past the last column a cell paints on.
+    /// One past the last column of the used range.
     used_end: usize,
 }
 
@@ -2151,7 +2151,9 @@ impl TextColumns {
                         if cell_holds_a_value(cell) {
                             text.insert(column);
                         }
-                        if cell_carries_ink(cell) {
+                        // A row's fill runs on over the cells past the used
+                        // range.
+                        if cell_carries_ink(cell) && !cell.is_unstated {
                             used_end = used_end.max(end);
                         }
                     }

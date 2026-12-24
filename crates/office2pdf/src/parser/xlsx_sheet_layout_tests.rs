@@ -39,7 +39,7 @@ pub(super) fn sheet_xlsx(worksheet_xml: &str, defined_names: &str) -> Vec<u8> {
     // fill-aligned.
     write(
         "xl/styles.xml",
-        r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><sz val="20"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="2"><border/><border><left style="thick"><color rgb="FFFF0000"/></left><right/><top/><bottom/></border></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="7"><xf xfId="0"/><xf xfId="0" applyAlignment="1"><alignment wrapText="1"/></xf><xf xfId="0" fontId="1" applyFont="1"/><xf xfId="0" applyAlignment="1"><alignment horizontal="left"/></xf><xf xfId="0" applyAlignment="1"><alignment horizontal="right"/></xf><xf xfId="0" borderId="1" applyBorder="1"/><xf xfId="0" applyAlignment="1"><alignment horizontal="fill"/></xf></cellXfs></styleSheet>"#,
+        r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><sz val="20"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills><borders count="2"><border/><border><left style="thick"><color rgb="FFFF0000"/></left><right/><top/><bottom/></border></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="8"><xf xfId="0"/><xf xfId="0" applyAlignment="1"><alignment wrapText="1"/></xf><xf xfId="0" fontId="1" applyFont="1"/><xf xfId="0" applyAlignment="1"><alignment horizontal="left"/></xf><xf xfId="0" applyAlignment="1"><alignment horizontal="right"/></xf><xf xfId="0" borderId="1" applyBorder="1"/><xf xfId="0" applyAlignment="1"><alignment horizontal="fill"/></xf><xf xfId="0" fillId="2" applyFill="1"/></cellXfs></styleSheet>"#,
     );
     write(
         "xl/worksheets/sheet1.xml",
@@ -480,6 +480,15 @@ fn a_line_goes_on_only_to_a_column_with_a_value_on_the_page() {
     assert_eq!(continued(&lower_page), [], "a value on the page below");
     let last_used = row(9, &text_cell("H9", 0, "z"));
     assert_eq!(continued(&last_used), [], "neither line reaches H");
+    // A row's own fill runs on over the columns past the used range.
+    let filled_row = r#"<row r="9" s="7" customFormat="1"><c r="A9"><v>1</v></c></row>"#;
+    assert_eq!(
+        continued(filled_row),
+        [(2, 2)],
+        "a filled row uses no column"
+    );
+    let filled_cell = r#"<row r="9"><c r="L9" s="7"/></row>"#;
+    assert_eq!(continued(filled_cell), [], "a filled cell uses its own");
 }
 
 /// Windows Excel repeats a fill-aligned text up to the cell's right edge, not

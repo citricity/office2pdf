@@ -6101,6 +6101,7 @@ pub(super) fn build_rows_for_range(
                     && umya_cell
                         .is_some_and(|cell| !cell_is_blank_for_spill(cell, ctx.number_display)),
                 spill_runs_off_page: false,
+                is_unstated: umya_cell.is_none(),
                 merge_window: None,
                 merge_row_window: None,
                 spill_line_extent,

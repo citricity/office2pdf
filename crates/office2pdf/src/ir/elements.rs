@@ -2868,6 +2868,9 @@ pub struct TableCell {
     /// Whether this sheet cell's unwrapped line goes on past the last column
     /// of its page, where the page cuts it rather than a cell.
     pub spill_runs_off_page: bool,
+    /// Whether the sheet's file states no cell here, so that what the cell
+    /// paints is its row's or its column's own.
+    pub is_unstated: bool,
     /// Set on each page-column's part of a merged cell whose unwrapped line
     /// crosses a page-column boundary: where this part sits in the whole
     /// merge. The renderer lays the line out across the whole merge, as
@@ -2936,6 +2939,7 @@ impl Default for TableCell {
             spill_continuation_offset_pt: None,
             holds_empty_string: false,
             spill_runs_off_page: false,
+            is_unstated: false,
             merge_window: None,
             merge_row_window: None,
             spill_line_extent: None,
