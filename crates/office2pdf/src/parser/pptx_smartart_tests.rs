@@ -570,3 +570,37 @@ fn warped_diagram_text_keeps_its_rectangle_and_the_options() {
     };
     assert!(warped(&straight).is_empty());
 }
+
+/// A free form without a text rectangle leaves its text unwrapped at its
+/// corner, but a diagram says where the text of its shapes goes.
+#[test]
+fn text_of_a_drawn_diagram_shape_wraps_in_the_rectangle_saved_for_it() {
+    let frame = make_smartart_graphic_frame(0, 0, 3_600_000, 1_800_000, "rId5");
+    let drawing = cached_drawing(
+        r#"<dsp:sp modelId="p"><dsp:nvSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvSpPr/></dsp:nvSpPr><dsp:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm><a:custGeom><a:pathLst><a:path w="10" h="10"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="10" y="0"/></a:lnTo><a:lnTo><a:pt x="10" y="10"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom></dsp:spPr><dsp:txBody><a:bodyPr wrap="square"/><a:lstStyle/><a:p><a:r><a:rPr sz="1200"/><a:t>Some words</a:t></a:r></a:p></dsp:txBody><dsp:txXfrm><a:off x="127000" y="254000"/><a:ext cx="635000" cy="381000"/></dsp:txXfrm></dsp:sp>"#,
+    );
+    let data = build_test_pptx_with_diagram_parts(
+        SLIDE_CX,
+        SLIDE_CY,
+        &make_slide_xml(&[frame]),
+        "rId5",
+        &data_with_drawing(&["Some words"], "rId50"),
+        &[("rId50", "drawing1.xml", drawing.as_bytes())],
+    );
+    let (doc, _) = PptxParser
+        .parse(&data, &ConvertOptions::default())
+        .expect("the deck");
+    let element = first_fixed_page(&doc)
+        .elements
+        .iter()
+        .find(|element| match &element.kind {
+            FixedElementKind::TextBox(text_box) => !text_box.content.is_empty(),
+            _ => false,
+        })
+        .expect("the shape's text");
+    assert_eq!(
+        [element.x, element.y, element.width, element.height],
+        [10.0, 20.0, 50.0, 30.0]
+    );
+    assert!(!text_box_data(element).no_wrap);
+}

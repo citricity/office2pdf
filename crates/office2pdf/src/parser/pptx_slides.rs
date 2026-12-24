@@ -18,6 +18,7 @@ use super::text_paint::{fill_with_gradient, leave_unfilled, outline_glyphs};
 use super::text_warp::{TextWarp, turn_text, warp_text};
 use super::tiled_fill::{PictureTile, read_tile, repeat_picture};
 use super::*;
+use crate::config::SlideMoment;
 use crate::parser::drawingml::ImageColorChange;
 use crate::parser::xml_util::OOXML_XML_VERSION;
 
@@ -1440,7 +1441,7 @@ fn finalize_shape(
         || paragraphs
             .iter()
             .any(|entry| !entry.paragraph.runs.is_empty());
-    let geometry: Option<ResolvedGeometry> = shape_geometry(shape);
+    let geometry: Option<ResolvedGeometry> = shape_geometry(shape, context.choices.not_powerpoint);
     let line_ends: (ArrowHead, ArrowHead) = (shape.head_end, shape.tail_end);
 
     let mut elements = if has_text {
@@ -1478,7 +1479,8 @@ fn finalize_shape(
             || picture_fill.is_some()
             || shape.shadow.is_some()
             || shape.top_bevel.is_some()
-            || effective_ln_alpha.is_some_and(|alpha| alpha < 1.0);
+            || effective_ln_alpha.is_some_and(|alpha| alpha < 1.0)
+            || text_box.keeps_upright && shape.rotation_deg.is_some();
         let shape_width = emu_to_pt(shape.cx);
         let shape_height = emu_to_pt(shape.cy);
         let geometry_text_rect: Option<GeometryTextRect> =
@@ -1526,9 +1528,23 @@ fn finalize_shape(
             // in addition to the bodyPr margins (issues #286 and #676).
             let shape_x = emu_to_pt(shape.x);
             let shape_y = emu_to_pt(shape.y);
+            let geometry_text_rect = geometry_text_rect.or_else(|| {
+                text_box.keeps_upright.then_some(GeometryTextRect {
+                    right: 1.0,
+                    bottom: 1.0,
+                    ..GeometryTextRect::default()
+                })
+            });
+            // Upright text only moves with a turned shape: on the shape's side
+            // its box is as wide as the shape's was high.
+            let on_its_side: bool = text_box.keeps_upright
+                && (45.0..135.0).contains(&shape.rotation_deg.unwrap_or(0.0).rem_euclid(180.0));
             let geometry_text_rect = geometry_text_rect.map(|rect| {
-                let rect_width = ((rect.right - rect.left) * shape_width).max(0.0);
-                let rect_height = ((rect.bottom - rect.top) * shape_height).max(0.0);
+                let mut rect_width = ((rect.right - rect.left) * shape_width).max(0.0);
+                let mut rect_height = ((rect.bottom - rect.top) * shape_height).max(0.0);
+                if on_its_side {
+                    (rect_width, rect_height) = (rect_height, rect_width);
+                }
                 // The text rectangle turns with the shape about the shape's
                 // centre (issue #676).
                 let dx = (rect.left + rect.right - 1.0) / 2.0 * shape_width;
@@ -1556,10 +1572,11 @@ fn finalize_shape(
                     opacity: None,
                     stroke: None,
                     shape_kind: None,
-                    no_wrap,
+                    // A rectangle with no width keeps each paragraph on a line.
+                    no_wrap: no_wrap || geometry_text_rect.is_some() && overlay_width <= 1e-6,
                     auto_fit: shrinks,
                     text_rotation_deg: text_box.text_rotation_deg,
-                    shape_rotation_deg: text_rotation(shape),
+                    shape_rotation_deg: text_rotation(shape, &text_box),
                     powerpoint,
                 }),
             });
@@ -1581,7 +1598,7 @@ fn finalize_shape(
                     no_wrap,
                     auto_fit: shrinks,
                     text_rotation_deg: text_box.text_rotation_deg,
-                    shape_rotation_deg: text_rotation(shape),
+                    shape_rotation_deg: text_rotation(shape, &text_box),
                     powerpoint,
                 }),
             });
@@ -1776,7 +1793,7 @@ fn stage_scene(
 /// Every subpath of a custom geometry with one paint rides in one
 /// [`ShapeKind::Path`], filled under the even-odd rule: an inner boundary
 /// carves a hole (issues #866, #870).
-fn shape_geometry(shape: &ShapeState) -> Option<ResolvedGeometry> {
+fn shape_geometry(shape: &ShapeState, not_powerpoint: bool) -> Option<ResolvedGeometry> {
     let preset: &str = shape.prst_geom.as_deref()?;
     let source = GeometrySource {
         preset,
@@ -1796,16 +1813,21 @@ fn shape_geometry(shape: &ShapeState) -> Option<ResolvedGeometry> {
         shape.painted_paths.clone(),
         &source,
     );
-    geometry.text_rect = shape
-        .custom_text_rect
-        .map(|rect| flip_text_rect(rect, shape.flip_h, shape.flip_v));
+    // One that states no rectangle holds its text at its top left corner; a
+    // cached diagram shape states where its text goes on its own.
+    let text_rect = shape.custom_text_rect.or_else(|| {
+        (shape.cached_text_transform.is_none() && !not_powerpoint).then(GeometryTextRect::default)
+    });
+    geometry.text_rect = text_rect.map(|rect| flip_text_rect(rect, shape.flip_h, shape.flip_v));
     Some(geometry)
 }
 
 /// Text turns with its shape, and an upside-down flip turns it half round;
-/// a sideways flip leaves it readable.
-fn text_rotation(shape: &ShapeState) -> Option<f64> {
-    if shape.flip_v {
+/// a sideways flip leaves it readable. Upright text does neither.
+fn text_rotation(shape: &ShapeState, text_box: &PptxTextBoxSettings) -> Option<f64> {
+    if text_box.keeps_upright {
+        None
+    } else if shape.flip_v {
         Some((shape.rotation_deg.unwrap_or(0.0) + 180.0).rem_euclid(360.0))
     } else {
         shape.rotation_deg
@@ -2681,6 +2703,8 @@ pub(super) struct SlideChoices {
     include_hidden_objects: bool,
     shrink_overflowing_text: bool,
     straighten_wordart: bool,
+    /// What date fields print; `None` for the text they save.
+    date: Option<SlideMoment>,
     /// Leave text to the layout Word's and Excel's own text goes through, and
     /// draw nothing warped or seen by a camera, which only slides show.
     not_powerpoint: bool,
@@ -2692,6 +2716,7 @@ impl SlideChoices {
             include_hidden_objects: options.include_hidden_objects,
             shrink_overflowing_text: options.shrink_overflowing_text,
             straighten_wordart: options.straighten_wordart,
+            date: super::date_fields::moment(options.slide_date),
             not_powerpoint: false,
         }
     }
@@ -2818,6 +2843,15 @@ struct SlideXmlParser<'a> {
     first_run_marker_style_override: Option<TextStyle>,
     /// `<a:fld type>` of the run being read; `None` for a literal `<a:r>`.
     run_field_type: Option<String>,
+    /// The `lang` of that field's `<a:rPr>`.
+    run_field_language: Option<String>,
+
+    /// The first run of the equation being read, and where its XML starts.
+    equation: Option<(usize, usize)>,
+    /// How the paragraph's `m:oMathPara` aligns its equation.
+    /// Where the equations of the paragraph stand, and whether the lines of a
+    /// wrapped one start together.
+    equation_alignment: Option<(Alignment, bool)>,
 
     // ── Inline tracking flags ───────────────────────────────────────
     in_text: bool,
@@ -2897,6 +2931,7 @@ impl<'a> SlideXmlParser<'a> {
             in_run: false,
             in_soft_line_break: false,
             run_field_type: None,
+            run_field_language: None,
             run_style: TextStyle::default(),
             run_text: String::new(),
             run_has_explicit_underline: false,
@@ -2904,6 +2939,8 @@ impl<'a> SlideXmlParser<'a> {
             run_href: None,
             first_run_marker_style_override: None,
 
+            equation: None,
+            equation_alignment: None,
             in_text: false,
             in_rpr: false,
             rpr_typefaces: PptxRunPropertyTypefaces::default(),
@@ -2933,7 +2970,15 @@ impl<'a> SlideXmlParser<'a> {
         if matches!(e.local_name().as_ref(), b"uFill" | b"uLn")
             && (self.in_rpr || self.in_end_para_rpr || self.in_para_default_rpr)
         {
-            crate::parser::xml_util::skip_element(reader, e.local_name().as_ref());
+            let color = super::text::underline_color(
+                reader,
+                e.local_name().as_ref(),
+                self.ctx.theme,
+                self.ctx.color_map,
+            );
+            if self.in_rpr && e.local_name().as_ref() == b"uFill" {
+                self.run_style.underline_color = color;
+            }
             return;
         }
         if self.handle_scene3d(e, Some(reader)) {
@@ -3043,6 +3088,7 @@ impl<'a> SlideXmlParser<'a> {
                     self.ctx.table_styles,
                     self.ctx.default_text_size_pt,
                     self.ctx.links,
+                    self.ctx.choices.date,
                 ) {
                     scale_pptx_table_columns_to_frame(&mut table, emu_to_pt(self.gf.cx));
                     // PowerPoint treats each `a:tr/@h` as a floor and grows
@@ -3494,6 +3540,7 @@ impl<'a> SlideXmlParser<'a> {
             b"fld" if self.in_para => {
                 self.in_run = true;
                 self.run_field_type = get_attr_str(e, b"type");
+                self.run_field_language = None;
                 self.run_style = self.para_default_run_style.clone();
                 self.run_text.clear();
                 self.run_has_explicit_underline = false;
@@ -3504,6 +3551,9 @@ impl<'a> SlideXmlParser<'a> {
                 self.in_rpr = true;
                 self.rpr_typefaces.enter_run_properties();
                 self.run_has_explicit_underline = get_attr_str(e, b"u").is_some();
+                if self.run_field_type.is_some() {
+                    self.run_field_language = get_attr_str(e, b"lang");
+                }
                 extract_rpr_attributes(e, &mut self.run_style);
             }
             b"endParaRPr" if self.in_para && !self.in_run => {
@@ -4096,6 +4146,48 @@ impl<'a> SlideXmlParser<'a> {
         self.in_ln_spc = false;
         self.runs.clear();
         self.first_run_marker_style_override = None;
+        self.equation = None;
+        self.equation_alignment = None;
+    }
+
+    /// An equation starts: `position` is where its contents start in the XML.
+    fn open_equation(&mut self, position: usize) {
+        if self.in_para && !self.ctx.choices.not_powerpoint {
+            self.equation = Some((self.runs.len(), position));
+        }
+    }
+
+    /// An equation ends. Its runs, read as plain text for want of anything
+    /// better, give way to one that holds the equation in the first one's
+    /// style.
+    fn close_equation(&mut self, xml: &str, position: usize) {
+        let Some((first, start)) = self.equation.take() else {
+            return;
+        };
+        let display = self.equation_alignment.is_some();
+        let parts = xml
+            .get(start..position)
+            .and_then(|xml| Some(&xml[..xml.rfind("</")?]))
+            .map(|xml| super::math::typst_math(xml, display))
+            .unwrap_or_default();
+        if parts.is_empty() || first >= self.runs.len() {
+            return;
+        }
+        let read = self.runs.split_off(first);
+        self.runs.push(Run {
+            text: read.iter().map(|run| run.text.as_str()).collect(),
+            style: read[0].style.clone(),
+            href: read[0].href.clone(),
+            footnote: None,
+            inline_box: Some(Box::new(InlineTextBox {
+                content: parts.into_iter().map(Block::MathEquation).collect(),
+                width: 0.0,
+                height: 0.0,
+                padding: Insets::default(),
+                stroke: None,
+                fill: None,
+            })),
+        });
     }
 
     /// Self-closing paragraph, bullet, run-property, and typeface elements.
@@ -4111,6 +4203,9 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"rPr" if self.in_run => {
                 self.run_has_explicit_underline = get_attr_str(e, b"u").is_some();
+                if self.run_field_type.is_some() {
+                    self.run_field_language = get_attr_str(e, b"lang");
+                }
                 extract_rpr_attributes(e, &mut self.run_style);
             }
             b"endParaRPr" if self.in_para && !self.in_run => {
@@ -4513,6 +4608,15 @@ impl<'a> SlideXmlParser<'a> {
                     ),
                 );
                 insert_hangul_kinsoku_break_markers(&mut paragraph_runs);
+                let mut lines_start_together = false;
+                if let Some((alignment, together)) = self.equation_alignment.take()
+                    && paragraph_runs.iter().all(|run| {
+                        run.inline_box.is_some() || run.text.chars().all(char::is_whitespace)
+                    })
+                {
+                    paragraph_style.alignment = Some(alignment);
+                    lines_start_together = together;
+                }
                 // `a:tab pos` is measured from the text origin — the box edge
                 // plus `lIns` — not from the box edge itself: the native
                 // export of customGeo.pptx page 46 lands its value run at
@@ -4547,28 +4651,45 @@ impl<'a> SlideXmlParser<'a> {
                     list_marker: resolved_list_marker,
                     level: self.para_level,
                     paragraph_mark_font_size_pt: mark_font_size_pt,
+                    lines_start_together,
                 });
                 self.in_para = false;
             }
             b"r" | b"fld" if self.in_run => {
                 if self.run_field_type.as_deref() == Some("slidenum") {
                     // The cached `<a:t>` is whatever PowerPoint last drew, so
-                    // it goes stale when slides are reordered. Every other
-                    // field type keeps its cache, which is both PowerPoint's
-                    // own fallback and the only deterministic reading of a
-                    // date field.
+                    // it goes stale when slides are reordered.
                     self.run_text = self.ctx.slide_number.to_string();
+                } else if let Some(text) = self
+                    .run_field_type
+                    .as_deref()
+                    .zip(self.ctx.choices.date)
+                    .filter(|_| !self.run_text.is_empty())
+                    .and_then(|(field_type, moment)| {
+                        super::date_fields::field_text(
+                            field_type,
+                            self.run_field_language.as_deref(),
+                            moment,
+                        )
+                    })
+                {
+                    self.run_text = text;
                 }
                 if !self.run_text.is_empty() {
                     if self.runs.is_empty() {
                         self.first_run_marker_style_override =
                             self.run_marker_style_before_hyperlink.clone();
                     }
+                    let mut style = self.run_style.clone();
+                    // Text that states no complex-script font has the theme's.
+                    style
+                        .complex_font_family
+                        .get_or_insert_with(|| resolve_theme_font("+mn-cs", self.ctx.theme));
                     push_pptx_run(
                         &mut self.runs,
                         Run {
                             text: std::mem::take(&mut self.run_text),
-                            style: self.run_style.clone(),
+                            style,
                             href: self.run_href.clone(),
                             footnote: None,
                             inline_box: None,
@@ -4943,6 +5064,10 @@ pub(super) fn parse_slide_xml_inner<'a>(
                     observe_click_action(ctx, e, &mut parser, &mut shape_links);
                 } else if matches!(local, b"r" | b"fld") {
                     parser.run_href = None;
+                } else if local == b"oMath" {
+                    parser.open_equation(reader.buffer_position() as usize);
+                } else if local == b"oMathPara" && !ctx.choices.not_powerpoint {
+                    parser.equation_alignment = Some((Alignment::Center, true));
                 }
                 parser.handle_start(&mut reader, e);
             }
@@ -4954,6 +5079,15 @@ pub(super) fn parse_slide_xml_inner<'a>(
                     && let Some(data_rid) = get_attr_str(e, b"r:dm")
                 {
                     parser.frame_slots.push((data_rid, parser.elements.len()));
+                } else if e.local_name().as_ref() == b"jc"
+                    && let Some(alignment) = &mut parser.equation_alignment
+                {
+                    *alignment = match get_attr_str(e, b"m:val").as_deref() {
+                        Some("left") => (Alignment::Left, false),
+                        Some("right") => (Alignment::Right, false),
+                        Some("center") => (Alignment::Center, false),
+                        _ => (Alignment::Center, true),
+                    };
                 }
                 parser.handle_empty(e);
             }
@@ -4971,6 +5105,9 @@ pub(super) fn parse_slide_xml_inner<'a>(
                 let local = e.local_name();
                 let local = local.as_ref();
                 parser.handle_end(local);
+                if local == b"oMath" {
+                    parser.close_equation(xml, reader.buffer_position() as usize);
+                }
                 if is_linkable_shape(local) {
                     shape_links.close_shape(&parser.elements);
                 } else if local == b"cNvPr" && shape_links.in_non_visual_props > 0 {

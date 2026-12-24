@@ -154,3 +154,30 @@ fn a_closed_part_beside_an_open_one_with_ends_keeps_its_outline() {
             .collect();
     assert_eq!(stroked, [1, 0], "the box, then the line with its end");
 }
+
+/// ECMA-376's own file swaps the top and the right of this one's.
+#[test]
+fn a_pie_holds_its_text_in_its_inscribed_box() {
+    let rect = resolve_preset(&source("pie", &[])).text_rect.unwrap();
+    let inset = 0.5 - 0.5_f64.sqrt() / 2.0;
+    for (actual, expected) in [
+        (rect.left, inset),
+        (rect.top, inset),
+        (rect.right, 1.0 - inset),
+        (rect.bottom, 1.0 - inset),
+    ] {
+        assert!((actual - expected).abs() < 1e-3, "{rect:?}");
+    }
+}
+
+#[test]
+fn a_preset_without_a_text_rectangle_starts_its_text_at_the_corner() {
+    for preset in ["line", "lineInv", "chartPlus", "chartStar", "chartX"] {
+        let rect = resolve_preset(&source(preset, &[])).text_rect.unwrap();
+        assert_eq!(
+            (rect.left, rect.top, rect.right, rect.bottom),
+            (0.0, 0.0, 0.0, 0.0),
+            "{preset}"
+        );
+    }
+}

@@ -2098,6 +2098,20 @@ pub struct MathEquation {
     pub content: String,
     /// Whether this is a display equation (centered, on its own line) vs inline.
     pub display: bool,
+    /// The operator this part of a longer equation starts with.
+    pub opens_with: EquationOperator,
+}
+
+/// What a part of an equation may start with, where a line can end before it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum EquationOperator {
+    /// The start of the equation.
+    #[default]
+    None,
+    /// `+`, `×` and the like, between two terms.
+    Binary,
+    /// `=`, `<`, `→` and the like, where a long equation is broken first.
+    Relation,
 }
 
 /// How text wraps around a floating image.
@@ -2402,6 +2416,9 @@ pub struct PowerPointParagraph {
     pub mark_font_family: Option<String>,
     /// The paragraph mark's size, which sizes an empty line.
     pub mark_font_size_pt: f64,
+    /// Whether a wrapped equation is centred as one block, whose lines all
+    /// start where the widest one does.
+    pub lines_start_together: bool,
 }
 
 /// A bullet or number, already formatted.

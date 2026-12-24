@@ -116,6 +116,19 @@ pub struct LineBreakRules {
     pub keeps_marks: Option<bool>,
     /// `hangingPunct`: a closing mark may stand past the end of a line.
     pub hangs_marks: Option<bool>,
+    /// `algn`, where it is one that fills the line.
+    pub justification: Option<Justification>,
+}
+
+/// What PowerPoint widens to fill a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Justification {
+    /// `just`: the spaces, or every gap where East Asian text is on the line.
+    Usual,
+    /// `justLow` and `thaiDist`: the spaces only.
+    Spaces,
+    /// `dist`: every gap between letters, on the last line too.
+    Letters,
 }
 
 impl LineBreakRules {
@@ -123,16 +136,19 @@ impl LineBreakRules {
         self.breaks_words = other.breaks_words.or(self.breaks_words);
         self.keeps_marks = other.keeps_marks.or(self.keeps_marks);
         self.hangs_marks = other.hangs_marks.or(self.hangs_marks);
+        self.justification = other.justification.or(self.justification);
     }
 }
 
-/// The languages with line-breaking rules of their own.
+/// The languages with rules of their own for lines or directions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineLanguage {
     Korean,
     Japanese,
     SimplifiedChinese,
     TraditionalChinese,
+    /// One written from right to left.
+    RightToLeft,
     Other,
 }
 
@@ -148,6 +164,11 @@ impl LineLanguage {
                 Self::TraditionalChinese
             }
             Some("zh") => Self::SimplifiedChinese,
+            Some(
+                "ar" | "he" | "iw" | "fa" | "ur" | "yi" | "ji" | "ps" | "sd" | "ug" | "syr" | "dv"
+                | "prs" | "arc" | "nqo",
+            ) => Self::RightToLeft,
+            Some("ku" | "pa") if parts.any(|part| part == "arab") => Self::RightToLeft,
             _ => Self::Other,
         }
     }
@@ -517,6 +538,28 @@ impl Ligatures {
     };
 }
 
+/// How a slide's underline is drawn (`a:rPr/@u`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UnderlineStyle {
+    pub pattern: UnderlinePattern,
+    /// Half as thick again.
+    pub heavy: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UnderlinePattern {
+    #[default]
+    Solid,
+    Double,
+    Dotted,
+    Dash,
+    LongDash,
+    DotDash,
+    DotDotDash,
+    Wave,
+    DoubleWave,
+}
+
 /// Character-level formatting.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TextStyle {
@@ -526,13 +569,22 @@ pub struct TextStyle {
     /// the same run. Kept beside `font_family` rather than folded into it,
     /// because a run states both and needs both (issue #575).
     pub east_asian_font_family: Option<String>,
+    /// DrawingML's `a:cs`: the family of a slide's right-to-left letters.
+    /// Only runs that have some carry it.
+    pub complex_font_family: Option<String>,
     pub font_size: Option<f64>,
     /// Baseline-relative line edges for this run, independently of paragraph leading.
     pub line_box: Option<LineBox>,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
     pub underline: Option<bool>,
+    /// The kind of underline, stated only by slides.
+    pub underline_style: Option<UnderlineStyle>,
+    /// The underline's own colour, stated only by slides.
+    pub underline_color: Option<Color>,
     pub strikethrough: Option<bool>,
+    /// Two lines instead of one, stated only by slides.
+    pub double_strikethrough: Option<bool>,
     pub color: Option<Color>,
     /// Opacity `color` is composited at, 0.0 (invisible) to 1.0 (opaque).
     ///
@@ -616,6 +668,9 @@ impl TextStyle {
         if other.font_family.is_some() {
             self.font_family = other.font_family.clone();
         }
+        if other.complex_font_family.is_some() {
+            self.complex_font_family = other.complex_font_family.clone();
+        }
         if other.east_asian_font_family.is_some() {
             self.east_asian_font_family = other.east_asian_font_family.clone();
         }
@@ -634,8 +689,17 @@ impl TextStyle {
         if other.underline.is_some() {
             self.underline = other.underline;
         }
+        if other.underline_style.is_some() {
+            self.underline_style = other.underline_style;
+        }
+        if other.underline_color.is_some() {
+            self.underline_color = other.underline_color;
+        }
         if other.strikethrough.is_some() {
             self.strikethrough = other.strikethrough;
+        }
+        if other.double_strikethrough.is_some() {
+            self.double_strikethrough = other.double_strikethrough;
         }
         // The alpha travels with the colour it applies to: a run that states
         // its own opaque fill must not keep the half-opacity of the level it
@@ -779,4 +843,19 @@ pub enum ListMarkerSuffix {
     Tab,
     Space,
     Nothing,
+}
+
+/// Whether a character is of a script written from right to left.
+pub(crate) fn is_right_to_left(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x0590..=0x065F
+            | 0x066A..=0x06EF
+            | 0x06FA..=0x08FF
+            | 0x200F
+            | 0xFB1D..=0xFDFF
+            | 0xFE70..=0xFEFE
+            | 0x10800..=0x10FFF
+            | 0x1E800..=0x1EFFF
+    )
 }

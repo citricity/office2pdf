@@ -81,6 +81,7 @@ pub(super) fn powerpoint_text_body(
                     mark_font_size_pt: entry
                         .paragraph_mark_font_size_pt
                         .unwrap_or(DEFAULT_TEXT_SIZE_PT),
+                    lines_start_together: entry.lines_start_together,
                 }
             })
             .collect(),

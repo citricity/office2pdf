@@ -25,6 +25,8 @@ struct Glyph {
 struct Glyphs {
     height: f64,
     seen: Vec<Glyph>,
+    /// The boxes of the filled paths: left, top, right and bottom.
+    fills: Vec<[f64; 4]>,
 }
 
 impl pdf_extract::OutputDev for Glyphs {
@@ -59,6 +61,39 @@ impl pdf_extract::OutputDev for Glyphs {
                     .rem_euclid(360.0),
             });
         }
+        Ok(())
+    }
+    fn fill(
+        &mut self,
+        transform: &pdf_extract::Transform,
+        _color_space: &pdf_extract::ColorSpace,
+        _color: &[f64],
+        path: &pdf_extract::Path,
+    ) -> Result<(), pdf_extract::OutputError> {
+        let mut points = Vec::new();
+        for op in &path.ops {
+            match *op {
+                pdf_extract::PathOp::MoveTo(x, y) | pdf_extract::PathOp::LineTo(x, y) => {
+                    points.push((x, y));
+                }
+                pdf_extract::PathOp::Rect(x, y, width, height) => {
+                    points.extend([(x, y), (x + width, y + height)]);
+                }
+                _ => {}
+            }
+        }
+        let mut bounds = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+        for (x, y) in points {
+            let at_x = transform.m11 * x + transform.m21 * y + transform.m31;
+            let at_y = self.height - (transform.m12 * x + transform.m22 * y + transform.m32);
+            bounds = [
+                bounds[0].min(at_x),
+                bounds[1].min(at_y),
+                bounds[2].max(at_x),
+                bounds[3].max(at_y),
+            ];
+        }
+        self.fills.push(bounds);
         Ok(())
     }
     fn begin_word(&mut self) -> Result<(), pdf_extract::OutputError> {
@@ -181,6 +216,19 @@ impl Text {
     }
 
     fn glyphs(self) -> Vec<Glyph> {
+        self.printed().seen
+    }
+
+    /// The rules drawn, from the box's corner: left, top, right and bottom.
+    fn rules(self) -> Vec<[f64; 4]> {
+        let fills = self.printed().fills.into_iter();
+        fills
+            .filter(|bounds| bounds[2] - bounds[0] < 800.0)
+            .map(|[left, top, right, bottom]| [left - LEFT, top - TOP, right - LEFT, bottom - TOP])
+            .collect()
+    }
+
+    fn document(self) -> Document {
         let page = Page::Fixed(FixedPage {
             size: PageSize {
                 width: 900.0,
@@ -197,16 +245,19 @@ impl Text {
             background_gradient: None,
             links: Vec::new(),
         });
-        let document = Document {
+        Document {
             metadata: crate::ir::Metadata::default(),
             pages: vec![page],
             styles: crate::ir::StyleSheet::default(),
-        };
-        let pdf = crate::render_document(&document).expect("the slide should render");
+        }
+    }
+
+    fn printed(self) -> Glyphs {
+        let pdf = crate::render_document(&self.document()).expect("the slide should render");
         let pdf = pdf_extract::Document::load_mem(&pdf).expect("the PDF should load");
         let mut glyphs = Glyphs::default();
         pdf_extract::output_doc_page(&pdf, &mut glyphs, 1).expect("the page should be readable");
-        glyphs.seen
+        glyphs
     }
 
     /// The lines as printed: `(text, x, y)` in points from the box's corner.
@@ -287,6 +338,30 @@ fn line_spacing_keeps_the_descent_down_to_three_quarters_of_the_advance() {
             .style(|style| style.line_spacing = Some(spacing))
             .lines();
         assert_baselines(&lines, &[seat, seat + advance]);
+    }
+}
+
+/// Measured with Lucida Sans Unicode, whose ascent is .7137 of its height, at
+/// ten spacings from 50% to 200%.
+#[test]
+fn a_font_with_a_low_ascent_sits_as_much_higher_at_every_spacing() {
+    // Typst's own fonts all reach three quarters; its shares go in by hand.
+    let (above, short) = (0.7137 * 24.0, (0.75 - 0.7137) * 24.0);
+    let shares = |above: f64, below: f64| format!("a: {above}, d: {below}");
+    for spacing in [0.5, 0.8, 1.0, 1.5] {
+        let document = Text::new(&["ab"])
+            .style(|style| style.line_spacing = Some(LineSpacing::Proportional(spacing)))
+            .document();
+        let source = crate::render::typst_gen::generate_typst(&document)
+            .expect("the slide should be written")
+            .source;
+        let own = shares(ascent(FACE, 20.0), descent(FACE, 20.0));
+        assert_eq!(source.matches(&own).count(), 1, "{own}");
+        let source = source.replace(&own, &shares(above, 24.0 - above));
+        let pdf = crate::render::pdf::compile_to_pdf(&source, &[], None, &[], false, false)
+            .expect("the slide should compile");
+        let seat = glyph_positions(&pdf)[0].1 - TOP;
+        assert_near(seat, 0.75 * 24.0 * spacing - short);
     }
 }
 
@@ -576,4 +651,318 @@ fn letter_spacing_is_rounded_to_an_eighth_of_a_point() {
     };
     assert_near(next_x(0.05), advance("aaaa", 20.0));
     assert_near(next_x(0.2), advance("aaaa", 20.0) + 4.0 * 0.25);
+}
+
+#[test]
+fn no_spacing_takes_a_letter_back_past_the_one_before() {
+    let mut tight = run("mi", FACE, 20.0);
+    tight.style.letter_spacing = Some(-10.0);
+    let glyphs = Text::of(vec![vec![tight, run("b", FACE, 20.0)]]).glyphs();
+    let after_m = advance("m", 20.0) - 10.0;
+    assert!(after_m > 0.0 && advance("i", 20.0) < 10.0);
+    assert_near(glyphs[1].x - LEFT, after_m);
+    assert_near(glyphs[2].x - LEFT, after_m);
+}
+
+/// One run for each character of `text`, in colours of their own, so that the
+/// PDF states where each one stands.
+fn letters(text: &str) -> Vec<Run> {
+    text.chars()
+        .zip(0..)
+        .map(|(character, shade)| {
+            let mut run = run(&character.to_string(), FACE, 20.0);
+            run.style.color = Some(Color::new(shade, 0, 0));
+            run
+        })
+        .collect()
+}
+
+/// The x of each letter on the only line of `text`, in a box of 300pt.
+fn spread(text: &str, justification: Justification) -> Vec<f64> {
+    let glyphs = Text::of(vec![letters(text)])
+        .style(|style| {
+            style.alignment = Some(Alignment::Justify);
+            style.line_break_rules.justification = Some(justification);
+        })
+        .glyphs();
+    glyphs.iter().map(|glyph| glyph.x - LEFT).collect()
+}
+
+#[test]
+fn distributed_letters_fill_even_the_last_line() {
+    let step = advance("a", 20.0) + (300.0 - 4.0 * advance("a", 20.0)) / 3.0;
+    let letters = spread("aaaa", Justification::Letters);
+    for (index, x) in letters.iter().enumerate() {
+        assert_near(*x, index as f64 * step);
+    }
+    // A letter on its own stands in the middle.
+    let alone = spread("a", Justification::Letters);
+    assert_near(alone[0], (300.0 - advance("a", 20.0)) / 2.0);
+    // Any other justified line only fills when another follows it.
+    assert_near(spread("aaaa", Justification::Usual)[1], advance("a", 20.0));
+}
+
+#[test]
+fn a_distributed_space_first_grows_to_half_its_size() {
+    let glyphs = spread("a a", Justification::Letters);
+    let room = 300.0 - 2.0 * advance("a", 20.0) - 10.0;
+    assert_near(glyphs[1], 300.0 - advance("a", 20.0));
+    assert!(room > 0.0);
+    let four = spread("ab cd", Justification::Letters);
+    let gap = (300.0 - advance("abcd", 20.0) - 10.0) / 4.0;
+    assert_near(four[1], advance("a", 20.0) + gap);
+    assert_near(four[2], advance("ab", 20.0) + 10.0 + 3.0 * gap);
+}
+
+fn ruled(text: &str, size: f64, pattern: UnderlinePattern, heavy: bool) -> Run {
+    let mut run = run(text, FACE, size);
+    run.style.underline = Some(true);
+    run.style.underline_style = Some(UnderlineStyle { pattern, heavy });
+    run
+}
+
+#[track_caller]
+fn assert_rules(rules: &[[f64; 4]], expected: &[[f64; 4]]) {
+    assert_eq!(rules.len(), expected.len(), "{rules:?}");
+    for (rule, expected) in rules.iter().zip(expected) {
+        for (actual, expected) in rule.iter().zip(expected) {
+            assert_near(*actual, *expected);
+        }
+    }
+}
+
+#[test]
+fn a_rule_hangs_from_the_height_its_font_states() {
+    let [below, thickness, above, struck] =
+        crate::render::pdf::font_rules_em(FACE, None, false).expect("the embedded face");
+    let (top, t) = (ascent(FACE, 20.0) + below * 20.0, thickness * 20.0);
+    let width = advance("aa", 20.0);
+    let rules = |pattern, heavy| Text::of(vec![vec![ruled("aa", 20.0, pattern, heavy)]]).rules();
+    assert_rules(
+        &rules(UnderlinePattern::Solid, false),
+        &[[0.0, top, width, top + t]],
+    );
+    assert_rules(
+        &rules(UnderlinePattern::Solid, true),
+        &[[0.0, top - t, width, top + t / 2.0]],
+    );
+    assert_rules(
+        &rules(UnderlinePattern::Double, false),
+        &[
+            [0.0, top - t, width, top - t / 2.0],
+            [0.0, top + t / 2.0, width, top + t],
+        ],
+    );
+    let waves = rules(UnderlinePattern::DoubleWave, false);
+    assert_eq!(waves.len(), 2);
+    assert_near(waves[0][1], top - t);
+    assert_near(waves[1][3], top + t);
+
+    let mut twice = run("aa", FACE, 20.0);
+    twice.style.strikethrough = Some(true);
+    twice.style.double_strikethrough = Some(true);
+    let (top, t) = (ascent(FACE, 20.0) - above * 20.0, struck * 20.0);
+    assert_rules(
+        &Text::of(vec![vec![twice]]).rules(),
+        &[
+            [0.0, top - t, width, top],
+            [0.0, top + t, width, top + 2.0 * t],
+        ],
+    );
+}
+
+#[test]
+fn dashes_alternate_with_gaps_up_to_the_end_of_the_text() {
+    let t =
+        20.0 * crate::render::pdf::font_rules_em(FACE, None, false).expect("the embedded face")[1];
+    let run = ruled("aaaa", 20.0, UnderlinePattern::DotDash, false);
+    let rules = Text::of(vec![vec![run]]).rules();
+    assert_near(rules[0][2], 3.0 * t);
+    assert_near(rules[1][0], 5.0 * t);
+    assert_near(rules[1][2], 6.0 * t);
+    assert_near(rules[2][0], 8.0 * t);
+    assert!(rules.last().expect("dashes")[2] <= advance("aaaa", 20.0) + 0.12);
+}
+
+#[test]
+fn neighbours_share_one_rule_and_lowered_text_has_its_own() {
+    let solid = |text, size| ruled(text, size, UnderlinePattern::Solid, false);
+    let shifted = |shift| {
+        let mut run = solid("a", 10.0);
+        run.style.baseline_shift = Some(BaselineShiftEm(shift));
+        run
+    };
+    let below = crate::render::pdf::font_rules_em(FACE, None, false).expect("the face")[0];
+    // Two sizes average by width, a tab is underlined and the last space not.
+    let rules = Text::of(vec![vec![solid("a", 20.0), solid("a\ta ", 40.0)]]).rules();
+    assert_eq!(rules.len(), 1, "{rules:?}");
+    assert_near(rules[0][2], 72.0 + advance("a", 40.0));
+    let small = advance("a", 20.0) / rules[0][2];
+    let mean = 20.0 * small + 40.0 * (1.0 - small);
+    assert_near(rules[0][1], ascent(FACE, 40.0) + below * mean);
+
+    let rules = Text::of(vec![vec![solid("a", 20.0), shifted(0.6), shifted(-0.4)]]).rules();
+    assert_eq!(rules.len(), 2, "{rules:?}");
+    assert_near(rules[0][1], ascent(FACE, 20.0) + below * 20.0);
+    assert_near(rules[0][2], advance("a", 20.0) + advance("a", 10.0));
+    assert_near(rules[1][1], ascent(FACE, 20.0) + 4.0 + below * 10.0);
+}
+
+#[test]
+fn a_right_to_left_language_turns_its_marks_and_digits() {
+    let hebrew = |text: &str, language| {
+        let mut runs = letters(text);
+        for run in &mut runs {
+            run.style.line_language = Some(language);
+        }
+        Text::of(vec![runs]).glyphs()
+    };
+    let x_of = |glyphs: &[Glyph], character: &str| {
+        let glyph = glyphs.iter().find(|glyph| glyph.character == character);
+        glyph.expect("printed").x - LEFT
+    };
+    let turned = hebrew("1 2\u{5D0}", LineLanguage::RightToLeft);
+    assert_near(x_of(&turned, "\u{5D0}"), 0.0);
+    assert!(x_of(&turned, "1") > x_of(&turned, "2"));
+    let kept = hebrew("1 2\u{5D0}", LineLanguage::Other);
+    assert_near(x_of(&kept, "1"), 0.0);
+    assert!(x_of(&kept, "\u{5D0}") > x_of(&kept, "2"));
+}
+
+/// A run holding `parts` of an equation.
+fn equation(parts: &[&str], display: bool) -> Run {
+    let mut run = run("x", FACE, 20.0);
+    run.inline_box = Some(Box::new(crate::ir::InlineTextBox {
+        content: parts
+            .iter()
+            .map(|part| {
+                Block::MathEquation(MathEquation {
+                    content: (*part).to_string(),
+                    display,
+                    opens_with: EquationOperator::None,
+                })
+            })
+            .collect(),
+        width: 0.0,
+        height: 0.0,
+        padding: Insets::default(),
+        stroke: None,
+        fill: None,
+    }));
+    run
+}
+
+#[test]
+fn an_equation_stands_on_the_line_and_makes_room_for_itself() {
+    let around = |parts: &[&str]| {
+        let glyphs = Text::of(vec![
+            vec![
+                run("a", FACE, 20.0),
+                equation(parts, true),
+                run("b", FACE, 20.0),
+            ],
+            vec![run("c", FACE, 20.0)],
+        ])
+        .glyphs();
+        let at = |character: &str| {
+            let glyph = glyphs.iter().find(|glyph| glyph.character == character);
+            let glyph = glyph.expect("printed");
+            (glyph.x - LEFT, glyph.y - TOP)
+        };
+        (at("a"), at("b"), at("c"))
+    };
+    let (a, b, c) = around(&["\\u{3d}"]);
+    assert_near(a.1, b.1);
+    assert!(b.0 > a.0 + advance("a", 20.0) + 5.0);
+    // A plain one is as high as its text.
+    assert!((c.1 - a.1 - 24.0).abs() < 0.3, "{a:?} {c:?}");
+
+    let fraction = "#math.frac($\\u{3d}$, $\\u{3d}$)";
+    let (tall, _, below) = around(&[fraction]);
+    assert!(tall.1 > a.1 + 5.0, "{tall:?}");
+    assert!(below.1 - tall.1 > 24.0 + 5.0, "{below:?}");
+}
+
+/// Measured with six wrapped equations, each at five alignments.
+#[test]
+fn a_long_equation_breaks_at_its_relations_and_its_lines_start_together() {
+    // Terms 40pt wide, each after an operator but the first.
+    let term = |opens_with| {
+        let space = match opens_with {
+            EquationOperator::None => "",
+            _ => "#math.class(\"normal\", box())",
+        };
+        let sign = match opens_with {
+            EquationOperator::None => "",
+            EquationOperator::Binary => "\\u{2b}",
+            EquationOperator::Relation => "\\u{3d}",
+        };
+        Block::MathEquation(MathEquation {
+            content: format!("{space}{sign}#h(40pt)\\u{{2e}}"),
+            display: true,
+            opens_with,
+        })
+    };
+    use EquationOperator::{Binary, None, Relation};
+    let lines = |terms: &[EquationOperator], together: bool| {
+        let mut run = equation(&["x"], true);
+        let held = run.inline_box.as_mut().expect("an equation");
+        held.content = terms.iter().map(|opens_with| term(*opens_with)).collect();
+        Text::of(vec![vec![run]])
+            .size(210.0, 200.0)
+            .style(|style| style.alignment = Some(Alignment::Center))
+            .body(|body| body.paragraphs[0].lines_start_together = together)
+            .lines()
+    };
+    let signs = |lines: &[(String, f64, f64)]| -> Vec<String> {
+        lines.iter().map(|line| line.0.clone()).collect()
+    };
+
+    // The equals sign goes down although it and its term would fit.
+    let wrapped = lines(&[None, Binary, Relation, Binary, Binary], true);
+    assert_eq!(signs(&wrapped), [".+.", "=.+.+."]);
+    // Without one, the line ends where it is full.
+    let sum = lines(&[None, Binary, Binary, Binary, Binary], true);
+    assert_eq!(signs(&sum), [".+.+.", "+.+."]);
+
+    // The first starts with 40pt of nothing, the second with its sign: the
+    // room before an operator is dropped at the start of a line.
+    assert_near(wrapped[0].1 - 40.0, wrapped[1].1);
+    let apart = lines(&[None, Binary, Relation, Binary, Binary], false);
+    assert!(apart[0].1 - 40.0 > apart[1].1 + 10.0, "{apart:?}");
+    assert_near(apart[1].1, wrapped[1].1);
+
+    // Only the last line has the paragraph mark to make room for.
+    assert_near(sum[0].2, 0.95 * 20.0);
+}
+
+#[test]
+fn right_to_left_letters_take_the_font_stated_for_them() {
+    let widths = |family: Option<&str>| {
+        let mut runs = letters("\u{5D0}\u{5D0}a");
+        for run in &mut runs {
+            run.style.font_family = Some(OTHER.to_string());
+            run.style.complex_font_family = family.map(str::to_string);
+        }
+        let text = Text::of(vec![runs]);
+        let body = text
+            .text_box
+            .powerpoint
+            .clone()
+            .expect("a slide's text box");
+        let mut out = String::new();
+        assert!(write_text_body(
+            &mut out,
+            &text.text_box,
+            &body,
+            300.0,
+            100.0,
+            &mut GenCtx::new(),
+        ));
+        out
+    };
+    let own = widths(Some(FACE));
+    assert!(own.contains(&format!("\"{FACE}\"")), "{own}");
+    assert!(own.contains(&format!("\"{OTHER}\"")), "{own}");
+    assert!(!widths(None).contains(&format!("\"{FACE}\"")));
 }

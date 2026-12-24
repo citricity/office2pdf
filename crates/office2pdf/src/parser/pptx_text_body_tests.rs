@@ -44,6 +44,7 @@ fn entry(level: u32, marker: Option<PptxListMarker>, text: &str) -> PptxParagrap
         list_marker: marker,
         level,
         paragraph_mark_font_size_pt: None,
+        lines_start_together: false,
     }
 }
 

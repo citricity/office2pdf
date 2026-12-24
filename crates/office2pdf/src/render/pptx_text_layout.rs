@@ -31,9 +31,13 @@
 use std::fmt::Write;
 
 use super::lists::renderable_unordered_marker;
+use super::pptx_directions::directions;
 use super::pptx_line_breaks::{Join, LineBreaks};
 use super::*;
-use crate::ir::{LineLanguage, MarkerPicture, PairKerning, PowerPointTextBody};
+use crate::ir::{
+    EquationOperator, Justification, LineLanguage, MarkerPicture, MathEquation, PairKerning,
+    PowerPointTextBody, UnderlinePattern, UnderlineStyle, is_right_to_left,
+};
 use crate::render::font_subst;
 
 const LAYOUT_FUNCTION: &str = include_str!("pptx_text_layout.typ");
@@ -135,11 +139,28 @@ fn paragraphs(blocks: &[Block]) -> Option<Vec<&Paragraph>> {
     Some(paragraphs)
 }
 
+/// The parts of the equation a run holds.
+fn equations(run: &Run) -> Option<Vec<&MathEquation>> {
+    let equations: Vec<&MathEquation> = run
+        .inline_box
+        .as_deref()?
+        .content
+        .iter()
+        .map(|block| match block {
+            Block::MathEquation(equation) => Some(equation),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    (!equations.is_empty()).then_some(equations)
+}
+
 /// The styles of one text box, as the layout function reads them.
 pub(super) struct Styles<'a> {
     pub(super) source: String,
     /// What each style sets; nothing for a picture's.
     keys: Vec<Option<StyleKey>>,
+    /// What tells one rule from the next: its paint, kind and height.
+    rules: Vec<RuleKey>,
     ctx: &'a mut GenCtx,
 }
 
@@ -151,6 +172,15 @@ type StyleKey = (
     bool,
 );
 
+type RuleKey = (
+    Option<Color>,
+    Option<f64>,
+    Option<Box<crate::ir::GlyphFill>>,
+    UnderlineStyle,
+    bool,
+    f64,
+);
+
 /// The height of a bullet's picture in its font size, whatever the font.
 const MARKER_PICTURE_EM: f64 = 0.7;
 
@@ -159,6 +189,7 @@ impl<'a> Styles<'a> {
         Self {
             source: String::new(),
             keys: Vec::new(),
+            rules: Vec::new(),
             ctx,
         }
     }
@@ -175,7 +206,7 @@ impl<'a> Styles<'a> {
         let size = font_size(style);
         let _ = writeln!(
             self.source,
-            "(i: it => {{ let g = image(\"{path}\", height: {}pt); box(width: measure(g).width, height: 0pt, place(bottom + left, g)) }}, o: it => it, z: {}, a: 0, d: 0, t: 0, k: false, u: false, c: false, w: 1),",
+            "(i: it => {{ let g = image(\"{path}\", height: {}pt); box(width: measure(g).width, height: 0pt, place(bottom + left, g)) }}, o: it => it, z: {}, a: 0, d: 0, t: 0, k: false, u: false, c: false, e: false, w: 1, ru: none, rs: none),",
             number(size * MARKER_PICTURE_EM),
             number(size),
         );
@@ -185,6 +216,24 @@ impl<'a> Styles<'a> {
 
     /// The style that sets `text`, a part of `run`.
     fn index(&mut self, run: &Run, text: &str, upright: bool) -> usize {
+        // Right-to-left letters have a font of their own, where it is there or
+        // Office is known to have it.
+        let complex = run
+            .style
+            .complex_font_family
+            .as_deref()
+            .filter(|_| text.starts_with(is_right_to_left))
+            .filter(|family| {
+                font_subst::is_primary_font_available(family)
+                    || font_subst::has_named_substitutes(family)
+            })
+            .map(|family| {
+                let mut run = run.clone();
+                run.style.font_family = Some(family.to_string());
+                run.style.complex_font_family = None;
+                run
+            });
+        let run = complex.as_ref().unwrap_or(run);
         let script = text.chars().next().map_or(Script::Latin, script);
         let key = (
             TextStyle {
@@ -240,7 +289,12 @@ impl<'a> Styles<'a> {
         let mut params = String::new();
         write_text_params_for_text(&mut params, &style, text);
         params.push_str(outline.as_deref().unwrap_or_default());
-        let wrappers = collect_formatting_wrappers(run);
+        let (underline, strike) = self.rules_of(&run.style, &family, size);
+        // The layout draws those itself.
+        let mut undecorated = run.clone();
+        undecorated.style.underline = None;
+        undecorated.style.strikethrough = None;
+        let wrappers = collect_formatting_wrappers(&undecorated);
         // Text without a fill takes its room and prints nothing.
         let hide = if style.color_alpha.is_some_and(|alpha| alpha <= 0.0) {
             "hide"
@@ -249,7 +303,7 @@ impl<'a> Styles<'a> {
         };
         let _ = writeln!(
             self.source,
-            "(i: it => {hide}(text({params}{}it)), o: it => [{}#it{}], z: {z}, a: {}, d: {}, t: {}, k: {slant}, u: {}, c: {}, w: {advance}),",
+            "(i: it => {hide}(text({params}{}it)), o: it => [{}#it{}], z: {z}, a: {}, d: {}, t: {}, k: {slant}, u: {}, c: {}, e: {}, w: {advance}, ru: {underline}, rs: {strike}),",
             if params.is_empty() { "" } else { ", " },
             wrappers.concat(),
             "]".repeat(wrappers.len()),
@@ -258,10 +312,124 @@ impl<'a> Styles<'a> {
             number(spacing),
             upright && script == Script::EastAsian,
             is_joined(text),
+            script == Script::EastAsian,
             z = number(size),
         );
         self.keys.len() - 1
     }
+
+    /// The underline and the strikethrough of `style`, as the layout function
+    /// reads them: `y` is a rule's top below the baseline and `t` its
+    /// thickness; bars and waves are given in thicknesses, and `g` is the same
+    /// for the pieces of one rule.
+    ///
+    /// PowerPoint hangs a rule from the height its font states instead of
+    /// centring it there. A raised run shares the rule of its neighbours; a
+    /// lowered one has its own, and so has every struck one.
+    fn rules_of(&mut self, style: &TextStyle, family: &str, size: f64) -> (String, String) {
+        let is_underlined = style.underline == Some(true);
+        let is_struck = style.strikethrough == Some(true);
+        if !is_underlined && !is_struck {
+            return ("none".to_string(), "none".to_string());
+        }
+        let [below, thickness, above, strike_thickness] = crate::render::pdf::font_rules_em(
+            family,
+            typst_font_weight(style),
+            style.italic == Some(true),
+        )
+        .unwrap_or([0.11, 0.06, 0.25, 0.05]);
+        let raise = style
+            .baseline_shift
+            .map_or(0.0, |BaselineShiftEm(shift)| length(shift * size));
+        let mut rule = |kind: UnderlineStyle, paint, is_strike, raise: f64, y: f64, t: f64, up| {
+            let key: RuleKey = (
+                paint,
+                style.color_alpha,
+                style.glyph_fill.clone(),
+                kind,
+                is_strike,
+                raise,
+            );
+            let group = self.rules.iter().position(|seen| *seen == key);
+            let group = group.unwrap_or_else(|| {
+                self.rules.push(key);
+                self.rules.len() - 1
+            });
+            let color = style
+                .underline_color
+                .filter(|_| !is_strike)
+                .map_or("none".to_string(), |color| rgb(&color));
+            let (bars, dash, waves) = rule_shape(kind, is_strike);
+            format!(
+                "(g: {group}, c: {color}, y: {}, t: {}, up: {up}, bars: ({bars}), dash: ({dash}), waves: ({waves}))",
+                number((y - raise).clamp(-MAX_FONT_SIZE_PT, MAX_FONT_SIZE_PT)),
+                number(t.max(0.0)),
+            )
+        };
+        let underline = if is_underlined {
+            rule(
+                style.underline_style.unwrap_or_default(),
+                style.underline_color.or(style.color),
+                false,
+                raise.min(0.0),
+                below * size,
+                thickness * size,
+                raise > 0.0,
+            )
+        } else {
+            "none".to_string()
+        };
+        let strike = if is_struck {
+            let pattern = if style.double_strikethrough == Some(true) {
+                UnderlinePattern::Double
+            } else {
+                UnderlinePattern::Solid
+            };
+            rule(
+                UnderlineStyle {
+                    pattern,
+                    heavy: false,
+                },
+                style.color,
+                true,
+                raise,
+                -above * size,
+                strike_thickness * size,
+                false,
+            )
+        } else {
+            "none".to_string()
+        };
+        (underline, strike)
+    }
+}
+
+/// The bars, dashes and waves of a rule in its thickness: a bar is its top and
+/// height, dashes alternate with gaps, and a wave is its top, height and
+/// thickness, where nothing means a hairline.
+fn rule_shape(kind: UnderlineStyle, is_strike: bool) -> (&'static str, &'static str, &'static str) {
+    let bars = match (kind.pattern, kind.heavy) {
+        (UnderlinePattern::Double, _) if is_strike => "(-1, 1), (1, 1)",
+        (UnderlinePattern::Double, _) => "(-1, 0.5), (0.5, 0.5)",
+        (UnderlinePattern::Wave | UnderlinePattern::DoubleWave, _) => "",
+        (_, true) => "(-1, 1.5),",
+        (_, false) => "(0, 1),",
+    };
+    let dash = match kind.pattern {
+        UnderlinePattern::Dotted => "1, 1",
+        UnderlinePattern::Dash => "3, 2",
+        UnderlinePattern::LongDash => "7, 4",
+        UnderlinePattern::DotDash => "3, 2, 1, 2",
+        UnderlinePattern::DotDotDash => "3, 2, 1, 2, 1, 2",
+        _ => "",
+    };
+    let waves = match (kind.pattern, kind.heavy) {
+        (UnderlinePattern::Wave, false) => "(-0.5, 2, 0),",
+        (UnderlinePattern::Wave, true) => "(-0.5, 2, 0.5),",
+        (UnderlinePattern::DoubleWave, _) => "(-1, 1, 0), (0, 1, 0)",
+        _ => "",
+    };
+    (bars, dash, waves)
 }
 
 fn needs_slant(style: &TextStyle, sample: &str) -> bool {
@@ -287,9 +455,10 @@ fn font_size(style: &TextStyle) -> f64 {
 
 /// A font's ascent and descent in the 1.2em line, in em.
 fn line_shares(family: &str) -> (f64, f64) {
-    // Its Windows release has other metrics than the one Office for Mac brings.
-    if family.trim().eq_ignore_ascii_case("Lucida Sans Unicode") {
-        return (0.8135, 0.3865);
+    // The font states room for the tallest formula; a line of text in it takes
+    // no more than this.
+    if family.trim().eq_ignore_ascii_case("Cambria Math") {
+        return (0.9744, 0.2183);
     }
     crate::render::pdf::powerpoint_line_box_em_for_families(&[family])
         .filter(|(ascent, descent)| ascent.is_finite() && descent.is_finite())
@@ -299,8 +468,10 @@ fn line_shares(family: &str) -> (f64, f64) {
 /// The items of one paragraph: `(kind, style, text, link, splits)`, where a
 /// link of 1 joins a word to the item before, of 2 prints a hyphen if the line
 /// breaks between them and of 3 joins it past the end of the line if need be;
-/// a word that splits fills the line it does not fit. Kind 0 is a word, 1 spaces, 2 a tab, 3 a line break and 4
-/// the marker.
+/// a word that splits fills the line it does not fit. Kind 0 is a word, 1
+/// spaces, 2 a tab, 3 a line break, 4 the marker and 5 a part of an equation,
+/// whose text is Typst maths. A last field says whether
+/// the item runs from right to left.
 struct Items<'a, 'b> {
     out: &'a mut String,
     styles: &'a mut Styles<'b>,
@@ -312,6 +483,12 @@ struct Items<'a, 'b> {
     following: Option<char>,
     /// Whether a soft hyphen comes before the next word.
     hyphenated: bool,
+    /// Which characters of the run at hand run from right to left; empty where
+    /// all follow the paragraph.
+    directions: Vec<bool>,
+    right_to_left: bool,
+    /// The direction of the item at hand.
+    backwards: bool,
 }
 
 impl Items<'_, '_> {
@@ -324,18 +501,57 @@ impl Items<'_, '_> {
         };
         let _ = write!(
             self.out,
-            "({kind}, {style}, \"{}\", {link}, {splits}),",
+            "({kind}, {style}, \"{}\", {link}, {splits}, {}),",
             escape_typst_string(text),
+            self.backwards,
         );
         self.hyphenated = false;
     }
 
+    /// Write an equation: an item for each part a line may end after.
+    fn equation(&mut self, run: &Run, equations: &[&MathEquation]) {
+        // Its size and paint are the run's; its font is its own.
+        let mut styled = run.clone();
+        styled.style.font_family = Some("Cambria Math".to_string());
+        styled.style.east_asian_font_family = None;
+        styled.style.letter_spacing = None;
+        let style = self.styles.index(&styled, "x", false);
+        let mut link = u8::from(!self.breakable);
+        for equation in equations {
+            // The room before its operator, which the start of a line drops.
+            let lead = match equation.opens_with {
+                EquationOperator::None => 0.0,
+                EquationOperator::Binary => 4.0 / 18.0,
+                EquationOperator::Relation => 5.0 / 18.0,
+            };
+            let content = if equation.display {
+                format!("$#math.display(${}$)$", equation.content)
+            } else {
+                format!("${}$", equation.content)
+            };
+            let _ = write!(
+                self.out,
+                "(5, {style}, {content}, {link}, false, {}, {lead}, {}),",
+                self.backwards,
+                equation.opens_with == EquationOperator::Relation
+            );
+            link = 0;
+        }
+        self.breaks.gap();
+        self.breakable = false;
+    }
+
     fn run(&mut self, run: &Run) {
+        if let Some(equations) = equations(run) {
+            self.equation(run, &equations);
+            return;
+        }
         if run.style.small_caps == Some(true) && run.style.all_caps != Some(true) {
             self.small_caps(run);
         } else if run.style.all_caps == Some(true) {
             let mut upper = run.clone();
             upper.text = run.text.to_uppercase();
+            self.directions = uppercase_directions(&run.text, &self.directions);
             self.plain(&upper);
         } else {
             self.plain(run);
@@ -343,6 +559,7 @@ impl Items<'_, '_> {
     }
 
     fn small_caps(&mut self, run: &Run) {
+        let directions = std::mem::take(&mut self.directions);
         let mut start = 0;
         let is_small = |character: char| character.is_lowercase();
         while let Some(first) = run.text[start..].chars().next() {
@@ -352,6 +569,11 @@ impl Items<'_, '_> {
             let mut part = run.clone();
             part.style.small_caps = None;
             part.text = run.text[start..end].to_uppercase();
+            let before = run.text[..start].chars().count();
+            self.directions = uppercase_directions(
+                &run.text[start..end],
+                directions.get(before..).unwrap_or_default(),
+            );
             if is_small(first) {
                 part.style.font_size = Some(font_size(&run.style) * SMALL_CAPS_SCALE);
             }
@@ -362,8 +584,15 @@ impl Items<'_, '_> {
 
     fn plain(&mut self, run: &Run) {
         let mut word_start: Option<usize> = None;
+        let directions = std::mem::take(&mut self.directions);
+        let mut directions = directions.iter().copied();
         let mut characters = run.text.char_indices().peekable();
         while let Some((offset, character)) = characters.next() {
+            let backwards = directions.next().unwrap_or(self.right_to_left);
+            if backwards != self.backwards {
+                self.word(run, word_start.take(), offset);
+                self.backwards = backwards;
+            }
             let kind = match character {
                 ' ' | '\u{3000}' => 1,
                 '\t' => 2,
@@ -398,6 +627,7 @@ impl Items<'_, '_> {
                         }
                         end = at + following.len_utf8();
                         characters.next();
+                        directions.next();
                     }
                     let text = &run.text[offset..end];
                     let style = self.styles.index(run, text, self.upright);
@@ -442,6 +672,14 @@ impl Items<'_, '_> {
         self.item(0, style, text, join, splits);
         self.breakable = script == Script::EastAsian;
     }
+}
+
+/// The directions of `text`'s characters once in capitals, which may be more.
+fn uppercase_directions(text: &str, directions: &[bool]) -> Vec<bool> {
+    text.chars()
+        .zip(directions)
+        .flat_map(|(character, back)| character.to_uppercase().map(|_| *back))
+        .collect()
 }
 
 /// A bullet of a symbol font, whose characters are codes and not letters: the
@@ -535,6 +773,11 @@ fn write_paragraph(
         Some(Alignment::Justify) => 3,
         _ => 0,
     };
+    let fill = match style.line_break_rules.justification {
+        Some(Justification::Letters) => 2,
+        Some(Justification::Spaces) => 1,
+        _ => 0,
+    };
     // The file's percentage counts in whole percents.
     let (spacing_kind, spacing) = match style.line_spacing {
         Some(LineSpacing::Proportional(factor)) => (0, (length(factor) * 100.0).round() / 100.0),
@@ -561,9 +804,14 @@ fn write_paragraph(
         };
         let _ = write!(tabs, "({}, {kind}),", number(stop.position));
     }
+    let together = if extra.lines_start_together {
+        "together: true, "
+    } else {
+        ""
+    };
     let _ = writeln!(
         out,
-        "(al: {alignment}, rtl: {}, ml: {}, ind: {}, mr: {}, bef: {}, aft: {}, outer: {outer}, sp: ({spacing_kind}, {}), \
+        "({together}al: {alignment}, fi: {fill}, rtl: {}, ml: {}, ind: {}, mr: {}, bef: {}, aft: {}, outer: {outer}, sp: ({spacing_kind}, {}), \
          dtab: {}, tabs: ({tabs}), mz: {}, ma: {}, md: {}, items: ({items})),",
         style.direction == Some(crate::ir::TextDirection::Rtl),
         number(style.indent_left.unwrap_or(0.0)),
@@ -591,7 +839,7 @@ pub(super) fn paragraphs_source(
         || paragraphs.iter().any(|paragraph| {
             paragraph.runs.iter().any(|run| {
                 run.footnote.is_some()
-                    || run.inline_box.is_some()
+                    || run.inline_box.is_some() && equations(run).is_none()
                     || needs_complex_layout(&run.text)
             })
         })
@@ -602,6 +850,7 @@ pub(super) fn paragraphs_source(
     let mut source = String::new();
     for (paragraph, extra) in paragraphs.iter().zip(&body.paragraphs) {
         let blank = is_pptx_blank_list_item(paragraph);
+        let right_to_left = paragraph.style.direction == Some(crate::ir::TextDirection::Rtl);
         let mut items = String::new();
         let mut writer = Items {
             out: &mut items,
@@ -611,6 +860,9 @@ pub(super) fn paragraphs_source(
             breaks: LineBreaks::new(paragraph.style.line_break_rules),
             following: None,
             hyphenated: false,
+            directions: Vec::new(),
+            right_to_left,
+            backwards: right_to_left,
         };
         if let Some((marker, picture)) = extra
             .marker
@@ -642,12 +894,15 @@ pub(super) fn paragraphs_source(
             writer.item(4, style, &run.text, Join::Free, false);
         }
         if !blank {
-            let mut runs = paragraph
+            let runs: Vec<&Run> = paragraph
                 .runs
                 .iter()
                 .filter(|run| run.text != PPTX_BLANK_LIST_ITEM_SENTINEL)
-                .peekable();
+                .collect();
+            let mut directions = directions(&runs, right_to_left).into_iter().flatten();
+            let mut runs = runs.into_iter().peekable();
             while let Some(run) = runs.next() {
+                writer.directions = directions.next().unwrap_or_default();
                 writer.following = runs.peek().and_then(|run| run.text.chars().next());
                 writer.run(run);
             }

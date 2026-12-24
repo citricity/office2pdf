@@ -6614,6 +6614,9 @@ fn write_inline_text_box(
     exact_line_ascent_pt: Option<f64>,
     ctx: &mut super::GenCtx,
 ) -> Result<(), ConvertError> {
+    if write_equation(out, inline_box) {
+        return Ok(());
+    }
     let padding: &Insets = &inline_box.padding;
     let drawing_spacing_pt: f64 = if inline_box
         .content
@@ -6678,7 +6681,27 @@ fn write_inline_text_box(
     Ok(())
 }
 
+/// Write a slide's equation, which has no box of its own, in the line.
+/// Returns whether the box holds one.
+fn write_equation(out: &mut String, inline_box: &InlineTextBox) -> bool {
+    let is_equation = inline_box
+        .content
+        .iter()
+        .all(|block| matches!(block, Block::MathEquation(_)));
+    if is_equation {
+        for block in &inline_box.content {
+            if let Block::MathEquation(equation) = block {
+                let _ = write!(out, "${}$", equation.content);
+            }
+        }
+    }
+    is_equation && !inline_box.content.is_empty()
+}
+
 fn write_inline_text_box_without_context(out: &mut String, inline_box: &InlineTextBox) {
+    if write_equation(out, inline_box) {
+        return;
+    }
     // Legacy markup-only callers have no image registry or block-generation
     // context. DOCX flow paragraphs, table cells, lists, and headers use the
     // context-aware writer above; this path remains for paragraph-only metric
@@ -7252,6 +7275,23 @@ fn write_synthetic_oblique_content(
     out.push(']');
 }
 
+/// The weight `style` asks a font for, as the compiler counts it.
+pub(super) fn typst_font_weight(style: &TextStyle) -> Option<typst::text::FontWeight> {
+    effective_font_weight(style).map(|weight| {
+        typst::text::FontWeight::from_number(match weight {
+            "thin" => 100,
+            "extralight" => 200,
+            "light" => 300,
+            "medium" => 500,
+            "semibold" => 600,
+            "bold" => 700,
+            "extrabold" => 800,
+            "black" => 900,
+            _ => 400,
+        })
+    })
+}
+
 /// Builds the ordered list of `#command[` openers that wrap a run's content.
 /// The order matches the original nesting: link > highlight > strike >
 /// underline > super/sub > smallcaps.
@@ -7274,22 +7314,9 @@ pub(super) fn collect_formatting_wrappers(run: &Run) -> Vec<String> {
                     style.east_asian_font_family.as_deref(),
                     &run.text,
                 );
-                let weight = effective_font_weight(style).map(|weight| {
-                    typst::text::FontWeight::from_number(match weight {
-                        "thin" => 100,
-                        "extralight" => 200,
-                        "light" => 300,
-                        "medium" => 500,
-                        "semibold" => 600,
-                        "bold" => 700,
-                        "extrabold" => 800,
-                        "black" => 900,
-                        _ => 400,
-                    })
-                });
                 crate::render::pdf::font_highlight_edges_em(
                     &family,
-                    weight,
+                    typst_font_weight(style),
                     style.italic == Some(true),
                 )
             })

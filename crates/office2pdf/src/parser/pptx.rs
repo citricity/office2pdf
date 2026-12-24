@@ -14,11 +14,11 @@ use crate::ir::{
     Alignment, ArrowHead, BaselineShiftEm, Block, BorderLineStyle, BorderSide, CellBorder,
     CellVerticalAlign, Chart, Color, Document, FixedElement, FixedElementKind, FixedPage,
     GradientFill, GradientPath, GradientPathShape, ImageClipShape, ImageCrop, ImageData,
-    ImageFormat, Insets, LineCap, LineJoin, LineSpacing, List, ListItem, ListKind, ListLevelStyle,
-    NumberingPattern, Page, PageSize, PairKerning, Paragraph, ParagraphStyle, PatternFill,
-    PatternPreset, Run, Shadow, Shape, ShapeKind, SmartArt, SmartArtNode, StyleSheet, TabAlignment,
-    TabLeader, TabStop, Table, TableBorderPaintModel, TableCell, TableRow, TextBoxData,
-    TextBoxVerticalAlign, TextDirection, TextStyle, TopBevel,
+    ImageFormat, InlineTextBox, Insets, LineCap, LineJoin, LineSpacing, List, ListItem, ListKind,
+    ListLevelStyle, MathEquation, NumberingPattern, Page, PageSize, PairKerning, Paragraph,
+    ParagraphStyle, PatternFill, PatternPreset, Run, Shadow, Shape, ShapeKind, SmartArt,
+    SmartArtNode, StyleSheet, TabAlignment, TabLeader, TabStop, Table, TableBorderPaintModel,
+    TableCell, TableRow, TextBoxData, TextBoxVerticalAlign, TextDirection, TextStyle, TopBevel,
 };
 use crate::parser::Parser;
 use crate::parser::smartart;
@@ -75,6 +75,8 @@ mod charts;
 mod compatibility;
 #[path = "pptx_custom_geometry.rs"]
 pub(crate) mod custom_geometry;
+#[path = "pptx_date_fields.rs"]
+mod date_fields;
 #[path = "pptx_diagrams.rs"]
 mod diagrams;
 #[path = "pptx_duotone.rs"]
@@ -85,6 +87,8 @@ pub(crate) mod geometry_guides;
 mod group_frame;
 #[path = "pptx_links.rs"]
 mod links;
+#[path = "pptx_math.rs"]
+mod math;
 #[path = "pptx_package.rs"]
 mod package;
 #[path = "pptx_picture_style.rs"]
@@ -203,6 +207,8 @@ struct PptxParagraphEntry {
     /// determine percentage paragraph spacing when present; this is the
     /// fallback that lets an empty paragraph resolve the same rule.
     paragraph_mark_font_size_pt: Option<f64>,
+    /// See [`PowerPointParagraph::lines_start_together`].
+    lines_start_together: bool,
 }
 
 const PPTX_DEFAULT_TEXT_BOX_LEFT_RIGHT_INSET_PT: f64 = 7.2;

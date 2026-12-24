@@ -4,6 +4,7 @@ const ALL: LineBreakRules = LineBreakRules {
     breaks_words: Some(true),
     keeps_marks: Some(true),
     hangs_marks: Some(true),
+    justification: None,
 };
 
 /// How each character after the first joins the one before it.

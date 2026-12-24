@@ -3,6 +3,7 @@ import type { DateOrder } from "./DateOrder";
 import type { Layout } from "./Layout";
 import type { PaperSize } from "./PaperSize";
 import type { PdfStandard } from "./PdfStandard";
+import type { SlideDate } from "./SlideDate";
 import type { SlideRange } from "./SlideRange";
 import type { XlsxUiScript } from "./XlsxUiScript";
 
@@ -93,6 +94,11 @@ shrink_overflowing_text: boolean,
  * still be searched and copied.
  */
 straighten_wordart: boolean, 
+/**
+ * What the date fields of a PPTX slide print. Defaults to the moment of
+ * the conversion, as PowerPoint's PDF export does; see [`SlideDate`].
+ */
+slide_date: SlideDate, 
 /**
  * PDF/A level to enforce. If `None`, produces a standard PDF 1.7.
  */

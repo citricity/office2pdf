@@ -5,7 +5,8 @@ use std::process;
 use anyhow::{Context, Result};
 use clap::Parser;
 use office2pdf::config::{
-    ConvertOptions, DateOrder, Layout, PaperSize, PdfStandard, SlideRange, XlsxUiScript,
+    ConvertOptions, DateOrder, Layout, PaperSize, PdfStandard, SlideDate, SlideMoment, SlideRange,
+    XlsxUiScript,
 };
 use office2pdf::pdf_ops;
 
@@ -169,6 +170,12 @@ struct Cli {
     /// Shrink PPTX text to fit a box set to shrink it, where the file saves no scale; default: full size, as PowerPoint exports
     #[arg(long)]
     shrink_overflowing_text: bool,
+
+    /// What PPTX date fields print: export (the date and time of this conversion, UTC, as PowerPoint
+    /// does), stored (the text saved in the file), or a date such as 2026-12-16 or 2026-12-16T18:53:00.
+    /// Default: export, or the time in SOURCE_DATE_EPOCH if that is set
+    #[arg(long, value_name = "WHEN", value_parser = SlideDate::parse)]
+    slide_date: Option<SlideDate>,
 
     /// Print bent PPTX WordArt as ordinary straight text; default: bent, as PowerPoint exports
     #[arg(long)]
@@ -424,6 +431,16 @@ fn convert_batch(
     batch
 }
 
+/// The moment of the conversion, or the one `SOURCE_DATE_EPOCH` sets for
+/// reproducible output (<https://reproducible-builds.org/specs/source-date-epoch/>).
+fn default_slide_date(source_date_epoch: Option<&str>) -> SlideDate {
+    source_date_epoch
+        .and_then(|seconds| seconds.trim().parse().ok())
+        .map_or(SlideDate::Export, |seconds| {
+            SlideDate::At(SlideMoment::from_unix_seconds(seconds))
+        })
+}
+
 fn build_convert_options(
     cli: &Cli,
     slide_range: Option<SlideRange>,
@@ -440,6 +457,9 @@ fn build_convert_options(
         include_hidden_objects: cli.include_hidden_objects,
         shrink_overflowing_text: cli.shrink_overflowing_text,
         straighten_wordart: cli.straighten_wordart,
+        slide_date: cli.slide_date.unwrap_or_else(|| {
+            default_slide_date(std::env::var("SOURCE_DATE_EPOCH").ok().as_deref())
+        }),
         include_hidden_rows: cli.include_hidden_rows,
         include_hidden_columns: cli.include_hidden_columns,
         print_full_cell_text: cli.print_full_cell_text,
