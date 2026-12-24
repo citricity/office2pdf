@@ -83,7 +83,7 @@ pub(super) fn drawn_stops(gradient: &GradientFill) -> Vec<GradientStop> {
 }
 
 /// The colour of a gradient at `position`, which may lie outside it.
-fn stop_at(stops: &[GradientStop], position: f64) -> GradientStop {
+pub(super) fn stop_at(stops: &[GradientStop], position: f64) -> GradientStop {
     let after: usize = stops.partition_point(|stop| stop.position <= position);
     let to: &GradientStop = &stops[after.min(stops.len() - 1)];
     let from: &GradientStop = &stops[after.max(1) - 1];

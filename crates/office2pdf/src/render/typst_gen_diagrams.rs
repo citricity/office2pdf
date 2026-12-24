@@ -6207,6 +6207,7 @@ fn write_outlined_user_shape(
         rotation_deg: None,
         opacity: None,
         stroke_opacity: None,
+        stroke_gradient: None,
         shadow: None,
     };
     // Only a shadow, which this shape has none of, uses the context.

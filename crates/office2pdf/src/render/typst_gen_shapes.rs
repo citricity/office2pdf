@@ -89,6 +89,7 @@ pub(super) fn generate_shape(
                     out,
                     &shape.stroke,
                     shape.stroke_opacity,
+                    shape.stroke_gradient.as_deref(),
                     &[(start_x, start_y), (end_x, end_y)],
                     *head_end,
                     *tail_end,
@@ -111,7 +112,7 @@ pub(super) fn generate_shape(
                 format_f64(end_x),
                 format_f64(end_y),
             );
-            write_translucent_shape_stroke(out, &shape.stroke, shape.stroke_opacity);
+            write_outline(out, shape);
             out.push_str(")\n");
             if has_arrowheads {
                 out.push_str("]\n");
@@ -147,6 +148,7 @@ pub(super) fn generate_shape(
                     out,
                     &shape.stroke,
                     shape.stroke_opacity,
+                    shape.stroke_gradient.as_deref(),
                     &rotated_points,
                     *head_end,
                     *tail_end,
@@ -564,6 +566,7 @@ fn write_crisp_outline_shadow(
         rotation_deg: None,
         opacity: None,
         stroke_opacity: Some(shadow.opacity.clamp(0.0, 1.0) * source.stroke_alpha),
+        stroke_gradient: None,
         shadow: None,
     };
     let _ = write!(
@@ -1100,12 +1103,48 @@ fn write_shape_params(out: &mut String, shape: &Shape, width: f64, height: f64) 
         // Typst outlines a shape that has neither.
         out.push_str(", stroke: none");
     }
-    write_translucent_shape_stroke(out, &shape.stroke, shape.stroke_opacity);
+    write_outline(out, shape);
 }
 
 /// Write stroke parameter for shapes, handling dash patterns.
 pub(super) fn write_shape_stroke(out: &mut String, stroke: &Option<BorderSide>) {
     write_translucent_shape_stroke(out, stroke, None);
+}
+
+/// A shape's own line, in its gradient if it has one.
+fn write_outline(out: &mut String, shape: &Shape) {
+    write_line_paint(
+        out,
+        &shape.stroke,
+        shape.stroke_opacity,
+        shape.stroke_gradient.as_deref(),
+    );
+}
+
+pub(super) fn write_line_paint(
+    out: &mut String,
+    stroke: &Option<BorderSide>,
+    opacity: Option<f64>,
+    gradient: Option<&GradientFill>,
+) {
+    match (stroke, gradient) {
+        (Some(side), Some(gradient))
+            if side.style != BorderLineStyle::None && gradient.stops.len() > 1 =>
+        {
+            let mut paint: String = super::glyph_paint::spreading_gradient(gradient);
+            if paint.starts_with("gradient.radial(") && !paint.contains("radius:") {
+                // The last colour lies at the corners of the box.
+                paint.truncate(paint.len() - 1);
+                paint.push_str(", radius: 70.711%)");
+            }
+            let _ = write!(
+                out,
+                ", stroke: {}",
+                drawingml_stroke_value_with_paint(side, &paint)
+            );
+        }
+        _ => write_translucent_shape_stroke(out, stroke, opacity),
+    }
 }
 
 /// [`write_shape_stroke`] for a line paint that may carry its own alpha,
@@ -1347,7 +1386,7 @@ fn write_subpath_curve(
     } else if let Some(fill) = &shape.fill {
         write_fill_color(out, fill, shape.opacity);
     }
-    write_translucent_shape_stroke(out, &shape.stroke, shape.stroke_opacity);
+    write_outline(out, shape);
     for subpath in subpaths {
         write_curve_subpath(out, width, height, subpath);
     }
@@ -1395,7 +1434,7 @@ fn write_polygon(
     } else if let Some(fill) = &shape.fill {
         write_fill_color(out, fill, shape.opacity);
     }
-    write_translucent_shape_stroke(out, &shape.stroke, shape.stroke_opacity);
+    write_outline(out, shape);
     out.push_str(")\n");
 }
 

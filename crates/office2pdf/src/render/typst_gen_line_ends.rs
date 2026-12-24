@@ -7,9 +7,9 @@
 
 use std::fmt::Write;
 
-use super::shapes::write_translucent_shape_stroke;
+use super::shapes::write_line_paint;
 use super::*;
-use crate::ir::{LineEnd, LineEndKind};
+use crate::ir::{GradientStop, LineEnd, LineEndKind};
 
 type Point = (f64, f64);
 
@@ -147,6 +147,7 @@ pub(super) fn write_line_with_ends(
     out: &mut String,
     stroke: &Option<BorderSide>,
     opacity: Option<f64>,
+    gradient: Option<&GradientFill>,
     points: &[Point],
     head_end: ArrowHead,
     tail_end: ArrowHead,
@@ -189,7 +190,7 @@ pub(super) fn write_line_with_ends(
     }
 
     out.push_str("#place(top + left)[#curve(fill: none");
-    write_translucent_shape_stroke(out, stroke, opacity);
+    write_line_paint(out, stroke, opacity, gradient);
     for (index, (x, y)) in line.iter().enumerate() {
         let verb: &str = if index == 0 { "move" } else { "line" };
         let _ = write!(
@@ -202,7 +203,13 @@ pub(super) fn write_line_with_ends(
     out.push_str(")]\n");
     for outline in ends {
         out.push_str("#place(top + left)[#curve(stroke: none");
-        write_fill_color(out, &side.color, opacity);
+        let own: Option<GradientStop> = gradient
+            .filter(|gradient| gradient.stops.len() > 1)
+            .map(|gradient| color_under(gradient, points, outline[0]));
+        match own {
+            Some(stop) => write_fill_color(out, &stop.color, stop.alpha),
+            None => write_fill_color(out, &side.color, opacity),
+        }
         for (index, (x, y)) in outline.iter().enumerate() {
             let verb: &str = if index == 0 { "move" } else { "line" };
             let _ = write!(
@@ -216,9 +223,34 @@ pub(super) fn write_line_with_ends(
     }
 }
 
+/// The colour a linear gradient over the box round `points` has at one of them.
+fn color_under(gradient: &GradientFill, points: &[Point], at: Point) -> GradientStop {
+    let span = |axis: fn(&Point) -> f64| {
+        let (low, high) = points
+            .iter()
+            .map(axis)
+            .filter(|value| value.is_finite())
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
+                (low.min(value), high.max(value))
+            });
+        ((low + high) / 2.0, high - low)
+    };
+    let ((x, width), (y, height)) = (span(|point| point.0), span(|point| point.1));
+    let (down, along) = gradient.angle.to_radians().sin_cos();
+    let length: f64 = (width * along).abs() + (height * down).abs();
+    let share: f64 = if length > 0.0 {
+        0.5 + ((at.0 - x) * along + (at.1 - y) * down) / length
+    } else {
+        0.5
+    };
+    let stops: Vec<GradientStop> = super::path_gradients::drawn_stops(gradient);
+    super::path_gradients::stop_at(&stops, share)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::{LineCap, LineJoin, LinearAxis};
 
     fn end(kind: LineEndKind, width: u8, length: u8) -> LineEnd {
         LineEnd {
@@ -274,5 +306,51 @@ mod tests {
         let mut line = vec![(0.0, 0.0), (3.0, 0.0)];
         assert!(trim_end(&mut line, 7.5, 9.0).is_some());
         assert_eq!(line.len(), 2);
+    }
+
+    /// PowerPoint runs a line's gradient on into its ends.
+    #[test]
+    fn an_end_takes_the_gradients_colour_at_its_tip() {
+        let stop = |position: f64, color: Color| GradientStop {
+            position,
+            color,
+            alpha: None,
+        };
+        let gradient = GradientFill {
+            stops: vec![
+                stop(0.0, Color::new(255, 0, 0)),
+                stop(1.0, Color::new(0, 0, 255)),
+            ],
+            angle: 0.0,
+            path: None,
+            eased: false,
+            axis: LinearAxis::default(),
+            window: None,
+        };
+        let points = [(0.0, 0.0), (100.0, 50.0)];
+        let color = |at: Point| color_under(&gradient, &points, at).color;
+        assert_eq!(color((100.0, 50.0)), Color::new(0, 0, 255));
+        assert_eq!(color((0.0, 0.0)), Color::new(255, 0, 0));
+        assert_eq!(color((50.0, 0.0)), Color::new(128, 0, 128));
+        let mut out = String::new();
+        let stroke = Some(BorderSide {
+            width: 3.0,
+            color: Color::new(255, 0, 0),
+            style: BorderLineStyle::Solid,
+            join: LineJoin::Round,
+            cap: LineCap::Flat,
+        });
+        let tail = ArrowHead::Sized(end(LineEndKind::Triangle, 3, 3));
+        write_line_with_ends(
+            &mut out,
+            &stroke,
+            None,
+            Some(&gradient),
+            &points,
+            ArrowHead::None,
+            tail,
+        );
+        assert!(out.contains("stroke: (paint: gradient.linear("), "{out}");
+        assert!(out.contains("fill: rgb(0, 0, 255)"), "{out}");
     }
 }

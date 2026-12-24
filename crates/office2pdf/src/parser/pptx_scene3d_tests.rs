@@ -407,3 +407,67 @@ fn a_solid_shape_loses_the_effects_on_its_front() {
     assert!(!softened(r#"<a:sp3d><a:bevelT w="25400"/></a:sp3d>"#));
     assert!(!softened(r#"<a:sp3d extrusionH="50800"></a:sp3d>"#));
 }
+
+/// PowerPoint's sides start where the line round the shape ends, at sharp
+/// corners, and a hole's inside it.
+#[test]
+fn sides_start_at_the_outer_edge_of_the_line() {
+    let square = |half: f64| vec![(-half, -half), (half, -half), (half, half), (-half, half)];
+    let mut hole = square(10.0);
+    hole.reverse();
+    let rings = [
+        (square(20.0), true),
+        (square(10.0), true),
+        (hole, true),
+        (square(5.0), false),
+    ];
+    // The middle two lie on each other, and neither goes round the other's
+    // corner twice over.
+    let grown = grown_rings(rings[..2].to_vec(), 2.0);
+    assert_eq!(grown[0].0, square(22.0));
+    assert_eq!(grown[1].0, square(8.0));
+    let turned = grown_rings(vec![rings[0].clone(), rings[2].clone()], 2.0);
+    let mut inner = square(8.0);
+    inner.reverse();
+    assert_eq!(turned[1].0, inner);
+    assert_eq!(grown_rings(vec![rings[3].clone()], 2.0)[0].0, square(5.0));
+    // An eighth-turn corner reaches 1/sin 22.5 degrees out.
+    let sharp = grown_rings(
+        vec![(vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)], true)],
+        0.5,
+    );
+    assert!((sharp[0].0[0].0 + 0.5 / 22.5_f64.to_radians().tan()).abs() < 1e-9);
+    for odd in [
+        vec![],
+        vec![(0.0, 0.0)],
+        vec![(1.0, 1.0); 5],
+        vec![(0.0, 0.0), (10.0, 0.0), (0.0, 0.0), (10.0, 0.0)],
+    ] {
+        let out = grown_rings(vec![(odd, true)], 3.0);
+        assert!(out[0].0.iter().all(|p| p.0.is_finite() && p.1.is_finite()));
+    }
+}
+
+/// An oblique camera has every side equally far away; those it sees must cover
+/// those it does not.
+#[test]
+fn sides_facing_away_are_painted_first() {
+    let shape = rectangle(Color::new(200, 200, 200));
+    let scene = scene(
+        r#"<x><a:scene3d><a:camera prst="obliqueTopLeft"/><a:lightRig rig="threePt" dir="t"/></a:scene3d><a:sp3d extrusionH="1828800"/></x>"#,
+    );
+    let projection = Projection::new(&scene, &FRAME);
+    let faces = side_faces(std::slice::from_ref(&shape), &scene, &projection);
+    assert_eq!(faces.len(), 4);
+    let middle = (shape.x + shape.width / 2.0, shape.y + shape.height / 2.0);
+    let seen: Vec<bool> = faces
+        .iter()
+        .map(|face| {
+            // The top and the left reach out beyond the front.
+            let centre = (face.x + face.width / 2.0, face.y + face.height / 2.0);
+            centre.0 < middle.0 && face.width < face.height
+                || centre.1 < middle.1 && face.width > face.height
+        })
+        .collect();
+    assert_eq!(seen, [false, false, true, true]);
+}

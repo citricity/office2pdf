@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::custom_geometry::{GeometryTextRect, PaintedPath};
-use super::duotone::{read_duotone, recolor};
+use super::duotone::{PictureTones, read_duotone, recolor};
 use super::effects::{read_effects, wrap_in_effects};
 use super::group_frame::{GroupFrame, Placement, place_in_groups};
 use super::package::{
@@ -896,6 +896,7 @@ struct PictureState {
     /// True when `<a:blip><a:grayscl/>` applies a grayscale picture effect.
     blip_grayscale: bool,
     blip_duotone: Option<[Color; 2]>,
+    blip_tones: PictureTones,
     /// `<a:clrChange>`, Office's "set transparent colour".
     blip_color_change: Option<ImageColorChange>,
     /// The image fills a shape, whose line runs astride its edge; a picture's
@@ -1066,6 +1067,7 @@ struct ShapeState {
     /// True when `<a:blip><a:grayscl/>` applies a grayscale shape-fill effect.
     blip_grayscale: bool,
     blip_duotone: Option<[Color; 2]>,
+    blip_tones: PictureTones,
     /// Source crop from the shape fill's `<a:srcRect>`.
     blip_crop: Option<ImageCrop>,
     blip_fill_rect: Option<crate::ir::ImageFillRect>,
@@ -1080,6 +1082,7 @@ struct ShapeState {
     /// `a:ln/@w`, or `None` when the line states no width of its own.
     ln_width_emu: Option<i64>,
     ln_color: Option<Color>,
+    ln_gradient: Option<GradientFill>,
     ln_alpha: Option<f64>,
     ln_dash_style: BorderLineStyle,
     /// The `a:ln` corner join, or `None` when it names none, in which case the
@@ -1176,6 +1179,7 @@ impl Default for ShapeState {
             blip_alpha: None,
             blip_grayscale: false,
             blip_duotone: None,
+            blip_tones: PictureTones::default(),
             blip_crop: None,
             blip_fill_rect: None,
             blip_tile: None,
@@ -1187,6 +1191,7 @@ impl Default for ShapeState {
             in_ln: false,
             ln_width_emu: None,
             ln_color: None,
+            ln_gradient: None,
             ln_alpha: None,
             ln_dash_style: BorderLineStyle::Solid,
             ln_join: None,
@@ -1383,6 +1388,14 @@ fn finalize_shape(
     } else {
         shape.style_ln_color.and(shape.style_ln_alpha)
     };
+    let ln_gradient: Option<GradientFill> = shape
+        .ln_gradient
+        .take()
+        .filter(|_| !shape.explicit_no_line)
+        .map(|gradient| GradientFill {
+            eased: gradient.eased && !context.choices.not_powerpoint,
+            ..gradient.laid_out(shape.cx as f64, shape.cy as f64)
+        });
     let no_line = BorderSide {
         width: 0.0,
         color: Color::black(),
@@ -1423,6 +1436,7 @@ fn finalize_shape(
                 blip_alpha: shape.blip_alpha,
                 blip_grayscale: shape.blip_grayscale,
                 blip_duotone: shape.blip_duotone,
+                blip_tones: shape.blip_tones,
                 crop: shape.blip_crop,
                 fill_rect: shape.blip_fill_rect.or(shape.blip_crop_margin),
                 flip_h: shape.flip_h,
@@ -1560,6 +1574,7 @@ fn finalize_shape(
                         rotation_deg: shape.rotation_deg,
                         opacity: effective_opacity,
                         stroke_opacity: effective_ln_alpha,
+                        stroke_gradient: ln_gradient.map(Box::new),
                         shadow: shape.shadow.take(),
                     }),
                 };
@@ -1668,6 +1683,7 @@ fn finalize_shape(
                 rotation_deg: shape.rotation_deg,
                 opacity: effective_opacity,
                 stroke_opacity: effective_ln_alpha,
+                stroke_gradient: ln_gradient.map(Box::new),
                 shadow: shape.shadow.take(),
             }),
         };
@@ -1725,6 +1741,7 @@ fn inherit_paint(shape: &mut ShapeState, properties: &str, context: &SlideParseC
     if shape.ln_color.is_none() && !shape.explicit_no_line && !has_styled_line {
         shape.explicit_no_line = layer.explicit_no_line;
         shape.ln_color = layer.ln_color;
+        shape.ln_gradient = layer.ln_gradient;
         shape.ln_alpha = layer.ln_alpha;
     }
     if shape.ln_width_emu.is_none() && !has_styled_line {
@@ -1942,6 +1959,10 @@ fn finalize_picture(
                 crate::parser::drawingml::apply_image_grayscale(&data).unwrap_or((data, format))
             } else {
                 (data, format)
+            };
+            let (data, format) = match pic.blip_tones.apply(&data) {
+                Some(recolored) if format != ImageFormat::Svg => (recolored, ImageFormat::Png),
+                _ => (data, format),
             };
             let (data, format) = match pic.blip_alpha {
                 Some(alpha) if alpha < 1.0 => {
@@ -2197,6 +2218,7 @@ fn missing_picture(pic: &mut PictureState, warning_context: &str) -> Option<Fixe
     pic.img_layer_embeds.clear();
     (pic.blip_alpha, pic.blip_duotone, pic.blip_color_change) = (None, None, None);
     pic.blip_grayscale = false;
+    pic.blip_tones = PictureTones::default();
     (pic.crop, pic.fill_rect, pic.prst_geom) = (None, None, None);
     pic.custom_geometry.clear();
     let images = SlideImageMap::from([(NAME.to_string(), asset)]);
@@ -2239,6 +2261,7 @@ fn picture_backdrop(pic: &PictureState) -> Option<FixedElement> {
             rotation_deg: pic.rotation_deg,
             opacity: pic.fill_alpha,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: None,
         }),
     })
@@ -2721,6 +2744,7 @@ fn apply_solid_fill_color(
         }
         SolidFillCtx::LineFill => {
             shape.ln_color = parsed.color;
+            shape.ln_gradient = None;
             shape.ln_alpha = parsed.alpha;
         }
         SolidFillCtx::RunFill => {
@@ -3439,6 +3463,14 @@ impl<'a> SlideXmlParser<'a> {
             b"headEnd" if self.shape.in_ln => {
                 self.shape.head_end = parse_line_end(e);
             }
+            b"gradFill" if self.shape.in_ln && !self.in_rpr => {
+                self.shape.ln_gradient =
+                    parse_shape_gradient_fill(reader, self.ctx.theme, self.ctx.color_map);
+                if let Some(gradient) = &self.shape.ln_gradient {
+                    self.shape.ln_color = gradient.stops.first().map(|stop| stop.color);
+                    self.shape.ln_alpha = None;
+                }
+            }
             b"solidFill" if self.shape.in_ln => {
                 self.solid_fill_ctx = SolidFillCtx::LineFill;
             }
@@ -3766,6 +3798,7 @@ impl<'a> SlideXmlParser<'a> {
                     self.shape.blip_alpha = Some(alpha);
                 }
             }
+            b"lum" | b"biLevel" if self.shape.in_blip_fill => self.shape.blip_tones.read(e),
             b"grayscl" if self.shape.in_blip_fill => {
                 self.shape.blip_grayscale = true;
             }
@@ -3911,6 +3944,7 @@ impl<'a> SlideXmlParser<'a> {
                     self.pic.blip_alpha = Some(alpha);
                 }
             }
+            b"lum" | b"biLevel" if self.in_pic => self.pic.blip_tones.read(e),
             b"grayscl" if self.in_pic => {
                 self.pic.blip_grayscale = true;
             }
@@ -4017,6 +4051,7 @@ impl<'a> SlideXmlParser<'a> {
                     self.pic.blip_alpha = Some(alpha);
                 }
             }
+            b"lum" | b"biLevel" if self.in_pic => self.pic.blip_tones.read(e),
             b"grayscl" if self.in_pic => {
                 self.pic.blip_grayscale = true;
             }
@@ -4190,6 +4225,7 @@ impl<'a> SlideXmlParser<'a> {
                     self.shape.blip_alpha = Some(alpha);
                 }
             }
+            b"lum" | b"biLevel" if self.shape.in_blip_fill => self.shape.blip_tones.read(e),
             b"grayscl" if self.shape.in_blip_fill => {
                 self.shape.blip_grayscale = true;
             }

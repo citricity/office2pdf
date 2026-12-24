@@ -16,6 +16,7 @@ fn fixed_element_positioned_returns_direct_fields() {
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: None,
         }),
     };
@@ -130,6 +131,7 @@ fn positioned_trait_works_through_dyn_dispatch() {
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: None,
         }),
     };
@@ -173,6 +175,7 @@ fn fixed_element_positioned_with_zero_dimensions() {
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: None,
         }),
     };

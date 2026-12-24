@@ -2145,6 +2145,7 @@ fn default_anchor_shape() -> crate::ir::Shape {
         rotation_deg: None,
         opacity: None,
         stroke_opacity: None,
+        stroke_gradient: None,
         shadow: None,
     }
 }
