@@ -386,3 +386,24 @@ fn a_rig_stands_on_the_side_it_names() {
         turned(0)
     );
 }
+
+/// A shape with any thickness has no soft edge and no inner shadow; one that
+/// only stands before a camera has both.
+#[test]
+fn a_solid_shape_loses_the_effects_on_its_front() {
+    let softened = |solid: &str| {
+        let mut effects = Effects {
+            soft_edge: Some(5.0),
+            ..Effects::default()
+        };
+        scene(&format!(
+            r#"<x><a:scene3d><a:camera prst="orthographicFront"/><a:lightRig rig="threePt" dir="t"/></a:scene3d>{solid}</x>"#
+        ))
+        .limit(&mut effects);
+        effects.soft_edge.is_some()
+    };
+    assert!(softened(""));
+    assert!(softened(r#"<a:sp3d prstMaterial="matte"></a:sp3d>"#));
+    assert!(!softened(r#"<a:sp3d><a:bevelT w="25400"/></a:sp3d>"#));
+    assert!(!softened(r#"<a:sp3d extrusionH="50800"></a:sp3d>"#));
+}

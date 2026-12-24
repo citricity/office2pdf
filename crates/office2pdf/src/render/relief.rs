@@ -4,7 +4,9 @@
 use resvg::tiny_skia::{
     ColorU8, FillRule, Paint as SkiaPaint, PathBuilder, PathSegment, Pixmap, PremultipliedColorU8,
 };
-use typst::layout::{Frame, Transform};
+use typst::foundations::Bytes;
+use typst::layout::{Frame, FrameItem, Transform};
+use typst::visualize::{ExchangeFormat, Image, ImageKind, RasterFormat, RasterImage};
 
 use super::frame_raster::{Bounds, Grid, Ink, Plane, draw, ink_bounds, join, outlines};
 use crate::ir::{Bevel, Depth, Direction, Lighting, Relief, Shade};
@@ -21,6 +23,75 @@ const MAX_SIDE_PIECES: usize = 400_000;
 
 const FRONT: Direction = [0.0, 0.0, 1.0];
 
+/// Weaker light than this changes no picture that anyone could tell.
+const FAINT: f64 = 0.01;
+/// Larger pictures are left as they are.
+const MOST_PIXELS: u64 = 60_000_000;
+const JPEG_QUALITY: u8 = 90;
+
+/// `frame` with its pictures lit as a level front is, each at its own fineness.
+pub(super) fn light_pictures(frame: &Frame, relief: &Relief) -> Frame {
+    let shade: Shade = relief.lighting.shade(FRONT);
+    if (shade.scale - 1.0).abs() < FAINT && shade.white.abs() < FAINT * 255.0 {
+        return frame.clone();
+    }
+    light_in(frame, shade)
+}
+
+fn light_in(frame: &Frame, shade: Shade) -> Frame {
+    let mut lit: Frame = frame.clone();
+    lit.clear();
+    for (position, item) in frame.items() {
+        let item: FrameItem = match item {
+            FrameItem::Group(group) => {
+                let mut group = group.clone();
+                group.frame = light_in(&group.frame, shade);
+                FrameItem::Group(group)
+            }
+            FrameItem::Image(image, size, span) => FrameItem::Image(
+                lit_image(image, shade).unwrap_or_else(|| image.clone()),
+                *size,
+                *span,
+            ),
+            item => item.clone(),
+        };
+        lit.push(*position, item);
+    }
+    lit
+}
+
+fn lit_image(image: &Image, shade: Shade) -> Option<Image> {
+    let ImageKind::Raster(raster) = image.kind() else {
+        return None;
+    };
+    if u64::from(raster.width()) * u64::from(raster.height()) > MOST_PIXELS {
+        return None;
+    }
+    let is_photo: bool = raster.format() == RasterFormat::Exchange(ExchangeFormat::Jpg);
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    let light = |channels: &mut [u8]| {
+        for channel in channels {
+            *channel = shade.apply(*channel);
+        }
+    };
+    let format: ExchangeFormat = if is_photo {
+        let mut picture = raster.dynamic().to_rgb8();
+        picture.pixels_mut().for_each(|pixel| light(&mut pixel.0));
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY);
+        picture.write_with_encoder(encoder).ok()?;
+        ExchangeFormat::Jpg
+    } else {
+        let mut picture = raster.dynamic().to_rgba8();
+        picture
+            .pixels_mut()
+            .for_each(|pixel| light(&mut pixel.0[..3]));
+        picture.write_to(&mut bytes, image::ImageFormat::Png).ok()?;
+        ExchangeFormat::Png
+    };
+    let raster = RasterImage::plain(Bytes::new(bytes.into_inner()), format).ok()?;
+    Some(Image::plain(raster))
+}
+
 /// What the frames show, in relief. With `rim_only` all but the bevel stays
 /// clear, for a picture finer than this bitmap.
 pub(super) fn raise(
@@ -28,6 +99,9 @@ pub(super) fn raise(
     relief: &Relief,
     rim_only: bool,
 ) -> Option<(Pixmap, Grid)> {
+    if rim_only && relief.bevel.is_none() && relief.contour.is_none() {
+        return None;
+    }
     let own: Bounds = frames
         .iter()
         .map(|(frame, transform)| ink_bounds(frame, *transform))
@@ -106,6 +180,16 @@ fn draw_front(canvas: &mut Pixmap, drawn: &Pixmap, grid: Grid, relief: &Relief, 
             bevel_normal(bevel, inside, grid.scale, index % columns, index / columns)
         });
         if normal.is_none() && rim_only {
+            // The picture itself shows here, not what lies behind the front.
+            let left: u16 = 255 - u16::from(source.alpha());
+            let fade = |channel: u8| (u16::from(channel) * left / 255) as u8;
+            *pixel = PremultipliedColorU8::from_rgba(
+                fade(pixel.red()),
+                fade(pixel.green()),
+                fade(pixel.blue()),
+                fade(pixel.alpha()),
+            )
+            .unwrap_or(*pixel);
             continue;
         }
         let shade: Shade = normal.map_or(flat, |normal| relief.lighting.shade(normal));

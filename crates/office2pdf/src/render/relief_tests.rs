@@ -106,3 +106,47 @@ fn a_contour_runs_around_the_outline() {
     assert_eq!(at(&raised, 8.0, 30.0), (100, 255));
     assert_eq!(at(&raised, 12.0, 30.0), (50, 255));
 }
+
+#[test]
+fn a_contour_does_not_cover_the_picture_it_runs_around() {
+    let frame = square();
+    let frames = [(&frame, Transform::identity())];
+    let mut relief = relief(None, None);
+    assert!(raise(&frames, &relief, true).is_none());
+    relief.contour = Some((3.0, [200, 0, 0]));
+    let raised = raise(&frames, &relief, true).unwrap();
+    assert_eq!(at(&raised, 8.0, 30.0), (100, 255));
+    assert_eq!(at(&raised, 30.0, 30.0).1, 0);
+}
+
+#[test]
+fn a_picture_is_lit_at_its_own_fineness() {
+    let encoded = |format: image::ImageFormat| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(9, 7, image::Rgb([100, 100, 100]))
+            .write_to(&mut bytes, format)
+            .unwrap();
+        Bytes::new(bytes.into_inner())
+    };
+    for (kind, format) in [
+        (image::ImageFormat::Png, ExchangeFormat::Png),
+        (image::ImageFormat::Jpeg, ExchangeFormat::Jpg),
+    ] {
+        let picture = Image::plain(RasterImage::plain(encoded(kind), format).unwrap());
+        let mut frame = Frame::hard(Size::splat(Abs::pt(60.0)));
+        frame.push(
+            Point::zero(),
+            FrameItem::Image(picture, Size::splat(Abs::pt(60.0)), Span::detached()),
+        );
+        let lit = light_pictures(&frame, &relief(None, None));
+        let Some((_, FrameItem::Image(picture, ..))) = lit.items().next() else {
+            panic!("the picture is gone");
+        };
+        let ImageKind::Raster(raster) = picture.kind() else {
+            panic!("not a bitmap");
+        };
+        assert_eq!(raster.format(), RasterFormat::Exchange(format));
+        assert_eq!((raster.width(), raster.height()), (9, 7));
+        assert!(raster.dynamic().to_rgb8().get_pixel(4, 3)[0].abs_diff(50) <= 1);
+    }
+}

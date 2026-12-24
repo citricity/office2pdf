@@ -4262,7 +4262,14 @@ impl<'a> SlideXmlParser<'a> {
                             (self.shape.x, self.shape.y, self.shape.cx, self.shape.cy),
                             &mut self.shape.rotation_deg,
                         );
-                        effects.relief = staged.as_ref().and_then(|(scene, _)| scene.relief());
+                        if let Some((scene, _)) = &staged {
+                            scene.limit(&mut effects);
+                            effects.relief = if self.shape.blip_embed.is_some() {
+                                scene.picture_relief()
+                            } else {
+                                scene.relief()
+                            };
+                        }
                         let text_scene: Option<Scene3d> = self
                             .shape
                             .text_scene
@@ -4572,7 +4579,10 @@ impl<'a> SlideXmlParser<'a> {
                     (self.pic.x, self.pic.y, self.pic.cx, self.pic.cy),
                     &mut self.pic.rotation_deg,
                 );
-                effects.relief = staged.as_ref().and_then(|(scene, _)| scene.relief());
+                if let Some((scene, _)) = &staged {
+                    scene.limit(&mut effects);
+                    effects.relief = scene.picture_relief();
+                }
                 self.pic.fill_rect = self.pic.fill_rect.or(self.pic.crop_margin);
                 if self.pic.custom_geometry.is_empty() {
                     self.pic.custom_geometry = preset_clip_path(&self.pic);

@@ -396,6 +396,28 @@ impl Scene3d {
         })
     }
 
+    /// The form a picture is shown in: its front is lit even where it is flat.
+    pub(super) fn picture_relief(&self) -> Option<Relief> {
+        if self.wireframe || !self.faces_viewer() {
+            return None;
+        }
+        Some(Relief {
+            lighting: self.lighting()?,
+            bevel: self.bevel,
+            depth: None,
+            contour: self.contour(),
+        })
+    }
+
+    /// PowerPoint draws neither a soft edge nor an inner shadow on a shape
+    /// with a bevel, a contour or some depth.
+    pub(super) fn limit(&self, effects: &mut Effects) {
+        if self.bevel.is_some() || self.depth > 0.0 || self.contour().is_some() {
+            effects.soft_edge = None;
+            effects.inner_shadow = None;
+        }
+    }
+
     fn contour(&self) -> Option<(f64, [u8; 3])> {
         self.contour_color
             .filter(|_| self.contour_width > 0.0)

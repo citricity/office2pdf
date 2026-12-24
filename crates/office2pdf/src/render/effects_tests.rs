@@ -252,3 +252,34 @@ fn text_with_a_gradient_has_its_effects_too() {
     assert_eq!(shadows("red"), 1);
     assert_eq!(shadows("gradient.linear(red, blue)"), 1);
 }
+
+/// The shadow of a glow is as strong as the glow.
+#[test]
+fn a_glow_casts_a_shadow_of_its_own_strength() {
+    let mut frame = Frame::hard(Size::splat(Abs::pt(100.0)));
+    frame.push(
+        Point::splat(Abs::pt(30.0)),
+        FrameItem::Shape(
+            typst::visualize::Geometry::Rect(Size::splat(Abs::pt(40.0)))
+                .filled(Paint::Solid(typst::visualize::Color::BLACK)),
+            Span::detached(),
+        ),
+    );
+    let mut effects = shadow(0.0, pose(0.0, 0.0));
+    effects.glow = Some(Glow {
+        radius: 20.0,
+        color: [255, 0, 0],
+        opacity: 0.4,
+    });
+    let cast_shadow = effects.outer_shadow.unwrap();
+    let frames = [(&frame, Transform::identity())];
+    let (pixels, grid) = cast(&frames, Transform::identity(), &cast_shadow, &effects).unwrap();
+    let alpha = |x: f64| {
+        let at = |place: f64, from: f64| ((place - from) * grid.scale) as u32;
+        let pixel = pixels.pixel(at(x, grid.left), at(50.0, grid.top)).unwrap();
+        f64::from(pixel.alpha()) / 255.0
+    };
+    assert!((alpha(50.0) - 1.0).abs() < 0.02);
+    assert!((alpha(72.0) - 0.4).abs() < 0.03, "{}", alpha(72.0));
+    assert!(alpha(89.0) < 0.03);
+}

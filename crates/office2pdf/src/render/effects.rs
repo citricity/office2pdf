@@ -33,7 +33,7 @@ use typst::visualize::{
 use typst_layout::Page;
 
 use super::frame_raster::{Bounds, Grid, Ink, Plane, draw, ink_bounds, join};
-use super::relief::raise;
+use super::relief::{light_pictures, raise};
 use crate::ir::{EffectPose, EffectShadow, Effects, Glow, Reflection};
 
 /// What the metadata of a shape with effects starts with.
@@ -175,7 +175,20 @@ fn draw_around(frame: &mut Frame, shape: &ShapeEffects) {
     let mut held: Vec<GroupItem> = Vec::new();
     gather_boxes(frame, Transform::identity(), &mut held);
     let mut held = held.into_iter();
-    let (body, text) = (held.next(), held.next());
+    let (mut body, text) = (held.next(), held.next());
+    // A bevel lights the picture anew, so it starts from the unlit one.
+    let raised: Option<Layer> = shape.effects.relief.as_ref().and_then(|relief| {
+        let group = body.as_mut()?;
+        let turned: Transform = turn(-shape.rotation_deg, shape.centre);
+        let is_picture: bool = holds_picture(&group.frame);
+        // The light turns with the shape.
+        let at: Transform = turned.pre_concat(group.transform);
+        let layer = raise(&[(&group.frame, at)], relief, is_picture);
+        if is_picture {
+            group.frame = light_pictures(&group.frame, relief);
+        }
+        layer
+    });
     let mut items: Vec<(Point, FrameItem)> = Vec::new();
     let mut add = |item: FrameItem| items.push((Point::zero(), item));
 
@@ -236,12 +249,7 @@ fn draw_around(frame: &mut Frame, shape: &ShapeEffects) {
             }
         }
     }
-    if let Some(relief) = &effects.relief {
-        let holds_picture: bool = solid.iter().any(|(frame, _)| holds_picture(frame));
-        // The light turns with the shape.
-        let layer = raise(&under(&solid, turned), relief, holds_picture);
-        add_layer(&mut add, layer, turned);
-    }
+    add_layer(&mut add, raised, turned);
     if let Some(shadow) = &effects.inner_shadow {
         let axes = axes(&shadow.pose);
         add_layer(&mut add, sink(&solid, axes, shadow), axes);
@@ -389,8 +397,7 @@ fn cast(
     let sigma: f64 = shadow.blur_radius * BLUR_SIGMA;
     let glow: f64 = effects.glow.map_or(0.0, |glow| glow.radius);
     let soft: f64 = effects.soft_edge.unwrap_or(0.0);
-    let inner: f64 =
-        (sigma.powi(2) + (glow * GLOW_SIGMA).powi(2) + (soft * SOFT_EDGE_SIGMA).powi(2)).sqrt();
+    let inner: f64 = sigma.hypot(soft * SOFT_EDGE_SIGMA);
     let grid = Grid::over(
         bounds(&posed, Transform::identity())?,
         shadow.blur_radius + glow + 0.5,
@@ -400,10 +407,19 @@ fn cast(
     if soft > 0.0 {
         plane.grow(-soft * SOFT_EDGE_REACH * grid.scale);
     }
-    if glow > 0.0 {
-        plane.grow(glow * GLOW_REACH * grid.scale);
-    }
+    // The glow casts a shadow too, as strong as the glow is.
+    let halo: Option<(Plane, f32)> = effects.glow.map(|glow| {
+        let mut halo = plane.clone();
+        halo.grow(glow.radius * GLOW_REACH * grid.scale);
+        halo.blur(inner.hypot(glow.radius * GLOW_SIGMA) * grid.scale);
+        (halo, glow.opacity as f32)
+    });
     plane.blur(inner * grid.scale);
+    if let Some((halo, strength)) = halo {
+        for (sample, halo) in plane.samples.iter_mut().zip(&halo.samples) {
+            *sample += (1.0 - *sample) * halo * strength;
+        }
+    }
     Some((tint(&plane, shadow.color, shadow.opacity)?, grid))
 }
 
