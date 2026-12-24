@@ -1,9 +1,11 @@
-//! Elements drawn turned, sheared or squashed by a 3-D camera.
+//! Elements drawn turned, sheared or squashed by a 3-D camera, and WordArt.
 
 use std::fmt::Write;
 
 use super::*;
-use crate::ir::{ProjectedElement, ProjectionPivot};
+use crate::ir::{ProjectedElement, ProjectionPivot, WarpedText};
+use crate::render::warp_outline::{is_known_warp, runs_along_tracks};
+use crate::render::warped_text::warp_marker;
 
 /// Typst has no matrix transform, so the map is taken apart into a turn of a
 /// horizontal shear of a stretch: `R(turn) · Shear(shear) · diag(x, y)`.
@@ -76,10 +78,11 @@ pub(super) fn write_projected(
         format_f64(factors.shear_deg),
         format_f64(factors.stretch.0 * 100.0),
         format_f64(factors.stretch.1 * 100.0),
-        format_f64(width),
-        format_f64(height),
+        format_f64(width + UNWRAPPED_WIDTH_PT),
+        format_f64(height + UNWRAPPED_WIDTH_PT),
     );
-    // The element is placed inside its own frame.
+    // The element is placed inside its own frame, with room for text that
+    // does not wrap.
     let at_origin = FixedElement {
         x: 0.0,
         y: 0.0,
@@ -91,6 +94,98 @@ pub(super) fn write_projected(
         out.push_str("]]\n");
     }
     Ok(())
+}
+
+/// Room for a line that does not wrap.
+const UNWRAPPED_WIDTH_PT: f64 = 14_400.0;
+
+/// Lay warped text out where it would stand unwarped, in a box marked for
+/// [`super::super::warped_text`] to draw it along the warp.
+pub(super) fn write_warped(
+    out: &mut String,
+    warped: &WarpedText,
+    ctx: &mut GenCtx,
+) -> Result<(), ConvertError> {
+    let (width, height) = (
+        warped.element.width.max(0.0),
+        warped.element.height.max(0.0),
+    );
+    let mut element = FixedElement {
+        x: 0.0,
+        y: 0.0,
+        ..warped.element.clone()
+    };
+    let turned: bool = warped.rotation_deg != 0.0;
+    if turned {
+        let (dx, dy) = centre_pivot_shift(width, height, warped.rotation_deg, false, false);
+        let _ = write!(
+            out,
+            "#move(dx: {}pt, dy: {}pt)[#rotate({}deg, origin: top + left, reflow: false)[",
+            format_f64(dx),
+            format_f64(dy),
+            format_f64(warped.rotation_deg)
+        );
+    }
+    if let FixedElementKind::TextBox(text_box) = &mut element.kind
+        && is_known_warp(&warped.preset)
+    {
+        // Vertical text is wrapped to the box's height and then warped level.
+        if text_box.text_rotation_deg.take().is_some() {
+            std::mem::swap(&mut element.width, &mut element.height);
+        }
+        // Text on a track never wraps: it is set smaller when it is too long.
+        text_box.no_wrap |= runs_along_tracks(&warped.preset);
+        // Only the text's own shape counts, so an unwrapped line may have all
+        // the room it needs.
+        if text_box.no_wrap {
+            element.width = UNWRAPPED_WIDTH_PT;
+        }
+        text_box.auto_fit = false;
+        text_box.vertical_align = TextBoxVerticalAlign::Top;
+        let marker: String = warp_marker(
+            &warped.preset,
+            (width, height),
+            &line_alignments(&text_box.content),
+            &warped.adjustments,
+        );
+        let _ = write!(
+            out,
+            "#box(width: {}pt, height: {}pt, clip: true)[#place(top + left, metadata(\"{}\"))#place(top + left)[",
+            format_f64(width),
+            format_f64(height),
+            escape_typst_string(&marker),
+        );
+        generate_fixed_element(out, &element, height, ctx)?;
+        out.push_str("]]");
+    } else {
+        generate_fixed_element(out, &element, height, ctx)?;
+    }
+    if turned {
+        out.push_str("]]\n");
+    }
+    Ok(())
+}
+
+/// Each written line's alignment, as the share of the free width before it.
+fn line_alignments(content: &[Block]) -> Vec<f64> {
+    let mut alignments: Vec<f64> = Vec::new();
+    for block in content {
+        let Block::Paragraph(paragraph) = block else {
+            continue;
+        };
+        let share: f64 = match paragraph.style.alignment {
+            Some(Alignment::Center) => 0.5,
+            Some(Alignment::Right) => 1.0,
+            _ => 0.0,
+        };
+        let text: String = paragraph.runs.iter().map(|run| run.text.as_str()).collect();
+        alignments.extend(
+            text.split(['\n', '\u{b}'])
+                .filter(|line| !line.trim().is_empty())
+                .map(|_| share),
+        );
+    }
+    alignments
 }
 
 /// Define `pivot`, the centre of the block a box's text fills. The block is as

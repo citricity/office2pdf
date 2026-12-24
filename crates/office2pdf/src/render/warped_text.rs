@@ -1,0 +1,683 @@
+//! Fit WordArt text to its warp.
+//!
+//! PowerPoint paints warped text as outlines and lays the text itself, unseen,
+//! where it would stand unwarped, which is what a reader selects. So does this
+//! pass: codegen lays the text out in a clipped box that opens with a
+//! [`WARP_MARKER`] metadata, and once Typst has shaped and wrapped it, the
+//! glyphs' outlines are drawn along the warp and the glyphs themselves turned
+//! clear.
+
+use typst::foundations::Value;
+use typst::introspection::{MetadataElem, Tag};
+use typst::layout::{Abs, Frame, FrameItem, Point, Transform};
+use typst::syntax::Span;
+use typst::text::TextItem;
+use typst::visualize::{Color, Curve, CurveItem, FillRule, Geometry, Paint, Shape};
+use typst_layout::Page;
+
+use super::warp_outline::{Course, Dot, Rail, Stack, Track, WarpOutline, warp_outline};
+
+/// What the metadata of a box of warped text starts with.
+pub(super) const WARP_MARKER: &str = "o2p-warp";
+
+/// The marker's text: the preset, the box, each line's alignment as a share of
+/// the free width before it, and the adjustments.
+pub(super) fn warp_marker(
+    preset: &str,
+    (width, height): (f64, f64),
+    alignments: &[f64],
+    adjustments: &[(String, f64)],
+) -> String {
+    let alignments: Vec<String> = alignments.iter().map(f64::to_string).collect();
+    let adjustments: Vec<String> = adjustments
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
+    format!(
+        "{WARP_MARKER}|{preset}|{width}|{height}|{}|{}",
+        alignments.join(","),
+        adjustments.join(",")
+    )
+}
+
+struct Warp {
+    width: f64,
+    outline: WarpOutline,
+    alignments: Vec<f64>,
+}
+
+fn parse_marker(text: &str) -> Option<Warp> {
+    let mut parts = text
+        .strip_prefix(WARP_MARKER)?
+        .strip_prefix('|')?
+        .split('|');
+    let preset: &str = parts.next()?;
+    let width: f64 = parts.next()?.parse().ok()?;
+    let height: f64 = parts.next()?.parse().ok()?;
+    let alignments: Vec<f64> = parts
+        .next()?
+        .split(',')
+        .filter_map(|value| value.parse().ok())
+        .collect();
+    let adjustments: Vec<(String, f64)> = parts
+        .next()?
+        .split(',')
+        .filter_map(|entry| {
+            let (name, value) = entry.split_once('=')?;
+            Some((name.to_string(), value.parse().ok()?))
+        })
+        .collect();
+    Some(Warp {
+        width,
+        outline: warp_outline(preset, &adjustments, (width, height))?,
+        alignments,
+    })
+}
+
+pub(super) fn warp_marked_text(pages: &mut [Page]) {
+    for page in pages.iter_mut() {
+        if holds_marker(&page.frame) {
+            warp_frame(&mut page.frame);
+        }
+    }
+}
+
+fn marker_of(item: &FrameItem) -> Option<Warp> {
+    let FrameItem::Tag(Tag::Start(content, _)) = item else {
+        return None;
+    };
+    match &content.to_packed::<MetadataElem>()?.value {
+        Value::Str(text) => parse_marker(text.as_str()),
+        _ => None,
+    }
+}
+
+fn holds_marker(frame: &Frame) -> bool {
+    frame.items().any(|(_, item)| match item {
+        FrameItem::Group(group) => holds_marker(&group.frame),
+        item => marker_of(item).is_some(),
+    })
+}
+
+/// The marker of the box this frame is, not looking into boxes inside it.
+fn own_marker(frame: &Frame) -> Option<Warp> {
+    frame.items().find_map(|(_, item)| match item {
+        FrameItem::Group(group) if group.clip.is_none() => own_marker(&group.frame),
+        FrameItem::Group(_) => None,
+        item => marker_of(item),
+    })
+}
+
+fn warp_frame(frame: &mut Frame) {
+    let mut items: Vec<(Point, FrameItem)> = frame.items().cloned().collect();
+    for (_, item) in &mut items {
+        let FrameItem::Group(group) = item else {
+            continue;
+        };
+        if !holds_marker(&group.frame) {
+            continue;
+        }
+        match own_marker(&group.frame).filter(|_| group.clip.is_some()) {
+            Some(warp) => {
+                group.clip = None;
+                warp_box(&mut group.frame, &warp);
+            }
+            None => warp_frame(&mut group.frame),
+        }
+    }
+    frame.clear();
+    frame.push_multiple(items);
+}
+
+/// Something of the text to draw, its outline in the box's points.
+struct Inked {
+    outline: Vec<Stroke>,
+    paint: Paint,
+    stroke: Option<typst::visualize::FixedStroke>,
+    /// Along the line, where a rigid piece turns about.
+    middle: f64,
+    baseline: f64,
+    /// An underline or a strike, which bends with its line.
+    is_rule: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Stroke {
+    Move(Dot),
+    Line(Dot),
+    Cubic(Dot, Dot, Dot),
+    Close,
+}
+
+struct Line {
+    baseline: f64,
+    /// How far above its baseline the line meets a track.
+    rise: f64,
+    size: f64,
+    left: f64,
+    right: f64,
+    pieces: Vec<Inked>,
+}
+
+/// More glyphs than any WordArt holds; past it the text is left as it is.
+const MOST_GLYPHS: usize = 20_000;
+
+fn warp_box(frame: &mut Frame, warp: &Warp) {
+    let mut lines: Vec<Line> = Vec::new();
+    let mut glyphs: usize = 0;
+    collect(frame, Transform::identity(), &mut lines, &mut glyphs);
+    if glyphs == 0 || glyphs > MOST_GLYPHS {
+        return;
+    }
+    lines.sort_by(|a, b| a.baseline.total_cmp(&b.baseline));
+    let lines: Vec<Line> = join_lines(lines);
+    let drawn: Vec<Shape> = match &warp.outline {
+        WarpOutline::Bands(bands) => stretch(&lines, bands),
+        WarpOutline::Courses(courses) => follow(&lines, courses, &warp.alignments),
+    };
+    clear_ink(frame);
+    // Text that does not wrap was laid out in a wider box; bring it home.
+    let left: f64 = lines
+        .iter()
+        .map(|line| line.left)
+        .fold(f64::INFINITY, f64::min);
+    let right: f64 = lines.iter().map(|line| line.right).fold(left, f64::max);
+    if left > warp.width || right > warp.width {
+        let share: f64 = warp.alignments.first().copied().unwrap_or(0.0);
+        let home: f64 = share * (warp.width - (right - left)).max(0.0);
+        frame.translate(Point::with_x(Abs::pt(home - left)));
+    }
+    for shape in drawn {
+        frame.push(Point::zero(), FrameItem::Shape(shape, Span::detached()));
+    }
+}
+
+/// Gather each text item as a line of its own.
+fn collect(frame: &Frame, transform: Transform, lines: &mut Vec<Line>, glyphs: &mut usize) {
+    for (position, item) in frame.items() {
+        let at: Transform = transform.pre_concat(Transform::translate(position.x, position.y));
+        match item {
+            FrameItem::Group(group) => {
+                collect(&group.frame, at.pre_concat(group.transform), lines, glyphs);
+            }
+            FrameItem::Text(text) => {
+                *glyphs = glyphs.saturating_add(text.glyphs.len());
+                if *glyphs > MOST_GLYPHS {
+                    return;
+                }
+                lines.push(text_line(text, at));
+            }
+            // An underline or a strike belongs to the line above it.
+            FrameItem::Shape(shape, _) => {
+                if let Some(last) = lines.last_mut()
+                    && let Some(rule) = rule_piece(shape, at, last.baseline)
+                {
+                    last.pieces.push(rule);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn dot(point: Point) -> Dot {
+    (point.x.to_pt(), point.y.to_pt())
+}
+
+fn text_line(text: &TextItem, at: Transform) -> Line {
+    let size: f64 = text.size.to_pt();
+    let scale: f64 = size / text.font.units_per_em();
+    let face = text.font.ttf();
+    let origin: Dot = dot(Point::zero().transform(at));
+    let mut pen: f64 = 0.0;
+    let mut pieces: Vec<Inked> = Vec::new();
+    for glyph in &text.glyphs {
+        let advance: f64 = glyph.x_advance.at(text.size).to_pt();
+        let offset: Dot = (
+            pen + glyph.x_offset.at(text.size).to_pt(),
+            -glyph.y_offset.at(text.size).to_pt(),
+        );
+        let mut outline = GlyphOutline {
+            strokes: Vec::new(),
+            pen: (0.0, 0.0),
+            place: Box::new(|x: f32, y: f32| {
+                dot(Point::new(
+                    Abs::pt(offset.0 + f64::from(x) * scale),
+                    Abs::pt(offset.1 - f64::from(y) * scale),
+                )
+                .transform(at))
+            }),
+        };
+        if face
+            .outline_glyph(ttf_parser::GlyphId(glyph.id), &mut outline)
+            .is_some()
+        {
+            pieces.push(Inked {
+                outline: outline.strokes,
+                paint: text.fill.clone(),
+                stroke: text.stroke.clone(),
+                middle: origin.0 + pen + advance / 2.0,
+                baseline: origin.1,
+                is_rule: false,
+            });
+        }
+        pen += advance;
+    }
+    Line {
+        baseline: origin.1,
+        rise: track_rise(f64::from(face.ascender()), f64::from(face.descender())) * size,
+        size,
+        left: origin.0,
+        right: origin.0 + pen,
+        pieces,
+    }
+}
+
+/// How far above its baseline PowerPoint hangs a line on a track, in ems: a
+/// line is 1.2 em high, split as the font's ascent and descent are, and the
+/// track runs 0.779 em below its top. Measured over nine families.
+fn track_rise(ascent: f64, descent: f64) -> f64 {
+    let height: f64 = ascent - descent;
+    if ascent > 0.0 && height > 0.0 {
+        0.779 - 1.2 * ascent / height
+    } else {
+        -0.19
+    }
+}
+
+struct GlyphOutline<F> {
+    strokes: Vec<Stroke>,
+    pen: (f32, f32),
+    place: Box<F>,
+}
+
+impl<F: Fn(f32, f32) -> Dot> ttf_parser::OutlineBuilder for GlyphOutline<F> {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.pen = (x, y);
+        self.strokes.push(Stroke::Move((self.place)(x, y)));
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.pen = (x, y);
+        self.strokes.push(Stroke::Line((self.place)(x, y)));
+    }
+
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        let pen: (f32, f32) = self.pen;
+        let toward = |from: f32, control: f32| from + (control - from) * 2.0 / 3.0;
+        self.curve_to(
+            toward(pen.0, x1),
+            toward(pen.1, y1),
+            toward(x, x1),
+            toward(y, y1),
+            x,
+            y,
+        );
+    }
+
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.pen = (x, y);
+        self.strokes.push(Stroke::Cubic(
+            (self.place)(x1, y1),
+            (self.place)(x2, y2),
+            (self.place)(x, y),
+        ));
+    }
+
+    fn close(&mut self) {
+        self.strokes.push(Stroke::Close);
+    }
+}
+
+/// A level line drawn with the text, as the bar it paints.
+fn rule_piece(shape: &Shape, at: Transform, baseline: f64) -> Option<Inked> {
+    let stroke = shape.stroke.as_ref()?;
+    let Geometry::Line(end) = &shape.geometry else {
+        return None;
+    };
+    let (from, to) = (dot(Point::zero().transform(at)), dot(end.transform(at)));
+    let half: f64 = stroke.thickness.to_pt() / 2.0;
+    if (from.1 - to.1).abs() > 0.01 || half <= 0.0 {
+        return None;
+    }
+    Some(Inked {
+        outline: vec![
+            Stroke::Move((from.0, from.1 - half)),
+            Stroke::Line((to.0, to.1 - half)),
+            Stroke::Line((to.0, to.1 + half)),
+            Stroke::Line((from.0, from.1 + half)),
+            Stroke::Close,
+        ],
+        paint: stroke.paint.clone(),
+        stroke: None,
+        middle: (from.0 + to.0) / 2.0,
+        baseline,
+        is_rule: true,
+    })
+}
+
+/// Put the items that share a baseline, or nearly do (a raised character),
+/// on one line. The largest type sets where the line meets its track.
+fn join_lines(items: Vec<Line>) -> Vec<Line> {
+    let mut lines: Vec<Line> = Vec::new();
+    for item in items {
+        match lines.last_mut() {
+            Some(line)
+                if item.baseline - line.baseline < 0.5 * line.size.min(item.size)
+                    || (item.right <= item.left && item.pieces.is_empty()) =>
+            {
+                if item.size > line.size {
+                    line.baseline = item.baseline;
+                    line.rise = item.rise;
+                    line.size = item.size;
+                }
+                line.left = line.left.min(item.left);
+                line.right = line.right.max(item.right);
+                line.pieces.extend(item.pieces);
+            }
+            _ => lines.push(item),
+        }
+    }
+    lines
+}
+
+/// Share `count` lines among `parts`, the first ones taking what is left over.
+fn shares(count: usize, parts: usize) -> Vec<std::ops::Range<usize>> {
+    let parts: usize = parts.max(1);
+    let mut from: usize = 0;
+    (0..parts)
+        .map(|part| {
+            let share: usize = count / parts + usize::from(part < count % parts);
+            let range = from..from + share;
+            from += share;
+            range
+        })
+        .collect()
+}
+
+/// Stretch the text's ink over the bands. The ink's width is that of all the
+/// lines, its height that of the lines in each band.
+fn stretch(lines: &[Line], bands: &[(Rail, Rail)]) -> Vec<Shape> {
+    let everything: Option<[f64; 4]> = ink_box(lines);
+    let Some([left, _, right, _]) = everything.filter(|ink| ink[2] > ink[0]) else {
+        return Vec::new();
+    };
+    // Several bands give every line the reach of the tallest and deepest.
+    let reach: Option<(f64, f64)> = (bands.len() > 1).then(|| {
+        lines
+            .iter()
+            .filter_map(|line| {
+                let ink: [f64; 4] = ink_box(std::slice::from_ref(line))?;
+                Some((line.baseline - ink[1], ink[3] - line.baseline))
+            })
+            .fold((0.0_f64, 0.0_f64), |most, line| {
+                (most.0.max(line.0), most.1.max(line.1))
+            })
+    });
+    let mut drawn: Vec<Shape> = Vec::new();
+    for ((top, bottom), share) in bands.iter().zip(shares(lines.len(), bands.len())) {
+        let lines: &[Line] = &lines[share];
+        let Some([_, mut high, _, mut low]) = ink_box(lines).filter(|ink| ink[3] > ink[1]) else {
+            continue;
+        };
+        if let (Some((up, down)), Some(first), Some(last)) = (reach, lines.first(), lines.last()) {
+            high = first.baseline - up;
+            low = last.baseline + down;
+        }
+        let bend = |(x, y): Dot| -> Dot {
+            let along: f64 = (x - left) / (right - left);
+            let down: f64 = (y - high) / (low - high);
+            let (a, b) = (top.at(along), bottom.at(along));
+            (a.0 + (b.0 - a.0) * down, a.1 + (b.1 - a.1) * down)
+        };
+        paint(
+            lines
+                .iter()
+                .flat_map(|line| &line.pieces)
+                .map(|piece| (piece, bend_outline(&piece.outline, &bend))),
+            &mut drawn,
+        );
+    }
+    drawn
+}
+
+fn ink_box(lines: &[Line]) -> Option<[f64; 4]> {
+    let mut ink: Option<[f64; 4]> = None;
+    let mut take = |(x, y): Dot| {
+        let [left, high, right, low] = ink.unwrap_or([x, y, x, y]);
+        ink = Some([left.min(x), high.min(y), right.max(x), low.max(y)]);
+    };
+    for piece in lines.iter().flat_map(|line| &line.pieces) {
+        let mut pen: Dot = (0.0, 0.0);
+        for stroke in &piece.outline {
+            match *stroke {
+                Stroke::Move(to) | Stroke::Line(to) => {
+                    take(to);
+                    pen = to;
+                }
+                Stroke::Cubic(a, b, to) => {
+                    for step in 1..=8 {
+                        take(cubic_at(pen, a, b, to, f64::from(step) / 8.0));
+                    }
+                    pen = to;
+                }
+                Stroke::Close => {}
+            }
+        }
+    }
+    ink
+}
+
+fn mix(a: Dot, b: Dot, share: f64) -> Dot {
+    (a.0 + (b.0 - a.0) * share, a.1 + (b.1 - a.1) * share)
+}
+
+fn cubic_at(a: Dot, b: Dot, c: Dot, d: Dot, t: f64) -> Dot {
+    let (ab, bc, cd) = (mix(a, b, t), mix(b, c, t), mix(c, d, t));
+    mix(mix(ab, bc, t), mix(bc, cd, t), t)
+}
+
+/// Bend an outline, cut finely enough for its straight edges to curve.
+fn bend_outline(outline: &[Stroke], bend: &impl Fn(Dot) -> Dot) -> Vec<Stroke> {
+    const PIECES: usize = 24;
+    let mut bent: Vec<Stroke> = Vec::with_capacity(outline.len() * PIECES);
+    let (mut pen, mut start): (Dot, Dot) = ((0.0, 0.0), (0.0, 0.0));
+    let line = |from: Dot, to: Dot, bent: &mut Vec<Stroke>| {
+        let (a, middle, b) = (bend(from), bend(mix(from, to, 0.5)), bend(to));
+        let sag: f64 = (middle.0 - (a.0 + b.0) / 2.0).hypot(middle.1 - (a.1 + b.1) / 2.0);
+        // A piece's middle can stay put while its quarters do not.
+        let quarter: Dot = bend(mix(from, to, 0.25));
+        let even: Dot = mix(a, b, 0.25);
+        let skew: f64 = (quarter.0 - even.0).hypot(quarter.1 - even.1);
+        let pieces: usize = if sag.max(skew) > 0.02 { PIECES } else { 1 };
+        for piece in 1..=pieces {
+            bent.push(Stroke::Line(bend(mix(
+                from,
+                to,
+                piece as f64 / pieces as f64,
+            ))));
+        }
+    };
+    for stroke in outline {
+        match *stroke {
+            Stroke::Move(to) => {
+                bent.push(Stroke::Move(bend(to)));
+                (pen, start) = (to, to);
+            }
+            Stroke::Line(to) => {
+                line(pen, to, &mut bent);
+                pen = to;
+            }
+            Stroke::Cubic(a, b, to) => {
+                bent.push(Stroke::Cubic(bend(a), bend(b), bend(to)));
+                pen = to;
+            }
+            Stroke::Close => {
+                if pen != start {
+                    line(pen, start, &mut bent);
+                }
+                bent.push(Stroke::Close);
+                pen = start;
+            }
+        }
+    }
+    bent
+}
+
+/// Run the lines along the courses, each glyph turned but not bent.
+fn follow(lines: &[Line], courses: &[Course], alignments: &[f64]) -> Vec<Shape> {
+    let mut placed: Vec<(usize, Track)> = Vec::new();
+    for (course, share) in courses.iter().zip(shares(lines.len(), courses.len())) {
+        // Where a line meets its track.
+        let hang = |line: &Line| line.baseline + line.rise;
+        let Some((first, last)) = lines[share.clone()]
+            .first()
+            .zip(lines[share.clone()].last())
+        else {
+            continue;
+        };
+        let level: f64 = match course.stack {
+            Stack::Last => hang(last),
+            Stack::First => hang(first),
+            Stack::Middle if share.len() == 1 => hang(first),
+            // The middle of the block of 1.2 em lines.
+            Stack::Middle => {
+                let top: f64 = hang(first) - 0.779 * first.size;
+                let bottom: f64 = hang(last) + (1.2 - 0.779) * last.size;
+                (top + bottom) / 2.0
+            }
+        };
+        for index in share {
+            let above: f64 = level - hang(&lines[index]);
+            let outside: f64 = match course.stack {
+                Stack::First => -above,
+                Stack::Last | Stack::Middle => above,
+            };
+            placed.push((index, course.track(outside)));
+        }
+    }
+    // Text too long for its track is set smaller, all of it alike.
+    let scale: f64 = placed
+        .iter()
+        .map(|(index, track)| {
+            let width: f64 = lines[*index].right - lines[*index].left;
+            if width > track.length() {
+                track.length() / width
+            } else {
+                1.0
+            }
+        })
+        .fold(1.0, f64::min);
+    let mut drawn: Vec<Shape> = Vec::new();
+    for (index, track) in &placed {
+        let line: &Line = &lines[*index];
+        let free: f64 = track.length() - (line.right - line.left) * scale;
+        let indent: f64 = free * alignments.get(*index).copied().unwrap_or(0.0);
+        paint(
+            line.pieces.iter().map(|piece| {
+                let ((x, y), (across, down)) =
+                    track.at(indent + (piece.middle - line.left) * scale);
+                let turn = |(px, py): Dot| -> Dot {
+                    let dx: f64 = (px - piece.middle) * scale;
+                    let dy: f64 = (py - piece.baseline - line.rise) * scale;
+                    (x + across * dx - down * dy, y + down * dx + across * dy)
+                };
+                let bend = |(px, py): Dot| -> Dot {
+                    let ((x, y), (across, down)) = track.at(indent + (px - line.left) * scale);
+                    let dy: f64 = (py - piece.baseline - line.rise) * scale;
+                    (x - down * dy, y + across * dy)
+                };
+                let outline: Vec<Stroke> = if piece.is_rule {
+                    bend_outline(&piece.outline, &bend)
+                } else {
+                    turn_outline(&piece.outline, &turn)
+                };
+                (piece, outline)
+            }),
+            &mut drawn,
+        );
+    }
+    drawn
+}
+
+fn turn_outline(outline: &[Stroke], turn: &impl Fn(Dot) -> Dot) -> Vec<Stroke> {
+    outline
+        .iter()
+        .map(|stroke| match *stroke {
+            Stroke::Move(to) => Stroke::Move(turn(to)),
+            Stroke::Line(to) => Stroke::Line(turn(to)),
+            Stroke::Cubic(a, b, to) => Stroke::Cubic(turn(a), turn(b), turn(to)),
+            Stroke::Close => Stroke::Close,
+        })
+        .collect()
+}
+
+/// Draw pieces of one look as one shape, so that a gradient runs over all of
+/// them.
+fn paint<'a>(pieces: impl Iterator<Item = (&'a Inked, Vec<Stroke>)>, drawn: &mut Vec<Shape>) {
+    let from: usize = drawn.len();
+    for (piece, outline) in pieces {
+        let point = |(x, y): Dot| Point::new(Abs::pt(x), Abs::pt(y));
+        let finite: bool = outline.iter().all(|stroke| match stroke {
+            Stroke::Move(a) | Stroke::Line(a) => a.0.is_finite() && a.1.is_finite(),
+            Stroke::Cubic(a, b, c) => [a, b, c]
+                .iter()
+                .all(|dot| dot.0.is_finite() && dot.1.is_finite()),
+            Stroke::Close => true,
+        });
+        if !finite {
+            continue;
+        }
+        let items = outline.into_iter().map(|stroke| match stroke {
+            Stroke::Move(to) => CurveItem::Move(point(to)),
+            Stroke::Line(to) => CurveItem::Line(point(to)),
+            Stroke::Cubic(a, b, to) => CurveItem::Cubic(point(a), point(b), point(to)),
+            Stroke::Close => CurveItem::Close,
+        });
+        match drawn[from..].last_mut() {
+            Some(Shape {
+                geometry: Geometry::Curve(curve),
+                fill,
+                stroke,
+                ..
+            }) if fill.as_ref() == Some(&piece.paint) && *stroke == piece.stroke => {
+                curve.0.extend(items);
+            }
+            _ => drawn.push(Shape {
+                geometry: Geometry::Curve(Curve(items.collect())),
+                fill: Some(piece.paint.clone()),
+                fill_rule: FillRule::NonZero,
+                stroke: piece.stroke.clone(),
+            }),
+        }
+    }
+}
+
+/// Keep the text for readers and leave its ink to the outlines.
+fn clear_ink(frame: &mut Frame) {
+    let mut items: Vec<(Point, FrameItem)> = Vec::new();
+    for (position, item) in frame.items() {
+        let kept: FrameItem = match item {
+            FrameItem::Group(group) => {
+                let mut group = group.clone();
+                clear_ink(&mut group.frame);
+                FrameItem::Group(group)
+            }
+            FrameItem::Text(text) => {
+                let mut text: TextItem = text.clone();
+                text.fill = Paint::Solid(Color::from_u8(0, 0, 0, 0));
+                text.stroke = None;
+                FrameItem::Text(text)
+            }
+            FrameItem::Shape(..) => continue,
+            item => item.clone(),
+        };
+        items.push((*position, kept));
+    }
+    frame.clear();
+    frame.push_multiple(items);
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "warped_text_tests.rs"]
+mod tests;

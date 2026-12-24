@@ -9,6 +9,7 @@ use super::preset_geometry::{
     GeometrySource, ResolvedGeometry, flip_text_rect, paint_paths, resolve_paths, resolve_preset,
 };
 use super::scene3d::{Scene3d, SceneFrame, show_scene, show_text_scene};
+use super::text_warp::{TextWarp, turn_text, warp_text};
 use super::*;
 use crate::parser::xml_util::OOXML_XML_VERSION;
 
@@ -1001,6 +1002,11 @@ struct ShapeState {
     hidden: bool,
     /// The camera and solid of `<p:spPr>`.
     scene: Option<Scene3d>,
+    /// The `rot` of `<a:bodyPr>`, clockwise in degrees, which turns the text
+    /// within the shape.
+    text_turn_deg: f64,
+    /// The `<a:prstTxWarp>` of `<a:bodyPr>`.
+    text_warp: Option<TextWarp>,
     /// The camera of `<a:bodyPr>`, which turns the text alone.
     text_scene: Option<Scene3d>,
     /// Fallback line color from `<p:style><a:lnRef>` scheme reference.
@@ -1085,6 +1091,8 @@ impl Default for ShapeState {
             hidden: false,
             scene: None,
             text_scene: None,
+            text_turn_deg: 0.0,
+            text_warp: None,
             style_ln_color: None,
             style_ln_alpha: None,
             style_ln_idx: None,
@@ -2276,6 +2284,10 @@ impl<'a> SlideXmlParser<'a> {
         if self.handle_scene3d(e, Some(reader)) {
             return;
         }
+        if e.local_name().as_ref() == b"prstTxWarp" && self.in_shape && self.in_txbody {
+            self.shape.text_warp = TextWarp::read(e, Some(reader));
+            return;
+        }
         let _ = self.handle_start_frames_tables_groups(reader, e)
             || self.handle_start_shape_tree(reader, e)
             || self.handle_start_text_body(reader, e)
@@ -2613,6 +2625,7 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"bodyPr" if self.in_shape && self.in_txbody => {
                 extract_pptx_text_box_body_props(e, &mut self.text_box);
+                self.shape.text_turn_deg = get_attr_i64(e, b"rot").unwrap_or(0) as f64 / 60_000.0;
             }
             // Only `<a:normAutofit/>` shrinks text. `<a:spAutoFit/>` grows the
             // shape to the text and leaves the run's declared size alone
@@ -3023,6 +3036,10 @@ impl<'a> SlideXmlParser<'a> {
     /// the original dispatch order.
     fn handle_empty(&mut self, e: &BytesStart<'_>) {
         self.observe_visibility(e);
+        if e.local_name().as_ref() == b"prstTxWarp" && self.in_shape && self.in_txbody {
+            self.shape.text_warp = TextWarp::read(e, None);
+            return;
+        }
         let _ = self.handle_scene3d(e, None)
             || self.handle_empty_geometry_and_picture(e)
             || self.handle_empty_shape_props(e)
@@ -3136,6 +3153,7 @@ impl<'a> SlideXmlParser<'a> {
             // Handle self-closing <a:bodyPr anchor="ctr"/> (no child elements).
             b"bodyPr" if self.in_shape && self.in_txbody => {
                 extract_pptx_text_box_body_props(e, &mut self.text_box);
+                self.shape.text_turn_deg = get_attr_i64(e, b"rot").unwrap_or(0) as f64 / 60_000.0;
             }
             // Only `<a:normAutofit/>` shrinks text. `<a:spAutoFit/>` grows the
             // shape to the text and leaves the run's declared size alone
@@ -3592,6 +3610,12 @@ impl<'a> SlideXmlParser<'a> {
                             &self.ctx,
                             &mut self.warnings,
                         );
+                        if self.shape.text_turn_deg != 0.0 {
+                            elements = turn_text(elements, self.shape.text_turn_deg);
+                        }
+                        if let Some(warp) = self.shape.text_warp.take() {
+                            elements = warp_text(elements, &warp);
+                        }
                         // A shape's own camera also shows its text, and the
                         // text's is then not used on top of it.
                         if let Some((scene, frame)) = staged {

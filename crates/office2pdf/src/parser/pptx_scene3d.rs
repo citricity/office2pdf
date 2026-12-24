@@ -727,7 +727,7 @@ fn light(shape: &mut Shape, shade: FrontShade) {
 }
 
 /// Give a flat box with a fill a shape of its own behind its text.
-fn split_text_boxes(elements: Vec<FixedElement>) -> Vec<FixedElement> {
+pub(super) fn split_text_boxes(elements: Vec<FixedElement>) -> Vec<FixedElement> {
     let mut split: Vec<FixedElement> = Vec::new();
     for mut element in elements {
         if let FixedElementKind::TextBox(text_box) = &mut element.kind

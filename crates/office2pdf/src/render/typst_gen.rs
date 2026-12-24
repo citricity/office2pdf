@@ -3488,6 +3488,9 @@ fn generate_fixed_element(
         FixedElementKind::Projected(projected) => {
             projection::write_projected(out, projected, ctx)?;
         }
+        FixedElementKind::Warped(warped) => {
+            projection::write_warped(out, warped, ctx)?;
+        }
     }
 
     out.push_str("]\n");
@@ -3607,9 +3610,9 @@ fn generate_fixed_text_box(
         inner.text_rotation_deg = None;
         // Remap the insets into the rotated coordinate system: the side a
         // padding lands on after rotation must carry the original value
-        // (e.g. for 270° the original top inset becomes the inner left).
+        // (e.g. for 90° the original top inset becomes the inner left).
         let padding = &text_box.padding;
-        inner.padding = if (rotation - 270.0).abs() < 1.0 {
+        inner.padding = if (rotation - 90.0).abs() < 1.0 {
             crate::ir::Insets {
                 left: padding.top,
                 top: padding.right,

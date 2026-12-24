@@ -922,6 +922,8 @@ fn apply_completed_frame_passes_with(document: &mut PagedDocument, drop_clipped_
     super::word_justified_gap_phases::spread_justified_gaps_as_word_does(&mut pages);
     // After the passes that work in the page's own coordinates.
     super::excel_paper_map::map_marked_pages(&mut pages);
+    // Before clipping is looked at: warped text is not clipped to its box.
+    super::warped_text::warp_marked_text(&mut pages);
     // Once every glyph sits where it paints, and before the blank-page check,
     // so a page whose only text was clipped out of sight counts as blank.
     if drop_clipped_glyphs {

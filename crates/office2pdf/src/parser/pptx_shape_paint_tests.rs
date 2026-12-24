@@ -221,3 +221,42 @@ fn a_text_camera_turns_the_text_alone() {
     // A quarter turn anticlockwise: right becomes up.
     assert!((projected.matrix[2] + 1.0).abs() < 1e-6);
 }
+
+#[test]
+fn a_bodys_rotation_turns_the_text_within_the_shape() {
+    let xfrm = XFRM.replace("<a:xfrm>", r#"<a:xfrm rot="1800000">"#);
+    let page = page(&[sp(
+        "",
+        &format!("{xfrm}{RECT}{BLUE}"),
+        &text(r#"<a:bodyPr rot="720000"/>"#, ""),
+    )]);
+    assert_eq!(get_shape(&page.elements[0]).rotation_deg, Some(30.0));
+    assert_eq!(
+        text_box_data(&page.elements[1]).shape_rotation_deg,
+        Some(42.0)
+    );
+}
+
+#[test]
+fn a_warp_keeps_its_name_and_adjustments() {
+    let body = r#"<a:bodyPr><a:prstTxWarp prst="textArchUp"><a:avLst><a:gd name="adj" fmla="val 9798606"/></a:avLst></a:prstTxWarp></a:bodyPr>"#;
+    let shape = |body: &str| {
+        let shape = sp("", &format!("{XFRM}{RECT}{BLUE}"), &text(body, ""));
+        page(&[shape]).elements
+    };
+    let elements = shape(body);
+    let FixedElementKind::Warped(warped) = &elements[1].kind else {
+        panic!("expected warped text");
+    };
+    assert_eq!(warped.preset, "textArchUp");
+    assert_eq!(warped.adjustments, vec![("adj".to_string(), 9_798_606.0)]);
+    // The shape itself is not bent.
+    assert!(matches!(elements[0].kind, FixedElementKind::Shape(_)));
+
+    let plain = shape(r#"<a:bodyPr><a:prstTxWarp prst="textNoShape"/></a:bodyPr>"#);
+    assert!(
+        !plain
+            .iter()
+            .any(|element| matches!(element.kind, FixedElementKind::Warped(_)))
+    );
+}

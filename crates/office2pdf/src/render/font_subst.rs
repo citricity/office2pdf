@@ -2094,10 +2094,11 @@ const CONTEXT_FREE_FALLBACK_FAMILIES: [&str; 2] = ["Arial", "Times New Roman"];
 /// over. Both halves decide which face the run ends up in.
 type FontRequest = (String, TextScript);
 
-/// The element a camera's projection wraps.
+/// The element a camera's projection or a text warp wraps.
 fn unprojected(kind: &FixedElementKind) -> &FixedElementKind {
     match kind {
-        FixedElementKind::Projected(projected) => &projected.element.kind,
+        FixedElementKind::Projected(projected) => unprojected(&projected.element.kind),
+        FixedElementKind::Warped(warped) => &warped.element.kind,
         kind => kind,
     }
 }
@@ -2157,7 +2158,8 @@ fn collect_document_font_requests(doc: &Document) -> BTreeSet<FontRequest> {
                         FixedElementKind::Image(_)
                         | FixedElementKind::Shape(_)
                         | FixedElementKind::SmartArt(_)
-                        | FixedElementKind::Projected(_) => {}
+                        | FixedElementKind::Projected(_)
+                        | FixedElementKind::Warped(_) => {}
                     }
                 }
             }
@@ -2254,7 +2256,8 @@ pub(crate) fn document_requests_font_families(doc: &Document) -> bool {
                 FixedElementKind::Image(_)
                 | FixedElementKind::Shape(_)
                 | FixedElementKind::SmartArt(_)
-                | FixedElementKind::Projected(_) => false,
+                | FixedElementKind::Projected(_)
+                | FixedElementKind::Warped(_) => false,
             }),
         Page::Sheet(page) => {
             page.header_footer_stories()

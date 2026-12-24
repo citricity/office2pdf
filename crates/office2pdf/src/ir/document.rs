@@ -260,6 +260,21 @@ pub enum FixedElementKind {
     Chart(Box<super::elements::Chart>),
     /// An element drawn turned, sheared or squashed.
     Projected(Box<ProjectedElement>),
+    /// WordArt: a text box whose text is fitted to a warp.
+    Warped(Box<WarpedText>),
+}
+
+/// A text box and the `a:prstTxWarp` its text is fitted to.
+#[derive(Debug, Clone)]
+pub struct WarpedText {
+    /// The text box, with neither fill nor turn of its own.
+    pub element: FixedElement,
+    /// The `prst` name, such as `textArchUp`.
+    pub preset: String,
+    /// The `a:avLst` values by name.
+    pub adjustments: Vec<(String, f64)>,
+    /// Clockwise turn of the whole box about its centre.
+    pub rotation_deg: f64,
 }
 
 /// What a [`ProjectedElement`]'s matrix leaves in place.
