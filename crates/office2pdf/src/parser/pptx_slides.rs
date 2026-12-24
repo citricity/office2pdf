@@ -197,14 +197,22 @@ pub(super) fn parse_smartart_drawing(
     (frame_x_pt, frame_y_pt): (f64, f64),
     choices: SlideChoices,
 ) -> Vec<FixedElement> {
+    let mut defaults = PptxTextBodyStyleDefaults::default();
+    // PowerPoint states it in every drawing it caches.
+    defaults.default_run.pair_kerning = Some(super::theme::BUILT_IN_KERNING);
     let Ok((mut elements, _warnings)) =
-        parse_cached_drawing(drawing_xml, theme, color_map, images, choices)
+        parse_drawing(drawing_xml, theme, color_map, images, choices, &defaults)
     else {
         return Vec::new();
     };
     for element in &mut elements {
         element.x += frame_x_pt;
         element.y += frame_y_pt;
+        if let FixedElementKind::TextBox(text_box) = &mut element.kind
+            && let Some(body) = &mut text_box.powerpoint
+        {
+            body.natural_lines = true;
+        }
     }
     elements
 }
@@ -216,6 +224,18 @@ pub(super) fn parse_cached_drawing(
     images: &SlideImageMap,
     choices: SlideChoices,
 ) -> Result<(Vec<FixedElement>, Vec<ConvertWarning>), ConvertError> {
+    let defaults = PptxTextBodyStyleDefaults::default();
+    parse_drawing(drawing_xml, theme, color_map, images, choices, &defaults)
+}
+
+fn parse_drawing(
+    drawing_xml: &str,
+    theme: &ThemeData,
+    color_map: &ColorMapData,
+    images: &SlideImageMap,
+    choices: SlideChoices,
+    text_defaults: &PptxTextBodyStyleDefaults,
+) -> Result<(Vec<FixedElement>, Vec<ConvertWarning>), ConvertError> {
     let selected_xml = super::compatibility::select_alternate_content(drawing_xml)?;
     let shown_xml: Cow<'_, str> = if choices.include_hidden_objects {
         Cow::Owned(super::shapes::show_hidden_drawings(&selected_xml))
@@ -225,8 +245,6 @@ pub(super) fn parse_cached_drawing(
     let (drawing_xml, mut preset_warnings) =
         super::cached_presets::expand_cached_presets(&shown_xml)?;
     let table_styles: table_styles::TableStyleMap = table_styles::TableStyleMap::new();
-    let inherited_text_body_defaults: PptxTextBodyStyleDefaults =
-        PptxTextBodyStyleDefaults::default();
     let background: ResolvedBackground = ResolvedBackground::default();
     let ctx = SlideParseContext {
         images,
@@ -234,8 +252,8 @@ pub(super) fn parse_cached_drawing(
         theme,
         color_map,
         warning_context: "SmartArt drawing cache",
-        inherited_text_body_defaults: &inherited_text_body_defaults,
-        table_text_defaults: &inherited_text_body_defaults,
+        inherited_text_body_defaults: text_defaults,
+        table_text_defaults: text_defaults,
         table_styles: &table_styles,
         default_text_size_pt: None,
         background: &background,

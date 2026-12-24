@@ -310,9 +310,15 @@ fn smartart_drawing_cache_preserves_text_body_list_and_run_styles() {
         Some((1.0, Color::new(0x11, 0x22, 0x33)))
     );
 
+    let body = text_box.1.powerpoint.as_deref();
+    assert!(body.is_some_and(|body| body.natural_lines));
     let [Block::List(list)] = text_box.1.content.as_slice() else {
         panic!("the two cache paragraphs must remain a single bulleted list");
     };
+    assert_eq!(
+        list.items[0].content[0].runs[0].style.pair_kerning,
+        Some(crate::ir::PairKerning::AtOrAbovePt(12.0))
+    );
     assert_eq!(list.items.len(), 2);
     assert_eq!(list.items[0].level, 1);
     assert_eq!(list.items[0].content[0].runs[0].text, "First item");
@@ -441,7 +447,7 @@ fn cached_text_the_data_has_lost_is_not_drawn() {
 fn a_diagram_keeps_its_place_in_the_stacking_order() {
     let frame = make_smartart_graphic_frame(0, 0, 3_600_000, 1_800_000, "rId5");
     let below = make_text_box(0, 0, 500_000, 200_000, "Below");
-    let above = make_text_box(0, 0, 500_000, 200_000, "Above");
+    let above = make_text_box(0, 0, 500_000, 200_000, "On top");
     let page = parse_page(&build_test_pptx_with_diagram_parts(
         SLIDE_CX,
         SLIDE_CY,
@@ -456,7 +462,7 @@ fn a_diagram_keeps_its_place_in_the_stacking_order() {
             .position(|element| text_of(element).contains(text))
             .unwrap()
     };
-    assert!(at("Below") < at("Inside") && at("Inside") < at("Above"));
+    assert!(at("Below") < at("Inside") && at("Inside") < at("On top"));
 }
 
 #[test]
