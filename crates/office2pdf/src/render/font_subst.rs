@@ -728,6 +728,10 @@ fn table_entry(normalized_family: &str) -> Option<(FamilyClass, &'static [&'stat
         // suppresses an incidental host Aptos while preserving a caller- or
         // package-provided face (issue #1463).
         "aptos" => (SansSerif, &["Noto Sans"]),
+        // The bundled Sartos Narrow has Aptos Narrow's own widths. It is named
+        // `Sartos` here because the book files it so, at a condensed stretch.
+        // Calibri is left out: one from an Office folder would rank above it.
+        "aptos narrow" => (SansSerif, &["Sartos"]),
         // The Gift Budget workbook from issue #982 declares Segoe UI but does
         // not embed it. A host without that proprietary face used Typst's
         // Libertinus Serif default, changing the native instruction panel's
