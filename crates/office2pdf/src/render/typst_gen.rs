@@ -3512,8 +3512,9 @@ fn generate_fixed_element(
         FixedElementKind::Chart(chart) => {
             // A slide chart is laid out at its `<p:graphicFrame>` extent, the
             // way every other fixed element already honours its own.
-            generate_chart_in(out, chart, Some((elem.width, elem.height)));
-            write_chart_user_pictures(out, chart, (elem.width, elem.height), ctx);
+            let chart = pptx_fonts::chart_in_printed_fonts(chart);
+            generate_chart_in(out, &chart, Some((elem.width, elem.height)));
+            write_chart_user_pictures(out, &chart, (elem.width, elem.height), ctx);
         }
         FixedElementKind::Projected(projected) => {
             projection::write_projected(out, projected, ctx)?;

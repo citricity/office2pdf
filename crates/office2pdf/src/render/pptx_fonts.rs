@@ -306,6 +306,19 @@ pub(super) fn symbol_family<'a>(family: &'a str, glyph: &str) -> Option<&'a str>
         .find(|family| has(family))
 }
 
+/// `chart` with the fonts PowerPoint prints in place of those it names.
+pub(super) fn chart_in_printed_fonts(chart: &crate::ir::Chart) -> crate::ir::Chart {
+    let mut chart = chart.clone();
+    let print = |family: &mut Option<String>| {
+        if let Some(name) = family {
+            *name = printed_family(name).to_string();
+        }
+    };
+    print(&mut chart.text_font_family);
+    crate::parser::drawingml::part_typefaces_mut(&mut chart).for_each(print);
+    chart
+}
+
 /// The family PowerPoint prints Latin text naming `family` in.
 pub(super) fn printed_family(family: &str) -> &str {
     let name = family.trim().to_lowercase();
