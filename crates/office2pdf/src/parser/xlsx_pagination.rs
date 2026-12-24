@@ -2108,7 +2108,7 @@ struct TextColumns {
     /// Row ranges, one a printed page; the whole table when the pages are not
     /// known.
     pages: Vec<std::ops::Range<usize>>,
-    /// The columns some cell with a value begins on, in order, for each of
+    /// The columns some cell with a value covers, in order, for each of
     /// `pages`.
     by_page: Vec<std::collections::BTreeSet<usize>>,
     /// One past the last column of the used range.
@@ -2149,7 +2149,7 @@ impl TextColumns {
                     // The column letters of printed headings are no cells.
                     if row_index >= strip {
                         if cell_holds_a_value(cell) {
-                            text.insert(column);
+                            text.extend(column..end);
                         }
                         // A row's fill runs on over the cells past the used
                         // range.

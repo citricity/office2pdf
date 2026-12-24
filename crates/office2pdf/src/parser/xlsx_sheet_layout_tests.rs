@@ -438,10 +438,10 @@ fn a_line_runs_off_the_page_only_where_no_cell_stops_it() {
 fn a_line_goes_on_only_to_a_column_with_a_value_on_the_page() {
     // Twenty-character columns, four to a page. Row 1's line ends in column E
     // and row 2's in column G.
-    let continued = |more: &str| -> Vec<(usize, usize)> {
+    let continued_beside = |more: &str, merge: &str| -> Vec<(usize, usize)> {
         let long = |repeats: usize| "a long line ".repeat(repeats);
         let xml = format!(
-            r#"<cols><col min="1" max="16" width="20" customWidth="1"/></cols><sheetData>{}{}{more}</sheetData>{MARGINS}"#,
+            r#"<cols><col min="1" max="16" width="20" customWidth="1"/></cols><sheetData>{}{}{more}</sheetData>{merge}{MARGINS}"#,
             row(1, &text_cell("A1", 0, &long(10))),
             row(2, &text_cell("A2", 0, &long(14))),
         );
@@ -457,6 +457,7 @@ fn a_line_goes_on_only_to_a_column_with_a_value_on_the_page() {
             })
             .collect()
     };
+    let continued = |more: &str| continued_beside(more, "");
     let far = |cells: &str| row(9, &format!("{cells}{}", text_cell("L9", 0, "z")));
     assert_eq!(continued(""), [(2, 2)], "past the used range");
     assert_eq!(continued(&far("")), [], "a page without a value");
@@ -489,6 +490,17 @@ fn a_line_goes_on_only_to_a_column_with_a_value_on_the_page() {
     );
     let filled_cell = r#"<row r="9"><c r="L9" s="7"/></row>"#;
     assert_eq!(continued(filled_cell), [], "a filled cell uses its own");
+    let merge = r#"<mergeCells count="1"><mergeCell ref="C9:F9"/></mergeCells>"#;
+    assert_eq!(
+        continued_beside(&far(&text_cell("C9", 0, "z")), merge),
+        [(2, 1), (2, 2)],
+        "a merged value stands in every column it covers"
+    );
+    assert_eq!(
+        continued_beside(&far(""), merge),
+        [],
+        "an empty merge does not"
+    );
 }
 
 /// Windows Excel repeats a fill-aligned text up to the cell's right edge, not
