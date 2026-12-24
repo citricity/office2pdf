@@ -1,4 +1,4 @@
-use super::{HAIRLINE, convert_to_svg, is_metafile, resolve_hairlines};
+use super::{convert_to_svg, is_metafile};
 
 // ── Building blocks ─────────────────────────────────────────────────────
 
@@ -363,16 +363,32 @@ fn the_frame_fills_the_picture_and_each_figure_keeps_its_transform() {
 }
 
 #[test]
-fn a_zero_width_pen_prints_the_same_at_any_picture_size() {
-    let line =
-        |points: [i32; 4]| [emr(27, &i32s(&points[..2])), emr(54, &i32s(&points[2..]))].concat();
-    let data = emf(100, 100, &[line([0, 10, 90, 10])]);
-    let svg = svg(&data);
-    assert!(svg.contains(HAIRLINE), "{svg}");
-    // Printed three times as large, the line is a third as wide.
-    let resolved = String::from_utf8(resolve_hairlines(svg.into_bytes(), 300.0, 300.0)).unwrap();
-    assert!(resolved.contains("stroke-width=\"0.25\""), "{resolved}");
-    assert!(!resolved.contains("hairline"), "{resolved}");
+fn a_thin_pen_draws_one_screen_pixel_through_the_pixels_centres() {
+    let pen = |width: i32| emr(38, &i32s(&[1, 0, width, 0, 0]));
+    let line = [
+        emf_select(1),
+        emr(27, &i32s(&[0, 10])),
+        emr(54, &i32s(&[90, 10])),
+    ]
+    .concat();
+    // The device has ten pixels to the millimetre, 2.6458 to a 96th inch.
+    for width in [0, 1, 2] {
+        let svg = svg(&emf(100, 100, &[pen(width), line.clone()]));
+        assert!(
+            svg.contains("stroke-width=\"2.646\" transform=\"translate(1.323 1.323)\""),
+            "width {width}: {svg}"
+        );
+    }
+    let wide = svg(&emf(100, 100, &[pen(3), line.clone()]));
+    assert!(wide.contains("stroke-width=\"3\" stroke-linecap"), "{wide}");
+
+    // An EMF+ header's own resolution counts instead.
+    let mut header = i32s(&[32]);
+    header.extend(b"EMF+");
+    header.extend(i16s(&[0x4001, 1]));
+    header.extend(i32s(&[28, 16, 0, 1, 96, 96]));
+    let screen = svg(&emf(100, 100, &[emr(70, &header), pen(0), line]));
+    assert!(screen.contains("stroke-width=\"1\" transform"), "{screen}");
 }
 
 #[test]

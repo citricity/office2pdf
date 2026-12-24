@@ -10,17 +10,14 @@
 //! The older converters in `parser::emf` and `parser::wmf` still serve DOCX
 //! and XLSX, whose text placement was measured on their own Office exports.
 
+use super::drawingml::ImageColorChange;
+use crate::ir::Color;
+
 mod dc;
 mod emf;
 mod shapes;
 mod text;
 mod wmf;
-
-/// Written on every one-pixel cosmetic stroke, whose printed width does not
-/// follow the picture's scale; [`resolve_hairlines`] replaces it.
-const HAIRLINE: &str = "stroke-width=\"1\" data-hairline=\"1\"";
-/// The width PowerPoint prints a zero-width pen at: one pixel at 96 dpi.
-const HAIRLINE_PT: f64 = 0.75;
 
 /// Whether `data` starts like a metafile this module plays, whatever the
 /// part is called: decks name EMF data `.wmf` and the other way round.
@@ -39,36 +36,23 @@ pub(crate) fn convert_to_svg(data: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-/// Give the cosmetic strokes of a converted metafile their printed width,
-/// once the size its whole view box prints at is known.
-pub(crate) fn resolve_hairlines(svg: Vec<u8>, width_pt: f64, height_pt: f64) -> Vec<u8> {
-    let Ok(text) = String::from_utf8(svg) else {
-        return Vec::new();
+/// Apply a blip's `<a:clrChange>` to a converted metafile: what paints in one
+/// colour paints in the other, or not at all.
+pub(crate) fn change_color(svg: &[u8], change: ImageColorChange) -> Option<Vec<u8>> {
+    let hex = |color: Color| format!("\"#{:02x}{:02x}{:02x}\"", color.r, color.g, color.b);
+    let to = if change.to_alpha == 0 {
+        "\"none\"".to_string()
+    } else {
+        hex(change.to)
     };
-    if !text.contains(HAIRLINE) {
-        return text.into_bytes();
-    }
-    let view: Vec<f64> = text
-        .split_once("viewBox=\"")
-        .and_then(|(_, rest)| rest.split_once('"'))
-        .map(|(view, _)| {
-            view.split_ascii_whitespace()
-                .filter_map(|value| value.parse().ok())
-                .collect()
-        })
-        .unwrap_or_default();
-    let &[_, _, view_width, view_height] = view.as_slice() else {
-        return text.into_bytes();
-    };
-    let scale = ((width_pt / view_width) * (height_pt / view_height))
-        .abs()
-        .sqrt();
-    let width = HAIRLINE_PT / scale;
-    if !width.is_finite() || width <= 0.0 {
-        return text.into_bytes();
-    }
-    text.replace(HAIRLINE, &format!("stroke-width=\"{}\"", dc::number(width)))
-        .into_bytes()
+    let from = hex(change.from);
+    Some(
+        std::str::from_utf8(svg)
+            .ok()?
+            .replace(&format!("fill={from}"), &format!("fill={to}"))
+            .replace(&format!("stroke={from}"), &format!("stroke={to}"))
+            .into_bytes(),
+    )
 }
 
 fn read_u16(data: &[u8], offset: usize) -> Option<u16> {

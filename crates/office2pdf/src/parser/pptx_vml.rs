@@ -25,7 +25,7 @@ pub(super) struct VmlFrame {
 
 #[derive(Debug, Default)]
 pub(super) struct VmlShape {
-    /// `v:shape/@id`, reduced to its number as [`shape_key`] does.
+    /// The shape's id, reduced to its number as [`shape_key`] does.
     pub(super) key: String,
     pub(super) bounds: Option<[f64; 4]>,
     /// The picture's relationship id in the drawing's own relationships.
@@ -181,7 +181,8 @@ fn read_shape(element: &BytesStart<'_>) -> VmlShape {
         _ => None,
     };
     VmlShape {
-        key: shape_key(&text(b"id").unwrap_or_default()),
+        // A named shape keeps its number in `o:spid`.
+        key: shape_key(&text(b"o:spid").or_else(|| text(b"id")).unwrap_or_default()),
         bounds,
         image: None,
         stroked: text(b"stroked").map(|value| matches!(value.as_str(), "t" | "true" | "1")),

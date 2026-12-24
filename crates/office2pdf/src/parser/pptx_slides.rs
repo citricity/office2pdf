@@ -1500,17 +1500,6 @@ fn finalize_picture(
             } else {
                 (asset.data.clone(), format)
             };
-            let data: Vec<u8> = if format == ImageFormat::Svg {
-                let (_, _, kept_width, kept_height) =
-                    crop_kept_fractions(pic.crop).unwrap_or((0.0, 0.0, 1.0, 1.0));
-                crate::parser::metafile::resolve_hairlines(
-                    data,
-                    emu_to_pt(pic.cx) / kept_width,
-                    emu_to_pt(pic.cy) / kept_height,
-                )
-            } else {
-                data
-            };
             let (data, format) = match pic.blip_alpha {
                 Some(alpha) if alpha < 1.0 => {
                     crate::parser::drawingml::apply_image_alpha(&data, alpha)

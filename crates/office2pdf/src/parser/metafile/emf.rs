@@ -73,6 +73,7 @@ impl Player {
             self.dc.pixels_per_mm = (pixels.0 / size.0, pixels.1 / size.1);
         }
         let (per_mm_x, per_mm_y) = self.dc.pixels_per_mm;
+        self.set_dpi((per_mm_x * 25.4, per_mm_y * 25.4));
         // `rclFrame` counts hundredths of a millimetre.
         let [left, top, right, bottom] = rect(data, 24)?;
         if right > left && bottom > top {
@@ -86,6 +87,13 @@ impl Player {
         Some(())
     }
 
+    fn set_dpi(&mut self, (x, y): Point) {
+        let pixel = (x * y).sqrt() / 96.0;
+        if pixel.is_finite() && pixel > 0.0 {
+            self.dc.screen_pixel = pixel;
+        }
+    }
+
     /// Play one record; offsets count from its start, header included.
     fn record(&mut self, kind: u32, record: &[u8]) -> Option<()> {
         let value = || read_u32(record, 8);
@@ -96,6 +104,10 @@ impl Player {
             10 => self.dc.state.mapping.window_origin = pair(record, 8)?,
             11 => self.dc.state.mapping.viewport_extent = pair(record, 8)?,
             12 => self.dc.state.mapping.viewport_origin = pair(record, 8)?,
+            // The resolution an EMF+ header states overrides the device's.
+            70 if record.get(12..18) == Some(b"EMF+\x01\x40") => {
+                self.set_dpi(pair(record, 36)?);
+            }
             15 => {
                 // SETPIXELV
                 let (x, y) = pair(record, 8)?;

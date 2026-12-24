@@ -2239,9 +2239,16 @@ pub(crate) fn document_requests_font_families(doc: &Document) -> bool {
             FixedElementKind::Chart(chart) => {
                 !visit_chart_fonts(chart, &mut font_family_uses_context_free_fallbacks)
             }
-            FixedElementKind::Image(_)
-            | FixedElementKind::Shape(_)
-            | FixedElementKind::SmartArt(_) => false,
+            // A replayed metafile names its faces inside the picture.
+            FixedElementKind::Image(image) => {
+                const FAMILY: &[u8] = b"font-family=";
+                image.format == crate::ir::ImageFormat::Svg
+                    && image
+                        .data
+                        .windows(FAMILY.len())
+                        .any(|bytes| bytes == FAMILY)
+            }
+            FixedElementKind::Shape(_) | FixedElementKind::SmartArt(_) => false,
         }),
         Page::Sheet(page) => {
             page.header_footer_stories()

@@ -6,7 +6,6 @@
 
 use std::fmt::Write;
 
-use super::HAIRLINE;
 use super::shapes::Path;
 use super::text::Font;
 use crate::parser::emf::bitmap;
@@ -87,7 +86,7 @@ pub(super) enum Dash {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Pen {
     pub(super) color: Rgb,
-    /// Logical units; zero is the one-pixel cosmetic pen.
+    /// Logical units.
     pub(super) width: f64,
     pub(super) dash: Dash,
     pub(super) cap: &'static str,
@@ -195,6 +194,9 @@ pub(super) struct DeviceContext {
     /// The device box the picture's frame shows, `[left, top, right, bottom]`.
     pub(super) frame: Option<[f64; 4]>,
     pub(super) pixels_per_mm: Point,
+    /// The 96 dpi pixel PowerPoint plays the metafile at, in device units: no
+    /// pen draws thinner.
+    pub(super) screen_pixel: f64,
     pub(super) state: State,
     saved: Vec<State>,
     /// The path bracket being built, then the last one that ended.
@@ -213,6 +215,7 @@ impl DeviceContext {
             frame: None,
             // 96 dots per inch, until a header says otherwise.
             pixels_per_mm: (96.0 / 25.4, 96.0 / 25.4),
+            screen_pixel: 1.0,
             state: State {
                 world: IDENTITY,
                 mapping: Mapping {
@@ -433,17 +436,22 @@ impl DeviceContext {
             let [a, b, c, d, _, _] = self.transform();
             let scale = (a * d - b * c).abs().sqrt();
             let width = pen.width * scale;
-            let hairline = pen.width == 0.0 || !width.is_finite() || width <= 0.0;
-            let unit = if hairline { 1.0 } else { width };
+            let thin = !width.is_finite() || width <= self.screen_pixel;
+            let unit = if thin { self.screen_pixel } else { width };
             let mut attributes = format!("stroke=\"{}\" ", recolor(pen.color, rop2).hex());
-            if hairline {
+            if thin {
                 // A one-pixel line runs through its pixels' centres.
-                let _ = write!(attributes, "{HAIRLINE} transform=\"translate(0.5 0.5)\"");
+                let half = number(unit / 2.0);
+                let _ = write!(
+                    attributes,
+                    "stroke-width=\"{}\" transform=\"translate({half} {half})\"",
+                    number(unit)
+                );
             } else {
                 let _ = write!(
                     attributes,
                     "stroke-width=\"{}\" stroke-linecap=\"{}\" stroke-linejoin=\"{}\"",
-                    number(width),
+                    number(unit),
                     pen.cap,
                     pen.join
                 );
@@ -459,7 +467,7 @@ impl DeviceContext {
                 let list: Vec<String> = dashes.iter().map(|dash| number(dash * unit)).collect();
                 let _ = write!(attributes, " stroke-dasharray=\"{}\"", list.join(" "));
             }
-            let reach = unit / 2.0 + 0.5;
+            let reach = unit;
             self.emit(
                 [
                     bounds[0] - reach,
