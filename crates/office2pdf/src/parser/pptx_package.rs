@@ -515,7 +515,9 @@ pub(super) fn load_theme<R: Read + std::io::Seek>(
         return ThemeData::default();
     };
 
-    parse_theme_xml(&theme_xml)
+    let mut theme: ThemeData = parse_theme_xml(&theme_xml);
+    theme.part = theme_path;
+    theme
 }
 
 /// Color map of one of the presentation's slide masters.

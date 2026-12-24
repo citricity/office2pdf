@@ -1206,3 +1206,27 @@ fn emitted_line_box_top_edges_pt(source: &str) -> Vec<f64> {
         .filter_map(|rest| rest.split_once("pt")?.0.parse().ok())
         .collect()
 }
+
+/// A background reference can name a picture among the theme's fills; its
+/// colour takes the place of the fill's placeholder.
+#[test]
+fn a_background_reference_finds_a_theme_picture() {
+    let theme = ThemeData {
+        bg_fill_styles: vec![
+            r#"<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>"#.to_string(),
+            r#"<a:blipFill><a:blip r:embed="rId7"/><a:tile sx="50000" sy="50000"/></a:blipFill>"#
+                .to_string(),
+        ],
+        ..ThemeData::default()
+    };
+    let reference = |index: u32| {
+        format!(r#"<p:bg><p:bgRef idx="{index}"><a:srgbClr val="102030"/></p:bgRef></p:bg>"#)
+    };
+    let color_map = ColorMapData::default();
+    let (fill, colored) =
+        parse_background_picture_ref(&reference(1002), &theme, &color_map).unwrap();
+    assert_eq!(parse_background_image_rid(&fill).as_deref(), Some("rId7"));
+    assert_eq!(colored.colors["phClr"], Color::new(0x10, 0x20, 0x30));
+    assert!(parse_background_picture_ref(&reference(1001), &theme, &color_map).is_none());
+    assert!(parse_background_picture_ref(&reference(1009), &theme, &color_map).is_none());
+}

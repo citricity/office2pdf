@@ -6,6 +6,8 @@ use crate::parser::xml_util::OOXML_XML_VERSION;
 /// Parsed theme data from ppt/theme/theme1.xml.
 #[derive(Debug, Clone, Default)]
 pub(super) struct ThemeData {
+    /// The part it was read from, whose relationships name its pictures.
+    pub(super) part: String,
     /// Color scheme: scheme name (e.g., "dk1", "accent1") → Color.
     pub(super) colors: HashMap<String, Color>,
     /// Major (heading) font family name.
@@ -203,6 +205,7 @@ pub(super) fn parse_theme_xml(xml: &str) -> ThemeData {
     let fonts = drawingml::parse_theme_font_scheme(xml);
     let trimmed = |face: String| face.trim().to_owned();
     ThemeData {
+        part: String::new(),
         colors: drawingml::parse_theme_color_scheme(xml),
         major_font: fonts.major_latin.map(trimmed).filter(|s| !s.is_empty()),
         minor_font: fonts.minor_latin.map(trimmed).filter(|s| !s.is_empty()),
@@ -410,6 +413,34 @@ pub(super) fn parse_background_ref(
     theme: &ThemeData,
     color_map: &ColorMapData,
 ) -> Option<(Option<Color>, Option<GradientFill>)> {
+    let (entry, base_color) = background_style(xml, theme, color_map)?;
+    resolve_theme_fill_entry(entry, base_color, theme, color_map)
+}
+
+/// A `<p:bgRef>` to one of the theme's picture fills: the fill as a
+/// background of its own, and the theme with the reference's colour in place.
+pub(super) fn parse_background_picture_ref(
+    xml: &str,
+    theme: &ThemeData,
+    color_map: &ColorMapData,
+) -> Option<(String, ThemeData)> {
+    let (entry, base_color) = background_style(xml, theme, color_map)?;
+    if !entry.contains("blipFill") {
+        return None;
+    }
+    let mut theme: ThemeData = theme.clone();
+    if let Some(color) = base_color {
+        theme.colors.insert("phClr".to_string(), color);
+    }
+    Some((format!("<p:bg><p:bgPr>{entry}</p:bgPr></p:bg>"), theme))
+}
+
+/// The theme fill a `<p:bgRef>` names and the colour it gives it.
+fn background_style<'t>(
+    xml: &str,
+    theme: &'t ThemeData,
+    color_map: &ColorMapData,
+) -> Option<(&'t str, Option<Color>)> {
     let mut reader = Reader::from_str(xml);
     let mut in_bg = false;
     let mut in_bg_ref = false;
@@ -458,8 +489,7 @@ pub(super) fn parse_background_ref(
     } else {
         return None;
     };
-
-    resolve_theme_fill_entry(entry, base_color, theme, color_map)
+    Some((entry, base_color))
 }
 
 /// Resolve a shape's 1-based `<a:fillRef idx>` against the theme's

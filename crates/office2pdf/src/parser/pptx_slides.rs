@@ -1,4 +1,5 @@
 use super::custom_geometry::{GeometryTextRect, PaintedPath};
+use super::duotone::{read_duotone, recolor};
 use super::group_frame::{GroupFrame, Placement, place_in_groups};
 use super::package::{
     load_chart_data, load_slide_images, load_smartart_data, parse_rels_xml, rels_path_for,
@@ -458,6 +459,21 @@ fn resolve_slide_background(
                     layer_path: layer_path.to_string(),
                     rid,
                     tile: background_tile(xml),
+                    duotone: background_duotone(xml, theme, color_map),
+                }),
+            };
+        }
+        if let Some((fill, colored)) = parse_background_picture_ref(xml, theme, color_map)
+            && let Some(rid) = parse_background_image_rid(&fill)
+        {
+            return ResolvedBackground {
+                color: None,
+                gradient: None,
+                image: Some(BackgroundPicture {
+                    layer_path: theme.part.clone(),
+                    rid,
+                    tile: background_tile(&fill),
+                    duotone: background_duotone(&fill, &colored, color_map),
                 }),
             };
         }
@@ -489,6 +505,25 @@ pub(super) struct BackgroundPicture {
     layer_path: String,
     rid: String,
     tile: Option<(PictureTile, Option<ImageCrop>)>,
+    duotone: Option<[Color; 2]>,
+}
+
+fn background_duotone(
+    xml: &str,
+    theme: &ThemeData,
+    color_map: &ColorMapData,
+) -> Option<[Color; 2]> {
+    let mut reader: Reader<&[u8]> = Reader::from_str(xml);
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(ref e) if e.local_name().as_ref() == b"duotone" => {
+                return read_duotone(&mut reader, theme, color_map);
+            }
+            Event::Start(ref e) if e.local_name().as_ref() == b"spTree" => return None,
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
 }
 
 /// Build a full-page image element for a picture-fill background.
@@ -501,14 +536,17 @@ fn build_background_image_element<R: Read + std::io::Seek>(
     let asset = images.get(&background.rid)?;
     let format = asset.format()?;
     let box_size: (f64, f64) = (slide_size.width, slide_size.height);
-    let repeated: Option<Vec<u8>> = background
-        .tile
-        .as_ref()
-        .and_then(|(tile, crop)| repeat_picture(&asset.data, *crop, tile, box_size));
-    let (data, format) = match repeated {
-        Some(data) => (data, ImageFormat::Png),
-        None => (asset.data.clone(), format),
-    };
+    let (mut data, mut format) = (asset.data.clone(), format);
+    if let Some((tile, crop)) = &background.tile
+        && let Some(repeated) = repeat_picture(&data, *crop, tile, box_size)
+    {
+        (data, format) = (repeated, ImageFormat::Png);
+    }
+    if let Some(colors) = background.duotone
+        && let Some(recolored) = recolor(&data, colors)
+    {
+        (data, format) = (recolored, ImageFormat::Png);
+    }
     Some(FixedElement {
         x: 0.0,
         y: 0.0,
@@ -858,6 +896,7 @@ struct PictureState {
     blip_alpha: Option<f64>,
     /// True when `<a:blip><a:grayscl/>` applies a grayscale picture effect.
     blip_grayscale: bool,
+    blip_duotone: Option<[Color; 2]>,
     /// `<a:clrChange>`, Office's "set transparent colour".
     blip_color_change: Option<ImageColorChange>,
     /// The image fills a shape, whose line runs astride its edge; a picture's
@@ -1011,6 +1050,7 @@ struct ShapeState {
     blip_alpha: Option<f64>,
     /// True when `<a:blip><a:grayscl/>` applies a grayscale shape-fill effect.
     blip_grayscale: bool,
+    blip_duotone: Option<[Color; 2]>,
     /// Source crop from the shape fill's `<a:srcRect>`.
     blip_crop: Option<ImageCrop>,
     blip_fill_rect: Option<crate::ir::ImageFillRect>,
@@ -1116,6 +1156,7 @@ impl Default for ShapeState {
             blip_embed: None,
             blip_alpha: None,
             blip_grayscale: false,
+            blip_duotone: None,
             blip_crop: None,
             blip_fill_rect: None,
             blip_tile: None,
@@ -1315,6 +1356,7 @@ fn finalize_shape(
             blip_embed: shape.blip_embed.clone(),
             blip_alpha: shape.blip_alpha,
             blip_grayscale: shape.blip_grayscale,
+            blip_duotone: shape.blip_duotone,
             prst_geom: shape.prst_geom.clone(),
             prst_adj: shape
                 .adjustments
@@ -1658,6 +1700,13 @@ fn finalize_picture(
                         .unwrap_or_else(|| (asset.data.clone(), format))
                 }
                 None => (asset.data.clone(), format),
+            };
+            let (data, format) = match pic.blip_duotone {
+                Some(colors) if format != ImageFormat::Svg => match recolor(&data, colors) {
+                    Some(recolored) => (recolored, ImageFormat::Png),
+                    None => (data, format),
+                },
+                _ => (data, format),
             };
             let (data, format) = if pic.blip_grayscale {
                 crate::parser::drawingml::apply_image_grayscale(&data).unwrap_or((data, format))
@@ -2760,6 +2809,12 @@ impl<'a> SlideXmlParser<'a> {
                         self.pic.cy as f64,
                     ),
                 );
+            }
+            b"duotone" if self.in_pic => {
+                self.pic.blip_duotone = read_duotone(reader, self.ctx.theme, self.ctx.color_map);
+            }
+            b"duotone" if self.shape.in_blip_fill => {
+                self.shape.blip_duotone = read_duotone(reader, self.ctx.theme, self.ctx.color_map);
             }
             b"clrChange" if self.in_pic => {
                 self.pic.blip_color_change =
