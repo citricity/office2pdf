@@ -87,7 +87,7 @@ pub(super) fn read_effects_and_overlay(
                 b"outerShdw" | b"innerShdw" | b"prstShdw" | b"glow" => {
                     let start: BytesStart<'_> = e.to_owned();
                     let color: Option<ParsedColor> = read_color(reader, theme, color_map);
-                    take_colored(&mut effects, &start, color);
+                    take_colored(&mut effects, &start, color, theme);
                 }
                 // Reads the gradient's end too.
                 b"gradFill" if multiplies => {
@@ -111,7 +111,7 @@ pub(super) fn read_effects_and_overlay(
                         color: Some(crate::ir::Color::black()),
                         ..ParsedColor::default()
                     };
-                    take_colored(&mut effects, e, Some(black));
+                    take_colored(&mut effects, e, Some(black), theme);
                 }
                 b"reflection" => effects.reflection = Some(reflection(e)),
                 b"softEdge" => effects.soft_edge = soft_edge(e),
@@ -163,7 +163,24 @@ fn read_color(
     color
 }
 
-fn take_colored(effects: &mut Effects, e: &BytesStart<'_>, color: Option<ParsedColor>) {
+/// The colour of an outer shadow or a glow in PowerPoint's PDF, which writes
+/// the pictures it prints them as with red and blue exchanged. A sharp opaque
+/// shadow is drawn as a path, in its own colour, and an inner shadow keeps its
+/// own too.
+fn printed_color([red, green, blue]: [u8; 3], is_picture: bool, theme: &ThemeData) -> [u8; 3] {
+    if is_picture && theme.swaps_effect_colors {
+        [blue, green, red]
+    } else {
+        [red, green, blue]
+    }
+}
+
+fn take_colored(
+    effects: &mut Effects,
+    e: &BytesStart<'_>,
+    color: Option<ParsedColor>,
+    theme: &ThemeData,
+) {
     let Some(parsed) = color else { return };
     let Some(paint) = parsed.color else { return };
     let color: [u8; 3] = [paint.r, paint.g, paint.b];
@@ -174,8 +191,14 @@ fn take_colored(effects: &mut Effects, e: &BytesStart<'_>, color: Option<ParsedC
         opacity,
         pose: pose(e),
     };
+    let outer_shadow = || {
+        let mut shadow: EffectShadow = shadow();
+        let is_picture: bool = shadow.blur_radius > 0.0 || opacity < 1.0;
+        shadow.color = printed_color(color, is_picture, theme);
+        shadow
+    };
     match e.local_name().as_ref() {
-        b"outerShdw" => effects.outer_shadow = Some(shadow()),
+        b"outerShdw" => effects.outer_shadow = Some(outer_shadow()),
         b"innerShdw" => effects.inner_shadow = Some(shadow()),
         b"prstShdw" => {
             // Of the twenty, the ones that are only moved; `shdw13`'s fainter
@@ -184,12 +207,12 @@ fn take_colored(effects: &mut Effects, e: &BytesStart<'_>, color: Option<ParsedC
                 get_attr_str(e, b"prst").as_deref(),
                 Some("shdw1" | "shdw2" | "shdw5" | "shdw6" | "shdw13" | "shdw14")
             );
-            effects.outer_shadow = effects.outer_shadow.or(is_moved.then(shadow));
+            effects.outer_shadow = effects.outer_shadow.or(is_moved.then(outer_shadow));
         }
         _ => {
             effects.glow = Some(Glow {
                 radius: radius(e, b"rad"),
-                color,
+                color: printed_color(color, true, theme),
                 opacity,
             })
             .filter(|glow| glow.radius > 0.0);
@@ -273,6 +296,27 @@ pub(super) fn wrap_in_effects(
             rotation_deg,
         })),
     }]
+}
+
+/// Turn over what a flipped shape's shadows and reflection take along
+/// (`rotWithShape`): a flip mirrors them with the shape, as PowerPoint prints.
+pub(super) fn mirror_effects(effects: &mut Effects, flip_h: bool, flip_v: bool) {
+    let shadows = [&mut effects.outer_shadow, &mut effects.inner_shadow];
+    let poses = (shadows.into_iter().flatten().map(|shadow| &mut shadow.pose))
+        .chain(effects.reflection.as_mut().map(|it| &mut it.pose));
+    for pose in poses.filter(|pose| pose.turns_with_shape) {
+        if flip_h {
+            pose.direction_deg = 180.0 - pose.direction_deg;
+            pose.anchor.0 = 1.0 - pose.anchor.0;
+        }
+        if flip_v {
+            pose.direction_deg = -pose.direction_deg;
+            pose.anchor.1 = 1.0 - pose.anchor.1;
+        }
+        if flip_h != flip_v {
+            pose.skew_deg = (-pose.skew_deg.0, -pose.skew_deg.1);
+        }
+    }
 }
 
 /// Wrap what a group holds in the effects of the group, which it has as one.

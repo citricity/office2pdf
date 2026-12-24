@@ -3548,12 +3548,15 @@ pub struct LinearAxis {
     /// How far the gradient's box lies inside the shape's, from the left, top,
     /// right and bottom, as shares of it.
     pub insets: [f64; 4],
+    /// The gradient keeps to the page's own directions when its shape is
+    /// turned or flipped (`rotWithShape="0"`).
+    pub keeps_to_page: bool,
 }
 
 impl GradientFill {
     /// The gradient on a fill of that size.
     pub fn laid_out(self, width: f64, height: f64) -> Self {
-        let LinearAxis { scaled, insets } = self.axis;
+        let LinearAxis { scaled, insets, .. } = self.axis;
         if self.axis == LinearAxis::default()
             || self.path.is_some()
             || !(width > 0.0 && height > 0.0)

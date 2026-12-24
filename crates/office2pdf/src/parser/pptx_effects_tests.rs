@@ -205,3 +205,43 @@ fn a_text_box_says_what_becomes_of_the_lines_past_its_end() {
         assert_eq!(text_body(stated).overflow, expected);
     }
 }
+
+/// PowerPoint for Windows writes the pictures of glows and soft shadows to its
+/// PDF with red and blue exchanged; a sharp opaque shadow is a path, and an
+/// inner shadow keeps its colour.
+#[test]
+fn glows_and_soft_shadows_print_with_red_and_blue_exchanged() {
+    let orange =
+        |alpha: i64| format!(r#"<a:srgbClr val="FF8000"><a:alpha val="{alpha}"/></a:srgbClr>"#);
+    let shadow = |name: &str, blur: i64, alpha: i64| {
+        let color = orange(alpha);
+        format!(r#"<a:{name} blurRad="{blur}" dist="25400" dir="0" sx="110000">{color}</a:{name}>"#)
+    };
+    let glow = format!(r#"<a:glow rad="63500">{}</a:glow>"#, orange(60_000));
+    let list = |shadow: String| format!("<a:effectLst>{glow}{shadow}</a:effectLst>");
+    const STATED: [u8; 3] = [255, 128, 0];
+    const EXCHANGED: [u8; 3] = [0, 128, 255];
+    for (blur, alpha, expected) in [
+        (38_100, 100_000, EXCHANGED),
+        (0, 50_000, EXCHANGED),
+        (0, 100_000, STATED),
+    ] {
+        let read = effects(&list(shadow("outerShdw", blur, alpha)));
+        assert_eq!(read.outer_shadow.unwrap().color, expected);
+        assert_eq!(read.glow.unwrap().color, EXCHANGED);
+    }
+    let read = effects(&list(shadow("innerShdw", 38_100, 50_000)));
+    assert_eq!(read.inner_shadow.unwrap().color, STATED);
+
+    let slide = make_slide_xml(&[shape(0, RED, &list(String::new()), "")]);
+    let data = build_test_pptx(9_144_000, 6_858_000, &[slide]);
+    let options = ConvertOptions {
+        true_effect_colors: true,
+        ..ConvertOptions::default()
+    };
+    let (doc, _) = PptxParser.parse(&data, &options).unwrap();
+    let Page::Fixed(page) = &doc.pages[0] else {
+        panic!("a slide is a fixed page");
+    };
+    assert_eq!(effected(&page.elements).effects.glow.unwrap().color, STATED);
+}
