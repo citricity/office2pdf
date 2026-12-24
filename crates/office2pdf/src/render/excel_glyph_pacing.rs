@@ -44,10 +44,12 @@ use super::excel_fill_paint::SHEET_TABLE_LABEL_PREFIX;
 const SHEET_ADVANCE_GRID_PT: f64 = 1.0;
 
 /// Excel on Windows' grid: one 600-dpi device unit (issue #2591).
-const WINDOWS_SHEET_ADVANCE_GRID_PT: f64 = 72.0 / 600.0;
+pub(crate) const WINDOWS_SHEET_ADVANCE_GRID_PT: f64 = 72.0 / 600.0;
 
 /// What codegen writes after a sheet table label's id when the grid paces on
-/// [`WINDOWS_SHEET_ADVANCE_GRID_PT`].
+/// Excel on Windows' device unit, before that unit in points: a page that is
+/// shrunk once laid out ([`crate::ir::SheetPage::paper_map`]) is laid out with
+/// larger ones than [`WINDOWS_SHEET_ADVANCE_GRID_PT`].
 pub(super) const WINDOWS_GRID_LABEL_MARK: &str = "w";
 
 /// How far a glyph's placed advance may sit from `natural + tracking` and
@@ -95,20 +97,25 @@ fn sheet_table_scale(content: &Content) -> Option<SheetGrid> {
         .strip_prefix(SHEET_TABLE_LABEL_PREFIX)?
         .rsplit_once('-')?;
     let scale: f64 = scale.parse().ok()?;
-    let step_pt: f64 = if id.ends_with(WINDOWS_GRID_LABEL_MARK) {
-        WINDOWS_SHEET_ADVANCE_GRID_PT
-    } else {
-        SHEET_ADVANCE_GRID_PT
+    let device_unit_pt: Option<f64> = match id.split_once(WINDOWS_GRID_LABEL_MARK) {
+        Some((_, unit_pt)) => {
+            let unit_pt: f64 = unit_pt.parse().ok()?;
+            Some(unit_pt).filter(|unit_pt| unit_pt.is_finite() && *unit_pt > 0.0)
+        }
+        None => None,
     };
-    (scale.is_finite() && scale > 0.0).then_some(SheetGrid { scale, step_pt })
+    (scale.is_finite() && scale > 0.0).then_some(SheetGrid {
+        scale,
+        device_unit_pt,
+    })
 }
 
-/// The grid one sheet table's glyphs pace on: its print scale, and the
-/// sheet-space quantum each advance rounds to.
+/// The grid one sheet table's glyphs pace on: its print scale, and Excel on
+/// Windows' device unit where it paces on that rather than on whole points.
 #[derive(Clone, Copy)]
 struct SheetGrid {
     scale: f64,
-    step_pt: f64,
+    device_unit_pt: Option<f64>,
 }
 
 fn carries_sheet_table(frame: &Frame) -> bool {
@@ -160,11 +167,15 @@ fn pace_frame(frame: &mut Frame, inherited: Option<SheetGrid>) {
 /// leave the run exactly as placed when its gaps carry no reservation to
 /// redistribute.
 fn pace_run(text: &mut TextItem, grid: SheetGrid) {
-    let SheetGrid { scale, step_pt } = grid;
+    let SheetGrid {
+        scale,
+        device_unit_pt,
+    } = grid;
     let size: Abs = text.size;
     if size <= Abs::zero() || text.glyphs.len() < 2 {
         return;
     }
+    let mut natural_em: Vec<f64> = Vec::with_capacity(text.glyphs.len());
     let mut natural_pt: Vec<f64> = Vec::with_capacity(text.glyphs.len());
     let mut placed_pt: Vec<f64> = Vec::with_capacity(text.glyphs.len());
     for glyph in &text.glyphs {
@@ -175,6 +186,7 @@ fn pace_run(text: &mut TextItem, grid: SheetGrid) {
         let Some(advance) = text.font.x_advance(glyph.id) else {
             return;
         };
+        natural_em.push(advance.get());
         natural_pt.push(advance.at(size).to_pt());
         placed_pt.push(glyph.x_advance.at(size).to_pt());
     }
@@ -203,9 +215,11 @@ fn pace_run(text: &mut TextItem, grid: SheetGrid) {
     // float: the tracking already made the placed gaps sum to the rounded
     // ones, so redistributing them changes nothing the line was measured
     // from.
-    let paced_pt: Vec<f64> = gap_natural
+    let paced_pt: Vec<f64> = natural_em[..gap_natural.len()]
         .iter()
-        .map(|natural_pt: &f64| round_half_up_to_grid(natural_pt / scale, step_pt) * scale)
+        .map(|advance_em: &f64| {
+            sheet_glyph_advance_pt(*advance_em, size.to_pt(), scale, device_unit_pt)
+        })
         .collect();
 
     // Redistribution is free only where those rounded advances are what the
@@ -221,6 +235,34 @@ fn pace_run(text: &mut TextItem, grid: SheetGrid) {
     for (glyph, advance_pt) in text.glyphs.iter_mut().zip(&paced_pt) {
         glyph.x_advance = Em::from_abs(Abs::pt(*advance_pt), size);
     }
+}
+
+/// The advance Excel gives a glyph of `advance_em` in a run printed at
+/// `size_pt`, on a sheet printed at `scale`; `device_unit_pt` is Excel on Windows'
+/// device unit, or `None` for Excel for Mac.
+///
+/// Excel for Mac rounds at the size the sheet states and scales the result
+/// onto the page. Excel on Windows draws with the printer's font: the printed
+/// size is a whole number of device units to the em, and each advance rounds
+/// to a whole unit there. Calibri 11 prints at 92 units, its digits 47 units
+/// (5.64pt) wide, where 5.575pt rounded on its own gives 46. Digit pairs of
+/// 6 to 14pt in Calibri and Arial, on sheets printed at 100% and below, all
+/// stand that far apart in its exports.
+pub(crate) fn sheet_glyph_advance_pt(
+    advance_em: f64,
+    size_pt: f64,
+    scale: f64,
+    device_unit_pt: Option<f64>,
+) -> f64 {
+    // The layout engine hands a size back an ulp away from the one codegen
+    // reserved for, and 10.5pt is 87.5 units.
+    const TIE_TOLERANCE: f64 = 1e-6;
+    let Some(unit_pt) = device_unit_pt else {
+        let sheet_pt: f64 = advance_em * size_pt / scale;
+        return round_half_up_to_grid(sheet_pt, SHEET_ADVANCE_GRID_PT) * scale;
+    };
+    let printer_ppem: f64 = (size_pt / unit_pt + 0.5 + TIE_TOLERANCE).floor();
+    (advance_em * printer_ppem + 0.5 + TIE_TOLERANCE).floor() * unit_pt
 }
 
 /// `value` rounded to the nearest multiple of `grid`, halves away from zero —

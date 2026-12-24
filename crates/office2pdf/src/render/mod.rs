@@ -1,6 +1,6 @@
 mod clipped_text;
 mod excel_fill_paint;
-mod excel_glyph_pacing;
+pub(crate) mod excel_glyph_pacing;
 mod excel_paper_map;
 pub mod font_context;
 #[cfg(not(target_arch = "wasm32"))]

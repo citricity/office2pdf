@@ -2072,8 +2072,9 @@ fn generate_table_page(
         );
     }
 
+    let page_scale: f64 = page.paper_map.map_or(1.0, |map| map.scale);
     if drawings.is_none() && page.charts.is_empty() {
-        with_windows_sheet_advance_grid(page.table.seats_on_windows_descent, || {
+        with_windows_sheet_advance_grid(page.table.seats_on_windows_descent, page_scale, || {
             with_sheet_advance_grid(Some(page.table.print_scale.unwrap_or(1.0)), || {
                 generate_table(out, &page.table, ctx)
             })
@@ -2087,6 +2088,7 @@ fn generate_table_page(
             &page.table,
             &page.charts,
             drawings.as_ref().map(|layer| layer.marker.as_str()),
+            page_scale,
             ctx,
         )?;
         ctx.sheet_row_markers = None;
@@ -2361,12 +2363,14 @@ enum SheetAnchor<'a> {
 }
 
 /// Render a sheet's grid, under the marker its drawing layer is pinned to and
-/// above the charts no drawing anchors.
+/// above the charts no drawing anchors. `page_scale` is what the page is
+/// shrunk by once laid out.
 fn generate_sheet_grid(
     out: &mut String,
     table: &Table,
     charts: &[crate::ir::SheetChart],
     drawing_marker: Option<&str>,
+    page_scale: f64,
     ctx: &mut GenCtx,
 ) -> Result<(), ConvertError> {
     // The marker is what pins the drawing layer to this sheet's first printed
@@ -2380,7 +2384,7 @@ fn generate_sheet_grid(
     // declared sheet-space advance grid only while rendering the grid. A flow
     // chart below it keeps declared chart sizes and must not inherit the cell
     // scale (issue #1238), just like the floating drawing layer above.
-    with_windows_sheet_advance_grid(table.seats_on_windows_descent, || {
+    with_windows_sheet_advance_grid(table.seats_on_windows_descent, page_scale, || {
         with_sheet_advance_grid(Some(table.print_scale.unwrap_or(1.0)), || {
             generate_table(out, table, ctx)
         })

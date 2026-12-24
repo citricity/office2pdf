@@ -67,15 +67,15 @@ fn generate_table_inner(
                 .sheet_print_scale()
                 .filter(|s| *s > 0.0 && *s < 1.0)
                 .unwrap_or(1.0);
-            // A `w` after the id tells the glyph pacing pass this grid paces
-            // on Excel on Windows' device unit rather than the whole point.
-            let windows_grid: &str = if super::text::sheet_advance_grid_step_pt()
-                == super::text::WINDOWS_SHEET_ADVANCE_GRID_PT
-            {
-                crate::render::excel_glyph_pacing::WINDOWS_GRID_LABEL_MARK
-            } else {
-                ""
-            };
+            // A `w` and the device unit after the id tell the glyph pacing
+            // pass this grid paces on Excel on Windows' unit rather than the
+            // whole point.
+            let windows_grid: String = super::text::sheet_device_unit_pt()
+                .map(|unit_pt| {
+                    let mark: &str = crate::render::excel_glyph_pacing::WINDOWS_GRID_LABEL_MARK;
+                    format!("{mark}{unit_pt}")
+                })
+                .unwrap_or_default();
             format!(
                 "{}{id}{windows_grid}-{}",
                 crate::render::excel_fill_paint::SHEET_TABLE_LABEL_PREFIX,
