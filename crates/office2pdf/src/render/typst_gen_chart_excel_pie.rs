@@ -182,9 +182,10 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         legend.as_ref().map_or((0.0, 0.0, 0.0, 0.0), Legend::bands);
     let doughnut: bool = matches!(chart.chart_type, ChartType::Doughnut);
     let slices: Vec<Slice> = slices(chart, series, total);
+    let percents: Vec<f64> = whole_percents(series, series.values.len(), total);
     let labels: Vec<Option<Label>> = slices
         .iter()
-        .map(|slice| label(chart, series, slice, total, frame))
+        .map(|slice| label(chart, series, slice, (total, &percents), frame))
         .collect();
     let stated: Option<Plot> =
         stated_plot_rect(chart, Some(frame), 0.0).map(|(x, y, w, h)| Plot { x, y, w, h });
@@ -364,7 +365,8 @@ fn generate_of_pie(
             sweep: 2.0 * half_other,
         });
     }
-    let label_of = |slice: &Slice| label(&posed, posed_series, slice, total, frame);
+    let percents: Vec<f64> = whole_percents(series, count, total);
+    let label_of = |slice: &Slice| label(&posed, posed_series, slice, (total, &percents), frame);
     let first_labels: Vec<Option<Label>> = first.iter().map(label_of).collect();
     let second_labels: Vec<Option<Label>> = second.iter().map(label_of).collect();
 
@@ -672,14 +674,44 @@ const CUT_FACE_SHADE: f64 = 0.45;
 const RIM_STEP_RAD: f64 = 0.05;
 const RIM_STOPS: usize = 8;
 
+/// The whole percents Excel for Windows prints for a pie's points, which add
+/// up to 100: where the rounded ones do not, the points furthest from their
+/// rounded share give way, the first ones first.
+fn whole_percents(series: &crate::ir::ChartSeries, points: usize, total: f64) -> Vec<f64> {
+    let shares: Vec<f64> = (0..points)
+        .map(|index| {
+            series
+                .value_at_point(index)
+                .filter(|value| *value > 0.0 && total > 0.0)
+                .map_or(0.0, |value| value / total * 100.0)
+        })
+        .collect();
+    let mut whole: Vec<f64> = shares.iter().map(|share| share.round()).collect();
+    let missing: f64 = 100.0 - whole.iter().sum::<f64>();
+    if !missing.is_finite() || missing.abs() > points as f64 {
+        return whole;
+    }
+    let step: f64 = missing.signum();
+    let mut order: Vec<usize> = (0..points).filter(|index| shares[*index] > 0.0).collect();
+    // To a billionth, so that equal shares stay in their order.
+    let short = |index: usize| ((shares[index] - whole[index]) * step * 1e9).round();
+    order.sort_by(|a, b| short(*b).total_cmp(&short(*a)));
+    order.truncate(missing.abs().round() as usize);
+    for index in order {
+        whole[index] += step;
+    }
+    whole
+}
+
 fn label<'a>(
     chart: &'a Chart,
     series: &'a crate::ir::ChartSeries,
     slice: &Slice,
-    total: f64,
+    (total, percents): (f64, &[f64]),
     frame: (f64, f64),
 ) -> Option<Label<'a>> {
-    let text: String = data_label_text(chart, series, slice.index, total)?;
+    let percent: Option<f64> = percents.get(slice.index).copied();
+    let text: String = data_label_text_sharing(chart, series, slice.index, total, percent)?;
     let drawn = labels::PointLabel::new(chart, series, slice.index, &text, frame);
     let labels: &crate::ir::DataLabels = &series.data_labels;
     let (wider, higher): (f64, f64) = drawn.spread();

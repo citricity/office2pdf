@@ -2710,6 +2710,18 @@ pub(super) fn data_label_text(
     category_index: usize,
     percent_base: f64,
 ) -> Option<String> {
+    data_label_text_sharing(chart, series, category_index, percent_base, None)
+}
+
+/// [`data_label_text`], printing `whole_percent` for the point's share where
+/// the labels show whole percents.
+pub(super) fn data_label_text_sharing(
+    chart: &Chart,
+    series: &crate::ir::ChartSeries,
+    category_index: usize,
+    percent_base: f64,
+    whole_percent: Option<f64>,
+) -> Option<String> {
     let labels = &series.data_labels;
     if labels.is_empty() {
         return None;
@@ -2736,9 +2748,15 @@ pub(super) fn data_label_text(
         // The labels' own percent format gives the decimals.
         match labels.number_format.as_deref() {
             Some(format) if format.contains('%') => {
+                let percent: f64 = whole_percent
+                    .filter(|_| !format.contains('.'))
+                    .unwrap_or(percent);
                 chart_data_label_text(percent / 100.0, Some(format))
             }
-            _ => format!("{}%", chart_value_label(percent.round())),
+            _ => {
+                let percent: f64 = whole_percent.unwrap_or_else(|| percent.round());
+                format!("{}%", chart_value_label(percent))
+            }
         }
     };
     if let Some(runs) = point.and_then(|point| point.text.as_ref()) {

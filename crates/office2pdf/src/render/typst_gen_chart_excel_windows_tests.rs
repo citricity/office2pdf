@@ -542,6 +542,40 @@ fn label_parts_without_a_separator_are_joined_as_excel_joins_them() {
     );
 }
 
+/// Excel for Windows prints whole percents that add up to 100.
+#[test]
+fn a_pies_whole_percents_add_up_to_a_hundred() {
+    let printed = |values: &[f64], format: &str| -> Vec<String> {
+        let labels = format!(r#"<c:dLbls>{format}<c:showPercent val="1"/></c:dLbls>"#);
+        let plot = format!(
+            r#"<c:pieChart>{}</c:pieChart>"#,
+            series(0, &labels, &categories("P", values.len()), values)
+        );
+        let source = source_in(&part("", &plot, ""), FRAME);
+        source
+            .split('[')
+            .filter_map(|text| text.split_once("%]"))
+            .map(|(percent, _)| percent.to_string())
+            .collect()
+    };
+    for (values, excel) in [
+        (vec![1.0; 3], "34 33 33"),
+        (vec![1.0; 7], "15 15 14 14 14 14 14"),
+        (vec![1.0; 8], "12 12 12 12 13 13 13 13"),
+        (vec![1.0, 2.0, 4.0, 8.0, 16.0, 33.0], "2 3 6 12 25 52"),
+        (
+            vec![7.0, 7.0, 7.0, 9.0, 9.0, 9.0, 1.0],
+            "14 14 14 19 19 18 2",
+        ),
+    ] {
+        for format in ["", r#"<c:numFmt formatCode="0%" sourceLinked="0"/>"#] {
+            assert_eq!(printed(&values, format).join(" "), excel, "{format}");
+        }
+    }
+    let format = r#"<c:numFmt formatCode="0.0%" sourceLinked="0"/>"#;
+    assert_eq!(printed(&[1.0; 3], format).join(" "), "33.3 33.3 33.3");
+}
+
 /// A pie of pie, or a bar of pie, of six points in Excel's probe chart.
 fn of_pie_source(kind: &str, labels: &str, settings: &str) -> String {
     let labels: String = if labels.is_empty() {
