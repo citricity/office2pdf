@@ -3323,6 +3323,14 @@ fn value_scale_for_axis(
         (None, Some(_)) if chart.axis_details.windows_worksheet && stated_max.is_some() => {
             stated_interval_unit(max - min)
         }
+        // PowerPoint counts from a stated minimum above zero up to the cleared
+        // data, not up to a maximum that is already rounded.
+        (None, Some(_)) if chart.axis_details.on_slide && stated_max.is_none() && min > 0.0 => {
+            let low: f64 = chart_auto_positive_min_value(chart, role);
+            let top: f64 = chart_auto_max_value(chart, role);
+            let cleared: f64 = top + (top - low) / AXIS_HEADROOM_DIVISOR - min;
+            nice_axis(if cleared > 0.0 { cleared } else { max - min }).1
+        }
         (None, Some(_)) => nice_axis(max - min).1,
         (None, None) => auto_step,
     };
@@ -3412,7 +3420,49 @@ fn excel_value_scale_for_axis(
     } else {
         (0.0, data_max + data_max / AXIS_HEADROOM_DIVISOR)
     };
-    thinned_for_label_density(chart, role, scale, cleared, run)
+    let scale: ValueScale = thinned_for_label_density(chart, role, scale, cleared, run);
+    if chart.axis_details.on_slide && !percent {
+        counted_from_stated_end(chart, role, scale, cleared)
+    } else {
+        scale
+    }
+}
+
+/// `scale` with its automatic end a whole number of units from the end that the
+/// file states, as PowerPoint draws it: a maximum of 95 over data from zero
+/// ticks at -5, 5, ..., 95. An end that is a multiple of the unit leaves the
+/// ticks where they are.
+fn counted_from_stated_end(
+    chart: &Chart,
+    role: crate::ir::ChartValueAxisRole,
+    scale: ValueScale,
+    (low, high): (f64, f64),
+) -> ValueScale {
+    /// More units than any axis shows; past it the scale is left alone.
+    const MOST_UNITS: f64 = 1000.0;
+    let (min, max, _) = stated_value_axis_scaling(chart, role);
+    let odd = |end: f64| -> bool {
+        let units: f64 = end / scale.step;
+        (units - units.round()).abs() > 1e-6
+    };
+    let units = |span: f64| -> Option<f64> {
+        let units: f64 = (span / scale.step - 1e-9).ceil().max(1.0);
+        (units <= MOST_UNITS).then_some(units)
+    };
+    match (
+        min.filter(|end| end.is_finite()),
+        max.filter(|end| end.is_finite()),
+    ) {
+        (None, Some(max)) if max == scale.max && odd(max) => match units(max - low) {
+            Some(units) => ValueScale::plain(max - units * scale.step, max, scale.step),
+            None => scale,
+        },
+        (Some(min), None) if min == scale.min && odd(min) => match units(high - min) {
+            Some(units) => ValueScale::plain(min, min + units * scale.step, scale.step),
+            None => scale,
+        },
+        _ => scale,
+    }
 }
 
 /// How long a value axis runs on the page, for Excel's label-density rule.
@@ -3483,9 +3533,8 @@ const EXCEL_VERTICAL_UNIT_EM: f64 = 1.2;
 const EXCEL_VERTICAL_UNIT_SLACK_EM: f64 = 1.125;
 /// The same on a slide: ten intervals of 18pt labels keep 235.6pt.
 const SLIDE_VERTICAL_UNITS: (f64, f64) = (EXCEL_VERTICAL_UNIT_EM, 1.085);
-/// The same along the axis of a 3-D plot, whose place is automatic or stated.
+/// The same along the axis of a 3-D plot.
 const SLIDE_3D_UNITS: (f64, f64) = (1.12, 2.0);
-const SLIDE_STATED_3D_UNITS: (f64, f64) = (1.12, 0.8);
 const EXCEL_HORIZONTAL_UNIT_EM: f64 = 3.78;
 const WINDOWS_HORIZONTAL_UNIT_EM: f64 = 3.48;
 const EXCEL_HORIZONTAL_UNIT_SLACK_EM: f64 = 0.2;

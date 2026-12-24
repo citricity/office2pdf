@@ -793,7 +793,7 @@ struct ChartRef {
 
 /// Map from relationship ID → parsed Chart data.
 /// The slide's charts by relationship id, each with the part and the
-/// relationship id of the picture behind it, if it has one.
+/// `a:blipFill` of the picture behind it, if it has one.
 type ChartMap = HashMap<String, (Chart, Option<(String, String)>)>;
 
 // Re-export shared XML utilities so submodules can use `super::get_attr_str` etc.

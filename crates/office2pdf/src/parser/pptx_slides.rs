@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use super::custom_geometry::{GeometryTextRect, PaintedPath};
 use super::duotone::{read_duotone, recolor};
-use super::effects::{read_effects, wrap_in_effects};
+use super::effects::{read_effects, read_effects_and_overlay, wrap_in_effects};
 use super::group_frame::{GroupFrame, Placement, place_in_groups};
 use super::package::{
     load_chart_data, load_slide_images, load_smartart_data, resolve_layout_master_paths,
@@ -18,7 +18,7 @@ use super::scene3d::{Scene3d, SceneFrame, effect_style_scene, show_scene, show_t
 use super::text_paint::{cast_effects, fill_with_gradient, leave_unfilled, outline_glyphs};
 use super::text_warp::{TextWarp, turn_text, warp_text};
 use super::theme::{resolve_effects_ref, resolve_theme_line_color};
-use super::tiled_fill::{PictureTile, read_tile, repeat_picture};
+use super::tiled_fill::{PictureTile, multiply_picture, read_tile, repeat_picture};
 use super::*;
 use crate::config::SlideMoment;
 use crate::ir::Effects;
@@ -324,9 +324,13 @@ fn collect_chart_elements<R: Read + std::io::Seek>(
         };
         let (x, y): (f64, f64) = (emu_to_pt(c_ref.x), emu_to_pt(c_ref.y));
         let (width, height): (f64, f64) = (emu_to_pt(c_ref.cx), emu_to_pt(c_ref.cy));
-        if let Some((part, rid)) = picture
+        if let Some((part, fill)) = picture
             && let Some(behind) = build_background_image_element(
-                &BackgroundPicture::stretched(part.clone(), rid),
+                &BackgroundPicture {
+                    layer_path: part.clone(),
+                    fill: fill.clone(),
+                    placeholder_color: None,
+                },
                 PageSize { width, height },
                 theme,
                 color_map,
@@ -458,23 +462,6 @@ pub(super) struct BackgroundPicture {
     fill: String,
     /// The colour a theme reference gives a fill of the theme's.
     placeholder_color: Option<Color>,
-}
-
-impl BackgroundPicture {
-    /// The picture stretched over its box.
-    fn stretched(layer_path: String, rid: &str) -> Self {
-        let rid: String = rid
-            .chars()
-            .filter(|letter| !matches!(letter, '"' | '<' | '&'))
-            .collect();
-        Self {
-            layer_path,
-            fill: format!(
-                r#"<a:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>"#
-            ),
-            placeholder_color: None,
-        }
-    }
 }
 
 /// The picture a picture-fill background paints over its page, as a shape of
@@ -1070,6 +1057,8 @@ struct ShapeState {
     blip_crop: Option<ImageCrop>,
     blip_fill_rect: Option<crate::ir::ImageFillRect>,
     blip_tile: Option<PictureTile>,
+    /// What `<a:fillOverlay>` multiplies the fill by.
+    fill_overlay: Option<GradientFill>,
     /// The margin a source crop past the image's edges leaves empty.
     blip_crop_margin: Option<crate::ir::ImageFillRect>,
     in_blip_fill: bool,
@@ -1179,6 +1168,7 @@ impl Default for ShapeState {
             blip_crop: None,
             blip_fill_rect: None,
             blip_tile: None,
+            fill_overlay: None,
             blip_crop_margin: None,
             in_blip_fill: false,
             in_xfrm: false,
@@ -1470,6 +1460,12 @@ fn finalize_shape(
             (picture.crop, picture.fill_rect) = (None, None);
         }
         let images: &SlideImageMap = repeated.as_ref().unwrap_or(images);
+        let overlaid: Option<SlideImageMap> = shape
+            .fill_overlay
+            .as_ref()
+            .filter(|_| !shape.use_bg_fill && picture.crop.is_none() && picture.fill_rect.is_none())
+            .and_then(|overlay| overlay_shape_picture(&picture, images, overlay));
+        let images: &SlideImageMap = overlaid.as_ref().unwrap_or(images);
         let (element, picture_warnings) = finalize_picture(&picture, images, warning_context);
         warnings.extend(picture_warnings);
         element
@@ -2069,13 +2065,30 @@ fn repeat_shape_picture(
     let asset = images.get(rid)?;
     let size: (f64, f64) = (emu_to_pt(picture.cx), emu_to_pt(picture.cy));
     let data: Vec<u8> = repeat_picture(&asset.data, picture.crop, tile, size)?;
-    let repeated = SlideImageAsset {
+    Some(png_in_place_of(rid, asset, data))
+}
+
+/// The picture of a shape's fill under the gradient that darkens it.
+fn overlay_shape_picture(
+    picture: &PictureState,
+    images: &SlideImageMap,
+    overlay: &GradientFill,
+) -> Option<SlideImageMap> {
+    let rid: &String = picture.blip_embed.as_ref()?;
+    let asset = images.get(rid)?;
+    let size: (f64, f64) = (emu_to_pt(picture.cx), emu_to_pt(picture.cy));
+    let data: Vec<u8> = multiply_picture(&asset.data, overlay, size)?;
+    Some(png_in_place_of(rid, asset, data))
+}
+
+fn png_in_place_of(rid: &str, asset: &SlideImageAsset, data: Vec<u8>) -> SlideImageMap {
+    let png = SlideImageAsset {
         path: asset.path.clone(),
         data,
         source: SlideImageSource::Supported(ImageFormat::Png),
         vml: None,
     };
-    Some(SlideImageMap::from([(rid.clone(), repeated)]))
+    SlideImageMap::from([(rid.to_string(), png)])
 }
 
 /// The outline a preset other than the plain, rounded and elliptic ones crops
@@ -3406,7 +3419,8 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"effectLst" if self.shape.in_sp_pr && !self.shape.in_ln => {
                 self.shape.has_direct_effect_lst = true;
-                self.shape.effects = read_effects(reader, self.ctx.theme, self.ctx.color_map);
+                (self.shape.effects, self.shape.fill_overlay) =
+                    read_effects_and_overlay(reader, self.ctx.theme, self.ctx.color_map);
             }
             b"extLst" if self.shape.in_sp_pr && !self.in_txbody => {
                 // Office extension payloads such as a16:hiddenLine are not visible shape

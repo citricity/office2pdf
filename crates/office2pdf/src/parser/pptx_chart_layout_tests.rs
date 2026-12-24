@@ -720,7 +720,16 @@ fn the_picture_behind_a_chart_is_found() {
         )
     };
     let found = |xml: &str| super::super::charts::chart_area_picture(xml);
-    assert_eq!(found(&xml("", picture)).as_deref(), Some("rId3"));
+    let fill = |placement: &str| {
+        Some(format!(
+            r#"<a:blipFill><a:blip r:embed="rId3"/>{placement}</a:blipFill>"#
+        ))
+    };
+    let stretch = "<a:stretch><a:fillRect/></a:stretch>";
+    assert_eq!(found(&xml("", picture)), fill(stretch));
+    let tile = r#"<a:tile tx="0" sx="50000" algn="ctr"/>"#;
+    let repeated = xml("", &picture.replace(stretch, tile));
+    assert_eq!(found(&repeated), fill(tile));
     assert_eq!(found(&xml(picture, "")), None);
 }
 
@@ -1008,4 +1017,240 @@ fn inner_category_labels_stand_upright_under_outer_levels() {
     assert!(!short.contains("rotate(-90deg"), "{short}");
     assert_eq!(long.matches("rotate(-90deg").count(), 8, "{long}");
     assert!(plot_foot(&short) - plot_foot(&long) > 50.0);
+}
+
+/// The `dx` and `dy` that the markup places the label `text` at.
+fn label_place(source: &str, text: &str) -> (f64, f64) {
+    let line: &str = source
+        .lines()
+        .find(|line| has_label(line, text))
+        .unwrap_or_else(|| panic!("no {text}: {source}"));
+    let after = |key: &str| -> f64 {
+        let rest: &str = &line[line.find(key).expect("placed") + key.len()..];
+        rest[..rest.find("pt").expect("points")].parse().unwrap()
+    };
+    (after("dx: "), after("dy: "))
+}
+
+/// PowerPoint counts the units from the end the file states, not from zero.
+#[test]
+fn a_stated_end_carries_the_ticks() {
+    let scaled = |values: &[f64], end: &str| {
+        let named: Vec<&str> = ["A", "B", "C"][..values.len()].to_vec();
+        let xml: String = chart_xml(2, COLUMNS, &names(&named), values, 10).replace(
+            "</c:scaling><c:delete val=\"0\"/><c:axPos val=\"l\"/>",
+            &format!("{end}</c:scaling><c:delete val=\"0\"/><c:axPos val=\"l\"/>"),
+        );
+        drawn(&xml, None).1
+    };
+    let source = scaled(&[5.0, 60.0, 90.0], r#"<c:max val="95"/>"#);
+    for text in ["-5", "5", "95"] {
+        assert!(has_label(&source, text), "{text}: {source}");
+    }
+    assert!(!has_label(&source, "0") && !has_label(&source, "90"));
+
+    let source = scaled(&[-40.0, 60.0, 90.0], r#"<c:min val="-45"/>"#);
+    for text in ["-45", "-5", "115"] {
+        assert!(has_label(&source, text), "{text}: {source}");
+    }
+    let source = scaled(&[500.0, 560.0, 640.0], r#"<c:min val="480"/>"#);
+    for text in ["480", "500", "660"] {
+        assert!(has_label(&source, text), "{text}: {source}");
+    }
+    // A multiple of the unit moves nothing.
+    let source = scaled(&[5.0, 60.0, 95.0], r#"<c:max val="100"/>"#);
+    assert!(has_label(&source, "0") && has_label(&source, "100"));
+}
+
+fn legend(place: &str, layout: &str) -> String {
+    format!(
+        r#"</c:plotArea><c:legend><c:legendPos val="{place}"/>{layout}<c:overlay val="0"/></c:legend>"#
+    )
+}
+
+/// Clustered bars run up the plot, so their legend lists the last one first,
+/// in a row below the plot too.
+#[test]
+fn a_row_of_clustered_bars_lists_the_last_first() {
+    let listed = |family| {
+        let one: String = chart_xml(2, family, &names(&["A", "B"]), &[3.0, 9.0], 10);
+        let from: usize = one.find("<c:ser>").unwrap();
+        let to: usize = one.find("</c:ser>").unwrap() + "</c:ser>".len();
+        let named = |at: usize, name: &str| {
+            one[from..to]
+                .replace(
+                    r#"<c:order val="0"/>"#,
+                    &format!(r#"<c:order val="{at}"/><c:tx><c:v>{name}</c:v></c:tx>"#),
+                )
+                .replace(
+                    r#"<c:idx val="0"/><c:order"#,
+                    &format!(r#"<c:idx val="{at}"/><c:order"#),
+                )
+        };
+        let xml: String = format!(
+            "{}{}{}{}",
+            &one[..from],
+            named(0, "Early"),
+            named(1, "Late"),
+            &one[to..]
+        )
+        .replace("</c:plotArea>", &legend("b", ""));
+        let (_, source) = drawn(&xml, None);
+        label_place(&source, "Early").0 < label_place(&source, "Late").0
+    };
+    assert!(listed(COLUMNS));
+    assert!(!listed(BARS));
+}
+
+const PIE: (&str, &str) = ("pieChart", "");
+
+/// A legend's box holds as many rows as fit, a name of two lines taking less
+/// than two of them; the pie makes room for the names unbroken.
+#[test]
+fn a_stated_legend_box_holds_rows_of_two_lines() {
+    let layout = r#"<c:layout><c:manualLayout><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="0.02"/><c:y val="0.2"/><c:w val="0.3"/><c:h val="0.5"/></c:manualLayout></c:layout>"#;
+    let long = "A rather long name indeed";
+    let all: [&str; 9] = [long, "Bb", "Cc", "Dd", "Ee", "Ff", "Gg", "Hh", "Ii"];
+    let xml = |layout: &str| {
+        chart_xml(2, PIE, &names(&all), &[9.0; 9], 14)
+            .replace("</c:plotArea>", &legend("l", layout))
+    };
+    let (_, source) = drawn(&xml(layout), None);
+    // 160pt: five rows of 32pt, for two lines of 14pt need more than 29.
+    assert!(
+        has_label(&source, "Ee") && !has_label(&source, "Ff"),
+        "{source}"
+    );
+    let edge = |source: &str| -> f64 {
+        source
+            .lines()
+            .filter(|line| line.contains("curve.cubic"))
+            .filter_map(|line| {
+                let rest: &str = line.split("curve.move((").nth(1)?;
+                rest.split("pt").next()?.parse::<f64>().ok()
+            })
+            .fold(f64::MAX, f64::min)
+    };
+    let (_, free) = drawn(&xml(""), None);
+    assert!((edge(&source) - edge(&free)).abs() < 0.01, "{source}");
+}
+
+/// The dots of a cut label reach past the place where a whole one ends.
+#[test]
+fn the_dots_of_a_cut_upright_label_hang_over() {
+    let upright = r#"<c:txPr><a:bodyPr rot="-5400000" vert="horz"/><a:p><a:pPr><a:defRPr sz="1800"/></a:pPr></a:p></c:txPr><c:crossAx val="2"/>"#;
+    let long = "An immensely long category name that no chart could ever show in full";
+    let layout = r#"<c:layout><c:manualLayout><c:layoutTarget val="inner"/><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="0.1"/><c:y val="0.05"/><c:w val="0.8"/><c:h val="0.6"/></c:manualLayout></c:layout>"#;
+    let xml: String = chart_xml(2, COLUMNS, &names(&[long, "Bb"]), &[3.0, 9.0], 18)
+        .replace(r#"<c:crossAx val="2"/>"#, upright)
+        .replacen("<c:layout/>", layout, 1);
+    let (_, source) = drawn(&xml, None);
+    let line = source.lines().find(|line| line.contains('…')).expect("cut");
+    let cut: &str = line.rsplit_once("[").unwrap().1.split(']').next().unwrap();
+    // The label ends as far up as its box is wide; a full stop of three dots
+    // is as wide as the text is high.
+    let end = |text: &str| -> f64 {
+        let line: &str = source.lines().find(|line| has_label(line, text)).unwrap();
+        let width: &str = line.split("box(width: ").nth(1).unwrap();
+        let width: f64 = width.split("pt").next().unwrap().parse().unwrap();
+        label_place(&source, text).1 - width
+    };
+    let hang: f64 = end("Bb") - end(cut);
+    assert!((hang - 18.0).abs() < 0.1, "{hang}: {line}");
+}
+
+/// A 3-D chart in perspective, its series one behind another.
+fn in_perspective(pt: u32, turn: u32) -> String {
+    let view: String = format!(
+        r#"<c:view3D><c:rotX val="15"/><c:rotY val="{turn}"/><c:rAngAx val="0"/><c:perspective val="30"/></c:view3D><c:plotArea><c:layout><c:manualLayout><c:layoutTarget val="inner"/><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="0.1"/><c:y val="0.1"/><c:w val="0.7"/><c:h val="0.7"/></c:manualLayout></c:layout>"#
+    );
+    let xml: String = chart_xml(
+        2,
+        (
+            "bar3DChart",
+            r#"<c:barDir val="col"/><c:grouping val="standard"/>"#,
+        ),
+        &names(&["Ca", "Cb", "Cc", "Cd"]),
+        &[4.3, 2.5, 3.5, 4.5],
+        pt,
+    )
+    .replace("<c:plotArea><c:layout/>", &view);
+    drawn(&xml, None).1
+}
+
+/// The viewer stands where the box fills the plot area, seen at half the field
+/// the file states, and looks at the area's middle.
+#[test]
+fn a_box_in_perspective_fills_the_plot_area() {
+    let source = in_perspective(10, 20);
+    let points: Vec<(f64, f64)> = source
+        .lines()
+        .filter(|line| line.contains("curve(stroke: 0.75pt"))
+        .flat_map(|line| line.split('(').skip(1))
+        .filter_map(|part| {
+            let (x, y) = part.split_once("pt, ")?;
+            Some((x.parse().ok()?, y.split("pt").next()?.parse().ok()?))
+        })
+        .collect();
+    let most = |pick: fn(&(f64, f64)) -> f64| points.iter().map(pick).fold(f64::MIN, f64::max);
+    let least = |pick: fn(&(f64, f64)) -> f64| points.iter().map(pick).fold(f64::MAX, f64::min);
+    let (left, right) = (least(|at| at.0), most(|at| at.0));
+    let (top, foot) = (least(|at| at.1), most(|at| at.1));
+    // The plot area runs from 48 to 384 and from 32 to 256.
+    assert!(
+        left > 40.0 && right < 390.0 && top > 32.0 && foot < 262.0,
+        "{left} {right} {top} {foot}"
+    );
+    let filled: f64 = ((right - left) / 336.0).max((foot - top) / 224.0);
+    assert!(filled > 0.9, "{left} {right} {top} {foot}");
+}
+
+/// Under a sloping axis a label hangs lower the wider it is.
+#[test]
+fn labels_clear_a_sloping_axis() {
+    let gap = |turn| {
+        let source = in_perspective(18, turn);
+        label_place(&source, "Cd").1 - label_place(&source, "Ca").1
+    };
+    assert!(gap(0).abs() < 0.01, "{}", gap(0));
+    assert!(gap(20) > 10.0, "{}", gap(20));
+}
+
+/// A percentage of the height measures lying bars along the width.
+#[test]
+fn a_height_percentage_narrows_lying_3d_bars() {
+    let width = |percent: &str| {
+        let xml: String = chart_xml(
+            2,
+            ("bar3DChart", r#"<c:barDir val="bar"/><c:grouping val="clustered"/>"#),
+            &names(&["Ca", "Cb"]),
+            &[4.0, 10.0],
+            10,
+        )
+        .replace(
+            "<c:plotArea>",
+            &format!(r#"<c:view3D><c:rotX val="15"/>{percent}<c:rotY val="20"/><c:rAngAx val="1"/></c:view3D><c:plotArea>"#),
+        );
+        let (_, source) = drawn(&xml, None);
+        label_place(&source, "10").0 - label_place(&source, "0").0
+    };
+    assert!(width(r#"<c:hPercent val="60"/>"#) < 0.7 * width(""));
+}
+
+/// Hidden category labels leave the value axis the unit it has with them.
+#[test]
+fn hidden_category_labels_keep_the_unit() {
+    let shown: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[12.0, 32.0], 32);
+    let hidden: String = shown.replacen(
+        r#"<c:tickLblPos val="nextTo"/>"#,
+        r#"<c:tickLblPos val="none"/>"#,
+        1,
+    );
+    let count = |xml: &str| {
+        let (_, source) = drawn(xml, None);
+        (0..=8)
+            .filter(|at| has_label(&source, &(at * 5).to_string()))
+            .count()
+    };
+    assert_eq!(count(&shown), count(&hidden));
 }
