@@ -183,7 +183,7 @@ fn lay_out_cell(
             r#"<spPr><xfrm><off x="0" y="0"/><ext cx="{}" cy="{}"/></xfrm>"#,
             r#"<prstGeom prst="rect"/>{}</spPr><txBody>"#,
             r#"<bodyPr wrap="square" lIns="{}" tIns="{}" rIns="{}" bIns="{}" vert="{}" anchor="{}" anchorCtr="{}"/>"#,
-            r#"<lstStyle>{}{}</lstStyle>{}</txBody></sp>"#,
+            r#"<lstStyle>{}</lstStyle><lstStyle>{}</lstStyle>{}</txBody></sp>"#,
         ),
         pt_to_emu(width),
         pt_to_emu(height),

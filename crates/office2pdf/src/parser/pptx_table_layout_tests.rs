@@ -252,3 +252,25 @@ fn a_right_to_left_table_starts_at_its_right_edge() {
     inner.sort_unstable();
     assert_eq!(inner, [0, 2, 3]);
 }
+
+#[test]
+fn a_cells_own_list_style_beats_the_tables_font() {
+    let own = r#"<a:lstStyle><a:lvl1pPr algn="l"><a:defRPr sz="2400"><a:latin typeface="Stated"/></a:defRPr></a:lvl1pPr></a:lstStyle>"#;
+    for style in [
+        "2D5ABB26-0587-4C30-8999-92F81FD0307C",
+        "5940675A-B579-460E-94D1-54222C63F5DA",
+    ] {
+        let table = table(
+            &format!("<a:tblPr><a:tableStyleId>{{{style}}}</a:tableStyleId></a:tblPr>"),
+            1,
+            &[vec![plain("a").replace("<a:lstStyle/>", own)]],
+        );
+        let crate::ir::Block::Paragraph(paragraph) = &table.cells[0].text.content[0] else {
+            panic!("expected a paragraph");
+        };
+        assert_eq!(
+            paragraph.runs[0].style.font_family.as_deref(),
+            Some("Stated")
+        );
+    }
+}
