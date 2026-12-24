@@ -226,9 +226,22 @@ fn chart_text_font_scope(chart: &Chart) -> Option<String> {
     let family: &str = chart.text_font_family.as_deref()?;
     let sample: String = chart.text_sample();
     Some(format!(
-        "#set text(font: {})\n",
-        font_subst::font_for_mixed_script_text(family, &sample)
+        "#set text({})\n",
+        chart_face_attrs(chart.host, family, &sample)
     ))
+}
+
+/// The font list for `text` in `family`, with the width a slide's chart takes
+/// from a name such as `Arial Narrow`, as slide text does.
+fn chart_face_attrs(host: crate::ir::ChartHost, family: &str, text: &str) -> String {
+    let font: String = font_subst::font_for_mixed_script_text(family, text);
+    match font_subst::stretch_stated_by_family_name(family) {
+        Some(stretch) if host == crate::ir::ChartHost::Presentation => format!(
+            "font: {font}, stretch: {}%",
+            format_f64(stretch.to_ratio().get() * 100.0)
+        ),
+        _ => format!("font: {font}"),
+    }
 }
 
 /// Emit the chart's own markup, without the atomicity wrapper.
@@ -1185,7 +1198,13 @@ fn value_axis_number_format(chart: &Chart, role: crate::ir::ChartValueAxisRole) 
             .as_ref()
             .and_then(|axis| axis.number_format.as_deref()),
     };
-    stated.or_else(|| axis_series(chart, role).find_map(|series| series.number_format.as_deref()))
+    match stated {
+        // Stated as the axis' own, it is a format like any other, and not the
+        // want of one that the data's format fills.
+        Some(format) if format.eq_ignore_ascii_case("General") => None,
+        Some(format) => Some(format),
+        None => axis_series(chart, role).find_map(|series| series.number_format.as_deref()),
+    }
 }
 
 /// The series read against the value axis `role` names (issue #1374).
@@ -1715,8 +1734,8 @@ fn chart_axis_font_attrs(
     if let Some(family) = family {
         let _ = write!(
             attrs,
-            ", font: {}",
-            font_subst::font_for_mixed_script_text(family, &chart.text_sample())
+            ", {}",
+            chart_face_attrs(chart.host, family, &chart.text_sample())
         );
     }
     attrs
@@ -6195,7 +6214,6 @@ fn write_outlined_user_shape(
         opacity: None,
         stroke_opacity: None,
         shadow: None,
-        top_bevel: None,
     };
     // Only a shadow, which this shape has none of, uses the context.
     generate_shape(out, &drawn, width, height, &mut GenCtx::new());

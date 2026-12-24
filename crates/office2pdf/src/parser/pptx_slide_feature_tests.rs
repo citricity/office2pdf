@@ -600,3 +600,22 @@ fn text_shrinks_and_wordart_straightens_only_when_asked() {
         FixedElementKind::TextBox(_)
     ));
 }
+
+#[test]
+fn a_body_states_whether_its_outer_spacing_counts() {
+    let keeps = |attribute: &str| {
+        let text = make_text_box(0, 0, 5_000_000, 500_000, "Text");
+        let shape = text.replacen("<a:bodyPr/>", &format!("<a:bodyPr{attribute}/>"), 1);
+        let data = build_test_pptx(SLIDE_CX, SLIDE_CY, &[make_slide_xml(&[shape])]);
+        let (doc, _) = PptxParser.parse(&data, &ConvertOptions::default()).unwrap();
+        match &first_fixed_page(&doc).elements[0].kind {
+            FixedElementKind::TextBox(text) => {
+                text.powerpoint.as_ref().unwrap().keeps_outer_spacing
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(keeps(r#" spcFirstLastPara="1""#));
+    assert!(!keeps(r#" spcFirstLastPara="0""#));
+    assert!(!keeps(""));
+}

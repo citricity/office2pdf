@@ -772,7 +772,6 @@ fn test_consecutive_floating_shapes_share_one_anchor_line() {
         opacity: None,
         stroke_opacity: None,
         shadow: None,
-        top_bevel: None,
     };
     let doc = make_doc(vec![make_flow_page(vec![
         Block::FloatingShape(FloatingShape {
@@ -826,7 +825,6 @@ fn a_translucent_floating_shape_fill_uses_shape_opacity() {
                 opacity: Some(0.16),
                 stroke_opacity: None,
                 shadow: None,
-                top_bevel: None,
             },
             width: 100.0,
             height: 40.0,
@@ -850,6 +848,7 @@ fn test_codegen_display_math() {
         MathEquation {
             content: "frac(a, b)".to_string(),
             display: true,
+            opens_with: crate::ir::EquationOperator::None,
         },
     )])]);
 
@@ -867,6 +866,7 @@ fn test_codegen_inline_math() {
         MathEquation {
             content: "x^2".to_string(),
             display: false,
+            opens_with: crate::ir::EquationOperator::None,
         },
     )])]);
 
@@ -884,6 +884,7 @@ fn test_codegen_complex_math() {
         MathEquation {
             content: "sum_(i=1)^n i".to_string(),
             display: true,
+            opens_with: crate::ir::EquationOperator::None,
         },
     )])]);
 
@@ -911,14 +912,18 @@ fn test_gradient_background_codegen() {
                 GradientStop {
                     position: 0.0,
                     color: Color::new(255, 0, 0),
+                    alpha: None,
                 },
                 GradientStop {
                     position: 1.0,
                     color: Color::new(0, 0, 255),
+                    alpha: None,
                 },
             ],
             angle: 90.0,
             path: None,
+            eased: false,
+            ..GradientFill::default()
         }),
         links: Vec::new(),
     });
@@ -966,14 +971,18 @@ fn test_gradient_background_no_angle_codegen() {
                 GradientStop {
                     position: 0.0,
                     color: Color::new(255, 255, 255),
+                    alpha: None,
                 },
                 GradientStop {
                     position: 1.0,
                     color: Color::new(0, 0, 0),
+                    alpha: None,
                 },
             ],
             angle: 0.0,
             path: None,
+            eased: false,
+            ..GradientFill::default()
         }),
         links: Vec::new(),
     });
@@ -1006,14 +1015,18 @@ fn test_gradient_shape_fill_codegen() {
                     GradientStop {
                         position: 0.0,
                         color: Color::new(0, 128, 0),
+                        alpha: None,
                     },
                     GradientStop {
                         position: 1.0,
                         color: Color::new(0, 0, 128),
+                        alpha: None,
                     },
                 ],
                 angle: 45.0,
                 path: None,
+                eased: false,
+                ..GradientFill::default()
             }),
             pattern_fill: None,
             stroke: None,
@@ -1021,7 +1034,6 @@ fn test_gradient_shape_fill_codegen() {
             opacity: None,
             stroke_opacity: None,
             shadow: None,
-            top_bevel: None,
         }),
     };
     let doc = make_doc(vec![make_fixed_page(720.0, 540.0, vec![elem])]);
@@ -1058,14 +1070,18 @@ fn translucent_gradient_ellipse() -> FixedElement {
                     GradientStop {
                         position: 0.0,
                         color: Color::new(0, 128, 0),
+                        alpha: None,
                     },
                     GradientStop {
                         position: 1.0,
                         color: Color::new(0, 0, 128),
+                        alpha: None,
                     },
                 ],
                 angle: 270.0,
                 path: None,
+                eased: false,
+                ..GradientFill::default()
             }),
             pattern_fill: None,
             stroke: Some(BorderSide {
@@ -1079,7 +1095,6 @@ fn translucent_gradient_ellipse() -> FixedElement {
             opacity: Some(0.5),
             stroke_opacity: Some(0.25),
             shadow: None,
-            top_bevel: None,
         }),
     }
 }
@@ -1145,13 +1160,13 @@ fn test_light_upward_diagonal_pattern_fill_codegen() {
                 preset: PatternPreset::LightUpwardDiagonal,
                 foreground: Color::new(0, 0, 255),
                 background: Color::new(255, 255, 255),
+                page_origin: None,
             }),
             stroke: None,
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
             shadow: None,
-            top_bevel: None,
         }),
     };
     let doc = make_doc(vec![make_fixed_page(720.0, 540.0, vec![elem])]);
@@ -1196,13 +1211,13 @@ fn test_all_pattern_presets_compile_to_pdf() {
                     preset,
                     foreground: Color::new(0, 0, 255),
                     background: Color::new(255, 255, 255),
+                    page_origin: None,
                 }),
                 stroke: None,
                 rotation_deg: None,
                 opacity: None,
                 stroke_opacity: None,
                 shadow: None,
-                top_bevel: None,
             }),
         })
         .collect();
@@ -1242,7 +1257,6 @@ fn test_shape_shadow_codegen() {
                 color: Color::new(0, 0, 0),
                 opacity: 0.5,
             }),
-            top_bevel: None,
         }),
     };
     let doc = make_doc(vec![make_fixed_page(720.0, 540.0, vec![elem])]);
@@ -1291,7 +1305,6 @@ fn test_path_shape_casts_its_outline_as_a_shadow() {
                 color: Color::new(0, 0, 0),
                 opacity: 0.35,
             }),
-            top_bevel: None,
         }),
     };
     let doc = make_doc(vec![make_fixed_page(720.0, 540.0, vec![elem])]);
@@ -1356,7 +1369,6 @@ fn test_open_subpath_casts_an_offset_copy_of_its_stroke() {
                 color: Color::new(0, 0, 0),
                 opacity: 0.35,
             }),
-            top_bevel: None,
         }),
     };
     let doc = make_doc(vec![make_fixed_page(720.0, 540.0, vec![elem])]);
@@ -1418,7 +1430,6 @@ fn test_blurred_open_subpath_filters_its_stroke_without_filling_it() {
                 color: Color::new(0, 0, 0),
                 opacity: 0.35,
             }),
-            top_bevel: None,
         }),
     };
     let output =
@@ -1480,7 +1491,6 @@ fn shadowed_rectangle(
                 color: Color::new(0, 0, 0),
                 opacity: 0.35,
             }),
-            top_bevel: None,
         }),
     }
 }
@@ -1630,7 +1640,6 @@ fn test_shape_no_shadow_no_extra_output() {
             opacity: None,
             stroke_opacity: None,
             shadow: None,
-            top_bevel: None,
         }),
     };
     let doc = make_doc(vec![make_fixed_page(720.0, 540.0, vec![elem])]);
@@ -1638,53 +1647,6 @@ fn test_shape_no_shadow_no_extra_output() {
     assert!(
         !output.source.contains("rgb(0, 0, 0,"),
         "No shadow should produce no rgb shadow. Got: {}",
-        output.source,
-    );
-}
-
-#[test]
-fn test_rectangle_top_bevel_draws_four_lit_rim_faces() {
-    use crate::ir::TopBevel;
-
-    let elem = FixedElement {
-        x: 10.0,
-        y: 20.0,
-        width: 200.0,
-        height: 100.0,
-        kind: FixedElementKind::Shape(Shape {
-            kind: ShapeKind::Rectangle,
-            fill: Some(Color::new(79, 129, 189)),
-            gradient_fill: None,
-            pattern_fill: None,
-            stroke: None,
-            rotation_deg: None,
-            opacity: None,
-            stroke_opacity: None,
-            shadow: None,
-            top_bevel: Some(TopBevel {
-                width: 5.0,
-                height: 2.0,
-                light_rig_rotation_deg: 20.0,
-            }),
-        }),
-    };
-    let doc = make_doc(vec![make_fixed_page(720.0, 540.0, vec![elem])]);
-    let output = generate_typst(&doc).unwrap();
-
-    assert!(
-        output.source.matches("#polygon(").count() >= 4,
-        "the bevel must overlay one face on each rectangular edge: {}",
-        output.source,
-    );
-    assert!(
-        output.source.contains("(5pt, 5pt)") && output.source.contains("(195pt, 95pt)"),
-        "the four faces must meet on the requested 5pt inset: {}",
-        output.source,
-    );
-    assert_eq!(
-        output.source.matches("gradient.linear(").count(),
-        output.source.matches("space: rgb").count(),
-        "Every gradient should interpolate in sRGB. Got: {}",
         output.source,
     );
 }
@@ -1703,14 +1665,18 @@ fn test_gradient_prefers_over_solid_fill() {
                 GradientStop {
                     position: 0.0,
                     color: Color::new(255, 0, 0),
+                    alpha: None,
                 },
                 GradientStop {
                     position: 1.0,
                     color: Color::new(0, 0, 255),
+                    alpha: None,
                 },
             ],
             angle: 180.0,
             path: None,
+            eased: false,
+            ..GradientFill::default()
         }),
         links: Vec::new(),
     });
@@ -1742,18 +1708,23 @@ fn test_gradient_unsorted_stops_rendered_in_sorted_order() {
                 GradientStop {
                     position: 1.0,
                     color: Color::new(0, 0, 255),
+                    alpha: None,
                 },
                 GradientStop {
                     position: 0.5,
                     color: Color::new(0, 255, 0),
+                    alpha: None,
                 },
                 GradientStop {
                     position: 0.0,
                     color: Color::new(255, 0, 0),
+                    alpha: None,
                 },
             ],
             angle: 90.0,
             path: None,
+            eased: false,
+            ..GradientFill::default()
         }),
         links: Vec::new(),
     });
@@ -1802,7 +1773,6 @@ fn the_same_blurred_shadow_cast_twice_shares_one_asset() {
                 color: Color::new(0, 0, 0),
                 opacity: 0.5,
             }),
-            top_bevel: None,
         }),
     };
     let mut moved = elem.clone();
@@ -1852,7 +1822,6 @@ fn test_shape_shadow_blur_uses_one_continuous_gaussian_asset() {
                 color: Color::new(0, 0, 0),
                 opacity: 0.5,
             }),
-            top_bevel: None,
         }),
     };
     let doc = make_doc(vec![make_fixed_page(720.0, 540.0, vec![elem])]);
@@ -1985,7 +1954,6 @@ fn test_shadow_silhouette_outsets_by_half_the_outline_width() {
                 color: Color::new(0, 0, 0),
                 opacity: 0.38,
             }),
-            top_bevel: None,
         }),
     };
     let doc = make_doc(vec![make_fixed_page(720.0, 540.0, vec![elem])]);
@@ -2038,7 +2006,6 @@ fn test_shadow_silhouette_ignores_outline_when_shape_has_none() {
                 color: Color::new(0, 0, 0),
                 opacity: 0.38,
             }),
-            top_bevel: None,
         }),
     };
     let doc = make_doc(vec![make_fixed_page(720.0, 540.0, vec![elem])]);
@@ -2088,7 +2055,6 @@ fn banner_shadow_output(stroke: Option<BorderSide>, rounded: bool) -> TypstOutpu
                 color: Color::new(0, 0, 0),
                 opacity: 0.38,
             }),
-            top_bevel: None,
         }),
     };
     let doc = make_doc(vec![make_fixed_page(720.0, 540.0, vec![elem])]);
@@ -2168,7 +2134,6 @@ fn test_shape_shadow_without_blur_keeps_single_duplicate() {
                 color: Color::new(0, 0, 0),
                 opacity: 0.5,
             }),
-            top_bevel: None,
         }),
     };
     let doc = make_doc(vec![make_fixed_page(720.0, 540.0, vec![elem])]);
@@ -2245,7 +2210,6 @@ fn triangle_shadow_output(stroke: Option<BorderSide>, blur_radius: f64) -> Typst
                 color: Color::new(0, 0, 0),
                 opacity: 1.0,
             }),
-            top_bevel: None,
         }),
     };
     let doc = make_doc(vec![make_fixed_page(720.0, 540.0, vec![elem])]);
@@ -2372,7 +2336,6 @@ fn test_path_shadow_shrinks_a_hole_while_it_grows_the_outline() {
                 color: Color::new(0, 0, 0),
                 opacity: 1.0,
             }),
-            top_bevel: None,
         }),
     };
     let doc = make_doc(vec![make_fixed_page(720.0, 540.0, vec![elem])]);

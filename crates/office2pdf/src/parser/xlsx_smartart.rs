@@ -121,7 +121,6 @@ fn place_element(
                     opacity: text_box.opacity,
                     stroke_opacity: None,
                     shadow: None,
-                    top_bevel: None,
                 };
                 out.shapes.push(shape_anchor(geometry(), shape, part));
             }

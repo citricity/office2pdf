@@ -157,7 +157,12 @@ pub(super) fn extend_office_stand_ins(
     has_family: impl Fn(&str) -> bool,
 ) {
     let requested = render::font_subst::requested_family_keys(doc);
-    for stand_in in &crate::bundled_fonts::OFFICE_STAND_INS {
+    let slides: &[_] = if render::font_subst::is_presentation(doc) {
+        &crate::bundled_fonts::SLIDE_STAND_INS
+    } else {
+        &[]
+    };
+    for stand_in in crate::bundled_fonts::OFFICE_STAND_INS.iter().chain(slides) {
         if !requested.contains(stand_in.requested)
             || has_family(stand_in.requested)
             || fonts.iter().any(|font| {

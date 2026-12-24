@@ -4,7 +4,9 @@
 //! the world transform and page mapping in force when its record ran, so a
 //! file may change either as often as it likes.
 
+use std::collections::HashMap;
 use std::fmt::Write;
+use std::rc::Rc;
 
 use super::shapes::Path;
 use super::text::Font;
@@ -58,7 +60,7 @@ pub(super) fn apply(matrix: &Matrix, (x, y): Point) -> Point {
     (a * x + c * y + e, b * x + d * y + f)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Rgb(pub(super) u8, pub(super) u8, pub(super) u8);
 
 impl Rgb {
@@ -122,6 +124,103 @@ impl Pen {
     }
 }
 
+/// The most pixels a brush's pattern may have to be repeated as a picture.
+const MAX_TILE_PIXELS: u32 = 1 << 16;
+
+/// The pattern of a brush, repeated from the picture's corner at one screen
+/// pixel per pixel.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Tile {
+    Picture(Rc<image::RgbaImage>),
+    /// A WMF's monochrome bitmap, black where the text colour of the moment
+    /// goes and white where the background's does.
+    Monochrome(Rc<image::RgbaImage>),
+    /// One of the `HS_*` hatches: its lines' colour is the brush's, and the
+    /// background shows between them where it is opaque.
+    Hatch(u32),
+}
+
+/// What a pattern's look depends on: its bitmap or hatch, the colours of its
+/// lines, the text and the background, and whether that is opaque.
+type TileKey = ((usize, u32), Rgb, Rgb, Rgb, bool);
+
+/// More patterns than a drawing has; the rest are filled with one colour.
+const MAX_TILES: usize = 4096;
+
+impl Tile {
+    fn key(&self, color: Rgb, state: &State) -> TileKey {
+        let look: (usize, u32) = match self {
+            Self::Picture(image) => (Rc::as_ptr(image) as usize, 0),
+            Self::Monochrome(image) => (Rc::as_ptr(image) as usize, 1),
+            Self::Hatch(hatch) => (0, *hatch),
+        };
+        (
+            look,
+            color,
+            state.text_color,
+            state.background,
+            state.opaque_background,
+        )
+    }
+
+    pub(super) fn monochrome(image: image::RgbaImage) -> Option<Self> {
+        match Self::picture(image)? {
+            Self::Picture(image) => Some(Self::Monochrome(image)),
+            tile => Some(tile),
+        }
+    }
+
+    pub(super) fn picture(image: image::RgbaImage) -> Option<Self> {
+        let pixels: u32 = image.width().checked_mul(image.height())?;
+        (1..=MAX_TILE_PIXELS)
+            .contains(&pixels)
+            .then(|| Self::Picture(Rc::new(image)))
+    }
+
+    /// The hatch of a `BS_HATCHED` brush.
+    pub(super) fn hatch(style: u32, hatch: u32) -> Option<Self> {
+        const BS_HATCHED: u32 = 2;
+        (style == BS_HATCHED && hatch < 6).then_some(Self::Hatch(hatch))
+    }
+
+    /// The pattern as `state` paints it now, its lines in `color`.
+    fn image(&self, color: Rgb, state: &State) -> Rc<image::RgbaImage> {
+        let pixel = |color: Option<Rgb>| {
+            image::Rgba(color.map_or([0; 4], |Rgb(red, green, blue)| [red, green, blue, 255]))
+        };
+        let hatch: u32 = match self {
+            Self::Picture(image) => return image.clone(),
+            Self::Monochrome(image) => {
+                let mut colored: image::RgbaImage = image.as_ref().clone();
+                for own in colored.pixels_mut() {
+                    let is_dark: bool = own.0[0] < 128;
+                    *own = pixel(Some(if is_dark {
+                        state.text_color
+                    } else {
+                        state.background
+                    }));
+                }
+                return Rc::new(colored);
+            }
+            Self::Hatch(hatch) => *hatch,
+        };
+        let between: Option<Rgb> = state.opaque_background.then_some(state.background);
+        Rc::new(image::RgbaImage::from_fn(8, 8, |x, y| {
+            let (across, down) = (y == 3, x == 4);
+            let (falling, rising) = (x == y, x + y == 7);
+            let is_line: bool = match hatch {
+                0 => across,
+                1 => down,
+                2 => falling,
+                3 => rising,
+                4 => across || down,
+                _ => falling || rising,
+            };
+            pixel(if is_line { Some(color) } else { between })
+        }))
+    }
+}
+
 /// The page mapping from logical to device units.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Mapping {
@@ -137,7 +236,9 @@ pub(super) struct Mapping {
 pub(super) struct State {
     pub(super) world: Matrix,
     pub(super) mapping: Mapping,
+    /// The brush's colour; the average one of a pattern.
     pub(super) brush: Option<Rgb>,
+    pub(super) tile: Option<Tile>,
     /// A WMF monochrome pattern in place of a plain brush: the part of it in
     /// the background's colour.
     pub(super) brush_pattern: Option<f64>,
@@ -208,6 +309,10 @@ pub(super) struct DeviceContext {
     pending: Option<PendingBlit>,
     svg: String,
     next_id: u32,
+    /// The last pattern written, and its element.
+    last_tile: Option<(Rc<image::RgbaImage>, u32)>,
+    /// The paint of every brush used so far, so that none is drawn twice.
+    tile_paints: HashMap<TileKey, (Tile, Option<String>)>,
     last_rect_clip: Option<([f64; 4], u32)>,
     bounds: Option<[f64; 4]>,
 }
@@ -229,6 +334,7 @@ impl DeviceContext {
                     viewport_extent: (1.0, 1.0),
                 },
                 brush: Some(Rgb::WHITE),
+                tile: None,
                 brush_pattern: None,
                 pen: Pen::new(0, 0.0, Rgb::BLACK),
                 font: Font::default(),
@@ -249,6 +355,8 @@ impl DeviceContext {
             pending: None,
             svg: String::new(),
             next_id: 0,
+            last_tile: None,
+            tile_paints: HashMap::new(),
             last_rect_clip: None,
             bounds: None,
         }
@@ -423,6 +531,11 @@ impl DeviceContext {
         let brush = self.state.brush.filter(|_| fill);
         let pen = self.state.pen.filter(|_| stroke);
         if let Some(color) = brush {
+            let paint: String = match rop2 {
+                R2_BLACK | R2_WHITE => None,
+                _ => self.tile_paint(color),
+            }
+            .unwrap_or_else(|| recolor(color, rop2).hex());
             let rule = if self.state.even_odd {
                 " fill-rule=\"evenodd\""
             } else {
@@ -430,11 +543,7 @@ impl DeviceContext {
             };
             self.emit(
                 bounds,
-                &format!(
-                    "<path d=\"{}\" fill=\"{}\"{rule}/>",
-                    path.data(),
-                    recolor(color, rop2).hex()
-                ),
+                &format!("<path d=\"{}\" fill=\"{paint}\"{rule}/>", path.data(),),
             );
         }
         if let Some(pen) = pen {
@@ -483,6 +592,73 @@ impl DeviceContext {
                 &format!("<path d=\"{}\" fill=\"none\" {attributes}/>", path.data()),
             );
         }
+    }
+
+    /// The paint of the selected brush's pattern, its element written before.
+    fn tile_paint(&mut self, color: Rgb) -> Option<String> {
+        let tile: Tile = self.state.tile.clone()?;
+        let key: TileKey = tile.key(color, &self.state);
+        if let Some((_, paint)) = self.tile_paints.get(&key) {
+            return paint.clone();
+        }
+        if self.tile_paints.len() >= MAX_TILES || self.svg.len() >= MAX_OUTPUT {
+            return None;
+        }
+        let paint: Option<String> = self.new_tile_paint(&tile, color);
+        // The tile is kept so that its address, part of the key, stays its own.
+        self.tile_paints.insert(key, (tile, paint.clone()));
+        paint
+    }
+
+    fn new_tile_paint(&mut self, tile: &Tile, color: Rgb) -> Option<String> {
+        let image = tile.image(color, &self.state);
+        if let Some((last, id)) = &self.last_tile
+            && *last == image
+        {
+            return Some(format!("url(#mt{id})"));
+        }
+        let uri: String = bitmap::data_uri(&image)?;
+        if self.svg.len().saturating_add(uri.len()) > MAX_OUTPUT {
+            return None;
+        }
+        self.flush_pending();
+        self.next_id += 1;
+        let id: u32 = self.next_id;
+        let [left, top, _, _] = self.frame.unwrap_or_default();
+        let side = |pixels: u32| number(f64::from(pixels) * self.screen_pixel);
+        let (width, height) = (side(image.width()), side(image.height()));
+        let _ = writeln!(
+            self.svg,
+            "<pattern id=\"mt{id}\" patternUnits=\"userSpaceOnUse\" x=\"{}\" y=\"{}\" \
+             width=\"{width}\" height=\"{height}\"><image width=\"{width}\" \
+             height=\"{height}\" preserveAspectRatio=\"none\" \
+             image-rendering=\"optimizeSpeed\" href=\"{uri}\"/></pattern>",
+            number(left),
+            number(top),
+        );
+        self.last_tile = Some((image, id));
+        Some(format!("url(#mt{id})"))
+    }
+
+    /// Fill a figure in device units with a brush that is not selected.
+    pub(super) fn fill_with(&mut self, path: &Path, brush: Option<Rgb>, tile: Option<Tile>) {
+        let brush = std::mem::replace(&mut self.state.brush, brush);
+        let tile = std::mem::replace(&mut self.state.tile, tile);
+        self.fill_with_brush(path);
+        self.state.brush = brush;
+        self.state.tile = tile;
+    }
+
+    /// Fill a figure in device units with the selected brush.
+    fn fill_with_brush(&mut self, path: &Path) {
+        let (Some(color), Some(bounds)) = (self.state.brush, path.bounds()) else {
+            return;
+        };
+        let paint: String = self.tile_paint(color).unwrap_or_else(|| color.hex());
+        self.emit(
+            bounds,
+            &format!("<path d=\"{}\" fill=\"{paint}\"/>", path.data()),
+        );
     }
 
     /// Fill a figure in device units with `color`, whatever is selected.
@@ -604,18 +780,20 @@ impl DeviceContext {
     /// `PATBLT`, and the blits that carry no bitmap.
     pub(super) fn pattern_blit(&mut self, rect: [f64; 4], rop: u32) {
         let color = match rop {
-            ROP_PATCOPY => self.state.brush,
+            ROP_PATCOPY => self.state.brush.filter(|_| self.state.tile.is_none()),
             ROP_BLACKNESS => Some(Rgb::BLACK),
             ROP_WHITENESS => Some(Rgb::WHITE),
             _ => None,
         };
         let [x, y, width, height] = rect;
-        if let Some(color) = color
-            && width != 0.0
-            && height != 0.0
-        {
-            let path = Path::rectangle((x, y), (x + width, y + height), &self.transform());
+        if width == 0.0 || height == 0.0 {
+            return;
+        }
+        let path = Path::rectangle((x, y), (x + width, y + height), &self.transform());
+        if let Some(color) = color {
             self.fill_figure(&path, color);
+        } else if rop == ROP_PATCOPY {
+            self.fill_with_brush(&path);
         }
     }
 

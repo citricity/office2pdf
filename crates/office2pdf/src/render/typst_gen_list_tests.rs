@@ -1842,6 +1842,15 @@ fn slide_list_exact_point_spacing_controls_every_wrapped_line() {
     let Page::Fixed(mut exact_33_page) = document.pages[22].clone() else {
         panic!("slide 23 must be fixed")
     };
+    // The list stands with the inner shadow its box has.
+    exact_33_page.elements = exact_33_page
+        .elements
+        .into_iter()
+        .flat_map(|element| match element.kind {
+            FixedElementKind::Effected(effected) => effected.text,
+            _ => vec![element],
+        })
+        .collect();
     exact_33_page.elements.retain(|element| {
         let FixedElementKind::TextBox(text_box) = &element.kind else {
             return false;

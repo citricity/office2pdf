@@ -1,4 +1,5 @@
 use super::*;
+use crate::ir::UprightCharacters;
 
 #[test]
 fn test_text_box_extraction() {
@@ -780,10 +781,10 @@ fn a_slidenum_field_renders_the_decks_own_position() {
 
 #[test]
 fn an_unhandled_field_type_falls_back_to_its_cached_text() {
-    // PowerPoint's own fallback, and the only deterministic reading of a
-    // date field: the text the authoring application last wrote.
+    // PowerPoint's own fallback: the text the authoring application last
+    // wrote.
     let slides = vec![slide_with_field(
-        r#"<a:fld id="{F7021453-0000-0000-0000-000000000000}" type="datetime1"><a:rPr lang="en-US"/><a:t>2026-06-01</a:t></a:fld>"#,
+        r#"<a:fld id="{F7021453-0000-0000-0000-000000000000}" type="presenter"><a:rPr lang="en-US"/><a:t>2026-06-01</a:t></a:fld>"#,
     )];
 
     assert_eq!(field_run_text(&slides, 0).as_deref(), Some("2026-06-01"));
@@ -1140,4 +1141,202 @@ fn paragraph_properties_of_def_ppr_set_no_paragraph() {
     };
     assert_eq!(paragraph.style.indent_right, None);
     assert_ne!(paragraph.style.alignment, Some(Alignment::Right));
+}
+
+/// The place of the only text of a 100 x 80pt shape at 20, 10, and whether it
+/// stays on one line.
+fn text_place(transform: &str, geometry: &str, body: &str) -> ([f64; 4], bool, Option<f64>) {
+    let shape = format!(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="S"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm {transform}><a:off x="254000" y="127000"/><a:ext cx="1270000" cy="1016000"/></a:xfrm>{geometry}</p:spPr><p:txBody><a:bodyPr {body}/><a:p><a:r><a:t>text</a:t></a:r></a:p></p:txBody></p:sp>"#
+    );
+    let data = build_test_pptx(SLIDE_CX, SLIDE_CY, &[make_slide_xml(&[shape])]);
+    let (doc, _) = PptxParser
+        .parse(&data, &ConvertOptions::default())
+        .expect("the deck");
+    let page = first_fixed_page(&doc);
+    page.elements
+        .iter()
+        .find_map(|element| match &element.kind {
+            FixedElementKind::TextBox(text) => Some((
+                [element.x, element.y, element.width, element.height],
+                text.no_wrap,
+                text.shape_rotation_deg,
+            )),
+            _ => None,
+        })
+        .expect("the text")
+}
+
+#[track_caller]
+fn assert_place(actual: [f64; 4], expected: [f64; 4]) {
+    for (left, right) in actual.iter().zip(expected) {
+        assert!(
+            (left - right).abs() < 0.01,
+            "expected {expected:?}, got {actual:?}"
+        );
+    }
+}
+
+#[test]
+fn a_custom_text_rectangle_may_be_absent_empty_or_past_the_shape() {
+    let place = |rect: &str| {
+        let geometry = format!(
+            r#"<a:custGeom><a:avLst/><a:gdLst/>{rect}<a:pathLst><a:path w="10" h="10"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="10" y="2"/></a:lnTo><a:lnTo><a:pt x="8" y="10"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>"#
+        );
+        let (place, no_wrap, _) = text_place("", &geometry, "");
+        (place, no_wrap)
+    };
+    let (absent, no_wrap) = place("");
+    assert_place(absent, [20.0, 10.0, 0.0, 0.0]);
+    assert!(no_wrap, "a line that has no width cannot wrap");
+    // One the wrong way round is empty at its first edge.
+    let (inverted, no_wrap) = place(r#"<a:rect l="r" t="t" r="l" b="b"/>"#);
+    assert_place(inverted, [120.0, 10.0, 0.0, 80.0]);
+    assert!(no_wrap);
+    let (beyond, no_wrap) = place(r#"<a:rect l="-254000" t="-127000" r="1778000" b="1016000"/>"#);
+    assert_place(beyond, [0.0, 0.0, 160.0, 90.0]);
+    assert!(!no_wrap);
+}
+
+#[test]
+fn upright_text_moves_with_a_turned_shape_but_does_not_turn() {
+    let rect = r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#;
+    let (place, _, rotation) = text_place(r#"rot="5400000""#, rect, r#"upright="1""#);
+    // On its side, the box is as wide as the shape was high.
+    assert_place(place, [30.0, 0.0, 80.0, 100.0]);
+    assert_eq!(rotation, None);
+    let (place, _, rotation) = text_place(r#"rot="1800000""#, rect, r#"upright="1""#);
+    assert_place(place, [20.0, 10.0, 100.0, 80.0]);
+    assert_eq!(rotation, None);
+    let (_, _, rotation) = text_place(r#"rot="1800000""#, rect, "");
+    assert_eq!(rotation, Some(30.0));
+    // The rectangle of a round shape's text turns about the shape's centre.
+    let arrow = r#"<a:prstGeom prst="homePlate"><a:avLst/></a:prstGeom>"#;
+    let (still, ..) = text_place("", arrow, r#"upright="1""#);
+    let (turned, ..) = text_place(r#"rot="10800000""#, arrow, r#"upright="1""#);
+    let center = |place: [f64; 4]| place[0] + place[2] / 2.0;
+    assert!((center(still) + center(turned) - 140.0).abs() < 0.01);
+}
+
+#[test]
+fn a_date_field_prints_the_date_it_is_asked_for() {
+    use crate::config::{SlideDate, SlideMoment};
+    let field = |kind: &str| {
+        format!(
+            r#"<a:p><a:fld id="{{0}}" type="{kind}"><a:rPr lang="en-GB"/><a:t>stored</a:t></a:fld></a:p>"#
+        )
+    };
+    let shape = format!(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="S"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1016000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/>{}{}</p:txBody></p:sp>"#,
+        field("datetime1"),
+        field("somethingElse"),
+    );
+    let table = format!(
+        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="3" name="T"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1016000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="1270000"/></a:tblGrid><a:tr h="1016000"><a:tc><a:txBody><a:bodyPr/>{}</a:txBody><a:tcPr/></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#,
+        field("datetime1"),
+    );
+    let data = build_test_pptx(SLIDE_CX, SLIDE_CY, &[make_slide_xml(&[shape, table])]);
+    let texts = |slide_date| {
+        let options = ConvertOptions {
+            slide_date,
+            ..ConvertOptions::default()
+        };
+        let (doc, _) = PptxParser.parse(&data, &options).expect("the deck");
+        let mut texts = Vec::new();
+        let mut read = |blocks: &[Block]| {
+            for block in blocks {
+                if let Block::Paragraph(paragraph) = block {
+                    texts.extend(paragraph.runs.iter().map(|run| run.text.clone()));
+                }
+            }
+        };
+        for element in &first_fixed_page(&doc).elements {
+            match &element.kind {
+                FixedElementKind::TextBox(text) => read(&text.content),
+                FixedElementKind::Table(table) => read(&table.rows[0].cells[0].content),
+                _ => {}
+            }
+        }
+        texts
+    };
+    let moment = SlideMoment {
+        year: 2024,
+        month: 2,
+        day: 9,
+        hour: 13,
+        minute: 5,
+        second: 0,
+    };
+    assert_eq!(
+        texts(SlideDate::At(moment)),
+        ["09/02/2024", "stored", "09/02/2024"]
+    );
+    assert_eq!(texts(SlideDate::Stored), ["stored"; 3]);
+    let today = texts(SlideDate::Export);
+    assert_ne!(today[0], "stored");
+    assert_eq!(today[1], "stored");
+}
+
+#[test]
+fn an_equation_keeps_its_structure_and_its_own_alignment() {
+    let fraction = r#"<m:oMath><m:f><m:num><m:r><a:rPr lang="en-US" sz="3000"/><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f></m:oMath>"#;
+    let shape = format!(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="S"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1016000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>so </a:t></a:r><a14:m>{fraction}</a14:m><a:r><a:t>.</a:t></a:r></a:p><a:p><a:pPr algn="r"/><a14:m><m:oMathPara>{fraction}</m:oMathPara></a14:m></a:p><a:p><a14:m><m:oMathPara><m:oMathParaPr><m:jc m:val="right"/></m:oMathParaPr>{fraction}</m:oMathPara></a14:m></a:p></p:txBody></p:sp>"#
+    );
+    let data = build_test_pptx(SLIDE_CX, SLIDE_CY, &[make_slide_xml(&[shape])]);
+    let (doc, _) = PptxParser
+        .parse(&data, &ConvertOptions::default())
+        .expect("the deck");
+    let text_box = text_box_data(&first_fixed_page(&doc).elements[0]);
+    let paragraphs: Vec<&Paragraph> = text_box
+        .content
+        .iter()
+        .map(|block| match block {
+            Block::Paragraph(paragraph) => paragraph,
+            other => panic!("a paragraph, not {other:?}"),
+        })
+        .collect();
+    let equations = |paragraph: &Paragraph| -> Vec<Option<(bool, bool)>> {
+        let runs = paragraph.runs.iter();
+        runs.map(|run| {
+            run.inline_box
+                .as_ref()
+                .map(|equation| match equation.content.as_slice() {
+                    [Block::MathEquation(math)] => (math.content.contains("frac"), math.display),
+                    other => panic!("an equation, not {other:?}"),
+                })
+        })
+        .collect()
+    };
+    assert_eq!(
+        equations(paragraphs[0]),
+        [None, Some((true, false)), None],
+        "the text around it stays"
+    );
+    assert_eq!(paragraphs[0].runs[1].style.font_size, Some(30.0));
+    assert_eq!(equations(paragraphs[1]), [Some((true, true))]);
+    // On its own it stands in the middle, whatever the paragraph says.
+    assert_eq!(paragraphs[1].style.alignment, Some(Alignment::Center));
+    assert_eq!(paragraphs[2].style.alignment, Some(Alignment::Right));
+}
+
+#[test]
+fn a_vertical_writing_mode_says_what_stands_upright_and_where_lines_start() {
+    for (vert, upright, from_left) in [
+        ("vert", UprightCharacters::None, false),
+        ("eaVert", UprightCharacters::EastAsian, false),
+        ("mongolianVert", UprightCharacters::EastAsian, true),
+        ("wordArtVert", UprightCharacters::All, true),
+        ("wordArtVertRtl", UprightCharacters::All, false),
+    ] {
+        let shape = format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="V"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="2743200"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr vert="{vert}"/><a:p><a:r><a:rPr lang="en-US"/><a:t>Up</a:t></a:r></a:p></p:txBody></p:sp>"#
+        );
+        let data = build_test_pptx(SLIDE_CX, SLIDE_CY, &[make_slide_xml(&[shape])]);
+        let (doc, _warnings) = PptxParser.parse(&data, &ConvertOptions::default()).unwrap();
+        let text_box = text_box_data(&first_fixed_page(&doc).elements[0]);
+        let body = text_box.powerpoint.as_ref().unwrap();
+        assert_eq!(text_box.text_rotation_deg, Some(90.0), "{vert}");
+        assert_eq!((body.upright, body.lines_from_left), (upright, from_left));
+    }
 }

@@ -176,6 +176,8 @@ struct Face<'a> {
     ascent: f64,
     descent: f64,
     line: f64,
+    /// How much further than usual the face's labels stand from their axis.
+    offset: f64,
 }
 
 impl<'a> Face<'a> {
@@ -191,6 +193,17 @@ impl<'a> Face<'a> {
             ascent: metrics.window_ascent_em * size,
             descent: metrics.window_descent_em * size,
             line: metrics.leaded_em * size,
+            offset: 0.0,
+        }
+    }
+
+    /// The face of labels `percent` of the usual distance from their axis
+    /// (`c:lblOffset`): each 100 is a quarter of a line.
+    fn offset_by(self, percent: Option<f64>) -> Self {
+        let line: f64 = self.line;
+        Face {
+            offset: percent.map_or(0.0, |percent| (percent - 100.0) / 100.0 * line / 4.0),
+            ..self
         }
     }
 
@@ -226,12 +239,12 @@ impl<'a> Face<'a> {
 
     /// Between a value label and the plot beside it.
     fn clearance(&self) -> f64 {
-        self.ascent * 5.0 / 6.0 + self.descent / 2.0
+        self.ascent * 5.0 / 6.0 + self.descent / 2.0 + self.offset
     }
 
     /// From the plot's bottom edge down to the first label's baseline.
     fn drop(&self) -> f64 {
-        self.ascent * 5.0 / 3.0
+        self.ascent * 5.0 / 3.0 + self.offset
     }
 
     /// From the plot's bottom edge down to a label's top edge.
@@ -321,7 +334,7 @@ fn part_face<'a>(chart: &'a Chart, own: &'a Option<String>) -> Option<&'a str> {
 /// `attrs` with the typeface a part states for itself.
 fn with_part_face(attrs: String, chart: &Chart, own: &Option<String>) -> String {
     match own {
-        Some(_) => with_face_for(attrs, &chart.text_sample(), own),
+        Some(_) => with_face_for(attrs, chart, &chart.text_sample(), own),
         None => attrs,
     }
 }
@@ -329,12 +342,9 @@ fn with_part_face(attrs: String, chart: &Chart, own: &Option<String>) -> String 
 /// `attrs` with the typeface stated for `text` alone. A data label asks for
 /// its own words: sampling the whole chart for each of its labels grows with
 /// the square of its points.
-fn with_face_for(attrs: String, text: &str, own: &Option<String>) -> String {
+fn with_face_for(attrs: String, chart: &Chart, text: &str, own: &Option<String>) -> String {
     match own {
-        Some(family) => format!(
-            "{attrs}, font: {}",
-            font_subst::font_for_mixed_script_text(family, text)
-        ),
+        Some(family) => format!("{attrs}, {}", chart_face_attrs(chart.host, family, text)),
         None => attrs,
     }
 }
@@ -912,11 +922,11 @@ enum LegendKey {
     },
 }
 
-/// Whether a legend beside the plot lists the last series first, so its order
-/// follows the series' up the plot: stacked columns and areas and clustered
-/// bars.
-fn lists_last_series_first(chart: &Chart) -> bool {
-    match chart.chart_type {
+/// Whether a legend beside the plot lists the last series of a family first,
+/// so its order follows the series' up the plot: stacked columns and areas and
+/// clustered bars.
+fn lists_last_series_first(chart: &Chart, family: &ChartType) -> bool {
+    match family {
         ChartType::Bar => chart.grouping == ChartGrouping::Clustered,
         ChartType::Column | ChartType::Area => chart.grouping != ChartGrouping::Clustered,
         _ => false,
@@ -956,14 +966,22 @@ impl<'a> Legend<'a> {
             chart_legend_text_pt(chart),
         );
         // The plot area's families are listed in the order they are painted.
-        items.sort_by_key(
-            |item| match chart.plot_type_of(&chart.series[item.series]) {
-                ChartType::Area => 0,
-                ChartType::Bar | ChartType::Column => 1,
-                ChartType::Line => 2,
-                _ => 3,
-            },
-        );
+        let family = |item: &AxisLegendItem| match chart.plot_type_of(&chart.series[item.series]) {
+            ChartType::Area => 0,
+            ChartType::Bar | ChartType::Column => 1,
+            ChartType::Line => 2,
+            _ => 3,
+        };
+        items.sort_by_key(family);
+        // Each family's entries, and whether it lists its last one first.
+        let families: Vec<(usize, bool)> = items
+            .chunk_by(|a, b| family(a) == family(b))
+            .map(|run| {
+                let series: &crate::ir::ChartSeries = &chart.series[run[0].series];
+                let kind: &ChartType = chart.plot_type_of(series);
+                (run.len(), lists_last_series_first(chart, kind))
+            })
+            .collect();
         // A 3-D line is a ribbon, keyed by its colour like a bar.
         let is_line = |series: &crate::ir::ChartSeries| {
             three_d::view_of(chart).is_none()
@@ -987,7 +1005,6 @@ impl<'a> Legend<'a> {
                     .map(move |trend| (trend, analysis::trend_name(trend, &name)))
             })
             .collect();
-        let series_entries: usize = items.len();
         let wide_keys: bool = items
             .iter()
             .filter(|item| !item.by_point)
@@ -1082,8 +1099,12 @@ impl<'a> Legend<'a> {
         if boxed.map_or(!legend.position.is_horizontal(), |_| {
             legend.box_columns == 1
         }) {
-            if lists_last_series_first(chart) {
-                legend.entries[..series_entries].reverse();
+            let mut from: usize = 0;
+            for (len, last_first) in families {
+                if last_first {
+                    legend.entries[from..from + len].reverse();
+                }
+                from += len;
             }
             legend.wrap_names(boxed.map_or(
                 frame.0 * SIDE_LEGEND_SHARE - SIDE_LEGEND_TRAIL_PT,
@@ -1450,6 +1471,22 @@ fn plan_categories(chart: &Chart, face: &Face, plot_w: f64, free_h: f64) -> Cate
     plan
 }
 
+/// Cut turned labels that run past `room` below a plot whose place is stated,
+/// which cannot make way for them.
+fn cut_to_room(plan: &mut CategoryPlan, face: &Face, room: f64) {
+    let Some(deg) = plan.turn else { return };
+    let turn: f64 = deg.to_radians();
+    let reach: f64 = room - face.label_gap() - (face.ascent + face.descent) * turn.cos().abs();
+    let longest: f64 = reach / turn.sin().abs().max(0.01);
+    // With no room for a few letters the labels are left to overrun.
+    if longest < 2.0 * face.size {
+        return;
+    }
+    for line in plan.labels.iter_mut().flat_map(|(_, lines)| lines) {
+        shorten(line, face, longest);
+    }
+}
+
 /// Cut `text` short with an ellipsis where it is wider than `max_w`.
 fn shorten(text: &mut String, face: &Face, max_w: f64) {
     if face.width(text) <= max_w {
@@ -1548,6 +1585,10 @@ fn arrange_categories(chart: &Chart, face: &Face, plot_w: f64) -> CategoryPlan {
                 .collect(),
             turn: None,
         };
+    }
+    // Under outer levels the labels no line holds stand upright.
+    if !chart.axis_details.category_levels.is_empty() {
+        return one_line(step, Some(-90.0));
     }
     // Labels no line holds lean halfway, and stand upright where their
     // slots are too narrow even for that.
@@ -1810,7 +1851,8 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
             .resolved_bold(chart.category_axis_text_style)
             .unwrap_or(false),
         chart_axis_text_pt(chart, chart.category_axis_text_style),
-    );
+    )
+    .offset_by(chart.axis_details.category_label_offset);
     let value_labels: bool = !chart.value_axis_deleted && !details.value_labels_hidden;
     // A data table's header row names the categories of a vertical plot.
     let table_chart: Option<Chart> = table::legend_chart(chart).filter(|_| !xy);
@@ -1964,7 +2006,11 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     };
     let outer_levels: usize = details.category_levels.len();
     let labels_band: f64 = if bottom_labels && !horizontal && outer_levels > 0 {
-        levels::foot_band(outer_levels, bottom_face, 1)
+        levels::foot_band(
+            outer_levels,
+            bottom_face,
+            levels::lines_depth(bottom_face, 1),
+        )
     } else if bottom_labels {
         LABEL_EDGE_PT + bottom_face.drop() + bottom_face.descent
     } else {
@@ -2140,6 +2186,9 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let free_h: f64 = frame_h - title_band - legend_t - band_b;
     let mut plan: Option<CategoryPlan> = (category_labels && !horizontal && !xy)
         .then(|| plan_categories(chart, &category_face, plot_w, free_h));
+    if let (Some(stated), Some(plan), true) = (stated, &mut plan, details.on_slide) {
+        cut_to_room(plan, &category_face, frame_h - band_b - stated.bottom());
+    }
     if stated.is_none() && details.on_slide && points_on_ticks(chart) {
         // The labels at either end keep clear of the chart area's edges.
         for _ in 0..2 {
@@ -2185,7 +2234,11 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     } else {
         plan.as_ref().map_or(flat_band, |plan| {
             if outer_levels > 0 {
-                levels::foot_band(outer_levels, &category_face, plan.lines())
+                levels::foot_band(
+                    outer_levels,
+                    &category_face,
+                    levels::inner_depth(plan, &category_face),
+                )
             } else {
                 category_band(plan, &category_face)
             }
@@ -2296,7 +2349,8 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         let inner: f64 = if horizontal {
             left_w
         } else {
-            plan.as_ref().map_or(1.0, |plan| plan.lines() as f64)
+            plan.as_ref()
+                .map_or(0.0, |plan| levels::inner_depth(plan, &category_face))
         };
         levels::write(out, chart, &category_face, plot, horizontal, inner);
     }
@@ -3502,21 +3556,9 @@ fn dash_array(
     width_pt: f64,
     cap: Option<crate::ir::LineCap>,
 ) -> Option<String> {
-    let capped: f64 = match cap {
-        Some(crate::ir::LineCap::Round | crate::ir::LineCap::Square) => width_pt,
-        _ => 0.0,
-    };
-    let lengths: Vec<String> = fmt::drawingml_dash_array_pt(dash, width_pt)?
-        .iter()
-        .enumerate()
-        .map(|(at, length)| {
-            let drawn: f64 = if at % 2 == 0 {
-                (length - capped).max(0.0)
-            } else {
-                length + capped
-            };
-            format!("{}pt", format_f64(drawn))
-        })
+    let dashes = fmt::drawingml_dash_array_pt(dash, width_pt)?;
+    let lengths: Vec<String> = fmt::capped_dash_array(&dashes, width_pt, cap.unwrap_or_default())
+        .map(|length| format!("{}pt", format_f64(length)))
         .collect();
     Some(format!("({})", lengths.join(", ")))
 }

@@ -653,7 +653,7 @@ pub(super) fn parse_chart_xml_with_defaults(
     }
 
     let value_axis_number_format: Option<String> =
-        resolved_value_axis_number_format(grouping, &value_axis);
+        resolved_value_axis_number_format(grouping, &value_axis, series.first());
     let mut chart = Chart {
         chart_type,
         hole_size_percent,
@@ -785,6 +785,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                 title_paragraph_starts,
                 windows_worksheet: false,
                 on_slide: false,
+                ex_label_pt: None,
                 radar_filled: false,
                 unkerned: false,
                 category_levels: Vec::new(),
@@ -803,6 +804,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                 legend_size,
                 legend_overlay,
                 category_label_skip: category_axis.label_skip,
+                category_label_offset: category_axis.label_offset,
                 category_gridline: category_axis.gridline,
                 value_gridline: value_axis.gridline,
                 x_axis_min: category_axis.min,
@@ -831,7 +833,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                 _ => ValueAxisSide::Right,
             },
             deleted: axis.deleted,
-            number_format: resolved_value_axis_number_format(grouping, &axis),
+            number_format: resolved_value_axis_number_format(grouping, &axis, None),
             major_unit: axis.major_unit,
             min: axis.min,
             max: axis.max,
@@ -1611,6 +1613,8 @@ struct Axis {
     cross_between: Option<String>,
     /// `<c:tickLblSkip>`: a label every n-th category.
     label_skip: Option<usize>,
+    /// `<c:lblOffset>`, in percent.
+    label_offset: Option<f64>,
     /// Whether this is a `<c:dateAx>`.
     is_date: bool,
     /// `<c:baseTimeUnit>` of a date axis.
@@ -1634,9 +1638,23 @@ fn labels_keep_to_edge(position: Option<&str>) -> bool {
 /// on Excel for Microsoft 365 on Windows: a linked `General`, `0%` or `0.0%`
 /// and an absent `<c:numFmt>` all print `0%` to `100%`; an unlinked `0.00`
 /// prints `0.00` to `1.00`.
-fn resolved_value_axis_number_format(grouping: ChartGrouping, axis: &Axis) -> Option<String> {
+///
+/// Elsewhere a linked axis prints the format its first series' values carry:
+/// the code the axis itself states is only a copy, which may be stale.
+fn resolved_value_axis_number_format(
+    grouping: ChartGrouping,
+    axis: &Axis,
+    first_series: Option<&ChartSeries>,
+) -> Option<String> {
     if !matches!(grouping, ChartGrouping::PercentStacked) {
-        return axis.number_format.clone();
+        let source: Option<&String> = first_series
+            .and_then(|series| series.number_format.as_ref())
+            .filter(|_| axis.unlinked_number_format.is_none());
+        return source
+            .filter(|_| axis.number_format.is_some())
+            .or(axis.number_format.as_ref())
+            .or(axis.unlinked_number_format.as_ref())
+            .cloned();
     }
     Some(
         axis.unlinked_number_format
@@ -1845,6 +1863,13 @@ fn parse_axis(reader: &mut Reader<&[u8]>, end_tag: &[u8], scheme: &SchemeColors<
                 axis.label_skip = xml_util::get_attr_str(e, b"val")
                     .and_then(|val| val.parse().ok())
                     .filter(|skip| *skip > 0);
+            }
+            Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e))
+                if e.local_name().as_ref() == b"lblOffset" =>
+            {
+                axis.label_offset = xml_util::get_attr_str(e, b"val")
+                    .and_then(|val| val.trim_end_matches('%').parse().ok())
+                    .filter(|percent| (0.0..=1000.0).contains(percent));
             }
             Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e))
                 if e.local_name().as_ref() == b"crossBetween" =>
@@ -3987,6 +4012,7 @@ fn parse_shape_properties(
                             preset,
                             foreground: foreground.unwrap_or_else(Color::black),
                             background: background.unwrap_or_else(Color::white),
+                            page_origin: None,
                         }));
                 }
             }

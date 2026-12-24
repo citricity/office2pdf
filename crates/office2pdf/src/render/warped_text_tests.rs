@@ -29,25 +29,94 @@ fn a_marker_reads_back() {
         (400.0, 200.0),
         &[0.5, 1.0],
         &[("adj1".to_string(), 12_500.0)],
+        Fit {
+            wraps: true,
+            fills_track: false,
+        },
+        Some([0.0, -1.0, 1.0, 0.0]),
     );
     let warp: Warp = parse_marker(&marker).unwrap();
     assert_eq!(warp.alignments, vec![0.5, 1.0]);
+    assert!(warp.fit.wraps && !warp.fit.fills_track);
     assert!(matches!(warp.outline, WarpOutline::Bands(_)));
+    assert_eq!(warp.camera, Some([0.0, -1.0, 1.0, 0.0]));
     assert!(parse_marker("o2p-warp|textWave1|x|y||").is_none());
+}
+
+/// The text runs of a page with this text in a warped box of 200 by 100 points.
+fn warped(preset: &str, fit: Fit, text: &str) -> Vec<crate::render::pdf::PlacedTextRun> {
+    let marker: String = warp_marker(preset, (200.0, 100.0), &[0.5], &[], fit, None);
+    let source: String = format!(
+        "#set text(font: \"Libertinus Serif\", size: 20pt)\n\
+         #box(width: 200pt, height: 100pt, clip: true)[#place(top + left, metadata(\"{marker}\"))\
+         #place(top + left)[{text}]]\n\nPlain"
+    );
+    crate::render::pdf::compiled_text_runs(&source, 0).unwrap()
+}
+
+fn texts(runs: &[crate::render::pdf::PlacedTextRun]) -> Vec<(&str, u8)> {
+    runs.iter()
+        .map(|run| (run.text.as_str(), run.fill_rgba.unwrap()[3]))
+        .collect()
 }
 
 /// PowerPoint keeps the text itself, unseen, for readers to select.
 #[test]
-fn warped_text_is_drawn_as_outlines_over_clear_text() {
-    let marker: String = warp_marker("textArchUp", (200.0, 100.0), &[0.5], &[]);
-    let source: String = format!(
-        "#box(width: 200pt, height: 100pt, clip: true)[#place(top + left, metadata(\"{marker}\"))\
-         #place(top + left)[Bent]]\n\nPlain"
+fn stretched_text_is_drawn_as_outlines_over_clear_text() {
+    let runs = warped("textPlain", Fit::default(), "Bent");
+    assert_eq!(texts(&runs), vec![("Bent", 0), ("Plain", 255)]);
+}
+
+/// Along a track each clear letter stands where its outline is drawn.
+#[test]
+fn text_on_a_track_is_read_letter_by_letter() {
+    let runs = warped("textArchUp", Fit::default(), "Bent");
+    assert_eq!(
+        texts(&runs),
+        vec![("B", 0), ("e", 0), ("n", 0), ("t", 0), ("Plain", 255)]
     );
-    let runs = crate::render::pdf::compiled_text_runs(&source, 0).unwrap();
-    let alphas: Vec<(&str, u8)> = runs
-        .iter()
-        .map(|run| (run.text.as_str(), run.fill_rgba.unwrap()[3]))
+}
+
+/// An accent that is a glyph of its own is read with its letter, once.
+#[test]
+fn characters_of_several_glyphs_are_read_once() {
+    let runs = warped("textArchUp", Fit::default(), "q\u{301}y");
+    assert_eq!(
+        texts(&runs),
+        vec![("q\u{301}", 0), ("y", 0), ("Plain", 255)]
+    );
+}
+
+fn line(text: &str, wraps: bool) -> (Option<f64>, Option<f64>) {
+    let letters: Vec<Reach> = text
+        .chars()
+        .enumerate()
+        .map(|(index, character)| Reach {
+            left: index as f64,
+            right: index as f64 + 1.0,
+            is_space: character == ' ',
+        })
         .collect();
-    assert_eq!(alphas, vec![("Bent", 0), ("Plain", 255)]);
+    spaced_ends(&letters, wraps).unwrap_or_default()
+}
+
+/// Spaces make the ink PowerPoint stretches wider: whole before the text and
+/// after a line that does not wrap.
+#[test]
+fn spaces_at_the_ends_of_a_line_count() {
+    assert_eq!(line("ab", true), (None, None));
+    assert_eq!(line(" ab", true), (Some(0.0), None));
+    assert_eq!(line("ab  ", true), (None, Some(2.0)));
+    assert_eq!(line("ab  ", false), (None, Some(4.0)));
+    assert_eq!(line("  ", false), (None, None));
+}
+
+/// A camera's map leaves the middle of the drawn letters in place.
+#[test]
+fn a_camera_turns_the_letters_about_their_middle() {
+    let transform = shown_about([0.0, -1.0, 1.0, 0.0], [10.0, 20.0, 50.0, 40.0]);
+    let at = |x: f64, y: f64| dot(Point::new(Abs::pt(x), Abs::pt(y)).transform(transform));
+    let near = |a: Dot, b: Dot| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9;
+    assert!(near(at(30.0, 30.0), (30.0, 30.0)));
+    assert!(near(at(50.0, 30.0), (30.0, 50.0)));
 }

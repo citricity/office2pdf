@@ -772,11 +772,13 @@ fn a_shape_without_its_own_fill_takes_the_style_fill_and_line() {
             width_emu: 9_525,
             join: None,
             cap: None,
+            unpainted: false,
         },
         crate::parser::pptx::ThemeLineStyle {
             width_emu: 25_400,
             join: None,
             cap: None,
+            unpainted: false,
         },
     ];
     let boxes = parse_drawing_text_boxes_with_theme_lines(
