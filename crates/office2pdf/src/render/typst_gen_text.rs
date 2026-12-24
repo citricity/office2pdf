@@ -2150,7 +2150,7 @@ fn word_natural_line_em(runs: &[Run], word_pitch_em: f64) -> f64 {
 
 /// The font size Word resolves a paragraph's line box against: the largest
 /// size among its runs, falling back to the Word default when unset.
-fn paragraph_font_size_pt(runs: &[Run]) -> f64 {
+pub(super) fn paragraph_font_size_pt(runs: &[Run]) -> f64 {
     largest_font_size_pt(runs.iter().filter_map(|run| run.style.font_size))
 }
 

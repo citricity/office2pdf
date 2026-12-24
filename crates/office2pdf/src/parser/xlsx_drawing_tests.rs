@@ -984,3 +984,150 @@ fn a_workbook_without_a_theme_takes_the_new_workbooks() {
     );
     assert_eq!(fonts.minor_latin.as_deref(), Some("Aptos Narrow"));
 }
+
+/// Drawing text through its own styles: `list_style` is the body's
+/// `a:lstStyle` content, `paragraphs` its `a:p` elements.
+fn styled_paragraphs(list_style: &str, paragraphs: &str) -> Vec<crate::ir::Paragraph> {
+    let body = format!(
+        "<xdr:txBody><a:bodyPr/><a:lstStyle>{list_style}</a:lstStyle>{paragraphs}</xdr:txBody>"
+    );
+    let xml = shape_drawing(
+        "",
+        r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#,
+        &body,
+    );
+    let fonts = ThemeFontScheme {
+        major_latin: Some("Heading Face".to_string()),
+        minor_latin: Some("Body Face".to_string()),
+    };
+    let mut boxes = parse_drawing_text_boxes(&xml, &accent_theme(), &fonts);
+    assert_eq!(boxes.len(), 1);
+    boxes.remove(0).paragraphs
+}
+
+#[test]
+fn a_shapes_list_style_gives_its_text_what_the_runs_leave_out() {
+    // Windows Excel centres this text and sets it in 12pt Arial; it printed
+    // at the left in the theme's face and the default size.
+    let list_style = r#"<a:lvl1pPr algn="ctr"><a:lnSpc><a:spcPct val="90000"/></a:lnSpc><a:defRPr sz="1200" b="1"><a:latin typeface="Arial"/></a:defRPr></a:lvl1pPr>"#;
+    let paragraphs = styled_paragraphs(
+        list_style,
+        r#"<a:p><a:r><a:rPr lang="en-US"/><a:t>One</a:t></a:r></a:p>
+           <a:p><a:pPr algn="r"/><a:r><a:rPr sz="900" b="0"><a:latin typeface="+mj-lt"/></a:rPr><a:t>Two</a:t></a:r></a:p>
+           <a:p><a:pPr algn="l"><a:defRPr sz="2000"/></a:pPr><a:r><a:t>Three</a:t></a:r></a:p>"#,
+    );
+    let read: Vec<_> = paragraphs
+        .iter()
+        .map(|paragraph| {
+            let run = &paragraph.runs[0].style;
+            (
+                paragraph.style.alignment,
+                run.font_size,
+                run.bold,
+                run.font_family.as_deref(),
+            )
+        })
+        .collect();
+    use crate::ir::Alignment;
+    assert_eq!(
+        read,
+        vec![
+            (
+                Some(Alignment::Center),
+                Some(12.0),
+                Some(true),
+                Some("Arial")
+            ),
+            (
+                Some(Alignment::Right),
+                Some(9.0),
+                Some(false),
+                Some("Heading Face")
+            ),
+            (None, Some(20.0), Some(true), Some("Arial")),
+        ]
+    );
+    assert!(matches!(
+        paragraphs[0].style.line_spacing,
+        Some(crate::ir::LineSpacing::Proportional(share)) if (share - 0.9).abs() < 1e-9
+    ));
+}
+
+#[test]
+fn a_shapes_numbered_and_bulleted_paragraphs_have_their_marks() {
+    // Windows Excel counts on past an empty paragraph and a deeper level, and
+    // starts again after a plain one; the marks were missing altogether.
+    let item = |level: u32, mark: &str, text: &str| {
+        let run = if text.is_empty() {
+            String::new()
+        } else {
+            format!("<a:r><a:t>{text}</a:t></a:r>")
+        };
+        format!(
+            r#"<a:p><a:pPr marL="228600" indent="-228600" lvl="{level}">{mark}</a:pPr>{run}</a:p>"#
+        )
+    };
+    let number = r#"<a:buFont typeface="+mj-lt"/><a:buAutoNum type="arabicPeriod"/>"#;
+    let letter = r#"<a:buAutoNum type="alphaLcParenR" startAt="3"/>"#;
+    let bullet = r#"<a:buFont typeface="Arial"/><a:buChar char="&#8226;"/>"#;
+    let paragraphs = styled_paragraphs(
+        "",
+        &[
+            item(0, number, "x"),
+            item(0, number, ""),
+            item(1, letter, "x"),
+            item(1, letter, "x"),
+            item(0, number, "x"),
+            item(0, "", "x"),
+            item(0, number, "x"),
+            item(0, bullet, "x"),
+        ]
+        .concat(),
+    );
+    let marks: Vec<Option<(&str, Option<&str>)>> = paragraphs
+        .iter()
+        .map(|paragraph| {
+            (paragraph.style.has_inline_list_number).then(|| {
+                let mark = &paragraph.runs[0];
+                (mark.text.as_str(), mark.style.font_family.as_deref())
+            })
+        })
+        .collect();
+    let body = Some("Body Face");
+    assert_eq!(
+        marks,
+        vec![
+            Some(("1.", body)),
+            None,
+            Some(("c)", body)),
+            Some(("d)", body)),
+            Some(("2.", body)),
+            None,
+            Some(("1.", body)),
+            Some(("\u{2022}", Some("Arial"))),
+        ]
+    );
+    assert_eq!(paragraphs[0].style.indent_left, Some(18.0));
+    assert_eq!(paragraphs[0].style.indent_first_line, Some(-18.0));
+}
+
+#[test]
+fn a_shapes_paragraph_gaps_add_up_and_leave_the_first_at_the_top() {
+    let gaps = r#"<a:p><a:pPr><a:spcBef><a:spcPts val="1200"/></a:spcBef><a:spcAft><a:spcPts val="600"/></a:spcAft></a:pPr><a:r><a:t>x</a:t></a:r></a:p>"#;
+    let above: Vec<Option<f64>> = styled_paragraphs("", &gaps.repeat(3))
+        .iter()
+        .map(|paragraph| paragraph.style.space_before)
+        .collect();
+    assert_eq!(above, vec![Some(0.0), Some(18.0), Some(18.0)]);
+}
+
+#[test]
+fn a_shapes_hostile_list_numbers_stay_bounded() {
+    let paragraphs = styled_paragraphs(
+        "",
+        r#"<a:p><a:pPr marL="9223372036854775807" indent="-9223372036854775808"><a:buAutoNum type="romanUcPeriod" startAt="4294967295"/></a:pPr><a:r><a:t>x</a:t></a:r></a:p>"#,
+    );
+    assert!(paragraphs[0].runs[0].text.len() < 64);
+    assert_eq!(paragraphs[0].style.indent_left, Some(4032.0));
+    assert_eq!(paragraphs[0].style.indent_first_line, Some(-4032.0));
+}

@@ -76,6 +76,8 @@ mod package;
 mod placeholders;
 #[path = "pptx_shapes.rs"]
 pub(crate) mod shapes;
+#[path = "pptx_sheet_text.rs"]
+pub(super) mod sheet_text;
 #[path = "pptx_slides.rs"]
 mod slides;
 #[path = "pptx_table_styles.rs"]

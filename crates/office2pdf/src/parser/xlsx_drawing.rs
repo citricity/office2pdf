@@ -1798,11 +1798,23 @@ pub(in crate::parser) fn apply_run_properties(
                     style.font_size = Some(hundredths_pt / 100.0);
                 }
             }
-            b"b" if attr.normalized_value(OOXML_XML_VERSION).ok().as_deref() == Some("1") => {
-                style.bold = Some(true);
+            b"b" => {
+                if let Ok(value) = attr.normalized_value(OOXML_XML_VERSION) {
+                    style.bold = match value.as_ref() {
+                        "1" | "true" => Some(true),
+                        // Only a list style's own can be turned off.
+                        _ => style.bold.map(|_| false),
+                    };
+                }
             }
-            b"i" if attr.normalized_value(OOXML_XML_VERSION).ok().as_deref() == Some("1") => {
-                style.italic = Some(true);
+            b"i" => {
+                if let Ok(value) = attr.normalized_value(OOXML_XML_VERSION) {
+                    style.italic = match value.as_ref() {
+                        "1" | "true" => Some(true),
+                        // Only a list style's own can be turned off.
+                        _ => style.italic.map(|_| false),
+                    };
+                }
             }
             _ => {}
         }
@@ -1942,10 +1954,9 @@ fn parse_drawing_text_boxes_with_theme_lines(
     theme_fonts: &ThemeFontScheme,
     theme_line_styles: &[crate::parser::pptx::ThemeLineStyle],
 ) -> Vec<RawTextBoxAnchor> {
-    use crate::ir::{
-        BorderLineStyle, BorderSide, LineJoin, Paragraph, ParagraphStyle, Run, TextStyle,
-    };
+    use crate::ir::{BorderLineStyle, BorderSide, LineJoin, Paragraph, Run, TextStyle};
     use crate::parser::drawingml::{self, SchemeColors};
+    use crate::parser::pptx::sheet_text::SheetTextStyles;
 
     let aliases = xlsx_scheme_aliases();
     let scheme = SchemeColors {
@@ -1976,6 +1987,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
     let mut to: Option<Corner> = None;
     let mut ext_emu: Option<(i64, i64)> = None;
 
+    let mut styles = SheetTextStyles::new(theme_colors, theme_fonts, &aliases);
     let mut paragraphs: Vec<Paragraph> = Vec::new();
     let mut current_para: Option<Paragraph> = None;
     let mut current_style = TextStyle::default();
@@ -2079,6 +2091,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         // starts with no paint, text or geometry of its own.
                         in_sp = true;
                         paragraphs.clear();
+                        styles.clear();
                         fill = None;
                         border_color = None;
                         border_width = 0.75;
@@ -2176,45 +2189,32 @@ fn parse_drawing_text_boxes_with_theme_lines(
                             .or(border_join);
                     }
                     b"p" if in_tx_body => {
+                        styles.start_paragraph();
                         current_para = Some(Paragraph {
-                            // A worksheet text box's paragraphs stack with no
-                            // gap of their own unless the body asks for one.
-                            // This parser reads no `a:spcBef`/`a:spcAft`, and
-                            // leaving the fields unset let the renderer's
-                            // default block spacing in on top of the line
-                            // height, roughly doubling the pitch (issue #656).
-                            style: ParagraphStyle {
-                                space_before: Some(0.0),
-                                space_after: Some(0.0),
-                                ..ParagraphStyle::default()
-                            },
+                            style: Default::default(),
                             runs: Vec::new(),
                         });
                     }
+                    b"lstStyle" if in_tx_body => styles.read_list_style(&mut reader),
                     b"fontRef" if in_sp && !in_tx_body => in_font_reference = true,
                     // A field prints the text it last held.
                     b"r" | b"fld" if current_para.is_some() => {
                         in_run = true;
-                        current_style = TextStyle {
-                            color: style_text_color,
-                            ..TextStyle::default()
-                        };
+                        current_style = styles.run_style(style_text_color);
                         states_run_color = false;
                     }
                     b"br" if current_para.is_some() => {
                         in_run = true;
                         in_break = true;
-                        current_style = TextStyle::default();
+                        current_style = styles.run_style(None);
+                    }
+                    b"pPr" if current_para.is_some() => {
+                        styles.read_paragraph_properties(e, &mut reader, true);
                     }
                     // An empty paragraph's line is as high as its mark.
-                    b"pPr" => {
-                        if let Some(para) = current_para.as_mut() {
-                            read_paragraph_alignment(e, &mut para.style);
-                        }
-                    }
                     b"endParaRPr" if current_para.is_some() => {
                         in_end_properties = true;
-                        current_style = TextStyle::default();
+                        current_style = styles.run_style(None);
                         apply_run_properties(&mut current_style, e);
                     }
                     b"rPr" if in_run => apply_run_properties(&mut current_style, e),
@@ -2307,7 +2307,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         push_line_break(para, style.unwrap_or_default());
                     }
                     b"endParaRPr" if current_para.is_some() => {
-                        current_style = TextStyle::default();
+                        current_style = styles.run_style(None);
                         apply_run_properties(&mut current_style, e);
                         mark_paragraph_end(&mut current_para, &current_style, theme_fonts);
                     }
@@ -2337,10 +2337,8 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         border_join = crate::parser::pptx::drawingml_line_join(local.as_ref())
                             .or(border_join);
                     }
-                    b"pPr" => {
-                        if let Some(para) = current_para.as_mut() {
-                            read_paragraph_alignment(e, &mut para.style);
-                        }
+                    b"pPr" if current_para.is_some() => {
+                        styles.read_paragraph_properties(e, &mut reader, false);
                     }
                     b"srgbClr" | b"schemeClr" => {
                         let parsed = drawingml::parse_color_from_empty(e, &scheme).color;
@@ -2536,7 +2534,8 @@ fn parse_drawing_text_boxes_with_theme_lines(
                     b"fillRef" => in_fill_reference = false,
                     b"lnRef" => in_line_reference = false,
                     b"p" => {
-                        if let Some(para) = current_para.take() {
+                        if let Some(mut para) = current_para.take() {
+                            styles.finish_paragraph(&mut para);
                             paragraphs.push(para);
                         }
                     }
@@ -3060,27 +3059,6 @@ fn workbook_theme(
 mod objects;
 #[path = "xlsx_smartart.rs"]
 mod smartart;
-
-/// Take the alignment `a:pPr` states. The element can hold children, such as
-/// the `a:defRPr` Excel writes into converted text boxes.
-fn read_paragraph_alignment(
-    e: &quick_xml::events::BytesStart,
-    style: &mut crate::ir::ParagraphStyle,
-) {
-    use crate::ir::Alignment;
-    for attr in e.attributes().flatten() {
-        if attr.key.local_name().as_ref() == b"algn"
-            && let Ok(v) = attr.normalized_value(OOXML_XML_VERSION)
-        {
-            style.alignment = match v.as_ref() {
-                "ctr" => Some(Alignment::Center),
-                "r" => Some(Alignment::Right),
-                "just" => Some(Alignment::Justify),
-                _ => None,
-            };
-        }
-    }
-}
 
 #[cfg(test)]
 #[path = "xlsx_drawing_tests.rs"]

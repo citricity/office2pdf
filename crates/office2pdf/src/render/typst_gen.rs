@@ -3055,7 +3055,11 @@ fn write_sheet_text_body(out: &mut String, text_box: &crate::ir::SheetTextBox, c
             format_f64((text_box.height - insets.top - insets.bottom).max(1.0)),
         );
         for paragraph in &text_box.paragraphs {
-            let _ = generate_block(out, &Block::Paragraph(paragraph.clone()), ctx);
+            let _ = generate_block(
+                out,
+                &Block::Paragraph(sheet_shape_paragraph(paragraph)),
+                ctx,
+            );
         }
         out.push_str("]]]");
         return;
@@ -3085,7 +3089,11 @@ fn write_sheet_text_body(out: &mut String, text_box: &crate::ir::SheetTextBox, c
         if let Some(overhang) = overhang {
             let _ = write!(markup, "#pad({overhang})[");
         }
-        let _ = generate_block(&mut markup, &Block::Paragraph(paragraph.clone()), ctx);
+        let _ = generate_block(
+            &mut markup,
+            &Block::Paragraph(sheet_shape_paragraph(paragraph)),
+            ctx,
+        );
         if overhang.is_some() {
             markup.push(']');
         }
@@ -3113,6 +3121,83 @@ fn write_sheet_text_body(out: &mut String, text_box: &crate::ir::SheetTextBox, c
     if seat.is_some() {
         out.push(']');
     }
+}
+
+/// How far down a line of stated spacing Excel seats its baseline.
+const SPACED_LINE_BASELINE_SHARE: f64 = 0.78;
+
+/// A worksheet shape's paragraph as Excel sets it.
+fn sheet_shape_paragraph(paragraph: &Paragraph) -> Paragraph {
+    let mut paragraph: Paragraph = paragraph.clone();
+    let style: &ParagraphStyle = &paragraph.style;
+    if let Some(spacing) = style.line_spacing {
+        let body: &[Run] = if style.has_inline_list_number {
+            paragraph.runs.get(1..).unwrap_or_default()
+        } else {
+            &paragraph.runs
+        };
+        let size_pt: f64 = paragraph_font_size_pt(body);
+        let natural = ParagraphStyle {
+            line_spacing: None,
+            ..style.clone()
+        };
+        let line_em: Option<f64> = match spacing {
+            LineSpacing::Proportional(share) => {
+                word_line_box_em(body, &natural, None).map(|(top, bottom)| (top + bottom) * share)
+            }
+            LineSpacing::Exact(points) | LineSpacing::AtLeast(points) => Some(points / size_pt),
+        };
+        if let Some(line_em) = line_em.filter(|line| line.is_finite() && *line > 0.0) {
+            paragraph.style.line_spacing = None;
+            paragraph.style.line_box = Some(crate::ir::LineBox {
+                ascent_em: line_em * SPACED_LINE_BASELINE_SHARE,
+                descent_em: line_em * (1.0 - SPACED_LINE_BASELINE_SHARE),
+            });
+        }
+    }
+    with_mark_apart(paragraph)
+}
+
+/// A worksheet shape's paragraph with its bullet or number set apart from its
+/// text: the text starts at the paragraph's margin, or right after a mark that
+/// reaches it.
+fn with_mark_apart(mut paragraph: Paragraph) -> Paragraph {
+    if !paragraph.style.has_inline_list_number {
+        return paragraph;
+    }
+    let hang_pt: f64 = -paragraph.style.indent_first_line.unwrap_or(0.0);
+    let Some(mark) = paragraph.runs.first().cloned() else {
+        return paragraph;
+    };
+    let size_pt: f64 =
+        (mark.style.font_size).unwrap_or(crate::defaults::TYPST_DEFAULT_FONT_SIZE_PT);
+    let width_pt = |text: &str| -> f64 {
+        diagrams::chart_text_advance_em(
+            mark.style.font_family.as_deref().unwrap_or_default(),
+            mark.style.bold == Some(true),
+            text,
+        )
+        .unwrap_or(0.5 * text.chars().count() as f64)
+            * size_pt
+    };
+    let gap_pt: f64 = hang_pt - width_pt(&mark.text);
+    if gap_pt.is_nan() || gap_pt <= 0.0 {
+        return paragraph;
+    }
+    let mut gap: Run = mark.clone();
+    if matches!(
+        paragraph.style.alignment,
+        Some(Alignment::Center | Alignment::Right)
+    ) {
+        // A tab runs from the margin, where this line does not start. The
+        // spacing falls between the two spaces.
+        gap.text = "\u{a0}\u{a0}".to_string();
+        gap.style.letter_spacing = Some(gap_pt - 2.0 * width_pt(" "));
+    } else {
+        gap.text = "\t".to_string();
+    }
+    paragraph.runs.insert(1, gap);
+    paragraph
 }
 
 /// Print only the lines of `paragraphs` that fit whole in `width_pt` by
