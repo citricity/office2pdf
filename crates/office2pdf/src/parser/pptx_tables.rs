@@ -555,7 +555,7 @@ impl<'a> PptxTableParser<'a> {
         };
 
         self.cells.push(TableCell {
-            holds_empty_string: false,
+            counts_as_value: false,
             spill_runs_off_page: false,
             is_unstated: false,
             content: group_pptx_text_blocks(std::mem::take(&mut self.cell_text_entries)),

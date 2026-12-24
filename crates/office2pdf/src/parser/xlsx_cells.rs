@@ -2486,7 +2486,16 @@ pub(super) struct SheetContext {
     /// The scale Excel on Windows realises this sheet's cell fonts at when
     /// it decides whether a number fits (issue #2517); 1 elsewhere.
     pub(super) windows_text_scale: f64,
+    /// Whether the sheet is scaled further, to fit a number of pages.
+    pub(super) is_fitted_to_pages: bool,
+    /// The sheet's tables, each by its first and last (column, row).
+    pub(super) table_ranges: Vec<((u32, u32), (u32, u32))>,
 }
+
+/// How much wider a line can print, over its width at the sheet's stated
+/// scale, on one that is fitted to pages: each glyph rounds to a whole device
+/// unit at the size on the page.
+const UNKNOWN_SCALE_SLACK: f64 = 1.03;
 
 /// The 1-based rows and columns a sheet hides (`<row hidden="1">`,
 /// AutoFilter-hidden rows among them, and `<col hidden="1">`) that the caller
@@ -2697,6 +2706,12 @@ impl PrintedReach {
 }
 
 impl SheetContext {
+    fn stands_in_a_table(&self, col: u32, row: u32) -> bool {
+        self.table_ranges.iter().any(|&(first, last)| {
+            (first.0..=last.0).contains(&col) && (first.1..=last.1).contains(&row)
+        })
+    }
+
     /// Whether the sheet prints on Windows Excel's layout.
     pub(super) fn uses_windows_layout(&self) -> bool {
         self.normal_font
@@ -3171,9 +3186,10 @@ const ASCII_ADVANCE_RATIO: [f64; 95] = [
 pub(super) fn sheet_line_extent(
     runs: &[Run],
     normal_font: Option<&NormalFont>,
+    scale: f64,
     start_pt: f64,
 ) -> SheetLineExtent {
-    measured_text_width_pt(runs, normal_font).map_or_else(
+    measured_text_width_pt(runs, normal_font, scale).map_or_else(
         || SheetLineExtent::Estimated(start_pt + estimate_text_width_pt(runs)),
         |width_pt| SheetLineExtent::Measured(start_pt + width_pt),
     )
@@ -3185,15 +3201,22 @@ pub(super) fn sheet_line_extent(
 /// The advances come from the same lookup codegen reserves the run's rounding
 /// against, so the decision this feeds and the line the renderer paints agree
 /// on where the text ends.
-fn measured_text_width_pt(runs: &[Run], normal_font: Option<&NormalFont>) -> Option<f64> {
+///
+/// Excel on Windows rounds at the size on the page, so its line is measured
+/// at the sheet's print `scale` and returned at the size the sheet states.
+fn measured_text_width_pt(
+    runs: &[Run],
+    normal_font: Option<&NormalFont>,
+    scale: f64,
+) -> Option<f64> {
     runs.iter()
-        .map(|run| measured_run_width_pt(run, normal_font))
+        .map(|run| measured_run_width_pt(run, normal_font, scale))
         .sum()
 }
 
 /// One run's width on the whole-point advance grid, at the family and size it
 /// prints with.
-fn measured_run_width_pt(run: &Run, normal_font: Option<&NormalFont>) -> Option<f64> {
+fn measured_run_width_pt(run: &Run, normal_font: Option<&NormalFont>, scale: f64) -> Option<f64> {
     let style: &TextStyle = &run.style;
     let family: &str = style
         .font_family
@@ -3222,7 +3245,9 @@ fn measured_run_width_pt(run: &Run, normal_font: Option<&NormalFont>) -> Option<
     Some(
         advances
             .into_iter()
-            .map(|advance_em| sheet_glyph_advance_pt(advance_em, size_pt, 1.0, device_unit_pt))
+            .map(|advance_em| {
+                sheet_glyph_advance_pt(advance_em, size_pt * scale, scale, device_unit_pt) / scale
+            })
             .sum(),
     )
 }
@@ -3446,9 +3471,14 @@ fn fill_width_pt(
 
 /// Repeat a `fill` cell's text as many whole times as fit `available_pt`, as
 /// Excel does; text wider than that prints once.
-fn repeat_runs_to_fill(runs: &mut Vec<Run>, normal_font: Option<&NormalFont>, available_pt: f64) {
-    let width_pt: f64 =
-        measured_text_width_pt(runs, normal_font).unwrap_or_else(|| estimate_text_width_pt(runs));
+fn repeat_runs_to_fill(
+    runs: &mut Vec<Run>,
+    normal_font: Option<&NormalFont>,
+    scale: f64,
+    available_pt: f64,
+) {
+    let width_pt: f64 = measured_text_width_pt(runs, normal_font, scale)
+        .unwrap_or_else(|| estimate_text_width_pt(runs));
     if width_pt <= 0.0 {
         return;
     }
@@ -3501,7 +3531,7 @@ fn shrink_runs_to_fit(
 ) {
     let (natural_pt, available_pt): (f64, f64) = priced.unwrap_or_else(|| {
         (
-            measured_text_width_pt(runs, normal_font)
+            measured_text_width_pt(runs, normal_font, 1.0)
                 .unwrap_or_else(|| estimate_text_width_pt(runs)),
             available_pt,
         )
@@ -3671,9 +3701,15 @@ fn compute_spill_width(
         .normal_font
         .as_ref()
         .filter(|font| font.uses_windows_layout())
-        .and_then(|font| measured_text_width_pt(runs, Some(font)))
+        .and_then(|font| measured_text_width_pt(runs, Some(font), ctx.windows_text_scale))
         .map_or(estimated_width, |measured| {
-            estimated_width.max(measured + 0.01)
+            // The scale a sheet is fitted to its pages at is not known yet.
+            let slack: f64 = if ctx.is_fitted_to_pages {
+                UNKNOWN_SCALE_SLACK
+            } else {
+                1.0
+            };
+            estimated_width.max(measured * slack + 0.01)
         });
     if text_width <= own_width - horizontal_inset {
         return None;
@@ -5964,6 +6000,7 @@ pub(super) fn build_rows_for_range(
                 repeat_runs_to_fill(
                     &mut runs,
                     ctx.normal_font.as_ref(),
+                    ctx.windows_text_scale,
                     width_pt - cell_padding.left - right_inset_pt,
                 );
                 Some(SpillReach::own(width_pt))
@@ -5993,6 +6030,7 @@ pub(super) fn build_rows_for_range(
                 sheet_line_extent(
                     &runs,
                     ctx.normal_font.as_ref(),
+                    ctx.windows_text_scale,
                     cell_padding.left + ctx.cell_indent_pt(col_idx, row_idx),
                 )
             });
@@ -6097,9 +6135,10 @@ pub(super) fn build_rows_for_range(
                 spill_width,
                 spill_reach_left_pt,
                 spill_continuation_offset_pt: None,
-                holds_empty_string: holds_no_text
-                    && umya_cell
-                        .is_some_and(|cell| !cell_is_blank_for_spill(cell, ctx.number_display)),
+                counts_as_value: holds_no_text
+                    && (umya_cell
+                        .is_some_and(|cell| !cell_is_blank_for_spill(cell, ctx.number_display))
+                        || ctx.stands_in_a_table(col_idx, row_idx)),
                 spill_runs_off_page: false,
                 is_unstated: umya_cell.is_none(),
                 merge_window: None,
@@ -6763,6 +6802,18 @@ pub(super) fn prepare_sheet_context(
         heading_tracks,
         column_font_rows: super::windows_metrics::ColumnFontRows::of(sheet, normal_font),
         windows_text_scale: 1.0,
+        is_fitted_to_pages: false,
+        table_ranges: sheet
+            .get_tables()
+            .iter()
+            .map(|table| {
+                let (first, last) = table.get_area();
+                (
+                    (*first.get_col_num(), *first.get_row_num()),
+                    (*last.get_col_num(), *last.get_row_num()),
+                )
+            })
+            .collect(),
     };
     ctx.cap_columns_at_page();
     Some((ctx, row_start, row_end))

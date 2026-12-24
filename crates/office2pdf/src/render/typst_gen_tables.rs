@@ -16,11 +16,13 @@ pub(super) fn generate_table(
     let enclosing_box_is_aligned: bool = ctx.table_box_is_aligned;
     let enclosing_descent_floor_pt: f64 = ctx.table_bottom_aligned_descent_floor_pt;
     let enclosing_windows_descent: bool = ctx.table_seats_on_windows_descent;
+    let enclosing_right_to_left: bool = ctx.table_right_to_left;
     let enclosing_print_scale: Option<f64> = ctx.table_print_scale;
     ctx.table_default_vertical_align = table.default_vertical_align;
     ctx.table_seats_bottom_aligned_text_on_descender = table.seats_bottom_aligned_text_on_descender;
     ctx.table_bottom_aligned_descent_floor_pt = table.bottom_aligned_descent_floor_pt;
     ctx.table_seats_on_windows_descent = table.seats_on_windows_descent;
+    ctx.table_right_to_left = table.right_to_left;
     ctx.table_print_scale = table.print_scale;
     // `w:tblPr/w:jc` places the table box on the page and says nothing about
     // the text inside it, but Typst inherits `align` into the cells. The cells
@@ -48,6 +50,7 @@ pub(super) fn generate_table(
     ctx.table_seats_bottom_aligned_text_on_descender = enclosing_seats_on_descender;
     ctx.table_bottom_aligned_descent_floor_pt = enclosing_descent_floor_pt;
     ctx.table_seats_on_windows_descent = enclosing_windows_descent;
+    ctx.table_right_to_left = enclosing_right_to_left;
     ctx.table_print_scale = enclosing_print_scale;
     ctx.table_box_is_aligned = enclosing_box_is_aligned;
     ctx.table_depth -= 1;
@@ -2198,13 +2201,22 @@ fn sheet_clip_trim(cell: &TableCell, ctx: &GenCtx) -> SheetClipTrim {
         WINDOWS_HALF_GRIDLINE_UNITS * super::text::sheet_device_unit_pt().unwrap_or_default();
     let merged: bool = cell.col_span > 1 || cell.row_span > 1 || cell.merge_window.is_some();
     let half_gridline_pt: f64 = if merged { 0.0 } else { gridline_pt };
-    SheetClipTrim {
-        left_pt: half_gridline_pt,
-        right_pt: if cell.spill_runs_off_page {
-            -gridline_pt
-        } else {
-            half_gridline_pt
-        },
+    let off_page_pt: f64 = if cell.spill_runs_off_page {
+        -gridline_pt
+    } else {
+        half_gridline_pt
+    };
+    // A sheet from right to left runs off its page on the left.
+    if ctx.table_right_to_left {
+        SheetClipTrim {
+            left_pt: off_page_pt,
+            right_pt: half_gridline_pt,
+        }
+    } else {
+        SheetClipTrim {
+            left_pt: half_gridline_pt,
+            right_pt: off_page_pt,
+        }
     }
 }
 

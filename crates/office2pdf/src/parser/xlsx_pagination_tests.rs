@@ -33,7 +33,7 @@ fn cell(text: &str) -> TableCell {
         spill_width: None,
         spill_reach_left_pt: None,
         spill_continuation_offset_pt: None,
-        holds_empty_string: false,
+        counts_as_value: false,
         spill_runs_off_page: false,
         is_unstated: false,
         merge_window: None,

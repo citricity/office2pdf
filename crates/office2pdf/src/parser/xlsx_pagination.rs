@@ -186,11 +186,20 @@ pub(super) fn split_settled_area(
     let fills_print_area: bool = parts.first().is_some_and(|part| part.flow.fills_print_area);
     let has_print_titles: bool = parts.first().is_some_and(|part| part.flow.has_print_titles);
     let ends_at_drawings: bool = parts.first().is_some_and(|part| part.flow.ends_at_drawings);
+    let used_end: usize = (parts.iter())
+        .map(|part| used_column_end(&part.page.table))
+        .max()
+        .unwrap_or(0);
     let mut clipped_page_columns: usize = 0;
     let mut parts: Vec<PageColumns> = parts
         .into_iter()
         .map(|part| {
-            let split = split_page_columns(part, header_footer_scales_with_doc, max_page_columns);
+            let split = split_page_columns(
+                part,
+                used_end,
+                header_footer_scales_with_doc,
+                max_page_columns,
+            );
             clipped_page_columns = clipped_page_columns.max(split.clipped_page_columns);
             split
         })
@@ -533,9 +542,11 @@ impl PageColumnInk {
 /// Split a page into its page-columns. Its `page_top_labels` go in first,
 /// once the sheet is scaled: a sheet whose pivot tables repeat their row
 /// labels at the top of each printed page (see [`super::pivot_titles`]) has
-/// them in the first row of every page after the first.
+/// them in the first row of every page after the first. `used_end` is one past
+/// the last column any part of the sheet uses.
 fn split_page_columns(
     part: UnsplitPage,
+    used_end: usize,
     header_footer_scales_with_doc: bool,
     max_page_columns: Option<usize>,
 ) -> PageColumns {
@@ -639,7 +650,7 @@ fn split_page_columns(
     let text_columns: Option<TextColumns> = page
         .table
         .seats_on_windows_descent
-        .then(|| TextColumns::of(&page.table, body_height_pt));
+        .then(|| TextColumns::of(&page.table, body_height_pt, used_end));
 
     let mut result: Vec<SheetPage> = Vec::with_capacity(groups.len());
     let mut inks: Vec<PageColumnInk> = Vec::with_capacity(groups.len());
@@ -2100,6 +2111,46 @@ enum ContinuationReach {
     ToColumnOnRow(Vec<Option<usize>>),
 }
 
+/// Call `visit` with each cell of `table`, its row and the columns it covers.
+fn for_each_placed_cell(table: &Table, mut visit: impl FnMut(usize, (usize, usize), &TableCell)) {
+    let column_count: usize = table.column_widths.len();
+    let mut rowspan_remaining: Vec<u32> = vec![0; column_count];
+    for (row_index, row) in table.rows.iter().enumerate() {
+        let mut column: usize = 0;
+        for cell in &row.cells {
+            while column < column_count && rowspan_remaining[column] > 0 {
+                rowspan_remaining[column] -= 1;
+                column += 1;
+            }
+            if column >= column_count {
+                break;
+            }
+            let end: usize = (column + cell.col_span.max(1) as usize).min(column_count);
+            if cell.row_span > 1 {
+                rowspan_remaining[column..end].fill(cell.row_span - 1);
+            }
+            visit(row_index, (column, end), cell);
+            column = end;
+        }
+        for remaining in &mut rowspan_remaining[column.min(column_count)..] {
+            *remaining = remaining.saturating_sub(1);
+        }
+    }
+}
+
+/// One past the last column a cell of `table` uses. A row's fill runs on over
+/// the cells past the used range, and column letters are no cells.
+fn used_column_end(table: &Table) -> usize {
+    let strip: usize = RepeatedRows::of(table).strip;
+    let mut used_end: usize = 0;
+    for_each_placed_cell(table, |row_index, (_, end), cell| {
+        if row_index >= strip && cell_carries_ink(cell) && !cell.is_unstated {
+            used_end = used_end.max(end);
+        }
+    });
+    used_end
+}
+
 /// Where the values of a sheet's cells stand, by printed page.
 struct TextColumns {
     row_count: usize,
@@ -2111,12 +2162,13 @@ struct TextColumns {
     /// The columns some cell with a value covers, in order, for each of
     /// `pages`.
     by_page: Vec<std::collections::BTreeSet<usize>>,
-    /// One past the last column of the used range.
+    /// One past the last column of the sheet's used range, whichever part of
+    /// the sheet these rows are.
     used_end: usize,
 }
 
 impl TextColumns {
-    fn of(table: &Table, body_height_pt: f64) -> Self {
+    fn of(table: &Table, body_height_pt: f64, used_end: usize) -> Self {
         let row_count: usize = table.rows.len();
         let column_count: usize = table.column_widths.len();
         let starts: Vec<usize> = page_start_rows(table, body_height_pt).unwrap_or_default();
@@ -2127,44 +2179,21 @@ impl TextColumns {
             bounds.windows(2).map(|pair| pair[0]..pair[1]).collect();
 
         let strip: usize = RepeatedRows::of(table).strip;
-        let mut rowspan_remaining: Vec<u32> = vec![0; column_count];
-        let mut used_end: usize = 0;
-        let mut by_page: Vec<std::collections::BTreeSet<usize>> = Vec::with_capacity(pages.len());
-        for page in &pages {
-            let mut text: std::collections::BTreeSet<usize> = Default::default();
-            for row_index in page.clone() {
-                let mut column: usize = 0;
-                for cell in &table.rows[row_index].cells {
-                    while column < column_count && rowspan_remaining[column] > 0 {
-                        rowspan_remaining[column] -= 1;
-                        column += 1;
-                    }
-                    if column >= column_count {
-                        break;
-                    }
-                    let end: usize = (column + cell.col_span.max(1) as usize).min(column_count);
-                    if cell.row_span > 1 {
-                        rowspan_remaining[column..end].fill(cell.row_span - 1);
-                    }
-                    // The column letters of printed headings are no cells.
-                    if row_index >= strip {
-                        if cell_holds_a_value(cell) {
-                            text.extend(column..end);
-                        }
-                        // A row's fill runs on over the cells past the used
-                        // range.
-                        if cell_carries_ink(cell) && !cell.is_unstated {
-                            used_end = used_end.max(end);
-                        }
-                    }
-                    column = end;
-                }
-                for remaining in &mut rowspan_remaining[column.min(column_count)..] {
-                    *remaining = remaining.saturating_sub(1);
-                }
+        let mut by_page: Vec<std::collections::BTreeSet<usize>> =
+            vec![Default::default(); pages.len()];
+        let mut page: usize = 0;
+        for_each_placed_cell(table, |row_index, (column, end), cell| {
+            while pages.get(page).is_some_and(|rows| rows.end <= row_index) {
+                page += 1;
             }
-            by_page.push(text);
-        }
+            // The column letters of printed headings are no cells.
+            if row_index >= strip
+                && cell_holds_a_value(cell)
+                && let Some(text) = by_page.get_mut(page)
+            {
+                text.extend(column..end);
+            }
+        });
         Self {
             row_count,
             column_count,
@@ -2269,7 +2298,7 @@ fn cell_carries_text(cell: &TableCell) -> bool {
 
 /// Whether a cell holds a value, an empty string included.
 fn cell_holds_a_value(cell: &TableCell) -> bool {
-    cell.holds_empty_string || cell_carries_text(cell)
+    cell.counts_as_value || cell_carries_text(cell)
 }
 
 /// Build a table containing only columns `[start, end)`, truncating cell

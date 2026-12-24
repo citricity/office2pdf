@@ -1611,6 +1611,8 @@ fn empty_sheet_context(
         heading_tracks: print_headings::HeadingTracks::MAC,
         column_font_rows: windows_metrics::ColumnFontRows::of(sheet, normal_font),
         windows_text_scale: 1.0,
+        is_fitted_to_pages: false,
+        table_ranges: Vec::new(),
     }
 }
 
@@ -2491,6 +2493,9 @@ impl XlsxParser {
                 );
                 ctx.windows_text_scale =
                     windows_metrics::sheet_text_scale(sheet, paper_map.as_ref());
+                ctx.is_fitted_to_pages = print_setups
+                    .get(sheet.get_name())
+                    .is_some_and(|setup| setup.fits_to_page);
             }
             // Without a print area the printed range reaches the drawings
             // too (issue #2519).
@@ -3268,6 +3273,9 @@ impl Parser for XlsxParser {
                 );
                 ctx.windows_text_scale =
                     windows_metrics::sheet_text_scale(sheet, paper_map.as_ref());
+                ctx.is_fitted_to_pages = print_setups
+                    .get(sheet.get_name())
+                    .is_some_and(|setup| setup.fits_to_page);
             }
             // Without a print area the printed range reaches the drawings
             // too (issue #2519).

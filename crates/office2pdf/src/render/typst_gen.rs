@@ -244,6 +244,9 @@ struct GenCtx {
     /// Whether that seat is Excel on Windows's instead
     /// ([`Table::seats_on_windows_descent`], issue #2517).
     table_seats_on_windows_descent: bool,
+    /// Whether the sheet's columns run from right to left
+    /// ([`Table::right_to_left`]).
+    table_right_to_left: bool,
     /// The fit-to-page scale already folded into this table's sizes, from
     /// [`Table::print_scale`]. `None` on an unscaled sheet and off a sheet
     /// entirely; [`GenCtx::sheet_print_scale`] resolves the two apart.
@@ -423,6 +426,7 @@ impl GenCtx {
             table_seats_bottom_aligned_text_on_descender: false,
             table_bottom_aligned_descent_floor_pt: 0.0,
             table_seats_on_windows_descent: false,
+            table_right_to_left: false,
             table_print_scale: None,
             cell_seats_text_on_descender: false,
             cell_vertical_align: None,

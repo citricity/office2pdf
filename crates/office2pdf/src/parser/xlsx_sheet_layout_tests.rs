@@ -503,6 +503,75 @@ fn a_line_goes_on_only_to_a_column_with_a_value_on_the_page() {
     );
 }
 
+/// Windows Excel takes every cell of a table for one holding a value, whatever
+/// the table's style: a line goes on to a page where only empty table cells
+/// stand, on the pages the table reaches.
+#[test]
+fn a_line_goes_on_to_the_empty_cells_of_a_table() {
+    let continues_beside_table = |range: &str| -> bool {
+        let xml = format!(
+            r#"<cols><col min="1" max="16" width="20" customWidth="1"/></cols><sheetData>{}{}</sheetData>{MARGINS}<tableParts count="1"><tablePart xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId1"/></tableParts>"#,
+            row(1, &text_cell("A1", 0, &"a long line ".repeat(10))),
+            row(9, &text_cell("L9", 0, "z")),
+        );
+        let mut zip = zip::ZipWriter::new_append(Cursor::new(sheet_xlsx(&xml, ""))).unwrap();
+        for (path, body) in [
+            (
+                "xl/worksheets/_rels/sheet1.xml.rels",
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>"#.to_string(),
+            ),
+            (
+                "xl/tables/table1.xml",
+                format!(
+                    r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" displayName="T" ref="{range}" headerRowCount="0" totalsRowShown="0"><tableColumns count="2"><tableColumn id="1" name="C1"/><tableColumn id="2" name="C2"/></tableColumns></table>"#
+                ),
+            ),
+        ] {
+            zip.start_file(path, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut zip, body.as_bytes()).unwrap();
+        }
+        let data: Vec<u8> = zip.finish().unwrap().into_inner();
+        printed_pages(&data)
+            .get(1)
+            .is_some_and(|page| row_texts(page, 0).iter().any(|text| !text.is_empty()))
+    };
+    assert!(continues_beside_table("E9:F12"));
+    assert!(
+        !continues_beside_table("E90:F92"),
+        "a table on the page below"
+    );
+}
+
+/// The used range is the sheet's, not that of the rows between two manual row
+/// breaks: a page that values of a later part reach past is no page past the
+/// used range.
+#[test]
+fn a_line_ends_by_the_used_range_of_the_whole_sheet() {
+    let continues_above = |below: &str| -> bool {
+        let xml = format!(
+            r#"<cols><col min="1" max="16" width="20" customWidth="1"/></cols><sheetData>{}{}</sheetData>{MARGINS}<rowBreaks count="1" manualBreakCount="1"><brk id="5" max="16383" man="1"/></rowBreaks>"#,
+            row(1, &text_cell("A1", 0, &"a long line ".repeat(14))),
+            row(9, below),
+        );
+        // Only `parse` keeps to manual row breaks.
+        let (document, _) = XlsxParser
+            .parse(&sheet_xlsx(&xml, ""), &windows_letter())
+            .unwrap();
+        sheet_pages(vec![document])
+            .iter()
+            .filter(|page| {
+                row_texts(page, 0)
+                    .iter()
+                    .any(|text| text.contains("a long line"))
+            })
+            .count()
+            > 1
+    };
+    assert!(continues_above(&text_cell("A9", 0, "z")));
+    assert!(!continues_above(&text_cell("L9", 0, "z")));
+}
+
 /// Windows Excel repeats a fill-aligned text up to the cell's right edge, not
 /// to the inset from it.
 #[test]

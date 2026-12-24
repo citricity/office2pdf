@@ -2862,9 +2862,9 @@ pub struct TableCell {
     /// printed, and clips it at the page-column's edge (issue #1381). `None`
     /// on every cell that paints its own line.
     pub spill_continuation_offset_pt: Option<f64>,
-    /// Whether this sheet cell holds the empty string: it prints nothing, but
-    /// it is a value, unlike a cell that only carries a style.
-    pub holds_empty_string: bool,
+    /// Whether this sheet cell prints nothing and Windows Excel takes it for a
+    /// value all the same: it holds the empty string, or stands in a table.
+    pub counts_as_value: bool,
     /// Whether this sheet cell's unwrapped line goes on past the last column
     /// of its page, where the page cuts it rather than a cell.
     pub spill_runs_off_page: bool,
@@ -2937,7 +2937,7 @@ impl Default for TableCell {
             spill_width: None,
             spill_reach_left_pt: None,
             spill_continuation_offset_pt: None,
-            holds_empty_string: false,
+            counts_as_value: false,
             spill_runs_off_page: false,
             is_unstated: false,
             merge_window: None,

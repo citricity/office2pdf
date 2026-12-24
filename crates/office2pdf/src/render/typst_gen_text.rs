@@ -5794,6 +5794,11 @@ fn sheet_word_parts(
         .flat_map(|piece| piece.run.text.chars())
         .collect();
     let is_latin = |ch: char| !ch.is_alphanumeric() || ch <= '\u{24F}';
+    // Each part costs a frame. No page shows a word of this many in full.
+    const MOST_PARTS: usize = 1_000;
+    if word.iter().filter(|ch| **ch == '-').count() > MOST_PARTS {
+        return None;
+    }
     if !word.iter().all(|&ch| is_latin(ch)) || !typst_breaks_sheet_word_elsewhere(&word) {
         return None;
     }
@@ -5825,6 +5830,9 @@ fn sheet_word_parts(
 /// Whether Unicode's line breaking, which Typst follows, may break a Latin
 /// `word` where Excel does not, or keep it whole where Excel breaks it.
 fn typst_breaks_sheet_word_elsewhere(word: &[char]) -> bool {
+    let last_alphanumeric: usize = (word.iter())
+        .rposition(|ch| ch.is_alphanumeric())
+        .unwrap_or(0);
     word.windows(2).enumerate().any(|(index, pair)| {
         let [ch, next] = [pair[0], pair[1]];
         match ch {
@@ -5835,7 +5843,7 @@ fn typst_breaks_sheet_word_elsewhere(word: &[char]) -> bool {
             '.' | ',' | ':' | ';' | '\'' | '"' | '_' | '@' | '#' | '&' | '*' | '(' | '[' => false,
             // A closing sign may end the word, with others after it.
             _ => {
-                !ch.is_alphanumeric() && word[index + 1..].iter().any(|ch| ch.is_alphanumeric())
+                !ch.is_alphanumeric() && index < last_alphanumeric
                     // Unicode also breaks before a dash.
                     || matches!(next, '\u{2014}')
             }

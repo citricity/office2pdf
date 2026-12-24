@@ -162,7 +162,7 @@ fn test_apply_table_style_first_row_gets_header_fill_and_text_color() {
                 minimum_height: None,
                 cells: vec![TableCell {
                     counts_as_printed: None,
-                    holds_empty_string: false,
+                    counts_as_value: false,
                     spill_runs_off_page: false,
                     is_unstated: false,
                     content: vec![Block::Paragraph(Paragraph {
@@ -205,7 +205,7 @@ fn test_apply_table_style_first_row_gets_header_fill_and_text_color() {
                 minimum_height: None,
                 cells: vec![TableCell {
                     counts_as_printed: None,
-                    holds_empty_string: false,
+                    counts_as_value: false,
                     spill_runs_off_page: false,
                     is_unstated: false,
                     content: vec![Block::Paragraph(Paragraph {
@@ -311,7 +311,7 @@ fn test_apply_table_style_banded_rows_skip_first_row() {
             minimum_height: None,
             cells: vec![TableCell {
                 counts_as_printed: None,
-                holds_empty_string: false,
+                counts_as_value: false,
                 spill_runs_off_page: false,
                 is_unstated: false,
                 content: vec![Block::Paragraph(Paragraph {
@@ -423,7 +423,7 @@ fn test_apply_table_style_explicit_cell_fill_not_overridden() {
             minimum_height: None,
             cells: vec![TableCell {
                 counts_as_printed: None,
-                holds_empty_string: false,
+                counts_as_value: false,
                 spill_runs_off_page: false,
                 is_unstated: false,
                 content: vec![Block::Paragraph(Paragraph {
@@ -503,7 +503,7 @@ fn test_apply_table_style_missing_style_id_is_noop() {
             minimum_height: None,
             cells: vec![TableCell {
                 counts_as_printed: None,
-                holds_empty_string: false,
+                counts_as_value: false,
                 spill_runs_off_page: false,
                 is_unstated: false,
                 content: vec![],

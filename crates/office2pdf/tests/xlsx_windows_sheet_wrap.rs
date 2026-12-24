@@ -38,6 +38,18 @@ fn workbook_styled(
     font_extra: &str,
     width: &str,
 ) -> Vec<u8> {
+    workbook_printed(cells, alignment, row_attributes, font_extra, width, "")
+}
+
+/// [`workbook_styled`] with more attributes on its `<pageSetup>`.
+fn workbook_printed(
+    cells: &[&str],
+    alignment: &str,
+    row_attributes: &str,
+    font_extra: &str,
+    width: &str,
+    page_setup: &str,
+) -> Vec<u8> {
     let styles = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="{MAIN}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/>{font_extra}</font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment {alignment}/></xf></cellXfs></styleSheet>"#
     );
@@ -50,7 +62,7 @@ fn workbook_styled(
         })
         .collect();
     let sheet = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="{MAIN}" xmlns:r="{REL}"><sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="{width}" customWidth="1"/></cols><sheetData>{rows}</sheetData><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><pageSetup paperSize="1" orientation="portrait"/></worksheet>"#
+        r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="{MAIN}" xmlns:r="{REL}"><sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="{width}" customWidth="1"/></cols><sheetData>{rows}</sheetData><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><pageSetup paperSize="1" orientation="portrait"{page_setup}/></worksheet>"#
     );
     let parts: [(&str, String); 6] = [
         (
@@ -296,5 +308,32 @@ fn windows_unwrapped_cell_never_breaks_a_line_that_barely_overflows() {
             return;
         };
         assert_eq!(lines, ["General/Cumulative"], "a column of {width}");
+    }
+}
+
+/// Each glyph rounds to a whole printer unit at the size on the page, so a
+/// line takes more of its cell on a scaled sheet than at 100%.
+#[test]
+fn windows_unwrapped_cell_never_breaks_a_line_on_a_scaled_sheet() {
+    for scale in [25, 40, 55, 70, 85] {
+        for pixel in 0..12 {
+            let width: f64 = 15.0 + f64::from(pixel) / 7.0;
+            let data = workbook_printed(
+                &["General/Cumulative"],
+                r#"vertical="top""#,
+                "",
+                "<b/>",
+                &width.to_string(),
+                &format!(r#" scale="{scale}""#),
+            );
+            let Some(lines) = printed_lines(&data, &format!("scaled_{scale}_{pixel}")) else {
+                return;
+            };
+            assert_eq!(
+                lines,
+                ["General/Cumulative"],
+                "a column of {width} at {scale}%"
+            );
+        }
     }
 }
