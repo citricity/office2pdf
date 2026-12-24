@@ -396,6 +396,12 @@ fn resolve_slide_background(
     slide_path: &str,
     theme: &ThemeData,
 ) -> ResolvedBackground {
+    // A slide that states its own colour map reads the background it
+    // inherits through that map too.
+    let own_map: Option<&ColorMapData> = chain
+        .slide_xml
+        .contains("overrideClrMapping")
+        .then_some(&chain.slide_color_map);
     let layers: [(Option<&str>, &str, &ColorMapData); 3] = [
         (
             Some(chain.slide_xml.as_str()),
@@ -405,15 +411,14 @@ fn resolve_slide_background(
         (
             chain.layout_xml.as_deref(),
             chain.layout_path.as_deref().unwrap_or(""),
-            chain
-                .layout_color_map
-                .as_ref()
+            own_map
+                .or(chain.layout_color_map.as_ref())
                 .unwrap_or(&chain.master_color_map),
         ),
         (
             chain.master_xml.as_deref(),
             chain.master_path.as_deref().unwrap_or(""),
-            &chain.master_color_map,
+            own_map.unwrap_or(&chain.master_color_map),
         ),
     ];
 

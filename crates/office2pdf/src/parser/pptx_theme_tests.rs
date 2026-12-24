@@ -1206,3 +1206,36 @@ fn emitted_line_box_top_edges_pt(source: &str) -> Vec<f64> {
         .filter_map(|rest| rest.split_once("pt")?.0.parse().ok())
         .collect()
 }
+
+/// A slide with its own colour map reads the master's background through it.
+#[test]
+fn a_slides_own_color_map_turns_the_masters_background() {
+    const NS: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main""#;
+    let map = r#"bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink""#;
+    let tree = "<p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree>";
+    let master: String = format!(
+        r#"<p:sldMaster {NS}><p:cSld><p:bg><p:bgPr><a:solidFill><a:schemeClr val="bg1"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>{tree}</p:cSld><p:clrMap bg1="lt1" tx1="dk1" {map}/></p:sldMaster>"#
+    );
+    let layout: String = format!(r#"<p:sldLayout {NS}><p:cSld>{tree}</p:cSld></p:sldLayout>"#);
+    let theme: String = make_theme_xml(&[("dk1", "102030"), ("lt1", "FFFFFF")], "Arial", "Arial");
+    let background = |own_map: &str| {
+        let slide: String = format!(
+            r#"<p:sld {NS}><p:cSld>{tree}</p:cSld><p:clrMapOvr>{own_map}</p:clrMapOvr></p:sld>"#
+        );
+        let deck = build_test_pptx_with_theme_layout_master(
+            SLIDE_CX, SLIDE_CY, &slide, &layout, &master, &theme,
+        );
+        let (doc, _) = PptxParser.parse(&deck, &ConvertOptions::default()).unwrap();
+        first_fixed_page(&doc).background_color
+    };
+    assert_eq!(
+        background("<a:masterClrMapping/>"),
+        Some(Color::new(255, 255, 255))
+    );
+    assert_eq!(
+        background(&format!(
+            r#"<a:overrideClrMapping bg1="dk1" tx1="lt1" {map}/>"#
+        )),
+        Some(Color::new(0x10, 0x20, 0x30))
+    );
+}
