@@ -6,7 +6,8 @@ use std::fmt::Write as _;
 use super::dom::Element;
 use super::model::DataModel;
 use super::tree::Node;
-use crate::render::pdf::{font_chart_band_metrics_em, text_advance_em};
+use crate::render::pdf::text_advance_em;
+use crate::render::typst_gen::natural_line_shares;
 
 /// Diagram paragraphs are set at 90% line spacing, whatever the theme.
 const LINE_SPACING: f64 = 0.9;
@@ -298,10 +299,8 @@ impl TextBlock {
 
 /// In a diagram a line is as high as its font is.
 fn line_height(family: &str) -> f64 {
-    font_chart_band_metrics_em(family)
-        .map(|(ascent, descent, height)| height.max(ascent + descent))
-        .filter(|height| height.is_finite() && *height > 0.0)
-        .unwrap_or(1.2)
+    let (ascent, descent) = natural_line_shares(family);
+    ascent + descent
 }
 
 /// Bullets step in by whole sixteenths of an inch, more for larger text.

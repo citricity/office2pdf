@@ -339,7 +339,7 @@ fn lines_advance_by_a_fifth_more_than_their_size_from_an_unrounded_seat() {
 
 #[test]
 fn a_space_is_kerned_with_the_letters_beside_it() {
-    // None of the embedded faces kerns a space.
+    // None of the bundled faces kerns a space.
     let face = "Times New Roman";
     if !font_subst::is_primary_font_available(face) {
         return;
@@ -407,6 +407,108 @@ fn a_line_feed_in_the_text_counts_for_its_line_and_a_break_does_not() {
     let small = ascent(FACE, 20.0);
     assert_baselines(&baselines("\u{B}"), &[small, small + 24.0]);
     assert_baselines(&baselines("\n"), &[ascent(FACE, 40.0), 48.0 + small]);
+}
+
+#[test]
+fn a_space_between_east_asian_marks_keeps_its_width() {
+    let width = |kerning| {
+        let mut run = run("」 「", "Noto Sans CJK SC", 40.0);
+        run.style.pair_kerning = Some(kerning);
+        let glyphs = Text::of(vec![vec![run, run_after()]]).glyphs();
+        glyphs.last().expect("printed").x - LEFT
+    };
+    fn run_after() -> Run {
+        run("n", FACE, 40.0)
+    }
+    assert_near(
+        width(PairKerning::Never),
+        width(PairKerning::AtOrAbovePt(1.0)),
+    );
+    // The two marks are an em wide at the most, and the space between them half.
+    assert!(width(PairKerning::Never) <= 2.5 * 40.0 + 0.2);
+}
+
+#[test]
+fn east_asian_text_does_not_take_the_seat_of_the_latin_font() {
+    let seat = |latin: &str| {
+        let mut han = run("\u{4E2D}", latin, 100.0);
+        han.style.east_asian_font_family = Some("Noto Sans CJK SC".to_string());
+        Text::of(vec![vec![han]]).lines().remove(0).2
+    };
+    assert_near(seat("Aptos"), seat("Arial"));
+}
+
+#[test]
+fn a_theme_font_no_one_named_sets_no_underline() {
+    let bar = |east_asian: Option<&str>| {
+        let mut run = ruled("aa", 40.0, UnderlinePattern::Solid, false);
+        run.style.east_asian_font_family = east_asian.map(str::to_string);
+        Text::of(vec![vec![run]]).rules()[0]
+    };
+    assert_eq!(bar(Some("+mn-ea")), bar(None));
+}
+
+#[test]
+fn an_empty_last_line_of_smartart_has_a_height() {
+    let lines = Text::of(vec![vec![run("", FACE, 20.0)], vec![run("b", FACE, 20.0)]])
+        .body(|body| body.natural_lines = true)
+        .lines();
+    // The mark is of 20pt, in a font that is not known.
+    assert_baselines(&lines, &[24.0 + natural_line_shares(FACE).0 * 20.0]);
+}
+
+#[test]
+fn a_line_of_the_maths_font_in_smartart_is_as_high_as_cambrias() {
+    // As PowerPoint printed three lines of 29.04pt at 90%, 30.6pt apart.
+    let (above, below) = natural_line_shares("Cambria Math");
+    assert!((0.9 * 29.04 * (above + below) - 30.6).abs() < 0.12);
+}
+
+#[test]
+fn text_drifts_down_the_page_whichever_way_it_runs() {
+    let at = |turn: Option<f64>, top: f64| {
+        let text = Text::of(vec![vec![run("a", FACE, 20.0)]])
+            .size(100.0, 100.0)
+            .boxed(|text_box| text_box.shape_rotation_deg = turn);
+        let mut document = text.document();
+        let Page::Fixed(page) = &mut document.pages[0] else {
+            unreachable!()
+        };
+        page.elements[0].y = top;
+        let pdf = crate::render_document(&document).expect("the slide should render");
+        let (x, y) = glyph_positions(&pdf)[0];
+        (x, y - top)
+    };
+    for turn in [None, Some(90.0), Some(180.0), Some(270.0)] {
+        let (high, low) = (at(turn, 0.0), at(turn, 390.0));
+        assert!((low.0 - high.0).abs() < 0.01, "{turn:?}: {high:?} {low:?}");
+        let drift = low.1 - high.1;
+        assert!((drift - 0.078).abs() < 0.01, "{turn:?}: {drift}");
+    }
+}
+
+#[test]
+fn text_with_effects_drifts_as_far_as_text_without() {
+    let plain = || Text::of(vec![vec![run("a", FACE, 20.0)]]);
+    let mut document = plain().document();
+    let Page::Fixed(page) = &mut document.pages[0] else {
+        unreachable!()
+    };
+    let element = &mut page.elements[0];
+    let mut text = element.clone();
+    (text.x, text.y) = (0.0, 0.0);
+    element.y = 300.0;
+    element.kind = FixedElementKind::Effected(Box::new(crate::ir::EffectedElement {
+        body: Vec::new(),
+        text: vec![text],
+        text_casts: false,
+        effects: Default::default(),
+        rotation_deg: 0.0,
+    }));
+    let pdf = crate::render_document(&document).expect("the slide should render");
+    let y = glyph_positions(&pdf)[0].1 - 300.0;
+    let expected = plain().glyphs()[0].y - TOP + 0.0002 * (300.0 - TOP);
+    assert!((y - expected).abs() < 0.01, "{y}, not {expected}");
 }
 
 #[test]
@@ -719,7 +821,6 @@ fn text_whose_breaks_need_a_dictionary_is_left_to_typst() {
         &mut out,
         &text.text_box,
         &body,
-        0.0,
         100.0,
         100.0,
         &mut GenCtx::new(),

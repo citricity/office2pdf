@@ -427,8 +427,10 @@ pub(super) fn underline_em(family: &str, rules_of: impl Fn(&str) -> Option<[f64;
             .find(|(known, _)| *known == name)
             .map(|(_, underline)| *underline)
     };
-    rules_of(printed)
-        .map(|[below, thickness, ..]| [below, thickness])
+    // A substitute's rules are its own, not those of the font it replaces.
+    let known = measured(printed).filter(|_| !is_primary_font_available(printed));
+    known
+        .or_else(|| rules_of(printed).map(|[below, thickness, ..]| [below, thickness]))
         .or_else(|| measured(printed))
         .unwrap_or([0.1133, 0.0654])
 }

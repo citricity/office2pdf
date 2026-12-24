@@ -68,6 +68,7 @@ mod pptx_line_breaks;
 mod pptx_table_layout;
 #[path = "pptx_text_layout.rs"]
 mod pptx_text_layout;
+pub(crate) use pptx_text_layout::natural_line_shares;
 #[path = "typst_gen_printed_patterns.rs"]
 mod printed_patterns;
 #[path = "typst_gen_projection.rs"]
@@ -210,6 +211,11 @@ struct GenCtx {
     image_paths: HashMap<usize, Vec<(ImageData, String)>>,
     next_image_id: usize,
     next_text_box_id: usize,
+    /// How far down its slide the middle of the text box being written is, and
+    /// how far its text is turned, in degrees clockwise.
+    slide_text_place: (f64, f64),
+    /// How far down its slide the effects being written start.
+    slide_effects_top: f64,
     /// Whether generated table cells belong to their enclosing top-aligned floating text box.
     in_top_aligned_floating_text_box: bool,
     /// Header/footer story tables preserve their sibling-derived blank
@@ -428,6 +434,8 @@ impl GenCtx {
             image_paths: HashMap::new(),
             next_image_id: 0,
             next_text_box_id: 0,
+            slide_text_place: (0.0, 0.0),
+            slide_effects_top: 0.0,
             in_top_aligned_floating_text_box: false,
             prefer_sibling_metrics_for_empty_cell_paragraphs: false,
             hf_lines_are_word_boxes: false,
@@ -3380,6 +3388,9 @@ fn generate_fixed_element(
 
     match &elem.kind {
         FixedElementKind::TextBox(text_box) => {
+            let turn = text_box.shape_rotation_deg.unwrap_or(0.0)
+                + text_box.text_rotation_deg.unwrap_or(0.0);
+            ctx.slide_text_place = (ctx.slide_effects_top + elem.y + elem.height / 2.0, turn);
             text::with_drawingml_highlight(|| generate_fixed_text_box(out, elem, text_box, ctx))?
         }
         FixedElementKind::Image(img) => {
@@ -3527,7 +3538,11 @@ fn generate_fixed_element(
             projection::write_warped(out, warped, ctx)?;
         }
         FixedElementKind::Effected(effected) => {
-            projection::write_effected(out, effected, (elem.width, elem.height), ctx)?;
+            let outer = ctx.slide_effects_top;
+            ctx.slide_effects_top += elem.y;
+            let written = projection::write_effected(out, effected, (elem.width, elem.height), ctx);
+            ctx.slide_effects_top = outer;
+            written?;
         }
     }
 
@@ -3778,7 +3793,6 @@ fn generate_fixed_text_box(
             &mut text,
             text_box,
             body,
-            elem.y,
             outer_width_pt,
             outer_height_pt,
             ctx,

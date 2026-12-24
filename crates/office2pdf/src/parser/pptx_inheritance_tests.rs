@@ -166,6 +166,19 @@ fn text_is_kerned_by_default_only_where_the_file_has_no_list_style() {
         assert_eq!(deck.first_run().pair_kerning, None);
     }
 
+    for (styles, table) in [
+        ("<p:txStyles/>", built_in),
+        ("<p:txStyles><p:otherStyle/></p:txStyles>", None),
+        (
+            "<p:txStyles><p:otherStyle></p:otherStyle></p:txStyles>",
+            None,
+        ),
+    ] {
+        let theme = ThemeData::default();
+        let parsed = parse_master_text_styles(styles, &theme, &ColorMapData::default());
+        assert_eq!(parsed.table.default_run.pair_kerning, table, "{styles}");
+    }
+
     let stated = Deck::of(shape("", r#"<a:rPr kern="0"/>"#)).first_run();
     assert_eq!(stated.pair_kerning, Some(PairKerning::Never));
 }
