@@ -225,12 +225,13 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         Some(view) => tilted_disc(view.elevation_deg, &area, share / (1.0 + series_explosion)),
         None => {
             let side: f64 = area.w.min(area.h).max(MIN_PLOT_PT);
-            // Labels outside take an eighth of the room before its margin.
-            let side: f64 = if share < 1.0 {
+            // On a slide labels outside take an eighth of the room before its
+            // margin.
+            let side: f64 = if share < 1.0 && chart.axis_details.on_slide {
                 (OUTSIDE_LABEL_ROOM * (side + 2.0 * PLOT_INSET_PT) - 2.0 * PLOT_INSET_PT)
                     .max(MIN_PLOT_PT.min(side))
             } else {
-                side
+                side * share
             };
             let radius: f64 = side / 2.0 / (1.0 + series_explosion);
             Disc {
@@ -712,11 +713,13 @@ fn write_slice_walls(
 
 /// The share of the pie labels outside it leave.
 const OUTSIDE_LABEL_SHARE: f64 = 0.86;
-/// The same of a flat pie, before the margin round the plot is taken off:
-/// measured at four sizes.
+/// The same of a flat pie on a slide, before the margin round the plot is
+/// taken off: measured at four sizes.
 const OUTSIDE_LABEL_ROOM: f64 = 0.875;
 /// From the pie's edge to the box of a label outside it, across and up the
-/// page, as shares of the pie's radius.
+/// page: fixed in a workbook, and shares of the pie's radius on a slide.
+const OUTSIDE_LABEL_SIDE_GAP_PT: f64 = 6.1;
+const OUTSIDE_LABEL_END_GAP_PT: f64 = 4.9;
 const OUTSIDE_LABEL_SIDE_GAP: f64 = 0.05;
 const OUTSIDE_LABEL_END_GAP: f64 = 0.04;
 /// From the pie's edge to the box of a label inside it.
@@ -909,13 +912,21 @@ fn write_label(
         + INSIDE_LABEL_GAP_PT;
     let inside: (f64, f64) = ((disc.rx - reach) * ux, (disc.ry - reach) * uy);
     // An outside one stands beside it, or above or under it near the poles.
-    let outside: (f64, f64) = (
-        disc.rx * (1.0 + OUTSIDE_LABEL_SIDE_GAP) * ux
-            + label.half_w * (3.0 * ux / uy.abs().max(1e-6)).clamp(-1.0, 1.0),
-        disc.ry * (1.0 + OUTSIDE_LABEL_END_GAP) * uy
-            + label.half_h * (uy / ux.abs().max(1e-6)).clamp(-1.0, 1.0)
-            + if uy > 0.0 { disc.depth } else { 0.0 },
-    );
+    let depth: f64 = if uy > 0.0 { disc.depth } else { 0.0 };
+    let outside: (f64, f64) = if slide {
+        (
+            disc.rx * (1.0 + OUTSIDE_LABEL_SIDE_GAP) * ux
+                + label.half_w * (3.0 * ux / uy.abs().max(1e-6)).clamp(-1.0, 1.0),
+            disc.ry * (1.0 + OUTSIDE_LABEL_END_GAP) * uy
+                + label.half_h * (uy / ux.abs().max(1e-6)).clamp(-1.0, 1.0)
+                + depth,
+        )
+    } else {
+        (
+            (disc.rx + OUTSIDE_LABEL_SIDE_GAP_PT) * ux + label.half_w * (3.2 * ux).clamp(-1.0, 1.0),
+            (disc.ry + OUTSIDE_LABEL_END_GAP_PT + label.half_h) * uy + depth,
+        )
+    };
     let (dx, dy): (f64, f64) = match label.placement {
         _ if disc.hole > 0.0 => at_middle,
         Placement::Center => at_middle,
