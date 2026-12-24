@@ -116,20 +116,25 @@
           }
         } else {
           let j = i + 1
-          let need = ws.at(i).at(0)
-          while j < items.len() and items.at(j).at(0) == 0 and items.at(j).at(3) == 1 {
-            need += ws.at(j).at(0)
+          // A mark that may hang needs no room at the end of a line.
+          let need = if it.at(3) == 3 { 0 } else { ws.at(i).at(0) }
+          let hanging = 0
+          while j < items.len() and items.at(j).at(0) == 0 and items.at(j).at(3) in (1, 3) and not items.at(j).at(4) {
+            need += hanging
+            let width = ws.at(j).at(0)
+            hanging = if items.at(j).at(3) == 3 { width } else { 0 }
+            need += width - hanging
             j += 1
           }
           let fits(width) = not wrap or seg-x(kind, pos, prev, cur + width) + cur + width <= limit + eps
           let take = none
           if i < long-end or not fits(need) {
-            if i >= long-end and (cur > 0 or segs.len() > int(marked)) {
+            if i >= long-end and not it.at(4) and (cur > 0 or segs.len() > int(marked)) {
               end = 1
             } else {
               // Wider than a whole line: break it between characters.
               long-end = calc.max(long-end, j)
-              if not fits(ws.at(i).at(0)) {
+              if it.at(3) != 3 and not fits(ws.at(i).at(0)) {
                 let part = ""
                 let used = 0
                 let rest = ""
@@ -148,7 +153,7 @@
                   end = 1
                 } else if rest != "" {
                   take = (part, (used, ws.at(i).at(1)))
-                  items.at(i) = (0, it.at(1), rest, 1)
+                  items.at(i) = (0, it.at(1), rest, 1, it.at(4))
                   ws.at(i) = (ws.at(i).at(0) - used, ws.at(i).at(1))
                 }
               }

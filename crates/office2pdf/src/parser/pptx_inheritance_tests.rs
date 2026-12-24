@@ -206,7 +206,10 @@ fn the_paint_of_an_underline_or_an_outline_is_not_the_texts() {
 #[test]
 fn text_without_a_fill_is_transparent() {
     let style = Deck::of(shape("", "<a:rPr><a:noFill/></a:rPr>")).first_run();
-    assert_eq!(style.color_alpha, Some(0.0));
+    assert!(matches!(
+        style.glyph_fill.as_deref(),
+        Some(crate::ir::GlyphFill::Hollow)
+    ));
 }
 
 #[test]

@@ -59,6 +59,8 @@ mod lists;
 mod path_gradients;
 #[path = "pptx_fonts.rs"]
 mod pptx_fonts;
+#[path = "pptx_line_breaks.rs"]
+mod pptx_line_breaks;
 #[path = "pptx_table_layout.rs"]
 mod pptx_table_layout;
 #[path = "pptx_text_layout.rs"]

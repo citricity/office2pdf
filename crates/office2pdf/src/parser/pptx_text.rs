@@ -766,6 +766,14 @@ pub(super) fn extract_paragraph_props(
     {
         style.default_tab_stop_pt = Some(emu_to_pt(value));
     }
+    let is_on = |name| get_attr_str(e, name).map(|value| value == "1" || value == "true");
+    style
+        .line_break_rules
+        .merge_from(&crate::ir::LineBreakRules {
+            breaks_words: is_on(b"latinLnBrk"),
+            keeps_marks: is_on(b"eaLnBrk"),
+            hangs_marks: is_on(b"hangingPunct"),
+        });
 }
 
 pub(super) fn extract_pptx_tab_stop(e: &quick_xml::events::BytesStart, style: &mut ParagraphStyle) {
@@ -843,6 +851,8 @@ pub(super) struct PptxTextBoxSettings {
     /// run's declared font size; the scaled size paints at a whole point (see
     /// [`round_pptx_scaled_font_size`]). `None` leaves font sizes unscaled.
     pub(super) normal_autofit_font_scale: Option<f64>,
+    /// `<a:normAutofit/>` with neither scale saved.
+    pub(super) unscaled_autofit: bool,
     /// Fraction subtracted from the original percentage line spacing by
     /// normal autofit.
     pub(super) normal_autofit_line_spacing_reduction: Option<f64>,
@@ -863,6 +873,7 @@ impl Default for PptxTextBoxSettings {
             vertical_align: TextBoxVerticalAlign::Top,
             no_wrap: false,
             normal_autofit_font_scale: None,
+            unscaled_autofit: false,
             normal_autofit_line_spacing_reduction: None,
             text_rotation_deg: None,
             upright_east_asian: false,
@@ -892,6 +903,8 @@ pub(super) fn extract_pptx_normal_autofit(
     settings.normal_autofit_line_spacing_reduction = get_attr_str(element, b"lnSpcReduction")
         .and_then(|value| parse_drawingml_percentage(&value))
         .filter(|value| (0.0..=1.0).contains(value));
+    settings.unscaled_autofit = settings.normal_autofit_font_scale.is_none()
+        && settings.normal_autofit_line_spacing_reduction.is_none();
 }
 
 /// PowerPoint paints a saved `fontScale` at the nearest whole point, half up.
@@ -1613,6 +1626,15 @@ pub(super) fn pptx_paragraph_has_visible_content(paragraph: &Paragraph) -> bool 
 }
 
 pub(super) fn extract_rpr_attributes(e: &quick_xml::events::BytesStart, style: &mut TextStyle) {
+    // Latin text typed in an East Asian PowerPoint states that language as its
+    // other one, and its marks follow it.
+    let language = |name| get_attr_str(e, name).map(|tag| crate::ir::LineLanguage::of_tag(&tag));
+    let stated = language(b"lang");
+    if stated.is_none() || stated == Some(crate::ir::LineLanguage::Other) {
+        style.line_language = language(b"altLang").or(stated).or(style.line_language);
+    } else {
+        style.line_language = stated;
+    }
     if let Some(val) = get_attr_str(e, b"b") {
         style.bold = Some(val == "1" || val == "true");
     }

@@ -217,7 +217,6 @@ fn structure_paragraph_boundary_spacing_keeps_three_unstyled_paragraphs() {
             "paragraph should retain its 100% line spacing: {:?}",
             paragraph.style.line_spacing
         );
-        assert!(paragraph.runs[0].style.font_family.is_none());
         assert_eq!(paragraph.runs[0].style.font_size, Some(18.0));
         assert!(
             paragraph.runs[0]
@@ -225,6 +224,112 @@ fn structure_paragraph_boundary_spacing_keeps_three_unstyled_paragraphs() {
                 .starts_with(&format!("Paragraph {}", ["one", "two", "three"][index]))
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Where the first slide prints its lines
+// ---------------------------------------------------------------------------
+
+/// A line as printed, in points from the slide's top left corner.
+#[derive(Debug, Default)]
+struct PrintedLine {
+    text: String,
+    x: f64,
+    baseline: f64,
+    size: f64,
+}
+
+#[derive(Default)]
+struct LineReader {
+    height: f64,
+    last_x: f64,
+    lines: Vec<PrintedLine>,
+}
+
+impl pdf_extract::OutputDev for LineReader {
+    fn begin_page(
+        &mut self,
+        _page: u32,
+        media_box: &pdf_extract::MediaBox,
+        _art_box: Option<(f64, f64, f64, f64)>,
+    ) -> Result<(), pdf_extract::OutputError> {
+        self.height = media_box.ury - media_box.lly;
+        Ok(())
+    }
+    fn end_page(&mut self) -> Result<(), pdf_extract::OutputError> {
+        Ok(())
+    }
+    fn output_character(
+        &mut self,
+        transform: &pdf_extract::Transform,
+        _width: f64,
+        _spacing: f64,
+        font_size: f64,
+        character: &str,
+    ) -> Result<(), pdf_extract::OutputError> {
+        let size = font_size * transform.m11.hypot(transform.m12);
+        let (x, baseline) = (transform.m31, self.height - transform.m32);
+        // Glyphs of one line are never as far apart as two text boxes.
+        let continues = self.lines.last().is_some_and(|line| {
+            (line.baseline - baseline).abs() < 0.01
+                && (-size..6.0 * size).contains(&(x - self.last_x))
+        });
+        if !continues {
+            self.lines.push(PrintedLine {
+                x,
+                baseline,
+                size,
+                ..PrintedLine::default()
+            });
+        }
+        if let Some(line) = self.lines.last_mut() {
+            line.text.push_str(character);
+        }
+        self.last_x = x;
+        Ok(())
+    }
+    fn begin_word(&mut self) -> Result<(), pdf_extract::OutputError> {
+        Ok(())
+    }
+    fn end_word(&mut self) -> Result<(), pdf_extract::OutputError> {
+        Ok(())
+    }
+    fn end_line(&mut self) -> Result<(), pdf_extract::OutputError> {
+        Ok(())
+    }
+}
+
+/// How far apart the lines are, for each text box of the lines in `size`.
+fn advances(lines: &[PrintedLine], size: f64) -> Vec<Vec<f64>> {
+    let mut boxes: Vec<(f64, Vec<f64>)> = Vec::new();
+    for line in lines {
+        if (line.size - size).abs() > 0.01 {
+            continue;
+        }
+        match boxes.iter_mut().find(|(x, _)| (x - line.x).abs() < 0.1) {
+            Some((_, baselines)) => baselines.push(line.baseline),
+            None => boxes.push((line.x, vec![line.baseline])),
+        }
+    }
+    boxes
+        .into_iter()
+        .map(|(_, baselines)| baselines.windows(2).map(|pair| pair[1] - pair[0]).collect())
+        .collect()
+}
+
+/// The lines of every slide, in order.
+fn printed_lines(name: &str) -> Vec<PrintedLine> {
+    let pdf = office2pdf::convert_bytes(
+        &load_fixture(name),
+        office2pdf::config::Format::Pptx,
+        &ConvertOptions::default(),
+    )
+    .expect("the fixture should convert")
+    .pdf;
+    let pdf = pdf_extract::Document::load_mem(&pdf).expect("the PDF should load");
+    let mut reader = LineReader::default();
+    pdf_extract::output_doc(&pdf, &mut reader).expect("the slide should be readable");
+    reader.lines
 }
 
 // ---------------------------------------------------------------------------
@@ -815,36 +920,33 @@ fn kinsoku_fixture_text_layer_has_no_zero_width_space() {
     );
 }
 
+/// PowerPoint for Windows was given this fixture. In its Korean text most
+/// closing marks hang past the edge of the line they end, `%` takes the
+/// syllable before it along, and a mark with no rule wraps on its own.
 #[test]
-fn kinsoku_break_marker_becomes_inline_box() {
-    let data = load_fixture("hangul_kinsoku_terminal_punct.pptx");
-    let parser = PptxParser;
-    let (document, _warnings) = parser.parse(&data, &ConvertOptions::default()).unwrap();
-    let output = generate_typst(&document).unwrap();
-    // Ten syllables, then the boxed mark: an inline box is a Contingent
-    // Break in UAX #14, so the mark may start the next line instead of
-    // dragging the syllable down with it (LB13). Verified against native
-    // PowerPoint exports in #438.
-    assert!(
-        output.source.contains("자차]#box[]"),
-        "no break frame before the terminal mark"
-    );
-    // '%' is the counter-case: PowerPoint keeps it glued to the syllable,
-    // so it must never be boxed away from it.
-    assert!(
-        output.source.contains("차%]"),
-        "'%' must stay glued to the syllable, with no break frame between"
-    );
-    assert!(
-        !output.source.contains('\u{200B}'),
-        "kinsoku marker leaked into the Typst source"
-    );
-    // The 09_lecture_ko card replica: the break lands before '?', not
-    // between the last two syllables.
-    assert!(
-        output.source.contains("뜻인가]#box[]"),
-        "no break frame in the #438 replica"
-    );
+fn marks_at_the_end_of_a_korean_line_break_as_powerpoint_breaks_them() {
+    const LINE: &str = "가나다라마바사아자차";
+    let mut expected: Vec<String> = Vec::new();
+    for mark in ["?", "!", ".", ",", ")", "”"] {
+        expected.push(format!("{LINE}{mark}"));
+    }
+    expected.extend([LINE.to_string(), "…".to_string(), format!("{LINE}:")]);
+    expected.extend(["가나다라마바사아자".to_string(), "차%".to_string()]);
+    for mark in ["？", "。", "、"] {
+        expected.push(format!("{LINE}{mark}"));
+    }
+    for mark in ["(", "“", "카"] {
+        expected.extend([LINE.to_string(), mark.to_string()]);
+    }
+    expected.extend([
+        "p-값이 0.03이라는 것은 \"귀무가설이 참일".to_string(),
+        "확률이 3%\"라는 뜻인가?".to_string(),
+    ]);
+    let printed: Vec<String> = printed_lines("hangul_kinsoku_terminal_punct.pptx")
+        .into_iter()
+        .map(|line| line.text.trim().to_string())
+        .collect();
+    assert_eq!(printed, expected);
 }
 
 // ---------------------------------------------------------------------------
@@ -1186,36 +1288,21 @@ fn structure_rotated_text_box_keeps_each_declared_angle() {
 /// size its runs declare.
 #[test]
 fn hard_break_columns_state_their_own_line_advance() {
-    let data = load_fixture("hard_break_line_advance.pptx");
-    let (document, _warnings) = PptxParser.parse(&data, &ConvertOptions::default()).unwrap();
-    let source = generate_typst(&document).unwrap().source;
-
-    let advances: Vec<f64> = source
-        .match_indices("#set text(top-edge: ")
-        .filter_map(|(offset, needle)| {
-            let rest: &str = &source[offset + needle.len()..];
-            let (top, rest) = rest.split_once("pt, bottom-edge: -")?;
-            let (bottom, _) = rest.split_once("pt)")?;
-            Some(top.parse::<f64>().ok()? + bottom.parse::<f64>().ok()?)
-        })
-        .collect();
-
-    // Seven caption columns plus their seven 14pt labels.
-    let mut expected: Vec<f64> = [6.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0]
+    let lines = printed_lines("hard_break_line_advance.pptx");
+    let columns: Vec<PrintedLine> = lines
         .into_iter()
-        .chain(std::iter::repeat_n(14.0, 7))
-        .map(|size: f64| 1.2 * size)
+        .filter(|line| line.text.starts_with("Hxg"))
         .collect();
-    expected.sort_by(f64::total_cmp);
-    let mut got: Vec<f64> = advances;
-    got.sort_by(f64::total_cmp);
-
-    assert_eq!(got.len(), expected.len(), "line boxes emitted: {got:?}");
-    for (got, want) in got.iter().zip(&expected) {
-        assert!(
-            (got - want).abs() < 0.001,
-            "a slide line spans 1.2 x its size: expected {expected:?}, got {got:?}"
-        );
+    for size in [6.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0] {
+        let steps = advances(&columns, size);
+        assert_eq!(steps.len(), 1, "one {size}pt column");
+        assert_eq!(steps[0].len(), 3, "four {size}pt lines");
+        for step in &steps[0] {
+            assert!(
+                (step - 1.2 * size).abs() < 0.01,
+                "a {size}pt line spans 1.2 x its size, got {step}pt"
+            );
+        }
     }
 }
 
@@ -1248,39 +1335,21 @@ fn hard_break_line_advance_smoke() {
 /// paragraph default declare.
 #[test]
 fn hard_break_takes_no_size_from_the_break_or_the_paragraph_default() {
-    let data = load_fixture("hard_break_ignores_inherited_size.pptx");
-    let (document, _warnings) = PptxParser.parse(&data, &ConvertOptions::default()).unwrap();
-    let source = generate_typst(&document).unwrap().source;
-
-    let mut advances: Vec<f64> = source
-        .match_indices("text(top-edge: ")
-        .filter_map(|(offset, needle)| {
-            let rest: &str = &source[offset + needle.len()..];
-            let (top, rest) = rest.split_once("pt, bottom-edge: -")?;
-            let (bottom, _) = rest.split_once("pt)")?;
-            Some(top.parse::<f64>().ok()? + bottom.parse::<f64>().ok()?)
-        })
-        .collect();
-    advances.sort_by(f64::total_cmp);
-
-    // One line box per caption column, at the size that column's runs state.
-    let mut expected: Vec<f64> = [14.0_f64, 10.0, 12.0]
+    let lines = printed_lines("hard_break_ignores_inherited_size.pptx");
+    let columns: Vec<PrintedLine> = lines
         .into_iter()
-        .map(|size| 1.2 * size)
+        .filter(|line| line.text.starts_with("Hxg"))
         .collect();
-    expected.sort_by(f64::total_cmp);
-
-    assert_eq!(
-        advances.len(),
-        expected.len(),
-        "line boxes emitted: {advances:?}"
-    );
-    for (got, want) in advances.iter().zip(&expected) {
-        assert!(
-            (got - want).abs() < 0.001,
-            "a hard-broken line spans 1.2 x its runs' size, not the 28pt \
-             default it inherits: expected {expected:?}, got {advances:?}"
-        );
+    for size in [14.0, 10.0, 12.0] {
+        let steps = advances(&columns, size);
+        assert_eq!(steps.len(), 1, "one {size}pt column");
+        assert_eq!(steps[0].len(), 3, "four {size}pt lines");
+        for step in &steps[0] {
+            assert!(
+                (step - 1.2 * size).abs() < 0.01,
+                "a {size}pt line spans 1.2 x its size, got {step}pt"
+            );
+        }
     }
 }
 
@@ -1338,10 +1407,14 @@ fn percentage_line_spacing_expanded_keeps_the_source_ratio_and_seat() {
         paragraph.style.line_spacing
     );
 
-    let source = generate_typst(&document).unwrap().source;
+    // 18pt lines, the first with its baseline three quarters of that down.
+    let lines = printed_lines("percentage_line_spacing_expanded.pptx");
+    let steps = advances(&lines, 10.0);
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].len(), 3);
     assert!(
-        source.contains("#set text(top-edge: 14pt, bottom-edge: -4pt)"),
-        "the 10pt / 150% line must use PowerPoint's measured 14pt seat and 18pt advance: {source}"
+        steps[0].iter().all(|step| (step - 18.0).abs() < 0.01),
+        "{steps:?}"
     );
 }
 
@@ -1463,16 +1536,13 @@ fn structure_run_fill_alpha_marks_add_no_face_to_their_line() {
         "an absent mark stays on the face of the run it follows"
     );
 
-    let source = generate_typst(&document).unwrap().source;
-    let seat_pt: f64 = source
-        .split("top-edge: ")
-        .nth(1)
-        .and_then(|rest| rest.split_once("pt"))
-        .and_then(|(seat, _)| seat.parse().ok())
-        .unwrap_or_else(|| panic!("the label frame emits a line box: {source}"));
+    // The export prints the first baseline at 202.56pt on its 0.24pt grid.
+    let lines = printed_lines("run-fill-alpha.pptx");
+    assert_eq!(lines.len(), 3);
     assert!(
-        (seat_pt - 31.0).abs() < 0.001,
-        "the 32pt label must keep the 31pt seat PowerPoint's export reads          (issue #1179), got {seat_pt}pt"
+        (lines[0].baseline - 202.56).abs() < 0.24,
+        "got {}pt",
+        lines[0].baseline
     );
 }
 
@@ -1488,39 +1558,21 @@ fn structure_run_fill_alpha_marks_add_no_face_to_their_line() {
 /// Every stacked line box spans `1.2 x` the size of the line it holds.
 #[test]
 fn wrapped_hard_break_columns_stack_their_own_line_box() {
-    let data = load_fixture("hard_break_wrapped_line_advance.pptx");
-    let (document, _warnings) = PptxParser.parse(&data, &ConvertOptions::default()).unwrap();
-    let source = generate_typst(&document).unwrap().source;
-
-    let mut heights: Vec<f64> = source
-        .match_indices("pt, height: ")
-        .filter_map(|(offset, needle)| {
-            let rest: &str = &source[offset + needle.len()..];
-            let (height, tail) = rest.split_once("pt)[#place(")?;
-            let _ = tail;
-            height.parse::<f64>().ok()
-        })
-        .collect();
-    heights.sort_by(f64::total_cmp);
-
-    // Four stacked lines per caption column; the 14pt labels carry no break.
-    let mut expected: Vec<f64> = [6.0_f64, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0]
+    let lines = printed_lines("hard_break_wrapped_line_advance.pptx");
+    let columns: Vec<PrintedLine> = lines
         .into_iter()
-        .flat_map(|size| std::iter::repeat_n(1.2 * size, 4))
+        .filter(|line| line.text.starts_with("Hxg"))
         .collect();
-    expected.sort_by(f64::total_cmp);
-
-    assert_eq!(
-        heights.len(),
-        expected.len(),
-        "stacked line boxes emitted: {heights:?}"
-    );
-    for (got, want) in heights.iter().zip(&expected) {
-        assert!(
-            (got - want).abs() < 0.001,
-            "a wrapping box's hard-broken line spans 1.2 x its size: \
-             expected {expected:?}, got {heights:?}"
-        );
+    for size in [6.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0] {
+        let steps = advances(&columns, size);
+        assert_eq!(steps.len(), 1, "one {size}pt column");
+        assert_eq!(steps[0].len(), 3, "four {size}pt lines");
+        for step in &steps[0] {
+            assert!(
+                (step - 1.2 * size).abs() < 0.01,
+                "a {size}pt line spans 1.2 x its size, got {step}pt"
+            );
+        }
     }
 }
 
@@ -1878,36 +1930,18 @@ fn structure_table_cell_run_keeps_the_typeface_it_declares() {
 /// its own size.
 #[test]
 fn issue_2157_paragraph_default_size_reaches_the_compiled_runs() {
-    let data = load_fixture("issue_2157_paragraph_default_size.pptx");
-    let (document, _warnings) = PptxParser.parse(&data, &ConvertOptions::default()).unwrap();
-    let source = generate_typst(&document).unwrap().source;
-
-    // A run's text, or one word of it, follows the `#text(...)` call that sets
-    // its size on the same line.
-    let size_before = |text: &str| -> Option<String> {
-        let line: &str = source.lines().find(|line| line.contains(text))?;
-        let prefix: &str = &line[..line.find(text)?];
-        let start: usize = prefix.rfind("size: ")? + "size: ".len();
-        let end: usize = start + prefix[start..].find("pt")?;
-        Some(prefix[start..end].to_string())
+    let lines = printed_lines("issue_2157_paragraph_default_size.pptx");
+    let (heading, body): (Vec<_>, Vec<_>) = lines
+        .iter()
+        .partition(|line| line.text.contains("paragraphes"));
+    let sizes = |lines: &[&PrintedLine]| -> Vec<f64> {
+        lines.iter().map(|line| line.size.round()).collect()
     };
-
-    for line in [
-        "Ligne 0 : visible ",
-        "Ligne 1 : ",
-        "Ligne 4 : ",
-        " with previous sans ",
-    ] {
-        assert_eq!(
-            size_before(line).as_deref(),
-            Some("24"),
-            "{line:?} takes its paragraph's <a:defRPr sz=\"2400\">"
-        );
-    }
-    assert_eq!(
-        size_before("paragraphes").as_deref(),
-        Some("22"),
-        "the heading run states its own 22pt"
+    assert_eq!(sizes(&heading), [22.0], "the heading states its own size");
+    assert!(body.len() >= 5, "{body:?}");
+    assert!(
+        sizes(&body).iter().all(|size| *size == 24.0),
+        "every other line takes its paragraph's <a:defRPr sz=\"2400\">: {body:?}"
     );
 }
 

@@ -107,6 +107,52 @@ pub struct NamedStyle {
     pub text: Option<TextStyle>,
 }
 
+/// Where PowerPoint may break a line, from `a:pPr`. `None` is inherited.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LineBreakRules {
+    /// `latinLnBrk`: inside a Latin word, or a Hangul one in Korean text.
+    pub breaks_words: Option<bool>,
+    /// `eaLnBrk`: never before a closing mark nor after an opening one.
+    pub keeps_marks: Option<bool>,
+    /// `hangingPunct`: a closing mark may stand past the end of a line.
+    pub hangs_marks: Option<bool>,
+}
+
+impl LineBreakRules {
+    pub fn merge_from(&mut self, other: &Self) {
+        self.breaks_words = other.breaks_words.or(self.breaks_words);
+        self.keeps_marks = other.keeps_marks.or(self.keeps_marks);
+        self.hangs_marks = other.hangs_marks.or(self.hangs_marks);
+    }
+}
+
+/// The languages with line-breaking rules of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineLanguage {
+    Korean,
+    Japanese,
+    SimplifiedChinese,
+    TraditionalChinese,
+    Other,
+}
+
+impl LineLanguage {
+    /// The language of a BCP 47 tag such as `zh-TW`.
+    pub fn of_tag(tag: &str) -> Self {
+        let tag = tag.to_ascii_lowercase();
+        let mut parts = tag.split(['-', '_']);
+        match parts.next() {
+            Some("ko") => Self::Korean,
+            Some("ja") => Self::Japanese,
+            Some("zh") if parts.any(|part| matches!(part, "tw" | "hk" | "mo" | "hant")) => {
+                Self::TraditionalChinese
+            }
+            Some("zh") => Self::SimplifiedChinese,
+            _ => Self::Other,
+        }
+    }
+}
+
 /// Paragraph-level formatting.
 #[derive(Debug, Clone, Default)]
 pub struct ParagraphStyle {
@@ -168,6 +214,8 @@ pub struct ParagraphStyle {
     /// Paragraph-specific default tab interval in points. DrawingML paragraph
     /// and inherited list-level `@defTabSz` values override the renderer fallback.
     pub default_tab_stop_pt: Option<f64>,
+    /// Where a slide's text may break its lines.
+    pub line_break_rules: LineBreakRules,
     /// Paragraph-wide shading fill (`w:pPr/w:shd`), painted behind the full
     /// paragraph width like Word's code-block backgrounds.
     pub background: Option<Color>,
@@ -500,6 +548,8 @@ pub struct TextStyle {
     pub glyph_fill: Option<Box<GlyphFill>>,
     /// The line drawn along the glyphs' edges (`a:rPr/a:ln`).
     pub glyph_outline: Option<GlyphOutline>,
+    /// The language whose marks a slide's text keeps from its lines' edges.
+    pub line_language: Option<LineLanguage>,
     /// Text highlight background color.
     pub highlight: Option<Color>,
     /// Superscript or subscript vertical alignment.
@@ -598,6 +648,9 @@ impl TextStyle {
         if other.glyph_outline.is_some() {
             self.glyph_outline = other.glyph_outline;
         }
+        if other.line_language.is_some() {
+            self.line_language = other.line_language;
+        }
         if other.highlight.is_some() {
             self.highlight = other.highlight;
         }
@@ -677,6 +730,7 @@ impl ParagraphStyle {
         if other.default_tab_stop_pt.is_some() {
             self.default_tab_stop_pt = other.default_tab_stop_pt;
         }
+        self.line_break_rules.merge_from(&other.line_break_rules);
         if other.background.is_some() {
             self.background = other.background;
         }

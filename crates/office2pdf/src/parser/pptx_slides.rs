@@ -40,10 +40,19 @@ fn resolve_inheritance_chain<R: Read + std::io::Seek>(
     (layout_path, master_path): (Option<String>, Option<String>),
     theme: &ThemeData,
     presentation_xml: &str,
+    choices: SlideChoices,
     archive: &mut ZipArchive<R>,
 ) -> Result<SlideInheritanceChain, ConvertError> {
     let slide_xml: String = read_zip_entry(archive, slide_path)?;
-    let slide_xml = super::compatibility::select_alternate_content(&slide_xml)?.into_owned();
+    let read_layer = |xml: &str| -> Result<String, ConvertError> {
+        let xml = super::compatibility::select_alternate_content(xml)?;
+        Ok(if choices.include_hidden_objects {
+            super::shapes::show_hidden_drawings(&xml)
+        } else {
+            xml.into_owned()
+        })
+    };
+    let slide_xml = read_layer(&slide_xml)?;
 
     let master_xml: Option<String> = master_path
         .as_ref()
@@ -52,12 +61,8 @@ fn resolve_inheritance_chain<R: Read + std::io::Seek>(
         .as_ref()
         .and_then(|path| read_zip_entry(archive, path).ok());
 
-    let master_xml = master_xml
-        .map(|xml| super::compatibility::select_alternate_content(&xml).map(|xml| xml.into_owned()))
-        .transpose()?;
-    let layout_xml = layout_xml
-        .map(|xml| super::compatibility::select_alternate_content(&xml).map(|xml| xml.into_owned()))
-        .transpose()?;
+    let master_xml = master_xml.map(|xml| read_layer(&xml)).transpose()?;
+    let layout_xml = layout_xml.map(|xml| read_layer(&xml)).transpose()?;
 
     let master_color_map: ColorMapData = master_xml
         .as_deref()
@@ -183,8 +188,13 @@ pub(super) fn parse_smartart_drawing(
     frame_x_pt: f64,
     frame_y_pt: f64,
 ) -> Vec<FixedElement> {
-    let Ok((mut elements, _warnings)) = parse_cached_drawing(drawing_xml, theme, color_map, images)
-    else {
+    let Ok((mut elements, _warnings)) = parse_cached_drawing(
+        drawing_xml,
+        theme,
+        color_map,
+        images,
+        SlideChoices::default(),
+    ) else {
         return Vec::new();
     };
     for element in &mut elements {
@@ -199,6 +209,7 @@ pub(super) fn parse_cached_drawing(
     theme: &ThemeData,
     color_map: &ColorMapData,
     images: &SlideImageMap,
+    choices: SlideChoices,
 ) -> Result<(Vec<FixedElement>, Vec<ConvertWarning>), ConvertError> {
     let selected_xml = super::compatibility::select_alternate_content(drawing_xml)?;
     let (drawing_xml, mut preset_warnings) =
@@ -224,6 +235,7 @@ pub(super) fn parse_cached_drawing(
         background: &background,
         links: None,
         groups: &[],
+        choices,
     };
     let parsed: ParsedSlidePart = parse_slide_xml_inner(&drawing_xml, &ctx, false, None)?;
     preset_warnings.extend(parsed.warnings);
@@ -567,6 +579,7 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
         presentation_xml,
         deck,
         master_themes,
+        choices,
     } = *presentation;
     let part_paths = resolve_layout_master_paths(slide_path, archive);
     let master_theme = part_paths
@@ -576,8 +589,14 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
     let theme = master_theme
         .as_deref()
         .map_or(theme, |master| &master.theme);
-    let chain: SlideInheritanceChain =
-        resolve_inheritance_chain(slide_path, part_paths, theme, presentation_xml, archive)?;
+    let chain: SlideInheritanceChain = resolve_inheritance_chain(
+        slide_path,
+        part_paths,
+        theme,
+        presentation_xml,
+        choices,
+        archive,
+    )?;
     let master_table_styles = master_theme
         .as_deref()
         .map(|master| master.table_styles(&chain.color_map, archive));
@@ -642,6 +661,7 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
         background: &background,
         links: Some(&slide_links),
         groups: &[],
+        choices,
     };
     let slide_part: ParsedSlidePart =
         parse_slide_xml_with_links(&chain.slide_xml, &slide_ctx, Some(&placeholder_geometry))?;
@@ -1377,7 +1397,15 @@ fn finalize_shape(
             || shape.cx == 0 && shape.prst_geom.is_none() && shape.custom_geometry.is_empty();
         super::text_body::resolve_default_text_styles(paragraphs, context.theme);
         apply_pptx_saved_normal_autofit(paragraphs, &text_box);
-        let powerpoint = super::text_body::powerpoint_text_body(paragraphs, &text_box);
+        // PowerPoint fits text only while it is edited: an export paints the
+        // scale the file saved, and full size without one.
+        let shrinks: bool = text_box.unscaled_autofit
+            && (context.choices.shrink_overflowing_text || context.choices.not_powerpoint);
+        let powerpoint = (!shrinks && !context.choices.not_powerpoint).then(|| {
+            Box::new(super::text_body::powerpoint_text_body(
+                paragraphs, &text_box,
+            ))
+        });
         let blocks: Vec<Block> = group_pptx_text_blocks(std::mem::take(paragraphs));
         // Use explicit line color, falling back to style-based color from
         // <p:style><a:lnRef> - unless <a:ln><a:noFill/> disabled the line.
@@ -1477,12 +1505,10 @@ fn finalize_shape(
                     stroke: None,
                     shape_kind: None,
                     no_wrap,
-                    // PowerPoint fits text only while it is edited: an export
-                    // paints the scale the file saved, and full size without one.
-                    auto_fit: false,
+                    auto_fit: shrinks,
                     text_rotation_deg: text_box.text_rotation_deg,
                     shape_rotation_deg: text_rotation(shape),
-                    powerpoint: Some(Box::new(powerpoint)),
+                    powerpoint,
                 }),
             });
         } else {
@@ -1501,12 +1527,10 @@ fn finalize_shape(
                     stroke,
                     shape_kind: None,
                     no_wrap,
-                    // PowerPoint fits text only while it is edited: an export
-                    // paints the scale the file saved, and full size without one.
-                    auto_fit: false,
+                    auto_fit: shrinks,
                     text_rotation_deg: text_box.text_rotation_deg,
                     shape_rotation_deg: text_rotation(shape),
-                    powerpoint: Some(Box::new(powerpoint)),
+                    powerpoint,
                 }),
             });
         }
@@ -2420,6 +2444,37 @@ impl MasterThemes {
     }
 }
 
+/// Where the caller asks for something other than PowerPoint's own export.
+/// The [`ConvertOptions`] of the same names say what each does.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct SlideChoices {
+    include_hidden_objects: bool,
+    shrink_overflowing_text: bool,
+    straighten_wordart: bool,
+    /// Leave text to the layout Word's and Excel's own text goes through.
+    not_powerpoint: bool,
+}
+
+impl SlideChoices {
+    pub(super) fn new(options: &ConvertOptions) -> Self {
+        Self {
+            include_hidden_objects: options.include_hidden_objects,
+            shrink_overflowing_text: options.shrink_overflowing_text,
+            straighten_wordart: options.straighten_wordart,
+            not_powerpoint: false,
+        }
+    }
+
+    /// For a drawing in a Word or Excel file. PowerPoint's text rules were
+    /// measured on slides only.
+    pub(super) fn outside_powerpoint() -> Self {
+        Self {
+            not_powerpoint: true,
+            ..Self::default()
+        }
+    }
+}
+
 /// Deck-level resources that are identical for every slide.
 ///
 /// Bundled so `parse_single_slide` takes them as one value; passing them
@@ -2433,6 +2488,7 @@ pub(super) struct PresentationResources<'a> {
     pub(super) default_text_size_pt: Option<f64>,
     pub(super) presentation_xml: &'a str,
     pub(super) master_themes: &'a MasterThemes,
+    pub(super) choices: SlideChoices,
     /// The page each printed slide occupies, for slide links (issue #2473).
     pub(super) deck: &'a super::links::DeckPages,
 }
@@ -2463,6 +2519,7 @@ pub(super) struct SlideParseContext<'a> {
     pub(super) links: Option<&'a super::links::PartLinks<'a>>,
     /// The groups around the shapes being parsed, outermost first.
     pub(super) groups: &'a [super::group_frame::GroupFrame],
+    pub(super) choices: SlideChoices,
 }
 
 /// Bundles the 20+ mutable state variables of the slide XML event loop
@@ -4065,7 +4122,9 @@ impl<'a> SlideXmlParser<'a> {
                         if self.shape.text_turn_deg != 0.0 {
                             elements = turn_text(elements, self.shape.text_turn_deg);
                         }
-                        if let Some(warp) = self.shape.text_warp.take() {
+                        if let Some(warp) = self.shape.text_warp.take()
+                            && !self.ctx.choices.straighten_wordart
+                        {
                             elements = warp_text(elements, &warp);
                         }
                         // A shape's own camera also shows its text, and the

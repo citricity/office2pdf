@@ -370,6 +370,7 @@ mod tests {
                     &super::super::ThemeData::default(),
                     &super::super::default_color_map(),
                     &super::super::SlideImageMap::new(),
+                    super::super::slides::SlideChoices::default(),
                 )
                 .unwrap();
                 assert!(warnings.is_empty(), "{preset}: {warnings:?}");

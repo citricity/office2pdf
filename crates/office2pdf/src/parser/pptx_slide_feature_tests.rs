@@ -532,3 +532,71 @@ fn test_visible_show_attribute_keeps_slide() {
 
     assert_eq!(page_texts(&doc), vec!["Visible"]);
 }
+
+#[test]
+fn hidden_objects_print_only_when_asked() {
+    let shown = make_text_box(0, 0, 5_000_000, 500_000, "Shown");
+    let hidden = |mark: &str| {
+        let shape = make_text_box(0, 0, 5_000_000, 500_000, "Hidden");
+        let marked = shape.replacen("<p:cNvPr ", &format!("<p:cNvPr {mark} "), 1);
+        assert_ne!(shape, marked);
+        marked
+    };
+    for mark in [r#"hidden="1""#, r#"hidden = 'true'"#] {
+        let slides = [make_slide_xml(&[shown.clone(), hidden(mark)])];
+        let data = build_test_pptx(SLIDE_CX, SLIDE_CY, &slides);
+        let boxes = |options: &ConvertOptions| {
+            let (doc, _) = PptxParser.parse(&data, options).unwrap();
+            first_fixed_page(&doc).elements.len()
+        };
+        assert_eq!(boxes(&ConvertOptions::default()), 1);
+        let options = ConvertOptions {
+            include_hidden_objects: true,
+            ..Default::default()
+        };
+        assert_eq!(boxes(&options), 2);
+    }
+}
+
+#[test]
+fn text_shrinks_and_wordart_straightens_only_when_asked() {
+    let shape = |body: &str| {
+        let text = make_text_box(0, 0, 5_000_000, 500_000, "Text");
+        let changed = text.replacen("<a:bodyPr/>", body, 1);
+        assert_ne!(text, changed);
+        build_test_pptx(SLIDE_CX, SLIDE_CY, &[make_slide_xml(&[changed])])
+    };
+    let kind = |data: &[u8], options: &ConvertOptions| {
+        let (doc, _) = PptxParser.parse(data, options).unwrap();
+        first_fixed_page(&doc).elements[0].kind.clone()
+    };
+    let shrinks = |body: &str, asked: bool| {
+        let options = ConvertOptions {
+            shrink_overflowing_text: asked,
+            ..Default::default()
+        };
+        match kind(&shape(body), &options) {
+            FixedElementKind::TextBox(text) => (text.auto_fit, text.powerpoint.is_some()),
+            other => panic!("{other:?}"),
+        }
+    };
+    let unscaled = "<a:bodyPr><a:normAutofit/></a:bodyPr>";
+    assert_eq!(shrinks(unscaled, false), (false, true));
+    assert_eq!(shrinks(unscaled, true), (true, false));
+    let scaled = r#"<a:bodyPr><a:normAutofit fontScale="50000"/></a:bodyPr>"#;
+    assert_eq!(shrinks(scaled, true), (false, true));
+
+    let bent = shape(r#"<a:bodyPr><a:prstTxWarp prst="textArchUp"/></a:bodyPr>"#);
+    let straight = ConvertOptions {
+        straighten_wordart: true,
+        ..Default::default()
+    };
+    assert!(matches!(
+        kind(&bent, &ConvertOptions::default()),
+        FixedElementKind::Warped(_)
+    ));
+    assert!(matches!(
+        kind(&bent, &straight),
+        FixedElementKind::TextBox(_)
+    ));
+}

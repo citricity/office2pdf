@@ -56,7 +56,13 @@ pub(super) fn parse_cached_drawing_part<R: Read + std::io::Seek>(
     let xml = read_zip_entry(archive, part)?;
     let images = package::load_slide_images(part, archive);
     let theme = theme_xml.map(parse_theme_xml).unwrap_or_default();
-    slides::parse_cached_drawing(&xml, &theme, &default_color_map(), &images)
+    slides::parse_cached_drawing(
+        &xml,
+        &theme,
+        &default_color_map(),
+        &images,
+        slides::SlideChoices::outside_powerpoint(),
+    )
 }
 
 #[path = "pptx_cached_presets.rs"]
@@ -575,6 +581,7 @@ impl Parser for PptxParser {
             default_text_size_pt,
             presentation_xml: &pres_xml,
             master_themes: &master_themes,
+            choices: slides::SlideChoices::new(options),
             deck: &deck,
         };
 

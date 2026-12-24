@@ -18,8 +18,9 @@
 //! - The first paragraph's space before and the last one's space after are
 //!   dropped; between paragraphs the two add up.
 //! - Lines are filled greedily. They break after a space, a hyphen and a dash
-//!   and around East Asian characters (no kinsoku), and inside a word only
-//!   when it is wider than the whole line. Trailing spaces hang.
+//!   and around East Asian characters (see `pptx_line_breaks.rs` for the marks
+//!   kept from a line's edges), and inside a word only when it is wider than
+//!   the whole line. Trailing spaces hang.
 //! - The text starts at `marL`, or behind the marker if that is wider than
 //!   the hanging indent.
 //! - A right-to-left paragraph is laid out from the right edge, `marL` on the
@@ -30,8 +31,9 @@
 use std::fmt::Write;
 
 use super::lists::renderable_unordered_marker;
+use super::pptx_line_breaks::{Join, LineBreaks};
 use super::*;
-use crate::ir::{MarkerPicture, PairKerning, PowerPointTextBody};
+use crate::ir::{LineLanguage, MarkerPicture, PairKerning, PowerPointTextBody};
 use crate::render::font_subst;
 
 const LAYOUT_FUNCTION: &str = include_str!("pptx_text_layout.typ");
@@ -181,7 +183,10 @@ impl<'a> Styles<'a> {
     fn index(&mut self, run: &Run, text: &str, upright: bool) -> usize {
         let script = text.chars().next().map_or(Script::Latin, script);
         let key = (
-            run.style.clone(),
+            TextStyle {
+                line_language: None,
+                ..run.style.clone()
+            },
             run.href.clone(),
             script,
             font_subst::text_script(text),
@@ -287,9 +292,10 @@ fn line_shares(family: &str) -> (f64, f64) {
         .unwrap_or((0.95, 0.25))
 }
 
-/// The items of one paragraph: `(kind, style, text, link)`, where a link of 1
-/// joins a word to the item before and of 2 prints a hyphen if the line breaks
-/// between them, and kind 0 is a word, 1 spaces, 2 a tab, 3 a line break and 4
+/// The items of one paragraph: `(kind, style, text, link, splits)`, where a
+/// link of 1 joins a word to the item before, of 2 prints a hyphen if the line
+/// breaks between them and of 3 joins it past the end of the line if need be;
+/// a word that splits fills the line it does not fit. Kind 0 is a word, 1 spaces, 2 a tab, 3 a line break and 4
 /// the marker.
 struct Items<'a, 'b> {
     out: &'a mut String,
@@ -297,23 +303,25 @@ struct Items<'a, 'b> {
     upright: bool,
     /// Whether the line may break before the next word.
     breakable: bool,
+    breaks: LineBreaks,
+    /// The character the next run starts with.
+    following: Option<char>,
     /// Whether a soft hyphen comes before the next word.
     hyphenated: bool,
 }
 
 impl Items<'_, '_> {
-    fn item(&mut self, kind: u8, style: usize, text: &str, joined: bool) {
+    fn item(&mut self, kind: u8, style: usize, text: &str, join: Join, splits: bool) {
+        let link = match join {
+            Join::Kept => 1,
+            Join::Hanging => 3,
+            Join::Free if self.hyphenated && kind == 0 => 2,
+            Join::Free => 0,
+        };
         let _ = write!(
             self.out,
-            "({kind}, {style}, \"{}\", {}),",
+            "({kind}, {style}, \"{}\", {link}, {splits}),",
             escape_typst_string(text),
-            if joined {
-                1
-            } else if self.hyphenated && kind == 0 {
-                2
-            } else {
-                0
-            }
         );
         self.hyphenated = false;
     }
@@ -389,15 +397,18 @@ impl Items<'_, '_> {
                     }
                     let text = &run.text[offset..end];
                     let style = self.styles.index(run, text, self.upright);
-                    self.item(1, style, text, false);
+                    self.item(1, style, text, Join::Free, false);
+                    self.breaks.gap();
                     self.breakable = true;
                 }
                 2 | 3 => {
                     let style = self.styles.index(run, "", self.upright);
-                    self.item(kind, style, "", false);
+                    self.item(kind, style, "", Join::Free, false);
+                    self.breaks.gap();
                     self.breakable = true;
                 }
                 6 => {
+                    self.breaks.gap();
                     self.breakable = true;
                     self.hyphenated = true;
                 }
@@ -413,9 +424,18 @@ impl Items<'_, '_> {
         };
         let text = &run.text[start..end];
         let script = text.chars().next().map_or(Script::Latin, script);
-        let joined = !self.breakable && script == Script::Latin;
+        let language = run.style.line_language.unwrap_or(LineLanguage::Other);
+        let next = run.text[end..].chars().next().or(self.following);
+        let mut join = self.breaks.join(text, language, next);
+        if join == Join::Free && !self.breakable && script == Script::Latin {
+            join = Join::Kept;
+        }
+        let splits = script == Script::Latin
+            && text.chars().nth(1).is_some()
+            && text.starts_with(char::is_alphanumeric)
+            && self.breaks.breaks_words(language);
         let style = self.styles.index(run, text, self.upright);
-        self.item(0, style, text, joined);
+        self.item(0, style, text, join, splits);
         self.breakable = script == Script::EastAsian;
     }
 }
@@ -583,6 +603,8 @@ pub(super) fn paragraphs_source(
             styles: &mut *styles,
             upright: body.upright_east_asian,
             breakable: true,
+            breaks: LineBreaks::new(paragraph.style.line_break_rules),
+            following: None,
             hyphenated: false,
         };
         if let Some((marker, picture)) = extra
@@ -591,7 +613,7 @@ pub(super) fn paragraphs_source(
             .and_then(|marker| Some((marker, marker.picture.as_ref()?)))
         {
             let style = writer.styles.picture(picture, &marker.style);
-            writer.item(4, style, "\u{2022}", false);
+            writer.item(4, style, "\u{2022}", Join::Free, false);
         } else if let Some(marker) = extra
             .marker
             .as_ref()
@@ -612,14 +634,16 @@ pub(super) fn paragraphs_source(
             let style = writer
                 .styles
                 .index(&run, &marker.text, body.upright_east_asian);
-            writer.item(4, style, &run.text, false);
+            writer.item(4, style, &run.text, Join::Free, false);
         }
         if !blank {
-            for run in paragraph
+            let mut runs = paragraph
                 .runs
                 .iter()
                 .filter(|run| run.text != PPTX_BLANK_LIST_ITEM_SENTINEL)
-            {
+                .peekable();
+            while let Some(run) = runs.next() {
+                writer.following = runs.peek().and_then(|run| run.text.chars().next());
                 writer.run(run);
             }
         }

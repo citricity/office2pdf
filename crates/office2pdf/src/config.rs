@@ -390,6 +390,21 @@ pub struct ConvertOptions {
     /// Defaults to `false`, matching PowerPoint PDF export. Slide ranges still
     /// use source slide ordinals whether hidden slides are included or omitted.
     pub include_hidden_slides: bool,
+    /// Print PPTX shapes, pictures, tables, charts and diagrams that are
+    /// hidden (`<p:cNvPr hidden="1">`, off in the Selection Pane), and
+    /// everything a hidden group holds. Defaults to `false`: PowerPoint leaves
+    /// them out of its PDF export.
+    pub include_hidden_objects: bool,
+    /// Shrink PPTX text until it fits a box set to "Shrink text on overflow"
+    /// for which the file saves no scale. Defaults to `false`: PowerPoint fits
+    /// text only while it is edited, so its PDF export prints such text at
+    /// full size, past the box. A saved scale is used either way.
+    pub shrink_overflowing_text: bool,
+    /// Print PPTX WordArt that is bent to a shape (`<a:prstTxWarp>`) as
+    /// ordinary straight text. Defaults to `false`: PowerPoint bends it, so
+    /// office2pdf draws its outlines, with invisible text on top that can
+    /// still be searched and copied.
+    pub straighten_wordart: bool,
     /// PDF/A level to enforce. If `None`, produces a standard PDF 1.7.
     pub pdf_standard: Option<PdfStandard>,
     /// Override paper size for the output PDF. If `None`, uses the source document's size.

@@ -159,6 +159,67 @@ pub(super) fn is_hidden_drawing(element: &quick_xml::events::BytesStart) -> bool
     get_attr_str(element, b"hidden").is_some_and(|value| value == "1" || value == "true")
 }
 
+/// The same part with nothing in it hidden.
+pub(super) fn show_hidden_drawings(xml: &str) -> String {
+    let mut reader = Reader::from_str(xml);
+    let mut shown = String::with_capacity(xml.len());
+    let mut copied: usize = 0;
+    loop {
+        let start = reader.buffer_position() as usize;
+        match reader.read_event() {
+            Ok(Event::Start(ref e) | Event::Empty(ref e))
+                if e.local_name().as_ref() == b"cNvPr" && is_hidden_drawing(e) =>
+            {
+                let end = reader.buffer_position() as usize;
+                // The attribute's own bytes, with the space before them.
+                let tag: &str = &xml[start..end];
+                let attribute = e.attributes().flatten().find_map(|attribute| {
+                    let name = std::str::from_utf8(attribute.key.into_inner()).ok()?;
+                    (attribute.key.local_name().as_ref() == b"hidden")
+                        .then(|| attribute_span(tag, name))
+                        .flatten()
+                });
+                if let Some(span) = attribute {
+                    shown.push_str(&xml[copied..start + span.start]);
+                    copied = start + span.end;
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    shown.push_str(&xml[copied..]);
+    shown
+}
+
+/// Where a start tag states an attribute, from the space before its name to
+/// its closing quote.
+fn attribute_span(tag: &str, name: &str) -> Option<std::ops::Range<usize>> {
+    let bytes = tag.as_bytes();
+    let mut quote: Option<u8> = None;
+    for (at, &byte) in bytes.iter().enumerate() {
+        match quote {
+            Some(open) if byte == open => quote = None,
+            Some(_) => {}
+            None if byte == b'"' || byte == b'\'' => quote = Some(byte),
+            None if byte.is_ascii_whitespace() => {
+                let Some(rest) = tag[at + 1..].strip_prefix(name) else {
+                    continue;
+                };
+                let value = rest.trim_start().strip_prefix('=').map(str::trim_start);
+                if let Some(value) = value
+                    && let Some(open) = value.chars().next().filter(|c| matches!(c, '"' | '\''))
+                    && let Some(length) = value[1..].find(open)
+                {
+                    return Some(at..tag.len() - value.len() + length + 2);
+                }
+            }
+            None => {}
+        }
+    }
+    None
+}
+
 fn parse_crop_fraction(e: &quick_xml::events::BytesStart, key: &[u8]) -> f64 {
     get_attr_i64(e, key)
         .map(|value| (value as f64 / 100_000.0).clamp(0.0, 1.0))
