@@ -210,6 +210,7 @@ pub(super) fn parse_master_text_styles(
         run.east_asian_font_family = None;
         run.color = text_color;
         run.color_alpha = None;
+        run.glyph_fill = None;
     }
     styles
 }

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -125,6 +126,7 @@ fn collect_smartart_elements<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     theme: &ThemeData,
     color_map: &ColorMapData,
+    choices: SlideChoices,
 ) -> Vec<(String, Vec<FixedElement>)> {
     let smartart_refs = smartart::scan_smartart_refs(slide_xml);
     if smartart_refs.is_empty() {
@@ -135,8 +137,9 @@ fn collect_smartart_elements<R: Read + std::io::Seek>(
     let mut diagrams: Vec<(String, Vec<FixedElement>)> = Vec::new();
     for sa_ref in &smartart_refs {
         // The plain node list is for diagrams nothing else can place.
-        let mut shapes: Vec<FixedElement> =
-            super::diagrams::diagram_elements(slide_path, archive, sa_ref, theme, color_map);
+        let mut shapes: Vec<FixedElement> = super::diagrams::diagram_elements(
+            slide_path, archive, sa_ref, theme, color_map, choices,
+        );
         if shapes.is_empty()
             && let Some(items) = smartart_data.get(&sa_ref.data_rid)
         {
@@ -185,16 +188,12 @@ pub(super) fn parse_smartart_drawing(
     theme: &ThemeData,
     color_map: &ColorMapData,
     images: &SlideImageMap,
-    frame_x_pt: f64,
-    frame_y_pt: f64,
+    (frame_x_pt, frame_y_pt): (f64, f64),
+    choices: SlideChoices,
 ) -> Vec<FixedElement> {
-    let Ok((mut elements, _warnings)) = parse_cached_drawing(
-        drawing_xml,
-        theme,
-        color_map,
-        images,
-        SlideChoices::default(),
-    ) else {
+    let Ok((mut elements, _warnings)) =
+        parse_cached_drawing(drawing_xml, theme, color_map, images, choices)
+    else {
         return Vec::new();
     };
     for element in &mut elements {
@@ -212,8 +211,13 @@ pub(super) fn parse_cached_drawing(
     choices: SlideChoices,
 ) -> Result<(Vec<FixedElement>, Vec<ConvertWarning>), ConvertError> {
     let selected_xml = super::compatibility::select_alternate_content(drawing_xml)?;
+    let shown_xml: Cow<'_, str> = if choices.include_hidden_objects {
+        Cow::Owned(super::shapes::show_hidden_drawings(&selected_xml))
+    } else {
+        selected_xml
+    };
     let (drawing_xml, mut preset_warnings) =
-        super::cached_presets::expand_cached_presets(&selected_xml)?;
+        super::cached_presets::expand_cached_presets(&shown_xml)?;
     let table_styles: table_styles::TableStyleMap = table_styles::TableStyleMap::new();
     let inherited_text_body_defaults: PptxTextBodyStyleDefaults =
         PptxTextBodyStyleDefaults::default();
@@ -724,6 +728,7 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
         archive,
         theme,
         &chain.color_map,
+        choices,
     );
     let charts = collect_chart_elements(
         &chain.slide_xml,
@@ -732,11 +737,20 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
         theme,
         &chain.color_map,
     );
+    let mut slot_is_taken: Vec<bool> = vec![false; slide_part.frame_slots.len()];
     let mut frames: Vec<(usize, Vec<FixedElement>)> = diagrams
         .into_iter()
         .chain(charts)
         .map(|(rid, shapes)| {
-            let place = slide_part.frame_slots.iter().position(|(of, _)| *of == rid);
+            // Two frames may show one part, each at its own place.
+            let place = slide_part
+                .frame_slots
+                .iter()
+                .zip(&slot_is_taken)
+                .position(|((of, _), is_taken)| *of == rid && !is_taken);
+            if let Some(place) = place {
+                slot_is_taken[place] = true;
+            }
             (place.unwrap_or(usize::MAX), shapes)
         })
         .collect();
@@ -2451,7 +2465,8 @@ pub(super) struct SlideChoices {
     include_hidden_objects: bool,
     shrink_overflowing_text: bool,
     straighten_wordart: bool,
-    /// Leave text to the layout Word's and Excel's own text goes through.
+    /// Leave text to the layout Word's and Excel's own text goes through, and
+    /// draw nothing warped or seen by a camera, which only slides show.
     not_powerpoint: bool,
 }
 
@@ -3499,6 +3514,7 @@ impl<'a> SlideXmlParser<'a> {
     fn handle_empty(&mut self, e: &BytesStart<'_>) {
         self.observe_visibility(e);
         if self.in_graphic_frame
+            && !self.gf.hidden
             && e.local_name().as_ref() == b"chart"
             && let Some(rid) = get_attr_str(e, b"r:id")
         {
@@ -4107,11 +4123,16 @@ impl<'a> SlideXmlParser<'a> {
                             self.shape
                                 .scene
                                 .take()
-                                .filter(|_| self.shape.cached_text_transform.is_none()),
+                                .filter(|_| self.shape.cached_text_transform.is_none())
+                                .filter(|_| !self.ctx.choices.not_powerpoint),
                             (self.shape.x, self.shape.y, self.shape.cx, self.shape.cy),
                             &mut self.shape.rotation_deg,
                         );
-                        let text_scene: Option<Scene3d> = self.shape.text_scene.take();
+                        let text_scene: Option<Scene3d> = self
+                            .shape
+                            .text_scene
+                            .take()
+                            .filter(|_| !self.ctx.choices.not_powerpoint);
                         let mut elements = finalize_shape(
                             &mut self.shape,
                             &mut self.paragraphs,
@@ -4122,8 +4143,16 @@ impl<'a> SlideXmlParser<'a> {
                         if self.shape.text_turn_deg != 0.0 {
                             elements = turn_text(elements, self.shape.text_turn_deg);
                         }
+                        // Before the warp and the camera, which show the text
+                        // where it is.
+                        elements = apply_cached_text_transform(
+                            elements,
+                            self.shape.cached_text_transform,
+                            self.shape.rotation_deg,
+                        );
                         if let Some(warp) = self.shape.text_warp.take()
                             && !self.ctx.choices.straighten_wordart
+                            && !self.ctx.choices.not_powerpoint
                         {
                             elements = warp_text(elements, &warp);
                         }
@@ -4134,11 +4163,7 @@ impl<'a> SlideXmlParser<'a> {
                         } else if let Some(scene) = text_scene {
                             elements = show_text_scene(elements, &scene);
                         }
-                        self.elements.extend(apply_cached_text_transform(
-                            elements,
-                            self.shape.cached_text_transform,
-                            self.shape.rotation_deg,
-                        ));
+                        self.elements.extend(elements);
                     }
                     self.in_shape = false;
                 }
@@ -4362,7 +4387,10 @@ impl<'a> SlideXmlParser<'a> {
                 }
                 self.pic.place_in_groups(self.ctx.groups);
                 let staged = stage_scene(
-                    self.pic.scene.take(),
+                    self.pic
+                        .scene
+                        .take()
+                        .filter(|_| !self.ctx.choices.not_powerpoint),
                     (self.pic.x, self.pic.y, self.pic.cx, self.pic.cy),
                     &mut self.pic.rotation_deg,
                 );
@@ -4374,7 +4402,8 @@ impl<'a> SlideXmlParser<'a> {
                 let (element, picture_warnings) =
                     finalize_picture(&self.pic, self.ctx.images, self.ctx.warning_context);
                 self.warnings.extend(picture_warnings);
-                if !self.pic.hidden {
+                // An OLE object's preview is hidden with its frame.
+                if !(self.pic.hidden || self.in_graphic_frame && self.gf.hidden) {
                     let shown = backdrop.into_iter().chain(element).collect();
                     self.elements.extend(match staged {
                         Some((scene, frame)) => show_scene(shown, &scene, frame),
@@ -4398,6 +4427,7 @@ impl<'a> SlideXmlParser<'a> {
             b"graphicFrame" if self.in_graphic_frame => {
                 self.in_graphic_frame = false;
                 if !self.gf.has_picture
+                    && !self.gf.hidden
                     && let Some(shape) = self.gf.ole_shape.take()
                 {
                     let frame = [self.gf.x, self.gf.y, self.gf.cx, self.gf.cy];
@@ -4626,6 +4656,7 @@ pub(super) fn parse_slide_xml_inner<'a>(
                 if e.local_name().as_ref() == b"hlinkClick" {
                     observe_click_action(ctx, e, &mut parser, &mut shape_links);
                 } else if e.local_name().as_ref() == b"relIds"
+                    && !parser.gf.hidden
                     && let Some(data_rid) = get_attr_str(e, b"r:dm")
                 {
                     parser.frame_slots.push((data_rid, parser.elements.len()));

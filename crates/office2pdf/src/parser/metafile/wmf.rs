@@ -45,7 +45,6 @@ pub(super) fn play(data: &[u8]) -> Option<Vec<u8>> {
     let mut player = Player {
         dc: DeviceContext::new(),
         objects: Vec::new(),
-        pattern: None,
     };
     player.dc.state.mapping.mode = MM_ANISOTROPIC;
     if header > 0 {
@@ -72,7 +71,6 @@ pub(super) fn play(data: &[u8]) -> Option<Vec<u8>> {
 struct Player {
     dc: DeviceContext,
     objects: Vec<Option<Object>>,
-    pattern: Option<f64>,
 }
 
 impl Player {
@@ -100,9 +98,9 @@ impl Player {
         match self.objects.get(index).cloned().flatten() {
             Some(Object::Brush(brush)) => {
                 self.dc.state.brush = brush;
-                self.pattern = None;
+                self.dc.state.brush_pattern = None;
             }
-            Some(Object::MonochromePattern { share }) => self.pattern = Some(share),
+            Some(Object::MonochromePattern { share }) => self.dc.state.brush_pattern = Some(share),
             Some(Object::Pen(pen)) => self.dc.state.pen = pen,
             Some(Object::Font(font)) => self.dc.state.font = font,
             Some(Object::Other) | None => {}
@@ -111,7 +109,7 @@ impl Player {
 
     /// Give a selected monochrome pattern the colours of the moment.
     fn mix_pattern(&mut self) {
-        if let Some(share) = self.pattern {
+        if let Some(share) = self.dc.state.brush_pattern {
             let (text, background) = (self.dc.state.text_color, self.dc.state.background);
             let mix =
                 |a: u8, b: u8| (f64::from(a) + (f64::from(b) - f64::from(a)) * share).round() as u8;
@@ -272,7 +270,7 @@ impl Player {
                 let count = usize::from(read_u16(body, 0)?);
                 let text = body.get(2..2usize.checked_add(count)?)?;
                 let reference = point(1 + count.div_ceil(2))?;
-                let text = self.dc.state.font.decode(text);
+                let (text, _) = self.dc.state.font.decode(text, None);
                 paint(
                     &mut self.dc,
                     TextRecord {
@@ -307,7 +305,7 @@ impl Player {
         let steps: Option<Vec<f64>> = (0..count)
             .map(|index| read_i16(body, steps_at + index * 2).map(f64::from))
             .collect();
-        let text = self.dc.state.font.decode(bytes);
+        let (text, steps) = self.dc.state.font.decode(bytes, steps);
         paint(
             &mut self.dc,
             TextRecord {

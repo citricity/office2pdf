@@ -28,11 +28,18 @@
     place(top + left, rect(width: xs.last() * 1pt, height: ys.last() * 1pt, fill: background, stroke: none))
   }
   for c in cells {
-    if c.fill == none { continue }
+    if c.fill == none and c.picture == none { continue }
     let x = xs.at(c.col)
     let y = ys.at(c.row)
-    place(top + left, dx: x * 1pt, dy: y * 1pt,
-      rect(width: (xs.at(c.col + c.cols) - x) * 1pt, height: (ys.at(c.row + c.rows) - y) * 1pt, fill: c.fill, stroke: none))
+    let (w, h) = (xs.at(c.col + c.cols) - x, ys.at(c.row + c.rows) - y)
+    if c.fill != none {
+      place(top + left, dx: x * 1pt, dy: y * 1pt, rect(width: w * 1pt, height: h * 1pt, fill: c.fill, stroke: none))
+    }
+    if c.picture != none and w > 0 and h > 0 and c.picture.w > 0% and c.picture.h > 0% {
+      let p = c.picture
+      place(top + left, dx: x * 1pt, dy: y * 1pt, box(width: w * 1pt, height: h * 1pt, clip: true,
+        place(top + left, dx: p.x, dy: p.y, image(p.path, width: p.w, height: p.h, fit: "stretch"))))
+    }
   }
 
   for (vertical, index, from, to, before, after, double, w, stroke) in rules {

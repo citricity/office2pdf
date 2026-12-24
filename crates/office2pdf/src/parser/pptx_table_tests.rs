@@ -946,3 +946,27 @@ fn a_repeated_latin_typeface_in_one_cell_run_keeps_the_first_declaration() {
          clears it nor restores the inherited face"
     );
 }
+
+/// A run's own colour takes the place of the gradient its list style gives.
+#[test]
+fn a_cell_runs_solid_colour_replaces_an_inherited_gradient() {
+    let gradient = r#"<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill>"#;
+    let frame = |run: &str| {
+        format!(
+            r#"<p:graphicFrame><p:nvGraphicFramePr/><p:xfrm><a:off x="0" y="0"/><a:ext cx="999999" cy="99999"/></p:xfrm><a:graphic><a:graphicData><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="999999"/></a:tblGrid><a:tr h="99999"><a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr>{gradient}</a:defRPr></a:pPr><a:r><a:rPr>{gradient}{run}</a:rPr><a:t>x</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#
+        )
+    };
+    let style = |run: &str| {
+        let elements = parse_slide_elements(&frame(run));
+        let FixedElementKind::Table(table) = &elements[0].kind else {
+            panic!("expected a table");
+        };
+        let Block::Paragraph(paragraph) = &table.rows[0].cells[0].content[0] else {
+            panic!("expected a paragraph");
+        };
+        paragraph.runs[0].style.clone()
+    };
+    let solid = style(r#"<a:solidFill><a:srgbClr val="00FF00"/></a:solidFill>"#);
+    assert_eq!(solid.color, Some(Color::new(0, 255, 0)));
+    assert!(solid.glyph_fill.is_none());
+}

@@ -963,14 +963,17 @@ impl<'a> PptxTableParser<'a> {
             SolidFillCtx::RunFill => {
                 self.run_style.color = color;
                 self.run_style.color_alpha = parsed.alpha;
+                self.run_style.glyph_fill = None;
             }
             SolidFillCtx::EndParaFill => {
                 self.paragraph_end_run_style.color = color;
                 self.paragraph_end_run_style.color_alpha = parsed.alpha;
+                self.paragraph_end_run_style.glyph_fill = None;
             }
             SolidFillCtx::ParagraphDefaultFill => {
                 self.paragraph_default_run_style.color = color;
                 self.paragraph_default_run_style.color_alpha = parsed.alpha;
+                self.paragraph_default_run_style.glyph_fill = None;
             }
             SolidFillCtx::BulletFill => {
                 self.paragraph_bullet_definition.color = color.map(PptxBulletColorSource::Explicit);

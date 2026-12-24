@@ -30,7 +30,7 @@ struct Cell<'a> {
     anchor_center: bool,
     vertical: Option<String>,
     fill: Option<StatedFill>,
-    /// A gradient or picture fill, as written.
+    /// A gradient, pattern or picture fill, as written.
     other_fill: &'a str,
     lines: [Option<StatedLine>; 4],
 }
@@ -206,11 +206,15 @@ fn lay_out_cell(
     };
     let part = parse_slide_xml_inner(&xml, &ctx, false, None).ok()?;
     let mut text_box = None;
-    let mut gradient = None;
+    let (mut gradient_fill, mut pattern_fill, mut picture_fill) = (None, None, None);
     for element in part.elements {
         match element.kind {
             FixedElementKind::TextBox(text) => text_box = Some(text),
-            FixedElementKind::Shape(shape) => gradient = shape.gradient_fill,
+            FixedElementKind::Shape(shape) => {
+                gradient_fill = shape.gradient_fill;
+                pattern_fill = shape.pattern_fill;
+            }
+            FixedElementKind::Image(image) => picture_fill = Some(Box::new(image)),
             _ => {}
         }
     }
@@ -229,7 +233,9 @@ fn lay_out_cell(
         text: text_box?,
         fill,
         fill_alpha,
-        gradient_fill: gradient,
+        gradient_fill,
+        pattern_fill,
+        picture_fill,
     })
 }
 

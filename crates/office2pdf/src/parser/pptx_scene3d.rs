@@ -892,6 +892,9 @@ pub(super) fn show_text_scene(elements: Vec<FixedElement>, scene: &Scene3d) -> V
         let FixedElementKind::TextBox(text_box) = &mut element.kind else {
             continue;
         };
+        if text_box.content.is_empty() {
+            continue;
+        }
         let rotation_deg: f64 = text_box.shape_rotation_deg.take().unwrap_or(0.0);
         let inner = FixedElement {
             x: element.x,

@@ -62,6 +62,8 @@ fn cell(row: usize, column: usize, row_span: usize, text: TextBoxData) -> PowerP
         fill: None,
         fill_alpha: None,
         gradient_fill: None,
+        pattern_fill: None,
+        picture_fill: None,
     }
 }
 
@@ -166,4 +168,41 @@ fn turned_text_does_not_grow_its_row() {
     turned.text_rotation_deg = Some(90.0);
     let actual = baselines(vec![cell(0, 0, 1, turned), cell(1, 0, 1, text(1, 10.0))], 2);
     assert_near(&actual[1..], &[10.0 + 15.0 - descent(10.0)]);
+}
+
+/// A cell's picture is stretched over the height its row grew to, and a
+/// pattern is painted like a shape's.
+#[test]
+fn a_picture_and_a_pattern_fill_their_cells() {
+    let mut data = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(2, 2)
+        .write_to(&mut data, image::ImageFormat::Png)
+        .unwrap();
+    let mut picture = ImageData::plain(data.into_inner().into(), ImageFormat::Png);
+    picture.fill_rect = Some(crate::ir::ImageFillRect {
+        left: 0.25,
+        ..Default::default()
+    });
+    let mut pictured = cell(0, 0, 1, text(4, 12.0));
+    pictured.picture_fill = Some(Box::new(picture));
+    let mut patterned = cell(0, 1, 1, text(1, 12.0));
+    patterned.pattern_fill = Some(PatternFill {
+        preset: crate::ir::PatternPreset::Percent50,
+        foreground: Color::new(255, 0, 0),
+        background: Color::new(0, 255, 0),
+    });
+    let table = PowerPointTable {
+        column_widths: vec![60.0, 60.0],
+        row_heights: vec![10.0],
+        background: None,
+        cells: vec![pictured.clone(), patterned.clone()],
+        lines: Vec::new(),
+    };
+    let mut ctx = GenCtx::new();
+    let mut out = String::new();
+    assert!(write_table(&mut out, &table, &mut ctx));
+    assert!(out.contains("x: 25%, y: 0%, w: 75%, h: 100%"), "{out}");
+    assert!(out.contains("fill: tiling("), "{out}");
+    // Both kinds compile.
+    assert_eq!(baselines(vec![pictured, patterned], 1).len(), 5);
 }

@@ -1,6 +1,7 @@
 use crate::parser::chart_style::parse_chart_with_style;
 
 use super::*;
+use crate::parser::xml_util::HiddenGroups;
 
 /// Build the .rels path for a given file path.
 ///
@@ -210,6 +211,7 @@ pub(super) fn scan_chart_refs(slide_xml: &str) -> Vec<ChartRef> {
 
     let mut in_graphic_frame = false;
     let mut hidden = false;
+    let mut groups = HiddenGroups::default();
     let mut graphic_frame_x: i64 = 0;
     let mut graphic_frame_y: i64 = 0;
     let mut graphic_frame_cx: i64 = 0;
@@ -218,58 +220,67 @@ pub(super) fn scan_chart_refs(slide_xml: &str) -> Vec<ChartRef> {
 
     loop {
         match reader.read_event() {
-            Ok(Event::Start(ref element)) => match element.local_name().as_ref() {
-                b"graphicFrame" if !in_graphic_frame => {
-                    in_graphic_frame = true;
-                    hidden = false;
-                    graphic_frame_x = 0;
-                    graphic_frame_y = 0;
-                    graphic_frame_cx = 0;
-                    graphic_frame_cy = 0;
-                    in_graphic_frame_transform = false;
-                }
-                b"cNvPr" if in_graphic_frame => {
-                    hidden |= super::shapes::is_hidden_drawing(element);
-                }
-                b"xfrm" if in_graphic_frame => {
-                    in_graphic_frame_transform = true;
-                }
-                _ => {}
-            },
-            Ok(Event::Empty(ref element)) => match element.local_name().as_ref() {
-                b"cNvPr" if in_graphic_frame => {
-                    hidden |= super::shapes::is_hidden_drawing(element);
-                }
-                b"off" if in_graphic_frame_transform => {
-                    graphic_frame_x = get_attr_i64(element, b"x").unwrap_or(0);
-                    graphic_frame_y = get_attr_i64(element, b"y").unwrap_or(0);
-                }
-                b"ext" if in_graphic_frame_transform => {
-                    graphic_frame_cx = get_attr_i64(element, b"cx").unwrap_or(0);
-                    graphic_frame_cy = get_attr_i64(element, b"cy").unwrap_or(0);
-                }
-                b"chart" if in_graphic_frame && !hidden => {
-                    if let Some(chart_rid) = get_attr_str(element, b"r:id") {
-                        refs.push(ChartRef {
-                            x: graphic_frame_x,
-                            y: graphic_frame_y,
-                            cx: graphic_frame_cx,
-                            cy: graphic_frame_cy,
-                            chart_rid,
-                        });
+            Ok(Event::Start(ref element)) => {
+                groups.open(element, false);
+                match element.local_name().as_ref() {
+                    b"graphicFrame" if !in_graphic_frame => {
+                        in_graphic_frame = true;
+                        hidden = groups.is_inside_hidden();
+                        graphic_frame_x = 0;
+                        graphic_frame_y = 0;
+                        graphic_frame_cx = 0;
+                        graphic_frame_cy = 0;
+                        in_graphic_frame_transform = false;
                     }
+                    b"cNvPr" if in_graphic_frame => {
+                        hidden |= super::shapes::is_hidden_drawing(element);
+                    }
+                    b"xfrm" if in_graphic_frame => {
+                        in_graphic_frame_transform = true;
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
-            Ok(Event::End(ref element)) => match element.local_name().as_ref() {
-                b"graphicFrame" if in_graphic_frame => {
-                    in_graphic_frame = false;
+            }
+            Ok(Event::Empty(ref element)) => {
+                groups.open(element, true);
+                match element.local_name().as_ref() {
+                    b"cNvPr" if in_graphic_frame => {
+                        hidden |= super::shapes::is_hidden_drawing(element);
+                    }
+                    b"off" if in_graphic_frame_transform => {
+                        graphic_frame_x = get_attr_i64(element, b"x").unwrap_or(0);
+                        graphic_frame_y = get_attr_i64(element, b"y").unwrap_or(0);
+                    }
+                    b"ext" if in_graphic_frame_transform => {
+                        graphic_frame_cx = get_attr_i64(element, b"cx").unwrap_or(0);
+                        graphic_frame_cy = get_attr_i64(element, b"cy").unwrap_or(0);
+                    }
+                    b"chart" if in_graphic_frame && !hidden => {
+                        if let Some(chart_rid) = get_attr_str(element, b"r:id") {
+                            refs.push(ChartRef {
+                                x: graphic_frame_x,
+                                y: graphic_frame_y,
+                                cx: graphic_frame_cx,
+                                cy: graphic_frame_cy,
+                                chart_rid,
+                            });
+                        }
+                    }
+                    _ => {}
                 }
-                b"xfrm" if in_graphic_frame_transform => {
-                    in_graphic_frame_transform = false;
+            }
+            Ok(Event::End(ref element)) => {
+                groups.close(element.local_name().as_ref());
+                match element.local_name().as_ref() {
+                    b"graphicFrame" if in_graphic_frame => {
+                        in_graphic_frame = false;
+                    }
+                    b"xfrm" if in_graphic_frame_transform => {
+                        in_graphic_frame_transform = false;
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             Ok(Event::Eof) => break,
             Err(_) => break,
             _ => {}

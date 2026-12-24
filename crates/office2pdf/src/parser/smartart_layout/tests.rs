@@ -446,3 +446,14 @@ fn hostile_parts_end_rather_than_hang() {
     assert!(draw("<dgm:dataModel>", &layout, None).is_none());
     assert!(draw(&"<a>".repeat(100_000), &layout, None).is_none());
 }
+
+#[test]
+fn a_walk_over_all_siblings_for_each_of_them_is_cut_short() {
+    let ids: Vec<String> = (0..6_000).map(|index| format!("n{index}")).collect();
+    let points: Vec<(&str, &str, &str)> = ids.iter().map(|id| (id.as_str(), "doc", "")).collect();
+    let layout = definition(
+        "<dgm:alg type=\"lin\"/><dgm:forEach axis=\"ch\"><dgm:forEach axis=\"followSib\" \
+         ptType=\"asst\"><dgm:layoutNode name=\"n\"/></dgm:forEach></dgm:forEach>",
+    );
+    assert!(draw(&data(&points, "", ""), &layout, None).is_none());
+}

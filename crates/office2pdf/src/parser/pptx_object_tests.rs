@@ -364,3 +364,28 @@ fn an_empty_text_box_without_paint_draws_no_line() {
         .source;
     assert!(!source.contains("#line("), "{source}");
 }
+
+/// The frame's `hidden` covers the preview in it, which does not repeat it.
+#[test]
+fn a_hidden_ole_objects_preview_is_left_out() {
+    let fill = r#"<a:blip r:embed="rId3"/><a:stretch><a:fillRect/></a:stretch>"#;
+    let with_picture = format!(
+        r#"<p:oleObj r:id="rId7" progId="Sheet"><p:embed/>{}</p:oleObj>"#,
+        preview(fill, "")
+    );
+    let legacy =
+        r#"<p:oleObj spid="_x0000_s1026" r:id="rId7" progId="Sheet"><p:embed/></p:oleObj>"#;
+    let shape = r##"<v:shape id="_x0000_s1026" type="#_x0000_t75" style="width:3pt;height:4pt"><v:imagedata o:relid="rId1"/></v:shape>"##;
+    for (object, shown) in [(with_picture.as_str(), 1), (legacy, 1)] {
+        let frame = ole_frame(object);
+        let hidden = frame.replacen("<p:cNvPr ", r#"<p:cNvPr hidden="1" "#, 1);
+        assert_ne!(frame, hidden);
+        let parts = || {
+            let mut parts = vml_drawing(shape);
+            parts.push(image("rId3", "image1.wmf", green_wmf()));
+            parts
+        };
+        assert_eq!(parse(&frame, parts()).len(), shown);
+        assert_eq!(parse(&hidden, parts()).len(), 0);
+    }
+}

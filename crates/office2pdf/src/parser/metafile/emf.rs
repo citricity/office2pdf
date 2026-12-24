@@ -527,7 +527,7 @@ impl Player {
                 .collect();
             TextRecord::from_utf16(&units, steps)
         } else {
-            (self.dc.state.font.decode(bytes), steps)
+            self.dc.state.font.decode(bytes, steps)
         };
         text::paint(
             &mut self.dc,

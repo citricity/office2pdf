@@ -68,6 +68,9 @@ pub(super) fn warp_text(elements: Vec<FixedElement>, warp: &TextWarp) -> Vec<Fix
             let FixedElementKind::TextBox(text_box) = &mut element.kind else {
                 return element;
             };
+            if text_box.content.is_empty() {
+                return element;
+            }
             let rotation_deg: f64 = text_box.shape_rotation_deg.take().unwrap_or(0.0);
             FixedElement {
                 x: element.x,

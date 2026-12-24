@@ -277,8 +277,8 @@ fn smartart_drawing_cache_preserves_text_body_list_and_run_styles() {
         &theme,
         &default_color_map(),
         &Default::default(),
-        10.0,
-        20.0,
+        (10.0, 20.0),
+        Default::default(),
     );
     let text_box = elements
         .iter()
@@ -469,4 +469,40 @@ fn a_hidden_diagram_is_left_out() {
     assert_ne!(hidden, frame);
     assert!(smartart::scan_smartart_refs(&hidden).is_empty());
     assert_eq!(smartart::scan_smartart_refs(&(hidden + &frame)).len(), 1);
+}
+
+/// The text rectangle saved for a shape is where its warp is fitted, and the
+/// options reach a diagram's text like any other.
+#[test]
+fn warped_diagram_text_keeps_its_rectangle_and_the_options() {
+    let frame = make_smartart_graphic_frame(0, 0, 3_600_000, 1_800_000, "rId5");
+    let drawing = cached_drawing(
+        r#"<dsp:sp modelId="p"><dsp:nvSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvSpPr/></dsp:nvSpPr><dsp:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></dsp:spPr><dsp:txBody><a:bodyPr><a:prstTxWarp prst="textArchUp"/></a:bodyPr><a:lstStyle/><a:p><a:r><a:rPr sz="1200"/><a:t>Bent</a:t></a:r></a:p></dsp:txBody><dsp:txXfrm><a:off x="127000" y="254000"/><a:ext cx="635000" cy="381000"/></dsp:txXfrm></dsp:sp>"#,
+    );
+    let data = build_test_pptx_with_diagram_parts(
+        SLIDE_CX,
+        SLIDE_CY,
+        &make_slide_xml(&[frame]),
+        "rId5",
+        &data_with_drawing(&["Bent"], "rId50"),
+        &[("rId50", "drawing1.xml", drawing.as_bytes())],
+    );
+    let warped = |options: &ConvertOptions| {
+        let (doc, _) = PptxParser.parse(&data, options).unwrap();
+        first_fixed_page(&doc)
+            .elements
+            .iter()
+            .filter(|element| matches!(element.kind, FixedElementKind::Warped(_)))
+            .map(|element| [element.x, element.y, element.width, element.height])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        warped(&ConvertOptions::default()),
+        [[10.0, 20.0, 50.0, 30.0]]
+    );
+    let straight = ConvertOptions {
+        straighten_wordart: true,
+        ..Default::default()
+    };
+    assert!(warped(&straight).is_empty());
 }

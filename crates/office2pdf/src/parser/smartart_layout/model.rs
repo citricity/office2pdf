@@ -1,6 +1,7 @@
 //! The diagram's data model: content points, their tree, and the presentation
 //! points that carry a user's changes to the generated shapes.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use super::dom::Element;
@@ -12,6 +13,9 @@ type Link = (usize, i64, usize, Option<usize>, Option<usize>);
 const MAX_POINTS: usize = 20_000;
 const MAX_TREE_DEPTH: usize = 64;
 const MAX_STEP: i64 = 1 << 20;
+/// Points all the axis walks of one diagram may look at together. Each walk is
+/// bounded by the data, but a walk per point over all points is not.
+const MAX_WALKED: usize = 5_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PointKind {
@@ -35,6 +39,13 @@ pub(super) struct Point<'a> {
     pub(super) depth: usize,
     /// Child points in document order, each node between its two transitions.
     pub(super) children: Vec<usize>,
+    /// Its index in its parent's `children`.
+    place: usize,
+    /// Its place among its siblings of the same sort, from 1, and how many
+    /// there are.
+    rank: (usize, usize),
+    /// A sibling transition with no node after it.
+    is_last_transition: bool,
 }
 
 impl Point<'_> {
@@ -52,6 +63,8 @@ pub(super) struct DataModel<'a> {
     pub(super) points: Vec<Point<'a>>,
     pub(super) root: usize,
     presentation: HashMap<(&'a str, &'a str), usize>,
+    /// Points looked at so far, up to [`MAX_WALKED`].
+    walked: Cell<usize>,
 }
 
 impl<'a> DataModel<'a> {
@@ -80,6 +93,9 @@ impl<'a> DataModel<'a> {
                 parent: None,
                 depth: 0,
                 children: Vec::new(),
+                place: 0,
+                rank: (1, 1),
+                is_last_transition: kind == PointKind::SiblingTransition,
             });
         }
         let root_index = points
@@ -139,6 +155,10 @@ impl<'a> DataModel<'a> {
             }
         }
 
+        for parent in 0..points.len() {
+            place_children(&mut points, parent);
+        }
+
         let mut presentation: HashMap<(&'a str, &'a str), usize> = HashMap::new();
         for element in list.children_named("pt").take(MAX_POINTS) {
             if element.attr("type") != Some("pres") {
@@ -156,7 +176,13 @@ impl<'a> DataModel<'a> {
             points,
             root: root_index,
             presentation,
+            walked: Cell::new(0),
         })
+    }
+
+    /// Whether the walks were cut short, so that what they found is not all.
+    pub(super) fn is_exhausted(&self) -> bool {
+        self.walked.get() > MAX_WALKED
     }
 
     /// The presentation point saved for a layout node of that name over that
@@ -171,12 +197,7 @@ impl<'a> DataModel<'a> {
         let Some(parent) = self.points[point].parent else {
             return (&[], 0);
         };
-        let children = self.points[parent].children.as_slice();
-        let position = children
-            .iter()
-            .position(|child| *child == point)
-            .unwrap_or(0);
-        (children, position)
+        (&self.points[parent].children, self.points[point].place)
     }
 
     fn descend(&self, point: usize, out: &mut Vec<usize>) {
@@ -254,17 +275,6 @@ impl<'a> DataModel<'a> {
         }
     }
 
-    fn is_last_transition(&self, point: usize) -> bool {
-        if self.points[point].kind != PointKind::SiblingTransition {
-            return false;
-        }
-        let (siblings, position) = self.siblings(point);
-        !siblings
-            .iter()
-            .skip(position + 1)
-            .any(|sibling| self.points[*sibling].is_node())
-    }
-
     /// Follow an iterator's axis list from `from`.
     pub(super) fn select(&self, from: usize, iterator: &Element) -> Vec<usize> {
         let list = |name: &'static str| -> Vec<&str> {
@@ -296,11 +306,15 @@ impl<'a> DataModel<'a> {
             let hide = !matches!(hides.get(index).copied(), Some("0" | "false"));
             let mut next: Vec<usize> = Vec::new();
             for point in &current {
-                let found: Vec<usize> = self
-                    .step(*point, axis)
+                if self.is_exhausted() {
+                    return Vec::new();
+                }
+                let walked: Vec<usize> = self.step(*point, axis);
+                self.walked.set(self.walked.get() + walked.len() + 1);
+                let found: Vec<usize> = walked
                     .into_iter()
                     .filter(|candidate| self.matches(*candidate, kind))
-                    .filter(|candidate| !(hide && self.is_last_transition(*candidate)))
+                    .filter(|candidate| !(hide && self.points[*candidate].is_last_transition))
                     .collect();
                 let length = found.len() as i64;
                 let step = match number(&steps, index, 1) {
@@ -335,17 +349,27 @@ impl<'a> DataModel<'a> {
     /// Position of a point among its siblings of the same sort, and how many
     /// there are.
     pub(super) fn position(&self, point: usize) -> (usize, usize) {
-        let (siblings, _) = self.siblings(point);
-        let same: Vec<usize> = siblings
-            .iter()
-            .copied()
-            .filter(|sibling| {
-                self.points[*sibling].is_node() == self.points[point].is_node()
-                    && (self.points[point].is_node()
-                        || self.points[*sibling].kind == self.points[point].kind)
-            })
-            .collect();
-        let position = same.iter().position(|sibling| *sibling == point);
-        (position.map_or(1, |index| index + 1), same.len().max(1))
+        self.points[point].rank
+    }
+}
+
+/// Note where each child of `parent` stands among the others.
+fn place_children(points: &mut [Point<'_>], parent: usize) {
+    let children = points[parent].children.clone();
+    // Nodes of either kind count together, transitions each with their own.
+    let sort = |point: &Point<'_>| (!point.is_node()).then_some(point.kind as usize);
+    let mut counts: HashMap<Option<usize>, usize> = HashMap::new();
+    for (place, &child) in children.iter().enumerate() {
+        let count = counts.entry(sort(&points[child])).or_default();
+        *count += 1;
+        points[child].rank.0 = *count;
+        points[child].place = place;
+    }
+    let mut node_follows = false;
+    for &child in children.iter().rev() {
+        let point = &mut points[child];
+        point.rank.1 = counts[&sort(point)];
+        point.is_last_transition &= !node_follows;
+        node_follows |= point.is_node();
     }
 }

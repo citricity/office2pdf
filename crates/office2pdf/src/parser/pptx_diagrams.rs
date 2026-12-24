@@ -7,7 +7,7 @@ use std::io::Read;
 use zip::ZipArchive;
 
 use super::package::{load_slide_images, parse_rels_xml, rels_path_for, resolve_relative_path};
-use super::slides::parse_smartart_drawing;
+use super::slides::{SlideChoices, parse_smartart_drawing};
 use super::{ColorMapData, ThemeData, emu_to_pt, read_zip_entry};
 use crate::ir::FixedElement;
 use crate::parser::smartart::SmartArtRef;
@@ -26,6 +26,7 @@ pub(super) fn diagram_elements<R: Read + std::io::Seek>(
     diagram: &SmartArtRef,
     theme: &ThemeData,
     color_map: &ColorMapData,
+    choices: SlideChoices,
 ) -> Vec<FixedElement> {
     let Ok(rels_xml) = read_zip_entry(archive, &rels_path_for(slide_path)) else {
         return Vec::new();
@@ -69,13 +70,13 @@ pub(super) fn diagram_elements<R: Read + std::io::Seek>(
             .collect(),
     };
     let frame_emu = (diagram.cx, diagram.cy);
-    let (x_pt, y_pt) = (emu_to_pt(diagram.x), emu_to_pt(diagram.y));
+    let origin = (emu_to_pt(diagram.x), emu_to_pt(diagram.y));
 
     if let (Some(cached), Some(path)) = (cached, drawing_path) {
         let completed = complete_drawing(&cached, &parts, &diagram_theme, frame_emu);
         let images = load_slide_images(&path, archive);
         let drawing = completed.as_deref().unwrap_or(&cached);
-        let elements = parse_smartart_drawing(drawing, theme, color_map, &images, x_pt, y_pt);
+        let elements = parse_smartart_drawing(drawing, theme, color_map, &images, origin, choices);
         if !elements.is_empty() {
             return elements;
         }
@@ -87,5 +88,5 @@ pub(super) fn diagram_elements<R: Read + std::io::Seek>(
     let images = data_path
         .map(|path| load_slide_images(&path, archive))
         .unwrap_or_default();
-    parse_smartart_drawing(&drawing, theme, color_map, &images, x_pt, y_pt)
+    parse_smartart_drawing(&drawing, theme, color_map, &images, origin, choices)
 }

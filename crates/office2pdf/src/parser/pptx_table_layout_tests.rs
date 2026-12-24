@@ -274,3 +274,13 @@ fn a_cells_own_list_style_beats_the_tables_font() {
         );
     }
 }
+
+#[test]
+fn a_cells_pattern_replaces_the_styles_fill() {
+    let pattern = r#"<a:tcPr><a:pattFill prst="pct50"><a:fgClr><a:srgbClr val="FF0000"/></a:fgClr><a:bgClr><a:srgbClr val="00FF00"/></a:bgClr></a:pattFill></a:tcPr>"#;
+    let table = table(&styled(GRID), 1, &[vec![cell("", pattern, "a")]]);
+    let cell = &table.cells[0];
+    let fill = cell.pattern_fill.as_ref().expect("the pattern");
+    assert_eq!(fill.foreground, Color::new(255, 0, 0));
+    assert_eq!((cell.fill, cell.picture_fill.is_some()), (None, false));
+}

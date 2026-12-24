@@ -138,6 +138,9 @@ pub(super) struct State {
     pub(super) world: Matrix,
     pub(super) mapping: Mapping,
     pub(super) brush: Option<Rgb>,
+    /// A WMF monochrome pattern in place of a plain brush: the part of it in
+    /// the background's colour.
+    pub(super) brush_pattern: Option<f64>,
     pub(super) pen: Option<Pen>,
     pub(super) font: Font,
     pub(super) text_align: u32,
@@ -226,6 +229,7 @@ impl DeviceContext {
                     viewport_extent: (1.0, 1.0),
                 },
                 brush: Some(Rgb::WHITE),
+                brush_pattern: None,
                 pen: Pen::new(0, 0.0, Rgb::BLACK),
                 font: Font::default(),
                 text_align: 0,
@@ -329,6 +333,7 @@ impl DeviceContext {
             distance.checked_sub(1).filter(|&keep| keep < count)
         };
         if let Some(keep) = keep.filter(|&keep| keep < count) {
+            self.flush_pending();
             self.state = self.saved.swap_remove(keep);
             self.saved.truncate(keep);
         }
@@ -500,6 +505,7 @@ impl DeviceContext {
     // ── Clipping ────────────────────────────────────────────────────
 
     pub(super) fn intersect_clip_rect(&mut self, corners: [Point; 2]) {
+        self.flush_pending();
         let path = Path::rectangle(corners[0], corners[1], &self.transform());
         if let Some(bounds) = path.bounds() {
             if path.is_upright_rectangle() {
@@ -512,6 +518,7 @@ impl DeviceContext {
     }
 
     pub(super) fn exclude_clip_rect(&mut self, corners: [Point; 2]) {
+        self.flush_pending();
         let mut path = Path::rectangle((-1e6, -1e6), (1e6, 1e6), &IDENTITY);
         path.append(&Path::rectangle(corners[0], corners[1], &self.transform()));
         let id = self.define_clip(&path, true);
@@ -520,6 +527,7 @@ impl DeviceContext {
 
     /// `EXTSELECTCLIPRGN` with a region of device rectangles.
     pub(super) fn select_clip_region(&mut self, region: &[[f64; 4]], intersect: bool) {
+        self.flush_pending();
         if !intersect {
             self.state.clip = Clip::default();
         }
@@ -538,6 +546,7 @@ impl DeviceContext {
         let Some(path) = self.ended_path.take() else {
             return;
         };
+        self.flush_pending();
         if replace {
             self.state.clip = Clip::default();
         }
@@ -552,6 +561,7 @@ impl DeviceContext {
     }
 
     pub(super) fn offset_clip(&mut self, (dx, dy): Point) {
+        self.flush_pending();
         let [a, b, c, d, _, _] = self.transform();
         if let Some(rect) = self.state.clip.rect.as_mut() {
             let (x, y) = (a * dx + c * dy, b * dx + d * dy);
@@ -561,6 +571,7 @@ impl DeviceContext {
 
     /// `SETMETARGN`: the clip joins the meta region and starts over.
     pub(super) fn set_meta_region(&mut self) {
+        self.flush_pending();
         let clip = std::mem::take(&mut self.state.clip);
         if let Some(rect) = clip.rect {
             self.state.meta_clip.add_rect(rect);
@@ -660,7 +671,8 @@ impl DeviceContext {
     }
 
     /// Paint a mask or picture whose other half never came: what it leaves
-    /// of the page beneath shows through.
+    /// of the page beneath shows through. Called before the clip changes too:
+    /// a blit is cut by the clip it was made under.
     fn flush_pending(&mut self) {
         let Some(blit) = self.pending.take() else {
             return;

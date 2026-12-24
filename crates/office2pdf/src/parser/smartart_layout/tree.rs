@@ -182,7 +182,8 @@ impl<'a, 'm> Builder<'a, 'm> {
         };
         let root = layout.child("layoutNode")?;
         builder.layout_node(root, model.root, None, 0);
-        (!builder.nodes.is_empty() && builder.steps < MAX_STEPS).then_some(builder.nodes)
+        (!builder.nodes.is_empty() && builder.steps < MAX_STEPS && !model.is_exhausted())
+            .then_some(builder.nodes)
     }
 
     fn layout_node(

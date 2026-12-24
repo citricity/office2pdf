@@ -2553,6 +2553,9 @@ pub struct PowerPointTableCell {
     pub fill: Option<Color>,
     pub fill_alpha: Option<f64>,
     pub gradient_fill: Option<GradientFill>,
+    pub pattern_fill: Option<PatternFill>,
+    /// A picture stretched over the cell, however high its row becomes.
+    pub picture_fill: Option<Box<ImageData>>,
 }
 
 /// A piece of a grid line, from one crossing line to another.

@@ -1,4 +1,4 @@
-use crate::parser::xml_util::OOXML_XML_VERSION;
+use crate::parser::xml_util::{HiddenGroups, OOXML_XML_VERSION};
 use quick_xml::Reader;
 /// SmartArt diagram parser for PPTX files.
 ///
@@ -248,15 +248,17 @@ pub(crate) fn scan_smartart_refs(slide_xml: &str) -> Vec<SmartArtRef> {
     let mut in_gf_xfrm = false;
     // `<p:cNvPr hidden="1">`: PowerPoint prints no such diagram.
     let mut hidden = false;
+    let mut groups = HiddenGroups::default();
 
     loop {
         match reader.read_event() {
             Ok(Event::Start(ref e)) => {
+                groups.open(e, false);
                 let local = e.local_name();
                 match local.as_ref() {
                     b"graphicFrame" if !in_graphic_frame => {
                         in_graphic_frame = true;
-                        hidden = false;
+                        hidden = groups.is_inside_hidden();
                         gf_x = 0;
                         gf_y = 0;
                         gf_cx = 0;
@@ -274,6 +276,7 @@ pub(crate) fn scan_smartart_refs(slide_xml: &str) -> Vec<SmartArtRef> {
                 }
             }
             Ok(Event::Empty(ref e)) => {
+                groups.open(e, true);
                 let local = e.local_name();
                 match local.as_ref() {
                     b"cNvPr" if in_graphic_frame => {
@@ -344,6 +347,7 @@ pub(crate) fn scan_smartart_refs(slide_xml: &str) -> Vec<SmartArtRef> {
                 }
             }
             Ok(Event::End(ref e)) => {
+                groups.close(e.local_name().as_ref());
                 let local = e.local_name();
                 match local.as_ref() {
                     b"graphicFrame" if in_graphic_frame => {

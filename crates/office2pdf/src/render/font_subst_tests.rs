@@ -2685,3 +2685,60 @@ fn aptos_width_members_preserve_explicit_font_input_policy() {
         }
     }
 }
+
+/// Text inside a warp in a drawing on a flowing page asks for its face too.
+#[test]
+fn a_warped_drawing_label_requests_its_font() {
+    let element = |kind: FixedElementKind| crate::ir::FixedElement {
+        x: 0.0,
+        y: 0.0,
+        width: 10.0,
+        height: 10.0,
+        kind,
+    };
+    let label = element(FixedElementKind::TextBox(crate::ir::TextBoxData {
+        content: vec![Block::Paragraph(crate::ir::Paragraph {
+            style: crate::ir::ParagraphStyle::default(),
+            runs: vec![crate::ir::Run {
+                text: "x".to_string(),
+                style: crate::ir::TextStyle {
+                    font_family: Some("Rarely Installed".to_string()),
+                    ..Default::default()
+                },
+                href: None,
+                footnote: None,
+                inline_box: None,
+            }],
+        })],
+        padding: crate::ir::Insets::default(),
+        vertical_align: crate::ir::TextBoxVerticalAlign::Top,
+        fill: None,
+        opacity: None,
+        stroke: None,
+        shape_kind: None,
+        no_wrap: false,
+        auto_fit: false,
+        text_rotation_deg: None,
+        shape_rotation_deg: None,
+        powerpoint: None,
+    }));
+    let warped = element(FixedElementKind::Warped(Box::new(crate::ir::WarpedText {
+        element: label,
+        preset: "textArchUp".to_string(),
+        adjustments: Vec::new(),
+        rotation_deg: 0.0,
+    })));
+    let group = Block::DrawingGroup(Box::new(crate::ir::DrawingGroup {
+        width: 10.0,
+        height: 10.0,
+        effect_extent: crate::ir::Insets::default(),
+        anchor: None,
+        elements: vec![warped],
+    }));
+    let mut seen = Vec::new();
+    visit_block_fonts(&group, &mut |family, _| {
+        seen.push(family.to_string());
+        true
+    });
+    assert_eq!(seen, ["Rarely Installed"]);
+}

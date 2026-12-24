@@ -163,6 +163,10 @@ impl<'a> Styles<'a> {
         }
     }
 
+    pub(super) fn add_image(&mut self, image: &ImageData) -> String {
+        self.ctx.add_image(image)
+    }
+
     /// The style that draws `picture`, standing on the baseline, for its text.
     fn picture(&mut self, picture: &MarkerPicture, style: &TextStyle) -> usize {
         let path = self

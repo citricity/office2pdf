@@ -49,14 +49,39 @@ impl Font {
         self.charset == SYMBOL_CHARSET || self.face.eq_ignore_ascii_case("Symbol")
     }
 
-    /// Decode the single-byte text a record carries in this font.
-    pub(super) fn decode(&self, bytes: &[u8]) -> Vec<char> {
-        let charset = if self.is_symbol() {
-            SYMBOL_CHARSET
-        } else {
-            self.charset
+    /// Decode the text a record carries in this font's own character set. The
+    /// record's steps, one per byte, become one per character.
+    pub(super) fn decode(
+        &self,
+        bytes: &[u8],
+        steps: Option<Vec<f64>>,
+    ) -> (Vec<char>, Option<Vec<f64>>) {
+        if self.is_symbol() {
+            return (decode_ansi(bytes, SYMBOL_CHARSET), steps);
+        }
+        let Some(code_page) = code_page(self.charset) else {
+            return (decode_ansi(bytes, self.charset), steps);
         };
-        decode_ansi(bytes, charset)
+        let Some(text) = decode_code_page(bytes, code_page) else {
+            return (decode_ansi(bytes, self.charset), steps);
+        };
+        if text.len() == bytes.len() {
+            return (text, steps);
+        }
+        let lengths = character_lengths(bytes, code_page);
+        // Characters that do not match the bytes take the font's own steps.
+        let steps = steps.filter(|_| lengths.len() == text.len()).map(|steps| {
+            let mut at = 0;
+            lengths
+                .iter()
+                .map(|length| {
+                    let from = at;
+                    at += length;
+                    steps.get(from..at).unwrap_or(&[]).iter().sum()
+                })
+                .collect()
+        });
+        (text, steps)
     }
 
     fn is_bold(&self) -> bool {
@@ -127,6 +152,55 @@ impl TextRecord {
         }
         (text, merged)
     }
+}
+
+/// The encoding of a `lfCharSet` other than the Western, Central European and
+/// Symbol ones, which [`decode_ansi`] knows.
+fn code_page(charset: u8) -> Option<&'static str> {
+    Some(match charset {
+        128 => "shift_jis",
+        129 => "euc-kr",
+        134 => "gbk",
+        136 => "big5",
+        161 => "windows-1253",
+        162 => "windows-1254",
+        163 => "windows-1258",
+        177 => "windows-1255",
+        178 => "windows-1256",
+        186 => "windows-1257",
+        204 => "windows-1251",
+        222 => "windows-874",
+        _ => return None,
+    })
+}
+
+/// Decode `bytes` by the mail reader's table of encodings, which are the
+/// Windows code pages under these names.
+fn decode_code_page(bytes: &[u8], code_page: &str) -> Option<Vec<char>> {
+    let mut message = format!("Content-Type: text/plain; charset={code_page}\r\n\r\n").into_bytes();
+    message.extend(bytes);
+    let text = mailparse::parse_mail(&message).ok()?.get_body().ok()?;
+    Some(text.chars().collect())
+}
+
+/// How many bytes each character of a double-byte code page takes.
+fn character_lengths(bytes: &[u8], code_page: &str) -> Vec<usize> {
+    let is_lead = |byte: u8| match code_page {
+        "shift_jis" => matches!(byte, 0x81..=0x9F | 0xE0..=0xFC),
+        _ => matches!(byte, 0x81..=0xFE),
+    };
+    let mut lengths = Vec::new();
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        let length = if is_lead(byte) && at + 1 < bytes.len() {
+            2
+        } else {
+            1
+        };
+        lengths.push(length);
+        at += length;
+    }
+    lengths
 }
 
 /// Decode the single-byte text of a font's character set.

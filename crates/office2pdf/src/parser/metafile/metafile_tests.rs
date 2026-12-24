@@ -319,6 +319,76 @@ fn a_restored_state_brings_back_its_brush() {
     assert!(svg.contains("fill=\"#ff0000\""), "{svg}");
 }
 
+#[test]
+fn a_restored_state_drops_the_pattern_selected_since() {
+    // `DIBCREATEPATTERNBRUSH` of an 8 x 8 checkerboard: grey once mixed.
+    let mut pattern = i16s(&[3, 0]);
+    pattern.extend(i32s(&[40, 8, 8]));
+    pattern.extend(i16s(&[1, 1]));
+    pattern.extend(i32s(&[0, 32, 0, 0, 2, 0]));
+    pattern.extend([0, 0, 0, 0, 255, 255, 255, 0]);
+    for row in 0..8 {
+        pattern.extend([if row % 2 == 0 { 0xAA } else { 0x55 }, 0, 0, 0]);
+    }
+    let records = [
+        wmf_brush(0x0000_00FF),
+        wmr(0x0142, &pattern),
+        wmf_select(0),
+        wmr(0x001E, &[]),
+        wmf_select(1),
+        wmf_patblt(0, 0, 10, 10),
+        wmr(0x0127, &i16s(&[-1])),
+        wmf_patblt(20, 0, 10, 10),
+    ];
+    let svg = svg(&wmf(100, 100, &records));
+    assert!(svg.contains("fill=\"#7f7f7f\""), "{svg}");
+    assert_eq!(svg.matches("fill=\"#ff0000\"").count(), 1, "{svg}");
+}
+
+#[test]
+fn a_waiting_bitmap_keeps_the_clip_it_was_drawn_under() {
+    let mask = dib(
+        2,
+        1,
+        &[[0, 0, 0, 0], [255, 255, 255, 0]],
+        &[0b0100_0000, 0, 0, 0],
+    );
+    let records = [
+        wmf_stretch_blt(0x0088_00C6, &mask),
+        // `INTERSECTCLIPRECT`, bottom first.
+        wmr(0x0416, &i16s(&[7, 8, 0, 0])),
+        wmf_patblt(0, 0, 100, 100),
+    ];
+    let svg = svg(&wmf(100, 100, &records));
+    let image = svg.find("<image ").expect("an image");
+    let clip = svg.find("<g clip-path").expect("a clipped fill");
+    assert!(image < clip, "{svg}");
+}
+
+#[test]
+fn text_is_read_in_the_code_page_of_its_font() {
+    let cases: [(u8, &[u8], &str); 5] = [
+        (204, b"\xCF\xF0", "Пр"),
+        (161, b"\xE1\xE2", "αβ"),
+        (162, b"\xFE\xDD", "şİ"),
+        // Two bytes a character, among single ones.
+        (128, b"a\x93\xFA\x96\x7B", "a日本"),
+        (134, b"\xD6\xD0b", "中b"),
+    ];
+    for (charset, bytes, expected) in cases {
+        let font = super::text::Font {
+            charset,
+            ..Default::default()
+        };
+        let steps: Vec<f64> = vec![3.0; bytes.len()];
+        let (text, steps) = font.decode(bytes, Some(steps));
+        assert_eq!(text.iter().collect::<String>(), expected);
+        let steps = steps.expect("a step for each character");
+        assert_eq!(steps.len(), text.len());
+        assert_eq!(steps.iter().sum::<f64>(), 3.0 * bytes.len() as f64);
+    }
+}
+
 // ── EMF ─────────────────────────────────────────────────────────────────
 
 fn emf_select(handle: u32) -> Vec<u8> {

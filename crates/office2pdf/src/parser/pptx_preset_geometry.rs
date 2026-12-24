@@ -262,6 +262,25 @@ pub(super) fn paint_paths(
         if toned.stroke.is_some() || filled {
             push(toned.clone());
         }
+        // Only a subpath left open has ends; the closed ones beside it keep
+        // the plain outline.
+        if !ended.is_empty() && path.subpaths.iter().any(|subpath| subpath.closed) {
+            let mut outline: Shape = shape.clone();
+            outline.fill = None;
+            outline.gradient_fill = None;
+            outline.pattern_fill = None;
+            outline.shadow = None;
+            outline.top_bevel = None;
+            outline.kind = ShapeKind::Path {
+                subpaths: path
+                    .subpaths
+                    .iter()
+                    .filter(|subpath| subpath.closed)
+                    .cloned()
+                    .collect(),
+            };
+            push(outline);
+        }
         for subpath in ended {
             let mut line: Shape = shape.clone();
             line.fill = None;

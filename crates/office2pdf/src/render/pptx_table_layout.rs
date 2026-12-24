@@ -13,7 +13,7 @@
 use std::fmt::Write;
 
 use super::pptx_text_layout::{Styles, anchor_code, number, paragraphs_source};
-use super::shapes::write_gradient_fill;
+use super::shapes::{write_gradient_fill, write_pattern_fill};
 use super::*;
 use crate::ir::{PowerPointTable, PowerPointTableCell, PowerPointTableLine};
 
@@ -84,22 +84,43 @@ fn write_cell(
         Some(turn) if (turn - 270.0).abs() < 1.0 => 270,
         _ => 0,
     };
-    let fill = match &cell.gradient_fill {
-        Some(gradient) => {
+    let fill = match (&cell.gradient_fill, &cell.pattern_fill) {
+        (Some(gradient), _) => {
             let mut source = String::new();
             write_gradient_fill(&mut source, gradient, None);
             source
         }
-        None => cell
+        (None, Some(pattern)) => {
+            let mut source = String::new();
+            write_pattern_fill(&mut source, pattern);
+            source
+        }
+        (None, None) => cell
             .fill
             .as_ref()
             .map_or("none".to_string(), |color| paint(color, cell.fill_alpha)),
     };
+    let picture = cell
+        .picture_fill
+        .as_deref()
+        .map_or("none".to_string(), |image| {
+            let part = image.fill_rect.unwrap_or_default();
+            let share = |value: f64| number(value * 100.0);
+            format!(
+                "(path: \"{}\", x: {}%, y: {}%, w: {}%, h: {}%)",
+                styles.add_image(image),
+                share(part.left),
+                share(part.top),
+                share((1.0 - part.left - part.right).max(0.0)),
+                share((1.0 - part.top - part.bottom).max(0.0)),
+            )
+        });
     let padding = &text.padding;
     let _ = writeln!(
         out,
         "(row: {}, col: {}, rows: {}, cols: {}, w: {}, left: {}, top: {}, pad: {}, anchor: {}, \
-         center: {}, wrap: {}, turn: {turn}, fill: {}, paras: ({paragraphs})),",
+         center: {}, wrap: {}, turn: {turn}, fill: {}, picture: {picture}, \
+         paras: ({paragraphs})),",
         cell.row,
         cell.column,
         cell.row_span,

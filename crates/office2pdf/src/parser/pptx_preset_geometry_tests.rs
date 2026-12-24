@@ -96,3 +96,61 @@ fn a_box_without_an_extent_evaluates_to_nothing() {
     assert!(evaluate_preset("octagon", -5, 10, &[]).is_none());
     assert!(evaluate_preset("noSuchPreset", 10, 10, &[]).is_none());
 }
+
+/// Arrowheads go on the open part of a path; a closed part of it keeps its
+/// outline.
+#[test]
+fn a_closed_part_beside_an_open_one_with_ends_keeps_its_outline() {
+    let subpath = |closed: bool| Subpath {
+        vertices: vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)],
+        closed,
+    };
+    let subpaths = vec![subpath(true), subpath(false)];
+    let element = FixedElement {
+        x: 0.0,
+        y: 0.0,
+        width: 10.0,
+        height: 10.0,
+        kind: FixedElementKind::Shape(Shape {
+            kind: ShapeKind::Path {
+                subpaths: subpaths.clone(),
+            },
+            fill: Some(Color::new(1, 2, 3)),
+            gradient_fill: None,
+            pattern_fill: None,
+            stroke: Some(crate::ir::BorderSide {
+                width: 1.0,
+                color: Color::black(),
+                style: crate::ir::BorderLineStyle::Solid,
+                join: Default::default(),
+                cap: Default::default(),
+            }),
+            rotation_deg: None,
+            opacity: None,
+            stroke_opacity: None,
+            shadow: None,
+            top_bevel: None,
+        }),
+    };
+    let painted = [PaintedPath {
+        subpaths,
+        paint: PathPaint::default(),
+    }];
+    let stroked: Vec<usize> =
+        paint_paths(element, &painted, (ArrowHead::None, ArrowHead::Triangle))
+            .iter()
+            .filter_map(|element| match &element.kind {
+                FixedElementKind::Shape(shape) if shape.stroke.is_some() => {
+                    Some(match &shape.kind {
+                        ShapeKind::Path { subpaths } => {
+                            assert!(subpaths.iter().all(|subpath| subpath.closed));
+                            subpaths.len()
+                        }
+                        _ => 0,
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+    assert_eq!(stroked, [1, 0], "the box, then the line with its end");
+}
