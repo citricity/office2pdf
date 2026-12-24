@@ -35,10 +35,11 @@ pub(super) fn sheet_xlsx(worksheet_xml: &str, defined_names: &str) -> Vec<u8> {
         "xl/_rels/workbook.xml.rels",
         r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#,
     );
-    // Styles 1 to 5: wrapped, 20pt, left, right, and thick left border.
+    // Styles 1 to 6: wrapped, 20pt, left, right, thick left border, and
+    // fill-aligned.
     write(
         "xl/styles.xml",
-        r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><sz val="20"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="2"><border/><border><left style="thick"><color rgb="FFFF0000"/></left><right/><top/><bottom/></border></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="6"><xf xfId="0"/><xf xfId="0" applyAlignment="1"><alignment wrapText="1"/></xf><xf xfId="0" fontId="1" applyFont="1"/><xf xfId="0" applyAlignment="1"><alignment horizontal="left"/></xf><xf xfId="0" applyAlignment="1"><alignment horizontal="right"/></xf><xf xfId="0" borderId="1" applyBorder="1"/></cellXfs></styleSheet>"#,
+        r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><sz val="20"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="2"><border/><border><left style="thick"><color rgb="FFFF0000"/></left><right/><top/><bottom/></border></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="7"><xf xfId="0"/><xf xfId="0" applyAlignment="1"><alignment wrapText="1"/></xf><xf xfId="0" fontId="1" applyFont="1"/><xf xfId="0" applyAlignment="1"><alignment horizontal="left"/></xf><xf xfId="0" applyAlignment="1"><alignment horizontal="right"/></xf><xf xfId="0" borderId="1" applyBorder="1"/><xf xfId="0" applyAlignment="1"><alignment horizontal="fill"/></xf></cellXfs></styleSheet>"#,
     );
     write(
         "xl/worksheets/sheet1.xml",
@@ -401,6 +402,31 @@ fn a_line_short_of_the_last_printed_column_ends_at_a_manual_column_break() {
     assert!(continued("H2", ""), "it goes on past an automatic break");
     assert!(!continued("H2", COLUMN_BREAK));
     assert!(continued("D2", COLUMN_BREAK), "it reaches the last column");
+}
+
+/// Windows Excel repeats a fill-aligned text up to the cell's right edge, not
+/// to the inset from it.
+#[test]
+fn a_fill_aligned_text_repeats_up_to_the_cells_right_edge() {
+    for (width, text, copies) in [
+        ("8.43", "12", 4),
+        ("8.43", "ab", 4),
+        ("9.5", "=", 9),
+        ("14", "Wa", 5),
+        ("20", "abc", 7),
+        ("20", "abcd", 5),
+    ] {
+        let xml = format!(
+            r#"<cols><col min="1" max="1" width="{width}" customWidth="1"/></cols><sheetData>{}</sheetData>{MARGINS}"#,
+            row(1, &text_cell("A1", 6, text)),
+        );
+        let pages = printed_pages(&sheet_xlsx(&xml, ""));
+        assert_eq!(
+            row_texts(&pages[0], 0)[0],
+            text.repeat(copies),
+            "`{text}` across {width} characters"
+        );
+    }
 }
 
 const RIGHT_TO_LEFT: &str =

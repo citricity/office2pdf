@@ -5945,10 +5945,15 @@ pub(super) fn build_rows_for_range(
             let fills: bool = !rotated && cell_fills(umya_cell) && !runs.is_empty();
             let spill_reach: Option<SpillReach> = if fills {
                 let width_pt: f64 = fill_width_pt(sheet, ctx, (col_idx, row_idx), col_span);
+                // Excel on Windows fills up to the cell's right edge.
+                let right_inset_pt: f64 = match &ctx.normal_font {
+                    Some(font) if font.uses_windows_layout() => 0.0,
+                    _ => cell_padding.right,
+                };
                 repeat_runs_to_fill(
                     &mut runs,
                     ctx.normal_font.as_ref(),
-                    width_pt - cell_padding.left - cell_padding.right,
+                    width_pt - cell_padding.left - right_inset_pt,
                 );
                 Some(SpillReach::own(width_pt))
             } else {
