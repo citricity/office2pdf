@@ -283,3 +283,15 @@ fn a_glow_casts_a_shadow_of_its_own_strength() {
     assert!((alpha(72.0) - 0.4).abs() < 0.03, "{}", alpha(72.0));
     assert!(alpha(89.0) < 0.03);
 }
+
+#[test]
+fn clear_samples_take_the_colour_beside_them() {
+    let mut samples = vec![0; 5 * 3 * 4];
+    let ink = (5 + 1) * 4;
+    samples[ink..ink + 4].copy_from_slice(&[10, 20, 30, 40]);
+    spread_colors(&mut samples, 5);
+    for (index, pixel) in samples.as_chunks::<4>().0.iter().enumerate() {
+        let alpha = if index == 6 { 40 } else { 0 };
+        assert_eq!(*pixel, [10, 20, 30, alpha]);
+    }
+}

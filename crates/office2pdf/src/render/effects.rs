@@ -312,11 +312,54 @@ fn add_layer(add: &mut impl FnMut(FrameItem), layer: Option<Layer>, axes: Transf
     add(FrameItem::Group(group));
 }
 
+/// How far beyond the ink its colours are spread, in samples.
+const SPREAD: usize = 12;
+
+/// Give clear samples the colour of the ink beside them. A viewer that scales
+/// the bitmap mixes colours apart from opacity, and black would show as a
+/// line along every edge.
+fn spread_colors(samples: &mut [u8], width: usize) {
+    let count: usize = samples.len() / 4;
+    let mut colored: Vec<bool> = samples
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|pixel| pixel[3] > 0)
+        .collect();
+    let around = |index: usize| {
+        let column: usize = index % width;
+        [
+            (column > 0).then(|| index - 1),
+            (column + 1 < width).then_some(index + 1),
+            index.checked_sub(width),
+            Some(index + width).filter(|below| *below < count),
+        ]
+        .into_iter()
+        .flatten()
+    };
+    let mut edge: Vec<usize> = (0..count)
+        .filter(|index| colored[*index] && around(*index).any(|next| !colored[next]))
+        .collect();
+    for _ in 0..SPREAD {
+        let mut further: Vec<usize> = Vec::new();
+        for from in edge {
+            for next in around(from) {
+                if !colored[next] {
+                    colored[next] = true;
+                    samples.copy_within(from * 4..from * 4 + 3, next * 4);
+                    further.push(next);
+                }
+            }
+        }
+        edge = further;
+    }
+}
+
 fn picture((pixmap, grid): Layer) -> Option<(Point, FrameItem)> {
     if pixmap.pixels().iter().all(|pixel| pixel.alpha() == 0) {
         return None;
     }
-    let samples: Vec<u8> = pixmap
+    let mut samples: Vec<u8> = pixmap
         .pixels()
         .iter()
         .flat_map(|pixel| {
@@ -324,6 +367,7 @@ fn picture((pixmap, grid): Layer) -> Option<(Point, FrameItem)> {
             [color.red(), color.green(), color.blue(), color.alpha()]
         })
         .collect();
+    spread_colors(&mut samples, pixmap.width() as usize);
     let format = RasterFormat::Pixel(PixelFormat {
         encoding: PixelEncoding::Rgba8,
         width: grid.width,

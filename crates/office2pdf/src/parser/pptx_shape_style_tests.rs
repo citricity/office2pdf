@@ -1134,14 +1134,18 @@ fn test_shape_extension_hidden_line_does_not_override_visible_fill() {
     let (doc, _warnings) = parser.parse(&data, &ConvertOptions::default()).unwrap();
 
     let page = first_fixed_page(&doc);
-    let shape = get_shape(&page.elements[0]);
+    // The shadow is larger than the shape, so it is drawn around it.
+    let FixedElementKind::Effected(effected) = &page.elements[0].kind else {
+        panic!("Expected effects, got {:?}", page.elements[0].kind);
+    };
     assert_eq!(
-        shape.fill,
+        get_shape(&effected.body[0]).fill,
         Some(Color::new(0xFF, 0xFF, 0xFF)),
         "Vendor extension hiddenLine should not override the visible shape fill"
     );
-    let shadow = shape.shadow.as_ref().expect("Expected shadow");
-    assert_eq!(shadow.color, Color::new(0, 0, 0));
+    let shadow = effected.effects.outer_shadow.expect("Expected shadow");
+    assert_eq!(shadow.color, [0, 0, 0]);
+    assert!((shadow.pose.scale.0 - 1.02).abs() < 1e-9);
 }
 
 #[test]

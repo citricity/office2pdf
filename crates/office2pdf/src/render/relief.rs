@@ -254,7 +254,7 @@ fn draw_sides(
     else {
         return;
     };
-    let edges: Vec<((f32, f32), (f32, f32), [u8; 3])> = edges(frames, grid)
+    let edges: Vec<(Dot, Dot, [u8; 3])> = edges(frames, grid)
         .into_iter()
         .filter_map(|(from, to)| {
             let (dx, dy) = (f64::from(to.0 - from.0), f64::from(to.1 - from.1));
@@ -301,7 +301,8 @@ fn draw_sides(
     }
 }
 
-type Edge = ((f32, f32), (f32, f32));
+type Dot = (f32, f32);
+type Edge = (Dot, Dot);
 
 /// The outlines of what the frames fill, in samples, curves cut to pieces.
 fn edges(frames: &[(&Frame, Transform)], grid: Grid) -> Vec<Edge> {
