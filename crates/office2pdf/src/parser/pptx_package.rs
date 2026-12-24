@@ -567,6 +567,7 @@ pub(super) fn load_theme<R: Read + std::io::Seek>(
 
     let mut theme: ThemeData = parse_theme_xml(&theme_xml);
     theme.part = theme_path;
+    theme.script_fonts = Some(parse_theme_script_fonts(&theme_xml));
     theme
 }
 
@@ -586,8 +587,10 @@ pub(super) fn load_master_theme<R: Read + std::io::Seek>(
         })?;
     let directory = master_path.rsplit_once('/').map_or("", |(path, _)| path);
     let path = resolve_relative_path(directory, &theme.target);
-    let mut theme: ThemeData = parse_theme_xml(&read_zip_entry(archive, &path).ok()?);
+    let xml = read_zip_entry(archive, &path).ok()?;
+    let mut theme: ThemeData = parse_theme_xml(&xml);
     theme.part = path;
+    theme.script_fonts = Some(parse_theme_script_fonts(&xml));
     Some(theme)
 }
 

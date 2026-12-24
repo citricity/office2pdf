@@ -365,11 +365,11 @@ impl<'a> PptxTableParser<'a> {
                     self.handle_empty_non_bullet(name, e);
                 }
             }
-            b"latin" | b"ea" | b"cs" if self.is_in_run_properties => {
+            b"latin" | b"ea" | b"cs" | b"sym" if self.is_in_run_properties => {
                 self.run_property_typefaces
                     .apply_typeface(e, &mut self.run_style, self.theme);
             }
-            b"latin" | b"ea" | b"cs" if self.is_in_end_paragraph_run_properties => {
+            b"latin" | b"ea" | b"cs" | b"sym" if self.is_in_end_paragraph_run_properties => {
                 self.run_property_typefaces.apply_typeface(
                     e,
                     &mut self.paragraph_end_run_style,
@@ -708,7 +708,7 @@ impl<'a> PptxTableParser<'a> {
             if style.font_size.is_none() {
                 style.font_size = self.default_text_size_pt;
             }
-            push_pptx_run(
+            push_pptx_run_by_script(
                 &mut self.runs,
                 Run {
                     text: std::mem::take(&mut self.run_text),
@@ -717,6 +717,7 @@ impl<'a> PptxTableParser<'a> {
                     footnote: None,
                     inline_box: None,
                 },
+                self.theme,
             );
         }
         self.is_in_run = false;
@@ -874,18 +875,18 @@ impl<'a> PptxTableParser<'a> {
                 extract_rpr_attributes(e, &mut self.paragraph_default_run_style);
                 self.paragraph_end_run_style = self.paragraph_default_run_style.clone();
             }
-            b"latin" | b"ea" | b"cs" if self.is_in_run_properties => {
+            b"latin" | b"ea" | b"cs" | b"sym" if self.is_in_run_properties => {
                 self.run_property_typefaces
                     .apply_typeface(e, &mut self.run_style, self.theme);
             }
-            b"latin" | b"ea" | b"cs" if self.is_in_end_paragraph_run_properties => {
+            b"latin" | b"ea" | b"cs" | b"sym" if self.is_in_end_paragraph_run_properties => {
                 self.run_property_typefaces.apply_typeface(
                     e,
                     &mut self.paragraph_end_run_style,
                     self.theme,
                 );
             }
-            b"latin" | b"ea" | b"cs" if self.is_in_paragraph_default_run_properties => {
+            b"latin" | b"ea" | b"cs" | b"sym" if self.is_in_paragraph_default_run_properties => {
                 self.run_property_typefaces.apply_typeface(
                     e,
                     &mut self.paragraph_default_run_style,

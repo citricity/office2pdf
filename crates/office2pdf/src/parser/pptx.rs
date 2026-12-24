@@ -31,6 +31,7 @@ use self::package::{
 };
 #[cfg(test)]
 use self::package::{resolve_relative_path, scan_chart_refs};
+use self::script_fonts::{ThemeScriptFonts, parse_theme_script_fonts};
 use self::shapes::{parse_group_shape, parse_line_end, parse_src_rect, pptx_dash_to_border_style};
 use self::slides::{PresentationResources, SlideParseContext, parse_single_slide};
 use self::tables::{parse_pptx_table, scale_pptx_table_columns_to_frame};
@@ -91,6 +92,8 @@ mod placeholders;
 mod preset_geometry;
 #[path = "pptx_scene3d.rs"]
 mod scene3d;
+#[path = "pptx_script_fonts.rs"]
+mod script_fonts;
 #[path = "pptx_shapes.rs"]
 pub(crate) mod shapes;
 #[path = "pptx_sheet_text.rs"]

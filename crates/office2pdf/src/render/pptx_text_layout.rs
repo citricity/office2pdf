@@ -186,9 +186,19 @@ impl<'a> Styles<'a> {
     /// The style that sets `text`, a part of `run`.
     fn index(&mut self, run: &Run, text: &str, upright: bool) -> usize {
         let script = text.chars().next().map_or(Script::Latin, script);
+        let family = run
+            .style
+            .font_family
+            .as_deref()
+            .map(pptx_fonts::printed_family);
+        let family = family.map(|family| match script {
+            Script::Latin => pptx_fonts::family_for_missing_glyphs(family, text).unwrap_or(family),
+            Script::EastAsian => family,
+        });
         let key = (
             TextStyle {
                 line_language: None,
+                font_family: family.map(str::to_string),
                 ..run.style.clone()
             },
             run.href.clone(),
@@ -207,9 +217,10 @@ impl<'a> Styles<'a> {
 
         let size = font_size(&run.style);
         let mut style = run.style.clone();
-        style.font_family = style
-            .font_family
-            .map(|family| pptx_fonts::printed_family(&family).to_string());
+        style.font_family = family.map(str::to_string);
+        style.east_asian_font_family = style
+            .east_asian_font_family
+            .map(|family| pptx_fonts::printed_east_asian_family(&family).to_string());
         // Letter spacing keeps to the grid of the advances.
         let spacing = (run.style.letter_spacing.unwrap_or(0.0) * 8.0).round() / 8.0;
         style.letter_spacing = (spacing != 0.0).then_some(spacing);

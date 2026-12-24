@@ -14,6 +14,8 @@ pub(super) struct ThemeData {
     pub(super) major_font: Option<String>,
     /// Minor (body) font family name.
     pub(super) minor_font: Option<String>,
+    /// The fonts for other scripts, where text takes them as on a slide.
+    pub(super) script_fonts: Option<ThemeScriptFonts>,
     /// Raw XML of each `<a:fmtScheme>/<a:fillStyleLst>` entry, for
     /// `<p:bgRef>` idx 1-999 resolution.
     pub(super) fill_styles: Vec<String>,
@@ -208,6 +210,7 @@ pub(super) fn parse_master_text_styles(
     {
         run.font_family.clone_from(&theme.minor_font);
         run.east_asian_font_family = None;
+        run.script_fonts = None;
         run.color = text_color;
         run.color_alpha = None;
         run.glyph_fill = None;
@@ -299,6 +302,7 @@ pub(super) fn parse_theme_xml(xml: &str) -> ThemeData {
         colors: drawingml::parse_theme_color_scheme(xml),
         major_font: fonts.major_latin.map(trimmed).filter(|s| !s.is_empty()),
         minor_font: fonts.minor_latin.map(trimmed).filter(|s| !s.is_empty()),
+        script_fonts: None,
         fill_styles: extract_style_list_entries(xml, b"fillStyleLst"),
         bg_fill_styles: extract_style_list_entries(xml, b"bgFillStyleLst"),
         effect_styles: extract_style_list_entries(xml, b"effectStyleLst"),

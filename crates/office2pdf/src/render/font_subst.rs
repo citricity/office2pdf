@@ -1332,7 +1332,7 @@ pub(crate) fn text_script(text: &str) -> TextScript {
 /// by name and anything that says so in its own name, which covers the
 /// metric-compatible substitutes (`Liberation Serif`, `Tinos`, `Caladea`) and
 /// the CJK serif families whose names do not contain "serif".
-fn family_is_serif(font_family: &str) -> bool {
+pub(crate) fn family_is_serif(font_family: &str) -> bool {
     let normalized = normalized_lookup_key(font_family);
     if matches!(
         normalized.as_str(),
