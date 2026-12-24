@@ -133,6 +133,7 @@ fn parse_base_color(element: &BytesStart<'_>, scheme: &SchemeColors<'_>) -> Opti
             get_attr_str(element, b"val").and_then(|name| resolve_scheme_color(scheme, &name))
         }
         b"sysClr" => get_attr_str(element, b"lastClr").and_then(|hex| parse_hex_color(&hex)),
+        b"prstClr" => plain_color_element(element),
         _ => None,
     }
 }
@@ -581,11 +582,26 @@ impl ThemeFontScheme {
             .secondary_value_axis
             .as_mut()
             .map(|axis| &mut axis.text_font_family);
+        let label_faces = chart.series.iter_mut().flat_map(|series| {
+            series
+                .trendlines
+                .iter_mut()
+                .map(|trend| &mut trend.label.typeface)
+                .chain([&mut series.data_labels.typeface])
+        });
+        let typefaces: &mut crate::ir::ChartTypefaces = &mut chart.axis_details.typefaces;
         for family in [
             &mut chart.category_axis_text_font_family,
             &mut chart.value_axis_text_font_family,
+            &mut typefaces.title,
+            &mut typefaces.category_title,
+            &mut typefaces.value_title,
+            &mut typefaces.secondary_value_title,
+            &mut typefaces.legend,
+            &mut typefaces.data_table,
         ]
         .into_iter()
+        .chain(label_faces)
         .chain(secondary_axis_family)
         {
             *family = family

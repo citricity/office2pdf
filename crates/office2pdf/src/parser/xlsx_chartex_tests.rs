@@ -857,17 +857,11 @@ fn chartex_axes_legend_and_area_default_to_excels_chartex_style() {
     );
     let doc = chartex_doc(cells, &stated, &[]);
     let chart = only_chart(&doc);
-    let stated_line = crate::ir::Color::new(0xB3, 0xB3, 0xB3);
     assert_eq!(chart.value_axis_text_style.size_pt, Some(10.0));
     assert_eq!(chart.legend_text_style.size_pt, Some(10.0));
-    assert!(matches!(
-        chart.major_gridline_line,
-        ChartLine::Explicit { color: Some(c), .. } if c == stated_line
-    ));
-    assert!(matches!(
-        chart.value_axis_line,
-        ChartLine::Explicit { color: Some(c), .. } if c == stated_line
-    ));
+    // Excel prints a chartEx line of no width not at all.
+    assert_eq!(chart.major_gridline_line, ChartLine::Suppressed);
+    assert_eq!(chart.value_axis_line, ChartLine::Suppressed);
     assert_eq!(
         chart.category_axis_major_tick_mark,
         crate::ir::AxisTickMark::Outside

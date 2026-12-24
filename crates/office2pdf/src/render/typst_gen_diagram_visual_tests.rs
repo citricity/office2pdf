@@ -33,6 +33,8 @@ fn test_codegen_chart_bar_visual_bars() {
             line_dash: None,
             point_outlines: Vec::new(),
             invert_if_negative: None,
+            trendlines: Vec::new(),
+            error_bars: Vec::new(),
             name: Some("Revenue".to_string()),
             values: vec![100.0, 250.0],
             fill: None,
@@ -145,6 +147,8 @@ fn test_codegen_chart_axis_ticks_and_no_raw_floats() {
             line_dash: None,
             point_outlines: Vec::new(),
             invert_if_negative: None,
+            trendlines: Vec::new(),
+            error_bars: Vec::new(),
             name: Some("Sales".to_string()),
             values: vec![8.200000000000001, 3.2],
             fill: None,
@@ -245,6 +249,8 @@ fn test_codegen_chart_pie_draws_a_pie() {
             line_dash: None,
             point_outlines: Vec::new(),
             invert_if_negative: None,
+            trendlines: Vec::new(),
+            error_bars: Vec::new(),
             name: None,
             values: vec![60.0, 40.0],
             fill: None,
@@ -350,6 +356,8 @@ fn test_codegen_chart_line_trend_indicators() {
             line_dash: None,
             point_outlines: Vec::new(),
             invert_if_negative: None,
+            trendlines: Vec::new(),
+            error_bars: Vec::new(),
             name: Some("Sales".to_string()),
             values: vec![10.0, 20.0, 15.0],
             fill: None,
@@ -577,6 +585,8 @@ fn an_axis_chart_that_does_not_fit_moves_to_the_next_page_whole() {
             line_dash: None,
             point_outlines: Vec::new(),
             invert_if_negative: None,
+            trendlines: Vec::new(),
+            error_bars: Vec::new(),
             name: Some("Units".to_string()),
             values: vec![23334.0, 8331.0, 2727.0],
             fill: None,
@@ -675,6 +685,8 @@ fn a_bordered_chart_box_that_does_not_fit_moves_to_the_next_page_whole() {
             line_dash: None,
             point_outlines: Vec::new(),
             invert_if_negative: None,
+            trendlines: Vec::new(),
+            error_bars: Vec::new(),
             name: None,
             values: vec![115.0, 92.0, 138.0],
             fill: None,
@@ -917,6 +929,8 @@ fn test_codegen_chart_line_plot() {
                 line_dash: None,
                 point_outlines: Vec::new(),
                 invert_if_negative: None,
+                trendlines: Vec::new(),
+                error_bars: Vec::new(),
                 name: Some("A".to_string()),
                 values: vec![1.0, 2.0, 3.0],
                 fill: None,
@@ -944,6 +958,8 @@ fn test_codegen_chart_line_plot() {
                 line_dash: None,
                 point_outlines: Vec::new(),
                 invert_if_negative: None,
+                trendlines: Vec::new(),
+                error_bars: Vec::new(),
                 name: Some("B".to_string()),
                 values: vec![10.0, 9.0, 14.0],
                 fill: None,
@@ -1049,6 +1065,8 @@ fn a_chart_too_tall_for_a_page_still_breaks_rather_than_overflowing() {
             line_dash: None,
             point_outlines: Vec::new(),
             invert_if_negative: None,
+            trendlines: Vec::new(),
+            error_bars: Vec::new(),
             name: Some("Reading".to_string()),
             values: (1..=60).map(|value| value as f64).collect(),
             fill: None,
@@ -1152,6 +1170,8 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
                 line_dash: None,
                 point_outlines: Vec::new(),
                 invert_if_negative: None,
+                trendlines: Vec::new(),
+                error_bars: Vec::new(),
                 name: Some("Text".to_string()),
                 values: vec![4.0, 2.0, 2.0],
                 fill: None,
@@ -1179,6 +1199,8 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
                 line_dash: None,
                 point_outlines: Vec::new(),
                 invert_if_negative: None,
+                trendlines: Vec::new(),
+                error_bars: Vec::new(),
                 name: Some("Tables".to_string()),
                 values: vec![1.0, 1.0, 1.0],
                 fill: None,
@@ -1206,6 +1228,8 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
                 line_dash: None,
                 point_outlines: Vec::new(),
                 invert_if_negative: None,
+                trendlines: Vec::new(),
+                error_bars: Vec::new(),
                 name: Some("Graphics".to_string()),
                 values: vec![2.0, 4.0, 0.0],
                 fill: None,
@@ -1233,6 +1257,8 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
                 line_dash: None,
                 point_outlines: Vec::new(),
                 invert_if_negative: None,
+                trendlines: Vec::new(),
+                error_bars: Vec::new(),
                 name: Some("Structure".to_string()),
                 values: vec![2.0, 2.0, 3.0],
                 fill: None,
@@ -1428,6 +1454,8 @@ fn legend_chart(position: LegendPosition) -> Chart {
                 line_dash: None,
                 point_outlines: Vec::new(),
                 invert_if_negative: None,
+                trendlines: Vec::new(),
+                error_bars: Vec::new(),
                 name: Some("Text".to_string()),
                 values: vec![4.0, 2.0, 2.0],
                 fill: None,
@@ -1455,6 +1483,8 @@ fn legend_chart(position: LegendPosition) -> Chart {
                 line_dash: None,
                 point_outlines: Vec::new(),
                 invert_if_negative: None,
+                trendlines: Vec::new(),
+                error_bars: Vec::new(),
                 name: Some("Tables".to_string()),
                 values: vec![1.0, 1.0, 1.0],
                 fill: None,
@@ -1701,6 +1731,8 @@ fn a_declared_series_fill_reaches_the_bars() {
             line_dash: None,
             point_outlines: Vec::new(),
             invert_if_negative: None,
+            trendlines: Vec::new(),
+            error_bars: Vec::new(),
             name: Some("LOC".to_string()),
             values: vec![23334.0, 8331.0],
             fill: Some(Color::new(0x4f, 0x81, 0xbd)),
@@ -1797,6 +1829,8 @@ fn a_series_without_a_fill_still_takes_the_palette() {
             line_dash: None,
             point_outlines: Vec::new(),
             invert_if_negative: None,
+            trendlines: Vec::new(),
+            error_bars: Vec::new(),
             name: Some("LOC".to_string()),
             values: vec![23334.0, 8331.0],
             fill: None,
@@ -1887,6 +1921,8 @@ fn per_point_fills_colour_each_bar_separately() {
             line_dash: None,
             point_outlines: Vec::new(),
             invert_if_negative: None,
+            trendlines: Vec::new(),
+            error_bars: Vec::new(),
             name: Some("Fixtures".to_string()),
             values: vec![115.0, 92.0, 138.0],
             fill: Some(Color::new(0x11, 0x11, 0x11)),
@@ -1984,6 +2020,8 @@ fn axis_titled_chart(category: Option<&str>, value: Option<&str>) -> Chart {
             line_dash: None,
             point_outlines: Vec::new(),
             invert_if_negative: None,
+            trendlines: Vec::new(),
+            error_bars: Vec::new(),
             name: Some("LOC".to_string()),
             values: vec![23334.0, 8331.0],
             fill: None,
@@ -2127,6 +2165,8 @@ fn labelled_chart(labels: DataLabels) -> Chart {
             line_dash: None,
             point_outlines: Vec::new(),
             invert_if_negative: None,
+            trendlines: Vec::new(),
+            error_bars: Vec::new(),
             name: Some("Text".to_string()),
             values: vec![4.0, 2.0],
             fill: None,
@@ -2231,6 +2271,23 @@ fn the_enabled_parts_are_joined_by_the_separator() {
     );
 }
 
+/// A percent takes the decimals of the labels' own format.
+#[test]
+fn percent_labels_print_in_the_labels_format() {
+    let label = |format: Option<&str>| {
+        let mut chart = labelled_chart(DataLabels {
+            show_percent: true,
+            number_format: format.map(str::to_string),
+            ..DataLabels::default()
+        });
+        chart.series[0].values[0] = 1.0;
+        crate::render::typst_gen::diagrams::data_label_text(&chart, &chart.series[0], 0, 3.0)
+    };
+    assert_eq!(label(None).as_deref(), Some("33%"));
+    assert_eq!(label(Some("0.0%")).as_deref(), Some("33.3%"));
+    assert_eq!(label(Some("0.00")).as_deref(), Some("33%"));
+}
+
 #[test]
 fn percent_labels_are_a_share_of_the_category() {
     let source = chart_source(labelled_chart(DataLabels {
@@ -2265,6 +2322,8 @@ fn pie_chart(values: Vec<f64>) -> Chart {
             line_dash: None,
             point_outlines: Vec::new(),
             invert_if_negative: None,
+            trendlines: Vec::new(),
+            error_bars: Vec::new(),
             name: None,
             values,
             fill: None,
@@ -2492,6 +2551,8 @@ fn test_chart_default_gridline_matches_powerpoint() {
             line_dash: None,
             point_outlines: Vec::new(),
             invert_if_negative: None,
+            trendlines: Vec::new(),
+            error_bars: Vec::new(),
             name: Some("Revenue".to_string()),
             values: vec![100.0, 250.0],
             fill: None,
@@ -2691,6 +2752,8 @@ fn tick_mark_chart(
             line_dash: None,
             point_outlines: Vec::new(),
             invert_if_negative: None,
+            trendlines: Vec::new(),
+            error_bars: Vec::new(),
             name: Some("Builds".to_string()),
             values: vec![4.0, 8.0, 6.0],
             fill: None,
@@ -3442,6 +3505,8 @@ fn band_layout_chart(
                 line_dash: None,
                 point_outlines: Vec::new(),
                 invert_if_negative: None,
+                trendlines: Vec::new(),
+                error_bars: Vec::new(),
                 name: Some(format!("Line {index}")),
                 values: values.to_vec(),
                 fill: None,
@@ -3757,6 +3822,8 @@ fn two_series_bar_chart(theme_accent_colors: Vec<crate::ir::Color>) -> Chart {
                 line_dash: None,
                 point_outlines: Vec::new(),
                 invert_if_negative: None,
+                trendlines: Vec::new(),
+                error_bars: Vec::new(),
                 name: Some("Revenue".to_string()),
                 values: vec![100.0],
                 fill: None,
@@ -3784,6 +3851,8 @@ fn two_series_bar_chart(theme_accent_colors: Vec<crate::ir::Color>) -> Chart {
                 line_dash: None,
                 point_outlines: Vec::new(),
                 invert_if_negative: None,
+                trendlines: Vec::new(),
+                error_bars: Vec::new(),
                 name: Some("Cost".to_string()),
                 values: vec![60.0],
                 fill: None,
@@ -8369,6 +8438,8 @@ fn test_data_table_prints_a_series_number_format() {
             line_dash: None,
             point_outlines: Vec::new(),
             invert_if_negative: None,
+            trendlines: Vec::new(),
+            error_bars: Vec::new(),
             name: Some("Rate".to_string()),
             values: vec![0.024, 0.689],
             fill: None,
@@ -8464,6 +8535,8 @@ fn test_data_table_prints_a_declared_thousands_format() {
             line_dash: None,
             point_outlines: Vec::new(),
             invert_if_negative: None,
+            trendlines: Vec::new(),
+            error_bars: Vec::new(),
             name: Some("Revenue".to_string()),
             values: vec![1234567.0],
             fill: None,
@@ -8557,6 +8630,8 @@ fn test_data_table_without_a_number_format_prints_plainly() {
             line_dash: None,
             point_outlines: Vec::new(),
             invert_if_negative: None,
+            trendlines: Vec::new(),
+            error_bars: Vec::new(),
             name: Some("Rate".to_string()),
             values: vec![0.024],
             fill: None,
@@ -8649,6 +8724,8 @@ fn test_a_currency_axis_label_is_escaped() {
             line_dash: None,
             point_outlines: Vec::new(),
             invert_if_negative: None,
+            trendlines: Vec::new(),
+            error_bars: Vec::new(),
             name: Some("Spend".to_string()),
             values: vec![1200.0],
             fill: None,
@@ -8743,6 +8820,8 @@ fn single_series_chart(auto_title_deleted: bool) -> Chart {
             line_dash: None,
             point_outlines: Vec::new(),
             invert_if_negative: None,
+            trendlines: Vec::new(),
+            error_bars: Vec::new(),
             name: Some("Serie 1".to_string()),
             values: vec![1.0],
             fill: None,
@@ -8858,6 +8937,8 @@ fn automatic_title_chart(series_names: &[Option<&str>], auto_title_deleted: bool
                 line_dash: None,
                 point_outlines: Vec::new(),
                 invert_if_negative: None,
+                trendlines: Vec::new(),
+                error_bars: Vec::new(),
                 name: name.map(str::to_string),
                 values: vec![1.0, 3.0, 5.0],
                 fill: None,
@@ -9917,6 +9998,8 @@ fn combo_budget_chart() -> Chart {
         line_dash: None,
         point_outlines: Vec::new(),
         invert_if_negative: None,
+        trendlines: Vec::new(),
+        error_bars: Vec::new(),
         name: Some(name.to_string()),
         values,
         fill: None,
@@ -9953,6 +10036,8 @@ fn combo_budget_chart() -> Chart {
                 line_dash: None,
                 point_outlines: Vec::new(),
                 invert_if_negative: None,
+                trendlines: Vec::new(),
+                error_bars: Vec::new(),
                 name: Some("Amount Spent".to_string()),
                 values: vec![25.0, 75.0],
                 fill: None,
@@ -10225,6 +10310,8 @@ fn combo_line_and_scatter_chart() -> Chart {
                 line_dash: None,
                 point_outlines: Vec::new(),
                 invert_if_negative: None,
+                trendlines: Vec::new(),
+                error_bars: Vec::new(),
                 name: Some("Cash Flow".to_string()),
                 values: vec![169.0, 69.0, 192.0],
                 fill: None,
@@ -10252,6 +10339,8 @@ fn combo_line_and_scatter_chart() -> Chart {
                 line_dash: None,
                 point_outlines: Vec::new(),
                 invert_if_negative: None,
+                trendlines: Vec::new(),
+                error_bars: Vec::new(),
                 name: Some("Positive Selected Period".to_string()),
                 values: vec![169.0],
                 fill: None,
@@ -11954,6 +12043,9 @@ const CASH_FLOW_CHART_FRAME: (f64, f64) = (786.7143307086615, 75.54897637795276)
 /// a third of its height down from the top.
 fn cash_flow_caption() -> crate::ir::ChartUserShape {
     crate::ir::ChartUserShape {
+        vertical_center: false,
+        outline: None,
+        picture: None,
         from: (0.0, 0.17913),
         extent: crate::ir::ChartUserShapeExtent::Corner {
             x: 0.11685,
@@ -12005,6 +12097,28 @@ fn caption_markup(source: &str) -> String {
         .find(|line| line.contains("[CASH FLOW]"))
         .unwrap_or_else(|| panic!("nothing draws the caption in:\n{source}"))
         .to_string()
+}
+
+/// A shape with an outline of its own is drawn as that, turned with its text.
+#[test]
+fn a_user_shape_is_drawn_in_its_outline() {
+    let mut chart: Chart = cash_flow_chart_with_caption();
+    let shape = &mut chart.user_shapes[0];
+    shape.fill = Some(Color::new(1, 2, 3));
+    shape.outline = Some(crate::ir::ChartUserShapeOutline {
+        preset: "ellipse".to_string(),
+        adjust: Vec::new(),
+        rotation_deg: 30.0,
+        flip_h: false,
+        flip_v: false,
+    });
+    let source: String =
+        framed_chart_source(&chart, CASH_FLOW_CHART_FRAME.0, CASH_FLOW_CHART_FRAME.1);
+    let at = source.find("#ellipse(").expect("the outline");
+    let text = source.find("[CASH FLOW]").expect("the text");
+    let turn = source.find("#rotate(30deg").expect("the turn");
+    assert!(turn < at && at < text, "{source}");
+    assert!(source[at..text].contains("rgb(1, 2, 3)"), "{source}");
 }
 
 /// A user shape's box is its anchor's fractions of the chart area, with the
@@ -14632,10 +14746,11 @@ fn a_data_table_prints_series_names_and_values_under_the_plot() {
     let plain = framed_chart_source(&chart, 360.0, 216.0);
     assert!(!plain.contains("[12.5]"), "no table without c:dTable");
     chart.data_table = Some(crate::ir::ChartDataTable {
-        horizontal_borders: true,
-        vertical_borders: true,
-        outline: true,
-        keys: true,
+        horizontal_borders: Some(true),
+        vertical_borders: Some(true),
+        outline: Some(true),
+        keys: Some(true),
+        ..Default::default()
     });
     let source = framed_chart_source(&chart, 360.0, 216.0);
     for value in ["[12.5]", "[7]", "[3]", "[4.25]"] {

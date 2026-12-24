@@ -1,5 +1,6 @@
 use super::*;
 use crate::parser::xlsx::xlsx_style::resolve_style_color;
+use umya_spreadsheet::HorizontalAlignmentValues;
 
 // ----- Cell merging tests (US-015) -----
 
@@ -2395,7 +2396,7 @@ fn test_explicit_alignment_wins_over_rtl_text() {
 }
 
 #[test]
-fn test_native_digit_locale_format_renders_arabic_indic_digits() {
+fn test_native_digit_locale_format_renders_native_digits() {
     let data = build_xlsx_formatted(|sheet| {
         let cell = sheet.get_cell_mut("A1");
         cell.set_value_number(123.0);
@@ -2410,8 +2411,8 @@ fn test_native_digit_locale_format_renders_arabic_indic_digits() {
         panic!("expected paragraph");
     };
     assert_eq!(
-        p.runs[0].text, "١٢٣",
-        "native-digit locale prefix must map to Arabic-Indic digits"
+        p.runs[0].text, "۱۲۳",
+        "numeral system 3 is the extended Arabic-Indic digits, as Excel prints them"
     );
 }
 
@@ -3340,6 +3341,179 @@ fn turned_and_stacked_cell_text_is_read() {
         height > 19.0 * 12.0,
         "the row grows to hold the 20 stacked letters, got {height}pt"
     );
+}
+
+/// Windows Excel puts turned text of General alignment, a number too, at the
+/// right edge when it runs straight up or slants down, at the left when it
+/// slants up or runs straight down, and a stack in the middle. A horizontal
+/// alignment of the cell's own wins.
+#[test]
+fn turned_text_takes_the_side_its_turn_gives_it() {
+    let aligned = |rotation: u32, number: bool, own: Option<HorizontalAlignmentValues>| {
+        let own_alignment = own.clone();
+        let data = build_xlsx_formatted(|sheet| {
+            let cell = sheet.get_cell_mut("A1");
+            if number {
+                cell.set_value_number(12);
+            } else {
+                cell.set_value("turned");
+            }
+            let alignment = cell.get_style_mut().get_alignment_mut();
+            alignment.set_text_rotation(rotation);
+            if let Some(own) = own_alignment {
+                alignment.set_horizontal(own);
+            }
+        });
+        let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+        let source = crate::render::typst_gen::generate_typst(&doc)
+            .unwrap()
+            .source;
+        if own == Some(HorizontalAlignmentValues::Center) {
+            assert!(source.contains("#place(bottom + center)[#rotate(-90deg"));
+        }
+        let cell = &get_sheet_page(&doc, 0).table.rows[0].cells[0];
+        match &cell.content[0] {
+            Block::Paragraph(paragraph) => paragraph.style.alignment,
+            other => panic!("expected a paragraph, got {other:?}"),
+        }
+    };
+    for number in [false, true] {
+        for (rotation, expected) in [
+            (45, Alignment::Left),
+            (90, Alignment::Right),
+            (135, Alignment::Right),
+            (180, Alignment::Left),
+            (255, Alignment::Center),
+        ] {
+            assert_eq!(
+                aligned(rotation, number, None),
+                Some(expected),
+                "{rotation}"
+            );
+        }
+    }
+    assert_eq!(
+        aligned(90, false, Some(HorizontalAlignmentValues::Center)),
+        Some(Alignment::Center)
+    );
+}
+
+/// Only the turned line's side changes with its horizontal alignment: the
+/// line keeps its place along the row.
+#[test]
+fn a_turned_line_is_aligned_across_its_cell_alone() {
+    let source = |side: HorizontalAlignmentValues| {
+        let data = build_xlsx_formatted(|sheet| {
+            sheet.get_cell_mut("A1").set_value("turned");
+            let alignment = sheet.get_style_mut("A1").get_alignment_mut();
+            alignment.set_text_rotation(90);
+            alignment.set_horizontal(side);
+        });
+        let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+        let source = crate::render::typst_gen::generate_typst(&doc)
+            .unwrap()
+            .source;
+        let start = source.find("#rotate(-90deg").expect("a turned line");
+        source[start..start + source[start..].find("]]]").unwrap()].to_string()
+    };
+    let left = source(HorizontalAlignmentValues::Left);
+    assert_eq!(source(HorizontalAlignmentValues::Right), left);
+    assert_eq!(source(HorizontalAlignmentValues::Center), left);
+}
+
+/// `horizontal="fill"` repeats the cell's text, a number's too, as many whole
+/// times as fit, on into the empty cells of the same alignment after it.
+#[test]
+fn a_fill_aligned_cell_repeats_its_text_across_its_width() {
+    let data = build_xlsx_formatted(|sheet| {
+        for (cell, value) in [
+            ("A1", "ab"),
+            ("A2", "ab"),
+            ("B2", ""),
+            ("A3", "12"),
+            ("A4", "a much longer text than the column can hold"),
+        ] {
+            let cell = sheet.get_cell_mut(cell);
+            cell.set_value(value);
+            let alignment = cell.get_style_mut().get_alignment_mut();
+            alignment.set_horizontal(HorizontalAlignmentValues::Fill);
+            alignment.set_wrap_text(true);
+        }
+        sheet.get_cell_mut("C1").set_value("end");
+    });
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let rows = &get_sheet_page(&doc, 0).table.rows;
+    let one = cell_text(&rows[0].cells[0]);
+    let two = cell_text(&rows[1].cells[0]);
+    assert!(one.len() >= 6 && one == "ab".repeat(one.len() / 2), "{one}");
+    assert!(two.len() >= 2 * one.len(), "{two} against {one}");
+    assert!(cell_text(&rows[2].cells[0]).starts_with("1212"));
+    assert_eq!(
+        cell_text(&rows[3].cells[0]),
+        "a much longer text than the column can hold"
+    );
+    let own_width_pt = get_sheet_page(&doc, 0).table.column_widths[0];
+    assert_eq!(rows[3].cells[0].spill_width, Some(own_width_pt));
+}
+
+/// A cell that names built-in 37 by id prints its negatives as the region
+/// writes them, coloured or not, and its positives flush with the edge.
+#[test]
+fn built_in_negatives_follow_the_regional_settings() {
+    use crate::config::DateOrder;
+    let data = build_xlsx_formatted(|sheet| {
+        for (cell, code) in [("A1", 37), ("A2", 40)] {
+            sheet.get_cell_mut(cell).set_value_number(-12.5);
+            sheet
+                .get_style_mut(cell)
+                .get_number_format_mut()
+                .set_number_format_id(code);
+        }
+    });
+    let texts = |date_order: DateOrder| -> Vec<String> {
+        let options = ConvertOptions {
+            date_order,
+            ..ConvertOptions::default()
+        };
+        let (doc, _warnings) = XlsxParser.parse(&data, &options).unwrap();
+        let rows = &get_sheet_page(&doc, 0).table.rows;
+        rows.iter().map(|row| cell_text(&row.cells[0])).collect()
+    };
+    assert_eq!(texts(DateOrder::Mdy), ["(13)", "(12.50)"]);
+    assert_eq!(texts(DateOrder::Dmy), ["-13", "-12.50"]);
+}
+
+/// Excel gives a tab or a carriage return in a cell no width, so the text on
+/// either side closes up and a wrapped row takes the height of the text alone.
+#[test]
+fn a_tab_in_a_cell_takes_no_room() {
+    let page = |text: &str| {
+        let data = build_xlsx_formatted(|sheet| {
+            sheet.get_cell_mut("A1").set_value(text);
+            sheet.get_cell_mut("A3").set_value(text);
+            sheet
+                .get_style_mut("A3")
+                .get_alignment_mut()
+                .set_wrap_text(true);
+        });
+        let options = ConvertOptions {
+            layout: crate::config::Layout::Windows,
+            ..ConvertOptions::default()
+        };
+        let (doc, _warnings) = XlsxParser.parse(&data, &options).unwrap();
+        get_sheet_page(&doc, 0).clone()
+    };
+    let tabbed = page("\tone\ttwo three four\r\r\nfive six seven eight");
+    let plain = page("onetwo three four\nfive six seven eight");
+    for row in [0, 2] {
+        assert_eq!(
+            cell_text(&tabbed.table.rows[row].cells[0]),
+            cell_text(&plain.table.rows[row].cells[0])
+        );
+    }
+    let floor = |page: &SheetPage| page.table.rows[2].minimum_height;
+    assert!(floor(&plain).is_some());
+    assert_eq!(floor(&tabbed), floor(&plain));
 }
 
 /// Excel grows only a row that stores no height for turned text: a stored

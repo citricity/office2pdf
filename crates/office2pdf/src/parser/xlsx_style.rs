@@ -491,7 +491,11 @@ pub(super) fn extract_cell_alignment(
     let horizontal = match alignment.get_horizontal() {
         H::Center | H::CenterContinuous => Some(crate::ir::Alignment::Center),
         H::Right => Some(crate::ir::Alignment::Right),
-        H::Left => Some(crate::ir::Alignment::Left),
+        // `fill` repeats its text from the cell's left edge.
+        H::Left | H::Fill => Some(crate::ir::Alignment::Left),
+        // Excel spreads each line's words from edge to edge and centres a
+        // line of one word; only the centring is modelled.
+        H::Distributed => Some(crate::ir::Alignment::Center),
         H::Justify => Some(crate::ir::Alignment::Justify),
         _ => None,
     };

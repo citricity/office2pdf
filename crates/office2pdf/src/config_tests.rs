@@ -404,6 +404,23 @@ fn test_unwrapped_cell_text_is_cut_as_excel_prints_by_default() {
     assert!(!ConvertOptions::default().print_full_cell_text);
 }
 
+/// UK Excel prints built-in 37 with a minus sign, but a code the file spells
+/// out, with its parentheses escaped as Excel writes them, as it stands.
+#[test]
+fn test_negative_number_formats_follow_the_region_unless_the_file_states_them() {
+    let builtin = "#,##0_);(#,##0)";
+    assert_eq!(
+        DateOrder::Dmy.negative_number_format(37, builtin),
+        Some("#,##0;-#,##0")
+    );
+    assert_eq!(DateOrder::Mdy.negative_number_format(37, builtin), None);
+    assert_eq!(DateOrder::Ymd.negative_number_format(37, builtin), None);
+    assert_eq!(
+        DateOrder::Dmy.negative_number_format(37, r"#,##0_);\(#,##0\)"),
+        None
+    );
+}
+
 #[test]
 fn test_date_order_parse_and_short_date_formats() {
     assert_eq!(DateOrder::parse("dmy").unwrap(), DateOrder::Dmy);

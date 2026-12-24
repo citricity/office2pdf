@@ -921,6 +921,16 @@ fn test_a_zero_width_line_is_the_no_outline_idiom_not_a_weight() {
     assert_eq!(chart.series[0].fill, Some(Color::new(0x4f, 0x81, 0xbd)));
 }
 
+/// LibreOffice writes `w="0"` with a colour on the lines it leaves at their
+/// default, and Excel prints them as hairlines.
+#[test]
+fn test_a_zero_width_line_with_a_colour_is_a_hairline() {
+    let line = r#"<c:spPr><a:ln w="0"><a:solidFill><a:srgbClr val="b3b3b3"/></a:solidFill></a:ln></c:spPr>"#;
+    let xml = line_series_with_shape_properties(line);
+    let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
+    assert_eq!(chart.series[0].line_width_pt, Some(0.14));
+}
+
 #[test]
 fn test_a_marker_line_width_is_not_mistaken_for_the_series_line() {
     // `<c:marker><c:spPr><a:ln>` is the symbol's outline, not the plotted
@@ -2441,6 +2451,26 @@ fn test_data_label_number_format_is_read() {
         chart.series[0].data_labels.number_format.as_deref(),
         Some("0.0%")
     );
+}
+
+/// A label format linked to the source gives way to the cells', each point's
+/// own first.
+#[test]
+fn a_source_linked_label_format_is_the_cells() {
+    let xml = AXIS_AND_LABEL_FORMAT_XML
+        .replace(
+            r#"formatCode="0.0%" sourceLinked="0""#,
+            r#"formatCode="0.0%" sourceLinked="1""#,
+        )
+        .replacen(
+            "<c:formatCode>0.00%</c:formatCode>",
+            r#"<c:formatCode>0.00%</c:formatCode><c:pt idx="0" formatCode="0.0"><c:v>1</c:v></c:pt>"#,
+            1,
+        );
+    let chart = parse_chart_xml(&xml, &SchemeColors::empty()).expect("chart parses");
+    let labels = &chart.series[0].data_labels;
+    assert_eq!(labels.number_format, None);
+    assert_eq!(labels.points[0].number_format.as_deref(), Some("0.0"));
 }
 
 /// The category axis states `General`, which is Excel's "no format" — it must
@@ -4713,4 +4743,16 @@ fn point_outlines_reach_only_as_far_as_the_values() {
     let outlines = &chart.series[0].point_outlines;
     assert_eq!(outlines.len(), 2);
     assert!(outlines[0].is_none() && outlines[1].is_some());
+}
+
+/// A series' fill and outline may name a preset or a system colour, with the
+/// same transforms as any other.
+#[test]
+fn preset_and_system_colours_paint_a_series() {
+    let xml = r#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:plotArea><c:barChart><c:ser><c:idx val="0"/><c:spPr><a:solidFill><a:sysClr val="window" lastClr="FEFEFE"/></a:solidFill><a:ln w="12700"><a:solidFill><a:prstClr val="black"><a:alpha val="50000"/></a:prstClr></a:solidFill></a:ln></c:spPr><c:val><c:numLit><c:pt idx="0"><c:v>3</c:v></c:pt></c:numLit></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+    let chart = parse_chart_xml(xml, &SchemeColors::empty()).expect("chart parses");
+    let series = &chart.series[0];
+    assert_eq!(series.fill, Some(Color::new(254, 254, 254)));
+    let outline = series.outline.as_ref().expect("an outline");
+    assert_eq!((outline.color, outline.alpha), (Color::black(), Some(0.5)));
 }

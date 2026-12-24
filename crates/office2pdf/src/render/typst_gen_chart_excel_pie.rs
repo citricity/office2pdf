@@ -149,8 +149,8 @@ enum Placement {
 }
 
 /// One data label: its lines, its box and where it goes.
-struct Label {
-    lines: Vec<String>,
+struct Label<'a> {
+    drawn: labels::PointLabel<'a>,
     half_w: f64,
     half_h: f64,
     placement: Placement,
@@ -182,7 +182,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let slices: Vec<Slice> = slices(chart, series, total);
     let labels: Vec<Option<Label>> = slices
         .iter()
-        .map(|slice| label(chart, series, slice, total, frame_w))
+        .map(|slice| label(chart, series, slice, total, frame))
         .collect();
     let stated: Option<Plot> =
         stated_plot_rect(chart, Some(frame), 0.0).map(|(x, y, w, h)| Plot { x, y, w, h });
@@ -273,7 +273,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     }
     for ((slice, centre), label) in slices.iter().zip(&centres).zip(&labels) {
         if let Some(label) = label {
-            write_label(out, chart, series, slice, (*centre, frame), disc, label);
+            write_label(out, series, slice, (*centre, frame), disc, label);
         }
     }
     title.write(out, chart, frame);
@@ -434,9 +434,9 @@ const OUTSIDE_LABEL_SHARE: f64 = 0.86;
 /// From the pie's edge to the box of a label outside it, and to that of one
 /// inside.
 const OUTSIDE_LABEL_GAP_PT: f64 = 4.2;
+const OUTSIDE_LABEL_SIDE_GAP_PT: f64 = 6.1;
+const OUTSIDE_LABEL_END_GAP_PT: f64 = 4.9;
 const INSIDE_LABEL_GAP_PT: f64 = 3.6;
-/// The widest a label's box grows, as a share of the chart.
-const LABEL_WRAP_SHARE: f64 = 0.2;
 /// How much of its area a tilted pie fills.
 const TILTED_PIE_SHARE: f64 = 0.972;
 /// The light on a slice's cut face.
@@ -445,52 +445,48 @@ const CUT_FACE_SHADE: f64 = 0.45;
 const RIM_STEP_RAD: f64 = 0.05;
 const RIM_STOPS: usize = 8;
 
-fn label_face<'a>(chart: &'a Chart, series: &crate::ir::ChartSeries) -> Face<'a> {
-    Face::new(
-        chart.text_font_family.as_deref(),
-        chart
-            .text_style
-            .resolved_bold(series.data_labels.text_style)
-            .unwrap_or(false),
-        data_label_text_pt(chart, &series.data_labels),
-    )
-}
-
-fn label(
-    chart: &Chart,
-    series: &crate::ir::ChartSeries,
+fn label<'a>(
+    chart: &'a Chart,
+    series: &'a crate::ir::ChartSeries,
     slice: &Slice,
     total: f64,
-    frame_w: f64,
-) -> Option<Label> {
+    frame: (f64, f64),
+) -> Option<Label<'a>> {
     let text: String = data_label_text(chart, series, slice.index, total)?;
-    let face: Face = label_face(chart, series);
-    let room: f64 = frame_w * LABEL_WRAP_SHARE - TITLE_PADDING_PT;
-    let lines: Vec<String> = text
-        .split('\n')
-        .flat_map(|line| wrapped_at_spaces(line, room, &|part| face.width(part)))
-        .collect();
+    let drawn = labels::PointLabel::new(chart, series, slice.index, &text, frame);
     let labels: &crate::ir::DataLabels = &series.data_labels;
+    let (wider, higher): (f64, f64) = drawn.spread();
+    let position: Option<DataLabelPosition> = drawn
+        .position
+        .or(labels.position_stated.then_some(labels.position));
     Some(Label {
-        half_w: (face.widest(&lines) + TITLE_PADDING_PT) / 2.0,
-        half_h: lines.len() as f64 * face.line / 2.0 + 1.0,
-        lines,
-        placement: match labels.position {
-            _ if !labels.position_stated => Placement::BestFit,
-            DataLabelPosition::OutsideEnd => Placement::Outside,
-            DataLabelPosition::InsideEnd => Placement::InsideEnd,
-            _ => Placement::Center,
+        half_w: (drawn.text_w + TITLE_PADDING_PT + wider) / 2.0,
+        half_h: (drawn.text_h + higher) / 2.0 + 1.0,
+        placement: match position {
+            // A label that was moved goes from its place outside.
+            None if drawn.moved.is_some() => Placement::Outside,
+            None => Placement::BestFit,
+            Some(DataLabelPosition::OutsideEnd) => Placement::Outside,
+            Some(DataLabelPosition::InsideEnd) => Placement::InsideEnd,
+            Some(_) => Placement::Center,
         },
+        drawn,
     })
 }
 
 /// Whether a label centred at `at` from the pie's centre stays between the
 /// sides of its slice.
 fn fits_in_slice(slice: &Slice, disc: Disc, label: &Label, at: (f64, f64)) -> bool {
+    // Its text has to, or its box where it has one.
+    let spare: f64 = if label.drawn.is_framed() {
+        0.0
+    } else {
+        TITLE_PADDING_PT / 2.0
+    };
     [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
         .iter()
         .all(|(side, end)| {
-            let x: f64 = (at.0 + side * (label.half_w - TITLE_PADDING_PT / 2.0)) / disc.rx;
+            let x: f64 = (at.0 + side * (label.half_w - spare)) / disc.rx;
             let y: f64 = (at.1 + end * label.half_h) / disc.ry;
             let turn: f64 = (y.atan2(x) - slice.start).rem_euclid(std::f64::consts::TAU);
             turn <= slice.sweep
@@ -522,14 +518,12 @@ fn kept_on_chart(
 
 fn write_label(
     out: &mut String,
-    chart: &Chart,
     series: &crate::ir::ChartSeries,
     slice: &Slice,
     (centre, frame): ((f64, f64), (f64, f64)),
     disc: Disc,
     label: &Label,
 ) {
-    let face: Face = label_face(chart, series);
     let (ux, uy): (f64, f64) = (slice.middle().cos(), slice.middle().sin());
     let middle: f64 = (1.0 + disc.hole) / 2.0;
     let at_middle: (f64, f64) = (middle * disc.rx * ux, middle * disc.ry * uy);
@@ -539,8 +533,8 @@ fn write_label(
     let inside: (f64, f64) = ((disc.rx - reach) * ux, (disc.ry - reach) * uy);
     // An outside one stands beside it, or above or under it near the poles.
     let outside: (f64, f64) = (
-        (disc.rx + OUTSIDE_LABEL_GAP_PT) * ux + label.half_w * (3.2 * ux).clamp(-1.0, 1.0),
-        (disc.ry + OUTSIDE_LABEL_GAP_PT) * uy
+        (disc.rx + OUTSIDE_LABEL_SIDE_GAP_PT) * ux + label.half_w * (3.2 * ux).clamp(-1.0, 1.0),
+        (disc.ry + OUTSIDE_LABEL_END_GAP_PT) * uy
             + label.half_h * uy
             + if uy > 0.0 { disc.depth } else { 0.0 },
     );
@@ -553,18 +547,16 @@ fn write_label(
         Placement::BestFit => outside,
     };
     let (dx, dy): (f64, f64) = kept_on_chart((dx, dy), centre, disc, label, frame);
-    let above: f64 = label.lines.len().saturating_sub(1) as f64 * face.line / 2.0;
-    let first: f64 = centre.1 + dy - above + face.seat();
-    let attrs: String = chart_axis_text_attrs(chart, series.data_labels.text_style);
-    for (number, line) in label.lines.iter().enumerate() {
-        write_text(
-            out,
-            (centre.0 + dx, first + number as f64 * face.line),
-            Anchor::Center,
-            face.width(line),
-            face.size,
-            &attrs,
-            &escape_typst(line),
-        );
+    let at: (f64, f64) = (centre.0 + dx, centre.1 + dy);
+    let edge: (f64, f64) = if disc.hole > 0.0 {
+        (centre.0 + at_middle.0, centre.1 + at_middle.1)
+    } else {
+        (centre.0 + disc.rx * ux, centre.1 + disc.ry * uy)
+    };
+    if let Some(line) = &series.data_labels.leader_lines
+        && disc.hole == 0.0
+    {
+        label.drawn.write_leader(out, line, edge, at);
     }
+    label.drawn.write(out, at, edge);
 }

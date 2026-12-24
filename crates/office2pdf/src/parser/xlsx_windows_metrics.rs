@@ -43,8 +43,9 @@ const DEFAULT_SIZE_PT: f64 = 11.0;
 /// How far inside the stated left and top margins Windows Excel starts the
 /// grid: 4.5 device units. Its first gridline prints at 50.94 x 54.54 under
 /// 0.7in and 0.75in margins, at every print scale measured (50-150%), so the
-/// inset is paper space, not sheet space.
-const GRID_INSET_PT: f64 = 0.54;
+/// inset is paper space, not sheet space. Drawings start at the margins
+/// themselves.
+pub(crate) const GRID_INSET_PT: f64 = 0.54;
 
 /// The room Windows Excel keeps past the grid's far edges, beyond the grid
 /// inset at the near ones: 3 device units. On A4 (4961 x 7016 units) at 0.7in
@@ -718,6 +719,15 @@ impl WindowsFontMetrics {
         self.printed_px_pt((padded_px / 8.0).ceil() * 8.0, scale)
     }
 
+    /// Points the row-number gutter of printed headings is wide on a sheet
+    /// whose last printed row is `last_row`: room for its digits, three at
+    /// least. Measured in eight faces and sizes at three to six digits.
+    pub(super) fn heading_gutter_width_pt(&self, last_row: u32) -> f64 {
+        let digits: f64 = f64::from(last_row.max(1).ilog10() + 1).max(3.0);
+        let digit: f64 = self.printer_digit_units;
+        (digits * digit + 2.0 * (digit / 4.0).ceil() + 8.0) / DEVICE_UNITS_PER_PT
+    }
+
     /// Printed points per worksheet point of the grid, across and down: a
     /// drawing's offset inside a cell prints at the ratio the cell's own
     /// track does.
@@ -783,14 +793,14 @@ pub(super) fn printed_row_height_pt(
     sheet: &umya_spreadsheet::Worksheet,
     row_idx: u32,
     normal_font: &NormalFont,
-    has_sheet_format_properties: bool,
+    defaults: DefaultRowHeight,
     column_font_rows: &ColumnFontRows,
 ) -> f64 {
     row_height_pt(
         sheet,
         row_idx,
         normal_font,
-        has_sheet_format_properties,
+        defaults,
         Some(column_font_rows),
     )
 }
@@ -802,15 +812,9 @@ pub(super) fn printed_normal_row_height_pt(
     sheet: &umya_spreadsheet::Worksheet,
     row_idx: u32,
     normal_font: &NormalFont,
-    has_sheet_format_properties: bool,
+    defaults: DefaultRowHeight,
 ) -> f64 {
-    row_height_pt(
-        sheet,
-        row_idx,
-        normal_font,
-        has_sheet_format_properties,
-        None,
-    )
+    row_height_pt(sheet, row_idx, normal_font, defaults, None)
 }
 
 /// The printed height of the `ht` a row stores, whether or not it is
@@ -836,11 +840,56 @@ pub(super) fn printed_max_row_height_pt(
         .printed_row_pt(MAX_ROW_HEIGHT_PT, sheet_print_scale(sheet))
 }
 
+/// What a sheet's `<sheetFormatPr>` says of the rows with no custom height.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct DefaultRowHeight {
+    /// Whether the sheet writes the element at all.
+    declared: bool,
+    /// Its `defaultRowHeight`, where `customHeight` makes that a set height.
+    custom_pt: Option<f64>,
+    /// Whether the set height is also that of the rows the sheet writes.
+    sizes_written_rows: bool,
+}
+
+impl DefaultRowHeight {
+    /// A set default sizes every row, however tall its fonts or its wrapped
+    /// text, until one row of the sheet stores another height (`ht`, custom
+    /// or not): Windows Excel then autofits all the rows the sheet writes
+    /// without a custom height, and keeps the default for the others. With a
+    /// 20pt default, one row stored at 14.5pt anywhere prints the written
+    /// rows at their fonts' 14.5pt and a wrapped one at its four lines; with
+    /// the rows stored at 20pt, or at nothing, all print at 20pt
+    /// (issue #2734).
+    pub(super) fn of(sheet: &umya_spreadsheet::Worksheet, declared: bool) -> Self {
+        let format = sheet.get_sheet_format_properties();
+        let custom_pt: Option<f64> = Some(*format.get_default_row_height())
+            .filter(|height_pt| *format.get_custom_height() && *height_pt > 0.0);
+        let sizes_written_rows: bool = custom_pt.is_some_and(|default_pt| {
+            sheet
+                .get_row_dimensions()
+                .iter()
+                .map(|row| *row.get_height())
+                .all(|height_pt| height_pt <= 0.0 || height_pt == default_pt)
+        });
+        Self {
+            declared,
+            custom_pt,
+            sizes_written_rows,
+        }
+    }
+
+    /// Whether a row the sheet writes with no custom height prints at the
+    /// default whatever it holds.
+    pub(super) fn sizes_written_rows(self) -> bool {
+        self.sizes_written_rows
+    }
+}
+
 fn row_height_pt(
     sheet: &umya_spreadsheet::Worksheet,
     row_idx: u32,
     normal_font: &NormalFont,
-    has_sheet_format_properties: bool,
+    defaults: DefaultRowHeight,
     column_font_rows: Option<&ColumnFontRows>,
 ) -> f64 {
     let metrics: WindowsFontMetrics = normal_font_metrics(Some(normal_font));
@@ -857,12 +906,13 @@ fn row_height_pt(
     // scaled like any height; with the element, it is sized like a written
     // row (`<row>` with no cells included). Measured on Arial 10 and Calibri
     // 14 sheets: 121 and 120 units against their 103 and 150-unit rows.
-    if dimension.is_none() && !has_sheet_format_properties {
+    if dimension.is_none() && !defaults.declared {
         return metrics.printed_row_pt(MISSING_FORMAT_ROW_HEIGHT_PT, scale);
     }
-    let format = sheet.get_sheet_format_properties();
-    if *format.get_custom_height() && *format.get_default_row_height() > 0.0 {
-        return metrics.printed_row_pt(*format.get_default_row_height(), scale);
+    if let Some(default_pt) = defaults.custom_pt
+        && (dimension.is_none() || defaults.sizes_written_rows)
+    {
+        return metrics.printed_row_pt(default_pt, scale);
     }
     let Some(column_font_rows) = column_font_rows else {
         return metrics.printed_auto_row_pt(scale);
@@ -1000,7 +1050,8 @@ fn style_font_row(style: &umya_spreadsheet::Style, normal_font: &NormalFont) -> 
             } else {
                 &printed
             };
-            screen_descent_pt(family, *font.get_size(), *font.get_bold())
+            let size_pt: f64 = stated_or_normal_size_pt(font, Some(normal_font))?;
+            screen_descent_pt(family, size_pt, *font.get_bold())
         })
         .flatten();
     Some(FontRow { row_pt, descent_pt })
@@ -1380,6 +1431,17 @@ fn script_extra_screen_px(family: &str) -> (f64, f64) {
     }
 }
 
+/// The size of a cell font: one that states none, as Google Sheets writes
+/// them, takes the Normal font's (Windows Excel).
+fn stated_or_normal_size_pt(
+    font: &umya_spreadsheet::structs::Font,
+    normal_font: Option<&NormalFont>,
+) -> Option<f64> {
+    Some(*font.get_size())
+        .filter(|size_pt| *size_pt > 0.0)
+        .or(normal_font.map(|normal| normal.size_pt))
+}
+
 /// The default screen row of the face a cell font resolves to, at its size:
 /// a scheme font through the Normal font's theme faces, a font naming no
 /// family through the Normal font's face. A superscript or subscript font
@@ -1388,10 +1450,7 @@ fn cell_font_screen_row_pt(
     cell_font: &umya_spreadsheet::structs::Font,
     normal_font: Option<&NormalFont>,
 ) -> Option<f64> {
-    let size_pt: f64 = *cell_font.get_size();
-    if size_pt <= 0.0 {
-        return None;
-    }
+    let size_pt: f64 = stated_or_normal_size_pt(cell_font, normal_font)?;
     let printed: Cow<'_, str> = super::xlsx_style::printed_font_family(cell_font, normal_font);
     let family: &str = if printed.is_empty() {
         normal_font

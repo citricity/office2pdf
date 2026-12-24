@@ -74,6 +74,7 @@ pub(super) fn extract_charts_with_anchors(
 
     // Step 3: For each sheet, find its drawing and extract chart anchors
     let mut result: HashMap<String, Vec<RawChartAnchor>> = HashMap::new();
+    let mut cache_budget = chart_cache::CacheBudget::default();
 
     for (sheet_name, sheet_rid) in &sheet_rids {
         let Some(sheet_target) = rid_to_target.get(sheet_rid) else {
@@ -118,8 +119,10 @@ pub(super) fn extract_charts_with_anchors(
                 };
                 let chart_path = resolve_relative_xl_path(drawing_dir, chart_target);
                 let mut chart_xml = read_zip_entry_string(&mut archive, &chart_path);
-                if let Some(filled) = chart_cache::fill_missing_chart_caches(&chart_xml, book) {
-                    chart_xml = filled;
+                if let Some(refreshed) =
+                    chart_cache::refresh_chart_caches(&chart_xml, book, &mut cache_budget)
+                {
+                    chart_xml = refreshed;
                 }
                 // A chartEx part (waterfall, funnel, histogram, pareto) is
                 // read as the classic chart it draws as; a box-and-whisker,
@@ -469,6 +472,11 @@ pub(super) fn read_zip_entry_string(
     };
     let mut xml = String::new();
     let _ = std::io::Read::read_to_string(&mut entry, &mut xml);
+    // The XML reader skips a byte order mark without counting it, which would
+    // put every offset it gives into the part out.
+    if xml.starts_with('\u{feff}') {
+        xml.drain(..'\u{feff}'.len_utf8());
+    }
     xml
 }
 
@@ -664,6 +672,7 @@ pub(super) fn parse_drawing_chart_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
         col_off: i64,
         row: u32,
         row_off: i64,
+        absolute: bool,
     }
 
     let mut result: Vec<(ImageAnchorGeometry, String, String)> = Vec::new();
@@ -746,6 +755,7 @@ pub(super) fn parse_drawing_chart_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                 }
                 if in_anchor && local.as_ref() == b"pos" && !in_graphic_frame {
                     (from.col_off, from.row_off) = absolute_anchor_pos(e);
+                    from.absolute = true;
                 }
                 if in_chart_graphic_data && local.as_ref() == b"chart" {
                     for attr in e.attributes().flatten() {
@@ -785,6 +795,7 @@ pub(super) fn parse_drawing_chart_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                                 from_col: from.col,
                                 from_col_off_emu: from.col_off,
                                 from_row_off_emu: from.row_off,
+                                absolute: from.absolute,
                                 to: to.map(|c| (c.col, c.col_off, c.row, c.row_off)),
                                 ext_emu,
                             },
@@ -826,13 +837,20 @@ pub(super) struct RawImageAnchor {
     pub(super) to: Option<(u32, i64, u32, i64)>,
     /// oneCellAnchor extent (cx, cy).
     pub(super) ext_emu: Option<(i64, i64)>,
-    pub(super) data: Vec<u8>,
+    pub(super) data: crate::ir::ImageBytes,
     pub(super) format: crate::ir::ImageFormat,
+    /// See [`ImageAnchorGeometry::absolute`].
+    pub(super) absolute: bool,
     /// The picture's `a:xfrm` rotation and flips.
     pub(super) turn: PictureTurn,
     /// Print the picture as a square icon this many points wide at the
     /// centre of its anchor box, as Excel prints an Office add-in frame.
     pub(super) icon_pt: Option<f64>,
+    /// The part of the picture cut off each side (`a:srcRect`).
+    pub(super) crop: Option<crate::ir::ImageCrop>,
+    /// A picture held by the `from` cell itself, or the area merged there:
+    /// fitted to it, whatever the extent says.
+    pub(super) fills_cell: bool,
 }
 
 /// The side of the icon Windows Excel prints at the centre of an Office
@@ -877,7 +895,7 @@ fn upright_counter_turn_deg(upright: bool, rotation_deg: f64) -> Option<f64> {
 /// its box turned a quarter: Office anchors an object turned 45 to 135
 /// degrees (or 225 to 315) by the box it fills once turned, with its width
 /// and height swapped about the box's centre.
-pub(super) fn turn_swaps_anchor_box(rotation_deg: f64) -> bool {
+pub(crate) fn turn_swaps_anchor_box(rotation_deg: f64) -> bool {
     let degrees = rotation_deg.rem_euclid(180.0);
     (45.0..135.0).contains(&degrees)
 }
@@ -994,15 +1012,19 @@ pub(super) fn extract_images_with_anchors(
                         from_row_off_emu: geometry.from_row_off_emu,
                         to: geometry.to,
                         ext_emu: geometry.ext_emu,
-                        data,
+                        absolute: geometry.absolute,
+                        data: data.into(),
                         format,
                         turn: blip.turn,
                         icon_pt: blip.web_extension.then_some(WEB_EXTENSION_ICON_PT),
+                        crop: blip.crop,
+                        fills_cell: false,
                     });
             }
         }
     }
 
+    super::cell_images::add_cell_pictures(&mut archive, &mut result, warnings);
     result
 }
 
@@ -1041,7 +1063,7 @@ pub(super) fn read_zip_entry_bytes<R: std::io::Read + std::io::Seek>(
 
 /// Map media bytes to a renderable (data, format) pair; metafiles are
 /// converted to SVG.
-pub(super) fn decode_media(
+pub(in crate::parser) fn decode_media(
     path: &str,
     bytes: Vec<u8>,
 ) -> Option<(Vec<u8>, crate::ir::ImageFormat)> {
@@ -1090,6 +1112,9 @@ pub(super) struct ImageAnchorGeometry {
     pub(super) from_row_off_emu: i64,
     pub(super) to: Option<(u32, i64, u32, i64)>,
     pub(super) ext_emu: Option<(i64, i64)>,
+    /// An `xdr:absoluteAnchor`: the offsets are points on the page from the
+    /// sheet's corner, not offsets into a cell.
+    pub(super) absolute: bool,
 }
 
 /// A `<xdr:pic>`'s `<a:blip>`: the media it embeds and how solidly Excel
@@ -1107,6 +1132,9 @@ pub(super) struct PictureBlip {
     /// The picture is the `mc:Fallback` of an Office add-in (web extension)
     /// frame, which Excel prints as a small icon.
     pub(super) web_extension: bool,
+    /// `<a:srcRect>`: the part of the picture cut off each side. Excel
+    /// stretches what is left over the anchor.
+    pub(super) crop: Option<crate::ir::ImageCrop>,
 }
 
 /// Relationship id in an `<a:blip>`'s `r:embed`, if it carries one.
@@ -1185,6 +1213,7 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
         col_off: i64,
         row: u32,
         row_off: i64,
+        absolute: bool,
     }
 
     let mut result: Vec<(ImageAnchorGeometry, PictureBlip)> = Vec::new();
@@ -1213,6 +1242,7 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
     let mut color_change: Option<crate::parser::drawingml::ImageColorChange> = None;
     let mut turn = PictureTurn::default();
     let mut web_extension = false;
+    let mut crop: Option<crate::ir::ImageCrop> = None;
     // `hidden="1"` on the `cNvPr` of the picture, or of each group round it,
     // outermost first.
     let mut hidden_object = false;
@@ -1233,6 +1263,7 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     color_change = None;
                     turn = PictureTurn::default();
                     web_extension = false;
+                    crop = None;
                     hidden_object = false;
                     hidden_groups.clear();
                     in_group_names = false;
@@ -1271,7 +1302,11 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                         && let Some(rid) = blip_embed_rid(e)
                     {
                         blip_rid = Some(rid);
+                        crop = None;
                     }
+                }
+                b"srcRect" if in_pic && !(hidden_object || hidden_groups.contains(&true)) => {
+                    crop = crate::parser::pptx::shapes::parse_src_rect(e);
                 }
                 b"extLst" if in_blip => ext_lst_depth += 1,
                 // `a:alphaModFix` holds nothing but attributes, so it reaches
@@ -1336,6 +1371,7 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                 }
                 if in_anchor && local.as_ref() == b"pos" && !in_pic {
                     (from.col_off, from.row_off) = absolute_anchor_pos(e);
+                    from.absolute = true;
                 }
                 if in_anchor
                     && local.as_ref() == b"cNvPr"
@@ -1350,6 +1386,13 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                     && let Some(rid) = blip_embed_rid(e)
                 {
                     blip_rid = Some(rid);
+                    crop = None;
+                }
+                if in_pic
+                    && !(hidden_object || hidden_groups.contains(&true))
+                    && local.as_ref() == b"srcRect"
+                {
+                    crop = crate::parser::pptx::shapes::parse_src_rect(e);
                 }
                 // Excel honours the transparency an `<a:alphaModFix>` declares
                 // by drawing the picture through a soft mask (issue #1103).
@@ -1392,6 +1435,7 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                                 from_col: from.col,
                                 from_col_off_emu: from.col_off,
                                 from_row_off_emu: from.row_off,
+                                absolute: from.absolute,
                                 to: to.map(|c| (c.col, c.col_off, c.row, c.row_off)),
                                 ext_emu,
                             },
@@ -1401,6 +1445,7 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
                                 color_change: color_change.take(),
                                 turn,
                                 web_extension,
+                                crop: crop.take(),
                             },
                         ));
                     }
@@ -1436,6 +1481,9 @@ pub(super) fn parse_drawing_image_anchors(xml: &str) -> Vec<(ImageAnchorGeometry
 
 // ── Drawing text boxes ──────────────────────────────────────────────────
 
+/// The renderer's mark for a line broken inside a paragraph.
+const SOFT_LINE_BREAK: char = '\u{000B}';
+
 /// A text-box shape from a worksheet drawing, in raw drawing coordinates.
 #[derive(Clone)]
 pub(super) struct RawTextBoxAnchor {
@@ -1444,6 +1492,9 @@ pub(super) struct RawTextBoxAnchor {
     pub(super) fill: Option<crate::ir::Color>,
     pub(super) border: Option<crate::ir::BorderSide>,
     pub(super) vertical_center: bool,
+    /// The shape's `a:bodyPr`, its insets those within the text rectangle;
+    /// `None` for a legacy control's label or a diagram's piece.
+    pub(super) body: Option<crate::ir::SheetTextBody>,
     /// The preset outline, rotation and flips of a shape that is not a
     /// plain upright rectangle; `None` draws the box (issue #2580).
     pub(super) shape_geometry: Option<ShapeGeometry>,
@@ -1464,6 +1515,28 @@ pub(super) struct RawTextBoxAnchor {
     /// The VML shape number of the legacy form control this box stands for
     /// (a drawing twin's `a14:compatExt spid`, or the VML label's own).
     pub(super) control_spid: Option<String>,
+}
+
+/// How far inside a `width` by `height` shape its text rectangle lies, at
+/// the sides and above and below: past an ellipse's bulge or a rounded
+/// rectangle's corners, as their preset definitions state. The body's own
+/// insets apply within it. Other outlines keep the whole box.
+pub(super) fn text_rectangle_inset(
+    geometry: &ShapeGeometry,
+    width: f64,
+    height: f64,
+) -> (f64, f64) {
+    // 1 - cos(45 degrees): how deep a quarter arc cuts at its middle.
+    let arc_depth: f64 = 1.0 - std::f64::consts::FRAC_1_SQRT_2;
+    match geometry.preset.as_str() {
+        "ellipse" => (width / 2.0 * arc_depth, height / 2.0 * arc_depth),
+        "roundRect" => {
+            let corner = geometry.adjust.first().copied().unwrap_or(16_667.0);
+            let radius = width.min(height) * corner.clamp(0.0, 50_000.0) / 100_000.0;
+            (radius * arc_depth, radius * arc_depth)
+        }
+        _ => (0.0, 0.0),
+    }
 }
 
 /// A piece of a SmartArt diagram's cached drawing: its box within the
@@ -1746,6 +1819,121 @@ pub(super) fn parse_drawing_text_boxes(
     parse_drawing_text_boxes_with_theme_lines(xml, theme_colors, theme_fonts, &[])
 }
 
+/// End the line at an `a:br`.
+fn push_line_break(paragraph: &mut crate::ir::Paragraph, style: crate::ir::TextStyle) {
+    paragraph.runs.push(crate::ir::Run {
+        text: SOFT_LINE_BREAK.to_string(),
+        style,
+        href: None,
+        footnote: None,
+        inline_box: None,
+    });
+}
+
+/// Size a paragraph without text by its `a:endParaRPr`.
+fn mark_paragraph_end(
+    paragraph: &mut Option<crate::ir::Paragraph>,
+    style: &crate::ir::TextStyle,
+    theme_fonts: &ThemeFontScheme,
+) {
+    if let Some(paragraph) = paragraph.as_mut()
+        && paragraph.runs.is_empty()
+    {
+        let mut style = style.clone();
+        if style.font_family.is_none() {
+            style.font_family = theme_fonts.minor_latin.clone();
+        }
+        paragraph.style.paragraph_mark_text_style = Some(Box::new(style));
+    }
+}
+
+/// What `a:bodyPr` says of a shape's text: how it is seated, whether it is
+/// centred down the box, its quarter turn, and whether it stays upright.
+fn body_properties(
+    element: &quick_xml::events::BytesStart<'_>,
+) -> (crate::ir::SheetTextBody, bool, Option<f64>, bool) {
+    let attribute = |name: &[u8]| xml_util::get_attr_str(element, name);
+    let anchor = attribute(b"anchor");
+    let mut body = crate::ir::SheetTextBody {
+        seats_at_bottom: anchor.as_deref() == Some("b"),
+        keeps_lines_whole: attribute(b"wrap").as_deref() == Some("none"),
+        drops_lines_past_bottom: attribute(b"vertOverflow").as_deref() == Some("clip"),
+        ..Default::default()
+    };
+    for (name, inset) in [
+        (b"lIns", &mut body.insets.left),
+        (b"tIns", &mut body.insets.top),
+        (b"rIns", &mut body.insets.right),
+        (b"bIns", &mut body.insets.bottom),
+    ] {
+        if let Some(emu) = attribute(name)
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|emu| emu.is_finite())
+        {
+            *inset = emu / 12_700.0;
+        }
+    }
+    let text_rotation_deg = match attribute(b"vert").as_deref() {
+        Some("vert" | "eaVert") => Some(90.0),
+        Some("vert270") => Some(-90.0),
+        _ => None,
+    };
+    let upright = attribute(b"upright").is_some_and(|value| value == "1" || value == "true");
+    (
+        body,
+        anchor.as_deref() == Some("ctr"),
+        text_rotation_deg,
+        upright,
+    )
+}
+
+/// A shape anchored in a chart's own drawing part: the paint its properties
+/// or its style give it, and its outline.
+pub(in crate::parser) struct ChartDrawingShape {
+    pub(in crate::parser) fill: Option<crate::ir::Color>,
+    pub(in crate::parser) border: Option<crate::ir::BorderSide>,
+    pub(in crate::parser) outline: Option<crate::ir::ChartUserShapeOutline>,
+}
+
+/// Read the one shape within a chart drawing's anchor, whose contents are
+/// `anchored`, as a worksheet drawing's is read.
+pub(in crate::parser) fn parse_chart_drawing_shape(
+    anchored: &str,
+    theme_colors: &HashMap<String, crate::ir::Color>,
+    theme_fonts: &ThemeFontScheme,
+    theme_line_styles: &[crate::parser::pptx::ThemeLineStyle],
+) -> Option<ChartDrawingShape> {
+    let xml: String = format!("<twoCellAnchor>{anchored}</twoCellAnchor>");
+    let mut shapes: Vec<RawTextBoxAnchor> = parse_drawing_text_boxes_with_theme_lines(
+        &xml,
+        theme_colors,
+        theme_fonts,
+        theme_line_styles,
+    );
+    // The shapes of a group share the anchor's box, which is not read.
+    let shape: RawTextBoxAnchor = shapes.pop().filter(|_| shapes.is_empty())?;
+    Some(ChartDrawingShape {
+        fill: shape.fill,
+        border: shape.border,
+        outline: shape
+            .shape_geometry
+            .map(|geometry| crate::ir::ChartUserShapeOutline {
+                preset: geometry.preset,
+                adjust: geometry.adjust,
+                rotation_deg: geometry.rotation_deg,
+                flip_h: geometry.flip_h,
+                flip_v: geometry.flip_v,
+            }),
+    })
+}
+
+/// The picture within a chart drawing's anchor: its relationship and turn.
+pub(in crate::parser) fn chart_drawing_picture(anchored: &str) -> Option<(String, f64)> {
+    let xml: String = format!("<twoCellAnchor>{anchored}</twoCellAnchor>");
+    let (_, blip) = parse_drawing_image_anchors(&xml).pop()?;
+    Some((blip.rid, blip.turn.rotation_deg))
+}
+
 fn parse_drawing_text_boxes_with_theme_lines(
     xml: &str,
     theme_colors: &HashMap<String, crate::ir::Color>,
@@ -1753,7 +1941,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
     theme_line_styles: &[crate::parser::pptx::ThemeLineStyle],
 ) -> Vec<RawTextBoxAnchor> {
     use crate::ir::{
-        Alignment, BorderLineStyle, BorderSide, LineJoin, Paragraph, ParagraphStyle, Run, TextStyle,
+        BorderLineStyle, BorderSide, LineJoin, Paragraph, ParagraphStyle, Run, TextStyle,
     };
     use crate::parser::drawingml::{self, SchemeColors};
 
@@ -1769,6 +1957,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
         col_off: i64,
         row: u32,
         row_off: i64,
+        absolute: bool,
     }
 
     let mut result: Vec<RawTextBoxAnchor> = Vec::new();
@@ -1789,7 +1978,15 @@ fn parse_drawing_text_boxes_with_theme_lines(
     let mut current_para: Option<Paragraph> = None;
     let mut current_style = TextStyle::default();
     let mut in_run = false;
+    // Whether the run's colour is its own rather than the style's.
+    let mut states_run_color = false;
+    // `a:br` holding its own `a:rPr`.
+    let mut in_break = false;
     let mut in_text = false;
+    let mut in_end_properties = false;
+    // `xdr:style`'s `a:fontRef` colour: the text's own default.
+    let mut in_font_reference = false;
+    let mut style_text_color: Option<crate::ir::Color> = None;
     let mut fill: Option<crate::ir::Color> = None;
     let mut border_color: Option<crate::ir::Color> = None;
     let mut border_width: f64 = 0.75;
@@ -1806,6 +2003,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
     let mut style_fill: Option<crate::ir::Color> = None;
     let mut style_line_color: Option<crate::ir::Color> = None;
     let mut vertical_center = false;
+    let mut body = crate::ir::SheetTextBody::default();
     // `a:bodyPr vert`: text turned a quarter clockwise (`vert`, `eaVert`)
     // or anticlockwise (`vert270`).
     let mut text_rotation_deg: Option<f64> = None;
@@ -1892,7 +2090,10 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         in_line_reference = false;
                         style_fill = None;
                         style_line_color = None;
+                        in_font_reference = false;
+                        style_text_color = None;
                         vertical_center = false;
+                        body = crate::ir::SheetTextBody::default();
                         text_rotation_deg = None;
                         upright = false;
                         preset = None;
@@ -1932,6 +2133,11 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         preset = xml_util::get_attr_str(e, b"prst");
                     }
                     b"txBody" if in_sp => in_tx_body = true,
+                    b"bodyPr" if in_tx_body => {
+                        (body, vertical_center, text_rotation_deg, upright) = body_properties(e);
+                    }
+                    // Excel sized the shape to its text, so all of it fits.
+                    b"spAutoFit" if in_tx_body => body.drops_lines_past_bottom = false,
                     b"solidFill" if in_sp && !in_tx_body && !in_line => {
                         in_sp_fill = true;
                         states_shape_fill = true;
@@ -1983,9 +2189,31 @@ fn parse_drawing_text_boxes_with_theme_lines(
                             runs: Vec::new(),
                         });
                     }
-                    b"r" if current_para.is_some() => {
+                    b"fontRef" if in_sp && !in_tx_body => in_font_reference = true,
+                    // A field prints the text it last held.
+                    b"r" | b"fld" if current_para.is_some() => {
                         in_run = true;
+                        current_style = TextStyle {
+                            color: style_text_color,
+                            ..TextStyle::default()
+                        };
+                        states_run_color = false;
+                    }
+                    b"br" if current_para.is_some() => {
+                        in_run = true;
+                        in_break = true;
                         current_style = TextStyle::default();
+                    }
+                    // An empty paragraph's line is as high as its mark.
+                    b"pPr" => {
+                        if let Some(para) = current_para.as_mut() {
+                            read_paragraph_alignment(e, &mut para.style);
+                        }
+                    }
+                    b"endParaRPr" if current_para.is_some() => {
+                        in_end_properties = true;
+                        current_style = TextStyle::default();
+                        apply_run_properties(&mut current_style, e);
                     }
                     b"rPr" if in_run => apply_run_properties(&mut current_style, e),
                     b"t" if in_run => in_text = true,
@@ -1994,9 +2222,12 @@ fn parse_drawing_text_boxes_with_theme_lines(
                             drawingml::parse_color_from_start(&mut reader, e, &scheme).color;
                         let color = resolved_or_legacy(parsed, local.as_ref(), e);
                         if in_run {
-                            if current_style.color.is_none() {
-                                current_style.color = color;
+                            if !states_run_color {
+                                current_style.color = color.or(current_style.color);
+                                states_run_color = true;
                             }
+                        } else if in_font_reference {
+                            style_text_color = style_text_color.or(color);
                         } else if in_line {
                             if border_color.is_none() {
                                 border_color = color;
@@ -2066,23 +2297,19 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         states_shape_fill = true;
                     }
                     b"bodyPr" if in_tx_body || in_sp => {
-                        text_rotation_deg = match xml_util::get_attr_str(e, b"vert").as_deref() {
-                            Some("vert" | "eaVert") => Some(90.0),
-                            Some("vert270") => Some(-90.0),
-                            _ => None,
-                        };
-                        upright = xml_util::get_attr_str(e, b"upright")
-                            .is_some_and(|value| value == "1" || value == "true");
-                        for attr in e.attributes().flatten() {
-                            if attr.key.local_name().as_ref() == b"anchor"
-                                && attr.normalized_value(OOXML_XML_VERSION).ok().as_deref()
-                                    == Some("ctr")
-                            {
-                                vertical_center = true;
-                            }
-                        }
+                        (body, vertical_center, text_rotation_deg, upright) = body_properties(e);
                     }
-                    b"latin" if in_run => {
+                    b"spAutoFit" if in_tx_body => body.drops_lines_past_bottom = false,
+                    b"br" if let Some(para) = current_para.as_mut() => {
+                        let style = para.runs.last().map(|run| run.style.clone());
+                        push_line_break(para, style.unwrap_or_default());
+                    }
+                    b"endParaRPr" if current_para.is_some() => {
+                        current_style = TextStyle::default();
+                        apply_run_properties(&mut current_style, e);
+                        mark_paragraph_end(&mut current_para, &current_style, theme_fonts);
+                    }
+                    b"latin" if in_run || in_end_properties => {
                         if let Some(typeface) = xml_util::get_attr_str(e, b"typeface")
                             && let Some(family) = theme_fonts.resolve_typeface(&typeface)
                         {
@@ -2108,28 +2335,21 @@ fn parse_drawing_text_boxes_with_theme_lines(
                         border_join = crate::parser::pptx::drawingml_line_join(local.as_ref())
                             .or(border_join);
                     }
-                    b"pPr" if current_para.is_some() => {
-                        for attr in e.attributes().flatten() {
-                            if attr.key.local_name().as_ref() == b"algn"
-                                && let Ok(v) = attr.normalized_value(OOXML_XML_VERSION)
-                                && let Some(para) = current_para.as_mut()
-                            {
-                                para.style.alignment = match v.as_ref() {
-                                    "ctr" => Some(Alignment::Center),
-                                    "r" => Some(Alignment::Right),
-                                    "just" => Some(Alignment::Justify),
-                                    _ => None,
-                                };
-                            }
+                    b"pPr" => {
+                        if let Some(para) = current_para.as_mut() {
+                            read_paragraph_alignment(e, &mut para.style);
                         }
                     }
                     b"srgbClr" | b"schemeClr" => {
                         let parsed = drawingml::parse_color_from_empty(e, &scheme).color;
                         let color = resolved_or_legacy(parsed, local.as_ref(), e);
                         if in_run {
-                            if current_style.color.is_none() {
-                                current_style.color = color;
+                            if !states_run_color {
+                                current_style.color = color.or(current_style.color);
+                                states_run_color = true;
                             }
+                        } else if in_font_reference {
+                            style_text_color = style_text_color.or(color);
                         } else if in_line {
                             if border_color.is_none() {
                                 border_color = color;
@@ -2144,6 +2364,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                     }
                     b"pos" if in_anchor && !in_sp => {
                         (from.col_off, from.row_off) = absolute_anchor_pos(e);
+                        from.absolute = true;
                     }
                     b"ext" if in_anchor && !in_sp && !in_group_xfrm && to.is_none() => {
                         let mut cx: i64 = 0;
@@ -2241,6 +2462,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                                     from_col: from.col,
                                     from_col_off_emu: from.col_off,
                                     from_row_off_emu: from.row_off,
+                                    absolute: from.absolute,
                                     to: to.map(|c| (c.col, c.col_off, c.row, c.row_off)),
                                     ext_emu,
                                 },
@@ -2268,6 +2490,7 @@ fn parse_drawing_text_boxes_with_theme_lines(
                                         .unwrap_or(LineCap::Flat),
                                 }),
                                 vertical_center,
+                                body: Some(body),
                                 shape_geometry: geometric.then(|| ShapeGeometry {
                                     preset: preset.clone().unwrap_or_else(|| "rect".to_string()),
                                     adjust: adjust.clone(),
@@ -2315,7 +2538,23 @@ fn parse_drawing_text_boxes_with_theme_lines(
                             paragraphs.push(para);
                         }
                     }
-                    b"r" => in_run = false,
+                    b"br" if in_break => {
+                        in_run = false;
+                        in_break = false;
+                        if let Some(para) = current_para.as_mut() {
+                            let mut style = current_style.clone();
+                            if style.font_family.is_none() {
+                                style.font_family = theme_fonts.minor_latin.clone();
+                            }
+                            push_line_break(para, style);
+                        }
+                    }
+                    b"r" | b"fld" => in_run = false,
+                    b"endParaRPr" if in_end_properties => {
+                        in_end_properties = false;
+                        mark_paragraph_end(&mut current_para, &current_style, theme_fonts);
+                    }
+                    b"fontRef" => in_font_reference = false,
                     b"t" => in_text = false,
                     _ => {}
                 }
@@ -2465,6 +2704,7 @@ fn parse_drawing_line_shapes_with_theme_lines(
         col_off: i64,
         row: u32,
         row_off: i64,
+        absolute: bool,
     }
 
     /// DrawingML's default outline width when `a:ln` names none.
@@ -2640,6 +2880,7 @@ fn parse_drawing_line_shapes_with_theme_lines(
                     }
                     b"pos" if in_anchor && !in_shape => {
                         (from.col_off, from.row_off) = absolute_anchor_pos(e);
+                        from.absolute = true;
                     }
                     b"ext" if in_anchor && !in_shape && to.is_none() => {
                         let mut cx: i64 = 0;
@@ -2700,6 +2941,7 @@ fn parse_drawing_line_shapes_with_theme_lines(
                                     from_col: from.col,
                                     from_col_off_emu: from.col_off,
                                     from_row_off_emu: from.row_off,
+                                    absolute: from.absolute,
                                     to: to.map(|c| (c.col, c.col_off, c.row, c.row_off)),
                                     ext_emu,
                                 },
@@ -2756,8 +2998,26 @@ fn parse_drawing_line_shapes_with_theme_lines(
     result
 }
 
+/// The palette of the theme Excel for Microsoft 365 gives a workbook that has
+/// none.
+const NEW_WORKBOOK_THEME: [(&str, (u8, u8, u8)); 12] = [
+    ("dk1", (0x00, 0x00, 0x00)),
+    ("lt1", (0xFF, 0xFF, 0xFF)),
+    ("dk2", (0x0E, 0x28, 0x41)),
+    ("lt2", (0xE8, 0xE8, 0xE8)),
+    ("accent1", (0x15, 0x60, 0x82)),
+    ("accent2", (0xE9, 0x71, 0x32)),
+    ("accent3", (0x19, 0x6B, 0x24)),
+    ("accent4", (0x0F, 0x9E, 0xD5)),
+    ("accent5", (0xA0, 0x2B, 0x93)),
+    ("accent6", (0x4E, 0xA7, 0x2E)),
+    ("hlink", (0x46, 0x78, 0x86)),
+    ("folHlink", (0x96, 0x60, 0x7D)),
+];
+
 /// Read the workbook theme's color palette and Latin font scheme
-/// (`xl/theme/theme1.xml`, or the rels-declared target). A missing or
+/// (`xl/theme/theme1.xml`, or the rels-declared target). A workbook without a
+/// theme part takes the one Excel gives a new workbook, as its cells do. An
 /// unreadable theme yields an empty palette, which downgrades scheme
 /// resolution to the legacy light/dark fallback, and an empty font scheme,
 /// which leaves font selection to the renderer.
@@ -2774,6 +3034,17 @@ fn workbook_theme(
         .map(|target| resolve_relative_xl_path("xl", target))
         .unwrap_or_else(|| "xl/theme/theme1.xml".to_string());
     let theme_xml = read_zip_entry_string(archive, &theme_path);
+    if theme_xml.is_empty() {
+        let colors = NEW_WORKBOOK_THEME
+            .iter()
+            .map(|(slot, (r, g, b))| (slot.to_string(), crate::ir::Color::new(*r, *g, *b)))
+            .collect();
+        let fonts = ThemeFontScheme {
+            major_latin: Some("Aptos Display".to_string()),
+            minor_latin: Some("Aptos Narrow".to_string()),
+        };
+        return (colors, fonts, Vec::new());
+    }
     let line_styles: Vec<crate::parser::pptx::ThemeLineStyle> =
         crate::parser::pptx::parse_theme_line_styles(&theme_xml);
     (
@@ -2787,6 +3058,27 @@ fn workbook_theme(
 mod objects;
 #[path = "xlsx_smartart.rs"]
 mod smartart;
+
+/// Take the alignment `a:pPr` states. The element can hold children, such as
+/// the `a:defRPr` Excel writes into converted text boxes.
+fn read_paragraph_alignment(
+    e: &quick_xml::events::BytesStart,
+    style: &mut crate::ir::ParagraphStyle,
+) {
+    use crate::ir::Alignment;
+    for attr in e.attributes().flatten() {
+        if attr.key.local_name().as_ref() == b"algn"
+            && let Ok(v) = attr.normalized_value(OOXML_XML_VERSION)
+        {
+            style.alignment = match v.as_ref() {
+                "ctr" => Some(Alignment::Center),
+                "r" => Some(Alignment::Right),
+                "just" => Some(Alignment::Justify),
+                _ => None,
+            };
+        }
+    }
+}
 
 #[cfg(test)]
 #[path = "xlsx_drawing_tests.rs"]

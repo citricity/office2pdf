@@ -14,4 +14,5 @@ mod shadow_raster;
 mod sheet_blank_pages;
 pub(crate) mod sheet_stand_in_advances;
 pub mod typst_gen;
+mod windows_sparkline;
 mod word_justified_gap_phases;

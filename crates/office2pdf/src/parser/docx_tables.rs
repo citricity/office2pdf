@@ -329,6 +329,7 @@ fn convert_table_with_context(
         prints_headings: false,
         centers_between_print_margins: false,
         centers_vertically_between_print_margins: false,
+        right_to_left: false,
         print_scale: None,
     }
 }
@@ -1103,6 +1104,7 @@ fn resolve_vmerge_and_build_rows(raw_rows: &[RawRow]) -> Vec<TableRow> {
                         icon_text: None,
                         icon_color: None,
                         icon_shading: None,
+                        icon_seat: None,
                         spill_width: None,
                         spill_reach_left_pt: None,
                         spill_continuation_offset_pt: None,
@@ -1129,6 +1131,7 @@ fn resolve_vmerge_and_build_rows(raw_rows: &[RawRow]) -> Vec<TableRow> {
                         icon_text: None,
                         icon_color: None,
                         icon_shading: None,
+                        icon_seat: None,
                         spill_width: None,
                         spill_reach_left_pt: None,
                         spill_continuation_offset_pt: None,

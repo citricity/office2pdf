@@ -99,25 +99,52 @@ pub(super) struct SheetFit {
     pub(super) scale_limit: Option<f64>,
 }
 
+/// Where a sheet starts new pages by hand, and which way its pages run.
+#[derive(Debug, Clone, Default)]
+pub(super) struct PageFlow {
+    /// The printed columns a manual break puts at the left of a new page.
+    pub(super) column_starts: Vec<usize>,
+    /// The rows a manual break puts at the top of a new page. Only a sheet
+    /// of drawings alone is split on them here; the rows of any other are
+    /// built one part at a time.
+    pub(super) row_starts: Vec<usize>,
+    /// `pageOrder="overThenDown"`: the pages across print before those down.
+    pub(super) over_then_down: bool,
+    /// Whether the pages belong to a print area, whose every page prints,
+    /// blank or not.
+    pub(super) fills_print_area: bool,
+}
+
 /// A sheet page built but not yet split into printed pages.
 pub(super) struct UnsplitPage {
     pub(super) page: SheetPage,
     pub(super) title_columns: Option<(usize, usize)>,
     pub(super) fit: SheetFit,
     pub(super) page_top_labels: Option<super::pivot_titles::PageTopLabels>,
+    pub(super) flow: PageFlow,
 }
 
-/// Holds the pages of a sheet fitted to pages until all its print areas are
-/// built, as the smallest scale any of them needs scales them all.
+/// Holds the parts of a print area until all are built, as its pages are
+/// ordered over all of them, and those of a sheet fitted to pages until all
+/// its areas are, as the smallest scale any of them needs scales them all.
 #[derive(Default)]
 pub(super) struct AreaPager {
-    waiting: Vec<UnsplitPage>,
+    /// The areas waiting, each with its parts down the sheet: one, or one
+    /// between each two manual row breaks.
+    waiting: Vec<Vec<UnsplitPage>>,
+    /// Whether the last of them still lacks parts.
+    area_open: bool,
     scale_limit: Option<f64>,
 }
 
 impl AreaPager {
-    /// Take one more page, and return those whose scale is now settled.
-    pub(super) fn push(&mut self, page: UnsplitPage, in_last_area: bool) -> Vec<UnsplitPage> {
+    /// Take one more part, and return the areas now settled.
+    pub(super) fn push(
+        &mut self,
+        page: UnsplitPage,
+        ends_area: bool,
+        in_last_area: bool,
+    ) -> Vec<Vec<UnsplitPage>> {
         let fits_to_page: bool = page.fit.fits_to_page;
         if fits_to_page {
             self.scale_limit = [self.scale_limit, page_fit_scale(&page.page, page.fit)]
@@ -125,32 +152,199 @@ impl AreaPager {
                 .flatten()
                 .reduce(f64::min);
         }
-        self.waiting.push(page);
-        if fits_to_page && !in_last_area {
+        match self.waiting.last_mut().filter(|_| self.area_open) {
+            Some(area) => area.push(page),
+            None => self.waiting.push(vec![page]),
+        }
+        self.area_open = !ends_area;
+        if !ends_area || (fits_to_page && !in_last_area) {
             return Vec::new();
         }
-        let mut settled: Vec<UnsplitPage> = std::mem::take(&mut self.waiting);
-        for page in &mut settled {
+        let mut settled: Vec<Vec<UnsplitPage>> = std::mem::take(&mut self.waiting);
+        for page in settled.iter_mut().flatten() {
             page.fit.scale_limit = self.scale_limit;
         }
         settled
     }
 }
 
-/// [`split_sheet_page_by_width_with_labels`] for a page [`AreaPager`] settled.
-pub(super) fn split_settled_page(
-    page: UnsplitPage,
+/// The printed pages of one print area, from its parts down the sheet, in
+/// the order Excel prints them: down each page-column over all the parts,
+/// or, with `over_then_down`, across each page-row.
+pub(super) fn split_settled_area(
+    parts: Vec<UnsplitPage>,
     header_footer_scales_with_doc: bool,
     max_page_columns: Option<usize>,
 ) -> ColumnSplit {
-    split_sheet_page_by_width_with_labels(
-        page.page,
-        page.title_columns,
-        page.fit,
-        header_footer_scales_with_doc,
+    let over_then_down: bool = parts.first().is_some_and(|part| part.flow.over_then_down);
+    let fills_print_area: bool = parts.first().is_some_and(|part| part.flow.fills_print_area);
+    let mut clipped_page_columns: usize = 0;
+    let mut parts: Vec<PageColumns> = parts
+        .into_iter()
+        .map(|part| {
+            let split = split_page_columns(part, header_footer_scales_with_doc, max_page_columns);
+            clipped_page_columns = clipped_page_columns.max(split.clipped_page_columns);
+            split
+        })
+        .collect();
+    if !fills_print_area {
+        if over_then_down {
+            end_page_row_at_last_ink(&mut parts);
+        } else {
+            end_sequence_at_last_ink(&mut parts);
+        }
+    }
+    // Each part's page-columns, each with its page-rows where the renderer
+    // cannot be left to break the rows.
+    let mut parts: Vec<Vec<Vec<SheetPage>>> = parts
+        .into_iter()
+        .map(|part| {
+            part.pages
+                .into_iter()
+                .map(|mut page| {
+                    let body_height_pt: f64 =
+                        page.size.height - page.margins.top - page.margins.bottom;
+                    split_merges_at_page_ends(&mut page.table, body_height_pt);
+                    if over_then_down || page.table.centers_vertically_between_print_margins {
+                        split_page_rows(page)
+                    } else {
+                        vec![page]
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    let column_count: usize = parts.iter().map(Vec::len).max().unwrap_or(0);
+    let pages: Vec<SheetPage> = if over_then_down {
+        parts
+            .into_iter()
+            .flat_map(|columns| in_page_order(columns, true))
+            .collect()
+    } else {
+        (0..column_count)
+            .flat_map(|column| {
+                parts
+                    .iter_mut()
+                    .filter_map(|columns| columns.get_mut(column).map(std::mem::take))
+                    .flatten()
+                    .collect::<Vec<SheetPage>>()
+            })
+            .collect()
+    };
+    ColumnSplit {
+        pages: pages.into_iter().map(mirror_page).collect(),
+        clipped_page_columns,
         max_page_columns,
-        page.page_top_labels.as_ref(),
-    )
+    }
+}
+
+/// A page of a sheet that runs from right to left, as it prints; any other
+/// page unchanged.
+///
+/// Windows Excel prints such a sheet as the mirror image of the same sheet
+/// from left to right: the same columns on the same pages, column A against
+/// the right margin, the row numbers right of it, and each drawing as far
+/// from the right as it was from the left. What the mirror moves is the
+/// cells and the boxes, not what is in them: text keeps its side of the
+/// cell, a diagonal border its slope and a picture its face, while a cell's
+/// `left` border is the one on the side of the earlier columns.
+fn mirror_page(mut page: SheetPage) -> SheetPage {
+    if !page.table.right_to_left {
+        return page;
+    }
+    let grid_width_pt: f64 = page.table.column_widths.iter().sum();
+    let width_pt: f64 = if page.table.column_widths.is_empty() {
+        page.size.width - page.margins.left - page.margins.right
+    } else {
+        grid_width_pt
+    };
+    mirror_drawings(&mut page.charts, width_pt);
+    mirror_drawings(&mut page.images, width_pt);
+    mirror_drawings(&mut page.text_boxes, width_pt);
+    mirror_drawings(&mut page.shapes, width_pt);
+    mirror_table(&mut page.table);
+    page
+}
+
+fn mirror_drawings<T: PagedDrawing>(drawings: &mut [T], width_pt: f64) {
+    for drawing in drawings {
+        let (x_pt, own_width_pt) = drawing.horizontal_extent();
+        let window: Option<SheetClipWindow> = drawing.clip_window().map(|window| SheetClipWindow {
+            left_pt: width_pt - window.left_pt - window.width_pt,
+            ..window
+        });
+        drawing.place_on_page_column(width_pt - 2.0 * x_pt - own_width_pt, window);
+    }
+}
+
+fn mirror_table(table: &mut Table) {
+    let column_count: usize = table.column_widths.len();
+    let mut rowspan_remaining: Vec<usize> = vec![0; column_count];
+    for row in &mut table.rows {
+        let mut own = std::mem::take(&mut row.cells)
+            .into_iter()
+            .filter(|cell| cell.col_span > 0 && cell.row_span > 0);
+        let mut cells: Vec<TableCell> = Vec::with_capacity(column_count);
+        let mut column: usize = 0;
+        while column < column_count {
+            if rowspan_remaining[column] > 0 {
+                rowspan_remaining[column] -= 1;
+                column += 1;
+                continue;
+            }
+            // A short row leaves its last columns blank, which now come first.
+            let mut cell: TableCell = own.next().unwrap_or_default();
+            let end: usize = (column + cell.col_span as usize).min(column_count);
+            for remaining in &mut rowspan_remaining[column..end] {
+                *remaining = cell.row_span as usize - 1;
+            }
+            mirror_cell(&mut cell, table.column_widths[column..end].iter().sum());
+            cells.push(cell);
+            column = end;
+        }
+        cells.reverse();
+        row.cells = cells;
+    }
+    table.column_widths.reverse();
+}
+
+fn mirror_cell(cell: &mut TableCell, own_width_pt: f64) {
+    if let Some(border) = cell.border.as_mut() {
+        std::mem::swap(&mut border.left, &mut border.right);
+    }
+    if let Some(window) = cell.merge_window.as_mut() {
+        window.offset_pt = window.width_pt - window.offset_pt - own_width_pt;
+    }
+    let Some(spill_width_pt) = cell.spill_width else {
+        return;
+    };
+    if let Some(offset_pt) = cell.spill_continuation_offset_pt.take() {
+        // The line goes on leftwards from this page's right edge. Laid out
+        // in a box from there to where it began on the earlier page, the
+        // clip opens at that box's left edge, left of this cell.
+        cell.merge_window = Some(SheetMergeWindow {
+            offset_pt: 0.0,
+            width_pt: offset_pt + spill_width_pt,
+        });
+        cell.spill_reach_left_pt = Some(spill_width_pt - own_width_pt);
+    } else if let Some(left_pt) = cell.spill_reach_left_pt.as_mut() {
+        *left_pt = spill_width_pt - own_width_pt - *left_pt;
+    }
+}
+
+/// The pages of `columns`, each a page-column's pages down the sheet, down
+/// then over, or over then down.
+fn in_page_order(columns: Vec<Vec<SheetPage>>, over_then_down: bool) -> Vec<SheetPage> {
+    if !over_then_down {
+        return columns.into_iter().flatten().collect();
+    }
+    let mut placed: Vec<(usize, SheetPage)> = columns
+        .into_iter()
+        .flat_map(|rows| rows.into_iter().enumerate())
+        .collect();
+    // The sort is stable, so each page-row keeps the order across.
+    placed.sort_by_key(|(row, _)| *row);
+    placed.into_iter().map(|(_, page)| page).collect()
 }
 
 /// Where a print area lies on its sheet, in sheet points.
@@ -205,58 +399,27 @@ pub(super) fn split_sheet_page_by_width(
     header_footer_scales_with_doc: bool,
     max_page_columns: Option<usize>,
 ) -> ColumnSplit {
-    split_sheet_page_by_width_with_labels(
-        page,
-        title_columns,
-        fit,
+    split_settled_area(
+        vec![UnsplitPage {
+            page,
+            title_columns,
+            fit,
+            page_top_labels: None,
+            flow: PageFlow::default(),
+        }],
         header_footer_scales_with_doc,
         max_page_columns,
-        None,
     )
 }
 
-/// [`split_sheet_page_by_width`] for a sheet whose pivot tables repeat their
-/// row labels at the top of each printed page (see
-/// [`super::pivot_titles`]): once the sheet is scaled, the labels go into
-/// the first row of every page after the first.
-pub(super) fn split_sheet_page_by_width_with_labels(
-    page: SheetPage,
-    title_columns: Option<(usize, usize)>,
-    fit: SheetFit,
-    header_footer_scales_with_doc: bool,
-    max_page_columns: Option<usize>,
-    page_top_labels: Option<&super::pivot_titles::PageTopLabels>,
-) -> ColumnSplit {
-    let mut split: ColumnSplit = split_page_columns(
-        page,
-        title_columns,
-        fit,
-        header_footer_scales_with_doc,
-        max_page_columns,
-        page_top_labels,
-    );
-    for page in &mut split.pages {
-        let body_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
-        split_merges_at_page_ends(&mut page.table, body_height_pt);
-    }
-    split.pages = split
-        .pages
-        .into_iter()
-        .flat_map(split_vertically_centred_page)
-        .collect();
-    split
-}
-
-/// One sheet page per printed page, for a sheet centred vertically that runs
-/// onto a second page; any other page unchanged.
+/// One sheet page per printed page, for a page whose rows run onto a second
+/// one; unchanged where a row's height is left to its content.
 ///
-/// Windows Excel centres each printed page by the rows on it, so the short
-/// last page of a sheet moves to the middle of the paper with its drawings,
-/// which a grid laid out as one flow cannot follow.
-fn split_vertically_centred_page(page: SheetPage) -> Vec<SheetPage> {
-    if !page.table.centers_vertically_between_print_margins {
-        return vec![page];
-    }
+/// A sheet centred vertically needs it, as Windows Excel centres each printed
+/// page by the rows on it: the short last page of a sheet moves to the middle
+/// of the paper with its drawings, which a grid laid out as one flow cannot
+/// follow. So does one printed over then down.
+fn split_page_rows(page: SheetPage) -> Vec<SheetPage> {
     let body_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
     let starts: Vec<usize> = match page_start_rows(&page.table, body_height_pt) {
         Some(starts) if !starts.is_empty() => starts,
@@ -268,9 +431,13 @@ fn split_vertically_centred_page(page: SheetPage) -> Vec<SheetPage> {
             .sum()
     };
     let rows: &[TableRow] = &page.table.rows;
-    let lead: usize = page.table.non_repeating_header_row_count.min(rows.len());
-    let titles: &[TableRow] = &rows[lead..(lead + page.table.header_row_count).min(rows.len())];
-    let titles_pt: f64 = height_of(titles);
+    let RepeatedRows {
+        strip,
+        titles_start,
+        titles_end,
+    } = RepeatedRows::of(&page.table);
+    let titles: Vec<TableRow> = [&rows[..strip], &rows[titles_start..titles_end]].concat();
+    let titles_pt: f64 = height_of(&titles);
     let tops: Vec<f64> = running_totals(
         rows.iter()
             .map(|row| row.height.or(row.minimum_height).unwrap_or(0.0)),
@@ -290,13 +457,13 @@ fn split_vertically_centred_page(page: SheetPage) -> Vec<SheetPage> {
             let shift_pt: f64 = if first { 0.0 } else { titles_pt - top_pt };
             let mut printed_rows: Vec<TableRow> = Vec::new();
             if !first {
-                printed_rows.extend_from_slice(titles);
+                printed_rows.extend_from_slice(&titles);
             }
             printed_rows.extend_from_slice(&rows[start..end]);
             SheetPage {
                 table: Table {
                     rows: printed_rows,
-                    non_repeating_header_row_count: if first { lead } else { 0 },
+                    non_repeating_header_row_count: if first { titles_start - strip } else { 0 },
                     column_widths: page.table.column_widths.clone(),
                     ..page.table
                 },
@@ -324,28 +491,60 @@ pub(super) fn running_totals(heights_pt: impl Iterator<Item = f64>) -> Vec<f64> 
         .collect()
 }
 
+/// One part of a print area split into its page-columns.
+struct PageColumns {
+    pages: Vec<SheetPage>,
+    clipped_page_columns: usize,
+    /// What each of `pages` inks.
+    inks: Vec<PageColumnInk>,
+}
+
+/// How far down a page-column inks its rows.
+#[derive(Debug, Clone, Copy, Default)]
+struct PageColumnInk {
+    /// One past its last inked row, or zero.
+    row_count: usize,
+    /// Whether its repeated print-title rows ink any.
+    titles_inked: bool,
+    /// Whether it prints however blank it is, for a drawing ending on its
+    /// edge: nothing of the drawing shows there, but the printed range
+    /// reaches the column its anchor names.
+    ends_a_drawing: bool,
+}
+
+/// Split a page into its page-columns. Its `page_top_labels` go in first,
+/// once the sheet is scaled: a sheet whose pivot tables repeat their row
+/// labels at the top of each printed page (see [`super::pivot_titles`]) has
+/// them in the first row of every page after the first.
 fn split_page_columns(
-    page: SheetPage,
-    title_columns: Option<(usize, usize)>,
-    fit: SheetFit,
+    part: UnsplitPage,
     header_footer_scales_with_doc: bool,
     max_page_columns: Option<usize>,
-    page_top_labels: Option<&super::pivot_titles::PageTopLabels>,
-) -> ColumnSplit {
+) -> PageColumns {
+    let UnsplitPage {
+        page,
+        title_columns,
+        fit,
+        page_top_labels,
+        flow,
+    } = part;
+    let unsplit = |page: SheetPage| PageColumns {
+        pages: vec![page],
+        clipped_page_columns: 0,
+        inks: vec![PageColumnInk::default()],
+    };
     let mut page: SheetPage = fit_page_to_pages(page, fit, header_footer_scales_with_doc);
-    if let Some(labels) = page_top_labels.filter(|labels| !labels.is_empty()) {
+    if let Some(labels) = page_top_labels.as_ref().filter(|labels| !labels.is_empty()) {
         let body_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
         fill_page_top_labels(&mut page.table, body_height_pt, labels);
     }
     let page: SheetPage = page;
     let printable_width: f64 = page.size.width - page.margins.left - page.margins.right;
     let total_width: f64 = page.table.column_widths.iter().sum();
-    if total_width <= printable_width || page.table.column_widths.len() <= 1 {
-        return ColumnSplit {
-            pages: vec![page],
-            clipped_page_columns: 0,
-            max_page_columns,
-        };
+    if (total_width <= printable_width && flow.column_starts.is_empty())
+        || page.table.column_widths.len() <= 1
+    {
+        return unsplit(page);
     }
 
     let title_columns: Option<(usize, usize)> = title_columns
@@ -370,13 +569,10 @@ fn split_page_columns(
         &page.table.column_widths,
         first_group_packing_width,
         overflow_packing_width,
+        &flow.column_starts,
     );
     if groups.len() <= 1 {
-        return ColumnSplit {
-            pages: vec![page],
-            clipped_page_columns: 0,
-            max_page_columns,
-        };
+        return unsplit(page);
     }
     let (printed_groups, mut clipped_page_columns) =
         cap_page_columns(groups.len(), max_page_columns);
@@ -389,7 +585,7 @@ fn split_page_columns(
         let clip_start: usize = groups[printed_groups].0;
         let clip_edge_pt: f64 = page.table.column_widths[..clip_start].iter().sum();
         let cells_inked: bool =
-            slice_table_columns(&page.table, clip_start, column_count).inked_row_count > 0;
+            slice_table_columns(&page.table, (clip_start, column_count), 0).inked_row_count > 0;
         let charts_inked: bool = page.charts.iter().any(|chart| {
             chart.placement.is_some_and(|placement| {
                 placement.x_offset_pt + placement.width * placement.print_scale > clip_edge_pt
@@ -411,23 +607,37 @@ fn split_page_columns(
     let row_floors: Vec<Option<f64>> = shared_auto_row_heights(&page.table, body_height_pt);
 
     let title_table: Option<Table> = title_columns.map(|(start, end)| {
-        let mut table = slice_table_columns(&page.table, start, end).table;
+        let mut table = slice_table_columns(&page.table, (start, end), 0).table;
         apply_row_floors(&mut table, &row_floors);
         table
     });
 
     let mut result: Vec<SheetPage> = Vec::with_capacity(groups.len());
-    let mut last_group_inked_row_count: usize = 0;
-    let mut last_group_titles_inked: bool = false;
+    let mut inks: Vec<PageColumnInk> = Vec::with_capacity(groups.len());
     for (index, &(start, end)) in groups.iter().enumerate() {
+        // A line short of the last printed column ends at a manual break, on
+        // every page-column past it.
+        let spills_from: usize = flow
+            .column_starts
+            .iter()
+            .copied()
+            .filter(|manual| *manual <= start)
+            .max()
+            .unwrap_or(0);
         let ColumnGroupSlice {
             mut table,
             inked_row_count,
             repeated_titles_inked,
-        } = slice_table_columns(&page.table, start, end);
+        } = slice_table_columns(&page.table, (start, end), spills_from);
         apply_row_floors(&mut table, &row_floors);
-        last_group_inked_row_count = inked_row_count;
-        last_group_titles_inked = repeated_titles_inked;
+        let window_left_pt: f64 = page.table.column_widths[..start].iter().sum();
+        inks.push(PageColumnInk {
+            row_count: inked_row_count,
+            titles_inked: repeated_titles_inked,
+            ends_a_drawing: inked_row_count == 0
+                && index + 1 == groups.len()
+                && drawing_ends_at(&page, window_left_pt),
+        });
         // Excel repeats title columns on pages that no longer show them.
         let mut repeated_title_width_pt: f64 = 0.0;
         if let (Some(title_table), Some((title_start, _))) = (title_table.as_ref(), title_columns)
@@ -438,7 +648,6 @@ fn split_page_columns(
         }
         // The window this page-column prints, in sheet points, and where its
         // own columns begin on the page once the repeated titles are in front.
-        let window_left_pt: f64 = page.table.column_widths[..start].iter().sum();
         let window = SheetClipWindow {
             left_pt: repeated_title_width_pt,
             width_pt: page.table.column_widths[start..end].iter().sum(),
@@ -458,13 +667,33 @@ fn split_page_columns(
             paper_map: page.paper_map,
         });
     }
-    if !last_group_titles_inked {
-        end_sequence_at_last_inked_row(&mut result, last_group_inked_row_count);
-    }
-    ColumnSplit {
+    PageColumns {
         pages: result,
         clipped_page_columns,
-        max_page_columns,
+        inks,
+    }
+}
+
+/// The rows a printed grid repeats at the top of every page.
+struct RepeatedRows {
+    /// The column-letter strip of printed headings: one row, or none.
+    strip: usize,
+    /// The first print-title row, after those that print once.
+    titles_start: usize,
+    /// One past the last print-title row.
+    titles_end: usize,
+}
+
+impl RepeatedRows {
+    fn of(table: &Table) -> Self {
+        let row_count: usize = table.rows.len();
+        let strip: usize = usize::from(table.prints_headings).min(row_count);
+        let titles_start: usize = (strip + table.non_repeating_header_row_count).min(row_count);
+        Self {
+            strip,
+            titles_start,
+            titles_end: (titles_start + table.header_row_count).min(row_count),
+        }
     }
 }
 
@@ -482,9 +711,15 @@ fn page_start_rows(table: &Table, body_height_pt: f64) -> Option<Vec<usize>> {
         .iter()
         .map(|row| row.height.or(row.minimum_height))
         .collect::<Option<Vec<f64>>>()?;
-    let lead: usize = table.non_repeating_header_row_count.min(heights.len());
-    let titles_end: usize = (lead + table.header_row_count).min(heights.len());
-    let titles_pt: f64 = heights[lead..titles_end].iter().sum();
+    let RepeatedRows {
+        strip,
+        titles_start,
+        titles_end,
+    } = RepeatedRows::of(table);
+    let titles_pt: f64 = heights[..strip]
+        .iter()
+        .chain(&heights[titles_start..titles_end])
+        .sum();
     let mut used_pt: f64 = heights[..titles_end].iter().sum();
     let mut rows_on_page: usize = 0;
     let mut starts: Vec<usize> = Vec::new();
@@ -828,6 +1063,8 @@ pub(super) trait PagedDrawing: Clone {
     /// Move the drawing `shift_pt` across onto its page-column, clipped to
     /// `window` when it crosses the window's edge.
     fn place_on_page_column(&mut self, shift_pt: f64, window: Option<SheetClipWindow>);
+    /// What the drawing is cut to across the page, if anything.
+    fn clip_window(&self) -> Option<SheetClipWindow>;
     /// The drawing's top edge and height, in sheet points, turned or not:
     /// see [`turned_horizontal_extent`].
     fn vertical_extent(&self) -> (f64, f64);
@@ -842,6 +1079,9 @@ impl PagedDrawing for crate::ir::SheetImage {
     fn place_on_page_column(&mut self, shift_pt: f64, window: Option<SheetClipWindow>) {
         self.x_offset_pt += shift_pt;
         self.clip_window = window;
+    }
+    fn clip_window(&self) -> Option<SheetClipWindow> {
+        self.clip_window
     }
     fn vertical_extent(&self) -> (f64, f64) {
         (self.y_offset_pt, self.image.height.unwrap_or(0.0))
@@ -882,6 +1122,9 @@ impl PagedDrawing for crate::ir::SheetTextBox {
         self.x_offset_pt += shift_pt;
         self.clip_window = window;
     }
+    fn clip_window(&self) -> Option<SheetClipWindow> {
+        self.clip_window
+    }
     fn vertical_extent(&self) -> (f64, f64) {
         turned_horizontal_extent(
             self.y_offset_pt,
@@ -907,6 +1150,9 @@ impl PagedDrawing for crate::ir::SheetShape {
     fn place_on_page_column(&mut self, shift_pt: f64, window: Option<SheetClipWindow>) {
         self.x_offset_pt += shift_pt;
         self.clip_window = window;
+    }
+    fn clip_window(&self) -> Option<SheetClipWindow> {
+        self.clip_window
     }
     fn vertical_extent(&self) -> (f64, f64) {
         turned_horizontal_extent(
@@ -935,6 +1181,9 @@ impl PagedDrawing for SheetChart {
             placement.x_offset_pt += shift_pt;
             placement.clip_window = window;
         }
+    }
+    fn clip_window(&self) -> Option<SheetClipWindow> {
+        self.placement.and_then(|placement| placement.clip_window)
     }
     fn vertical_extent(&self) -> (f64, f64) {
         self.placement.map_or((0.0, 0.0), |placement| {
@@ -1032,6 +1281,22 @@ fn drawings_reach_past(page: &SheetPage, edge_pt: f64) -> bool {
         .any(reaches)
 }
 
+/// Whether a drawing of `page` ends on `edge_pt`, the left edge of a column
+/// its two-cell anchor then names as its last.
+fn drawing_ends_at(page: &SheetPage, edge_pt: f64) -> bool {
+    /// Far below a printed column, above the rounding of a scaled sum.
+    const EDGE_TOLERANCE_PT: f64 = 0.01;
+    let ends_there =
+        |(x_pt, width_pt): (f64, f64)| (x_pt + width_pt - edge_pt).abs() < EDGE_TOLERANCE_PT;
+    page.images
+        .iter()
+        .map(PagedDrawing::horizontal_extent)
+        .chain(page.text_boxes.iter().map(PagedDrawing::horizontal_extent))
+        .chain(page.shapes.iter().map(PagedDrawing::horizontal_extent))
+        .chain(page.charts.iter().map(PagedDrawing::horizontal_extent))
+        .any(ends_there)
+}
+
 /// Scale the edges a drawing is cut at with the grid.
 fn scale_clip_window(window: &mut Option<SheetClipWindow>, scale: f64) {
     if let Some(window) = window {
@@ -1094,6 +1359,12 @@ fn scale_sheet_text_box(text_box: &mut crate::ir::SheetTextBox, scale: f64) {
     scale_clip_window(&mut text_box.clip_window, scale);
     text_box.width *= scale;
     text_box.height *= scale;
+    if let Some(body) = text_box.body.as_mut() {
+        body.insets.top *= scale;
+        body.insets.right *= scale;
+        body.insets.bottom *= scale;
+        body.insets.left *= scale;
+    }
     if let Some(border) = text_box.border.as_mut() {
         border.width *= scale;
     }
@@ -1101,6 +1372,10 @@ fn scale_sheet_text_box(text_box: &mut crate::ir::SheetTextBox, scale: f64) {
         scale_shape_geometry(shape, scale);
     }
     for paragraph in &mut text_box.paragraphs {
+        if let Some(mark) = paragraph.style.paragraph_mark_text_style.as_mut() {
+            let size: f64 = mark.font_size.unwrap_or(TEXT_BOX_DEFAULT_FONT_SIZE_PT);
+            mark.font_size = Some(size * scale);
+        }
         for run in &mut paragraph.runs {
             let size: f64 = run.style.font_size.unwrap_or(TEXT_BOX_DEFAULT_FONT_SIZE_PT);
             run.style.font_size = Some(size * scale);
@@ -1157,29 +1432,95 @@ fn cell_carries_ink(cell: &TableCell) -> bool {
 /// of that page-column paints. A Windows Excel export of a sheet whose title
 /// rows reach a second page-column and whose data rows do not prints that
 /// page-column on every page-row, titles only.
-fn end_sequence_at_last_inked_row(pages: &mut Vec<SheetPage>, last_inked_row_count: usize) {
-    if pages.len() <= 1 {
-        return;
-    }
-    let Some(last) = pages.last_mut() else {
-        return;
-    };
-    if last_inked_row_count == 0 {
+///
+/// `parts` are what manual row breaks split the printed range into. The last
+/// page-column runs down all of them, so a blank part of it before an inked
+/// one prints, and only the parts after its last ink are dropped.
+///
+/// Where gridlines or headings print, a page that prints does so whole: they
+/// run on to its foot, past the last inked row.
+///
+/// A print area is another matter: Windows Excel prints every page of it, so
+/// its caller drops none.
+fn end_sequence_at_last_ink(parts: &mut [PageColumns]) {
+    for part in parts.iter_mut().rev() {
+        let ink: PageColumnInk = part.inks.last().copied().unwrap_or_default();
+        if ink.titles_inked || ink.ends_a_drawing || part.pages.len() <= 1 {
+            return;
+        }
+        let Some(last) = part.pages.last_mut() else {
+            return;
+        };
+        if ink.row_count > 0 {
+            let mut kept: usize = ink
+                .row_count
+                .max(last.table.header_row_count)
+                .max(rows_down_to_drawings(last));
+            if last.table.prints_gridlines || last.table.prints_headings {
+                kept = rows_to_page_end(last, kept);
+            }
+            last.table.rows.truncate(kept);
+            return;
+        }
         // A drawing continued onto this page-column paints there even
         // though no cell does, so the tile still prints (issue #1598).
-        if last.charts.is_empty()
-            && last.images.is_empty()
-            && last.text_boxes.is_empty()
-            && last.shapes.is_empty()
-        {
-            pages.pop();
+        if carries_drawings(last) {
+            return;
         }
-        return;
+        part.pages.pop();
+        part.inks.pop();
     }
-    let kept: usize = last_inked_row_count
-        .max(last.table.header_row_count)
-        .max(rows_down_to_drawings(last));
-    last.table.rows.truncate(kept);
+}
+
+/// [`end_sequence_at_last_ink`] for pages that print over, then down: the
+/// sequence ends within the last page-row, whose blank pages after its last
+/// inked one are dropped. A blank page above it lies before that ink, so it
+/// prints.
+fn end_page_row_at_last_ink(parts: &mut [PageColumns]) {
+    let Some(part) = parts.last_mut() else {
+        return;
+    };
+    for column in (1..part.pages.len()).rev() {
+        let ink: PageColumnInk = part.inks[column];
+        let page: &mut SheetPage = &mut part.pages[column];
+        let body_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
+        let Some(starts) = page_start_rows(&page.table, body_height_pt) else {
+            return;
+        };
+        let last_page_start: usize = starts.last().copied().unwrap_or(0);
+        if ink.titles_inked
+            || ink.ends_a_drawing
+            || ink.row_count > last_page_start
+            || (carries_drawings(page) && rows_down_to_drawings(page) > last_page_start)
+        {
+            return;
+        }
+        if last_page_start > 0 {
+            page.table.rows.truncate(last_page_start);
+        } else {
+            part.pages.pop();
+            part.inks.pop();
+        }
+    }
+}
+
+fn carries_drawings(page: &SheetPage) -> bool {
+    !(page.charts.is_empty()
+        && page.images.is_empty()
+        && page.text_boxes.is_empty()
+        && page.shapes.is_empty())
+}
+
+/// `row_count` rows of `page`, and on to the end of the printed page the last
+/// of them is on.
+fn rows_to_page_end(page: &SheetPage, row_count: usize) -> usize {
+    let body_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
+    page_start_rows(&page.table, body_height_pt).map_or(row_count, |starts| {
+        starts
+            .into_iter()
+            .find(|start| *start >= row_count)
+            .unwrap_or(page.table.rows.len())
+    })
 }
 
 /// How many of a page's rows its lowest drawing reaches: the drawings print
@@ -1342,7 +1683,7 @@ fn fit_scale_to_column_breaks(
     while percent > floor_percent && percent < 100 {
         let factor: f64 = f64::from(percent) / 100.0;
         let scaled: Vec<f64> = column_widths.iter().map(|width| width * factor).collect();
-        if column_groups(&scaled, printable_width, printable_width).len() <= pages as usize {
+        if column_groups(&scaled, printable_width, printable_width, &[]).len() <= pages as usize {
             break;
         }
         percent -= 1;
@@ -1618,11 +1959,13 @@ fn prepend_title_columns(title_table: &Table, group_table: Table) -> Table {
 /// their capacity; every group holds at least one column. The first group
 /// packs against `first_group_width` (the full printable width — it shows
 /// the title columns in place); later groups pack against
-/// `overflow_group_width`, which reserves room for the prepended titles.
+/// `overflow_group_width`, which reserves room for the prepended titles. A
+/// column in `manual_starts` opens a group whatever fits.
 fn column_groups(
     column_widths: &[f64],
     first_group_width: f64,
     overflow_group_width: f64,
+    manual_starts: &[usize],
 ) -> Vec<(usize, usize)> {
     let mut groups: Vec<(usize, usize)> = Vec::new();
     let mut start: usize = 0;
@@ -1633,7 +1976,7 @@ fn column_groups(
         } else {
             overflow_group_width
         };
-        if index > start && acc + width > capacity {
+        if index > start && (acc + width > capacity || manual_starts.contains(&index)) {
             groups.push((start, index));
             start = index;
             acc = 0.0;
@@ -1675,11 +2018,12 @@ fn spill_continuation_past<'a>(
     cell: &'a TableCell,
     cell_start: usize,
     boundary: usize,
-    column_widths: &[f64],
+    table: &Table,
 ) -> Option<SpillContinuation<'a>> {
-    // Only a line painting rightwards from its own left edge continues this
-    // way; a centred or right-aligned line is cut at the page-column edge.
-    if paints_from_the_right(cell) {
+    let column_widths: &[f64] = &table.column_widths;
+    // Only a line painting towards the later columns from its own near edge
+    // continues this way; any other is cut at the page-column edge.
+    if paints_towards_earlier_columns(cell, table.right_to_left) {
         return None;
     }
     let spill_width: f64 = cell.spill_width?;
@@ -1695,19 +2039,29 @@ fn spill_continuation_past<'a>(
     })
 }
 
-/// Whether a cell's unwrapped line is anchored on its right or centre, so its
-/// spill reaches left of the cell (`spill_reach_left_pt` for a centred one).
-fn paints_from_the_right(cell: &TableCell) -> bool {
-    cell.content.iter().any(|block| {
-        matches!(
-            block,
-            Block::Paragraph(paragraph)
-                if matches!(
-                    paragraph.style.alignment,
-                    Some(crate::ir::Alignment::Center | crate::ir::Alignment::Right)
-                )
-        )
-    })
+/// Whether a cell's unwrapped line runs into `column`.
+fn line_reaches(cell: &TableCell, cell_start: usize, column: usize, table: &Table) -> bool {
+    let to_column: f64 = table.column_widths[cell_start..column.max(cell_start)]
+        .iter()
+        .sum();
+    cell.spill_line_extent
+        .is_some_and(|extent| extent.reach_pt() > to_column)
+}
+
+/// Whether a cell's unwrapped line paints towards the columns before it: one
+/// anchored on its centre does, and one anchored on its far edge, the right
+/// on a sheet from left to right.
+fn paints_towards_earlier_columns(cell: &TableCell, right_to_left: bool) -> bool {
+    use crate::ir::Alignment;
+    let alignment: Option<Alignment> = cell.content.iter().find_map(|block| match block {
+        Block::Paragraph(paragraph) => paragraph.style.alignment,
+        _ => None,
+    });
+    match alignment {
+        Some(Alignment::Center) => true,
+        Some(Alignment::Right) => !right_to_left,
+        _ => right_to_left,
+    }
 }
 
 /// Whether a cell paints any text of its own. A cell beyond the used range
@@ -1726,7 +2080,9 @@ fn cell_carries_text(cell: &TableCell) -> bool {
 /// An unmerged cell whose unwrapped line spills past the boundary is printed
 /// again on this page-column: Excel redraws the whole line in the group's
 /// first cell, shifted left by the width it already printed, and clips it at
-/// the page-column's edge. On the native export of
+/// the page-column's edge, unless the source lies before column
+/// `spills_from`, at a manual column break, and the line ends before the last
+/// printed column. On the native export of
 /// `tests/fixtures/xlsx/customers_overflow_strip.xlsx` every tail on the strip
 /// sits exactly the first page-column's 450pt to the left of where the same
 /// word stands on page 1 (issue #1381). The continuation keeps the source's
@@ -1742,7 +2098,11 @@ fn cell_carries_text(cell: &TableCell) -> bool {
 /// lands there (#631). A wrapped merge is wrapped at the whole merge's width
 /// and each part prints the share of its lines that falls there, the same
 /// way.
-fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSlice {
+fn slice_table_columns(
+    table: &Table,
+    (start, end): (usize, usize),
+    spills_from: usize,
+) -> ColumnGroupSlice {
     let column_count: usize = table.column_widths.len();
     // Tracks rows still covered by a row-spanning cell, per column.
     let mut rowspan_remaining: Vec<usize> = vec![0; column_count];
@@ -1751,8 +2111,11 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
     let mut rows: Vec<TableRow> = Vec::with_capacity(table.rows.len());
     let mut inked_row_count: usize = 0;
     let mut repeated_titles_inked: bool = false;
-    let repeated_titles = table.non_repeating_header_row_count
-        ..table.non_repeating_header_row_count + table.header_row_count;
+    let RepeatedRows {
+        strip,
+        titles_start,
+        titles_end,
+    } = RepeatedRows::of(table);
     for (row_index, row) in table.rows.iter().enumerate() {
         let mut column_cursor: usize = 0;
         let mut cells: Vec<TableCell> = Vec::new();
@@ -1760,7 +2123,7 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
         // The line, if any, still reaching into this group from a cell on an
         // earlier page-column. Only a row's last text before the boundary can
         // reach it: any later text or merge blocks the spill first.
-        let mut pending_continuation: Option<SpillContinuation<'_>> = None;
+        let mut pending_continuation: Option<(SpillContinuation<'_>, bool)> = None;
         // One past the last row a painting cell here spans down to: a merge
         // paints on through every row it covers.
         let mut row_ink_reach: usize = 0;
@@ -1785,10 +2148,11 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
             }
 
             if cell_end <= start {
-                if let Some(continuation) =
-                    spill_continuation_past(cell, cell_start, start, &table.column_widths)
+                if let Some(continuation) = spill_continuation_past(cell, cell_start, start, table)
                 {
-                    pending_continuation = Some(continuation);
+                    let goes_on: bool = cell_start >= spills_from
+                        || line_reaches(cell, cell_start, column_count - 1, table);
+                    pending_continuation = Some((continuation, goes_on));
                 } else if cell_carries_text(cell) || span > 1 {
                     pending_continuation = None;
                 }
@@ -1843,7 +2207,7 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
                         let left: f64 = left.min(before);
                         sliced.spill_reach_left_pt = Some(left);
                         sliced.spill_width = Some(own + left + right.min(after));
-                    } else if paints_from_the_right(&sliced) {
+                    } else if paints_towards_earlier_columns(&sliced, table.right_to_left) {
                         sliced.spill_width = Some(spill.min(own + before));
                     } else {
                         let available: f64 = table.column_widths[overlap_start..end].iter().sum();
@@ -1863,14 +2227,23 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
                     && span == 1
                     && cell.row_span <= 1
                     && !cell_carries_text(cell)
-                    && let Some(continuation) = pending_continuation.take()
+                    && let Some((continuation, goes_on)) = pending_continuation.take()
                 {
+                    // A line that ends at a manual break still makes the
+                    // rows it would have run on over count as used.
+                    cell_paints = true;
+                    if !goes_on {
+                        row_paints = true;
+                        row_ink_reach = row_ink_reach.max(row_index + 1);
+                        cells.push(sliced);
+                        column_cursor = cell_end;
+                        continue;
+                    }
                     sliced.content = continuation.source.content.clone();
                     sliced.spill_width = Some(continuation.remaining_pt.min(group_width));
                     sliced.spill_continuation_offset_pt = Some(continuation.offset_pt);
                     sliced.padding = continuation.source.padding;
                     sliced.vertical_align = continuation.source.vertical_align;
-                    cell_paints = true;
                 }
                 row_paints |= cell_paints;
                 if cell_paints {
@@ -1898,9 +2271,10 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
             cells,
             height: row.height,
         });
-        if row_paints {
+        // The column letters of printed headings are no ink of the sheet's.
+        if row_paints && row_index >= strip {
             inked_row_count = inked_row_count.max(row_ink_reach);
-            repeated_titles_inked |= repeated_titles.contains(&row_index);
+            repeated_titles_inked |= (titles_start..titles_end).contains(&row_index);
         }
     }
     let inked_row_count: usize = inked_row_count.min(rows.len());
@@ -1922,6 +2296,7 @@ fn slice_table_columns(table: &Table, start: usize, end: usize) -> ColumnGroupSl
         prints_headings: table.prints_headings,
         centers_between_print_margins: table.centers_between_print_margins,
         centers_vertically_between_print_margins: table.centers_vertically_between_print_margins,
+        right_to_left: table.right_to_left,
         print_scale: table.print_scale,
     };
     ColumnGroupSlice {
@@ -1963,7 +2338,7 @@ struct ColumnGroupSlice {
 /// [`split_sheet_page_by_width`]; past it, the drawings' parts are not printed.
 #[cfg(test)]
 fn split_drawing_only_page(page: SheetPage, max_page_columns: Option<usize>) -> ColumnSplit {
-    split_drawing_only_page_across(page, max_page_columns, &[], 0.0)
+    split_drawing_only_page_across(page, max_page_columns, &[], 0.0, &[])
 }
 
 /// [`split_drawing_only_page`] on the sheet's own columns: each page-column
@@ -1977,6 +2352,7 @@ fn split_drawing_only_page_across(
     max_page_columns: Option<usize>,
     column_tracks_pt: &[f64],
     frame_right_pt: f64,
+    manual_starts: &[usize],
 ) -> ColumnSplit {
     let unsplit = |page: SheetPage| ColumnSplit {
         pages: vec![page],
@@ -2005,7 +2381,12 @@ fn split_drawing_only_page_across(
     );
     // A drawing ending within the printable width can still cross the edge
     // of the last column that fits it, and so reach a second page-column.
-    let mut lefts: Vec<f64> = page_row_tops_pt(column_tracks_pt, printable_width, right_extent);
+    let mut lefts: Vec<f64> = page_row_tops_pt(
+        column_tracks_pt,
+        printable_width,
+        right_extent,
+        manual_starts,
+    );
     // Past the columns priced, page-columns are a printable width each.
     while let Some(&last) = lefts.last()
         && last + printable_width < right_extent
@@ -2062,14 +2443,26 @@ pub(super) fn split_drawing_only_sheet(
     column_tracks_pt: &[f64],
     row_tracks_pt: &[f64],
     frame_reach_pt: (f64, f64),
+    flow: &PageFlow,
 ) -> ColumnSplit {
-    let across: ColumnSplit =
-        split_drawing_only_page_across(page, max_page_columns, column_tracks_pt, frame_reach_pt.0);
+    let across: ColumnSplit = split_drawing_only_page_across(
+        page,
+        max_page_columns,
+        column_tracks_pt,
+        frame_reach_pt.0,
+        &flow.column_starts,
+    );
+    let columns: Vec<Vec<SheetPage>> = across
+        .pages
+        .into_iter()
+        .map(|page| {
+            split_drawing_only_page_down(page, row_tracks_pt, frame_reach_pt.1, &flow.row_starts)
+        })
+        .collect();
     ColumnSplit {
-        pages: across
-            .pages
+        pages: in_page_order(columns, flow.over_then_down)
             .into_iter()
-            .flat_map(|page| split_drawing_only_page_down(page, row_tracks_pt, frame_reach_pt.1))
+            .map(mirror_page)
             .collect(),
         ..across
     }
@@ -2092,16 +2485,29 @@ fn last_track_reach_pt(tracks_pt: &[f64]) -> f64 {
 /// Where each page-row of a drawing-only sheet starts, in sheet points: the
 /// first at the sheet's top, every later one at the row boundary after the
 /// last row that fits `printable_height_pt` (a row taller than that page
-/// fills one alone), until `bottom_pt` is reached.
-fn page_row_tops_pt(row_tracks_pt: &[f64], printable_height_pt: f64, bottom_pt: f64) -> Vec<f64> {
+/// fills one alone) or at a row in `manual_starts`, until `bottom_pt` is
+/// reached.
+fn page_row_tops_pt(
+    row_tracks_pt: &[f64],
+    printable_height_pt: f64,
+    bottom_pt: f64,
+    manual_starts: &[usize],
+) -> Vec<f64> {
+    // Excel keeps no more breaks than this on a sheet.
+    const MOST_BREAKS: usize = 1_026;
+    let manual_starts: std::collections::HashSet<usize> =
+        manual_starts.iter().copied().take(MOST_BREAKS).collect();
     let mut tops: Vec<f64> = vec![0.0];
     let mut page_top_pt: f64 = 0.0;
     let mut row_top_pt: f64 = 0.0;
-    for &track_pt in row_tracks_pt {
+    for (row, &track_pt) in row_tracks_pt.iter().enumerate() {
         if row_top_pt >= bottom_pt {
             break;
         }
-        if row_top_pt > page_top_pt && row_top_pt + track_pt - page_top_pt > printable_height_pt {
+        if row_top_pt > page_top_pt
+            && (row_top_pt + track_pt - page_top_pt > printable_height_pt
+                || manual_starts.contains(&row))
+        {
             page_top_pt = row_top_pt;
             tops.push(page_top_pt);
         }
@@ -2119,6 +2525,7 @@ fn split_drawing_only_page_down(
     page: SheetPage,
     row_tracks_pt: &[f64],
     frame_bottom_pt: f64,
+    manual_starts: &[usize],
 ) -> Vec<SheetPage> {
     let printable_height_pt: f64 = page.size.height - page.margins.top - page.margins.bottom;
     let chart_extent = |chart: &SheetChart| {
@@ -2152,10 +2559,12 @@ fn split_drawing_only_page_down(
             frame_bottom_pt.max(last_track_reach_pt(row_tracks_pt)),
             f64::max,
         );
-    if printable_height_pt <= 0.0 || bottom_pt <= printable_height_pt {
+    if printable_height_pt <= 0.0 || (bottom_pt <= printable_height_pt && manual_starts.is_empty())
+    {
         return vec![page];
     }
-    let tops: Vec<f64> = page_row_tops_pt(row_tracks_pt, printable_height_pt, bottom_pt);
+    let tops: Vec<f64> =
+        page_row_tops_pt(row_tracks_pt, printable_height_pt, bottom_pt, manual_starts);
     if tops.len() <= 1 {
         return vec![page];
     }

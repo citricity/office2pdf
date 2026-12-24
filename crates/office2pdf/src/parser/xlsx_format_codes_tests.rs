@@ -34,34 +34,23 @@ fn irregular_decimals_print_their_significant_digits_then_the_zeros_past_them() 
     ];
     for (value, format, expected) in cases {
         assert_eq!(
-            irregular_decimal_text(value, format).as_deref(),
+            number_text(value, format).as_deref(),
             Some(expected),
             "{value} {format}"
         );
     }
-    // Plain decimals stay with the dependency.
-    assert_eq!(irregular_decimal_text(1.5, "0.00"), None);
-    assert_eq!(irregular_decimal_text(1.5, "0.0#"), None);
 }
 
 #[test]
 fn a_grouped_or_padded_percentage_keeps_its_integer_pattern() {
+    assert_eq!(number_text(0.1234, "0,00%").as_deref(), Some("012%"));
+    assert_eq!(number_text(0.5, "0,00%").as_deref(), Some("050%"));
+    assert_eq!(number_text(12.3456, "0,00%").as_deref(), Some("1,235%"));
     assert_eq!(
-        grouped_percent_text(0.1234, "0,00%").as_deref(),
-        Some("012%")
-    );
-    assert_eq!(grouped_percent_text(0.5, "0,00%").as_deref(), Some("050%"));
-    assert_eq!(
-        grouped_percent_text(12.3456, "0,00%").as_deref(),
-        Some("1,235%")
-    );
-    assert_eq!(
-        grouped_percent_text(12.3456, "#,##0.0%").as_deref(),
+        number_text(12.3456, "#,##0.0%").as_deref(),
         Some("1,234.6%")
     );
-    assert_eq!(grouped_percent_text(1.065, "000%").as_deref(), Some("107%"));
-    assert_eq!(grouped_percent_text(0.25, "0%"), None);
-    assert_eq!(grouped_percent_text(0.25, "0.0%"), None);
+    assert_eq!(number_text(1.065, "000%").as_deref(), Some("107%"));
 }
 
 #[test]
@@ -137,4 +126,121 @@ fn time_codes_beside_elapsed_ones_read_as_windows_excel_reads_them() {
     }
     assert_eq!(text(-0.25, "[m]:mm", true).as_deref(), Some("-360:01"));
     assert_eq!(text(-0.25, "[m]:mm", false).as_deref(), Some("#VALUE!"));
+}
+
+/// Printed by Windows Excel for Microsoft 365 (trailing spaces aside).
+#[test]
+fn digits_fall_into_their_placeholders_around_literals_and_currency_symbols() {
+    let cases: &[(f64, &str, &str)] = &[
+        (
+            1234567.891234,
+            r####"#,##0.000" "###" "###"####,
+            "1,234,567.891 234",
+        ),
+        (1234.5, r"#,##0.00\ [$USD]", "1,234.50 USD"),
+        (-1234.5, r"#,##0.00\ [$USD]", "-1,234.50 USD"),
+        (1234.5, "[$HKD $]#,##0", "HKD $1,235"),
+        (-5.0, "[$HKD $]#,##0", "-HKD $5"),
+        (
+            4.0,
+            r####"#,##0.00" "[$€-40C];[Red]"-"#,##0.00" "[$€-40C]"####,
+            "4.00 €",
+        ),
+        (
+            -4.0,
+            r####"#,##0.00" "[$€-40C];[Red]"-"#,##0.00" "[$€-40C]"####,
+            "-4.00 €",
+        ),
+        (
+            12.34,
+            r#"0\ "dollars and"\ .00\ "cents""#,
+            "12 dollars and .34 cents",
+        ),
+        (
+            0.5,
+            r#"0\ "dollars and"\ .00\ "cents""#,
+            "0 dollars and .50 cents",
+        ),
+        (1234.0, r"(###)\ ###\-####", "() -1234"),
+        (5551234.0, r"(###)\ ###\-####", "() 555-1234"),
+        (2125551234.0, r"(###)\ ###\-####", "(212) 555-1234"),
+        (1234.0, r"000\-00\-0000", "000-00-1234"),
+        (123456789012.0, r"000\-00\-0000", "123456-78-9012"),
+        (1.25, r#"0.0"x"0"#, "1.2x5"),
+        (1234567.0, r####"#,##0,"k""####, "1,235k"),
+        (400.0, r####"#,##0,"k""####, "0k"),
+        (1234567.0, r#"0.00,,"M""#, "1.23M"),
+        (0.12345, "#,##0.0#%", "12.35%"),
+        (12.5, "#,##0.0#%", "1,250.0%"),
+        (0.5, r#"0"%"0%"#, "5%0%"),
+        (1234567.0, "# ##0", "1234 567"),
+        (123.0, "0-0", "12-3"),
+        (-5.0, "-0", "--5"),
+        (-5.0, "(0)", "-(5)"),
+        (0.0, "#.##", "."),
+        (3.0, "#.##", "3."),
+        (1.234, ".00", "1.23"),
+        (-0.2, "#,##0;(#,##0)", "(0)"),
+        (-0.01, "0.0;-0.0", "-0.0"),
+        (-0.2, "0", "0"),
+        (-0.004, "0.00", "0.00"),
+        (1.005, "0.00", "1.01"),
+        (-0.5, r"0.0%;\(0.0%\)", "(50.0%)"),
+        (-5.0, r"[$€-407]\ #,##0.00", "-€ 5.00"),
+    ];
+    for (value, format, expected) in cases {
+        assert_eq!(
+            number_text(*value, format).as_deref(),
+            Some(*expected),
+            "{value} {format}"
+        );
+    }
+    for format in [
+        "General",
+        "d/m/yy",
+        "# ?/?",
+        "0.0E+00",
+        "@",
+        "[>5]0;0.0",
+        "[h]:mm",
+    ] {
+        assert_eq!(number_text(1.5, format), None, "{format}");
+    }
+}
+
+#[test]
+fn a_numeral_system_prefix_writes_the_digits_in_its_script() {
+    let print =
+        |format: &str, text: &str| native_zero(format).map(|zero| in_native_digits(text, zero));
+    assert_eq!(print("[$-3000401]0.0", "123.4").as_deref(), Some("۱۲۳.۴"));
+    assert_eq!(print("[$-2000000]#,##0", "1,234").as_deref(), Some("١,٢٣٤"));
+    assert_eq!(print("[$-4000439]0", "123").as_deref(), Some("१२३"));
+    assert_eq!(print("[$-D00041E]0", "123").as_deref(), Some("๑๒๓"));
+    assert_eq!(print("[$-1000401]0", "123"), None);
+    assert_eq!(print("[$-401]0", "123"), None);
+}
+
+#[test]
+fn japanese_era_codes_print_the_era_and_its_year() {
+    let print = |value: f64, format: &str| {
+        super::super::xlsx_cells::format_number_with_code(value, format, false)
+    };
+    let long: &str = r#"[$-411]ggge"年"m"月"d"日""#;
+    assert_eq!(print(45300.0, long), "令和6年1月9日");
+    assert_eq!(print(43600.0, long), "令和1年5月15日");
+    assert_eq!(
+        print(43700.0, r#"[$-ja-JP-x-gannen]ggge"年"m"月"d"日";@"#),
+        "令和元年8月23日"
+    );
+    assert_eq!(print(30000.0, "[$-411]ge.m.d"), "S57.2.18");
+    assert_eq!(print(45300.0, r"[$-411]ggee\.mm"), "令06.01");
+    // Neither `General`'s letters nor an exponent's are era codes.
+    assert_eq!(print(5.0, "[$-411]General"), "5");
+    assert_eq!(
+        print(12345.0, "[$-411]0.00E+00;-0.00E+00"),
+        print(12345.0, "0.00E+00;-0.00E+00")
+    );
+    // Without a Japanese locale there are no eras: `e` is the year.
+    assert_eq!(print(45300.0, "[$-404]e/m/d"), "2024/1/9");
+    assert_eq!(print(45300.0, r#"[$]ggge"年"m"月"d"日";@"#), "2024年1月9日");
 }

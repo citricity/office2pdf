@@ -86,6 +86,24 @@ pub(super) fn printed_chart_box(setup: &ChartsheetPrintSetup) -> ChartsheetChart
     }
 }
 
+/// The box a chartsheet's chart prints in on Excel for Windows: the position
+/// and the extent its drawing anchor states, from the margins' corner. That
+/// Excel keeps the window's own size there and prints it unscaled, past the far
+/// margins where it is larger. `None` when the anchor states no extent.
+pub(super) fn anchored_chart_box(
+    anchor: Option<&super::xlsx_drawing::ImageAnchorGeometry>,
+) -> Option<ChartsheetChartBox> {
+    const EMU_PER_PT: f64 = 12_700.0;
+    let anchor = anchor?;
+    let (width, height): (i64, i64) = anchor.ext_emu?;
+    (width > 0 && height > 0).then(|| ChartsheetChartBox {
+        x_offset_pt: anchor.from_col_off_emu as f64 / EMU_PER_PT,
+        y_offset_pt: anchor.from_row_off_emu as f64 / EMU_PER_PT,
+        width: width as f64 / EMU_PER_PT,
+        height: height as f64 / EMU_PER_PT,
+    })
+}
+
 /// Every chartsheet in the workbook, keyed by the name `xl/workbook.xml` gives
 /// it — the same key the drawing maps use.
 pub(super) fn chartsheet_print_setups(data: &[u8]) -> HashMap<String, ChartsheetPrintSetup> {

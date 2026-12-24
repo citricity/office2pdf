@@ -917,3 +917,29 @@ fn brace_pair_separates_enclosed_fill_from_open_outline() {
     };
     assert!(subpaths.iter().all(|p| !p.closed));
 }
+
+/// `wedgeRectCallout` runs the side nearest its tip out to it.
+#[test]
+fn a_rect_callout_points_at_its_tip() {
+    let outline = |adjust: [f64; 2]| {
+        let ShapeKind::Polygon { vertices } = prst_to_shape_kind(
+            "wedgeRectCallout",
+            100.0,
+            50.0,
+            false,
+            false,
+            ArrowHead::None,
+            ArrowHead::None,
+            &adjust,
+        ) else {
+            panic!("an outline");
+        };
+        vertices
+    };
+    let below = outline([25_000.0, 150_000.0]);
+    assert_eq!(below.len(), 7);
+    assert_eq!(below[4], (0.75, 2.0), "between the right and left feet");
+    assert!(below[3].1 == 1.0 && below[5].1 == 1.0);
+    let left = outline([-150_000.0, 10_000.0]);
+    assert_eq!(left[5], (-1.0, 0.6));
+}

@@ -428,6 +428,68 @@ fn test_row_page_breaks_split_into_pages() {
     assert_eq!(cell_text(&tp1.table.rows[2].cells[0]), "R5");
 }
 
+/// Every cell text of each page, in printing order.
+fn page_texts(doc: &Document) -> Vec<Vec<String>> {
+    (0..doc.pages.len())
+        .map(|index| {
+            get_sheet_page(doc, index)
+                .table
+                .rows
+                .iter()
+                .flat_map(|row| row.cells.iter().map(cell_text))
+                .filter(|text| !text.is_empty())
+                .collect()
+        })
+        .collect()
+}
+
+/// Excel prints down, then over: the rows below a manual break come before
+/// the second page-column of the rows above it.
+#[test]
+fn rows_below_a_manual_break_print_before_the_next_page_column() {
+    let data = build_xlsx_with_row_breaks(
+        &[
+            ("A1", "top left"),
+            ("T1", "top right"),
+            ("A3", "bottom left"),
+            ("T3", "bottom right"),
+        ],
+        &[2],
+    );
+    let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+
+    let order: Vec<Vec<String>> = page_texts(&doc);
+    let position = |text: &str| {
+        order
+            .iter()
+            .position(|page| page.iter().any(|cell| cell == text))
+            .unwrap_or_else(|| panic!("{text} did not print: {order:?}"))
+    };
+    assert_eq!(position("top left"), 0);
+    assert_eq!(position("bottom left"), 1);
+    assert_eq!(position("bottom right"), position("top right") + 1);
+}
+
+/// Only the sheet's last page-column ends at its last row with ink, so a
+/// break's rows that are blank there still print a page when later ones are
+/// not, and none when nothing follows.
+#[test]
+fn blank_rows_between_breaks_end_only_the_last_page_column() {
+    let pages_with_right_cell_at = |right: &str| {
+        let data = build_xlsx_with_row_breaks(
+            &[("A1", "a"), ("A3", "b"), ("A5", "c"), (right, "right")],
+            &[2, 4],
+        );
+        let (doc, _warnings) = XlsxParser.parse(&data, &ConvertOptions::default()).unwrap();
+        page_texts(&doc)
+    };
+    let last: Vec<Vec<String>> = pages_with_right_cell_at("T5");
+    let first: Vec<Vec<String>> = pages_with_right_cell_at("T1");
+    assert_eq!(last.last(), Some(&vec!["right".to_string()]));
+    assert_eq!(first.last(), Some(&vec!["right".to_string()]));
+    assert_eq!(last.len(), first.len() + 2);
+}
+
 #[test]
 fn test_multiple_row_page_breaks() {
     let data = build_xlsx_with_row_breaks(

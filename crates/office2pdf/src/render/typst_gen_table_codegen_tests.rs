@@ -80,6 +80,7 @@ fn test_table_with_default_cell_padding() {
         prints_headings: false,
         centers_between_print_margins: false,
         centers_vertically_between_print_margins: false,
+        right_to_left: false,
         print_scale: None,
     };
     let doc = make_doc(vec![make_flow_page(vec![Block::Table(table)])]);
@@ -139,6 +140,7 @@ fn test_table_cell_with_padding_override() {
         prints_headings: false,
         centers_between_print_margins: false,
         centers_vertically_between_print_margins: false,
+        right_to_left: false,
         print_scale: None,
     };
     let doc = make_doc(vec![make_flow_page(vec![Block::Table(table)])]);
@@ -174,6 +176,7 @@ fn test_table_alignment_center_wraps_table() {
         prints_headings: false,
         centers_between_print_margins: false,
         centers_vertically_between_print_margins: false,
+        right_to_left: false,
         print_scale: None,
     };
     let doc = make_doc(vec![make_flow_page(vec![Block::Table(table)])]);
@@ -1083,6 +1086,7 @@ fn bottom_aligned_spill_cell_anchors_its_line_box_at_the_bottom() {
         prints_headings: false,
         centers_between_print_margins: false,
         centers_vertically_between_print_margins: false,
+        right_to_left: false,
         ..Table::default()
     };
     let doc = make_doc(vec![make_flow_page(vec![Block::Table(table)])]);
@@ -1159,6 +1163,7 @@ fn center_aligned_spill_cell_sizes_its_clip_box_from_its_own_font() {
             prints_headings: false,
             centers_between_print_margins: false,
             centers_vertically_between_print_margins: false,
+            right_to_left: false,
             ..Table::default()
         };
         let doc = make_doc(vec![make_flow_page(vec![Block::Table(table)])]);
@@ -1254,6 +1259,7 @@ fn a_spill_clip_box_stops_at_the_cell_edge_its_anchor_faces() {
             prints_headings: false,
             centers_between_print_margins: false,
             centers_vertically_between_print_margins: false,
+            right_to_left: false,
             ..Table::default()
         };
         let doc = make_doc(vec![make_flow_page(vec![Block::Table(table)])]);
@@ -2046,6 +2052,7 @@ fn spill_cell_text_is_not_wrapped_by_its_clip_box() {
         prints_headings: false,
         centers_between_print_margins: false,
         centers_vertically_between_print_margins: false,
+        right_to_left: false,
         ..Table::default()
     };
     let doc = make_doc(vec![make_flow_page(vec![Block::Table(table)])]);
@@ -2176,6 +2183,7 @@ fn a_row_minimum_height_emits_a_strut_rather_than_a_fixed_row() {
         prints_headings: false,
         centers_between_print_margins: false,
         centers_vertically_between_print_margins: false,
+        right_to_left: false,
         print_scale: None,
     };
     let doc = make_doc(vec![make_flow_page(vec![Block::Table(table)])]);

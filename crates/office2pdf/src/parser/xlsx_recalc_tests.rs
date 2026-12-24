@@ -338,6 +338,32 @@ fn test_a_libreoffice_add_in_function_prints_name_error() {
     assert_eq!(column[1], "#NAME?");
 }
 
+/// An add-in linked as an external book has gone with the machine that saved
+/// the file: probed, Excel prints `#NAME?`, and `IFERROR` catches it.
+#[test]
+fn test_a_function_of_an_external_book_prints_name_error() {
+    let data: String = column_a(&[
+        &formula("A1", r#"[1]!Quote("x")"#, "old", Some("str"), 0),
+        &formula(
+            "A2",
+            r#"IFERROR([1]!Quote(1),"caught")"#,
+            "old",
+            Some("str"),
+            0,
+        ),
+    ]);
+    let sheets = [("Sheet1", data.as_str())];
+    assert_eq!(
+        printed_column_a(&workbook(&sheets, "")),
+        ["#NAME?", "caught"]
+    );
+    // Results current Excel calculated are kept.
+    assert_eq!(
+        printed_column_a(&workbook(&sheets, r#"<calcPr calcId="191029"/>"#)),
+        ["old", "old"]
+    );
+}
+
 #[test]
 fn test_an_unmodelled_function_keeps_its_cached_value() {
     let data: String = column_a(&[

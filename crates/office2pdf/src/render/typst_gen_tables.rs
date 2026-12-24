@@ -877,8 +877,8 @@ fn icon_sprite_box(content: &str) -> String {
     )
 }
 
-/// The drawn shape for an icon-set glyph, or `None` for the sets that stay
-/// characters — symbols, flags, stars.
+/// The drawn shape for an icon-set glyph, or `None` for a character no set
+/// uses.
 fn icon_shape(glyph: &str, color: Option<Color>, shading: Option<IconShading>) -> Option<String> {
     if glyph == crate::ir::ICON_CIRCLE {
         let paint: String = color
@@ -899,6 +899,40 @@ fn icon_shape(glyph: &str, color: Option<Color>, shading: Option<IconShading>) -
         )));
     }
     arrow_icon_polygon(glyph, color, shading)
+        .or_else(|| super::icons::icon_sprite(glyph, shading, ICON_SET_BOX_SIZE_PT))
+}
+
+/// Where Windows Excel starts an icon inside its cell, and ends one aligned
+/// right, as a share of the icon's side.
+const WINDOWS_ICON_INSET_FRACTION: f64 = 0.12;
+
+/// The `#place(...)` that seats an icon as Windows Excel does: on the cell's
+/// line of text wherever that stands in the row, one point larger than the
+/// font. Beside its value the icon keeps to the cell's left; alone it takes
+/// the value's alignment. `icon` is drawn for [`ICON_SET_BOX_SIZE_PT`].
+fn windows_seated_icon(
+    icon: &str,
+    seat: crate::ir::SheetIconSeat,
+    vertical: Option<CellVerticalAlign>,
+    inset: Insets,
+) -> String {
+    let side: f64 = seat.side_pt();
+    let edge: f64 = side * WINDOWS_ICON_INSET_FRACTION;
+    let (horizontal, dx): (&str, f64) = match seat.alignment {
+        Some(Alignment::Center) => ("center", (inset.right - inset.left) / 2.0),
+        Some(Alignment::Right) => ("right", inset.right - edge),
+        _ => ("left", edge - inset.left),
+    };
+    let vertical: &str = match vertical {
+        Some(CellVerticalAlign::Top) => "top",
+        Some(CellVerticalAlign::Center) => "horizon",
+        _ => "bottom",
+    };
+    let percent: String = format_geometry(side / ICON_SET_BOX_SIZE_PT * 100.0);
+    format!(
+        "#place({horizontal} + {vertical}, dx: {}pt, scale(x: {percent}%, y: {percent}%, origin: top + left, reflow: true, {icon}))",
+        format_geometry(dx),
+    )
 }
 
 /// Build the Typst `polygon` for one of the arrow icon-set glyphs, or `None`
@@ -1400,6 +1434,18 @@ fn generate_table_cell(
             icon_shape(icon, cell.icon_color, cell.icon_shading),
             cell.icon_color,
         ) {
+            (Some(shape), _) if cell.icon_seat.is_some() => {
+                if let Some(seat) = cell.icon_seat {
+                    let shape = super::icons::windows_arrow_sprite(
+                        icon,
+                        cell.icon_shading,
+                        ICON_SET_BOX_SIZE_PT,
+                    )
+                    .unwrap_or(shape);
+                    let vertical = cell.vertical_align.or(ctx.table_default_vertical_align);
+                    out.push_str(&windows_seated_icon(&shape, seat, vertical, cell_inset));
+                }
+            }
             (Some(polygon), _) => {
                 let _ = write!(out, "{anchor}{polygon})");
             }
@@ -1543,6 +1589,10 @@ fn generate_table_cell(
         // by the merge's width before this part, and clipped at this part's
         // gridlines (issue #631).
         let merge_window: Option<crate::ir::SheetMergeWindow> = cell.merge_window;
+        // On a sheet from right to left, a line goes on leftwards from an
+        // earlier page: the window's clip opens left of this cell.
+        let leftward_window: Option<(crate::ir::SheetMergeWindow, f64)> =
+            merge_window.zip(cell.spill_reach_left_pt);
         let opens_on_gridline: bool = continuation_offset_pt.is_some() || merge_window.is_some();
         let anchor = if merge_window.is_some() {
             "left"
@@ -1675,6 +1725,10 @@ fn generate_table_cell(
             (None, true) => Some((-spill_inset.left, 0.0)),
             (None, false) => None,
         };
+        let placement_shift: Option<(f64, f64)> = match (placement_shift, leftward_window) {
+            (Some((dx, dy)), Some((_, left_pt))) => Some((dx - left_pt, dy)),
+            (shift, _) => shift,
+        };
         let placement_shift: Option<(f64, f64)> = match placement_shift {
             Some((dx, dy)) => Some((dx + centre_shift_pt, dy + seat_shortfall_pt)),
             None if seat_shortfall_pt > 0.0 || centre_shift_pt != 0.0 => {
@@ -1687,18 +1741,18 @@ fn generate_table_cell(
         // the strip for a line that ends before it, so the placement is
         // gated on the laid-out width reaching this gridline: the text
         // origin sits `offset - inset` before it (issue #1381).
-        let placement_gate: String = match continuation_offset_pt {
-            Some(offset_pt) => format!(
+        let printed_before_pt: Option<f64> = continuation_offset_pt
+            .map(|offset_pt| offset_pt - spill_inset.left)
+            .or(leftward_window
+                .map(|(window, _)| window.width_pt - spill_width - spill_inset.right));
+        let placement_gate: String = match printed_before_pt {
+            Some(printed_pt) => format!(
                 "if measure(o2p-spill).width > {}pt {{",
-                format_geometry(offset_pt - spill_inset.left)
+                format_geometry(printed_pt)
             ),
             None => String::new(),
         };
-        let placement_gate_close: &str = if continuation_offset_pt.is_some() {
-            "}"
-        } else {
-            ""
-        };
+        let placement_gate_close: &str = if printed_before_pt.is_some() { "}" } else { "" };
         if let Some((placement_dx, placement_dy)) = placement_shift {
             let _ = write!(
                 out,
@@ -1773,7 +1827,7 @@ fn generate_table_cell(
                         .sheet_cell_box
                         .as_ref()
                         .and_then(|cell_box| cell_box.turned_line_measure_pt);
-                    let horizontal: &str = match measure_pt.and(first_paragraph_alignment(cell)) {
+                    let horizontal: &str = match first_paragraph_alignment(cell) {
                         Some(Alignment::Left) => "left",
                         Some(Alignment::Center) => "center",
                         Some(Alignment::Right) => "right",
@@ -1818,7 +1872,13 @@ fn generate_table_cell(
                             let along_row: Vec<Block> = turned_lines_along_row(cell, degrees);
                             generate_sheet_cell_content(&mut body, &along_row, ctx, 0.0)?;
                         }
-                        None => generate_sheet_cell_content(&mut body, &cell.content, ctx, 0.0)?,
+                        // The turned box is the cell's one line, which the
+                        // placement above aligns. Aligned inside the box too,
+                        // the line moved along the row.
+                        None => {
+                            let line: Vec<Block> = with_paragraph_alignment(cell, None);
+                            generate_sheet_cell_content(&mut body, &line, ctx, 0.0)?;
+                        }
                     }
                     body.push_str("]]]");
                     if clipped {
@@ -1877,12 +1937,17 @@ fn turned_lines_along_row(cell: &TableCell, degrees: f64) -> Vec<Block> {
         Some(toward_top) if toward_top == (degrees > 0.0) => Alignment::Right,
         Some(_) => Alignment::Left,
     };
+    with_paragraph_alignment(cell, Some(alignment))
+}
+
+/// The cell's content with `alignment` on each of its paragraphs.
+fn with_paragraph_alignment(cell: &TableCell, alignment: Option<Alignment>) -> Vec<Block> {
     cell.content
         .iter()
         .map(|block| match block {
             Block::Paragraph(paragraph) => {
                 let mut paragraph = paragraph.clone();
-                paragraph.style.alignment = Some(alignment);
+                paragraph.style.alignment = alignment;
                 Block::Paragraph(paragraph)
             }
             other => other.clone(),
@@ -2166,6 +2231,42 @@ fn generate_sparkline_overlay(
     let track_height_pt = cell_track_height.or(row_height).unwrap_or(20.0 * scale);
     let declared_width_pt = track_width_pt / scale;
     let declared_height_pt = track_height_pt / scale;
+    // Excel for Mac's raster below was read off plain lines only; any other
+    // sparkline prints as on Windows there too.
+    if ctx.table_seats_on_windows_descent || sparkline.kind != SparklineKind::Line {
+        // Windows leaves the gridline's device unit at the cell's left and
+        // top, and lays drawings, these among them, out from the margins
+        // where its grid starts a little further in.
+        const GRIDLINE_PT: f64 = 0.12;
+        let grid_inset_pt: f64 = if ctx.table_seats_on_windows_descent {
+            crate::parser::xlsx::GRID_INSET_PT
+        } else {
+            0.0
+        };
+        let (width_pt, height_pt) = (
+            (track_width_pt - GRIDLINE_PT).max(1.0),
+            (track_height_pt - GRIDLINE_PT).max(1.0),
+        );
+        let Some(data) = super::super::windows_sparkline::png(
+            sparkline,
+            width_pt / scale,
+            height_pt / scale,
+            scale,
+        ) else {
+            return;
+        };
+        let path = ctx.add_generated_png(data);
+        let _ = write!(
+            out,
+            "#place(top + left, dx: {}pt, dy: {}pt, image(\"{}\", width: {}pt, height: {}pt, fit: \"stretch\"))",
+            format_geometry(GRIDLINE_PT - grid_inset_pt - inset.left),
+            format_geometry(GRIDLINE_PT - grid_inset_pt - inset.top),
+            path,
+            format_f64(width_pt),
+            format_f64(height_pt),
+        );
+        return;
+    }
     let pixel_width = declared_width_pt.round().max(1.0) as u32;
     let pixel_height = (declared_height_pt - 1.0).round().max(1.0) as u32;
     let frame_width_pt = (declared_width_pt - 1.0).max(1.0) * scale;
@@ -2219,6 +2320,7 @@ fn sparkline_png(sparkline: &SparklineInfo, width: u32, height: u32) -> Option<V
                 (x, y)
             })
         })
+        .filter(|point| point.is_some() || !sparkline.spans_gaps)
         .collect();
     let segments: Vec<((f64, f64), (f64, f64))> = points
         .windows(2)
@@ -2297,10 +2399,7 @@ mod sparkline_tests {
 
     #[test]
     fn flat_series_matches_excels_42_by_18_quarter_coverage_raster() {
-        let sparkline = SparklineInfo {
-            values: vec![Some(565.0); 12],
-            color: Color::new(0x29, 0x74, 0x4F),
-        };
+        let sparkline = SparklineInfo::line(vec![Some(565.0); 12], Color::new(0x29, 0x74, 0x4F));
         let png = sparkline_png(&sparkline, 42, 18).expect("a line must rasterise");
         let image = image::load_from_memory(&png).unwrap().to_rgb8();
         assert_eq!(image.dimensions(), (42, 18));
@@ -2939,8 +3038,10 @@ pub(super) fn resolve_boundary_painted_borders(
                 || bottom_sides.contains_key(&(boundary, col))
                 || fill_suppressed_horizontal.contains(&(boundary, col)))
         };
+        // The gutter ends the grid of a sheet from right to left.
+        let gutter_edge: usize = if table.right_to_left { num_cols } else { 0 };
         let vertical_boundary_is_free = |boundary: usize, row: usize| -> bool {
-            !((heading_exterior_is_excluded && boundary == 0)
+            !((heading_exterior_is_excluded && boundary == gutter_edge)
                 || left_sides.contains_key(&(boundary, row))
                 || right_sides.contains_key(&(boundary, row))
                 || fill_suppressed_vertical.contains(&(boundary, row)))

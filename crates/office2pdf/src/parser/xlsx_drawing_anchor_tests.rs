@@ -265,6 +265,11 @@ fn three_row_sheet(sheet: &mut umya_spreadsheet::Worksheet) {
 /// `data` with printed gridlines, so every page-column of the printed range
 /// prints even where it holds no cell ink.
 fn with_gridlines(data: &[u8]) -> Vec<u8> {
+    with_print_option(data, "gridLines")
+}
+
+/// `data` with the switch `option` of its sheet's print options on.
+fn with_print_option(data: &[u8], option: &str) -> Vec<u8> {
     let mut archive = zip::ZipArchive::new(Cursor::new(data)).expect("readable zip");
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..archive.len() {
@@ -277,7 +282,7 @@ fn with_gridlines(data: &[u8]) -> Vec<u8> {
                 .expect("sheet is utf-8")
                 .replace(
                     "<pageMargins",
-                    r#"<printOptions gridLines="1"/><pageMargins"#,
+                    &format!(r#"<printOptions {option}="1"/><pageMargins"#),
                 )
                 .into_bytes();
         }
@@ -684,9 +689,9 @@ fn add_in_frame(from: (u32, u32), to: (u32, u32)) -> String {
 fn an_add_in_frame_prints_a_small_icon_at_its_centre() {
     let frame = with_drawing(
         &workbook(three_row_sheet),
-        &two_cell_picture((1, 10), (9, 40)),
+        &two_cell_picture((1, 10), (8, 40)),
     );
-    let add_in = with_drawing(&workbook(three_row_sheet), &add_in_frame((1, 10), (9, 40)));
+    let add_in = with_drawing(&workbook(three_row_sheet), &add_in_frame((1, 10), (8, 40)));
     let frame_image = sheet_pages(&parse(&frame))[0].images[0].clone();
     let image = sheet_pages(&parse(&add_in))[0].images[0].clone();
     assert!(close(image.image.width.unwrap(), 11.52));
@@ -1268,4 +1273,578 @@ fn a_hidden_group_hides_only_its_own_pictures() {
         ["rId1"]
     );
     assert!(images_of(&group(r#" hidden="1""#, &group("", PICTURE))).is_empty());
+}
+
+/// A cropped picture (`a:srcRect`) prints only the part the crop keeps,
+/// stretched over its anchor, whether the element is self-closing or not. The
+/// reader ignored the crop and squeezed the whole picture in.
+#[test]
+fn a_cropped_picture_keeps_only_its_source_rectangle() {
+    let crop_of = |src_rect: &str| {
+        let picture = PICTURE.replace("<a:stretch>", &format!("{src_rect}<a:stretch>"));
+        assert!(picture.contains(src_rect), "the crop is spliced in");
+        let anchors: String = format!(
+            "<xdr:twoCellAnchor>{}{}{picture}<xdr:clientData/></xdr:twoCellAnchor>",
+            from_cell(1, 1),
+            to_cell(3, 5),
+        );
+        let data = with_drawing(
+            &workbook(|sheet| {
+                sheet.get_cell_mut("A1").set_value("Data");
+            }),
+            &anchors,
+        );
+        sheet_pages(&parse(&data))[0].images[0].image.crop
+    };
+    let expected = Some(ImageCrop {
+        left: 0.25,
+        top: 0.1,
+        right: 0.05,
+        bottom: 0.2,
+    });
+    const SIDES: &str = r#"l="25000" t="10000" r="5000" b="20000""#;
+    assert_eq!(crop_of(&format!("<a:srcRect {SIDES}/>")), expected);
+    assert_eq!(
+        crop_of(&format!("<a:srcRect {SIDES}></a:srcRect>")),
+        expected
+    );
+    assert_eq!(crop_of("<a:srcRect/>"), None);
+}
+
+/// Excel on Windows prints an absolute anchor at the page position it
+/// states: 160pt across and 60pt down stay so, where an offset into a cell
+/// stretches with the printed grid. Both used to stretch.
+#[test]
+fn windows_absolute_anchors_print_where_they_state() {
+    let anchors: String = format!(
+        r#"<xdr:absoluteAnchor><xdr:pos x="{}" y="{}"/><xdr:ext cx="{}" cy="{}"/>{PICTURE}<xdr:clientData/></xdr:absoluteAnchor>"#,
+        emu(160.0),
+        emu(60.0),
+        emu(120.0),
+        emu(40.0),
+    );
+    let doc = parse_windows(&with_drawing(&workbook(|_| {}), &anchors));
+    let picture = &sheet_pages(&doc)[0].images[0];
+    assert!(close(picture.x_offset_pt, 160.0), "{}", picture.x_offset_pt);
+    assert!(close(picture.y_offset_pt, 60.0), "{}", picture.y_offset_pt);
+}
+
+/// The column a drawing ends on the edge of prints beside cells too: the
+/// sheet's cells fill one page-column, the picture the second and ends where
+/// the third begins, and Excel prints that third page empty. The page was
+/// dropped for having nothing on it.
+#[test]
+fn a_drawing_ending_on_a_page_edge_prints_its_column_beside_cells() {
+    let (_, fitting, _) = default_column_pitch();
+    let fitting = fitting as u32;
+    let pages_to = |to_col: u32| {
+        let data = with_drawing(
+            &workbook(|sheet| {
+                sheet.get_cell_mut("A1").set_value("Data");
+            }),
+            &two_cell_picture((fitting, 1), (to_col, 3)),
+        );
+        sheet_pages(&parse(&data)).len()
+    };
+    assert_eq!(pages_to(2 * fitting - 1), 2);
+    assert_eq!(pages_to(2 * fitting), 3);
+}
+
+/// Excel places a drawing on the rows it prints: under a row that wrapped
+/// text makes three lines tall, a picture starts below all three. The row
+/// counted as one line, so the picture lay over the text above it.
+#[test]
+fn a_picture_under_a_wrapped_row_starts_below_its_lines() {
+    let top_under = |text: &str| {
+        let data = with_drawing(
+            &workbook(|sheet| {
+                let cell = sheet.get_cell_mut("A1");
+                cell.set_value(text);
+                cell.get_style_mut().get_alignment_mut().set_wrap_text(true);
+            }),
+            &two_cell_picture((0, 1), (1, 3)),
+        );
+        sheet_pages(&parse_windows(&data))[0].images[0].y_offset_pt
+    };
+    let line_pt: f64 = top_under("one");
+    let three_pt: f64 = top_under("one\ntwo\nthree");
+    assert!(close(three_pt, 3.0 * line_pt), "{three_pt} on {line_pt}");
+}
+
+// ----- How a shape seats its text -----
+
+/// A 120pt by `height` rectangle at 100pt, 100pt holding `paragraphs` under
+/// `<a:bodyPr {body}/>`, as Excel on Windows prints it.
+fn printed_shape(height: f64, preset: &str, body: &str, paragraphs: &str) -> String {
+    let anchors: String = format!(
+        r#"<xdr:absoluteAnchor><xdr:pos x="{at}" y="{at}"/><xdr:ext cx="{}" cy="{}"/><xdr:sp><xdr:nvSpPr><xdr:cNvPr id="3" name="Shape 1"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:prstGeom prst="{preset}"><a:avLst/></a:prstGeom></xdr:spPr><xdr:txBody><a:bodyPr {body}/>{paragraphs}</xdr:txBody></xdr:sp><xdr:clientData/></xdr:absoluteAnchor>"#,
+        emu(120.0),
+        emu(height),
+        at = emu(100.0),
+    );
+    let doc = parse_windows(&with_drawing(&workbook(|_| {}), &anchors));
+    crate::render::typst_gen::generate_typst(&doc)
+        .expect("markup")
+        .source
+}
+
+/// The text runs a shape prints, each with its left edge and baseline, in
+/// points from the shape's top left corner.
+fn printed_text(source: &str) -> Vec<(String, f64, f64)> {
+    crate::render::pdf::compiled_glyph_runs(source, 0, true)
+        .expect("markup compiles")
+        .into_iter()
+        .map(|run| {
+            // The stated margins: 0.7in and 0.75in.
+            (run.text, run.left_pt - 150.4, run.baseline_pt - 154.0)
+        })
+        .collect()
+}
+
+fn text_paragraph(text: &str) -> String {
+    format!(r#"<a:p><a:r><a:rPr sz="1100"/><a:t>{text}</a:t></a:r></a:p>"#)
+}
+
+/// Whether `runs` holds `text` at `(left, baseline)`, within a tenth of a
+/// point.
+fn prints_at(runs: &[(String, f64, f64)], text: &str, left: f64, baseline: f64) -> bool {
+    runs.iter().any(|(run, x, y)| {
+        run.trim() == text && (x - left).abs() < 0.1 && (y - baseline).abs() < 0.1
+    })
+}
+
+/// Calibri 11's ascent and line, as Excel on Windows prints them.
+const ASCENT_PT: f64 = 10.47;
+const LINE_PT: f64 = 13.43;
+
+/// A shape's text starts 7.2pt in and 3.6pt down when `a:bodyPr` states no
+/// insets, at the insets it states otherwise (none, or an attribute alone),
+/// and within an ellipse's or rounded rectangle's own text rectangle
+/// (Windows Excel). It started 4pt in and down everywhere.
+#[test]
+fn a_shapes_text_starts_at_its_stated_insets() {
+    let first_line = |preset: &str, body: &str| {
+        let runs = printed_text(&printed_shape(60.0, preset, body, &text_paragraph("Text")));
+        assert_eq!(runs.len(), 1);
+        (runs[0].1, runs[0].2 - ASCENT_PT)
+    };
+    let near = |(left, top): (f64, f64), expected: (f64, f64)| {
+        assert!(
+            (left - expected.0).abs() < 0.1 && (top - expected.1).abs() < 0.1,
+            "{left}, {top} against {expected:?}"
+        );
+    };
+    near(first_line("rect", ""), (7.2, 3.6));
+    near(
+        first_line("rect", r#"lIns="0" tIns="0" rIns="0" bIns="0""#),
+        (0.0, 0.0),
+    );
+    near(first_line("rect", r#"tIns="127000""#), (7.2, 10.0));
+    near(first_line("ellipse", ""), (24.77, 12.39));
+    near(first_line("roundRect", ""), (10.13, 6.53));
+}
+
+/// `anchor="b"` rests the last line on the bottom inset; it was read as the
+/// top. `a:bodyPr` counts the same when it holds `a:spAutoFit`.
+#[test]
+fn a_shapes_text_seats_at_the_edge_it_is_anchored_to() {
+    let baseline =
+        |body: &str| printed_text(&printed_shape(60.0, "rect", body, &text_paragraph("Text")))[0].2;
+    let bottom = 60.0 - 3.6 - LINE_PT + ASCENT_PT;
+    assert!((baseline(r#"anchor="b""#) - bottom).abs() < 0.1);
+    let centre = (60.0 - LINE_PT) / 2.0 + ASCENT_PT;
+    assert!((baseline(r#"anchor="ctr""#) - centre).abs() < 0.1);
+    let anchors = r#"<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="3" name="S"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr/><xdr:txBody><a:bodyPr anchor="ctr"><a:spAutoFit/></a:bodyPr><a:p><a:r><a:t>T</a:t></a:r></a:p></xdr:txBody></xdr:sp>"#;
+    let anchors = format!(
+        "<xdr:twoCellAnchor>{}{}{anchors}<xdr:clientData/></xdr:twoCellAnchor>",
+        from_cell(0, 0),
+        to_cell(3, 3)
+    );
+    let doc = parse_windows(&with_drawing(&workbook(|_| {}), &anchors));
+    assert!(sheet_pages(&doc)[0].text_boxes[0].vertical_center);
+}
+
+/// `vertOverflow="clip"` prints only the lines that fit whole inside the
+/// insets, always the first, and seats those as if the rest did not exist.
+/// Three 13.43pt lines need 47.5pt of box and two 34.1pt: at 34pt one
+/// prints, at 36pt two, at 48pt all three (Windows Excel). Without it every
+/// line prints.
+#[test]
+fn a_clipping_shape_prints_only_the_lines_that_fit_whole() {
+    let paragraphs = ["one", "two", "three"].map(text_paragraph).concat();
+    let printed =
+        |height: f64, body: &str| printed_text(&printed_shape(height, "rect", body, &paragraphs));
+    let clip = r#"vertOverflow="clip""#;
+    for (height, lines) in [(10.0, 1), (34.0, 1), (36.0, 2), (46.0, 2), (48.0, 3)] {
+        assert_eq!(printed(height, clip).len(), lines, "{height}pt high");
+    }
+    assert_eq!(printed(34.0, r#"vertOverflow="overflow""#).len(), 3);
+
+    let centred = printed(40.0, r#"vertOverflow="clip" anchor="ctr""#);
+    let top = (40.0 - 2.0 * LINE_PT) / 2.0 + ASCENT_PT;
+    assert!(prints_at(&centred, "one", 7.2, top), "{centred:?}");
+    assert!(prints_at(&centred, "two", 7.2, top + LINE_PT));
+
+    // The lines of one wrapped paragraph count alike.
+    let wrapped = printed_shape(
+        40.0,
+        "rect",
+        r#"vertOverflow="clip" anchor="ctr""#,
+        &text_paragraph(&"word ".repeat(40)),
+    );
+    assert!(
+        (printed_text(&wrapped)[0].2 - top).abs() < 0.1,
+        "seated as two lines"
+    );
+}
+
+/// The lines `a:br` makes of a paragraph count one by one: the first of two
+/// paragraphs keeps the lines that fit, and so does a second broken one.
+#[test]
+fn a_clipping_shape_counts_the_lines_of_a_broken_paragraph() {
+    let broken = r#"<a:p><a:r><a:rPr sz="1100"/><a:t>one</a:t></a:r><a:br><a:rPr sz="1100"/></a:br><a:r><a:rPr sz="1100"/><a:t>two</a:t></a:r><a:br><a:rPr sz="1100"/></a:br><a:r><a:rPr sz="1100"/><a:t>three</a:t></a:r></a:p>"#;
+    let seat = |height: f64, paragraphs: &str| {
+        let body = r#"vertOverflow="clip" anchor="b""#;
+        printed_text(&printed_shape(height, "rect", body, paragraphs))[0].2 - ASCENT_PT
+    };
+    // Two lines of the three are kept, and stand on the bottom inset.
+    assert!((seat(40.0, broken) - (40.0 - 3.6 - 2.0 * LINE_PT)).abs() < 0.1);
+    let second = format!("{}{broken}", text_paragraph("zero"));
+    assert!((seat(40.0, &second) - (40.0 - 3.6 - 2.0 * LINE_PT)).abs() < 0.1);
+}
+
+/// A picture without a crop of its own does not take the one before it.
+#[test]
+fn a_crop_stays_with_its_own_picture() {
+    let cropped = PICTURE.replace("<a:stretch>", r#"<a:srcRect l="50000"/><a:stretch>"#);
+    let anchor = format!(
+        "<xdr:wsDr {DRAWING_NS}><xdr:twoCellAnchor>{}{}<xdr:grpSp>{cropped}{PICTURE}</xdr:grpSp><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>",
+        from_cell(0, 0),
+        to_cell(1, 1),
+    );
+    let read = crate::parser::xlsx::xlsx_drawing::parse_drawing_image_anchors(&anchor);
+    assert_eq!(read.len(), 1);
+    assert!(read[0].1.crop.is_none());
+}
+
+/// `wrap="none"` keeps a paragraph on one line however wide: it runs past
+/// the shape on the right, or on both sides when centred.
+#[test]
+fn a_shape_that_does_not_wrap_keeps_its_line_whole() {
+    let long = "a line of text much wider than its shape";
+    let runs = |body: &str, properties: &str| {
+        let paragraph =
+            format!(r#"<a:p>{properties}<a:r><a:rPr sz="1100"/><a:t>{long}</a:t></a:r></a:p>"#);
+        printed_text(&printed_shape(60.0, "rect", body, &paragraph))
+    };
+    assert!(runs("", "").len() > 1, "wraps by default");
+    let left = runs(r#"wrap="none""#, "");
+    assert_eq!(left.len(), 1);
+    assert!((left[0].1 - 7.2).abs() < 0.1);
+    let centred = runs(r#"wrap="none""#, r#"<a:pPr algn="ctr"/>"#);
+    assert_eq!(centred.len(), 1);
+    assert!(centred[0].1 < 0.0, "past the left edge: {}", centred[0].1);
+}
+
+/// `a:br` ends a shape's line, an `a:fld` prints the text it last held, and
+/// a paragraph without text keeps the line its `a:endParaRPr` sizes. None
+/// was read, which joined lines and left the empty one at a default size.
+#[test]
+fn a_shapes_breaks_fields_and_empty_paragraphs_keep_their_lines() {
+    let paragraphs = format!(
+        r#"<a:p><a:r><a:rPr sz="1100"/><a:t>one</a:t></a:r><a:br><a:rPr sz="1100"/></a:br><a:r><a:rPr sz="1100"/><a:t>two</a:t></a:r></a:p><a:p><a:endParaRPr sz="1100"/></a:p><a:p><a:fld id="{{0}}" type="TxLink"><a:rPr sz="1100"/><a:pPr/><a:t>field</a:t></a:fld></a:p>{}"#,
+        text_paragraph("last")
+    );
+    let runs = printed_text(&printed_shape(120.0, "rect", "", &paragraphs));
+    for (line, text) in [(0.0, "one"), (1.0, "two"), (3.0, "field"), (4.0, "last")] {
+        assert!(
+            prints_at(&runs, text, 7.2, 3.6 + ASCENT_PT + line * LINE_PT),
+            "{text}: {runs:?}"
+        );
+    }
+}
+
+/// `a:pPr` aligns its paragraph whether or not it holds an element, as in the
+/// text boxes Excel converts from older files; one with a child was skipped
+/// and its text stood at the left.
+#[test]
+fn a_shapes_paragraph_alignment_is_read_beside_child_elements() {
+    let shape = r#"<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="3" name="S"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr/><xdr:txBody><a:bodyPr/><a:p><a:pPr algn="ctr" rtl="0"><a:defRPr sz="1000"/></a:pPr><a:r><a:t>one</a:t></a:r></a:p><a:p><a:pPr algn="r"/><a:r><a:t>two</a:t></a:r></a:p></xdr:txBody></xdr:sp>"#;
+    let anchors = format!(
+        "<xdr:twoCellAnchor>{}{}{shape}<xdr:clientData/></xdr:twoCellAnchor>",
+        from_cell(0, 0),
+        to_cell(3, 3)
+    );
+    let doc = parse(&with_drawing(&workbook(|_| {}), &anchors));
+    let alignments: Vec<Option<Alignment>> = sheet_pages(&doc)[0].text_boxes[0]
+        .paragraphs
+        .iter()
+        .map(|paragraph| paragraph.style.alignment)
+        .collect();
+    assert_eq!(
+        alignments,
+        [Some(Alignment::Center), Some(Alignment::Right)]
+    );
+}
+
+/// A run that states no colour takes `xdr:style`'s `a:fontRef` colour, the
+/// white of Excel's default shape; it printed black. Its own colour wins.
+#[test]
+fn a_styled_shapes_text_takes_the_font_reference_colour() {
+    let shape = r#"<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="3" name="S"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr/><xdr:style><a:lnRef idx="0"><a:srgbClr val="111111"/></a:lnRef><a:fillRef idx="0"><a:srgbClr val="222222"/></a:fillRef><a:effectRef idx="0"><a:srgbClr val="333333"/></a:effectRef><a:fontRef idx="minor"><a:srgbClr val="FEDCBA"/></a:fontRef></xdr:style><xdr:txBody><a:bodyPr/><a:p><a:r><a:rPr/><a:t>styled</a:t></a:r><a:r><a:rPr><a:solidFill><a:srgbClr val="010203"/></a:solidFill></a:rPr><a:t>own</a:t></a:r></a:p></xdr:txBody></xdr:sp>"#;
+    let anchors = format!(
+        "<xdr:twoCellAnchor>{}{}{shape}<xdr:clientData/></xdr:twoCellAnchor>",
+        from_cell(0, 0),
+        to_cell(3, 3)
+    );
+    let doc = parse(&with_drawing(&workbook(|_| {}), &anchors));
+    let runs = &sheet_pages(&doc)[0].text_boxes[0].paragraphs[0].runs;
+    let colours: Vec<Option<Color>> = runs.iter().map(|run| run.style.color).collect();
+    assert_eq!(
+        colours,
+        [
+            Some(Color::new(0xFE, 0xDC, 0xBA)),
+            Some(Color::new(1, 2, 3))
+        ]
+    );
+}
+
+// ----- Pictures placed in cells -----
+
+/// A `width` by `height` picture placed in B2 of a workbook, `cell` its
+/// style and merge.
+fn with_picture_in_cell(
+    width: u32,
+    height: u32,
+    cell: impl FnOnce(&mut umya_spreadsheet::Worksheet),
+) -> Vec<u8> {
+    const RICH: &str = "http://schemas.microsoft.com/office/spreadsheetml/2017/richdata";
+    let data = workbook(|sheet| {
+        sheet.get_cell_mut("B2").set_error("#VALUE!");
+        sheet.get_cell_mut("A9").set_value("end");
+        cell(sheet);
+    });
+    let mut png = Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(width, height, image::Rgba([10, 20, 30, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(data)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    for index in 0..archive.len() {
+        let mut part = archive.by_index(index).unwrap();
+        let name = part.name().unwrap().to_string();
+        let mut body = Vec::new();
+        std::io::Read::read_to_end(&mut part, &mut body).unwrap();
+        if name == "xl/worksheets/sheet1.xml" {
+            let xml = String::from_utf8(body).unwrap();
+            assert!(xml.contains(r#"<c r="B2""#));
+            body = xml
+                .replace(r#"<c r="B2""#, r#"<c vm="2" r="B2""#)
+                .into_bytes();
+        }
+        out.start_file(name, options).unwrap();
+        std::io::Write::write_all(&mut out, &body).unwrap();
+    }
+    // The first value is an error rich value, which holds no picture.
+    for (name, body) in [
+        (
+            "xl/metadata.xml",
+            format!(
+                r#"<metadata xmlns:xlrd="{RICH}"><metadataTypes><metadataType name="XLDAPR"/><metadataType name="XLRICHVALUE"/></metadataTypes><futureMetadata name="XLRICHVALUE"><bk><extLst><ext><xlrd:rvb i="0"/></ext></extLst></bk><bk><extLst><ext><xlrd:rvb i="1"/></ext></extLst></bk></futureMetadata><valueMetadata><bk><rc t="2" v="0"/></bk><bk><rc t="2" v="1"/></bk></valueMetadata></metadata>"#
+            ),
+        ),
+        (
+            "xl/richData/rdrichvaluestructure.xml",
+            r#"<rvStructures><s t="_error"><k n="errorType" t="i"/></s><s t="_localImage"><k n="CalcOrigin" t="i"/><k n="_rvRel:LocalImageIdentifier" t="i"/></s></rvStructures>"#.to_string(),
+        ),
+        (
+            "xl/richData/rdrichvalue.xml",
+            r#"<rvData><rv s="0"><v>8</v></rv><rv s="1"><v>5</v><v>0</v></rv></rvData>"#.to_string(),
+        ),
+        (
+            "xl/richData/richValueRel.xml",
+            r#"<richValueRels xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><rel r:id="rId7"/></richValueRels>"#.to_string(),
+        ),
+        (
+            "xl/richData/_rels/richValueRel.xml.rels",
+            r#"<Relationships><Relationship Id="rId7" Target="../media/cell.png"/></Relationships>"#.to_string(),
+        ),
+    ] {
+        out.start_file(name, options).unwrap();
+        std::io::Write::write_all(&mut out, body.as_bytes()).unwrap();
+    }
+    out.start_file("xl/media/cell.png", options).unwrap();
+    std::io::Write::write_all(&mut out, png.get_ref()).unwrap();
+    out.finish().unwrap().into_inner()
+}
+
+/// A picture placed in a cell prints as large as its cell takes at the
+/// picture's own shape, scaled up too, at the cell's bottom left unless its
+/// alignment says otherwise, and over a whole merged area. The cell's
+/// stored `#VALUE!` does not print; it used to, without the picture
+/// (Windows Excel).
+#[test]
+fn a_picture_placed_in_a_cell_prints_fitted_to_it() {
+    // Columns 47.52pt wide and rows 14.52pt high, less a device unit.
+    let (across, down) = (47.4, 14.4);
+    let printed = |size: (u32, u32), cell: fn(&mut umya_spreadsheet::Worksheet)| {
+        let doc = parse_windows(&with_picture_in_cell(size.0, size.1, cell));
+        let page = sheet_pages(&doc)[0].clone();
+        let texts = page
+            .table
+            .rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .filter(|cell| !cell.content.is_empty())
+            .count();
+        assert_eq!(texts, 1, "only A9 prints text");
+        let image = &page.images[0];
+        assert!(close(page.table.column_widths[0], 47.52));
+        [
+            image.x_offset_pt - 47.52 - 0.12,
+            image.y_offset_pt - 14.52 - 0.12,
+            image.image.width.unwrap(),
+            image.image.height.unwrap(),
+        ]
+    };
+    let near = |actual: [f64; 4], expected: [f64; 4]| {
+        for (actual, expected) in actual.iter().zip(expected) {
+            assert!(
+                (actual - expected).abs() < 0.05,
+                "{actual} against {expected}"
+            );
+        }
+    };
+    // Twice as wide as high: the row's height decides.
+    near(printed((8, 4), |_| {}), [0.0, 0.0, 2.0 * down, down]);
+    near(
+        printed((8, 4), |sheet| {
+            sheet
+                .get_style_mut("B2")
+                .get_alignment_mut()
+                .set_horizontal(umya_spreadsheet::HorizontalAlignmentValues::Right);
+        }),
+        [across - 2.0 * down, 0.0, 2.0 * down, down],
+    );
+    // Ten times as wide: the column does, and it rests on the bottom.
+    let height = across / 10.0;
+    near(
+        printed((40, 4), |_| {}),
+        [0.0, down - height, across, height],
+    );
+    near(
+        printed((40, 4), |sheet| {
+            sheet
+                .get_style_mut("B2")
+                .get_alignment_mut()
+                .set_vertical(umya_spreadsheet::VerticalAlignmentValues::Top);
+        }),
+        [0.0, 0.0, across, height],
+    );
+    let merged = 4.0 * 14.52 - 0.12;
+    near(
+        printed((4, 4), |sheet| {
+            sheet.add_merge_cells("B2:D5");
+        }),
+        [0.0, 0.0, merged, merged],
+    );
+}
+
+/// A picture placed in a cell goes with it: a hidden row or column hides both.
+#[test]
+fn a_picture_in_a_hidden_cell_prints_nothing() {
+    let pictures = |cell: fn(&mut umya_spreadsheet::Worksheet)| {
+        let doc = parse_windows(&with_picture_in_cell(8, 4, cell));
+        sheet_pages(&doc)
+            .iter()
+            .map(|page| page.images.len())
+            .sum::<usize>()
+    };
+    assert_eq!(pictures(|_| {}), 1);
+    assert_eq!(
+        pictures(|sheet| {
+            sheet.get_row_dimension_mut(&2).set_hidden(true);
+        }),
+        0
+    );
+    assert_eq!(
+        pictures(|sheet| {
+            sheet.get_column_dimension_mut("B").set_hidden(true);
+        }),
+        0
+    );
+}
+
+/// Under printed column letters, a drawing begun above the print area is cut
+/// at the area's first row (Windows Excel): it covered the letters.
+#[test]
+fn a_drawing_begun_above_the_print_area_stops_under_the_column_letters() {
+    let data = {
+        let shape = format!(
+            r#"<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="3" name="S"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr/><xdr:txBody><a:bodyPr tIns="{}"/>{}{}</xdr:txBody></xdr:sp>"#,
+            // The box begins two rows above the area: 29.04pt. Its first
+            // line lies over the letters, its second over the rows.
+            emu(16.0),
+            text_paragraph("above"),
+            text_paragraph("within"),
+        );
+        let anchors = format!(
+            "<xdr:twoCellAnchor>{}{}{shape}<xdr:clientData/></xdr:twoCellAnchor>",
+            from_cell(0, 2),
+            to_cell(3, 9)
+        );
+        with_drawing(
+            &workbook(|sheet| {
+                for row in 1..=12 {
+                    sheet.get_cell_mut((1, row)).set_value_number(row);
+                }
+                sheet
+                    .add_defined_name("_xlnm.Print_Area", "Sheet1!$A$5:$D$12")
+                    .unwrap();
+            }),
+            &anchors,
+        )
+    };
+    let printed = |data: &[u8]| -> Vec<String> {
+        let source = crate::render::typst_gen::generate_typst(&parse_windows(data))
+            .unwrap()
+            .source;
+        crate::render::pdf::compiled_text_runs(&source, 0)
+            .unwrap()
+            .into_iter()
+            .map(|run| run.text)
+            .collect()
+    };
+    let shows = |runs: &[String], text: &str| runs.iter().any(|run| run.contains(text));
+    let with_letters = printed(&with_print_option(&data, "headings"));
+    assert!(shows(&with_letters, "within"), "{with_letters:?}");
+    assert!(!shows(&with_letters, "above"), "{with_letters:?}");
+}
+
+/// Windows Excel counts an end on or past its cell's far edge in the next
+/// cell, so a chart ending there takes a page more, and stops a row offset at
+/// its row.
+#[test]
+fn a_windows_drawing_ending_past_its_cell_reaches_the_next() {
+    let ending = |(col, x_pt): (u32, f64), (row, y_pt): (u32, f64)| {
+        let anchors: String = format!(
+            "<xdr:twoCellAnchor>{}<xdr:to><xdr:col>{col}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:to>{PICTURE}<xdr:clientData/></xdr:twoCellAnchor>",
+            from_cell(1, 1),
+            emu(x_pt),
+            emu(y_pt)
+        );
+        parse_windows(&with_drawing(&workbook(|_| {}), &anchors))
+    };
+    // Nine 51.6pt columns fit across the page.
+    let fitting = (1..)
+        .find(|col| sheet_pages(&ending((*col, 40.0), (3, 0.0))).len() > 1)
+        .expect("a page's last column");
+    let pages = |x_pt: f64| sheet_pages(&ending((fitting - 1, x_pt), (3, 0.0))).len();
+    assert_eq!([pages(40.0), pages(48.0), pages(60.0)], [1, 2, 2]);
+    let height = |y_pt: f64| {
+        let doc = ending((3, 0.0), (4, y_pt));
+        sheet_pages(&doc)[0].images[0].image.height.unwrap()
+    };
+    assert!(close(height(15.0), height(60.0)));
 }

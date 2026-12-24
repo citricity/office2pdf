@@ -18,13 +18,14 @@ use crate::ir::{
     Margins, MathEquation, Metadata, PAGE_NUMBER_FIELD_CHAR, Page, PageNumberFormat, PageSize,
     PairKerning, PaperMap, Paragraph, ParagraphStyle, PatternFill, PatternPreset,
     PositionedTabAlignment, PositionedTabRelativeTo, Run, Shadow, Shape, ShapeKind, SheetPage,
-    SmartArt, SparklineInfo, TOTAL_PAGES_FIELD_CHAR, TabAlignment, TabLeader, TabStop, Table,
-    TableBorderPaintModel, TableCell, TableOfContents, TableRow, TextBoxData, TextBoxVerticalAlign,
-    TextDirection, TextFrame, TextStyle, VerticalTextAlign, WrapMode,
+    SmartArt, SparklineInfo, SparklineKind, TOTAL_PAGES_FIELD_CHAR, TabAlignment, TabLeader,
+    TabStop, Table, TableBorderPaintModel, TableCell, TableOfContents, TableRow, TextBoxData,
+    TextBoxVerticalAlign, TextDirection, TextFrame, TextStyle, VerticalTextAlign, WrapMode,
 };
 
 use self::diagrams::{
     generate_chart, generate_chart_in, generate_sheet_chart_in, generate_smartart,
+    write_chart_user_pictures,
 };
 use self::fmt::*;
 use self::lists::{
@@ -46,6 +47,8 @@ use super::font_context::FontSearchContext;
 mod diagrams;
 #[path = "typst_gen_fmt.rs"]
 mod fmt;
+#[path = "typst_gen_icons.rs"]
+mod icons;
 #[path = "typst_gen_lists.rs"]
 mod lists;
 #[path = "typst_gen_shadow_outline.rs"]
@@ -2124,7 +2127,7 @@ fn scaled_sheet_paint_offset_pt(
 ) -> Option<(f64, f64)> {
     // Excel on Windows starts the grid at the same paper offset at every
     // print scale (issue #2517); the sheet-space snap is Excel for Mac's.
-    if page.table.seats_on_windows_descent {
+    if page.table.seats_on_windows_descent || page.table.right_to_left {
         return None;
     }
     let scale: f64 = page
@@ -2201,16 +2204,23 @@ const HORIZONTAL_CENTERING_BIAS_PT: f64 = 1.0;
 const WINDOWS_CENTERING_BIAS_PT: f64 = 0.375;
 
 /// Points to inset the printed sheet from its left margin, or `None` when the
-/// sheet is not centred or its grid already fills the printable width.
+/// sheet is not centred or its grid already fills the printable width. A
+/// sheet from right to left that is not centred takes the inset that puts it
+/// against the right margin, negative for a column wider than the page.
 fn horizontal_centering_inset_pt(
     page: &SheetPage,
     size: &PageSize,
     options: &ConvertOptions,
 ) -> Option<f64> {
-    if !page.table.centers_between_print_margins {
-        return None;
-    }
     let grid_width_pt: f64 = page.table.column_widths.iter().sum();
+    if !page.table.centers_between_print_margins {
+        // A sheet from right to left prints against the right margin; one of
+        // drawings alone has no grid, and its drawings their places already.
+        let right_pt: f64 = mapped_centring_right_pt(page, size, options)
+            .unwrap_or(size.width - page.margins.right);
+        return (page.table.right_to_left && !page.table.column_widths.is_empty())
+            .then_some(right_pt - page.margins.left - grid_width_pt);
+    }
     if let Some(right_pt) = mapped_centring_right_pt(page, size, options) {
         // Centred exactly: the whole-point floor below is Excel for Mac's.
         let inset_pt: f64 = (right_pt - page.margins.left - grid_width_pt) / 2.0;
@@ -2471,8 +2481,17 @@ fn sheet_drawing_layer(
     // converter's physical origin instead left it 0.854 sheet points low at
     // 0.82 and needed a calibration that broke at 100% (issue #1607).
     let (paint_dx_pt, paint_dy_pt) = paint_offset_pt.unwrap_or((0.0, 0.0));
-    let left_pt: f64 = page.margins.left + centering_inset_pt.unwrap_or(0.0) + paint_dx_pt;
-    let top_pt: f64 = page.margins.top + vertical_centering_inset_pt.unwrap_or(0.0) + paint_dy_pt;
+    // Excel on Windows draws the grid a little inside the margins but places
+    // drawings from the margins themselves, at every print scale.
+    let grid_inset_pt: f64 = if page.table.seats_on_windows_descent {
+        crate::parser::xlsx::GRID_INSET_PT
+    } else {
+        0.0
+    };
+    let left_pt: f64 =
+        page.margins.left + centering_inset_pt.unwrap_or(0.0) + paint_dx_pt - grid_inset_pt;
+    let top_pt: f64 =
+        page.margins.top + vertical_centering_inset_pt.unwrap_or(0.0) + paint_dy_pt - grid_inset_pt;
 
     let row_markers: Option<SheetRowMarkers> = sheet_row_markers(page, &label);
 
@@ -2597,6 +2616,19 @@ fn sheet_drawing_layer(
 /// within them: an outline or a rounded track, not a continued drawing.
 const CONTINUED_DRAWING_TOLERANCE_PT: f64 = 1.0;
 
+/// The height of the column letters printed over the sheet's first rows, zero
+/// without them. Drawings' offsets count from above the letters.
+fn heading_strip_pt(page: &SheetPage) -> f64 {
+    if !page.table.prints_headings {
+        return 0.0;
+    }
+    page.table
+        .rows
+        .first()
+        .and_then(|row| row.height)
+        .unwrap_or(0.0)
+}
+
 /// The row markers a sheet grid carries so its drawings can continue down
 /// the pages, when a drawing reaches below the first page's printable
 /// height or past either end of its rows; `None` otherwise, which keeps the
@@ -2642,7 +2674,7 @@ fn sheet_row_markers(page: &SheetPage, layer_label: &str) -> Option<SheetRowMark
     // above this page's rows.
     let continues_from_above: bool = extents
         .iter()
-        .any(|(y_pt, _)| *y_pt < -CONTINUED_DRAWING_TOLERANCE_PT);
+        .any(|(y_pt, _)| *y_pt < heading_strip_pt(page) - CONTINUED_DRAWING_TOLERANCE_PT);
     // One running past the last of the rows, which end at a manual page break
     // or a print area, is cut there.
     let runs_past_rows: bool = page
@@ -2709,6 +2741,10 @@ fn close_band_guard(out: &mut String, paged: bool) {
 /// the pages before. Repeated print-title rows are header rows, which carry
 /// no markers, so on later pages the band starts below them.
 ///
+/// The first page's column letters are above its band's clip, so a drawing
+/// begun above the printed rows stops under them; on later pages they are a
+/// repeated header like the title rows.
+///
 /// The drawings lie in a box of the page's own size: laid out against the
 /// band's, a turned shape taller than a short band was moved up to fit it.
 fn write_paged_drawing_layer_open(
@@ -2719,6 +2755,7 @@ fn write_paged_drawing_layer_open(
     top_pt: f64,
 ) {
     let top: String = format!("{}pt", format_f64(top_pt));
+    let strip: String = format!("{}pt", format_f64(heading_strip_pt(page)));
     let _ = write!(
         out,
         "context {{ let marker = query(<{label}>); \
@@ -2739,9 +2776,10 @@ fn write_paged_drawing_layer_open(
          .map(b => b.at(1) - b.at(0)).sum(default: 0pt); \
          let in-band(y, h) = y + h > printed.pt() \
          and y < (printed + here-band.at(1) - here-band.at(0)).pt(); \
-         place(top + left, dy: here-band.at(0))[#box(width: {width}pt, \
-         height: here-band.at(1) - here-band.at(0), clip: true)[#place(top + left, \
-         dy: -printed - {top})[#box(width: {width}pt, height: {height}pt)[",
+         let strip = if here().page() == first {{ {strip} }} else {{ 0pt }}; \
+         place(top + left, dy: here-band.at(0) + strip)[#box(width: {width}pt, \
+         height: calc.max(here-band.at(1) - here-band.at(0) - strip, 0pt), clip: true)[\
+         #place(top + left, dy: -printed - {top} - strip)[#box(width: {width}pt, height: {height}pt)[",
         width = format_f64(page.size.width),
         height = format_f64(page.size.height),
     );
@@ -2760,8 +2798,10 @@ const SHEET_DRAWING_CLIP_BLEED_PT: f64 = 12.0;
 /// pagination is clipped to that window, as Excel clips a drawing at the
 /// printed edge of each tile it crosses; a continued copy starts left of the
 /// window. The clip box needs explicit sides because an inner `place`
-/// occupies nothing, and it reaches the page bottom so it bounds the drawing
-/// horizontally only. A chart clips itself (issue #1598).
+/// occupies nothing, and it reaches a page below the drawing so it bounds the
+/// drawing horizontally only: one page from the drawing's top cut the lower
+/// part of a drawing that began on the page above. A chart clips itself
+/// (issue #1598).
 fn write_placed_sheet_drawing(
     out: &mut String,
     anchor: &SheetAnchor,
@@ -2770,11 +2810,14 @@ fn write_placed_sheet_drawing(
     page_height_pt: f64,
     ctx: &mut GenCtx,
 ) {
-    let clip_window: Option<crate::ir::SheetClipWindow> = match anchor {
-        SheetAnchor::Chart { .. } => None,
-        SheetAnchor::Image(sheet_image) => sheet_image.clip_window,
-        SheetAnchor::TextBox(text_box) => text_box.clip_window,
-        SheetAnchor::Shape(sheet_shape) => sheet_shape.clip_window,
+    let (clip_window, drawn_height_pt): (Option<crate::ir::SheetClipWindow>, f64) = match anchor {
+        SheetAnchor::Chart { .. } => (None, 0.0),
+        SheetAnchor::Image(sheet_image) => (
+            sheet_image.clip_window,
+            sheet_image.image.height.unwrap_or(0.0),
+        ),
+        SheetAnchor::TextBox(text_box) => (text_box.clip_window, text_box.height),
+        SheetAnchor::Shape(sheet_shape) => (sheet_shape.clip_window, sheet_shape.height),
     };
     let Some(window) = clip_window else {
         let _ = write!(out, "#place(top + left, dy: {}pt)[", format_f64(dy_pt));
@@ -2788,7 +2831,7 @@ fn write_placed_sheet_drawing(
         format_f64(left_pt + window.left_pt),
         format_f64(dy_pt - SHEET_DRAWING_CLIP_BLEED_PT),
         format_f64(window.width_pt),
-        format_f64(page_height_pt + SHEET_DRAWING_CLIP_BLEED_PT),
+        format_f64(page_height_pt + drawn_height_pt + SHEET_DRAWING_CLIP_BLEED_PT),
         format_f64(SHEET_DRAWING_CLIP_BLEED_PT),
     );
     // Inside the box, the drawing's offset is measured from the window's
@@ -2818,7 +2861,7 @@ fn write_placed_sheet_anchor(
             // the tile's printed edge and a continued copy starts at a
             // negative offset, as Excel prints it (issue #1598). The box
             // needs explicit sides because an inner `place` occupies
-            // nothing; it reaches the page bottom so it bounds the chart
+            // nothing; it reaches a page below the chart so it bounds it
             // horizontally only.
             if let Some(window) = placement.clip_window {
                 let _ = write!(
@@ -2826,7 +2869,7 @@ fn write_placed_sheet_anchor(
                     "#place(top + left, dx: {}pt)[#box(width: {}pt, height: {}pt, clip: true)[",
                     format_f64(left_pt + window.left_pt),
                     format_f64(window.width_pt),
-                    format_f64(*page_height_pt),
+                    format_f64(*page_height_pt + placement.height * placement.print_scale),
                 );
             }
             // The anchor sizes the chart, the way a slide's graphicFrame
@@ -2869,6 +2912,12 @@ fn write_placed_sheet_anchor(
                 &sheet_chart.chart,
                 (placement.width, placement.height),
                 sheet_frame_origin_pt,
+            );
+            write_chart_user_pictures(
+                out,
+                &sheet_chart.chart,
+                (placement.width, placement.height),
+                ctx,
             );
             if fitted {
                 out.push(']');
@@ -2925,39 +2974,7 @@ fn write_placed_sheet_anchor(
                     rgb(&border.color),
                 );
             }
-            out.push_str(", inset: 4pt)[");
-            // Text turned a quarter runs along the box's height; its top
-            // faces the box's right edge when it reads down, the left when
-            // it reads up, and its lines sit across the box's middle when
-            // the box anchors its text at the centre (Windows Excel).
-            let turned: Option<f64> = text_box.text_rotation_deg.filter(|deg| *deg != 0.0);
-            if let Some(degrees) = turned {
-                let _ = writeln!(
-                    out,
-                    "#place({} + top)[#rotate({}deg, reflow: true)[#block(width: {}pt)[#set align(start)",
-                    if text_box.vertical_center {
-                        "center"
-                    } else if degrees > 0.0 {
-                        "right"
-                    } else {
-                        "left"
-                    },
-                    format_f64(degrees),
-                    format_f64((text_box.height - 8.0).max(1.0)),
-                );
-            }
-            if text_box.vertical_center && turned.is_none() {
-                out.push_str("#align(horizon)[");
-            }
-            for paragraph in &text_box.paragraphs {
-                let _ = generate_block(out, &Block::Paragraph(paragraph.clone()), ctx);
-            }
-            if text_box.vertical_center && turned.is_none() {
-                out.push(']');
-            }
-            if turned.is_some() {
-                out.push_str("]]]");
-            }
+            write_sheet_text_body(out, text_box, ctx);
             out.push(']');
             if text_box.shape.is_some() {
                 out.push_str("]]");
@@ -2995,6 +3012,142 @@ fn write_placed_sheet_anchor(
             out.push(']');
         }
     }
+}
+
+/// The inset and content of an open worksheet text box, up to its closing
+/// bracket.
+fn write_sheet_text_body(out: &mut String, text_box: &crate::ir::SheetTextBox, ctx: &mut GenCtx) {
+    let insets: crate::ir::Insets = text_box.body.map_or(
+        crate::ir::Insets {
+            top: 4.0,
+            right: 4.0,
+            bottom: 4.0,
+            left: 4.0,
+        },
+        |body| body.insets,
+    );
+    let _ = write!(
+        out,
+        ", inset: (top: {}pt, right: {}pt, bottom: {}pt, left: {}pt))[",
+        format_f64(insets.top),
+        format_f64(insets.right),
+        format_f64(insets.bottom),
+        format_f64(insets.left),
+    );
+    let seats_at_bottom: bool = text_box.body.is_some_and(|body| body.seats_at_bottom);
+    // Text turned a quarter runs along the box's height; its top faces the
+    // box's right edge when it reads down, the left when it reads up, and its
+    // lines sit across the box's middle when the box anchors its text at the
+    // centre (Windows Excel).
+    let turned: Option<f64> = text_box.text_rotation_deg.filter(|deg| *deg != 0.0);
+    if let Some(degrees) = turned {
+        let _ = writeln!(
+            out,
+            "#place({} + top)[#rotate({}deg, reflow: true)[#block(width: {}pt)[#set align(start)",
+            if text_box.vertical_center {
+                "center"
+            } else if (degrees > 0.0) != seats_at_bottom {
+                "right"
+            } else {
+                "left"
+            },
+            format_f64(degrees),
+            format_f64((text_box.height - insets.top - insets.bottom).max(1.0)),
+        );
+        for paragraph in &text_box.paragraphs {
+            let _ = generate_block(out, &Block::Paragraph(paragraph.clone()), ctx);
+        }
+        out.push_str("]]]");
+        return;
+    }
+    let seat: Option<&str> = if text_box.vertical_center {
+        Some("horizon")
+    } else if seats_at_bottom {
+        Some("bottom")
+    } else {
+        None
+    };
+    if let Some(seat) = seat {
+        let _ = write!(out, "#align({seat})[");
+    }
+    let keeps_lines_whole: bool = text_box.body.is_some_and(|body| body.keeps_lines_whole);
+    // Each paragraph's markup, and the lines its breaks make of it.
+    let mut paragraphs: Vec<(String, usize)> = Vec::with_capacity(text_box.paragraphs.len());
+    for paragraph in &text_box.paragraphs {
+        let mut markup = String::new();
+        // A line kept whole runs past the box on the side its alignment
+        // leaves free, or on both when it is centred.
+        let overhang: Option<&str> = keeps_lines_whole.then_some(match paragraph.style.alignment {
+            Some(Alignment::Center) => "left: -1000pt, right: -1000pt",
+            Some(Alignment::Right) => "left: -1000pt",
+            _ => "right: -1000pt",
+        });
+        if let Some(overhang) = overhang {
+            let _ = write!(markup, "#pad({overhang})[");
+        }
+        let _ = generate_block(&mut markup, &Block::Paragraph(paragraph.clone()), ctx);
+        if overhang.is_some() {
+            markup.push(']');
+        }
+        let breaks: usize = (paragraph.runs.iter())
+            .map(|run| run.text.matches('\u{000B}').count())
+            .sum();
+        paragraphs.push((markup, breaks + 1));
+    }
+    let drops_lines: bool = !paragraphs.is_empty()
+        && text_box
+            .body
+            .is_some_and(|body| body.drops_lines_past_bottom);
+    if drops_lines {
+        write_lines_that_fit(
+            out,
+            &paragraphs,
+            text_box.width - insets.left - insets.right,
+            text_box.height - insets.top - insets.bottom,
+        );
+    } else {
+        for (markup, _) in &paragraphs {
+            out.push_str(markup);
+        }
+    }
+    if seat.is_some() {
+        out.push(']');
+    }
+}
+
+/// Print only the lines of `paragraphs` that fit whole in `width_pt` by
+/// `height_pt`, and always the first, as Excel on Windows does for
+/// `vertOverflow="clip"`; what is left is then seated as if the rest did not
+/// exist. A paragraph measured unwrapped is as many lines high as its breaks
+/// make.
+fn write_lines_that_fit(
+    out: &mut String,
+    paragraphs: &[(String, usize)],
+    width_pt: f64,
+    height_pt: f64,
+) {
+    out.push_str("#context { let kept = (); let room = ");
+    let _ = write!(
+        out,
+        "{}pt; for (index, (lines, stated)) in (",
+        format_f64(height_pt.max(0.0))
+    );
+    for (markup, stated) in paragraphs {
+        let _ = write!(out, "([{markup}], {stated}),");
+    }
+    let _ = write!(
+        out,
+        ").enumerate() {{ \
+         let height = measure(width: {}pt, lines).height; \
+         if height <= room {{ kept.push(lines); room -= height; continue }}; \
+         let line = calc.max(measure(width: 100000pt, lines).height / stated, 0.01pt); \
+         let count = calc.max(calc.floor(room / line), if index == 0 {{ 1 }} else {{ 0 }}); \
+         if count > 0 {{ kept.push(block(width: 100%, height: calc.min(count * line, height), \
+         clip: true, spacing: 0pt, align(top, lines))) }}; \
+         break }}; \
+         kept.join() }}",
+        format_f64(width_pt.max(1.0)),
+    );
 }
 
 /// A worksheet picture, turned and mirrored about its centre as its
@@ -3195,6 +3348,7 @@ fn generate_fixed_element(
             // A slide chart is laid out at its `<p:graphicFrame>` extent, the
             // way every other fixed element already honours its own.
             generate_chart_in(out, chart, Some((elem.width, elem.height)));
+            write_chart_user_pictures(out, chart, (elem.width, elem.height), ctx);
         }
     }
 

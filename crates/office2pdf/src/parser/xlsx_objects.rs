@@ -118,6 +118,7 @@ pub(super) fn parse_sheet_object_previews(sheet_xml: &str) -> Vec<ObjectPreview>
                                 from_row_off_emu: from.3,
                                 to: object.to,
                                 ext_emu: None,
+                                absolute: false,
                             },
                         });
                     }
@@ -270,6 +271,7 @@ pub(super) fn vml_control_label_text_boxes(
             fill: face.then_some(crate::ir::Color::new(255, 255, 255)),
             border: face.then(|| black_stroke(BUTTON_FACE_EDGE_PT)),
             vertical_center: true,
+            body: None,
             shape_geometry: face.then(|| ShapeGeometry {
                 preset: "roundRect".to_string(),
                 adjust: vec![BUTTON_FACE_CORNER_ADJUST],
@@ -444,6 +446,7 @@ fn dialog_boxes(
         fill: Some(fill),
         border: None,
         vertical_center: true,
+        body: None,
         shape_geometry: None,
         frame,
         control_label_inset_pt: Some(0.0),
@@ -897,6 +900,7 @@ fn vml_anchor(anchor: &str) -> Option<ImageAnchorGeometry> {
             to_row_off * EMU_PER_PX,
         )),
         ext_emu: None,
+        absolute: false,
     })
 }
 
@@ -1075,10 +1079,13 @@ fn preview_image(
         from_row_off_emu: geometry.from_row_off_emu,
         to: geometry.to,
         ext_emu: geometry.ext_emu,
-        data,
+        absolute: geometry.absolute,
+        data: data.into(),
         format,
         turn: Default::default(),
         icon_pt: None,
+        crop: None,
+        fills_cell: false,
     })
 }
 

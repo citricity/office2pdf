@@ -115,6 +115,7 @@ fn chart_user_shape_outline_keeps_explicit_drawingml_cap_and_join() {
         &workbook_scheme(),
         &cambria_theme(),
         &cap_join_theme(),
+        &mut |_| None,
     );
     let border = shapes[0]
         .border
@@ -136,6 +137,7 @@ fn chart_user_shape_outline_inherits_cap_and_join_from_its_theme_line_reference(
         &workbook_scheme(),
         &cambria_theme(),
         &cap_join_theme(),
+        &mut |_| None,
     );
     let border = shapes[0]
         .border
@@ -217,4 +219,54 @@ fn the_chart_part_names_the_relationship_its_user_shapes_come_from() {
             <c:chart><c:plotArea/></c:chart>
         </c:chartSpace>"#;
     assert_eq!(user_shapes_rid(without), None);
+}
+
+/// `body` anchored over a chart, as its drawing part has it.
+fn anchored(body: &str) -> String {
+    format!(
+        r#"<c:userShapes xmlns:c="c" xmlns:cdr="cdr" xmlns:a="a" xmlns:r="r"><cdr:relSizeAnchor><cdr:from><cdr:x>0.1</cdr:x><cdr:y>0.1</cdr:y></cdr:from><cdr:to><cdr:x>0.3</cdr:x><cdr:y>0.4</cdr:y></cdr:to>{body}</cdr:relSizeAnchor></c:userShapes>"#
+    )
+}
+
+/// Office draws a shape that states no paint of its own in its style's, over
+/// its preset outline, and its text in the style's font colour.
+#[test]
+fn a_user_shape_takes_its_outline_and_its_styles_paint() {
+    let shape = r#"<cdr:sp><cdr:nvSpPr><cdr:cNvPr id="2" name="S"/><cdr:cNvSpPr/></cdr:nvSpPr><cdr:spPr><a:xfrm rot="2700000"><a:off x="0" y="0"/><a:ext cx="9" cy="9"/></a:xfrm><a:prstGeom prst="star5"><a:avLst/></a:prstGeom></cdr:spPr><cdr:style><a:lnRef idx="1"><a:schemeClr val="dk1"/></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"><a:srgbClr val="FFFFFF"/></a:fontRef></cdr:style><cdr:txBody><a:bodyPr anchor="ctr"/><a:p><a:r><a:rPr sz="1100"/><a:t>Go</a:t></a:r></a:p></cdr:txBody></cdr:sp>"#;
+    let shapes = parse_chart_user_shapes(&anchored(shape), &workbook_scheme(), &cambria_theme());
+    let [shape] = &shapes[..] else {
+        panic!("one shape: {shapes:?}");
+    };
+    assert_eq!(shape.fill, Some(Color::new(0x67, 0xBC, 0xD1)));
+    assert_eq!(
+        shape.border.as_ref().map(|line| line.color),
+        Some(Color::new(0, 0, 0))
+    );
+    let outline = shape.outline.as_ref().expect("an outline");
+    assert_eq!(
+        (outline.preset.as_str(), outline.rotation_deg),
+        ("star5", 45.0)
+    );
+    assert!(shape.vertical_center);
+    let run = &shape.paragraphs[0].runs[0];
+    assert_eq!(run.style.color, Some(Color::new(255, 255, 255)));
+}
+
+/// A picture anchored over a chart is read from the drawing's own part.
+#[test]
+fn a_user_picture_is_read() {
+    let body = r#"<cdr:pic><cdr:nvPicPr><cdr:cNvPr id="2" name="P"/><cdr:cNvPicPr/></cdr:nvPicPr><cdr:blipFill><a:blip r:embed="rId7"/><a:stretch><a:fillRect/></a:stretch></cdr:blipFill><cdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></cdr:spPr></cdr:pic>"#;
+    let mut asked: Vec<String> = Vec::new();
+    let shapes = parse_chart_user_shapes_with_theme_lines(
+        &anchored(body),
+        &workbook_scheme(),
+        &cambria_theme(),
+        &[],
+        &mut |rid| {
+            asked.push(rid.to_string());
+            Some(stretched_picture(vec![1, 2, 3], ImageFormat::Png))
+        },
+    );
+    assert_eq!(asked, ["rId7"]);
+    assert!(shapes.len() == 1 && shapes[0].picture.is_some());
 }

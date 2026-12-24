@@ -577,6 +577,13 @@ impl Parser<'_> {
 }
 
 fn function_name(word: &str) -> Option<String> {
+    // A function of an external book, an add-in as a rule: `[1]!Quote`.
+    if word.starts_with('[')
+        && let Some((book, name)) = word.split_once("]!")
+        && !name.is_empty()
+    {
+        return Some(format!("{book}]!{}", name.to_ascii_uppercase()));
+    }
     if word.contains('!') || word.contains(':') {
         return None;
     }

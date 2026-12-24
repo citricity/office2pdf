@@ -144,6 +144,7 @@ fn place_element(
                         text_box.vertical_align,
                         TextBoxVerticalAlign::Center
                     ),
+                    body: None,
                     shape_geometry: None,
                     frame: None,
                     control_label_inset_pt: None,
@@ -207,6 +208,7 @@ fn parse_diagram_frames(xml: &str) -> Vec<(ImageAnchorGeometry, String)> {
     let mut field: Option<&'static str> = None;
     let mut from: (u32, i64, u32, i64) = (0, 0, 0, 0);
     let mut to: Option<(u32, i64, u32, i64)> = None;
+    let mut absolute = false;
     let mut ext: Option<(i64, i64)> = None;
     let mut data_rid: Option<String> = None;
 
@@ -228,6 +230,7 @@ fn parse_diagram_frames(xml: &str) -> Vec<(ImageAnchorGeometry, String)> {
                 b"twoCellAnchor" | b"oneCellAnchor" | b"absoluteAnchor" if !empty => {
                     in_anchor = true;
                     in_frame = false;
+                    absolute = false;
                     from = (0, 0, 0, 0);
                     to = None;
                     ext = None;
@@ -249,6 +252,7 @@ fn parse_diagram_frames(xml: &str) -> Vec<(ImageAnchorGeometry, String)> {
                     ext = Some((number(&e, b"cx"), number(&e, b"cy")));
                 }
                 b"pos" if in_anchor && !in_frame => {
+                    absolute = true;
                     from.1 = number(&e, b"x");
                     from.3 = number(&e, b"y");
                 }
@@ -293,6 +297,7 @@ fn parse_diagram_frames(xml: &str) -> Vec<(ImageAnchorGeometry, String)> {
                                 from_row_off_emu: from.3,
                                 to,
                                 ext_emu: ext,
+                                absolute,
                             },
                             rid,
                         ));

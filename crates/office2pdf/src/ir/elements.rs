@@ -717,9 +717,65 @@ pub struct ChartXyGroup {
     pub y_axis: ChartXyAxis,
 }
 
+/// `<c:crosses>` or `<c:crossesAt>` of an axis: where along the other axis it
+/// stands.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum ChartAxisCrossing {
+    /// `autoZero`, or nothing stated: at zero, or the end nearest to it.
+    #[default]
+    Automatic,
+    /// At the other axis' least value.
+    Minimum,
+    /// At its greatest. The axis' labels then print on the outer side.
+    Maximum,
+    /// At this value, or beside the category of this number.
+    At(f64),
+}
+
+/// The Latin typefaces a chart's parts state for themselves, where they state
+/// one. The axes' own are [`Chart::category_axis_text_font_family`] and its
+/// siblings.
+#[derive(Debug, Clone, Default)]
+pub struct ChartTypefaces {
+    pub title: Option<String>,
+    pub category_title: Option<String>,
+    pub value_title: Option<String>,
+    pub secondary_value_title: Option<String>,
+    pub legend: Option<String>,
+    pub data_table: Option<String>,
+}
+
+/// How a chart's axes run and where they cross.
+#[derive(Debug, Clone, Default)]
+pub struct ChartAxisPose {
+    /// Where the category (or X) axis stands along the value axis.
+    pub category_crossing: ChartAxisCrossing,
+    /// Where the value axis stands along the category (or X) axis.
+    pub value_crossing: ChartAxisCrossing,
+    /// `<c:orientation val="maxMin"/>` of each axis.
+    pub category_reversed: bool,
+    pub value_reversed: bool,
+    pub secondary_value_reversed: bool,
+    /// `<c:tickLblPos val="high"/>`: the labels print beyond the far edge.
+    pub category_labels_high: bool,
+    pub value_labels_high: bool,
+    /// `<c:minorGridlines>`; `None` when absent.
+    pub category_minor_gridline: Option<ChartLine>,
+    pub value_minor_gridline: Option<ChartLine>,
+    pub category_minor_tick_mark: Option<AxisTickMark>,
+    pub value_minor_tick_mark: Option<AxisTickMark>,
+    /// `<c:minorUnit>`; a fifth of the major unit when absent.
+    pub category_minor_unit: Option<f64>,
+    pub value_minor_unit: Option<f64>,
+}
+
 /// [`Chart::axis_details`].
 #[derive(Debug, Clone, Default)]
 pub struct ChartAxisDetails {
+    /// How the axes run and where they cross.
+    pub pose: ChartAxisPose,
+    /// The parts' own typefaces.
+    pub typefaces: ChartTypefaces,
     /// How the value axis' title is set.
     pub value_title_turn: ChartTitleTurn,
     /// How the category axis' title is set.
@@ -756,6 +812,8 @@ pub struct ChartAxisDetails {
     pub absent_is_true: bool,
     /// The view of a pie drawn as a disc in perspective (`<c:pie3DChart>`).
     pub pie_view: Option<ChartPieView>,
+    /// How a 3-D bar, line or area chart is seen.
+    pub view_3d: Option<ChartView3d>,
     /// `<c:style>`: which of Office's 48 chart styles colours the chart.
     pub chart_style: Option<i64>,
     /// `<c:hiLowLines>`: a line from each category's highest line point to its
@@ -806,6 +864,39 @@ pub struct ChartAxisDetails {
     pub plot_area_outline: ChartAreaOutline,
 }
 
+/// How a 3-D bar, line or area chart is seen (`<c:view3D>`) and what stands
+/// in its depth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChartView3d {
+    /// `<c:rotX>`: how far the viewer looks down, in degrees.
+    pub elevation_deg: f64,
+    /// `<c:rotY>`: how far the chart is turned to its left, in degrees.
+    pub turn_deg: f64,
+    /// `<c:perspective>`, twice the field of view in degrees; `None` where
+    /// `<c:rAngAx>` keeps the axes at right angles.
+    pub perspective: Option<f64>,
+    /// `<c:hPercent>`: the height as a share of the width.
+    pub height_percent: Option<f64>,
+    /// `<c:depthPercent>` and `<c:gapDepth>`.
+    pub depth_percent: f64,
+    pub gap_depth_percent: f64,
+    /// `<c:grouping val="standard"/>`: the series stand behind one another.
+    pub in_depth: bool,
+    /// Whether the depth axis (`<c:serAx>`) names the series.
+    pub series_axis: bool,
+    pub shape: ChartBarShape,
+}
+
+/// The solid a 3-D bar is drawn as (`<c:shape>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChartBarShape {
+    #[default]
+    Box,
+    Cylinder,
+    Cone,
+    Pyramid,
+}
+
 /// How a `<c:pie3DChart>` is seen (`<c:view3D>`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChartPieView {
@@ -822,17 +913,22 @@ pub struct ChartAxisTitleStyles {
     pub value: ChartTextStyle,
 }
 
-/// What a chart's `<c:dTable>` switches on (ECMA-376 §21.2.2.54).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a chart's `<c:dTable>` switches on (ECMA-376 §21.2.2.54), `None` for
+/// an element left out.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ChartDataTable {
     /// `<c:showHorzBorder>`: rules between the rows.
-    pub horizontal_borders: bool,
+    pub horizontal_borders: Option<bool>,
     /// `<c:showVertBorder>`: rules between the columns.
-    pub vertical_borders: bool,
+    pub vertical_borders: Option<bool>,
     /// `<c:showOutline>`: the table's outer border.
-    pub outline: bool,
+    pub outline: Option<bool>,
     /// `<c:showKeys>`: each row's legend key before the series name.
-    pub keys: bool,
+    pub keys: Option<bool>,
+    /// `<c:spPr><a:ln>`: how its rules are drawn.
+    pub line: ChartLine,
+    /// `<c:txPr>`: its text's run properties.
+    pub text_style: ChartTextStyle,
 }
 
 /// The plot of a chartEx layout the classic families cannot draw.
@@ -1042,6 +1138,23 @@ pub struct ChartUserShape {
     /// width instead of wrapping inside it, which is how Excel draws the
     /// reported caption.
     pub no_wrap: bool,
+    /// `<a:bodyPr anchor="ctr"/>` on a shape that keeps its size.
+    pub vertical_center: bool,
+    /// The preset outline, turn and flips of a shape that is not a plain
+    /// upright rectangle.
+    pub outline: Option<ChartUserShapeOutline>,
+    /// The picture of a `<cdr:pic>`, stretched over the anchor's box.
+    pub picture: Option<ImageData>,
+}
+
+/// A user shape's `a:prstGeom` and the turn and flips of its `a:xfrm`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartUserShapeOutline {
+    pub preset: String,
+    pub adjust: Vec<f64>,
+    pub rotation_deg: f64,
+    pub flip_h: bool,
+    pub flip_v: bool,
 }
 
 /// How a chart drawing's anchor states the size of the shape it holds.
@@ -1368,6 +1481,8 @@ pub struct DataLabels {
     /// size outranks the chart space's, and where it states none the chart
     /// space's stands (issue #970).
     pub text_style: ChartTextStyle,
+    /// The Latin typeface that `<c:txPr>` states.
+    pub typeface: Option<String>,
     /// `<c:dLblPos>`, or the default the plot's grouping implies when the
     /// part states none (issue #901).
     pub position: DataLabelPosition,
@@ -1377,6 +1492,30 @@ pub struct DataLabels {
     pub position_stated: bool,
     /// Per-point `<c:dLbl>` overrides, in the order the part lists them.
     pub points: Vec<PointDataLabel>,
+    /// `<c:spPr>` — the box the labels stand in, where it paints anything.
+    pub frame: Option<DataLabelFrame>,
+    /// `<c:showLeaderLines>` with `<c:leaderLines>` — the line that joins a
+    /// moved label to its slice.
+    pub leader_lines: Option<ChartSeriesOutline>,
+}
+
+/// The painted box of a data label.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DataLabelFrame {
+    /// `<c15:spPr><a:prstGeom>`; a plain rectangle where none is stated.
+    pub preset: Option<String>,
+    pub adjust: Vec<f64>,
+    pub fill: Option<Color>,
+    pub outline: Option<ChartSeriesOutline>,
+}
+
+/// The formatting a `<c:dLbl>` states for itself. One that states any takes
+/// none of the series' box.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DataLabelLook {
+    pub frame: Option<DataLabelFrame>,
+    pub text_style: ChartTextStyle,
+    pub typeface: Option<String>,
 }
 
 /// One point's own `<c:dLbl>`: what it changes about the series' labels for
@@ -1395,6 +1534,21 @@ pub struct PointDataLabel {
     pub show_category: Option<bool>,
     pub show_series: Option<bool>,
     pub show_percent: Option<bool>,
+    /// The format of the point's own cell, where it differs from the series'
+    /// (`<c:pt formatCode>`).
+    pub number_format: Option<String>,
+    /// The point's own `<c:spPr>`, `<c:txPr>` and rich text formatting.
+    pub look: Option<DataLabelLook>,
+    /// `<c:dLblPos>`, where the point states one.
+    pub position: Option<DataLabelPosition>,
+    /// `<c:layout>` — how far the label was moved from its place, as
+    /// fractions of the chart's width and height.
+    pub offset: Option<(f64, f64)>,
+    /// `<c:xMode val="edge">` and `<c:yMode>` — `offset` is the place of the
+    /// label's box in the chart, not a move.
+    pub offset_from_edge: (bool, bool),
+    /// `<c15:layout>` — the label's stated size, as the same fractions.
+    pub size: Option<(f64, f64)>,
 }
 
 /// A piece of a custom data label's text.
@@ -1417,15 +1571,27 @@ impl Default for DataLabels {
             number_format: None,
             separator: "; ".to_string(),
             separator_stated: false,
+            typeface: None,
             text_style: ChartTextStyle::default(),
             position: DataLabelPosition::Center,
             position_stated: false,
             points: Vec::new(),
+            frame: None,
+            leader_lines: None,
         }
     }
 }
 
 impl DataLabels {
+    /// The label of its own the point at `index` has. The points are kept in
+    /// order, one for each index.
+    pub fn point(&self, index: usize) -> Option<&PointDataLabel> {
+        (self.points)
+            .binary_search_by_key(&index, |point| point.index)
+            .ok()
+            .map(|at| &self.points[at])
+    }
+
     /// Whether anything at all is printed.
     pub fn is_empty(&self) -> bool {
         !(self.show_value || self.show_category || self.show_series || self.show_percent)
@@ -1699,6 +1865,83 @@ pub struct ChartSeries {
     /// `<c:invertIfNegative>`: a bar below zero prints white in a black
     /// outline.
     pub invert_if_negative: Option<bool>,
+    /// The series' `<c:trendline>`s, in document order.
+    pub trendlines: Vec<ChartTrendline>,
+    /// The series' `<c:errBars>`, in document order.
+    pub error_bars: Vec<ChartErrorBars>,
+}
+
+/// The curve a trendline fits (`<c:trendlineType>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChartTrendKind {
+    #[default]
+    Linear,
+    Exponential,
+    Logarithmic,
+    Power,
+    /// Of the order `<c:order>` states.
+    Polynomial(u8),
+    /// Over the points `<c:period>` states.
+    MovingAverage(u16),
+}
+
+/// A `<c:trendline>`.
+#[derive(Debug, Clone, Default)]
+pub struct ChartTrendline {
+    /// `<c:name>`; without one the name says what is fitted to what.
+    pub name: Option<String>,
+    pub kind: ChartTrendKind,
+    /// How far the line runs past the last and before the first point, in
+    /// units of the X axis or in categories.
+    pub forward: f64,
+    pub backward: f64,
+    pub intercept: Option<f64>,
+    pub show_equation: bool,
+    pub show_r_squared: bool,
+    pub line: ChartLine,
+    pub dash: Option<BorderLineStyle>,
+    pub cap: Option<LineCap>,
+    pub label: ChartTrendLabel,
+    /// A deleted `<c:legendEntry>` names it: they count on from the series.
+    pub legend_hidden: bool,
+}
+
+/// A `<c:trendlineLbl>`: how the equation and R² print.
+#[derive(Debug, Clone, Default)]
+pub struct ChartTrendLabel {
+    pub number_format: Option<String>,
+    pub typeface: Option<String>,
+    pub text_style: ChartTextStyle,
+    /// How far the label was moved from its own place, in shares of the
+    /// chart's extent.
+    pub offset: Option<(f64, f64)>,
+}
+
+/// How far error bars reach (`<c:errValType>`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChartErrorAmount {
+    Fixed(f64),
+    /// Of the point's value.
+    Percentage(f64),
+    /// So many standard deviations either side of the mean.
+    StandardDeviation(f64),
+    StandardError,
+    Custom {
+        plus: Vec<f64>,
+        minus: Vec<f64>,
+    },
+}
+
+/// A `<c:errBars>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartErrorBars {
+    /// `<c:errDir val="x"/>`.
+    pub along_x: bool,
+    pub plus: bool,
+    pub minus: bool,
+    pub amount: ChartErrorAmount,
+    pub no_end_cap: bool,
+    pub line: ChartLine,
 }
 
 /// A filled series' stated outline: `c:spPr/a:ln` with a solid colour.
@@ -2234,6 +2477,12 @@ pub struct Table {
     /// printed grid between the top and bottom print margins. Codegen centres
     /// a grid that fits on one page; a taller one prints from the top margin.
     pub centers_vertically_between_print_margins: bool,
+    /// When true, the table is a sheet that runs from right to left
+    /// (`<sheetView rightToLeft="1"/>`). The XLSX parser has mirrored each
+    /// page already: `rows` and `column_widths` run from left to right as
+    /// printed, column A last. Codegen prints such a grid flush to the right
+    /// print margin. Word/PowerPoint tables never set this.
+    pub right_to_left: bool,
     /// The fit-to-page scale a sheet's sizes have **already** been multiplied
     /// by, where one applies (issues #1163, #1238). `None` on an unscaled
     /// sheet and on every Word/PowerPoint table.
@@ -2299,6 +2548,51 @@ pub const ICON_ARROW_DOWN_RIGHT: &str = "\u{25E2}"; // ◢ black lower-right tri
 /// renderer recognizes this marker the same way it does the arrows (#536).
 pub const ICON_CIRCLE: &str = "\u{25CF}"; // ● black circle
 
+/// Glyphs the parser records for the other icons, each of which the renderer
+/// draws as Excel does.
+pub const ICON_FLAG: &str = "\u{2691}"; // black flag
+/// `3TrafficLights2`: a light in a dark frame.
+pub const ICON_FRAMED_LIGHT: &str = "\u{25C9}"; // fisheye
+pub const ICON_DIAMOND: &str = "\u{25C6}"; // black diamond
+pub const ICON_WARNING: &str = "\u{26A0}"; // warning sign
+/// `3Symbols`: white marks on a disc.
+pub const ICON_CROSS_DISC: &str = "\u{2297}"; // circled times
+pub const ICON_EXCLAMATION_DISC: &str = "\u{2755}"; // white exclamation mark
+pub const ICON_CHECK_DISC: &str = "\u{2705}"; // white heavy check mark
+/// `3Symbols2`: the marks alone.
+pub const ICON_CROSS: &str = "\u{2717}"; // ballot x
+pub const ICON_EXCLAMATION: &str = "!";
+pub const ICON_CHECK: &str = "\u{2713}"; // check mark
+pub const ICON_STAR_EMPTY: &str = "\u{2606}"; // white star
+pub const ICON_STAR_HALF: &str = "\u{2BEA}"; // star with left half black
+pub const ICON_STAR: &str = "\u{2605}"; // black star
+pub const ICON_TRIANGLE_DOWN: &str = "\u{25BD}"; // white down-pointing triangle
+pub const ICON_TRIANGLE_UP: &str = "\u{25B3}"; // white up-pointing triangle
+pub const ICON_DASH: &str = "\u{25AC}"; // black rectangle
+/// A rating's four rising bars, by how many are full.
+pub const ICON_BARS: [&str; 5] = ["\u{2581}", "\u{2582}", "\u{2583}", "\u{2585}", "\u{2587}"];
+/// Four boxes in a square, by how many are full.
+pub const ICON_BOXES: [&str; 5] = ["\u{25A1}", "\u{2596}", "\u{2584}", "\u{2599}", "\u{2588}"];
+/// A disc filled clockwise, by how many quarters are full.
+pub const ICON_QUARTERS: [&str; 5] = ["\u{25CB}", "\u{25D4}", "\u{25D1}", "\u{25D5}", "\u{2B24}"];
+
+/// How Windows Excel seats an icon beside its cell's line of text.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SheetIconSeat {
+    /// The font size of the cell's text, in points.
+    pub font_size_pt: f64,
+    /// Where an icon printed without its value stands; `None` beside one.
+    pub alignment: Option<Alignment>,
+}
+
+impl SheetIconSeat {
+    /// The side of the icon's square, one point more than the font size at
+    /// every size from 6 to 28.
+    pub fn side_pt(&self) -> f64 {
+        self.font_size_pt + 1.0
+    }
+}
+
 /// The paint Excel gives one icon-set icon that it prints as a shaded sprite.
 ///
 /// Excel's arrows are not flat shapes: the interior ramps between two colours
@@ -2363,13 +2657,51 @@ pub struct DataBarAxis {
     pub color: Color,
 }
 
-/// A line sparkline painted inside a spreadsheet cell.
+/// How a sparkline draws its values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SparklineKind {
+    Line,
+    Column,
+    /// Equal columns up for a gain and down for a loss (`type="stacked"`).
+    WinLoss,
+}
+
+/// A sparkline painted inside a spreadsheet cell. Colours are resolved
+/// against the workbook theme.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SparklineInfo {
+    pub kind: SparklineKind,
     /// Source values in display order. `None` leaves a gap.
     pub values: Vec<Option<f64>>,
-    /// Series stroke colour after workbook-theme resolution.
+    /// Whether the line runs on past a missing value instead.
+    pub spans_gaps: bool,
+    /// The line's or the columns' colour.
     pub color: Color,
+    /// Each value's own colour: a marker on a line, a column's fill.
+    pub point_colors: Vec<Option<Color>>,
+    /// The horizontal axis, where the values cross zero.
+    pub axis_color: Option<Color>,
+    pub line_weight_pt: f64,
+    /// The vertical axis's ends where they are not the values' own.
+    pub minimum: Option<f64>,
+    pub maximum: Option<f64>,
+}
+
+impl SparklineInfo {
+    /// A plain line through `values`.
+    pub fn line(values: Vec<Option<f64>>, color: Color) -> Self {
+        Self {
+            kind: SparklineKind::Line,
+            values,
+            spans_gaps: false,
+            color,
+            point_colors: Vec::new(),
+            axis_color: None,
+            line_weight_pt: 0.75,
+            minimum: None,
+            maximum: None,
+        }
+    }
 }
 
 /// Vertical alignment within a table cell.
@@ -2461,6 +2793,8 @@ pub struct TableCell {
     /// Excel's measured sprite paint for this band, where a native export has
     /// been read. `None` leaves the icon flat in [`Self::icon_color`].
     pub icon_shading: Option<IconShading>,
+    /// Where Windows Excel seats the icon; `None` keeps Excel for Mac's.
+    pub icon_seat: Option<SheetIconSeat>,
     /// Width in points that an unwrapped cell's single line paints across
     /// before it is clipped. `None` when the text fits its column and needs no
     /// clip box.
@@ -2544,6 +2878,7 @@ impl Default for TableCell {
             icon_text: None,
             icon_color: None,
             icon_shading: None,
+            icon_seat: None,
             spill_width: None,
             spill_reach_left_pt: None,
             spill_continuation_offset_pt: None,

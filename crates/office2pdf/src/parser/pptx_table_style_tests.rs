@@ -181,6 +181,7 @@ fn test_apply_table_style_first_row_gets_header_fill_and_text_color() {
                     icon_text: None,
                     icon_color: None,
                     icon_shading: None,
+                    icon_seat: None,
                     spill_width: None,
                     spill_reach_left_pt: None,
                     spill_continuation_offset_pt: None,
@@ -219,6 +220,7 @@ fn test_apply_table_style_first_row_gets_header_fill_and_text_color() {
                     icon_text: None,
                     icon_color: None,
                     icon_shading: None,
+                    icon_seat: None,
                     spill_width: None,
                     spill_reach_left_pt: None,
                     spill_continuation_offset_pt: None,
@@ -249,6 +251,7 @@ fn test_apply_table_style_first_row_gets_header_fill_and_text_color() {
         prints_headings: false,
         centers_between_print_margins: false,
         centers_vertically_between_print_margins: false,
+        right_to_left: false,
         print_scale: None,
     };
 
@@ -319,6 +322,7 @@ fn test_apply_table_style_banded_rows_skip_first_row() {
                 icon_text: None,
                 icon_color: None,
                 icon_shading: None,
+                icon_seat: None,
                 spill_width: None,
                 spill_reach_left_pt: None,
                 spill_continuation_offset_pt: None,
@@ -357,6 +361,7 @@ fn test_apply_table_style_banded_rows_skip_first_row() {
         prints_headings: false,
         centers_between_print_margins: false,
         centers_vertically_between_print_margins: false,
+        right_to_left: false,
         print_scale: None,
     };
 
@@ -425,6 +430,7 @@ fn test_apply_table_style_explicit_cell_fill_not_overridden() {
                 icon_text: None,
                 icon_color: None,
                 icon_shading: None,
+                icon_seat: None,
                 spill_width: None,
                 spill_reach_left_pt: None,
                 spill_continuation_offset_pt: None,
@@ -454,6 +460,7 @@ fn test_apply_table_style_explicit_cell_fill_not_overridden() {
         prints_headings: false,
         centers_between_print_margins: false,
         centers_vertically_between_print_margins: false,
+        right_to_left: false,
         print_scale: None,
     };
 
@@ -490,6 +497,7 @@ fn test_apply_table_style_missing_style_id_is_noop() {
                 icon_text: None,
                 icon_color: None,
                 icon_shading: None,
+                icon_seat: None,
                 spill_width: None,
                 spill_reach_left_pt: None,
                 spill_continuation_offset_pt: None,
@@ -519,6 +527,7 @@ fn test_apply_table_style_missing_style_id_is_noop() {
         prints_headings: false,
         centers_between_print_margins: false,
         centers_vertically_between_print_margins: false,
+        right_to_left: false,
         print_scale: None,
     };
 

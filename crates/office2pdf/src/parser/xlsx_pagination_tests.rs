@@ -28,6 +28,7 @@ fn cell(text: &str) -> TableCell {
         icon_text: None,
         icon_color: None,
         icon_shading: None,
+        icon_seat: None,
         spill_width: None,
         spill_reach_left_pt: None,
         spill_continuation_offset_pt: None,
@@ -98,6 +99,7 @@ fn make_page(column_widths: Vec<f64>, rows: Vec<TableRow>) -> SheetPage {
             prints_headings: false,
             centers_between_print_margins: false,
             centers_vertically_between_print_margins: false,
+            right_to_left: false,
             print_scale: None,
         },
         header: None,
@@ -2029,19 +2031,31 @@ fn test_ink_in_non_repeating_header_rows_still_ends_the_last_page_column() {
 }
 
 /// Printed gridlines and headings paint every row of the range, but Excel
-/// still ends the last page-column at its last inked row: a Windows Excel
+/// still ends the last page-column at its last inked page: a Windows Excel
 /// export printing both puts a spilled line's third page-column on its first
-/// page-row alone, as it does without them.
+/// page-row alone, as it does without them. That page prints whole, its
+/// blank rows ruled down to its foot.
 #[test]
-fn test_printed_gridlines_still_end_the_trailing_strip_at_its_last_inked_row() {
+fn test_printed_gridlines_still_end_the_trailing_strip_at_its_last_inked_page() {
     for (label, gridlines, headings) in [("gridlines", true, false), ("headings", false, true)] {
-        let mut page = make_page(
-            vec![150.0, 150.0, 150.0, 150.0],
-            vec![
-                row_with_first_cell("Corporate Security Supervisor", Some(400.0), 4),
-                row_with_first_cell("Short", None, 4),
-            ],
-        );
+        let mut rows = vec![
+            row_with_first_cell("Corporate Security Supervisor", Some(400.0), 4),
+            row_with_first_cell("Short", None, 4),
+            row_with_first_cell("Short", None, 4),
+        ];
+        if headings {
+            let mut letters = row_with_first_cell("A", None, 4);
+            letters.cells[2] = cell("C");
+            rows.insert(0, letters);
+        }
+        let row_count: usize = rows.len();
+        let mut page = make_page(vec![150.0, 150.0, 150.0, 150.0], rows);
+        let body_height_pt = page.size.height - page.margins.top - page.margins.bottom;
+        for row in &mut page.table.rows {
+            row.height = Some(body_height_pt / 4.0);
+        }
+        // The last row alone goes to a second page.
+        page.table.rows[row_count - 1].height = Some(body_height_pt / 2.0 + 1.0);
         page.table.prints_gridlines = gridlines;
         page.table.prints_headings = headings;
         let pages = split_sheet_page_by_width(
@@ -2055,8 +2069,8 @@ fn test_printed_gridlines_still_end_the_trailing_strip_at_its_last_inked_row() {
         assert_eq!(pages.len(), 2);
         assert_eq!(
             pages[1].table.rows.len(),
-            1,
-            "printed {label} do not keep the trailing strip's blank row"
+            row_count - 1,
+            "printed {label} fill the strip's first page and add no other"
         );
     }
 }
@@ -3041,6 +3055,7 @@ fn a_drawing_only_sheet_breaks_its_page_columns_at_column_edges() {
         &columns,
         &[],
         (0.0, 0.0),
+        &PageFlow::default(),
     )
     .pages;
     assert_eq!(pages.len(), 3);

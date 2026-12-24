@@ -133,6 +133,36 @@ fn windows_wrapped_cell_breaks_a_long_word_where_its_line_fills() {
     );
 }
 
+/// A long word still ends a line after each hyphen whose next part no longer
+/// fits, though another part of it is wider than a line. `pdftotext` joins a
+/// line that ends in a hyphen to the next, which `|` marks here.
+#[test]
+fn windows_wrapped_cell_breaks_a_long_word_after_its_hyphens_first() {
+    for (index, (text, expected)) in [
+        (
+            "somebody@mail.example-company.org",
+            &["somebody@ma", "il.example|company.org"][..],
+        ),
+        (
+            "a-qwertyuiopasdfghjklzxcvbnm-ab",
+            &["a|qwertyuiopasdf", "ghjklzxcvbnm|ab"][..],
+        ),
+        (
+            "ab qwertyuiopasdfghj-klz-xcvbnmqwert",
+            &["ab", "qwertyuiopasdf", "ghj-klz|xcvbnmqwert"][..],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let Some(lines) = printed_lines(&workbook(&[text]), &format!("hyphens_{index}")) else {
+            return;
+        };
+        let expected: Vec<String> = expected.iter().map(|line| line.replace('|', "")).collect();
+        assert_eq!(lines, expected, "Windows Excel's lines");
+    }
+}
+
 #[test]
 fn windows_wrapped_cell_does_not_break_at_a_slash() {
     let Some(lines) = printed_lines(&workbook(&["aaa/bbb/ccc/ddd/eee/fff/ggg/hhh/iii"]), "slash")

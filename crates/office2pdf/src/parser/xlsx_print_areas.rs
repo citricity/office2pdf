@@ -250,11 +250,23 @@ impl AreaTitles {
         ctx: &SheetContext,
     ) -> (f64, f64) {
         let rows_pt: f64 = self.rows_above.map_or(0.0, |(start, end)| {
+            (start..=end).map(|row| ctx.drawn_row_pt(sheet, row)).sum()
+        });
+        (self.column_widths.iter().sum(), rows_pt)
+    }
+
+    /// The grid tracks of the title rows above the range, whatever height
+    /// wrapped text gives them.
+    pub(super) fn rows_above_track_pt(
+        &self,
+        sheet: &umya_spreadsheet::Worksheet,
+        ctx: &SheetContext,
+    ) -> f64 {
+        self.rows_above.map_or(0.0, |(start, end)| {
             (start..=end)
                 .map(|row| ctx.printed_row_track_pt(sheet, row, false))
                 .sum()
-        });
-        (self.column_widths.iter().sum(), rows_pt)
+        })
     }
 
     /// The widths of all printed columns, the titles' first.

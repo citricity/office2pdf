@@ -10,9 +10,19 @@ use super::xlsx_cells::SheetContext;
 use super::xlsx_drawing::{RawChartAnchor, RawImageAnchor, RawLineAnchor, RawTextBoxAnchor};
 
 const EMU_PER_PT: f64 = 12_700.0;
+/// Excel places drawings on whole screen pixels.
+const HALF_PIXEL_PT: f64 = 0.375;
 /// Excel's last column and row.
 const MAX_COLUMN: u32 = 16_384;
 const MAX_ROW: u32 = 1_048_576;
+
+/// How far past its column a drawing that ends on the far edge prints.
+pub(super) const PAST_TRACK_PT: f64 = 0.1;
+
+/// Whether an end offset reaches its cell's far edge, to the nearest pixel.
+pub(super) fn passes_track(offset_pt: f64, track_pt: f64) -> bool {
+    track_pt > 0.0 && offset_pt >= track_pt - HALF_PIXEL_PT
+}
 
 /// A drawing anchor's corners as the worksheet drawing states them
 /// (0-based cells, EMU offsets).
@@ -32,6 +42,9 @@ pub(super) struct AnchorCorners {
     /// reaches the turned drawing's bounding box, not its anchor box, and so
     /// ends short of the anchor's last cell when the box is the smaller.
     rotation_deg: f64,
+    /// An absolute anchor: its `from` offsets are page points, which the
+    /// printed grid does not stretch.
+    absolute: bool,
 }
 
 impl AnchorCorners {
@@ -49,6 +62,7 @@ impl AnchorCorners {
             ext_emu,
             to_off_emu: to.map_or((0, 0), |(_, col_off, _, row_off)| (col_off, row_off)),
             rotation_deg: 0.0,
+            absolute: false,
         }
     }
 }
@@ -60,8 +74,9 @@ pub(super) fn sheet_anchor_corners(
     text_boxes: Option<&Vec<RawTextBoxAnchor>>,
     line_shapes: Option<&Vec<RawLineAnchor>>,
 ) -> Vec<AnchorCorners> {
-    let of_geometry = |g: &super::xlsx_drawing::ImageAnchorGeometry| {
-        AnchorCorners::of(
+    let of_geometry = |g: &super::xlsx_drawing::ImageAnchorGeometry| AnchorCorners {
+        absolute: g.absolute,
+        ..AnchorCorners::of(
             (
                 g.from_col,
                 g.from_col_off_emu,
@@ -78,6 +93,7 @@ pub(super) fn sheet_anchor_corners(
         .filter_map(|chart| chart.geometry.as_ref().map(of_geometry))
         .chain(images.into_iter().flatten().map(|image| AnchorCorners {
             rotation_deg: image.turn.rotation_deg,
+            absolute: image.absolute,
             ..AnchorCorners::of(
                 (
                     image.from_col,
@@ -141,10 +157,27 @@ fn anchor_extent(
     if let Some((col, row)) = corners.to
         && !turned
     {
-        return (col + 1, row + 1);
+        if !ctx.uses_windows_layout() {
+            return (col + 1, row + 1);
+        }
+        // Excel on Windows counts an end on its cell's far edge, or past it,
+        // in the next cell: a chart ending there takes a page more.
+        let (across, down): (f64, f64) =
+            ctx.drawing_offset_pt(corners.to_off_emu.0, corners.to_off_emu.1);
+        let past = |offset_pt: f64, track_pt: f64| u32::from(passes_track(offset_pt, track_pt));
+        return (
+            (col + 1 + past(across, ctx.column_width_pt(col + 1))).min(MAX_COLUMN),
+            (row + 1 + past(down, ctx.printed_row_track_pt(sheet, row + 1, false))).min(MAX_ROW),
+        );
     }
-    let (from_x_pt, from_y_pt): (f64, f64) =
-        ctx.drawing_offset_pt(corners.from_col_off_emu, corners.from_row_off_emu);
+    let (from_x_pt, from_y_pt): (f64, f64) = if corners.absolute {
+        (
+            corners.from_col_off_emu as f64 / EMU_PER_PT,
+            corners.from_row_off_emu as f64 / EMU_PER_PT,
+        )
+    } else {
+        ctx.drawing_offset_pt(corners.from_col_off_emu, corners.from_row_off_emu)
+    };
     let (to_x_pt, to_y_pt): (f64, f64) =
         ctx.drawing_offset_pt(corners.to_off_emu.0, corners.to_off_emu.1);
     let left_pt: f64 = (1..=corners.from_col)

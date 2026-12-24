@@ -2694,7 +2694,7 @@ impl LegendBox {
 /// column", and the series total for a pie, where it answers "how much of the
 /// whole". Measuring a pie against its category would call every slice 100%,
 /// since a pie has one series.
-fn data_label_text(
+pub(super) fn data_label_text(
     chart: &Chart,
     series: &crate::ir::ChartSeries,
     category_index: usize,
@@ -2705,24 +2705,31 @@ fn data_label_text(
         return None;
     }
     // A point's own `<c:dLbl>` outranks the series' settings for that point.
-    let point: Option<&crate::ir::PointDataLabel> = labels
-        .points
-        .iter()
-        .find(|point| point.index == category_index);
+    let point: Option<&crate::ir::PointDataLabel> = labels.point(category_index);
     if point.is_some_and(|point| point.deleted) {
         return None;
     }
     let value: f64 = series.value_at_point(category_index)?;
     let series_part = || series.name.clone();
     let category_part = || chart.categories.get(category_index).cloned();
-    let value_part = || chart_data_label_text(value, series_label_number_format(series));
+    let format: Option<&str> = match point.and_then(|point| point.number_format.as_deref()) {
+        Some("General") => None,
+        own => own.or_else(|| series_label_number_format(series)),
+    };
+    let value_part = || chart_data_label_text(value, format);
     let percent_part = || {
         let percent: f64 = if percent_base == 0.0 {
             0.0
         } else {
             value / percent_base * 100.0
         };
-        format!("{}%", chart_value_label(percent.round()))
+        // The labels' own percent format gives the decimals.
+        match labels.number_format.as_deref() {
+            Some(format) if format.contains('%') => {
+                chart_data_label_text(percent / 100.0, Some(format))
+            }
+            _ => format!("{}%", chart_value_label(percent.round())),
+        }
     };
     if let Some(runs) = point.and_then(|point| point.text.as_ref()) {
         let text: String = runs
@@ -2806,11 +2813,7 @@ fn xy_x_scale(chart: &Chart) -> Option<ValueScale> {
     let max_x: f64 = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let min_x: f64 = xs.iter().copied().fold(f64::INFINITY, f64::min);
     if !max_x.is_finite() {
-        return Some(ValueScale {
-            min: 0.0,
-            max: 1.0,
-            step: 1.0,
-        });
+        return Some(ValueScale::plain(0.0, 1.0, 1.0));
     }
     if let Some(scale) = narrow_band_scale(min_x, max_x) {
         return Some(scale);
@@ -2831,7 +2834,7 @@ fn xy_x_scale(chart: &Chart) -> Option<ValueScale> {
     if step <= 0.0 {
         step = 1.0;
     }
-    Some(ValueScale { min, max, step })
+    Some(ValueScale::plain(min, max, step))
 }
 
 /// An XY plot's X tick labels, one centred under each major tick, in the X
@@ -3057,9 +3060,29 @@ struct ValueScale {
     max: f64,
     /// The interval between two major ticks.
     step: f64,
+    /// Whether it runs from the greatest value to the least.
+    reversed: bool,
+    /// The value the axis crossing this one stands at.
+    crossing: f64,
 }
 
 impl ValueScale {
+    /// An axis running upwards, crossed at zero.
+    fn plain(min: f64, max: f64, step: f64) -> Self {
+        ValueScale {
+            min,
+            max,
+            step,
+            reversed: false,
+            crossing: 0.0,
+        }
+    }
+
+    /// `share` of the axis from its least value, counted from where it starts.
+    fn posed(&self, share: f64) -> f64 {
+        if self.reversed { 1.0 - share } else { share }
+    }
+
     /// Where `value` sits along the axis: 0 at [`Self::min`] and 1 at
     /// [`Self::max`]. Clamped, so a point outside a stated interval draws on
     /// the plot's edge rather than outside the plot.
@@ -3068,7 +3091,7 @@ impl ValueScale {
         if !span.is_finite() || span <= 0.0 {
             return 0.0;
         }
-        ((value - self.min) / span).clamp(0.0, 1.0)
+        self.posed(((value - self.min) / span).clamp(0.0, 1.0))
     }
 
     /// Like [`Self::fraction`], but not truncated to `0..1`: a value past the
@@ -3082,13 +3105,16 @@ impl ValueScale {
         if !span.is_finite() || span <= 0.0 {
             return 0.0;
         }
-        (value - self.min) / span
+        // Bounded, so a value near the end of what a number holds is no
+        // infinite length: the clip hides any overrun this long.
+        const MOST_LENGTHS: f64 = 10_000.0;
+        self.posed(((value - self.min) / span).clamp(-MOST_LENGTHS, MOST_LENGTHS))
     }
 
-    /// Where the value-zero line lands: the baseline every bar grows from, and
-    /// the line the category axis stands on.
+    /// Where the crossing axis stands, normally on zero: the baseline every bar
+    /// grows from, and the line the category axis stands on.
     fn zero_fraction(&self) -> f64 {
-        self.fraction(0.0)
+        self.fraction(self.crossing)
     }
 
     /// The values the gridlines, the tick marks and the tick labels all land
@@ -3220,15 +3246,20 @@ fn value_scale_for_axis(
     // Re-seated on the final unit so an automatic minimum still lands on one.
     let min: f64 = stated_min.unwrap_or_else(|| automatic_axis_minimum(data_min, step));
     if max > min {
-        return ValueScale { min, max, step };
+        return ValueScale::plain(min, max, step);
     }
     // A part stating a maximum at or below its minimum describes no interval
     // at all, so the automatic scale is the only thing left to draw against.
-    ValueScale {
-        min: automatic_axis_minimum(data_min, auto_step),
-        max: auto_max,
-        step: auto_step,
+    let (min, max, step) = (
+        automatic_axis_minimum(data_min, auto_step),
+        auto_max,
+        auto_step,
+    );
+    // Values near the largest a number can hold leave no scale to count out.
+    if !(min.is_finite() && max.is_finite() && step.is_finite()) {
+        return ValueScale::plain(0.0, 1.0, 1.0);
     }
+    ValueScale::plain(min, max, step)
 }
 
 /// The top an axis whose data reaches below zero is rounded up from, before
@@ -3430,7 +3461,7 @@ fn thinned_for_label_density(
         if max <= min {
             break;
         }
-        current = ValueScale { min, max, step };
+        current = ValueScale::plain(min, max, step);
     }
     current
 }
@@ -3463,7 +3494,7 @@ fn narrow_band_scale(data_min: f64, data_max: f64) -> Option<ValueScale> {
         * magnitude;
     let min: f64 = (low / step + 1e-9).floor() * step;
     let max: f64 = (high / step - 1e-9).ceil() * step;
-    (step > 0.0 && max > min).then_some(ValueScale { min, max, step })
+    (step > 0.0 && max > min).then_some(ValueScale::plain(min, max, step))
 }
 
 /// The smallest value the value axis `role` plots, as the narrow band of
@@ -5993,6 +6024,14 @@ fn write_chart_user_shapes(out: &mut String, chart: &Chart, area: (f64, f64), ti
             crate::ir::ChartUserShapeExtent::Size { width, height } => (width, height),
         };
 
+        // Drawn with the pictures, by `write_chart_user_pictures`.
+        if shape.picture.is_some() {
+            continue;
+        }
+        if let Some(outline) = &shape.outline {
+            write_outlined_user_shape(out, shape, outline, (left, top), (width, height));
+            continue;
+        }
         let mut box_args: String = format!(
             "width: {}pt, height: {}pt",
             format_f64(width),
@@ -6015,8 +6054,136 @@ fn write_chart_user_shapes(out: &mut String, chart: &Chart, area: (f64, f64), ti
             format_f64(left),
             format_f64(top)
         );
-        write_chart_user_shape_text(out, shape, width);
+        write_chart_user_shape_text(out, shape, (width, height), None);
         out.push_str("])\n");
+    }
+}
+
+/// A user shape with a preset outline: the outline, then the text over it,
+/// both turned about the middle of the box.
+fn write_outlined_user_shape(
+    out: &mut String,
+    shape: &crate::ir::ChartUserShape,
+    outline: &crate::ir::ChartUserShapeOutline,
+    (mut left, mut top): (f64, f64),
+    (mut width, mut height): (f64, f64),
+) {
+    // A shape turned a quarter is anchored by the box it fills once turned.
+    if crate::parser::xlsx::xlsx_drawing::turn_swaps_anchor_box(outline.rotation_deg) {
+        left += (width - height) / 2.0;
+        top += (height - width) / 2.0;
+        std::mem::swap(&mut width, &mut height);
+    }
+    let _ = write!(
+        out,
+        "#place(top + left, dx: {}pt, dy: {}pt)[#rotate({}deg, reflow: false)[#box(width: {}pt, height: {}pt)[#place(top + left)[",
+        format_f64(left),
+        format_f64(top),
+        format_f64(outline.rotation_deg),
+        format_f64(width),
+        format_f64(height)
+    );
+    let drawn = Shape {
+        kind: crate::parser::pptx::shapes::prst_to_shape_kind(
+            &outline.preset,
+            width,
+            height,
+            outline.flip_h,
+            outline.flip_v,
+            ArrowHead::None,
+            ArrowHead::None,
+            &outline.adjust,
+        ),
+        fill: shape.fill,
+        gradient_fill: None,
+        pattern_fill: None,
+        stroke: shape.border.clone(),
+        rotation_deg: None,
+        opacity: None,
+        stroke_opacity: None,
+        shadow: None,
+        top_bevel: None,
+    };
+    // Only a shadow, which this shape has none of, uses the context.
+    generate_shape(out, &drawn, width, height, &mut GenCtx::new());
+    out.push(']');
+    let room: Option<crate::ir::Insets> = user_shape_text_room(outline, width, height);
+    write_chart_user_shape_text(out, shape, (width, height), room);
+    out.push_str("]]]\n");
+}
+
+/// How far the text rectangle of a preset outline stands in from its box
+/// (presetShapeDefinitions.xml), where it does.
+fn user_shape_text_room(
+    outline: &crate::ir::ChartUserShapeOutline,
+    width: f64,
+    height: f64,
+) -> Option<crate::ir::Insets> {
+    /// How far a quarter round of radius 1 stands in from its corner.
+    const ROUND: f64 = 1.0 - std::f64::consts::FRAC_1_SQRT_2;
+    let even = |x: f64, y: f64| crate::ir::Insets {
+        top: y,
+        right: x,
+        bottom: y,
+        left: x,
+    };
+    let adjust = |index: usize, otherwise: f64| {
+        outline.adjust.get(index).copied().unwrap_or(otherwise) / 100_000.0
+    };
+    match outline.preset.as_str() {
+        "ellipse" => Some(even(width / 2.0 * ROUND, height / 2.0 * ROUND)),
+        "roundRect" => {
+            let inset: f64 = width.min(height) * adjust(0, 16_667.0) * ROUND;
+            Some(even(inset, inset))
+        }
+        "rightArrow" | "leftArrow" => Some(even(
+            0.0,
+            height * (1.0 - adjust(0, 50_000.0)).max(0.0) / 2.0,
+        )),
+        "upArrow" | "downArrow" => Some(even(
+            width * (1.0 - adjust(0, 50_000.0)).max(0.0) / 2.0,
+            0.0,
+        )),
+        preset => crate::parser::pptx::shapes::preset_text_rect_insets(
+            preset,
+            width,
+            height,
+            &outline.adjust,
+        ),
+    }
+}
+
+/// The pictures of a chart's own drawing, over a chart `area` in size.
+pub(super) fn write_chart_user_pictures(
+    out: &mut String,
+    chart: &Chart,
+    (area_w, area_h): (f64, f64),
+    ctx: &mut GenCtx,
+) {
+    for shape in &chart.user_shapes {
+        let Some(picture) = &shape.picture else {
+            continue;
+        };
+        let (width, height): (f64, f64) = match shape.extent {
+            crate::ir::ChartUserShapeExtent::Corner { x, y } => (
+                ((x - shape.from.0) * area_w).max(0.0),
+                ((y - shape.from.1) * area_h).max(0.0),
+            ),
+            crate::ir::ChartUserShapeExtent::Size { width, height } => (width, height),
+        };
+        let _ = write!(
+            out,
+            "#place(top + left, dx: {}pt, dy: {}pt)[",
+            format_f64(shape.from.0 * area_w),
+            format_f64(shape.from.1 * area_h)
+        );
+        let sized = crate::ir::ImageData {
+            width: Some(width),
+            height: Some(height),
+            ..picture.clone()
+        };
+        generate_image(out, &sized, ctx);
+        out.push_str("]\n");
     }
 }
 
@@ -6033,11 +6200,24 @@ fn write_chart_user_shapes(out: &mut String, chart: &Chart, area: (f64, f64), ti
 /// baseline where [`write_chart_user_shapes`] measured it. Office shares one
 /// line box across the runs of a line, so a paragraph mixing sizes takes the
 /// first run's rather than growing per run.
-fn write_chart_user_shape_text(out: &mut String, shape: &crate::ir::ChartUserShape, box_w: f64) {
+///
+/// `room` is how far the outline's text rectangle stands in from the box.
+fn write_chart_user_shape_text(
+    out: &mut String,
+    shape: &crate::ir::ChartUserShape,
+    (box_w, box_h): (f64, f64),
+    room: Option<crate::ir::Insets>,
+) {
     if shape.paragraphs.is_empty() {
         return;
     }
-    let insets: crate::ir::Insets = shape.text_insets;
+    let mut insets: crate::ir::Insets = shape.text_insets;
+    if let Some(room) = room {
+        insets.left += room.left;
+        insets.top += room.top;
+        insets.right += room.right;
+        insets.bottom += room.bottom;
+    }
     // A wrapping body is bounded by what the insets leave of the box; a
     // `wrap="none"` one is not bounded at all.
     let text_w: String = if shape.no_wrap {
@@ -6050,10 +6230,22 @@ fn write_chart_user_shape_text(out: &mut String, shape: &crate::ir::ChartUserSha
     };
     let _ = write!(
         out,
-        "#place(top + left, dx: {}pt, dy: {}pt, box(width: {text_w})[",
+        "#place(top + left, dx: {}pt, dy: {}pt, box(width: {text_w}{})[",
         format_f64(insets.left),
-        format_f64(insets.top.round())
+        format_f64(insets.top.round()),
+        // Centred text stands in the middle of what the insets leave.
+        if shape.vertical_center {
+            format!(
+                ", height: {}pt",
+                format_f64((box_h - insets.top - insets.bottom).max(0.0))
+            )
+        } else {
+            String::new()
+        }
     );
+    if shape.vertical_center {
+        out.push_str("#align(horizon)[");
+    }
 
     for paragraph in &shape.paragraphs {
         let (above_pt, below_pt): (f64, f64) = chart_user_shape_line_box_pt(paragraph);
@@ -6080,6 +6272,9 @@ fn write_chart_user_shape_text(out: &mut String, shape: &crate::ir::ChartUserSha
         out.push(']');
     }
 
+    if shape.vertical_center {
+        out.push(']');
+    }
     // Closes the body box opened above, and the `place` holding it.
     out.push_str("])");
 }
@@ -8978,11 +9173,7 @@ fn xy_group_axis_scale(axis: &crate::ir::ChartXyAxis, values: &[f64]) -> ValueSc
         .filter(|unit| unit.is_finite() && *unit > 0.0)
         .unwrap_or(auto_step);
     let max: f64 = axis.max.unwrap_or(min + auto_max);
-    ValueScale {
-        min,
-        max: if max > min { max } else { min + step },
-        step,
-    }
+    ValueScale::plain(min, if max > min { max } else { min + step }, step)
 }
 
 /// The scales of a chart's [`crate::ir::ChartXyGroup`], X then Y.

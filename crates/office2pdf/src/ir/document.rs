@@ -464,6 +464,9 @@ pub struct SheetTextBox {
     pub border: Option<super::elements::BorderSide>,
     /// bodyPr anchor="ctr": center text vertically inside the box.
     pub vertical_center: bool,
+    /// How a drawing shape's `a:bodyPr` seats its text; `None` for a legacy
+    /// form control's label or a diagram's piece, which keep 4pt all round.
+    pub body: Option<SheetTextBody>,
     /// The page-column window the box is clipped to, as for
     /// [`SheetImage::clip_window`]. `None` draws it unclipped.
     pub clip_window: Option<SheetClipWindow>,
@@ -474,6 +477,37 @@ pub struct SheetTextBox {
     /// The text turned a quarter inside the upright box (`a:bodyPr vert`):
     /// 90 reads down (clockwise), -90 reads up.
     pub text_rotation_deg: Option<f64>,
+}
+
+/// How a worksheet shape seats its text (`a:bodyPr`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SheetTextBody {
+    /// From the box's edges to the text: the shape's own text rectangle and
+    /// the body's insets within it, in points.
+    pub insets: super::elements::Insets,
+    /// `anchor="b"`: the last line rests on the text rectangle's bottom.
+    pub seats_at_bottom: bool,
+    /// `wrap="none"`: a paragraph stays on one line however wide it is.
+    pub keeps_lines_whole: bool,
+    /// `vertOverflow="clip"`: lines that do not fit whole are not printed.
+    pub drops_lines_past_bottom: bool,
+}
+
+impl Default for SheetTextBody {
+    /// DrawingML's defaults: 0.1in at the sides, 0.05in above and below.
+    fn default() -> Self {
+        Self {
+            insets: super::elements::Insets {
+                top: 3.6,
+                right: 7.2,
+                bottom: 3.6,
+                left: 7.2,
+            },
+            seats_at_bottom: false,
+            keeps_lines_whole: false,
+            drops_lines_past_bottom: false,
+        }
+    }
 }
 
 /// A worksheet drawing image anchored to a sheet row.

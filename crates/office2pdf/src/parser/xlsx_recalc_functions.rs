@@ -51,7 +51,7 @@ pub(super) fn call(
         _ => {}
     }
     if is_foreign_add_in(name) {
-        // A LibreOffice add-in function Excel has no counterpart for.
+        // An add-in's function Excel has no counterpart for.
         return Ok(Value::Error(XlError::Name));
     }
     if name == "ROW" || name == "COLUMN" {
@@ -655,10 +655,12 @@ pub(super) fn call(
     Ok(value)
 }
 
-/// A function LibreOffice writes under its own add-in name. Excel cannot
-/// resolve one, so the formula prints `#NAME?` once Excel recalculates.
+/// A function LibreOffice writes under its own add-in name, or one of an
+/// add-in kept as an external book (`[1]!Quote`). Excel cannot resolve
+/// either, so the formula prints `#NAME?` once Excel recalculates.
 fn is_foreign_add_in(name: &str) -> bool {
-    name.starts_with("COM.SUN.STAR.")
+    name.starts_with('[')
+        || name.starts_with("COM.SUN.STAR.")
         || name.starts_with("ORG.OPENOFFICE.")
         || name.starts_with("ORG.LIBREOFFICE.")
 }

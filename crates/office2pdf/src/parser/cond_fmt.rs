@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use crate::ir::{BorderSide, Color, DataBarAxis, DataBarInfo, IconShading};
 use crate::parser::xlsx::RuleFormulas;
 use crate::parser::xlsx::cond_fmt_raw::{
-    DxfStatement, RawCondFmtHint, RawCondFmtHints, X14AxisPosition, X14Color, X14DataBar, X14Rule,
+    DxfStatement, IconThreshold, RawCondFmtHint, RawCondFmtHints, X14AxisPosition, X14Color,
+    X14DataBar, X14IconSet, X14Rule,
 };
 use crate::parser::xlsx::xlsx_style::{
     blend_color, extract_border_side, pattern_ink_coverage, resolve_style_color,
@@ -357,6 +358,7 @@ fn apply_color_scale_rule(
 }
 
 /// Apply a DataBar conditional formatting rule to cells in the given ranges.
+#[allow(clippy::too_many_arguments)]
 fn apply_data_bar_rule(
     sheet: &umya_spreadsheet::Worksheet,
     rule: &umya_spreadsheet::ConditionalFormattingRule,
@@ -365,6 +367,7 @@ fn apply_data_bar_rule(
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     overrides: &mut HashMap<CellPos, CondFmtOverride>,
     raw_hint: Option<&RawCondFmtHint>,
+    sheet_right_to_left: bool,
 ) {
     let Some(db) = rule.get_data_bar() else {
         return;
@@ -382,7 +385,7 @@ fn apply_data_bar_rule(
 
     let extension: Option<&X14DataBar> = raw_hint.and_then(|hint| hint.x14_bar.as_ref());
     let color = |color: &Option<X14Color>| color.as_ref().and_then(|c| x14_color(c, theme));
-    let track = DataBarTrack::of(&scale, db, raw_hint);
+    let track = DataBarTrack::of(&scale, db, raw_hint, sheet_right_to_left);
     let axis: Option<DataBarAxis> = extension
         .and_then(|bar| color(&bar.axis_color))
         .zip(track.axis_pct())
@@ -446,6 +449,7 @@ impl DataBarTrack {
         scale: &ValueScale<'_>,
         bar: &umya_spreadsheet::DataBar,
         raw_hint: Option<&RawCondFmtHint>,
+        sheet_right_to_left: bool,
     ) -> Self {
         let extension: Option<&X14DataBar> = raw_hint.and_then(|hint| hint.x14_bar.as_ref());
         // Fixed bounds (num/percent) are independent of the values, exactly
@@ -488,7 +492,9 @@ impl DataBarTrack {
             axis: extension
                 .map(|bar| bar.axis)
                 .filter(|axis| *axis != X14AxisPosition::None),
-            right_to_left: extension.is_some_and(|bar| bar.right_to_left),
+            right_to_left: extension
+                .and_then(|bar| bar.right_to_left)
+                .unwrap_or(sheet_right_to_left),
         }
     }
 
@@ -650,20 +656,13 @@ fn apply_icon_set_rule(
     };
     let (min_val, val_range) = (scale.min, scale.span());
 
-    // Prefer the cfvo (type, val) pairs parsed from the raw worksheet XML:
-    // umya-spreadsheet drops cfvos written as start/end tag pairs, and its
-    // values do not carry the cfvo type, so treating every value as a
-    // percentage misplaced the bands (issue #406).
-    let cfvo_thresholds: Vec<f64> = raw_hint
-        .map(|hint| hint.icon_cfvos.as_slice())
-        .filter(|cfvos| !cfvos.is_empty())
-        .map(|cfvos| {
-            cfvos
-                .iter()
-                .filter_map(|(kind, raw_val)| scale.threshold(kind, raw_val))
-                .collect::<Vec<f64>>()
-        })
-        .filter(|thresholds| thresholds.len() >= 2)
+    // Prefer the cfvos parsed from the raw worksheet XML: umya-spreadsheet
+    // drops those written as start/end tag pairs, and its values do not
+    // carry the cfvo type, so treating every value as a percentage misplaced
+    // the bands (issue #406).
+    let stated: Vec<IconBandStart> = raw_hint
+        .map(|hint| band_starts(&hint.icon_cfvos, &scale))
+        .filter(|starts| starts.len() >= 2)
         .unwrap_or_else(|| {
             // Legacy fallback: umya's cfvos (no type) treated as percent.
             rule.get_icon_set()
@@ -672,40 +671,120 @@ fn apply_icon_set_rule(
                 .iter()
                 .filter_map(|cfvo| {
                     let pct: f64 = cfvo.get_val().parse().ok()?;
-                    Some(min_val + val_range * (pct / 100.0))
+                    Some(IconBandStart::at(min_val + val_range * (pct / 100.0)))
                 })
                 .collect()
         });
 
     // Default to 3-icon equal-thirds if no thresholds available
-    let thresholds: Vec<f64> = if cfvo_thresholds.len() >= 2 {
-        cfvo_thresholds
+    let starts: Vec<IconBandStart> = if stated.len() >= 2 {
+        stated
     } else {
-        vec![
-            min_val,
-            min_val + val_range / 3.0,
-            min_val + val_range * 2.0 / 3.0,
-        ]
+        [0.0, 1.0 / 3.0, 2.0 / 3.0]
+            .map(|share| IconBandStart::at(min_val + val_range * share))
+            .to_vec()
     };
 
     let set_type: &str = raw_hint
         .and_then(|hint| hint.icon_set_type.as_deref())
         .unwrap_or("");
-    let icons: Vec<IconBand> = icon_set_glyphs(set_type, thresholds.len().max(3));
+    let mut icons: Vec<Option<IconBand>> = icon_set_glyphs(set_type, starts.len().max(3))
+        .into_iter()
+        .map(Some)
+        .collect();
+    if raw_hint.is_some_and(|hint| hint.icons_reversed) {
+        icons.reverse();
+    }
+    let hides_value: bool = raw_hint.is_some_and(|hint| hint.hides_value);
+    set_icons(sheet, ranges, &starts, &icons, hides_value, overrides);
+}
 
+/// Apply an icon set only the Excel 2010 extension holds: one of the sets it
+/// added (stars, triangles, boxes) or a mix of icons, any of them none.
+fn apply_x14_icon_set(
+    sheet: &umya_spreadsheet::Worksheet,
+    set: &X14IconSet,
+    ranges: &[CellRange],
+    formulas: &RuleFormulas<'_>,
+    overrides: &mut HashMap<CellPos, CondFmtOverride>,
+) {
+    let Some(scale) = ValueScale::of(sheet, ranges, formulas) else {
+        return;
+    };
+    let starts: Vec<IconBandStart> = band_starts(&set.thresholds, &scale);
+    if starts.len() < 2 {
+        return;
+    }
+    let mut icons: Vec<Option<IconBand>> = if set.custom.is_empty() {
+        icon_set_glyphs(set.set_type.as_deref().unwrap_or(""), starts.len())
+            .into_iter()
+            .map(Some)
+            .collect()
+    } else {
+        set.custom
+            .iter()
+            .map(|(of, icon)| {
+                (of != "NoIcons")
+                    .then(|| icon_set_glyphs(of, 0).into_iter().nth(*icon))
+                    .flatten()
+            })
+            .collect()
+    };
+    if set.reversed {
+        icons.reverse();
+    }
+    set_icons(sheet, ranges, &starts, &icons, set.hides_value, overrides);
+}
+
+/// Where a band of an icon set starts.
+#[derive(Debug, Clone, Copy)]
+struct IconBandStart {
+    value: f64,
+    /// The band leaves the value itself to the one below.
+    exclusive: bool,
+}
+
+impl IconBandStart {
+    fn at(value: f64) -> Self {
+        Self {
+            value,
+            exclusive: false,
+        }
+    }
+}
+
+fn band_starts(thresholds: &[IconThreshold], scale: &ValueScale<'_>) -> Vec<IconBandStart> {
+    thresholds
+        .iter()
+        .filter_map(|threshold| {
+            Some(IconBandStart {
+                value: scale.threshold(&threshold.kind, &threshold.operand)?,
+                exclusive: threshold.exclusive,
+            })
+        })
+        .collect()
+}
+
+/// Give each number of `ranges` the icon of its band, if that has one.
+fn set_icons(
+    sheet: &umya_spreadsheet::Worksheet,
+    ranges: &[CellRange],
+    starts: &[IconBandStart],
+    icons: &[Option<IconBand>],
+    hides_value: bool,
+    overrides: &mut HashMap<CellPos, CondFmtOverride>,
+) {
     for range in ranges {
         for row in range.start_row..=range.end_row {
             for col in range.start_col..=range.end_col {
-                if let Some(cell) = sheet.get_cell((col, row))
-                    && let Some(val) = cell_numeric_value(cell)
-                {
-                    let icon_idx: usize = evaluate_icon_index(val, &thresholds, icons.len());
-                    let (glyph, color, shading) = &icons[icon_idx];
+                if let Some(value) = sheet.get_cell((col, row)).and_then(cell_numeric_value) {
+                    let band: usize = evaluate_icon_index(value, starts, icons.len());
+                    let icon: Option<IconBand> = icons.get(band).copied().flatten();
                     let entry = overrides.entry((col, row)).or_default();
-                    entry.hides_value |= raw_hint.is_some_and(|hint| hint.hides_value);
-                    entry.icon_text = Some((*glyph).to_string());
-                    entry.icon_color = *color;
-                    entry.icon_shading = *shading;
+                    entry.hides_value |= hides_value;
+                    entry.icon_text = icon.map(|(glyph, _, _)| glyph.to_string());
+                    entry.icon_color = icon.and_then(|(_, color, _)| color);
+                    entry.icon_shading = icon.and_then(|(_, _, shading)| shading);
                 }
             }
         }
@@ -784,16 +863,23 @@ const ICON_BLACK: IconShading = icon_paint(
     },
 );
 
+/// `4RedToBlack`'s middle steps, and the lighter red it ends in.
+const ICON_LIGHT_GRAY: IconShading =
+    icon_paint(Color::new(177, 177, 177), Color::new(135, 135, 135));
+const ICON_PINK: IconShading = icon_paint(Color::new(237, 178, 163), Color::new(177, 133, 121));
+const ICON_LIGHT_RED: IconShading = icon_paint(Color::new(216, 99, 68), Color::new(177, 70, 41));
+
 // The arrow and circle bands are recorded as these shared codepoints so the
 // renderer can recognize them and draw Excel's own shapes — filled arrows
-// (issue #377), filled discs (issue #536) — instead of a character. The sets
-// that stay characters, flags and symbols and stars, use solid glyphs that
-// keep text presentation and take the icon fill color, which the heavy "black
-// arrow" codepoints do not: those resolve to color emoji.
+// (issue #377), filled discs (issue #536) — instead of a character. So are the
+// other sets' icons, which it draws from Excel's sprites.
 use crate::ir::{
     ICON_ARROW_DOWN as ARROW_DOWN, ICON_ARROW_DOWN_RIGHT as ARROW_DOWN_RIGHT,
     ICON_ARROW_RIGHT as ARROW_RIGHT, ICON_ARROW_UP as ARROW_UP,
-    ICON_ARROW_UP_RIGHT as ARROW_UP_RIGHT, ICON_CIRCLE as CIRCLE,
+    ICON_ARROW_UP_RIGHT as ARROW_UP_RIGHT, ICON_BARS, ICON_BOXES, ICON_CHECK, ICON_CHECK_DISC,
+    ICON_CIRCLE as CIRCLE, ICON_CROSS, ICON_CROSS_DISC, ICON_DASH, ICON_DIAMOND, ICON_EXCLAMATION,
+    ICON_EXCLAMATION_DISC, ICON_FLAG, ICON_FRAMED_LIGHT, ICON_QUARTERS, ICON_STAR, ICON_STAR_EMPTY,
+    ICON_STAR_HALF, ICON_TRIANGLE_DOWN, ICON_TRIANGLE_UP, ICON_WARNING,
 };
 
 /// One band of an icon set: the glyph the parser records, the flat colour it
@@ -805,9 +891,9 @@ fn shape_band(glyph: &'static str, paint: IconShading) -> IconBand {
     (glyph, Some(paint.fill_start), Some(paint))
 }
 
-/// A band that stays a character, in one flat colour.
-fn glyph_band(glyph: &'static str, paint: IconShading) -> IconBand {
-    (glyph, Some(paint.fill_start), None)
+/// A band whose icon has the same colours in every set.
+fn fixed_band(glyph: &'static str) -> IconBand {
+    (glyph, None, None)
 }
 
 /// A band of an unknown set type, which carries no colour of its own.
@@ -825,26 +911,60 @@ fn icon_set_glyphs(set_type: &str, band_count: usize) -> Vec<IconBand> {
         set_type
     };
     match effective_type {
-        "3TrafficLights1" | "3TrafficLights2" | "3Signs" => vec![
+        "3TrafficLights1" => vec![
             shape_band(CIRCLE, ICON_RED),
             shape_band(CIRCLE, ICON_YELLOW),
             shape_band(CIRCLE, ICON_GREEN),
         ],
+        "3TrafficLights2" => vec![
+            shape_band(ICON_FRAMED_LIGHT, ICON_RED),
+            shape_band(ICON_FRAMED_LIGHT, ICON_YELLOW),
+            shape_band(ICON_FRAMED_LIGHT, ICON_GREEN),
+        ],
+        "3Signs" => vec![
+            shape_band(ICON_DIAMOND, ICON_RED),
+            shape_band(ICON_WARNING, ICON_YELLOW),
+            shape_band(CIRCLE, ICON_GREEN),
+        ],
+        "4RedToBlack" => vec![
+            shape_band(CIRCLE, ICON_BLACK),
+            shape_band(CIRCLE, ICON_LIGHT_GRAY),
+            shape_band(CIRCLE, ICON_PINK),
+            shape_band(CIRCLE, ICON_LIGHT_RED),
+        ],
+        "3Stars" => [ICON_STAR_EMPTY, ICON_STAR_HALF, ICON_STAR]
+            .map(|star| shape_band(star, ICON_YELLOW))
+            .to_vec(),
+        "3Triangles" => vec![
+            shape_band(ICON_TRIANGLE_DOWN, ICON_RED),
+            shape_band(ICON_DASH, ICON_YELLOW),
+            shape_band(ICON_TRIANGLE_UP, ICON_GREEN),
+        ],
+        // The lowest of four ratings already has a bar.
+        "4Rating" => ICON_BARS[1..].iter().copied().map(fixed_band).collect(),
+        "5Rating" => ICON_BARS.map(fixed_band).to_vec(),
+        "5Quarters" => ICON_QUARTERS.map(fixed_band).to_vec(),
+        "5Boxes" => ICON_BOXES.map(fixed_band).to_vec(),
         "4TrafficLights" => vec![
             shape_band(CIRCLE, ICON_BLACK),
             shape_band(CIRCLE, ICON_RED),
             shape_band(CIRCLE, ICON_YELLOW),
             shape_band(CIRCLE, ICON_GREEN),
         ],
-        "3Symbols" | "3Symbols2" => vec![
-            glyph_band("✗", ICON_RED),
-            glyph_band("!", ICON_YELLOW),
-            glyph_band("✓", ICON_GREEN),
+        "3Symbols" => vec![
+            shape_band(ICON_CROSS_DISC, ICON_RED),
+            shape_band(ICON_EXCLAMATION_DISC, ICON_YELLOW),
+            shape_band(ICON_CHECK_DISC, ICON_GREEN),
+        ],
+        "3Symbols2" => vec![
+            shape_band(ICON_CROSS, ICON_LIGHT_RED),
+            shape_band(ICON_EXCLAMATION, ICON_YELLOW),
+            shape_band(ICON_CHECK, ICON_GREEN),
         ],
         "3Flags" => vec![
-            glyph_band("⚑", ICON_RED),
-            glyph_band("⚑", ICON_YELLOW),
-            glyph_band("⚑", ICON_GREEN),
+            shape_band(ICON_FLAG, ICON_RED),
+            shape_band(ICON_FLAG, ICON_YELLOW),
+            shape_band(ICON_FLAG, ICON_GREEN),
         ],
         "3Arrows" => vec![
             shape_band(ARROW_DOWN, ICON_RED),
@@ -1299,7 +1419,7 @@ fn x14_rule_formula(rule: &X14Rule, base: (u32, u32)) -> Option<String> {
 }
 
 /// Apply one rule only the worksheet's Excel 2010 extension holds: a
-/// formula-decided rule with its differential format inline. umya reads
+/// formula-decided rule with its differential format inline, or an icon set. umya reads
 /// none of the extension, so these rules printed nothing.
 fn apply_x14_rule(
     sheet: &umya_spreadsheet::Worksheet,
@@ -1309,6 +1429,9 @@ fn apply_x14_rule(
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
     overrides: &mut HashMap<CellPos, CondFmtOverride>,
 ) {
+    if let Some(set) = &rule.icon_set {
+        return apply_x14_icon_set(sheet, set, ranges, formulas, overrides);
+    }
     let fmt = CondFmtOverride {
         background: rule.fill.as_ref().and_then(|color| x14_color(color, theme)),
         font_color: rule
@@ -1333,6 +1456,7 @@ pub(crate) fn build_cond_fmt_overrides(
     raw_hints: Option<&RawCondFmtHints>,
     formulas: &RuleFormulas<'_>,
     theme: Option<&umya_spreadsheet::structs::drawing::Theme>,
+    sheet_right_to_left: bool,
 ) -> HashMap<(u32, u32), CondFmtOverride> {
     let mut overrides: HashMap<CellPos, CondFmtOverride> = HashMap::new();
     let mut ordered: Vec<(i32, SheetRule<'_>)> = Vec::new();
@@ -1415,6 +1539,7 @@ pub(crate) fn build_cond_fmt_overrides(
                         theme,
                         &mut overrides,
                         raw_hint,
+                        sheet_right_to_left,
                     );
                 }
                 ConditionalFormatValues::IconSet => {
@@ -1468,13 +1593,14 @@ fn percentile(values: &[f64], pct: f64) -> f64 {
 }
 
 /// Determine which icon index a value falls into based on thresholds.
-fn evaluate_icon_index(val: f64, thresholds: &[f64], num_icons: usize) -> usize {
+fn evaluate_icon_index(val: f64, starts: &[IconBandStart], num_icons: usize) -> usize {
     if num_icons == 0 {
         return 0;
     }
     // Iterate thresholds from highest to lowest
-    for i in (1..thresholds.len()).rev() {
-        if val >= thresholds[i] {
+    for i in (1..starts.len()).rev() {
+        let start: IconBandStart = starts[i];
+        if val > start.value || (val == start.value && !start.exclusive) {
             return (i).min(num_icons - 1);
         }
     }

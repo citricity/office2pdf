@@ -243,6 +243,73 @@ fn a_secondary_axis_prints_its_title() {
     assert!(source.contains("[Other scale]"), "{source}");
 }
 
+/// A four-category column chart whose two axes hold `category` and `value` in
+/// place of their orientation, and what follows their crossing axis.
+fn posed_columns(category: (&str, &str), value: (&str, &str)) -> String {
+    let posed = |xml: String, orientation: &str| {
+        xml.replace(
+            "<c:scaling/>",
+            &format!(r#"<c:scaling><c:orientation val="{orientation}"/></c:scaling>"#),
+        )
+    };
+    let axes: String = posed(axis("catAx", (1, 2), "b", "", category.1), category.0)
+        + &posed(axis("valAx", (2, 1), "l", "", value.1), value.0);
+    let bars = bars(
+        "col",
+        &series(0, "", &categories("C", 4), &[-30.0, 70.0, -40.0, 90.0]),
+        &axes,
+    );
+    source_in(&part("", &bars, ""), FRAME)
+}
+
+/// Where the line holding `text` starts, across the chart.
+fn left_of(source: &str, text: &str) -> f64 {
+    let line: &str = source
+        .lines()
+        .find(|line| line.ends_with(&format!("[{text}]]])")))
+        .unwrap_or_else(|| panic!("{text} is printed: {source}"));
+    number_after(line, "dx: ").expect("the text is placed")
+}
+
+/// The category axis stands where it says it crosses the value axis, with its
+/// labels, and the bars grow from it.
+#[test]
+fn the_category_axis_crosses_where_it_says() {
+    let plain = ("minMax", "");
+    let at_foot = posed_columns(("minMax", r#"<c:crosses val="min"/>"#), plain);
+    // Below the plot, clear of its last label.
+    assert!(baseline_of(&at_foot, "C1") > baseline_of(&at_foot, r"\-60") + 8.0);
+    let inside = posed_columns(("minMax", r#"<c:crossesAt val="20"/>"#), plain);
+    assert!(baseline_of(&inside, "C1") > baseline_of(&inside, "20"));
+    assert!(baseline_of(&inside, "C1") < baseline_of(&inside, "0") + 4.0);
+    let at_head = posed_columns(("minMax", r#"<c:crosses val="max"/>"#), plain);
+    assert!(baseline_of(&at_head, "C1") < baseline_of(&at_head, "100"));
+}
+
+/// A reversed axis runs the other way, and takes the axis crossing it along.
+#[test]
+fn reversed_axes_run_the_other_way() {
+    let mirrored = posed_columns(("maxMin", ""), ("minMax", ""));
+    assert!(left_of(&mirrored, "C4") < left_of(&mirrored, "C1"));
+    assert!(left_of(&mirrored, "100") > left_of(&mirrored, "C1"));
+    let hanging = posed_columns(("minMax", ""), ("maxMin", ""));
+    assert!(baseline_of(&hanging, "100") > baseline_of(&hanging, r"\-60"));
+    assert!(baseline_of(&hanging, "C1") < baseline_of(&hanging, "0"));
+}
+
+/// Minor gridlines run under the major ones, a fifth of a unit apart.
+#[test]
+fn minor_gridlines_split_a_unit_in_five() {
+    let plot = bar_plot("col", &categories("C", 4), &FOUR).replace(
+        "<c:majorGridlines/>",
+        "<c:majorGridlines/><c:minorGridlines/>",
+    );
+    let source = source_in(&part("", &plot, ""), FRAME);
+    let minor = source.matches("0.75pt + rgb(188, 188, 188)").count();
+    let major = level_rules(&source).len() - minor - 1;
+    assert_eq!(minor, (major - 1) * 4, "{source}");
+}
+
 /// Category labels too wide for their slots lean at 45 degrees while a line
 /// still fits there, and those longer than half the chart are cut short.
 #[test]
@@ -592,23 +659,118 @@ fn the_primary_group_is_the_one_whose_category_axis_is_drawn() {
     assert!(place("[7]") < 100.0 && place("[45]") > 200.0, "{source}");
 }
 
+/// A 3-D bar, line or area chart, seen as `view` has it.
+fn solid(kind: &str, grouping: &str, view: &str, values: &[&[f64]], extra_axis: &str) -> String {
+    let cats = categories("C", values[0].len());
+    let all: String = (0..values.len())
+        .map(|s| {
+            let fill = ["4472C4", "ED7D31"][s % 2];
+            let properties =
+                format!(r#"<c:spPr><a:solidFill><a:srgbClr val="{fill}"/></a:solidFill></c:spPr>"#);
+            series(s, &properties, &cats, values[s])
+        })
+        .collect();
+    let axes =
+        axis("catAx", (1, 2), "b", "", "") + &axis("valAx", (2, 1), "l", "", "") + extra_axis;
+    let plot = bars("col", &all, &axes)
+        .replace("barChart>", &format!("{kind}>"))
+        .replace(
+            r#"grouping val="clustered""#,
+            &format!(r#"grouping val="{grouping}""#),
+        );
+    let xml = part("", &plot, "").replace("<c:plotArea>", &format!("{view}<c:plotArea>"));
+    source_in(&xml, FRAME)
+}
+
+const STRAIGHT_VIEW: &str =
+    r#"<c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:rAngAx val="1"/></c:view3D>"#;
+const SERIES_AXIS: &str = r#"<c:serAx><c:axId val="3"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="1"/></c:serAx>"#;
+
+/// The filled faces of one colour.
+fn faces_of(source: &str, paint: &str) -> usize {
+    let fill = format!("fill: {paint}");
+    source.lines().filter(|line| line.contains(&fill)).count()
+}
+
+/// Excel draws a 3-D bar as a box: its front in the fill, its right side and
+/// its top darker.
+#[test]
+fn a_3d_bar_shows_its_side_and_its_top() {
+    let source = solid("bar3DChart", "clustered", STRAIGHT_VIEW, &[&[3.0, 9.0]], "");
+    for paint in ["rgb(68, 114, 196)", "rgb(43, 72, 124)", "rgb(51, 86, 148)"] {
+        assert_eq!(faces_of(&source, paint), 2, "{paint}: {source}");
+    }
+}
+
+/// A flat chart's axis clears its marks by a twentieth; a 3-D one's stops at
+/// them.
+#[test]
+fn a_3d_charts_axis_stops_at_the_highest_mark() {
+    let source = solid("bar3DChart", "clustered", STRAIGHT_VIEW, &[&[3.0, 9.0]], "");
+    assert!(
+        source.contains("[9]") && !source.contains("[10]"),
+        "{source}"
+    );
+}
+
 /// A 3-D bar family states no overlap: its stacks still share one slot.
 #[test]
 fn stacked_3d_bars_stand_on_one_another() {
-    let cats = categories("C", 1);
-    let both = series(0, "", &cats, &[3.0]) + &series(1, "", &cats, &[4.0]);
-    let axes: String = axis("catAx", (1, 2), "b", "", "") + &axis("valAx", (2, 1), "l", "", "");
-    let plot = bars("col", &both, &axes)
-        .replace("barChart>", "bar3DChart>")
-        .replace(r#"grouping val="clustered""#, r#"grouping val="stacked""#);
-    let source = source_in(&part("", &plot, ""), FRAME);
-    let lefts: Vec<f64> = source
+    let source = solid(
+        "bar3DChart",
+        "stacked",
+        STRAIGHT_VIEW,
+        &[&[3.0], &[4.0]],
+        "",
+    );
+    let left_of_fill = |paint: &str| {
+        let line = source.lines().find(|line| line.contains(paint));
+        number_after(line.expect("drawn"), "curve.move((").expect("placed")
+    };
+    let gap = left_of_fill("rgb(68, 114, 196)") - left_of_fill("rgb(237, 125, 49)");
+    assert!(gap.abs() < 1e-6, "{gap}: {source}");
+}
+
+/// Series standing one behind another are named along the depth axis.
+#[test]
+fn series_in_depth_are_named_along_their_axis() {
+    let values: &[&[f64]] = &[&[3.0, 9.0], &[5.0, 2.0]];
+    let named = |source: &str| source.matches("[Series").count() + source.matches("[S").count();
+    let without = solid("bar3DChart", "clustered", STRAIGHT_VIEW, values, "");
+    let with = solid("bar3DChart", "standard", STRAIGHT_VIEW, values, SERIES_AXIS);
+    assert!(named(&with) >= named(&without) + 2, "{with}");
+}
+
+/// The title of the depth axis reads upwards beside it.
+#[test]
+fn a_depth_axis_prints_its_title() {
+    let titled = SERIES_AXIS.replace("<c:crossAx", &(title("Depth", 1000) + "<c:crossAx"));
+    let source = solid(
+        "bar3DChart",
+        "standard",
+        STRAIGHT_VIEW,
+        &[&[3.0, 9.0]],
+        &titled,
+    );
+    let line = source
         .lines()
-        .filter(|line| line.contains("rect(") && line.contains("fill: rgb("))
-        .filter_map(|line| number_after(line, "dx: "))
-        .collect();
-    assert_eq!(lefts.len(), 2, "{source}");
-    assert!((lefts[0] - lefts[1]).abs() < 1e-6, "{lefts:?}");
+        .find(|line| line.contains("[Depth]"))
+        .expect("set");
+    assert!(line.contains("rotate(-90deg"), "{line}");
+}
+
+/// A 3-D area chart is drawn, not listed as a table.
+#[test]
+fn a_3d_area_chart_is_drawn() {
+    let source = solid(
+        "area3DChart",
+        "standard",
+        STRAIGHT_VIEW,
+        &[&[3.0, 9.0, 4.0]],
+        SERIES_AXIS,
+    );
+    assert!(faces_of(&source, "rgb(68, 114, 196)") >= 1, "{source}");
+    assert!(!source.contains("#table("), "{source}");
 }
 
 /// A label that would print above the chart moves into it, beside the pie.
@@ -703,4 +865,136 @@ fn a_stated_maximum_sets_the_major_unit() {
     assert_eq!(labels(100.0), 11);
     assert_eq!(labels(50.0), 11);
     assert_eq!(labels(80.0), 9);
+}
+
+/// A data table takes the category labels' place under the plot, its names'
+/// column left of it: each row as high as its text and 3.35pt.
+#[test]
+fn a_data_table_stands_under_the_plot() {
+    let table = format!(
+        r#"<c:dTable><c:showHorzBorder val="1"/><c:showVertBorder val="1"/><c:showOutline val="1"/><c:showKeys val="1"/>{}</c:dTable>"#,
+        text_size(1000)
+    );
+    let cats = categories("C", 4);
+    let two: String = (0..2).map(|at| series(at, "", &cats, &FOUR)).collect();
+    let axes: String = axis("catAx", (1, 2), "b", "", "") + &axis("valAx", (2, 1), "l", "", "");
+    let plot = bars("col", &two, &axes) + &table;
+    let source = source_in(&part("", &plot, ""), FRAME);
+    let [first, second] = ["S1", "S2"].map(|name| baseline_of(&source, name));
+    assert!((second - first - 15.55).abs() < 0.1, "{first} {second}");
+    assert!((FRAME.1 - second - 10.2).abs() < 0.3, "{second}");
+    assert!((first - baseline_of(&source, "C1") - 15.3).abs() < 0.3);
+    // The names start past the table's edge, their key and its gap.
+    assert!((left_of(&source, "S1") - 28.4).abs() < 0.3);
+    assert_eq!(
+        source.matches("[5]]])").count(),
+        3,
+        "an axis label, two cells"
+    );
+}
+
+/// A title and a legend print in the typeface each states, the axes in the
+/// chart's.
+#[test]
+fn chart_parts_print_in_their_own_typefaces() {
+    let faced = |xml: String, face: &str| {
+        xml.replace("</a:defRPr>", "")
+            .replace(
+                r#"sz="900" b="0"/>"#,
+                &format!(r#"sz="900" b="0"><a:latin typeface="{face}"/></a:defRPr>"#),
+            )
+            .replace(
+                r#"sz="1400"/><a:t>"#,
+                &format!(r#"sz="1400"><a:latin typeface="{face}"/></a:rPr><a:t>"#),
+            )
+    };
+    let source = source_in(
+        &part(
+            &faced(title("Heading", 1400), "Georgia"),
+            &bar_plot("col", &categories("C", 4), &FOUR),
+            &faced(legend("r"), "Courier New"),
+        ),
+        FRAME,
+    );
+    let line_of = |text: &str| -> &str {
+        source
+            .lines()
+            .find(|line| line.ends_with(&format!("[{text}]]])")))
+            .expect("the text is printed")
+    };
+    assert!(line_of("Heading").contains("Georgia"), "{source}");
+    assert!(line_of("S1").contains("Courier New"), "{source}");
+    assert!(!line_of("C1").contains("font:"), "{source}");
+}
+
+/// A trendline is drawn, labelled and listed after the series; error bars
+/// stretch the value axis they reach past.
+#[test]
+fn trendlines_and_error_bars_are_drawn() {
+    let plain: String = bar_plot("col", &categories("C", 4), &FOUR);
+    let with = |extra: &str| {
+        source_in(
+            &part(
+                "",
+                &plain.replacen("<c:cat>", &format!("{extra}<c:cat>"), 1),
+                &legend("r"),
+            ),
+            FRAME,
+        )
+    };
+    let trend: String = with(
+        r#"<c:trendline><c:trendlineType val="linear"/><c:dispRSqr val="1"/><c:dispEq val="1"/></c:trendline>"#,
+    );
+    assert!(trend.contains("Linear (S1)"), "{trend}");
+    assert!(trend.contains("R² = "), "{trend}");
+    assert!(trend.contains("[y = "), "{trend}");
+    let bars: String = with(
+        r#"<c:errBars><c:errBarType val="both"/><c:errValType val="fixedVal"/><c:noEndCap val="0"/><c:val val="1000"/></c:errBars>"#,
+    );
+    let blacks = |source: &str| source.matches("0.75pt + rgb(0, 0, 0)").count();
+    assert_eq!(blacks(&bars) - blacks(&with("")), 4 * 3, "{bars}");
+    assert!(bars.contains("[1200]") || bars.contains("[1500]"), "{bars}");
+}
+
+/// A round cap lengthens every dash by the line's width, so the dashes are
+/// drawn that much shorter: `sysDot` as dots.
+#[test]
+fn round_capped_dashes_are_shortened() {
+    let trend: String = bar_plot("col", &categories("C", 4), &FOUR).replacen(
+        "<c:cat>",
+        r#"<c:trendline><c:spPr><a:ln w="19050" cap="rnd"><a:prstDash val="sysDot"/></a:ln></c:spPr><c:trendlineType val="linear"/></c:trendline><c:cat>"#,
+        1,
+    );
+    let source = source_in(&part("", &trend, ""), FRAME);
+    assert!(
+        source.contains(r#"dash: (0pt, 3pt), cap: "round""#),
+        "{source}"
+    );
+}
+
+/// Values and amounts at the end of what a number holds, or none at all,
+/// leave markup that still compiles: they overflowed the axis, and `NaNpt` is
+/// no length.
+#[test]
+fn numbers_no_axis_can_hold_still_draw() {
+    let errors = |amount: &str| {
+        format!(
+            r#"<c:errBars><c:errBarType val="both"/><c:errValType val="fixedVal"/><c:val val="{amount}"/></c:errBars><c:trendline><c:trendlineType val="exp"/><c:forward val="{amount}"/></c:trendline>"#
+        )
+    };
+    let axes: String = axis("catAx", (1, 2), "b", "", r#"<c:crossesAt val="0"/>"#)
+        + &axis("valAx", (2, 1), "l", "", "");
+    for values in [[1.79e308, 1.0, 2.0, 3.0], [1.7e308, -1.7e308, 1.0, 2.0]] {
+        for amount in ["NaN", "1e308", "inf", "5"] {
+            let series = series(0, "", &categories("C", 4), &values).replacen(
+                "<c:cat>",
+                &format!("{}<c:cat>", errors(amount)),
+                1,
+            );
+            let source = source_in(&part("", &bars("col", &series, &axes), ""), FRAME);
+            for broken in ["NaNpt", "infpt"] {
+                assert!(!source.contains(broken), "{amount}: {source}");
+            }
+        }
+    }
 }

@@ -1942,19 +1942,70 @@ fn test_down_arrow_icon_is_flipped() {
     );
 }
 
-/// Icon sets that are not arrows keep their character rendering.
+/// Every icon of a set is drawn, none left to a character of the text font.
 #[test]
-fn test_non_arrow_icon_set_still_renders_as_text() {
-    // Symbols, flags and stars have no drawn shape and stay characters; the
-    // circles left this group when they became discs (#536).
-    let doc = make_doc(vec![icon_sheet(icon_cell(
-        "✓",
-        Color::new(0xD6, 0x55, 0x32),
-    ))]);
-    let output = generate_typst(&doc).unwrap();
-    assert!(output.source.contains("text(fill: rgb(214, 85, 50)"));
-    assert!(!output.source.contains("polygon("));
-    assert!(!output.source.contains("circle("));
+fn every_icon_set_icon_is_a_drawn_shape() {
+    use crate::ir::*;
+    let icons = [
+        ICON_FLAG,
+        ICON_FRAMED_LIGHT,
+        ICON_DIAMOND,
+        ICON_WARNING,
+        ICON_CROSS_DISC,
+        ICON_EXCLAMATION_DISC,
+        ICON_CHECK_DISC,
+        ICON_CROSS,
+        ICON_EXCLAMATION,
+        ICON_CHECK,
+        ICON_STAR_EMPTY,
+        ICON_STAR_HALF,
+        ICON_STAR,
+        ICON_TRIANGLE_DOWN,
+        ICON_TRIANGLE_UP,
+        ICON_DASH,
+    ];
+    for icon in icons
+        .into_iter()
+        .chain(ICON_BARS)
+        .chain(ICON_BOXES)
+        .chain(ICON_QUARTERS)
+    {
+        let cell = icon_cell(icon, Color::new(0xD6, 0x55, 0x32));
+        let source = generate_typst(&make_doc(vec![icon_sheet(cell)]))
+            .unwrap()
+            .source;
+        assert!(
+            source.contains("box(width: 11pt, height: 11pt)[#place("),
+            "{icon} must be drawn. Got: {source}"
+        );
+        assert!(!source.contains(&format!("[{icon}]")), "{icon} as text");
+    }
+}
+
+/// Windows Excel sizes an icon one point over the cell's font and seats it on
+/// the text's line; without its value it takes the value's alignment.
+#[test]
+fn a_windows_icon_follows_its_cells_font_and_alignment() {
+    let source = |alignment: Option<Alignment>, vertical: Option<CellVerticalAlign>| {
+        let mut cell = icon_cell(crate::ir::ICON_CIRCLE, Color::new(0x62, 0xC1, 0x7A));
+        cell.icon_seat = Some(crate::ir::SheetIconSeat {
+            font_size_pt: 21.0,
+            alignment,
+        });
+        cell.vertical_align = vertical;
+        cell.padding = Some(icon_cell_inset());
+        generate_typst(&make_doc(vec![icon_sheet(cell)]))
+            .unwrap()
+            .source
+    };
+    let beside = source(None, None);
+    assert!(beside.contains("scale(x: 200%, y: 200%"), "{beside}");
+    assert!(
+        beside.contains("#place(left + bottom, dx: -9.96pt"),
+        "{beside}"
+    );
+    let alone = source(Some(Alignment::Right), Some(CellVerticalAlign::Top));
+    assert!(alone.contains("#place(right + top, dx: 0.36pt"), "{alone}");
 }
 
 /// Excel draws the traffic-light sets as filled discs, not a `●` character
@@ -2222,6 +2273,7 @@ fn make_sheet_text_box(anchor_row: u32, x_offset_pt: f64, height: f64) -> crate:
         fill: None,
         border: None,
         vertical_center: false,
+        body: None,
         clip_window: None,
         shape: None,
         text_rotation_deg: None,
@@ -2529,4 +2581,48 @@ fn test_solid_outlined_data_bar_codegen() {
         output.source,
     );
     assert!(!output.source.contains("gradient.linear(rgb(99, 142, 198)"));
+}
+
+/// A drawing that crosses a page-column edge and began on the page above shows
+/// its lower part on this page. The box that clips it to the page-column was
+/// one page tall from the drawing's own top, which cut that part off.
+#[test]
+fn a_page_columns_clip_box_keeps_the_foot_of_a_drawing_begun_on_the_page_above() {
+    let mut text_box = make_sheet_text_box(3, 200.0, 900.0);
+    text_box.y_offset_pt = -700.0;
+    text_box.clip_window = Some(crate::ir::SheetClipWindow {
+        left_pt: 0.0,
+        width_pt: 300.0,
+    });
+    let page = sheet_page_with_text_boxes(vec![text_box]);
+    let source = generate_typst(&make_doc(vec![page])).unwrap().source;
+    let before: &str = source.split("#box(width: 300pt, height: ").nth(1).unwrap();
+    let height: f64 = before.split("pt").next().unwrap().parse().unwrap();
+    assert!(height > 900.0, "{height}pt");
+}
+
+/// Excel on Windows starts the grid 0.54pt inside the stated margins, but
+/// places drawings from the margins themselves: a picture anchored at C6
+/// prints 0.54pt left of and above that cell's corner. Drawings were placed
+/// from the grid's corner.
+#[test]
+fn windows_sheet_drawings_start_at_the_margins_not_at_the_grid() {
+    let mut page = sheet_page_with_text_boxes(vec![make_sheet_text_box(3, 200.0, 60.0)]);
+    let offsets = |page: &Page| -> (bool, bool) {
+        let margin: f64 = crate::defaults::DEFAULT_MARGIN_PT;
+        let source = generate_typst(&make_doc(vec![page.clone()]))
+            .unwrap()
+            .source;
+        let from = |origin: f64| {
+            source.contains(&format!("dx: {}pt", format_f64(origin + 200.0)))
+                && source.contains(&format!("dy: {}pt", format_f64(origin + 40.0)))
+        };
+        (from(margin), from(margin - 0.54))
+    };
+    assert_eq!(offsets(&page), (true, false));
+    let Page::Sheet(sheet) = &mut page else {
+        unreachable!("a sheet page");
+    };
+    sheet.table.seats_on_windows_descent = true;
+    assert_eq!(offsets(&page), (false, true));
 }
