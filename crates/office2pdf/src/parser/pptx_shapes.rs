@@ -33,10 +33,15 @@ pub(super) fn with_custom_dash(style: BorderLineStyle, dash: &BytesStart<'_>) ->
         BorderLineStyle::Custom(stated) => stated,
         _ => [0; 8],
     };
-    // Lengths are thousandths of a per cent of the line's width.
+    // Lengths are shares of the line's width: thousandths of a per cent, or in
+    // strict files a number with its per cent sign.
     let length = |name: &[u8]| {
-        let share: i64 = get_attr_i64(dash, name).unwrap_or(0) / 1_000;
-        share.clamp(0, i64::from(u16::MAX)) as u16
+        let stated: String = get_attr_str(dash, name).unwrap_or_default();
+        let share: f64 = match stated.strip_suffix('%') {
+            Some(percent) => percent.parse().unwrap_or(0.0),
+            None => stated.parse().unwrap_or(0.0) / 1_000.0,
+        };
+        share.clamp(0.0, f64::from(u16::MAX)) as u16
     };
     if let Some(slot) = stated.chunks_mut(2).find(|pair| *pair == [0, 0]) {
         slot.copy_from_slice(&[length(b"d"), length(b"sp")]);
@@ -149,6 +154,14 @@ pub(super) fn parse_group_shape<'a>(
     let mut in_inner_header: bool = false;
     let mut states_fill: bool = false;
     let mut children_xml = String::new();
+    // What the copies of the fill may add, however many shapes take it.
+    const MAX_COPIED_FILLS: usize = 4 << 20;
+    let mut fill_room: usize = MAX_COPIED_FILLS;
+    let mut take_room = |fill: &&str| {
+        let left: Option<usize> = fill_room.checked_sub(fill.len());
+        fill_room = left.unwrap_or(fill_room);
+        left.is_some()
+    };
     let mut copied: usize = children_start;
     loop {
         let position = reader.buffer_position() as usize;
@@ -169,7 +182,7 @@ pub(super) fn parse_group_shape<'a>(
                 // A group that says nothing hands on the fill around it.
                 if in_inner_header
                     && !states_fill
-                    && let Some(fill) = fill
+                    && let Some(fill) = fill.filter(&mut take_room)
                 {
                     children_xml.push_str(&xml[copied..position]);
                     children_xml.push_str(fill);
@@ -182,7 +195,7 @@ pub(super) fn parse_group_shape<'a>(
                     && (group_depth == 1 || in_inner_header) =>
             {
                 states_fill = true;
-                if let Some(fill) = fill {
+                if let Some(fill) = fill.filter(&mut take_room) {
                     children_xml.push_str(&xml[copied..position]);
                     children_xml.push_str(fill);
                     copied = reader.buffer_position() as usize;

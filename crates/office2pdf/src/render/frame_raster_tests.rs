@@ -51,6 +51,20 @@ fn a_blur_keeps_the_sum_and_ends_at_three_deviations() {
     assert!(dot.samples[20 * 41 + 8] > 0.0);
 }
 
+/// A wide blur is done on a coarser copy, and a boundless one ends.
+#[test]
+fn a_wide_blur_falls_off_as_a_narrow_one_does() {
+    let mut half = plane(900, 9, |x, _| x < 450);
+    half.blur(63.9);
+    let mut wide = plane(900, 9, |x, _| x < 450);
+    wide.blur(64.1);
+    for (narrow, wide) in half.samples.iter().zip(&wide.samples) {
+        assert!((narrow - wide).abs() < 0.01, "{narrow} {wide}");
+    }
+    wide.blur(1e12);
+    assert!(wide.samples.iter().all(|sample| *sample < 0.01));
+}
+
 #[test]
 fn a_bitmap_shows_the_fill_and_leaves_the_line_out_on_request() {
     let mut frame = Frame::hard(Size::splat(Abs::pt(20.0)));

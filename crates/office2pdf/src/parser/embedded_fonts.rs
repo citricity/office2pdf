@@ -377,7 +377,11 @@ fn extract_pptx_font_data(data: &[u8]) -> Option<EmbeddedFontData> {
     };
     let rels = crate::parser::xml_util::parse_rels_id_target(&rels_xml);
 
+    // Every face is held unpacked, and one part need not be there twice.
+    const MAX_FACES_LEN: usize = 256 << 20;
     let mut faces = Vec::new();
+    let mut faces_len: usize = 0;
+    let mut used_parts = std::collections::HashSet::new();
 
     for entry in &font_entries {
         for variant in &entry.variants {
@@ -391,6 +395,9 @@ fn extract_pptx_font_data(data: &[u8]) -> Option<EmbeddedFontData> {
             } else {
                 format!("ppt/{target}")
             };
+            if faces_len > MAX_FACES_LEN || !used_parts.insert(font_zip_path.clone()) {
+                continue;
+            }
 
             // Read font data from ZIP
             let mut font_data = Vec::new();
@@ -416,6 +423,7 @@ fn extract_pptx_font_data(data: &[u8]) -> Option<EmbeddedFontData> {
                 deobfuscate_font_data(&mut font_data, &key);
             }
 
+            faces_len += font_data.len();
             faces.push(deobfuscated_face(
                 font_data,
                 &entry.typeface,

@@ -890,7 +890,7 @@ fn generate_pages(doc: &Document, options: &ConvertOptions) -> Result<TypstOutpu
         generate_page_sequence(doc, &alignment_plan, &mut out, &mut ctx, options)
     })?;
     if doc.pages.iter().any(|page| matches!(page, Page::Fixed(_)))
-        && ["o2p-pptx-body(", "o2p-pptx-table("]
+        && ["o2p-pptx-body(", "o2p-pptx-table(", "o2p-math-grid("]
             .iter()
             .any(|call| out[layout_functions_at..].contains(call))
     {

@@ -406,4 +406,12 @@ fn a_custom_dash_is_a_share_of_the_line() {
     );
     assert_eq!(array([0; 8]), None);
     assert_eq!(array([300, 0, 0, 0, 0, 0, 0, 0]), None);
+    let gapless = BorderSide {
+        width: 6.0,
+        color: Color::black(),
+        style: BorderLineStyle::Custom([100, 0, 0, 0, 0, 0, 0, 0]),
+        join: LineJoin::default(),
+        cap: LineCap::default(),
+    };
+    assert!(!drawingml_stroke_value(&gapless).contains("dash"));
 }

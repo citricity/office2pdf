@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 
+use quick_xml::events::Event;
 use zip::ZipArchive;
 
 use super::package::{load_slide_images, parse_rels_xml, rels_path_for, resolve_relative_path};
@@ -73,8 +74,16 @@ pub(super) fn diagram_elements<R: Read + std::io::Seek>(
     let frame_emu = (diagram.cx, diagram.cy);
     let origin = (emu_to_pt(diagram.x), emu_to_pt(diagram.y));
 
-    let cached = cached.filter(|cached| !shows_lost_text(cached, &data));
-    if let (Some(cached), Some(path)) = (cached, drawing_path) {
+    let shows_lost_text: bool = cached
+        .as_deref()
+        .is_some_and(|cached| holds_text(cached) && !holds_text(&data));
+    // Its text is lost for PowerPoint too, but that beats no diagram at all.
+    let generated: Option<String> = shows_lost_text
+        .then(|| generate_drawing(&parts, &diagram_theme, frame_emu))
+        .flatten();
+    if generated.is_none()
+        && let (Some(cached), Some(path)) = (cached, drawing_path)
+    {
         let completed = complete_drawing(&cached, &parts, &diagram_theme, frame_emu);
         let images = load_slide_images(&path, archive);
         let drawing = completed.as_deref().unwrap_or(&cached);
@@ -83,7 +92,8 @@ pub(super) fn diagram_elements<R: Read + std::io::Seek>(
             return elements;
         }
     }
-    let Some(drawing) = generate_drawing(&parts, &diagram_theme, frame_emu) else {
+    let Some(drawing) = generated.or_else(|| generate_drawing(&parts, &diagram_theme, frame_emu))
+    else {
         return Vec::new();
     };
     // Pictures a user put in a shape belong to the data part.
@@ -93,13 +103,18 @@ pub(super) fn diagram_elements<R: Read + std::io::Seek>(
     parse_smartart_drawing(&drawing, theme, color_map, &images, origin, choices)
 }
 
-/// Whether a cached drawing shows text and the diagram's data holds none, as
-/// where another program rewrote the package and dropped it.
-fn shows_lost_text(drawing: &str, data: &str) -> bool {
-    let holds_text = |xml: &str| {
-        xml.split("<a:t>")
-            .skip(1)
-            .any(|rest| !rest.starts_with("</a:t>"))
-    };
-    holds_text(drawing) && !holds_text(data)
+/// Whether a drawing or a diagram's data holds text in an `<a:t>`, whatever its
+/// prefix. Another program that rewrites the package may drop that of the data.
+fn holds_text(xml: &str) -> bool {
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut in_text: bool = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref element)) => in_text = element.local_name().as_ref() == b"t",
+            Ok(Event::Text(_) | Event::GeneralRef(_) | Event::CData(_)) if in_text => return true,
+            Ok(Event::End(_)) => in_text = false,
+            Ok(Event::Eof) | Err(_) => return false,
+            _ => {}
+        }
+    }
 }

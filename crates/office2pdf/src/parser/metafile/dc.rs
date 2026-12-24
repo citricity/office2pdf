@@ -4,6 +4,7 @@
 //! the world transform and page mapping in force when its record ran, so a
 //! file may change either as often as it likes.
 
+use std::collections::HashMap;
 use std::fmt::Write;
 use std::rc::Rc;
 
@@ -59,7 +60,7 @@ pub(super) fn apply(matrix: &Matrix, (x, y): Point) -> Point {
     (a * x + c * y + e, b * x + d * y + f)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Rgb(pub(super) u8, pub(super) u8, pub(super) u8);
 
 impl Rgb {
@@ -139,7 +140,29 @@ pub(super) enum Tile {
     Hatch(u32),
 }
 
+/// What a pattern's look depends on: its bitmap or hatch, the colours of its
+/// lines, the text and the background, and whether that is opaque.
+type TileKey = ((usize, u32), Rgb, Rgb, Rgb, bool);
+
+/// More patterns than a drawing has; the rest are filled with one colour.
+const MAX_TILES: usize = 4096;
+
 impl Tile {
+    fn key(&self, color: Rgb, state: &State) -> TileKey {
+        let look: (usize, u32) = match self {
+            Self::Picture(image) => (Rc::as_ptr(image) as usize, 0),
+            Self::Monochrome(image) => (Rc::as_ptr(image) as usize, 1),
+            Self::Hatch(hatch) => (0, *hatch),
+        };
+        (
+            look,
+            color,
+            state.text_color,
+            state.background,
+            state.opaque_background,
+        )
+    }
+
     pub(super) fn monochrome(image: image::RgbaImage) -> Option<Self> {
         match Self::picture(image)? {
             Self::Picture(image) => Some(Self::Monochrome(image)),
@@ -288,6 +311,8 @@ pub(super) struct DeviceContext {
     next_id: u32,
     /// The last pattern written, and its element.
     last_tile: Option<(Rc<image::RgbaImage>, u32)>,
+    /// The paint of every brush used so far, so that none is drawn twice.
+    tile_paints: HashMap<TileKey, (Tile, Option<String>)>,
     last_rect_clip: Option<([f64; 4], u32)>,
     bounds: Option<[f64; 4]>,
 }
@@ -331,6 +356,7 @@ impl DeviceContext {
             svg: String::new(),
             next_id: 0,
             last_tile: None,
+            tile_paints: HashMap::new(),
             last_rect_clip: None,
             bounds: None,
         }
@@ -570,7 +596,22 @@ impl DeviceContext {
 
     /// The paint of the selected brush's pattern, its element written before.
     fn tile_paint(&mut self, color: Rgb) -> Option<String> {
-        let image = self.state.tile.as_ref()?.image(color, &self.state);
+        let tile: Tile = self.state.tile.clone()?;
+        let key: TileKey = tile.key(color, &self.state);
+        if let Some((_, paint)) = self.tile_paints.get(&key) {
+            return paint.clone();
+        }
+        if self.tile_paints.len() >= MAX_TILES || self.svg.len() >= MAX_OUTPUT {
+            return None;
+        }
+        let paint: Option<String> = self.new_tile_paint(&tile, color);
+        // The tile is kept so that its address, part of the key, stays its own.
+        self.tile_paints.insert(key, (tile, paint.clone()));
+        paint
+    }
+
+    fn new_tile_paint(&mut self, tile: &Tile, color: Rgb) -> Option<String> {
+        let image = tile.image(color, &self.state);
         if let Some((last, id)) = &self.last_tile
             && *last == image
         {

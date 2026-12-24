@@ -156,171 +156,175 @@
     }
     let done = false
     while not done {
-      // 1: the line is full, 2: a line break, 3: the paragraph ends.
-      let end = 0
-      if i >= items.len() {
-        end = 3
-      } else {
-        let it = items.at(i)
-        let k = it.at(0)
-        let st = styles.at(it.at(1))
-        if k == 3 {
-          end = 2
-          if frags.len() == 0 and size == 0 { asc = st.a; desc = st.d; size = st.z }
-          i += 1
-        } else if k == 1 {
-          frags.push((it.at(1), it.at(2), ws.at(i), true, it.at(5)))
-          cur += ws.at(i).at(0)
-          asc = calc.max(asc, st.a); desc = calc.max(desc, st.d); size = calc.max(size, st.z)
-          i += 1
-        } else if k == 2 {
-          let x = seg-x(kind, pos, prev, cur) + cur
-          let stop = none
-          for t in p.tabs { if stop == none and t.at(0) > x + eps { stop = t } }
-          if stop == none { stop = ((calc.floor((x + eps) / p.dtab) + 1) * p.dtab, 0) }
-          if x < p.ml - eps and p.ml < stop.at(0) { stop = (p.ml, 0) }
-          if wrap and stop.at(0) > limit + eps and (cur > 0 or segs.len() > 0) {
-            end = 1
-          } else {
-            segs.push((seg-x(kind, pos, prev, cur), frags, vis, it.at(1)))
-            prev = x
-            pos = stop.at(0)
-            kind = stop.at(1)
-            frags = ()
-            cur = 0
-            vis = 0
+      // Typst takes a loop of 10,000 passes for an endless one.
+      for _ in range(5000) {
+        if done { break }
+        // 1: the line is full, 2: a line break, 3: the paragraph ends.
+        let end = 0
+        if i >= items.len() {
+          end = 3
+        } else {
+          let it = items.at(i)
+          let k = it.at(0)
+          let st = styles.at(it.at(1))
+          if k == 3 {
+            end = 2
+            if frags.len() == 0 and size == 0 { asc = st.a; desc = st.d; size = st.z }
+            i += 1
+          } else if k == 1 {
+            frags.push((it.at(1), it.at(2), ws.at(i), true, it.at(5)))
+            cur += ws.at(i).at(0)
             asc = calc.max(asc, st.a); desc = calc.max(desc, st.d); size = calc.max(size, st.z)
             i += 1
-          }
-        } else {
-          let j = i + 1
-          // A mark that may hang needs no room at the end of a line.
-          let need = if it.at(3) == 3 { 0 } else { ws.at(i).at(0) }
-          let hanging = 0
-          if k == 5 and it.at(6) > 0 {
-            if cur == 0 and segs.len() == int(marked) {
-              // An operator starts a line without the room before it.
-              let lead = it.at(6) * st.z
-              need -= lead
-              items.at(i).at(2) = std.h(-lead * 1pt) + it.at(2)
-              ws.at(i).at(0) = need
-              it = items.at(i)
-            } else if it.at(7) {
-              // A long equation is broken at its relations first.
-              while j < items.len() and items.at(j).at(0) == 5 and items.at(j).at(6) > 0 and not items.at(j).at(7) {
-                need += ws.at(j).at(0)
-                j += 1
-              }
-            }
-          }
-          while j < items.len() and items.at(j).at(0) == 0 and items.at(j).at(3) in (1, 3) and not items.at(j).at(4) {
-            need += hanging
-            let width = ws.at(j).at(0)
-            hanging = if items.at(j).at(3) == 3 { width } else { 0 }
-            need += width - hanging
-            j += 1
-          }
-          let fits(width) = not wrap or seg-x(kind, pos, prev, cur + width) + cur + width <= limit + eps
-          let take = none
-          if i < long-end or not fits(need) {
-            if i >= long-end and not it.at(4) and (cur > 0 or segs.len() > int(marked)) {
+          } else if k == 2 {
+            let x = seg-x(kind, pos, prev, cur) + cur
+            let stop = none
+            for t in p.tabs { if stop == none and t.at(0) > x + eps { stop = t } }
+            if stop == none { stop = ((calc.floor((x + eps) / p.dtab) + 1) * p.dtab, 0) }
+            if x < p.ml - eps and p.ml < stop.at(0) { stop = (p.ml, 0) }
+            if wrap and stop.at(0) > limit + eps and (cur > 0 or segs.len() > 0) {
               end = 1
             } else {
-              // Wider than a whole line: break it between characters.
-              long-end = calc.max(long-end, j)
-              if it.at(0) != 5 and it.at(3) != 3 and not fits(ws.at(i).at(0)) {
-                let part = ""
-                let used = 0
-                let rest = ""
-                let full = false
-                for c in it.at(2).clusters() {
-                  let a = calc.max(calc.round(chars.at(str(it.at(1)) + c) * st.w / grid) * grid + st.t, 0)
-                  if not full and (fits(used + a) or (cur == 0 and part == "")) {
-                    part += c
-                    used += a
-                  } else {
-                    full = true
-                    rest += c
-                  }
-                }
-                if part == "" {
-                  end = 1
-                } else if rest != "" {
-                  take = (part, (used, ..ws.at(i).slice(1)))
-                  items.at(i) = (0, it.at(1), rest, 1, it.at(4), it.at(5))
-                  ws.at(i) = (ws.at(i).at(0) - used, ..ws.at(i).slice(1))
+              segs.push((seg-x(kind, pos, prev, cur), frags, vis, it.at(1)))
+              prev = x
+              pos = stop.at(0)
+              kind = stop.at(1)
+              frags = ()
+              cur = 0
+              vis = 0
+              asc = calc.max(asc, st.a); desc = calc.max(desc, st.d); size = calc.max(size, st.z)
+              i += 1
+            }
+          } else {
+            let j = i + 1
+            // A mark that may hang needs no room at the end of a line.
+            let need = if it.at(3) == 3 { 0 } else { ws.at(i).at(0) }
+            let hanging = 0
+            if k == 5 and it.at(6) > 0 {
+              if cur == 0 and segs.len() == int(marked) {
+                // An operator starts a line without the room before it.
+                let lead = it.at(6) * st.z
+                need -= lead
+                items.at(i).at(2) = std.h(-lead * 1pt) + it.at(2)
+                ws.at(i).at(0) = need
+                it = items.at(i)
+              } else if it.at(7) {
+                // A long equation is broken at its relations first.
+                while j < items.len() and items.at(j).at(0) == 5 and items.at(j).at(6) > 0 and not items.at(j).at(7) {
+                  need += ws.at(j).at(0)
+                  j += 1
                 }
               }
             }
+            while j < items.len() and items.at(j).at(0) == 0 and items.at(j).at(3) in (1, 3) and not items.at(j).at(4) {
+              need += hanging
+              let width = ws.at(j).at(0)
+              hanging = if items.at(j).at(3) == 3 { width } else { 0 }
+              need += width - hanging
+              j += 1
+            }
+            let fits(width) = not wrap or seg-x(kind, pos, prev, cur + width) + cur + width <= limit + eps
+            let take = none
+            if i < long-end or not fits(need) {
+              if i >= long-end and not it.at(4) and (cur > 0 or segs.len() > int(marked)) {
+                end = 1
+              } else {
+                // Wider than a whole line: break it between characters.
+                long-end = calc.max(long-end, j)
+                if it.at(0) != 5 and it.at(3) != 3 and not fits(ws.at(i).at(0)) {
+                  let part = ""
+                  let used = 0
+                  let rest = ""
+                  let full = false
+                  for c in it.at(2).clusters() {
+                    let a = calc.max(calc.round(chars.at(str(it.at(1)) + c) * st.w / grid) * grid + st.t, 0)
+                    if not full and (fits(used + a) or (cur == 0 and part == "")) {
+                      part += c
+                      used += a
+                    } else {
+                      full = true
+                      rest += c
+                    }
+                  }
+                  if part == "" {
+                    end = 1
+                  } else if rest != "" {
+                    take = (part, (used, ..ws.at(i).slice(1)))
+                    items.at(i) = (0, it.at(1), rest, 1, it.at(4), it.at(5))
+                    ws.at(i) = (ws.at(i).at(0) - used, ..ws.at(i).slice(1))
+                  }
+                }
+              }
+            }
+            if end == 0 {
+              let (t, m) = if take != none { take } else { (it.at(2), ws.at(i)) }
+              frags.push((it.at(1), t, m, false, it.at(5)))
+              if m.len() > 3 { tall = calc.max(tall, m.at(2) + 0.15 * st.z); deep = calc.max(deep, m.at(3)) }
+              cur += m.at(0)
+              vis = cur
+              asc = calc.max(asc, st.a); desc = calc.max(desc, st.d); size = calc.max(size, st.z)
+              if take != none { end = 1 } else { i += 1 }
+            }
           }
-          if end == 0 {
-            let (t, m) = if take != none { take } else { (it.at(2), ws.at(i)) }
-            frags.push((it.at(1), t, m, false, it.at(5)))
-            if m.len() > 3 { tall = calc.max(tall, m.at(2) + 0.15 * st.z); deep = calc.max(deep, m.at(3)) }
-            cur += m.at(0)
-            vis = cur
-            asc = calc.max(asc, st.a); desc = calc.max(desc, st.d); size = calc.max(size, st.z)
-            if take != none { end = 1 } else { i += 1 }
+        }
+        if end > 0 {
+          if end == 1 and i < items.len() and items.at(i).at(3) == 2 and frags.len() > 0 {
+            let s = frags.last().at(0)
+            let a = measure((styles.at(s).i)("-")).width / 1pt
+            frags.push((s, "-", (a, styles.at(s).t), false, frags.last().at(4)))
+            vis = cur + a
           }
+          if end == 3 {
+            done = true
+            if size == 0 { size = p.mz; asc = p.ma * size; desc = p.md * size }
+            asc = calc.max(asc, p.ma * size)
+            desc = calc.max(desc, p.md * size)
+          }
+          let full = 1.2 * size
+          let k = full / calc.max(asc + desc, 0.001)
+          desc *= k
+          asc *= k
+          // A line of nothing but maths, before the paragraph's mark, is as high
+          // as the maths font itself.
+          let bare = end < 3 and frags.len() > 0 and segs.len() == int(marked) and frags.all(f => f.at(2).len() > 3)
+          if bare { asc = 0.95 * size; desc = 0.2223 * size }
+          let towers = bare or tall > asc or deep > desc
+          if towers {
+            asc = calc.max(asc, tall)
+            desc = calc.max(desc, deep)
+            full = asc + desc
+          }
+          let adv = if p.sp.at(0) == 0 { p.sp.at(1) * full } else { p.sp.at(1) }
+          // Three quarters of the advance, less what the font itself is short of them.
+          let floor = 0.75 * adv - calc.max(0, 0.75 * full - asc)
+          let seat = if towers { adv - desc } else if adv > full + 0.0001 { floor } else { calc.max(adv - desc, floor) }
+          segs.push((seg-x(kind, pos, prev, vis), frags, vis, none))
+          lines.push((
+            adv: adv, seat: seat, desc: desc, asc: asc, segs: segs,
+            before: gap-before,
+            outer: p.outer,
+            after: if p.outer and pi + 1 == paras.len() { p.aft } else { 0 },
+            start: segs.first().at(0),
+            end: segs.last().at(0) + vis,
+            limit: limit, mr: p.mr, al: if p.rtl { (2, 1, 0, 3).at(p.al) } else { p.al }, rtl: p.rtl,
+            stretch: p.al == 3 and (end < 3 or p.fi == 2) and segs.len() == 1 + int(marked and lines.len() == 0),
+            fi: p.fi,
+          ))
+          gap-before = 0
+          segs = ()
+          prev = p.ml
+          pos = p.ml
+          kind = 0
+          frags = ()
+          cur = 0
+          vis = 0
+          asc = 0
+          desc = 0
+          tall = 0
+          deep = 0
+          size = 0
+          marked = false
         }
-      }
-      if end > 0 {
-        if end == 1 and i < items.len() and items.at(i).at(3) == 2 and frags.len() > 0 {
-          let s = frags.last().at(0)
-          let a = measure((styles.at(s).i)("-")).width / 1pt
-          frags.push((s, "-", (a, styles.at(s).t), false, frags.last().at(4)))
-          vis = cur + a
-        }
-        if end == 3 {
-          done = true
-          if size == 0 { size = p.mz; asc = p.ma * size; desc = p.md * size }
-          asc = calc.max(asc, p.ma * size)
-          desc = calc.max(desc, p.md * size)
-        }
-        let full = 1.2 * size
-        let k = full / calc.max(asc + desc, 0.001)
-        desc *= k
-        asc *= k
-        // A line of nothing but maths, before the paragraph's mark, is as high
-        // as the maths font itself.
-        let bare = end < 3 and frags.len() > 0 and segs.len() == int(marked) and frags.all(f => f.at(2).len() > 3)
-        if bare { asc = 0.95 * size; desc = 0.2223 * size }
-        let towers = bare or tall > asc or deep > desc
-        if towers {
-          asc = calc.max(asc, tall)
-          desc = calc.max(desc, deep)
-          full = asc + desc
-        }
-        let adv = if p.sp.at(0) == 0 { p.sp.at(1) * full } else { p.sp.at(1) }
-        // Three quarters of the advance, less what the font itself is short of them.
-        let floor = 0.75 * adv - calc.max(0, 0.75 * full - asc)
-        let seat = if towers { adv - desc } else if adv > full + 0.0001 { floor } else { calc.max(adv - desc, floor) }
-        segs.push((seg-x(kind, pos, prev, vis), frags, vis, none))
-        lines.push((
-          adv: adv, seat: seat, desc: desc, asc: asc, segs: segs,
-          before: gap-before,
-          outer: p.outer,
-          after: if p.outer and pi + 1 == paras.len() { p.aft } else { 0 },
-          start: segs.first().at(0),
-          end: segs.last().at(0) + vis,
-          limit: limit, mr: p.mr, al: if p.rtl { (2, 1, 0, 3).at(p.al) } else { p.al }, rtl: p.rtl,
-          stretch: p.al == 3 and (end < 3 or p.fi == 2) and segs.len() == 1 + int(marked and lines.len() == 0),
-          fi: p.fi,
-        ))
-        gap-before = 0
-        segs = ()
-        prev = p.ml
-        pos = p.ml
-        kind = 0
-        frags = ()
-        cur = 0
-        vis = 0
-        asc = 0
-        desc = 0
-        tall = 0
-        deep = 0
-        size = 0
-        marked = false
       }
     }
     if p.at("together", default: false) {
@@ -372,14 +376,16 @@
         let paint = if rule.c == none { text.fill } else { rule.c }
         for (dy, h) in rule.bars {
           let bar(x, w) = at(x, dy * t, rect(width: w * 1pt, height: h * t * 1pt, fill: paint, stroke: none))
-          if rule.dash.len() == 0 or t < 0.02 { bar(0, width) } else {
+          let period = rule.dash.sum(default: 0) * t
+          let periods = if period > 0 { calc.ceil(width / period) } else { 0 }
+          // Dashes too fine to see are a line.
+          if periods == 0 or periods > 2000 or t < 0.02 { bar(0, width) } else {
             let x = 0
-            let n = 0
-            while x < width {
+            for n in range(periods * rule.dash.len()) {
+              if x >= width { break }
               let d = rule.dash.at(calc.rem(n, rule.dash.len())) * t
               if calc.even(n) { bar(x, calc.min(d, width - x)) }
               x += d
-              n += 1
             }
           }
         }
@@ -399,8 +405,14 @@
 // The first lines, as many as fit whole in `h` and one at least. With an
 // ellipsis the last of them gives up letters for it when any are left out.
 #let o2p-pptx-cut(styles, h, lines, ellipsis) = {
-  let n = lines.len()
-  while n > 1 and o2p-pptx-height(lines.slice(0, n)) > h + 0.02 { n -= 1 }
+  let n = 0
+  let y = 0
+  for l in lines {
+    if n > 0 or l.outer { y += l.before }
+    if n > 0 and y + l.seat + l.desc + l.after > h + 0.02 { break }
+    y += l.adv
+    n += 1
+  }
   if n >= lines.len() { return lines }
   let kept = lines.slice(0, n)
   let last = kept.pop()
@@ -419,7 +431,8 @@
       }
     }
     let used = cut.map(f => f.at(2).at(0)).sum(default: 0)
-    while cut.len() > 0 and (cut.last().at(3) or x + used + mark > last.limit + 0.02) {
+    for f in cut.rev() {
+      if not f.at(3) and x + used + mark <= last.limit + 0.02 { break }
       used -= cut.pop().at(2).at(0)
     }
     cut.push((s, "…", (mark, st.t), false, frags.last().at(4)))

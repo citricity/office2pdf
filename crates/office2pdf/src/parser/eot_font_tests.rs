@@ -178,3 +178,23 @@ fn a_plain_font_is_taken_as_it_is_and_a_broken_one_not_at_all() {
     assert!(font_from_eot(b"\0\x01\0\0 not an EOT file, but long enough for one").is_none());
     assert!(font_from_eot(&eot(&[3; 40], COMPRESSED)).is_none());
 }
+
+/// Tables that share their bytes must not add up to more than memory holds.
+#[test]
+fn a_font_of_very_many_overlapping_tables_is_refused() {
+    let font = |count: u16, len: usize| {
+        let mut font: Vec<u8> = vec![0, 1, 0, 0];
+        font.extend(count.to_be_bytes());
+        font.extend([0; 6]);
+        for at in 0..count {
+            font.extend([b't', b'x', at.to_be_bytes()[0], at.to_be_bytes()[1]]);
+            font.extend([0; 8]);
+            font.extend((len as u32).to_be_bytes());
+        }
+        font.resize(font.len().max(len), 0);
+        font
+    };
+    assert!(rebuild_font(&font(4, 100)).is_some());
+    assert!(rebuild_font(&font(5_000, 100)).is_none());
+    assert!(rebuild_font(&font(100, 1 << 20)).is_none());
+}

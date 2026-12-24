@@ -295,7 +295,13 @@ fn rebuild_font(packed: &[u8]) -> Option<Vec<u8>> {
         Some(u32::from_be_bytes(packed.get(at..at + 4)?.try_into().ok()?) as usize)
     };
     let count = usize::from(u16::from_be_bytes(packed.get(4..6)?.try_into().ok()?));
+    // Entries may overlap, so what they add up to needs a limit of its own.
+    const MAX_TABLES: usize = 128;
+    let mut room: usize = MAX_OUTPUT_LEN;
     let mut tables: Vec<([u8; 4], Vec<u8>)> = Vec::new();
+    if count > MAX_TABLES {
+        return None;
+    }
     for entry in (0..count).map(|at| 12 + 16 * at) {
         let tag: [u8; 4] = packed.get(entry..entry + 4)?.try_into().ok()?;
         if matches!(
@@ -311,6 +317,7 @@ fn rebuild_font(packed: &[u8]) -> Option<Vec<u8>> {
         } else {
             packed.get(offset..offset.checked_add(len)?)?
         };
+        room = room.checked_sub(table.len())?;
         tables.push((tag, table.to_vec()));
     }
     let glyphs = tables.iter().position(|(tag, _)| tag == b"glyf");

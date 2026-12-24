@@ -1189,9 +1189,18 @@ pub(crate) fn has_named_substitutes(font_family: &str) -> bool {
 /// Whether the document or the caller brought the font along.
 pub(crate) fn is_supplied_font(font_family: &str) -> bool {
     ACTIVE_FONT_CONTEXT.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .is_some_and(|context| context.is_user_family(font_family))
+        cell.borrow().as_ref().is_some_and(|context| {
+            if context.is_user_family(font_family) {
+                return true;
+            }
+            // `Poppins SemiBold` is held as a face of `Poppins`.
+            let base_family: &str = typographic_family(font_family.trim());
+            let is_member: bool = weight_stated_by_family_name(font_family)
+                .is_some_and(|weight| context.has_face_weight(base_family, weight))
+                || stretch_stated_by_family_name(font_family)
+                    .is_some_and(|stretch| context.has_face_toward_stretch(base_family, stretch));
+            is_member && context.is_user_family(base_family)
+        })
     })
 }
 

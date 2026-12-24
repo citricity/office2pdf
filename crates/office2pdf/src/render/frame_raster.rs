@@ -658,6 +658,15 @@ impl Plane {
         if sigma < 0.05 || self.samples.is_empty() {
             return;
         }
+        // A wide blur of a coarser copy looks the same and is far less work.
+        const WIDE: f64 = 64.0;
+        if sigma >= WIDE {
+            let step: usize = (sigma / (WIDE / 2.0)) as usize;
+            let mut coarse: Self = self.shrunk(step.min(self.width.max(self.height)));
+            coarse.blur(sigma / step as f64);
+            self.stretch_from(&coarse, step);
+            return;
+        }
         let reach: usize = (3.0 * sigma).ceil() as usize;
         let mut kernel: Vec<f32> = (0..=reach)
             .map(|step| (-0.5 * (step as f64 / sigma).powi(2)).exp() as f32)
@@ -695,6 +704,43 @@ impl Plane {
                 for (sum, sample) in out.iter_mut().zip(&across[row * width..(row + 1) * width]) {
                     *sum += sample * weight;
                 }
+            }
+        }
+    }
+
+    /// A copy of one sample, their average, for every `step` by `step`.
+    fn shrunk(&self, step: usize) -> Self {
+        let (width, height) = (self.width.div_ceil(step), self.height.div_ceil(step));
+        let mut samples: Vec<f32> = vec![0.0; width * height];
+        let weight: f32 = 1.0 / (step * step) as f32;
+        for (y, row) in self.samples.chunks_exact(self.width).enumerate() {
+            for (x, sample) in row.iter().enumerate() {
+                samples[y / step * width + x / step] += sample * weight;
+            }
+        }
+        Self {
+            width,
+            height,
+            samples,
+        }
+    }
+
+    /// Take the values of a copy [`shrunk`](Self::shrunk) by `step`.
+    fn stretch_from(&mut self, coarse: &Self, step: usize) {
+        let place = |at: usize, count: usize| -> (usize, usize, f32) {
+            let at: f64 = ((at as f64 + 0.5) / step as f64 - 0.5).clamp(0.0, (count - 1) as f64);
+            let from: usize = at as usize;
+            (from, (from + 1).min(count - 1), (at - from as f64) as f32)
+        };
+        let columns: Vec<(usize, usize, f32)> =
+            (0..self.width).map(|x| place(x, coarse.width)).collect();
+        for (y, row) in self.samples.chunks_exact_mut(self.width).enumerate() {
+            let (above, below, down) = place(y, coarse.height);
+            let line = |y: usize| &coarse.samples[y * coarse.width..(y + 1) * coarse.width];
+            let (above, below) = (line(above), line(below));
+            for (sample, (left, right, across)) in row.iter_mut().zip(&columns) {
+                let mix = |line: &[f32]| line[*left] * (1.0 - across) + line[*right] * across;
+                *sample = mix(above) * (1.0 - down) + mix(below) * down;
             }
         }
     }

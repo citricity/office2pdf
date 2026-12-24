@@ -17,6 +17,12 @@ fn points(e: &BytesStart<'_>, name: &[u8]) -> f64 {
     emu_to_pt(get_attr_i64(e, name).unwrap_or(0))
 }
 
+/// How far an effect reaches. PowerPoint offers at most 150 points; the format
+/// allows a radius no bitmap could hold.
+fn radius(e: &BytesStart<'_>, name: &[u8]) -> f64 {
+    points(e, name).clamp(0.0, 1_000.0)
+}
+
 /// A `ST_PositiveFixedPercentage` or the like, as a share of one.
 fn share(e: &BytesStart<'_>, name: &[u8], default: f64) -> f64 {
     get_attr_i64(e, name).map_or(default, |value| value as f64 / 100_000.0)
@@ -142,7 +148,7 @@ fn take_colored(effects: &mut Effects, e: &BytesStart<'_>, color: Option<ParsedC
     let color: [u8; 3] = [paint.r, paint.g, paint.b];
     let opacity: f64 = parsed.alpha.unwrap_or(1.0).clamp(0.0, 1.0);
     let shadow = || EffectShadow {
-        blur_radius: points(e, b"blurRad").max(0.0),
+        blur_radius: radius(e, b"blurRad"),
         color,
         opacity,
         pose: pose(e),
@@ -161,7 +167,7 @@ fn take_colored(effects: &mut Effects, e: &BytesStart<'_>, color: Option<ParsedC
         }
         _ => {
             effects.glow = Some(Glow {
-                radius: points(e, b"rad"),
+                radius: radius(e, b"rad"),
                 color,
                 opacity,
             })
@@ -171,12 +177,12 @@ fn take_colored(effects: &mut Effects, e: &BytesStart<'_>, color: Option<ParsedC
 }
 
 fn soft_edge(e: &BytesStart<'_>) -> Option<f64> {
-    Some(points(e, b"rad")).filter(|radius| *radius > 0.0)
+    Some(radius(e, b"rad")).filter(|radius| *radius > 0.0)
 }
 
 fn reflection(e: &BytesStart<'_>) -> Reflection {
     Reflection {
-        blur_radius: points(e, b"blurRad").max(0.0),
+        blur_radius: radius(e, b"blurRad"),
         start: (share(e, b"stA", 1.0), share(e, b"stPos", 0.0)),
         end: (share(e, b"endA", 0.0), share(e, b"endPos", 1.0)),
         pose: pose(e),
@@ -199,6 +205,22 @@ fn is_text(kind: &FixedElementKind) -> bool {
     }
 }
 
+/// Whether elements hold as many effects inside one another as the layout can
+/// take; those around them are then left out.
+fn is_full(elements: &[FixedElement]) -> bool {
+    const MAX_NESTED: usize = 4;
+    fn depth(elements: &[FixedElement]) -> usize {
+        let inside = elements.iter().map(|element| match &element.kind {
+            FixedElementKind::Effected(effected) => {
+                1 + depth(&effected.body).max(depth(&effected.text))
+            }
+            _ => 0,
+        });
+        inside.max().unwrap_or(0)
+    }
+    depth(elements) >= MAX_NESTED
+}
+
 /// Wrap a shape's or picture's finished elements in its effects.
 pub(super) fn wrap_in_effects(
     elements: Vec<FixedElement>,
@@ -207,7 +229,7 @@ pub(super) fn wrap_in_effects(
     rotation_deg: f64,
     is_filled: bool,
 ) -> Vec<FixedElement> {
-    if effects.is_empty() || elements.is_empty() {
+    if effects.is_empty() || elements.is_empty() || is_full(&elements) {
         return elements;
     }
     let (mut text, mut body): (Vec<FixedElement>, Vec<FixedElement>) = elements
@@ -241,7 +263,7 @@ pub(super) fn wrap_group_in_effects(
     let Some((group, outer)) = groups.split_last() else {
         return elements;
     };
-    if effects.is_empty() || elements.is_empty() {
+    if effects.is_empty() || elements.is_empty() || is_full(&elements) {
         return elements;
     }
     let placed = place_in_groups(

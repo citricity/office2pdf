@@ -2131,12 +2131,14 @@ fn apply_picture_style(pic: &mut PictureState, context: &SlideParseContext<'_>) 
         .index
         .checked_sub(1)
         .and_then(|at| theme.line_styles.get(at))
+        .filter(|line| !line.unpainted)
         && !pic.explicit_no_line
     {
         if pic.ln_color.is_none()
             && let Some((color, alpha)) = color(&style.line)
         {
-            (pic.ln_color, pic.ln_alpha) = (Some(color), alpha);
+            let themed = resolve_theme_line_color(style.line.index, color, theme, color_map);
+            (pic.ln_color, pic.ln_alpha) = (themed.or(Some(color)), alpha);
         }
         if !pic.ln_states_width {
             pic.ln_width_emu = line.width_emu.max(HAIRLINE_WIDTH_EMU);
@@ -2363,6 +2365,7 @@ fn picture_mask_source_frame(
 /// Samples per point a mask's edge needs to look smooth.
 const MASK_SAMPLES_PER_PT: f64 = 2.0;
 const MAX_MASK_SIDE: f64 = 2400.0;
+const MAX_MASK_SAMPLES: u64 = 24_000_000;
 
 /// A bitmap coarser than the edge it is to be cut along, each sample repeated
 /// until it is fine enough. `None` when it already is.
@@ -2382,15 +2385,17 @@ fn fine_enough_to_mask(
     if across == 1 && down == 1 {
         return None;
     }
+    let width: u32 = picture.width().checked_mul(across)?;
+    let height: u32 = picture.height().checked_mul(down)?;
+    if u64::from(width) * u64::from(height) > MAX_MASK_SAMPLES {
+        return None;
+    }
+    let picture = picture.into_rgba8();
+    let repeated = image::RgbaImage::from_fn(width, height, |x, y| {
+        *picture.get_pixel(x / across, y / down)
+    });
     let mut out = std::io::Cursor::new(Vec::new());
-    picture
-        .resize_exact(
-            picture.width() * across,
-            picture.height() * down,
-            image::imageops::FilterType::Nearest,
-        )
-        .write_to(&mut out, image::ImageFormat::Png)
-        .ok()?;
+    repeated.write_to(&mut out, image::ImageFormat::Png).ok()?;
     Some((out.into_inner(), ImageFormat::Png))
 }
 
@@ -4599,6 +4604,7 @@ impl<'a> SlideXmlParser<'a> {
                     let paints_something: bool = if self.shape.use_bg_fill {
                         self.ctx.background.color.is_some()
                             || self.ctx.background.gradient.is_some()
+                            || self.ctx.background.painted.is_some()
                     } else {
                         self.shape.fill.is_some()
                             || self.shape.gradient_fill.is_some()
@@ -4636,7 +4642,10 @@ impl<'a> SlideXmlParser<'a> {
                             self.shape
                                 .scene
                                 .take()
-                                .filter(|_| self.shape.cached_text_transform.is_none())
+                                .filter(|scene| {
+                                    self.shape.cached_text_transform.is_none()
+                                        || scene.faces_viewer()
+                                })
                                 .filter(|_| !self.ctx.choices.not_powerpoint),
                             (self.shape.x, self.shape.y, self.shape.cx, self.shape.cy),
                             &mut self.shape.rotation_deg,

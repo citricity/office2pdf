@@ -14,10 +14,10 @@ use super::*;
 use crate::ir::EquationOperator;
 
 /// Structures inside one another deeper than this print as plain text.
-const MAX_DEPTH: usize = 40;
+const MAX_DEPTH: usize = 12;
 
 /// How deep the XML itself is followed.
-const MAX_TREE_DEPTH: usize = 4 * MAX_DEPTH;
+const MAX_TREE_DEPTH: usize = 160;
 
 /// A space typed in an equation, in Cambria Math.
 const SPACE: &str = "#h(0.25em)";
@@ -281,15 +281,19 @@ fn write_text(out: &mut String, text: &str, aligned: bool, faced: bool) {
     let characters: Vec<char> = text.chars().collect();
     let mut index = 0;
     while let Some(&character) = characters.get(index) {
-        let number = characters[index..]
-            .iter()
-            .take_while(|character| character.is_ascii_digit() || matches!(character, ',' | '.'))
-            .count();
+        let number = if character.is_ascii_digit() {
+            characters[index..]
+                .iter()
+                .take_while(|next| next.is_ascii_digit() || matches!(next, ',' | '.'))
+                .count()
+        } else {
+            0
+        };
         let number = characters[index..index + number]
             .iter()
             .rposition(char::is_ascii_digit)
             .map_or(0, |last| last + 1);
-        if number > 2 && character.is_ascii_digit() {
+        if number > 2 {
             verbatim(
                 out,
                 &characters[index..index + number].iter().collect::<String>(),
@@ -299,11 +303,15 @@ fn write_text(out: &mut String, text: &str, aligned: bool, faced: bool) {
         }
         // Between two letters goes no room for the slant of the first, which
         // Typst leaves after each symbol of its own.
-        let letters = characters[index..]
-            .iter()
-            .take_while(|character| character.is_alphabetic())
-            .count();
-        if letters > 1 && !faced {
+        let letters = if faced {
+            0
+        } else {
+            characters[index..]
+                .iter()
+                .take_while(|next| next.is_alphabetic())
+                .count()
+        };
+        if letters > 1 {
             let word: String = characters[index..index + letters - 1]
                 .iter()
                 .copied()

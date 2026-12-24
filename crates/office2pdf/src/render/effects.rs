@@ -34,6 +34,7 @@ use typst_layout::Page;
 
 use super::frame_raster::{Bounds, Grid, Ink, Plane, draw, ink_bounds, join};
 use super::relief::{light_pictures, raise};
+use super::warped_text::clear_ink;
 use crate::ir::{EffectPose, EffectShadow, Effects, Glow, Reflection};
 
 /// What the metadata of a shape with effects starts with.
@@ -41,6 +42,9 @@ pub(super) const EFFECTS_MARKER: &str = "o2p-effects|";
 /// What the metadata around a run with effects starts with; alone, it ends
 /// the run.
 pub(super) const TEXT_EFFECTS_MARKER: &str = "o2p-text-effects|";
+
+/// The metadata in the box of a shape's text, which its body has not.
+pub(super) const EFFECTS_TEXT_MARKER: &str = "o2p-shape-text";
 
 /// What a shape's marker says.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -78,6 +82,31 @@ pub(super) fn draw_effects(pages: &mut [Page]) {
     }
 }
 
+/// The samples all layers of a document may have together. They stay in memory
+/// until the PDF is written.
+const MAX_SAMPLES: f64 = 200_000_000.0;
+
+/// Start a document, whose layers may take all of [`MAX_SAMPLES`].
+pub(super) fn start_document() {
+    SAMPLES_LEFT.set(MAX_SAMPLES);
+}
+
+thread_local! {
+    static SAMPLES_LEFT: std::cell::Cell<f64> = const { std::cell::Cell::new(MAX_SAMPLES) };
+}
+
+/// A grid no finer than what is left of the document's samples allows.
+fn grid_over([left, top, right, bottom]: Bounds, margin: f64, scale: f64) -> Option<Grid> {
+    /// A layer never takes more than this share of what is left.
+    const MAX_SHARE: f64 = 0.1;
+    let area: f64 = (right - left + 2.0 * margin) * (bottom - top + 2.0 * margin);
+    let left_over: f64 = SAMPLES_LEFT.get();
+    let finest: f64 = (left_over * MAX_SHARE / area.max(1e-6)).sqrt();
+    let grid = Grid::over([left, top, right, bottom], margin, scale.min(finest))?;
+    SAMPLES_LEFT.set(left_over - f64::from(grid.width) * f64::from(grid.height));
+    Some(grid)
+}
+
 fn marker(item: &FrameItem) -> Option<&str> {
     let FrameItem::Tag(Tag::Start(content, _)) = item else {
         return None;
@@ -103,6 +132,21 @@ fn own_marker(frame: &Frame) -> Option<ShapeEffects> {
         FrameItem::Group(group) if group.clip.is_none() => own_marker(&group.frame),
         FrameItem::Group(_) => None,
         item => serde_json::from_str(marker(item)?.strip_prefix(EFFECTS_MARKER)?).ok(),
+    })
+}
+
+/// Whether the box this frame is holds a shape's text.
+fn is_text_box(frame: &Frame) -> bool {
+    frame.items().any(|(_, item)| match item {
+        FrameItem::Group(group) => group.clip.is_none() && is_text_box(&group.frame),
+        item => marker(item) == Some(EFFECTS_TEXT_MARKER),
+    })
+}
+
+fn holds_text(frame: &Frame) -> bool {
+    frame.items().any(|(_, item)| match item {
+        FrameItem::Group(group) => holds_text(&group.frame),
+        item => matches!(item, FrameItem::Text(_)),
     })
 }
 
@@ -174,8 +218,10 @@ fn draw_in(frame: &mut Frame, transform: Transform, run: &mut Option<Effects>) {
 fn draw_around(frame: &mut Frame, shape: &ShapeEffects) {
     let mut held: Vec<GroupItem> = Vec::new();
     gather_boxes(frame, Transform::identity(), &mut held);
-    let mut held = held.into_iter();
-    let (mut body, text) = (held.next(), held.next());
+    let (texts, bodies): (Vec<GroupItem>, Vec<GroupItem>) = held
+        .into_iter()
+        .partition(|group| is_text_box(&group.frame));
+    let (mut body, text) = (bodies.into_iter().next(), texts.into_iter().next());
     // A bevel lights the picture anew, so it starts from the unlit one.
     let raised: Option<Layer> = shape.effects.relief.as_ref().and_then(|relief| {
         let group = body.as_mut()?;
@@ -242,6 +288,12 @@ fn draw_around(frame: &mut Frame, shape: &ShapeEffects) {
         Some(radius) => {
             // The shape's own axes, whose box cuts the edge off.
             add_layer(&mut add, soften(&solid, turned, radius), turned);
+            // The picture shows the words of a group, but nobody could find them.
+            if let Some(body) = body.as_ref().filter(|body| holds_text(&body.frame)) {
+                let mut words = body.clone();
+                clear_ink(&mut words.frame);
+                add(FrameItem::Group(words));
+            }
         }
         None => {
             if let Some(body) = &body {
@@ -442,7 +494,7 @@ fn cast(
     let glow: f64 = effects.glow.map_or(0.0, |glow| glow.radius);
     let soft: f64 = effects.soft_edge.unwrap_or(0.0);
     let inner: f64 = sigma.hypot(soft * SOFT_EDGE_SIGMA);
-    let grid = Grid::over(
+    let grid = grid_over(
         bounds(&posed, Transform::identity())?,
         shadow.blur_radius + glow + 0.5,
         fineness(inner),
@@ -470,7 +522,7 @@ fn cast(
 fn shine(frames: &[(&Frame, Transform)], axes: Transform, glow: &Glow) -> Option<Layer> {
     let sigma: f64 = glow.radius * GLOW_SIGMA;
     let frames = under(frames, axes);
-    let grid = Grid::over(
+    let grid = grid_over(
         bounds(&frames, Transform::identity())?,
         glow.radius + 0.5,
         fineness(sigma),
@@ -483,10 +535,10 @@ fn shine(frames: &[(&Frame, Transform)], axes: Transform, glow: &Glow) -> Option
 
 fn soften(frames: &[(&Frame, Transform)], axes: Transform, radius: f64) -> Option<Layer> {
     let frames = under(frames, axes);
-    let grid = Grid::over(bounds(&frames, Transform::identity())?, 0.0, SHARP)?;
+    let grid = grid_over(bounds(&frames, Transform::identity())?, 0.0, SHARP)?;
     let mut drawn = draw(&frames, grid, Ink::All)?;
     // The mask is smooth, so a coarser one is as good.
-    let coarse = Grid::over(
+    let coarse = grid_over(
         bounds(&frames, Transform::identity())?,
         0.0,
         fineness(radius * SOFT_EDGE_SIGMA),
@@ -526,7 +578,7 @@ fn soften(frames: &[(&Frame, Transform)], axes: Transform, radius: f64) -> Optio
 fn sink(frames: &[(&Frame, Transform)], axes: Transform, shadow: &EffectShadow) -> Option<Layer> {
     let frames = under(frames, axes);
     let sigma: f64 = shadow.blur_radius * BLUR_SIGMA;
-    let grid = Grid::over(bounds(&frames, Transform::identity())?, 0.5, SHARP)?;
+    let grid = grid_over(bounds(&frames, Transform::identity())?, 0.5, SHARP)?;
     let filled = Plane::alpha_of(&draw(&frames, grid, Ink::Fills)?);
     let (sin, cos) = shadow.pose.direction_deg.to_radians().sin_cos();
     // `dir` names the side the shadow lies on, so the light falls in from
@@ -557,7 +609,7 @@ fn reflect(
     let back: Transform = pose.invert()?;
     let sigma: f64 = reflection.blur_radius * BLUR_SIGMA;
     let shown = under(frames, pose.pre_concat(axes));
-    let grid = Grid::over(
+    let grid = grid_over(
         bounds(&shown, Transform::identity())?,
         reflection.blur_radius + 0.5,
         fineness(sigma),

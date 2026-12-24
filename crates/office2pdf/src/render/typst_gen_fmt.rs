@@ -183,7 +183,10 @@ pub(super) fn drawingml_stroke_value_with_paint(side: &BorderSide, paint: &str) 
             .map(|len| format!("{}pt", format_f64(len)))
             .collect();
         parts.push(format!("dash: ({})", lengths.join(", ")));
-    } else if !matches!(side.style, BorderLineStyle::Solid | BorderLineStyle::None) {
+    } else if !matches!(
+        side.style,
+        BorderLineStyle::Solid | BorderLineStyle::None | BorderLineStyle::Custom(_)
+    ) {
         // Styles with no rhythm of their own — `Double`, and any dashed style
         // whose width scales the array to nothing — keep the named pattern
         // `stroke_value` would have given them.

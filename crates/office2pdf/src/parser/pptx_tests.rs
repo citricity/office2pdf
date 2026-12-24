@@ -625,3 +625,6 @@ fn test_presentation_without_language_has_none() {
     let (doc, _warnings) = PptxParser.parse(&data, &ConvertOptions::default()).unwrap();
     assert_eq!(doc.styles.default_language, None);
 }
+
+#[path = "pptx_hostile_tests.rs"]
+mod hostile_tests;

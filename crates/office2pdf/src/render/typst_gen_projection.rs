@@ -7,7 +7,7 @@ use super::*;
 use crate::ir::{
     EffectedElement, ProjectedElement, ProjectionPivot, UprightCharacters, WarpedText,
 };
-use crate::render::effects::{EFFECTS_MARKER, ShapeEffects};
+use crate::render::effects::{EFFECTS_MARKER, EFFECTS_TEXT_MARKER, ShapeEffects};
 use crate::render::warp_outline::{is_known_warp, runs_along_tracks};
 use crate::render::warped_text::{Fit, warp_marker};
 
@@ -214,8 +214,17 @@ pub(super) fn write_effected(
         "#place(top + left, metadata(\"{EFFECTS_MARKER}{}\"))",
         escape_typst_string(&serde_json::to_string(&marker).unwrap_or_default()),
     );
-    for elements in [&effected.body, &effected.text] {
+    for (elements, is_text) in [(&effected.body, false), (&effected.text, true)] {
+        if elements.is_empty() {
+            continue;
+        }
         open(out);
+        if is_text {
+            let _ = write!(
+                out,
+                "#place(top + left, metadata(\"{EFFECTS_TEXT_MARKER}\"))"
+            );
+        }
         for element in elements {
             // Off the slide's own bottom edge nothing is cut short here.
             generate_fixed_element(out, element, UNWRAPPED_WIDTH_PT, ctx)?;

@@ -77,6 +77,16 @@ fn text_on_a_track_is_read_letter_by_letter() {
     );
 }
 
+/// An accent that is a glyph of its own is read with its letter, once.
+#[test]
+fn characters_of_several_glyphs_are_read_once() {
+    let runs = warped("textArchUp", Fit::default(), "q\u{301}y");
+    assert_eq!(
+        texts(&runs),
+        vec![("q\u{301}", 0), ("y", 0), ("Plain", 255)]
+    );
+}
+
 fn line(text: &str, wraps: bool) -> (Option<f64>, Option<f64>) {
     let letters: Vec<Reach> = text
         .chars()

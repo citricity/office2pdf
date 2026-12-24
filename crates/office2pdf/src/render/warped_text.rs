@@ -10,6 +10,7 @@
 use typst::foundations::Value;
 use typst::introspection::{MetadataElem, Tag};
 use typst::layout::{Abs, Frame, FrameItem, GroupItem, Point, Ratio, Size, Transform};
+use typst::model::Destination;
 use typst::syntax::Span;
 use typst::text::{Glyph, TextItem};
 use typst::visualize::{Color, Curve, CurveItem, FillRule, Geometry, Paint, Shape};
@@ -229,6 +230,8 @@ fn warp_box(frame: &mut Frame, warp: &Warp) -> Transform {
         WarpOutline::Courses(courses) => follow(&lines, courses, warp, &mut placed),
     };
     let effects = run_effects(frame);
+    // Straight text and its links part ways here, so all of it gets the link.
+    let link: Option<Destination> = (!placed.is_empty()).then(|| first_link(frame)).flatten();
     clear_ink(frame);
     if !placed.is_empty() {
         // Text along a track is read where its letters stand.
@@ -249,9 +252,17 @@ fn warp_box(frame: &mut Frame, warp: &Warp) -> Transform {
     for shape in drawn {
         ink.push(Point::zero(), FrameItem::Shape(shape, Span::detached()));
     }
+    let reached: Option<Bounds> = ink_bounds(&ink, Transform::identity());
+    if let (Some(link), Some([left, top, right, bottom])) = (link, reached) {
+        let size = Size::new(Abs::pt(right - left), Abs::pt(bottom - top));
+        frame.push(
+            Point::new(Abs::pt(left), Abs::pt(top)),
+            FrameItem::Link(link, size),
+        );
+    }
     let turned: Transform = warp
         .camera
-        .zip(ink_bounds(&ink, Transform::identity()))
+        .zip(reached)
         .map_or(Transform::identity(), |(matrix, bounds)| {
             shown_about(matrix, bounds)
         });
@@ -322,6 +333,7 @@ fn text_line(text: &TextItem, at: Transform) -> Line {
     let mut pen: f64 = 0.0;
     let mut pieces: Vec<Inked> = Vec::new();
     let mut letters: Vec<Letter> = Vec::new();
+    let mut cluster: Option<std::ops::Range<usize>> = None;
     for glyph in &text.glyphs {
         let advance: f64 = glyph.x_advance.at(text.size).to_pt();
         let offset: Dot = (
@@ -352,7 +364,23 @@ fn text_line(text: &TextItem, at: Transform) -> Line {
                 is_rule: false,
             });
         }
-        letters.extend(letter(text, glyph).map(|text| Letter {
+        // Glyphs that stand for the same characters are read once. A mark over
+        // a letter may be an item of its own, with the text of both.
+        let is_mark: bool = advance == 0.0
+            && (text.text.get(glyph.range())).is_some_and(|read| read.chars().count() > 1);
+        if is_mark {
+            continue;
+        }
+        if cluster.as_ref() == Some(&glyph.range())
+            && let Some(last) = letters.last_mut()
+        {
+            last.reach.right += advance;
+            pen += advance;
+            continue;
+        }
+        let read = letter(text, glyph);
+        cluster = read.is_some().then(|| glyph.range());
+        letters.extend(read.map(|text| Letter {
             reach: Reach {
                 left: origin.0 + pen,
                 right: origin.0 + pen + advance,
@@ -836,7 +864,15 @@ fn paint<'a>(pieces: impl Iterator<Item = (&'a Inked, Vec<Stroke>)>, drawn: &mut
 }
 
 /// Keep the text for readers and leave its ink to the outlines.
-fn clear_ink(frame: &mut Frame) {
+fn first_link(frame: &Frame) -> Option<Destination> {
+    frame.items().find_map(|(_, item)| match item {
+        FrameItem::Group(group) => first_link(&group.frame),
+        FrameItem::Link(link, _) => Some(link.clone()),
+        _ => None,
+    })
+}
+
+pub(super) fn clear_ink(frame: &mut Frame) {
     let mut items: Vec<(Point, FrameItem)> = Vec::new();
     for (position, item) in frame.items() {
         let kept: FrameItem = match item {
