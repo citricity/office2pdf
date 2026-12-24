@@ -482,6 +482,7 @@ fn split_page_rows(page: SheetPage) -> Vec<SheetPage> {
                     rows: printed_rows,
                     non_repeating_header_row_count: if first { titles_start - strip } else { 0 },
                     column_widths: page.table.column_widths.clone(),
+                    powerpoint: None,
                     ..page.table
                 },
                 name: page.name.clone(),
@@ -2520,6 +2521,7 @@ fn slice_table_columns(
     let inked_row_count: usize = inked_row_count.min(rows.len());
 
     let table = Table {
+        powerpoint: None,
         rows,
         column_widths: table.column_widths[start..end].to_vec(),
         header_row_count: table.header_row_count,

@@ -312,6 +312,7 @@ fn convert_table_with_context(
     apply_table_level_borders(&mut rows, &raw_rows, &direct_table_borders);
 
     Table {
+        powerpoint: None,
         rows,
         column_widths,
         header_row_count: header_info.repeat_rows.min(table.rows.len()),

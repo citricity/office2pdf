@@ -80,6 +80,10 @@ pub(crate) mod shapes;
 pub(super) mod sheet_text;
 #[path = "pptx_slides.rs"]
 mod slides;
+#[path = "pptx_table_format.rs"]
+mod table_format;
+#[path = "pptx_table_layout.rs"]
+mod table_layout;
 #[path = "pptx_table_styles.rs"]
 mod table_styles;
 #[path = "pptx_tables.rs"]

@@ -72,6 +72,14 @@ impl pdf_extract::OutputDev for Glyphs {
     }
 }
 
+/// Where the first page prints each glyph, from its top left corner.
+pub(in crate::render::typst_gen) fn glyph_positions(pdf: &[u8]) -> Vec<(f64, f64)> {
+    let pdf = pdf_extract::Document::load_mem(pdf).expect("the PDF should load");
+    let mut glyphs = Glyphs::default();
+    pdf_extract::output_doc_page(&pdf, &mut glyphs, 1).expect("the page should be readable");
+    glyphs.seen.iter().map(|glyph| (glyph.x, glyph.y)).collect()
+}
+
 fn run(text: &str, face: &str, size: f64) -> Run {
     Run {
         text: text.to_string(),

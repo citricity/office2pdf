@@ -1,6 +1,9 @@
 // PowerPoint's own line layout (see pptx_text_layout.rs for the rules).
 // Every length is a number of points until a line is placed.
-#let o2p-pptx-body(styles, w, h, paras, anchor: 0, center: false, wrap: true, cols: 1, gap: 0) = context {
+// Every length is a number of points until a line is placed.
+
+// The lines of a text in columns `w` wide. Needs a context.
+#let o2p-pptx-lines(styles, w, paras, wrap) = {
   let grid = 0.125
   let eps = 0.02
   // Width of each item, and the tracking that sets its glyphs on the grid.
@@ -190,7 +193,22 @@
       }
     }
   }
+  lines
+}
+
+// The height of lines below one another. The last one ends at its descent.
+#let o2p-pptx-height(lines) = {
+  let y = 0
+  for (n, l) in lines.enumerate() {
+    y += (if n == 0 { 0 } else { l.before }) + (if n + 1 == lines.len() { l.seat + l.desc } else { l.adv })
+  }
+  y
+}
+
+// Place lines in a box `h` high.
+#let o2p-pptx-place(styles, w, h, lines, anchor: 0, center: false, wrap: true, cols: 1, gap: 0) = {
   if lines.len() == 0 { return }
+  let eps = 0.02
 
   // Columns: filled one after another, or evenly when that needs too many.
   let col-lines = (lines,)
@@ -209,14 +227,7 @@
     }
     col-lines = split
   }
-  let height(col) = {
-    let y = 0
-    for (n, l) in col.enumerate() {
-      y += (if n == 0 { 0 } else { l.before }) + (if n + 1 == col.len() { l.seat + l.desc } else { l.adv })
-    }
-    y
-  }
-  let total = calc.max(..col-lines.map(height))
+  let total = calc.max(..col-lines.map(o2p-pptx-height))
   let head = if anchor == 1 { (h - total) / 2 } else if anchor == 2 { h - total } else { 0 }
   let widest = if center { calc.max(..lines.map(l => l.end + l.mr)) } else { 0 }
 
@@ -280,4 +291,9 @@
       y += l.adv
     }
   }
+}
+
+#let o2p-pptx-body(styles, w, h, paras, anchor: 0, center: false, wrap: true, cols: 1, gap: 0) = context {
+  let lines = o2p-pptx-lines(styles, w, paras, wrap)
+  o2p-pptx-place(styles, w, h, lines, anchor: anchor, center: center, wrap: wrap, cols: cols, gap: gap)
 }

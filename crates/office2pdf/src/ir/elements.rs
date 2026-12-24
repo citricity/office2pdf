@@ -2486,9 +2486,53 @@ pub(crate) const PAGE_NUMBER_FIELD_CHAR: char = '\u{11}';
 /// document's page count.
 pub(crate) const TOTAL_PAGES_FIELD_CHAR: char = '\u{12}';
 
+/// A slide's table as PowerPoint lays it out.
+#[derive(Debug, Clone, Default)]
+pub struct PowerPointTable {
+    pub column_widths: Vec<f64>,
+    /// The stated heights; a row grows to its text.
+    pub row_heights: Vec<f64>,
+    pub background: Option<(Color, Option<f64>)>,
+    pub cells: Vec<PowerPointTableCell>,
+    /// In painting order.
+    pub lines: Vec<PowerPointTableLine>,
+}
+
+/// A cell that is not merged into another.
+#[derive(Debug, Clone)]
+pub struct PowerPointTableCell {
+    pub row: usize,
+    pub column: usize,
+    pub row_span: usize,
+    pub column_span: usize,
+    /// The text with the cell's margins, anchor and direction.
+    pub text: TextBoxData,
+    pub fill: Option<Color>,
+    pub fill_alpha: Option<f64>,
+    pub gradient_fill: Option<GradientFill>,
+}
+
+/// A piece of a grid line, from one crossing line to another.
+#[derive(Debug, Clone)]
+pub struct PowerPointTableLine {
+    pub vertical: bool,
+    /// The grid line: 0 is the table's left or top edge.
+    pub index: usize,
+    /// The crossing lines it runs between.
+    pub from: usize,
+    pub to: usize,
+    /// How far it reaches past those lines.
+    pub extends_before_pt: f64,
+    pub extends_after_pt: f64,
+    pub side: BorderSide,
+}
+
 /// A table.
 #[derive(Debug, Clone, Default)]
 pub struct Table {
+    /// Set by the PPTX parser: what PowerPoint's own table layout needs. The
+    /// other fields then only serve a text it cannot lay out.
+    pub powerpoint: Option<Box<PowerPointTable>>,
     pub rows: Vec<TableRow>,
     pub column_widths: Vec<f64>,
     /// Number of leading rows that should repeat as the table header.

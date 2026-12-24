@@ -2774,6 +2774,7 @@ impl XlsxParser {
                         options.layout,
                     ),
                     table: Table {
+                        powerpoint: None,
                         rows,
                         column_widths: titles.printed_column_widths(&ctx),
                         header_row_count,
@@ -3531,6 +3532,7 @@ impl Parser for XlsxParser {
                         options.layout,
                     ),
                     table: Table {
+                        powerpoint: None,
                         rows,
                         column_widths: titles.printed_column_widths(&ctx),
                         header_row_count,
@@ -3758,6 +3760,7 @@ impl Parser for XlsxParser {
                             options.layout,
                         ),
                         table: Table {
+                            powerpoint: None,
                             rows: segment,
                             column_widths: titles.printed_column_widths(&ctx),
                             header_row_count: segment_header_rows,

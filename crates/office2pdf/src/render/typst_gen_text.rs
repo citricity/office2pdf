@@ -133,6 +133,7 @@ pub(super) fn write_document_ligature_state(out: &mut String, ligatures: crate::
 /// the seat measurement 0.14 needed (upstream typst#8150).
 pub(super) fn write_powerpoint_advance_grid_helpers(out: &mut String) {
     super::pptx_text_layout::write_layout_function(out);
+    super::pptx_table_layout::write_layout_function(out);
     let _ = writeln!(
         out,
         r#"#let o2p-pptx-advance-grid = {POWERPOINT_ADVANCE_GRID_PT}pt

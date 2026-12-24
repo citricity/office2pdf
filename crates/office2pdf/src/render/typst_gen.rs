@@ -51,6 +51,8 @@ mod fmt;
 mod icons;
 #[path = "typst_gen_lists.rs"]
 mod lists;
+#[path = "pptx_table_layout.rs"]
+mod pptx_table_layout;
 #[path = "pptx_text_layout.rs"]
 mod pptx_text_layout;
 #[path = "typst_gen_shadow_outline.rs"]
@@ -3455,6 +3457,11 @@ fn generate_fixed_element(
         FixedElementKind::Shape(shape) => {
             generate_shape(out, shape, elem.width, elem.height, ctx);
         }
+        FixedElementKind::Table(table)
+            if table
+                .powerpoint
+                .as_deref()
+                .is_some_and(|table| pptx_table_layout::write_table(out, table)) => {}
         FixedElementKind::Table(table) => {
             let enclosing = ctx.table_uses_powerpoint_line_box;
             ctx.table_uses_powerpoint_line_box = true;

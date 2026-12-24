@@ -482,6 +482,7 @@ impl<'a> PptxTableParser<'a> {
     fn finish(self) -> Table {
         let header_row_count: usize = if self.table_props.first_row { 1 } else { 0 };
         let mut table = Table {
+            powerpoint: None,
             rows: self.rows,
             column_widths: self.column_widths,
             header_row_count,

@@ -89,12 +89,12 @@ fn parse_layer_elements<R: Read + std::io::Seek>(
     theme: &ThemeData,
     slide_number: u32,
     default_text_size_pt: Option<f64>,
+    table_styles: &table_styles::TableStyleMap,
     background: &ResolvedBackground,
     links: Option<&super::links::PartLinks<'_>>,
     archive: &mut ZipArchive<R>,
 ) -> ParsedSlidePart {
     let images: SlideImageMap = load_slide_images(layer.path, archive);
-    let empty_table_styles: table_styles::TableStyleMap = table_styles::TableStyleMap::new();
     let ctx = SlideParseContext {
         images: &images,
         slide_number,
@@ -102,7 +102,7 @@ fn parse_layer_elements<R: Read + std::io::Seek>(
         color_map: layer.color_map,
         warning_context: layer.label,
         inherited_text_body_defaults: layer.text_style_defaults,
-        table_styles: &empty_table_styles,
+        table_styles,
         default_text_size_pt,
         background,
         links,
@@ -606,6 +606,7 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
             theme,
             slide_number,
             default_text_size_pt,
+            table_styles,
             &background,
             master_links.as_ref(),
             archive,
@@ -632,6 +633,7 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
             theme,
             slide_number,
             default_text_size_pt,
+            table_styles,
             &background,
             layout_links.as_ref(),
             archive,
@@ -855,6 +857,8 @@ struct CachedTextTransform {
 }
 
 struct ShapeState {
+    /// A table cell's text body has a height even when it is empty.
+    keeps_empty_text: bool,
     depth: usize,
     x: i64,
     y: i64,
@@ -959,6 +963,7 @@ struct ShapeState {
 impl Default for ShapeState {
     fn default() -> Self {
         Self {
+            keeps_empty_text: false,
             depth: 0,
             x: 0,
             y: 0,
@@ -1174,9 +1179,10 @@ fn finalize_shape(
         None
     };
 
-    let has_text = paragraphs
-        .iter()
-        .any(|entry| !entry.paragraph.runs.is_empty());
+    let has_text = shape.keeps_empty_text
+        || paragraphs
+            .iter()
+            .any(|entry| !entry.paragraph.runs.is_empty());
 
     let mut elements = if has_text {
         super::text_body::resolve_default_text_styles(paragraphs, context.theme);
@@ -2207,6 +2213,7 @@ impl<'a> SlideXmlParser<'a> {
                 self.gf.in_xfrm = true;
             }
             b"tbl" if self.in_graphic_frame => {
+                let start = reader.buffer_position() as usize;
                 if let Ok(mut table) = parse_pptx_table(
                     reader,
                     self.ctx.theme,
@@ -2220,6 +2227,11 @@ impl<'a> SlideXmlParser<'a> {
                     // rows from their content; preserve those floors instead
                     // of scaling them to the graphic frame's `cy` (#1253, #2013).
                     table.use_content_driven_row_heights = true;
+                    table.powerpoint = self
+                        .xml
+                        .get(start..reader.buffer_position() as usize)
+                        .and_then(|xml| super::table_layout::parse_powerpoint_table(xml, &self.ctx))
+                        .map(Box::new);
                     self.elements.push(FixedElement {
                         x: emu_to_pt(self.gf.x),
                         y: emu_to_pt(self.gf.y),
@@ -2253,6 +2265,7 @@ impl<'a> SlideXmlParser<'a> {
             b"sp" | b"cxnSp" if !self.in_shape && !self.in_pic => {
                 self.in_shape = true;
                 self.shape.reset();
+                self.shape.keeps_empty_text = get_attr_str(e, b"keepsEmptyText").is_some();
                 self.shape.depth = 1;
                 self.shape.use_bg_fill = e.local_name().as_ref() == b"sp"
                     && get_attr_str(e, b"useBgFill")

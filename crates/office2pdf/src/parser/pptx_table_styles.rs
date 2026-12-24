@@ -41,6 +41,9 @@ pub(super) struct PptxTableStyleDef {
     pub(super) last_row: Option<TableCellRegionStyle>,
     pub(super) first_col: Option<TableCellRegionStyle>,
     pub(super) last_col: Option<TableCellRegionStyle>,
+    /// The whole definition, as PowerPoint's table layout reads it. The
+    /// regions above serve tables that layout leaves to the plain path.
+    pub(super) format: Option<Box<super::table_format::TableFormat>>,
 }
 
 /// Map from style ID (GUID string) to parsed table style definition.
@@ -166,6 +169,9 @@ pub(super) fn parse_table_styles_xml(
             Err(_) => break,
             _ => {}
         }
+    }
+    for (id, format) in super::table_format::parse_table_formats(xml, theme, color_map) {
+        styles.entry(id).or_default().format = Some(Box::new(format));
     }
 
     styles
@@ -703,6 +709,7 @@ fn medium_style_2_def(accent: Color, lt1: Color, dk1: Color) -> PptxTableStyleDe
     };
 
     PptxTableStyleDef {
+        format: None,
         whole_table: Some(TableCellRegionStyle {
             fill: Some(tint_color(accent, 0.1)),
             fill_alpha: None,

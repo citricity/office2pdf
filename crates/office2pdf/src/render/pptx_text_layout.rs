@@ -57,7 +57,7 @@ fn length(value: f64) -> f64 {
     }
 }
 
-fn number(value: f64) -> String {
+pub(super) fn number(value: f64) -> String {
     format_f64(length(value))
 }
 
@@ -125,8 +125,8 @@ fn paragraphs(blocks: &[Block]) -> Option<Vec<&Paragraph>> {
 
 /// The styles of one text box, as the layout function reads them.
 #[derive(Default)]
-struct Styles {
-    source: String,
+pub(super) struct Styles {
+    pub(super) source: String,
     count: usize,
     keys: Vec<(
         TextStyle,
@@ -465,18 +465,15 @@ fn write_paragraph(
     );
 }
 
-/// Write the text of a slide's text box, laid out as PowerPoint does, placed
-/// relative to the box's top left corner. Returns whether it did: a text it
-/// cannot lay out is left to the caller.
-pub(super) fn write_text_body(
-    out: &mut String,
+/// The paragraphs of a text as the layout function reads them, their styles
+/// added to `styles`. `None` when it cannot lay the text out.
+pub(super) fn paragraphs_source(
     text_box: &TextBoxData,
     body: &PowerPointTextBody,
-    width: f64,
-    height: f64,
-) -> bool {
+    styles: &mut Styles,
+) -> Option<String> {
     let Some(paragraphs) = paragraphs(&text_box.content) else {
-        return false;
+        return None;
     };
     if paragraphs.len() != body.paragraphs.len()
         || paragraphs.iter().any(|paragraph| {
@@ -488,17 +485,16 @@ pub(super) fn write_text_body(
                 })
         })
     {
-        return false;
+        return None;
     }
 
-    let mut styles = Styles::default();
     let mut source = String::new();
     for (paragraph, extra) in paragraphs.iter().zip(&body.paragraphs) {
         let blank = is_pptx_blank_list_item(paragraph);
         let mut items = String::new();
         let mut writer = Items {
             out: &mut items,
-            styles: &mut styles,
+            styles: &mut *styles,
             upright: body.upright_east_asian,
             breakable: true,
         };
@@ -531,6 +527,31 @@ pub(super) fn write_text_body(
         }
         write_paragraph(&mut source, &paragraph.style, extra, &items);
     }
+    Some(source)
+}
+
+pub(super) fn anchor_code(anchor: TextBoxVerticalAlign) -> u8 {
+    match anchor {
+        TextBoxVerticalAlign::Top => 0,
+        TextBoxVerticalAlign::Center => 1,
+        TextBoxVerticalAlign::Bottom => 2,
+    }
+}
+
+/// Write the text of a slide's text box, laid out as PowerPoint does, placed
+/// relative to the box's top left corner. Returns whether it did: a text it
+/// cannot lay out is left to the caller.
+pub(super) fn write_text_body(
+    out: &mut String,
+    text_box: &TextBoxData,
+    body: &PowerPointTextBody,
+    width: f64,
+    height: f64,
+) -> bool {
+    let mut styles = Styles::default();
+    let Some(source) = paragraphs_source(text_box, body, &mut styles) else {
+        return false;
+    };
 
     // PowerPoint seats text on the middle of insets wider or higher than the
     // box they leave no room in.
@@ -556,11 +577,7 @@ pub(super) fn write_text_body(
         styles.source,
         number(column_width),
         number(inner_height),
-        match text_box.vertical_align {
-            TextBoxVerticalAlign::Top => 0,
-            TextBoxVerticalAlign::Center => 1,
-            TextBoxVerticalAlign::Bottom => 2,
-        },
+        anchor_code(text_box.vertical_align),
         body.anchor_center,
         !text_box.no_wrap,
         columns,
@@ -571,4 +588,4 @@ pub(super) fn write_text_body(
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "pptx_text_layout_tests.rs"]
-mod tests;
+pub(super) mod tests;
