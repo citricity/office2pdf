@@ -137,6 +137,7 @@ pub(super) fn extract_paragraph_style(prop: &docx_rs::ParagraphProperty) -> Para
         direction: None,
         tab_stops,
         default_tab_stop_pt: None,
+        line_break_rules: Default::default(),
         background: None,
         border,
         border_space,
@@ -413,6 +414,9 @@ pub(super) fn extract_run_style_from_json(rp: &serde_json::Value) -> TextStyle {
         }),
         // `w:rPr/w:color` is a bare hex value with no opacity channel.
         color_alpha: None,
+        glyph_fill: None,
+        glyph_outline: None,
+        line_language: None,
         highlight: rp
             .get("highlight")
             .and_then(serde_json::Value::as_str)

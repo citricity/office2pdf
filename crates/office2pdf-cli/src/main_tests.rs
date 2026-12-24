@@ -529,6 +529,32 @@ fn test_cli_include_hidden_slides_flag_sets_option() {
 }
 
 #[test]
+fn test_cli_pptx_opt_outs_are_off_unless_asked() {
+    let read = |arguments: &[&str]| {
+        let cli = Cli::try_parse_from(arguments).unwrap();
+        let options = build_convert_options(&cli, None, None, None);
+        [
+            options.include_hidden_objects,
+            options.shrink_overflowing_text,
+            options.straighten_wordart,
+        ]
+    };
+    assert_eq!(read(&["office2pdf", "slides.pptx"]), [false; 3]);
+    for (index, flag) in [
+        "--include-hidden-objects",
+        "--shrink-overflowing-text",
+        "--straighten-wordart",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut expected = [false; 3];
+        expected[index] = true;
+        assert_eq!(read(&["office2pdf", flag, "slides.pptx"]), expected);
+    }
+}
+
+#[test]
 fn test_cli_default_paper_is_unset_by_default() {
     let cli = Cli::try_parse_from(["office2pdf", "prices.xlsx"]).unwrap();
     let options = build_convert_options(&cli, None, None, None);

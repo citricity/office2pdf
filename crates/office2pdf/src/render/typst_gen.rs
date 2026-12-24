@@ -29,10 +29,10 @@ use self::diagrams::{
 };
 use self::fmt::*;
 use self::lists::{
-    ListEojeolWrap, can_render_fixed_text_list_inline, common_text_style,
-    fixed_text_paragraph_hanging_indent_pt, fixed_text_paragraph_inset, generate_fixed_text_list,
-    generate_list, generate_list_with_spacing_model, write_common_text_settings,
-    write_fixed_text_default_par_settings,
+    ListEojeolWrap, PPTX_BLANK_LIST_ITEM_SENTINEL, can_render_fixed_text_list_inline,
+    common_text_style, fixed_text_paragraph_hanging_indent_pt, fixed_text_paragraph_inset,
+    generate_fixed_text_list, generate_list, generate_list_with_spacing_model,
+    is_pptx_blank_list_item, write_common_text_settings, write_fixed_text_default_par_settings,
 };
 use self::shapes::{
     clamp_ring_corner_radius, generate_shape, shadow_alpha, shadow_outline_outset,
@@ -47,10 +47,26 @@ use super::font_context::FontSearchContext;
 mod diagrams;
 #[path = "typst_gen_fmt.rs"]
 mod fmt;
+#[path = "glyph_paint.rs"]
+mod glyph_paint;
 #[path = "typst_gen_icons.rs"]
 mod icons;
+#[path = "typst_gen_line_ends.rs"]
+mod line_ends;
 #[path = "typst_gen_lists.rs"]
 mod lists;
+#[path = "typst_gen_path_gradients.rs"]
+mod path_gradients;
+#[path = "pptx_fonts.rs"]
+mod pptx_fonts;
+#[path = "pptx_line_breaks.rs"]
+mod pptx_line_breaks;
+#[path = "pptx_table_layout.rs"]
+mod pptx_table_layout;
+#[path = "pptx_text_layout.rs"]
+mod pptx_text_layout;
+#[path = "typst_gen_projection.rs"]
+mod projection;
 #[path = "typst_gen_shadow_outline.rs"]
 mod shadow_outline;
 #[path = "typst_gen_shapes.rs"]
@@ -59,10 +75,11 @@ mod shapes;
 mod tables;
 #[path = "typst_gen_text.rs"]
 mod text;
+pub(in crate::render) use glyph_paint::fit_text_gradients;
 
 // The DOCX table min-content measurement routes East Asian codepoints to the
 // run's `w:eastAsia` face the same way rendering does (issue #624).
-pub(crate) use self::diagrams::chart_uses_data_table;
+pub(crate) use self::diagrams::{automatic_chart_palette, chart_uses_data_table};
 pub(crate) use self::tables::header_row_count_covering_rowspans;
 pub(crate) use self::text::is_cjk_like;
 pub(crate) use self::text::{
@@ -846,6 +863,7 @@ fn generate_pages(doc: &Document, options: &ConvertOptions) -> Result<TypstOutpu
         write_powerpoint_advance_grid_helpers(&mut out);
         out.push('\n');
     }
+    let layout_functions_at = out.len();
 
     if float_wrap::document_has_body_float(doc) {
         float_wrap::write_float_wrap_helper(&mut out);
@@ -866,6 +884,16 @@ fn generate_pages(doc: &Document, options: &ConvertOptions) -> Result<TypstOutpu
     with_linkable_pages(linkable_pages, || {
         generate_page_sequence(doc, &alignment_plan, &mut out, &mut ctx, options)
     })?;
+    if doc.pages.iter().any(|page| matches!(page, Page::Fixed(_)))
+        && ["o2p-pptx-body(", "o2p-pptx-table("]
+            .iter()
+            .any(|call| out[layout_functions_at..].contains(call))
+    {
+        let mut functions = String::new();
+        pptx_text_layout::write_layout_function(&mut functions);
+        pptx_table_layout::write_layout_function(&mut functions);
+        out.insert_str(layout_functions_at, &functions);
+    }
     Ok(TypstOutput {
         source: out,
         images: ctx.images,
@@ -1824,6 +1852,16 @@ fn generate_fixed_page(
         );
         write_gradient_fill(out, gradient, None);
         let _ = writeln!(out, ")");
+        if let Some(path) = &gradient.path {
+            path_gradients::write_path_gradient(
+                out,
+                gradient,
+                path,
+                &ShapeKind::Rectangle,
+                (size.width, size.height),
+                None,
+            );
+        }
     } else if let Some(ref bg) = page.background_color {
         let _ = writeln!(
             out,
@@ -3340,6 +3378,7 @@ fn generate_fixed_element(
         }
         FixedElementKind::Image(img) => {
             if let Some(ref shadow) = img.shadow {
+                let shadow_stroke = shapes::picture_shadow_stroke(img);
                 let dir_rad = shadow.direction.to_radians();
                 let dx = shadow.distance * dir_rad.cos();
                 let dy = shadow.distance * dir_rad.sin();
@@ -3352,20 +3391,20 @@ fn generate_fixed_element(
                         ctx,
                         &ShapeKind::Rectangle,
                         (elem.width, elem.height),
-                        &img.stroke,
+                        &shadow_stroke,
                         shadow,
                         shapes::ShadowSource::OPAQUE,
                         (dx, dy),
                     );
                 } else {
-                    // A picture's `a:ln` straddles its frame exactly as a shape's
-                    // does, so the silhouette PowerPoint casts is the frame grown
-                    // by half that width (issue #1057).
-                    let outline_outset: f64 = shadow_outline_outset(&img.stroke);
+                    // PowerPoint casts the shadow of the stroked silhouette, the
+                    // frame grown by as much as the line reaches past it
+                    // (issue #1057).
+                    let outline_outset: f64 = shadow_outline_outset(&shadow_stroke);
                     // …and it turns the frame's corners the way that `a:ln`'s
                     // join does, so the shadow duplicate carries the same arc
                     // rather than a mitre (issue #1138).
-                    let silhouette_radius: f64 = shadow_silhouette_corner_radius(&img.stroke);
+                    let silhouette_radius: f64 = shadow_silhouette_corner_radius(&shadow_stroke);
                     let alpha: u8 = shadow_alpha(shadow);
                     {
                         let expansion = outline_outset;
@@ -3453,6 +3492,11 @@ fn generate_fixed_element(
         FixedElementKind::Shape(shape) => {
             generate_shape(out, shape, elem.width, elem.height, ctx);
         }
+        FixedElementKind::Table(table)
+            if table
+                .powerpoint
+                .as_deref()
+                .is_some_and(|table| pptx_table_layout::write_table(out, table, ctx)) => {}
         FixedElementKind::Table(table) => {
             let enclosing = ctx.table_uses_powerpoint_line_box;
             ctx.table_uses_powerpoint_line_box = true;
@@ -3468,6 +3512,12 @@ fn generate_fixed_element(
             // way every other fixed element already honours its own.
             generate_chart_in(out, chart, Some((elem.width, elem.height)));
             write_chart_user_pictures(out, chart, (elem.width, elem.height), ctx);
+        }
+        FixedElementKind::Projected(projected) => {
+            projection::write_projected(out, projected, ctx)?;
+        }
+        FixedElementKind::Warped(warped) => {
+            projection::write_warped(out, warped, ctx)?;
         }
     }
 
@@ -3536,6 +3586,53 @@ fn fixed_raster_placement_y(elem: &FixedElement, page_height_pt: f64) -> f64 {
     }
 }
 
+/// Open a text box's frame: its size, its insets and what it paints behind
+/// the text. The caller closes it with `]`.
+fn write_text_box_frame_open(
+    out: &mut String,
+    text_box: &TextBoxData,
+    outer_width_pt: f64,
+    outer_height_pt: f64,
+    frame_padding: &Insets,
+) {
+    let has_custom_shape: bool = text_box.shape_kind.is_some();
+
+    let _ = write!(
+        out,
+        "#block(width: {}pt, height: {}pt, inset: {}",
+        format_f64(outer_width_pt),
+        format_f64(outer_height_pt),
+        format_insets(frame_padding),
+    );
+    if text_box.no_wrap {
+        out.push_str(", clip: false");
+    }
+    // For non-rectangular shapes, render fill/stroke as a placed background shape.
+    if has_custom_shape {
+        // Transparent outer block — shape background is placed inside.
+    } else {
+        if let Some(fill) = &text_box.fill {
+            write_fill_color(out, fill, text_box.opacity);
+        }
+        write_shape_stroke(out, &text_box.stroke);
+    }
+    out.push_str(")[\n");
+
+    // Render non-rectangular shape background via #place overlay.
+    if let Some(ref shape_kind) = text_box.shape_kind {
+        write_text_box_shape_background(
+            out,
+            shape_kind,
+            outer_width_pt,
+            outer_height_pt,
+            frame_padding,
+            text_box.fill.as_ref(),
+            text_box.opacity,
+            &text_box.stroke,
+        );
+    }
+}
+
 fn generate_fixed_text_box(
     out: &mut String,
     elem: &FixedElement,
@@ -3588,9 +3685,9 @@ fn generate_fixed_text_box(
         inner.text_rotation_deg = None;
         // Remap the insets into the rotated coordinate system: the side a
         // padding lands on after rotation must carry the original value
-        // (e.g. for 270° the original top inset becomes the inner left).
+        // (e.g. for 90° the original top inset becomes the inner left).
         let padding = &text_box.padding;
-        inner.padding = if (rotation - 270.0).abs() < 1.0 {
+        inner.padding = if (rotation - 90.0).abs() < 1.0 {
             crate::ir::Insets {
                 left: padding.top,
                 top: padding.right,
@@ -3641,6 +3738,28 @@ fn generate_fixed_text_box(
 
     let outer_width_pt: f64 = elem.width.max(0.0);
     let outer_height_pt: f64 = elem.height.max(0.0);
+    if let Some(body) = text_box.powerpoint.as_deref() {
+        let mut text = String::new();
+        if pptx_text_layout::write_text_body(
+            &mut text,
+            text_box,
+            body,
+            outer_width_pt,
+            outer_height_pt,
+            ctx,
+        ) {
+            write_text_box_frame_open(
+                out,
+                text_box,
+                outer_width_pt,
+                outer_height_pt,
+                &Insets::default(),
+            );
+            out.push_str(&text);
+            out.push_str("]\n");
+            return Ok(());
+        }
+    }
     let original_inner_width_pt: f64 =
         (outer_width_pt - text_box.padding.left - text_box.padding.right).max(0.0);
     // A title saved with empty hard-break lines on both boundaries still has
@@ -3685,42 +3804,13 @@ fn generate_fixed_text_box(
     };
     let text_box_id: usize = ctx.next_text_box_id();
 
-    let has_custom_shape: bool = text_box.shape_kind.is_some();
-
-    let _ = write!(
+    write_text_box_frame_open(
         out,
-        "#block(width: {}pt, height: {}pt, inset: {}",
-        format_f64(outer_width_pt),
-        format_f64(outer_height_pt),
-        format_insets(&frame_padding),
+        text_box,
+        outer_width_pt,
+        outer_height_pt,
+        &frame_padding,
     );
-    if text_box.no_wrap {
-        out.push_str(", clip: false");
-    }
-    // For non-rectangular shapes, render fill/stroke as a placed background shape.
-    if has_custom_shape {
-        // Transparent outer block — shape background is placed inside.
-    } else {
-        if let Some(fill) = &text_box.fill {
-            write_fill_color(out, fill, text_box.opacity);
-        }
-        write_shape_stroke(out, &text_box.stroke);
-    }
-    out.push_str(")[\n");
-
-    // Render non-rectangular shape background via #place overlay.
-    if let Some(ref shape_kind) = text_box.shape_kind {
-        write_text_box_shape_background(
-            out,
-            shape_kind,
-            outer_width_pt,
-            outer_height_pt,
-            &frame_padding,
-            text_box.fill.as_ref(),
-            text_box.opacity,
-            &text_box.stroke,
-        );
-    }
     if insets_exceed_frame {
         // Close the paint-only frame. What follows is a sibling of it, so the
         // seat below is measured from the frame's own top-left corner and the

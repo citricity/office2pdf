@@ -8,7 +8,7 @@
 //! back from it.
 
 use super::*;
-use crate::ir::{ChartBarShape, ChartView3d};
+use crate::ir::{ChartAreaGradient, ChartBarShape, ChartView3d};
 
 /// What the walls and bars keep clear of the plot area: left, top, right and
 /// bottom.
@@ -203,7 +203,12 @@ impl<'a> Scene<'a> {
     /// How long the value axis runs on the page, about, less what a 3-D
     /// axis' labels need besides a flat one's.
     pub(super) fn value_run(&self) -> f64 {
-        self.scale * self.size[usize::from(!self.horizontal)] - VALUE_LABELS_PT
+        let labels: f64 = if self.chart.axis_details.on_slide && !self.horizontal {
+            0.0
+        } else {
+            VALUE_LABELS_PT
+        };
+        self.scale * self.size[usize::from(!self.horizontal)] - labels
     }
 
     fn page(&self, [x, y, z]: Point) -> (f64, f64) {
@@ -278,6 +283,18 @@ impl<'a> Scene<'a> {
     /// One flat side of a solid, unless it faces away. `both` paints a sheet
     /// seen from either side.
     fn write_side(&self, out: &mut String, corners: &[Point], color: Color, both: bool) {
+        self.write_shaded_side(out, corners, color, None, both);
+    }
+
+    /// [`Self::write_side`] of a solid painted with `gradient`, upright.
+    fn write_shaded_side(
+        &self,
+        out: &mut String,
+        corners: &[Point],
+        color: Color,
+        gradient: Option<ChartAreaGradient>,
+        both: bool,
+    ) {
         let full: Color = color;
         let normal: Point = cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]));
         let length: f64 = dot(normal, normal).sqrt();
@@ -291,11 +308,26 @@ impl<'a> Scene<'a> {
             }
             normal = normal.map(|part| -part);
         }
+        // A shaded side runs from the gradient's start at its foot to its end
+        // at its head, which is all that shows from above.
+        let level: bool = normal[1].abs() > 0.99;
+        let color: Color = match gradient {
+            Some(gradient) if normal[1] < 0.0 => gradient.end,
+            Some(gradient) => gradient.start,
+            None => color,
+        };
         let mut color: Color = shaded(color, normal);
         if both && matches!(self.chart.chart_type, ChartType::Line) {
             color = blend(color, full);
         }
-        let paint: String = rgb(&color);
+        let paint: String = match gradient.filter(|_| !level) {
+            Some(gradient) => chart_area_fill(&ChartAreaFill::Gradient(ChartAreaGradient {
+                start: shaded(gradient.start, normal),
+                end: shaded(gradient.end, normal),
+                ..gradient
+            })),
+            None => rgb(&color),
+        };
         let points: Vec<(f64, f64)> = corners.iter().map(|corner| self.page(*corner)).collect();
         // The sides share their edges, so a hairline closes the seams.
         let _ = writeln!(
@@ -425,7 +457,13 @@ impl<'a> Scene<'a> {
                 let negative: bool = self.chart.series[s]
                     .value_at_point(index)
                     .is_some_and(|value| value < 0.0);
-                self.write_bar(out, rect, depth, negative, self.color_of(s, index));
+                let series: &crate::ir::ChartSeries = &self.chart.series[s];
+                let color: Color = self.color_of(s, index);
+                let gradient: Option<ChartAreaGradient> = match series.fill_for_point(index) {
+                    Some(_) => None,
+                    None => look::gradient(series, color),
+                };
+                self.write_bar(out, rect, depth, negative, (color, gradient));
             }
         }
     }
@@ -438,7 +476,7 @@ impl<'a> Scene<'a> {
         rect: Plot,
         (near, far): (f64, f64),
         negative: bool,
-        color: Color,
+        (color, gradient): (Color, Option<ChartAreaGradient>),
     ) {
         let shape: ChartBarShape = self.view.shape;
         let bars: usize = self.chart.categories.len() * self.chart.series.len();
@@ -507,7 +545,7 @@ impl<'a> Scene<'a> {
             if dot(normal, sub(corners[0], centre)) < 0.0 {
                 corners.reverse();
             }
-            self.write_side(out, &corners, color, false);
+            self.write_shaded_side(out, &corners, color, gradient, false);
         }
     }
 
@@ -697,13 +735,21 @@ impl<'a> Scene<'a> {
         }
     }
 
-    /// Where the category `index` is labelled from.
-    pub(super) fn category_place(&self, index: usize) -> (f64, f64) {
+    /// Where the category `index` is labelled from: the foot of the box, or
+    /// on a slide the place `crossing` up it where the bars stand.
+    pub(super) fn category_place(&self, index: usize, crossing: f64) -> (f64, f64) {
         let share: f64 = self.category_share(index);
-        if self.horizontal {
-            self.page([0.0, (1.0 - share) * self.size[1], 0.0])
+        let crossing: f64 = if self.chart.axis_details.on_slide
+            && !self.chart.axis_details.category_labels_at_edge
+        {
+            crossing
         } else {
-            self.page([share * self.size[0], self.size[1], 0.0])
+            0.0
+        };
+        if self.horizontal {
+            self.page([crossing * self.size[0], (1.0 - share) * self.size[1], 0.0])
+        } else {
+            self.page([share * self.size[0], (1.0 - crossing) * self.size[1], 0.0])
         }
     }
 
@@ -728,7 +774,7 @@ impl<'a> Scene<'a> {
                 self.page([self.size[0], self.size[1], (s as f64 + 0.5) * self.slot]);
             write_text(
                 out,
-                (x + gap, y + face.axis_seat()),
+                (x + gap, y + face.axis_seat(self.chart)),
                 Anchor::Left,
                 face.width(&name),
                 face.size,

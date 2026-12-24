@@ -10,3 +10,7 @@ when a preset has no native implementation. Presets requiring separate path
 paint styles retain their fallback and emit a warning.
 Expansion removes a fourth zero padding operand in eight built-in `+-` formulas,
 matching upstream's generator. The vendored XML stays unchanged.
+
+`tableStyles.xml` holds PowerPoint's built-in table styles, one element per
+family, in the terms of `a:tblStyle` with `{A}` and `{B}` for the colours a
+member of the family uses. `pptx_table_format.rs` maps the GUIDs to them.

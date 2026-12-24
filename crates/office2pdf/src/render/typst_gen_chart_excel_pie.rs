@@ -207,16 +207,20 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         .iter()
         .flatten()
         .any(|label| matches!(label.placement, Placement::Outside | Placement::BestFit));
-    let share: f64 = if stated.is_none() && !doughnut && outside {
+    // PowerPoint treats a labelled ring as such a pie; Excel leaves it whole.
+    let outside: bool = if doughnut {
+        chart.axis_details.on_slide && labels.iter().any(Option::is_some)
+    } else {
+        outside
+    };
+    let share: f64 = if stated.is_none() && outside {
         OUTSIDE_LABEL_SHARE
     } else {
         1.0
     };
-    let series_explosion: f64 = if doughnut {
-        0.0
-    } else {
-        series.explosion.series
-    };
+    // Excel leaves a ring whole; PowerPoint takes its pieces apart as well.
+    let whole: bool = doughnut && !(chart.axis_details.on_slide && chart.series.len() == 1);
+    let series_explosion: f64 = if whole { 0.0 } else { series.explosion.series };
     let disc: Disc = match chart.axis_details.pie_view {
         Some(view) => tilted_disc(view.elevation_deg, &area, share / (1.0 + series_explosion)),
         None => {
@@ -238,7 +242,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         .iter()
         .map(|slice| {
             let explosion: f64 = series.explosion.for_point(slice.index);
-            if doughnut {
+            if whole {
                 centre
             } else if disc.depth > 0.0 {
                 (
@@ -277,6 +281,12 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
             write_slice(out, chart, series, &slices[at], centres[at], disc);
         }
     } else {
+        if let (Some(centre), true) = (
+            centres.first(),
+            centres.windows(2).all(|two| two[0] == two[1]),
+        ) {
+            look::write_disc_shadow(out, series, *centre, (disc.rx, disc.ry), disc.hole);
+        }
         for (slice, centre) in slices.iter().zip(&centres) {
             write_slice(out, chart, series, slice, *centre, disc);
         }
@@ -486,7 +496,10 @@ fn generate_of_pie(
                 format_f64(step.y),
                 format_f64(step.w),
                 format_f64(step.h),
-                slice_color(&posed, posed_series, slice.index),
+                look::fill(
+                    posed_series,
+                    &slice_color(&posed, posed_series, slice.index)
+                ),
                 outline_stroke(posed_series, slice.index),
             );
         } else {
@@ -535,7 +548,11 @@ fn write_slice(
     let _ = writeln!(
         out,
         "#place(top + left, curve(fill: {}, stroke: {}, {}))",
-        slice_color(chart, series, slice.index),
+        point_paint(
+            series,
+            slice.index,
+            &slice_color(chart, series, slice.index)
+        ),
         outline_stroke(series, slice.index),
         slice_path(centre, disc, slice),
     );

@@ -20,8 +20,14 @@ mod bubble;
 mod ex;
 #[path = "typst_gen_chart_excel_labels.rs"]
 mod labels;
+#[path = "typst_gen_chart_excel_levels.rs"]
+mod levels;
+#[path = "typst_gen_chart_excel_look.rs"]
+mod look;
 #[path = "typst_gen_chart_excel_pie.rs"]
 mod pie;
+#[path = "typst_gen_chart_excel_radar.rs"]
+mod radar;
 #[path = "typst_gen_chart_excel_table.rs"]
 mod table;
 #[path = "typst_gen_chart_excel_3d.rs"]
@@ -95,12 +101,16 @@ const LEGEND_SQUARE_GAP_SHARE: f64 = 0.44;
 const LEGEND_LINE_GAP_PT: f64 = 2.1;
 /// The size of a marker that states neither its shape nor its size.
 const AUTOMATIC_MARKER_PT: f64 = 7.0;
+/// The largest marker the schema allows.
+const MAX_MARKER_PT: f64 = 72.0;
 /// The weight of a series line that states none.
 const LINE_PT: f64 = 2.25;
 /// Between a data label and its bar's end or its marker: beside it, and above
 /// or below it.
 const LABEL_SIDE_GAP_PT: f64 = 5.9;
 const LABEL_STACK_GAP_PT: f64 = 4.5;
+/// The disc a marker's shadow is drawn as, beside its half size.
+const MARKER_SHADE_SHARE: f64 = 0.85;
 /// The room labels leave for a point without a marker, from its middle.
 const UNMARKED_POINT_PT: f64 = 2.7;
 /// The radius of a chart area's rounded corners.
@@ -130,6 +140,7 @@ const DATE_LABEL_GAP_EM: f64 = 0.5;
 const DATE_LEAN_EM: f64 = 1.45;
 /// How far labels lean that fit neither on one line nor on several.
 const HALF_TURN_DEG: f64 = 45.0;
+const HALF_TURN_NUDGE_DEG: f64 = 0.3;
 
 /// Whether `chart` is drawn here: one in a workbook laid out for Windows,
 /// a pie or a chart plotted on axes the classic way.
@@ -137,11 +148,13 @@ pub(super) fn lays_out(chart: &Chart) -> bool {
     chart.axis_details.windows_worksheet
         && matches!(
             chart.host,
-            crate::ir::ChartHost::Spreadsheet | crate::ir::ChartHost::SpreadsheetChartsheet
+            crate::ir::ChartHost::Spreadsheet
+                | crate::ir::ChartHost::SpreadsheetChartsheet
+                | crate::ir::ChartHost::Presentation
         )
         && match &chart.ex_plot {
             Some(_) => ex::plan_of(chart).is_some(),
-            None => pie::lays_out(chart) || plots_on_axes(chart),
+            None => pie::lays_out(chart) || radar::lays_out(chart) || plots_on_axes(chart),
         }
 }
 
@@ -200,8 +213,15 @@ impl<'a> Face<'a> {
     }
 
     /// From the middle of an axis label beside the plot down to its baseline.
-    fn axis_seat(&self) -> f64 {
-        self.seat() - SIDE_LABEL_LIFT_PT
+    /// On a slide, measured at 26 sizes of three faces, the lift is a quarter
+    /// of what the face's line is higher than its size.
+    fn axis_seat(&self, chart: &Chart) -> f64 {
+        let lift: f64 = if chart.axis_details.on_slide {
+            (self.ascent + self.descent - self.size) / 4.0
+        } else {
+            SIDE_LABEL_LIFT_PT
+        };
+        self.seat() - lift
     }
 
     /// Between a value label and the plot beside it.
@@ -351,6 +371,17 @@ struct CategoryPlan {
 /// 18pt bold title and a 2.25pt line.
 fn with_windows_defaults(chart: &Chart) -> Chart {
     let mut chart: Chart = chart.clone();
+    if chart.axis_details.on_slide {
+        // PowerPoint shares the engine but draws no outline round the chart.
+        chart.host = crate::ir::ChartHost::Spreadsheet;
+        // A line of a stated width and no paint is none either.
+        if matches!(
+            chart.chart_area_outline,
+            ChartAreaOutline::Default | ChartAreaOutline::Explicit { color: None, .. }
+        ) {
+            chart.chart_area_outline = ChartAreaOutline::Suppressed;
+        }
+    }
     if chart.title_text_style.size_pt.is_none() {
         chart.title_text_style.size_pt = Some(chart.text_style.size_pt.map_or(TITLE_PT, |size| {
             (size * TITLE_SCALE * 100.0).round() / 100.0
@@ -369,10 +400,21 @@ fn with_windows_defaults(chart: &Chart) -> Chart {
     }
     chart.theme_accent_colors = automatic_palette(&chart);
     for series in &mut chart.series {
-        series.line_width_pt.get_or_insert(LINE_PT);
+        let look: Option<&crate::ir::ChartStyleLook> = series.style_look.as_deref();
+        series
+            .line_width_pt
+            .get_or_insert(look.and_then(|look| look.line_pt).unwrap_or(LINE_PT));
         // A marker of the automatic shape and size is larger than one whose
         // shape alone is stated.
         let marker_pt: f64 = match series.marker_symbol {
+            // On a slide it grows with its line: 7pt on 2.25pt, 10 on 3.75
+            // and 19 on 8.
+            None if look.is_some() => series
+                .line_width_pt
+                .filter(|width| width.is_finite())
+                .map_or(AUTOMATIC_MARKER_PT, |width| {
+                    (2.0 * width + 2.5).clamp(AUTOMATIC_MARKER_PT, MAX_MARKER_PT)
+                }),
             None => AUTOMATIC_MARKER_PT,
             Some(_) => SERIES_MARKER_SIZE_PT,
         };
@@ -396,7 +438,7 @@ fn with_windows_defaults(chart: &Chart) -> Chart {
 /// one of them (3 to 8, 11 to 16, ...). Once more marks than accents need
 /// colours, Excel does not repeat them but spreads each accent from dark to
 /// light over the rounds.
-fn automatic_palette(chart: &Chart) -> Vec<Color> {
+pub(super) fn automatic_palette(chart: &Chart) -> Vec<Color> {
     let accents: &[Color] = &chart.theme_accent_colors;
     let style: i64 = chart.axis_details.chart_style.unwrap_or(2) % 100;
     let base: Vec<Color> = match usize::try_from((style - 1).rem_euclid(8) - 2) {
@@ -488,11 +530,23 @@ fn x_axis_chart(chart: &Chart) -> Chart {
 }
 
 fn value_scale(chart: &Chart, role: ChartValueAxisRole, len: f64, horizontal: bool) -> ValueScale {
+    value_scale_in(chart, role, len, horizontal, SLIDE_VERTICAL_UNITS)
+}
+
+/// [`value_scale`] where a slide's labels need `units` up the plot.
+fn value_scale_in(
+    chart: &Chart,
+    role: ChartValueAxisRole,
+    len: f64,
+    horizontal: bool,
+    units: (f64, f64),
+) -> ValueScale {
     let pose: &crate::ir::ChartAxisPose = &chart.axis_details.pose;
     let run = ValueAxisRun {
         len_pt: len,
         horizontal,
         windows: true,
+        slide: chart.axis_details.on_slide.then_some(units),
     };
     let mut scale: ValueScale = if is_bubble_chart(chart) {
         bubble::value_scale(chart, role, run)
@@ -756,7 +810,7 @@ impl<'a> AxisTitle<'a> {
                 Anchor::Center,
                 (self.face.width(line), self.face.size),
                 &attrs,
-                &escape_typst(line),
+                &title_markup(chart, line),
             );
         }
     }
@@ -801,10 +855,29 @@ impl<'a> AxisTitle<'a> {
                 self.face.width(line),
                 self.face.size,
                 &attrs,
-                &escape_typst(line),
+                &title_markup(chart, line),
             );
         }
     }
+}
+
+/// A title's line as markup. PowerPoint kerns titles even where the chart's
+/// other text is not kerned, but not across a hyphen or an underscore.
+fn title_markup(chart: &Chart, line: &str) -> String {
+    if !chart.axis_details.unkerned {
+        return escape_typst(line);
+    }
+    line.split_inclusive(['-', '_'])
+        .flat_map(|part| {
+            let (name, mark) = match part.strip_suffix(['-', '_']) {
+                Some(name) => (name, &part[name.len()..]),
+                None => (part, ""),
+            };
+            [(name, true), (mark, false)]
+        })
+        .filter(|(text, _)| !text.is_empty())
+        .map(|(text, kerned)| format!("#text(kerning: {kerned})[{}]", escape_typst(text)))
+        .collect()
 }
 
 /// The attributes of [`axis_title_text_args`] without the size it leads with.
@@ -857,6 +930,8 @@ struct Legend<'a> {
     position: LegendPosition,
     /// Whether the keys are line samples wide.
     wide_keys: bool,
+    /// [`SIDE_LEGEND_LEAD_SLOPE`]; on slides line samples stand still.
+    lead_slope: f64,
     key_w: f64,
     key_gap: f64,
     /// The rows of a horizontal legend: entry indices.
@@ -946,7 +1021,7 @@ impl<'a> Legend<'a> {
                         fill: if hidden {
                             "none".to_string()
                         } else if item.by_point {
-                            item.color
+                            look::fill(series, &item.color)
                         } else {
                             fill_paint(series, &item.color)
                         },
@@ -977,6 +1052,11 @@ impl<'a> Legend<'a> {
             face,
             position: chart.legend_position,
             wide_keys,
+            lead_slope: if wide_keys && chart.axis_details.on_slide {
+                0.0
+            } else {
+                SIDE_LEGEND_LEAD_SLOPE
+            },
             key_w,
             key_gap,
             rows: Vec::new(),
@@ -1123,7 +1203,7 @@ impl<'a> Legend<'a> {
         let side: f64 = lead
             + self.widest_entry()
             + SIDE_LEGEND_TRAIL_PT
-            + SIDE_LEGEND_LEAD_SLOPE * (self.face.size - CHART_DEFAULT_TEXT_PT);
+            + self.lead_slope * (self.face.size - CHART_DEFAULT_TEXT_PT);
         let row: f64 = self.rows.len().max(1) as f64 * self.row_pitch() + LEGEND_ROW_BAND_PT
             - SIDE_LEGEND_ROW_PT;
         match self.position {
@@ -1439,6 +1519,12 @@ fn arrange_categories(chart: &Chart, face: &Face, plot_w: f64) -> CategoryPlan {
         );
     }
     let step: usize = stated_step.unwrap_or(1);
+    let band: f64 = if chart.axis_details.on_slide && points_on_ticks(chart) {
+        // The end labels have half a slot inside the plot.
+        plot_w / (count as f64 - 0.5)
+    } else {
+        band
+    };
     let room: f64 = band * step as f64;
     if widest <= room {
         return one_line(step, None);
@@ -1578,6 +1664,13 @@ fn write_category_labels(
     for (index, lines) in &plan.labels {
         let (x, axis_y): (f64, f64) = place(*index);
         if let Some(deg) = plan.turn {
+            // MuPDF draws the hinted glyphs of some fonts as large blots at
+            // exactly half a right angle.
+            let deg: f64 = if chart.axis_details.on_slide && deg.abs() == HALF_TURN_DEG {
+                deg + HALF_TURN_NUDGE_DEG.copysign(deg)
+            } else {
+                deg
+            };
             let label: &str = &lines[0];
             if label.is_empty() {
                 continue;
@@ -1635,6 +1728,34 @@ fn write_category_labels(
     }
 }
 
+impl CategoryPlan {
+    /// The lines of the tallest label.
+    fn lines(&self) -> usize {
+        self.labels
+            .iter()
+            .map(|(_, lines)| lines.len())
+            .max()
+            .unwrap_or(1)
+    }
+
+    /// How far the first and the last label reach past their categories,
+    /// which stand on the plot's edges.
+    fn end_reach(&self, face: &Face) -> (f64, f64) {
+        match self.turn {
+            Some(deg) => {
+                let across: f64 = (face.ascent + face.descent) * deg.to_radians().cos().abs();
+                (across, across)
+            }
+            None => {
+                let half = |label: Option<&(usize, Vec<String>)>| -> f64 {
+                    label.map_or(0.0, |(_, lines)| face.widest(lines) / 2.0)
+                };
+                (half(self.labels.first()), half(self.labels.last()))
+            }
+        }
+    }
+}
+
 /// The extent left for the plot along one direction, when tick labels stand
 /// at an axis that crosses inside it: the part of the plot beyond the axis,
 /// `share` of it, already holds some or all of the labels' `band`.
@@ -1655,6 +1776,9 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     }
     if pie::lays_out(chart) {
         return pie::generate(out, chart, frame);
+    }
+    if radar::lays_out(chart) {
+        return radar::generate(out, chart, frame);
     }
     let (frame_w, frame_h): (f64, f64) = frame;
     let details: &crate::ir::ChartAxisDetails = &chart.axis_details;
@@ -1833,12 +1957,15 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     } else {
         (value_labels, category_labels)
     };
-    let top_pad: f64 = if left_labels {
+    let top_pad: f64 = if left_labels && !(details.on_slide && horizontal) {
         PLOT_INSET_PT.max(5.0 + 0.5 * (left_face.ascent + left_face.descent))
     } else {
         PLOT_INSET_PT
     };
-    let labels_band: f64 = if bottom_labels {
+    let outer_levels: usize = details.category_levels.len();
+    let labels_band: f64 = if bottom_labels && !horizontal && outer_levels > 0 {
+        levels::foot_band(outer_levels, bottom_face, 1)
+    } else if bottom_labels {
         LABEL_EDGE_PT + bottom_face.drop() + bottom_face.descent
     } else {
         PLOT_INSET_PT
@@ -1849,7 +1976,14 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let stated: Option<Plot> =
         stated_plot_rect(chart, Some(frame), 0.0).map(|(x, y, w, h)| Plot { x, y, w, h });
     let top: f64 = title_band + legend_t + top_pad;
-    let flat_h: f64 = stated.map_or(frame_h - top - band_b - flat_band, |plot| plot.h);
+    let automatic_h: f64 = frame_h - top - band_b - flat_band;
+    // A slide's value axis takes the unit it would have at its automatic
+    // length, however high the plot is stated.
+    let flat_h: f64 = match &stated {
+        Some(_) if details.on_slide && view.is_none() => automatic_h,
+        Some(plot) => plot.h,
+        None => automatic_h,
+    };
 
     // How much of the plot area's extent along the value axis a 3-D plot
     // leaves that axis.
@@ -1857,24 +1991,34 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         let rough = Plot {
             x: 0.0,
             y: 0.0,
-            w: (frame_w - band_l - band_r - 40.0).max(MIN_PLOT_PT),
+            w: match &stated {
+                Some(plot) if details.on_slide => plot.w,
+                _ => frame_w - band_l - band_r - 40.0,
+            }
+            .max(MIN_PLOT_PT),
             h: flat_h.max(MIN_PLOT_PT),
         };
         three_d::Scene::new(chart, view, rough).value_run()
             / if horizontal { rough.w } else { rough.h }
     });
     let flat_h: f64 = flat_h * value_share;
+    let units: (f64, f64) = match (view, &stated) {
+        (None, _) => SLIDE_VERTICAL_UNITS,
+        (Some(_), None) => SLIDE_3D_UNITS,
+        (Some(_), Some(_)) => SLIDE_STATED_3D_UNITS,
+    };
 
     // The plot's width follows the labels down its left edge, and those
     // follow the scale, which only needs the plot's length.
-    let mut value_scale_primary: ValueScale = value_scale(
+    let mut value_scale_primary: ValueScale = value_scale_in(
         scaled,
         ChartValueAxisRole::Primary,
         if horizontal { frame_w } else { flat_h },
         horizontal,
+        units,
     );
-    let secondary_scale: Option<ValueScale> =
-        secondary.map(|_| value_scale(scaled, ChartValueAxisRole::Secondary, flat_h, false));
+    let secondary_scale: Option<ValueScale> = secondary
+        .map(|_| value_scale_in(scaled, ChartValueAxisRole::Secondary, flat_h, false, units));
     let right_labels: Vec<String> = secondary_drawn
         .zip(secondary_scale)
         .map_or_else(Vec::new, |(_, scale)| {
@@ -1904,7 +2048,9 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         .iter()
         .map(|lines| left_face.widest(lines))
         .fold(0.0, f64::max);
-    let left_band: f64 = if left_labels {
+    let left_band: f64 = if left_labels && horizontal && outer_levels > 0 {
+        levels::side_band(outer_levels, left_face, left_w)
+    } else if left_labels {
         LABEL_EDGE_PT + left_w + left_face.clearance()
     } else {
         PLOT_INSET_PT
@@ -1922,6 +2068,15 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     }
     let room_w: f64 = frame_w - band_l - band_r;
     let mut x_scale: Option<ValueScale> = None;
+    // PowerPoint picks the unit of an axis along the foot before the labels
+    // beside the plot have taken their room.
+    let foot_run = |plot_w: f64| -> f64 {
+        if details.on_slide && stated.is_none() {
+            room_w - 2.0 * PLOT_INSET_PT
+        } else {
+            plot_w
+        }
+    };
     let mut seat: LabelSeat = side_seat(value_scale_primary);
     // An axis crossing inside the plot keeps its labels there.
     let near_band: f64 = if horizontal || xy {
@@ -1941,14 +2096,14 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
             let (posed, scale): (&Chart, ValueScale) = match &x_chart {
                 Some(posed) => (
                     posed,
-                    value_scale(posed, ChartValueAxisRole::Primary, plot_w, true),
+                    value_scale(posed, ChartValueAxisRole::Primary, foot_run(plot_w), true),
                 ),
                 None => (
                     chart,
                     value_scale(
                         scaled,
                         ChartValueAxisRole::Primary,
-                        plot_w * value_share,
+                        foot_run(plot_w) * value_share,
                         true,
                     ),
                 ),
@@ -1985,6 +2140,22 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let free_h: f64 = frame_h - title_band - legend_t - band_b;
     let mut plan: Option<CategoryPlan> = (category_labels && !horizontal && !xy)
         .then(|| plan_categories(chart, &category_face, plot_w, free_h));
+    if stated.is_none() && details.on_slide && points_on_ticks(chart) {
+        // The labels at either end keep clear of the chart area's edges.
+        for _ in 0..2 {
+            let Some(current) = &plan else { break };
+            let (first, last): (f64, f64) = current.end_reach(&category_face);
+            let (pad_l, pad_r): (f64, f64) = if on_right {
+                (right_pad, near_band)
+            } else {
+                (near_band, right_pad)
+            };
+            let pad_l: f64 = pad_l.max(PLOT_INSET_PT + first);
+            left = band_l + pad_l;
+            plot_w = (room_w - pad_l - pad_r.max(PLOT_INSET_PT + last)).max(MIN_PLOT_PT);
+            plan = Some(plan_categories(chart, &category_face, plot_w, free_h));
+        }
+    }
     if stated.is_none() {
         // Leaning labels push the plot's edge in, which narrows their slots
         // without changing how far they lean.
@@ -2012,19 +2183,32 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         table.set_header(chart, plot_w / chart.categories.len().max(1) as f64);
         table.foot_band(labels_band)
     } else {
-        plan.as_ref()
-            .map_or(flat_band, |plan| category_band(plan, &category_face))
+        plan.as_ref().map_or(flat_band, |plan| {
+            if outer_levels > 0 {
+                levels::foot_band(outer_levels, &category_face, plan.lines())
+            } else {
+                category_band(plan, &category_face)
+            }
+        })
     };
     let plot: Plot = stated.unwrap_or_else(|| {
         let room: f64 = frame_h - top - band_b;
         let foot: LabelSeat = foot_seat(value_scale_primary);
         let share: f64 = if bottom_labels { foot.share() } else { 0.0 };
-        let h: f64 = run_beside_crossing(room, bottom_band, share).max(MIN_PLOT_PT);
+        // The value label at the foot of the plot reaches below it.
+        let inset: f64 = if details.on_slide {
+            top_pad
+        } else {
+            PLOT_INSET_PT
+        };
+        let h: f64 = run_beside_crossing(room, bottom_band, share)
+            .min(room - inset)
+            .max(MIN_PLOT_PT);
         Plot {
             x: left,
             // Labels above the plot leave their band at its foot.
             y: if foot.beyond && !table_heads_plot {
-                frame_h - band_b - PLOT_INSET_PT - h
+                frame_h - band_b - inset - h
             } else {
                 top
             },
@@ -2089,7 +2273,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
                     Anchor::Center,
                 )
             } else {
-                let y: f64 = along + value_face.axis_seat();
+                let y: f64 = along + value_face.axis_seat(chart);
                 if seat.beyond {
                     ((axis_x + value_face.clearance(), y), Anchor::Left)
                 } else {
@@ -2108,6 +2292,14 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         }
     }
     let axis_y: f64 = plot.bottom() - foot.at * plot.h;
+    if outer_levels > 0 && category_labels && !xy && scene.is_none() {
+        let inner: f64 = if horizontal {
+            left_w
+        } else {
+            plan.as_ref().map_or(1.0, |plan| plan.lines() as f64)
+        };
+        levels::write(out, chart, &category_face, plot, horizontal, inner);
+    }
     if let Some(plan) = &plan {
         write_category_labels(
             out,
@@ -2115,7 +2307,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
             plan,
             &category_face,
             &|index| match &scene {
-                Some(scene) => scene.category_place(index),
+                Some(scene) => scene.category_place(index, value_scale_primary.zero_fraction()),
                 None => (canvas.category_x(index), axis_y),
             },
             foot.beyond,
@@ -2158,7 +2350,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
             let block_w: f64 = category_face.widest(lines);
             let above: f64 = lines.len().saturating_sub(1) as f64 * category_face.line / 2.0;
             let (axis_x, middle): (f64, f64) = match &scene {
-                Some(scene) => scene.category_place(index),
+                Some(scene) => scene.category_place(index, value_scale_primary.zero_fraction()),
                 None => (axis_x, canvas.category_y(index)),
             };
             for (number, line) in lines.iter().enumerate() {
@@ -2170,7 +2362,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
                         } else {
                             axis_x - category_face.clearance() - block_w / 2.0
                         },
-                        middle + category_face.axis_seat() - above
+                        middle + category_face.axis_seat(chart) - above
                             + number as f64 * category_face.line,
                     ),
                     Anchor::Center,
@@ -2197,7 +2389,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
                 out,
                 (
                     x,
-                    plot.y + (1.0 - scale.fraction(*tick)) * plot.h + face.axis_seat(),
+                    plot.y + (1.0 - scale.fraction(*tick)) * plot.h + face.axis_seat(chart),
                 ),
                 anchor,
                 face.width(text),
@@ -2246,6 +2438,9 @@ fn write_chart_area(out: &mut String, chart: &Chart, (frame_w, frame_h): (f64, f
         chart_area_fill(&chart.chart_area_fill),
         chart_area_stroke(&chart.chart_area_outline, chart.host),
     );
+    if details.unkerned {
+        out.push_str("#set text(kerning: false)\n");
+    }
 }
 
 /// The chart title: its lines and the band they take off the plot.
@@ -2321,7 +2516,7 @@ impl<'a> ChartTitle<'a> {
                 face.width(line),
                 face.size,
                 &attrs,
-                &escape_typst(line),
+                &title_markup(chart, line),
             );
         }
     }
@@ -2596,14 +2791,43 @@ impl Canvas<'_> {
                 }
             }
         }
+        // PowerPoint draws no gridline under an axis; Excel's stays as it was.
+        let chart: &Chart = self.chart;
+        let under = |deleted: bool, line: ChartLine, axis_at: f64| {
+            (chart.axis_details.on_slide && !deleted && chart_chrome_stroke(line).is_some())
+                .then_some(axis_at)
+        };
+        let is_under = |axis: Option<f64>, at: f64| axis.is_some_and(|x| (x - at).abs() < 1e-6);
+        let category_axis: Option<f64> = under(
+            chart.category_axis_deleted,
+            chart.category_axis_line,
+            self.primary.zero_fraction(),
+        );
+        let value_axis: Option<f64> = under(
+            chart.value_axis_deleted,
+            chart.value_axis_line,
+            self.x_scale
+                .map_or_else(|| value_axis_place(chart), |scale| scale.zero_fraction()),
+        );
         if let Some(stroke) = stroke_of(self.chart.axis_details.category_gridline) {
             if let Some(scale) = self.x_scale {
                 for tick in scale.ticks() {
+                    if is_under(value_axis, scale.fraction(tick)) {
+                        continue;
+                    }
                     across(out, plot.x + scale.fraction(tick) * plot.w, &stroke);
                 }
             } else {
-                for boundary in 0..=category_spans(self.chart) as usize {
+                let spans: usize = category_spans(self.chart) as usize;
+                for boundary in 0..=spans {
                     let offset: f64 = boundary as f64 * self.band();
+                    let share: f64 = boundary as f64 / spans.max(1) as f64;
+                    if is_under(
+                        value_axis,
+                        if self.horizontal { 1.0 - share } else { share },
+                    ) {
+                        continue;
+                    }
                     if self.horizontal {
                         along(out, plot.y + offset, &stroke);
                     } else {
@@ -2615,6 +2839,9 @@ impl Canvas<'_> {
         if let Some(stroke) = stroke_of(self.chart.axis_details.value_gridline) {
             for tick in self.primary.ticks() {
                 let at: f64 = self.primary.fraction(tick);
+                if is_under(category_axis, at) {
+                    continue;
+                }
                 if self.horizontal {
                     across(out, plot.x + at * plot.w, &stroke);
                 } else {
@@ -2687,6 +2914,9 @@ impl Canvas<'_> {
                         && series
                             .value_at_point(index)
                             .is_some_and(|value| value < self.scale_of(series).crossing);
+                    if color != "none" {
+                        look::write_rect_shadow(out, series, rect);
+                    }
                     write_clipped_bar_rect(
                         out,
                         None,
@@ -2982,26 +3212,34 @@ impl Canvas<'_> {
                     continue;
                 }
                 let points: Vec<(f64, f64)> = path.iter().map(|(_, point)| *point).collect();
+                let segments: String = if series
+                    .smooth
+                    .unwrap_or(self.chart.axis_details.absent_is_true)
+                    && points.len() > 2
+                {
+                    smooth_curve_segments(&points)
+                } else {
+                    polyline_curve_segments(&points)
+                };
                 write_plotted(
                     out,
                     self.clip_for(&points),
                     &format!(
-                        "#place(top + left, curve(stroke: {}, {}))",
+                        "{}#place(top + left, curve(stroke: {}, {segments}))",
+                        look::line_shadow(series, series_line_pt(series), &segments),
                         line_stroke(series, &color),
-                        if series
-                            .smooth
-                            .unwrap_or(self.chart.axis_details.absent_is_true)
-                            && points.len() > 2
-                        {
-                            smooth_curve_segments(&points)
-                        } else {
-                            polyline_curve_segments(&points)
-                        }
                     ),
                 );
             }
             for (_, (x, y)) in paths.iter().flatten() {
                 if self.inside((*x, *y)) {
+                    let half: f64 = series_marker_size_pt(series) / 2.0;
+                    if series.marker_symbol != Some(MarkerSymbol::Off) {
+                        // The shapes differ little under a blur: that of the
+                        // disc with their mean extent stands for all.
+                        let shade: f64 = half * MARKER_SHADE_SHARE;
+                        look::write_disc_shadow(out, series, (*x, *y), (shade, shade), 0.0);
+                    }
                     out.push_str(&marker_markup(
                         s,
                         series,
@@ -3166,11 +3404,14 @@ fn marker_markup(
     let fill: String = if style.fill_mode == crate::ir::ChartFillMode::Suppressed {
         "none".to_string()
     } else {
-        marker_paint(style.fill, style.fill_alpha, color)
+        match style.fill {
+            None => look::fill(series, color),
+            _ => marker_paint(style.fill, style.fill_alpha, color),
+        }
     };
     let stroke: String = match style.line {
         ChartLine::Suppressed => "none".to_string(),
-        ChartLine::Automatic => format!("0.75pt + {color}"),
+        ChartLine::Automatic => format!("0.75pt + {}", look::line(series, color)),
         ChartLine::Explicit {
             width_pt,
             color: outline,
@@ -3239,6 +3480,7 @@ fn fill_paint(series: &crate::ir::ChartSeries, color: &str) -> String {
         Some(crate::ir::ChartAreaPaint::Gradient(gradient)) => {
             chart_area_fill(&ChartAreaFill::Gradient(gradient))
         }
+        None => look::fill(series, color),
         _ => area_fill_paint(series, color),
     }
 }
@@ -3300,6 +3542,7 @@ fn dashed_stroke(
 
 /// The stroke of a series' line, dashes included.
 fn line_stroke(series: &crate::ir::ChartSeries, color: &str) -> String {
+    let color: &str = &look::line(series, color);
     let stroke: String = series_stroke(series, color);
     let width: f64 = series_line_pt(series);
     let cap: Option<crate::ir::LineCap> = series.line_geometry.cap;

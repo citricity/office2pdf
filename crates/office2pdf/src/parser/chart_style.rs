@@ -33,6 +33,18 @@ pub(crate) fn parse_chart_with_style<R: Read + Seek>(
     chart::parse_chart_xml_with_defaults(xml, scheme, defaults)
 }
 
+/// Whether `docProps/app.xml` names a version before Office 2010 (14.0) as the
+/// package's writer. Those left out boolean chart elements that are false,
+/// which the schema reads as true, and Office still reads their files so; a
+/// file that names no version gets the schema's reading.
+pub(crate) fn written_before_office_2010(app_xml: &str) -> bool {
+    app_xml
+        .split_once("<AppVersion>")
+        .and_then(|(_, rest)| rest.split(['.', '<']).next())
+        .and_then(|major| major.trim().parse::<u32>().ok())
+        .is_some_and(|major| major < 14)
+}
+
 fn load_style<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     chart_path: &str,

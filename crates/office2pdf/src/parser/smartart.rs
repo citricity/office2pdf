@@ -1,4 +1,4 @@
-use crate::parser::xml_util::OOXML_XML_VERSION;
+use crate::parser::xml_util::{HiddenGroups, OOXML_XML_VERSION};
 use quick_xml::Reader;
 /// SmartArt diagram parser for PPTX files.
 ///
@@ -226,6 +226,10 @@ pub(crate) struct SmartArtRef {
     pub cy: i64,
     /// Relationship ID for the data model (r:dm from dgm:relIds).
     pub data_rid: String,
+    /// Relationship IDs of the layout definition, quick style and colours.
+    pub layout_rid: Option<String>,
+    pub quick_style_rid: Option<String>,
+    pub colors_rid: Option<String>,
 }
 
 /// Scan slide XML for SmartArt references within graphicFrame elements.
@@ -242,19 +246,28 @@ pub(crate) fn scan_smartart_refs(slide_xml: &str) -> Vec<SmartArtRef> {
     let mut gf_cx: i64 = 0;
     let mut gf_cy: i64 = 0;
     let mut in_gf_xfrm = false;
+    // `<p:cNvPr hidden="1">`: PowerPoint prints no such diagram.
+    let mut hidden = false;
+    let mut groups = HiddenGroups::default();
 
     loop {
         match reader.read_event() {
             Ok(Event::Start(ref e)) => {
+                groups.open(e, false);
                 let local = e.local_name();
                 match local.as_ref() {
                     b"graphicFrame" if !in_graphic_frame => {
                         in_graphic_frame = true;
+                        hidden = groups.is_inside_hidden();
                         gf_x = 0;
                         gf_y = 0;
                         gf_cx = 0;
                         gf_cy = 0;
                         in_gf_xfrm = false;
+                    }
+                    b"cNvPr" if in_graphic_frame => {
+                        hidden |= super::xml_util::get_attr_str(e, b"hidden")
+                            .is_some_and(|value| value == "1" || value == "true");
                     }
                     b"xfrm" if in_graphic_frame => {
                         in_gf_xfrm = true;
@@ -263,8 +276,13 @@ pub(crate) fn scan_smartart_refs(slide_xml: &str) -> Vec<SmartArtRef> {
                 }
             }
             Ok(Event::Empty(ref e)) => {
+                groups.open(e, true);
                 let local = e.local_name();
                 match local.as_ref() {
+                    b"cNvPr" if in_graphic_frame => {
+                        hidden |= super::xml_util::get_attr_str(e, b"hidden")
+                            .is_some_and(|value| value == "1" || value == "true");
+                    }
                     b"off" if in_gf_xfrm => {
                         for attr in e.attributes().flatten() {
                             match attr.key.local_name().as_ref() {
@@ -299,24 +317,29 @@ pub(crate) fn scan_smartart_refs(slide_xml: &str) -> Vec<SmartArtRef> {
                             }
                         }
                     }
-                    b"relIds" if in_graphic_frame => {
+                    b"relIds" if in_graphic_frame && !hidden => {
                         // <dgm:relIds r:dm="rIdN" .../>
-                        let mut data_rid = None;
-                        for attr in e.attributes().flatten() {
-                            // r:dm is the data model relationship
-                            if attr.key.as_ref() == b"r:dm"
-                                && let Ok(v) = attr.normalized_value(OOXML_XML_VERSION)
-                            {
-                                data_rid = Some(v.to_string());
-                            }
-                        }
-                        if let Some(rid) = data_rid {
+                        let rid = |name: &[u8]| {
+                            e.attributes()
+                                .flatten()
+                                .find(|attr| {
+                                    attr.key.prefix().is_some()
+                                        && attr.key.local_name().as_ref() == name
+                                })
+                                .and_then(|attr| attr.normalized_value(OOXML_XML_VERSION).ok())
+                                .map(|value| value.to_string())
+                        };
+                        // r:dm is the data model relationship
+                        if let Some(data_rid) = rid(b"dm") {
                             refs.push(SmartArtRef {
                                 x: gf_x,
                                 y: gf_y,
                                 cx: gf_cx,
                                 cy: gf_cy,
-                                data_rid: rid,
+                                data_rid,
+                                layout_rid: rid(b"lo"),
+                                quick_style_rid: rid(b"qs"),
+                                colors_rid: rid(b"cs"),
                             });
                         }
                     }
@@ -324,6 +347,7 @@ pub(crate) fn scan_smartart_refs(slide_xml: &str) -> Vec<SmartArtRef> {
                 }
             }
             Ok(Event::End(ref e)) => {
+                groups.close(e.local_name().as_ref());
                 let local = e.local_name();
                 match local.as_ref() {
                     b"graphicFrame" if in_graphic_frame => {

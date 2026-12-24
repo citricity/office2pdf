@@ -1144,7 +1144,7 @@ fn neither_paragraph_of_a_name_and_role_pair_takes_the_others_face() {
 #[test]
 fn a_role_paragraph_is_seated_by_its_own_face_alone() {
     let major: &str = "Libertinus Serif";
-    let minor: &str = "DejaVu Sans Mono";
+    let minor: &str = "New Computer Modern";
     let (Some((major_em, _)), Some((minor_em, _)), Some((shared_em, _))) = (
         crate::render::pdf::powerpoint_line_box_em(major),
         crate::render::pdf::powerpoint_line_box_em(minor),
@@ -1173,18 +1173,16 @@ fn a_role_paragraph_is_seated_by_its_own_face_alone() {
     let source = crate::render::typst_gen::generate_typst(&doc)
         .unwrap()
         .source;
-    let seats: Vec<f64> = emitted_line_box_top_edges_pt(&source);
-
-    assert_eq!(
-        seats,
-        vec![
-            (major_em * name_size_pt).round(),
-            (minor_em * role_size_pt).round(),
-        ],
-        "each paragraph seats on its own face's share of the 1.2em box; \
-         sharing them would seat the role line at \
-         {shared:?}",
-        shared = (shared_em * role_size_pt).round(),
+    let seats: Vec<f64> = emitted_ascents_pt(&source);
+    let expected = [major_em * name_size_pt, minor_em * role_size_pt];
+    assert!(
+        seats.len() == 2
+            && seats
+                .iter()
+                .zip(expected)
+                .all(|(seat, expected)| (seat - expected).abs() < 0.001),
+        "each paragraph seats on its own face's share of the 1.2em box \
+         ({expected:?}), got {seats:?}"
     );
 }
 
@@ -1198,11 +1196,136 @@ fn discriminating_size_pt(alone_em: f64, shared_em: f64) -> f64 {
         .expect("the two models must round apart at some slide size")
 }
 
-/// Every `top-edge:` the generated source states, in points and in order.
-fn emitted_line_box_top_edges_pt(source: &str) -> Vec<f64> {
+/// The ascent of every text style the generated source states, in points.
+fn emitted_ascents_pt(source: &str) -> Vec<f64> {
     source
-        .split("top-edge: ")
+        .split(", z: ")
         .skip(1)
-        .filter_map(|rest| rest.split_once("pt")?.0.parse().ok())
+        .filter_map(|rest| rest.split_once(", a: ")?.1.split_once(',')?.0.parse().ok())
         .collect()
+}
+
+/// A slide with its own colour map reads the master's background through it.
+#[test]
+fn a_slides_own_color_map_turns_the_masters_background() {
+    const NS: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main""#;
+    let map = r#"bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink""#;
+    let tree = "<p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree>";
+    let master: String = format!(
+        r#"<p:sldMaster {NS}><p:cSld><p:bg><p:bgPr><a:solidFill><a:schemeClr val="bg1"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>{tree}</p:cSld><p:clrMap bg1="lt1" tx1="dk1" {map}/></p:sldMaster>"#
+    );
+    let layout: String = format!(r#"<p:sldLayout {NS}><p:cSld>{tree}</p:cSld></p:sldLayout>"#);
+    let theme: String = make_theme_xml(&[("dk1", "102030"), ("lt1", "FFFFFF")], "Arial", "Arial");
+    let background = |own_map: &str| {
+        let slide: String = format!(
+            r#"<p:sld {NS}><p:cSld>{tree}</p:cSld><p:clrMapOvr>{own_map}</p:clrMapOvr></p:sld>"#
+        );
+        let deck = build_test_pptx_with_theme_layout_master(
+            SLIDE_CX, SLIDE_CY, &slide, &layout, &master, &theme,
+        );
+        let (doc, _) = PptxParser.parse(&deck, &ConvertOptions::default()).unwrap();
+        first_fixed_page(&doc).background_color
+    };
+    assert_eq!(
+        background("<a:masterClrMapping/>"),
+        Some(Color::new(255, 255, 255))
+    );
+    assert_eq!(
+        background(&format!(
+            r#"<a:overrideClrMapping bg1="dk1" tx1="lt1" {map}/>"#
+        )),
+        Some(Color::new(0x10, 0x20, 0x30))
+    );
+}
+
+/// A slide takes the theme of its own master, not the presentation's.
+#[test]
+fn a_slide_takes_the_theme_of_its_own_master() {
+    const NS: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main""#;
+    let tree = "<p:cSld><p:bg><p:bgPr><a:solidFill><a:schemeClr val=\"accent1\"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree/></p:cSld>";
+    let part = |tag: &str| format!("<p:{tag} {NS}>{tree}</p:{tag}>");
+    let deck: Vec<u8> = build_test_pptx_with_theme_layout_master(
+        SLIDE_CX,
+        SLIDE_CY,
+        &part("sld"),
+        &part("sldLayout"),
+        &part("sldMaster"),
+        &make_theme_xml(&[("accent1", "FF0000")], "Arial", "Arial"),
+    );
+    let background = |deck: &[u8]| {
+        let (doc, _) = PptxParser.parse(deck, &ConvertOptions::default()).unwrap();
+        first_fixed_page(&doc).background_color
+    };
+    assert_eq!(background(&deck), Some(Color::new(255, 0, 0)));
+
+    let mut zip = zip::ZipWriter::new_append(Cursor::new(deck)).unwrap();
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("ppt/theme/theme2.xml", options).unwrap();
+    zip.write_all(make_theme_xml(&[("accent1", "00FF00")], "Arial", "Arial").as_bytes())
+        .unwrap();
+    zip.start_file("ppt/slideMasters/_rels/slideMaster1.xml.rels", options)
+        .unwrap();
+    zip.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme2.xml"/></Relationships>"#).unwrap();
+    let deck: Vec<u8> = zip.finish().unwrap().into_inner();
+    assert_eq!(background(&deck), Some(Color::new(0, 255, 0)));
+    // The pictures of that theme are found through its own part.
+    let mut archive = zip::ZipArchive::new(Cursor::new(deck)).unwrap();
+    let theme = crate::parser::pptx::package::load_master_theme(
+        "ppt/slideMasters/slideMaster1.xml",
+        &mut archive,
+    )
+    .unwrap();
+    assert_eq!(theme.part, "ppt/theme/theme2.xml");
+}
+
+/// A background reference can name a picture among the theme's fills; its
+/// colour takes the place of the fill's placeholder.
+#[test]
+fn a_background_reference_finds_a_theme_picture() {
+    let theme = ThemeData {
+        bg_fill_styles: vec![
+            r#"<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>"#.to_string(),
+            r#"<a:blipFill><a:blip r:embed="rId7"/><a:tile sx="50000" sy="50000"/></a:blipFill>"#
+                .to_string(),
+        ],
+        ..ThemeData::default()
+    };
+    let reference = |index: u32| {
+        format!(r#"<p:bg><p:bgRef idx="{index}"><a:srgbClr val="102030"/></p:bgRef></p:bg>"#)
+    };
+    let color_map = ColorMapData::default();
+    let (fill, colored) =
+        parse_background_picture_ref(&reference(1002), &theme, &color_map).unwrap();
+    assert_eq!(parse_background_image_rid(&fill).as_deref(), Some("rId7"));
+    assert_eq!(colored.colors["phClr"], Color::new(0x10, 0x20, 0x30));
+    assert!(parse_background_picture_ref(&reference(1001), &theme, &color_map).is_none());
+    assert!(parse_background_picture_ref(&reference(1009), &theme, &color_map).is_none());
+}
+
+/// PowerPoint prints no chart whose frame is hidden.
+#[test]
+fn a_hidden_chart_is_left_out() {
+    let frame = |hidden: &str| {
+        format!(
+            r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name=""{hidden}/></p:nvGraphicFramePr><c:chart r:id="rId2"/></p:graphicFrame>"#
+        )
+    };
+    let refs = |xml: &str| crate::parser::pptx::package::scan_chart_refs(xml).len();
+    assert_eq!(refs(&frame("")), 1);
+    assert_eq!(refs(&frame(r#" hidden="1""#)), 0);
+    assert_eq!(refs(&(frame(r#" hidden="1""#) + &frame(""))), 1);
+}
+
+/// A shadow may name its colour: PowerPoint's own shadow presets say `black`.
+#[test]
+fn a_shadow_takes_a_named_colour() {
+    let mut reader = quick_xml::Reader::from_str(
+        r#"<a:effectLst><a:outerShdw blurRad="50800" dist="38100" dir="2700000"><a:prstClr val="black"><a:alpha val="40000"/></a:prstClr></a:outerShdw></a:effectLst>"#,
+    );
+    reader.read_event().unwrap();
+    let shadow =
+        parse_effect_list(&mut reader, &ThemeData::default(), &ColorMapData::default()).unwrap();
+    assert_eq!(shadow.color, Color::new(0, 0, 0));
+    assert!((shadow.opacity - 0.4).abs() < 1e-9);
+    assert!((shadow.blur_radius - 4.0).abs() < 1e-9);
 }

@@ -87,6 +87,7 @@ fn make_page(column_widths: Vec<f64>, rows: Vec<TableRow>) -> SheetPage {
             right: 50.0,
         },
         table: Table {
+            powerpoint: None,
             rows,
             column_widths,
             header_row_count: 0,

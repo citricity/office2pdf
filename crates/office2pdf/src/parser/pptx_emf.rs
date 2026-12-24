@@ -5,7 +5,7 @@ use std::fmt::Write;
 mod text;
 
 #[path = "pptx_emf_bitmap.rs"]
-mod bitmap;
+pub(super) mod bitmap;
 
 const EMR_HEADER: u32 = 1;
 const EMR_SETWINDOWEXTEX: u32 = 9;

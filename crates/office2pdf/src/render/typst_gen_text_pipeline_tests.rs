@@ -512,6 +512,7 @@ fn test_gradient_single_stop_fallback_to_solid() {
                 color: Color::new(255, 128, 0),
             }],
             angle: 0.0,
+            path: None,
         }),
         links: Vec::new(),
     });
@@ -550,6 +551,7 @@ fn test_gradient_two_stops_still_works() {
                 },
             ],
             angle: 90.0,
+            path: None,
         }),
         links: Vec::new(),
     });
@@ -1642,6 +1644,7 @@ fn a_letter_spaced_slide_run_declines_the_advance_grid() {
                 auto_fit: false,
                 text_rotation_deg: None,
                 shape_rotation_deg: None,
+                powerpoint: None,
             }),
         }],
     )]);

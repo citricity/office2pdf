@@ -162,6 +162,18 @@ struct Cli {
     #[arg(long)]
     include_hidden_slides: bool,
 
+    /// Print PPTX objects hidden in the Selection Pane; default: omitted, as PowerPoint exports
+    #[arg(long)]
+    include_hidden_objects: bool,
+
+    /// Shrink PPTX text to fit a box set to shrink it, where the file saves no scale; default: full size, as PowerPoint exports
+    #[arg(long)]
+    shrink_overflowing_text: bool,
+
+    /// Print bent PPTX WordArt as ordinary straight text; default: bent, as PowerPoint exports
+    #[arg(long)]
+    straighten_wordart: bool,
+
     /// Produce PDF/A compliant output for archival purposes: PDF/A-2b, or the
     /// level given as --pdf-a=LEVEL (a-1b, a-1a, a-2b, a-2u, a-2a, a-3b, a-3u,
     /// a-3a, a-4, a-4f, a-4e)
@@ -425,6 +437,9 @@ fn build_convert_options(
         layout: cli.layout.unwrap_or_default(),
         slide_range,
         include_hidden_slides: cli.include_hidden_slides,
+        include_hidden_objects: cli.include_hidden_objects,
+        shrink_overflowing_text: cli.shrink_overflowing_text,
+        straighten_wordart: cli.straighten_wordart,
         include_hidden_rows: cli.include_hidden_rows,
         include_hidden_columns: cli.include_hidden_columns,
         print_full_cell_text: cli.print_full_cell_text,

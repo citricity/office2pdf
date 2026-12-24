@@ -156,6 +156,7 @@ fn test_apply_table_style_first_row_gets_header_fill_and_text_color() {
 
     // Build a simple 2-row table with no explicit fills
     let mut table = Table {
+        powerpoint: None,
         rows: vec![
             TableRow {
                 cant_split: false,
@@ -352,6 +353,7 @@ fn test_apply_table_style_banded_rows_skip_first_row() {
     };
 
     let mut table = Table {
+        powerpoint: None,
         rows: vec![
             make_row("Header"),
             make_row("Row1"),
@@ -418,6 +420,7 @@ fn test_apply_table_style_explicit_cell_fill_not_overridden() {
     };
 
     let mut table = Table {
+        powerpoint: None,
         rows: vec![TableRow {
             cant_split: false,
             minimum_height: None,
@@ -498,6 +501,7 @@ fn test_apply_table_style_missing_style_id_is_noop() {
     };
 
     let mut table = Table {
+        powerpoint: None,
         rows: vec![TableRow {
             cant_split: false,
             minimum_height: None,

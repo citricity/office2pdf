@@ -91,6 +91,12 @@ fn chart_variant(chart: &Chart) -> ChartVariant {
     ChartVariant::FramedFallback
 }
 
+/// The colours a chart laid out as Office on Windows does gives its automatic
+/// series, or a pie's points, one for each.
+pub(crate) fn automatic_chart_palette(chart: &Chart) -> Vec<Color> {
+    chart_excel::automatic_palette(chart)
+}
+
 /// Keep conversion warnings aligned with the renderer's actual fallback choice.
 pub(crate) fn chart_uses_data_table(chart: &Chart) -> bool {
     matches!(chart_variant(chart), ChartVariant::FramedFallback)
@@ -3248,7 +3254,7 @@ fn value_scale_for_axis(
 ) -> ValueScale {
     let (value_axis_min, value_axis_max, value_axis_major_unit) =
         stated_value_axis_scaling(chart, role);
-    let data_min: f64 = chart_auto_min_value(chart, role);
+    let data_min: f64 = slide_cleared_low(chart, role, chart_auto_min_value(chart, role));
     // An axis that states nothing, over data sitting high above zero, takes
     // Excel's narrow band rather than starting at zero.
     if value_axis_min.is_none()
@@ -3336,6 +3342,17 @@ fn zero_crossing_cleared_top(
     }
 }
 
+/// The lowest value of a slide's chart, moved so that clearing it by a
+/// twentieth of itself clears it by a twentieth of the whole span, as
+/// PowerPoint does: -2.8 beside 3.5 reaches -3.115, and so -4.
+fn slide_cleared_low(chart: &Chart, role: crate::ir::ChartValueAxisRole, data_min: f64) -> f64 {
+    let data_max: f64 = chart_auto_max_value(chart, role);
+    if !chart.axis_details.on_slide || data_min >= 0.0 || data_max <= 0.0 {
+        return data_min;
+    }
+    (data_min - (data_max - data_min) / AXIS_HEADROOM_DIVISOR) / (1.0 + 1.0 / AXIS_HEADROOM_DIVISOR)
+}
+
 /// [`value_scale_for_axis`] as Windows Excel draws it along an axis `run`
 /// long: a 100% stacked axis counts in tenths and an axis with no data runs
 /// 0..1 in tenths before the length is considered, and the automatic unit is
@@ -3351,7 +3368,7 @@ fn excel_value_scale_for_axis(
         return value_scale_for_axis(chart, role, auto_axis);
     };
     let percent: bool = matches!(chart.grouping, ChartGrouping::PercentStacked);
-    let data_min: f64 = chart_auto_min_value(chart, role);
+    let data_min: f64 = slide_cleared_low(chart, role, chart_auto_min_value(chart, role));
     let data_max: f64 = chart_auto_max_value(chart, role);
     let empty: bool = !percent && data_min >= 0.0 && data_max <= 0.0;
     let auto_axis: (f64, f64) = if percent {
@@ -3389,6 +3406,9 @@ struct ValueAxisRun {
     /// Whether the plot is the one Excel on Windows lays out, whose length is
     /// exact here.
     windows: bool,
+    /// The chart is on a slide: what each interval up the plot needs, and
+    /// what it all needs besides, in the labels' text size.
+    slide: Option<(f64, f64)>,
 }
 
 /// Whether Excel's automatic unit is thinned to fit the axis' length here:
@@ -3422,19 +3442,31 @@ fn value_axis_labels_fit(
     size_pt: f64,
     end_labels_half_width_pt: f64,
 ) -> bool {
-    if run.horizontal && run.windows {
+    if run.horizontal && run.slide.is_some() {
+        // The run is the chart area's here, before any label takes room.
+        run.len_pt
+            >= (EXCEL_HORIZONTAL_UNIT_EM * intervals + EXCEL_HORIZONTAL_UNIT_SLACK_EM) * size_pt
+    } else if run.horizontal && run.windows {
         run.len_pt + end_labels_half_width_pt >= WINDOWS_HORIZONTAL_UNIT_EM * intervals * size_pt
     } else if run.horizontal {
         run.len_pt + end_labels_half_width_pt
             >= (EXCEL_HORIZONTAL_UNIT_EM * intervals + EXCEL_HORIZONTAL_UNIT_SLACK_EM) * size_pt
     } else {
-        run.len_pt >= (EXCEL_VERTICAL_UNIT_EM * intervals + EXCEL_VERTICAL_UNIT_SLACK_EM) * size_pt
+        let (unit_em, slack_em): (f64, f64) = run
+            .slide
+            .unwrap_or((EXCEL_VERTICAL_UNIT_EM, EXCEL_VERTICAL_UNIT_SLACK_EM));
+        run.len_pt >= (unit_em * intervals + slack_em) * size_pt
     }
 }
 
 /// See [`value_axis_labels_fit`].
 const EXCEL_VERTICAL_UNIT_EM: f64 = 1.2;
 const EXCEL_VERTICAL_UNIT_SLACK_EM: f64 = 1.125;
+/// The same on a slide: ten intervals of 18pt labels keep 235.6pt.
+const SLIDE_VERTICAL_UNITS: (f64, f64) = (EXCEL_VERTICAL_UNIT_EM, 1.085);
+/// The same along the axis of a 3-D plot, whose place is automatic or stated.
+const SLIDE_3D_UNITS: (f64, f64) = (1.12, 2.0);
+const SLIDE_STATED_3D_UNITS: (f64, f64) = (1.12, 0.8);
 const EXCEL_HORIZONTAL_UNIT_EM: f64 = 3.78;
 const WINDOWS_HORIZONTAL_UNIT_EM: f64 = 3.48;
 const EXCEL_HORIZONTAL_UNIT_SLACK_EM: f64 = 0.2;
@@ -5328,7 +5360,10 @@ fn stated_plot_rect(
 ) -> Option<(f64, f64, f64, f64)> {
     let layout: crate::ir::ChartPlotAreaLayout = chart.plot_area_layout?;
     let (frame_w, frame_h) = frame?;
-    let (x, width): (f64, f64) = match excel_bar_value_label_overhang_pt(chart) {
+    // On a slide the labels may stand past the chart area's edge.
+    let overhang: Option<f64> =
+        excel_bar_value_label_overhang_pt(chart).filter(|_| !chart.axis_details.on_slide);
+    let (x, width): (f64, f64) = match overhang {
         Some(overhang_pt) => pulled_back_labelled_plot_span(
             layout.x * frame_w,
             layout.width * frame_w,
@@ -7212,6 +7247,7 @@ fn generate_chart_axis(
         },
         horizontal,
         windows: false,
+        slide: None,
     });
     let scale: ValueScale = excel_value_scale_for_axis(
         chart,
@@ -8563,6 +8599,7 @@ fn generate_chart_line_plot(
                     - legend.bottom,
                 horizontal: false,
                 windows: false,
+                slide: None,
             });
             excel_widest_value_label_pt(
                 chart,
@@ -8658,6 +8695,7 @@ fn generate_chart_line_plot(
         len_pt: plot_h + vertical_band.map_or(0.0, |band| (band - CAT_GAP).max(0.0)),
         horizontal: false,
         windows: false,
+        slide: None,
     });
     let scale: ValueScale = excel_value_scale_for_axis(
         chart,
@@ -10537,69 +10575,28 @@ fn generate_chart_table(out: &mut String, chart: &Chart) {
     let _ = writeln!(out, ")\n");
 }
 
-/// Generate Typst markup for a SmartArt diagram.
-///
-/// Renders SmartArt as a visually distinct bordered box with:
-/// - Hierarchy items (varying depths): indented tree with depth-based padding
-/// - Flat items (all same depth): numbered steps with arrows
+/// The text of a diagram that could not be laid out, one line per point.
+/// PowerPoint draws no frame, title or numbering of its own, so neither
+/// does this.
 pub(super) fn generate_smartart(out: &mut String, smartart: &SmartArt, width: f64, height: f64) {
+    if smartart.items.is_empty() {
+        return;
+    }
     let _ = writeln!(
         out,
-        "#block(width: {}pt, height: {}pt, stroke: 1pt + rgb(70, 130, 180), radius: 4pt, inset: 10pt, fill: rgb(245, 248, 255))[",
+        "#block(width: {}pt, height: {}pt, inset: 10pt)[",
         format_f64(width),
         format_f64(height),
     );
-    let _ = writeln!(
-        out,
-        "#align(center)[#text(size: 11pt, weight: \"bold\", fill: rgb(70, 130, 180))[SmartArt Diagram]]\n"
-    );
-
-    if smartart.items.is_empty() {
-        out.push_str("]\n");
-        return;
-    }
-
-    let has_hierarchy: bool = smartart.items.iter().any(|node| node.depth > 0);
-
-    if has_hierarchy {
-        generate_smartart_hierarchy(out, smartart);
-    } else {
-        generate_smartart_steps(out, smartart);
-    }
-
-    out.push_str("]\n");
-}
-
-fn generate_smartart_hierarchy(out: &mut String, smartart: &SmartArt) {
     for node in &smartart.items {
-        let escaped: String = escape_typst(&node.text);
-        if node.depth == 0 {
-            let _ = writeln!(out, "#text(weight: \"bold\")[{escaped}]");
-        } else {
-            let indent: f64 = node.depth as f64 * 16.0;
-            let branch: &str = if node.depth == 1 { "├" } else { "└" };
-            let _ = writeln!(
-                out,
-                "#pad(left: {}pt)[{branch} {escaped}]",
-                format_f64(indent),
-            );
-        }
-    }
-}
-
-fn generate_smartart_steps(out: &mut String, smartart: &SmartArt) {
-    for (index, node) in smartart.items.iter().enumerate() {
-        let escaped: String = escape_typst(&node.text);
-        let step_number: usize = index + 1;
         let _ = writeln!(
             out,
-            "#box(stroke: 0.5pt + rgb(70, 130, 180), radius: 3pt, inset: 6pt)[#text(weight: \"bold\")[{}. ] {escaped}]",
-            step_number,
+            "#pad(left: {}pt)[{}]",
+            format_f64(node.depth as f64 * 16.0),
+            escape_typst(&node.text),
         );
-        if index + 1 < smartart.items.len() {
-            let _ = writeln!(out, "#align(center)[#text(size: 14pt)[↓]]");
-        }
     }
+    out.push_str("]\n");
 }
 
 #[cfg(test)]

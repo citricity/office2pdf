@@ -920,7 +920,7 @@ fn test_image_with_shapes_and_text() {
 }
 
 #[test]
-fn test_image_missing_rid_ignored() {
+fn test_image_missing_rid_draws_a_blank_frame() {
     let pic = make_pic_xml(0, 0, 1_000_000, 1_000_000, "rId99");
     let slide_xml = make_slide_xml(&[pic]);
     let data = build_test_pptx(SLIDE_CX, SLIDE_CY, &[slide_xml]);
@@ -928,11 +928,10 @@ fn test_image_missing_rid_ignored() {
     let (doc, _warnings) = parser.parse(&data, &ConvertOptions::default()).unwrap();
 
     let page = first_fixed_page(&doc);
-    assert_eq!(
-        page.elements.len(),
-        0,
-        "Missing image ref should be skipped"
-    );
+    // PowerPoint shows the box it has no image for, white with a thin line.
+    assert_eq!(page.elements.len(), 1);
+    let frame = get_shape(&page.elements[0]);
+    assert_eq!(frame.fill, Some(Color::white()));
 }
 
 #[test]

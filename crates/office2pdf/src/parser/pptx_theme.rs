@@ -6,6 +6,8 @@ use crate::parser::xml_util::OOXML_XML_VERSION;
 /// Parsed theme data from ppt/theme/theme1.xml.
 #[derive(Debug, Clone, Default)]
 pub(super) struct ThemeData {
+    /// The part it was read from, whose relationships name its pictures.
+    pub(super) part: String,
     /// Color scheme: scheme name (e.g., "dk1", "accent1") → Color.
     pub(super) colors: HashMap<String, Color>,
     /// Major (heading) font family name.
@@ -21,13 +23,15 @@ pub(super) struct ThemeData {
     /// Each `<a:fmtScheme>/<a:lnStyleLst>/<a:ln>` entry, for
     /// `<a:lnRef idx="N">` outline resolution.
     pub(super) line_styles: Vec<ThemeLineStyle>,
+    /// Raw XML of the fill inside each of those entries.
+    pub(super) line_style_paints: Vec<String>,
     /// Raw XML of each `<a:fmtScheme>/<a:effectStyleLst>/<a:effectStyle>`
     /// entry, for `<a:effectRef idx="N">` resolution.
     pub(super) effect_styles: Vec<String>,
 }
 
 /// Effective scheme-color aliases for a slide part.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct ColorMapData {
     pub(super) aliases: HashMap<String, String>,
 }
@@ -48,7 +52,7 @@ pub(super) fn default_color_map() -> ColorMapData {
     ColorMapData { aliases }
 }
 
-fn parse_color_map_attrs(element: &BytesStart<'_>) -> ColorMapData {
+pub(super) fn parse_color_map_attrs(element: &BytesStart<'_>) -> ColorMapData {
     let mut aliases = HashMap::new();
     for key in COLOR_MAP_KEYS {
         if let Some(target) = get_attr_str(element, key.as_bytes()) {
@@ -89,7 +93,75 @@ pub(super) fn parse_master_color_map(xml: &str) -> ColorMapData {
 pub(super) struct PptxMasterTextStyles {
     pub(super) title: PptxTextBodyStyleDefaults,
     pub(super) body: PptxTextBodyStyleDefaults,
+    /// The text of everything that is neither a title nor a body placeholder:
+    /// the presentation's `defaultTextStyle`. PowerPoint takes nothing for it
+    /// from the master's `otherStyle`.
     pub(super) other: PptxTextBodyStyleDefaults,
+    /// The text of table cells: `otherStyle`, but always in the theme's minor
+    /// font and text colour.
+    pub(super) table: PptxTextBodyStyleDefaults,
+    /// Whether the master states no `bodyStyle`: PowerPoint then sets a
+    /// subtitle as a title.
+    pub(super) subtitle_is_title: bool,
+}
+
+/// The font of a list style that states nothing.
+const EMPTY_STYLE_FONT: &str = "Arial";
+
+/// Read the presentation's `defaultTextStyle`.
+pub(super) fn parse_default_text_style(
+    xml: &str,
+    theme: &ThemeData,
+    color_map: &ColorMapData,
+) -> PptxTextBodyStyleDefaults {
+    let mut reader = Reader::from_str(xml);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"defaultTextStyle" => {
+                return parse_pptx_list_style(&mut reader, theme, color_map);
+            }
+            Ok(Event::Eof) | Err(_) => return PptxTextBodyStyleDefaults::default(),
+            _ => {}
+        }
+    }
+}
+
+/// An empty `titleStyle` or `bodyStyle`.
+fn empty_style() -> PptxTextBodyStyleDefaults {
+    let mut style = PptxTextBodyStyleDefaults::default();
+    style.default_run.font_size = Some(18.0);
+    style.default_run.font_family = Some(EMPTY_STYLE_FONT.to_string());
+    style
+}
+
+/// The styles of a master that states none, which are those of PowerPoint's
+/// own blank presentation.
+fn missing_styles(theme: &ThemeData) -> PptxMasterTextStyles {
+    const BODY_SIZES_PT: [f64; 9] = [28.0, 24.0, 20.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0];
+    let mut styles = PptxMasterTextStyles {
+        subtitle_is_title: true,
+        ..Default::default()
+    };
+    let spacing = Some(LineSpacing::Proportional(0.9));
+    // It gives titles a first level only.
+    styles.title = empty_style();
+    let title = styles.title.levels.entry(0).or_default();
+    title.paragraph.line_spacing = spacing;
+    title.run.font_size = Some(44.0);
+    title.run.font_family.clone_from(&theme.major_font);
+
+    let body = &mut styles.body;
+    body.default_paragraph.line_spacing = spacing;
+    body.default_run.font_family.clone_from(&theme.minor_font);
+    body.default_bullet.kind = Some(PptxBulletKind::Character("\u{2022}".to_string()));
+    body.default_bullet.font = Some(PptxBulletFontSource::Explicit(EMPTY_STYLE_FONT.to_string()));
+    for (level, size) in (0u32..).zip(BODY_SIZES_PT) {
+        let style = body.levels.entry(level).or_default();
+        style.run.font_size = Some(size);
+        style.paragraph.indent_left = Some(18.0 + 36.0 * f64::from(level));
+        style.paragraph.indent_first_line = Some(-18.0);
+    }
+    styles
 }
 
 pub(super) fn parse_master_text_styles(
@@ -98,7 +170,7 @@ pub(super) fn parse_master_text_styles(
     color_map: &ColorMapData,
 ) -> PptxMasterTextStyles {
     let mut reader = Reader::from_str(xml);
-    let mut styles = PptxMasterTextStyles::default();
+    let mut styles = missing_styles(theme);
 
     loop {
         match reader.read_event() {
@@ -107,10 +179,19 @@ pub(super) fn parse_master_text_styles(
                     styles.title = parse_pptx_list_style(&mut reader, theme, color_map);
                 }
                 b"bodyStyle" => {
+                    styles.subtitle_is_title = false;
                     styles.body = parse_pptx_list_style(&mut reader, theme, color_map);
                 }
                 b"otherStyle" => {
-                    styles.other = parse_pptx_list_style(&mut reader, theme, color_map);
+                    styles.table = parse_pptx_list_style(&mut reader, theme, color_map);
+                }
+                _ => {}
+            },
+            Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
+                b"titleStyle" => styles.title = empty_style(),
+                b"bodyStyle" => {
+                    styles.subtitle_is_title = false;
+                    styles.body = empty_style();
                 }
                 _ => {}
             },
@@ -120,6 +201,17 @@ pub(super) fn parse_master_text_styles(
         }
     }
 
+    let text_color = resolve_scheme_color(theme, color_map, "tx1");
+    let table = &mut styles.table;
+    for run in std::iter::once(&mut table.default_run)
+        .chain(table.levels.values_mut().map(|level| &mut level.run))
+    {
+        run.font_family.clone_from(&theme.minor_font);
+        run.east_asian_font_family = None;
+        run.color = text_color;
+        run.color_alpha = None;
+        run.glyph_fill = None;
+    }
     styles
 }
 
@@ -203,6 +295,7 @@ pub(super) fn parse_theme_xml(xml: &str) -> ThemeData {
     let fonts = drawingml::parse_theme_font_scheme(xml);
     let trimmed = |face: String| face.trim().to_owned();
     ThemeData {
+        part: String::new(),
         colors: drawingml::parse_theme_color_scheme(xml),
         major_font: fonts.major_latin.map(trimmed).filter(|s| !s.is_empty()),
         minor_font: fonts.minor_latin.map(trimmed).filter(|s| !s.is_empty()),
@@ -210,6 +303,10 @@ pub(super) fn parse_theme_xml(xml: &str) -> ThemeData {
         bg_fill_styles: extract_style_list_entries(xml, b"bgFillStyleLst"),
         effect_styles: extract_style_list_entries(xml, b"effectStyleLst"),
         line_styles: extract_line_styles(xml),
+        line_style_paints: extract_style_list_entries(xml, b"lnStyleLst")
+            .iter()
+            .map(|entry| line_paint(entry).unwrap_or_default().to_string())
+            .collect(),
     }
 }
 
@@ -410,6 +507,34 @@ pub(super) fn parse_background_ref(
     theme: &ThemeData,
     color_map: &ColorMapData,
 ) -> Option<(Option<Color>, Option<GradientFill>)> {
+    let (entry, base_color) = background_style(xml, theme, color_map)?;
+    resolve_theme_fill_entry(entry, base_color, theme, color_map)
+}
+
+/// A `<p:bgRef>` to one of the theme's picture fills: the fill as a
+/// background of its own, and the theme with the reference's colour in place.
+pub(super) fn parse_background_picture_ref(
+    xml: &str,
+    theme: &ThemeData,
+    color_map: &ColorMapData,
+) -> Option<(String, ThemeData)> {
+    let (entry, base_color) = background_style(xml, theme, color_map)?;
+    if !entry.contains("blipFill") {
+        return None;
+    }
+    let mut theme: ThemeData = theme.clone();
+    if let Some(color) = base_color {
+        theme.colors.insert("phClr".to_string(), color);
+    }
+    Some((format!("<p:bg><p:bgPr>{entry}</p:bgPr></p:bg>"), theme))
+}
+
+/// The theme fill a `<p:bgRef>` names and the colour it gives it.
+fn background_style<'t>(
+    xml: &str,
+    theme: &'t ThemeData,
+    color_map: &ColorMapData,
+) -> Option<(&'t str, Option<Color>)> {
     let mut reader = Reader::from_str(xml);
     let mut in_bg = false;
     let mut in_bg_ref = false;
@@ -424,7 +549,7 @@ pub(super) fn parse_background_ref(
                     in_bg_ref = true;
                     style_index = get_attr_i64(e, b"idx").unwrap_or(0);
                 }
-                b"srgbClr" | b"schemeClr" | b"sysClr" if in_bg_ref => {
+                name if crate::parser::drawingml::is_color(name) && in_bg_ref => {
                     base_color = parse_color_from_start(&mut reader, e, theme, color_map).color;
                 }
                 _ => {}
@@ -434,7 +559,7 @@ pub(super) fn parse_background_ref(
                     in_bg_ref = true;
                     style_index = get_attr_i64(e, b"idx").unwrap_or(0);
                 }
-                b"srgbClr" | b"schemeClr" | b"sysClr" if in_bg_ref => {
+                name if crate::parser::drawingml::is_color(name) && in_bg_ref => {
                     base_color = parse_color_from_empty(e, theme, color_map).color;
                 }
                 _ => {}
@@ -458,8 +583,7 @@ pub(super) fn parse_background_ref(
     } else {
         return None;
     };
-
-    resolve_theme_fill_entry(entry, base_color, theme, color_map)
+    Some((entry, base_color))
 }
 
 /// Resolve a shape's 1-based `<a:fillRef idx>` against the theme's
@@ -472,6 +596,25 @@ pub(super) fn resolve_fill_ref(
 ) -> Option<(Option<Color>, Option<GradientFill>)> {
     let entry: &str = theme.fill_styles.get(style_index.checked_sub(1)?)?;
     resolve_theme_fill_entry(entry, base_color, theme, color_map)
+}
+
+/// The colour the theme's 1-based line style draws `base_color` with.
+pub(super) fn resolve_theme_line_color(
+    style_index: usize,
+    base_color: Color,
+    theme: &ThemeData,
+    color_map: &ColorMapData,
+) -> Option<Color> {
+    let entry: &str = theme.line_style_paints.get(style_index.checked_sub(1)?)?;
+    resolve_theme_fill_entry(entry, Some(base_color), theme, color_map)?.0
+}
+
+/// The `<a:solidFill>` inside a theme `<a:ln>`.
+fn line_paint(entry: &str) -> Option<&str> {
+    const CLOSE: &str = "</a:solidFill>";
+    let from: usize = entry.find("<a:solidFill>")?;
+    let to: usize = entry[from..].find(CLOSE)? + from + CLOSE.len();
+    entry.get(from..to)
 }
 
 fn resolve_theme_fill_entry(
@@ -509,6 +652,15 @@ pub(super) fn parse_background_color(
     theme: &ThemeData,
     color_map: &ColorMapData,
 ) -> Option<Color> {
+    parse_background_paint(xml, theme, color_map)?.color
+}
+
+/// The solid paint of a `<p:bg>`, alpha included.
+pub(super) fn parse_background_paint(
+    xml: &str,
+    theme: &ThemeData,
+    color_map: &ColorMapData,
+) -> Option<ParsedColor> {
     let mut reader = Reader::from_str(xml);
     let mut in_bg = false;
     let mut in_bg_pr = false;
@@ -522,8 +674,8 @@ pub(super) fn parse_background_color(
                     b"bg" => in_bg = true,
                     b"bgPr" if in_bg => in_bg_pr = true,
                     b"solidFill" if in_bg_pr => in_solid_fill = true,
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if in_solid_fill => {
-                        return parse_color_from_start(&mut reader, e, theme, color_map).color;
+                    name if crate::parser::drawingml::is_color(name) && in_solid_fill => {
+                        return Some(parse_color_from_start(&mut reader, e, theme, color_map));
                     }
                     _ => {}
                 }
@@ -531,8 +683,8 @@ pub(super) fn parse_background_color(
             Ok(Event::Empty(ref e)) => {
                 let local = e.local_name();
                 match local.as_ref() {
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if in_solid_fill => {
-                        return parse_color_from_empty(e, theme, color_map).color;
+                    name if crate::parser::drawingml::is_color(name) && in_solid_fill => {
+                        return Some(parse_color_from_empty(e, theme, color_map));
                     }
                     _ => {}
                 }
@@ -555,6 +707,41 @@ pub(super) fn parse_background_color(
     None
 }
 
+/// Start a `<a:path>` gradient, which spreads from the middle until its
+/// `<a:fillToRect>` says otherwise.
+fn gradient_path(element: &BytesStart<'_>) -> GradientPath {
+    GradientPath {
+        shape: match get_attr_str(element, b"path").as_deref() {
+            Some("circle") => GradientPathShape::Circle,
+            Some("rect") => GradientPathShape::Rectangle,
+            _ => GradientPathShape::Shape,
+        },
+        focus: [0.5; 4],
+        bounds: [0.0, 0.0, 1.0, 1.0],
+    }
+}
+
+/// Read `<a:fillToRect>` or `<a:tileRect>`, whose attributes are insets.
+fn bound_gradient_path(path: &mut Option<GradientPath>, element: &BytesStart<'_>) {
+    let Some(path) = path else {
+        return;
+    };
+    let inset = |key: &[u8]| {
+        (get_attr_i64(element, key).unwrap_or(0) as f64 / 100_000.0).clamp(-100.0, 100.0)
+    };
+    let edges: [f64; 4] = [
+        inset(b"l"),
+        inset(b"t"),
+        1.0 - inset(b"r"),
+        1.0 - inset(b"b"),
+    ];
+    if element.local_name().as_ref() == b"tileRect" {
+        path.bounds = edges;
+    } else {
+        path.focus = edges;
+    }
+}
+
 /// Parse gradient fill from a `<p:bg>` element within a slide/layout/master XML.
 pub(super) fn parse_background_gradient(
     xml: &str,
@@ -571,6 +758,7 @@ pub(super) fn parse_background_gradient(
 
     let mut stops: Vec<GradientStop> = Vec::new();
     let mut angle: f64 = 0.0;
+    let mut path: Option<GradientPath> = None;
 
     loop {
         match reader.read_event() {
@@ -580,12 +768,13 @@ pub(super) fn parse_background_gradient(
                     b"bg" => in_bg = true,
                     b"bgPr" if in_bg => in_bg_pr = true,
                     b"gradFill" if in_bg_pr => in_grad_fill = true,
+                    b"path" if in_grad_fill => path = Some(gradient_path(e)),
                     b"gsLst" if in_grad_fill => in_gs_lst = true,
                     b"gs" if in_gs_lst => {
                         in_gs = true;
                         current_pos = get_attr_i64(e, b"pos").unwrap_or(0) as f64 / 100_000.0;
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if in_gs => {
+                    name if crate::parser::drawingml::is_color(name) && in_gs => {
                         if let Some(color) =
                             parse_color_from_start(&mut reader, e, theme, color_map).color
                         {
@@ -601,13 +790,17 @@ pub(super) fn parse_background_gradient(
             Ok(Event::Empty(ref e)) => {
                 let local = e.local_name();
                 match local.as_ref() {
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if in_gs => {
+                    name if crate::parser::drawingml::is_color(name) && in_gs => {
                         if let Some(color) = parse_color_from_empty(e, theme, color_map).color {
                             stops.push(GradientStop {
                                 position: current_pos,
                                 color,
                             });
                         }
+                    }
+                    b"path" if in_grad_fill => path = Some(gradient_path(e)),
+                    b"fillToRect" | b"tileRect" if in_grad_fill => {
+                        bound_gradient_path(&mut path, e);
                     }
                     b"lin" if in_grad_fill => {
                         if let Some(ang) = get_attr_i64(e, b"ang") {
@@ -622,7 +815,7 @@ pub(super) fn parse_background_gradient(
                 match local.as_ref() {
                     b"bg" => {
                         if !stops.is_empty() {
-                            return Some(GradientFill { stops, angle });
+                            return Some(GradientFill { stops, angle, path });
                         }
                         return None;
                     }
@@ -653,6 +846,7 @@ pub(super) fn parse_shape_gradient_fill(
     let mut current_pos: f64 = 0.0;
     let mut stops: Vec<GradientStop> = Vec::new();
     let mut angle: f64 = 0.0;
+    let mut path: Option<GradientPath> = None;
     let mut depth: usize = 1;
 
     loop {
@@ -661,12 +855,13 @@ pub(super) fn parse_shape_gradient_fill(
                 depth += 1;
                 let local = e.local_name();
                 match local.as_ref() {
+                    b"path" => path = Some(gradient_path(e)),
                     b"gsLst" => in_gs_lst = true,
                     b"gs" if in_gs_lst => {
                         in_gs = true;
                         current_pos = get_attr_i64(e, b"pos").unwrap_or(0) as f64 / 100_000.0;
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if in_gs => {
+                    name if crate::parser::drawingml::is_color(name) && in_gs => {
                         if let Some(color) =
                             parse_color_from_start(reader, e, theme, color_map).color
                         {
@@ -684,7 +879,7 @@ pub(super) fn parse_shape_gradient_fill(
             Ok(Event::Empty(ref e)) => {
                 let local = e.local_name();
                 match local.as_ref() {
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if in_gs => {
+                    name if crate::parser::drawingml::is_color(name) && in_gs => {
                         if let Some(color) = parse_color_from_empty(e, theme, color_map).color {
                             stops.push(GradientStop {
                                 position: current_pos,
@@ -692,6 +887,8 @@ pub(super) fn parse_shape_gradient_fill(
                             });
                         }
                     }
+                    b"path" => path = Some(gradient_path(e)),
+                    b"fillToRect" | b"tileRect" => bound_gradient_path(&mut path, e),
                     b"lin" => {
                         if let Some(ang) = get_attr_i64(e, b"ang") {
                             angle = ang as f64 / 60_000.0;
@@ -706,7 +903,7 @@ pub(super) fn parse_shape_gradient_fill(
                     if stops.is_empty() {
                         return None;
                     }
-                    return Some(GradientFill { stops, angle });
+                    return Some(GradientFill { stops, angle, path });
                 }
                 let local = e.local_name();
                 match local.as_ref() {
@@ -749,7 +946,7 @@ pub(super) fn parse_shape_pattern_fill(
                 match e.local_name().as_ref() {
                     b"fgClr" => target = Some(Target::Foreground),
                     b"bgClr" => target = Some(Target::Background),
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if target.is_some() => {
+                    name if crate::parser::drawingml::is_color(name) && target.is_some() => {
                         let color = parse_color_from_start(reader, e, theme, color_map).color;
                         match target {
                             Some(Target::Foreground) => foreground = color,
@@ -763,10 +960,7 @@ pub(super) fn parse_shape_pattern_fill(
                 }
             }
             Ok(Event::Empty(ref e)) => {
-                if matches!(
-                    e.local_name().as_ref(),
-                    b"srgbClr" | b"schemeClr" | b"sysClr"
-                ) {
+                if crate::parser::drawingml::is_color(e.local_name().as_ref()) {
                     let color = parse_color_from_empty(e, theme, color_map).color;
                     match target {
                         Some(Target::Foreground) => foreground = color,
@@ -941,7 +1135,7 @@ pub(super) fn parse_effect_list(
                         shdw_color = None;
                         shdw_opacity = 1.0;
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if in_outer_shdw => {
+                    name if crate::parser::drawingml::is_color(name) && in_outer_shdw => {
                         let parsed = parse_color_from_start(reader, e, theme, color_map);
                         shdw_color = parsed.color;
                         if let Some(alpha) = parsed.alpha {
@@ -968,7 +1162,7 @@ pub(super) fn parse_effect_list(
                             opacity: 1.0,
                         });
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if in_outer_shdw => {
+                    name if crate::parser::drawingml::is_color(name) && in_outer_shdw => {
                         let parsed = parse_color_from_empty(e, theme, color_map);
                         shdw_color = parsed.color;
                         if let Some(alpha) = parsed.alpha {

@@ -179,3 +179,42 @@ fn worksheet_smartart_text_reaches_the_pdf() {
     let text = pdf_extract::extract_text_from_mem(&result.pdf).unwrap();
     assert!(text.contains("Alpha") && text.contains("Beta"), "{text}");
 }
+
+/// The warp and the camera are drawn on slides only; here they must not take
+/// the text or the shape away.
+#[test]
+fn warped_and_turned_parts_print_plainly() {
+    const CAMERA: &str = r#"<a:scene3d><a:camera prst="isometricLeftDown"/><a:lightRig rig="threePt" dir="t"/></a:scene3d>"#;
+    let plain = cached_drawing();
+    let warped = plain.replace(
+        r#"<a:bodyPr anchor="ctr"/>"#,
+        &format!(r#"<a:bodyPr anchor="ctr"><a:prstTxWarp prst="textArchUp"/>{CAMERA}</a:bodyPr>"#),
+    );
+    let turned = plain
+        .replace("</dsp:spPr>", &format!("{CAMERA}</dsp:spPr>"))
+        .replace("dsp:txXfrm", "dsp:unknown");
+    let check = |cache: &str| {
+        let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        archive
+            .start_file("d.xml", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut archive, cache.as_bytes()).unwrap();
+        let bytes = archive.finish().unwrap().into_inner();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).unwrap();
+        let (elements, _) =
+            crate::parser::pptx::parse_cached_drawing_part(&mut archive, "d.xml", None).unwrap();
+        for element in elements {
+            assert!(
+                matches!(
+                    element.kind,
+                    crate::ir::FixedElementKind::Shape(_) | crate::ir::FixedElementKind::TextBox(_)
+                ),
+                "{:?}",
+                element.kind
+            );
+        }
+    };
+    check(&plain);
+    check(&warped);
+    check(&turned);
+}

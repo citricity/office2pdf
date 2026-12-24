@@ -1,0 +1,82 @@
+//! Windows metafiles (WMF and EMF) replayed as GDI would, for the pictures of
+//! a presentation: OLE previews, ActiveX control previews and plain pictures.
+//!
+//! PowerPoint plays a metafile's GDI records onto the page, so this does the
+//! same: [`emf`] and [`wmf`] read the two record formats and drive one device
+//! context ([`dc::DeviceContext`]), which writes an SVG in device units whose
+//! view box is the picture's frame. EMF+ comments are left out: the files
+//! that carry them carry the GDI records too.
+//!
+//! The older converters in `parser::emf` and `parser::wmf` still serve DOCX
+//! and XLSX, whose text placement was measured on their own Office exports.
+
+use super::drawingml::ImageColorChange;
+use crate::ir::Color;
+
+mod dc;
+mod emf;
+mod shapes;
+mod text;
+mod wmf;
+
+/// Whether `data` starts like a metafile this module plays, whatever the
+/// part is called: decks name EMF data `.wmf` and the other way round.
+pub(crate) fn is_metafile(data: &[u8]) -> bool {
+    emf::is_emf(data) || wmf::is_wmf(data)
+}
+
+/// The metafile as an SVG document, or `None` when it paints nothing.
+pub(crate) fn convert_to_svg(data: &[u8]) -> Option<Vec<u8>> {
+    if emf::is_emf(data) {
+        emf::play(data)
+    } else if wmf::is_wmf(data) {
+        wmf::play(data)
+    } else {
+        None
+    }
+}
+
+/// Apply a blip's `<a:clrChange>` to a converted metafile: what paints in one
+/// colour paints in the other, or not at all.
+pub(crate) fn change_color(svg: &[u8], change: ImageColorChange) -> Option<Vec<u8>> {
+    let hex = |color: Color| format!("\"#{:02x}{:02x}{:02x}\"", color.r, color.g, color.b);
+    let to = if change.to_alpha == 0 {
+        "\"none\"".to_string()
+    } else {
+        hex(change.to)
+    };
+    let from = hex(change.from);
+    Some(
+        std::str::from_utf8(svg)
+            .ok()?
+            .replace(&format!("fill={from}"), &format!("fill={to}"))
+            .replace(&format!("stroke={from}"), &format!("stroke={to}"))
+            .into_bytes(),
+    )
+}
+
+fn read_u16(data: &[u8], offset: usize) -> Option<u16> {
+    let bytes = data.get(offset..offset.checked_add(2)?)?;
+    Some(u16::from_le_bytes(bytes.try_into().ok()?))
+}
+
+fn read_i16(data: &[u8], offset: usize) -> Option<i16> {
+    read_u16(data, offset).map(|value| value as i16)
+}
+
+fn read_u32(data: &[u8], offset: usize) -> Option<u32> {
+    let bytes = data.get(offset..offset.checked_add(4)?)?;
+    Some(u32::from_le_bytes(bytes.try_into().ok()?))
+}
+
+fn read_i32(data: &[u8], offset: usize) -> Option<i32> {
+    read_u32(data, offset).map(|value| value as i32)
+}
+
+fn read_f32(data: &[u8], offset: usize) -> Option<f64> {
+    read_u32(data, offset).map(|value| f64::from(f32::from_bits(value)))
+}
+
+#[cfg(test)]
+#[path = "metafile_tests.rs"]
+mod tests;

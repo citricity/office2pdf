@@ -74,6 +74,12 @@ fn find_text_box_with_text<'a>(page: &'a FixedPage, needle: &str) -> &'a FixedEl
                     Block::Paragraph(paragraph) => {
                         paragraph.runs.iter().any(|run| run.text.contains(needle))
                     }
+                    Block::List(list) => list
+                        .items
+                        .iter()
+                        .flat_map(|item| &item.content)
+                        .flat_map(|paragraph| &paragraph.runs)
+                        .any(|run| run.text.contains(needle)),
                     _ => false,
                 })
             } else {

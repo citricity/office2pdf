@@ -4,7 +4,7 @@
 //! and omml parsers.
 
 use quick_xml::Reader;
-use quick_xml::events::Event;
+use quick_xml::events::{BytesStart, Event};
 
 use crate::ir::Color;
 
@@ -167,3 +167,43 @@ pub(crate) fn parse_rels_id_target(xml: &str) -> std::collections::HashMap<Strin
 #[cfg(test)]
 #[path = "xml_util_tests.rs"]
 mod tests;
+
+/// Which of the drawing groups open around an element are hidden, for a scan
+/// that goes through a slide without building its groups. PowerPoint leaves
+/// out everything a hidden group holds.
+#[derive(Default)]
+pub(crate) struct HiddenGroups {
+    open: Vec<bool>,
+    in_properties: bool,
+}
+
+impl HiddenGroups {
+    /// Note a start tag, or an empty element.
+    pub(crate) fn open(&mut self, element: &BytesStart<'_>, is_empty: bool) {
+        match element.local_name().as_ref() {
+            b"grpSp" if !is_empty => self.open.push(false),
+            b"nvGrpSpPr" => self.in_properties = !is_empty,
+            b"cNvPr" if self.in_properties => {
+                if let Some(is_hidden) = self.open.last_mut() {
+                    *is_hidden = get_attr_str(element, b"hidden")
+                        .is_some_and(|value| value == "1" || value == "true");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn close(&mut self, local_name: &[u8]) {
+        match local_name {
+            b"grpSp" => {
+                self.open.pop();
+            }
+            b"nvGrpSpPr" => self.in_properties = false,
+            _ => {}
+        }
+    }
+
+    pub(crate) fn is_inside_hidden(&self) -> bool {
+        self.open.contains(&true)
+    }
+}

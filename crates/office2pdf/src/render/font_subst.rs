@@ -1180,6 +1180,37 @@ pub fn is_primary_font_available(font_family: &str) -> bool {
     })
 }
 
+/// Whether the substitution table names faces for this very family, beyond
+/// those of its class.
+pub(crate) fn has_named_substitutes(font_family: &str) -> bool {
+    table_entry(&normalized_lookup_key(font_family)).is_some()
+}
+
+/// Whether the document or the caller brought the font along.
+pub(crate) fn is_supplied_font(font_family: &str) -> bool {
+    ACTIVE_FONT_CONTEXT.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .is_some_and(|context| context.is_user_family(font_family))
+    })
+}
+
+/// Whether a bold request finds a heavy enough face. On Windows a member such
+/// as `Calibri Light` or `Arial Black` is a family of its own, without a bold.
+pub(crate) fn has_bold_face(font_family: &str) -> bool {
+    const HEAVY: u16 = 600;
+    const BLACK: u16 = 900;
+    if let Some(weight) = weight_stated_by_family_name(font_family) {
+        return (HEAVY..BLACK).contains(&weight.to_number());
+    }
+    ACTIVE_FONT_CONTEXT.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .and_then(|context| context.face_weights(font_family))
+            .is_none_or(|weights| weights.iter().any(|weight| *weight >= HEAVY))
+    })
+}
+
 /// The East Asian script a run's text is written in, as font selection sees it.
 ///
 /// A run states a family; the text states a script, and the two need not agree.
@@ -1936,12 +1967,19 @@ fn visit_block_fonts(block: &Block, visitor: &mut impl FnMut(&str, &str) -> bool
                 .all(|paragraph| visit_paragraph_fonts(paragraph, visitor))
         }),
         Block::Chart(chart) => visit_chart_fonts(chart, visitor),
-        Block::DrawingGroup(group) => group.elements.iter().all(|element| match &element.kind {
-            FixedElementKind::TextBox(text_box) => visit_blocks_fonts(&text_box.content, visitor),
-            FixedElementKind::Table(table) => visit_table_fonts(table, visitor),
-            FixedElementKind::Chart(chart) => visit_chart_fonts(chart, visitor),
-            _ => true,
-        }),
+        Block::DrawingGroup(group) => {
+            group
+                .elements
+                .iter()
+                .all(|element| match unprojected(&element.kind) {
+                    FixedElementKind::TextBox(text_box) => {
+                        visit_blocks_fonts(&text_box.content, visitor)
+                    }
+                    FixedElementKind::Table(table) => visit_table_fonts(table, visitor),
+                    FixedElementKind::Chart(chart) => visit_chart_fonts(chart, visitor),
+                    _ => true,
+                })
+        }
         Block::Image(_)
         | Block::InlineImages(_)
         | Block::FloatingImage(_)
@@ -2094,6 +2132,15 @@ const CONTEXT_FREE_FALLBACK_FAMILIES: [&str; 2] = ["Arial", "Times New Roman"];
 /// over. Both halves decide which face the run ends up in.
 type FontRequest = (String, TextScript);
 
+/// The element a camera's projection or a text warp wraps.
+fn unprojected(kind: &FixedElementKind) -> &FixedElementKind {
+    match kind {
+        FixedElementKind::Projected(projected) => unprojected(&projected.element.kind),
+        FixedElementKind::Warped(warped) => &warped.element.kind,
+        kind => kind,
+    }
+}
+
 fn collect_block_fonts(block: &Block, fonts: &mut BTreeSet<FontRequest>) {
     visit_block_fonts(block, &mut |font, text| {
         fonts.insert((font.to_string(), text_script(text)));
@@ -2133,7 +2180,7 @@ fn collect_document_font_requests(doc: &Document) -> BTreeSet<FontRequest> {
             }
             Page::Fixed(page) => {
                 for element in &page.elements {
-                    match &element.kind {
+                    match unprojected(&element.kind) {
                         FixedElementKind::TextBox(text_box) => {
                             for block in &text_box.content {
                                 collect_block_fonts(block, &mut fonts);
@@ -2148,7 +2195,9 @@ fn collect_document_font_requests(doc: &Document) -> BTreeSet<FontRequest> {
                         }
                         FixedElementKind::Image(_)
                         | FixedElementKind::Shape(_)
-                        | FixedElementKind::SmartArt(_) => {}
+                        | FixedElementKind::SmartArt(_)
+                        | FixedElementKind::Projected(_)
+                        | FixedElementKind::Warped(_) => {}
                     }
                 }
             }
@@ -2229,20 +2278,33 @@ pub(crate) fn document_requests_font_families(doc: &Document) -> bool {
                     .is_some_and(header_footer_requests_font_family)
                 || page.content.iter().any(block_requests_font_family)
         }
-        Page::Fixed(page) => page.elements.iter().any(|element| match &element.kind {
-            FixedElementKind::TextBox(text_box) => {
-                text_box.content.iter().any(block_requests_font_family)
-            }
-            FixedElementKind::Table(table) => table_requests_font_family(table),
-            // A slide whose only font request is a chart's face still needs the
-            // context resolved (#668).
-            FixedElementKind::Chart(chart) => {
-                !visit_chart_fonts(chart, &mut font_family_uses_context_free_fallbacks)
-            }
-            FixedElementKind::Image(_)
-            | FixedElementKind::Shape(_)
-            | FixedElementKind::SmartArt(_) => false,
-        }),
+        Page::Fixed(page) => page
+            .elements
+            .iter()
+            .any(|element| match unprojected(&element.kind) {
+                FixedElementKind::TextBox(text_box) => {
+                    text_box.content.iter().any(block_requests_font_family)
+                }
+                FixedElementKind::Table(table) => table_requests_font_family(table),
+                // A slide whose only font request is a chart's face still needs the
+                // context resolved (#668).
+                FixedElementKind::Chart(chart) => {
+                    !visit_chart_fonts(chart, &mut font_family_uses_context_free_fallbacks)
+                }
+                // A replayed metafile names its faces inside the picture.
+                FixedElementKind::Image(image) => {
+                    const FAMILY: &[u8] = b"font-family=";
+                    image.format == crate::ir::ImageFormat::Svg
+                        && image
+                            .data
+                            .windows(FAMILY.len())
+                            .any(|bytes| bytes == FAMILY)
+                }
+                FixedElementKind::Shape(_)
+                | FixedElementKind::SmartArt(_)
+                | FixedElementKind::Projected(_)
+                | FixedElementKind::Warped(_) => false,
+            }),
         Page::Sheet(page) => {
             page.header_footer_stories()
                 .any(header_footer_requests_font_family)

@@ -308,3 +308,50 @@ fn test_pptx_scatter_chart_is_plotted_without_data_table_warning() {
         ConvertWarning::FallbackUsed { format, to, .. } if format == "PPTX" && to == "data table"
     )).count(), 0, "{warnings:?}");
 }
+
+/// Two frames may show one chart part, each at its own place in the order.
+#[test]
+fn a_chart_shown_twice_keeps_both_places() {
+    let frame = make_chart_graphic_frame(0, 0, 1_000_000, 1_000_000, "rId2");
+    let between = make_text_box(0, 0, 500_000, 200_000, "Between");
+    let hidden = frame.replacen("<p:cNvPr ", r#"<p:cNvPr hidden="1" "#, 1);
+    let data = build_test_pptx_with_chart(
+        SLIDE_CX,
+        SLIDE_CY,
+        &make_slide_xml(&[hidden, frame.clone(), between, frame]),
+        "rId2",
+        &make_bar_chart_xml("T", &["a"], &[1.0]),
+    );
+    let (doc, _) = PptxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let is_chart: Vec<bool> = first_fixed_page(&doc)
+        .elements
+        .iter()
+        .map(|element| matches!(element.kind, FixedElementKind::Chart(_)))
+        .collect();
+    assert_eq!(is_chart, [true, false, true]);
+}
+
+#[test]
+fn a_chart_or_diagram_in_a_hidden_group_is_left_out() {
+    let group = |mark: &str, inner: &str| {
+        format!(
+            r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="9" name="g"{mark}/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{inner}</p:grpSp>"#
+        )
+    };
+    let chart = make_chart_graphic_frame(0, 0, 9, 9, "rId2");
+    let diagram = chart
+        .replace("c:chart ", "dgm:relIds ")
+        .replace("r:id=", "r:dm=");
+    let count = |xml: &str| {
+        (
+            package::scan_chart_refs(xml).len(),
+            crate::parser::smartart::scan_smartart_refs(xml).len(),
+        )
+    };
+    let both = chart + &diagram;
+    assert_eq!(count(&group("", &both)), (1, 1));
+    let hidden = group(r#" hidden="1""#, &group("", &both));
+    assert_eq!(count(&hidden), (0, 0));
+    // The group's end is the end of it.
+    assert_eq!(count(&(hidden + &both)), (1, 1));
+}

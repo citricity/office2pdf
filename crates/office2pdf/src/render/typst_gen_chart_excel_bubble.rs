@@ -7,6 +7,9 @@ use crate::ir::{ChartSeries, ChartValueAxisRole};
 /// How far each end of an automatic axis stands back at a bubble scale of
 /// 100, as a share of what the points span.
 const REACH_SHARE: f64 = 0.15;
+/// The same on a slide: a point at 2.58 of an axis from zero ends it at 3.5,
+/// and one at 2.57 at 3.
+const SLIDE_REACH_SHARE: f64 = 1.0 / 6.0;
 /// What the plots leave of the chart that a bubble is measured by.
 const MARGIN_PT: f64 = 10.0;
 /// The span of an axis whose series state sizes and no places.
@@ -71,11 +74,17 @@ pub(super) fn value_scale(
     } else {
         1.0
     };
-    let reach: f64 = REACH_SHARE * scale_of(chart) * span;
+    let on_slide: bool = chart.axis_details.on_slide;
+    let share: f64 = if on_slide {
+        SLIDE_REACH_SHARE
+    } else {
+        REACH_SHARE
+    };
+    let reach: f64 = share * scale_of(chart) * span;
     let low: f64 = min - reach;
     // An end that falls on zero itself is pushed out a unit further.
     let low: f64 = if low.abs() < 1e-9 * span {
-        -1e-8 * span
+        if on_slide { 0.0 } else { -1e-8 * span }
     } else if from_zero {
         low.min(0.0)
     } else {
@@ -158,8 +167,9 @@ pub(super) fn write_series(
         let radius: f64 = widest / 2.0 * if bubbles.by_width { part } else { part.sqrt() };
         let fill: String = match series_fill(series, at, index, &chart.theme_accent_colors) {
             fill if fill == "none" => color.to_string(),
-            fill => fill,
+            fill => point_paint(series, index, &fill),
         };
+        look::write_disc_shadow(out, series, (x, y), (radius, radius), 0.0);
         let _ = writeln!(
             out,
             "#place(top + left, dx: {}pt, dy: {}pt, circle(radius: {}pt, fill: {fill}, stroke: {}))",

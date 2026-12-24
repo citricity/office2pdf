@@ -1,0 +1,208 @@
+use super::*;
+use crate::ir::{PowerPointParagraph, PowerPointTextBody};
+
+const FACE: &str = "Libertinus Serif";
+
+fn text(lines: usize, size: f64) -> TextBoxData {
+    TextBoxData {
+        content: (0..lines)
+            .map(|_| {
+                Block::Paragraph(Paragraph {
+                    style: ParagraphStyle::default(),
+                    runs: vec![Run {
+                        text: "x".to_string(),
+                        style: TextStyle {
+                            font_family: Some(FACE.to_string()),
+                            font_size: Some(size),
+                            ..TextStyle::default()
+                        },
+                        href: None,
+                        footnote: None,
+                        inline_box: None,
+                    }],
+                })
+            })
+            .collect(),
+        padding: Insets {
+            top: 3.0,
+            right: 5.0,
+            bottom: 4.0,
+            left: 5.0,
+        },
+        vertical_align: TextBoxVerticalAlign::Bottom,
+        fill: None,
+        opacity: None,
+        stroke: None,
+        shape_kind: None,
+        no_wrap: false,
+        auto_fit: false,
+        text_rotation_deg: None,
+        shape_rotation_deg: None,
+        powerpoint: Some(Box::new(PowerPointTextBody {
+            paragraphs: vec![
+                PowerPointParagraph {
+                    mark_font_size_pt: size,
+                    ..PowerPointParagraph::default()
+                };
+                lines
+            ],
+            columns: 1,
+            ..PowerPointTextBody::default()
+        })),
+    }
+}
+
+fn cell(row: usize, column: usize, row_span: usize, text: TextBoxData) -> PowerPointTableCell {
+    PowerPointTableCell {
+        row,
+        column,
+        row_span,
+        column_span: 1,
+        text,
+        fill: None,
+        fill_alpha: None,
+        gradient_fill: None,
+        pattern_fill: None,
+        picture_fill: None,
+    }
+}
+
+/// The baselines of the table's texts from its top, in cell order.
+fn baselines(cells: Vec<PowerPointTableCell>, rows: usize) -> Vec<f64> {
+    let table = PowerPointTable {
+        column_widths: vec![60.0, 60.0],
+        row_heights: vec![10.0; rows],
+        background: None,
+        cells,
+        lines: Vec::new(),
+    };
+    let page = Page::Fixed(FixedPage {
+        size: PageSize {
+            width: 400.0,
+            height: 400.0,
+        },
+        elements: vec![FixedElement {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+            kind: FixedElementKind::Table(Table {
+                powerpoint: Some(Box::new(table)),
+                ..Table::default()
+            }),
+        }],
+        background_color: None,
+        background_gradient: None,
+        links: Vec::new(),
+    });
+    let document = Document {
+        metadata: crate::ir::Metadata::default(),
+        pages: vec![page],
+        styles: crate::ir::StyleSheet::default(),
+    };
+    let pdf = crate::render_document(&document).expect("the slide should render");
+    super::super::pptx_text_layout::tests::glyph_positions(&pdf)
+        .into_iter()
+        .map(|(_, y)| y)
+        .collect()
+}
+
+#[track_caller]
+fn assert_near(actual: &[f64], expected: &[f64]) {
+    assert_eq!(actual.len(), expected.len(), "{actual:?}");
+    for (actual, expected) in actual.iter().zip(expected) {
+        assert!(
+            (actual - expected).abs() < 0.1,
+            "{actual} is not {expected}"
+        );
+    }
+}
+
+fn descent(size: f64) -> f64 {
+    crate::render::pdf::powerpoint_line_box_em(FACE)
+        .expect("the embedded face measures")
+        .1
+        * size
+}
+
+#[test]
+fn a_row_grows_to_its_highest_text_and_margins() {
+    // 2 lines of 20pt are 48pt high, with the margins 55pt.
+    let actual = baselines(
+        vec![
+            cell(0, 0, 1, text(2, 20.0)),
+            cell(0, 1, 1, text(1, 10.0)),
+            cell(1, 0, 1, text(1, 10.0)),
+        ],
+        2,
+    );
+    let first = 51.0 - descent(20.0);
+    assert_near(
+        &actual,
+        &[
+            first - 24.0,
+            first,
+            51.0 - descent(10.0),
+            55.0 + 15.0 - descent(10.0),
+        ],
+    );
+}
+
+#[test]
+fn a_spanning_cell_grows_the_last_row_it_covers() {
+    // The first row is 19pt high; the 55pt the span needs make the second 36.
+    let actual = baselines(
+        vec![
+            cell(0, 0, 2, text(2, 20.0)),
+            cell(0, 1, 1, text(1, 10.0)),
+            cell(1, 1, 1, text(1, 10.0)),
+        ],
+        2,
+    );
+    assert_near(&actual[2..], &[15.0 - descent(10.0), 51.0 - descent(10.0)]);
+}
+
+#[test]
+fn turned_text_does_not_grow_its_row() {
+    let mut turned = text(1, 20.0);
+    turned.text_rotation_deg = Some(90.0);
+    let actual = baselines(vec![cell(0, 0, 1, turned), cell(1, 0, 1, text(1, 10.0))], 2);
+    assert_near(&actual[1..], &[10.0 + 15.0 - descent(10.0)]);
+}
+
+/// A cell's picture is stretched over the height its row grew to, and a
+/// pattern is painted like a shape's.
+#[test]
+fn a_picture_and_a_pattern_fill_their_cells() {
+    let mut data = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(2, 2)
+        .write_to(&mut data, image::ImageFormat::Png)
+        .unwrap();
+    let mut picture = ImageData::plain(data.into_inner().into(), ImageFormat::Png);
+    picture.fill_rect = Some(crate::ir::ImageFillRect {
+        left: 0.25,
+        ..Default::default()
+    });
+    let mut pictured = cell(0, 0, 1, text(4, 12.0));
+    pictured.picture_fill = Some(Box::new(picture));
+    let mut patterned = cell(0, 1, 1, text(1, 12.0));
+    patterned.pattern_fill = Some(PatternFill {
+        preset: crate::ir::PatternPreset::Percent50,
+        foreground: Color::new(255, 0, 0),
+        background: Color::new(0, 255, 0),
+    });
+    let table = PowerPointTable {
+        column_widths: vec![60.0, 60.0],
+        row_heights: vec![10.0],
+        background: None,
+        cells: vec![pictured.clone(), patterned.clone()],
+        lines: Vec::new(),
+    };
+    let mut ctx = GenCtx::new();
+    let mut out = String::new();
+    assert!(write_table(&mut out, &table, &mut ctx));
+    assert!(out.contains("x: 25%, y: 0%, w: 75%, h: 100%"), "{out}");
+    assert!(out.contains("fill: tiling("), "{out}");
+    // Both kinds compile.
+    assert_eq!(baselines(vec![pictured, patterned], 1).len(), 5);
+}

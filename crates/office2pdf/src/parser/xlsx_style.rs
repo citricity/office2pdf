@@ -182,6 +182,9 @@ pub(super) fn extract_cell_text_style(
         color,
         // `xf/font/color` states no opacity, so cell ink is always opaque.
         color_alpha: None,
+        glyph_fill: None,
+        glyph_outline: None,
+        line_language: None,
         highlight: None,
         vertical_align: None,
         baseline_shift: None,

@@ -1,6 +1,7 @@
 use crate::parser::chart_style::parse_chart_with_style;
 
 use super::*;
+use crate::parser::xml_util::HiddenGroups;
 
 /// Build the .rels path for a given file path.
 ///
@@ -65,6 +66,11 @@ pub(super) fn read_zip_entry<R: Read + std::io::Seek>(
     let mut content = String::new();
     file.read_to_string(&mut content)
         .map_err(|error| crate::parser::parse_err(format!("Failed to read {path}: {error}")))?;
+    // Some writers mark every part's encoding. Offsets into a part are taken
+    // after the mark, which the XML reader skips.
+    if content.starts_with('\u{feff}') {
+        content.drain(..'\u{feff}'.len_utf8());
+    }
     Ok(content)
 }
 
@@ -74,48 +80,91 @@ pub(super) fn load_slide_images<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
 ) -> SlideImageMap {
     let mut images = SlideImageMap::new();
-    let slide_rels_path: String = rels_path_for(slide_path);
-
-    let rels_xml = match read_zip_entry(archive, &slide_rels_path) {
-        Ok(xml) => xml,
-        Err(_) => return images,
+    let Ok(rels_xml) = read_zip_entry(archive, &rels_path_for(slide_path)) else {
+        return images;
     };
-
-    let slide_dir: &str = slide_path
-        .rsplit_once('/')
-        .map(|(dir, _)| dir)
-        .unwrap_or("");
-    let rels: HashMap<String, Relationship> = parse_relationships_xml(&rels_xml);
-
-    for (id, rel) in rels {
+    for (id, rel) in parse_relationships_xml(&rels_xml) {
         if !is_image_relationship(rel.rel_type.as_deref(), &rel.target) {
             continue;
         }
+        if let Some(asset) = load_image_asset(slide_path, &rel.target, archive) {
+            images.insert(id, asset);
+        }
+    }
 
-        let image_path: String = if let Some(stripped) = rel.target.strip_prefix('/') {
-            stripped.to_string()
-        } else {
-            resolve_relative_path(slide_dir, &rel.target)
-        };
-
-        if let Ok(mut file) = archive.by_name(&image_path) {
-            let mut data = Vec::new();
-            if file.read_to_end(&mut data).is_ok() {
-                let (data, source): (Vec<u8>, SlideImageSource) =
-                    normalize_slide_image_asset(&rel.target, data);
-                images.insert(
-                    id,
-                    SlideImageAsset {
-                        path: image_path,
-                        data,
-                        source,
-                    },
-                );
+    // The pictures only the legacy drawing names, by shape id.
+    for (part, xml) in vml_parts(slide_path, archive) {
+        let shapes = super::vml::parse_shapes(&xml);
+        if shapes.iter().all(|shape| shape.image.is_none()) {
+            continue;
+        }
+        let rels = read_zip_entry(archive, &rels_path_for(&part))
+            .map(|xml| parse_rels_xml(&xml))
+            .unwrap_or_default();
+        for shape in shapes {
+            let Some(target) = shape.image.as_ref().and_then(|id| rels.get(id)) else {
+                continue;
+            };
+            if let Some(mut asset) = load_image_asset(&part, target, archive) {
+                asset.vml = Some(shape.frame());
+                images.insert(shape.key, asset);
             }
         }
     }
 
     images
+}
+
+/// The part `target` names in a relationship of `part`.
+fn target_path(part: &str, target: &str) -> String {
+    match target.strip_prefix('/') {
+        Some(absolute) => absolute.to_string(),
+        None => resolve_relative_path(part.rsplit_once('/').map_or("", |(dir, _)| dir), target),
+    }
+}
+
+fn load_image_asset<R: Read + std::io::Seek>(
+    part: &str,
+    target: &str,
+    archive: &mut ZipArchive<R>,
+) -> Option<SlideImageAsset> {
+    let path = target_path(part, target);
+    let mut data = Vec::new();
+    archive.by_name(&path).ok()?.read_to_end(&mut data).ok()?;
+    let (data, source) = normalize_slide_image_asset(target, data);
+    Some(SlideImageAsset {
+        path,
+        data,
+        source,
+        vml: None,
+    })
+}
+
+/// The path and XML of the legacy VML drawings a slide part refers to.
+pub(super) fn vml_parts<R: Read + std::io::Seek>(
+    slide_path: &str,
+    archive: &mut ZipArchive<R>,
+) -> Vec<(String, String)> {
+    let Ok(rels_xml) = read_zip_entry(archive, &rels_path_for(slide_path)) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<String> = parse_relationships_xml(&rels_xml)
+        .into_values()
+        .filter(|rel| {
+            rel.rel_type
+                .as_deref()
+                .is_some_and(|kind| kind.ends_with("/vmlDrawing"))
+        })
+        .map(|rel| target_path(slide_path, &rel.target))
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let xml = read_zip_entry(archive, &path).ok()?;
+            Some((path, xml))
+        })
+        .collect()
 }
 
 /// Pre-load SmartArt diagram data for a slide by scanning its .rels file.
@@ -161,6 +210,8 @@ pub(super) fn scan_chart_refs(slide_xml: &str) -> Vec<ChartRef> {
     let mut reader = Reader::from_str(slide_xml);
 
     let mut in_graphic_frame = false;
+    let mut hidden = false;
+    let mut groups = HiddenGroups::default();
     let mut graphic_frame_x: i64 = 0;
     let mut graphic_frame_y: i64 = 0;
     let mut graphic_frame_cx: i64 = 0;
@@ -169,51 +220,67 @@ pub(super) fn scan_chart_refs(slide_xml: &str) -> Vec<ChartRef> {
 
     loop {
         match reader.read_event() {
-            Ok(Event::Start(ref element)) => match element.local_name().as_ref() {
-                b"graphicFrame" if !in_graphic_frame => {
-                    in_graphic_frame = true;
-                    graphic_frame_x = 0;
-                    graphic_frame_y = 0;
-                    graphic_frame_cx = 0;
-                    graphic_frame_cy = 0;
-                    in_graphic_frame_transform = false;
-                }
-                b"xfrm" if in_graphic_frame => {
-                    in_graphic_frame_transform = true;
-                }
-                _ => {}
-            },
-            Ok(Event::Empty(ref element)) => match element.local_name().as_ref() {
-                b"off" if in_graphic_frame_transform => {
-                    graphic_frame_x = get_attr_i64(element, b"x").unwrap_or(0);
-                    graphic_frame_y = get_attr_i64(element, b"y").unwrap_or(0);
-                }
-                b"ext" if in_graphic_frame_transform => {
-                    graphic_frame_cx = get_attr_i64(element, b"cx").unwrap_or(0);
-                    graphic_frame_cy = get_attr_i64(element, b"cy").unwrap_or(0);
-                }
-                b"chart" if in_graphic_frame => {
-                    if let Some(chart_rid) = get_attr_str(element, b"r:id") {
-                        refs.push(ChartRef {
-                            x: graphic_frame_x,
-                            y: graphic_frame_y,
-                            cx: graphic_frame_cx,
-                            cy: graphic_frame_cy,
-                            chart_rid,
-                        });
+            Ok(Event::Start(ref element)) => {
+                groups.open(element, false);
+                match element.local_name().as_ref() {
+                    b"graphicFrame" if !in_graphic_frame => {
+                        in_graphic_frame = true;
+                        hidden = groups.is_inside_hidden();
+                        graphic_frame_x = 0;
+                        graphic_frame_y = 0;
+                        graphic_frame_cx = 0;
+                        graphic_frame_cy = 0;
+                        in_graphic_frame_transform = false;
                     }
+                    b"cNvPr" if in_graphic_frame => {
+                        hidden |= super::shapes::is_hidden_drawing(element);
+                    }
+                    b"xfrm" if in_graphic_frame => {
+                        in_graphic_frame_transform = true;
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
-            Ok(Event::End(ref element)) => match element.local_name().as_ref() {
-                b"graphicFrame" if in_graphic_frame => {
-                    in_graphic_frame = false;
+            }
+            Ok(Event::Empty(ref element)) => {
+                groups.open(element, true);
+                match element.local_name().as_ref() {
+                    b"cNvPr" if in_graphic_frame => {
+                        hidden |= super::shapes::is_hidden_drawing(element);
+                    }
+                    b"off" if in_graphic_frame_transform => {
+                        graphic_frame_x = get_attr_i64(element, b"x").unwrap_or(0);
+                        graphic_frame_y = get_attr_i64(element, b"y").unwrap_or(0);
+                    }
+                    b"ext" if in_graphic_frame_transform => {
+                        graphic_frame_cx = get_attr_i64(element, b"cx").unwrap_or(0);
+                        graphic_frame_cy = get_attr_i64(element, b"cy").unwrap_or(0);
+                    }
+                    b"chart" if in_graphic_frame && !hidden => {
+                        if let Some(chart_rid) = get_attr_str(element, b"r:id") {
+                            refs.push(ChartRef {
+                                x: graphic_frame_x,
+                                y: graphic_frame_y,
+                                cx: graphic_frame_cx,
+                                cy: graphic_frame_cy,
+                                chart_rid,
+                            });
+                        }
+                    }
+                    _ => {}
                 }
-                b"xfrm" if in_graphic_frame_transform => {
-                    in_graphic_frame_transform = false;
+            }
+            Ok(Event::End(ref element)) => {
+                groups.close(element.local_name().as_ref());
+                match element.local_name().as_ref() {
+                    b"graphicFrame" if in_graphic_frame => {
+                        in_graphic_frame = false;
+                    }
+                    b"xfrm" if in_graphic_frame_transform => {
+                        in_graphic_frame_transform = false;
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             Ok(Event::Eof) => break,
             Err(_) => break,
             _ => {}
@@ -227,9 +294,9 @@ pub(super) fn scan_chart_refs(slide_xml: &str) -> Vec<ChartRef> {
 pub(super) fn load_chart_data<R: Read + std::io::Seek>(
     slide_path: &str,
     archive: &mut ZipArchive<R>,
-    scheme: &crate::parser::drawingml::SchemeColors<'_>,
-    theme_fonts: &crate::parser::drawingml::ThemeFontScheme,
-    theme_line_styles: &[super::ThemeLineStyle],
+    slide_theme: &ThemeData,
+    slide_map: &ColorMapData,
+    absent_is_true: bool,
 ) -> ChartMap {
     let mut charts = ChartMap::new();
 
@@ -259,21 +326,47 @@ pub(super) fn load_chart_data<R: Read + std::io::Seek>(
             resolve_relative_path(slide_dir, target)
         };
 
-        if let Ok(chart_xml) = read_zip_entry(archive, &chart_path)
-            && let Some(mut chart) =
-                parse_chart_with_style(archive, &chart_path, &chart_xml, scheme)
-        {
+        let Ok(chart_xml) = read_zip_entry(archive, &chart_path) else {
+            continue;
+        };
+        let (theme, map): (ThemeData, ColorMapData) =
+            super::charts::chart_theme(archive, &chart_path, &chart_xml, slide_theme, slide_map);
+        // Chart text resolves its face through the font scheme: that settles
+        // both `+mn-lt` and the far commoner case of a chart that names no
+        // face at all (issue #668).
+        let theme_fonts = crate::parser::drawingml::ThemeFontScheme {
+            major_latin: theme.major_font.clone(),
+            minor_latin: theme.minor_font.clone(),
+        };
+        // A series' own `<a:schemeClr>` fill resolves against the theme
+        // (issue #876) through the colour map, since `bg1`/`tx1` are aliases
+        // the map settles.
+        let scheme = crate::parser::drawingml::SchemeColors {
+            colors: &theme.colors,
+            aliases: &map.aliases,
+        };
+        if let Some(mut chart) = parse_chart_with_style(archive, &chart_path, &chart_xml, &scheme) {
+            // A series with no fill of its own takes the theme's accents
+            // rather than the renderer's built-in palette (issue #670).
+            chart.theme_accent_colors =
+                crate::parser::drawingml::theme_accent_palette(&theme.colors);
+            chart.host = crate::ir::ChartHost::Presentation;
+            theme_fonts.resolve_chart_text_fonts(&mut chart);
+            super::charts::apply_slide_details(&mut chart, &chart_xml, absent_is_true);
+            super::charts::apply_style_look(&mut chart, &chart_xml, &theme, &map);
             // The shapes the chart's own drawing part lays over it, which the
             // chart XML can only name through a relationship (issue #1186).
             chart.user_shapes = crate::parser::chart_drawing::load_chart_user_shapes(
                 archive,
                 &chart_path,
                 &chart_xml,
-                scheme,
-                theme_fonts,
-                theme_line_styles,
+                &scheme,
+                &theme_fonts,
+                &theme.line_styles,
             );
-            charts.insert(id.clone(), chart);
+            let picture: Option<(String, String)> =
+                super::charts::chart_area_picture(&chart_xml).map(|rid| (chart_path, rid));
+            charts.insert(id.clone(), (chart, picture));
         }
     }
 
@@ -431,7 +524,7 @@ pub(super) fn parse_default_language(xml: &str) -> Option<crate::ir::DocumentLan
         .find_map(|tag| crate::ir::DocumentLanguage::from_office_tag(tag))
 }
 
-fn parse_relationships_xml(xml: &str) -> HashMap<String, Relationship> {
+pub(super) fn parse_relationships_xml(xml: &str) -> HashMap<String, Relationship> {
     crate::parser::xml_util::parse_relationships(xml)
         .into_iter()
         .map(|entry| {
@@ -472,7 +565,30 @@ pub(super) fn load_theme<R: Read + std::io::Seek>(
         return ThemeData::default();
     };
 
-    parse_theme_xml(&theme_xml)
+    let mut theme: ThemeData = parse_theme_xml(&theme_xml);
+    theme.part = theme_path;
+    theme
+}
+
+/// The theme a slide master names, if it names one that can be read.
+pub(super) fn load_master_theme<R: Read + std::io::Seek>(
+    master_path: &str,
+    archive: &mut ZipArchive<R>,
+) -> Option<ThemeData> {
+    let rels = read_zip_entry(archive, &rels_path_for(master_path)).ok()?;
+    let theme = parse_relationships_xml(&rels)
+        .into_values()
+        .find(|relationship| {
+            relationship
+                .rel_type
+                .as_deref()
+                .is_some_and(|kind| kind.ends_with("/theme"))
+        })?;
+    let directory = master_path.rsplit_once('/').map_or("", |(path, _)| path);
+    let path = resolve_relative_path(directory, &theme.target);
+    let mut theme: ThemeData = parse_theme_xml(&read_zip_entry(archive, &path).ok()?);
+    theme.part = path;
+    Some(theme)
 }
 
 /// Color map of one of the presentation's slide masters.
@@ -486,10 +602,8 @@ pub(super) fn load_theme<R: Read + std::io::Seek>(
 /// lowest-sorting target is taken rather than whichever the table yields
 /// first — an arbitrary pick would make the chosen master vary between runs.
 ///
-/// TODO(multi-master): the table-style map is built once for the whole
-/// presentation, so it cannot hold a per-master mapping. A deck whose masters
-/// disagree on `bg1` needs the map resolved per slide instead; until then one
-/// master's mapping is applied to every table in the deck.
+/// Only for slides without a master of their own that can be read; the others
+/// take their master's (see `MasterTheme`).
 pub(super) fn load_master_color_map<R: Read + std::io::Seek>(
     rel_map: &HashMap<String, String>,
     archive: &mut ZipArchive<R>,
@@ -555,6 +669,15 @@ fn image_format_from_ext(path: &str) -> Option<ImageFormat> {
 }
 
 fn normalize_slide_image_asset(target: &str, data: Vec<u8>) -> (Vec<u8>, SlideImageSource) {
+    // By content: decks carry EMF data in a `.wmf` part and PNG data in an
+    // `.emf` part, and PowerPoint draws both.
+    if crate::parser::metafile::is_metafile(&data) {
+        return match crate::parser::metafile::convert_to_svg(&data) {
+            Some(svg) => (svg, SlideImageSource::Supported(ImageFormat::Svg)),
+            None => (data, SlideImageSource::Unsupported),
+        };
+    }
+
     if let Some(format) = image_format_from_ext(target) {
         if format == ImageFormat::Svg {
             return (data, SlideImageSource::Supported(format));
@@ -571,7 +694,10 @@ fn normalize_slide_image_asset(target: &str, data: Vec<u8>) -> (Vec<u8>, SlideIm
         return (svg, SlideImageSource::Supported(ImageFormat::Svg));
     }
 
-    (data, SlideImageSource::Unsupported)
+    match crate::parser::drawingml::validated_raster_format(&data) {
+        Some(format) => (data, SlideImageSource::Supported(format)),
+        None => (data, SlideImageSource::Unsupported),
+    }
 }
 
 fn is_image_relationship(rel_type: Option<&str>, target: &str) -> bool {

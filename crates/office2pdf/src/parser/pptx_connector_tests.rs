@@ -1,4 +1,5 @@
 use super::*;
+use crate::ir::{LineEnd, LineEndKind};
 
 // ── Connector shape XML builders ────────────────────────────────────
 
@@ -485,7 +486,15 @@ fn test_connector_tail_end_triangle() {
         ShapeKind::Line {
             tail_end, head_end, ..
         } => {
-            assert_eq!(*tail_end, ArrowHead::Triangle, "tail should be Triangle");
+            assert_eq!(
+                *tail_end,
+                ArrowHead::Sized(LineEnd {
+                    kind: LineEndKind::Triangle,
+                    width: 3,
+                    length: 3,
+                }),
+                "tail should be a medium triangle"
+            );
             assert_eq!(*head_end, ArrowHead::None, "head should be None");
         }
         _ => panic!("Expected Line shape"),

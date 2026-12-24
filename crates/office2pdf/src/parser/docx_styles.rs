@@ -955,6 +955,7 @@ pub(super) fn merge_paragraph_style(
         default_tab_stop_pt: explicit
             .default_tab_stop_pt
             .or(style_paragraph.and_then(|style| style.default_tab_stop_pt)),
+        line_break_rules: Default::default(),
         background: explicit
             .background
             .or(style_paragraph.and_then(|style| style.background)),

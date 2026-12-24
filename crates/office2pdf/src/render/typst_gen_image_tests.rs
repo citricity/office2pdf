@@ -1583,3 +1583,76 @@ fn an_uncropped_svg_is_left_alone() {
     let output = generate_typst(&doc).unwrap();
     assert_eq!(output.images[0].data, SVG.as_bytes());
 }
+
+/// PowerPoint lays the line of a slide's picture outside the frame, so its
+/// centre runs half its width off the picture, whatever the outline.
+#[test]
+fn a_slide_pictures_line_lies_outside_its_frame() {
+    use crate::ir::{ImageOutlineGeometry, ImageStrokeOutline, Subpath};
+
+    let source = |geometry| {
+        let image = ImageData {
+            rotation_deg: None,
+            flip_h: false,
+            flip_v: false,
+            data: MINIMAL_PNG.to_vec().into(),
+            format: ImageFormat::Png,
+            width: Some(200.0),
+            height: Some(100.0),
+            crop: None,
+            stroke: Some(BorderSide {
+                width: 6.0,
+                color: Color::black(),
+                style: BorderLineStyle::Solid,
+                join: Default::default(),
+                cap: Default::default(),
+            }),
+            alignment: None,
+            stroke_outline: Some(ImageStrokeOutline {
+                geometry,
+                opacity: None,
+                is_outside: true,
+            }),
+            clip_shape: None,
+            fill_rect: None,
+            shadow: None,
+            paragraph_spacing: None,
+            paragraph_indent: None,
+        };
+        let element = FixedElement {
+            x: 50.0,
+            y: 40.0,
+            width: 200.0,
+            height: 100.0,
+            kind: FixedElementKind::Image(image),
+        };
+        let doc = make_doc(vec![make_fixed_page(720.0, 540.0, vec![element])]);
+        generate_typst(&doc).unwrap().source
+    };
+
+    let rectangle = source(ImageOutlineGeometry::Rectangle);
+    assert!(
+        rectangle.contains("dx: -3pt, dy: -3pt)[#rect(width: 206pt, height: 106pt"),
+        "{rectangle}"
+    );
+
+    // An outline with a hole: the hole's line moves into the hole.
+    let square = |from: f64, to: f64, reversed: bool| {
+        let mut vertices = vec![(from, from), (to, from), (to, to), (from, to)];
+        if reversed {
+            vertices.reverse();
+        }
+        Subpath::closed_outline(vertices)
+    };
+    let path = source(ImageOutlineGeometry::Path {
+        subpaths: vec![square(0.0, 1.0, false), square(0.25, 0.75, true)],
+    });
+    for corner in [
+        "(-3pt, -3pt)",
+        "(203pt, 103pt)",
+        "(53pt, 28pt)",
+        "(147pt, 72pt)",
+    ] {
+        assert!(path.contains(corner), "{corner}: {path}");
+    }
+}

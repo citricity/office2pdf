@@ -13,37 +13,36 @@ use crate::error::{ConvertError, ConvertWarning};
 use crate::ir::{
     Alignment, ArrowHead, BaselineShiftEm, Block, BorderLineStyle, BorderSide, CellBorder,
     CellVerticalAlign, Chart, Color, Document, FixedElement, FixedElementKind, FixedPage,
-    GradientFill, ImageClipShape, ImageCrop, ImageData, ImageFormat, Insets, LineCap, LineJoin,
-    LineSpacing, List, ListItem, ListKind, ListLevelStyle, NumberingPattern, Page, PageSize,
-    PairKerning, Paragraph, ParagraphStyle, PatternFill, PatternPreset, Run, Shadow, Shape,
-    ShapeKind, SmartArt, SmartArtNode, StyleSheet, TabAlignment, TabLeader, TabStop, Table,
-    TableBorderPaintModel, TableCell, TableRow, TextBoxData, TextBoxVerticalAlign, TextDirection,
-    TextStyle, TopBevel,
+    GradientFill, GradientPath, GradientPathShape, ImageClipShape, ImageCrop, ImageData,
+    ImageFormat, Insets, LineCap, LineJoin, LineSpacing, List, ListItem, ListKind, ListLevelStyle,
+    NumberingPattern, Page, PageSize, PairKerning, Paragraph, ParagraphStyle, PatternFill,
+    PatternPreset, Run, Shadow, Shape, ShapeKind, SmartArt, SmartArtNode, StyleSheet, TabAlignment,
+    TabLeader, TabStop, Table, TableBorderPaintModel, TableCell, TableRow, TextBoxData,
+    TextBoxVerticalAlign, TextDirection, TextStyle, TopBevel,
 };
 use crate::parser::Parser;
 use crate::parser::smartart;
 use crate::parser::units::emu_to_pt;
 
 use self::package::{
-    load_master_color_map, load_table_styles, load_theme, parse_default_language,
-    parse_default_text_size_pt, parse_presentation_xml, parse_rels_xml, read_zip_entry,
+    load_master_color_map, load_master_theme, load_table_styles, load_theme,
+    parse_default_language, parse_default_text_size_pt, parse_presentation_xml, parse_rels_xml,
+    read_zip_entry,
 };
 #[cfg(test)]
 use self::package::{resolve_relative_path, scan_chart_refs};
-use self::shapes::{
-    parse_arrow_head, parse_group_shape, parse_src_rect, pptx_dash_to_border_style,
-    preset_text_rect_insets, prst_to_shape_kind,
-};
+use self::shapes::{parse_group_shape, parse_line_end, parse_src_rect, pptx_dash_to_border_style};
 use self::slides::{PresentationResources, SlideParseContext, parse_single_slide};
 use self::tables::{parse_pptx_table, scale_pptx_table_columns_to_frame};
 use self::text::*;
 use self::theme::{
     ColorMapData, ParsedColor, PptxMasterTextStyles, ThemeData, default_color_map,
-    parse_background_color, parse_background_gradient, parse_background_image_rid,
-    parse_background_ref, parse_color_from_empty, parse_color_from_start, parse_effect_list,
-    parse_master_color_map, parse_master_text_styles, parse_shape_gradient_fill,
-    parse_shape_pattern_fill, parse_theme_xml, resolve_effect_ref, resolve_effect_ref_top_bevel,
-    resolve_effective_color_map, resolve_fill_ref, resolve_scheme_color, resolve_theme_font,
+    parse_background_gradient, parse_background_image_rid, parse_background_paint,
+    parse_background_picture_ref, parse_background_ref, parse_color_from_empty,
+    parse_color_from_start, parse_default_text_style, parse_effect_list, parse_master_color_map,
+    parse_master_text_styles, parse_shape_gradient_fill, parse_shape_pattern_fill, parse_theme_xml,
+    resolve_effect_ref, resolve_effect_ref_top_bevel, resolve_effective_color_map,
+    resolve_fill_ref, resolve_scheme_color, resolve_theme_font,
 };
 pub(super) use self::theme::{ThemeLineStyle, drawingml_line_join, parse_theme_line_styles};
 
@@ -57,37 +56,71 @@ pub(super) fn parse_cached_drawing_part<R: Read + std::io::Seek>(
     let xml = read_zip_entry(archive, part)?;
     let images = package::load_slide_images(part, archive);
     let theme = theme_xml.map(parse_theme_xml).unwrap_or_default();
-    slides::parse_cached_drawing(&xml, &theme, &default_color_map(), &images)
+    slides::parse_cached_drawing(
+        &xml,
+        &theme,
+        &default_color_map(),
+        &images,
+        slides::SlideChoices::outside_powerpoint(),
+    )
 }
 
 #[path = "pptx_cached_presets.rs"]
-mod cached_presets;
+pub(crate) mod cached_presets;
+#[path = "pptx_charts.rs"]
+mod charts;
 #[path = "pptx_compatibility.rs"]
 mod compatibility;
 #[path = "pptx_custom_geometry.rs"]
 pub(crate) mod custom_geometry;
+#[path = "pptx_diagrams.rs"]
+mod diagrams;
+#[path = "pptx_duotone.rs"]
+mod duotone;
 #[path = "pptx_geometry_guides.rs"]
 pub(crate) mod geometry_guides;
+#[path = "pptx_group_frame.rs"]
+mod group_frame;
 #[path = "pptx_links.rs"]
 mod links;
 #[path = "pptx_package.rs"]
 mod package;
 #[path = "pptx_placeholders.rs"]
 mod placeholders;
+#[path = "pptx_preset_geometry.rs"]
+mod preset_geometry;
+#[path = "pptx_scene3d.rs"]
+mod scene3d;
 #[path = "pptx_shapes.rs"]
 pub(crate) mod shapes;
 #[path = "pptx_sheet_text.rs"]
 pub(super) mod sheet_text;
 #[path = "pptx_slides.rs"]
 mod slides;
+#[path = "pptx_table_format.rs"]
+mod table_format;
+#[path = "pptx_table_layout.rs"]
+// A cell and its borders are found by row and column at once.
+#[allow(clippy::needless_range_loop)]
+mod table_layout;
 #[path = "pptx_table_styles.rs"]
 mod table_styles;
 #[path = "pptx_tables.rs"]
 mod tables;
 #[path = "pptx_text.rs"]
 mod text;
+#[path = "pptx_text_body.rs"]
+mod text_body;
+#[path = "pptx_text_paint.rs"]
+mod text_paint;
+#[path = "pptx_text_warp.rs"]
+mod text_warp;
 #[path = "pptx_theme.rs"]
 mod theme;
+#[path = "pptx_tiled_fill.rs"]
+mod tiled_fill;
+#[path = "pptx_vml.rs"]
+mod vml;
 
 /// Relationship metadata from a `.rels` file.
 #[derive(Debug, Clone)]
@@ -102,6 +135,8 @@ struct SlideImageAsset {
     path: String,
     data: Vec<u8>,
     source: SlideImageSource,
+    /// The frame a legacy VML shape gives the picture it names.
+    vml: Option<vml::VmlFrame>,
 }
 
 impl SlideImageAsset {
@@ -150,6 +185,7 @@ enum SolidFillCtx {
     /// Bullet marker color (inside `<a:buClr>`).
     BulletFill,
     /// Picture border color (inside `<p:pic>/<p:spPr>/<a:ln>`).
+    PicFill,
     PicLineFill,
 }
 
@@ -157,6 +193,8 @@ enum SolidFillCtx {
 struct PptxParagraphEntry {
     paragraph: Paragraph,
     list_marker: Option<PptxListMarker>,
+    /// `<a:pPr lvl>`, 0 to 8.
+    level: u32,
     /// Size of the invisible paragraph mark after inheritance. Visible runs
     /// determine percentage paragraph spacing when present; this is the
     /// fallback that lets an empty paragraph resolve the same rule.
@@ -193,6 +231,8 @@ fn default_pptx_table_cell_padding() -> Insets {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PptxAutoNumbering {
     level: u32,
+    /// The `type` as the file states it, `arabicPeriod` for one.
+    scheme: String,
     numbering_pattern: Option<NumberingPattern>,
     start_at: Option<u32>,
 }
@@ -202,6 +242,14 @@ enum PptxBulletKind {
     None,
     Character(String),
     AutoNumber(PptxAutoNumbering),
+    Picture(PptxBulletPicture),
+}
+
+/// A bullet's picture, named by a relationship of the part that states it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PptxBulletPicture {
+    relationship: String,
+    picture: Option<crate::ir::MarkerPicture>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,6 +279,22 @@ struct PptxBulletDefinition {
     size: Option<PptxBulletSizeSource>,
 }
 
+impl PptxBulletDefinition {
+    /// Look up a picture no other part has resolved yet.
+    fn resolve_picture(&mut self, images: &SlideImageMap) {
+        if let Some(PptxBulletKind::Picture(bullet)) = &mut self.kind
+            && bullet.picture.is_none()
+            && let Some(asset) = images.get(&bullet.relationship)
+            && let Some(format) = asset.format()
+        {
+            bullet.picture = Some(crate::ir::MarkerPicture {
+                data: asset.data.clone().into(),
+                format,
+            });
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum PptxListMarker {
     Ordered {
@@ -241,6 +305,7 @@ enum PptxListMarker {
         level: u32,
         marker_text: String,
         marker_style: Option<TextStyle>,
+        picture: Option<crate::ir::MarkerPicture>,
     },
 }
 
@@ -442,6 +507,14 @@ impl PptxTextBodyStyleDefaults {
         }
     }
 
+    /// Look up the pictures of the bullets in the part that stated them.
+    fn resolve_bullet_pictures(&mut self, images: &SlideImageMap) {
+        self.default_bullet.resolve_picture(images);
+        for level in self.levels.values_mut() {
+            level.bullet.resolve_picture(images);
+        }
+    }
+
     fn merge_from(&mut self, overlay: &PptxTextBodyStyleDefaults) {
         self.default_paragraph
             .merge_from(&overlay.default_paragraph);
@@ -501,10 +574,14 @@ impl Parser for PptxParser {
         let deck: links::DeckPages =
             predict_deck_pages(&slide_rids, &rel_map, options, &mut archive);
 
+        let master_themes = slides::MasterThemes::default();
         let presentation_resources = PresentationResources {
             theme: &theme,
             table_styles: &table_styles,
             default_text_size_pt,
+            presentation_xml: &pres_xml,
+            master_themes: &master_themes,
+            choices: slides::SlideChoices::new(options),
             deck: &deck,
         };
 
@@ -540,8 +617,18 @@ impl Parser for PptxParser {
                     // include_hidden_slides is false, matching PowerPoint's
                     // default PDF export behavior.
                     Ok(None) => {}
-                    Ok(Some((page, slide_warnings))) => {
+                    Ok(Some((mut page, slide_warnings))) => {
                         warnings.extend(slide_warnings);
+                        if let Page::Fixed(fixed) = &mut page {
+                            for element in &mut fixed.elements {
+                                if let FixedElementKind::Chart(chart) = &mut element.kind {
+                                    crate::parser::xlsx::xlsx_drawing::localize_slide_chart_dates(
+                                        chart,
+                                        options.date_order,
+                                    );
+                                }
+                            }
+                        }
                         // Emit structured warnings for fallback-rendered elements
                         if let Page::Fixed(ref fp) = page {
                             for elem in &fp.elements {
@@ -689,7 +776,9 @@ struct ChartRef {
 }
 
 /// Map from relationship ID → parsed Chart data.
-type ChartMap = HashMap<String, Chart>;
+/// The slide's charts by relationship id, each with the part and the
+/// relationship id of the picture behind it, if it has one.
+type ChartMap = HashMap<String, (Chart, Option<(String, String)>)>;
 
 // Re-export shared XML utilities so submodules can use `super::get_attr_str` etc.
 use super::xml_util::get_attr_i64;

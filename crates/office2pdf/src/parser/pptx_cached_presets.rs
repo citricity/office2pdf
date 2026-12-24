@@ -49,6 +49,13 @@ fn definitions() -> &'static HashMap<String, Range<usize>> {
     })
 }
 
+/// The `avLst`, `gdLst`, `rect` and `pathLst` ECMA-376 gives a preset.
+pub(super) fn definition(preset: &str) -> Option<&'static str> {
+    definitions()
+        .get(preset)
+        .map(|span| &DEFINITIONS[span.clone()])
+}
+
 fn lacks_native_outline(preset: &str) -> bool {
     preset != "rect"
         && matches!(
@@ -173,6 +180,37 @@ fn geometry_xml(
     Ok(Some(writer.into_inner()))
 }
 
+/// The outline of `preset`, normalised to its box, from the same definitions.
+/// `adjust` is the first adjustment value the shape states, as a fraction.
+/// Empty for an unknown preset or one that paints its paths differently.
+pub(super) fn preset_outline(
+    preset: &str,
+    adjust: Option<f64>,
+    width: f64,
+    height: f64,
+) -> Vec<crate::ir::Subpath> {
+    let mut adjustments = HashMap::new();
+    if let Some(adjust) = adjust.filter(|value| value.is_finite()) {
+        let formula = format!("val {}", (adjust * 100_000.0).round());
+        // A preset names its only adjustment `adj`, the first of several `adj1`.
+        for name in ["adj", "adj1"] {
+            adjustments.insert(name.to_string(), formula.clone());
+        }
+    }
+    let Ok(Some(geometry)) = geometry_xml(preset, "a:custGeom", &adjustments) else {
+        return Vec::new();
+    };
+    let geometry = String::from_utf8_lossy(&geometry);
+    let mut reader = Reader::from_str(&geometry);
+    if !matches!(reader.read_event(), Ok(Event::Start(_))) {
+        return Vec::new();
+    }
+    super::custom_geometry::parse_custom_geometry(
+        &mut reader,
+        super::geometry_guides::ShapeExtent::new(width, height),
+    )
+}
+
 pub(super) fn expand_cached_presets(
     xml: &str,
 ) -> Result<(String, Vec<ConvertWarning>), ConvertError> {
@@ -245,6 +283,66 @@ pub(super) fn expand_cached_presets(
         .map_err(|error| ConvertError::Parse(error.to_string()))
 }
 
+/// Where a preset puts its text, `[x, y, width, height]` within a shape of
+/// that size, and in the same units.
+///
+/// `adjustments` are the preset's adjust values in the order it declares
+/// them; the ones left out keep their defaults.
+pub(crate) fn preset_text_rectangle(
+    preset: &str,
+    adjustments: &[Option<f64>],
+    width: f64,
+    height: f64,
+) -> Option<[f64; 4]> {
+    /// Guides divide in integers, so evaluate at EMU-like magnitudes.
+    const SCALE: f64 = 36_000.0;
+    let span = definitions().get(preset)?;
+    let mut reader = Reader::from_str(&DEFINITIONS[span.clone()]);
+    let mut guides = super::geometry_guides::GuideList::new(
+        super::geometry_guides::ShapeExtent::new(width * SCALE, height * SCALE),
+    );
+    let mut in_adjustments = false;
+    let mut adjustment = 0;
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(element) | Event::Empty(element) => match element.local_name().as_ref() {
+                b"avLst" => in_adjustments = true,
+                b"gdLst" => in_adjustments = false,
+                b"gd" => {
+                    let element = definition_guide(&element, None);
+                    let name = get_attr_str(&element, b"name")?;
+                    let mut formula = get_attr_str(&element, b"fmla")?;
+                    if in_adjustments {
+                        if let Some(Some(value)) = adjustments.get(adjustment) {
+                            formula = format!("val {value}");
+                        }
+                        adjustment += 1;
+                    }
+                    guides.define(&name, &formula);
+                }
+                b"rect" => {
+                    let edge = |name: &[u8]| -> Option<f64> {
+                        guides
+                            .resolve(&get_attr_str(&element, name)?)
+                            .map(|value| value / SCALE)
+                    };
+                    let (left, top) = (edge(b"l")?, edge(b"t")?);
+                    let (right, bottom) = (edge(b"r")?, edge(b"b")?);
+                    return (right > left && bottom > top).then_some([
+                        left,
+                        top,
+                        right - left,
+                        bottom - top,
+                    ]);
+                }
+                _ => {}
+            },
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,6 +370,7 @@ mod tests {
                     &super::super::ThemeData::default(),
                     &super::super::default_color_map(),
                     &super::super::SlideImageMap::new(),
+                    super::super::slides::SlideChoices::default(),
                 )
                 .unwrap();
                 assert!(warnings.is_empty(), "{preset}: {warnings:?}");

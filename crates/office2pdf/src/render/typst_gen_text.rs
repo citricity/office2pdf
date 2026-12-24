@@ -7255,7 +7255,7 @@ fn write_synthetic_oblique_content(
 /// Builds the ordered list of `#command[` openers that wrap a run's content.
 /// The order matches the original nesting: link > highlight > strike >
 /// underline > super/sub > smallcaps.
-fn collect_formatting_wrappers(run: &Run) -> Vec<String> {
+pub(super) fn collect_formatting_wrappers(run: &Run) -> Vec<String> {
     let style: &TextStyle = &run.style;
     let mut wrappers: Vec<String> = Vec::new();
 
@@ -7373,6 +7373,7 @@ pub(super) fn has_text_properties(style: &TextStyle) -> bool {
         || style.font_family.is_some()
         || style.letter_spacing.is_some()
         || style.baseline_shift.is_some()
+        || style.glyph_outline.is_some()
 }
 
 /// The Typst weight name a family name's style suffix states, so the run asks
@@ -7528,7 +7529,12 @@ fn write_text_params_inner(out: &mut String, style: &TextStyle, kerning_text: Ke
         write_param(out, &mut first, "style: \"italic\"");
     }
     if let Some(ref color) = style.color {
-        write_param(out, &mut first, &format_run_fill(color, style.color_alpha));
+        let fill: String = super::glyph_paint::glyph_fill_param(style)
+            .unwrap_or_else(|| format_run_fill(color, style.color_alpha));
+        write_param(out, &mut first, &fill);
+    }
+    if let Some(stroke) = super::glyph_paint::glyph_outline_param(style) {
+        write_param(out, &mut first, &stroke);
     }
     let tracking: Option<f64> = effective_letter_spacing(style, kerning_text);
     if let Some(spacing) = tracking {

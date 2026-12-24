@@ -193,6 +193,7 @@ impl SheetTextStyles {
         let first: &Run = runs.iter().find(|run| !run.text.is_empty())?;
         let text: String = match bullet.kind.as_ref() {
             Some(PptxBulletKind::Character(character)) => character.clone(),
+            Some(PptxBulletKind::Picture(_)) => "\u{2022}".to_string(),
             Some(PptxBulletKind::AutoNumber(numbering)) => {
                 let number: u32 = match self.numbers.get(level) {
                     Some((last, number)) if last == numbering => number.saturating_add(1),

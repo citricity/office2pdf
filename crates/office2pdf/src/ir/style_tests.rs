@@ -77,6 +77,9 @@ fn text_style_merge_from_all_none_source_preserves_target() {
         strikethrough: Some(false),
         color: Some(Color::new(255, 0, 0)),
         color_alpha: None,
+        glyph_fill: None,
+        glyph_outline: None,
+        line_language: None,
         highlight: Some(Color::new(0, 255, 0)),
         vertical_align: Some(VerticalTextAlign::Superscript),
         baseline_shift: Some(BaselineShiftEm(0.2)),
@@ -110,6 +113,9 @@ fn text_style_merge_from_all_some_source_overwrites_target() {
         strikethrough: Some(true),
         color: Some(Color::new(255, 0, 0)),
         color_alpha: None,
+        glyph_fill: None,
+        glyph_outline: None,
+        line_language: None,
         highlight: Some(Color::new(0, 255, 0)),
         vertical_align: Some(VerticalTextAlign::Superscript),
         baseline_shift: Some(BaselineShiftEm(0.2)),
@@ -133,6 +139,9 @@ fn text_style_merge_from_all_some_source_overwrites_target() {
         strikethrough: Some(false),
         color: Some(Color::new(0, 0, 255)),
         color_alpha: None,
+        glyph_fill: None,
+        glyph_outline: None,
+        line_language: None,
         highlight: Some(Color::new(128, 128, 128)),
         vertical_align: Some(VerticalTextAlign::Subscript),
         baseline_shift: Some(BaselineShiftEm(-0.25)),
@@ -169,6 +178,9 @@ fn text_style_merge_from_partial_overlap() {
         italic: None,
         color: Some(Color::new(100, 100, 100)),
         color_alpha: None,
+        glyph_fill: None,
+        glyph_outline: None,
+        line_language: None,
         ..TextStyle::default()
     };
 
@@ -234,6 +246,7 @@ fn paragraph_style_merge_from_all_none_source_preserves_target() {
             leader: TabLeader::None,
         }]),
         default_tab_stop_pt: Some(40.0),
+        line_break_rules: Default::default(),
         background: Some(Color::new(0xEE, 0xEE, 0xEE)),
         border: None,
         border_space: None,
@@ -311,6 +324,7 @@ fn paragraph_style_merge_from_all_some_source_overwrites_target() {
             leader: TabLeader::Dot,
         }]),
         default_tab_stop_pt: Some(72.0),
+        line_break_rules: Default::default(),
     };
 
     target.merge_from(&source);
