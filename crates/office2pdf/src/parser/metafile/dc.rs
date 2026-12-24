@@ -75,7 +75,7 @@ impl Rgb {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Dash {
+pub(super) enum PenStyle {
     Solid,
     Dash,
     Dot,
@@ -88,7 +88,7 @@ pub(super) struct Pen {
     pub(super) color: Rgb,
     /// Logical units.
     pub(super) width: f64,
-    pub(super) dash: Dash,
+    pub(super) dash: PenStyle,
     pub(super) cap: &'static str,
     pub(super) join: &'static str,
 }
@@ -97,12 +97,12 @@ impl Pen {
     /// The pen a `PS_*` style word describes; `None` for `PS_NULL`.
     pub(super) fn new(style: u32, width: f64, color: Rgb) -> Option<Self> {
         let dash = match style & 0xF {
-            1 => Dash::Dash,
-            2 => Dash::Dot,
-            3 => Dash::DashDot,
-            4 => Dash::DashDotDot,
+            1 => PenStyle::Dash,
+            2 => PenStyle::Dot,
+            3 => PenStyle::DashDot,
+            4 => PenStyle::DashDotDot,
             5 => return None,
-            _ => Dash::Solid,
+            _ => PenStyle::Solid,
         };
         Some(Self {
             color,
@@ -457,11 +457,11 @@ impl DeviceContext {
                 );
             }
             let dashes: &[f64] = match pen.dash {
-                Dash::Solid => &[],
-                Dash::Dash => &[3.0, 1.0],
-                Dash::Dot => &[1.0, 1.0],
-                Dash::DashDot => &[3.0, 1.0, 1.0, 1.0],
-                Dash::DashDotDot => &[3.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+                PenStyle::Solid => &[],
+                PenStyle::Dash => &[3.0, 1.0],
+                PenStyle::Dot => &[1.0, 1.0],
+                PenStyle::DashDot => &[3.0, 1.0, 1.0, 1.0],
+                PenStyle::DashDotDot => &[3.0, 1.0, 1.0, 1.0, 1.0, 1.0],
             };
             if !dashes.is_empty() {
                 let list: Vec<String> = dashes.iter().map(|dash| number(dash * unit)).collect();
