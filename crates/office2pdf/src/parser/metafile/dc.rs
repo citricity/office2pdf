@@ -1,0 +1,794 @@
+//! The device context a metafile's records paint on, written as SVG.
+//!
+//! Every coordinate goes to device units before it reaches the SVG, through
+//! the world transform and page mapping in force when its record ran, so a
+//! file may change either as often as it likes.
+
+use std::fmt::Write;
+
+use super::shapes::Path;
+use super::text::Font;
+use crate::parser::emf::bitmap;
+
+/// `[a b c d e f]`: `x' = a·x + c·y + e`, `y' = b·x + d·y + f`.
+pub(super) type Matrix = [f64; 6];
+pub(super) const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+pub(super) type Point = (f64, f64);
+
+/// Output past this many bytes is dropped: a small file can repeat records
+/// that each write far more than they take.
+const MAX_OUTPUT: usize = 64 << 20;
+const MAX_SAVED_STATES: usize = 4096;
+/// Nested clip paths beyond this many are left out of the intersection.
+const MAX_CLIP_PATHS: usize = 8;
+
+pub(super) const MM_TEXT: u32 = 1;
+pub(super) const MM_ISOTROPIC: u32 = 7;
+pub(super) const MM_ANISOTROPIC: u32 = 8;
+
+const ROP_SRCCOPY: u32 = 0x00CC_0020;
+const ROP_SRCPAINT: u32 = 0x00EE_0086;
+const ROP_SRCAND: u32 = 0x0088_00C6;
+const ROP_SRCINVERT: u32 = 0x0066_0046;
+const ROP_NOTSRCCOPY: u32 = 0x0033_0008;
+const ROP_PATCOPY: u32 = 0x00F0_0021;
+const ROP_BLACKNESS: u32 = 0x0000_0042;
+const ROP_WHITENESS: u32 = 0x00FF_0062;
+
+const R2_BLACK: u32 = 1;
+const R2_NOP: u32 = 11;
+const R2_WHITE: u32 = 16;
+
+/// The transform that applies `first`, then `then`.
+pub(super) fn compose(first: Matrix, then: Matrix) -> Matrix {
+    let [a1, b1, c1, d1, e1, f1] = first;
+    let [a2, b2, c2, d2, e2, f2] = then;
+    [
+        a1 * a2 + b1 * c2,
+        a1 * b2 + b1 * d2,
+        c1 * a2 + d1 * c2,
+        c1 * b2 + d1 * d2,
+        e1 * a2 + f1 * c2 + e2,
+        e1 * b2 + f1 * d2 + f2,
+    ]
+}
+
+pub(super) fn apply(matrix: &Matrix, (x, y): Point) -> Point {
+    let [a, b, c, d, e, f] = *matrix;
+    (a * x + c * y + e, b * x + d * y + f)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Rgb(pub(super) u8, pub(super) u8, pub(super) u8);
+
+impl Rgb {
+    pub(super) const BLACK: Self = Self(0, 0, 0);
+    pub(super) const WHITE: Self = Self(255, 255, 255);
+
+    pub(super) fn from_colorref(value: u32) -> Self {
+        Self(value as u8, (value >> 8) as u8, (value >> 16) as u8)
+    }
+
+    pub(super) fn hex(self) -> String {
+        format!("#{:02x}{:02x}{:02x}", self.0, self.1, self.2)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum PenStyle {
+    Solid,
+    Dash,
+    Dot,
+    DashDot,
+    DashDotDot,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Pen {
+    pub(super) color: Rgb,
+    /// Logical units.
+    pub(super) width: f64,
+    pub(super) dash: PenStyle,
+    pub(super) cap: &'static str,
+    pub(super) join: &'static str,
+}
+
+impl Pen {
+    /// The pen a `PS_*` style word describes; `None` for `PS_NULL`.
+    pub(super) fn new(style: u32, width: f64, color: Rgb) -> Option<Self> {
+        let dash = match style & 0xF {
+            1 => PenStyle::Dash,
+            2 => PenStyle::Dot,
+            3 => PenStyle::DashDot,
+            4 => PenStyle::DashDotDot,
+            5 => return None,
+            _ => PenStyle::Solid,
+        };
+        Some(Self {
+            color,
+            width: width.abs(),
+            dash,
+            cap: match style & 0xF00 {
+                0x100 => "square",
+                0x200 => "butt",
+                _ => "round",
+            },
+            join: match style & 0xF000 {
+                0x1000 => "bevel",
+                0x2000 => "miter",
+                _ => "round",
+            },
+        })
+    }
+}
+
+/// The page mapping from logical to device units.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Mapping {
+    pub(super) mode: u32,
+    pub(super) window_origin: Point,
+    pub(super) window_extent: Point,
+    pub(super) viewport_origin: Point,
+    pub(super) viewport_extent: Point,
+}
+
+/// What `SAVEDC` keeps.
+#[derive(Clone)]
+pub(super) struct State {
+    pub(super) world: Matrix,
+    pub(super) mapping: Mapping,
+    pub(super) brush: Option<Rgb>,
+    pub(super) pen: Option<Pen>,
+    pub(super) font: Font,
+    pub(super) text_align: u32,
+    pub(super) text_color: Rgb,
+    pub(super) background: Rgb,
+    pub(super) opaque_background: bool,
+    pub(super) even_odd: bool,
+    pub(super) rop2: u32,
+    pub(super) clockwise_arcs: bool,
+    pub(super) position: Point,
+    clip: Clip,
+    meta_clip: Clip,
+}
+
+/// A clip region: a device rectangle and the clip paths it is cut by.
+#[derive(Clone, Default, Debug)]
+struct Clip {
+    rect: Option<[f64; 4]>,
+    paths: Vec<u32>,
+}
+
+impl Clip {
+    fn add_rect(&mut self, rect: [f64; 4]) {
+        self.rect = Some(match self.rect {
+            None => rect,
+            Some(old) => {
+                let left = old[0].max(rect[0]);
+                let top = old[1].max(rect[1]);
+                [
+                    left,
+                    top,
+                    old[2].min(rect[2]).max(left),
+                    old[3].min(rect[3]).max(top),
+                ]
+            }
+        });
+    }
+
+    fn add_path(&mut self, id: u32) {
+        if self.paths.len() < MAX_CLIP_PATHS {
+            self.paths.push(id);
+        }
+    }
+}
+
+/// The first of the blits that together paint a masked bitmap.
+struct PendingBlit {
+    corners: [Point; 4],
+    rop: u32,
+    image: image::RgbaImage,
+}
+
+pub(super) struct DeviceContext {
+    /// The device box the picture's frame shows, `[left, top, right, bottom]`.
+    pub(super) frame: Option<[f64; 4]>,
+    pub(super) pixels_per_mm: Point,
+    /// The 96 dpi pixel PowerPoint plays the metafile at, in device units: no
+    /// pen draws thinner.
+    pub(super) screen_pixel: f64,
+    pub(super) state: State,
+    saved: Vec<State>,
+    /// The path bracket being built, then the last one that ended.
+    open_path: Option<Path>,
+    ended_path: Option<Path>,
+    pending: Option<PendingBlit>,
+    svg: String,
+    next_id: u32,
+    last_rect_clip: Option<([f64; 4], u32)>,
+    bounds: Option<[f64; 4]>,
+}
+
+impl DeviceContext {
+    pub(super) fn new() -> Self {
+        Self {
+            frame: None,
+            // 96 dots per inch, until a header says otherwise.
+            pixels_per_mm: (96.0 / 25.4, 96.0 / 25.4),
+            screen_pixel: 1.0,
+            state: State {
+                world: IDENTITY,
+                mapping: Mapping {
+                    mode: MM_TEXT,
+                    window_origin: (0.0, 0.0),
+                    window_extent: (1.0, 1.0),
+                    viewport_origin: (0.0, 0.0),
+                    viewport_extent: (1.0, 1.0),
+                },
+                brush: Some(Rgb::WHITE),
+                pen: Pen::new(0, 0.0, Rgb::BLACK),
+                font: Font::default(),
+                text_align: 0,
+                text_color: Rgb::BLACK,
+                background: Rgb::WHITE,
+                opaque_background: true,
+                even_odd: true,
+                rop2: 13,
+                clockwise_arcs: false,
+                position: (0.0, 0.0),
+                clip: Clip::default(),
+                meta_clip: Clip::default(),
+            },
+            saved: Vec::new(),
+            open_path: None,
+            ended_path: None,
+            pending: None,
+            svg: String::new(),
+            next_id: 0,
+            last_rect_clip: None,
+            bounds: None,
+        }
+    }
+
+    pub(super) fn has_painted(&self) -> bool {
+        self.bounds.is_some()
+    }
+
+    /// The SVG document, or `None` when nothing was painted.
+    pub(super) fn finish(mut self) -> Option<Vec<u8>> {
+        self.flush_pending();
+        let bounds = self.bounds?;
+        let [left, top, right, bottom] = self.frame.unwrap_or(bounds);
+        let (width, height) = (right - left, bottom - top);
+        if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
+            return None;
+        }
+        Some(
+            format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{} {} {} {}\">\n{}</svg>\n",
+                number(left),
+                number(top),
+                number(width),
+                number(height),
+                self.svg
+            )
+            .into_bytes(),
+        )
+    }
+
+    /// The transform from logical to device units.
+    pub(super) fn transform(&self) -> Matrix {
+        let mapping = &self.state.mapping;
+        let (window_cx, window_cy) = mapping.window_extent;
+        let (viewport_cx, viewport_cy) = mapping.viewport_extent;
+        let ratio = |to: f64, from: f64| if from == 0.0 { 1.0 } else { to / from };
+        let (per_mm_x, per_mm_y) = self.pixels_per_mm;
+        // The fixed modes point y up.
+        let fixed = |mm: f64| (per_mm_x * mm, -per_mm_y * mm);
+        let (scale_x, scale_y) = match mapping.mode {
+            2 => fixed(0.1),
+            3 => fixed(0.01),
+            4 => fixed(0.254),
+            5 => fixed(0.0254),
+            6 => fixed(25.4 / 1440.0),
+            MM_ISOTROPIC => {
+                let x = ratio(viewport_cx, window_cx);
+                let y = ratio(viewport_cy, window_cy);
+                let size = x.abs().min(y.abs());
+                (size.copysign(x), size.copysign(y))
+            }
+            MM_ANISOTROPIC => (ratio(viewport_cx, window_cx), ratio(viewport_cy, window_cy)),
+            _ => (1.0, 1.0),
+        };
+        compose(
+            self.state.world,
+            [
+                scale_x,
+                0.0,
+                0.0,
+                scale_y,
+                mapping.viewport_origin.0 - mapping.window_origin.0 * scale_x,
+                mapping.viewport_origin.1 - mapping.window_origin.1 * scale_y,
+            ],
+        )
+    }
+
+    pub(super) fn save(&mut self) {
+        if self.saved.len() < MAX_SAVED_STATES {
+            self.saved.push(self.state.clone());
+        }
+    }
+
+    /// `-n` goes back to the state saved `n` saves ago, `n` to the n-th.
+    pub(super) fn restore(&mut self, index: i32) {
+        let count = self.saved.len();
+        let distance = index.unsigned_abs() as usize;
+        let keep = if index < 0 {
+            count.checked_sub(distance)
+        } else {
+            distance.checked_sub(1).filter(|&keep| keep < count)
+        };
+        if let Some(keep) = keep.filter(|&keep| keep < count) {
+            self.state = self.saved.swap_remove(keep);
+            self.saved.truncate(keep);
+        }
+    }
+
+    // ── Paths ───────────────────────────────────────────────────────
+
+    pub(super) fn begin_path(&mut self) {
+        self.open_path = Some(Path::default());
+        self.ended_path = None;
+    }
+
+    pub(super) fn end_path(&mut self) {
+        self.ended_path = self.open_path.take();
+    }
+
+    pub(super) fn abort_path(&mut self) {
+        self.open_path = None;
+        self.ended_path = None;
+    }
+
+    pub(super) fn close_figure(&mut self) {
+        if let Some(path) = self.open_path.as_mut() {
+            path.close();
+        }
+    }
+
+    pub(super) fn paint_ended_path(&mut self, fill: bool, stroke: bool) {
+        if let Some(path) = self.ended_path.take() {
+            self.paint(&path, fill, stroke);
+        }
+    }
+
+    pub(super) fn move_to(&mut self, point: Point) {
+        self.state.position = point;
+        let device = apply(&self.transform(), point);
+        if let Some(path) = self.open_path.as_mut() {
+            path.move_to(device);
+        }
+    }
+
+    /// Lines, or curves of three points each, from the current position.
+    pub(super) fn draw_to(&mut self, points: &[Point], curves: bool) {
+        let Some(&last) = points.last() else {
+            return;
+        };
+        let matrix = self.transform();
+        let start = apply(&matrix, self.state.position);
+        self.state.position = last;
+        let extend = |path: &mut Path| {
+            if !path.has_position() {
+                path.move_to(start);
+            }
+            path.extend(points, curves, &matrix);
+        };
+        if let Some(path) = self.open_path.as_mut() {
+            extend(path);
+        } else {
+            let mut path = Path::default();
+            extend(&mut path);
+            self.paint(&path, false, true);
+        }
+    }
+
+    /// Paint a figure in device units, or add it to the open path bracket.
+    pub(super) fn figure(&mut self, figure: Path, fill: bool, stroke: bool) {
+        if let Some(path) = self.open_path.as_mut() {
+            path.append(&figure);
+        } else {
+            self.paint(&figure, fill, stroke);
+        }
+    }
+
+    fn paint(&mut self, path: &Path, fill: bool, stroke: bool) {
+        let Some(bounds) = path.bounds() else {
+            return;
+        };
+        let recolor = |color: Rgb, rop2: u32| match rop2 {
+            R2_BLACK => Rgb::BLACK,
+            R2_WHITE => Rgb::WHITE,
+            _ => color,
+        };
+        let rop2 = self.state.rop2;
+        if rop2 == R2_NOP {
+            return;
+        }
+        let brush = self.state.brush.filter(|_| fill);
+        let pen = self.state.pen.filter(|_| stroke);
+        if let Some(color) = brush {
+            let rule = if self.state.even_odd {
+                " fill-rule=\"evenodd\""
+            } else {
+                ""
+            };
+            self.emit(
+                bounds,
+                &format!(
+                    "<path d=\"{}\" fill=\"{}\"{rule}/>",
+                    path.data(),
+                    recolor(color, rop2).hex()
+                ),
+            );
+        }
+        if let Some(pen) = pen {
+            let [a, b, c, d, _, _] = self.transform();
+            let scale = (a * d - b * c).abs().sqrt();
+            let width = pen.width * scale;
+            let thin = !width.is_finite() || width <= self.screen_pixel;
+            let unit = if thin { self.screen_pixel } else { width };
+            let mut attributes = format!("stroke=\"{}\" ", recolor(pen.color, rop2).hex());
+            if thin {
+                // A one-pixel line runs through its pixels' centres.
+                let half = number(unit / 2.0);
+                let _ = write!(
+                    attributes,
+                    "stroke-width=\"{}\" transform=\"translate({half} {half})\"",
+                    number(unit)
+                );
+            } else {
+                let _ = write!(
+                    attributes,
+                    "stroke-width=\"{}\" stroke-linecap=\"{}\" stroke-linejoin=\"{}\"",
+                    number(unit),
+                    pen.cap,
+                    pen.join
+                );
+            }
+            let dashes: &[f64] = match pen.dash {
+                PenStyle::Solid => &[],
+                PenStyle::Dash => &[3.0, 1.0],
+                PenStyle::Dot => &[1.0, 1.0],
+                PenStyle::DashDot => &[3.0, 1.0, 1.0, 1.0],
+                PenStyle::DashDotDot => &[3.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+            };
+            if !dashes.is_empty() {
+                let list: Vec<String> = dashes.iter().map(|dash| number(dash * unit)).collect();
+                let _ = write!(attributes, " stroke-dasharray=\"{}\"", list.join(" "));
+            }
+            let reach = unit;
+            self.emit(
+                [
+                    bounds[0] - reach,
+                    bounds[1] - reach,
+                    bounds[2] + reach,
+                    bounds[3] + reach,
+                ],
+                &format!("<path d=\"{}\" fill=\"none\" {attributes}/>", path.data()),
+            );
+        }
+    }
+
+    /// Fill a figure in device units with `color`, whatever is selected.
+    pub(super) fn fill_figure(&mut self, path: &Path, color: Rgb) {
+        if let Some(bounds) = path.bounds() {
+            self.emit(
+                bounds,
+                &format!("<path d=\"{}\" fill=\"{}\"/>", path.data(), color.hex()),
+            );
+        }
+    }
+
+    /// A fill of its own markup, such as a gradient, over a device box.
+    pub(super) fn emit_with_id(&mut self, bounds: [f64; 4], markup: impl FnOnce(u32) -> String) {
+        self.next_id += 1;
+        let markup = markup(self.next_id);
+        self.emit(bounds, &markup);
+    }
+
+    // ── Clipping ────────────────────────────────────────────────────
+
+    pub(super) fn intersect_clip_rect(&mut self, corners: [Point; 2]) {
+        let path = Path::rectangle(corners[0], corners[1], &self.transform());
+        if let Some(bounds) = path.bounds() {
+            if path.is_upright_rectangle() {
+                self.state.clip.add_rect(bounds);
+            } else {
+                let id = self.define_clip(&path, false);
+                self.state.clip.add_path(id);
+            }
+        }
+    }
+
+    pub(super) fn exclude_clip_rect(&mut self, corners: [Point; 2]) {
+        let mut path = Path::rectangle((-1e6, -1e6), (1e6, 1e6), &IDENTITY);
+        path.append(&Path::rectangle(corners[0], corners[1], &self.transform()));
+        let id = self.define_clip(&path, true);
+        self.state.clip.add_path(id);
+    }
+
+    /// `EXTSELECTCLIPRGN` with a region of device rectangles.
+    pub(super) fn select_clip_region(&mut self, region: &[[f64; 4]], intersect: bool) {
+        if !intersect {
+            self.state.clip = Clip::default();
+        }
+        match region {
+            [] => {}
+            [rect] => self.state.clip.add_rect(*rect),
+            rects => {
+                let path = Path::rectangles(rects);
+                let id = self.define_clip(&path, false);
+                self.state.clip.add_path(id);
+            }
+        }
+    }
+
+    pub(super) fn select_clip_path(&mut self, replace: bool) {
+        let Some(path) = self.ended_path.take() else {
+            return;
+        };
+        if replace {
+            self.state.clip = Clip::default();
+        }
+        if path.is_upright_rectangle()
+            && let Some(bounds) = path.bounds()
+        {
+            self.state.clip.add_rect(bounds);
+        } else {
+            let id = self.define_clip(&path, self.state.even_odd);
+            self.state.clip.add_path(id);
+        }
+    }
+
+    pub(super) fn offset_clip(&mut self, (dx, dy): Point) {
+        let [a, b, c, d, _, _] = self.transform();
+        if let Some(rect) = self.state.clip.rect.as_mut() {
+            let (x, y) = (a * dx + c * dy, b * dx + d * dy);
+            *rect = [rect[0] + x, rect[1] + y, rect[2] + x, rect[3] + y];
+        }
+    }
+
+    /// `SETMETARGN`: the clip joins the meta region and starts over.
+    pub(super) fn set_meta_region(&mut self) {
+        let clip = std::mem::take(&mut self.state.clip);
+        if let Some(rect) = clip.rect {
+            self.state.meta_clip.add_rect(rect);
+        }
+        for id in clip.paths {
+            self.state.meta_clip.add_path(id);
+        }
+    }
+
+    fn define_clip(&mut self, path: &Path, even_odd: bool) -> u32 {
+        self.next_id += 1;
+        let id = self.next_id;
+        if self.svg.len() < MAX_OUTPUT {
+            let rule = if even_odd {
+                " clip-rule=\"evenodd\""
+            } else {
+                ""
+            };
+            let _ = writeln!(
+                self.svg,
+                "<clipPath id=\"mf{id}\"><path d=\"{}\"{rule}/></clipPath>",
+                path.data()
+            );
+        }
+        id
+    }
+
+    // ── Bitmaps ─────────────────────────────────────────────────────
+
+    /// `PATBLT`, and the blits that carry no bitmap.
+    pub(super) fn pattern_blit(&mut self, rect: [f64; 4], rop: u32) {
+        let color = match rop {
+            ROP_PATCOPY => self.state.brush,
+            ROP_BLACKNESS => Some(Rgb::BLACK),
+            ROP_WHITENESS => Some(Rgb::WHITE),
+            _ => None,
+        };
+        let [x, y, width, height] = rect;
+        if let Some(color) = color
+            && width != 0.0
+            && height != 0.0
+        {
+            let path = Path::rectangle((x, y), (x + width, y + height), &self.transform());
+            self.fill_figure(&path, color);
+        }
+    }
+
+    /// Paint `image` over the logical rectangle `[x, y, width, height]`.
+    ///
+    /// GDI draws a bitmap with a transparent part in two blits onto one
+    /// rectangle, a mask that clears the picture's shape and the picture
+    /// combined into it; the first waits here for the second.
+    pub(super) fn blit(&mut self, rect: [f64; 4], image: image::RgbaImage, rop: u32) {
+        let [x, y, width, height] = rect;
+        if width == 0.0 || height == 0.0 {
+            return;
+        }
+        let matrix = self.transform();
+        let corners = [
+            apply(&matrix, (x, y)),
+            apply(&matrix, (x + width, y)),
+            apply(&matrix, (x + width, y + height)),
+            apply(&matrix, (x, y + height)),
+        ];
+        match rop {
+            ROP_SRCCOPY => self.emit_image(corners, &image),
+            ROP_NOTSRCCOPY => {
+                let mut image = image;
+                image::imageops::invert(&mut image);
+                self.emit_image(corners, &image);
+            }
+            ROP_SRCAND | ROP_SRCPAINT | ROP_SRCINVERT => {
+                let first = self
+                    .pending
+                    .take_if(|first| first.corners == corners && first.rop != rop);
+                match first {
+                    Some(mask) if mask.rop == ROP_SRCAND => {
+                        self.emit_image(corners, &bitmap::masked(image, &mask.image, false));
+                    }
+                    Some(mask) if mask.rop == ROP_SRCPAINT => {
+                        self.emit_image(corners, &bitmap::masked(image, &mask.image, true));
+                    }
+                    // `SRCINVERT`, `SRCAND`, `SRCINVERT`: the first picture
+                    // is undone by the third blit.
+                    _ => {
+                        self.flush_pending();
+                        self.pending = Some(PendingBlit {
+                            corners,
+                            rop,
+                            image,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Paint a mask or picture whose other half never came: what it leaves
+    /// of the page beneath shows through.
+    fn flush_pending(&mut self) {
+        let Some(blit) = self.pending.take() else {
+            return;
+        };
+        let mut image = blit.image;
+        for pixel in image.pixels_mut() {
+            let [red, green, blue, _] = pixel.0;
+            pixel.0[3] = if blit.rop == ROP_SRCAND {
+                255 - red.min(green).min(blue)
+            } else {
+                red.max(green).max(blue)
+            };
+        }
+        self.emit_image(blit.corners, &image);
+    }
+
+    pub(super) fn emit_image(&mut self, corners: [Point; 4], image: &image::RgbaImage) {
+        let Some(uri) = bitmap::data_uri(image) else {
+            return;
+        };
+        let [origin, right, _, down] = corners;
+        let upright =
+            origin.1 == right.1 && origin.0 == down.0 && right.0 > origin.0 && down.1 > origin.1;
+        let place = if upright {
+            format!(
+                "x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"",
+                number(origin.0),
+                number(origin.1),
+                number(right.0 - origin.0),
+                number(down.1 - origin.1)
+            )
+        } else {
+            let (width, height) = (f64::from(image.width()), f64::from(image.height()));
+            format!(
+                "width=\"{width}\" height=\"{height}\" transform=\"matrix({} {} {} {} {} {})\"",
+                (right.0 - origin.0) / width,
+                (right.1 - origin.1) / width,
+                (down.0 - origin.0) / height,
+                (down.1 - origin.1) / height,
+                number(origin.0),
+                number(origin.1)
+            )
+        };
+        let mut path = Path::default();
+        path.polygon(&corners, &IDENTITY);
+        if let Some(bounds) = path.bounds() {
+            self.emit(
+                bounds,
+                &format!("<image {place} preserveAspectRatio=\"none\" href=\"{uri}\"/>"),
+            );
+        }
+    }
+
+    // ── Output ──────────────────────────────────────────────────────
+
+    /// Write one element covering the device box `bounds`, cut by the clip.
+    pub(super) fn emit(&mut self, bounds: [f64; 4], markup: &str) {
+        self.flush_pending();
+        if bounds.iter().any(|value| !value.is_finite())
+            || self.svg.len().saturating_add(markup.len()) > MAX_OUTPUT
+        {
+            return;
+        }
+        let mut clip = self.state.meta_clip.clone();
+        if let Some(rect) = self.state.clip.rect {
+            clip.add_rect(rect);
+        }
+        let mut ids = clip.paths;
+        ids.extend(&self.state.clip.paths);
+        let mut shown = bounds;
+        if let Some(rect) = clip.rect {
+            if bounds[2] < rect[0]
+                || bounds[0] > rect[2]
+                || bounds[3] < rect[1]
+                || bounds[1] > rect[3]
+                || rect[0] >= rect[2]
+                || rect[1] >= rect[3]
+            {
+                return;
+            }
+            let inside = bounds[0] >= rect[0]
+                && bounds[1] >= rect[1]
+                && bounds[2] <= rect[2]
+                && bounds[3] <= rect[3];
+            if !inside {
+                shown = [
+                    bounds[0].max(rect[0]),
+                    bounds[1].max(rect[1]),
+                    bounds[2].min(rect[2]),
+                    bounds[3].min(rect[3]),
+                ];
+                let id = match self.last_rect_clip {
+                    Some((last, id)) if last == rect => id,
+                    _ => {
+                        let id = self.define_clip(&Path::rectangles(&[rect]), false);
+                        self.last_rect_clip = Some((rect, id));
+                        id
+                    }
+                };
+                ids.push(id);
+            }
+        }
+        for id in &ids {
+            let _ = write!(self.svg, "<g clip-path=\"url(#mf{id})\">");
+        }
+        self.svg.push_str(markup);
+        for _ in &ids {
+            self.svg.push_str("</g>");
+        }
+        self.svg.push('\n');
+        self.bounds = Some(match self.bounds {
+            None => shown,
+            Some(old) => [
+                old[0].min(shown[0]),
+                old[1].min(shown[1]),
+                old[2].max(shown[2]),
+                old[3].max(shown[3]),
+            ],
+        });
+    }
+}
+
+/// A coordinate for SVG markup, to 1/1000 unit.
+pub(super) fn number(value: f64) -> String {
+    let rounded = (value * 1000.0).round() / 1000.0;
+    if rounded == 0.0 {
+        "0".to_string()
+    } else {
+        format!("{rounded}")
+    }
+}

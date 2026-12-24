@@ -11,7 +11,9 @@ use super::preset_geometry::{
 use super::scene3d::{Scene3d, SceneFrame, show_scene, show_text_scene};
 use super::text_paint::{fill_with_gradient, leave_unfilled, outline_glyphs};
 use super::text_warp::{TextWarp, turn_text, warp_text};
+use super::tiled_fill::{PictureTile, background_tile, read_tile, repeat_picture};
 use super::*;
+use crate::parser::drawingml::ImageColorChange;
 use crate::parser::xml_util::OOXML_XML_VERSION;
 
 // ── Slide inheritance chain ─────────────────────────────────────────────
@@ -393,7 +395,7 @@ fn collect_chart_elements<R: Read + std::io::Seek>(
 pub(super) struct ResolvedBackground {
     color: Option<Color>,
     gradient: Option<GradientFill>,
-    image: Option<(String, String)>,
+    image: Option<BackgroundPicture>,
 }
 
 /// Resolve the slide background by checking slide -> layout -> master in
@@ -452,7 +454,11 @@ fn resolve_slide_background(
             return ResolvedBackground {
                 color: None,
                 gradient: None,
-                image: Some((layer_path.to_string(), rid)),
+                image: Some(BackgroundPicture {
+                    layer_path: layer_path.to_string(),
+                    rid,
+                    tile: background_tile(xml),
+                }),
             };
         }
         if let Some((color, gradient)) = parse_background_ref(xml, theme, color_map) {
@@ -477,23 +483,39 @@ fn over_white(color: Color, alpha: f64) -> Color {
     Color::new(mix(color.r), mix(color.g), mix(color.b))
 }
 
+/// A picture-fill background, by the part that names it.
+#[derive(Clone)]
+pub(super) struct BackgroundPicture {
+    layer_path: String,
+    rid: String,
+    tile: Option<(PictureTile, Option<ImageCrop>)>,
+}
+
 /// Build a full-page image element for a picture-fill background.
 fn build_background_image_element<R: Read + std::io::Seek>(
-    layer_path: &str,
-    rid: &str,
+    background: &BackgroundPicture,
     slide_size: PageSize,
     archive: &mut ZipArchive<R>,
 ) -> Option<FixedElement> {
-    let images: SlideImageMap = load_slide_images(layer_path, archive);
-    let asset = images.get(rid)?;
+    let images: SlideImageMap = load_slide_images(&background.layer_path, archive);
+    let asset = images.get(&background.rid)?;
     let format = asset.format()?;
+    let box_size: (f64, f64) = (slide_size.width, slide_size.height);
+    let repeated: Option<Vec<u8>> = background
+        .tile
+        .as_ref()
+        .and_then(|(tile, crop)| repeat_picture(&asset.data, *crop, tile, box_size));
+    let (data, format) = match repeated {
+        Some(data) => (data, ImageFormat::Png),
+        None => (asset.data.clone(), format),
+    };
     Some(FixedElement {
         x: 0.0,
         y: 0.0,
         width: slide_size.width,
         height: slide_size.height,
         kind: FixedElementKind::Image(ImageData {
-            data: asset.data.clone().into(),
+            data: data.into(),
             format,
             rotation_deg: None,
             flip_h: false,
@@ -705,8 +727,11 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
         &chain.slide_color_map,
     ));
 
-    if let Some((layer_path, rid)) = &background.image
-        && let Some(element) = build_background_image_element(layer_path, rid, slide_size, archive)
+    // Slide show ink lies over everything else.
+    elements.extend(super::vml::ink_elements(slide_path, archive));
+
+    if let Some(picture) = &background.image
+        && let Some(element) = build_background_image_element(picture, slide_size, archive)
     {
         // Picture-fill backgrounds render as a full-page image behind
         // everything else on the slide.
@@ -833,6 +858,17 @@ struct PictureState {
     blip_alpha: Option<f64>,
     /// True when `<a:blip><a:grayscl/>` applies a grayscale picture effect.
     blip_grayscale: bool,
+    /// `<a:clrChange>`, Office's "set transparent colour".
+    blip_color_change: Option<ImageColorChange>,
+    /// The image fills a shape, whose line runs astride its edge; a picture's
+    /// own line lies outside.
+    is_shape_fill: bool,
+    /// The picture has a three-dimensional form (`a:sp3d`), which PowerPoint
+    /// builds from a line astride the edge too.
+    is_solid: bool,
+    /// The paint behind the picture, seen where the picture is transparent.
+    fill: Option<Color>,
+    fill_alpha: Option<f64>,
     /// Preset geometry name from `<a:prstGeom prst>` ("crop to shape").
     prst_geom: Option<String>,
     /// Subpaths flattened from `<a:custGeom>`, normalized to the picture box.
@@ -851,6 +887,8 @@ struct PictureState {
     img_layer_embeds: Vec<String>,
     crop: Option<ImageCrop>,
     fill_rect: Option<crate::ir::ImageFillRect>,
+    /// The margin a source crop past the picture's edges leaves empty.
+    crop_margin: Option<crate::ir::ImageFillRect>,
     /// Clockwise rotation from `a:xfrm/@rot` (issue #682).
     rotation_deg: Option<f64>,
     /// Picture-frame mirrors from `a:xfrm` (issue #1017).
@@ -907,6 +945,9 @@ struct GraphicFrameState {
     cx: i64,
     cy: i64,
     in_xfrm: bool,
+    /// The legacy VML shape an OLE object without a `p:pic` is drawn by.
+    ole_shape: Option<String>,
+    has_picture: bool,
 }
 
 impl GraphicFrameState {
@@ -973,6 +1014,9 @@ struct ShapeState {
     /// Source crop from the shape fill's `<a:srcRect>`.
     blip_crop: Option<ImageCrop>,
     blip_fill_rect: Option<crate::ir::ImageFillRect>,
+    blip_tile: Option<PictureTile>,
+    /// The margin a source crop past the image's edges leaves empty.
+    blip_crop_margin: Option<crate::ir::ImageFillRect>,
     in_blip_fill: bool,
     in_xfrm: bool,
     in_text_xfrm: bool,
@@ -1074,6 +1118,8 @@ impl Default for ShapeState {
             blip_grayscale: false,
             blip_crop: None,
             blip_fill_rect: None,
+            blip_tile: None,
+            blip_crop_margin: None,
             in_blip_fill: false,
             in_xfrm: false,
             in_text_xfrm: false,
@@ -1260,7 +1306,8 @@ fn finalize_shape(
     };
     let mut picture_fill: Option<FixedElement> = if !shape.use_bg_fill && shape.blip_embed.is_some()
     {
-        let picture = PictureState {
+        let mut picture = PictureState {
+            is_shape_fill: true,
             x: shape.x,
             y: shape.y,
             cx: shape.cx,
@@ -1269,9 +1316,13 @@ fn finalize_shape(
             blip_alpha: shape.blip_alpha,
             blip_grayscale: shape.blip_grayscale,
             prst_geom: shape.prst_geom.clone(),
+            prst_adj: shape
+                .adjustments
+                .first()
+                .map(|(_, value)| value / 100_000.0),
             custom_geometry: shape.custom_geometry.clone(),
             crop: shape.blip_crop,
-            fill_rect: shape.blip_fill_rect,
+            fill_rect: shape.blip_fill_rect.or(shape.blip_crop_margin),
             rotation_deg: shape.rotation_deg,
             flip_h: shape.flip_h,
             flip_v: shape.flip_v,
@@ -1284,6 +1335,16 @@ fn finalize_shape(
             shadow: shape.shadow.clone(),
             ..PictureState::default()
         };
+        if picture.custom_geometry.is_empty() {
+            picture.custom_geometry = preset_clip_path(&picture);
+        }
+        let repeated: Option<SlideImageMap> = shape
+            .blip_tile
+            .and_then(|tile| repeat_shape_picture(&picture, images, &tile));
+        if repeated.is_some() {
+            (picture.crop, picture.fill_rect) = (None, None);
+        }
+        let images: &SlideImageMap = repeated.as_ref().unwrap_or(images);
         let (element, picture_warnings) = finalize_picture(&picture, images, warning_context);
         warnings.extend(picture_warnings);
         element
@@ -1432,6 +1493,20 @@ fn finalize_shape(
         let width: f64 = emu_to_pt(shape.cx);
         let height: f64 = emu_to_pt(shape.cy);
         let kind: ShapeKind = geometry.kind;
+        // A shape that states no paint at all shows nothing; without a word
+        // on its line the renderer would give it one of its own.
+        let is_unpainted: bool = effective_fill.is_none()
+            && effective_gradient_fill.is_none()
+            && effective_pattern_fill.is_none();
+        let stroke: Option<BorderSide> = stroke.or_else(|| {
+            is_unpainted.then(|| BorderSide {
+                width: 0.0,
+                color: Color::black(),
+                style: BorderLineStyle::None,
+                join: effective_ln_join,
+                cap: effective_ln_cap,
+            })
+        });
         // Use explicit line color, falling back to style-based color from
         // <p:style><a:lnRef> - unless <a:ln><a:noFill/> disabled the line.
         let element = FixedElement {
@@ -1566,16 +1641,28 @@ fn finalize_picture(
         ImageStrokeOutline {
             geometry,
             opacity: pic.ln_alpha,
+            is_outside: !(pic.is_shape_fill || pic.is_solid),
         }
     });
     let element = selected_asset.and_then(|asset| {
         asset.format().map(|format| {
             let mut clip_shape = picture_clip_shape(pic.prst_geom.as_deref(), pic.prst_adj);
+            let (data, format) = match pic.blip_color_change {
+                Some(change) if format == ImageFormat::Svg => (
+                    crate::parser::metafile::change_color(&asset.data, change)
+                        .unwrap_or_else(|| asset.data.clone()),
+                    format,
+                ),
+                Some(change) => {
+                    crate::parser::drawingml::apply_image_color_change(&asset.data, change)
+                        .unwrap_or_else(|| (asset.data.clone(), format))
+                }
+                None => (asset.data.clone(), format),
+            };
             let (data, format) = if pic.blip_grayscale {
-                crate::parser::drawingml::apply_image_grayscale(&asset.data)
-                    .unwrap_or_else(|| (asset.data.clone(), format))
+                crate::parser::drawingml::apply_image_grayscale(&data).unwrap_or((data, format))
             } else {
-                (asset.data.clone(), format)
+                (data, format)
             };
             let (data, format) = match pic.blip_alpha {
                 Some(alpha) if alpha < 1.0 => {
@@ -1660,6 +1747,158 @@ fn finalize_picture(
     (element, picture_warnings)
 }
 
+/// The picture of a shape's fill, repeated over the shape.
+fn repeat_shape_picture(
+    picture: &PictureState,
+    images: &SlideImageMap,
+    tile: &PictureTile,
+) -> Option<SlideImageMap> {
+    let rid: &String = picture.blip_embed.as_ref()?;
+    let asset = images.get(rid)?;
+    let size: (f64, f64) = (emu_to_pt(picture.cx), emu_to_pt(picture.cy));
+    let data: Vec<u8> = repeat_picture(&asset.data, picture.crop, tile, size)?;
+    let repeated = SlideImageAsset {
+        path: asset.path.clone(),
+        data,
+        source: SlideImageSource::Supported(ImageFormat::Png),
+        vml: None,
+    };
+    Some(SlideImageMap::from([(rid.clone(), repeated)]))
+}
+
+/// The outline a preset other than the plain, rounded and elliptic ones crops
+/// a picture to; empty when there is none.
+fn preset_clip_path(pic: &PictureState) -> Vec<crate::ir::Subpath> {
+    let Some(preset) = pic.prst_geom.as_deref().filter(|&preset| {
+        preset != "rect" && picture_clip_shape(Some(preset), pic.prst_adj).is_none()
+    }) else {
+        return Vec::new();
+    };
+    let adjusts: Vec<f64> = pic
+        .prst_adj
+        .map(|value| value * 100_000.0)
+        .into_iter()
+        .collect();
+    match super::shapes::prst_to_shape_kind(
+        preset,
+        emu_to_pt(pic.cx),
+        emu_to_pt(pic.cy),
+        false,
+        false,
+        ArrowHead::None,
+        ArrowHead::None,
+        &adjusts,
+    ) {
+        ShapeKind::Polygon { vertices } => vec![crate::ir::Subpath::closed_outline(vertices)],
+        ShapeKind::Path { subpaths } => subpaths,
+        // No outline of our own: the preset's definition has it.
+        _ => super::cached_presets::preset_outline(
+            preset,
+            pic.prst_adj,
+            pic.cx as f64,
+            pic.cy as f64,
+        ),
+    }
+}
+
+/// What PowerPoint paints under a picture: its own fill, or, for a picture
+/// that is only linked or whose image the package lacks, the blank frame that
+/// says so.
+fn picture_backdrop(pic: &PictureState, images: &SlideImageMap) -> Option<FixedElement> {
+    /// The frame's line, a device pixel of PowerPoint's own output.
+    const MISSING_PICTURE_LINE_PT: f64 = 0.14;
+    let is_missing = !(pic.blip_embed.iter())
+        .chain(&pic.svg_blip_embed)
+        .chain(&pic.img_layer_embeds)
+        .any(|id| images.contains_key(id));
+    let fill = if is_missing {
+        Color::white()
+    } else {
+        pic.fill?
+    };
+    let (width, height) = (emu_to_pt(pic.cx), emu_to_pt(pic.cy));
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let kind = if is_missing {
+        ShapeKind::Rectangle
+    } else if pic.custom_geometry.is_empty() {
+        match picture_clip_shape(pic.prst_geom.as_deref(), pic.prst_adj) {
+            Some(ImageClipShape::Ellipse) => ShapeKind::Ellipse,
+            Some(ImageClipShape::RoundedRect(radius_fraction)) => {
+                ShapeKind::RoundedRectangle { radius_fraction }
+            }
+            None => ShapeKind::Rectangle,
+        }
+    } else {
+        ShapeKind::Path {
+            subpaths: pic.custom_geometry.clone(),
+        }
+    };
+    Some(FixedElement {
+        x: emu_to_pt(pic.x),
+        y: emu_to_pt(pic.y),
+        width,
+        height,
+        kind: FixedElementKind::Shape(Shape {
+            kind,
+            fill: Some(fill),
+            gradient_fill: None,
+            pattern_fill: None,
+            stroke: is_missing.then(|| BorderSide {
+                width: MISSING_PICTURE_LINE_PT,
+                color: Color::black(),
+                style: BorderLineStyle::Solid,
+                join: LineJoin::default(),
+                cap: LineCap::default(),
+            }),
+            rotation_deg: pic.rotation_deg,
+            opacity: pic.fill_alpha.filter(|_| !is_missing),
+            stroke_opacity: None,
+            shadow: None,
+            top_bevel: None,
+        }),
+    })
+}
+
+/// `<a:clrChange>`, whose start tag has just been read.
+fn parse_color_change(
+    reader: &mut Reader<&[u8]>,
+    theme: &ThemeData,
+    color_map: &ColorMapData,
+) -> Option<ImageColorChange> {
+    let mut sides: [Option<ParsedColor>; 2] = [None, None];
+    let mut side = 0usize;
+    loop {
+        let color = match reader.read_event() {
+            Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
+                b"clrFrom" => {
+                    side = 0;
+                    continue;
+                }
+                b"clrTo" => {
+                    side = 1;
+                    continue;
+                }
+                _ => parse_color_from_start(reader, e, theme, color_map),
+            },
+            Ok(Event::Empty(ref e)) => parse_color_from_empty(e, theme, color_map),
+            Ok(Event::End(ref e)) if e.local_name().as_ref() == b"clrChange" => break,
+            Ok(Event::Eof) | Err(_) => return None,
+            _ => continue,
+        };
+        sides[side].get_or_insert(color);
+    }
+    let [Some(from), Some(to)] = sides else {
+        return None;
+    };
+    Some(ImageColorChange {
+        from: from.color?,
+        to: to.color?,
+        to_alpha: (to.alpha.unwrap_or(1.0).clamp(0.0, 1.0) * 255.0).round() as u8,
+    })
+}
+
 /// Map a picture's preset geometry to a renderable clip shape
 /// (PowerPoint "crop to shape"); unsupported geometries clip nothing.
 fn picture_clip_shape(
@@ -1693,6 +1932,27 @@ fn parse_fill_rect(element: &BytesStart<'_>) -> Option<crate::ir::ImageFillRect>
         top: fraction(b"t"),
         right: fraction(b"r"),
         bottom: fraction(b"b"),
+    };
+    (rect != crate::ir::ImageFillRect::default()).then_some(rect)
+}
+
+/// A negative `a:srcRect` side takes the source rectangle past the picture's
+/// edge, so the picture covers only part of its frame: the share of the frame
+/// left empty on each side.
+fn parse_crop_margin(element: &BytesStart<'_>) -> Option<crate::ir::ImageFillRect> {
+    let sides = parse_fill_rect(element)?;
+    let width = 1.0 - sides.left - sides.right;
+    let height = 1.0 - sides.top - sides.bottom;
+    let covers = |length: f64| length.is_finite() && length > 0.0;
+    if !(covers(width) && covers(height)) {
+        return None;
+    }
+    let margin = |side: f64, length: f64| (-side).max(0.0) / length;
+    let rect = crate::ir::ImageFillRect {
+        left: margin(sides.left, width),
+        top: margin(sides.top, height),
+        right: margin(sides.right, width),
+        bottom: margin(sides.bottom, height),
     };
     (rect != crate::ir::ImageFillRect::default()).then_some(rect)
 }
@@ -2066,6 +2326,10 @@ fn apply_solid_fill_color(
         SolidFillCtx::BulletFill => {
             bullet_def.color = parsed.color.map(PptxBulletColorSource::Explicit);
         }
+        SolidFillCtx::PicFill => {
+            pic.fill = parsed.color;
+            pic.fill_alpha = parsed.alpha;
+        }
         SolidFillCtx::PicLineFill => {
             pic.ln_color = parsed.color;
             pic.ln_alpha = parsed.alpha;
@@ -2209,6 +2473,8 @@ struct SlideXmlParser<'a> {
     // ── Graphic frame state (`<p:graphicFrame>`) ────────────────────
     in_graphic_frame: bool,
     gf: GraphicFrameState,
+    /// The VML shape of the `p:control` being read, until its `p:pic` comes.
+    control_shape: Option<String>,
 }
 
 impl<'a> SlideXmlParser<'a> {
@@ -2269,6 +2535,7 @@ impl<'a> SlideXmlParser<'a> {
 
             in_graphic_frame: false,
             gf: GraphicFrameState::default(),
+            control_shape: None,
         }
     }
 
@@ -2310,6 +2577,8 @@ impl<'a> SlideXmlParser<'a> {
         } else if self.in_shape && self.shape.in_sp_pr {
             &mut self.shape.scene
         } else if self.in_pic && self.pic.in_sp_pr {
+            // Its children say how deep; the empty form says nothing.
+            self.pic.is_solid |= !is_scene && reader.is_some();
             &mut self.pic.scene
         } else {
             return false;
@@ -2359,7 +2628,8 @@ impl<'a> SlideXmlParser<'a> {
                 self.in_graphic_frame = true;
                 self.gf.reset();
             }
-            b"xfrm" if self.in_graphic_frame && !self.in_shape => {
+            // An OLE object's preview picture has a transform of its own.
+            b"xfrm" if self.in_graphic_frame && !self.in_shape && !self.in_pic => {
                 self.gf.in_xfrm = true;
             }
             b"tbl" if self.in_graphic_frame => {
@@ -2398,6 +2668,12 @@ impl<'a> SlideXmlParser<'a> {
                         });
                     }
                 }
+            }
+            b"oleObj" if self.in_graphic_frame => {
+                self.gf.ole_shape = get_attr_str(e, b"spid");
+            }
+            b"control" if !self.in_shape && !self.in_pic => {
+                self.control_shape = get_attr_str(e, b"spid");
             }
             b"grpSp" if !self.in_shape && !self.in_pic && !self.in_graphic_frame => {
                 if let Ok((group_elems, group_warnings)) =
@@ -2484,6 +2760,15 @@ impl<'a> SlideXmlParser<'a> {
                         self.pic.cy as f64,
                     ),
                 );
+            }
+            b"clrChange" if self.in_pic => {
+                self.pic.blip_color_change =
+                    parse_color_change(reader, self.ctx.theme, self.ctx.color_map);
+            }
+            // The extension keeps the effects, fill and line switched off
+            // (`a14:hiddenEffects`), which are not to be drawn.
+            b"extLst" if self.in_pic && self.pic.in_sp_pr => {
+                crate::parser::xml_util::skip_element(reader, b"extLst");
             }
             b"effectLst" if self.in_pic && self.pic.in_sp_pr => {
                 self.pic.shadow = parse_effect_list(reader, self.ctx.theme, self.ctx.color_map);
@@ -2892,9 +3177,13 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"srcRect" if self.shape.in_blip_fill => {
                 self.shape.blip_crop = parse_src_rect(e);
+                self.shape.blip_crop_margin = parse_crop_margin(e);
             }
             b"fillRect" if self.shape.in_blip_fill => {
                 self.shape.blip_fill_rect = parse_fill_rect(e);
+            }
+            b"tile" if self.shape.in_blip_fill => {
+                self.shape.blip_tile = Some(read_tile(e));
             }
             b"blip" if self.shape.in_blip_fill => {
                 self.shape.blip_embed = get_attr_str(e, b"r:embed");
@@ -2982,6 +3271,8 @@ impl<'a> SlideXmlParser<'a> {
         let local = e.local_name();
         match local.as_ref() {
             b"pic" if !self.in_shape && !self.in_pic => {
+                self.gf.has_picture = true;
+                self.control_shape = None;
                 self.in_pic = true;
                 self.pic.reset();
             }
@@ -3013,6 +3304,9 @@ impl<'a> SlideXmlParser<'a> {
             b"solidFill" if self.in_pic && self.pic.in_ln => {
                 self.solid_fill_ctx = SolidFillCtx::PicLineFill;
             }
+            b"solidFill" if self.in_pic && self.pic.in_sp_pr => {
+                self.solid_fill_ctx = SolidFillCtx::PicFill;
+            }
             b"prstDash" if self.in_pic && self.pic.in_ln => {
                 self.pic.ln_dash_style = get_attr_str(e, b"val")
                     .as_deref()
@@ -3024,7 +3318,7 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"blipFill" if self.in_pic => {}
             b"blip" if self.in_pic => {
-                self.pic.blip_embed = get_attr_str(e, b"r:embed");
+                self.pic.blip_embed = get_attr_str(e, b"r:embed").filter(|id| !id.is_empty());
             }
             b"alphaModFix" if self.in_pic => {
                 if let Some(alpha) = crate::parser::drawingml::parse_alpha_mod_fix(e) {
@@ -3047,6 +3341,7 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"srcRect" if self.in_pic => {
                 self.pic.crop = parse_src_rect(e);
+                self.pic.crop_margin = parse_crop_margin(e);
             }
             b"fillRect" if self.in_pic => {
                 self.pic.fill_rect = parse_fill_rect(e);
@@ -3106,6 +3401,13 @@ impl<'a> SlideXmlParser<'a> {
                 self.pic.cx = get_attr_i64(e, b"cx").unwrap_or(0);
                 self.pic.cy = get_attr_i64(e, b"cy").unwrap_or(0);
             }
+            b"oleObj" if self.in_graphic_frame => {
+                self.gf.ole_shape = get_attr_str(e, b"spid");
+            }
+            b"control" if !self.in_shape && !self.in_pic => {
+                self.control_shape = get_attr_str(e, b"spid");
+                self.finish_control();
+            }
             b"off" if self.gf.in_xfrm => {
                 self.gf.x = get_attr_i64(e, b"x").unwrap_or(0);
                 self.gf.y = get_attr_i64(e, b"y").unwrap_or(0);
@@ -3115,7 +3417,7 @@ impl<'a> SlideXmlParser<'a> {
                 self.gf.cy = get_attr_i64(e, b"cy").unwrap_or(0);
             }
             b"blip" if self.in_pic => {
-                self.pic.blip_embed = get_attr_str(e, b"r:embed");
+                self.pic.blip_embed = get_attr_str(e, b"r:embed").filter(|id| !id.is_empty());
             }
             b"alphaModFix" if self.in_pic => {
                 if let Some(alpha) = crate::parser::drawingml::parse_alpha_mod_fix(e) {
@@ -3138,6 +3440,7 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"srcRect" if self.in_pic => {
                 self.pic.crop = parse_src_rect(e);
+                self.pic.crop_margin = parse_crop_margin(e);
             }
             b"fillRect" if self.in_pic => {
                 self.pic.fill_rect = parse_fill_rect(e);
@@ -3276,9 +3579,13 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"srcRect" if self.shape.in_blip_fill => {
                 self.shape.blip_crop = parse_src_rect(e);
+                self.shape.blip_crop_margin = parse_crop_margin(e);
             }
             b"fillRect" if self.shape.in_blip_fill => {
                 self.shape.blip_fill_rect = parse_fill_rect(e);
+            }
+            b"tile" if self.shape.in_blip_fill => {
+                self.shape.blip_tile = Some(read_tile(e));
             }
             b"fontRef" if self.in_shape && !self.shape.in_sp_pr && !self.in_txbody => {
                 self.shape.style_font_family = match get_attr_str(e, b"idx").as_deref() {
@@ -3868,17 +4175,20 @@ impl<'a> SlideXmlParser<'a> {
                     (self.pic.x, self.pic.y, self.pic.cx, self.pic.cy),
                     &mut self.pic.rotation_deg,
                 );
+                self.pic.fill_rect = self.pic.fill_rect.or(self.pic.crop_margin);
+                if self.pic.custom_geometry.is_empty() {
+                    self.pic.custom_geometry = preset_clip_path(&self.pic);
+                }
+                let backdrop = picture_backdrop(&self.pic, self.ctx.images);
                 let (element, picture_warnings) =
                     finalize_picture(&self.pic, self.ctx.images, self.ctx.warning_context);
                 self.warnings.extend(picture_warnings);
-                if let Some(element) = element.filter(|_| !self.pic.hidden) {
-                    match staged {
-                        Some((scene, frame)) => {
-                            self.elements
-                                .extend(show_scene(vec![element], &scene, frame));
-                        }
-                        None => self.elements.push(element),
-                    }
+                if !self.pic.hidden {
+                    let shown = backdrop.into_iter().chain(element).collect();
+                    self.elements.extend(match staged {
+                        Some((scene, frame)) => show_scene(shown, &scene, frame),
+                        None => shown,
+                    });
                 }
                 self.in_pic = false;
             }
@@ -3896,13 +4206,64 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"graphicFrame" if self.in_graphic_frame => {
                 self.in_graphic_frame = false;
+                if !self.gf.has_picture
+                    && let Some(shape) = self.gf.ole_shape.take()
+                {
+                    let frame = [self.gf.x, self.gf.y, self.gf.cx, self.gf.cy];
+                    self.push_vml_picture(&shape, Some(frame));
+                }
             }
+            b"control" if self.control_shape.is_some() => self.finish_control(),
             b"xfrm" if self.gf.in_xfrm => {
                 self.gf.in_xfrm = false;
             }
             _ => return false,
         }
         true
+    }
+
+    /// Draw a control that carried no `p:pic` from its legacy VML shape.
+    fn finish_control(&mut self) {
+        if let Some(shape) = self.control_shape.take() {
+            self.push_vml_picture(&shape, None);
+        }
+    }
+
+    /// Draw the picture of a legacy VML shape, in `frame` (EMU) or else where
+    /// the shape itself is.
+    fn push_vml_picture(&mut self, spid: &str, frame: Option<[i64; 4]>) {
+        let key: String = super::vml::shape_key(spid);
+        let Some(vml) = self
+            .ctx
+            .images
+            .get(&key)
+            .and_then(|asset| asset.vml.as_ref())
+        else {
+            return;
+        };
+        let bounds = vml
+            .bounds
+            .map(|bounds| bounds.map(|points| (points * 12_700.0).round() as i64));
+        let Some([x, y, cx, cy]) = frame.filter(|&[_, _, cx, cy]| cx > 0 && cy > 0).or(bounds)
+        else {
+            return;
+        };
+        let mut picture = PictureState {
+            x,
+            y,
+            cx,
+            cy,
+            blip_embed: Some(key),
+            ..PictureState::default()
+        };
+        if let Some(stroke) = &vml.stroke {
+            picture.ln_color = Some(stroke.color);
+            picture.ln_width_emu = (stroke.width * 12_700.0).round() as i64;
+        }
+        let (element, warnings) =
+            finalize_picture(&picture, self.ctx.images, self.ctx.warning_context);
+        self.warnings.extend(warnings);
+        self.elements.extend(element);
     }
 
     /// Consume the parser and return the accumulated results.

@@ -15,21 +15,21 @@ const BI_BITFIELDS: u32 = 3;
 /// Where a record's bitmap lies, in bytes from the record's start, and the
 /// part of it the record copies (`x`, `y`, `width`, `height` in source
 /// pixels from the bitmap's top-left).
-pub(super) struct DibSource {
-    pub(super) bmi_offset: usize,
-    pub(super) bmi_size: usize,
-    pub(super) bits_offset: usize,
-    pub(super) bits_size: usize,
-    pub(super) source: Option<(i32, i32, i32, i32)>,
+pub(in crate::parser) struct DibSource {
+    pub(in crate::parser) bmi_offset: usize,
+    pub(in crate::parser) bmi_size: usize,
+    pub(in crate::parser) bits_offset: usize,
+    pub(in crate::parser) bits_size: usize,
+    pub(in crate::parser) source: Option<(i32, i32, i32, i32)>,
     /// `EMR_ALPHABLEND` with `AC_SRC_ALPHA`: the bits carry premultiplied
     /// alpha.
-    pub(super) per_pixel_alpha: bool,
+    pub(in crate::parser) per_pixel_alpha: bool,
     /// `EMR_ALPHABLEND`'s constant alpha, 255 for opaque.
-    pub(super) constant_alpha: u8,
+    pub(in crate::parser) constant_alpha: u8,
 }
 
 /// `image` as a `data:image/png;base64,` URI.
-pub(super) fn data_uri(image: &image::RgbaImage) -> Option<String> {
+pub(in crate::parser) fn data_uri(image: &image::RgbaImage) -> Option<String> {
     let mut png = std::io::Cursor::new(Vec::new());
     image.write_to(&mut png, image::ImageFormat::Png).ok()?;
     Some(format!(
@@ -41,7 +41,7 @@ pub(super) fn data_uri(image: &image::RgbaImage) -> Option<String> {
 /// `picture` shown only where `mask` is white, or black when
 /// `shows_where_white` is false. A mask of another size is read at the
 /// nearest pixel, as both cover the same rectangle.
-pub(super) fn masked(
+pub(in crate::parser) fn masked(
     mut picture: image::RgbaImage,
     mask: &image::RgbaImage,
     shows_where_white: bool,
@@ -68,7 +68,7 @@ pub(super) fn masked(
 
 /// The bitmap `dib` names in `record` (the whole record, header included),
 /// cropped to its source rectangle.
-pub(super) fn decode_dib(record: &[u8], dib: &DibSource) -> Option<image::RgbaImage> {
+pub(in crate::parser) fn decode_dib(record: &[u8], dib: &DibSource) -> Option<image::RgbaImage> {
     let bmi = record.get(dib.bmi_offset..dib.bmi_offset.checked_add(dib.bmi_size)?)?;
     let bits = record.get(dib.bits_offset..dib.bits_offset.checked_add(dib.bits_size)?)?;
     let header_size = u32::from_le_bytes(bmi.get(0..4)?.try_into().ok()?) as usize;

@@ -95,6 +95,10 @@ mod text_paint;
 mod text_warp;
 #[path = "pptx_theme.rs"]
 mod theme;
+#[path = "pptx_tiled_fill.rs"]
+mod tiled_fill;
+#[path = "pptx_vml.rs"]
+mod vml;
 
 /// Relationship metadata from a `.rels` file.
 #[derive(Debug, Clone)]
@@ -109,6 +113,8 @@ struct SlideImageAsset {
     path: String,
     data: Vec<u8>,
     source: SlideImageSource,
+    /// The frame a legacy VML shape gives the picture it names.
+    vml: Option<vml::VmlFrame>,
 }
 
 impl SlideImageAsset {
@@ -157,6 +163,7 @@ enum SolidFillCtx {
     /// Bullet marker color (inside `<a:buClr>`).
     BulletFill,
     /// Picture border color (inside `<p:pic>/<p:spPr>/<a:ln>`).
+    PicFill,
     PicLineFill,
 }
 

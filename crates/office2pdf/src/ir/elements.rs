@@ -3064,6 +3064,8 @@ pub struct ImageStrokeOutline {
     pub geometry: ImageOutlineGeometry,
     /// DrawingML line-paint opacity, independent of the image's alpha.
     pub opacity: Option<f64>,
+    /// The line lies against the frame's outside instead of astride its edge.
+    pub is_outside: bool,
 }
 
 #[derive(Debug, Clone)]

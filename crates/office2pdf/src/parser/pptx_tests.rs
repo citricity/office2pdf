@@ -413,7 +413,8 @@ fn test_shape_no_fill_no_border() {
     let page = first_fixed_page(&doc);
     let s = get_shape(&page.elements[0]);
     assert!(s.fill.is_none());
-    assert!(s.stroke.is_none());
+    let line = s.stroke.as_ref().map(|line| line.style);
+    assert_eq!(line, Some(BorderLineStyle::None));
 }
 
 #[test]
@@ -510,6 +511,9 @@ mod chart_tests;
 
 #[path = "pptx_image_tests.rs"]
 mod image_tests;
+
+#[path = "pptx_object_tests.rs"]
+mod object_tests;
 
 #[path = "pptx_shape_style_tests.rs"]
 mod shape_style_tests;

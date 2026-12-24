@@ -11,6 +11,15 @@ pub(super) fn generate_shape(
     height: f64,
     ctx: &mut GenCtx,
 ) {
+    // A line without paint is nothing, and Typst's `line` and `curve` of open
+    // paths take no `none` for it.
+    let is_open_path = matches!(
+        shape.kind,
+        ShapeKind::Line { .. } | ShapeKind::Polyline { .. }
+    );
+    if is_open_path && (shape.stroke.as_ref()).is_some_and(|s| s.style == BorderLineStyle::None) {
+        return;
+    }
     // Render shadow as offset duplicate before main shape
     if let Some(shadow) = &shape.shadow {
         write_shadow_shape(out, shape, width, height, shadow, ctx);
@@ -1270,7 +1279,94 @@ pub(super) fn write_image_border_stroke(out: &mut String, stroke: &BorderSide) {
     out.push_str(&drawingml_stroke_value(stroke));
 }
 
+/// The outline a picture casts its shadow from. PowerPoint draws a picture's
+/// line outside the frame rather than astride it, so the silhouette grows by
+/// the whole width: as much as a line twice as wide astride the frame.
+pub(super) fn picture_shadow_stroke(image: &ImageData) -> Option<BorderSide> {
+    let mut stroke = image.stroke.clone()?;
+    if (image.stroke_outline.as_ref()).is_some_and(|outline| outline.is_outside) {
+        stroke.width *= 2.0;
+    }
+    Some(stroke)
+}
+
+/// Move a closed outline's edges outwards by `distance`, in the outline's own
+/// units. `clockwise` is the winding of the outline the hole or part is in.
+fn outset_vertices(vertices: &[(f64, f64)], distance: f64, clockwise: bool) -> Vec<(f64, f64)> {
+    /// How far a sharp corner may run out, as a multiple of `distance`.
+    const MITRE_LIMIT: f64 = 4.0;
+    let mut points: Vec<(f64, f64)> = Vec::with_capacity(vertices.len());
+    for &point in vertices {
+        let is_repeat = |other: &(f64, f64)| (other.0 - point.0).hypot(other.1 - point.1) < 1e-6;
+        if !points.last().is_some_and(is_repeat) {
+            points.push(point);
+        }
+    }
+    while points.len() > 1
+        && let (Some(first), Some(last)) = (points.first(), points.last())
+        && (first.0 - last.0).hypot(first.1 - last.1) < 1e-6
+    {
+        points.pop();
+    }
+    if points.len() < 3 {
+        return vertices.to_vec();
+    }
+    let side = if clockwise { 1.0 } else { -1.0 };
+    let normal = |from: (f64, f64), to: (f64, f64)| {
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let length = dx.hypot(dy);
+        (side * dy / length, -side * dx / length)
+    };
+    (0..points.len())
+        .map(|index| {
+            let point = points[index];
+            let before = normal(points[(index + points.len() - 1) % points.len()], point);
+            let after = normal(point, points[(index + 1) % points.len()]);
+            let sum = (before.0 + after.0, before.1 + after.1);
+            let reach = 1.0 + before.0 * after.0 + before.1 * after.1;
+            let scale = distance / reach.max(2.0 / (MITRE_LIMIT * MITRE_LIMIT));
+            (point.0 + sum.0 * scale, point.1 + sum.1 * scale)
+        })
+        .collect()
+}
+
+/// Twice the area `vertices` enclose; positive when they run clockwise in
+/// page coordinates.
+fn doubled_area(vertices: &[(f64, f64)]) -> f64 {
+    let next = vertices.iter().cycle().skip(1);
+    vertices
+        .iter()
+        .zip(next)
+        .map(|(a, b)| a.0 * b.1 - b.0 * a.1)
+        .sum()
+}
+
+/// `subpaths` in points, their closed ones moved outwards by `distance`.
+fn outset_subpaths(subpaths: &[Subpath], width: f64, height: f64, distance: f64) -> Vec<Subpath> {
+    let mut scaled: Vec<Subpath> = subpaths.to_vec();
+    for subpath in &mut scaled {
+        for vertex in &mut subpath.vertices {
+            *vertex = (vertex.0 * width, vertex.1 * height);
+        }
+    }
+    // The largest part is the outside; a hole winds the other way and so
+    // shrinks as the line around it moves off the picture.
+    let clockwise = scaled
+        .iter()
+        .map(|subpath| doubled_area(&subpath.vertices))
+        .filter(|area| area.is_finite())
+        .fold(0.0f64, |a, b| if b.abs() > a.abs() { b } else { a })
+        > 0.0;
+    for subpath in scaled.iter_mut().filter(|subpath| subpath.closed) {
+        subpath.vertices = outset_vertices(&subpath.vertices, distance, clockwise);
+    }
+    scaled
+}
+
 /// Paint only the picture frame, after masking and inside its flip/rotation.
+///
+/// PowerPoint lays the line of a slide's picture against the frame's outside,
+/// and that of a shape filled with an image astride its edge.
 pub(super) fn write_image_outline(out: &mut String, image: &ImageData, width: f64, height: f64) {
     use crate::ir::ImageOutlineGeometry;
     let Some(stroke) = image.stroke.as_ref() else {
@@ -1284,17 +1380,31 @@ pub(super) fn write_image_outline(out: &mut String, image: &ImageData, width: f6
     let geometry = outline
         .map(|outline| &outline.geometry)
         .unwrap_or(&rectangle);
+    let outset = if outline.is_some_and(|outline| outline.is_outside) {
+        stroke.width / 2.0
+    } else {
+        0.0
+    };
+    let is_path = matches!(geometry, ImageOutlineGeometry::Path { .. });
+    let is_moved = outset > 0.0 && !is_path;
+    if is_moved {
+        let _ = write!(
+            out,
+            "#place(top + left, dx: {0}pt, dy: {0}pt)[",
+            format_f64(-outset)
+        );
+    }
     match geometry {
         ImageOutlineGeometry::Ellipse => out.push_str("#ellipse("),
         ImageOutlineGeometry::Path { .. } => out.push_str("#curve(fill-rule: \"even-odd\", "),
         _ => out.push_str("#rect("),
     }
-    if !matches!(geometry, ImageOutlineGeometry::Path { .. }) {
+    if !is_path {
         let _ = write!(
             out,
             "width: {}pt, height: {}pt, ",
-            format_f64(width),
-            format_f64(height)
+            format_f64(width + 2.0 * outset),
+            format_f64(height + 2.0 * outset)
         );
     }
     out.push_str("fill: none, stroke: ");
@@ -1312,17 +1422,17 @@ pub(super) fn write_image_outline(out: &mut String, image: &ImageData, width: f6
             let _ = write!(
                 out,
                 ", radius: {}pt",
-                format_f64(radius_fraction * width.min(height))
+                format_f64(radius_fraction * width.min(height) + outset)
             );
         }
         ImageOutlineGeometry::Path { subpaths } => {
-            for subpath in subpaths {
-                write_curve_subpath(out, width, height, subpath);
+            for subpath in outset_subpaths(subpaths, width, height, outset) {
+                write_curve_subpath(out, 1.0, 1.0, &subpath);
             }
         }
         _ => {}
     }
-    out.push_str(")\n");
+    out.push_str(if is_moved { ")]\n" } else { ")\n" });
 }
 
 /// Write polygon vertex coordinates scaled to actual dimensions.
