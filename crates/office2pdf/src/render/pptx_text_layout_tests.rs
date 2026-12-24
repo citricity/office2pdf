@@ -338,6 +338,37 @@ fn lines_advance_by_a_fifth_more_than_their_size_from_an_unrounded_seat() {
 }
 
 #[test]
+fn a_space_is_kerned_with_the_letters_beside_it() {
+    // None of the embedded faces kerns a space.
+    let face = "Times New Roman";
+    if !font_subst::is_primary_font_available(face) {
+        return;
+    }
+    let width = |kerning, text: &str| {
+        let mut run = run(text, face, 100.0);
+        run.style.pair_kerning = Some(kerning);
+        let glyphs = Text::of(vec![vec![run]]).size(800.0, 200.0).glyphs();
+        glyphs.last().expect("printed").x - LEFT
+    };
+    let kerned =
+        |text| width(PairKerning::Never, text) - width(PairKerning::AtOrAbovePt(1.0), text);
+    assert!(kerned("A V") > 5.0, "{}", kerned("A V"));
+    assert_near(kerned("n n"), 0.0);
+}
+
+#[test]
+fn a_line_feed_in_the_text_counts_for_its_line_and_a_break_does_not() {
+    let baselines = |end: &str| {
+        let runs =
+            ["a", end, "b"].map(|text| run(text, FACE, if text == end { 40.0 } else { 20.0 }));
+        Text::of(vec![runs.to_vec()]).lines()
+    };
+    let small = ascent(FACE, 20.0);
+    assert_baselines(&baselines("\u{B}"), &[small, small + 24.0]);
+    assert_baselines(&baselines("\n"), &[ascent(FACE, 40.0), 48.0 + small]);
+}
+
+#[test]
 fn a_line_of_smartart_is_as_high_as_its_font() {
     let (above, below) = natural_line_shares(FACE);
     let height = (above + below) * 40.0;

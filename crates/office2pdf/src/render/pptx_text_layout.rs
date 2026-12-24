@@ -552,7 +552,8 @@ fn shares_of(family: &str, natural_lines: bool) -> (f64, f64) {
 /// The items of one paragraph: `(kind, style, text, link, splits)`, where a
 /// link of 1 joins a word to the item before, of 2 prints a hyphen if the line
 /// breaks between them and of 3 joins it past the end of the line if need be;
-/// a word that splits fills the line it does not fit. Kind 0 is a word, 1
+/// a word that splits fills the line it does not fit. A line break of link 1
+/// is as high as text. Kind 0 is a word, 1
 /// spaces, 2 a tab, 3 a line break, 4 the marker and 5 a part of an equation,
 /// whose text is Typst maths. A last field says whether
 /// the item runs from right to left.
@@ -721,7 +722,10 @@ impl Items<'_, '_> {
                 }
                 2 | 3 => {
                     let style = self.styles.index(run, "", self.upright);
-                    self.item(kind, style, "", Join::Free, false);
+                    // Unlike `a:br`, a line feed in the text counts for its line.
+                    let counts = matches!(character, '\n' | '\r');
+                    let join = if counts { Join::Kept } else { Join::Free };
+                    self.item(kind, style, "", join, false);
                     self.breaks.gap();
                     self.breakable = true;
                 }

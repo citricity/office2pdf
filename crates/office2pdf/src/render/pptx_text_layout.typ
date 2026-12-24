@@ -116,6 +116,23 @@
       }
       row.push((snapped + kerned + n * st.t, st.t + (snapped - nominal) / calc.max(n, 1)))
     }
+    // A single space is kerned with the letters beside it.
+    for i in range(1, calc.max(p.items.len() - 1, 1)) {
+      let (before, it, next) = p.items.slice(i - 1, i + 2)
+      if it.at(0) != 1 or it.at(2) != " " or before.at(0) != 0 or next.at(0) != 0 { continue }
+      let (s, st, blank) = (str(before.at(1)), styles.at(before.at(1)), styles.at(it.at(1)))
+      if next.at(1) != before.at(1) or st.u or st.c or it.at(5) { continue }
+      if (st.z, st.a, st.t) != (blank.z, blank.a, blank.t) { continue }
+      let (first, last) = (before.at(2).clusters().last(), next.at(2).clusters().first())
+      let key = s + first + " " + last
+      let kern = chars.at(key, default: none)
+      if kern == none {
+        let apart = chars.at(s + first) + chars.at(s + last) + chars.at(str(it.at(1)) + " ")
+        kern = measure((st.i)(first + " " + last)).width / 1pt - apart - 2 * st.t
+        chars.insert(key, kern)
+      }
+      row.at(i).at(0) += kern
+    }
     widths.push(row)
   }
 
@@ -176,6 +193,7 @@
           if k == 3 {
             end = 2
             if frags.len() == 0 and size == 0 { asc = st.a; desc = st.d; size = st.z }
+            if it.at(3) == 1 { asc = calc.max(asc, st.a); desc = calc.max(desc, st.d); size = calc.max(size, st.z) }
             i += 1
           } else if k == 1 {
             frags.push((it.at(1), it.at(2), ws.at(i), true, it.at(5)))
