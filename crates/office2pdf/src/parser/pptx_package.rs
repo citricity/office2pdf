@@ -65,6 +65,11 @@ pub(super) fn read_zip_entry<R: Read + std::io::Seek>(
     let mut content = String::new();
     file.read_to_string(&mut content)
         .map_err(|error| crate::parser::parse_err(format!("Failed to read {path}: {error}")))?;
+    // Some writers mark every part's encoding. Offsets into a part are taken
+    // after the mark, which the XML reader skips.
+    if content.starts_with('\u{feff}') {
+        content.drain(..'\u{feff}'.len_utf8());
+    }
     Ok(content)
 }
 

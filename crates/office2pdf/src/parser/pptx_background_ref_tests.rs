@@ -194,3 +194,25 @@ fn test_no_background_anywhere_stays_none() {
     assert_eq!(color, None);
     assert!(gradient.is_none());
 }
+
+#[test]
+fn parts_with_a_byte_order_mark_are_read_like_any_other() {
+    let layout = make_layout_with_bg("").replace(
+        "<p:grpSpPr/>",
+        r#"<p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name=""/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></p:spPr></p:sp>"#,
+    );
+    let elements = |mark: &str| {
+        let data = build_test_pptx_with_theme_layout_master(
+            SLIDE_CX,
+            SLIDE_CY,
+            &format!("{mark}{}", make_empty_slide()),
+            &format!("{mark}{layout}"),
+            &format!("{mark}{}", make_plain_master()),
+            &make_theme_xml_with_fmt_scheme(&standard_theme_colors()),
+        );
+        let (doc, _warnings) = PptxParser.parse(&data, &ConvertOptions::default()).unwrap();
+        first_fixed_page(&doc).elements.len()
+    };
+    assert_eq!(elements(""), 1);
+    assert_eq!(elements("\u{feff}"), 1);
+}
