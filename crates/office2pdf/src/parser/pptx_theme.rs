@@ -461,7 +461,7 @@ fn background_style<'t>(
                     in_bg_ref = true;
                     style_index = get_attr_i64(e, b"idx").unwrap_or(0);
                 }
-                b"srgbClr" | b"schemeClr" | b"sysClr" if in_bg_ref => {
+                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_bg_ref => {
                     base_color = parse_color_from_start(&mut reader, e, theme, color_map).color;
                 }
                 _ => {}
@@ -471,7 +471,7 @@ fn background_style<'t>(
                     in_bg_ref = true;
                     style_index = get_attr_i64(e, b"idx").unwrap_or(0);
                 }
-                b"srgbClr" | b"schemeClr" | b"sysClr" if in_bg_ref => {
+                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_bg_ref => {
                     base_color = parse_color_from_empty(e, theme, color_map).color;
                 }
                 _ => {}
@@ -586,7 +586,7 @@ pub(super) fn parse_background_paint(
                     b"bg" => in_bg = true,
                     b"bgPr" if in_bg => in_bg_pr = true,
                     b"solidFill" if in_bg_pr => in_solid_fill = true,
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if in_solid_fill => {
+                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_solid_fill => {
                         return Some(parse_color_from_start(&mut reader, e, theme, color_map));
                     }
                     _ => {}
@@ -595,7 +595,7 @@ pub(super) fn parse_background_paint(
             Ok(Event::Empty(ref e)) => {
                 let local = e.local_name();
                 match local.as_ref() {
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if in_solid_fill => {
+                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_solid_fill => {
                         return Some(parse_color_from_empty(e, theme, color_map));
                     }
                     _ => {}
@@ -686,7 +686,7 @@ pub(super) fn parse_background_gradient(
                         in_gs = true;
                         current_pos = get_attr_i64(e, b"pos").unwrap_or(0) as f64 / 100_000.0;
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if in_gs => {
+                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_gs => {
                         if let Some(color) =
                             parse_color_from_start(&mut reader, e, theme, color_map).color
                         {
@@ -702,7 +702,7 @@ pub(super) fn parse_background_gradient(
             Ok(Event::Empty(ref e)) => {
                 let local = e.local_name();
                 match local.as_ref() {
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if in_gs => {
+                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_gs => {
                         if let Some(color) = parse_color_from_empty(e, theme, color_map).color {
                             stops.push(GradientStop {
                                 position: current_pos,
@@ -773,7 +773,7 @@ pub(super) fn parse_shape_gradient_fill(
                         in_gs = true;
                         current_pos = get_attr_i64(e, b"pos").unwrap_or(0) as f64 / 100_000.0;
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if in_gs => {
+                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_gs => {
                         if let Some(color) =
                             parse_color_from_start(reader, e, theme, color_map).color
                         {
@@ -791,7 +791,7 @@ pub(super) fn parse_shape_gradient_fill(
             Ok(Event::Empty(ref e)) => {
                 let local = e.local_name();
                 match local.as_ref() {
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if in_gs => {
+                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_gs => {
                         if let Some(color) = parse_color_from_empty(e, theme, color_map).color {
                             stops.push(GradientStop {
                                 position: current_pos,
@@ -858,7 +858,7 @@ pub(super) fn parse_shape_pattern_fill(
                 match e.local_name().as_ref() {
                     b"fgClr" => target = Some(Target::Foreground),
                     b"bgClr" => target = Some(Target::Background),
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if target.is_some() => {
+                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if target.is_some() => {
                         let color = parse_color_from_start(reader, e, theme, color_map).color;
                         match target {
                             Some(Target::Foreground) => foreground = color,
@@ -874,7 +874,7 @@ pub(super) fn parse_shape_pattern_fill(
             Ok(Event::Empty(ref e)) => {
                 if matches!(
                     e.local_name().as_ref(),
-                    b"srgbClr" | b"schemeClr" | b"sysClr"
+                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
                 ) {
                     let color = parse_color_from_empty(e, theme, color_map).color;
                     match target {
@@ -1050,7 +1050,7 @@ pub(super) fn parse_effect_list(
                         shdw_color = None;
                         shdw_opacity = 1.0;
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if in_outer_shdw => {
+                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_outer_shdw => {
                         let parsed = parse_color_from_start(reader, e, theme, color_map);
                         shdw_color = parsed.color;
                         if let Some(alpha) = parsed.alpha {
@@ -1077,7 +1077,7 @@ pub(super) fn parse_effect_list(
                             opacity: 1.0,
                         });
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if in_outer_shdw => {
+                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_outer_shdw => {
                         let parsed = parse_color_from_empty(e, theme, color_map);
                         shdw_color = parsed.color;
                         if let Some(alpha) = parsed.alpha {

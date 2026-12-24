@@ -1318,3 +1318,17 @@ fn a_hidden_chart_is_left_out() {
     assert_eq!(refs(&frame(r#" hidden="1""#)), 0);
     assert_eq!(refs(&(frame(r#" hidden="1""#) + &frame(""))), 1);
 }
+
+/// A shadow may name its colour: PowerPoint's own shadow presets say `black`.
+#[test]
+fn a_shadow_takes_a_named_colour() {
+    let mut reader = quick_xml::Reader::from_str(
+        r#"<a:effectLst><a:outerShdw blurRad="50800" dist="38100" dir="2700000"><a:prstClr val="black"><a:alpha val="40000"/></a:prstClr></a:outerShdw></a:effectLst>"#,
+    );
+    reader.read_event().unwrap();
+    let shadow =
+        parse_effect_list(&mut reader, &ThemeData::default(), &ColorMapData::default()).unwrap();
+    assert_eq!(shadow.color, Color::new(0, 0, 0));
+    assert!((shadow.opacity - 0.4).abs() < 1e-9);
+    assert!((shadow.blur_radius - 4.0).abs() < 1e-9);
+}

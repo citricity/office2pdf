@@ -3274,7 +3274,9 @@ impl<'a> SlideXmlParser<'a> {
             b"grayscl" if self.shape.in_blip_fill => {
                 self.shape.blip_grayscale = true;
             }
-            b"srgbClr" | b"schemeClr" | b"sysClr" if self.solid_fill_ctx != SolidFillCtx::None => {
+            b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
+                if self.solid_fill_ctx != SolidFillCtx::None =>
+            {
                 let parsed = parse_color_from_start(reader, e, self.ctx.theme, self.ctx.color_map);
                 apply_solid_fill_color(
                     self.solid_fill_ctx,
@@ -3290,17 +3292,17 @@ impl<'a> SlideXmlParser<'a> {
             // Style-matrix ref colors (`<a:lnRef>`/`<a:fillRef>`/`<a:fontRef>`)
             // can carry shade/tint transforms, which arrive as Start events;
             // the Empty-event arms below would miss them.
-            b"srgbClr" | b"schemeClr" | b"sysClr" if self.in_style_ln_ref => {
+            b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if self.in_style_ln_ref => {
                 let parsed = parse_color_from_start(reader, e, self.ctx.theme, self.ctx.color_map);
                 self.shape.style_ln_color = parsed.color;
                 self.shape.style_ln_alpha = parsed.alpha;
             }
-            b"srgbClr" | b"schemeClr" | b"sysClr" if self.in_style_fill_ref => {
+            b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if self.in_style_fill_ref => {
                 let parsed = parse_color_from_start(reader, e, self.ctx.theme, self.ctx.color_map);
                 self.shape.style_fill_color = parsed.color;
                 self.shape.style_fill_alpha = parsed.alpha;
             }
-            b"srgbClr" | b"schemeClr" | b"sysClr" if self.in_style_font_ref => {
+            b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if self.in_style_font_ref => {
                 let parsed = parse_color_from_start(reader, e, self.ctx.theme, self.ctx.color_map);
                 self.shape.style_font_color = parsed.color;
             }
@@ -3678,25 +3680,27 @@ impl<'a> SlideXmlParser<'a> {
                     _ => None,
                 };
             }
-            b"srgbClr" | b"schemeClr" | b"sysClr" if self.in_style_font_ref => {
+            b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if self.in_style_font_ref => {
                 let parsed = parse_color_from_empty(e, self.ctx.theme, self.ctx.color_map);
                 self.shape.style_font_color = parsed.color;
             }
-            b"srgbClr" | b"schemeClr" | b"sysClr" if self.in_style_fill_ref => {
+            b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if self.in_style_fill_ref => {
                 let parsed = parse_color_from_empty(e, self.ctx.theme, self.ctx.color_map);
                 self.shape.style_fill_color = parsed.color;
                 self.shape.style_fill_alpha = parsed.alpha;
             }
-            b"srgbClr" | b"schemeClr" | b"sysClr" if self.in_style_ln_ref => {
+            b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if self.in_style_ln_ref => {
                 let parsed = parse_color_from_empty(e, self.ctx.theme, self.ctx.color_map);
                 self.shape.style_ln_color = parsed.color;
                 self.shape.style_ln_alpha = parsed.alpha;
             }
-            b"srgbClr" | b"schemeClr" | b"sysClr" if self.in_style_effect_ref => {
+            b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if self.in_style_effect_ref => {
                 let parsed = parse_color_from_empty(e, self.ctx.theme, self.ctx.color_map);
                 self.shape.style_effect_color = parsed.color;
             }
-            b"srgbClr" | b"schemeClr" | b"sysClr" if self.solid_fill_ctx != SolidFillCtx::None => {
+            b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
+                if self.solid_fill_ctx != SolidFillCtx::None =>
+            {
                 let parsed = parse_color_from_empty(e, self.ctx.theme, self.ctx.color_map);
                 apply_solid_fill_color(
                     self.solid_fill_ctx,

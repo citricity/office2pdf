@@ -639,13 +639,15 @@ pub(super) fn parse_pptx_list_style(
                             super::text_paint::outline_glyphs(style, reader, e, theme, color_map);
                         }
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if state.is_in_run_fill => {
+                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if state.is_in_run_fill => {
                         state.handle_run_color_start(reader, e, theme, color_map);
                     }
                     b"latin" | b"ea" | b"cs" if state.active_run_target.is_some() => {
                         state.handle_typeface(e, theme);
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if state.is_in_bullet_fill => {
+                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
+                        if state.is_in_bullet_fill =>
+                    {
                         state.handle_bullet_color_start(reader, e, theme, color_map);
                     }
                     _ => {
@@ -697,13 +699,15 @@ pub(super) fn parse_pptx_list_style(
                             super::text_paint::leave_unfilled(state.run_style_mut(target));
                         }
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if state.is_in_run_fill => {
+                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if state.is_in_run_fill => {
                         state.handle_run_color_empty(e, theme, color_map);
                     }
                     b"latin" | b"ea" | b"cs" if state.active_run_target.is_some() => {
                         state.handle_typeface(e, theme);
                     }
-                    b"srgbClr" | b"schemeClr" | b"sysClr" if state.is_in_bullet_fill => {
+                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
+                        if state.is_in_bullet_fill =>
+                    {
                         state.handle_bullet_color_empty(e, theme, color_map);
                     }
                     _ => {

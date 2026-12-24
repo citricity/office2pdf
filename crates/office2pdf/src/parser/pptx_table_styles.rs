@@ -243,7 +243,9 @@ fn parse_region_style(
                     in_font_ref = true;
                     style.text_font_family = table_style_font_ref(e, theme);
                 }
-                b"srgbClr" | b"schemeClr" | b"sysClr" if current_border_side.is_some() => {
+                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
+                    if current_border_side.is_some() =>
+                {
                     let parsed: ParsedColor = parse_color_from_start(reader, e, theme, color_map);
                     if let (Some((side, width)), Some(color)) =
                         (current_border_side.as_ref(), parsed.color)
@@ -251,23 +253,27 @@ fn parse_region_style(
                         set_region_border(&mut style.borders, side, *width, color);
                     }
                 }
-                b"srgbClr" | b"schemeClr" | b"sysClr" if in_solid_fill || in_fill_ref => {
+                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
+                    if in_solid_fill || in_fill_ref =>
+                {
                     let parsed: ParsedColor = parse_color_from_start(reader, e, theme, color_map);
                     style.fill = parsed.color;
                     style.fill_alpha = parsed.color.and(parsed.alpha);
                 }
-                b"srgbClr" | b"schemeClr" | b"sysClr" if in_font_ref => {
+                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_font_ref => {
                     let parsed: ParsedColor = parse_color_from_start(reader, e, theme, color_map);
                     font_ref_color = parsed.color;
                 }
-                b"srgbClr" | b"schemeClr" | b"sysClr" if in_tc_tx_style => {
+                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_tc_tx_style => {
                     let parsed: ParsedColor = parse_color_from_start(reader, e, theme, color_map);
                     direct_text_color = parsed.color;
                 }
                 _ => {}
             },
             Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
-                b"srgbClr" | b"schemeClr" | b"sysClr" if current_border_side.is_some() => {
+                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
+                    if current_border_side.is_some() =>
+                {
                     let parsed: ParsedColor = parse_color_from_empty(e, theme, color_map);
                     if let (Some((side, width)), Some(color)) =
                         (current_border_side.as_ref(), parsed.color)
@@ -275,16 +281,18 @@ fn parse_region_style(
                         set_region_border(&mut style.borders, side, *width, color);
                     }
                 }
-                b"srgbClr" | b"schemeClr" | b"sysClr" if in_solid_fill || in_fill_ref => {
+                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr"
+                    if in_solid_fill || in_fill_ref =>
+                {
                     let parsed: ParsedColor = parse_color_from_empty(e, theme, color_map);
                     style.fill = parsed.color;
                     style.fill_alpha = parsed.color.and(parsed.alpha);
                 }
-                b"srgbClr" | b"schemeClr" | b"sysClr" if in_font_ref => {
+                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_font_ref => {
                     let parsed: ParsedColor = parse_color_from_empty(e, theme, color_map);
                     font_ref_color = parsed.color;
                 }
-                b"srgbClr" | b"schemeClr" | b"sysClr" if in_tc_tx_style => {
+                b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if in_tc_tx_style => {
                     let parsed: ParsedColor = parse_color_from_empty(e, theme, color_map);
                     direct_text_color = parsed.color;
                 }
