@@ -2301,6 +2301,8 @@ fn slice_table_columns(
     let column_count: usize = table.column_widths.len();
     // Tracks rows still covered by a row-spanning cell, per column.
     let mut rowspan_remaining: Vec<usize> = vec![0; column_count];
+    // Sums of the same column widths can differ by an ulp.
+    const PAGE_EDGE_TOLERANCE_PT: f64 = 1e-6;
     let group_width: f64 = table.column_widths[start..end].iter().sum();
 
     let mut rows: Vec<TableRow> = Vec::with_capacity(table.rows.len());
@@ -2379,6 +2381,7 @@ fn slice_table_columns(
                         offset_pt: table.column_widths[cell_start..overlap_start].iter().sum(),
                         width_pt: table.column_widths[cell_start..cell_end].iter().sum(),
                     });
+                    sliced.spill_runs_off_page = cell_end > end;
                 } else if straddles && span > 1 && cell.wraps_text {
                     // A wrapped merge crossing a page-column boundary: Excel
                     // wraps the text at the whole merge's width and prints on
@@ -2406,6 +2409,7 @@ fn slice_table_columns(
                     let after: f64 = table.column_widths[cell_end.min(end)..end].iter().sum();
                     if let Some(left) = sliced.spill_reach_left_pt {
                         let right: f64 = (spill - own - left).max(0.0);
+                        sliced.spill_runs_off_page = right > after + PAGE_EDGE_TOLERANCE_PT;
                         let left: f64 = left.min(before);
                         sliced.spill_reach_left_pt = Some(left);
                         sliced.spill_width = Some(own + left + right.min(after));
@@ -2413,6 +2417,7 @@ fn slice_table_columns(
                         sliced.spill_width = Some(spill.min(own + before));
                     } else {
                         let available: f64 = table.column_widths[overlap_start..end].iter().sum();
+                        sliced.spill_runs_off_page = spill > available + PAGE_EDGE_TOLERANCE_PT;
                         sliced.spill_width = Some(spill.min(available));
                     }
                 }
@@ -2443,6 +2448,8 @@ fn slice_table_columns(
                     }
                     sliced.content = continuation.source.content.clone();
                     sliced.spill_width = Some(continuation.remaining_pt.min(group_width));
+                    sliced.spill_runs_off_page =
+                        continuation.remaining_pt > group_width + PAGE_EDGE_TOLERANCE_PT;
                     sliced.spill_continuation_offset_pt = Some(continuation.offset_pt);
                     sliced.padding = continuation.source.padding;
                     sliced.vertical_align = continuation.source.vertical_align;

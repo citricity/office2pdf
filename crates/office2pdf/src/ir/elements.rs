@@ -2865,6 +2865,9 @@ pub struct TableCell {
     /// Whether this sheet cell holds the empty string: it prints nothing, but
     /// it is a value, unlike a cell that only carries a style.
     pub holds_empty_string: bool,
+    /// Whether this sheet cell's unwrapped line goes on past the last column
+    /// of its page, where the page cuts it rather than a cell.
+    pub spill_runs_off_page: bool,
     /// Set on each page-column's part of a merged cell whose unwrapped line
     /// crosses a page-column boundary: where this part sits in the whole
     /// merge. The renderer lays the line out across the whole merge, as
@@ -2932,6 +2935,7 @@ impl Default for TableCell {
             spill_reach_left_pt: None,
             spill_continuation_offset_pt: None,
             holds_empty_string: false,
+            spill_runs_off_page: false,
             merge_window: None,
             merge_row_window: None,
             spill_line_extent: None,

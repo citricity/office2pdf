@@ -6100,6 +6100,7 @@ pub(super) fn build_rows_for_range(
                 holds_empty_string: holds_no_text
                     && umya_cell
                         .is_some_and(|cell| !cell_is_blank_for_spill(cell, ctx.number_display)),
+                spill_runs_off_page: false,
                 merge_window: None,
                 merge_row_window: None,
                 spill_line_extent,

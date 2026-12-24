@@ -405,6 +405,31 @@ fn a_line_short_of_the_last_printed_column_ends_at_a_manual_column_break() {
     assert!(continued("D2", COLUMN_BREAK), "it reaches the last column");
 }
 
+/// A line runs off its page where nothing stops it before the page's edge, and
+/// not where a cell on the next page does: Windows Excel cuts the first past
+/// the edge and the second inside its cell.
+#[test]
+fn a_line_runs_off_the_page_only_where_no_cell_stops_it() {
+    // Twenty-character columns, four to a page: D is the first page's last.
+    let runs_off = |next: &str| -> bool {
+        let xml = format!(
+            r#"<cols><col min="1" max="8" width="20" customWidth="1"/></cols><sheetData>{}</sheetData>{MARGINS}"#,
+            row(
+                1,
+                &format!("{}{next}", text_cell("D1", 0, &"a long line ".repeat(4)))
+            ),
+        );
+        let pages = printed_pages(&sheet_xlsx(&xml, ""));
+        pages[0].table.rows[0]
+            .cells
+            .iter()
+            .any(|cell| cell.spill_runs_off_page)
+    };
+    assert!(runs_off(""));
+    assert!(runs_off(&text_cell("F1", 0, "z")));
+    assert!(!runs_off(&text_cell("E1", 0, "z")));
+}
+
 /// Windows Excel draws a line that crosses into the next page again there only
 /// where it reaches the first column with a value on that page, or the page's
 /// last column past the used range. Its own export of each sheet decides
