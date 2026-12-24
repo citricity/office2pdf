@@ -212,6 +212,7 @@ pub(super) fn parse_master_text_styles(
                     styles.subtitle_is_title = false;
                     styles.body = empty_style();
                 }
+                b"otherStyle" => styles.table = PptxTextBodyStyleDefaults::default(),
                 _ => {}
             },
             Ok(Event::Eof) => break,

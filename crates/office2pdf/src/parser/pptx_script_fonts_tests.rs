@@ -164,9 +164,9 @@ fn underlined_latin_text_names_the_themes_east_asian_font() {
         script_fonts: Some(parse_theme_script_fonts(&theme)),
         ..parse_theme_xml(&theme)
     };
-    let named = |underline| {
+    let named = |text: &str, underline| {
         let run = Run {
-            text: "ab".to_string(),
+            text: text.to_string(),
             style: TextStyle {
                 font_family: Some("Calibri".to_string()),
                 underline,
@@ -182,6 +182,8 @@ fn underlined_latin_text_names_the_themes_east_asian_font() {
             .east_asian_font_family
             .clone()
     };
-    assert_eq!(named(Some(true)).as_deref(), Some("DejaVu Sans"));
-    assert_eq!(named(None), None);
+    for text in ["ab", "\u{5D0}\u{5D1}", "\u{2192}"] {
+        assert_eq!(named(text, Some(true)).as_deref(), Some("DejaVu Sans"));
+    }
+    assert_eq!(named("ab", None), None);
 }

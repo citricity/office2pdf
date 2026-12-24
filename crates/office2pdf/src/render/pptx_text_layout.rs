@@ -287,8 +287,12 @@ impl<'a> Styles<'a> {
             style.east_asian_font_family.as_deref(),
             text,
         );
-        let named = style.font_family.as_deref().unwrap_or(&family);
-        let measured = windows_shares(named).map_or(family.as_ref(), |_| named);
+        let measured = style
+            .font_family
+            .as_deref()
+            .filter(|_| font_subst::text_script(text) == font_subst::TextScript::Latin)
+            .filter(|named| windows_shares(named).is_some())
+            .unwrap_or(&family);
         let (ascent, descent) = shares_of(measured, self.natural_lines);
         let slant = needs_slant(&style, text);
         // PowerPoint kerns only the text a `kern` threshold asks for.
@@ -368,7 +372,9 @@ impl<'a> Styles<'a> {
         };
         let [mut below, mut thickness, above, strike_thickness] =
             rules_of(family).unwrap_or([0.11, 0.06, 0.25, 0.05]);
-        if let Some(family) = style.east_asian_font_family.as_deref() {
+        let east_asian = style.east_asian_font_family.as_deref();
+        // A theme's font that nothing named says nothing.
+        if let Some(family) = east_asian.filter(|family| !family.starts_with('+')) {
             [below, thickness] = pptx_fonts::underline_em(family, rules_of);
         }
         let raise = style
@@ -489,7 +495,7 @@ impl Cell {
     /// that above, as measured with Calibri, Arial and MS Gothic.
     fn stacked(family: &str, size: f64) -> Self {
         let (ascent, descent) =
-            crate::render::pdf::font_windows_metrics_em(family).unwrap_or((0.95, 0.25));
+            crate::render::pdf::font_windows_metrics_em(family).unwrap_or(UNKNOWN_SHARES);
         let line = ascent + descent;
         let height = line * 7.0 / 6.0 * size;
         Self {
@@ -530,6 +536,9 @@ const WINDOWS_SHARES: &[(&str, (f64, f64))] = &[
     ("Arial Black", (1.1006, 0.3096)),
 ];
 
+/// Those of a font that nothing is known of.
+const UNKNOWN_SHARES: (f64, f64) = (0.95, 0.25);
+
 fn windows_shares(family: &str) -> Option<(f64, f64)> {
     WINDOWS_SHARES
         .iter()
@@ -550,19 +559,23 @@ fn line_shares(family: &str) -> (f64, f64) {
     }
     crate::render::pdf::powerpoint_line_box_em_for_families(&[family])
         .filter(|(ascent, descent)| ascent.is_finite() && descent.is_finite())
-        .unwrap_or((0.95, 0.25))
+        .unwrap_or(UNKNOWN_SHARES)
 }
 
 /// A font's own ascent and descent in em, as Windows measures it, the gap it
 /// asks for between lines counted above.
-fn natural_line_shares(family: &str) -> (f64, f64) {
+pub(crate) fn natural_line_shares(family: &str) -> (f64, f64) {
     if let Some(shares) = windows_shares(family) {
         return shares;
+    }
+    // A line of it is as high as one of Cambria.
+    if family.trim().eq_ignore_ascii_case("Cambria Math") {
+        return (0.95, 0.2223);
     }
     crate::render::pdf::font_chart_band_metrics_em(family)
         .map(|(ascent, descent, height)| (height.max(ascent + descent) - descent, descent))
         .filter(|(ascent, descent)| ascent.is_finite() && descent.is_finite())
-        .unwrap_or((0.95, 0.25))
+        .unwrap_or(UNKNOWN_SHARES)
 }
 
 fn shares_of(family: &str, natural_lines: bool) -> (f64, f64) {
@@ -890,12 +903,12 @@ fn write_paragraph(
 ) {
     let outer = body.keeps_outer_spacing;
     let mut mark_size = extra.mark_font_size_pt.clamp(0.1, MAX_FONT_SIZE_PT);
-    let (mut mark_ascent, mut mark_descent) = extra
-        .mark_font_family
-        .as_deref()
-        .map_or((0.0, 0.0), |family| {
-            shares_of(pptx_fonts::printed_family(family), body.natural_lines)
-        });
+    let (mut mark_ascent, mut mark_descent) = match extra.mark_font_family.as_deref() {
+        Some(family) => shares_of(pptx_fonts::printed_family(family), body.natural_lines),
+        // A line of the mark alone has no other height there.
+        None if body.natural_lines => UNKNOWN_SHARES,
+        None => (0.0, 0.0),
+    };
     if body.upright == UprightCharacters::All {
         let family = extra.mark_font_family.as_deref().unwrap_or("Arial");
         let cell = Cell::stacked(pptx_fonts::printed_family(family), mark_size);
@@ -1075,17 +1088,18 @@ fn page_drift(y: f64) -> f64 {
 }
 
 /// Write the text of a slide's text box, laid out as PowerPoint does, placed
-/// relative to the box's top left corner. Returns whether it did: a text it
+/// relative to the box's top left corner; `ctx.slide_text_place` says where
+/// on the slide the box is. Returns whether it did: a text it
 /// cannot lay out is left to the caller.
 pub(super) fn write_text_body(
     out: &mut String,
     text_box: &TextBoxData,
     body: &PowerPointTextBody,
-    page_top: f64,
     width: f64,
     height: f64,
     ctx: &mut GenCtx,
 ) -> bool {
+    let (middle, turn) = ctx.slide_text_place;
     let mut styles = Styles::new(ctx);
     let Some(source) = paragraphs_source(text_box, body, &mut styles) else {
         return false;
@@ -1096,7 +1110,10 @@ pub(super) fn write_text_body(
     let padding = &text_box.padding;
     let (x, inner_width) = seat(padding.left, width - padding.left - padding.right);
     let (y, inner_height) = seat(padding.top, height - padding.top - padding.bottom);
-    let y = y + page_drift(page_top + height / 2.0);
+    // It is down the page whichever way the text runs.
+    let drift = page_drift(middle);
+    let (sin, cos) = turn.to_radians().sin_cos();
+    let (x, y) = (x + drift * sin, y + drift * cos);
     let columns = body.columns.max(1);
     let gap = length(body.column_gap_pt).max(0.0);
     let column_width = ((inner_width - gap * f64::from(columns - 1)) / f64::from(columns)).max(0.0);

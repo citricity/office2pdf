@@ -208,13 +208,27 @@ pub(super) fn parse_smartart_drawing(
     for element in &mut elements {
         element.x += frame_x_pt;
         element.y += frame_y_pt;
-        if let FixedElementKind::TextBox(text_box) = &mut element.kind
-            && let Some(body) = &mut text_box.powerpoint
-        {
-            body.natural_lines = true;
-        }
+        set_natural_lines(element);
     }
     elements
+}
+
+/// Make the lines of the text in `element` as high as their fonts are.
+fn set_natural_lines(element: &mut FixedElement) {
+    match &mut element.kind {
+        FixedElementKind::TextBox(text_box) => {
+            if let Some(body) = &mut text_box.powerpoint {
+                body.natural_lines = true;
+            }
+        }
+        FixedElementKind::Projected(projected) => set_natural_lines(&mut projected.element),
+        FixedElementKind::Warped(warped) => set_natural_lines(&mut warped.element),
+        FixedElementKind::Effected(effected) => {
+            let parts = effected.body.iter_mut().chain(&mut effected.text);
+            parts.for_each(set_natural_lines);
+        }
+        _ => {}
+    }
 }
 
 pub(super) fn parse_cached_drawing(

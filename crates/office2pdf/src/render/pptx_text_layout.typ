@@ -121,7 +121,8 @@
       let (before, it, next) = p.items.slice(i - 1, i + 2)
       if it.at(0) != 1 or it.at(2) != " " or before.at(0) != 0 or next.at(0) != 0 { continue }
       let (s, st, blank) = (str(before.at(1)), styles.at(before.at(1)), styles.at(it.at(1)))
-      if next.at(1) != before.at(1) or st.u or st.c or it.at(5) { continue }
+      // Typst trims East Asian marks that it measures alone.
+      if next.at(1) != before.at(1) or st.u or st.c or st.e or it.at(5) { continue }
       if (st.z, st.a, st.t) != (blank.z, blank.a, blank.t) { continue }
       let (first, last) = (before.at(2).clusters().last(), next.at(2).clusters().first())
       let key = s + first + " " + last
@@ -130,7 +131,9 @@
         let apart = chars.at(s + first) + chars.at(s + last) + chars.at(str(it.at(1)) + " ")
         // Letters drawn into one another have no width to measure.
         kern = if apart + 2 * st.t > 0 {
-          measure((st.i)(first + " " + last)).width / 1pt - apart - 2 * st.t
+          let kern = measure((st.i)(first + " " + last)).width / 1pt - apart - 2 * st.t
+          // More than that is no kerning, but a mark Typst trimmed.
+          if calc.abs(kern) < 0.15 * st.z { kern } else { 0 }
         } else { 0 }
         chars.insert(key, kern)
       }

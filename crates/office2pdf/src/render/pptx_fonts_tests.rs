@@ -91,3 +91,19 @@ fn the_underline_of_a_missing_east_asian_font_is_its_stand_ins() {
     assert_eq!(underline_em("SimSun", rules), [0.0859, 0.0469]);
     assert_eq!(underline_em("No Such Font", rules), [0.1133, 0.0654]);
 }
+
+/// A font that stands in for one this machine lacks has rules of its own.
+#[test]
+fn a_measured_underline_comes_before_a_substitutes() {
+    let context = crate::render::font_context::FontSearchContext::for_test(
+        Vec::new(),
+        &["NSimSun"],
+        &[],
+        &[],
+    );
+    crate::render::font_subst::with_font_search_context(Some(&context), || {
+        let substitutes = |_: &str| Some([0.3, 0.2, 0.3, 0.1]);
+        assert_eq!(underline_em("SimSun", substitutes), [0.0859, 0.0469]);
+        assert_eq!(underline_em("NSimSun", substitutes), [0.3, 0.2]);
+    });
+}
