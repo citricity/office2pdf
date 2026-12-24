@@ -321,7 +321,7 @@ fn a_restored_state_brings_back_its_brush() {
 
 #[test]
 fn a_restored_state_drops_the_pattern_selected_since() {
-    // `DIBCREATEPATTERNBRUSH` of an 8 x 8 checkerboard: grey once mixed.
+    // `DIBCREATEPATTERNBRUSH` of an 8 x 8 checkerboard.
     let mut pattern = i16s(&[3, 0]);
     pattern.extend(i32s(&[40, 8, 8]));
     pattern.extend(i16s(&[1, 1]));
@@ -341,8 +341,31 @@ fn a_restored_state_drops_the_pattern_selected_since() {
         wmf_patblt(20, 0, 10, 10),
     ];
     let svg = svg(&wmf(100, 100, &records));
-    assert!(svg.contains("fill=\"#7f7f7f\""), "{svg}");
+    // Its black squares take the text colour, its white ones the background's.
+    assert_eq!(svg.matches("fill=\"url(#mt").count(), 1, "{svg}");
+    let pixels = image_pixels(&svg);
+    assert_eq!(pixels.get_pixel(0, 0).0[..3], [0; 3]);
+    assert_eq!(pixels.get_pixel(1, 0).0[..3], [255; 3]);
     assert_eq!(svg.matches("fill=\"#ff0000\"").count(), 1, "{svg}");
+}
+
+/// The device's size in micrometres, which a longer header adds, does not
+/// count: PowerPoint sizes the frame by the whole millimetres.
+#[test]
+fn a_frame_is_sized_by_whole_millimetres() {
+    let records = [
+        emf_select(NULL_PEN),
+        emf_select(BLACK_BRUSH),
+        emf_polygon(&[0, 0, 100, 0, 100, 100, 0, 100]),
+    ];
+    let short: Vec<u8> = emf(300, 200, &records);
+    let header: usize = u32::from_le_bytes(short[4..8].try_into().unwrap()) as usize;
+    let mut long: Vec<u8> = short[..header].to_vec();
+    long.resize(100, 0);
+    long.extend(i32s(&[104_000, 104_000]));
+    long[4..8].copy_from_slice(&108u32.to_le_bytes());
+    long.extend(&short[header..]);
+    assert_eq!(svg(&long), svg(&short));
 }
 
 #[test]

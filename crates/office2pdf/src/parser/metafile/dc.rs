@@ -131,12 +131,22 @@ const MAX_TILE_PIXELS: u32 = 1 << 16;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Tile {
     Picture(Rc<image::RgbaImage>),
+    /// A WMF's monochrome bitmap, black where the text colour of the moment
+    /// goes and white where the background's does.
+    Monochrome(Rc<image::RgbaImage>),
     /// One of the `HS_*` hatches: its lines' colour is the brush's, and the
     /// background shows between them where it is opaque.
     Hatch(u32),
 }
 
 impl Tile {
+    pub(super) fn monochrome(image: image::RgbaImage) -> Option<Self> {
+        match Self::picture(image)? {
+            Self::Picture(image) => Some(Self::Monochrome(image)),
+            tile => Some(tile),
+        }
+    }
+
     pub(super) fn picture(image: image::RgbaImage) -> Option<Self> {
         let pixels: u32 = image.width().checked_mul(image.height())?;
         (1..=MAX_TILE_PIXELS)
@@ -150,14 +160,28 @@ impl Tile {
         (style == BS_HATCHED && hatch < 6).then_some(Self::Hatch(hatch))
     }
 
-    fn image(&self, lines: Rgb, between: Option<Rgb>) -> Rc<image::RgbaImage> {
-        let hatch: u32 = match self {
-            Self::Picture(image) => return image.clone(),
-            Self::Hatch(hatch) => *hatch,
-        };
+    /// The pattern as `state` paints it now, its lines in `color`.
+    fn image(&self, color: Rgb, state: &State) -> Rc<image::RgbaImage> {
         let pixel = |color: Option<Rgb>| {
             image::Rgba(color.map_or([0; 4], |Rgb(red, green, blue)| [red, green, blue, 255]))
         };
+        let hatch: u32 = match self {
+            Self::Picture(image) => return image.clone(),
+            Self::Monochrome(image) => {
+                let mut colored: image::RgbaImage = image.as_ref().clone();
+                for own in colored.pixels_mut() {
+                    let is_dark: bool = own.0[0] < 128;
+                    *own = pixel(Some(if is_dark {
+                        state.text_color
+                    } else {
+                        state.background
+                    }));
+                }
+                return Rc::new(colored);
+            }
+            Self::Hatch(hatch) => *hatch,
+        };
+        let between: Option<Rgb> = state.opaque_background.then_some(state.background);
         Rc::new(image::RgbaImage::from_fn(8, 8, |x, y| {
             let (across, down) = (y == 3, x == 4);
             let (falling, rising) = (x == y, x + y == 7);
@@ -169,7 +193,7 @@ impl Tile {
                 4 => across || down,
                 _ => falling || rising,
             };
-            pixel(if is_line { Some(lines) } else { between })
+            pixel(if is_line { Some(color) } else { between })
         }))
     }
 }
@@ -546,11 +570,7 @@ impl DeviceContext {
 
     /// The paint of the selected brush's pattern, its element written before.
     fn tile_paint(&mut self, color: Rgb) -> Option<String> {
-        let between: Option<Rgb> = self
-            .state
-            .opaque_background
-            .then_some(self.state.background);
-        let image = self.state.tile.as_ref()?.image(color, between);
+        let image = self.state.tile.as_ref()?.image(color, &self.state);
         if let Some((last, id)) = &self.last_tile
             && *last == image
         {

@@ -62,15 +62,10 @@ impl Player {
     fn read_header(&mut self, data: &[u8]) -> Option<()> {
         let pixels = pair(data, 72)?;
         let millimeters = pair(data, 80)?;
-        // The micrometres come with the header's second extension; a
-        // description may start there instead.
-        let header_size = read_u32(data, 4)?;
-        let has_description = read_u32(data, 60)? != 0 && read_u32(data, 64)? < 108;
-        let micrometers = pair(data, 100)
-            .filter(|&(x, y)| header_size >= 108 && !has_description && x > 0.0 && y > 0.0);
-        let size = micrometers.map_or(millimeters, |(x, y)| (x / 1000.0, y / 1000.0));
-        if pixels.0 > 0.0 && pixels.1 > 0.0 && size.0 > 0.0 && size.1 > 0.0 {
-            self.dc.pixels_per_mm = (pixels.0 / size.0, pixels.1 / size.1);
+        // PowerPoint goes by the whole millimetres, not by the micrometres a
+        // longer header adds.
+        if pixels.0 > 0.0 && pixels.1 > 0.0 && millimeters.0 > 0.0 && millimeters.1 > 0.0 {
+            self.dc.pixels_per_mm = (pixels.0 / millimeters.0, pixels.1 / millimeters.1);
         }
         let (per_mm_x, per_mm_y) = self.dc.pixels_per_mm;
         self.set_dpi((per_mm_x * 25.4, per_mm_y * 25.4));

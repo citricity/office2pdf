@@ -2637,6 +2637,18 @@ struct SlideXmlParser<'a> {
 }
 
 impl<'a> SlideXmlParser<'a> {
+    /// Whether the theme line style the shape refers to draws a line: style 0
+    /// is "no line", and so is one that states no fill, whatever colour the
+    /// reference holds.
+    fn style_line_paints(&self) -> bool {
+        self.shape.style_ln_idx.is_some_and(|index| {
+            !index
+                .checked_sub(1)
+                .and_then(|at| self.ctx.theme.line_styles.get(at))
+                .is_some_and(|style| style.unpainted)
+        })
+    }
+
     fn new(xml: &'a str, ctx: SlideParseContext<'a>) -> Self {
         Self {
             xml,
@@ -3374,8 +3386,7 @@ impl<'a> SlideXmlParser<'a> {
             // the Empty-event arms below would miss them.
             name if crate::parser::drawingml::is_color(name) && self.in_style_ln_ref => {
                 let parsed = parse_color_from_start(reader, e, self.ctx.theme, self.ctx.color_map);
-                // Style 0 is "no line", whatever colour stands beside it.
-                if self.shape.style_ln_idx.is_some() {
+                if self.style_line_paints() {
                     self.shape.style_ln_color = parsed.color;
                     self.shape.style_ln_alpha = parsed.alpha;
                 }
@@ -3775,8 +3786,7 @@ impl<'a> SlideXmlParser<'a> {
             }
             name if crate::parser::drawingml::is_color(name) && self.in_style_ln_ref => {
                 let parsed = parse_color_from_empty(e, self.ctx.theme, self.ctx.color_map);
-                // Style 0 is "no line", whatever colour stands beside it.
-                if self.shape.style_ln_idx.is_some() {
+                if self.style_line_paints() {
                     self.shape.style_ln_color = parsed.color;
                     self.shape.style_ln_alpha = parsed.alpha;
                 }

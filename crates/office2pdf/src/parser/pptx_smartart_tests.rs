@@ -407,6 +407,36 @@ fn a_diagram_without_cached_shapes_is_laid_out_from_its_definition() {
     }
 }
 
+/// Another program can rewrite a deck, drop the text of a diagram's data and
+/// leave the shapes PowerPoint cached. PowerPoint prints from the data.
+#[test]
+fn cached_text_the_data_has_lost_is_not_drawn() {
+    let frame = make_smartart_graphic_frame(0, 0, 3_600_000, 1_800_000, "rId5");
+    let cached = cached_drawing(
+        r#"<dsp:sp modelId="p"><dsp:nvSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvSpPr/></dsp:nvSpPr><dsp:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="900000" cy="900000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></dsp:spPr><dsp:txBody><a:bodyPr/><a:p><a:r><a:t>Cached</a:t></a:r></a:p></dsp:txBody></dsp:sp>"#,
+    );
+    let shows_cached = |data_xml: &str| {
+        parse_page(&build_test_pptx_with_diagram_parts(
+            SLIDE_CX,
+            SLIDE_CY,
+            &make_slide_xml(std::slice::from_ref(&frame)),
+            "rId5",
+            data_xml,
+            &[
+                ("rId99", "layout1.xml", ROW_LAYOUT.as_bytes()),
+                ("rId50", "drawing1.xml", cached.as_bytes()),
+            ],
+        ))
+        .elements
+        .iter()
+        .any(|element| text_of(element).contains("Cached"))
+    };
+    let data = data_with_drawing(&["One"], "rId50");
+    assert!(shows_cached(&data));
+    let emptied = data.replace(">One<", "><").replace(">Root<", "><");
+    assert!(!shows_cached(&emptied));
+}
+
 #[test]
 fn a_diagram_keeps_its_place_in_the_stacking_order() {
     let frame = make_smartart_graphic_frame(0, 0, 3_600_000, 1_800_000, "rId5");

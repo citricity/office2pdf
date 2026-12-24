@@ -294,6 +294,7 @@ pub(super) fn parse_color_from_start(
 pub(super) fn parse_theme_xml(xml: &str) -> ThemeData {
     let fonts = drawingml::parse_theme_font_scheme(xml);
     let trimmed = |face: String| face.trim().to_owned();
+    let line_entries: Vec<String> = extract_style_list_entries(xml, b"lnStyleLst");
     ThemeData {
         part: String::new(),
         colors: drawingml::parse_theme_color_scheme(xml),
@@ -303,7 +304,7 @@ pub(super) fn parse_theme_xml(xml: &str) -> ThemeData {
         bg_fill_styles: extract_style_list_entries(xml, b"bgFillStyleLst"),
         effect_styles: extract_style_list_entries(xml, b"effectStyleLst"),
         line_styles: extract_line_styles(xml),
-        line_style_paints: extract_style_list_entries(xml, b"lnStyleLst")
+        line_style_paints: line_entries
             .iter()
             .map(|entry| line_paint(entry).unwrap_or_default().to_string())
             .collect(),
@@ -324,6 +325,9 @@ pub(crate) struct ThemeLineStyle {
     /// and a shape taking such an entry through `<a:lnRef idx>` rounds its ends
     /// without naming a cap of its own (issue #1682).
     pub(crate) cap: Option<LineCap>,
+    /// The entry states no fill of any kind, as LibreOffice writes them: a
+    /// line that takes it is not drawn, whatever colour its reference holds.
+    pub(crate) unpainted: bool,
 }
 
 /// Extract each `<a:ln>` inside the theme `<a:lnStyleLst>`.
@@ -346,14 +350,14 @@ fn extract_line_styles(xml: &str) -> Vec<ThemeLineStyle> {
                             width_emu: line_width_attr(e),
                             join: None,
                             cap: crate::parser::drawingml::line_cap(e),
+                            unpainted: true,
                         });
                     }
                 }
                 name if in_list && depth == 1 => {
-                    if let Some(join) = drawingml_line_join(name)
-                        && let Some(style) = styles.last_mut()
-                    {
-                        style.join = Some(join);
+                    if let Some(style) = styles.last_mut() {
+                        style.join = drawingml_line_join(name).or(style.join);
+                        style.unpainted &= !name.ends_with(b"Fill");
                     }
                 }
                 _ => {}
@@ -363,12 +367,12 @@ fn extract_line_styles(xml: &str) -> Vec<ThemeLineStyle> {
                     width_emu: line_width_attr(e),
                     join: None,
                     cap: crate::parser::drawingml::line_cap(e),
+                    unpainted: true,
                 }),
                 name if depth == 1 => {
-                    if let Some(join) = drawingml_line_join(name)
-                        && let Some(style) = styles.last_mut()
-                    {
-                        style.join = Some(join);
+                    if let Some(style) = styles.last_mut() {
+                        style.join = drawingml_line_join(name).or(style.join);
+                        style.unpainted &= !name.ends_with(b"Fill");
                     }
                 }
                 _ => {}

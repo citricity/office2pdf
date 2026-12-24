@@ -18,6 +18,7 @@ enum Object {
     /// when it paints; `share` is the part of it in the background's.
     MonochromePattern {
         share: f64,
+        tile: Option<Tile>,
     },
     Pen(Option<Pen>),
     Font(Font),
@@ -101,8 +102,8 @@ impl Player {
                 self.dc.state.tile = tile;
                 self.dc.state.brush_pattern = None;
             }
-            Some(Object::MonochromePattern { share }) => {
-                self.dc.state.tile = None;
+            Some(Object::MonochromePattern { share, tile }) => {
+                self.dc.state.tile = tile;
                 self.dc.state.brush_pattern = Some(share);
             }
             Some(Object::Pen(pen)) => self.dc.state.pen = pen,
@@ -255,6 +256,7 @@ impl Player {
                 self.insert(match image {
                     Some(image) if monochrome => Object::MonochromePattern {
                         share: f64::from(average(&image).0) / 255.0,
+                        tile: Tile::monochrome(image),
                     },
                     image => {
                         let brush = image.as_ref().map(average);
