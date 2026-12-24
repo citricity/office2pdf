@@ -1656,3 +1656,34 @@ fn a_slide_pictures_line_lies_outside_its_frame() {
         assert!(path.contains(corner), "{corner}: {path}");
     }
 }
+
+/// PowerPoint marks the photographs of its PDFs to be interpolated, and no
+/// other pictures.
+#[test]
+fn photographs_on_slides_are_smoothed() {
+    let source = |format: ImageFormat, on_slide: bool| -> String {
+        let Block::Image(image) = make_image(format, Some(100.0), Some(50.0)) else {
+            unreachable!()
+        };
+        let page = if on_slide {
+            make_fixed_page(
+                200.0,
+                100.0,
+                vec![FixedElement {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 100.0,
+                    height: 50.0,
+                    kind: FixedElementKind::Image(image),
+                }],
+            )
+        } else {
+            make_flow_page(vec![Block::Image(image)])
+        };
+        generate_typst(&make_doc(vec![page])).unwrap().source
+    };
+    const SMOOTH: &str = "scaling: \"smooth\"";
+    assert!(source(ImageFormat::Jpeg, true).contains(SMOOTH));
+    assert!(!source(ImageFormat::Png, true).contains(SMOOTH));
+    assert!(!source(ImageFormat::Jpeg, false).contains(SMOOTH));
+}
