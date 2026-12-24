@@ -392,14 +392,6 @@ fn extract_pptx_font_data(data: &[u8]) -> Option<EmbeddedFontData> {
                 format!("ppt/{target}")
             };
 
-            // Extract GUID from filename
-            let Some(guid_str) = extract_guid_from_font_path(&font_zip_path) else {
-                continue;
-            };
-            let Some(key) = parse_guid_to_bytes(&guid_str) else {
-                continue;
-            };
-
             // Read font data from ZIP
             let mut font_data = Vec::new();
             {
@@ -412,8 +404,17 @@ fn extract_pptx_font_data(data: &[u8]) -> Option<EmbeddedFontData> {
                 }
             }
 
-            // Deobfuscate
-            deobfuscate_font_data(&mut font_data, &key);
+            // PowerPoint's own fonts are Embedded OpenType. Others name the
+            // part after the key it is obfuscated with, as Word does.
+            if let Some(font) = super::eot_font::font_from_eot(&font_data) {
+                font_data = font;
+            } else {
+                let guid = extract_guid_from_font_path(&font_zip_path);
+                let Some(key) = guid.and_then(|guid| parse_guid_to_bytes(&guid)) else {
+                    continue;
+                };
+                deobfuscate_font_data(&mut font_data, &key);
+            }
 
             faces.push(deobfuscated_face(
                 font_data,
