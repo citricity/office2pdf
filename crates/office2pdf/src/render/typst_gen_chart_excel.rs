@@ -176,6 +176,8 @@ struct Face<'a> {
     ascent: f64,
     descent: f64,
     line: f64,
+    /// How much further than usual the face's labels stand from their axis.
+    offset: f64,
 }
 
 impl<'a> Face<'a> {
@@ -191,6 +193,17 @@ impl<'a> Face<'a> {
             ascent: metrics.window_ascent_em * size,
             descent: metrics.window_descent_em * size,
             line: metrics.leaded_em * size,
+            offset: 0.0,
+        }
+    }
+
+    /// The face of labels `percent` of the usual distance from their axis
+    /// (`c:lblOffset`): each 100 is a quarter of a line.
+    fn offset_by(self, percent: Option<f64>) -> Self {
+        let line: f64 = self.line;
+        Face {
+            offset: percent.map_or(0.0, |percent| (percent - 100.0) / 100.0 * line / 4.0),
+            ..self
         }
     }
 
@@ -226,12 +239,12 @@ impl<'a> Face<'a> {
 
     /// Between a value label and the plot beside it.
     fn clearance(&self) -> f64 {
-        self.ascent * 5.0 / 6.0 + self.descent / 2.0
+        self.ascent * 5.0 / 6.0 + self.descent / 2.0 + self.offset
     }
 
     /// From the plot's bottom edge down to the first label's baseline.
     fn drop(&self) -> f64 {
-        self.ascent * 5.0 / 3.0
+        self.ascent * 5.0 / 3.0 + self.offset
     }
 
     /// From the plot's bottom edge down to a label's top edge.
@@ -1549,6 +1562,10 @@ fn arrange_categories(chart: &Chart, face: &Face, plot_w: f64) -> CategoryPlan {
             turn: None,
         };
     }
+    // Under outer levels the labels no line holds stand upright.
+    if !chart.axis_details.category_levels.is_empty() {
+        return one_line(step, Some(-90.0));
+    }
     // Labels no line holds lean halfway, and stand upright where their
     // slots are too narrow even for that.
     let slanted: bool = room * HALF_TURN_DEG.to_radians().sin() >= face.line;
@@ -1810,7 +1827,8 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
             .resolved_bold(chart.category_axis_text_style)
             .unwrap_or(false),
         chart_axis_text_pt(chart, chart.category_axis_text_style),
-    );
+    )
+    .offset_by(chart.axis_details.category_label_offset);
     let value_labels: bool = !chart.value_axis_deleted && !details.value_labels_hidden;
     // A data table's header row names the categories of a vertical plot.
     let table_chart: Option<Chart> = table::legend_chart(chart).filter(|_| !xy);
@@ -1964,7 +1982,11 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     };
     let outer_levels: usize = details.category_levels.len();
     let labels_band: f64 = if bottom_labels && !horizontal && outer_levels > 0 {
-        levels::foot_band(outer_levels, bottom_face, 1)
+        levels::foot_band(
+            outer_levels,
+            bottom_face,
+            levels::lines_depth(bottom_face, 1),
+        )
     } else if bottom_labels {
         LABEL_EDGE_PT + bottom_face.drop() + bottom_face.descent
     } else {
@@ -2185,7 +2207,11 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     } else {
         plan.as_ref().map_or(flat_band, |plan| {
             if outer_levels > 0 {
-                levels::foot_band(outer_levels, &category_face, plan.lines())
+                levels::foot_band(
+                    outer_levels,
+                    &category_face,
+                    levels::inner_depth(plan, &category_face),
+                )
             } else {
                 category_band(plan, &category_face)
             }
@@ -2296,7 +2322,8 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         let inner: f64 = if horizontal {
             left_w
         } else {
-            plan.as_ref().map_or(1.0, |plan| plan.lines() as f64)
+            plan.as_ref()
+                .map_or(0.0, |plan| levels::inner_depth(plan, &category_face))
         };
         levels::write(out, chart, &category_face, plot, horizontal, inner);
     }

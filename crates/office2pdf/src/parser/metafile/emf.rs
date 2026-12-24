@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::dc::{DeviceContext, Matrix, Pen, Point, Rgb, compose};
+use super::dc::{DeviceContext, Matrix, Pen, Point, Rgb, Tile, compose};
 use super::shapes::{ArcClosing, Path};
 use super::text::{ETO_GLYPH_INDEX, Font, TextRecord};
 use super::{read_f32, read_i16, read_i32, read_u16, read_u32, text};
@@ -18,7 +18,7 @@ const ETO_SMALL_CHARS: u32 = 0x200;
 
 #[derive(Clone)]
 enum Object {
-    Brush(Option<Rgb>),
+    Brush(Option<Rgb>, Option<Tile>),
     Pen(Option<Pen>),
     Font(Font),
 }
@@ -173,10 +173,12 @@ impl Player {
                 self.objects.insert(value()?, Object::Pen(pen));
             }
             39 => {
-                // CREATEBRUSHINDIRECT; a hatch is drawn as its lines' colour.
-                let brush = (read_u32(record, 12)? != 1)
-                    .then_some(Rgb::from_colorref(read_u32(record, 16)?));
-                self.objects.insert(value()?, Object::Brush(brush));
+                // CREATEBRUSHINDIRECT
+                let style = read_u32(record, 12)?;
+                let color = Rgb::from_colorref(read_u32(record, 16)?);
+                let tile = read_u32(record, 20).and_then(|hatch| Tile::hatch(style, hatch));
+                self.objects
+                    .insert(value()?, Object::Brush((style != 1).then_some(color), tile));
             }
             40 => {
                 self.objects.remove(&value()?);
@@ -227,13 +229,9 @@ impl Player {
             68 => self.dc.abort_path(),
             71 => {
                 // FILLRGN
-                let brush = match self.object(read_u32(record, 28)?) {
-                    Some(Object::Brush(brush)) => brush,
-                    _ => None,
-                };
-                if let Some(color) = brush {
+                if let Some(Object::Brush(brush, tile)) = self.object(read_u32(record, 28)?) {
                     let rects = region(record, 32)?;
-                    self.dc.fill_figure(&Path::rectangles(&rects), color);
+                    self.dc.fill_with(&Path::rectangles(&rects), brush, tile);
                 }
             }
             74 => {
@@ -265,9 +263,13 @@ impl Player {
             }
             83 | 84 => self.text_record(kind, record)?,
             93 | 94 => {
-                // CREATEMONOBRUSH, CREATEDIBPATTERNBRUSHPT: the pattern's average colour.
-                let brush = self.dib(record, 16, None).map(|image| average(&image));
-                self.objects.insert(value()?, Object::Brush(brush));
+                // CREATEMONOBRUSH, CREATEDIBPATTERNBRUSHPT
+                let image = self.dib(record, 16, None);
+                let brush = image.as_ref().map(average);
+                self.objects.insert(
+                    value()?,
+                    Object::Brush(brush, image.and_then(Tile::picture)),
+                );
             }
             95 => {
                 // EXTCREATEPEN
@@ -294,14 +296,14 @@ impl Player {
         if handle & STOCK_OBJECT == 0 {
             return self.objects.get(&handle).cloned();
         }
-        let gray = |level: u8| Some(Object::Brush(Some(Rgb(level, level, level))));
+        let gray = |level: u8| Some(Object::Brush(Some(Rgb(level, level, level)), None));
         match handle & !STOCK_OBJECT {
             0 => gray(255),
             1 => gray(192),
             2 => gray(128),
             3 => gray(64),
             4 => gray(0),
-            5 => Some(Object::Brush(None)),
+            5 => Some(Object::Brush(None, None)),
             6 => Some(Object::Pen(Pen::new(0, 0.0, Rgb::WHITE))),
             7 => Some(Object::Pen(Pen::new(0, 0.0, Rgb::BLACK))),
             8 => Some(Object::Pen(None)),
@@ -312,7 +314,10 @@ impl Player {
 
     fn select(&mut self, handle: u32) {
         match self.object(handle) {
-            Some(Object::Brush(brush)) => self.dc.state.brush = brush,
+            Some(Object::Brush(brush, tile)) => {
+                self.dc.state.brush = brush;
+                self.dc.state.tile = tile;
+            }
             Some(Object::Pen(pen)) => self.dc.state.pen = pen,
             Some(Object::Font(font)) => self.dc.state.font = font,
             None => {}

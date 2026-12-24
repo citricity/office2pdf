@@ -804,6 +804,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                 legend_size,
                 legend_overlay,
                 category_label_skip: category_axis.label_skip,
+                category_label_offset: category_axis.label_offset,
                 category_gridline: category_axis.gridline,
                 value_gridline: value_axis.gridline,
                 x_axis_min: category_axis.min,
@@ -1612,6 +1613,8 @@ struct Axis {
     cross_between: Option<String>,
     /// `<c:tickLblSkip>`: a label every n-th category.
     label_skip: Option<usize>,
+    /// `<c:lblOffset>`, in percent.
+    label_offset: Option<f64>,
     /// Whether this is a `<c:dateAx>`.
     is_date: bool,
     /// `<c:baseTimeUnit>` of a date axis.
@@ -1859,6 +1862,13 @@ fn parse_axis(reader: &mut Reader<&[u8]>, end_tag: &[u8], scheme: &SchemeColors<
                 axis.label_skip = xml_util::get_attr_str(e, b"val")
                     .and_then(|val| val.parse().ok())
                     .filter(|skip| *skip > 0);
+            }
+            Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e))
+                if e.local_name().as_ref() == b"lblOffset" =>
+            {
+                axis.label_offset = xml_util::get_attr_str(e, b"val")
+                    .and_then(|val| val.trim_end_matches('%').parse().ok())
+                    .filter(|percent| (0.0..=1000.0).contains(percent));
             }
             Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e))
                 if e.local_name().as_ref() == b"crossBetween" =>

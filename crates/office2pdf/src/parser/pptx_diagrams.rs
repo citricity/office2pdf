@@ -18,8 +18,9 @@ use crate::parser::smartart_layout::{
 /// The shapes of one diagram, or none when it can neither be read from the
 /// package nor laid out.
 ///
-/// PowerPoint caches a diagram's shapes in a drawing part. Without one, or
-/// with an empty one, it lays the diagram out again, and so do we.
+/// PowerPoint caches a diagram's shapes in a drawing part. Without one, with
+/// an empty one or with one that no longer shows the diagram's data, it lays
+/// the diagram out again, and so do we.
 pub(super) fn diagram_elements<R: Read + std::io::Seek>(
     slide_path: &str,
     archive: &mut ZipArchive<R>,
@@ -72,6 +73,7 @@ pub(super) fn diagram_elements<R: Read + std::io::Seek>(
     let frame_emu = (diagram.cx, diagram.cy);
     let origin = (emu_to_pt(diagram.x), emu_to_pt(diagram.y));
 
+    let cached = cached.filter(|cached| !shows_lost_text(cached, &data));
     if let (Some(cached), Some(path)) = (cached, drawing_path) {
         let completed = complete_drawing(&cached, &parts, &diagram_theme, frame_emu);
         let images = load_slide_images(&path, archive);
@@ -89,4 +91,15 @@ pub(super) fn diagram_elements<R: Read + std::io::Seek>(
         .map(|path| load_slide_images(&path, archive))
         .unwrap_or_default();
     parse_smartart_drawing(&drawing, theme, color_map, &images, origin, choices)
+}
+
+/// Whether a cached drawing shows text and the diagram's data holds none, as
+/// where another program rewrote the package and dropped it.
+fn shows_lost_text(drawing: &str, data: &str) -> bool {
+    let holds_text = |xml: &str| {
+        xml.split("<a:t>")
+            .skip(1)
+            .any(|rest| !rest.starts_with("</a:t>"))
+    };
+    holds_text(drawing) && !holds_text(data)
 }

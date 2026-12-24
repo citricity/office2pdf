@@ -879,6 +879,9 @@ pub struct ChartAxisDetails {
     pub legend_overlay: bool,
     /// `<c:tickLblSkip>`: the category axis labels every n-th category.
     pub category_label_skip: Option<usize>,
+    /// `<c:lblOffset>`: how far the category labels stand from their axis, in
+    /// percent of the usual distance.
+    pub category_label_offset: Option<f64>,
     /// `<c:majorGridlines>` of the category (or X) axis, which run across it;
     /// `None` when the element is absent.
     pub category_gridline: Option<ChartLine>,

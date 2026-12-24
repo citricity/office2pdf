@@ -520,3 +520,62 @@ fn other_data_is_no_metafile() {
     assert!(!is_metafile(b""));
     assert!(convert_to_svg(b"not a metafile").is_none());
 }
+
+/// A pattern brush repeats its picture from the frame's corner, a screen
+/// pixel to a pixel, and is written once however often it paints.
+#[test]
+fn a_pattern_brush_repeats_its_picture() {
+    // `CREATEDIBPATTERNBRUSHPT`: a 2 x 1 bitmap, red and blue.
+    let bitmap: Vec<u8> = dib(2, 24, &[], &[0, 0, 255, 255, 0, 0, 0, 0]);
+    let mut brush: Vec<u8> = i32s(&[1, 0, 32, 40, 72, 8]);
+    brush.extend(&bitmap);
+    let square = [10, 10, 90, 10, 90, 90, 10, 90];
+    let svg = svg(&emf(
+        300,
+        200,
+        &[
+            emr(94, &brush),
+            emf_select(NULL_PEN),
+            emf_select(1),
+            emf_polygon(&square),
+            emf_polygon(&square),
+            emf_select(BLACK_BRUSH),
+            emf_polygon(&square),
+        ],
+    ));
+    assert_eq!(svg.matches("<pattern").count(), 1, "{svg}");
+    assert_eq!(attribute(&svg, "pattern", "x"), [0.0]);
+    let size = |name: &str| attribute(&svg, "pattern", name)[0];
+    assert!((size("width") - 2.0 * size("height")).abs() < 0.01, "{svg}");
+    let pixels = image_pixels(&svg);
+    assert_eq!(pixels.get_pixel(0, 0).0, [255, 0, 0, 255]);
+    assert_eq!(pixels.get_pixel(1, 0).0, [0, 0, 255, 255]);
+    assert_eq!(svg.matches("fill=\"url(#mt").count(), 2, "{svg}");
+    assert_eq!(svg.matches("fill=\"#000000\"").count(), 1, "{svg}");
+}
+
+/// A hatch brush draws its lines, over the background only where that is
+/// opaque.
+#[test]
+fn a_hatch_brush_draws_its_lines() {
+    let hatched = |mode: i32| {
+        // `SETBKMODE`, then `CREATEBRUSHINDIRECT` with vertical red lines.
+        image_pixels(&svg(&emf(
+            300,
+            200,
+            &[
+                emr(18, &i32s(&[mode])),
+                emr(39, &i32s(&[1, 2, 0xFF, 1])),
+                emf_select(NULL_PEN),
+                emf_select(1),
+                emf_polygon(&[10, 10, 90, 10, 90, 90, 10, 90]),
+            ],
+        )))
+    };
+    let (transparent, opaque) = (hatched(1), hatched(2));
+    for row in 0..8 {
+        assert_eq!(transparent.get_pixel(4, row).0, [255, 0, 0, 255]);
+        assert_eq!(transparent.get_pixel(0, row).0[3], 0);
+        assert_eq!(opaque.get_pixel(0, row).0, [255, 255, 255, 255]);
+    }
+}

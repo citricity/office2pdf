@@ -855,3 +855,64 @@ fn a_legend_of_lines_keeps_its_distance() {
     assert!((large - small).abs() < 0.2, "{small} {large}");
     assert!(wide - narrow > 3.0, "{narrow} {wide}");
 }
+
+/// Where the plot's foot lies: the lowest of its level gridlines.
+fn plot_foot(source: &str) -> f64 {
+    source
+        .lines()
+        .filter(|line| line.contains("line(end: (") && line.contains(", 0pt)"))
+        .filter_map(|line| line.split("dy: ").nth(1)?.split("pt").next()?.parse().ok())
+        .fold(0.0, f64::max)
+}
+
+/// Each 100 percent of the label offset is a quarter of a line.
+#[test]
+fn category_labels_stand_off_by_their_offset() {
+    let foot = |offset: &str| -> f64 {
+        let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[30.0, 90.0], 18).replace(
+            r#"<c:noMultiLvlLbl"#,
+            &format!(r#"<c:lblOffset val="{offset}"/><c:noMultiLvlLbl"#),
+        );
+        plot_foot(&drawn(&xml, None).1)
+    };
+    let usual: f64 = foot("100");
+    // A line of Arial at 18 points is 20.7 points high.
+    assert!((usual - foot("500") - 20.7).abs() < 0.2, "{}", foot("500"));
+    assert!((foot("0%") - usual - 5.17).abs() < 0.1);
+}
+
+/// The inner labels of a multi-level axis stand upright where no line holds
+/// them, and their level is as deep as the longest.
+#[test]
+fn inner_category_labels_stand_upright_under_outer_levels() {
+    let level = |names: &[(usize, &str)]| -> String {
+        let points: String = names
+            .iter()
+            .map(|(at, name)| format!(r#"<c:pt idx="{at}"><c:v>{name}</c:v></c:pt>"#))
+            .collect();
+        format!("<c:lvl>{points}</c:lvl>")
+    };
+    let drawn_with_names = |long: &str| -> String {
+        let inner: Vec<(usize, &str)> = (0..8).map(|at| (at, long)).collect();
+        let categories: String = format!(
+            r#"<c:cat><c:multiLvlStrRef><c:multiLvlStrCache><c:ptCount val="8"/>{}{}</c:multiLvlStrCache></c:multiLvlStrRef></c:cat>"#,
+            level(&inner),
+            level(&[(0, "North"), (4, "South")])
+        );
+        drawn(
+            &chart_xml(
+                2,
+                COLUMNS,
+                &categories,
+                &[3.0, 1.0, 4.0, 1.0, 5.0, 9.0, 2.0, 6.0],
+                18,
+            ),
+            None,
+        )
+        .1
+    };
+    let (short, long) = (drawn_with_names("W"), drawn_with_names("Wwwwwww"));
+    assert!(!short.contains("rotate(-90deg"), "{short}");
+    assert_eq!(long.matches("rotate(-90deg").count(), 8, "{long}");
+    assert!(plot_foot(&short) - plot_foot(&long) > 50.0);
+}
