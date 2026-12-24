@@ -3075,8 +3075,9 @@ fn write_sheet_text_body(out: &mut String, text_box: &crate::ir::SheetTextBox, c
         let _ = write!(out, "#align({seat})[");
     }
     let keeps_lines_whole: bool = text_box.body.is_some_and(|body| body.keeps_lines_whole);
-    // Each paragraph's markup, and the lines its breaks make of it.
-    let mut paragraphs: Vec<(String, usize)> = Vec::with_capacity(text_box.paragraphs.len());
+    // Each paragraph's markup, the lines its breaks make of it and the gap
+    // above it.
+    let mut paragraphs: Vec<(String, usize, f64)> = Vec::with_capacity(text_box.paragraphs.len());
     for paragraph in &text_box.paragraphs {
         let mut markup = String::new();
         // A line kept whole runs past the box on the side its alignment
@@ -3100,7 +3101,12 @@ fn write_sheet_text_body(out: &mut String, text_box: &crate::ir::SheetTextBox, c
         let breaks: usize = (paragraph.runs.iter())
             .map(|run| run.text.matches('\u{000B}').count())
             .sum();
-        paragraphs.push((markup, breaks + 1));
+        let gap_pt: f64 = if paragraphs.is_empty() {
+            0.0
+        } else {
+            paragraph.style.space_before.unwrap_or(0.0)
+        };
+        paragraphs.push((markup, breaks + 1, gap_pt));
     }
     let drops_lines: bool = !paragraphs.is_empty()
         && text_box
@@ -3114,7 +3120,7 @@ fn write_sheet_text_body(out: &mut String, text_box: &crate::ir::SheetTextBox, c
             text_box.height - insets.top - insets.bottom,
         );
     } else {
-        for (markup, _) in &paragraphs {
+        for (markup, _, _) in &paragraphs {
             out.push_str(markup);
         }
     }
@@ -3158,6 +3164,21 @@ fn sheet_shape_paragraph(paragraph: &Paragraph) -> Paragraph {
     with_mark_apart(paragraph)
 }
 
+/// Print a symbol font's bullet as the character it draws, as slides do.
+fn make_mark_printable(mark: &mut Run) {
+    let (text, style) = lists::renderable_unordered_marker(&mark.text, Some(&mark.style));
+    mark.text = text;
+    mark.style = style.unwrap_or_default();
+    // Excel's third stock bullet is Wingdings' small square.
+    if mark.text == "\u{a7}"
+        && (mark.style.font_family.as_deref())
+            .is_some_and(|face| face.eq_ignore_ascii_case("Wingdings"))
+    {
+        mark.text = "\u{25aa}".to_string();
+        mark.style.font_family = None;
+    }
+}
+
 /// A worksheet shape's paragraph with its bullet or number set apart from its
 /// text: the text starts at the paragraph's margin, or right after a mark that
 /// reaches it.
@@ -3166,6 +3187,9 @@ fn with_mark_apart(mut paragraph: Paragraph) -> Paragraph {
         return paragraph;
     }
     let hang_pt: f64 = -paragraph.style.indent_first_line.unwrap_or(0.0);
+    if let Some(mark) = paragraph.runs.first_mut() {
+        make_mark_printable(mark);
+    }
     let Some(mark) = paragraph.runs.first().cloned() else {
         return paragraph;
     };
@@ -3204,31 +3228,33 @@ fn with_mark_apart(mut paragraph: Paragraph) -> Paragraph {
 /// `height_pt`, and always the first, as Excel on Windows does for
 /// `vertOverflow="clip"`; what is left is then seated as if the rest did not
 /// exist. A paragraph measured unwrapped is as many lines high as its breaks
-/// make.
+/// make, and measured alone it leaves out the gap above it.
 fn write_lines_that_fit(
     out: &mut String,
-    paragraphs: &[(String, usize)],
+    paragraphs: &[(String, usize, f64)],
     width_pt: f64,
     height_pt: f64,
 ) {
     out.push_str("#context { let kept = (); let room = ");
     let _ = write!(
         out,
-        "{}pt; for (index, (lines, stated)) in (",
+        "{}pt; for (index, (lines, stated, gap)) in (",
         format_f64(height_pt.max(0.0))
     );
-    for (markup, stated) in paragraphs {
-        let _ = write!(out, "([{markup}], {stated}),");
+    for (markup, stated, gap_pt) in paragraphs {
+        let gap_pt: String = format_f64(*gap_pt);
+        let _ = write!(out, "([{markup}], {stated}, {gap_pt}pt),");
     }
     let _ = write!(
         out,
         ").enumerate() {{ \
+         room -= gap; \
          let height = measure(width: {}pt, lines).height; \
          if height <= room {{ kept.push(lines); room -= height; continue }}; \
          let line = calc.max(measure(width: 100000pt, lines).height / stated, 0.01pt); \
          let count = calc.max(calc.floor(room / line), if index == 0 {{ 1 }} else {{ 0 }}); \
          if count > 0 {{ kept.push(block(width: 100%, height: calc.min(count * line, height), \
-         clip: true, spacing: 0pt, align(top, lines))) }}; \
+         clip: true, above: gap, below: 0pt, align(top, lines))) }}; \
          break }}; \
          kept.join() }}",
         format_f64(width_pt.max(1.0)),

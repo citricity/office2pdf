@@ -1381,6 +1381,34 @@ fn scale_shape_geometry(shape: &mut crate::ir::Shape, scale: f64) {
 /// default of 11pt.
 const TEXT_BOX_DEFAULT_FONT_SIZE_PT: f64 = 11.0;
 
+/// Scale what a paragraph's style states in points: its indents, its gaps,
+/// its tab stops and a line height that is no share of the text.
+fn scale_paragraph_measures(style: &mut crate::ir::ParagraphStyle, scale: f64) {
+    use crate::ir::LineSpacing;
+
+    for points in [
+        &mut style.indent_left,
+        &mut style.indent_right,
+        &mut style.indent_first_line,
+        &mut style.space_before,
+        &mut style.space_after,
+        &mut style.default_tab_stop_pt,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        *points *= scale;
+    }
+    for stop in style.tab_stops.iter_mut().flatten() {
+        stop.position *= scale;
+    }
+    if let Some(LineSpacing::Exact(points) | LineSpacing::AtLeast(points)) =
+        style.line_spacing.as_mut()
+    {
+        *points *= scale;
+    }
+}
+
 /// Shrink a text box or shape with its scaled sheet: its place, its box,
 /// its outline and its text, as Excel prints every drawing at the sheet's
 /// print scale.
@@ -1403,6 +1431,7 @@ fn scale_sheet_text_box(text_box: &mut crate::ir::SheetTextBox, scale: f64) {
         scale_shape_geometry(shape, scale);
     }
     for paragraph in &mut text_box.paragraphs {
+        scale_paragraph_measures(&mut paragraph.style, scale);
         if let Some(mark) = paragraph.style.paragraph_mark_text_style.as_mut() {
             let size: f64 = mark.font_size.unwrap_or(TEXT_BOX_DEFAULT_FONT_SIZE_PT);
             mark.font_size = Some(size * scale);

@@ -14,6 +14,11 @@ use crate::parser::drawingml::ThemeFontScheme;
 const MAX_INDENT_PT: f64 = 4032.0;
 /// The largest number the schema lets a list start at.
 const MAX_LIST_START: u32 = 32_767;
+/// The deepest level a paragraph can stand at.
+const MAX_LEVEL: u32 = 8;
+/// The last number letters count to, thirty of a kind; the count then starts
+/// over, so that no mark grows with its list.
+const MAX_LETTER_NUMBER: u32 = 780;
 /// A line of text over its size, for spacing stated as a share of it.
 const LINE_EM: f64 = 1.2;
 
@@ -100,7 +105,8 @@ impl SheetTextStyles {
         let level: String = format!("<lvl1pPr {attributes}>{children}</lvl1pPr></lstStyle>");
         let own: PptxTextBodyStyleDefaults =
             parse_pptx_list_style(&mut Reader::from_str(&level), &self.theme, &self.color_map);
-        self.paragraph = self.paragraph_at(extract_paragraph_level(element), own.levels.get(&0));
+        let level: u32 = extract_paragraph_level(element).min(MAX_LEVEL);
+        self.paragraph = self.paragraph_at(level, own.levels.get(&0));
     }
 
     fn paragraph_at(&self, level: u32, own: Option<&PptxTextLevelStyle>) -> SheetParagraphStyles {
@@ -231,7 +237,11 @@ fn numbered(numbering: &PptxAutoNumbering, number: u32) -> String {
     for (literal, symbol) in &pattern.pieces {
         text.push_str(literal);
         text.push_str(&match symbol {
-            'a' | 'A' => crate::numbering::format_word_alphabetic_counter(number, *symbol == 'A'),
+            // Windows Excel counts z, aa, bb, as Word does.
+            'a' | 'A' => crate::numbering::format_word_alphabetic_counter(
+                number.saturating_sub(1) % MAX_LETTER_NUMBER + 1,
+                *symbol == 'A',
+            ),
             'i' | 'I' => crate::numbering::format_roman_counter(number, *symbol == 'I'),
             _ => number.to_string(),
         });

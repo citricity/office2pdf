@@ -1130,4 +1130,15 @@ fn a_shapes_hostile_list_numbers_stay_bounded() {
     assert!(paragraphs[0].runs[0].text.len() < 64);
     assert_eq!(paragraphs[0].style.indent_left, Some(4032.0));
     assert_eq!(paragraphs[0].style.indent_first_line, Some(-4032.0));
+
+    // Letters double after z, as Windows Excel prints them, and start over
+    // rather than grow without end.
+    let letters = |start: u32| {
+        let paragraph = format!(
+            r#"<a:p><a:pPr lvl="4000000000"><a:buAutoNum type="alphaLcPeriod" startAt="{start}"/></a:pPr><a:r><a:t>x</a:t></a:r></a:p>"#
+        );
+        styled_paragraphs("", &paragraph)[0].runs[0].text.clone()
+    };
+    assert_eq!(letters(28), "bb.");
+    assert!(letters(32_767).len() <= 31);
 }

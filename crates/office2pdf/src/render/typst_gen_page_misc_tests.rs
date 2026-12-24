@@ -9619,6 +9619,35 @@ fn a_sheet_shapes_mark_stands_apart_from_its_text() {
 }
 
 #[test]
+fn a_sheet_shapes_symbol_font_bullet_prints_the_mark_it_draws() {
+    let mark = |text: &str| {
+        let run = |text: &str, face: &str| Run {
+            text: text.to_string(),
+            style: TextStyle {
+                font_family: Some(face.to_string()),
+                font_size: Some(11.0),
+                ..TextStyle::default()
+            },
+            href: None,
+            footnote: None,
+            inline_box: None,
+        };
+        let paragraph = sheet_shape_paragraph(&Paragraph {
+            style: ParagraphStyle {
+                has_inline_list_number: true,
+                ..ParagraphStyle::default()
+            },
+            runs: vec![run(text, "Wingdings"), run("text", "Calibri")],
+        });
+        let mark: &Run = &paragraph.runs[0];
+        assert_eq!(mark.style.font_size, Some(11.0));
+        (mark.text.clone(), mark.style.font_family.clone())
+    };
+    assert_eq!(mark("\u{fc}"), ("\u{2714}".to_string(), None));
+    assert_eq!(mark("\u{a7}"), ("\u{25aa}".to_string(), None));
+}
+
+#[test]
 fn a_sheet_shapes_stated_line_spacing_seats_its_first_line() {
     // Windows Excel scales the whole line, the first included.
     let paragraph = sheet_shape_paragraph(&Paragraph {

@@ -1785,7 +1785,7 @@ fn alpha_marker(mut number: u32, uppercase: bool) -> String {
     chars.iter().rev().collect()
 }
 
-fn renderable_unordered_marker(
+pub(super) fn renderable_unordered_marker(
     marker_text: &str,
     marker_style: Option<&TextStyle>,
 ) -> (String, Option<TextStyle>) {
