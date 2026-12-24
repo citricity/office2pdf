@@ -162,7 +162,7 @@ struct Cli {
     #[arg(long)]
     include_hidden_slides: bool,
 
-    /// Print PPTX objects hidden in the Selection Pane; default: omitted, as PowerPoint exports
+    /// Print PPTX objects hidden in the Selection Pane, and text cut off by its box; default: omitted, as PowerPoint exports
     #[arg(long)]
     include_hidden_objects: bool,
 

@@ -141,3 +141,67 @@ fn a_run_keeps_its_effects() {
     let boxes = crate::render::pdf::compiled_image_boxes(&source, &[], 0).unwrap();
     assert_eq!(boxes.len(), 1, "one shadow, of the first run");
 }
+
+/// A group casts one shadow, from all it holds.
+#[test]
+fn a_group_has_its_effects_as_a_whole() {
+    let members = shape(0, RED, "", WORDS) + &shape(2_700_000, RED, "", "");
+    let group = format!(
+        r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="9" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="1270000" y="1270000"/><a:ext cx="1270000" cy="1270000"/><a:chOff x="1270000" y="1270000"/><a:chExt cx="1270000" cy="1270000"/></a:xfrm>{SHADOW}</p:grpSpPr>{members}</p:grpSp>"#
+    );
+    let elements = elements(&group);
+    assert_eq!(elements.len(), 1);
+    let effected = effected(&elements);
+    assert_eq!(effected.body.len(), 2);
+    assert!(effected.effects.outer_shadow.is_some());
+    assert_eq!((effected.body[0].x, elements[0].x), (0.0, 100.0));
+}
+
+#[test]
+fn a_preset_shadow_that_is_only_moved_is_an_outer_shadow() {
+    let preset = |name: &str| {
+        effects(&format!(
+            r#"<a:effectLst><a:prstShdw prst="{name}" dist="12700" dir="2700000"><a:srgbClr val="102030"/></a:prstShdw><a:softEdge rad="12700"/></a:effectLst>"#
+        ))
+        .outer_shadow
+    };
+    let shadow = preset("shdw1").unwrap();
+    assert_eq!((shadow.pose.distance, shadow.color), (1.0, [16, 32, 48]));
+    assert!(preset("shdw9").is_none());
+}
+
+/// Some writers close every element on its own.
+#[test]
+fn effects_without_children_may_have_an_end_tag() {
+    let effects = effects(
+        r#"<a:effectLst><a:reflection stA="50000"></a:reflection><a:softEdge rad="127000"></a:softEdge></a:effectLst>"#,
+    );
+    assert_eq!(effects.soft_edge, Some(10.0));
+    assert_eq!(effects.reflection.unwrap().start, (0.5, 0.0));
+}
+
+fn text_body(properties: &str) -> crate::ir::PowerPointTextBody {
+    let words = format!(
+        r#"<p:txBody><a:bodyPr {properties}/><a:lstStyle/><a:p><a:r><a:rPr sz="1800"/><a:t>Words</a:t></a:r></a:p></p:txBody>"#
+    );
+    match elements(&shape(0, "<a:noFill/>", "", &words))
+        .remove(0)
+        .kind
+    {
+        FixedElementKind::TextBox(text_box) => *text_box.powerpoint.unwrap(),
+        kind => panic!("unexpected {kind:?}"),
+    }
+}
+
+#[test]
+fn a_text_box_says_what_becomes_of_the_lines_past_its_end() {
+    use crate::ir::TextOverflow;
+    for (stated, expected) in [
+        ("", TextOverflow::Shown),
+        (r#"vertOverflow="overflow""#, TextOverflow::Shown),
+        (r#"vertOverflow="clip""#, TextOverflow::Cut),
+        (r#"vertOverflow="ellipsis""#, TextOverflow::Ellipsis),
+    ] {
+        assert_eq!(text_body(stated).overflow, expected);
+    }
+}

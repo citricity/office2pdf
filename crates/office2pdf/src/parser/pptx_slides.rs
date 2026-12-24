@@ -1276,7 +1276,7 @@ const HAIRLINE_WIDTH_EMU: i64 = 1778;
 fn finalize_shape(
     shape: &mut ShapeState,
     paragraphs: &mut Vec<PptxParagraphEntry>,
-    text_box: PptxTextBoxSettings,
+    mut text_box: PptxTextBoxSettings,
     context: &SlideParseContext<'_>,
     warnings: &mut Vec<ConvertWarning>,
 ) -> Vec<FixedElement> {
@@ -1457,6 +1457,9 @@ fn finalize_shape(
         // scale the file saved, and full size without one.
         let shrinks: bool = text_box.unscaled_autofit
             && (context.choices.shrink_overflowing_text || context.choices.not_powerpoint);
+        if context.choices.include_hidden_objects {
+            text_box.overflow = TextOverflow::Shown;
+        }
         let powerpoint = (!shrinks && !context.choices.not_powerpoint).then(|| {
             Box::new(super::text_body::powerpoint_text_body(
                 paragraphs, &text_box,

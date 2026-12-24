@@ -223,6 +223,37 @@
   y
 }
 
+// The first lines, as many as fit whole in `h` and one at least. With an
+// ellipsis the last of them gives up letters for it when any are left out.
+#let o2p-pptx-cut(styles, h, lines, ellipsis) = {
+  let n = lines.len()
+  while n > 1 and o2p-pptx-height(lines.slice(0, n)) > h + 0.02 { n -= 1 }
+  if n >= lines.len() { return lines }
+  let kept = lines.slice(0, n)
+  let last = kept.pop()
+  if ellipsis and last.segs.last().at(1).len() > 0 {
+    let (x, frags, width) = last.segs.pop()
+    let s = frags.last().at(0)
+    let st = styles.at(s)
+    let mark = measure((st.i)("…")).width / 1pt + st.t
+    let cut = ()
+    for (fs, t, m, space) in frags {
+      for c in t.clusters() {
+        let fst = styles.at(fs)
+        cut.push((fs, c, (if space { m.at(0) / t.clusters().len() } else if fst.u { fst.r + fst.t } else { measure((fst.i)(c)).width / 1pt + m.at(1) }, m.at(1)), space))
+      }
+    }
+    let used = cut.map(f => f.at(2).at(0)).sum(default: 0)
+    while cut.len() > 0 and (cut.last().at(3) or x + used + mark > last.limit + 0.02) {
+      used -= cut.pop().at(2).at(0)
+    }
+    cut.push((s, "…", (mark, st.t), false))
+    last.segs.push((x, cut, used + mark))
+    last.end = x + used + mark
+  }
+  kept + (last,)
+}
+
 // Place lines in a box `h` high, from its bottom up when they run `back`.
 #let o2p-pptx-place(styles, w, h, lines, anchor: 0, center: false, wrap: true, cols: 1, gap: 0, back: false) = {
   if lines.len() == 0 { return }
@@ -286,6 +317,7 @@
                   text(tracking: 0pt, spacing: (m.at(0) / t.len() + extra) * 1pt, t)
                 } else if st.u {
                   for c in t.clusters() {
+                    if c == "…" { text(c); continue }
                     // Turned about its corner: the middle of a box of no height is not its own.
                     box(width: st.r * 1pt, height: 0pt, place(top + left, dy: (st.r - st.x) * 1pt, rotate(-90deg, origin: top + left, box(width: st.r * 1pt, height: st.r * 1pt, align(std.center, text(top-edge: st.b * 1pt, bottom-edge: (st.b - st.r) * 1pt, c))))))
                   }
@@ -316,7 +348,8 @@
   }
 }
 
-#let o2p-pptx-body(styles, w, h, paras, anchor: 0, center: false, wrap: true, cols: 1, gap: 0, back: false) = context {
+#let o2p-pptx-body(styles, w, h, paras, anchor: 0, center: false, wrap: true, cols: 1, gap: 0, back: false, over: 0) = context {
   let lines = o2p-pptx-lines(styles, w, paras, wrap)
+  if over > 0 and cols == 1 { lines = o2p-pptx-cut(styles, h, lines, over == 2) }
   o2p-pptx-place(styles, w, h, lines, anchor: anchor, center: center, wrap: wrap, cols: cols, gap: gap, back: back)
 }

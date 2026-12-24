@@ -877,6 +877,7 @@ pub(super) struct PptxTextBoxSettings {
     /// `numCol`, at least 1, and `spcCol` in points.
     pub(super) columns: u32,
     pub(super) column_gap_pt: f64,
+    pub(super) overflow: TextOverflow,
 }
 
 impl Default for PptxTextBoxSettings {
@@ -894,6 +895,7 @@ impl Default for PptxTextBoxSettings {
             anchor_center: false,
             columns: 1,
             column_gap_pt: 0.0,
+            overflow: TextOverflow::Shown,
         }
     }
 }
@@ -1021,6 +1023,7 @@ pub(super) struct PptxBodyProps {
     pub(super) anchor_center: Option<bool>,
     pub(super) columns: Option<u32>,
     pub(super) column_gap_pt: Option<f64>,
+    pub(super) overflow: Option<TextOverflow>,
 }
 
 impl PptxBodyProps {
@@ -1040,6 +1043,7 @@ impl PptxBodyProps {
             anchor_center,
             columns,
             column_gap_pt,
+            overflow,
         } = *nearer;
         self.text_rotation_deg = text_rotation_deg.or(self.text_rotation_deg);
         self.padding_left = padding_left.or(self.padding_left);
@@ -1053,6 +1057,7 @@ impl PptxBodyProps {
         self.anchor_center = anchor_center.or(self.anchor_center);
         self.columns = columns.or(self.columns);
         self.column_gap_pt = column_gap_pt.or(self.column_gap_pt);
+        self.overflow = overflow.or(self.overflow);
     }
 
     pub(super) fn apply_to(&self, settings: &mut PptxTextBoxSettings) {
@@ -1092,6 +1097,9 @@ impl PptxBodyProps {
         if let Some(gap) = self.column_gap_pt {
             settings.column_gap_pt = gap;
         }
+        if let Some(overflow) = self.overflow {
+            settings.overflow = overflow;
+        }
     }
 }
 
@@ -1126,6 +1134,11 @@ pub(super) fn parse_pptx_body_props(e: &quick_xml::events::BytesStart) -> PptxBo
         // ST_TextColumnCount stops at 16.
         columns: get_attr_i64(e, b"numCol").map(|count| count.clamp(1, 16) as u32),
         column_gap_pt: get_attr_i64(e, b"spcCol").map(|gap| emu_to_pt(gap.max(0))),
+        overflow: get_attr_str(e, b"vertOverflow").map(|overflow| match overflow.as_str() {
+            "clip" => TextOverflow::Cut,
+            "ellipsis" => TextOverflow::Ellipsis,
+            _ => TextOverflow::Shown,
+        }),
     }
 }
 

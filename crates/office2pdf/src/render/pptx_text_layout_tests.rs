@@ -589,18 +589,74 @@ fn stacked_letters_stand_upright_in_columns() {
         .collect();
     assert_eq!(text, "abcd");
     assert!(glyphs.iter().all(|glyph| glyph.angle.abs() < 0.01));
-    // The space keeps its row, so the fourth row is the first word's second
-    // neighbour's, and only the last letter starts a column.
-    for (glyph, rows) in glyphs.iter().zip([0.0, 1.0, 3.0, 0.0]) {
+    // The space keeps its row, and leaves one: too few for the second word.
+    for (glyph, rows) in glyphs.iter().zip([0.0, 1.0, 0.0, 1.0]) {
         assert_near(glyph.y - TOP, first + rows * row);
     }
     let middle = |glyph: &Glyph| glyph.x - LEFT + advance(&glyph.character, 20.0) / 2.0;
     assert!((middle(&glyphs[0]) - row / 2.0).abs() < 0.3);
+    assert!((middle(&glyphs[2]) - row * 1.5).abs() < 0.3);
     assert!((middle(&glyphs[3]) - row * 1.5).abs() < 0.3);
 
     let from_right = stacked(false);
     assert!((middle(&from_right[0]) - (300.0 - row / 2.0)).abs() < 0.3);
     assert!((middle(&from_right[3]) - (300.0 - row * 1.5)).abs() < 0.3);
+}
+
+/// A word longer than a column goes on in the next, and so does any word where
+/// the deck breaks words between letters.
+#[test]
+fn stacked_words_break_where_they_must_or_may() {
+    let columns = |text: &str, breaks_words: Option<bool>| {
+        let mut paragraph = vec![run(text, FACE, 20.0)];
+        paragraph[0].style.line_language = Some(LineLanguage::Other);
+        let glyphs = Text::of(vec![paragraph])
+            .body(|body| {
+                body.upright = UprightCharacters::All;
+                body.lines_from_left = true;
+            })
+            .boxed(|text_box| text_box.text_rotation_deg = Some(90.0))
+            .style(|style| style.line_break_rules.breaks_words = breaks_words)
+            .size(300.0, 120.0)
+            .glyphs();
+        let mut columns: Vec<String> = Vec::new();
+        let mut last: f64 = f64::MAX;
+        for glyph in glyphs {
+            if glyph.y <= last {
+                columns.push(String::new());
+            }
+            last = glyph.y;
+            columns.last_mut().unwrap().push_str(&glyph.character);
+        }
+        columns
+    };
+    assert_eq!(columns("abcdef", None), ["abcd", "ef"]);
+    assert_eq!(columns("ab cd", None), ["ab", "cd"]);
+    assert_eq!(columns("ab cd", Some(true)), ["abc", "d"]);
+}
+
+#[test]
+fn lines_past_the_end_are_left_out_when_the_box_says_so() {
+    let printed = |overflow: TextOverflow, height: f64| -> String {
+        Text::new(&["abcd bcda cdab"])
+            .body(|body| body.overflow = overflow)
+            .size(advance("abcd", 20.0) + 2.0, height)
+            .glyphs()
+            .iter()
+            .map(|glyph| glyph.character.as_str())
+            .collect::<String>()
+    };
+    assert_eq!(printed(TextOverflow::Shown, 50.0), "abcdbcdacdab");
+    assert_eq!(printed(TextOverflow::Cut, 50.0), "abcdbcda");
+    assert_eq!(printed(TextOverflow::Cut, 80.0), "abcdbcdacdab");
+    // One line is printed however low the box.
+    assert_eq!(printed(TextOverflow::Cut, 5.0), "abcd");
+    let cut = printed(TextOverflow::Ellipsis, 50.0);
+    assert!(
+        cut.starts_with("abcdb") && cut.ends_with('\u{2026}'),
+        "{cut}"
+    );
+    assert!(!cut.contains("bcda"));
 }
 
 /// `vert="eaVert"`: an East Asian character stands in the middle of its turned
@@ -633,9 +689,19 @@ fn turned_text_keeps_off_the_exact_diagonal() {
             .glyphs();
         glyphs[0].angle
     };
-    for turn in [45.0, 135.0, 315.0] {
-        let off: f64 = (angle(turn) - turn).abs();
-        assert!((0.01..0.05).contains(&off), "{turn}: {off}");
+    // To the steeper side: the flatter one goes wrong for a whole degree.
+    for (turn, steeper) in [(45.0, 0.1), (135.0, -0.1), (225.0, 0.1), (315.0, -0.1)] {
+        let off: f64 = angle(turn) - turn;
+        assert!((off - steeper).abs() < 0.02, "{turn}: {off}");
     }
     assert!((angle(30.0) - 30.0).abs() < 0.005);
+    // Vertical writing turns the text once more.
+    let vertical = Text::new(&["a"])
+        .size(60.0, 60.0)
+        .boxed(|text_box| {
+            text_box.shape_rotation_deg = Some(45.0);
+            text_box.text_rotation_deg = Some(90.0);
+        })
+        .glyphs();
+    assert!((vertical[0].angle - 134.9).abs() < 0.02);
 }

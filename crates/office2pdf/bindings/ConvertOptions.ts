@@ -75,8 +75,9 @@ include_hidden_slides: boolean,
 /**
  * Print PPTX shapes, pictures, tables, charts and diagrams that are
  * hidden (`<p:cNvPr hidden="1">`, off in the Selection Pane), and
- * everything a hidden group holds. Defaults to `false`: PowerPoint leaves
- * them out of its PDF export.
+ * everything a hidden group holds, as well as the lines of a text that a
+ * box set to `vertOverflow="clip"` or `"ellipsis"` has no room for.
+ * Defaults to `false`: PowerPoint leaves them out of its PDF export.
  */
 include_hidden_objects: boolean, 
 /**

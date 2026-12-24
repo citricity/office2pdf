@@ -33,7 +33,9 @@ use std::fmt::Write;
 use super::lists::renderable_unordered_marker;
 use super::pptx_line_breaks::{Join, LineBreaks};
 use super::*;
-use crate::ir::{LineLanguage, MarkerPicture, PairKerning, PowerPointTextBody, UprightCharacters};
+use crate::ir::{
+    LineLanguage, MarkerPicture, PairKerning, PowerPointTextBody, TextOverflow, UprightCharacters,
+};
 use crate::render::font_subst;
 
 const LAYOUT_FUNCTION: &str = include_str!("pptx_text_layout.typ");
@@ -442,14 +444,13 @@ impl Items<'_, '_> {
                 0 => {
                     let start = *word_start.get_or_insert(offset);
                     let following = characters.peek().map(|(_, following)| *following);
-                    let break_after = self.upright == UprightCharacters::All
-                        || script(character) == Script::EastAsian
+                    let break_after = script(character) == Script::EastAsian
                         || matches!(character, '-' | '\u{2013}' | '\u{2014}')
                         || following.is_some_and(|c| script(c) == Script::EastAsian);
-                    if break_after {
+                    if break_after || self.upright == UprightCharacters::All {
                         self.word(run, Some(start), next);
                         word_start = None;
-                        self.breakable = true;
+                        self.breakable = break_after;
                     }
                 }
                 1 => {
@@ -490,9 +491,16 @@ impl Items<'_, '_> {
         };
         let text = &run.text[start..end];
         if self.upright == UprightCharacters::All {
-            // A stack breaks between any two characters.
+            // Each letter is a row of its own, and breaks from the last one only
+            // where a word lying flat may break.
+            let language = run.style.line_language.unwrap_or(LineLanguage::Other);
+            let join = if self.breakable || self.breaks.breaks_words(language) {
+                Join::Free
+            } else {
+                Join::Kept
+            };
             let style = self.styles.index(run, text, self.upright);
-            self.item(0, style, text, Join::Free, false);
+            self.item(0, style, text, join, false);
             return;
         }
         let script = text.chars().next().map_or(Script::Latin, script);
@@ -731,6 +739,17 @@ pub(super) fn paragraphs_source(
     Some(source)
 }
 
+/// Where text starts, and the room it has, between two insets. Insets that
+/// leave less than none are both held to have gone too far.
+pub(super) fn seat(start: f64, room: f64) -> (f64, f64) {
+    let room = length(room);
+    if room < 0.0 {
+        (start + room / 2.0, 0.0)
+    } else {
+        (start, room)
+    }
+}
+
 pub(super) fn anchor_code(anchor: TextBoxVerticalAlign) -> u8 {
     match anchor {
         TextBoxVerticalAlign::Top => 0,
@@ -758,14 +777,6 @@ pub(super) fn write_text_body(
     // PowerPoint seats text on the middle of insets wider or higher than the
     // box they leave no room in.
     let padding = &text_box.padding;
-    let seat = |start: f64, room: f64| {
-        let room = length(room);
-        if room < 0.0 {
-            (start + room / 2.0, 0.0)
-        } else {
-            (start, room)
-        }
-    };
     let (x, inner_width) = seat(padding.left, width - padding.left - padding.right);
     let (y, inner_height) = seat(padding.top, height - padding.top - padding.bottom);
     let columns = body.columns.max(1);
@@ -773,7 +784,7 @@ pub(super) fn write_text_body(
     let column_width = ((inner_width - gap * f64::from(columns - 1)) / f64::from(columns)).max(0.0);
     let _ = writeln!(
         out,
-        "#place(top + left, dx: {}pt, dy: {}pt, o2p-pptx-body(({}), {}, {}, ({source}), anchor: {}, center: {}, wrap: {}, cols: {}, gap: {}, back: {}))",
+        "#place(top + left, dx: {}pt, dy: {}pt, o2p-pptx-body(({}), {}, {}, ({source}), anchor: {}, center: {}, wrap: {}, cols: {}, gap: {}, back: {}, over: {}))",
         number(x),
         number(y),
         styles.source,
@@ -785,6 +796,11 @@ pub(super) fn write_text_body(
         columns,
         number(gap),
         body.lines_from_left,
+        match body.overflow {
+            TextOverflow::Shown => 0,
+            TextOverflow::Cut => 1,
+            TextOverflow::Ellipsis => 2,
+        },
     );
     true
 }

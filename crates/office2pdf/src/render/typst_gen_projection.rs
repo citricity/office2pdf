@@ -2,6 +2,7 @@
 
 use std::fmt::Write;
 
+use super::pptx_text_layout::seat;
 use super::*;
 use crate::ir::{
     EffectedElement, ProjectedElement, ProjectionPivot, UprightCharacters, WarpedText,
@@ -257,10 +258,8 @@ fn write_text_pivot(
     ctx: &mut GenCtx,
 ) -> Result<(), ConvertError> {
     let padding: &Insets = &text_box.padding;
-    let inner: (f64, f64) = (
-        (width - padding.left - padding.right).max(0.0),
-        (height - padding.top - padding.bottom).max(0.0),
-    );
+    let (left, inner_width) = seat(padding.left, width - padding.left - padding.right);
+    let (top, inner_height) = seat(padding.top, height - padding.top - padding.bottom);
     let first: Option<Alignment> = text_box.content.first().and_then(|block| match block {
         Block::Paragraph(paragraph) => paragraph.style.alignment,
         Block::List(list) => list.items.first()?.content.first()?.style.alignment,
@@ -280,7 +279,7 @@ fn write_text_pivot(
     );
     out.push_str("let text-block = measure(");
     if !text_box.no_wrap {
-        let _ = write!(out, "width: {}pt, ", format_f64(inner.0));
+        let _ = write!(out, "width: {}pt, ", format_f64(inner_width));
     }
     out.push('[');
     write_powerpoint_relative_baseline_scope_open(out);
@@ -301,7 +300,7 @@ fn write_text_pivot(
                 out,
                 block,
                 ctx,
-                Some(inner.0),
+                Some(inner_width),
                 text_box.no_wrap,
                 PowerPointBaselineMode::Top,
             )?,
@@ -313,12 +312,12 @@ fn write_text_pivot(
         out,
         "let pivot = ({}pt + {} * ({}pt - text-block.width) + text-block.width / 2, \
          {}pt + {} * ({}pt - text-block.height) + text-block.height / 2)",
-        format_f64(padding.left),
+        format_f64(left),
         format_f64(along),
-        format_f64(inner.0),
-        format_f64(padding.top),
+        format_f64(inner_width),
+        format_f64(top),
         format_f64(down),
-        format_f64(inner.1),
+        format_f64(inner_height),
     );
     Ok(())
 }

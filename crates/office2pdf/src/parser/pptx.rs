@@ -18,7 +18,7 @@ use crate::ir::{
     NumberingPattern, Page, PageSize, PairKerning, Paragraph, ParagraphStyle, PatternFill,
     PatternPreset, Run, Shadow, Shape, ShapeKind, SmartArt, SmartArtNode, StyleSheet, TabAlignment,
     TabLeader, TabStop, Table, TableBorderPaintModel, TableCell, TableRow, TextBoxData,
-    TextBoxVerticalAlign, TextDirection, TextStyle, TopBevel,
+    TextBoxVerticalAlign, TextDirection, TextOverflow, TextStyle, TopBevel,
 };
 use crate::parser::Parser;
 use crate::parser::smartart;

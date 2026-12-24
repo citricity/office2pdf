@@ -89,6 +89,7 @@ pub(super) fn powerpoint_text_body(
         column_gap_pt: settings.column_gap_pt,
         upright: settings.upright,
         lines_from_left: settings.lines_from_left,
+        overflow: settings.overflow,
     }
 }
 
