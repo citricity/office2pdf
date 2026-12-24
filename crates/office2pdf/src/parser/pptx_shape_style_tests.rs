@@ -1635,3 +1635,32 @@ fn a_stated_cap_overrides_the_theme_line_style() {
         LineCap::Square
     );
 }
+
+/// Line style 0 is "no line", even where the shape's own `a:ln` states a
+/// width and leaves the paint to it.
+#[test]
+fn a_line_style_without_paint_draws_no_outline() {
+    let stroke = |index: u8, line_fill: bool| {
+        let shape: String = format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="Rect"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:ln w="38100"/></p:spPr><p:style><a:lnRef idx="{index}"><a:schemeClr val="accent1"/></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></p:style></p:sp>"#
+        );
+        let mut theme: String = make_theme_xml_with_shape_fill_and_line_styles();
+        if !line_fill {
+            // The way LibreOffice writes a theme's line styles.
+            let line =
+                r#"<a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln>"#;
+            assert!(theme.contains(line));
+            theme = theme.replace(line, r#"<a:ln w="9525"><a:prstDash val="solid"/></a:ln>"#);
+        }
+        let data =
+            build_test_pptx_with_theme(SLIDE_CX, SLIDE_CY, &[make_slide_xml(&[shape])], &theme);
+        let (doc, _) = PptxParser.parse(&data, &ConvertOptions::default()).unwrap();
+        match &first_fixed_page(&doc).elements[0].kind {
+            FixedElementKind::Shape(shape) => shape.stroke.clone(),
+            other => panic!("expected a shape, got {other:?}"),
+        }
+    };
+    assert!(stroke(1, true).is_some());
+    assert!(stroke(0, true).is_none());
+    assert!(stroke(1, false).is_none());
+}

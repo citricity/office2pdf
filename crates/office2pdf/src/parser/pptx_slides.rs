@@ -45,15 +45,17 @@ fn resolve_inheritance_chain<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
 ) -> Result<SlideInheritanceChain, ConvertError> {
     let slide_xml: String = read_zip_entry(archive, slide_path)?;
-    let read_layer = |xml: &str| -> Result<String, ConvertError> {
-        let xml = super::compatibility::select_alternate_content(xml)?;
+    let extended_charts: Vec<String> =
+        super::package::drawn_extended_charts(slide_path, &slide_xml, archive);
+    let read_layer = |xml: &str, extended_charts: &[String]| -> Result<String, ConvertError> {
+        let xml = super::compatibility::select_alternate_content_with(xml, extended_charts)?;
         Ok(if choices.include_hidden_objects {
             super::shapes::show_hidden_drawings(&xml)
         } else {
             xml.into_owned()
         })
     };
-    let slide_xml = read_layer(&slide_xml)?;
+    let slide_xml = read_layer(&slide_xml, &extended_charts)?;
 
     let master_xml: Option<String> = master_path
         .as_ref()
@@ -62,8 +64,8 @@ fn resolve_inheritance_chain<R: Read + std::io::Seek>(
         .as_ref()
         .and_then(|path| read_zip_entry(archive, path).ok());
 
-    let master_xml = master_xml.map(|xml| read_layer(&xml)).transpose()?;
-    let layout_xml = layout_xml.map(|xml| read_layer(&xml)).transpose()?;
+    let master_xml = master_xml.map(|xml| read_layer(&xml, &[])).transpose()?;
+    let layout_xml = layout_xml.map(|xml| read_layer(&xml, &[])).transpose()?;
 
     let master_color_map: ColorMapData = master_xml
         .as_deref()
@@ -2635,6 +2637,18 @@ struct SlideXmlParser<'a> {
 }
 
 impl<'a> SlideXmlParser<'a> {
+    /// Whether the theme line style the shape refers to draws a line: style 0
+    /// is "no line", and so is one that states no fill, whatever colour the
+    /// reference holds.
+    fn style_line_paints(&self) -> bool {
+        self.shape.style_ln_idx.is_some_and(|index| {
+            !index
+                .checked_sub(1)
+                .and_then(|at| self.ctx.theme.line_styles.get(at))
+                .is_some_and(|style| style.unpainted)
+        })
+    }
+
     fn new(xml: &'a str, ctx: SlideParseContext<'a>) -> Self {
         Self {
             xml,
@@ -3372,8 +3386,10 @@ impl<'a> SlideXmlParser<'a> {
             // the Empty-event arms below would miss them.
             name if crate::parser::drawingml::is_color(name) && self.in_style_ln_ref => {
                 let parsed = parse_color_from_start(reader, e, self.ctx.theme, self.ctx.color_map);
-                self.shape.style_ln_color = parsed.color;
-                self.shape.style_ln_alpha = parsed.alpha;
+                if self.style_line_paints() {
+                    self.shape.style_ln_color = parsed.color;
+                    self.shape.style_ln_alpha = parsed.alpha;
+                }
             }
             name if crate::parser::drawingml::is_color(name) && self.in_style_fill_ref => {
                 let parsed = parse_color_from_start(reader, e, self.ctx.theme, self.ctx.color_map);
@@ -3770,8 +3786,10 @@ impl<'a> SlideXmlParser<'a> {
             }
             name if crate::parser::drawingml::is_color(name) && self.in_style_ln_ref => {
                 let parsed = parse_color_from_empty(e, self.ctx.theme, self.ctx.color_map);
-                self.shape.style_ln_color = parsed.color;
-                self.shape.style_ln_alpha = parsed.alpha;
+                if self.style_line_paints() {
+                    self.shape.style_ln_color = parsed.color;
+                    self.shape.style_ln_alpha = parsed.alpha;
+                }
             }
             name if crate::parser::drawingml::is_color(name) && self.in_style_effect_ref => {
                 let parsed = parse_color_from_empty(e, self.ctx.theme, self.ctx.color_map);
