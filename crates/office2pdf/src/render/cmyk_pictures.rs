@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 
+use image::ImageDecoder as _;
 use typst::foundations::Bytes;
 
 const JPEG_QUALITY: u8 = 92;
@@ -44,9 +45,15 @@ fn in_rgb(data: &[u8]) -> Option<Vec<u8>> {
     if u64::from(width) * u64::from(height) > MOST_PIXELS {
         return None;
     }
-    let picture = image::load_from_memory_with_format(data, image::ImageFormat::Jpeg)
-        .ok()?
-        .to_rgb8();
+    let reader = image::ImageReader::with_format(Cursor::new(data), image::ImageFormat::Jpeg);
+    let mut decoder = reader.into_decoder().ok()?;
+    // The new file states no orientation of its own.
+    let orientation = decoder.orientation().ok();
+    let mut picture = image::DynamicImage::from_decoder(decoder).ok()?;
+    if let Some(orientation) = orientation {
+        picture.apply_orientation(orientation);
+    }
+    let picture = picture.into_rgb8();
     let mut jpeg = Vec::new();
     picture
         .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(

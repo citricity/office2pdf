@@ -67,3 +67,27 @@ fn a_cmyk_photograph_can_be_archived() {
     );
     assert!(pdf.is_ok(), "{:?}", pdf.err());
 }
+
+/// The new file states no orientation, so the picture has to be turned.
+#[test]
+fn a_cmyk_photograph_keeps_its_orientation() {
+    const EXIF: &str = "ffe1002245786966000049492a00080000000100120103000100000006000000";
+    let mut data = red();
+    let tag: Vec<u8> = (0..EXIF.len() / 2)
+        .map(|at| u8::from_str_radix(&EXIF[2 * at..2 * at + 2], 16).unwrap())
+        .chain([0, 0, 0, 0])
+        .collect();
+    data.splice(2..2, tag);
+    // The frame header states 16 lines of 16: leave the last 8 lines out.
+    let frame = data
+        .windows(4)
+        .position(|bytes| bytes == [0xFF, 0xC0, 0x00, 0x14])
+        .unwrap();
+    data[frame + 6] = 8;
+    let size = |data: &[u8]| {
+        let picture = image::load_from_memory(data).unwrap();
+        (picture.width(), picture.height())
+    };
+    assert_eq!(size(&data), (16, 8));
+    assert_eq!(size(&in_rgb(&data).unwrap()), (8, 16));
+}
