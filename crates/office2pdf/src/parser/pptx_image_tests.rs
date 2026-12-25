@@ -685,7 +685,7 @@ fn a_picture_under_a_camera_keeps_its_light_and_reflection() {
     )
     .replace(
         "</a:xfrm>",
-        r#"</a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:effectLst><a:reflection stA="30000" endPos="30000" dir="5400000" sy="-100000" algn="bl" rotWithShape="0"/></a:effectLst><a:scene3d><a:camera prst="perspectiveContrastingLeftFacing"/><a:lightRig rig="threePt" dir="t"/></a:scene3d><a:sp3d><a:bevelT w="63500" h="25400"/></a:sp3d>"#,
+        r#"</a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:effectLst><a:reflection stA="30000" endPos="30000" dir="5400000" sy="-100000" algn="bl" rotWithShape="0"/></a:effectLst><a:scene3d><a:camera prst="perspectiveContrastingLeftFacing"/><a:lightRig rig="threePt" dir="t"/></a:scene3d><a:sp3d extrusionH="127000"><a:bevelT w="63500" h="25400"/></a:sp3d>"#,
     );
     let images = vec![TestSlideImage {
         rid: "rId3".to_string(),
@@ -696,8 +696,10 @@ fn a_picture_under_a_camera_keeps_its_light_and_reflection() {
     let data = build_test_pptx_with_images(SLIDE_CX, SLIDE_CY, &[(make_slide_xml(&[pic]), images)]);
     let (doc, _) = PptxParser.parse(&data, &ConvertOptions::default()).unwrap();
     let page = first_fixed_page(&doc);
-    let FixedElementKind::Projected(turned) = &page.elements[0].kind else {
-        panic!("a turned picture, got {:?}", page.elements[0].kind);
+    let (front, sides) = page.elements.split_last().unwrap();
+    assert!(!sides.is_empty(), "the sides of the solid come first");
+    let FixedElementKind::Projected(turned) = &front.kind else {
+        panic!("a turned picture, got {:?}", front.kind);
     };
     let FixedElementKind::Effected(front) = &turned.element.kind else {
         panic!("its front with effects, got {:?}", turned.element.kind);

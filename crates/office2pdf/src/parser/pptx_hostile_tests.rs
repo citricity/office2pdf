@@ -148,3 +148,20 @@ fn compound_lines_and_turned_fills_of_odd_sizes_compile() {
     let words = text_shape("", "<a:bodyPr/>", "<a:p><a:r><a:t>Words</a:t></a:r></a:p>");
     assert!(printed(&(shapes + &words)).contains("Words"));
 }
+
+#[test]
+fn adjustments_that_are_no_numbers_compile() {
+    let mut shapes = String::new();
+    for value in ["NaN", "inf", "-1e999", "1e308", "", "x"] {
+        for preset in ["roundRect", "snip1Rect", "rightArrow", "arc"] {
+            shapes += &text_shape(
+                &format!(
+                    r#"<a:prstGeom prst="{preset}"><a:avLst><a:gd name="adj" fmla="val {value}"/><a:gd name="adj1" fmla="val {value}"/></a:avLst></a:prstGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>"#
+                ),
+                "<a:bodyPr/>",
+                "<a:p><a:r><a:t>Words</a:t></a:r></a:p>",
+            );
+        }
+    }
+    assert!(printed(&shapes).contains("Words"));
+}

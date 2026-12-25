@@ -17,7 +17,8 @@ use super::preset_geometry::{
     resolve_paths, resolve_preset,
 };
 use super::scene3d::{
-    DiagramView, Scene3d, SceneFrame, effect_style_scene, show_scene, show_text_scene,
+    DiagramView, Scene3d, SceneFrame, effect_style_scene, show_scene, show_scene_with_front,
+    show_text_scene,
 };
 use super::style_picture::{ThemePictures, add_theme_pictures, is_themes, style_picture};
 use super::text_paint::{cast_effects, fill_with_gradient, leave_unfilled, outline_glyphs};
@@ -2975,7 +2976,8 @@ pub(super) const MAX_ADJUSTMENTS: usize = 16;
 pub(super) fn stated_adjustment(element: &BytesStart<'_>) -> Option<(String, f64)> {
     let formula: String = get_attr_str(element, b"fmla")?;
     let value: f64 = formula.strip_prefix("val ")?.trim().parse().ok()?;
-    Some((get_attr_str(element, b"name")?, value))
+    // Rust reads "NaN" and "1e999" as numbers.
+    (value.is_finite()).then(|| (get_attr_str(element, b"name").unwrap_or_default(), value))
 }
 
 /// Map a picture's preset geometry to a renderable clip shape
@@ -4893,13 +4895,8 @@ impl<'a> SlideXmlParser<'a> {
             }
             // Preset adjustment values, in `<a:avLst>` document order.
             b"gd" if self.in_shape && self.shape.in_sp_pr => {
-                if let Some(val) = get_attr_str(e, b"fmla")
-                    .as_deref()
-                    .and_then(|f| f.strip_prefix("val "))
-                    .and_then(|s| s.parse::<f64>().ok())
-                {
-                    let name: String = get_attr_str(e, b"name").unwrap_or_default();
-                    self.shape.adjustments.push((name, val));
+                if self.shape.adjustments.len() < MAX_ADJUSTMENTS {
+                    self.shape.adjustments.extend(stated_adjustment(e));
                 }
             }
             // `<a:noFill/>` inside `<p:spPr>` (not inside `<a:ln>`) explicitly disables fill,
@@ -5871,9 +5868,7 @@ impl<'a> SlideXmlParser<'a> {
                     let mut shown = match staged {
                         Some((scene, frame)) => {
                             let front = front_effects(&scene, &mut effects);
-                            let place = (frame.x, frame.y, frame.width, frame.height);
-                            let shown = wrap_in_effects(shown, front, place, 0.0, true);
-                            show_scene(shown, &scene, frame)
+                            show_scene_with_front(shown, &scene, frame, front)
                         }
                         None => shown,
                     };
