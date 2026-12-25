@@ -150,9 +150,9 @@ fn emoji_family() -> Option<&'static str> {
 }
 
 /// Where the emoji that `text` starts with ends, if it starts with one: a
-/// character that is a picture unless the text says otherwise, or any that the
-/// text says is one, with what changes or joins it. A flag is not one: Windows
-/// prints its two letters.
+/// character that is a picture unless the text says otherwise, or one with an
+/// emoji form that the text asks for, with what changes or joins it. A flag is
+/// not one: Windows prints its two letters.
 fn emoji_end(text: &str) -> Option<usize> {
     const AS_TEXT: char = '\u{FE0E}';
     const AS_PICTURE: char = '\u{FE0F}';
@@ -161,7 +161,11 @@ fn emoji_end(text: &str) -> Option<usize> {
     let (_, first) = characters.next()?;
     match characters.peek().map(|(_, next)| *next) {
         Some(AS_TEXT) => return None,
-        Some(AS_PICTURE) => {}
+        Some(AS_PICTURE) if has_emoji_form(first) => {}
+        // A digit is one only in a keycap.
+        Some(AS_PICTURE)
+            if matches!(first, '0'..='9' | '#' | '*')
+                && text.chars().nth(2) == Some('\u{20E3}') => {}
         _ if is_picture(first) => {}
         _ => return None,
     }
@@ -177,7 +181,8 @@ fn emoji_end(text: &str) -> Option<usize> {
         characters.next();
         end = offset + character.len_utf8();
         if character == JOINER
-            && let Some((offset, joined)) = characters.next()
+            && let Some((offset, joined)) =
+                characters.next_if(|(_, next)| is_picture(*next) || has_emoji_form(*next))
         {
             end = offset + joined.len_utf8();
         }
@@ -228,6 +233,98 @@ fn is_picture(character: char) -> bool {
             | 0x1F900..=0x1F9FF
             | 0x1FA70..=0x1FAFF
     )
+}
+
+/// Whether a character that is printed as text may be asked for as a picture
+/// (the characters Unicode calls emoji, but for digits, `#` and `*`).
+fn has_emoji_form(character: char) -> bool {
+    is_picture(character)
+        || matches!(
+            character as u32,
+            0xA9
+                | 0xAE
+                | 0x203C
+                | 0x2049
+                | 0x2122
+                | 0x2139
+                | 0x2194..=0x2199
+                | 0x21A9..=0x21AA
+                | 0x2328
+                | 0x23CF
+                | 0x23ED..=0x23EF
+                | 0x23F1..=0x23F2
+                | 0x23F8..=0x23FA
+                | 0x24C2
+                | 0x25AA..=0x25AB
+                | 0x25B6
+                | 0x25C0
+                | 0x25FB..=0x25FC
+                | 0x2600..=0x2604
+                | 0x260E
+                | 0x2611
+                | 0x2618
+                | 0x261D
+                | 0x2620
+                | 0x2622..=0x2623
+                | 0x2626
+                | 0x262A
+                | 0x262E..=0x262F
+                | 0x2638..=0x263A
+                | 0x2640
+                | 0x2642
+                | 0x265F..=0x2660
+                | 0x2663
+                | 0x2665..=0x2666
+                | 0x2668
+                | 0x267B
+                | 0x267E
+                | 0x2692
+                | 0x2694..=0x2697
+                | 0x2699
+                | 0x269B..=0x269C
+                | 0x26A0
+                | 0x26A7
+                | 0x26B0..=0x26B1
+                | 0x26C8
+                | 0x26CF
+                | 0x26D1
+                | 0x26D3
+                | 0x26E9
+                | 0x26F0..=0x26F1
+                | 0x26F4
+                | 0x26F7..=0x26F9
+                | 0x2702
+                | 0x2708..=0x2709
+                | 0x270C..=0x270D
+                | 0x270F
+                | 0x2712
+                | 0x2714
+                | 0x2716
+                | 0x271D
+                | 0x2721
+                | 0x2733..=0x2734
+                | 0x2744
+                | 0x2747
+                | 0x2763..=0x2764
+                | 0x27A1
+                | 0x2934..=0x2935
+                | 0x2B05..=0x2B07
+                | 0x3030
+                | 0x303D
+                | 0x3297
+                | 0x3299
+                | 0x1F004
+                | 0x1F0CF
+                | 0x1F170..=0x1F171
+                | 0x1F17E..=0x1F17F
+                | 0x1F18E
+                | 0x1F191..=0x1F19A
+                | 0x1F201..=0x1F202
+                | 0x1F21A
+                | 0x1F22F
+                | 0x1F232..=0x1F23A
+                | 0x1F250..=0x1F251
+        )
 }
 
 /// The paragraphs of a text box's blocks in source order, or `None` when a
@@ -343,6 +440,14 @@ impl<'a> Styles<'a> {
                 .unwrap_or(family),
             Script::EastAsian => family,
         });
+        // How heavy East Asian text is, the Latin font's name does not say.
+        let is_other_weight = script == Script::EastAsian
+            && family.is_some_and(|name| font_subst::weight_stated_by_family_name(name).is_some());
+        let family = if is_other_weight {
+            family.map(font_subst::typographic_family)
+        } else {
+            family
+        };
         let emoji = (upright == UprightCharacters::None && emoji_end(text).is_some())
             .then(emoji_family)
             .flatten();
@@ -387,8 +492,12 @@ impl<'a> Styles<'a> {
         if let Some(korean) = named.and_then(|named| pptx_fonts::korean_family(named, text)) {
             style.east_asian_font_family = Some(korean.to_string());
         }
+        if is_other_weight && style.east_asian_font_family.is_some() {
+            style.font_family.clone_from(&style.east_asian_font_family);
+        }
         // Windows prints a family of heavy letters no heavier for being bold.
-        if (font_subst::weight_stated_by_family_name(family.unwrap_or_default()))
+        let named = style.font_family.as_deref().unwrap_or_default();
+        if font_subst::weight_stated_by_family_name(named)
             .is_some_and(|weight| (600..900).contains(&weight.to_number()))
         {
             style.bold = None;
@@ -1084,12 +1193,23 @@ fn is_symbol_family(family: &str) -> bool {
     .any(|symbol| family.trim().eq_ignore_ascii_case(symbol))
 }
 
-/// The bullets PowerPoint's own list gallery takes from Wingdings.
+/// The numbers from one to ten in an open circle, then in a filled one.
+const CIRCLED: [&str; 20] = [
+    "\u{2460}", "\u{2461}", "\u{2462}", "\u{2463}", "\u{2464}", "\u{2465}", "\u{2466}", "\u{2467}",
+    "\u{2468}", "\u{2469}", "\u{2776}", "\u{2777}", "\u{2778}", "\u{2779}", "\u{277A}", "\u{277B}",
+    "\u{277C}", "\u{277D}", "\u{277E}", "\u{277F}",
+];
+
+/// The bullets PowerPoint's own list gallery takes from Wingdings, and the
+/// numbers its lists do.
 fn wingdings_look_alike(family: &str, code: u32) -> Option<&'static str> {
     if !family.trim().eq_ignore_ascii_case("Wingdings") {
         return None;
     }
     Some(match code {
+        // The numbers in a circle, open and filled.
+        0x81..=0x8A => return CIRCLED.get(code as usize - 0x81).copied(),
+        0x8C..=0x95 => return CIRCLED.get(code as usize - 0x8C + 10).copied(),
         0x6C => "\u{25CF}",
         0x6E => "\u{25A0}",
         0x6F => "\u{25A1}",

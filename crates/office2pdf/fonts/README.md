@@ -244,6 +244,10 @@ seen to print each pair of letters with, measured in PDFs of a deck of all
 pairs; Sartos Bold has that of Sartos Regular. The others have none. The Hebrew letters are widened or narrowed to the original's
 advance.
 
+Slides kern this text, and Word kerns it where a document asks for it. Excel
+kerns no cell, header or footer, as its PDF of a sheet in six fonts showed, so
+those state `kerning: false` whatever pairs a stand-in has.
+
 Those from Sarlite on are for presentations alone, where the host lacks the Office
 font: a Word document and a sheet keep the fonts they had. Each prints decks
 closer to PowerPoint's own PDFs than the font it takes over from.

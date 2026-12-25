@@ -4641,3 +4641,26 @@ fn turned_text_takes_no_height_in_its_row() {
         "text turned down is placed at the cell's bottom left: {source}"
     );
 }
+
+/// What the sheet's grid cannot correct, such as a line of two scripts, is
+/// kerned no more than the rest of the sheet.
+#[test]
+fn text_on_a_sheet_that_the_grid_leaves_alone_is_not_kerned() {
+    // Without a size there is no grid to keep to.
+    let style = TextStyle::default();
+    let written = |style: &TextStyle| {
+        let mut params = String::new();
+        super::text::write_text_params_for_text(&mut params, style, "AV");
+        params
+    };
+    assert!(!written(&style).contains("kerning"));
+    super::text::with_sheet_advance_grid(Some(1.0), || {
+        assert!(written(&style).contains("kerning: false"));
+        // A shape on the sheet may ask for it.
+        let asks = TextStyle {
+            pair_kerning: Some(PairKerning::AtOrAbovePt(0.0)),
+            ..TextStyle::default()
+        };
+        assert!(written(&asks).contains("kerning: true"));
+    });
+}

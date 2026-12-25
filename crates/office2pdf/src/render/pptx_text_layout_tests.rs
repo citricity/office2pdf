@@ -1443,6 +1443,24 @@ fn an_emoji_is_a_part_of_its_own_with_all_that_changes_it() {
     assert_eq!(length("\u{1F44D}\u{1F3FD} "), Some(2));
     assert_eq!(length("\u{1F468}\u{200D}\u{1F469}\u{200D}"), Some(4));
     assert_eq!(length("a\u{1F600}"), None);
+    // Only a character with an emoji form can be asked for as one.
+    for text in [
+        "a\u{FE0F}",
+        " \u{FE0F}",
+        "\t\u{FE0F}",
+        "\n\u{FE0F}",
+        "1\u{FE0F}",
+    ] {
+        assert_eq!(length(text), None, "{text:?}");
+    }
+    assert_eq!(length("1\u{FE0F}\u{20E3}2"), Some(3));
+    // A joiner joins only pictures.
+    assert_eq!(length("\u{1F600}\u{200D} a"), Some(2));
+    assert_eq!(length("\u{1F600}\u{200D}\nb"), Some(2));
+    assert_eq!(
+        length("\u{1F468}\u{200D}\u{2764}\u{FE0F}\u{200D}\u{1F468}"),
+        Some(6)
+    );
     assert_eq!(length(""), None);
 }
 
@@ -1461,6 +1479,72 @@ fn an_emoji_takes_the_room_of_the_windows_font() {
         assert_near(room, 54.875);
         assert_near(with_two, 2.0 * 54.875);
     }
+}
+
+#[test]
+fn an_emoji_in_a_justified_line_prints() {
+    let glyphs = Text::new(&["\u{1F600} aa aa aa aa aa aa aa aa aa aa"])
+        .style(|style| style.alignment = Some(Alignment::Justify))
+        .size(120.0, 200.0)
+        .glyphs();
+    assert!(glyphs.iter().filter(|glyph| glyph.character == "a").count() == 20);
+}
+
+#[test]
+fn an_ellipsis_after_an_emoji_is_as_large_as_the_letters() {
+    let glyphs = Text::new(&["aaaa \u{1F600}\u{B}aaaa"])
+        .body(|body| body.overflow = TextOverflow::Ellipsis)
+        .size(95.0, 24.0)
+        .glyphs();
+    // Room for the letters, the emoji and an ellipsis of 20pt text, not for
+    // one of the emoji's size.
+    if emoji_family().is_some() {
+        let mark = glyphs.iter().find(|glyph| glyph.character == "\u{2026}");
+        let filled = advance("aaaa ", 20.0) + 27.5;
+        assert_near(mark.expect("the ellipsis").x - LEFT, filled);
+    }
+}
+
+#[test]
+fn a_chain_of_thousands_of_joined_parts_converts() {
+    // Kerned text is cut before each semicolon, and none of the parts may
+    // start a line.
+    let kerned = |width: f64, wraps: bool| {
+        let mut run = run(&"a;".repeat(11_000), FACE, 4.0);
+        run.style.pair_kerning = Some(PairKerning::AtOrAbovePt(0.0));
+        let mut text = Text::of(vec![vec![run]]).size(width, 400.0);
+        text.text_box.no_wrap = !wraps;
+        text.glyphs().len()
+    };
+    assert!(kerned(400.0, true) > 2_000);
+    assert!(kerned(400.0, false) > 100);
+}
+
+#[test]
+fn a_latin_font_does_not_say_how_heavy_east_asian_text_is() {
+    let source = |east_asian: Option<&str>, bold: bool| {
+        let mut run = run("\u{4E2D}", "Segoe UI Semibold", 20.0);
+        run.style.bold = Some(bold);
+        run.style.east_asian_font_family = east_asian.map(str::to_string);
+        let mut context = GenCtx::new();
+        let mut styles = Styles::new(&mut context);
+        styles.index(&run, "\u{4E2D}", UprightCharacters::None);
+        styles.source
+    };
+    for family in [Some("Microsoft YaHei"), None] {
+        assert!(!source(family, false).contains("weight:"));
+        assert!(source(family, true).contains("weight: \"bold\""));
+    }
+}
+
+#[test]
+fn a_circled_number_has_a_look_alike() {
+    let look_alike = |code| wingdings_look_alike("Wingdings", code);
+    assert_eq!(look_alike(0x81), Some("\u{2460}"));
+    assert_eq!(look_alike(0x8A), Some("\u{2469}"));
+    assert_eq!(look_alike(0x8B), None);
+    assert_eq!(look_alike(0x8C), Some("\u{2776}"));
+    assert_eq!(look_alike(0x95), Some("\u{277F}"));
 }
 
 #[test]
