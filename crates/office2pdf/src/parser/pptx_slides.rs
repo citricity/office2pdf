@@ -17,7 +17,7 @@ use super::preset_geometry::{
     resolve_paths, resolve_preset,
 };
 use super::scene3d::{
-    DiagramView, Scene3d, SceneFrame, effect_style_scene, show_scene, show_scene_with_front,
+    DiagramView, Scene3d, SceneFrame, effect_style_scene, show_scene_with_front, show_shape_scene,
     show_text_scene,
 };
 use super::style_picture::{ThemePictures, add_theme_pictures, is_themes, style_picture};
@@ -1361,6 +1361,11 @@ impl ShapeState {
         *self = Self::default();
     }
 
+    /// Whether it carries a `<p:style>`, whose fill always names an index.
+    fn has_style(&self) -> bool {
+        self.style_fill_idx.is_some() || self.style_ln_idx.is_some()
+    }
+
     /// Paint the shape with a picture of the theme's.
     fn take_style_picture(&mut self, picture: super::style_picture::StylePicture) {
         self.picture_from_style = true;
@@ -1669,7 +1674,7 @@ fn finalize_shape(
         || paragraphs
             .iter()
             .any(|entry| !entry.paragraph.runs.is_empty());
-    let geometry: Option<ResolvedGeometry> = shape_geometry(shape, context.choices.not_powerpoint);
+    let geometry: Option<ResolvedGeometry> = shape_geometry(shape, &context.choices);
     let line_ends: (ArrowHead, ArrowHead) = (shape.head_end, shape.tail_end);
     let picture_outline: Option<FixedElement> = picture_fill
         .is_some()
@@ -2139,6 +2144,15 @@ fn inherit_picture_paint(
         return;
     };
     let layer: PictureState = parser.pic;
+    if pic.scene.is_none() {
+        pic.scene = layer.scene;
+        pic.is_solid |= layer.is_solid;
+    }
+    // A style of its own counts before all the layers state, as PowerPoint
+    // has it, even one that paints nothing.
+    if pic.style.is_some() {
+        return;
+    }
     if pic.ln_color.is_none() && !pic.explicit_no_line {
         pic.ln_color = layer.ln_color;
         pic.ln_alpha = layer.ln_alpha;
@@ -2165,13 +2179,7 @@ fn inherit_picture_paint(
         pic.fill_overlay = layer.fill_overlay;
         pic.has_direct_effect_lst = true;
     }
-    if pic.scene.is_none() {
-        pic.scene = layer.scene;
-        pic.is_solid |= layer.is_solid;
-    }
-    if pic.style.is_none() {
-        pic.style = layer.style;
-    }
+    pic.style = layer.style;
 }
 
 /// Take from a layout's or master's placeholder what a slide's own copy does
@@ -2181,22 +2189,22 @@ fn inherit_paint(shape: &mut ShapeState, properties: &str, context: &SlideParseC
         return;
     };
     let layer: ShapeState = parser.shape;
-    // The slide's own style counts before what the layers state directly.
-    let has_styled_line: bool = shape.style_ln_idx.is_some();
-    let has_styled_fill: bool = shape.style_fill_idx.is_some_and(|index| index > 0);
-    if shape.ln_color.is_none() && !shape.explicit_no_line && !has_styled_line {
+    // The slide's own style counts before what the layers state directly, even
+    // one that paints nothing.
+    let has_style: bool = shape.has_style();
+    if shape.ln_color.is_none() && !shape.explicit_no_line && !has_style {
         shape.explicit_no_line = layer.explicit_no_line;
         shape.ln_color = layer.ln_color;
         shape.ln_gradient = layer.ln_gradient;
         shape.ln_alpha = layer.ln_alpha;
     }
-    if shape.ln_width_emu.is_none() && !has_styled_line {
+    if shape.ln_width_emu.is_none() && !has_style {
         shape.ln_width_emu = layer.ln_width_emu;
         shape.ln_join = shape.ln_join.or(layer.ln_join);
         shape.ln_cap = shape.ln_cap.or(layer.ln_cap);
         shape.ln_compound = shape.ln_compound.or(layer.ln_compound);
     }
-    if shape.ln_dash_style == BorderLineStyle::Solid {
+    if shape.ln_dash_style == BorderLineStyle::Solid && !has_style {
         shape.ln_dash_style = layer.ln_dash_style;
     }
     let is_filled: bool = shape.fill.is_some()
@@ -2205,7 +2213,7 @@ fn inherit_paint(shape: &mut ShapeState, properties: &str, context: &SlideParseC
         || shape.blip_embed.is_some()
         || shape.explicit_no_fill
         || shape.use_bg_fill
-        || has_styled_fill;
+        || has_style;
     // Here too, or a master's `noFill` would hide the layout's flat colour.
     if !is_filled {
         shape.explicit_no_fill = layer.explicit_no_fill && layer.fill.is_none();
@@ -2229,12 +2237,12 @@ fn inherit_paint(shape: &mut ShapeState, properties: &str, context: &SlideParseC
             shape.opacity = layer.opacity;
         }
     }
-    if shape.style_ln_idx.is_none() && shape.style_ln_color.is_none() {
+    if !has_style {
         shape.style_ln_idx = layer.style_ln_idx;
         shape.style_ln_color = layer.style_ln_color;
         shape.style_ln_alpha = layer.style_ln_alpha;
     }
-    if shape.style_fill_idx.is_none() && shape.style_fill_color.is_none() {
+    if !has_style {
         shape.style_fill_idx = layer.style_fill_idx;
         shape.style_fill_color = layer.style_fill_color;
         shape.style_fill_alpha = layer.style_fill_alpha;
@@ -2325,7 +2333,7 @@ fn stage_scene(
 /// Every subpath of a custom geometry with one paint rides in one
 /// [`ShapeKind::Path`], filled under the even-odd rule: an inner boundary
 /// carves a hole (issues #866, #870).
-fn shape_geometry(shape: &ShapeState, not_powerpoint: bool) -> Option<ResolvedGeometry> {
+fn shape_geometry(shape: &ShapeState, choices: &SlideChoices) -> Option<ResolvedGeometry> {
     let preset: &str = shape.prst_geom.as_deref()?;
     let source = GeometrySource {
         preset,
@@ -2337,8 +2345,15 @@ fn shape_geometry(shape: &ShapeState, not_powerpoint: bool) -> Option<ResolvedGe
         tail_end: shape.tail_end,
         adjustments: &shape.adjustments,
     };
+    // In a rectangle without extent PowerPoint writes each paragraph on one
+    // line, which may run off the slide.
+    let is_kept = |rect: &GeometryTextRect| {
+        !choices.include_hidden_objects || rect.left < rect.right && rect.top < rect.bottom
+    };
     if shape.custom_geometry.is_empty() {
-        return Some(resolve_preset(&source));
+        let mut geometry = resolve_preset(&source);
+        geometry.text_rect = geometry.text_rect.filter(is_kept);
+        return Some(geometry);
     }
     let mut geometry = resolve_paths(
         shape.custom_geometry.clone(),
@@ -2348,9 +2363,11 @@ fn shape_geometry(shape: &ShapeState, not_powerpoint: bool) -> Option<ResolvedGe
     // One that states no rectangle holds its text at its top left corner; a
     // cached diagram shape states where its text goes on its own.
     let text_rect = shape.custom_text_rect.or_else(|| {
-        (shape.cached_text_transform.is_none() && !not_powerpoint).then(GeometryTextRect::default)
+        (shape.cached_text_transform.is_none() && !choices.not_powerpoint)
+            .then(GeometryTextRect::default)
     });
-    geometry.text_rect = text_rect.map(|rect| flip_text_rect(rect, shape.flip_h, shape.flip_v));
+    geometry.text_rect =
+        (text_rect.filter(is_kept)).map(|rect| flip_text_rect(rect, shape.flip_h, shape.flip_v));
     Some(geometry)
 }
 
@@ -2858,6 +2875,7 @@ fn apply_picture_style(pic: &mut PictureState, context: &SlideParseContext<'_>) 
     }
     let own_color = color(&style.fill);
     if pic.fill.is_none()
+        && pic.gradient_fill.is_none()
         && !pic.explicit_no_fill
         && let Some((fill, gradient)) = resolve_fill_ref(
             style.fill.index,
@@ -2959,7 +2977,16 @@ fn picture_backdrop(pic: &PictureState) -> Option<FixedElement> {
         kind: FixedElementKind::Shape(Shape {
             kind,
             fill: pic.fill,
-            gradient_fill: pic.gradient_fill.clone(),
+            gradient_fill: (pic.gradient_fill.clone()).map(|gradient| {
+                let placed = PlacedFill {
+                    size: (pic.cx as f64, pic.cy as f64),
+                    rotation_deg: pic.rotation_deg.unwrap_or(0.0),
+                    flip_h: pic.flip_h,
+                    flip_v: pic.flip_v,
+                    page_box: None,
+                };
+                placed.lay_out(gradient, false)
+            }),
             pattern_fill: None,
             stroke: None,
             rotation_deg: pic.rotation_deg,
@@ -3017,7 +3044,10 @@ pub(super) fn stated_adjustment(element: &BytesStart<'_>) -> Option<(String, f64
     let formula: String = get_attr_str(element, b"fmla")?;
     let value: f64 = formula.strip_prefix("val ")?.trim().parse().ok()?;
     // Rust reads "NaN" and "1e999" as numbers.
-    (value.is_finite()).then(|| (get_attr_str(element, b"name").unwrap_or_default(), value))
+    let value: f64 = value.is_finite().then_some(value)?;
+    // PowerPoint holds one as a whole number of 32 bits.
+    let value: f64 = value.clamp(i32::MIN.into(), i32::MAX.into());
+    Some((get_attr_str(element, b"name").unwrap_or_default(), value))
 }
 
 /// Map a picture's preset geometry to a renderable clip shape
@@ -3185,13 +3215,14 @@ fn crop_kept_fractions(crop: Option<ImageCrop>) -> Option<(f64, f64, f64, f64)> 
 /// An SVG has no raster to mask, so [`apply_path_mask`] could not touch one
 /// and a curved panel rendered as its bounding rectangle (issue #897). The
 /// subpaths arrive normalised to 0..1 of the picture box, so they scale onto
-/// the root's own `viewBox` to become user-space coordinates.
+/// the root's own `viewBox`, or its size without one, to become user-space
+/// coordinates.
 ///
 /// `crop` is the picture's `a:srcRect`, applied later by the renderer by
 /// narrowing the viewBox: the picture box maps onto the region that
 /// narrowing keeps, not the full viewBox (issue #1018).
 ///
-/// Returns `None` when the root states no usable `viewBox`, leaving the asset
+/// Returns `None` when the root states no usable box, leaving the asset
 /// alone rather than clipping it against guessed units.
 fn clip_svg_to_path(
     data: &[u8],
@@ -3201,27 +3232,9 @@ fn clip_svg_to_path(
 ) -> Option<Vec<u8>> {
     use std::fmt::Write as _;
 
-    let text: &str = std::str::from_utf8(data).ok()?;
-    let open_end: usize = text.find('>')?;
-    if !text[..open_end].trim_start().starts_with("<svg") {
-        return None;
-    }
-    let close: usize = text.rfind("</svg>")?;
-
-    let attr_start: usize = text[..open_end].find("viewBox=\"")? + "viewBox=\"".len();
-    let attr_len: usize = text[attr_start..open_end].find('"')?;
-    let values: Vec<f64> = text[attr_start..attr_start + attr_len]
-        .split(|c: char| c.is_whitespace() || c == ',')
-        .filter(|part| !part.is_empty())
-        .map(str::parse::<f64>)
-        .collect::<Result<Vec<f64>, _>>()
-        .ok()?;
-    let [x, y, width, height] = values[..] else {
-        return None;
-    };
-    if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
-        return None;
-    }
+    let text = crate::render::svg_guard::text_of(data);
+    let svg = crate::parser::svg_colors::SvgText::parse(&text)?;
+    let [x, y, width, height] = svg.view_box()?;
     let (left, top, kept_width, kept_height) = picture_mask_source_frame(crop, fill_rect);
     let (frame_x, frame_y, frame_w, frame_h) = (
         x + width * left,
@@ -3255,22 +3268,19 @@ fn clip_svg_to_path(
     if path.is_empty() && !faces.is_empty() {
         return None;
     }
-    let clip: String = if path.is_empty() {
-        String::new()
-    } else {
-        format!("<path clip-rule=\"evenodd\" d=\"{path}\"/>")
-    };
-
-    let mut out: String = String::with_capacity(text.len() + clip.len() + 128);
-    out.push_str(&text[..=open_end]);
-    let _ = write!(
-        out,
-        "<clipPath id=\"o2pPicClip\" clipPathUnits=\"userSpaceOnUse\">{clip}</clipPath><g clip-path=\"url(#o2pPicClip)\" clip-rule=\"evenodd\">"
-    );
-    out.push_str(&text[open_end + 1..close]);
-    out.push_str("</g>");
-    out.push_str(&text[close..]);
-    Some(out.into_bytes())
+    svg.wrapped(
+        "clip-path=\"url(#o2pPicClip)\" clip-rule=\"evenodd\"",
+        |prefix| {
+            let clip: String = if path.is_empty() {
+                String::new()
+            } else {
+                format!("<{prefix}path clip-rule=\"evenodd\" d=\"{path}\"/>")
+            };
+            format!(
+                "<{prefix}clipPath id=\"o2pPicClip\" clipPathUnits=\"userSpaceOnUse\">{clip}</{prefix}clipPath>"
+            )
+        },
+    )
 }
 
 /// Centre-crop an SVG viewport to `target_width / target_height`.
@@ -4085,6 +4095,10 @@ impl<'a> SlideXmlParser<'a> {
                 );
                 self.pic.custom_geometry = geometry.subpaths;
                 self.pic.painted_paths = geometry.painted_paths;
+            }
+            b"gradFill" if self.in_pic && self.pic.in_sp_pr && !self.pic.in_ln => {
+                self.pic.gradient_fill =
+                    parse_shape_gradient_fill(reader, self.ctx.theme, self.ctx.color_map);
             }
             b"duotone" if self.in_pic => {
                 self.pic.blip_duotone = read_duotone(reader, self.ctx.theme, self.ctx.color_map);
@@ -5316,6 +5330,19 @@ impl<'a> SlideXmlParser<'a> {
         }
     }
 
+    /// Say once for a slide that a shape's 3-D view hides its text.
+    fn warn_of_text_turned_away(&mut self) {
+        let warning = ConvertWarning::ParseSkipped {
+            format: "PPTX".to_string(),
+            reason: "text that a shape's 3-D view hides, being seen from behind or from the \
+                     side, or a wire frame; --include-hidden-objects prints it"
+                .to_string(),
+        };
+        if !self.warnings.contains(&warning) {
+            self.warnings.push(warning);
+        }
+    }
+
     /// Shape close (finalizes the accumulated shape) and shape scope flags.
     ///
     /// Returns `true` when the element was dispatched here (same contiguous
@@ -5362,6 +5389,7 @@ impl<'a> SlideXmlParser<'a> {
                             inherit_paint(&mut self.shape, properties, &self.ctx);
                         }
                     }
+                    let has_style: bool = self.shape.has_style();
                     // A `<p:style>` effect reference fills in only where the
                     // shape stated no effect of its own (issues #740, #1298).
                     // Resolved here rather than at the `<a:effectRef>` itself
@@ -5418,6 +5446,7 @@ impl<'a> SlideXmlParser<'a> {
                     // slide's own shape, where it also lands at the right
                     // place in z-order (issue #856).
                     if self.shape.has_placeholder
+                        && !has_style
                         && self.shape.blip_embed.is_none()
                         && self.shape.fill.is_none()
                         && self.shape.gradient_fill.is_none()
@@ -5575,7 +5604,17 @@ impl<'a> SlideXmlParser<'a> {
                             .as_ref()
                             .is_some_and(|(scene, _)| !scene.faces_viewer());
                         if let Some((scene, frame)) = staged {
-                            elements = show_scene(elements, &scene, frame);
+                            let shown = show_shape_scene(
+                                elements,
+                                &scene,
+                                frame,
+                                is_filled,
+                                self.ctx.choices.include_hidden_objects,
+                            );
+                            elements = shown.elements;
+                            if shown.has_hidden_text {
+                                self.warn_of_text_turned_away();
+                            }
                         }
                         if let Some(scene) = text_scene.filter(|_| !is_turned) {
                             elements = show_text_scene(elements, &scene);
@@ -6309,17 +6348,42 @@ mod picture_mask_tests {
         );
     }
 
-    /// A root that states no usable viewBox is left alone rather than clipped
-    /// against guessed units.
+    fn left_half() -> crate::ir::Subpath {
+        crate::ir::Subpath::closed_outline(vec![(0.0, 0.0), (0.5, 0.0), (0.5, 1.0), (0.0, 1.0)])
+    }
+
+    /// The root may come after a declaration and comments, have a prefix, and
+    /// state its size instead of a box.
     #[test]
-    fn an_svg_without_a_view_box_is_not_clipped() {
-        const NO_BOX: &str = r#"<svg width="10" height="10"><rect width="10" height="10"/></svg>"#;
-        let triangle = vec![crate::ir::Subpath::closed_outline(vec![
-            (0.0, 0.0),
-            (1.0, 0.0),
-            (0.0, 1.0),
-        ])];
-        assert!(clip_svg_to_path(NO_BOX.as_bytes(), &[triangle], None, None).is_none());
+    fn an_svg_is_clipped_however_its_root_is_written() {
+        use resvg::{tiny_skia, usvg};
+        let ns = "http://www.w3.org/2000/svg";
+        let rect = r#"rect width="100" height="50" fill="red"/>"#;
+        for svg in [
+            format!(
+                r#"<?xml version="1.0"?><!-- <svg> --><svg xmlns="{ns}" viewBox='0 0 100 50'><{rect}</svg ><!-- </svg> -->"#
+            ),
+            format!(r#"<svg xmlns="{ns}" width="100" height="50px"><{rect}</svg>"#),
+            format!(r#"<s:svg xmlns:s="{ns}" viewBox="0,0,100,50"><s:{rect}</s:svg>"#),
+        ] {
+            let out =
+                clip_svg_to_path(svg.as_bytes(), &[vec![left_half()]], None, None).expect("a cut");
+            let tree = usvg::Tree::from_data(&out, &usvg::Options::default()).unwrap();
+            let mut pixels = tiny_skia::Pixmap::new(100, 50).unwrap();
+            resvg::render(&tree, usvg::Transform::default(), &mut pixels.as_mut());
+            let alpha = [25, 75].map(|x| pixels.pixel(x, 25).unwrap().alpha());
+            assert_eq!(alpha, [255, 0], "{svg}");
+        }
+    }
+
+    /// A root without a usable size is left alone rather than clipped against
+    /// guessed units.
+    #[test]
+    fn an_svg_without_a_size_is_not_clipped() {
+        for root in ["<svg", r#"<svg width="100%" height="10""#] {
+            let svg = format!(r#"{root}><rect width="10" height="10"/></svg>"#);
+            assert!(clip_svg_to_path(svg.as_bytes(), &[vec![left_half()]], None, None).is_none());
+        }
     }
 
     /// The unit square, and a smaller square inside it.

@@ -826,6 +826,77 @@ pub(super) fn split_text_boxes(elements: Vec<FixedElement>) -> Vec<FixedElement>
     split
 }
 
+/// A shape as its scene shows it.
+pub(super) struct ShownShape {
+    pub(super) elements: Vec<FixedElement>,
+    /// Whether PowerPoint shows none of its text.
+    pub(super) has_hidden_text: bool,
+}
+
+/// [`show_scene`] for a shape, filled or not, that may hold text the camera
+/// does not see: it is left out, or drawn flat if it `keeps_hidden`.
+pub(super) fn show_shape_scene(
+    elements: Vec<FixedElement>,
+    scene: &Scene3d,
+    frame: SceneFrame,
+    is_filled: bool,
+    keeps_hidden: bool,
+) -> ShownShape {
+    if !hides_text(scene, &frame, is_filled) {
+        return ShownShape {
+            elements: show_scene(elements, scene, frame),
+            has_hidden_text: false,
+        };
+    }
+    let is_text = |element: &FixedElement| match &element.kind {
+        FixedElementKind::TextBox(text_box) => !text_box.content.is_empty(),
+        FixedElementKind::Warped(_) => true,
+        _ => false,
+    };
+    let (text, body): (Vec<_>, Vec<_>) =
+        (split_text_boxes(elements).into_iter()).partition(is_text);
+    let mut elements: Vec<FixedElement> = show_scene(body, scene, frame);
+    let has_text: bool = text.iter().any(has_words);
+    if keeps_hidden {
+        elements.extend(text);
+    }
+    ShownShape {
+        elements,
+        has_hidden_text: has_text && !keeps_hidden,
+    }
+}
+
+fn has_words(element: &FixedElement) -> bool {
+    match &element.kind {
+        FixedElementKind::TextBox(text_box) => text_box.content.iter().any(|block| match block {
+            Block::Paragraph(paragraph) => {
+                (paragraph.runs.iter()).any(|run| !run.text.trim().is_empty())
+            }
+            _ => true,
+        }),
+        FixedElementKind::Warped(warped) => has_words(&warped.element),
+        _ => false,
+    }
+}
+
+/// Whether the camera sees nothing of the text on a shape's front: a wire
+/// frame has none, from the side it has no width, and from behind a filled
+/// solid stands before it. Through a flat shape PowerPoint shows it mirrored.
+fn hides_text(scene: &Scene3d, frame: &SceneFrame, is_filled: bool) -> bool {
+    const LEAST_AREA: f64 = 1e-3;
+    if scene.wireframe {
+        return true;
+    }
+    if scene.faces_viewer() {
+        return false;
+    }
+    let projection = Projection::new(scene, frame);
+    let [xx, xy, yx, yy] = projection.slope((0.0, 0.0));
+    let area: f64 = (xx * yy - xy * yx).abs();
+    let is_solid: bool = is_filled && (scene.depth > 0.0 || scene.bevel.is_some());
+    !(area > LEAST_AREA) || is_solid && projection.rows[2][2] < 0.0
+}
+
 /// Draw a shape's finished elements as its scene shows them.
 ///
 /// The elements are the shape's without its `a:xfrm/@rot`, which `frame`
@@ -946,8 +1017,6 @@ pub(super) fn show_scene_with_front(
                     shown.push(path);
                 }
             }
-            // The text is on the front, which is now turned away.
-            FixedElementKind::TextBox(_) if seen_from_behind => {}
             _ => {
                 // Straight lines bend in perspective where text cannot, so it
                 // is shown as its own middle is.
