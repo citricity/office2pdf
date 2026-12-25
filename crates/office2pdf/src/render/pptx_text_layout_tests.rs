@@ -1014,8 +1014,9 @@ fn a_row_of_stacked_text_holds_a_letter_with_its_marks() {
 fn what_runs_from_right_to_left_keeps_its_order_without_kerning() {
     // Typst mixes the glyphs up where kerning is off, even spaces and dashes.
     for text in ["  ", "   ", "--", "- ", "ab \u{2014}  cd", "\u{202E}abc"] {
-        for size in [6.0, 8.0, 10.0, 20.0] {
-            let mut run = run(text, FACE, size);
+        // It depends on the font: Arial's glyphs trade places, FACE's do not.
+        for (size, font) in [(6.0, "Arial"), (20.0, "Arial"), (8.0, FACE)] {
+            let mut run = run(text, font, size);
             run.style.pair_kerning = Some(PairKerning::Never);
             let glyphs = Text::of(vec![vec![run]])
                 .style(|style| style.direction = Some(TextDirection::Rtl))
@@ -1059,23 +1060,23 @@ fn stacked_letters_take_a_row_each_however_they_would_join() {
     let stacked = "let st = style(0) + (u: true, c: false, r: 30)\n";
     let checks = |checks: &str| check_layout(&format!("{stacked}{checks}"));
     checks(
-        "let line = o2p-pptx-lines((st,), 400, (para(word(\"नमस्ते\")),), true).first()
+        "let line = o2p-pptx-lines((st,), 400, (para(word(\"ಕನತ್ರ್ಯ\")),), true).first()
          near(line.end, 3 * 30)",
     );
     // Two rows a line, and none is parted.
     checks(
-        "let lines = o2p-pptx-lines((st,), 70, (para(word(\"नमस्ते\")),), true)
-         assert.eq(lines.map(l => l.segs.last().at(1).map(f => f.at(1)).join()), (\"नम\", \"स्ते\"))
+        "let lines = o2p-pptx-lines((st,), 70, (para(word(\"ಕನತ್ರ್ಯ\")),), true)
+         assert.eq(lines.map(l => l.segs.last().at(1).map(f => f.at(1)).join()), (\"ಕನ\", \"ತ್ರ್ಯ\"))
          near(lines.last().end, 30)",
     );
     checks(
-        "let whole = o2p-pptx-lines((st,), 400, (para(word(\"नमस्ते\")), para(word(\"x\"))), true)
+        "let whole = o2p-pptx-lines((st,), 400, (para(word(\"ಕನತ್ರ್ಯ\")), para(word(\"x\"))), true)
          let lines = whole.map(l => l + (limit: 80 + measure((st.i)(\"…\")).width / 1pt))
          let cut = o2p-pptx-cut((st,), 24, lines, true).last().segs.last().at(1)
-         assert.eq(cut.map(f => f.at(1)), (\"न\", \"म\", \"…\"))",
+         assert.eq(cut.map(f => f.at(1)), (\"ಕ\", \"ನ\", \"…\"))",
     );
     // Rows, not letters, share what fills the line.
-    checks("assert.eq(o2p-pptx-count((0, \"स्ते\", (30, 0), false, false), (\"0\": st)), 1)");
+    checks("assert.eq(o2p-pptx-count((0, \"ತ್ರ್ಯ\", (30, 0), false, false), (\"0\": st)), 1)");
 }
 
 #[test]

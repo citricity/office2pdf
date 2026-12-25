@@ -1532,8 +1532,9 @@ fn page_of(slide: &str, layout: &str) -> String {
 
 #[test]
 fn a_cell_without_a_size_keeps_its_text() {
-    assert!(page_of(&make_table("", 0, 0), "").contains("Cell"));
-    assert!(page_of(&make_table("", 3_000_000, 0), "").contains("Cell"));
+    // Without it, the table would not be laid out by PowerPoint's rules.
+    assert!(page_of(&make_table("", 0, 0), "").contains("PowerPointTableCell"));
+    assert!(page_of(&make_table("", 3_000_000, 0), "").contains("PowerPointTableCell"));
 }
 
 #[test]
