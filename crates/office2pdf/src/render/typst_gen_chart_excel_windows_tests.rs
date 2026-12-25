@@ -578,7 +578,7 @@ fn up_and_down_bars_reach_from_the_first_line_to_the_last() {
             number_after(line, "height: ").unwrap(),
         )
     };
-    let (up, down) = (bar("fill: rgb(0, 255, 0)"), bar("fill: rgb(0, 0, 0)"));
+    let (up, down) = (bar("fill: rgb(0, 255, 0)"), bar("fill: rgb(63, 63, 63)"));
     assert!((up.1 - down.1).abs() < 0.01, "{up:?} {down:?}");
     assert!((up.0 - down.0).abs() < 0.01 && up.0 > 60.0, "{up:?}");
 }
@@ -1647,4 +1647,268 @@ fn a_workbooks_legend_stands_in_columns() {
     }
     // The longest entry is 61.9pt wide.
     assert!((step - 74.3).abs() < 0.3, "{at:?}");
+}
+
+/// Lines over a second value axis, as a group of its own.
+fn second_lines(series: &str, extra: &str) -> String {
+    format!(
+        r#"<c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>{series}{extra}<c:marker val="1"/><c:axId val="3"/><c:axId val="4"/></c:lineChart>"#
+    )
+}
+
+/// The second pair of axes, the value axis from `least` to `most`.
+fn second_axes(least: f64, most: f64) -> String {
+    let scaling = format!(r#"<c:scaling><c:max val="{most}"/><c:min val="{least}"/></c:scaling>"#);
+    axis("catAx", (3, 4), "b", "", "").replace(r#"<c:delete val="0"/>"#, r#"<c:delete val="1"/>"#)
+        + &axis("valAx", (4, 3), "r", "", r#"<c:crosses val="max"/>"#)
+            .replace("<c:scaling/>", &scaling)
+}
+
+/// The bars and lines a group asks for join its own series, in its own scale.
+#[test]
+fn a_groups_joins_leave_the_other_groups_alone() {
+    let cats = categories("C", 2);
+    let pair = series(0, "", &cats, &[2.0, 5.0]) + &series(1, "", &cats, &[4.0, 3.0]);
+    let third = series(2, "", &cats, &[60.0, 90.0]);
+    let grey = |source: &str| -> Vec<String> {
+        (source.lines())
+            .filter(|line| {
+                line.contains("rect(")
+                    && (line.contains("fill: rgb(249, 249, 249)")
+                        || line.contains("fill: rgb(63, 63, 63)"))
+            })
+            .map(str::to_string)
+            .collect()
+    };
+    let with = |bars: &str, third: &str| {
+        let plot: String =
+            lines(&pair, bars).replacen("</c:lineChart>", &format!("</c:lineChart>{third}"), 1)
+                + &second_axes(0.0, 100.0);
+        source_in(&part("", &plot, ""), FRAME)
+    };
+    let both_ways = "<c:upDownBars><c:upBars/><c:downBars/></c:upDownBars>";
+    let both = with(both_ways, &second_lines(&third, ""));
+    let bars = grey(&both);
+    // Up from 2 to 4 and down from 5 to 3: the third line has no part in it.
+    assert_eq!(bars.len(), 2, "{both}");
+    let height = |bar: &String| number_after(bar, "height: ").unwrap();
+    assert!(
+        (height(&bars[0]) - height(&bars[1])).abs() < 0.01,
+        "{bars:?}"
+    );
+    assert!(bars[1].contains("rgb(63, 63, 63)"), "{bars:?}");
+    // One line has nothing to join.
+    assert!(grey(&with("", &second_lines(&third, both_ways))).is_empty());
+
+    // The drop lines of the second group end at the zero of its own axis.
+    let green = r#"<c:dropLines><c:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:ln></c:spPr></c:dropLines>"#;
+    let dropped = |least: f64| -> Vec<f64> {
+        let plot: String = lines(&pair, "").replacen(
+            "</c:lineChart>",
+            &format!("</c:lineChart>{}", second_lines(&third, green)),
+            1,
+        ) + &second_axes(least, 100.0);
+        source_in(&part("", &plot, ""), FRAME)
+            .lines()
+            .filter(|line| line.contains("rgb(0, 255, 0)"))
+            .filter_map(|line| number_after(line, "line(end: (0pt, "))
+            .map(f64::abs)
+            .collect()
+    };
+    for least in [0.0, -100.0] {
+        let found = dropped(least);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(
+            (found[0] / found[1] - 60.0 / 90.0).abs() < 0.01,
+            "{found:?}"
+        );
+    }
+}
+
+fn xy_plot(tag: &str, x_axis: &str, y_axis: &str) -> String {
+    let dim = |tag: &str, values: &[f64]| format!("<c:{tag}>{}</c:{tag}>", numbers(values));
+    let sizes: String = if tag == "bubbleChart" {
+        dim("bubbleSize", &[1.0, 2.0])
+    } else {
+        String::new()
+    };
+    format!(
+        r#"<c:{tag}><c:varyColors val="0"/><c:ser><c:idx val="0"/><c:order val="0"/>{}{}{sizes}</c:ser><c:axId val="1"/><c:axId val="2"/></c:{tag}>{}{}"#,
+        dim("xVal", &[100_000.0, 400_000.0]),
+        dim("yVal", &[1_000_000.0, 3_000_000.0]),
+        axis("valAx", (1, 2), "b", "", x_axis),
+        axis("valAx", (2, 1), "l", "", y_axis),
+    )
+}
+
+const THOUSANDS: &str =
+    r#"<c:dispUnits><c:builtInUnit val="thousands"/><c:dispUnitsLbl/></c:dispUnits>"#;
+const MILLIONS: &str =
+    r#"<c:dispUnits><c:builtInUnit val="millions"/><c:dispUnitsLbl/></c:dispUnits>"#;
+
+/// Each axis of a scatter or bubble chart counts in the unit it states.
+#[test]
+fn the_axes_of_a_scatter_have_a_unit_each() {
+    for tag in ["scatterChart", "bubbleChart"] {
+        let source =
+            |x: &str, y: &str| source_in(&part("", &xy_plot(tag, x, y), ""), (600.0, 400.0));
+        let shows = |source: &str, text: &str| source.contains(&format!("[{text}]"));
+        let up = source("", MILLIONS);
+        assert!(shows(&up, "3") && !shows(&up, "3000000"), "{up}");
+        assert!(shows(&up, "400000") && !shows(&up, "0.4"), "{up}");
+        assert!(up.contains("Millions"));
+        let along = source(THOUSANDS, "");
+        assert!(shows(&along, "400") && !shows(&along, "400000"), "{along}");
+        assert!(
+            shows(&along, "3000000") && !shows(&along, "3000"),
+            "{along}"
+        );
+        // Its name lies flat, as nothing turns it.
+        let name: &str = (along.lines().find(|line| line.contains("Thousands"))).unwrap();
+        assert!(!name.contains("rotate("), "{name}");
+    }
+}
+
+/// Excel, Word and PowerPoint leave the axis of a 100% stack in per cent,
+/// whatever unit it states, and do not name the unit.
+#[test]
+fn a_share_axis_has_no_unit() {
+    let cats = categories("C", 2);
+    let both = series(0, "", &cats, &[2e6, 3e6]) + &series(1, "", &cats, &[4e6, 5e6]);
+    let axes: String =
+        axis("catAx", (1, 2), "b", "", "") + &axis("valAx", (2, 1), "l", "", MILLIONS);
+    let plot: String =
+        bars("col", &both, &axes).replace(r#"val="clustered""#, r#"val="percentStacked""#);
+    let source = source_in(&part("", &plot, ""), FRAME);
+    assert!(source.contains("[100%]"), "{source}");
+    assert!(!source.contains("Millions"), "{source}");
+    // The unit of an axis that is not drawn is not named either.
+    let gone: String = bar_plot("col", &cats, &[2e6, 3e6]).replacen(
+        r#"<c:crossAx val="1"/>"#,
+        &format!(r#"<c:crossAx val="1"/>{MILLIONS}"#),
+        1,
+    );
+    assert!(source_in(&part("", &gone, ""), FRAME).contains("Millions"));
+    let at: usize = gone.find("<c:valAx>").unwrap();
+    let gone: String = format!(
+        "{}{}",
+        &gone[..at],
+        gone[at..].replace(r#"<c:delete val="0"/>"#, r#"<c:delete val="1"/>"#)
+    );
+    assert!(!source_in(&part("", &gone, ""), FRAME).contains("Millions"));
+}
+
+/// A label without a place of its own stands right of its bubble.
+#[test]
+fn a_bubbles_label_stands_beside_it() {
+    let labels = r#"<c:dLbls><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>"#;
+    let plot: String =
+        xy_plot("bubbleChart", "", "").replace("<c:xVal>", &format!("{labels}<c:xVal>"));
+    let source = source_in(&part("", &plot, ""), (600.0, 400.0));
+    // The larger bubble is 90pt wide; its label is set in 10pt.
+    let edge: f64 = (source.lines())
+        .filter(|line| line.contains("circle(radius: 45pt"))
+        .find_map(|line| number_after(line, "dx: "))
+        .expect("the larger bubble")
+        + 90.0;
+    let label: &str = (source.lines())
+        .find(|line| line.contains("size: 10pt)[3000000]"))
+        .expect("its label");
+    let middle: f64 =
+        number_after(label, "dx: ").unwrap() + number_after(label, "width: ").unwrap() / 2.0;
+    assert!((15.0..30.0).contains(&(middle - edge)), "{label}");
+}
+
+/// A pie seen from its edge is a bare rim, not a division by nothing.
+#[test]
+fn a_pie_seen_from_its_edge_is_drawn() {
+    let pie = |tilt: &str| {
+        let plot: String = format!(
+            r#"<c:pie3DChart><c:varyColors val="1"/>{}</c:pie3DChart>"#,
+            series(0, "", &categories("C", 3), &[3.0, 2.0, 1.0])
+        );
+        let xml: String = part("", &plot, "").replace(
+            "<c:plotArea>",
+            &format!(
+                r#"<c:view3D><c:rotX val="{tilt}"/><c:rotY val="20"/></c:view3D><c:plotArea>"#
+            ),
+        );
+        source_in(&xml, FRAME)
+    };
+    for tilt in ["0", "-10", "90", "15"] {
+        let source = pie(tilt);
+        assert!(!source.contains("NaN") && !source.contains("inf"), "{tilt}");
+        crate::render::pdf::compile_to_pdf(&source, &[], None, &[], false, false)
+            .unwrap_or_else(|error| panic!("{tilt}: {error}"));
+    }
+}
+
+/// The key of a single series lists its points where one has a look of its
+/// own, each in the colour of its bar.
+#[test]
+fn a_single_series_keys_are_its_bars_colours() {
+    let point = r#"<c:dPt><c:idx val="1"/><c:spPr><a:solidFill><a:srgbClr val="112233"/></a:solidFill></c:spPr></c:dPt>"#;
+    let cats = categories("Kind", 3);
+    let axes: String = axis("catAx", (1, 2), "b", "", "") + &axis("valAx", (2, 1), "l", "", "");
+    let plot: String = bars("col", &series(0, point, &cats, &[3.0, 2.0, 1.0]), &axes);
+    let source = source_in(&part("", &plot, &legend("r")), FRAME);
+    assert_eq!(source.matches("[Kind3]").count(), 2, "{source}");
+    // A bar and a key each; two of the three alike.
+    assert_eq!(source.matches("fill: rgb(17, 34, 51)").count(), 2);
+    assert_eq!(source.matches("fill: rgb(68, 114, 196)").count(), 4);
+}
+
+/// A radar's axis ends at its largest value, and its labels are drawn.
+#[test]
+fn a_radars_points_are_labelled() {
+    let labels = r#"<c:dLbls><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>"#;
+    let plot: String = format!(
+        r#"<c:radarChart><c:radarStyle val="marker"/><c:varyColors val="0"/>{}<c:axId val="1"/><c:axId val="2"/></c:radarChart>{}{}"#,
+        series(0, labels, &categories("C", 4), &[17.0, 13.0, 19.0, 11.0]),
+        axis("catAx", (1, 2), "b", "", ""),
+        axis("valAx", (2, 1), "l", "", ""),
+    );
+    let mut chart: Chart = windows_chart(&part("", &plot, ""));
+    chart.host = crate::ir::ChartHost::Presentation;
+    chart.axis_details.on_slide = true;
+    let mut source = String::new();
+    generate_chart_in(&mut source, &chart, Some((400.0, 300.0)));
+    for value in ["17", "13", "19", "11"] {
+        assert!(source.contains(&format!("[{value}]")), "{value}: {source}");
+    }
+}
+
+/// A stock chart that only prints its numbers is warned of; one that is drawn
+/// is not.
+#[test]
+fn a_stock_chart_printed_as_numbers_is_warned_of() {
+    let cats = categories("D", 3);
+    let three: String = (0..3)
+        .map(|at| series(at, "", &cats, &[3.0, 5.0, 4.0]))
+        .collect();
+    let plot: String = format!(
+        r#"<c:stockChart>{three}<c:hiLowLines/><c:axId val="1"/><c:axId val="2"/></c:stockChart>{}{}"#,
+        axis("catAx", (1, 2), "b", "", ""),
+        axis("valAx", (2, 1), "l", "", ""),
+    );
+    let mut chart: Chart = windows_chart(&part("", &plot, ""));
+    assert!(!chart_uses_data_table(&chart));
+    chart.axis_details.windows_worksheet = false;
+    assert!(chart_uses_data_table(&chart));
+}
+
+/// A data table has a row for the series, also where the series' points have
+/// looks of their own.
+#[test]
+fn a_data_table_lists_the_series_not_its_points() {
+    let point = r#"<c:dPt><c:idx val="1"/><c:spPr><a:solidFill><a:srgbClr val="112233"/></a:solidFill></c:spPr></c:dPt>"#;
+    let cats = categories("Kind", 3);
+    let axes: String = axis("catAx", (1, 2), "b", "", "") + &axis("valAx", (2, 1), "l", "", "");
+    let table = r#"<c:dTable><c:showHorzBorder val="1"/><c:showVertBorder val="1"/><c:showOutline val="1"/><c:showKeys val="1"/></c:dTable>"#;
+    let plot: String = bars("col", &series(0, point, &cats, &[31.0, 22.0, 13.0]), &axes) + table;
+    let source = source_in(&part("", &plot, ""), FRAME);
+    for text in ["31", "22", "13", "Kind1", "S1"] {
+        let word = format!("[{text}]");
+        assert_eq!(source.matches(&word).count(), 1, "{text}: {source}");
+    }
 }

@@ -629,6 +629,10 @@ fn category_levels(dim: &Node, book: &umya_spreadsheet::Spreadsheet) -> Vec<Vec<
     levels
 }
 
+/// The most one row of a treemap or a sunburst counts for, and one over the
+/// least.
+const LARGEST_TREE_SIZE: f64 = 1e60;
+
 /// The tree a treemap or sunburst draws, largest node first at every level.
 ///
 /// Each row is a path from the outermost level to its deepest non-blank
@@ -668,7 +672,13 @@ fn hierarchy(
     let mut roots: Vec<ChartTreeNode> = Vec::new();
     let mut last_seen: Vec<String> = vec![String::new(); levels.len()];
     for row in 0..rows {
-        let Some(size) = sizes.number(row).filter(|size| *size > 0.0) else {
+        // Sizes are added up, squared and divided, so none may be near the
+        // largest or the smallest number there is.
+        let Some(size) = sizes
+            .number(row)
+            .filter(|size| *size > 0.0)
+            .map(|size| size.clamp(1.0 / LARGEST_TREE_SIZE, LARGEST_TREE_SIZE))
+        else {
             continue;
         };
         let cell = |level: usize| -> String {

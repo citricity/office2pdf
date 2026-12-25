@@ -58,13 +58,14 @@ pub(super) fn ex_color(chart: &Chart, color: &ChartColorRef) -> String {
     match color {
         ChartColorRef::Rgb(color) => rgb(color),
         ChartColorRef::Accent { index, lum_mod } => {
-            let base: Color = chart
-                .theme_accent_colors
-                .get(index % chart.theme_accent_colors.len().max(1))
-                .copied()
-                .unwrap_or_else(|| DEFAULT_ACCENTS[index % DEFAULT_ACCENTS.len()]);
+            let accents: &[Color] = if chart.theme_accent_colors.is_empty() {
+                &DEFAULT_ACCENTS
+            } else {
+                &chart.theme_accent_colors
+            };
+            let base: Color = accents[index % accents.len()];
             // Past the accents each round of them is darker or paler.
-            let round: usize = index / chart.theme_accent_colors.len().max(1);
+            let round: usize = index / accents.len();
             let (scale, paler) = ACCENT_ROUNDS[round % ACCENT_ROUNDS.len()];
             let varied: Color = if paler {
                 lum_varied(base, scale, 1.0 - scale)
@@ -1067,5 +1068,32 @@ mod tests {
         let paler: u8 = lum_varied(grey, 0.8, 0.2).r;
         assert!((130..=132).contains(&paler), "{paler}");
         assert_eq!(lum_modulated(grey, 1.0), grey);
+    }
+
+    /// A chart whose theme states no accents takes Office's own, and each
+    /// round of them is another shade.
+    #[test]
+    fn branches_without_a_theme_vary_too() {
+        let colors = std::collections::HashMap::new();
+        let scheme = crate::parser::drawingml::SchemeColors {
+            colors: &colors,
+            aliases: &std::collections::HashMap::new(),
+        };
+        let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:ser><c:val><c:numLit><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+        let chart: Chart = crate::parser::chart::parse_chart_xml(xml, &scheme).expect("a chart");
+        assert!(chart.theme_accent_colors.is_empty());
+        let color = |index: usize| {
+            ex_color(
+                &chart,
+                &ChartColorRef::Accent {
+                    index,
+                    lum_mod: 1.0,
+                },
+            )
+        };
+        let all: std::collections::HashSet<String> =
+            (0..2 * DEFAULT_ACCENTS.len()).map(color).collect();
+        assert_eq!(all.len(), 2 * DEFAULT_ACCENTS.len());
+        assert_eq!(color(0), rgb(&DEFAULT_ACCENTS[0]));
     }
 }

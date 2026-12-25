@@ -305,9 +305,11 @@ pub struct ChartAreaGradient {
     pub start: Color,
     /// The colour at its end.
     pub end: Color,
-    /// `<a:path>` (`circle`, `rect` or `shape`): the colours run from the
-    /// centre out, rather than along a line.
-    pub radial: bool,
+    /// `<a:path>`: the colours run from a focus out, rather than along a line.
+    pub path: Option<GradientPathShape>,
+    /// Where that focus lies (`<a:fillToRect>`), as shares of the width and
+    /// the height.
+    pub focus: (f32, f32),
     /// `<a:lin ang>` in degrees clockwise of left-to-right; 0 when absent.
     pub angle_deg: f64,
     /// Where the start and end stops sit along the gradient (`<a:gs pos>`,
@@ -858,14 +860,8 @@ pub struct ChartAxisDetails {
     pub view_3d: Option<ChartView3d>,
     /// `<c:style>`: which of Office's 48 chart styles colours the chart.
     pub chart_style: Option<i64>,
-    /// `<c:hiLowLines>`: a line from each category's highest line point to its
-    /// lowest.
-    pub high_low_lines: Option<ChartLine>,
-    /// `<c:dropLines>`: a line from each category's highest line or area
-    /// point down to the category axis.
-    pub drop_lines: Option<ChartLine>,
-    /// `<c:upDownBars>` between the first and last line of each category.
-    pub up_down_bars: Option<ChartUpDownBars>,
+    /// The lines and bars that groups of series draw between their points.
+    pub joins: Vec<ChartJoins>,
     /// `<c:serLines>` of a stacked bar family: lines joining each series'
     /// ends from bar to bar.
     pub stack_lines: Option<ChartLine>,
@@ -924,6 +920,8 @@ pub struct ChartAxisDetails {
     /// `<c:dispUnits>` of the value axes: the unit their numbers are printed
     /// in.
     pub value_unit: Option<ChartDisplayUnit>,
+    /// The same of a scatter or bubble chart's X axis.
+    pub x_axis_unit: Option<ChartDisplayUnit>,
     pub secondary_value_unit: Option<ChartDisplayUnit>,
     pub secondary_value_title_turn: ChartTitleTurn,
     /// `<c:plotArea><c:spPr>`: the plot rectangle's own fill and outline.
@@ -941,6 +939,19 @@ pub struct ChartDisplayUnit {
     pub label_style: ChartTextStyle,
     pub label_typeface: Option<String>,
     pub label_turn: ChartTitleTurn,
+}
+
+/// What a group of lines or areas draws between its points in each category.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartJoins {
+    /// The group's places in [`Chart::series`].
+    pub series: std::ops::Range<usize>,
+    /// `<c:hiLowLines>`: a line from the highest point to the lowest.
+    pub high_low_lines: Option<ChartLine>,
+    /// `<c:dropLines>`: a line from the highest point to the category axis.
+    pub drop_lines: Option<ChartLine>,
+    /// `<c:upDownBars>` between the first and the last line.
+    pub up_down_bars: Option<ChartUpDownBars>,
 }
 
 /// `<c:upDownBars>`: a bar per category from the first line's point to the
