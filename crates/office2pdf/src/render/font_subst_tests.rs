@@ -1803,6 +1803,7 @@ fn test_document_requests_font_families_true_for_a_chart_only_document() {
         smooth: None,
         line_dash: None,
         point_outlines: Vec::new(),
+        point_paints: Vec::new(),
         invert_if_negative: None,
         trendlines: vec![crate::ir::ChartTrendline {
             label: crate::ir::ChartTrendLabel {

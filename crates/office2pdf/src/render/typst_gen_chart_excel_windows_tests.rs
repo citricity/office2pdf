@@ -540,6 +540,88 @@ fn high_low_lines_join_each_categorys_extremes() {
 }
 
 #[test]
+fn drop_lines_run_from_the_highest_point_to_the_axis() {
+    let cats = categories("C", 3);
+    let both = series(0, "", &cats, &[2.0, 3.0, 2.0]) + &series(1, "", &cats, &[4.0, 5.0, 4.0]);
+    let upright = |extra: &str| -> Vec<f64> {
+        source_in(&part("", &lines(&both, extra), ""), FRAME)
+            .lines()
+            .filter(|line| line.contains("line(end: (0pt, "))
+            .filter_map(|line| number_after(line, "line(end: (0pt, "))
+            .collect()
+    };
+    let (without, with) = (upright(""), upright("<c:dropLines/>"));
+    assert_eq!(with.len() - without.len(), 3);
+    // The tallest stands for the highest value.
+    let mut heights: Vec<f64> = with
+        .into_iter()
+        .map(f64::abs)
+        .filter(|height| *height > 20.0)
+        .collect();
+    heights.sort_by(f64::total_cmp);
+    assert!((heights[0] / heights[2] - 0.8).abs() < 0.01, "{heights:?}");
+}
+
+#[test]
+fn up_and_down_bars_reach_from_the_first_line_to_the_last() {
+    let cats = categories("C", 2);
+    let both = series(0, "", &cats, &[2.0, 5.0]) + &series(1, "", &cats, &[4.0, 3.0]);
+    let bars = r#"<c:upDownBars><c:gapWidth val="100"/><c:upBars><c:spPr><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></c:spPr></c:upBars><c:downBars/></c:upDownBars>"#;
+    let source = source_in(&part("", &lines(&both, bars), ""), FRAME);
+    let bar = |fill: &str| -> (f64, f64) {
+        let line: &str = source
+            .lines()
+            .find(|line| line.contains("rect(") && line.contains(fill))
+            .unwrap_or_else(|| panic!("no bar in {fill}: {source}"));
+        (
+            number_after(line, "width: ").unwrap(),
+            number_after(line, "height: ").unwrap(),
+        )
+    };
+    let (up, down) = (bar("fill: rgb(0, 255, 0)"), bar("fill: rgb(0, 0, 0)"));
+    assert!((up.1 - down.1).abs() < 0.01, "{up:?} {down:?}");
+    assert!((up.0 - down.0).abs() < 0.01 && up.0 > 60.0, "{up:?}");
+}
+
+#[test]
+fn series_lines_join_stacked_bars() {
+    let cats = categories("C", 3);
+    let both = series(0, "", &cats, &[2.0, 3.0, 2.0]) + &series(1, "", &cats, &[4.0, 5.0, 4.0]);
+    let axes: String = axis("catAx", (1, 2), "b", "", "") + &axis("valAx", (2, 1), "l", "", "");
+    let stacked = |extra: &str| {
+        let plot = format!(
+            r#"<c:barChart><c:barDir val="col"/><c:grouping val="stacked"/><c:varyColors val="0"/>{both}<c:gapWidth val="100"/><c:overlap val="100"/>{extra}<c:axId val="1"/><c:axId val="2"/></c:barChart>{axes}"#
+        );
+        source_in(&part("", &plot, ""), FRAME)
+            .matches("line(")
+            .count()
+    };
+    // Two series over two gaps.
+    assert_eq!(stacked("<c:serLines/>") - stacked(""), 4);
+}
+
+#[test]
+fn a_stock_chart_is_drawn_and_keeps_its_table_in_other_layouts() {
+    let cats = categories("Day", 3);
+    let prices = series(0, "", &cats, &[2.0, 3.0, 2.0]) + &series(1, "", &cats, &[4.0, 5.0, 4.0]);
+    let plot = format!(
+        "<c:stockChart>{prices}<c:hiLowLines/><c:axId val=\"1\"/><c:axId val=\"2\"/></c:stockChart>{}{}",
+        axis("catAx", (1, 2), "b", "", ""),
+        axis("valAx", (2, 1), "l", "", ""),
+    );
+    let mut chart: Chart = windows_chart(&part("", &plot, ""));
+    let written = |chart: &Chart| {
+        let mut source = String::new();
+        generate_chart_in(&mut source, chart, Some(FRAME));
+        source
+    };
+    assert!(!written(&chart).contains("table("));
+    chart.host = crate::ir::ChartHost::WordProcessing;
+    chart.axis_details.windows_worksheet = false;
+    assert!(written(&chart).contains("Stock Chart"));
+}
+
+#[test]
 fn a_dashed_series_line_and_a_gradient_fill_print_as_such() {
     let cats = categories("C", 3);
     let dashed = r#"<c:spPr><a:ln w="28575"><a:solidFill><a:srgbClr val="4F81BD"/></a:solidFill><a:prstDash val="dash"/></a:ln></c:spPr>"#;
@@ -838,10 +920,43 @@ fn a_tilted_pie_is_an_ellipse_with_a_shaded_rim() {
     let source = source_in(&xml, FRAME);
     assert!(source.contains("gradient.linear"), "{source}");
     // Excel's face is .472 as high as it is wide, and the whole .972 of the
-    // area inside the chart.
-    let height: f64 = pie_height(&source);
+    // area inside the chart. The slices meet above its middle.
+    let height: f64 = pie_height(&source) / (1.0 - 0.215 * 30_f64.to_radians().cos());
     let width: f64 = 0.972 * (187.0 / (0.472 + 0.116));
     assert!((height - 0.472 * width).abs() < 1.0, "{height}");
+}
+
+/// The back half of a tilted pie looks shorter than its front, so its slices
+/// meet above the middle of the ellipse; pulled apart, they stand off by less
+/// than the file says and the pie keeps nearly its whole width.
+#[test]
+fn a_tilted_pie_is_seen_in_perspective() {
+    let source = |extra: &str| {
+        let xml = part("", &pie("pie3DChart", "", ""), "").replace(
+            "<c:plotArea>",
+            r#"<c:view3D><c:rotX val="30"/><c:rotY val="0"/></c:view3D><c:plotArea>"#,
+        );
+        source_in(&xml.replace("<c:cat>", &format!("{extra}<c:cat>")), FRAME)
+    };
+    let corners = |source: &str| -> Vec<(f64, f64)> {
+        source
+            .lines()
+            .filter_map(|line| {
+                let rest = &line[line.find("curve.move((")? + "curve.move((".len()..];
+                let (x, rest) = rest.split_once("pt, ")?;
+                Some((x.parse().ok()?, rest.split_once("pt")?.0.parse().ok()?))
+            })
+            .collect()
+    };
+    let whole = corners(&source(""));
+    assert_eq!(whole.len(), 4);
+    assert!(whole.iter().all(|corner| *corner == whole[0]), "{whole:?}");
+    // The face is 0.572 of the height, the depth below it the rest.
+    let middle: f64 = FRAME.1 / 2.0 - 0.116 / 2.0 * 0.972 * (187.0 / 0.588);
+    assert!(middle - whole[0].1 > 10.0, "{middle} {whole:?}");
+    let apart = corners(&source(r#"<c:explosion val="25"/>"#));
+    let right: f64 = apart.iter().map(|corner| corner.0).fold(0.0, f64::max);
+    assert!(right > whole[0].0 + 10.0, "{apart:?}");
 }
 
 fn accents() -> Vec<Color> {

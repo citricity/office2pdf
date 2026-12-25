@@ -111,6 +111,13 @@ fn with_parts(deck: &[u8], extra: &[(&str, &str)]) -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 
+fn part_text(deck: &[u8], name: &str) -> String {
+    let mut archive = zip::ZipArchive::new(Cursor::new(deck)).unwrap();
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name(name).unwrap(), &mut text).unwrap();
+    text
+}
+
 /// [`deck`] with shapes before and after the chart's frame.
 fn deck_with(chart: &str, theme_override: Option<&str>, (before, after): (&str, &str)) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -577,6 +584,11 @@ const EXTENDED: &str = "http://schemas.microsoft.com/office/drawing/2014/chartex
 /// A deck whose slide shows an extended chart of `layout`, with a shape
 /// beside it for older versions.
 fn extended_deck(layout: &str) -> Vec<u8> {
+    extended_deck_with(layout, "", "")
+}
+
+/// The same with a title and a legend, and what its style says of each point.
+fn extended_deck_with(layout: &str, around: &str, data_point: &str) -> Vec<u8> {
     let slide: String = format!(
         r#"<p:sld {NS}><p:cSld><p:spTree><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="cx1" xmlns:cx1="http://schemas.microsoft.com/office/drawing/2015/9/8/chartex"><p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="c"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="1524000" y="1397000"/><a:ext cx="6096000" cy="4064000"/></p:xfrm><a:graphic><a:graphicData uri="{EXTENDED}"><cx:chart xmlns:cx="{EXTENDED}" r:id="rId1"/></a:graphicData></a:graphic></p:graphicFrame></mc:Choice><mc:Fallback><p:sp><p:nvSpPr><p:cNvPr id="3" name="s"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="3000000" cy="900000"/></a:xfrm><a:prstGeom prst="rect"/></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>Fallback</a:t></a:r></a:p></p:txBody></p:sp></mc:Fallback></mc:AlternateContent></p:spTree></p:cSld></p:sld>"#
     );
@@ -593,9 +605,11 @@ fn extended_deck(layout: &str) -> Vec<u8> {
         .map(|(at, size)| point(at, &size.to_string()))
         .collect();
     let chart: String = format!(
-        r#"<cx:chartSpace xmlns:cx="{EXTENDED}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cx:chartData><cx:data id="0"><cx:strDim type="cat"><cx:lvl ptCount="3">{leaves}</cx:lvl><cx:lvl ptCount="3">{branches}</cx:lvl></cx:strDim><cx:numDim type="size"><cx:lvl ptCount="3" formatCode="General">{sizes}</cx:lvl></cx:numDim></cx:data></cx:chartData><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="{layout}"><cx:dataLabels pos="ctr"><cx:visibility seriesName="0" categoryName="1" value="0"/></cx:dataLabels><cx:dataId val="0"/></cx:series></cx:plotAreaRegion></cx:plotArea></cx:chart></cx:chartSpace>"#
+        r#"<cx:chartSpace xmlns:cx="{EXTENDED}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cx:chartData><cx:data id="0"><cx:strDim type="cat"><cx:lvl ptCount="3">{leaves}</cx:lvl><cx:lvl ptCount="3">{branches}</cx:lvl></cx:strDim><cx:numDim type="size"><cx:lvl ptCount="3" formatCode="General">{sizes}</cx:lvl></cx:numDim></cx:data></cx:chartData><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="{layout}"><cx:dataLabels pos="ctr"><cx:visibility seriesName="0" categoryName="1" value="0"/></cx:dataLabels><cx:dataId val="0"/></cx:series></cx:plotAreaRegion></cx:plotArea>{around}</cx:chart></cx:chartSpace>"#
     );
-    let style = r#"<cs:chartStyle xmlns:cs="http://schemas.microsoft.com/office/drawing/2012/chartStyle" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cs:chartArea><cs:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></cs:spPr></cs:chartArea><cs:dataLabel><cs:fontRef idx="minor"><a:schemeClr val="lt1"/></cs:fontRef><cs:defRPr sz="1300"/></cs:dataLabel></cs:chartStyle>"#;
+    let style: &str = &format!(
+        r#"<cs:chartStyle xmlns:cs="http://schemas.microsoft.com/office/drawing/2012/chartStyle" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cs:chartArea mods="allowNoFillOverride allowNoLineOverride"><cs:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></cs:spPr></cs:chartArea><cs:dataLabel><cs:fontRef idx="minor"><a:schemeClr val="lt1"/></cs:fontRef><cs:defRPr sz="1300"/></cs:dataLabel>{data_point}</cs:chartStyle>"#
+    );
     with_parts(
         &deck("<c:chartSpace/>", None),
         &[
@@ -638,6 +652,322 @@ fn an_extended_chart_on_a_slide_is_drawn() {
     let (_, treemap) = drawn_with(&extended_deck("treemap"), &ConvertOptions::default());
     assert!(treemap.contains("0.75pt + white"), "{treemap}");
     assert!(!treemap.contains("1.5pt + white"));
+}
+
+/// PowerPoint takes the look of the newer charts from their style: the chart
+/// area it insists on, the columns' fill, and a label's place in a column,
+/// where it turns light on a dark one.
+#[test]
+fn an_extended_chart_looks_as_its_style_says() {
+    let cells = |values: &[&str]| -> String {
+        (values.iter().enumerate())
+            .map(|(at, value)| format!(r#"<cx:pt idx="{at}">{value}</cx:pt>"#))
+            .collect()
+    };
+    let drawn = |series: &str, style: &str| -> String {
+        let deck = extended_deck_with("funnel", "", "");
+        let chart = format!(
+            r#"<cx:chartSpace xmlns:cx="{EXTENDED}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cx:chartData><cx:data id="0"><cx:strDim type="cat"><cx:lvl ptCount="3">{}</cx:lvl></cx:strDim><cx:numDim type="val"><cx:lvl ptCount="3" formatCode="General">{}</cx:lvl></cx:numDim></cx:data></cx:chartData><cx:chart><cx:plotArea><cx:plotAreaRegion>{series}</cx:plotAreaRegion><cx:axis id="0"><cx:catScaling/><cx:tickLabels/></cx:axis><cx:axis id="1"><cx:valScaling/><cx:tickLabels/></cx:axis></cx:plotArea></cx:chart></cx:chartSpace>"#,
+            cells(&["One", "Two", "Three"]),
+            cells(&["90", "40", "-20"]),
+        );
+        let style = format!(
+            r#"<cs:chartStyle xmlns:cs="http://schemas.microsoft.com/office/drawing/2012/chartStyle" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">{style}<cs:dataLabel><cs:fontRef idx="minor"><a:srgbClr val="595959"/></cs:fontRef></cs:dataLabel></cs:chartStyle>"#
+        );
+        let deck = with_parts(
+            &deck,
+            &[
+                ("ppt/charts/chart1.xml", &chart),
+                ("ppt/charts/style1.xml", &style),
+            ],
+        );
+        drawn_with(&deck, &ConvertOptions::default()).1
+    };
+    let area = |mods: &str| {
+        format!(
+            r#"<cs:chartArea{mods}><cs:spPr><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FFFFFF"/></a:gs><a:gs pos="39000"><a:srgbClr val="FFFFFF"/></a:gs><a:gs pos="100000"><a:srgbClr val="BFBFBF"/></a:gs></a:gsLst><a:path path="circle"/></a:gradFill></cs:spPr></cs:chartArea>"#
+        )
+    };
+    let funnel = r#"<cx:series layoutId="funnel"><cx:spPr><a:solidFill><a:srgbClr val="156082"/></a:solidFill></cx:spPr><cx:dataLabels><cx:visibility value="1"/></cx:dataLabels><cx:dataId val="0"/></cx:series>"#;
+    let plain = drawn(funnel, &area(r#" mods="allowNoFillOverride""#));
+    assert!(!plain.contains("gradient.radial("), "{plain}");
+    assert!(plain.contains("fill: rgb(254, 254, 254)"), "{plain}");
+    let insisted = drawn(funnel, &area(""));
+    // White up to the second stop, and grey in the corners.
+    assert!(
+        insisted.contains("(rgb(255, 255, 255), 39%), (rgb(191, 191, 191), 100%)"),
+        "{insisted}"
+    );
+    assert!(insisted.contains("radius: 70.711%"));
+
+    // A column's gradient stands for a light one, whatever its colour.
+    let waterfall = r#"<cx:series layoutId="waterfall"><cx:dataLabels pos="inEnd"><cx:visibility value="1"/></cx:dataLabels><cx:dataId val="0"/><cx:layoutPr><cx:subtotals><cx:idx val="2"/></cx:subtotals></cx:layoutPr></cx:series>"#;
+    let point = r#"<cs:dataPoint><cs:spPr><a:gradFill><a:gsLst><a:gs pos="0"><a:schemeClr val="phClr"/></a:gs><a:gs pos="100000"><a:schemeClr val="phClr"><a:lumMod val="50000"/></a:schemeClr></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill></cs:spPr></cs:dataPoint>"#;
+    let shaded = drawn(waterfall, point);
+    assert!(shaded.contains("gradient.linear("), "{shaded}");
+    assert!(!shaded.contains("rgb(254, 254, 254)"), "{shaded}");
+    // The columns got to 130 and the total stands at -20, so the line between
+    // them slopes.
+    let slopes = shaded
+        .lines()
+        .filter(|line| line.contains("line(end:") && line.contains("rgb(217, 217, 217)"))
+        .filter(|line| !line.contains(", 0pt)") && !line.contains("(0pt, "))
+        .count();
+    assert_eq!(slopes, 1, "{shaded}");
+}
+
+/// A treemap's lines are as wide as its style says, and its legend stands
+/// where the file puts it, keyed by the branches.
+#[test]
+fn a_treemap_follows_its_style_and_its_legends_place() {
+    let line = r#"<cs:dataPoint><cs:spPr><a:ln w="19050"/></cs:spPr></cs:dataPoint>"#;
+    let row = r#"<cx:legend pos="t" align="ctr" overlay="0"/>"#;
+    let (_, bare) = drawn_with(
+        &extended_deck_with("treemap", "", line),
+        &ConvertOptions::default(),
+    );
+    assert!(bare.contains("1.5pt + white"), "{bare}");
+    let (_, keyed) = drawn_with(
+        &extended_deck_with("treemap", row, line),
+        &ConvertOptions::default(),
+    );
+    assert_eq!(keyed.matches("rect(width: 7.08pt").count(), 2, "{keyed}");
+    // The largest branch's first cell starts at the left edge, below the row.
+    let corner = |source: &str| -> (f64, f64) {
+        let cell: &str = source
+            .lines()
+            .find(|line| {
+                line.contains("rect(") && !line.contains("7.08pt") && line.contains("1.5pt + white")
+            })
+            .expect("a cell is drawn");
+        let number = |key: &str| -> f64 {
+            let rest = &cell[cell.find(key).unwrap() + key.len()..];
+            rest[..rest.find("pt").unwrap()].parse().unwrap()
+        };
+        (number("dx: "), number("dy: "))
+    };
+    assert_eq!(corner(&bare).0, corner(&keyed).0);
+    assert!(corner(&keyed).1 - corner(&bare).1 > 15.0);
+}
+
+/// A treemap's legend keeps the order of the sheet, and a branch's name stands
+/// in a band of its own only where the file asks for one.
+#[test]
+fn a_treemaps_legend_and_bands_are_as_stated() {
+    let row = r#"<cx:legend pos="t" align="ctr" overlay="0"/>"#;
+    let (_, keyed) = drawn_with(
+        &extended_deck_with("treemap", row, ""),
+        &ConvertOptions::default(),
+    );
+    let low: usize = keyed.find("[Low]").expect("Low is keyed");
+    assert!(low < keyed.find("[High]").unwrap(), "{keyed}");
+    let mut deck = extended_deck("treemap");
+    let band = "rgb(166, 166, 166)";
+    assert!(
+        !drawn_with(&deck, &ConvertOptions::default())
+            .1
+            .contains(band)
+    );
+    let chart: String = part_text(&deck, "ppt/charts/chart1.xml").replace(
+        "</cx:series>",
+        r#"<cx:layoutPr><cx:parentLabelLayout val="banner"/></cx:layoutPr></cx:series>"#,
+    );
+    deck = with_parts(&deck, &[("ppt/charts/chart1.xml", &chart)]);
+    assert!(
+        drawn_with(&deck, &ConvertOptions::default())
+            .1
+            .contains(band)
+    );
+}
+
+/// PowerPoint prints an axis' numbers, and the labels of its series, in the
+/// display unit it states, and names the unit beside the axis' end.
+#[test]
+fn an_axis_counts_in_its_display_unit() {
+    let xml: String = chart_xml(
+        2,
+        COLUMNS,
+        &names(&["A", "B"]),
+        &[1_250_000.0, 2_500_000.0],
+        10,
+    );
+    let axis = |unit: &str, label: &str| {
+        drawn(
+            &xml.replace(
+                "</c:valAx>",
+                &format!("<c:dispUnits>{unit}{label}</c:dispUnits></c:valAx>"),
+            ),
+            None,
+        )
+        .1
+    };
+    let millions = r#"<c:builtInUnit val="millions"/>"#;
+    let plain = axis(millions, "");
+    assert!(has_label(&plain, "2.5"), "{plain}");
+    assert!(!plain.contains("Millions"));
+    assert!(!has_label(&plain, "2500000"));
+    let named = axis(millions, "<c:dispUnitsLbl/>");
+    let word: &str = named
+        .lines()
+        .find(|line| line.contains("Millions"))
+        .expect("the unit is named");
+    assert!(word.contains("rotate(-90deg"), "{word}");
+    let own = axis(r#"<c:custUnit val="250000"/>"#, "<c:dispUnitsLbl/>");
+    assert!(own.contains("x 250000") && has_label(&own, "10"), "{own}");
+    // A unit of nothing is none.
+    assert!(has_label(&axis(r#"<c:custUnit val="0"/>"#, ""), "2500000"));
+    assert!(has_label(
+        &axis(r#"<c:custUnit val="NaN"/>"#, ""),
+        "2500000"
+    ));
+}
+
+/// A line that shows through does so in the legend as well.
+#[test]
+fn a_see_through_line_shows_through() {
+    let line = ("lineChart", r#"<c:grouping val="standard"/>"#);
+    let xml: String = chart_xml(2, line, &names(&["A", "B"]), &[30.0, 90.0], 10).replacen(
+        r#"<c:order val="0"/>"#,
+        r#"<c:order val="0"/><c:spPr><a:ln w="50800"><a:solidFill><a:srgbClr val="112233"><a:alpha val="30000"/></a:srgbClr></a:solidFill></a:ln></c:spPr>"#,
+        1,
+    );
+    let (_, source) = drawn(&xml, None);
+    assert!(source.contains("rgb(17, 34, 51, 77)"), "{source}");
+}
+
+/// A gradient keeps the stops between its ends, in the order of their places.
+#[test]
+fn a_gradient_keeps_its_middle_stops() {
+    let stop =
+        |at: u32, color: &str| format!(r#"<a:gs pos="{at}"><a:srgbClr val="{color}"/></a:gs>"#);
+    let fill: String = format!(
+        r#"<a:gradFill><a:gsLst>{}{}{}{}</a:gsLst><a:lin ang="5400000"/></a:gradFill>"#,
+        stop(0, "FF0000"),
+        stop(75_000, "0000FF"),
+        stop(50_000, "00FF00"),
+        stop(100_000, "FFFFFF"),
+    );
+    let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[30.0, 90.0], 10);
+    let bars: String = xml.replacen(
+        r#"<c:order val="0"/>"#,
+        &format!(r#"<c:order val="0"/><c:spPr>{fill}</c:spPr>"#),
+        1,
+    );
+    let (_, source) = drawn(&bars, None);
+    assert!(
+        source.contains(
+            "(rgb(255, 0, 0), 0%), (rgb(0, 255, 0), 50%), (rgb(0, 0, 255), 75%), (rgb(255, 255, 255), 100%)"
+        ),
+        "{source}"
+    );
+}
+
+/// A slice filled with a gradient or a pattern of its own is drawn with it,
+/// and so is its place in the legend.
+#[test]
+fn a_slice_keeps_its_own_gradient_or_pattern() {
+    let pie = |fill: &str| {
+        let xml: String = format!(
+            r#"<c:chartSpace {NS}><c:chart><c:autoTitleDeleted val="1"/><c:plotArea><c:layout/><c:pieChart><c:varyColors val="1"/><c:ser><c:idx val="0"/><c:order val="0"/><c:dPt><c:idx val="0"/><c:spPr>{fill}</c:spPr></c:dPt>{}{}</c:ser></c:pieChart></c:plotArea><c:legend><c:legendPos val="r"/></c:legend></c:chart></c:chartSpace>"#,
+            names(&["A", "B"]),
+            values("val", &[66.0, 33.0])
+        );
+        drawn(&xml, None).1
+    };
+    let shaded = pie(
+        r#"<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="112233"/></a:gs><a:gs pos="100000"><a:srgbClr val="445566"/></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill>"#,
+    );
+    let gradient = "gradient.linear(rgb(17, 34, 51), rgb(68, 85, 102)";
+    assert_eq!(shaded.matches(gradient).count(), 2, "{shaded}");
+    let hatched = pie(
+        r#"<a:pattFill prst="ltUpDiag"><a:fgClr><a:srgbClr val="112233"/></a:fgClr><a:bgClr><a:srgbClr val="FFFFFF"/></a:bgClr></a:pattFill>"#,
+    );
+    assert_eq!(hatched.matches("tiling(").count(), 2, "{hatched}");
+}
+
+/// A title without words of its own is the application's, in capitals where
+/// the chart's style wants them.
+#[test]
+fn an_automatic_title_is_set_in_capitals() {
+    let title = |cap: &str| {
+        let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[30.0, 90.0], 10).replace(
+            r#"<c:autoTitleDeleted val="1"/>"#,
+            &format!(
+                r#"<c:title><c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr{cap}/></a:pPr></a:p></c:txPr></c:title><c:autoTitleDeleted val="0"/>"#
+            ),
+        );
+        drawn(&xml, None).0.expect("the chart is drawn").title
+    };
+    assert_eq!(title(""), None);
+    assert_eq!(title(r#" cap="all""#).as_deref(), Some("CHART TITLE"));
+}
+
+/// PowerPoint's legend names the points of a lone series of bars once one of
+/// them states a look of its own.
+#[test]
+fn a_lone_series_with_a_point_of_its_own_is_keyed_by_point() {
+    let xml = |point: &str| -> String {
+        chart_xml(2, COLUMNS, &names(&["Mon", "Tue"]), &[30.0, 90.0], 10)
+            .replacen(
+                r#"<c:order val="0"/>"#,
+                &format!(r#"<c:order val="0"/>{point}"#),
+                1,
+            )
+            .replace(
+                "</c:plotArea>",
+                r#"</c:plotArea><c:legend><c:legendPos val="b"/></c:legend>"#,
+            )
+    };
+    let named = |point: &str| drawn(&xml(point), None).1.matches("Tue").count();
+    assert_eq!(named(""), 1);
+    assert_eq!(named(r#"<c:dPt><c:idx val="1"/></c:dPt>"#), 1);
+    assert_eq!(
+        named(
+            r#"<c:dPt><c:idx val="1"/><c:spPr><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></c:spPr></c:dPt>"#
+        ),
+        2
+    );
+}
+
+/// Gridlines and the chart area take the gradients and patterns of the chart
+/// styles.
+#[test]
+fn a_gridline_and_a_chart_area_keep_their_paint() {
+    let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[30.0, 90.0], 10);
+    let lines = r#"<c:majorGridlines><c:spPr><a:ln w="9525"><a:gradFill><a:gsLst><a:gs pos="100000"><a:srgbClr val="F2F2F2"/></a:gs><a:gs pos="0"><a:srgbClr val="BFBFBF"/></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill></a:ln></c:spPr></c:majorGridlines>"#;
+    let (start, rest) = xml.split_once("<c:valAx>").expect("a value axis");
+    let (axis, rest) = rest.split_once("</c:valAx>").unwrap();
+    let axis: String = axis.replace("<c:majorGridlines/>", "");
+    let xml: String = format!("{start}<c:valAx>{lines}{axis}</c:valAx>{rest}").replace(
+        "</c:chart>",
+        r#"</c:chart><c:spPr><a:pattFill prst="dkDnDiag"><a:fgClr><a:srgbClr val="FFFFFF"/></a:fgClr><a:bgClr><a:srgbClr val="E6E6E6"/></a:bgClr></a:pattFill></c:spPr>"#,
+    );
+    let (chart, source) = drawn(&xml, None);
+    assert!(matches!(
+        chart.expect("the chart is drawn").chart_area_fill,
+        crate::ir::ChartAreaFill::Pattern(_)
+    ));
+    assert!(source.contains("rgb(191, 191, 191)"), "{source}");
+    assert!(source.contains("tiling("), "{source}");
+}
+
+/// Only a waterfall's axis stands at the foot of the plot: plain columns below
+/// zero hang from it.
+#[test]
+fn plain_columns_of_an_extended_chart_start_at_zero() {
+    let crossing = |layout: &str| {
+        let deck = extended_deck(layout);
+        let chart: String = part_text(&deck, "ppt/charts/chart1.xml")
+            .replace(r#"type="size""#, r#"type="val""#)
+            .replace(">4</cx:pt>", ">-4</cx:pt>");
+        let deck = with_parts(&deck, &[("ppt/charts/chart1.xml", &chart)]);
+        let (chart, _) = drawn_with(&deck, &ConvertOptions::default());
+        let chart: Chart = chart.expect("the chart is drawn");
+        chart.axis_details.pose.category_crossing
+    };
+    use crate::ir::ChartAxisCrossing;
+    assert_eq!(crossing("waterfall"), ChartAxisCrossing::Minimum);
+    assert_eq!(crossing("clusteredColumn"), ChartAxisCrossing::Automatic);
 }
 
 /// One of a kind this cannot draw leaves the picture kept beside it.

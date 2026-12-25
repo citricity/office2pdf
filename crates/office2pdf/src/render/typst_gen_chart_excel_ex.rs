@@ -17,12 +17,17 @@ const EDGE_PT: f64 = 5.47;
 const CLEARANCE_PT: f64 = 6.55;
 /// What a side without labels adds to [`EDGE_PT`].
 const BARE_PT: f64 = 1.07;
+/// What a plot without axes adds to [`EDGE_PT`].
+const NO_AXES_PT: f64 = 0.33;
 /// Between the title or the legend and the plot's part of the chart.
 const BAND_GAP_PT: f64 = 3.8;
 /// What the title's line leaves of the room between the edge clearances.
 const TITLE_MARGIN_PT: f64 = 8.0;
 /// What a legend's box adds to its row, and to its widest entry.
 const LEGEND_PAD_PT: f64 = 14.0;
+/// The same on a slide, along a row, and the least a row of small text takes.
+const SLIDE_LEGEND_PAD_PT: f64 = 10.3;
+const SLIDE_LEGEND_ROW_PT: f64 = 25.0;
 const LEGEND_SIDE_PAD_PT: f64 = 14.4;
 /// From a side legend's box to its keys.
 const LEGEND_KEY_LEAD_PT: f64 = 8.95;
@@ -142,16 +147,15 @@ fn turned_height(texts: &mut [String], face: &Face, deg: f64, frame_h: f64) -> f
 struct ExLegend<'a> {
     entries: Vec<(String, String, String)>,
     face: Face<'a>,
+    /// What the band of its row takes beyond the line, gap aside.
+    row_pad: f64,
 }
 
 impl<'a> ExLegend<'a> {
     /// Names are cut to what a chart `frame_w` wide has room for: its whole
     /// width in a row, and the share a legend may take beside its plot.
     fn new(chart: &'a Chart, frame_w: f64) -> Option<Self> {
-        if !chart.has_legend {
-            return None;
-        }
-        let mut entries: Vec<(String, String, String)> = axis_legend_items(chart)
+        let entries: Vec<(String, String, String)> = axis_legend_items(chart)
             .into_iter()
             .map(|item| {
                 let series: &crate::ir::ChartSeries = &chart.series[item.series];
@@ -162,6 +166,18 @@ impl<'a> ExLegend<'a> {
                 )
             })
             .collect();
+        Self::of(chart, frame_w, entries)
+    }
+
+    /// The same for these entries, each a name, a fill and an outline.
+    fn of(
+        chart: &'a Chart,
+        frame_w: f64,
+        mut entries: Vec<(String, String, String)>,
+    ) -> Option<Self> {
+        if !chart.has_legend {
+            return None;
+        }
         let face = Face::new(
             part_face(chart, &chart.axis_details.typefaces.legend),
             chart_legend_text_is_bold(chart),
@@ -176,7 +192,16 @@ impl<'a> ExLegend<'a> {
         for (name, _, _) in &mut entries {
             shorten(name, &face, longest.max(0.0));
         }
-        (!entries.is_empty()).then_some(ExLegend { entries, face })
+        let row_pad: f64 = if chart.axis_details.on_slide {
+            SLIDE_LEGEND_PAD_PT.max(SLIDE_LEGEND_ROW_PT - face.line)
+        } else {
+            LEGEND_PAD_PT
+        };
+        (!entries.is_empty()).then_some(ExLegend {
+            entries,
+            face,
+            row_pad,
+        })
     }
 
     fn entry_width(&self, name: &str) -> f64 {
@@ -193,7 +218,7 @@ impl<'a> ExLegend<'a> {
     /// What the legend takes off the plot's `(left, top, right, bottom)`.
     fn bands(&self, position: LegendPosition) -> (f64, f64, f64, f64) {
         let side: f64 = self.widest() + LEGEND_SIDE_PAD_PT + BAND_GAP_PT;
-        let row: f64 = self.face.line + LEGEND_PAD_PT + BAND_GAP_PT;
+        let row: f64 = self.face.line + self.row_pad + BAND_GAP_PT;
         match position {
             LegendPosition::Left => (side, 0.0, 0.0, 0.0),
             LegendPosition::Right | LegendPosition::TopRight => (0.0, 0.0, side, 0.0),
@@ -208,7 +233,7 @@ impl<'a> ExLegend<'a> {
             chart,
             &chart.axis_details.typefaces.legend,
         );
-        let half_row: f64 = (self.face.line + LEGEND_PAD_PT) / 2.0;
+        let half_row: f64 = (self.face.line + self.row_pad) / 2.0;
         let mut entry = |x: f64, middle: f64, (name, fill, stroke): &(String, String, String)| {
             let _ = writeln!(
                 out,
@@ -282,6 +307,45 @@ fn spanned_chart(chart: &Chart, plan: &ChartExClassic) -> Chart {
     spanned
 }
 
+/// Draw the chart area, the title and a legend of `entries` (each a name, a
+/// fill and an outline), and return what they leave for a plot without axes.
+pub(in crate::render::typst_gen) fn write_surround(
+    out: &mut String,
+    chart: &Chart,
+    entries: Vec<(String, String, String)>,
+    frame: (f64, f64),
+) -> (f64, f64, f64, f64) {
+    let (frame_w, frame_h): (f64, f64) = frame;
+    let title = ChartTitle::wrapped_at(chart, frame_w - 2.0 * EDGE_PT - TITLE_MARGIN_PT);
+    let title_band: f64 = title_band(&title);
+    let legend: Option<ExLegend> = ExLegend::of(chart, frame_w, entries);
+    let (left, top, right, bottom): (f64, f64, f64, f64) =
+        legend.as_ref().map_or((0.0, 0.0, 0.0, 0.0), |legend| {
+            legend.bands(chart.legend_position)
+        });
+    write_chart_area(out, chart, frame);
+    title.write_from(out, chart, frame, EDGE_PT);
+    if let Some(legend) = &legend {
+        legend.write(out, chart, frame, title_band);
+    }
+    let edge: f64 = EDGE_PT + NO_AXES_PT;
+    (
+        edge + left,
+        edge + title_band + top,
+        (frame_w - left - right - 2.0 * edge).max(MIN_PLOT_PT),
+        (frame_h - title_band - top - bottom - 2.0 * edge).max(MIN_PLOT_PT),
+    )
+}
+
+/// What the title takes off the top of the chart.
+fn title_band(title: &ChartTitle) -> f64 {
+    if title.lines.is_empty() {
+        0.0
+    } else {
+        title.lines.len() as f64 * title.face.line + BAND_GAP_PT
+    }
+}
+
 /// Draw `chart` over a frame `(width, height)`.
 pub(super) fn generate(out: &mut String, chart: &Chart, plan: &ChartExClassic, frame: (f64, f64)) {
     let (frame_w, frame_h): (f64, f64) = frame;
@@ -307,11 +371,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, plan: &ChartExClassic, f
     let category_labels: bool = !chart.category_axis_deleted;
 
     let title = ChartTitle::wrapped_at(chart, frame_w - 2.0 * EDGE_PT - TITLE_MARGIN_PT);
-    let title_band: f64 = if title.lines.is_empty() {
-        0.0
-    } else {
-        title.lines.len() as f64 * title.face.line + BAND_GAP_PT
-    };
+    let title_band: f64 = title_band(&title);
     let legend: Option<ExLegend> = ExLegend::new(chart, frame_w);
     let (legend_l, legend_t, legend_r, legend_b): (f64, f64, f64, f64) =
         legend.as_ref().map_or((0.0, 0.0, 0.0, 0.0), |legend| {
@@ -664,28 +724,50 @@ fn write_names(
 
 /// The lines from each waterfall column to the next, at the running total.
 fn write_connectors(out: &mut String, canvas: &Canvas, plan: &ChartExClassic) {
-    let columns: Vec<(Plot, f64)> = plan
+    let columns: Vec<(Plot, f64, f64)> = plan
         .running
         .iter()
         .enumerate()
         .filter_map(|(index, span)| {
-            let (_, end): (f64, f64) = (*span)?;
+            let (start, end): (f64, f64) = (*span)?;
+            let (from, to): (f64, f64) = if index_is_total(plan, index) {
+                (end, end)
+            } else {
+                (start, end)
+            };
             let (_, rect) = canvas
                 .bar_rects(ChartValueAxisRole::Primary, index)
                 .into_iter()
                 .next()?;
-            Some((rect, end))
+            Some((rect, from, to))
         })
         .collect();
     for pair in columns.windows(2) {
-        let [(from, end), (to, _)] = pair else {
+        let [(from, _, end), (to, start, _)] = pair else {
             continue;
         };
-        let y: f64 = canvas.plot.y + (1.0 - canvas.primary.raw_fraction(*end)) * canvas.plot.h;
+        let y =
+            |value: f64| canvas.plot.y + (1.0 - canvas.primary.raw_fraction(value)) * canvas.plot.h;
         if to.x > from.right() {
-            write_rule(out, (from.right(), y), (to.x, y), CONNECTOR);
+            // A total that is not where the columns got to leaves a slope.
+            write_rule(out, (from.right(), y(*end)), (to.x, y(*start)), CONNECTOR);
         }
     }
+}
+
+/// Whether a waterfall's column is a total, which starts at nothing after
+/// columns that got somewhere.
+fn index_is_total(plan: &ChartExClassic, index: usize) -> bool {
+    plan.running
+        .get(index)
+        .copied()
+        .flatten()
+        .is_some_and(|(start, _)| start == 0.0)
+        && plan.running[..index]
+            .iter()
+            .rev()
+            .find_map(|span| *span)
+            .is_some_and(|(_, end)| end != 0.0)
 }
 
 /// How Excel draws a waterfall's connector lines.
@@ -698,6 +780,32 @@ fn write_labels(out: &mut String, canvas: &Canvas, plan: &ChartExClassic) {
     for index in 0..chart.categories.len() {
         for (s, rect) in canvas.bar_rects(ChartValueAxisRole::Primary, index) {
             let series: &crate::ir::ChartSeries = &chart.series[s];
+            // Inside a column the label must stand out from it.
+            let recolored: Option<crate::ir::ChartSeries> = (canvas.horizontal
+                || plan.labels_inside)
+                .then(|| {
+                    let behind: Color = series
+                        .fill_for_point(index)
+                        .or_else(|| chart.theme_accent_colors.first().copied())
+                        .filter(|_| !plan.shaded)
+                        .unwrap_or(Color::new(255, 255, 255));
+                    labels::readable_color(chart, series, behind)
+                })
+                .flatten()
+                .map(|color| {
+                    let mut recolored = series.clone();
+                    recolored.data_labels.text_style.color = Some(color);
+                    for point in &mut recolored.data_labels.points {
+                        if let Some(look) = &mut point.look {
+                            look.text_style.color = Some(color);
+                        }
+                        for run in &mut point.runs {
+                            run.style.color = Some(color);
+                        }
+                    }
+                    recolored
+                });
+            let series: &crate::ir::ChartSeries = recolored.as_ref().unwrap_or(series);
             let Some(text) = data_label_text_sharing(chart, series, index, 0.0, None) else {
                 continue;
             };
@@ -715,10 +823,15 @@ fn write_labels(out: &mut String, canvas: &Canvas, plan: &ChartExClassic) {
                     .value_at_point(index)
                     .is_some_and(|value| value < 0.0),
             };
-            let y: f64 = if falls {
-                rect.bottom() + label.text_h / 2.0
+            let half: f64 = if plan.labels_inside {
+                -label.text_h / 2.0
             } else {
-                rect.y - label.text_h / 2.0
+                label.text_h / 2.0
+            };
+            let y: f64 = if falls {
+                rect.bottom() + half
+            } else {
+                rect.y - half
             };
             label.write(out, (middle.0, y), middle);
         }

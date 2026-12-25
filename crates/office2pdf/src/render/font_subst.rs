@@ -2071,6 +2071,13 @@ pub(super) fn visit_chart_fonts(
     ]
     .into_iter()
     .chain(label_faces)
+    .chain(
+        [
+            &chart.axis_details.value_unit,
+            &chart.axis_details.secondary_value_unit,
+        ]
+        .map(|unit| unit.as_ref()?.label_typeface.as_deref()),
+    )
     .flatten()
     .all(|family| visitor(family, &sample))
 }

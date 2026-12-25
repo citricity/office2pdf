@@ -239,6 +239,8 @@ fn apply_theme_line_width(chart: &mut Chart, theme_line_pt: f64) {
     .chain(details.pose.category_minor_gridline.as_mut())
     .chain(details.pose.value_minor_gridline.as_mut())
     .chain(details.high_low_lines.as_mut())
+    .chain(details.drop_lines.as_mut())
+    .chain(details.stack_lines.as_mut())
     .chain(chart.data_table.as_mut().map(|table| &mut table.line))
     .chain(of_series)
     {
@@ -400,6 +402,7 @@ fn end_stops(gradient: &GradientFill) -> Option<ChartAreaGradient> {
         angle_deg: gradient.angle,
         stop_positions: (first.position, settled),
         stop_opacities: (1.0, 1.0),
+        middle: Default::default(),
     })
 }
 

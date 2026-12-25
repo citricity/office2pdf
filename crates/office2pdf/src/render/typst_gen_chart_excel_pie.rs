@@ -22,6 +22,27 @@ impl Slice {
     fn middle(&self) -> f64 {
         self.start + self.sweep / 2.0
     }
+
+    /// The slice as it shows on a tilted pie whose back half looks shorter
+    /// than its front, by this share of the ellipse's half height.
+    fn foreshortened(&self, share: f64) -> Slice {
+        use std::f64::consts::TAU;
+        let seen = |angle: f64| -> f64 {
+            let (sin, cos) = angle.sin_cos();
+            let shown: f64 = (sin - share).atan2(cos * (1.0 - share * share).sqrt());
+            shown + TAU * ((angle - shown) / TAU).round()
+        };
+        let start: f64 = seen(self.start);
+        Slice {
+            index: self.index,
+            start,
+            sweep: if self.sweep > TAU - 1e-9 {
+                self.sweep
+            } else {
+                seen(self.start + self.sweep) - start
+            },
+        }
+    }
 }
 
 fn slices(chart: &Chart, series: &crate::ir::ChartSeries, total: f64) -> Vec<Slice> {
@@ -98,7 +119,11 @@ fn slice_path(centre: (f64, f64), disc: Disc, slice: &Slice) -> String {
         if inner > 0.0 {
             let _ = write!(path, "curve.move({})", pair(at(inner, slice.start)));
         } else {
-            let _ = write!(path, "curve.move({})", pair(centre));
+            let _ = write!(
+                path,
+                "curve.move({})",
+                pair((centre.0, centre.1 - disc.apex / flat))
+            );
         }
         let _ = write!(path, ", curve.line({})", pair(at(outer, slice.start)));
     } else {
@@ -124,6 +149,7 @@ fn legend_items(chart: &Chart, series: &crate::ir::ChartSeries) -> Vec<AxisLegen
                 .map_or_else(|| (index + 1).to_string(), Clone::clone),
             color: slice_color(chart, series, index),
             by_point: true,
+            point: index,
         })
         .collect()
 }
@@ -171,6 +197,22 @@ struct Disc {
     /// The hole's share of the radius.
     hole: f64,
     depth: f64,
+    /// How far above the ellipse's middle a tilted pie's own middle shows: its
+    /// back half looks shorter than the front.
+    apex: f64,
+}
+
+impl Disc {
+    /// The same disc seen `scale` times as large.
+    fn scaled(self, scale: f64) -> Self {
+        Disc {
+            rx: self.rx * scale,
+            ry: self.ry * scale,
+            depth: self.depth * scale,
+            apex: self.apex * scale,
+            ..self
+        }
+    }
 }
 
 /// Draw a pie or a doughnut over a frame `(width, height)`.
@@ -222,7 +264,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let whole: bool = doughnut && !(chart.axis_details.on_slide && chart.series.len() == 1);
     let series_explosion: f64 = if whole { 0.0 } else { series.explosion.series };
     let disc: Disc = match chart.axis_details.pie_view {
-        Some(view) => tilted_disc(view.elevation_deg, &area, share / (1.0 + series_explosion)),
+        Some(view) => tilted_disc(view, &area, share, tilted_shift(series_explosion)),
         None => {
             let side: f64 = area.w.min(area.h).max(MIN_PLOT_PT);
             // On a slide labels outside take an eighth of the room before its
@@ -239,6 +281,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
                 ry: radius,
                 hole: doughnut_inner_radius(chart, radius).unwrap_or(0.0) / radius,
                 depth: 0.0,
+                apex: 0.0,
             }
         }
     };
@@ -246,16 +289,32 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let bounds: (f64, f64, f64, f64) = (0.5, 0.5, frame_w - 0.5, frame_h - 0.5);
 
     write_chart_area(out, chart, frame);
-    let centres: Vec<(f64, f64)> = slices
+    let tilted: bool = disc.depth > 0.0;
+    // How a tilted pie's own angles show, and how large each slice does.
+    let foreshortening: f64 = disc.apex / disc.ry;
+    let scales: Vec<f64> = slices
         .iter()
         .map(|slice| {
+            let shift: f64 = tilted_shift(series.explosion.for_point(slice.index));
+            1.0 / (1.0 - foreshortening * shift * slice.middle().sin())
+        })
+        .collect();
+    let discs: Vec<Disc> = scales
+        .iter()
+        .map(|scale| if tilted { disc.scaled(*scale) } else { disc })
+        .collect();
+    let centres: Vec<(f64, f64)> = slices
+        .iter()
+        .zip(&discs)
+        .map(|(slice, own)| {
             let explosion: f64 = series.explosion.for_point(slice.index);
             if whole {
                 centre
-            } else if disc.depth > 0.0 {
+            } else if tilted {
+                let shift: f64 = tilted_shift(explosion);
                 (
-                    centre.0 + explosion * disc.rx * slice.middle().cos(),
-                    centre.1 + explosion * disc.ry * slice.middle().sin(),
+                    centre.0 + shift * own.rx * slice.middle().cos(),
+                    centre.1 - disc.apex + shift * own.ry * slice.middle().sin() + own.apex,
                 )
             } else {
                 exploded_slice_centre(
@@ -267,6 +326,14 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
             }
         })
         .collect();
+    let slices: Vec<Slice> = if tilted {
+        slices
+            .iter()
+            .map(|slice| slice.foreshortened(foreshortening))
+            .collect()
+    } else {
+        slices
+    };
     if let Some(view) = chart.axis_details.pie_view {
         // The slices at the back first, for the nearer ones to cover.
         let mut order: Vec<usize> = (0..slices.len()).collect();
@@ -281,12 +348,12 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
                 series,
                 &slices[*at],
                 centres[*at],
-                disc,
+                discs[*at],
                 view.elevation_deg,
             );
         }
         for at in order {
-            write_slice(out, chart, series, &slices[at], centres[at], disc);
+            write_slice(out, chart, series, &slices[at], centres[at], discs[at]);
         }
     } else {
         if let (Some(centre), true) = (
@@ -299,7 +366,8 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
             write_slice(out, chart, series, slice, *centre, disc);
         }
     }
-    for ((slice, centre), label) in slices.iter().zip(&centres).zip(&labels) {
+    for (((slice, centre), label), disc) in slices.iter().zip(&centres).zip(&labels).zip(&discs) {
+        let disc: Disc = *disc;
         if let Some(label) = label {
             let on_slide: bool = chart.axis_details.on_slide;
             write_label(out, series, slice, (*centre, frame), disc, label, on_slide);
@@ -445,6 +513,7 @@ fn generate_of_pie(
         ry: radius,
         hole: 0.0,
         depth: 0.0,
+        apex: 0.0,
     };
     let middle: f64 = area.y + area.h / 2.0;
     let centre: (f64, f64) = (area.x + (area.w - across * radius) / 2.0 + radius, middle);
@@ -585,7 +654,9 @@ fn write_slice(
 
 /// How a pie tilted by `elevation_deg` fills `area`, as Excel draws it: the
 /// height of its face and its depth, over its width, at five elevations.
-fn tilted_disc(elevation_deg: f64, area: &Plot, share: f64) -> Disc {
+///
+/// `shift` is how far its slices stand out, over its radius.
+fn tilted_disc(view: crate::ir::ChartPieView, area: &Plot, share: f64, shift: f64) -> Disc {
     const VIEWS: [(f64, f64, f64); 6] = [
         (0.0, 0.0, 0.15),
         (15.0, 0.21, 0.1425),
@@ -594,7 +665,7 @@ fn tilted_disc(elevation_deg: f64, area: &Plot, share: f64) -> Disc {
         (60.0, 0.862, 0.0485),
         (90.0, 1.0, 0.0),
     ];
-    let elevation: f64 = elevation_deg.abs().min(90.0);
+    let elevation: f64 = view.elevation_deg.abs().min(90.0);
     let (mut face, mut depth): (f64, f64) = (1.0, 0.0);
     for pair in VIEWS.windows(2) {
         let (from, to) = (pair[0], pair[1]);
@@ -604,14 +675,25 @@ fn tilted_disc(elevation_deg: f64, area: &Plot, share: f64) -> Disc {
             depth = from.2 + (to.2 - from.2) * along;
         }
     }
-    let width: f64 = TILTED_PIE_SHARE * area.w.min(area.h / (face + depth)).max(MIN_PLOT_PT);
+    let out: f64 = 1.0 + shift;
+    let width: f64 = TILTED_PIE_SHARE
+        * (area.w / out)
+            .min(area.h / (face * out + depth))
+            .max(MIN_PLOT_PT);
+    let near: f64 = PIE_NEARNESS * (view.perspective / 30.0) * elevation.to_radians().cos();
     Disc {
         rx: width * share / 2.0,
         ry: width * share * face / 2.0,
         hole: 0.0,
         // A pie without depth would draw as a flat one.
         depth: (width * share * depth).max(0.01),
+        apex: width * share * face / 2.0 * (near / out).min(0.9),
     }
+}
+
+/// How far off the middle a tilted pie's slice stands, over its radius.
+fn tilted_shift(explosion: f64) -> f64 {
+    explosion / (1.0 + explosion)
 }
 
 /// `color` darkened to `share` of its light.
@@ -673,7 +755,8 @@ fn write_slice_walls(
     let apart: bool = series.explosion.for_point(slice.index) > 0.0;
     if apart && slice.sweep < TAU - 1e-9 {
         for angle in [slice.start, end] {
-            wall(out, &[centre, at(angle)], &shaded(&color, CUT_FACE_SHADE));
+            let apex: (f64, f64) = (centre.0, centre.1 - disc.apex);
+            wall(out, &[apex, at(angle)], &shaded(&color, CUT_FACE_SHADE));
         }
     }
     // The front half of the rim, lit from the left.
@@ -739,6 +822,9 @@ const BEST_FIT_LEVEL_HALF_W_PT: f64 = 11.5;
 const BEST_FIT_HANG: f64 = 0.2;
 /// How much of its area a tilted pie fills.
 const TILTED_PIE_SHARE: f64 = 0.972;
+/// The radius of a tilted pie over its distance from the viewer, in the usual
+/// perspective of 30.
+const PIE_NEARNESS: f64 = 0.215;
 /// The light on a slice's cut face.
 const CUT_FACE_SHADE: f64 = 0.45;
 /// How finely the rim of a tilted pie is drawn and shaded.
@@ -906,7 +992,10 @@ fn write_label(
 ) {
     let (ux, uy): (f64, f64) = (slice.middle().cos(), slice.middle().sin());
     let middle: f64 = (1.0 + disc.hole) / 2.0;
-    let at_middle: (f64, f64) = (middle * disc.rx * ux, middle * disc.ry * uy);
+    let at_middle: (f64, f64) = (
+        middle * disc.rx * ux,
+        middle * disc.ry * uy - (1.0 - middle) * disc.apex,
+    );
     // An inside label stands off the edge along the slice's middle.
     let reach: f64 = (label.half_w / ux.abs().max(1e-6)).min(label.half_h / uy.abs().max(1e-6))
         + INSIDE_LABEL_GAP_PT;

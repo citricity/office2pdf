@@ -288,11 +288,16 @@ pub enum ChartAreaFill {
     Transparent,
     /// A top-level `<a:solidFill>` with a literal or theme-resolved colour.
     Solid(Color),
-    /// A top-level `<a:gradFill>`, kept as its first and last stops.
+    /// A top-level `<a:gradFill>`.
     Gradient(ChartAreaGradient),
+    /// A top-level `<a:pattFill>`.
+    Pattern(PatternFill),
 }
 
-/// The ends of a chart area's `<a:gradFill>`.
+/// How many stops a [`ChartAreaGradient`] keeps between its two ends.
+pub const CHART_GRADIENT_MIDDLE_STOPS: usize = 6;
+
+/// A chart part's `<a:gradFill>`: its ends and the stops between them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChartAreaGradient {
     /// The colour at the gradient's start: the left of an unturned linear
@@ -310,6 +315,9 @@ pub struct ChartAreaGradient {
     pub stop_positions: (f64, f64),
     /// Each end stop's opacity, from its colour's `<a:alpha>` (0 to 1).
     pub stop_opacities: (f64, f64),
+    /// The stops strictly between the two positions, in order: where each
+    /// sits, its colour and its opacity.
+    pub middle: [Option<(f32, Color, f32)>; CHART_GRADIENT_MIDDLE_STOPS],
 }
 
 /// The Office application and surface a chart came from.
@@ -831,6 +839,8 @@ pub struct ChartAxisDetails {
     /// The size of the labels an extended chart draws itself, where its chart
     /// style states one, in points.
     pub ex_label_pt: Option<f64>,
+    /// The width of the line its style puts between their pieces.
+    pub ex_line_pt: Option<f64>,
     /// Whether a radar's series are filled.
     pub radar_filled: bool,
     /// The text states no `kern`, so PowerPoint sets it without kerning.
@@ -851,6 +861,16 @@ pub struct ChartAxisDetails {
     /// `<c:hiLowLines>`: a line from each category's highest line point to its
     /// lowest.
     pub high_low_lines: Option<ChartLine>,
+    /// `<c:dropLines>`: a line from each category's highest line or area
+    /// point down to the category axis.
+    pub drop_lines: Option<ChartLine>,
+    /// `<c:upDownBars>` between the first and last line of each category.
+    pub up_down_bars: Option<ChartUpDownBars>,
+    /// `<c:serLines>` of a stacked bar family: lines joining each series'
+    /// ends from bar to bar.
+    pub stack_lines: Option<ChartLine>,
+    /// The lines come from a `<c:stockChart>`.
+    pub stock: bool,
     /// `<c:roundedCorners>`.
     pub rounded_corners: Option<bool>,
     /// `<c:title><c:overlay val="1"/>`: the chart title prints over the plot,
@@ -901,10 +921,45 @@ pub struct ChartAxisDetails {
     /// The primary value axis' title, as [`Self::stated_category_title`].
     pub stated_value_title: Option<String>,
     pub secondary_value_title_style: ChartTextStyle,
+    /// `<c:dispUnits>` of the value axes: the unit their numbers are printed
+    /// in.
+    pub value_unit: Option<ChartDisplayUnit>,
+    pub secondary_value_unit: Option<ChartDisplayUnit>,
     pub secondary_value_title_turn: ChartTitleTurn,
     /// `<c:plotArea><c:spPr>`: the plot rectangle's own fill and outline.
     pub plot_area_fill: ChartAreaFill,
     pub plot_area_outline: ChartAreaOutline,
+}
+
+/// `<c:dispUnits>`: an axis whose numbers are printed as so many of a unit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartDisplayUnit {
+    /// What a printed number stands for one of; more than zero.
+    pub size: f64,
+    /// The label beside the axis (`<c:dispUnitsLbl>`), where it has one.
+    pub label: Option<String>,
+    pub label_style: ChartTextStyle,
+    pub label_typeface: Option<String>,
+    pub label_turn: ChartTitleTurn,
+}
+
+/// `<c:upDownBars>`: a bar per category from the first line's point to the
+/// last one's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChartUpDownBars {
+    /// `<c:gapWidth>`, as of columns.
+    pub gap_width_percent: f64,
+    /// The look of the bars whose last point is the higher one, and of those
+    /// whose first is.
+    pub up: ChartBoxLook,
+    pub down: ChartBoxLook,
+}
+
+/// The fill and outline a `<c:spPr>` states.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ChartBoxLook {
+    pub fill: ChartAreaFill,
+    pub outline: ChartLine,
 }
 
 /// How a 3-D bar, line or area chart is seen (`<c:view3D>`) and what stands
@@ -947,6 +1002,8 @@ pub struct ChartPieView {
     pub elevation_deg: f64,
     /// `<c:rotY>`: how far the disc is turned clockwise, in degrees.
     pub turn_deg: f64,
+    /// `<c:perspective>`: twice the angle the view opens by, in degrees.
+    pub perspective: f64,
 }
 
 /// [`Chart::axis_title_styles`].
@@ -1003,6 +1060,10 @@ pub struct ChartExClassic {
     pub running: Vec<Option<(f64, f64)>>,
     /// Whether lines join a waterfall's columns.
     pub connectors: bool,
+    /// Whether the labels of columns stand inside them.
+    pub labels_inside: bool,
+    /// Whether the columns are filled with something else than one colour.
+    pub shaded: bool,
 }
 
 /// One shape of [`ChartExPlot::AxisMarks`].
@@ -1075,6 +1136,8 @@ pub struct ChartTreeNode {
     pub value: f64,
     /// The accent the node's top-level branch takes.
     pub color_index: usize,
+    /// Whether a treemap prints the label in a band across the top.
+    pub banner: bool,
     pub children: Vec<ChartTreeNode>,
 }
 
@@ -1958,6 +2021,9 @@ pub struct ChartSeries {
     pub line_dash: Option<BorderLineStyle>,
     /// The outline each `<c:dPt>` states, by point index.
     pub point_outlines: Vec<Option<ChartSeriesOutline>>,
+    /// The points whose own fill a plain colour does not say: a gradient, a
+    /// pattern or a see-through colour, each with the point's index.
+    pub point_paints: Vec<(usize, ChartAreaPaint)>,
     /// `<c:invertIfNegative>`: a bar below zero prints white in a black
     /// outline.
     pub invert_if_negative: Option<bool>,
@@ -3858,7 +3924,7 @@ impl PatternPreset {
 }
 
 /// A DrawingML preset pattern with foreground and background colors.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PatternFill {
     pub preset: PatternPreset,
     pub foreground: Color,

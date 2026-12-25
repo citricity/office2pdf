@@ -132,7 +132,7 @@ fn shell_xml(frame: &ShellFrame<'_>, plot_xml: &str, hidden_legend: &[usize]) ->
     let title: &str = &frame.title;
     let mut out = String::new();
     out.push_str(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><c:chart>"#,
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><c:roundedCorners val="0"/><c:chart>"#,
     );
     out.push_str(title);
     let _ = write!(
@@ -702,6 +702,23 @@ fn hierarchy(
         insert(&mut roots, &path, size, &printed);
     }
     finish(&mut roots, None, show_name, show_value);
+    if series.attr("layoutId") == Some("treemap") {
+        // Office draws equal branches of a treemap in sheet order; those of a
+        // sunburst stay last first.
+        roots.sort_by(|a, b| (b.value.total_cmp(&a.value)).then(a.color_index.cmp(&b.color_index)));
+        let place = series
+            .path(&["layoutPr", "parentLabelLayout"])
+            .and_then(|layout| layout.attr("val"));
+        for branch in roots
+            .iter_mut()
+            .filter(|branch| !branch.children.is_empty())
+        {
+            branch.banner = place == Some("banner");
+            if place == Some("none") {
+                branch.label.clear();
+            }
+        }
+    }
     (!roots.is_empty()).then_some(roots)
 }
 
@@ -725,6 +742,7 @@ fn insert(nodes: &mut Vec<ChartTreeNode>, path: &[String], size: f64, printed: &
             },
             value: 0.0,
             color_index: 0,
+            banner: false,
             children: Vec::new(),
         });
     }
@@ -769,7 +787,8 @@ fn finish(nodes: &mut [ChartTreeNode], color: Option<usize>, show_name: bool, sh
         if show_name {
             parts.push(node.name.clone());
         }
-        if show_value {
+        // Only a leaf prints its value.
+        if show_value && node.children.is_empty() {
             parts.push(value_text);
         }
         node.label = parts.join(", ");
