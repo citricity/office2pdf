@@ -60,9 +60,6 @@ const SMALL_CAPS_SCALE: f64 = 0.8;
 const MAX_FONT_SIZE_PT: f64 = 4_000.0;
 const MAX_LENGTH_PT: f64 = 100_000.0;
 
-/// PowerPoint prints on a grid of 600 dots an inch.
-const DOT_PT: f64 = 0.12;
-
 /// The distance of tab stops a paragraph does not state.
 const DEFAULT_TAB_PT: f64 = 72.0;
 
