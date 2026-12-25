@@ -142,6 +142,40 @@ fn legend_position_for(value: &str) -> LegendPosition {
     }
 }
 
+/// Put the values a group of its own grouping is drawn at in place of its
+/// numbers, where another family governs the chart: its lines stack on one
+/// another, and shares of the whole run to one on an axis that counts numbers.
+/// Labels print the numbers, so a labelled group is left alone, and so are
+/// stacked areas, which would hide one another.
+fn stack_laid_over_group(group: &mut [ChartSeries], stack: ChartGrouping) {
+    let lines: bool = (group.iter()).all(|entry| entry.plot_type == Some(ChartType::Line));
+    if stack == ChartGrouping::Clustered
+        || !(lines || group.len() == 1)
+        || group.iter().any(|entry| !entry.data_labels.is_empty())
+    {
+        return;
+    }
+    let points: usize = (group.iter().map(|entry| entry.values.len()).max()).unwrap_or(0);
+    for index in 0..points {
+        let whole: f64 = match stack {
+            ChartGrouping::PercentStacked => (group.iter())
+                .filter_map(|entry| entry.value_at_point(index))
+                .map(f64::abs)
+                .sum(),
+            _ => 1.0,
+        };
+        let mut sum: f64 = 0.0;
+        for entry in group.iter_mut() {
+            if let Some(value) = entry.value_at_point(index)
+                && whole > 0.0
+            {
+                sum += value / whole;
+                entry.values[index] = sum;
+            }
+        }
+    }
+}
+
 /// Resolve a `<c:grouping>` value to the way a category's series combine.
 ///
 /// Line and area charts spell their unstacked form `standard` where the bar
@@ -214,6 +248,7 @@ pub(super) fn parse_chart_xml_with_defaults(
     let mut value_axes: Vec<Axis> = Vec::new();
     let mut series_axis: Option<Axis> = None;
     // The series each family declared, with the `<c:axId>` pair it names.
+    let mut family_stacks: Vec<(std::ops::Range<usize>, ChartGrouping)> = Vec::new();
     let mut family_axis_ids: Vec<(std::ops::Range<usize>, Vec<String>)> = Vec::new();
     // The series range of the family whose first series named the categories.
     let mut categories_family: Option<std::ops::Range<usize>> = None;
@@ -242,6 +277,7 @@ pub(super) fn parse_chart_xml_with_defaults(
     let mut view_3d: Option<crate::ir::ChartView3d> = None;
     let mut pie_view: Option<crate::ir::ChartPieView> = None;
     let mut title_paragraph_starts: Vec<usize> = Vec::new();
+    let mut title_runs: Vec<crate::ir::ChartRichRun> = Vec::new();
     let mut legend_origin: Option<(f64, f64)> = None;
     let mut legend_size: Option<(f64, f64)> = None;
     let mut legend_overlay: bool = false;
@@ -321,6 +357,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                     title_layout = parsed.layout;
                     title_overlay = parsed.overlay;
                     title_paragraph_starts = parsed.paragraph_starts;
+                    title_runs = parsed.runs;
                 } else if tag == b"catAx" {
                     category_axes.push(parse_axis(&mut reader, b"catAx", scheme));
                 } else if tag == b"dateAx" {
@@ -364,6 +401,9 @@ pub(super) fn parse_chart_xml_with_defaults(
                     family_axis_ids
                         .push((family_first_series..series.len(), plot.axis_ids.clone()));
                     category_cache_format = category_cache_format.or(plot.category_format.take());
+                    if let Some(stack) = plot.grouping.as_deref().map(chart_grouping_for) {
+                        family_stacks.push((family_first_series..series.len(), stack));
+                    }
                     let family: ChartType = match ct {
                         // `<c:ofPieChart>` draws as a pie with a second plot
                         // beside it, which its body describes.
@@ -518,6 +558,14 @@ pub(super) fn parse_chart_xml_with_defaults(
     for entry in &mut series {
         if entry.plot_type.as_ref() == Some(&chart_type) {
             entry.plot_type = None;
+        }
+    }
+
+    for (range, stack) in family_stacks {
+        if let Some(group) = series.get_mut(range)
+            && group.iter().all(|entry| entry.plot_type.is_some())
+        {
+            stack_laid_over_group(group, stack);
         }
     }
 
@@ -783,6 +831,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                 ),
                 title_overlay,
                 title_paragraph_starts,
+                title_runs,
                 windows_worksheet: false,
                 on_slide: false,
                 ex_label_pt: None,
@@ -1204,6 +1253,10 @@ fn read_def_rpr_into(element: &quick_xml::events::BytesStart<'_>, style: &mut Ch
     }
     if style.all_caps.is_none() {
         style.all_caps = xml_util::get_attr_str(element, b"cap").map(|raw| raw.trim() == "all");
+    }
+    if style.italic.is_none() {
+        style.italic =
+            xml_util::get_attr_str(element, b"i").map(|raw| matches!(raw.trim(), "1" | "true"));
     }
 }
 
@@ -2198,6 +2251,167 @@ fn parse_chart_rich_text(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) 
     }
 }
 
+/// How many runs of one chart string keep a look of their own.
+const MAX_RICH_RUNS: usize = 200;
+
+/// Read the runs of a `<c:rich>`, whose start tag was read, each with what it
+/// or its paragraph states.
+fn read_rich_runs(
+    reader: &mut Reader<&[u8]>,
+    scheme: &SchemeColors<'_>,
+) -> Vec<crate::ir::ChartRichRun> {
+    use crate::ir::{ChartRichRun, DataLabelRun};
+    #[derive(Clone, Default)]
+    struct Look {
+        style: ChartTextStyle,
+        typeface: Option<String>,
+        underline: Option<bool>,
+    }
+    fn read(element: &BytesStart<'_>) -> Look {
+        let mut look = Look::default();
+        read_def_rpr_into(element, &mut look.style);
+        look.underline = xml_util::get_attr_str(element, b"u").map(|raw| raw.trim() != "none");
+        look
+    }
+    let mut runs: Vec<ChartRichRun> = Vec::new();
+    let mut paragraph = Look::default();
+    let mut run = Look::default();
+    // The look being read, and whether it is the paragraph's.
+    let mut open: Option<bool> = None;
+    let mut field: Option<String> = None;
+    let mut text = String::new();
+    let mut in_t: bool = false;
+    let mut paragraphs: usize = 0;
+    let push = |runs: &mut Vec<ChartRichRun>, content: DataLabelRun, over: &Look, run: &Look| {
+        if runs.len() < MAX_RICH_RUNS {
+            runs.push(ChartRichRun {
+                content,
+                style: over.style.overridden_by(run.style),
+                typeface: run.typeface.clone().or_else(|| over.typeface.clone()),
+                underline: run.underline.or(over.underline).unwrap_or(false),
+            });
+        }
+    };
+    loop {
+        let event = reader.read_event();
+        match event {
+            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
+                let is_start: bool = matches!(event, Ok(Event::Start(_)));
+                let local = e.local_name();
+                match local.as_ref() {
+                    b"p" => {
+                        if paragraphs > 0 {
+                            let feed = DataLabelRun::Text("\n".to_string());
+                            push(&mut runs, feed, &paragraph, &run);
+                        }
+                        paragraphs += 1;
+                        (paragraph, run) = Default::default();
+                    }
+                    b"br" => {
+                        let feed = DataLabelRun::Text("\n".to_string());
+                        push(&mut runs, feed, &paragraph, &run);
+                    }
+                    b"r" | b"fld" => {
+                        run = Look::default();
+                        if local.as_ref() == b"fld" && is_start {
+                            let kind = xml_util::get_attr_str(e, b"type").unwrap_or_default();
+                            field = Some(match (kind.as_str(), xml_util::get_attr_str(e, b"id")) {
+                                ("CELLREF", Some(id)) => format!("CELLREF{id}"),
+                                _ => kind,
+                            });
+                        }
+                    }
+                    b"defRPr" => {
+                        paragraph = read(e);
+                        open = is_start.then_some(true);
+                    }
+                    b"rPr" => {
+                        run = read(e);
+                        open = is_start.then_some(false);
+                    }
+                    b"t" if is_start => in_t = true,
+                    b"latin" => {
+                        let face = xml_util::get_attr_str(e, b"typeface");
+                        match open {
+                            Some(true) => paragraph.typeface = face,
+                            Some(false) => run.typeface = face,
+                            None => {}
+                        }
+                    }
+                    // Their colours aren't the text's.
+                    b"ln" | b"effectLst" | b"effectDag" | b"highlight" | b"uLn" | b"uFill"
+                        if is_start =>
+                    {
+                        xml_util::skip_element(reader, local.as_ref());
+                    }
+                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if open.is_some() => {
+                        let parsed = if is_start {
+                            drawingml::parse_color_from_start(reader, e, scheme)
+                        } else {
+                            drawingml::parse_color_from_empty(e, scheme)
+                        };
+                        let look: &mut Look = if open == Some(true) {
+                            &mut paragraph
+                        } else {
+                            &mut run
+                        };
+                        if look.style.color.is_none() && parsed.color.is_some() {
+                            (look.style.color, look.style.alpha) = (parsed.color, parsed.alpha);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Text(ref part)) if in_t => {
+                if let Ok(value) = part.xml_content(OOXML_XML_VERSION) {
+                    text.push_str(&value);
+                }
+            }
+            Ok(Event::GeneralRef(ref reference)) if in_t => {
+                text.extend(xml_util::decode_general_ref(reference));
+            }
+            Ok(Event::End(ref e)) => match e.local_name().as_ref() {
+                b"defRPr" | b"rPr" => open = None,
+                b"t" => {
+                    in_t = false;
+                    let mut read: String = std::mem::take(&mut text);
+                    if field.is_none() && !read.is_empty() {
+                        if paragraph.style.overridden_by(run.style).all_caps == Some(true) {
+                            read = read.to_uppercase();
+                        }
+                        push(&mut runs, DataLabelRun::Text(read), &paragraph, &run);
+                    }
+                }
+                b"fld" => {
+                    if let Some(kind) = field.take() {
+                        push(&mut runs, DataLabelRun::Field(kind), &paragraph, &run);
+                    }
+                }
+                b"rich" => break,
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    runs
+}
+
+/// Whether every run that prints anything looks like the first one, and like
+/// text a chart sets by its one style.
+fn looks_alike(runs: &[crate::ir::ChartRichRun]) -> bool {
+    let mut shown = runs.iter().filter(
+        |run| !matches!(&run.content, crate::ir::DataLabelRun::Text(text) if text.trim().is_empty()),
+    );
+    let Some(first) = shown.next() else {
+        return true;
+    };
+    let alike = |run: &crate::ir::ChartRichRun| {
+        (run.style, &run.typeface, run.underline) == (first.style, &first.typeface, false)
+    };
+    alike(first) && shown.all(alike)
+}
+
 /// What a title's `<c:tx><c:rich>` says.
 struct ParsedRichText {
     text: String,
@@ -2221,6 +2435,8 @@ struct ParsedChartTitle {
     overlay: bool,
     /// Byte offsets into `text` where a new paragraph or line starts.
     paragraph_starts: Vec<usize>,
+    /// The title's runs, where they look different from one another.
+    runs: Vec<crate::ir::ChartRichRun>,
 }
 
 /// Whether a title is turned by other than a quarter (20 or -45 degrees,
@@ -2277,6 +2493,7 @@ fn rich_scope_style<'a>(
 fn parse_chart_title(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> ParsedChartTitle {
     let mut overlay: bool = false;
     let mut paragraph_starts: Vec<usize> = Vec::new();
+    let mut runs: Vec<crate::ir::ChartRichRun> = Vec::new();
     let mut text = String::new();
     let mut in_t = false;
     let mut names_own_text = false;
@@ -2308,6 +2525,7 @@ fn parse_chart_title(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> P
                 } else if local.as_ref() == b"rich" {
                     // Consumes through `</c:rich>`, text included, so `a:t`
                     // never reaches the arm below.
+                    runs = read_rich_runs(&mut reader.clone(), scheme);
                     let rich: ParsedRichText = parse_chart_rich_text(reader, scheme);
                     turn = rich.turn;
                     typeface = rich.typeface.or(typeface);
@@ -2370,7 +2588,15 @@ fn parse_chart_title(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> P
     } else {
         Some(trimmed)
     };
+    if looks_alike(&runs) {
+        runs.clear();
+    }
+    for run in &mut runs {
+        run.style = tx_pr_style.overridden_by(run.style);
+        run.typeface = run.typeface.take().or_else(|| typeface.clone());
+    }
     ParsedChartTitle {
+        runs,
         text: title,
         names_own_text,
         style: tx_pr_style.overridden_by(rich_style),
@@ -2714,6 +2940,7 @@ fn parse_single_series(
     let mut trendlines: Vec<crate::ir::ChartTrendline> = Vec::new();
     let mut error_bars: Vec<crate::ir::ChartErrorBars> = Vec::new();
     let mut point_formats: Vec<(usize, String)> = Vec::new();
+    let mut label_range: Vec<Option<String>> = Vec::new();
 
     loop {
         match reader.read_event() {
@@ -2772,6 +2999,7 @@ fn parse_single_series(
                 // So do these, for their own lines.
                 b"trendline" => trendlines.push(parse_trendline(reader, scheme)),
                 b"errBars" => error_bars.extend(parse_error_bars(reader, scheme)),
+                b"datalabelsRange" => label_range = parse_label_range(reader),
                 // A scatter or bubble series' X values. The first series'
                 // also stand in as the chart's categories, for the plots that
                 // have no X axis of their own; every series keeps its own
@@ -2806,6 +3034,7 @@ fn parse_single_series(
         }
     }
 
+    data_labels.range = label_range;
     stated_outlines.retain(|(index, _)| *index < values.len());
     let outline_count = (stated_outlines.iter().map(|(index, _)| index + 1).max()).unwrap_or(0);
     let mut point_outlines = vec![None; outline_count];
@@ -3145,6 +3374,7 @@ fn parse_data_labels(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> D
     }
 
     extension.shape(&mut labels.frame);
+    labels.show_range = extension.show_range.unwrap_or(false);
     if leaders && !leaders_hidden {
         labels.leader_lines = leader_style.or(Some(crate::ir::ChartSeriesOutline {
             width_pt: LEADER_LINE_PT,
@@ -3176,6 +3406,10 @@ struct LabelExtension {
     geometry: Option<(String, Vec<f64>)>,
     /// `<c15:layout>`'s width and height, as fractions of the chart's.
     size: Option<(f64, f64)>,
+    /// `<c15:showDataLabelsRange>`.
+    show_range: Option<bool>,
+    /// `<c15:dlblFTEntry>`: the text of the cell each field names, by its id.
+    cells: Vec<(String, String)>,
 }
 
 impl LabelExtension {
@@ -3188,9 +3422,18 @@ impl LabelExtension {
     }
 }
 
+/// Which text of a field's cell is being read.
+#[derive(Clone, Copy)]
+enum LabelCellPart {
+    None,
+    Id,
+    Text,
+}
+
 /// Read a label's `<c:extLst>`, whose start tag was read.
 fn parse_label_extension(reader: &mut Reader<&[u8]>) -> LabelExtension {
     let mut extension = LabelExtension::default();
+    let mut part = LabelCellPart::None;
     let (mut width, mut height): (Option<f64>, Option<f64>) = (None, None);
     let number = |e: &quick_xml::events::BytesStart<'_>| {
         stated_fraction(e).filter(|fraction| *fraction > 0.0)
@@ -3213,8 +3456,29 @@ fn parse_label_extension(reader: &mut Reader<&[u8]>) -> LabelExtension {
                 }
                 b"w" => width = number(e),
                 b"h" => height = number(e),
+                b"showDataLabelsRange" => extension.show_range = Some(ct_boolean(e)),
+                b"txfldGUID" => part = LabelCellPart::Id,
+                b"v" => part = LabelCellPart::Text,
+                b"dlblFTEntry" if extension.cells.len() < MAX_RICH_RUNS => {
+                    extension.cells.push(Default::default());
+                }
                 _ => {}
             },
+            Ok(Event::Text(ref text)) => {
+                if let (Some(cell), Ok(value)) = (
+                    extension.cells.last_mut(),
+                    text.xml_content(OOXML_XML_VERSION),
+                ) {
+                    match part {
+                        LabelCellPart::Id => cell.0.push_str(value.trim()),
+                        LabelCellPart::Text => cell.1.push_str(&value),
+                        LabelCellPart::None => {}
+                    }
+                }
+            }
+            Ok(Event::End(ref e)) if matches!(e.local_name().as_ref(), b"txfldGUID" | b"v") => {
+                part = LabelCellPart::None;
+            }
             Ok(Event::End(ref e)) if e.local_name().as_ref() == b"extLst" => break,
             Ok(Event::Eof) | Err(_) => break,
             _ => {}
@@ -3335,7 +3599,10 @@ fn parse_point_data_label(
                             style.color = Some(color);
                         }
                     }
-                    b"rich" if is_start => in_rich = true,
+                    b"rich" if is_start => {
+                        in_rich = true;
+                        point.runs = read_rich_runs(&mut reader.clone(), scheme);
+                    }
                     b"p" if in_rich && is_start => {
                         if paragraphs > 0 {
                             runs.push(DataLabelRun::Text(" ".to_string()));
@@ -3397,6 +3664,16 @@ fn parse_point_data_label(
         extension.shape(&mut look.frame);
     }
     point.size = extension.size;
+    point.show_range = extension.show_range;
+    // A field that names a cell prints that cell's text.
+    for run in &mut point.runs {
+        if let DataLabelRun::Field(kind) = &run.content
+            && let Some(id) = kind.strip_prefix("CELLREF")
+            && let Some((_, text)) = extension.cells.iter().find(|(own, _)| own == id)
+        {
+            run.content = DataLabelRun::Text(text.clone());
+        }
+    }
     point
 }
 
@@ -4241,6 +4518,47 @@ fn resize_chart_cache_to_count<T: Clone>(
             "could not reserve memory for declared chart cache points"
         );
     }
+}
+
+/// Read the cached texts of a `<c15:datalabelsRange>`, whose start tag was
+/// read.
+fn parse_label_range(reader: &mut Reader<&[u8]>) -> Vec<Option<String>> {
+    let mut texts: Vec<Option<String>> = Vec::new();
+    let (mut next, mut at): (usize, Option<usize>) = (0, None);
+    let mut in_v: bool = false;
+    let mut text = String::new();
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
+                b"pt" => at = chart_cache_point_index(e, next),
+                b"v" => in_v = true,
+                _ => {}
+            },
+            Ok(Event::Text(ref part)) if in_v => {
+                if let Ok(value) = part.xml_content(OOXML_XML_VERSION) {
+                    text.push_str(&value);
+                }
+            }
+            Ok(Event::GeneralRef(ref reference)) if in_v => {
+                text.extend(xml_util::decode_general_ref(reference));
+            }
+            Ok(Event::End(ref e)) => match e.local_name().as_ref() {
+                b"v" => in_v = false,
+                b"pt" => {
+                    let read: String = std::mem::take(&mut text);
+                    if let Some(at) = at.take() {
+                        set_chart_cache_point(&mut texts, at, Some(read), None);
+                        next = at + 1;
+                    }
+                }
+                b"datalabelsRange" => break,
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    texts
 }
 
 /// Parse category labels or scatter x-values from `<c:cat>` / `<c:xVal>` caches.

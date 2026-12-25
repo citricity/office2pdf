@@ -1143,7 +1143,76 @@ fn value_axis_tick_label(chart: &Chart, tick: f64, number_format: Option<&str>) 
     if matches!(chart.grouping, ChartGrouping::PercentStacked) {
         return chart_value_label_formatted(tick / 100.0, number_format.or(Some("0%")));
     }
-    chart_value_label_formatted(tick, number_format)
+    padded_as_formatted(
+        chart,
+        chart_value_label_formatted(tick, number_format),
+        tick,
+        number_format,
+    )
+}
+
+/// `text`, the value as `format` prints it, with the spaces the format keeps
+/// before and after it: one the width of a character for each `_x`, and one
+/// for each `?` of a section without digits. PowerPoint prints them, so the
+/// accounting format moves the labels and the plot beside them.
+fn padded_as_formatted(chart: &Chart, text: String, value: f64, format: Option<&str>) -> String {
+    let Some(format) = format.filter(|format| chart.axis_details.on_slide && format.contains('_'))
+    else {
+        return text;
+    };
+    // What each section keeps before what it prints, and after it.
+    let mut kept: Vec<(usize, usize)> = vec![(0, 0)];
+    let (mut printed, mut quoted): (bool, bool) = (false, false);
+    let mut letters = format.chars();
+    while let Some(letter) = letters.next() {
+        let space: bool = match letter {
+            '"' => {
+                quoted = !quoted;
+                printed = true;
+                continue;
+            }
+            _ if quoted => continue,
+            ';' => {
+                kept.push((0, 0));
+                printed = false;
+                continue;
+            }
+            // A condition or a fraction pads by other rules.
+            '[' | '/' => return text,
+            '*' => {
+                letters.next();
+                continue;
+            }
+            '_' => {
+                letters.next();
+                true
+            }
+            '?' => !format.contains("?."),
+            _ => false,
+        };
+        let Some(section) = kept.last_mut() else {
+            return text;
+        };
+        match (space, printed) {
+            (true, false) => section.0 += 1,
+            (true, true) => section.1 += 1,
+            (false, _) => {
+                // What stood between two printed parts is in the text.
+                printed = true;
+                section.1 = 0;
+            }
+        }
+    }
+    let section: usize = match kept.len() {
+        1 => 0,
+        _ if value > 0.0 => 0,
+        _ if value < 0.0 => 1,
+        2 => 0,
+        _ => 2,
+    };
+    let (before, after): (usize, usize) = kept[section];
+    let spaces = |count: usize| "\u{a0}".repeat(count.min(8));
+    format!("{}{}{}", spaces(before), text.trim(), spaces(after))
 }
 
 /// Format only the axis label: the original category still identifies data
@@ -1717,11 +1786,21 @@ pub(super) fn chart_data_label_fill(chart: &Chart) -> String {
 /// not grow a hole per property (issues #916 and #1011).
 pub(super) fn chart_axis_text_attrs(chart: &Chart, axis: crate::ir::ChartTextStyle) -> String {
     format!(
-        "{}{}{}",
+        "{}{}{}{}",
         chart_axis_text_weight(chart, axis),
+        chart_text_slant(chart, axis),
         chart_axis_text_fill(chart, axis),
         chart_axis_text_tracking(chart, axis)
     )
+}
+
+/// The italics a part of the chart, or the chart for it, asks for.
+fn chart_text_slant(chart: &Chart, style: crate::ir::ChartTextStyle) -> &'static str {
+    if style.italic.or(chart.text_style.italic) == Some(true) {
+        ", style: \"italic\""
+    } else {
+        ""
+    }
 }
 
 /// Add an explicit axis face with the chart's script fallback chain.
@@ -2581,6 +2660,9 @@ fn calibrated_chart_line_metrics_em(family: &str, bold: bool) -> Option<(f64, f6
 /// Advance one chart string in the source Office face where a native metric is
 /// part of the calibration, otherwise in the face rendering resolves locally.
 pub(super) fn chart_text_advance_em(family: &str, bold: bool, text: &str) -> Option<f64> {
+    // A no-break space is as wide as a plain one, which the tables below and
+    // every face hold.
+    let text: &str = &text.replace('\u{a0}', " ");
     let normalized: String = family
         .chars()
         .filter(|character| character.is_ascii_alphanumeric())
@@ -2754,17 +2836,34 @@ pub(super) fn data_label_text(
     percent_base: f64,
 ) -> Option<String> {
     data_label_text_sharing(chart, series, category_index, percent_base, None)
+        .map(|label| label.text)
+}
+
+/// What a data label prints.
+pub(super) struct LabelText<'a> {
+    pub(super) text: String,
+    /// The same with the look of each run, for a label of its own.
+    pub(super) runs: Vec<(String, &'a crate::ir::ChartRichRun)>,
+}
+
+impl From<&str> for LabelText<'_> {
+    fn from(text: &str) -> Self {
+        LabelText {
+            text: text.to_string(),
+            runs: Vec::new(),
+        }
+    }
 }
 
 /// [`data_label_text`], printing `whole_percent` for the point's share where
 /// the labels show whole percents.
-pub(super) fn data_label_text_sharing(
+pub(super) fn data_label_text_sharing<'a>(
     chart: &Chart,
-    series: &crate::ir::ChartSeries,
+    series: &'a crate::ir::ChartSeries,
     category_index: usize,
     percent_base: f64,
     whole_percent: Option<f64>,
-) -> Option<String> {
+) -> Option<LabelText<'a>> {
     let labels = &series.data_labels;
     if labels.is_empty() {
         return None;
@@ -2793,7 +2892,8 @@ pub(super) fn data_label_text_sharing(
         Some("General") => None,
         own => own.or_else(|| series_label_number_format(series)),
     };
-    let value_part = || chart_data_label_text(value, format);
+    let value_part =
+        || padded_as_formatted(chart, chart_data_label_text(value, format), value, format);
     let percent_part = || {
         let percent: f64 = if percent_base == 0.0 {
             0.0
@@ -2814,28 +2914,40 @@ pub(super) fn data_label_text_sharing(
             }
         }
     };
-    if let Some(runs) = point.and_then(|point| point.text.as_ref()) {
-        let text: String = runs
+    let range_part = || labels.range.get(category_index).cloned().flatten();
+    if let Some(stated) = point.and_then(|point| point.text.as_ref()) {
+        let printed = |run: &crate::ir::DataLabelRun| match run {
+            crate::ir::DataLabelRun::Text(text) => Some(text.clone()),
+            crate::ir::DataLabelRun::Field(kind) => match kind.as_str() {
+                "VALUE" | "YVALUE" => Some(value_part()),
+                "CELLRANGE" => range_part(),
+                "SERIESNAME" => series_part(),
+                "CATEGORYNAME" | "XVALUE" => category_part(),
+                "PERCENTAGE" => Some(percent_part()),
+                // A field of a kind not known here.
+                _ => None,
+            },
+        };
+        let runs: Vec<(String, &crate::ir::ChartRichRun)> = point
             .iter()
-            .filter_map(|run| match run {
-                crate::ir::DataLabelRun::Text(text) => Some(text.clone()),
-                crate::ir::DataLabelRun::Field(kind) => match kind.as_str() {
-                    "VALUE" => Some(value_part()),
-                    "SERIESNAME" => series_part(),
-                    "CATEGORYNAME" | "XVALUE" => category_part(),
-                    "PERCENTAGE" => Some(percent_part()),
-                    // A cell-range field's text lives in an extension this
-                    // reader does not keep; printing its `[CELLRANGE]`
-                    // placeholder would be wrong.
-                    _ => None,
-                },
-            })
+            .flat_map(|point| &point.runs)
+            .filter_map(|run| Some((printed(&run.content)?, run)))
             .collect();
+        let text: String = stated.iter().filter_map(printed).collect();
+        // The runs know the texts of the cells that fields name.
+        let text: String = if text.trim().is_empty() {
+            runs.iter().map(|(text, _)| text.as_str()).collect()
+        } else {
+            text
+        };
         let text = text.trim().to_string();
-        return (!text.is_empty()).then_some(text);
+        return (!text.is_empty()).then_some(LabelText { text, runs });
     }
     let shows = |own: Option<bool>, series_level: bool| own.unwrap_or(series_level);
     let mut parts: Vec<String> = Vec::new();
+    if shows(point.and_then(|p| p.show_range), labels.show_range) {
+        parts.extend(range_part().filter(|text| !text.is_empty()));
+    }
     if shows(point.and_then(|p| p.show_series), labels.show_series)
         && let Some(name) = series_part()
     {
@@ -2852,7 +2964,7 @@ pub(super) fn data_label_text_sharing(
     if shows(point.and_then(|p| p.show_percent), labels.show_percent) {
         parts.push(percent_part());
     }
-    (!parts.is_empty()).then(|| parts.join(&labels.separator))
+    (!parts.is_empty()).then(|| parts.join(&labels.separator).as_str().into())
 }
 
 /// Whether the chart is a bubble chart, which the XY plot draws.
@@ -3666,10 +3778,23 @@ fn chart_auto_positive_min_value(chart: &Chart, role: crate::ir::ChartValueAxisR
     match chart.grouping {
         ChartGrouping::Stacked => (0..chart.categories.len())
             .filter_map(|index| {
-                let mut values = axis_series(chart, role)
+                // What is laid over the columns stands on no stack of theirs.
+                let columns: bool = matches!(chart.chart_type, ChartType::Bar | ChartType::Column);
+                let (laid_over, stacked): (Vec<_>, Vec<_>) =
+                    axis_series(chart, role).partition(|series| {
+                        plots_as_line(chart, series)
+                            || columns && matches!(chart.plot_type_of(series), ChartType::Area)
+                    });
+                let alone = laid_over
+                    .into_iter()
+                    .filter_map(|series| series.value_at_point(index))
+                    .reduce(f64::min);
+                let mut values = stacked
+                    .into_iter()
                     .filter_map(|series| series.value_at_point(index))
                     .peekable();
-                values.peek().is_some().then(|| values.sum::<f64>())
+                let total: Option<f64> = values.peek().is_some().then(|| values.sum::<f64>());
+                total.into_iter().chain(alone).reduce(f64::min)
             })
             .fold(f64::INFINITY, f64::min),
         _ => axis_series(chart, role)
@@ -3756,7 +3881,18 @@ fn chart_auto_max_value(chart: &Chart, role: crate::ir::ChartValueAxisRole) -> f
     match chart.grouping {
         ChartGrouping::PercentStacked => 100.0,
         ChartGrouping::Stacked => (0..chart.categories.len())
-            .map(|index| category_total(bar_series(), index))
+            .map(|index| {
+                // Negative bars hang from zero as a stack of their own, while
+                // an area is drawn at the plain sum.
+                let (areas, bars): (Vec<_>, Vec<_>) = bar_series()
+                    .partition(|series| matches!(chart.plot_type_of(series), ChartType::Area));
+                let raised: f64 = bars
+                    .into_iter()
+                    .filter_map(|series| series.value_at_point(index))
+                    .filter(|value| *value > 0.0)
+                    .sum();
+                raised.max(category_total(areas, index))
+            })
             .fold(overlay_max, f64::max),
         ChartGrouping::Clustered => axis_series(chart, role)
             .flat_map(|series| series.present_values())
@@ -5185,6 +5321,7 @@ fn axis_title_text_args(chart: &Chart, style: crate::ir::ChartTextStyle) -> Stri
     if style.bold.or(chart.text_style.bold).unwrap_or(true) {
         args.push_str(", weight: \"bold\"");
     }
+    args.push_str(chart_text_slant(chart, style));
     if let (Some(color), alpha) = chart.text_style.resolved_fill(style) {
         args.push_str(&format!(", fill: {}", chart_text_paint(&color, alpha)));
     }
@@ -5902,7 +6039,8 @@ fn chart_area_title_attrs(chart: &Chart) -> String {
         (Some(color), alpha) => format!(", fill: {}", chart_text_paint(&color, alpha)),
         (None, _) => String::new(),
     };
-    format!("{weight}{fill}")
+    let slant: &str = chart_text_slant(chart, chart.title_text_style);
+    format!("{weight}{slant}{fill}")
 }
 
 /// Draw a chart title in the width of the chart that owns it.

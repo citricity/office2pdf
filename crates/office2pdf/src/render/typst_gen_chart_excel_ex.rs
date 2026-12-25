@@ -9,6 +9,8 @@
 use super::*;
 use crate::ir::{ChartExClassic, ChartExPlot};
 
+/// How far right of the chart area's middle an extended chart's legend stands.
+const ROW_SHIFT_PT: f64 = 1.8;
 /// Clear space between the outermost part on each side and the chart area.
 const EDGE_PT: f64 = 5.47;
 /// Between a tick label, or an axis title, and what stands further in.
@@ -239,7 +241,7 @@ impl<'a> ExLegend<'a> {
                 .map(|(name, _, _)| self.entry_width(name))
                 .sum::<f64>()
                 + (self.entries.len() - 1) as f64 * LEGEND_ENTRY_GAP_PT;
-            let mut x: f64 = w / 2.0 + LEGEND_ROW_SHIFT_PT - taken / 2.0;
+            let mut x: f64 = w / 2.0 + ROW_SHIFT_PT - taken / 2.0;
             for item in &self.entries {
                 entry(x, middle, item);
                 x += self.entry_width(&item.0) + LEGEND_ENTRY_GAP_PT;
@@ -696,7 +698,7 @@ fn write_labels(out: &mut String, canvas: &Canvas, plan: &ChartExClassic) {
     for index in 0..chart.categories.len() {
         for (s, rect) in canvas.bar_rects(ChartValueAxisRole::Primary, index) {
             let series: &crate::ir::ChartSeries = &chart.series[s];
-            let Some(text) = data_label_text(chart, series, index, 0.0) else {
+            let Some(text) = data_label_text_sharing(chart, series, index, 0.0, None) else {
                 continue;
             };
             let label = labels::PointLabel::new(chart, series, index, &text, canvas.frame);

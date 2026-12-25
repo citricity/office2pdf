@@ -24,7 +24,9 @@ const LEADER_CALLOUT_RISE_PT: f64 = 4.6;
 /// One point's label, before it is placed.
 pub(super) struct PointLabel<'a> {
     pub(super) face: Face<'a>,
-    pub(super) lines: Vec<String>,
+    lines: Vec<String>,
+    /// The lines of a text of the label's own.
+    rich: Option<rich::RichText<'a>>,
     /// The size of the text, or of the room it has in a box that is larger.
     pub(super) text_w: f64,
     pub(super) text_h: f64,
@@ -44,9 +46,10 @@ impl<'a> PointLabel<'a> {
         chart: &'a Chart,
         series: &'a ChartSeries,
         index: usize,
-        text: &str,
+        printed: &LabelText<'a>,
         (frame_w, frame_h): (f64, f64),
     ) -> Self {
+        let text: &str = &printed.text;
         let labels: &DataLabels = &series.data_labels;
         let point: Option<&PointDataLabel> = labels.point(index);
         let own = point.and_then(|point| point.look.as_ref());
@@ -86,9 +89,19 @@ impl<'a> PointLabel<'a> {
             .split('\n')
             .flat_map(|line| wrapped_at_spaces(line, room, &|part| face.width(part)))
             .collect();
+        let rich = (!printed.runs.is_empty()).then(|| {
+            let runs = printed.runs.iter().cloned();
+            let base = ChartTextStyle {
+                bold: shared.bold.or(chart.text_style.bold),
+                ..shared
+            };
+            let base_pt: f64 = data_label_text_pt(chart, labels);
+            rich::RichText::new(chart, runs, base, &labels.typeface, base_pt, room)
+        });
         let mut label = PointLabel {
             face,
             lines,
+            rich,
             text_w: 0.0,
             text_h: 0.0,
             position: point.and_then(|point| point.position),
@@ -109,8 +122,20 @@ impl<'a> PointLabel<'a> {
     }
 
     fn measure(&mut self) {
+        if let Some(rich) = &self.rich {
+            (self.text_w, self.text_h) = (rich.width, rich.height);
+            return;
+        }
         self.text_w = self.face.widest(&self.lines);
         self.text_h = self.lines.len() as f64 * self.face.line;
+    }
+
+    /// The height of the lines after the first.
+    pub(super) fn lower_lines_pt(&self) -> f64 {
+        match &self.rich {
+            Some(rich) => (rich.height - self.face.line).max(0.0),
+            None => self.lines.len().saturating_sub(1) as f64 * self.face.line,
+        }
     }
 
     /// How much wider and higher than a plain one this label's box is.
@@ -173,6 +198,9 @@ impl<'a> PointLabel<'a> {
         let (x, y): (f64, f64) = self.middle(centre);
         if let Some(frame) = self.frame {
             self.write_frame(out, frame, (x, y), aim);
+        }
+        if let Some(rich) = &self.rich {
+            return rich.write(out, x, y - rich.height / 2.0);
         }
         let above: f64 = self.lines.len().saturating_sub(1) as f64 * self.face.line / 2.0;
         for (number, line) in self.lines.iter().enumerate() {
@@ -314,7 +342,7 @@ mod tests {
 
     fn drawn(chart: &Chart) -> String {
         let mut out = String::new();
-        PointLabel::new(chart, &chart.series[0], 0, "3", FRAME).write(
+        PointLabel::new(chart, &chart.series[0], 0, &"3".into(), FRAME).write(
             &mut out,
             (100.0, 50.0),
             (100.0, 90.0),
@@ -359,7 +387,7 @@ mod tests {
         let line = series.data_labels.leader_lines.expect("leader lines");
         let leader = |index: usize| {
             let mut out = String::new();
-            let label = PointLabel::new(&moved, series, index, "3", FRAME);
+            let label = PointLabel::new(&moved, series, index, &"3".into(), FRAME);
             label.write_leader(&mut out, &line, (60.0, 80.0), (100.0, 50.0));
             (label.moved, out)
         };
@@ -373,7 +401,7 @@ mod tests {
         let placed = chart(&format!(
             r#"<c:dLbl><c:idx val="0"/><c:layout><c:manualLayout><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="0.1"/><c:y val="0.25"/></c:manualLayout></c:layout>{FLAGS}</c:dLbl>"#
         ));
-        let label = PointLabel::new(&placed, &placed.series[0], 0, "3", FRAME);
+        let label = PointLabel::new(&placed, &placed.series[0], 0, &"3".into(), FRAME);
         let (w, h) = label.extent();
         assert_eq!(
             label.middle((300.0, 150.0)),

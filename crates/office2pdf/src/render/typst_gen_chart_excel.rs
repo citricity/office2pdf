@@ -28,6 +28,8 @@ mod look;
 mod pie;
 #[path = "typst_gen_chart_excel_radar.rs"]
 mod radar;
+#[path = "typst_gen_chart_excel_rich.rs"]
+mod rich;
 #[path = "typst_gen_chart_excel_table.rs"]
 mod table;
 #[path = "typst_gen_chart_excel_3d.rs"]
@@ -54,6 +56,8 @@ const STATED_TITLE_INSET_PT: (f64, f64) = (2.9, 1.5);
 const TITLE_SCALE: f64 = 1.2;
 /// A left axis title's line starts this far right of its band's edge.
 const LEFT_TITLE_LEAD_PT: f64 = 15.0;
+/// The same on a slide.
+const SLIDE_LEFT_TITLE_LEAD_PT: f64 = 12.55;
 /// A right axis title's descent ends this far left of its band's edge.
 const RIGHT_TITLE_TRAIL_PT: f64 = 9.9;
 /// A bottom axis title's descent ends this far above its band's edge.
@@ -70,8 +74,19 @@ const LEGEND_ROW_TRAIL_PT: f64 = 9.4;
 const LEGEND_ROW_LEAD_PT: f64 = 8.6;
 /// The widest a side legend grows, as a share of the chart.
 const SIDE_LEGEND_SHARE: f64 = 0.345;
-/// How far right of the chart area's middle a legend row is centred.
-const LEGEND_ROW_SHIFT_PT: f64 = 1.8;
+/// The column a legend's line sample stands in the middle of; a square's is
+/// twice its side.
+const LEGEND_LINE_CELL_PT: f64 = 24.0;
+/// How far right of the middle of its column a key stands.
+const LEGEND_KEY_SHIFT_PT: f64 = 0.75;
+/// A legend above or below the plot is this much wider than its entries, which
+/// it spreads evenly, but no wider than this share of the chart.
+const LEGEND_ROW_STRETCH: f64 = 1.2;
+const LEGEND_ROW_SHARE: f64 = 0.9;
+/// What the columns of a legend of several rows leave of that width at least.
+const LEGEND_GRID_SPARE_PT: f64 = 1.0;
+/// How much nearer the chart area's edge a legend of several rows ends.
+const LEGEND_GRID_DROP_PT: f64 = 1.5;
 /// In a box the file states: what an entry takes beyond its key and name, and
 /// on top of that beside the plot; from a column's middle, and from a gap in
 /// a lone row, to a key; and the least height of a row, over the text size.
@@ -86,7 +101,6 @@ const BOX_LOWER_LINE_SHARE: f64 = 0.9;
 /// Where a legend starts of which the file states only the corner.
 const STATED_COLUMN_LEAD_PT: f64 = 5.0;
 const STATED_ROW_LIFT_PT: f64 = 0.6;
-const STATED_ROW_SPACE_PT: f64 = 0.6;
 /// Between the plot and a side legend's keys: squares, then line samples.
 const SIDE_LEGEND_LEAD_PT: (f64, f64) = (16.0, 15.6);
 /// How a side legend's lead follows its text size, per point beyond 10pt.
@@ -95,6 +109,8 @@ const SIDE_LEGEND_LEAD_SLOPE: f64 = 0.3;
 const TOP_RIGHT_LEGEND_FOOT_PT: f64 = 6.0;
 /// Between a side legend's widest entry and the chart area's edge.
 const SIDE_LEGEND_TRAIL_PT: f64 = 10.1;
+/// From the chart area's edge to a left legend's entries.
+const SIDE_LEGEND_EDGE_PT: f64 = 7.5;
 /// What a side legend's row takes beyond its line.
 const SIDE_LEGEND_ROW_PT: f64 = 5.9;
 /// A square legend key's side, as a share of the text's window height.
@@ -186,7 +202,12 @@ struct Face<'a> {
 impl<'a> Face<'a> {
     fn new(family: Option<&'a str>, bold: bool, size: f64) -> Self {
         let family: &str = family.unwrap_or(crate::defaults::TYPST_DEFAULT_FONT_FAMILY);
-        let metrics: ChartFaceLineBox = chart_face_line_box_em(family)
+        let own =
+            super::super::pptx_text_layout::windows_shares(family).map(|(ascent, descent)| {
+                ChartFaceLineBox::from_face_metrics_em(ascent, descent, ascent + descent)
+            });
+        let metrics: ChartFaceLineBox = own
+            .or_else(|| chart_face_line_box_em(family))
             .or_else(|| chart_face_line_box_em("Calibri"))
             .unwrap_or(ChartFaceLineBox::from_face_metrics_em(0.95, 0.27, 1.22));
         Face {
@@ -809,7 +830,11 @@ impl<'a> AxisTitle<'a> {
                     - (self.face.ascent + self.face.descent)
                     - last as f64 * self.face.line
             } else {
-                edge + LEFT_TITLE_LEAD_PT
+                edge + if chart.axis_details.on_slide {
+                    SLIDE_LEFT_TITLE_LEAD_PT
+                } else {
+                    LEFT_TITLE_LEAD_PT
+                }
             };
             let into_line: f64 = if deg < 0.0 {
                 self.face.ascent
@@ -947,6 +972,10 @@ struct Legend<'a> {
     lead_slope: f64,
     key_w: f64,
     key_gap: f64,
+    /// The width of the column the keys stand in, their gaps included.
+    key_cell: f64,
+    /// The widest a legend above or below the plot grows.
+    row_room: f64,
     /// The rows of a horizontal legend: entry indices.
     rows: Vec<Vec<usize>>,
     /// The widest entry as it would stand beside the plot without a stated box.
@@ -1081,6 +1110,12 @@ impl<'a> Legend<'a> {
             },
             key_w,
             key_gap,
+            key_cell: if wide_keys {
+                LEGEND_LINE_CELL_PT
+            } else {
+                2.0 * side
+            },
+            row_room: LEGEND_ROW_SHARE * frame.0,
             rows: Vec::new(),
             free_w: 0.0,
             box_columns: 1,
@@ -1096,7 +1131,7 @@ impl<'a> Legend<'a> {
             }),
         };
         if legend.position.is_horizontal() {
-            legend.rows = legend.break_rows(frame.0 - 2.0 * PLOT_INSET_PT);
+            legend.rows = legend.break_rows();
         }
         let boxed: Option<Plot> = legend.stated_box();
         if let Some(stated) = boxed {
@@ -1134,39 +1169,49 @@ impl<'a> Legend<'a> {
         Some(legend)
     }
 
-    /// The space after each entry of a row, which follows the row's mean
-    /// entry width.
-    fn trailing(&self, row: &[usize]) -> f64 {
-        let mean: f64 = row
+    /// What an entry of a row takes: its key's column and its name.
+    fn entry_room(&self, entry: &LegendEntry) -> f64 {
+        entry.width - self.key_w - self.key_gap + self.key_cell
+    }
+
+    /// What the entries of the legend take in one row.
+    fn row_taken(&self) -> f64 {
+        self.entries
             .iter()
-            .map(|index| self.entries[*index].width)
-            .sum::<f64>()
-            / row.len().max(1) as f64;
-        match row.len() {
-            0..=2 => 3.45 + 0.125 * mean,
-            3 => 2.85 + 0.16 * mean,
-            _ => 3.2 + 0.16 * mean,
-        }
+            .map(|entry| self.entry_room(entry))
+            .sum()
     }
 
-    fn row_width(&self, row: &[usize]) -> f64 {
-        row.iter()
-            .map(|index| self.entries[*index].width)
-            .sum::<f64>()
-            + row.len().saturating_sub(1) as f64 * self.trailing(row)
+    /// The space round each entry of a lone row.
+    fn row_space(&self) -> f64 {
+        let taken: f64 = self.row_taken();
+        let width: f64 = (LEGEND_ROW_STRETCH * taken).min(self.row_room);
+        ((width - taken) / (self.entries.len() + 1) as f64).max(0.0)
     }
 
-    fn break_rows(&self, max_w: f64) -> Vec<Vec<usize>> {
+    /// From the start of an entry to its key.
+    fn key_lead(&self) -> f64 {
+        (self.key_cell - self.key_w) / 2.0 + LEGEND_KEY_SHIFT_PT
+    }
+
+    /// How wide the widest entry of a row is.
+    fn column_width(&self) -> f64 {
+        self.widest_entry() - self.key_w - self.key_gap + self.key_cell
+    }
+
+    /// One row, or as few as leave each column room for the widest entry.
+    fn break_rows(&self) -> Vec<Vec<usize>> {
         let all: Vec<usize> = (0..self.entries.len()).collect();
-        if self.row_width(&all) <= max_w {
+        if self.row_taken() <= self.row_room {
             return vec![all];
         }
-        // A legend too wide for one row is set in columns as wide as its
-        // widest entry.
-        let widest: f64 = self.widest_entry();
-        let pitch: f64 = widest + self.trailing(&all);
-        let columns: usize = ((max_w / pitch).floor() as usize).max(1);
-        all.chunks(columns).map(<[usize]>::to_vec).collect()
+        let most: usize = ((self.row_room - LEGEND_GRID_SPARE_PT) / self.column_width())
+            .floor()
+            .max(1.0) as usize;
+        let rows: usize = all.len().div_ceil(most);
+        all.chunks(all.len().div_ceil(rows))
+            .map(<[usize]>::to_vec)
+            .collect()
     }
 
     fn widest_entry(&self) -> f64 {
@@ -1174,6 +1219,15 @@ impl<'a> Legend<'a> {
             .iter()
             .map(|entry| entry.width)
             .fold(0.0, f64::max)
+    }
+
+    /// How much nearer the edge the rows stand than a lone one.
+    fn grid_drop(&self) -> f64 {
+        if self.rows.len() > 1 {
+            LEGEND_GRID_DROP_PT
+        } else {
+            0.0
+        }
     }
 
     fn row_pitch(&self) -> f64 {
@@ -1246,7 +1300,8 @@ impl<'a> Legend<'a> {
             + SIDE_LEGEND_TRAIL_PT
             + self.lead_slope * (self.face.size - CHART_DEFAULT_TEXT_PT);
         let row: f64 = self.rows.len().max(1) as f64 * self.row_pitch() + LEGEND_ROW_BAND_PT
-            - SIDE_LEGEND_ROW_PT;
+            - SIDE_LEGEND_ROW_PT
+            - self.grid_drop();
         match self.position {
             LegendPosition::Left => (side - PLOT_INSET_PT, 0.0, 0.0, 0.0),
             LegendPosition::Right => (0.0, 0.0, side - PLOT_INSET_PT, 0.0),
@@ -1296,31 +1351,26 @@ impl<'a> Legend<'a> {
                 stated.y + LEGEND_ROW_BAND_PT / 4.0 + self.face.ascent - STATED_ROW_LIFT_PT
             }
             (None, LegendPosition::Top) => title_band + LEGEND_ROW_LEAD_PT + self.face.ascent,
-            _ => h - LEGEND_ROW_TRAIL_PT - self.face.descent - below,
+            _ => h - LEGEND_ROW_TRAIL_PT + self.grid_drop() - self.face.descent - below,
         };
-        let mut trailing: f64 = self.trailing(&(0..self.entries.len()).collect::<Vec<usize>>());
-        if self.stated.is_some() {
-            trailing += STATED_ROW_SPACE_PT;
-        }
-        let columns: Option<f64> = (self.rows.len() > 1).then(|| self.widest_entry() + trailing);
+        // Several rows stand in columns, side by side.
+        let column: Option<f64> = (self.rows.len() > 1).then(|| self.column_width());
+        let space: f64 = column.map_or_else(|| self.row_space(), |_| 0.0);
+        let legend_w: f64 = match column {
+            Some(column) => column * self.rows[0].len() as f64,
+            None => self.row_taken() + (self.entries.len() + 1) as f64 * space,
+        };
+        let left: f64 = self
+            .stated
+            .map_or(w / 2.0 - legend_w / 2.0, |stated| stated.x)
+            + space
+            + self.key_lead();
         for (number, row) in self.rows.iter().enumerate() {
-            let row_w: f64 = match columns {
-                Some(column) => column * self.rows[0].len() as f64 - trailing,
-                None => {
-                    row.iter()
-                        .map(|index| self.entries[*index].width)
-                        .sum::<f64>()
-                        + row.len().saturating_sub(1) as f64 * trailing
-                }
-            };
-            let mut x: f64 = match self.stated {
-                Some(stated) => stated.x + trailing,
-                None => w / 2.0 + LEGEND_ROW_SHIFT_PT - row_w / 2.0,
-            };
+            let mut x: f64 = left;
             for index in row {
                 let entry: &LegendEntry = &self.entries[*index];
                 self.write_entry(out, chart, entry, x, first + number as f64 * pitch, attrs);
-                x += columns.unwrap_or(entry.width + trailing);
+                x += column.unwrap_or_else(|| self.entry_room(entry) + space);
             }
         }
     }
@@ -1388,7 +1438,7 @@ impl<'a> Legend<'a> {
         }
         let x: f64 = match (self.stated, self.position) {
             (Some(stated), _) => stated.x + STATED_COLUMN_LEAD_PT,
-            (None, LegendPosition::Left) => SIDE_LEGEND_TRAIL_PT,
+            (None, LegendPosition::Left) => SIDE_LEGEND_EDGE_PT + self.key_lead(),
             _ => w - SIDE_LEGEND_TRAIL_PT - self.widest_entry(),
         };
         let mut y: f64 = match (self.stated, self.position) {
@@ -2550,6 +2600,8 @@ fn write_chart_area(out: &mut String, chart: &Chart, (frame_w, frame_h): (f64, f
 /// The chart title: its lines and the band they take off the plot.
 struct ChartTitle<'a> {
     lines: Vec<String>,
+    /// The lines of a title whose runs look different.
+    rich: Option<rich::RichText<'a>>,
     face: Face<'a>,
     band: f64,
 }
@@ -2577,12 +2629,36 @@ impl<'a> ChartTitle<'a> {
             };
             title_lines(text, starts, &face, max_w)
         });
+        let runs: &[crate::ir::ChartRichRun] = &chart.axis_details.title_runs;
+        let rich = (!runs.is_empty() && !lines.is_empty()).then(|| {
+            let shown = runs.iter().filter_map(|run| match &run.content {
+                crate::ir::DataLabelRun::Text(text) => Some((text.clone(), run)),
+                crate::ir::DataLabelRun::Field(_) => None,
+            });
+            let base = ChartTextStyle {
+                bold: Some(chart.text_style.bold.unwrap_or(true)),
+                ..ChartTextStyle::default()
+            };
+            let size: f64 = (chart.text_style.size_pt).map_or(TITLE_PT, |size| {
+                (size * TITLE_SCALE * 100.0).round() / 100.0
+            });
+            let own_face = &chart.axis_details.typefaces.title;
+            rich::RichText::new(chart, shown, base, own_face, size, max_w)
+        });
+        let height: f64 = rich
+            .as_ref()
+            .map_or(lines.len() as f64 * face.line, |rich| rich.height);
         let band: f64 = if lines.is_empty() || chart.axis_details.title_overlay {
             0.0
         } else {
-            TITLE_BAND_PT + lines.len() as f64 * face.line
+            TITLE_BAND_PT + height
         };
-        ChartTitle { lines, face, band }
+        ChartTitle {
+            lines,
+            rich,
+            face,
+            band,
+        }
     }
 
     /// Set the title, centred on the chart or at the corner it states.
@@ -2606,11 +2682,18 @@ impl<'a> ChartTitle<'a> {
         );
         let (centre, top): (f64, f64) = match chart.title_layout {
             Some(layout) => (
-                layout.x * frame_w + STATED_TITLE_INSET_PT.0 + face.widest(&self.lines) / 2.0,
+                layout.x * frame_w
+                    + STATED_TITLE_INSET_PT.0
+                    + (self.rich.as_ref())
+                        .map_or_else(|| face.widest(&self.lines), |rich| rich.width)
+                        / 2.0,
                 layout.y * frame_h + STATED_TITLE_INSET_PT.1,
             ),
             None => (frame_w / 2.0, head),
         };
+        if let Some(rich) = &self.rich {
+            return rich.write(out, centre, top);
+        }
         let first: f64 = top + face.line - face.descent;
         for (index, line) in self.lines.iter().enumerate() {
             write_text(
@@ -3384,7 +3467,7 @@ impl Canvas<'_> {
 
     fn write_bar_label(&self, out: &mut String, s: usize, index: usize, rect: Plot, total: f64) {
         let series: &crate::ir::ChartSeries = &self.chart.series[s];
-        let Some(text) = data_label_text(self.chart, series, index, total) else {
+        let Some(text) = data_label_text_sharing(self.chart, series, index, total, None) else {
             return;
         };
         let label = labels::PointLabel::new(self.chart, series, index, &text, self.frame);
@@ -3436,7 +3519,7 @@ impl Canvas<'_> {
 
     fn write_point_label(&self, out: &mut String, s: usize, index: usize, (x, y): (f64, f64)) {
         let series: &crate::ir::ChartSeries = &self.chart.series[s];
-        let Some(text) = data_label_text(self.chart, series, index, 0.0) else {
+        let Some(text) = data_label_text_sharing(self.chart, series, index, 0.0, None) else {
             return;
         };
         let label = labels::PointLabel::new(self.chart, series, index, &text, self.frame);

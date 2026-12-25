@@ -539,7 +539,7 @@ const WINDOWS_SHARES: &[(&str, (f64, f64))] = &[
 /// Those of a font that nothing is known of.
 const UNKNOWN_SHARES: (f64, f64) = (0.95, 0.25);
 
-fn windows_shares(family: &str) -> Option<(f64, f64)> {
+pub(super) fn windows_shares(family: &str) -> Option<(f64, f64)> {
     WINDOWS_SHARES
         .iter()
         .find(|(known, _)| known.eq_ignore_ascii_case(family.trim()))

@@ -1632,6 +1632,7 @@ fn every_legend_family_uses_the_legends_own_run_properties() {
         color: Some(Color::new(0xC0, 0x2A, 0x7A)),
         alpha: None,
         ellipsis_overflow: false,
+        italic: None,
         all_caps: None,
     };
     for (chart_type, label) in [
@@ -4792,6 +4793,7 @@ fn sized_bar_chart(size_pt: f64) -> Chart {
         color: None,
         alpha: None,
         ellipsis_overflow: false,
+        italic: None,
         all_caps: None,
     };
     chart
@@ -4850,6 +4852,7 @@ fn title_run_style(
         color,
         alpha: None,
         ellipsis_overflow: false,
+        italic: None,
         all_caps: None,
     }
 }
@@ -5164,6 +5167,7 @@ fn category_labels_take_the_axis_weight() {
         color: None,
         alpha: None,
         ellipsis_overflow: false,
+        italic: None,
         all_caps: None,
     };
     let source: String = chart_source(chart);
@@ -5183,6 +5187,7 @@ fn an_axis_size_overrides_the_chart_space_size_for_that_axis_only() {
         color: None,
         alpha: None,
         ellipsis_overflow: false,
+        italic: None,
         all_caps: None,
     };
     let source: String = chart_source(chart);
@@ -5293,6 +5298,7 @@ fn bar_chart_at(size_pt: Option<f64>, categories: &[&str]) -> Chart {
         color: None,
         alpha: None,
         ellipsis_overflow: false,
+        italic: None,
         all_caps: None,
     };
     chart
@@ -15232,4 +15238,16 @@ fn a_translucent_chart_area_gradient_stays_translucent() {
     // Typst refuses stops that do not start at 0%; the chart must compile.
     crate::render::pdf::compile_to_pdf(&source, &[], None, &[], false, false)
         .expect("the gradient compiles");
+}
+
+/// The spaces a number format keeps are measured as the plain ones they equal,
+/// also where the face at hand has no glyph for them.
+#[test]
+fn a_no_break_space_is_as_wide_as_a_plain_one() {
+    use super::diagrams::chart_text_advance_em;
+    for family in ["Calibri", "Segoe UI"] {
+        let kept = chart_text_advance_em(family, false, "\u{a0}10\u{a0}");
+        assert!(kept.is_some());
+        assert_eq!(kept, chart_text_advance_em(family, false, " 10 "));
+    }
 }

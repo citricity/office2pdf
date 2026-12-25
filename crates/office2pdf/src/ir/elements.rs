@@ -858,6 +858,8 @@ pub struct ChartAxisDetails {
     pub title_overlay: bool,
     /// Byte offsets into the chart title at which a new paragraph starts.
     pub title_paragraph_starts: Vec<usize>,
+    /// The title's runs, where they look different from one another.
+    pub title_runs: Vec<ChartRichRun>,
     /// `<c:catAx><c:tickLblPos val="low"/>` (or `high`): the category labels
     /// keep to the plot's edge instead of following an axis that crosses
     /// inside the plot.
@@ -1255,6 +1257,19 @@ pub struct ChartTextStyle {
     /// part prints in capitals itself, save those two parts share: see
     /// [`ChartAxisDetails::names_as_written`].
     pub all_caps: Option<bool>,
+    /// `a:defRPr@i`.
+    pub italic: Option<bool>,
+}
+
+/// A run of a chart string whose runs look different.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartRichRun {
+    /// The run's text, where a line feed starts a line.
+    pub content: DataLabelRun,
+    /// What the run, or else its paragraph, states.
+    pub style: ChartTextStyle,
+    pub typeface: Option<String>,
+    pub underline: bool,
 }
 
 impl ChartTextStyle {
@@ -1322,6 +1337,7 @@ impl ChartTextStyle {
             alpha,
             ellipsis_overflow: self.ellipsis_overflow || override_style.ellipsis_overflow,
             all_caps: override_style.all_caps.or(self.all_caps),
+            italic: override_style.italic.or(self.italic),
         }
     }
 }
@@ -1554,6 +1570,12 @@ pub struct DataLabels {
     /// `<c:showLeaderLines>` with `<c:leaderLines>` — the line that joins a
     /// moved label to its slice.
     pub leader_lines: Option<ChartSeriesOutline>,
+    /// `<c15:showDataLabelsRange>` — the text of the point's cell in
+    /// [`Self::range`].
+    pub show_range: bool,
+    /// `<c15:datalabelsRange>` — the texts of the cells the labels name, by
+    /// point.
+    pub range: Vec<Option<String>>,
 }
 
 /// The painted box of a data label.
@@ -1585,12 +1607,16 @@ pub struct PointDataLabel {
     pub deleted: bool,
     /// `<c:tx><c:rich>` — custom text that replaces the generated label.
     pub text: Option<Vec<DataLabelRun>>,
+    /// The same text with the look of each run.
+    pub runs: Vec<ChartRichRun>,
     /// The point's own `showVal`, `showCatName`, `showSerName`, and
     /// `showPercent`, where it states them.
     pub show_value: Option<bool>,
     pub show_category: Option<bool>,
     pub show_series: Option<bool>,
     pub show_percent: Option<bool>,
+    /// The point's own `showDataLabelsRange`.
+    pub show_range: Option<bool>,
     /// The format of the point's own cell, where it differs from the series'
     /// (`<c:pt formatCode>`).
     pub number_format: Option<String>,
@@ -1635,6 +1661,8 @@ impl Default for DataLabels {
             points: Vec::new(),
             frame: None,
             leader_lines: None,
+            show_range: false,
+            range: Vec::new(),
         }
     }
 }
@@ -1651,14 +1679,19 @@ impl DataLabels {
 
     /// Whether anything at all is printed.
     pub fn is_empty(&self) -> bool {
-        !(self.show_value || self.show_category || self.show_series || self.show_percent)
+        !(self.show_value
+            || self.show_category
+            || self.show_series
+            || self.show_percent
+            || (self.show_range && !self.range.is_empty()))
             && self.points.iter().all(|point| {
                 point.deleted
                     || (point.text.is_none()
                         && !point.show_value.unwrap_or(false)
                         && !point.show_category.unwrap_or(false)
                         && !point.show_series.unwrap_or(false)
-                        && !point.show_percent.unwrap_or(false))
+                        && !point.show_percent.unwrap_or(false)
+                        && !(point.show_range.unwrap_or(false) && !self.range.is_empty()))
             })
     }
 }
