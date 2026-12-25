@@ -719,6 +719,16 @@ fn justified_lines_reach_the_edge_but_the_last_does_not() {
 }
 
 #[test]
+fn a_justified_line_of_one_word_stays_where_it_starts() {
+    let lines = Text::new(&["m mmmmmmmm mm mm"])
+        .size(advance("mmmmmmmm", 20.0) + 1.0, 200.0)
+        .style(|style| style.alignment = Some(Alignment::Justify))
+        .lines();
+    assert_near(lines[0].1, 0.0);
+    assert_near(lines[1].1, 0.0);
+}
+
+#[test]
 fn the_first_line_of_every_justified_bullet_reaches_the_edge() {
     let width = 30.0 + advance("m m m", 20.0) + 6.0;
     let glyphs = Text::new(&["m m m m", "m m m m"])

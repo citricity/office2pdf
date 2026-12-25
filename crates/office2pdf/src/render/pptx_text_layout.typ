@@ -738,8 +738,9 @@
             if gaps > 0 { gap = (room - ease * lack) / gaps } else { x += room / 2 }
           } else if spaces.len() > 0 {
             extra = room / spaces.map(f => f.at(1).len()).sum()
-          } else {
-            // Nothing can give: the text stands in the middle.
+          } else if l.fi == 2 {
+            // Nothing can give: distributed text stands in the middle, and
+            // justified text where it starts.
             x += room / 2
           }
         }
