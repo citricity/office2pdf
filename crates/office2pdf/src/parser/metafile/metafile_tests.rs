@@ -1149,6 +1149,14 @@ fn a_picture_is_written_once_and_decoded_when_drawn() {
     assert_eq!(svg.matches("base64").count(), 1);
     assert_eq!(svg.matches("<use ").count(), 200);
     assert_reads(&svg);
+    // A large one is decoded for each use, so it is not drawn as often.
+    records[0] = plus_picture(3, &png_of(4000));
+    records[1..].fill(plus_draw_picture(
+        3,
+        [0.0, 0.0, 4e3, 4e3],
+        [0.0, 0.0, 9.0, 9.0],
+    ));
+    assert!((1..10).contains(&plus_only(&records).matches("<use ").count()));
 }
 
 /// 200 pictures of 16 million pixels each, all in one small file.

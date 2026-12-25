@@ -841,13 +841,18 @@ impl DeviceContext {
         })
     }
 
-    /// Place a picture that has been written. The SVG reader takes a copy of
-    /// it for each use, so those count as if they were written out.
+    /// Place a picture that has been written. What reads the SVG decodes it
+    /// anew for each use, so those count as if they were written out.
     pub(super) fn emit_defined_image(&mut self, corners: [Point; 4], image: &mut DefinedImage) {
-        if self.muted || image.length.saturating_mul(image.uses + 1) > MAX_OUTPUT {
+        let uses = image.uses + 1;
+        let pixels = u64::from(image.size.0) * u64::from(image.size.1);
+        if self.muted
+            || image.length.saturating_mul(uses) > MAX_OUTPUT
+            || pixels.saturating_mul(uses as u64) > MAX_PIXELS
+        {
             return;
         }
-        image.uses += 1;
+        image.uses = uses;
         self.emit_in(
             corners,
             &format!(
