@@ -31,7 +31,7 @@ use super::theme::{
     ColorMapData, PptxMasterTextStyles, ThemeData, parse_color_from_empty, parse_color_from_start,
 };
 use crate::ir::Color;
-use crate::parser::xml_util::{get_attr_i64, get_attr_str};
+use crate::parser::xml_util::{get_attr_emu, get_attr_i64, get_attr_str};
 
 /// Resolved placeholder position and size, in EMU, with the rotation the
 /// same `<a:xfrm>` declares.
@@ -58,6 +58,9 @@ struct LayerPlaceholder {
     /// What an `<a:xfrm>` states, even an empty one: PowerPoint takes nought
     /// for what is missing and asks no further.
     stated_position: Option<PlaceholderGeometry>,
+    /// Whether it stands in a group, where PowerPoint takes it for a shape: it
+    /// prints itself, and gives no placeholder of a slide its place.
+    in_group: bool,
     /// Parsed `<a:lstStyle>` from the placeholder's own `<p:txBody>`.
     text_defaults: Option<PptxTextBodyStyleDefaults>,
     /// Attributes stated on the placeholder's `<a:bodyPr>`. This is where a
@@ -306,7 +309,7 @@ impl PlaceholderGeometryMap {
         let position = if ph_idx == Some(ORPHAN_IDX) {
             of_master(ph_type)
         } else {
-            match_in_layer(&self.layout, ph_type, ph_idx).and_then(|entry| {
+            match_in_layer(&self.layout, ph_type, ph_idx, false).and_then(|entry| {
                 entry
                     .stated_position
                     .or_else(|| of_master(entry.ph_type.as_deref()))
@@ -401,7 +404,7 @@ fn find_in_layer<'a>(
     ph_type: Option<&str>,
     ph_idx: Option<&str>,
 ) -> Option<&'a LayerPlaceholder> {
-    match_in_layer(entries, ph_type, ph_idx).or_else(|| {
+    match_in_layer(entries, ph_type, ph_idx, true).or_else(|| {
         ph_type?;
         entries
             .iter()
@@ -411,30 +414,30 @@ fn find_in_layer<'a>(
 
 /// Match a slide placeholder against layout placeholders as PowerPoint does:
 /// title family by type, `dt`/`ftr`/`sldNum` by type, everything else by
-/// `idx` (defaulting to "0").
+/// `idx` (defaulting to "0"). Those in groups count only `with_groups`.
 fn match_in_layer<'a>(
     entries: &'a [LayerPlaceholder],
     ph_type: Option<&str>,
     ph_idx: Option<&str>,
+    with_groups: bool,
 ) -> Option<&'a LayerPlaceholder> {
-    if is_title_family(ph_type)
-        && let Some(entry) = entries
+    let entries = || {
+        entries
             .iter()
-            .find(|entry| is_title_family(entry.ph_type.as_deref()))
+            .filter(move |entry| with_groups || !entry.in_group)
+    };
+    if is_title_family(ph_type)
+        && let Some(entry) = entries().find(|entry| is_title_family(entry.ph_type.as_deref()))
     {
         return Some(entry);
     }
     if matches!(ph_type, Some("dt") | Some("ftr") | Some("sldNum"))
-        && let Some(entry) = entries
-            .iter()
-            .find(|entry| entry.ph_type.as_deref() == ph_type)
+        && let Some(entry) = entries().find(|entry| entry.ph_type.as_deref() == ph_type)
     {
         return Some(entry);
     }
     let idx: &str = ph_idx.unwrap_or("0");
-    entries
-        .iter()
-        .find(|entry| entry.ph_idx.as_deref().unwrap_or("0") == idx)
+    entries().find(|entry| entry.ph_idx.as_deref().unwrap_or("0") == idx)
 }
 
 /// Match against master placeholders by normalized type only: masters give
@@ -557,16 +560,16 @@ fn scan_layer_placeholders(
                 if let Some(state) = current.as_mut()
                     && state.in_xfrm
                 {
-                    state.x = get_attr_i64(e, b"x");
-                    state.y = get_attr_i64(e, b"y");
+                    state.x = get_attr_emu(e, b"x");
+                    state.y = get_attr_emu(e, b"y");
                 }
             }
             b"ext" => {
                 if let Some(state) = current.as_mut()
                     && state.in_xfrm
                 {
-                    state.cx = get_attr_i64(e, b"cx");
-                    state.cy = get_attr_i64(e, b"cy");
+                    state.cx = get_attr_emu(e, b"cx");
+                    state.cy = get_attr_emu(e, b"cy");
                 }
             }
             _ => {}
@@ -575,11 +578,13 @@ fn scan_layer_placeholders(
 
     let mut entries: Vec<LayerPlaceholder> = Vec::new();
     let mut current: Option<Current> = None;
+    let mut groups: usize = 0;
 
     loop {
         let position = reader.buffer_position() as usize;
         match reader.read_event() {
             Ok(Event::Start(ref e)) => {
+                groups += usize::from(e.local_name().as_ref() == b"grpSp");
                 if matches!(e.local_name().as_ref(), b"spPr" | b"style")
                     && let Some(state) = current.as_mut()
                 {
@@ -654,6 +659,7 @@ fn scan_layer_placeholders(
                             .push_str(xml.get(state.properties_from..to).unwrap_or_default());
                     }
                 }
+                b"grpSp" => groups = groups.saturating_sub(1),
                 b"sp" | b"pic" => {
                     if let Some(state) = current.take()
                         && state.has_ph
@@ -680,6 +686,7 @@ fn scan_layer_placeholders(
                         });
                         entries.push(LayerPlaceholder {
                             stated_position,
+                            in_group: groups > 0,
                             ph_type: state.ph_type,
                             ph_idx: state.ph_idx,
                             geometry,

@@ -5065,8 +5065,7 @@ fn resize_chart_cache_to_count<T: Clone>(
     let Some(point_count) = point_count else {
         return;
     };
-    // A count far past the points held asks for nothing but memory.
-    let point_count: usize = point_count.min(super::chart_sparse::allowed_slots(points.len()));
+    let point_count: usize = point_count.min(MAX_CHART_CACHE_POINTS);
     if point_count <= points.len() {
         return;
     }
@@ -5247,6 +5246,8 @@ fn parse_category_data(reader: &mut Reader<&[u8]>) -> (Vec<String>, Option<Categ
     }
 
     if !in_multi_level_cache {
+        // The chart's counts are cut to what all its points ask for. Names may
+        // be few beside many values, and the plot is as long as they state.
         resize_chart_cache_to_count(&mut categories, point_count, String::new());
     }
     (categories, format_code)
@@ -5371,7 +5372,14 @@ fn parse_value_data(reader: &mut Reader<&[u8]>) -> ValueData {
         }
     }
 
-    resize_chart_cache_to_count(&mut values, point_count, f64::NAN);
+    // Each series keeps its own, so a count far past the points held asks for
+    // nothing but memory.
+    let slots: usize = super::chart_sparse::allowed_slots(values.len());
+    resize_chart_cache_to_count(
+        &mut values,
+        point_count.map(|count| count.min(slots)),
+        f64::NAN,
+    );
     ValueData {
         values,
         format_code,

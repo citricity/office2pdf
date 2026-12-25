@@ -2227,6 +2227,34 @@ fn test_unkerned_run_states_the_decision_on_itself_not_document_wide() {
     );
 }
 
+/// Typst mixes up the glyphs of text set from right to left without kerning,
+/// and the export then loses the whole document. A mark alone turns the spaces
+/// before a number around, and so do the scripts beyond the basic plane.
+#[test]
+fn marks_that_turn_text_around_keep_kerning_on() {
+    let source = |text: &str| {
+        let style = TextStyle {
+            font_family: Some("Arial".to_string()),
+            pair_kerning: Some(PairKerning::Never),
+            ..TextStyle::default()
+        };
+        let page = make_flow_page(vec![styled_paragraph(text, style)]);
+        generate_typst(&make_doc(vec![page])).unwrap().source
+    };
+    for text in [
+        "a \u{200F}   5",
+        "a \u{202B}   b",
+        "a \u{202E}   b",
+        "a \u{2067}   b",
+        "\u{1E900}   \u{1E901}",
+        "\u{10900}   \u{10901}",
+    ] {
+        let source = source(text);
+        assert!(!source.contains("kerning: false"), "{text:?}: {source}");
+    }
+    assert!(source("a \u{200E}   5").contains("kerning: false"));
+}
+
 #[test]
 fn test_run_without_kern_element_emits_kerning_false() {
     // The masthead of 08_newsletter_en: 22pt Arial Bold, centred, which Word

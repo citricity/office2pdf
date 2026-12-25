@@ -806,8 +806,8 @@ struct ChartRef {
 type ChartMap = HashMap<String, (Chart, Option<(String, String)>)>;
 
 // Re-export shared XML utilities so submodules can use `super::get_attr_str` etc.
-use super::xml_util::get_attr_i64;
 use super::xml_util::get_attr_str;
+use super::xml_util::{get_attr_emu, get_attr_i64};
 
 #[cfg(test)]
 #[path = "pptx_tests.rs"]

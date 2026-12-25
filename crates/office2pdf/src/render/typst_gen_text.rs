@@ -8315,13 +8315,15 @@ fn rtl_shaping_exemption_is_active() -> bool {
 /// Text that merely *reads* `dir: rtl` costs the document its kerning rule and
 /// nothing else, which is the side to be wrong on.
 pub(super) fn source_shapes_right_to_left(source: &str) -> bool {
-    // The strong right-to-left blocks, as `xlsx_cells::strong_direction` reads
-    // them: Hebrew, Arabic and its supplements, Syriac, Thaana, and the Arabic
-    // presentation forms.
-    source
-        .chars()
-        .any(|ch| matches!(ch as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF))
-        || source.contains("dir: rtl")
+    // The strong right-to-left blocks: Hebrew, Arabic and its supplements,
+    // Syriac, Thaana, the Arabic presentation forms and the scripts beyond the
+    // basic plane, with the marks that turn any text around.
+    source.chars().any(|ch| {
+        matches!(ch as u32,
+            0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF
+                | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF
+                | 0x200F | 0x202B | 0x202E | 0x2067)
+    }) || source.contains("dir: rtl")
 }
 
 /// Whether a run needs a `#text(...)` of its own purely to state kerning.
