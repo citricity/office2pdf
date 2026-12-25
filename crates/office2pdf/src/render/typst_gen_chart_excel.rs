@@ -2280,7 +2280,8 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         chart_secondary_axis(chart).filter(|_| !horizontal);
     let secondary_drawn: Option<&crate::ir::ChartSecondaryValueAxis> =
         secondary.filter(|axis| !axis.deleted);
-    let secondary_face: Option<Face> = secondary_drawn.map(|axis| {
+    let secondary_labelled = secondary_drawn.filter(|_| !details.secondary_value_labels_hidden);
+    let secondary_face: Option<Face> = secondary_labelled.map(|axis| {
         Face::new(
             axis.text_font_family
                 .as_deref()
@@ -2623,10 +2624,23 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
             }
         } else if held && !horizontal && left_labels {
             if !on_right && side_seat(value_scale_primary).share() == 0.0 {
-                let least: f64 = (left_face.clearance() + left_w + STATED_SIDE_LABEL_EDGE_PT)
-                    .min(frame_w - plot.w);
+                let least: f64 = left_face.clearance() + left_w + STATED_SIDE_LABEL_EDGE_PT;
                 moved = least > plot.x;
                 plot.x = plot.x.max(least);
+                if moved {
+                    plot.w = plot.w.min(frame_w - plot.x).max(MIN_PLOT_PT);
+                }
+                // So do those of a second axis, across the plot.
+                if let Some(face) = &secondary_face {
+                    let most: f64 = frame_w
+                        - face.widest(&right_labels)
+                        - face.clearance()
+                        - STATED_SIDE_LABEL_EDGE_PT;
+                    if plot.right() > most {
+                        plot.x = (most - plot.w).max(least.min(plot.x));
+                        plot.w = (most - plot.x).max(MIN_PLOT_PT);
+                    }
+                }
             }
             let least: f64 = left_face.line / 2.0;
             plot.y = plot.y.max(least.min(frame_h - plot.h));
@@ -3322,8 +3336,10 @@ fn stacks(chart: &Chart, series: &crate::ir::ChartSeries) -> bool {
 fn series_span(chart: &Chart, s: usize, index: usize, crossing: f64) -> Option<Span> {
     let series: &crate::ir::ChartSeries = chart.series.get(s)?;
     if !stacks(chart, series) {
+        let base: Option<f64> =
+            (series.drawn.as_ref()).and_then(|drawn| drawn.bases.get(index).copied());
         return Some(Span {
-            base: crossing,
+            base: base.unwrap_or(crossing),
             end: series.drawn_at_point(index)?,
             unit: series.drawn_unit(index),
         });
@@ -3719,7 +3735,14 @@ impl Canvas<'_> {
             })
             .collect();
         let band: f64 = self.band();
-        let bars: BandBars = band_bars(band, slots.len(), self.chart.bar_band_layout);
+        // Each group of bars has its own gap and overlap.
+        let layout: crate::ir::BarBandLayout = (self.chart.axis_details.bar_groups.iter())
+            .find(|group| {
+                self.chart.axis_details.on_slide
+                    && slots.first().is_some_and(|s| group.series.contains(s))
+            })
+            .map_or(self.chart.bar_band_layout, |group| group.layout);
+        let bars: BandBars = band_bars(band, slots.len(), layout);
         slots
             .into_iter()
             .enumerate()

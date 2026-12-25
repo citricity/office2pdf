@@ -828,6 +828,8 @@ pub struct ChartAxisDetails {
     /// `<c:valAx><c:tickLblPos val="none"/>`: the value axis is drawn but
     /// prints no tick labels.
     pub value_labels_hidden: bool,
+    /// The same of the second value axis.
+    pub secondary_value_labels_hidden: bool,
     /// `<c:catAx><c:tickLblPos val="none"/>`: the category axis is drawn but
     /// prints no labels.
     pub category_labels_hidden: bool,
@@ -862,6 +864,8 @@ pub struct ChartAxisDetails {
     pub chart_style: Option<i64>,
     /// The lines and bars that groups of series draw between their points.
     pub joins: Vec<ChartJoins>,
+    /// Each `<c:barChart>` of a chart with several.
+    pub bar_groups: Vec<ChartBarGroup>,
     /// `<c:serLines>` of a stacked bar family: lines joining each series'
     /// ends from bar to bar.
     pub stack_lines: Option<ChartLine>,
@@ -2060,6 +2064,18 @@ pub struct ChartDrawnValues {
     pub units: Vec<f64>,
     /// The heights are shares of each category's whole.
     pub shares: bool,
+    /// Where bars that stand on one another start, one for each point; empty
+    /// for what starts at the axis.
+    pub bases: Vec<f64>,
+}
+
+/// How the bars of one `<c:barChart>` stand to one another.
+#[derive(Debug, Clone)]
+pub struct ChartBarGroup {
+    /// Which of the chart's series it holds.
+    pub series: std::ops::Range<usize>,
+    pub grouping: ChartGrouping,
+    pub layout: BarBandLayout,
 }
 
 /// What a chart style (`c:style`) makes of a chart's automatic colours.

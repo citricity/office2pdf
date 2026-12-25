@@ -2661,3 +2661,89 @@ fn a_chart_that_says_nothing_of_a_title_has_none() {
         );
     assert!(!has_label(&drawn(&xml, None).1, "Spend"));
 }
+
+/// Columns over 0..60 with a second group on an axis of its own.
+fn with_second_axis(tag: &str, head: &str, ser: &[&[f64]], first: &str, axis: &str) -> String {
+    let more: String = (ser.iter().enumerate())
+        .map(|(at, numbers)| {
+            let at: usize = at + 1;
+            format!(
+                r#"<c:ser><c:idx val="{at}"/><c:order val="{at}"/>{}</c:ser>"#,
+                values("val", numbers)
+            )
+        })
+        .collect();
+    let family = (
+        "barChart",
+        COLUMNS.1.replace("clustered", first).leak() as &str,
+    );
+    chart_xml(2, family, &names(&["A", "B"]), &[55.0, 31.0], 10)
+        .replacen(
+            "<c:catAx>",
+            &format!(
+                r#"<c:{tag}>{head}{more}<c:axId val="3"/><c:axId val="4"/></c:{tag}><c:catAx>"#
+            ),
+            1,
+        )
+        .replace(
+            "</c:valAx>",
+            &format!(
+                r#"</c:valAx><c:valAx><c:axId val="4"/><c:scaling><c:orientation val="minMax"/></c:scaling>{axis}<c:crossAx val="3"/><c:crosses val="max"/></c:valAx><c:catAx><c:axId val="3"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="1"/><c:axPos val="b"/><c:crossAx val="4"/><c:crosses val="autoZero"/></c:catAx>"#
+            ),
+        )
+}
+
+const LINE: &str = r#"<c:grouping val="standard"/>"#;
+
+/// A second axis' labels go where it says so, and the axis with them where it
+/// is deleted: PowerPoint reads its lines against the first then.
+#[test]
+fn a_second_axis_is_hidden_or_deleted() {
+    let shown = |state: &str| {
+        let axis = format!(r#"{state}<c:axPos val="r"/><c:tickLblPos val="nextTo"/>"#);
+        let xml = with_second_axis("lineChart", LINE, &[&[0.29, 0.18]], "clustered", &axis);
+        drawn(&xml, None)
+    };
+    let (chart, source) = shown(r#"<c:delete val="0"/>"#);
+    assert!(has_label(&source, "0.25"));
+    assert!(chart.unwrap().secondary_value_axis.is_some());
+    let (chart, source) = shown(r#"<c:delete val="1"/>"#);
+    assert!(!has_label(&source, "0.25"));
+    assert!(chart.unwrap().secondary_value_axis.is_none());
+    let hidden = r#"<c:delete val="0"/><c:axPos val="r"/><c:tickLblPos val="none"/>"#;
+    let xml = with_second_axis("lineChart", LINE, &[&[0.29, 0.18]], "clustered", hidden);
+    let (chart, source) = drawn(&xml, None);
+    assert!(!has_label(&source, "0.25"));
+    assert!(chart.unwrap().secondary_value_axis.is_some());
+}
+
+/// The numbers of a second axis beside shares are no shares.
+#[test]
+fn a_second_axis_beside_shares_prints_plain_numbers() {
+    let axis = r#"<c:delete val="0"/><c:axPos val="r"/><c:numFmt formatCode="0%" sourceLinked="1"/><c:tickLblPos val="nextTo"/>"#;
+    let xml = with_second_axis("lineChart", LINE, &[&[0.29, 0.18]], "percentStacked", axis);
+    let (_, source) = drawn(&xml, None);
+    assert!(
+        has_label(&source, "0.25") && source.contains("100%"),
+        "{source}"
+    );
+}
+
+/// Bars on the second axis stand on one another where their own group says so.
+#[test]
+fn a_group_of_bars_stacks_by_its_own_grouping() {
+    let axis = r#"<c:delete val="0"/><c:axPos val="r"/><c:tickLblPos val="nextTo"/>"#;
+    let head = r#"<c:barDir val="col"/><c:grouping val="stacked"/>"#;
+    let pair: [&[f64]; 2] = [&[3.0, -2.0], &[4.0, -5.0]];
+    let (chart, _) = drawn(
+        &with_second_axis("barChart", head, &pair, "clustered", axis),
+        None,
+    );
+    let chart = chart.unwrap();
+    let last = chart.series[2].drawn.as_ref().unwrap();
+    assert_eq!(
+        (&last.values, &last.bases),
+        (&vec![7.0, -7.0], &vec![3.0, -2.0])
+    );
+    assert!(chart.series[0].drawn.is_none());
+}

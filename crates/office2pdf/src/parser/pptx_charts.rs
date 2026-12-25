@@ -18,8 +18,8 @@ use super::theme::{
     resolve_fill_ref, resolve_scheme_color, resolve_theme_line_color,
 };
 use crate::ir::{
-    Chart, ChartAreaFill, ChartAreaGradient, ChartAreaOutline, ChartLine, ChartMarkLook,
-    ChartStyleLook, Color, GradientFill, Shadow,
+    Chart, ChartAreaFill, ChartAreaGradient, ChartAreaOutline, ChartGrouping, ChartLine,
+    ChartMarkLook, ChartStyleLook, ChartType, ChartValueAxisRole, Color, GradientFill, Shadow,
 };
 
 /// The weight of an automatic series line in weights of the theme's first
@@ -593,6 +593,68 @@ fn overlays_stated(chart_xml: &str) -> (bool, bool) {
 const MAX_LEVELS: usize = 16;
 const MAX_CATEGORIES: usize = 100_000;
 
+/// Stand the bars of a group on one another as its own grouping says, where it
+/// is another than the chart's: columns side by side on one axis and stacked
+/// on the other.
+fn stack_bar_groups(chart: &mut Chart) {
+    let whole: f64 = if chart.grouping == ChartGrouping::PercentStacked {
+        100.0
+    } else {
+        1.0
+    };
+    for group in chart.axis_details.bar_groups.clone() {
+        let Some(series) = chart.series.get_mut(group.series) else {
+            continue;
+        };
+        if group.grouping == chart.grouping {
+            continue;
+        }
+        let points: usize = (series.iter().map(|entry| entry.values.len()).max()).unwrap_or(0);
+        // How high the positive and how deep the negative values stand.
+        let mut sums: Vec<(f64, f64)> = vec![(0.0, 0.0); points];
+        let shares: bool = group.grouping == ChartGrouping::PercentStacked;
+        let units: Vec<f64> = (0..points)
+            .map(|index| {
+                let total: f64 = (series.iter())
+                    .filter_map(|entry| entry.value_at_point(index))
+                    .map(f64::abs)
+                    .sum();
+                match shares {
+                    true if total > 0.0 => whole / total,
+                    true => 0.0,
+                    false => whole,
+                }
+            })
+            .collect();
+        for entry in series {
+            let mut drawn = crate::ir::ChartDrawnValues {
+                values: vec![f64::NAN; entry.values.len()],
+                units: units[..entry.values.len()].to_vec(),
+                shares,
+                bases: Vec::new(),
+            };
+            if group.grouping == ChartGrouping::Clustered {
+                for (index, height) in drawn.values.iter_mut().enumerate() {
+                    *height = entry.value_at_point(index).unwrap_or(f64::NAN) * whole;
+                }
+            } else {
+                drawn.bases = vec![0.0; entry.values.len()];
+                for (index, height) in drawn.values.iter_mut().enumerate() {
+                    let Some(value) = entry.value_at_point(index) else {
+                        continue;
+                    };
+                    let (above, below) = &mut sums[index];
+                    let sum: &mut f64 = if value < 0.0 { below } else { above };
+                    drawn.bases[index] = *sum * units[index];
+                    *sum += value;
+                    *height = *sum * units[index];
+                }
+            }
+            entry.drawn = Some(drawn);
+        }
+    }
+}
+
 /// What the chart part says that the shared chart model leaves out: the
 /// levels of a multi-level category axis, and whether a radar is filled.
 pub(super) fn apply_slide_details(chart: &mut Chart, chart_xml: &str, absent_is_true: bool) {
@@ -611,6 +673,21 @@ pub(super) fn apply_slide_details(chart: &mut Chart, chart_xml: &str, absent_is_
     if title_names_nothing(chart_xml) {
         chart.auto_title_deleted = true;
     }
+    if let Some(axis) = &chart.secondary_value_axis
+        && axis.deleted
+        && !chart.value_axis_deleted
+        && chart.grouping != ChartGrouping::PercentStacked
+        && (chart.series.iter())
+            .filter(|series| series.value_axis == ChartValueAxisRole::Secondary)
+            .all(|series| series.plot_type == Some(ChartType::Line))
+    {
+        // PowerPoint reads the lines of a deleted axis against the one left.
+        chart.secondary_value_axis = None;
+        for series in &mut chart.series {
+            series.value_axis = ChartValueAxisRole::Primary;
+        }
+    }
+    stack_bar_groups(chart);
     chart.axis_details.radar_filled = chart_xml.contains("radarStyle val=\"filled\"");
     let Some((count, mut levels)) = category_levels(chart_xml) else {
         return;
