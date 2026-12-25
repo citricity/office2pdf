@@ -107,7 +107,7 @@ pub(super) fn paint(gradient: &ChartAreaGradient, size: Option<(f64, f64)>) -> S
         f64::from(gradient.focus.0).clamp(0.0, 1.0) * w,
         f64::from(gradient.focus.1).clamp(0.0, 1.0) * h,
     );
-    let sides: [((f64, f64), (f64, f64), f64, u16); 4] = [
+    let sides = [
         ((0.0, 0.0), (0.0, h), focus.0, 180),
         ((w, 0.0), (w, h), w - focus.0, 0),
         ((0.0, 0.0), (w, 0.0), focus.1, 270),
