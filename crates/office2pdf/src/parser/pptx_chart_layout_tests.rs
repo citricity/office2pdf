@@ -2569,3 +2569,95 @@ fn texts_on_a_date_axis_stay_as_they_are() {
     let (one, two): (f64, f64) = (x("2022") - x("2021"), x("2030") - x("2022"));
     assert!((one - two).abs() < 0.1, "{one} {two}");
 }
+
+/// A chart whose plot is stated, as shares of the chart's size.
+fn stated_at(xml: &str, [x, y, w, h]: [f64; 4]) -> String {
+    let layout = format!(
+        r#"<c:plotArea><c:layout><c:manualLayout><c:layoutTarget val="inner"/><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="{x}"/><c:y val="{y}"/><c:w val="{w}"/><c:h val="{h}"/></c:manualLayout></c:layout>"#
+    );
+    xml.replace("<c:plotArea><c:layout/>", "<c:plotArea>")
+        .replace("<c:plotArea>", &layout)
+}
+
+/// The names beside bars keep to what a stated plot leaves them, and the axis
+/// to a unit its labels have room for.
+#[test]
+fn names_beside_a_stated_plot_keep_to_their_room() {
+    let xml: String = chart_xml(2, BARS, &names(&["North West England"; 3]), &[5.5; 3], 18);
+    let wide: String = drawn(&stated_at(&xml, [0.5, 0.1, 0.4, 0.7]), None).1;
+    assert!(has_label(&wide, "North West England"));
+    let narrow: String = drawn(&stated_at(&xml, [0.25, 0.1, 0.6, 0.7]), None).1;
+    assert!(!has_label(&narrow, "North West England"));
+    assert!(has_label(&narrow, "England"));
+}
+
+/// A stated plot moves in where its value labels would leave the chart.
+#[test]
+fn a_stated_plot_keeps_its_labels_in_the_chart() {
+    let columns: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[5.5; 2], 18);
+    let place = |x: f64, y: f64, text: &str| -> (f64, f64) {
+        let xml: String = stated_at(&columns, [x, y, 0.6, 0.6]);
+        label_place(&drawn(&xml, None).1, text)
+    };
+    // Out of the chart's left and top edges, both stop at the same place.
+    assert_eq!(place(0.0, 0.2, "A"), place(0.01, 0.2, "A"));
+    assert!(place(0.2, 0.2, "A").0 > place(0.01, 0.2, "A").0 + 20.0);
+    assert_eq!(place(0.2, 0.0, "6"), place(0.2, 0.01, "6"));
+    let bars: String = chart_xml(2, BARS, &names(&["A", "B"]), &[5.5; 2], 18);
+    let last = |w: f64| -> f64 {
+        let xml: String = stated_at(&bars, [0.3, 0.1, w, 0.6]);
+        label_place(&drawn(&xml, None).1, "6").0
+    };
+    assert!((last(0.7) - last(0.69)).abs() < 0.1);
+    assert!(last(0.69) > last(0.6) + 5.0);
+}
+
+/// Names that have no room for their lines under a stated plot stand on one,
+/// and long ones push the plot up.
+#[test]
+fn names_without_room_under_a_stated_plot() {
+    let two: String = chart_xml(2, COLUMNS, &names(&["North West Side"; 4]), &[5.5; 4], 18);
+    let low: String = drawn(&stated_at(&two, [0.1, 0.05, 0.8, 0.83]), None).1;
+    assert!(has_label(&low, "North West Side"));
+    let high: String = drawn(&stated_at(&two, [0.1, 0.05, 0.8, 0.5]), None).1;
+    assert!(!has_label(&high, "North West Side"));
+    let name = "Care and support for older people here";
+    let many: String = chart_xml(2, COLUMNS, &names(&[name; 4]), &[5.5; 4], 18);
+    let foot = |h: f64| label_place(&drawn(&stated_at(&many, [0.1, 0.05, 0.8, h]), None).1, "0").1;
+    // A quarter of 320pt is 80.
+    let lower: f64 = foot(0.85) - foot(0.6);
+    assert!((5.0..60.0).contains(&lower), "{lower}");
+}
+
+/// The names beside lying 3-D bars take the lines their slots are high.
+#[test]
+fn names_beside_3d_bars_are_cut() {
+    let view = r#"<c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:rAngAx val="1"/></c:view3D><c:plotArea>"#;
+    let family = ("bar3DChart", BARS.1);
+    let xml: String =
+        chart_xml(2, family, &names(&[LONG_NAME; 9]), &[3.0; 9], 18).replace("<c:plotArea>", view);
+    let (_, source) = drawn(&xml, None);
+    assert_eq!(labels_where(&source, |text| text.ends_with('…')).len(), 9);
+}
+
+/// A value axis lying down needs 4.04 times its labels' size for each.
+#[test]
+fn a_lying_axis_counts_in_the_units_it_has_room_for() {
+    let odd = |pt: u32| {
+        let xml: String = chart_xml(2, BARS, &names(&["A", "B"]), &[5.5; 2], pt);
+        has_label(&drawn(&xml, None).1, "5")
+    };
+    assert!(odd(18) && !odd(20));
+}
+
+/// A lone series' name is no title over a chart that says nothing of one.
+#[test]
+fn a_chart_that_says_nothing_of_a_title_has_none() {
+    let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[5.5; 2], 18)
+        .replace(r#"<c:autoTitleDeleted val="1"/>"#, "")
+        .replace(
+            r#"<c:order val="0"/>"#,
+            r#"<c:order val="0"/><c:tx><c:v>Spend</c:v></c:tx>"#,
+        );
+    assert!(!has_label(&drawn(&xml, None).1, "Spend"));
+}

@@ -603,6 +603,10 @@ pub(super) fn apply_slide_details(chart: &mut Chart, chart_xml: &str, absent_is_
     if absent_is_true {
         chart.axis_details.title_overlay |= !title;
         chart.axis_details.legend_overlay |= !legend;
+        // Nor is a lone series' name printed over a chart that says nothing
+        // of a title.
+        chart.auto_title_deleted |=
+            !chart.has_automatic_title && !chart_xml.contains("autoTitleDeleted");
     }
     if title_names_nothing(chart_xml) {
         chart.auto_title_deleted = true;
