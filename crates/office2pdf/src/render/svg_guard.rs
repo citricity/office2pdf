@@ -1245,7 +1245,8 @@ struct Walk {
     /// Bitmaps held where the walk stands, inside a filter.
     held_pixels: f64,
     seconds: f64,
-    /// The bitmaps that go into the document, packed.
+    /// The bitmaps that go into the document, packed, and once more while it is
+    /// put together: noise hardly packs.
     kept_bytes: f64,
     /// What goes into the document anew each time the picture is drawn.
     drawn_bytes: f64,
@@ -1351,7 +1352,7 @@ impl Walk {
                 .iter()
                 .flat_map(|filter| filter.primitives()))
             .any(|step| matches!(step.kind(), Kind::Turbulence(_)));
-            self.kept_bytes += pixels * if is_noise { 4.0 } else { 0.5 };
+            self.kept_bytes += pixels * if is_noise { 10.0 } else { 0.8 };
         }
         self.layer_pixels = Some(pixels);
         // The bitmap itself, and what the steps of a filter leave: about
