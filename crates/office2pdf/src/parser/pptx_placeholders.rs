@@ -55,6 +55,9 @@ struct LayerPlaceholder {
     ph_type: Option<String>,
     ph_idx: Option<String>,
     geometry: Option<PlaceholderGeometry>,
+    /// What an `<a:xfrm>` states, even an empty one: PowerPoint takes nought
+    /// for what is missing and asks no further.
+    stated_position: Option<PlaceholderGeometry>,
     /// Parsed `<a:lstStyle>` from the placeholder's own `<p:txBody>`.
     text_defaults: Option<PptxTextBodyStyleDefaults>,
     /// Attributes stated on the placeholder's `<a:bodyPr>`. This is where a
@@ -118,6 +121,16 @@ pub(super) struct PlaceholderFill {
     pub(super) opacity: Option<f64>,
 }
 
+/// Where PowerPoint puts a placeholder whose slide does not say.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum PlaceholderPosition {
+    At(PlaceholderGeometry),
+    /// No layout or master gives it a place.
+    Nowhere,
+    /// Not known, for want of a layout or a master.
+    Unknown,
+}
+
 /// Placeholder inheritance lookup table for one slide, built from its
 /// layout and master XML.
 #[derive(Debug, Default)]
@@ -125,6 +138,8 @@ pub(super) struct PlaceholderGeometryMap {
     layout: Vec<LayerPlaceholder>,
     master: Vec<LayerPlaceholder>,
     master_text_styles: PptxMasterTextStyles,
+    /// Whether the slide has a layout and that a master.
+    has_layers: bool,
 }
 
 impl PlaceholderGeometryMap {
@@ -143,6 +158,7 @@ impl PlaceholderGeometryMap {
                 .map(|xml| scan_layer_placeholders(xml, theme, color_map))
                 .unwrap_or_default(),
             master_text_styles,
+            has_layers: layout_xml.is_some() && master_xml.is_some(),
         }
     }
 
@@ -265,6 +281,42 @@ impl PlaceholderGeometryMap {
         find_in_master(&self.master, ph_type).and_then(|m| m.geometry)
     }
 
+    /// The rectangle PowerPoint gives a slide's placeholder that states none:
+    /// its layout's, else that of the master's behind it. One its layout does
+    /// not hold, by index, has none: even one of its type or the master's is
+    /// not asked. Only what PowerPoint itself cut off from its layout goes by
+    /// the master alone.
+    ///
+    /// With `prints_all`, one that would be left out takes the place of the
+    /// nearest of its type.
+    pub(super) fn position(
+        &self,
+        ph_type: Option<&str>,
+        ph_idx: Option<&str>,
+        prints_all: bool,
+    ) -> PlaceholderPosition {
+        if !self.has_layers {
+            // PowerPoint repairs such a file before it shows anything.
+            return self
+                .lookup(ph_type, ph_idx)
+                .map_or(PlaceholderPosition::Unknown, PlaceholderPosition::At);
+        }
+        let of_master =
+            |ph_type| find_in_master(&self.master, ph_type).and_then(|entry| entry.stated_position);
+        let position = if ph_idx == Some(ORPHAN_IDX) {
+            of_master(ph_type)
+        } else {
+            match_in_layer(&self.layout, ph_type, ph_idx).and_then(|entry| {
+                entry
+                    .stated_position
+                    .or_else(|| of_master(entry.ph_type.as_deref()))
+            })
+        };
+        position
+            .or_else(|| prints_all.then(|| self.lookup(ph_type, ph_idx)).flatten())
+            .map_or(PlaceholderPosition::Nowhere, PlaceholderPosition::At)
+    }
+
     /// The solid fill a slide placeholder inherits, layout first, then master.
     pub(super) fn lookup_fill(
         &self,
@@ -342,10 +394,25 @@ fn normalized_master_type(ph_type: Option<&str>) -> &'static str {
     }
 }
 
-/// Match a slide placeholder against layout placeholders:
-/// title family by type, `dt`/`ftr`/`sldNum` by type, everything else by
-/// `idx` (defaulting to "0"), with a final fallback on the exact type.
+/// Match a slide placeholder against layout placeholders as
+/// [`match_in_layer`] does, with a final fallback on the exact type.
 fn find_in_layer<'a>(
+    entries: &'a [LayerPlaceholder],
+    ph_type: Option<&str>,
+    ph_idx: Option<&str>,
+) -> Option<&'a LayerPlaceholder> {
+    match_in_layer(entries, ph_type, ph_idx).or_else(|| {
+        ph_type?;
+        entries
+            .iter()
+            .find(|entry| entry.ph_type.as_deref() == ph_type)
+    })
+}
+
+/// Match a slide placeholder against layout placeholders as PowerPoint does:
+/// title family by type, `dt`/`ftr`/`sldNum` by type, everything else by
+/// `idx` (defaulting to "0").
+fn match_in_layer<'a>(
     entries: &'a [LayerPlaceholder],
     ph_type: Option<&str>,
     ph_idx: Option<&str>,
@@ -365,17 +432,9 @@ fn find_in_layer<'a>(
         return Some(entry);
     }
     let idx: &str = ph_idx.unwrap_or("0");
-    if let Some(entry) = entries
+    entries
         .iter()
         .find(|entry| entry.ph_idx.as_deref().unwrap_or("0") == idx)
-    {
-        return Some(entry);
-    }
-    ph_type.and_then(|_| {
-        entries
-            .iter()
-            .find(|entry| entry.ph_type.as_deref() == ph_type)
-    })
 }
 
 /// Match against master placeholders by normalized type only: masters give
@@ -410,6 +469,7 @@ fn scan_layer_placeholders(
         cy: Option<i64>,
         rotation_deg: Option<f64>,
         in_sp_pr: bool,
+        has_xfrm: bool,
         in_xfrm: bool,
         in_line: bool,
         in_solid_fill: bool,
@@ -458,6 +518,7 @@ fn scan_layer_placeholders(
                     && state.in_sp_pr
                 {
                     state.in_xfrm = true;
+                    state.has_xfrm = true;
                     state.rotation_deg = get_attr_i64(e, b"rot").map(|rot| rot as f64 / 60_000.0);
                 }
             }
@@ -610,7 +671,15 @@ fn scan_layer_placeholders(
                                 }
                                 _ => None,
                             };
+                        let stated_position = state.has_xfrm.then(|| PlaceholderGeometry {
+                            x: state.x.unwrap_or(0),
+                            y: state.y.unwrap_or(0),
+                            cx: state.cx.unwrap_or(0),
+                            cy: state.cy.unwrap_or(0),
+                            rotation_deg: state.rotation_deg,
+                        });
                         entries.push(LayerPlaceholder {
+                            stated_position,
                             ph_type: state.ph_type,
                             ph_idx: state.ph_idx,
                             geometry,

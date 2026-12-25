@@ -14,10 +14,14 @@ fn a_font_nobody_has_prints_in_calibri() {
         assert_eq!(printed_family("Arial"), "Arial");
         // Missing here, but a Windows font: its own substitutes stand in.
         assert_eq!(printed_family("Cambria"), "Sarbria");
-        assert_eq!(printed_family("Constantia"), "Sarbria");
+        assert_eq!(printed_family("Cambria Math"), "Sarbria Math");
+        assert_eq!(printed_family("Constantia"), "Sarstantia");
         assert_eq!(printed_family("Garamond"), "Sarmond");
+        assert_eq!(printed_family("Georgia"), "Sarorgia");
+        assert_eq!(printed_family("Arial Narrow"), "Sarrow");
+        assert_eq!(printed_family("Palatino"), "Sarlatino");
         assert_eq!(printed_family("Segoe UI Semibold"), "Selawik Semibold");
-        assert_eq!(printed_family("Segoe UI Heavy"), "Segoe UI");
+        assert_eq!(printed_family("Segoe UI Heavy"), "Sargoe");
         assert!(is_stand_in("Selawik Light", "Segoe UI Semilight"));
         assert!(!is_stand_in("Selawik Light", "Segoe UI"));
         assert_eq!(printed_family("Wingdings 2"), "Wingdings 2");
@@ -39,7 +43,7 @@ fn an_indic_font_nobody_has_prints_as_near_as_the_machine_can() {
         })
     };
     assert_eq!(printed(&["Nirmala UI"]), "Nirmala UI");
-    assert_eq!(printed(&["Calibri"]), "Segoe UI");
+    assert_eq!(printed(&["Calibri"]), "Sargoe");
 }
 
 #[test]
@@ -225,4 +229,128 @@ fn korean_text_that_names_a_font_without_it_prints_in_malgun_gothic() {
     let mixed = korean_family("Cambria", "\u{97D3}\u{D55C}");
     assert_eq!(mixed, Some("Malgun Gothic"));
     assert_eq!(korean_family("Cambria", "Hello"), None);
+}
+
+#[test]
+fn a_script_of_a_missing_font_is_drawn_in_noto_at_the_windows_fonts_width() {
+    let context = |fonts: &[&str]| {
+        crate::render::font_context::FontSearchContext::for_test(Vec::new(), fonts, &[], &[])
+    };
+    let stand_in = |family: &str, text: &str| {
+        script_stand_in(family, text).map(|font| (font.family, font.windows, font.scale))
+    };
+    let noto = [
+        "Noto Naskh Arabic",
+        "Noto Sans Arabic",
+        "Noto Sans Thai",
+        "Noto Sans Devanagari",
+        "Noto Sans Hebrew",
+    ];
+    crate::render::font_subst::with_font_search_context(Some(&context(&noto)), || {
+        let arabic = "\u{645}\u{631}";
+        assert_eq!(
+            stand_in("Calibri", arabic),
+            Some(("Noto Naskh Arabic", "Calibri", [0.912, 0.907]))
+        );
+        // Times New Roman and any other font print Arabic as Arial does.
+        for family in ["Arial", "Times New Roman", "", "Nobody Has This"] {
+            assert_eq!(
+                stand_in(family, arabic).map(|font| font.1),
+                Some("Arial"),
+                "{family}"
+            );
+        }
+        assert_eq!(
+            stand_in("Tahoma", "\u{0E01}").map(|font| font.0),
+            Some("Noto Sans Thai")
+        );
+        assert_eq!(
+            stand_in("Arial", "\u{0E01}").map(|font| font.1),
+            Some("Leelawadee UI")
+        );
+        assert_eq!(
+            stand_in("Arial", "\u{0915}").map(|font| font.1),
+            Some("Nirmala UI")
+        );
+        // Hebrew letters are made for Arial; Tahoma's are not.
+        assert_eq!(stand_in("Arial", "\u{05D0}"), None);
+        assert!(stand_in("Tahoma", "\u{05D0}").is_some());
+        // Bengali has no font here, and Latin needs none.
+        assert_eq!(stand_in("Arial", "\u{0995}"), None);
+        assert_eq!(stand_in("Arial", "abc"), None);
+        assert_eq!(stand_in("Arial", ""), None);
+    });
+    let windows = [&noto[..], &["Arial", "Leelawadee UI", "Nirmala UI"]].concat();
+    crate::render::font_subst::with_font_search_context(Some(&context(&windows)), || {
+        assert_eq!(stand_in("Arial", "\u{645}"), None);
+        assert_eq!(stand_in("Arial", "\u{0E01}"), None);
+        assert_eq!(stand_in("Arial", "\u{0915}"), None);
+    });
+}
+
+#[test]
+fn the_name_of_a_face_prints_its_family() {
+    let context = crate::render::font_context::FontSearchContext::for_test(
+        Vec::new(),
+        &["Arial", "Calibri", "Verdana", "Georgia"],
+        &[],
+        &[],
+    );
+    crate::render::font_subst::with_font_search_context(Some(&context), || {
+        for (name, printed) in [
+            ("Arial MT", "Arial"),
+            ("ArialMT", "Arial"),
+            ("Arial-BoldMT", "Arial"),
+            ("Arial,Bold", "Arial"),
+            ("Arial, sans-serif", "Arial"),
+            ("ArialNarrow", "Arial"),
+            ("HelveticaNeue-Light", "Arial"),
+            ("Helvetica-Bold", "Arial"),
+            ("TimesNewRomanPS-BoldMT", "Times New Roman"),
+            ("Times New Roman,Bold", "Times New Roman"),
+            ("Times-Roman", "Times New Roman"),
+            ("CourierNewPSMT", "Courier New"),
+            ("Verdana-Bold", "Verdana"),
+            ("Georgia-Bold", "Georgia"),
+            ("Calibri-Light", "Calibri"),
+            // Of these PowerPoint knows nothing.
+            ("TrebuchetMS-Bold", "Calibri"),
+            ("CenturyGothic", "Calibri"),
+            ("OpenSans-Regular", "Calibri"),
+            ("-", "Calibri"),
+            (",", "Calibri"),
+            ("", "Calibri"),
+        ] {
+            assert_eq!(printed_family(name), printed, "{name}");
+        }
+        for (name, printed, is_bold) in [
+            ("Arial Bold", "Arial", true),
+            ("Verdana Bold", "Verdana", true),
+            ("Helvetica Neue Bold", "Arial", false),
+            ("Lato Bold", "Calibri", false),
+            (" bold", "Calibri", false),
+        ] {
+            assert_eq!(printed_family(name), printed, "{name}");
+            assert_eq!(is_missing_bold_face(name), is_bold, "{name}");
+        }
+        // Families of their own.
+        for name in ["Arial Black", "Arial Narrow"] {
+            assert_ne!(printed_family(name), "Arial", "{name}");
+        }
+    });
+}
+
+#[test]
+fn an_unknown_segoe_ui_prints_in_what_stands_in_for_segoe_ui() {
+    let context = |families: &[&str]| {
+        crate::render::font_context::FontSearchContext::for_test(Vec::new(), families, &[], &[])
+    };
+    let (server, windows) = (context(&["Calibri"]), context(&["Calibri", "Segoe UI"]));
+    crate::render::font_subst::with_font_search_context(Some(&server), || {
+        assert_eq!(printed_family("Segoe UI Black"), "Sargoe");
+        assert_eq!(printed_family("Segoe UI Nobody Has"), "Sargoe");
+    });
+    crate::render::font_subst::with_font_search_context(Some(&windows), || {
+        assert_eq!(printed_family("Segoe UI Black"), "Segoe UI");
+    });
 }

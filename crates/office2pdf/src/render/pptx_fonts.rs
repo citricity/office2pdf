@@ -22,7 +22,6 @@ const STAND_INS: &[(&str, &[&str])] = &[
             "albany amt",
             "andalus",
             "arial unicode ms",
-            "arial,sans-serif",
             "geneva",
             "helv",
             "helvetica",
@@ -118,6 +117,7 @@ const STAND_INS: &[(&str, &[&str])] = &[
             "cavolini",
             "gautami",
             "hind",
+            "hind madurai",
             "hind siliguri",
             "kartika",
             "kokila",
@@ -275,20 +275,27 @@ const INSTALLED: &[(&str, &str)] = &[
     ("segoe ui light", "Selawik Light"),
     ("segoe ui semibold", "Selawik Semibold"),
     ("segoe ui semilight", "Selawik Light"),
+    ("segoe ui", "Sargoe"),
+    ("georgia", "Sarorgia"),
+    ("arial narrow", "Sarrow"),
+    ("candara", "Sarndara"),
+    ("corbel", "Sarbel"),
+    ("impact", "Sarpact"),
+    ("haettenschweiler", "Sarschweiler"),
     ("symbol", "Wine Symbol"),
     ("wingdings", "Wine Wingdings"),
-    ("book antiqua", "Times New Roman"),
-    ("bookman old style", "Times New Roman"),
-    ("cambria math", "Cambria"),
-    ("century", "Times New Roman"),
+    ("book antiqua", "Sarqua"),
+    ("bookman old style", "Sarokman"),
+    ("cambria math", "Sarbria Math"),
+    ("century", "Sarentury"),
     ("century schoolbook", "Times New Roman"),
-    ("constantia", "Cambria"),
+    ("constantia", "Sarstantia"),
     ("lucida console", "DejaVu Sans Mono"),
     ("leelawadee ui", "Segoe UI"),
-    ("microsoft sans serif", "Arial"),
+    ("microsoft sans serif", "Sarsans"),
     ("nirmala ui", "Segoe UI"),
-    ("palatino", "Times New Roman"),
-    ("palatino linotype", "Times New Roman"),
+    ("palatino", "Palatino Linotype"),
+    ("palatino linotype", "Sarlatino"),
     ("segoe print", "Comic Sans MS"),
     ("segoe script", "Comic Sans MS"),
     ("sylfaen", "Times New Roman"),
@@ -359,8 +366,10 @@ pub(super) fn printed_family(family: &str) -> &str {
         || has_named_substitutes(family) && !SUBSTITUTED_ELSEWHERE.contains(&name.as_str());
     if is_known {
         family
+    } else if let Some(family) = family_of_bold_face(&name) {
+        printed_family(family)
     } else if name.starts_with("segoe ui ") {
-        "Segoe UI"
+        missing_stand_in("segoe ui").unwrap_or("Segoe UI")
     } else {
         FALLBACK_FAMILY
     }
@@ -373,7 +382,7 @@ pub(crate) fn slide_font_stand_ins(family: &str) -> Vec<&'static str> {
         let found = INSTALLED.iter().find(|(missing, _)| *missing == name);
         found.map(|(_, stand_in)| *stand_in)
     };
-    let first = stand_in(&name);
+    let first = stand_in(&name).or_else(|| family_of_bold_face(&name));
     let second = listed(&first.map_or(name.clone(), str::to_lowercase));
     let third = second.and_then(|second| listed(&second.to_lowercase()));
     let base = name.starts_with("segoe ui ").then_some("Segoe UI");
@@ -408,6 +417,86 @@ fn stand_in(name: &str) -> Option<&'static str> {
         .iter()
         .find(|(_, names)| names.contains(&name))
         .map(|(stand_in, _)| *stand_in)
+        .or_else(|| family_of_face(name))
+}
+
+/// The fonts that PowerPoint prints for the PostScript name of one of their
+/// faces, or a name with a style after a comma, as files made from a PDF have
+/// them. It prints the regular face, whichever the name is of.
+const NAMED_BY_FACE: &[&str] = &[
+    "Aptos",
+    "Calibri",
+    "Cambria",
+    "Candara",
+    "Consolas",
+    "Constantia",
+    "Corbel",
+    "Garamond",
+    "Georgia",
+    "Impact",
+    "Tahoma",
+    "Verdana",
+];
+
+/// The family whose bold face has this full name, such as "Arial Bold".
+fn family_of_bold_face(name: &str) -> Option<&'static str> {
+    let family = name.strip_suffix(" bold")?;
+    if family == "helvetica neue" {
+        return Some("Arial");
+    }
+    let others = [
+        "Arial",
+        "Arial Narrow",
+        "Courier New",
+        "Segoe UI",
+        "Times New Roman",
+        "Trebuchet MS",
+    ];
+    (NAMED_BY_FACE.iter().chain(&others))
+        .find(|known| known.eq_ignore_ascii_case(family))
+        .copied()
+}
+
+/// Whether `family` is the full name of a bold face that this machine finds no
+/// font under, so that its family's has to be made bold.
+pub(super) fn is_missing_bold_face(family: &str) -> bool {
+    let name = family.trim().to_lowercase();
+    name != "helvetica neue bold"
+        && family_of_bold_face(&name).is_some()
+        && !is_primary_font_available(family)
+        && !is_supplied_font(family)
+}
+
+fn family_of_face(name: &str) -> Option<&'static str> {
+    // One word up to the style, unlike a family of its own such as Arial Black.
+    let runs_on = |rest: &str| rest.starts_with(|next: char| next != ' ');
+    let follows = |start: &str| name.strip_prefix(start).is_some_and(runs_on);
+    if follows("arial") || name == "arial mt" {
+        return Some("Arial");
+    }
+    if name.starts_with("helvetica-") || name.starts_with("helveticaneue") {
+        return Some("Arial");
+    }
+    if name.starts_with("timesnewroman")
+        || name.starts_with("times-")
+        || follows("times new roman")
+        || name.starts_with("times new roman ps")
+    {
+        return Some("Times New Roman");
+    }
+    if name.starts_with("couriernew") || name.starts_with("courier-") {
+        return Some("Courier New");
+    }
+    if name.starts_with("segoeui") {
+        return Some("Segoe UI");
+    }
+    if name.starts_with("palatinolinotype-") {
+        return Some("Palatino Linotype");
+    }
+    let (family, _) = name.split_once(['-', ','])?;
+    (NAMED_BY_FACE.iter())
+        .find(|known| known.eq_ignore_ascii_case(family))
+        .copied()
 }
 
 /// What prints instead of a Windows font that this machine lacks and has no
@@ -429,6 +518,173 @@ const HEBREW_STAND_INS: &[(&str, &str)] = &[
     ("calibri", "Sarvrit Text"),
     ("times new roman", "Sarvrit Serif"),
 ];
+
+/// A free font for the letters of a script, where a machine lacks the font of
+/// Windows that PowerPoint draws them in.
+pub(super) struct ScriptFont {
+    /// The font of Windows, whose lines are as high as they were.
+    pub(super) windows: &'static str,
+    pub(super) family: &'static str,
+    /// The size, against that of the text, at which its words are as wide as
+    /// those of the Windows font: measured on a sentence, regular and bold.
+    pub(super) scale: [f64; 2],
+}
+
+const fn script_font(
+    windows: &'static str,
+    family: &'static str,
+    regular: f64,
+    bold: f64,
+) -> ScriptFont {
+    ScriptFont {
+        windows,
+        family,
+        scale: [regular, bold],
+    }
+}
+
+/// The first and last characters of blocks of Unicode.
+type Blocks = &'static [(u32, u32)];
+
+/// The scripts by their characters, each with its fonts: the last one also
+/// draws text that names a font without the script.
+const SCRIPT_FONTS: &[(Blocks, &[ScriptFont])] = &[
+    (
+        ARABIC,
+        &[
+            script_font("Tahoma", "Noto Sans Arabic", 1.035, 1.095),
+            script_font("Segoe UI", "Noto Sans Arabic", 1.045, 0.94),
+            script_font("Calibri", "Noto Naskh Arabic", 0.912, 0.907),
+            script_font("Arial", "Noto Naskh Arabic", 0.895, 0.88),
+        ],
+    ),
+    (
+        HEBREW,
+        &[
+            script_font("Tahoma", "Noto Sans Hebrew", 1.047, 1.133),
+            script_font("Segoe UI", "Noto Sans Hebrew", 0.994, 1.006),
+        ],
+    ),
+    (
+        &[(0x0E00, 0x0E7F)],
+        &[
+            script_font("Tahoma", "Noto Sans Thai", 1.046, 1.08),
+            script_font("Leelawadee UI", "Noto Sans Thai", 0.94, 1.018),
+        ],
+    ),
+    (
+        &[(0x1780, 0x17FF)],
+        &[script_font(
+            "Leelawadee UI",
+            "Noto Sans Khmer",
+            1.214,
+            1.156,
+        )],
+    ),
+    (
+        &[(0x0900, 0x097F)],
+        &[script_font(
+            "Nirmala UI",
+            "Noto Sans Devanagari",
+            1.064,
+            1.064,
+        )],
+    ),
+    (
+        &[(0x0980, 0x09FF)],
+        &[script_font("Nirmala UI", "Noto Sans Bengali", 1.067, 1.113)],
+    ),
+    (
+        &[(0x0A00, 0x0A7F)],
+        &[script_font("Nirmala UI", "Noto Sans Gurmukhi", 1.09, 1.099)],
+    ),
+    (
+        &[(0x0A80, 0x0AFF)],
+        &[script_font(
+            "Nirmala UI",
+            "Noto Sans Gujarati",
+            1.123,
+            1.117,
+        )],
+    ),
+    (
+        &[(0x0B80, 0x0BFF)],
+        &[script_font("Nirmala UI", "Noto Sans Tamil", 1.047, 1.008)],
+    ),
+    (
+        &[(0x0C00, 0x0C7F)],
+        &[script_font("Nirmala UI", "Noto Sans Telugu", 1.187, 1.194)],
+    ),
+    (
+        &[(0x0C80, 0x0CFF)],
+        &[script_font("Nirmala UI", "Noto Sans Kannada", 1.181, 1.191)],
+    ),
+    (
+        &[(0x0D00, 0x0D7F)],
+        &[script_font(
+            "Nirmala UI",
+            "Noto Sans Malayalam",
+            1.176,
+            1.174,
+        )],
+    ),
+    (
+        &[(0x0D80, 0x0DFF)],
+        &[script_font("Nirmala UI", "Noto Sans Sinhala", 1.019, 1.101)],
+    ),
+    (
+        ARMENIAN,
+        &[
+            script_font("Calibri", "Noto Sans Armenian", 0.892, 0.848),
+            script_font("Tahoma", "Noto Sans Armenian", 0.959, 0.855),
+            script_font("Segoe UI", "Noto Sans Armenian", 1.169, 0.97),
+            script_font("Times New Roman", "Noto Serif Armenian", 0.916, 0.928),
+            script_font("Arial", "Noto Sans Armenian", 0.934, 0.96),
+        ],
+    ),
+    (
+        GEORGIAN,
+        &[
+            script_font("Calibri", "Noto Sans Georgian", 0.863, 0.86),
+            script_font("Segoe UI", "Noto Sans Georgian", 0.982, 1.049),
+            script_font("Sylfaen", "Noto Serif Georgian", 0.897, 0.865),
+        ],
+    ),
+    (
+        &[(0x1200, 0x137F)],
+        &[script_font("Ebrima", "Noto Sans Ethiopic", 1.105, 1.135)],
+    ),
+];
+const ARMENIAN: Blocks = &[(0x0530, 0x058F)];
+const GEORGIAN: Blocks = &[(0x10A0, 0x10FF)];
+const ARABIC: Blocks = &[
+    (0x0600, 0x06FF),
+    (0x0750, 0x077F),
+    (0xFB50, 0xFDFF),
+    (0xFE70, 0xFEFC),
+];
+const HEBREW: Blocks = &[(0x0590, 0x05FF), (0xFB1D, 0xFB4F)];
+
+/// What draws `text` naming `family` here, where it is in a script of
+/// [`SCRIPT_FONTS`] and this machine lacks the font it prints in.
+pub(super) fn script_stand_in(family: &str, text: &str) -> Option<&'static ScriptFont> {
+    let holds = |ranges: &[(u32, u32)]| {
+        text.chars().any(|character| {
+            let code = character as u32;
+            (ranges.iter()).any(|(first, last)| (*first..=*last).contains(&code))
+        })
+    };
+    let (ranges, fonts) = SCRIPT_FONTS.iter().find(|(ranges, _)| holds(ranges))?;
+    let named = |font: &&ScriptFont| {
+        font.windows.eq_ignore_ascii_case(family) || is_stand_in(family, font.windows)
+    };
+    let font = fonts.iter().find(named);
+    // Hebrew has letters made for its other fonts.
+    let usual = (*ranges != HEBREW).then(|| fonts.last()).flatten();
+    let font = font.or(usual)?;
+    (!is_primary_font_available(font.windows) && is_primary_font_available(font.family))
+        .then_some(font)
+}
 
 /// The font to draw the Hebrew `text` naming `family` in, where this machine
 /// lacks the one PowerPoint draws it in: Arial where `family` has no Hebrew.
@@ -456,7 +712,6 @@ const ASCII_ADVANCES: &[(&str, Faces)] = &[
     ("segoe ui light", Faces::Italic),
     ("segoe ui semibold", Faces::Italic),
     ("segoe ui semilight", Faces::Italic),
-    ("palatino linotype", Faces::BoldAndItalic),
     ("simsun", Faces::One),
     ("verdana", Faces::BoldAndItalic),
     ("yu gothic", Faces::Bold),
@@ -567,6 +822,10 @@ pub(super) fn family_for_missing_glyphs(family: &str, text: &str) -> Option<&'st
     let has = |family: &str, character: char| {
         crate::render::pdf::glyph_advances_em(family, false, character.encode_utf8(&mut [0; 4]))
             .is_some()
+    };
+    let stand_in = match stand_in {
+        "Cambria Math" => missing_stand_in(stand_in).unwrap_or(stand_in),
+        _ => stand_in,
     };
     (!text.chars().any(|character| has(family, character))
         && is_primary_font_available(stand_in)

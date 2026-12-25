@@ -211,7 +211,11 @@ fn test_subtitle_placeholder_falls_back_to_master_body() {
         None,
         "Hello",
     )]);
-    let layout = make_layout_with_shapes(&[]);
+    let layout = make_layout_with_shapes(&[make_placeholder_sp(
+        r#"type="subTitle" idx="1""#,
+        None,
+        "Layout subtitle",
+    )]);
     let master = make_master_with_shapes(&[make_placeholder_sp(
         r#"type="body" idx="1""#,
         Some((1_371_600, 3_886_200, 6_400_800, 1_752_600)),
@@ -1264,4 +1268,148 @@ fn test_a_placeholder_with_its_own_xfrm_keeps_its_own_rotation() {
     let doc = parse_document(&data);
     let page = first_fixed_page(&doc);
     assert_eq!(text_box_of(page, "CONTOSO").shape_rotation_deg, None);
+}
+
+// ── Shapes without a place ───────────────────────────────────────────
+
+const PLACE: (i64, i64, i64, i64) = (3_000_000, 2_000_000, 4_000_000, 900_000);
+
+/// Where the text "Hello" of `shape` prints, if it does.
+fn printed_at(shape: &str, layout: &[String], master: &[String], all: bool) -> Option<(f64, f64)> {
+    let slide = make_slide_with_shapes(&[shape.to_string()]);
+    let data = build_test_pptx_with_layout_master(
+        SLIDE_CX,
+        SLIDE_CY,
+        &slide,
+        &make_layout_with_shapes(layout),
+        &make_master_with_shapes(master),
+    );
+    let options = ConvertOptions {
+        include_hidden_objects: all,
+        ..Default::default()
+    };
+    let (doc, _) = PptxParser.parse(&data, &options).unwrap();
+    let page = first_fixed_page(&doc);
+    assert!(page.elements.len() < 2);
+    (!page.elements.is_empty()).then(|| {
+        let element = find_text_box_with_text(page, "Hello");
+        (element.x, element.y)
+    })
+}
+
+/// The shape with `xfrm` for all its `<p:spPr>`.
+fn with_xfrm(shape: &str, xfrm: &str) -> String {
+    let from = shape.find("<p:spPr").unwrap();
+    let to = shape.find("<p:txBody>").unwrap();
+    format!("{}<p:spPr>{xfrm}</p:spPr>{}", &shape[..from], &shape[to..])
+}
+
+#[test]
+fn a_shape_without_a_place_prints_only_when_asked() {
+    let holder = |attributes: &str| make_placeholder_sp(attributes, None, "Hello");
+    let kinds = [
+        r#"type="title""#,
+        r#"type="ctrTitle""#,
+        r#"type="subTitle" idx="1""#,
+        r#"type="body" idx="1""#,
+        r#"idx="1""#,
+        r#"type="pic" idx="15""#,
+        "",
+    ];
+    let nought = r#"<a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm>"#;
+    for kind in kinds {
+        assert_eq!(printed_at(&holder(kind), &[], &[], false), None, "{kind}");
+        for xfrm in ["", "<a:xfrm/>", nought] {
+            let shape = with_xfrm(&holder(kind), xfrm);
+            assert_eq!(printed_at(&shape, &[], &[], false), None, "{kind} {xfrm}");
+            assert_eq!(printed_at(&shape, &[], &[], true), Some((0.0, 0.0)));
+        }
+        // Any one number is a place.
+        for xfrm in [
+            r#"<a:xfrm><a:off x="1" y="0"/><a:ext cx="0" cy="0"/></a:xfrm>"#,
+            r#"<a:xfrm><a:ext cx="4000000" cy="900000"/></a:xfrm>"#,
+        ] {
+            let shape = with_xfrm(&holder(kind), xfrm);
+            assert!(
+                printed_at(&shape, &[], &[], false).is_some(),
+                "{kind} {xfrm}"
+            );
+        }
+    }
+    // A date, a footer and a number print in the slide's corner.
+    for kind in ["dt", "ftr", "sldNum"] {
+        let shape = holder(&format!(r#"type="{kind}" idx="11""#));
+        assert_eq!(
+            printed_at(&shape, &[], &[], false),
+            Some((0.0, 0.0)),
+            "{kind}"
+        );
+    }
+    // A text box is left out as well.
+    let text_box = holder("").replace("<p:ph />", "").replace("<p:ph/>", "");
+    assert!(!text_box.contains("p:ph"));
+    let text_box = with_xfrm(&text_box, "");
+    assert_eq!(printed_at(&text_box, &[], &[], false), None);
+    assert_eq!(printed_at(&text_box, &[], &[], true), Some((0.0, 0.0)));
+}
+
+#[test]
+fn a_placeholder_takes_the_place_of_the_one_its_layout_holds() {
+    let holder = |kind: &str, place| make_placeholder_sp(kind, place, "Hello");
+    let layer = |kind: &str, place| [make_placeholder_sp(kind, place, "Prompt")];
+    let (body, body_two) = (r#"type="body" idx="1""#, r#"type="body" idx="2""#);
+    let at = Some((emu_to_pt(PLACE.0), emu_to_pt(PLACE.1)));
+    let place = |shape: &str, layout: &[String], master: &[String]| {
+        printed_at(&holder(shape, None), layout, master, false)
+    };
+    assert_eq!(place(body, &layer(body, Some(PLACE)), &[]), at);
+    assert_eq!(place(r#"idx="1""#, &layer(body, Some(PLACE)), &[]), at);
+    assert_eq!(
+        place(body, &layer(body, None), &layer(body, Some(PLACE))),
+        at
+    );
+    // Neither one of its type nor the master's own is asked.
+    assert_eq!(place(body_two, &layer(body, Some(PLACE)), &[]), None);
+    assert_eq!(place(body, &[], &layer(body, Some(PLACE))), None);
+    let shape = holder(body_two, None);
+    assert_eq!(printed_at(&shape, &layer(body, Some(PLACE)), &[], true), at);
+    // One that PowerPoint cut off from its layout goes by the master.
+    let orphan = r#"type="body" idx="4294967295""#;
+    let elsewhere = Some((1, 1, 4_000_000, 900_000));
+    let layout = layer(body, elsewhere);
+    assert_eq!(place(orphan, &layout, &layer(body, Some(PLACE))), at);
+    // An empty position is one, of nought, in the slide or the layout.
+    for xfrm in [
+        "<a:xfrm/>",
+        "<a:xfrm rot=\"5400000\"/>",
+        "<a:xfrm></a:xfrm>",
+    ] {
+        let shape = with_xfrm(&holder(body, None), xfrm);
+        assert_eq!(
+            printed_at(&shape, &layer(body, Some(PLACE)), &[], false),
+            None
+        );
+    }
+    let empty = [with_xfrm(&layer(body, None)[0], "<a:xfrm/>")];
+    assert_eq!(place(body, &empty, &layer(body, Some(PLACE))), None);
+}
+
+#[test]
+fn nought_in_a_group_is_the_groups_corner() {
+    let group = |xfrm: &str| {
+        let shape = make_placeholder_sp("", None, "Hello").replace("<p:ph />", "");
+        format!(
+            r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="9" name="G"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="1270000" y="1270000"/><a:ext cx="5000000" cy="3000000"/><a:chOff x="0" y="0"/><a:chExt cx="5000000" cy="3000000"/></a:xfrm></p:grpSpPr>{}</p:grpSp>"#,
+            with_xfrm(&shape, xfrm)
+        )
+    };
+    let nought = r#"<a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm>"#;
+    for xfrm in ["<a:xfrm/>", nought] {
+        assert_eq!(
+            printed_at(&group(xfrm), &[], &[], false),
+            Some((100.0, 100.0)),
+            "{xfrm}"
+        );
+    }
+    assert_eq!(printed_at(&group(""), &[], &[], false), None);
 }

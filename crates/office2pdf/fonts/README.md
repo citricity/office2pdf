@@ -208,7 +208,7 @@ Fonts.
 - `ComicRelief-Bold.ttf` SHA-256: `33aee007212b696afd57d50c901135cd723cd188f7ad98f3a1c572ea64e8f0d5`
 - License: SIL Open Font License 1.1; see `ComicRelief-LICENSE.txt`
 
-## Sartos, Sarchet, Sartury Emo, Sarero Black, Sarlite, Sarmond, Sarklin, Sarcida, Sarbria, Sarsolas and Sarvrit 0.1
+## Sartos, Sarchet, Sartury Emo, Sarero Black, Sarlite, Sarmond, Sarklin, Sarcida, Sarbria, Sarsolas, Sarvrit and others 0.1
 
 These are made here, by `scripts/build_sartos.py`, each to stand in for one
 Office font:
@@ -225,23 +225,42 @@ Office font:
 | Sarklin | Franklin Gothic Medium | Libre Franklin | 491 |
 | Sarcida | Lucida Sans Unicode | Noto Sans | 996 |
 | Sarbria | Cambria | Noto Serif | 733 |
+| Sarbria Math | Cambria Math | STIX Two Math | 2161 |
 | Sarsolas | Consolas | Noto Sans Mono | 746 |
+| Sarorgia | Georgia | Gelasio | 509 |
+| Sarrow | Arial Narrow | Arimo | 563 |
+| Sarqua | Book Antiqua | Libertinus Serif | 547 |
+| Sarlatino | Palatino Linotype | Libertinus Serif | 674 |
+| Sarokman | Bookman Old Style | Besley | 372 |
+| Sarstantia | Constantia | Newsreader | 454 |
+| Sarndara | Candara | Source Sans 3 | 668 |
+| Sarbel | Corbel | Commissioner | 650 |
+| Sargoe | Segoe UI | Selawik | 332 |
+| Sarentury | Century | Besley | 372 |
+| Sarsans | Microsoft Sans Serif | Arimo | 726 |
+| Sarpact | Impact | Anton | 393 |
+| Sarschweiler | Haettenschweiler | Anton | 239 |
 | Sarvrit | Arial's Hebrew | Open Sans | 58 |
 | Sarvrit Text | Calibri's Hebrew | Open Sans | 58 |
 | Sarvrit Serif | Times New Roman's Hebrew | Frank Ruhl Libre | 79 |
 
 Each letter is the free font's own, scaled to the Office font's x-height and
-cap height, taken from the free font's width axis (or widened, for Outfit,
-which has none) and spaced so that its advance is the Office font's, to the
-unit. Of the Office font only those numbers and its line metrics are used; no
+cap height, taken from the free font's width axis (or widened or
+narrowed, where the font has none) and spaced so that its advance is the Office
+font's, to the unit. Of the Office font only those numbers and its line metrics are used; no
 outline or other table is. Sartos Narrow is scaled to the x-height
 alone. A character that a stand-in lacks comes from the next font in the chain.
+Sarbria Math is STIX Two Math 3% larger, with only what equations
+hold and no letter spaced anew.
 Carlito has no light weight, so Sarlite's outlines are drawn in by 14
 thousandths of an em. It has Carlito's kerning, which is made to follow
 Calibri's, and Sarbria has Caladea's, which is made to follow Cambria's. Sartos,
 Sarchet, Sarero Black, Sarmond and Sarklin have the kerning that PowerPoint was
 seen to print each pair of letters with, measured in PDFs of a deck of all
-pairs; Sartos Bold has that of Sartos Regular. The others have none. The Hebrew letters are widened or narrowed to the original's
+pairs; Sartos Bold has that of Sartos Regular. So do Sarrow, Sarlatino, Sarstantia,
+Sarndara, Sarbel, Sargoe, Sarentury and Sarpact. The others have none, and
+PowerPoint was seen to kern no pair of Georgia, Book Antiqua, Bookman Old Style,
+Haettenschweiler and Microsoft Sans Serif. The Hebrew letters are widened or narrowed to the original's
 advance.
 
 Slides kern this text, and Word kerns it where a document asks for it. Excel
@@ -257,8 +276,10 @@ the Office font. Sartos and Sartos Narrow are painted also where it has: a
 host's own Aptos is not used, so that output does not depend on the host
 (issue #1463). A copy the document embeds or the caller supplies always wins.
 
-Only Sarbria has an italic; other italic text is slanted by the converter. Sarero Black,
-Sarlite, Sarklin and Sarcida have one weight, as their originals do.
+Sarbria, Sarorgia, Sarrow, Sarqua, Sarlatino, Sarokman, Sarstantia, Sarndara and
+Sarbel have an italic; other italic text is slanted by the converter. Sarero Black,
+Sarlite, Sarklin, Sarcida, Sarentury, Sarsans, Sarpact and Sarschweiler have one
+weight, as their originals do.
 
 - `Sartos-Regular.ttf` SHA-256: `101c4ab107d9eb2f5b92c2b79180289723506294955fb5bc6882c0510e0bb939`
 - `Sartos-Bold.ttf` SHA-256: `cee489e208c28629e5a4503bd3924d7bca26918fab8225aedfd8d37fe70bef4e`
@@ -278,8 +299,47 @@ Sarlite, Sarklin and Sarcida have one weight, as their originals do.
 - `Sarbria-Bold.ttf` SHA-256: `42c655874624406a4103609eb06d4faee792722941c6e70ab960986408e327ef`
 - `Sarbria-Italic.ttf` SHA-256: `598bafe8eb8062d5dfd518ff1f51f109060c68d3f7a99404ae1c0ca4e1865aa0`
 - `Sarbria-BoldItalic.ttf` SHA-256: `75472cefff88f5c360c650142e6373133681f976bf97382287a49c96bd5b8f4c`
+- `SarbriaMath-Regular.ttf` SHA-256: `449b0d117de8c6540a7f170a5d06f3468a1b485d9a4e8a7a1a849b6587da1e25`
 - `Sarsolas-Regular.ttf` SHA-256: `7cb250ce1fec896cc82ec59023cc2b633c673ce35cde72bcfef0961f28339aa2`
 - `Sarsolas-Bold.ttf` SHA-256: `7fc6948f0bea0001651afe5d5c6aeceea017562898ebe4abb8964543bb9285f2`
+- `Sarorgia-Regular.ttf` SHA-256: `a40bb8b554a10bf74238103243e8c1dd138c0c340060228f8f954baa1e0a97fa`
+- `Sarorgia-Bold.ttf` SHA-256: `ae03b15c0e263d31c73bba514e70b5788588f83f859e0f2054df22bcb4a0c38e`
+- `Sarorgia-Italic.ttf` SHA-256: `24ad06f28c4f85eec65727f70ca6736299f1283f271cd43d6952d30ce2489114`
+- `Sarorgia-BoldItalic.ttf` SHA-256: `16596f16240a3b7d137a2d047435559823bfd24a5108a79bb0486f2f93758ca5`
+- `Sarrow-Regular.ttf` SHA-256: `55e33a7dfab92ce5696fe1e53499a160450994d3f158e9e813f594363b81d64f`
+- `Sarrow-Bold.ttf` SHA-256: `eda1fafe980fb84de744415754eddf375c06f898a6ec2f0e1c2350c3d2fac86e`
+- `Sarrow-Italic.ttf` SHA-256: `540ca8da608dcec153298f7b06cd8acb15dfd7cb11ef6bd5d07edc419b224325`
+- `Sarrow-BoldItalic.ttf` SHA-256: `0f1799c149b99487d1836409c1719793ce54213c6c3ba5f39e9902999c5e6feb`
+- `Sarqua-Regular.ttf` SHA-256: `856a7111e68f85f9185f76c45945636357f56ea3df9e793b0792f13000cab31d`
+- `Sarqua-Bold.ttf` SHA-256: `6b4749b53813fd62cb8a7580b1ceae7093a2ec576d4d2dbed65b4bd5bb1d85ca`
+- `Sarqua-Italic.ttf` SHA-256: `2853e610711adb35f92fdc2d94b12e89ec8b5f4516fbceb39d726f291bb458a4`
+- `Sarqua-BoldItalic.ttf` SHA-256: `ecb48f70473c0ab974fc634e3158240a299156f922d0d82bf644386746ce0e8d`
+- `Sarlatino-Regular.ttf` SHA-256: `c0a2e32f0f4161e44243e97937fe9fef7fb326fe5d14a414a4bcdd69ae488173`
+- `Sarlatino-Bold.ttf` SHA-256: `adfac46f57e5012f1be003f51fa7cbf9074fd92a7a1bef937f5cdbe01b0e1206`
+- `Sarlatino-Italic.ttf` SHA-256: `84c010a815c5f46e97851a84fca2b4d21390847636b8244560e5187639d177a9`
+- `Sarlatino-BoldItalic.ttf` SHA-256: `356f572f132109a6837cb877531bcfbe377c607506bb8a6ac094d51a1dc7ccb9`
+- `Sarokman-Regular.ttf` SHA-256: `e582d2d7e91014eca9aa51b91baf7871cf248b4f2b5c17d5f6ad64d66ef1bd69`
+- `Sarokman-Bold.ttf` SHA-256: `d468919a092f9b880646a7feb2984d5564ee83b1778912217c2da652ab34474a`
+- `Sarokman-Italic.ttf` SHA-256: `02bf18b6bf68bd7a916a2d4ac2eae7d313eaaadaaded70c8601e0f8f3ff577a2`
+- `Sarokman-BoldItalic.ttf` SHA-256: `ee4b016b1476c8fece7dc51d71eb7d0cc3c5f25fa13e294c77eae067e9f49fb4`
+- `Sarstantia-Regular.ttf` SHA-256: `1bbcebd15d647d956f1f7e8c555595457ee94010ff05674b86631411d46bb93d`
+- `Sarstantia-Bold.ttf` SHA-256: `efbb60d69257c27236cec2f6e078617331318f0a80d6c68390b6d9427b2fe63b`
+- `Sarstantia-Italic.ttf` SHA-256: `6e31b82f9df62bfbca2f9015620404888d6a0ba40797fb58a9c01115917ea0f7`
+- `Sarstantia-BoldItalic.ttf` SHA-256: `834b2274b3305d8ec4202ab2088b26d4bb4c2abfba566ac17edb3952de3a2763`
+- `Sarndara-Regular.ttf` SHA-256: `86c88b74507b05edda36db69db0937c9fd1c8fc772e73b9b435cb3bed35c6d2d`
+- `Sarndara-Bold.ttf` SHA-256: `9d4f69dcc829b35720178c7a7f8b25d08d62c1fb075a7b6b258530d1d41114f3`
+- `Sarndara-Italic.ttf` SHA-256: `7591527160aa3aa044bba378edf8fd6ca6bfd731442367cb57bf570d039fff16`
+- `Sarndara-BoldItalic.ttf` SHA-256: `c99d3142e70b65d3a44d48688f8bf386d736944bb3fd2c1b486081f9f1773ddd`
+- `Sarbel-Regular.ttf` SHA-256: `d5851c3cc6b765cfc0609c3947be6b04c5455552701a1b19205447a5e5c2212a`
+- `Sarbel-Bold.ttf` SHA-256: `cec2b6697f6cd329bfed5daf29633f120c68bab2f5f26fc6f761f1117a573c8a`
+- `Sarbel-Italic.ttf` SHA-256: `e1be2335ae0e1194a3a202d0e938422c9352b530106bbddf26e0f7364fdefc95`
+- `Sarbel-BoldItalic.ttf` SHA-256: `cea3636488c8cf54bd94fefab55de02d1cee8bfba0a309d0e5ff46da5080d617`
+- `Sargoe-Regular.ttf` SHA-256: `1802c23e2a05151b50561df33b5925030adbc1ff0eb81a806de41b4dd9954896`
+- `Sargoe-Bold.ttf` SHA-256: `d7ff77281b9794ff2185a024303ff3928d7dbf310eb1717b37f6381c08f17323`
+- `Sarentury-Regular.ttf` SHA-256: `d5f4cea90155fac2e2f250960c56f35c8d02603d856f3c2d52c2c02c63cfb3f6`
+- `Sarsans-Regular.ttf` SHA-256: `b6cfaa7cda04cc8404cc7a17966d8eef3c9da4fd7f68079ad3e8f79622ef7ede`
+- `Sarpact-Regular.ttf` SHA-256: `db5d7cd7ee6b834809378c0299785b7e52f97791bf7f4f78ff0a01a3e94e1669`
+- `Sarschweiler-Regular.ttf` SHA-256: `40d88c9ca294043b300eedbb458d8d9cef3f33ced3dba9f4f131533bcbdc27c9`
 - `Sarvrit-Regular.ttf` SHA-256: `ff62527d28c4ea713d7528abfd28f2627f7baf0ad56adcb5d6b36f37fc7d91a0`
 - `Sarvrit-Bold.ttf` SHA-256: `e7452c373010ba093012f5ea847f2e431490dfb1846eab5fcba4c251ed9e92ad`
 - `SarvritText-Regular.ttf` SHA-256: `c58b2ee58be82a412be82105c5e554fe7a56e37eee7543f96d08a4d6e41df3c4`
@@ -289,7 +349,12 @@ Sarlite, Sarklin and Sarcida have one weight, as their originals do.
 - License: SIL Open Font License 1.1; see `SartosNarrow-LICENSE.txt` (Sartos,
   Sartos Narrow, Sarchet and Sarcida), `SarturyEmo-LICENSE.txt`,
   `SareroBlack-LICENSE.txt`, `Sarlite-LICENSE.txt`, `Sarmond-LICENSE.txt`,
-  `Sarklin-LICENSE.txt`, `Sarbria-LICENSE.txt`, `Sarsolas-LICENSE.txt`,
+  `Sarklin-LICENSE.txt`, `Sarbria-LICENSE.txt`, `SarbriaMath-LICENSE.txt`, `Sarsolas-LICENSE.txt`,
+  `Sarorgia-LICENSE.txt`, `Sarrow-LICENSE.txt` (also Sarsans),
+  `Sarqua-LICENSE.txt` (also Sarlatino), `Sarokman-LICENSE.txt` (also
+  Sarentury), `Sarstantia-LICENSE.txt`, `Sarndara-LICENSE.txt`,
+  `Sarbel-LICENSE.txt`, `Sargoe-LICENSE.txt`, `Sarpact-LICENSE.txt` (also
+  Sarschweiler),
   `Sarvrit-LICENSE.txt` (also Sarvrit Text) and `SarvritSerif-LICENSE.txt`
 
 Rebuild with HarfBuzz 15.0.0's `hb-subset` and `hb-shape` and these files in one folder:
@@ -324,6 +389,41 @@ Rebuild with HarfBuzz 15.0.0's `hb-subset` and `hb-shape` and these files in one
   SHA-256 `4359a8e24f748b6447b1ff6d7a174febe70961d29f8bb8634b56dacd740a3deb`
 - `Caladea-BoldItalic.ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/caladea>,
   SHA-256 `ccabaa7b7e2fdf253d2b1a5fa699dd8a3df8d835a9eb285ad82631a677eb76c0`
+- `Gelasio[wght].ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/gelasio>,
+  SHA-256 `4daecea457258c9ebeb8bc99ed3fd24353618bfad3ea4b93fa0b5d0468fc04e4`
+- `Gelasio-Italic[wght].ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/gelasio>,
+  SHA-256 `52559e845a4d33514e5f93bb9ae7dbeae1894a53f2c565a15f18af40cd337c09`
+- `Arimo[wght].ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/arimo>,
+  SHA-256 `e43898b143ec826ac8cb4034816458a7047fbe0836558de2a1f8c6223ae3e0ca`
+- `Arimo-Italic[wght].ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/arimo>,
+  SHA-256 `a80fc54fd0233c1dfe298577c4d00f5ae81d5bb83510975e473c47e699b7f4ed`
+- `LibertinusSerif-Regular.ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/libertinusserif>,
+  SHA-256 `81ea17858245163742c9f5ddf19e9c54667ee5e026708556fb1bf5dce7f92fae`
+- `LibertinusSerif-Bold.ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/libertinusserif>,
+  SHA-256 `dc5c00822f0d248256dbbe9fea8e68153e90c0dd7f95c906ed667b2ce053b415`
+- `LibertinusSerif-Italic.ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/libertinusserif>,
+  SHA-256 `c8d62202ff921968c491bbbd05f9794213e98e1317c8cbf5edc1d8043f4a21d6`
+- `LibertinusSerif-BoldItalic.ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/libertinusserif>,
+  SHA-256 `8d7406b1e84e4ee1a658289139d16de75ee4380a2309dce2e4d68704b1d8cfe8`
+- `Besley[wght].ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/besley>,
+  SHA-256 `71f352d8859c787631a0978161d48497a72caa69dcae6996d6712a564df86c1e`
+- `Besley-Italic[wght].ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/besley>,
+  SHA-256 `de502a1ab6b06a63982dce8c9e58b3eee8aada175e78d5a4dc0a7b3721f26562`
+- `Newsreader[opsz,wght].ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/newsreader>,
+  SHA-256 `8a08d13f8a6c0d51be379a60af84f945f65369a67e509ee3c3bdcc421254d7c1`
+- `Newsreader-Italic[opsz,wght].ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/newsreader>,
+  SHA-256 `796668611f80b64d5adf182fde3b6f29ed83b4e7cbec7b96937e84ac01364792`
+- `SourceSans3[wght].ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/sourcesans3>,
+  SHA-256 `042fe2cc0b933e328410d7acbd0aa6a1873dca5aef81875f4bc214b08825c7b9`
+- `SourceSans3-Italic[wght].ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/sourcesans3>,
+  SHA-256 `39e3ab05ccd7cb94907c31005bb5bec1d5432f0b096a2b782976e217a540eb6c`
+- `Commissioner[FLAR,VOLM,slnt,wght].ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/commissioner>,
+  SHA-256 `866b403dd8ab4168858e1e8fca6485eea5c3ea7b99f7342039d083f28d561912`
+- `Anton-Regular.ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/anton>,
+  SHA-256 `a4ba3a92350ebb031da0cb47630ac49eb265082ca1bc0450442f4a83ab947cab`
+- `STIXTwoMath-Regular.ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/stixtwomath>,
+  SHA-256 `562551b15b836e6e01d1b7350909baf3c8c8d83260c1190fbf4544333e6936de`
+- `Selawik-Regular.ttf` and `Selawik-Bold.ttf` of this folder
 
 ```sh
 python3 scripts/build_sartos.py SOURCE_DIR crates/office2pdf/fonts
