@@ -1793,6 +1793,7 @@ fn test_document_requests_font_families_true_for_a_chart_only_document() {
     let named = |name: &str| Some(name.to_string());
     chart.series = vec![crate::ir::ChartSeries {
         style_look: None,
+        drawn: None,
         x_values: Vec::new(),
         bubble_sizes: Vec::new(),
         line_hidden: false,

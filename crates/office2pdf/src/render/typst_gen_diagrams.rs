@@ -1140,79 +1140,163 @@ fn general_label(value: f64) -> String {
 /// fractions: 0% to 100%, as Excel prints them. Such an axis stating no
 /// format prints `0%`, as the chart parser resolves it.
 fn value_axis_tick_label(chart: &Chart, tick: f64, number_format: Option<&str>) -> String {
-    if matches!(chart.grouping, ChartGrouping::PercentStacked) {
-        return chart_value_label_formatted(tick / 100.0, number_format.or(Some("0%")));
-    }
-    padded_as_formatted(
-        chart,
-        chart_value_label_formatted(tick, number_format),
-        tick,
-        number_format,
-    )
+    let percent: bool = matches!(chart.grouping, ChartGrouping::PercentStacked);
+    let tick: f64 = tick / whole_on_axis(chart);
+    let number_format: Option<&str> = (number_format.or(percent.then_some("0%")))
+        .filter(|format| !format.eq_ignore_ascii_case("General"));
+    formatted_with_padding(chart, tick, number_format, chart_value_label)
 }
 
-/// `text`, the value as `format` prints it, with the spaces the format keeps
-/// before and after it: one the width of a character for each `_x`, and one
-/// for each `?` of a section without digits. PowerPoint prints them, so the
-/// accounting format moves the labels and the plot beside them.
-fn padded_as_formatted(chart: &Chart, text: String, value: f64, format: Option<&str>) -> String {
-    let Some(format) = format.filter(|format| chart.axis_details.on_slide && format.contains('_'))
-    else {
-        return text;
+/// `value` as `format` prints it, or as `plain` does without one, with the
+/// spaces the format keeps: one for each `_x` before or after what it prints,
+/// and one for each `?` without a digit. Excel and PowerPoint for Windows both
+/// draw them in a chart, each as wide as a space, so an accounting format moves
+/// the labels and the plot beside them.
+fn formatted_with_padding(
+    chart: &Chart,
+    value: f64,
+    format: Option<&str>,
+    plain: fn(f64) -> String,
+) -> String {
+    let Some(format) = format else {
+        return plain(value);
     };
-    // What each section keeps before what it prints, and after it.
-    let mut kept: Vec<(usize, usize)> = vec![(0, 0)];
-    let (mut printed, mut quoted): (bool, bool) = (false, false);
-    let mut letters = format.chars();
-    while let Some(letter) = letters.next() {
-        let space: bool = match letter {
-            '"' => {
-                quoted = !quoted;
-                printed = true;
-                continue;
-            }
-            _ if quoted => continue,
-            ';' => {
-                kept.push((0, 0));
-                printed = false;
-                continue;
-            }
-            // A condition or a fraction pads by other rules.
-            '[' | '/' => return text,
-            '*' => {
-                letters.next();
-                continue;
-            }
-            '_' => {
-                letters.next();
-                true
-            }
-            '?' => !format.contains("?."),
-            _ => false,
-        };
-        let Some(section) = kept.last_mut() else {
-            return text;
-        };
-        match (space, printed) {
-            (true, false) => section.0 += 1,
-            (true, true) => section.1 += 1,
-            (false, _) => {
-                // What stood between two printed parts is in the text.
-                printed = true;
-                section.1 = 0;
-            }
+    let details: &crate::ir::ChartAxisDetails = &chart.axis_details;
+    let section: Option<&str> = (details.on_slide || details.windows_worksheet)
+        .then(|| crate::parser::xlsx::selected_number_format_section(format, value))
+        .flatten()
+        .filter(|section| section.contains(['_', '?', '*']));
+    let text = || chart_value_label_formatted(value, Some(format));
+    let Some(section) = section else {
+        return text();
+    };
+    let alone: bool = crate::parser::xlsx::selected_number_format_section(format, -1.0)
+        == crate::parser::xlsx::selected_number_format_section(format, 1.0);
+    if let Some(text) = with_blank_digits(section, value, alone) {
+        return text;
+    }
+    let (mut before, mut after, mut printed): (usize, usize, bool) = (0, 0, false);
+    for part in format_parts(section) {
+        match part {
+            FormatPart::Space if printed => after += 1,
+            FormatPart::Space => before += 1,
+            // What stood between two printed parts is in the text.
+            _ => (printed, after) = (true, 0),
         }
     }
-    let section: usize = match kept.len() {
-        1 => 0,
-        _ if value > 0.0 => 0,
-        _ if value < 0.0 => 1,
-        2 => 0,
-        _ => 2,
-    };
-    let (before, after): (usize, usize) = kept[section];
     let spaces = |count: usize| "\u{a0}".repeat(count.min(8));
-    format!("{}{}{}", spaces(before), text.trim(), spaces(after))
+    format!("{}{}{}", spaces(before), text().trim(), spaces(after))
+}
+
+/// One piece of a number format's section.
+#[derive(Clone, Copy, PartialEq)]
+enum FormatPart {
+    /// `_x`.
+    Space,
+    /// A quoted or escaped character.
+    Literal(char),
+    /// Any other character, which may be a placeholder.
+    Plain(char),
+}
+
+/// The pieces of a section, without the fills (`*x`) a chart leaves out.
+fn format_parts(section: &str) -> Vec<FormatPart> {
+    let mut parts: Vec<FormatPart> = Vec::new();
+    let mut quoted: bool = false;
+    let mut letters = section.chars();
+    while let Some(letter) = letters.next() {
+        match letter {
+            '"' => quoted = !quoted,
+            _ if quoted => parts.push(FormatPart::Literal(letter)),
+            '\\' => parts.extend(letters.next().map(FormatPart::Literal)),
+            '_' => parts.extend(letters.next().map(|_| FormatPart::Space)),
+            '*' => {
+                letters.next();
+            }
+            _ => parts.push(FormatPart::Plain(letter)),
+        }
+    }
+    parts
+}
+
+/// `value` printed by a section with a fill (`*x`), which a chart leaves out,
+/// or with `?` placeholders, each of which leaves a
+/// space for a digit that isn't there: `??0` prints 45 as ` 45`, and `"-"??`
+/// zero as a dash and two spaces. `alone` says that the section is the only
+/// one, and so prints the sign. `None` for a section with neither, a fraction
+/// and anything else than one plain number.
+fn with_blank_digits(section: &str, value: f64, alone: bool) -> Option<String> {
+    let parts: Vec<FormatPart> = format_parts(section);
+    let placeholder =
+        |part: &FormatPart| matches!(part, FormatPart::Plain('0' | '#' | '?' | '.' | ','));
+    let first: usize = parts.iter().position(placeholder)?;
+    let last: usize = parts.iter().rposition(placeholder)?;
+    let number: String = (parts[first..=last].iter())
+        .map(|part| match part {
+            FormatPart::Plain(letter) if placeholder(part) => Some(*letter),
+            _ => None,
+        })
+        .collect::<Option<String>>()?;
+    if !number.contains('?') && !section.contains('*') {
+        return None;
+    }
+    let mut scaled: f64 = value.abs();
+    let mut around = |parts: &[FormatPart]| -> Option<String> {
+        parts
+            .iter()
+            .map(|part| match part {
+                FormatPart::Space => Some('\u{a0}'),
+                FormatPart::Literal(letter) => Some(*letter),
+                FormatPart::Plain('%') => {
+                    scaled *= 100.0;
+                    Some('%')
+                }
+                // Other letters stand for exponents, fractions, dates, ...
+                FormatPart::Plain(letter) => {
+                    matches!(letter, '$' | '-' | '+' | '(' | ')' | ':' | ' ')
+                        .then_some(*letter)
+                        .or((!letter.is_ascii()).then_some(*letter))
+                }
+            })
+            .collect()
+    };
+    let (before, after) = (around(&parts[..first])?, around(&parts[last + 1..])?);
+    let mut digits: Vec<char> =
+        chart_value_label_formatted(scaled, Some(&number.replace('?', "0")))
+            .chars()
+            .collect();
+    let (whole, places): (&str, &str) = number.split_once('.').unwrap_or((&number, ""));
+    let point: usize = (digits.iter().position(|letter| *letter == '.')).unwrap_or(digits.len());
+    // Zeros after the last decimal, then those before the first digit.
+    let places: Vec<char> = places.chars().collect();
+    for at in (point + 1..digits.len()).rev() {
+        if places.get(at - point - 1) != Some(&'?') || digits[at] != '0' {
+            break;
+        }
+        digits[at] = '\u{a0}';
+    }
+    let leading: usize = (digits[..point].iter())
+        .take_while(|letter| matches!(letter, '0' | ','))
+        .count();
+    let mut kinds = whole.chars().filter(|kind| *kind != ',').rev();
+    let mut blank: bool = false;
+    for at in (0..point).rev() {
+        if digits[at] == ',' {
+            // A separator goes with the digit before it.
+            if at < leading && (blank || kinds.clone().next() == Some('?')) {
+                digits[at] = '\u{a0}';
+            }
+            continue;
+        }
+        let kind: Option<char> = kinds.next();
+        blank = at < leading && kind == Some('?');
+        if blank {
+            digits[at] = '\u{a0}';
+        }
+    }
+    let sign: &str = if alone && value < 0.0 { "-" } else { "" };
+    let digits: String = digits.into_iter().collect();
+    Some(format!("{sign}{before}{digits}{after}"))
 }
 
 /// Format only the axis label: the original category still identifies data
@@ -1270,7 +1354,12 @@ fn value_axis_number_format(chart: &Chart, role: crate::ir::ChartValueAxisRole) 
     match stated {
         // Stated as the axis' own, it is a format like any other, and not the
         // want of one that the data's format fills.
-        Some(format) if format.eq_ignore_ascii_case("General") => None,
+        Some(format)
+            if format.eq_ignore_ascii_case("General")
+                && chart.grouping != ChartGrouping::PercentStacked =>
+        {
+            None
+        }
         Some(format) => Some(format),
         None => axis_series(chart, role).find_map(|series| series.number_format.as_deref()),
     }
@@ -2892,8 +2981,11 @@ pub(super) fn data_label_text_sharing<'a>(
         Some("General") => None,
         own => own.or_else(|| series_label_number_format(series)),
     };
-    let value_part =
-        || padded_as_formatted(chart, chart_data_label_text(value, format), value, format);
+    let value_part = || {
+        formatted_with_padding(chart, value, format, |value| {
+            chart_data_label_text(value, None)
+        })
+    };
     let percent_part = || {
         let percent: f64 = if percent_base == 0.0 {
             0.0
@@ -3010,7 +3102,7 @@ fn xy_x_scale(chart: &Chart) -> Option<ValueScale> {
     if !max_x.is_finite() {
         return Some(ValueScale::plain(0.0, 1.0, 1.0));
     }
-    if let Some(scale) = narrow_band_scale(min_x, max_x) {
+    if let Some(scale) = narrow_band_scale(min_x, max_x, XY_BAND_CLEARANCE) {
         return Some(scale);
     }
     let span_top: f64 = if max_x > 0.0 { max_x } else { 0.0 };
@@ -3383,6 +3475,9 @@ fn value_scale_for_axis(
     role: crate::ir::ChartValueAxisRole,
     auto_axis: (f64, f64),
 ) -> ValueScale {
+    if axis_counts_shares(chart, role) && !is_whole_axis(chart, role) {
+        return share_axis_scale(chart, role);
+    }
     let (value_axis_min, value_axis_max, value_axis_major_unit) =
         stated_value_axis_scaling(chart, role);
     let data_min: f64 = slide_cleared_low(chart, role, chart_auto_min_value(chart, role));
@@ -3391,10 +3486,11 @@ fn value_scale_for_axis(
     if value_axis_min.is_none()
         && value_axis_max.is_none()
         && value_axis_major_unit.is_none()
-        && !matches!(chart.grouping, ChartGrouping::PercentStacked)
+        && !axis_counts_shares(chart, role)
         && let Some(scale) = narrow_band_scale(
             chart_auto_positive_min_value(chart, role),
             chart_auto_max_value(chart, role),
+            narrow_band_clearance(chart),
         )
     {
         return scale;
@@ -3506,24 +3602,24 @@ fn excel_value_scale_for_axis(
     let Some(run) = run.filter(|_| thins_value_axis_for_length(chart)) else {
         return value_scale_for_axis(chart, role, auto_axis);
     };
-    let percent: bool = matches!(chart.grouping, ChartGrouping::PercentStacked);
+    if axis_counts_shares(chart, role) {
+        let scale: ValueScale = share_axis_scale(chart, role);
+        return thinned_for_label_density(chart, role, scale, axis_reach(chart, role), run);
+    }
     let data_min: f64 = slide_cleared_low(chart, role, chart_auto_min_value(chart, role));
     let data_max: f64 = chart_auto_max_value(chart, role);
-    let empty: bool = !percent && data_min >= 0.0 && data_max <= 0.0;
-    let auto_axis: (f64, f64) = if percent {
-        (100.0, 10.0)
-    } else if empty {
-        (1.0, 0.1)
-    } else {
-        auto_axis
-    };
+    let empty: bool = data_min >= 0.0 && data_max <= 0.0;
+    let auto_axis: (f64, f64) = if empty { (1.0, 0.1) } else { auto_axis };
     let scale: ValueScale = value_scale_for_axis(chart, role, auto_axis);
-    let cleared: (f64, f64) = if percent || empty {
+    let cleared: (f64, f64) = if empty {
         (0.0, auto_axis.0)
     } else if scale.min > 0.0 {
         let low: f64 = chart_auto_positive_min_value(chart, role);
-        let clearance: f64 = (data_max - low) / AXIS_HEADROOM_DIVISOR;
-        (low - clearance, data_max + clearance)
+        let span: f64 = data_max - low;
+        (
+            low - span * narrow_band_clearance(chart),
+            data_max + span / AXIS_HEADROOM_DIVISOR,
+        )
     } else if data_min < 0.0 {
         (
             data_min + data_min / AXIS_HEADROOM_DIVISOR,
@@ -3533,7 +3629,7 @@ fn excel_value_scale_for_axis(
         (0.0, data_max + data_max / AXIS_HEADROOM_DIVISOR)
     };
     let scale: ValueScale = thinned_for_label_density(chart, role, scale, cleared, run);
-    if chart.axis_details.on_slide && !percent {
+    if chart.axis_details.on_slide {
         counted_from_stated_end(chart, role, scale, cleared)
     } else {
         scale
@@ -3748,7 +3844,7 @@ fn thinned_for_label_density(
 /// Measured on Windows Excel: Y values 88.77..90.96 take 88.5..91.5 in
 /// halves, and 500..563 take 490..570 in tens, while 40..49 (a lower end
 /// under five sixths) keeps 0..60 (issue #2661).
-fn narrow_band_scale(data_min: f64, data_max: f64) -> Option<ValueScale> {
+fn narrow_band_scale(data_min: f64, data_max: f64, below: f64) -> Option<ValueScale> {
     if !(data_min.is_finite() && data_max.is_finite())
         || data_min <= 0.0
         || data_max <= data_min
@@ -3756,8 +3852,11 @@ fn narrow_band_scale(data_min: f64, data_max: f64) -> Option<ValueScale> {
     {
         return None;
     }
-    let clearance: f64 = (data_max - data_min) / AXIS_HEADROOM_DIVISOR;
-    let (low, high): (f64, f64) = (data_min - clearance, data_max + clearance);
+    let span: f64 = data_max - data_min;
+    let (low, high): (f64, f64) = (
+        data_min - span * below,
+        data_max + span / AXIS_HEADROOM_DIVISOR,
+    );
     let range: f64 = high - low;
     let magnitude: f64 = 10f64.powf(range.log10().floor());
     let step: f64 = MAJOR_UNIT_FRACTIONS
@@ -3770,37 +3869,115 @@ fn narrow_band_scale(data_min: f64, data_max: f64) -> Option<ValueScale> {
     (step > 0.0 && max > min).then_some(ValueScale::plain(min, max, step))
 }
 
-/// The smallest value the value axis `role` plots, as the narrow band of
-/// [`narrow_band_scale`] reads it: every present value of the axis' series,
-/// or, for a stacked chart, every category's total. Infinite when the axis
-/// has nothing to plot.
-fn chart_auto_positive_min_value(chart: &Chart, role: crate::ir::ChartValueAxisRole) -> f64 {
+/// Whether `series` is one of the chart's own family, which its grouping
+/// stacks, rather than laid over it.
+fn stands_in_the_stack(chart: &Chart, series: &crate::ir::ChartSeries) -> bool {
+    series.drawn.is_none() && same_stack_family(chart.plot_type_of(series), &chart.chart_type)
+}
+
+/// Whether two families stack as one: bars do whichever way they run.
+fn same_stack_family(family: &ChartType, governing: &ChartType) -> bool {
+    let bars = |family: &ChartType| matches!(family, ChartType::Bar | ChartType::Column);
+    family == governing || bars(family) && bars(governing)
+}
+
+/// What a whole comes to on the chart's value axes: a 100% stacked chart's
+/// are laid out over 0..100, and shares elsewhere are fractions.
+pub(super) fn whole_on_axis(chart: &Chart) -> f64 {
     match chart.grouping {
-        ChartGrouping::Stacked => (0..chart.categories.len())
-            .filter_map(|index| {
-                // What is laid over the columns stands on no stack of theirs.
-                let columns: bool = matches!(chart.chart_type, ChartType::Bar | ChartType::Column);
-                let (laid_over, stacked): (Vec<_>, Vec<_>) =
-                    axis_series(chart, role).partition(|series| {
-                        plots_as_line(chart, series)
-                            || columns && matches!(chart.plot_type_of(series), ChartType::Area)
-                    });
-                let alone = laid_over
-                    .into_iter()
-                    .filter_map(|series| series.value_at_point(index))
-                    .reduce(f64::min);
-                let mut values = stacked
-                    .into_iter()
-                    .filter_map(|series| series.value_at_point(index))
-                    .peekable();
-                let total: Option<f64> = values.peek().is_some().then(|| values.sum::<f64>());
-                total.into_iter().chain(alone).reduce(f64::min)
-            })
-            .fold(f64::INFINITY, f64::min),
-        _ => axis_series(chart, role)
-            .flat_map(|series| series.present_values())
-            .fold(f64::INFINITY, f64::min),
+        ChartGrouping::PercentStacked => 100.0,
+        _ => 1.0,
     }
+}
+
+/// Whether the value axis `role` counts shares of a whole: the chart's own
+/// stack decides, and what is laid over it only on an axis of its own. Office
+/// rounds such an axis up without clearing its data first.
+fn axis_counts_shares(chart: &Chart, role: crate::ir::ChartValueAxisRole) -> bool {
+    if axis_series(chart, role).any(|series| stands_in_the_stack(chart, series)) {
+        return chart.grouping == ChartGrouping::PercentStacked;
+    }
+    axis_series(chart, role).any(|series| (series.drawn.as_ref()).is_some_and(|drawn| drawn.shares))
+}
+
+/// How far down and up the value axis `role` names has to reach, zero
+/// included, before it is rounded to whole major units.
+///
+/// Bars pile what is above and below zero apart, while stacked lines and areas
+/// run through the sums of the series so far, whatever their signs (measured
+/// in Excel and PowerPoint for Windows). What is laid over the stack reads
+/// against the same axis and is no part of it (issue #1067), and only the
+/// series on this axis count (issue #1374).
+fn axis_reach(chart: &Chart, role: crate::ir::ChartValueAxisRole) -> (f64, f64) {
+    let mut reach: (f64, f64) = (0.0, 0.0);
+    let mut extend = |value: f64| reach = (reach.0.min(value), reach.1.max(value));
+    let (stack, laid_over): (Vec<_>, Vec<_>) =
+        axis_series(chart, role).partition(|series| stands_in_the_stack(chart, series));
+    (laid_over.iter().flat_map(|series| series.drawn_values())).for_each(&mut extend);
+    if chart.grouping == ChartGrouping::Clustered {
+        (stack.iter().flat_map(|series| series.present_values())).for_each(&mut extend);
+    } else {
+        for index in 0..chart.categories.len() {
+            let values = || {
+                stack
+                    .iter()
+                    .filter_map(move |series| Some((*series, series.value_at_point(index)?)))
+            };
+            let share: f64 = match chart.grouping {
+                ChartGrouping::PercentStacked => {
+                    let whole: f64 = values().map(|(_, value)| value.abs()).sum();
+                    if whole > 0.0 { 100.0 / whole } else { 0.0 }
+                }
+                _ => 1.0,
+            };
+            let (mut above, mut below, mut running): (f64, f64, f64) = (0.0, 0.0, 0.0);
+            for (series, value) in values() {
+                let sum: &mut f64 = match chart.plot_type_of(series) {
+                    ChartType::Bar | ChartType::Column if value < 0.0 => &mut below,
+                    ChartType::Bar | ChartType::Column => &mut above,
+                    _ => &mut running,
+                };
+                *sum += value;
+                extend(*sum * share);
+            }
+        }
+    }
+    if axis_counts_shares(chart, role) {
+        let whole: f64 = whole_on_axis(chart);
+        // A full stack is a whole however its shares round, and so is none.
+        if (reach.1 - whole).abs() < whole * 1e-9 || reach == (0.0, 0.0) {
+            reach.1 = whole;
+        }
+    }
+    reach
+}
+
+/// How far below its data a [`narrow_band_scale`] goes, in spans of the data:
+/// half of one, but in a scatter chart only what it goes above it. Measured in
+/// Excel and PowerPoint for Windows: bars, lines and areas of 100..106, on
+/// either axis, start at 97 and a scatter's points at 99.
+fn narrow_band_clearance(chart: &Chart) -> f64 {
+    if is_xy_chart(chart) {
+        XY_BAND_CLEARANCE
+    } else {
+        0.5
+    }
+}
+
+const XY_BAND_CLEARANCE: f64 = 1.0 / AXIS_HEADROOM_DIVISOR;
+
+/// The smallest value the value axis `role` plots, as the narrow band of
+/// [`narrow_band_scale`] reads it: every value of the axis' series, or, for a
+/// stacked chart, the foot of every category's stack, its first series.
+/// Infinite when the axis has nothing to plot.
+fn chart_auto_positive_min_value(chart: &Chart, role: crate::ir::ChartValueAxisRole) -> f64 {
+    let (stack, others): (Vec<_>, Vec<_>) = axis_series(chart, role).partition(|series| {
+        chart.grouping != ChartGrouping::Clustered && stands_in_the_stack(chart, series)
+    });
+    (0..chart.categories.len())
+        .filter_map(|index| (stack.iter()).find_map(|series| series.value_at_point(index)))
+        .chain(others.iter().flat_map(|series| series.drawn_values()))
+        .fold(f64::INFINITY, f64::min)
 }
 
 /// The automatic axis minimum for data reaching down to `data_min`.
@@ -3819,85 +3996,46 @@ fn automatic_axis_minimum(data_min: f64, step: f64) -> f64 {
 }
 
 /// The most negative value the value axis `role` names has to reach down to.
-///
-/// The mirror of [`chart_auto_max_value`]: a stacked category's negative
-/// segments hang from zero as a stack of their own, so the axis has to clear
-/// their sum rather than the deepest single one. A line laid over the columns
-/// reads against the same axis and takes no part in any stack. Only the series
-/// read against this axis count: a secondary-axis series has its own scale to
-/// reach (issue #1374).
 fn chart_auto_min_value(chart: &Chart, role: crate::ir::ChartValueAxisRole) -> f64 {
-    let overlaid: Vec<bool> = axis_series(chart, role)
-        .map(|series| plots_as_line(chart, series))
-        .collect();
-    let overlay_min: f64 = axis_series(chart, role)
-        .zip(&overlaid)
-        .filter(|(_, is_line)| **is_line)
-        .flat_map(|(series, _)| series.present_values())
-        .fold(0.0_f64, f64::min);
-    match chart.grouping {
-        // Every stack is rescaled to fill the axis, so the scale is the
-        // percentage itself and has no negative end.
-        ChartGrouping::PercentStacked => 0.0,
-        ChartGrouping::Stacked => (0..chart.categories.len())
-            .map(|index| {
-                axis_series(chart, role)
-                    .zip(&overlaid)
-                    .filter(|(_, is_line)| !**is_line)
-                    .filter_map(|(series, _)| series.value_at_point(index))
-                    .filter(|value| *value < 0.0)
-                    .sum::<f64>()
-            })
-            .fold(overlay_min, f64::min),
-        ChartGrouping::Clustered => axis_series(chart, role)
-            .flat_map(|series| series.present_values())
-            .fold(0.0_f64, f64::min),
-    }
+    axis_reach(chart, role).0
 }
 
 /// The largest value the value axis `role` names has to reach, before it is
 /// rounded up to a whole number of major units.
-///
-/// A line laid over the columns reads against the same axis, so the axis has to
-/// reach it too — but it is no part of any stack. A stacked bar is read against
-/// its category's total, so the axis must cover the tallest stack rather than
-/// the largest single segment. Only the series read against this axis count
-/// (issue #1374).
 fn chart_auto_max_value(chart: &Chart, role: crate::ir::ChartValueAxisRole) -> f64 {
-    let overlaid: Vec<bool> = axis_series(chart, role)
-        .map(|series| plots_as_line(chart, series))
-        .collect();
-    let overlay_max: f64 = axis_series(chart, role)
-        .zip(&overlaid)
-        .filter(|(_, is_line)| **is_line)
-        .flat_map(|(series, _)| series.present_values())
-        .fold(0.0_f64, f64::max);
-    let bar_series = || {
-        axis_series(chart, role)
-            .zip(&overlaid)
-            .filter(|(_, is_line)| !**is_line)
-            .map(|(series, _)| series)
-    };
-    match chart.grouping {
-        ChartGrouping::PercentStacked => 100.0,
-        ChartGrouping::Stacked => (0..chart.categories.len())
-            .map(|index| {
-                // Negative bars hang from zero as a stack of their own, while
-                // an area is drawn at the plain sum.
-                let (areas, bars): (Vec<_>, Vec<_>) = bar_series()
-                    .partition(|series| matches!(chart.plot_type_of(series), ChartType::Area));
-                let raised: f64 = bars
-                    .into_iter()
-                    .filter_map(|series| series.value_at_point(index))
-                    .filter(|value| *value > 0.0)
-                    .sum();
-                raised.max(category_total(areas, index))
-            })
-            .fold(overlay_max, f64::max),
-        ChartGrouping::Clustered => axis_series(chart, role)
-            .flat_map(|series| series.present_values())
-            .fold(0.0_f64, f64::max),
+    axis_reach(chart, role).1
+}
+
+/// The scale of an axis that counts shares: the fewest whole units covering
+/// its data, the unit being the one a stated interval of that length takes.
+/// 0..1 goes by tenths, and beside a line reaching 35 the same axis goes to 35
+/// by fives.
+fn share_axis_scale(chart: &Chart, role: crate::ir::ChartValueAxisRole) -> ValueScale {
+    let (low, high) = axis_reach(chart, role);
+    let (min, max, unit) = stated_value_axis_scaling(chart, role);
+    let stated = |bound: Option<f64>| bound.filter(|value| value.is_finite());
+    let (min, max) = (stated(min), stated(max));
+    let step: f64 = stated(unit)
+        .filter(|unit| *unit > 0.0)
+        .unwrap_or_else(|| stated_interval_unit(max.unwrap_or(high) - min.unwrap_or(low)));
+    let min: f64 = min.unwrap_or_else(|| (low / step + 1e-9).floor() * step);
+    let max: f64 = max.unwrap_or_else(|| (high / step - 1e-9).ceil() * step);
+    if max > min && min.is_finite() && max.is_finite() {
+        return ValueScale::plain(min, max, step);
     }
+    let whole: f64 = whole_on_axis(chart);
+    ValueScale::plain(0.0, whole, whole / 10.0)
+}
+
+/// The top and the unit of a 100% axis outside Windows.
+fn fifths_of_whole(chart: &Chart) -> (f64, f64) {
+    let whole: f64 = whole_on_axis(chart);
+    (whole, whole / 5.0)
+}
+
+/// Whether the value axis `role` is the plain 0..100% of a 100% stacked chart.
+fn is_whole_axis(chart: &Chart, role: crate::ir::ChartValueAxisRole) -> bool {
+    axis_counts_shares(chart, role) && axis_reach(chart, role) == (0.0, whole_on_axis(chart))
 }
 
 /// The tick labels a column plot's value axis prints, from the axis minimum
@@ -3910,8 +4048,8 @@ fn chart_auto_max_value(chart: &Chart, role: crate::ir::ChartValueAxisRole) -> f
 /// PowerPoint axis. Its scale therefore depends on the data and on what the
 /// part states, never on the plot's own size.
 fn chart_value_axis_labels(chart: &Chart) -> Vec<String> {
-    let auto_axis: (f64, f64) = if matches!(chart.grouping, ChartGrouping::PercentStacked) {
-        (100.0, 20.0)
+    let auto_axis: (f64, f64) = if is_whole_axis(chart, crate::ir::ChartValueAxisRole::Primary) {
+        fifths_of_whole(chart)
     } else {
         nice_axis(chart_auto_max_value(
             chart,
@@ -5082,7 +5220,10 @@ impl SideTitleLayout {
 /// allows; a word wider than that keeps a line of its own.
 fn wrapped_at_spaces(text: &str, max_w: f64, measure: &dyn Fn(&str) -> f64) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
-    for word in text.split_whitespace() {
+    // Not at a no-break space, which a number's format may start or end with.
+    let words = (text.split(|letter: char| letter.is_whitespace() && letter != '\u{a0}'))
+        .filter(|word| !word.is_empty());
+    for word in words {
         match lines.last_mut() {
             Some(line) if measure(&format!("{line} {word}")) <= max_w => {
                 line.push(' ');
@@ -7437,10 +7578,10 @@ fn generate_chart_axis(
     let plot_clip: Option<WorksheetPlotClip> = (!horizontal)
         .then(|| WorksheetPlotClip::snapped(worksheet_markers, plot_x, plot_y, plot_w, plot_h))
         .flatten();
-    let auto_axis: (f64, f64) = if matches!(chart.grouping, ChartGrouping::PercentStacked) {
+    let auto_axis: (f64, f64) = if is_whole_axis(chart, crate::ir::ChartValueAxisRole::Primary) {
         // Every stack fills the plot, so the axis is the percentage scale
         // itself and needs no rounding.
-        (100.0, 20.0)
+        fifths_of_whole(chart)
     } else {
         chart_auto_axis(chart, horizontal, plot_w, auto_max_value)
     };
@@ -7469,16 +7610,17 @@ fn generate_chart_axis(
     // (issue #1374).
     let secondary_axis: Option<&crate::ir::ChartSecondaryValueAxis> = chart_secondary_axis(chart);
     let secondary_scale: Option<ValueScale> = secondary_axis.map(|_| {
-        let auto_axis: (f64, f64) = if matches!(chart.grouping, ChartGrouping::PercentStacked) {
-            (100.0, 20.0)
-        } else {
-            chart_auto_axis(
-                chart,
-                horizontal,
-                plot_w,
-                chart_auto_max_value(chart, crate::ir::ChartValueAxisRole::Secondary),
-            )
-        };
+        let auto_axis: (f64, f64) =
+            if is_whole_axis(chart, crate::ir::ChartValueAxisRole::Secondary) {
+                fifths_of_whole(chart)
+            } else {
+                chart_auto_axis(
+                    chart,
+                    horizontal,
+                    plot_w,
+                    chart_auto_max_value(chart, crate::ir::ChartValueAxisRole::Secondary),
+                )
+            };
         excel_value_scale_for_axis(
             chart,
             crate::ir::ChartValueAxisRole::Secondary,
@@ -8067,7 +8209,7 @@ fn generate_chart_axis(
         let mut paths: Vec<Vec<(f64, f64)>> = Vec::new();
         let mut path: Vec<(f64, f64)> = Vec::new();
         for cat_index in 0..categories {
-            let Some(value) = s.value_at_point(cat_index) else {
+            let Some(value) = s.drawn_at_point(cat_index) else {
                 if !path.is_empty() {
                     paths.push(std::mem::take(&mut path));
                 }

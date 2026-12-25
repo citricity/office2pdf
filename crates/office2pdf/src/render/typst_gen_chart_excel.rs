@@ -548,6 +548,7 @@ fn x_axis_chart(chart: &Chart) -> Chart {
             .collect();
         series.value_axis = ChartValueAxisRole::Primary;
         series.number_format = None;
+        series.drawn = None;
     }
     posed.grouping = ChartGrouping::Clustered;
     let pose: &crate::ir::ChartAxisPose = &chart.axis_details.pose;
@@ -848,7 +849,7 @@ impl<'a> AxisTitle<'a> {
                 Anchor::Center,
                 (self.face.width(line), self.face.size),
                 &attrs,
-                &title_markup(chart, line),
+                &title_markup(chart, line, self.style, self.face.size),
             );
         }
     }
@@ -893,15 +894,23 @@ impl<'a> AxisTitle<'a> {
                 self.face.width(line),
                 self.face.size,
                 &attrs,
-                &title_markup(chart, line),
+                &title_markup(chart, line, self.style, self.face.size),
             );
         }
     }
 }
 
-/// A title's line as markup. PowerPoint kerns titles even where the chart's
-/// other text is not kerned, but not across a hyphen or an underscore.
-fn title_markup(chart: &Chart, line: &str) -> String {
+/// A title's line, `size` large, as markup. PowerPoint and Excel kern titles
+/// even where the chart's other text is not kerned, but not across a hyphen or
+/// an underscore, nor under the size the title's `kern` starts from.
+fn title_markup(chart: &Chart, line: &str, style: ChartTextStyle, size: f64) -> String {
+    let small: bool = style
+        .kerned_from_pt
+        .is_some_and(|from| from <= 0.0 || size < from);
+    // Typst mixes up the letters of right-to-left text it is not to kern.
+    if small && !line.chars().any(crate::ir::is_right_to_left) {
+        return format!("#text(kerning: false)[{}]", escape_typst(line));
+    }
     if !chart.axis_details.unkerned {
         return escape_typst(line);
     }
@@ -2633,7 +2642,7 @@ impl<'a> ChartTitle<'a> {
         let rich = (!runs.is_empty() && !lines.is_empty()).then(|| {
             let shown = runs.iter().filter_map(|run| match &run.content {
                 crate::ir::DataLabelRun::Text(text) => Some((text.clone(), run)),
-                crate::ir::DataLabelRun::Field(_) => None,
+                crate::ir::DataLabelRun::Field(_) => Some((run.cached.clone(), run)),
             });
             let base = ChartTextStyle {
                 bold: Some(chart.text_style.bold.unwrap_or(true)),
@@ -2643,7 +2652,7 @@ impl<'a> ChartTitle<'a> {
                 (size * TITLE_SCALE * 100.0).round() / 100.0
             });
             let own_face = &chart.axis_details.typefaces.title;
-            rich::RichText::new(chart, shown, base, own_face, size, max_w)
+            rich::RichText::new(chart, shown, base, own_face, size, max_w).as_title(chart)
         });
         let height: f64 = rich
             .as_ref()
@@ -2703,7 +2712,7 @@ impl<'a> ChartTitle<'a> {
                 face.width(line),
                 face.size,
                 &attrs,
-                &title_markup(chart, line),
+                &title_markup(chart, line, chart.title_text_style, face.size),
             );
         }
     }
@@ -2751,6 +2760,55 @@ type TickSet = (Option<(f64, f64)>, Vec<f64>);
 struct Span {
     base: f64,
     end: f64,
+    /// What one of the series' own units comes to.
+    unit: f64,
+}
+
+/// Whether `series` adds up with the others of its family.
+fn stacks(chart: &Chart, series: &crate::ir::ChartSeries) -> bool {
+    chart.grouping != ChartGrouping::Clustered && stands_in_the_stack(chart, series)
+}
+
+/// Where the point `index` of series `s` starts and ends on its axis, a
+/// waterfall's aside; one that stands on no other starts at `crossing`.
+fn series_span(chart: &Chart, s: usize, index: usize, crossing: f64) -> Option<Span> {
+    let series: &crate::ir::ChartSeries = chart.series.get(s)?;
+    if !stacks(chart, series) {
+        return Some(Span {
+            base: crossing,
+            end: series.drawn_at_point(index)?,
+            unit: series.drawn_unit(index),
+        });
+    }
+    let value: f64 = series.value_at_point(index).unwrap_or(0.0);
+    let peers = || {
+        chart
+            .series
+            .iter()
+            .enumerate()
+            .filter(|(_, peer)| stacks(chart, peer) && peer.value_axis == series.value_axis)
+            .map(|(at, peer)| (at, peer.value_at_point(index).unwrap_or(0.0)))
+    };
+    let is_bar: bool = matches!(
+        chart.plot_type_of(series),
+        ChartType::Bar | ChartType::Column
+    );
+    // Bars pile positives and negatives apart; lines and areas add up.
+    let below: f64 = peers()
+        .filter(|(at, other)| *at < s && (!is_bar || (*other < 0.0) == (value < 0.0)))
+        .map(|(_, other)| other)
+        .sum();
+    let unit: f64 = if chart.grouping == ChartGrouping::PercentStacked {
+        let total: f64 = peers().map(|(_, other)| other.abs()).sum();
+        if total > 0.0 { 100.0 / total } else { 0.0 }
+    } else {
+        1.0
+    };
+    Some(Span {
+        base: below * unit,
+        end: (below + value) * unit,
+        unit,
+    })
 }
 
 impl Canvas<'_> {
@@ -2813,12 +2871,6 @@ impl Canvas<'_> {
         series_value_scale(series, self.primary, self.secondary)
     }
 
-    /// Whether `series` adds up with the others of its family.
-    fn stacks(&self, series: &crate::ir::ChartSeries) -> bool {
-        self.chart.grouping != ChartGrouping::Clustered
-            && same_stack_family(self.chart.plot_type_of(series), &self.chart.chart_type)
-    }
-
     /// Where the point `index` of series `s` starts and ends, on its scale.
     fn span(&self, s: usize, index: usize) -> Option<Span> {
         let series: &crate::ir::ChartSeries = &self.chart.series[s];
@@ -2829,48 +2881,18 @@ impl Canvas<'_> {
         {
             series.value_at_point(index).filter(|_| s > 0)?;
             let (base, end): (f64, f64) = (*running.get(index)?)?;
-            return Some(Span { base, end });
-        }
-        if !self.stacks(series) {
-            let value: f64 = series.value_at_point(index)?;
             return Some(Span {
-                base: self.scale_of(series).crossing,
-                end: value,
+                base,
+                end,
+                unit: 1.0,
             });
         }
-        let value: f64 = series.value_at_point(index).unwrap_or(0.0);
-        let peers = || {
-            self.chart
-                .series
-                .iter()
-                .enumerate()
-                .filter(|(_, peer)| self.stacks(peer) && peer.value_axis == series.value_axis)
-                .map(|(at, peer)| (at, peer.value_at_point(index).unwrap_or(0.0)))
-        };
-        let is_bar: bool = matches!(
-            self.chart.plot_type_of(series),
-            ChartType::Bar | ChartType::Column
-        );
-        // Bars pile positives and negatives apart; lines and areas add up.
-        let below: f64 = peers()
-            .filter(|(at, other)| *at < s && (!is_bar || (*other < 0.0) == (value < 0.0)))
-            .map(|(_, other)| other)
-            .sum();
-        let share: f64 = if self.chart.grouping == ChartGrouping::PercentStacked {
-            let total: f64 = peers().map(|(_, other)| other.abs()).sum();
-            if total > 0.0 { 100.0 / total } else { 0.0 }
-        } else {
-            1.0
-        };
-        Some(Span {
-            base: below * share,
-            end: (below + value) * share,
-        })
+        series_span(self.chart, s, index, self.scale_of(series).crossing)
     }
 
     fn point(&self, s: usize, index: usize) -> Option<(f64, f64)> {
         let series: &crate::ir::ChartSeries = &self.chart.series[s];
-        if self.stacks(series) {
+        if stacks(self.chart, series) {
             series.value_at_point(index)?;
         }
         let at: f64 = self.scale_of(series).raw_fraction(self.span(s, index)?.end);
@@ -3099,7 +3121,7 @@ impl Canvas<'_> {
                         .unwrap_or(self.chart.axis_details.absent_is_true)
                         && color != "none"
                         && series
-                            .value_at_point(index)
+                            .drawn_at_point(index)
                             .is_some_and(|value| value < self.scale_of(series).crossing);
                     if color != "none" {
                         look::write_rect_shadow(out, series, rect);
@@ -3474,7 +3496,7 @@ impl Canvas<'_> {
         let scale: ValueScale = self.scale_of(series);
         let negative: bool = scale.reversed
             != series
-                .value_at_point(index)
+                .drawn_at_point(index)
                 .is_some_and(|value| value < scale.crossing);
         let gap: f64 = if self.horizontal {
             LABEL_SIDE_GAP_PT
@@ -3552,19 +3574,6 @@ impl Canvas<'_> {
         };
         label.write(out, (x + dx, y + dy), (x, y));
     }
-}
-
-/// Whether two families stack together: a chart's grouping is its governing
-/// family's, and a series of another kind laid over it stands alone.
-fn same_stack_family(family: &ChartType, governing: &ChartType) -> bool {
-    family == governing
-        || matches!(
-            (family, governing),
-            (
-                ChartType::Bar | ChartType::Column,
-                ChartType::Bar | ChartType::Column
-            )
-        )
 }
 
 /// One marker `size` points across, centred on `(x, y)`: the shape its series

@@ -1259,6 +1259,9 @@ pub struct ChartTextStyle {
     pub all_caps: Option<bool>,
     /// `a:defRPr@i`.
     pub italic: Option<bool>,
+    /// `a:defRPr@kern`: the least size, in points, whose letters are kerned.
+    /// Zero kerns none.
+    pub kerned_from_pt: Option<f64>,
 }
 
 /// A run of a chart string whose runs look different.
@@ -1266,6 +1269,8 @@ pub struct ChartTextStyle {
 pub struct ChartRichRun {
     /// The run's text, where a line feed starts a line.
     pub content: DataLabelRun,
+    /// What the file says a field last printed.
+    pub cached: String,
     /// What the run, or else its paragraph, states.
     pub style: ChartTextStyle,
     pub typeface: Option<String>,
@@ -1338,6 +1343,7 @@ impl ChartTextStyle {
             ellipsis_overflow: self.ellipsis_overflow || override_style.ellipsis_overflow,
             all_caps: override_style.all_caps.or(self.all_caps),
             italic: override_style.italic.or(self.italic),
+            kerned_from_pt: override_style.kerned_from_pt.or(self.kerned_from_pt),
         }
     }
 }
@@ -1962,6 +1968,21 @@ pub struct ChartSeries {
     /// What the chart's style draws the series' automatic marks with, on a
     /// slide. `None` paints them in their plain colour.
     pub style_look: Option<std::sync::Arc<ChartStyleLook>>,
+    /// Where the series is drawn, when it belongs to another family than the
+    /// chart's and that family stacks by a rule of its own. Labels, tables and
+    /// error amounts still take `values`.
+    pub drawn: Option<ChartDrawnValues>,
+}
+
+/// Where a series stands on its value axis when it isn't at its own numbers.
+#[derive(Debug, Clone, Default)]
+pub struct ChartDrawnValues {
+    /// The heights, one for each point.
+    pub values: Vec<f64>,
+    /// What one of the series' own units comes to at each point.
+    pub units: Vec<f64>,
+    /// The heights are shares of each category's whole.
+    pub shares: bool,
 }
 
 /// What a chart style (`c:style`) makes of a chart's automatic colours.
@@ -2087,6 +2108,27 @@ impl ChartSeries {
             .get(point_index)
             .copied()
             .filter(|value| value.is_finite())
+    }
+
+    /// The height this point is drawn at, before the chart's own stacking.
+    pub fn drawn_at_point(&self, point_index: usize) -> Option<f64> {
+        let value: f64 = self.value_at_point(point_index)?;
+        match &self.drawn {
+            Some(drawn) => (drawn.values.get(point_index).copied()).filter(|at| at.is_finite()),
+            None => Some(value),
+        }
+    }
+
+    /// What one of the series' own units comes to at this point.
+    pub fn drawn_unit(&self, point_index: usize) -> f64 {
+        (self.drawn.as_ref())
+            .and_then(|drawn| drawn.units.get(point_index).copied())
+            .unwrap_or(1.0)
+    }
+
+    /// Every height [`Self::drawn_at_point`] gives.
+    pub fn drawn_values(&self) -> impl Iterator<Item = f64> + '_ {
+        (0..self.values.len()).filter_map(|index| self.drawn_at_point(index))
     }
 
     /// All finite values in their original point order.

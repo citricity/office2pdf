@@ -8,6 +8,7 @@ use crate::ir::ChartRichRun;
 struct Piece<'a> {
     text: String,
     face: Face<'a>,
+    style: ChartTextStyle,
     attrs: String,
     underline: bool,
 }
@@ -21,6 +22,8 @@ pub(super) struct RichText<'a> {
     lines: Vec<RichLine<'a>>,
     pub(super) width: f64,
     pub(super) height: f64,
+    /// The chart whose title it is, which has its own rule of kerning.
+    title_of: Option<&'a Chart>,
 }
 
 /// The height a line of `face` takes, and what of it is over the baseline.
@@ -73,6 +76,7 @@ impl<'a> RichText<'a> {
                     style.bold.unwrap_or(false),
                     style.size_pt.unwrap_or(base_pt),
                 ),
+                style,
                 attrs: with_face_for(chart_axis_text_attrs(chart, style), chart, &text, own),
                 underline: run.underline,
             };
@@ -100,6 +104,14 @@ impl<'a> RichText<'a> {
                 .fold(0.0, f64::max),
             height: lines.iter().map(|line| extent_of(&line.0).0).sum(),
             lines,
+            title_of: None,
+        }
+    }
+
+    pub(super) fn as_title(self, chart: &'a Chart) -> Self {
+        RichText {
+            title_of: Some(chart),
+            ..self
         }
     }
 
@@ -125,7 +137,10 @@ impl<'a> RichText<'a> {
                         "#text(size: {}pt{})[{}]",
                         format_f64(piece.face.size),
                         piece.attrs,
-                        escape_typst(text),
+                        match self.title_of {
+                            Some(chart) => title_markup(chart, text, piece.style, piece.face.size),
+                            None => escape_typst(text),
+                        },
                     );
                     if piece.underline && !text.is_empty() {
                         format!("#underline[{inner}]")

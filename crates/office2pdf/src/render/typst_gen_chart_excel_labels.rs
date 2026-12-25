@@ -87,7 +87,9 @@ impl<'a> PointLabel<'a> {
         };
         let lines: Vec<String> = text
             .split('\n')
-            .flat_map(|line| wrapped_at_spaces(line, room, &|part| face.width(part)))
+            .flat_map(|line| wrapped_at_spaces(line, room, &|part| face.width(part.trim_end())))
+            // Spaces that end a line move nothing.
+            .map(|line| line.trim_end().to_string())
             .collect();
         let rich = (!printed.runs.is_empty()).then(|| {
             let runs = printed.runs.iter().cloned();
