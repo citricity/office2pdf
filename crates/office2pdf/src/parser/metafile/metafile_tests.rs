@@ -637,19 +637,6 @@ fn the_hair_round_a_widened_line_is_left_out() {
     assert_eq!(strokes(&[figure(0xFF)]), 1);
 }
 
-#[test]
-fn every_paint_of_a_metafile_takes_its_new_colour() {
-    let svg = r##"<svg fill="none"><path fill="#ff0000" stroke="#0000ff"/><stop stop-color="#ff0000"/><a fill="#abc" b="#010203"/></svg>"##;
-    let swapped = super::map_colors(svg.as_bytes(), |color| {
-        crate::ir::Color::new(color.b, color.g, color.r)
-    });
-    assert_eq!(
-        String::from_utf8(swapped.unwrap()).unwrap(),
-        r##"<svg fill="none"><path fill="#0000ff" stroke="#ff0000"/><stop stop-color="#0000ff"/><a fill="#abc" b="#010203"/></svg>"##
-    );
-    assert!(super::map_colors("fill=\"#é".as_bytes(), |color| color).is_some());
-}
-
 /// The search for one kind of paint must not run through the whole drawing
 /// again at each of the others.
 #[test]
@@ -657,8 +644,8 @@ fn a_metafile_of_many_paths_is_recoloured_in_one_pass() {
     let path = r##"<path d="M0 0L1 1" fill="#ff0000" stroke="#0000ff"/>"##;
     let svg = path.repeat(200_000);
     let started = std::time::Instant::now();
-    let swapped = super::map_colors(svg.as_bytes(), |color| {
-        crate::ir::Color::new(color.b, color.g, color.r)
+    let swapped = crate::parser::svg_colors::map_colors(svg.as_bytes(), |color| {
+        Some(crate::ir::Color::new(color.b, color.g, color.r))
     });
     // Some milliseconds; minutes when it starts over at each colour.
     assert!(started.elapsed().as_secs() < 10);

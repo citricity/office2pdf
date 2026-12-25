@@ -9,6 +9,7 @@
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
+use super::effects::wrap_in_effects;
 use super::lighting::{Rows, lighting, material, turn_rows};
 use super::*;
 use crate::ir::{
@@ -419,7 +420,12 @@ impl Scene3d {
 
     /// The form a picture is shown in: its front is lit even where it is flat.
     pub(super) fn picture_relief(&self) -> Option<Relief> {
-        if self.wireframe || !self.faces_viewer() {
+        self.front_relief().filter(|_| self.faces_viewer())
+    }
+
+    /// The same of the front alone, wherever the camera stands.
+    pub(super) fn front_relief(&self) -> Option<Relief> {
+        if self.wireframe {
             return None;
         }
         Some(Relief {
@@ -830,6 +836,17 @@ pub(super) fn show_scene(
     scene: &Scene3d,
     frame: SceneFrame,
 ) -> Vec<FixedElement> {
+    show_scene_with_front(elements, scene, frame, Effects::default())
+}
+
+/// The same of a picture, whose front carries effects of its own that the
+/// camera turns with it.
+pub(super) fn show_scene_with_front(
+    elements: Vec<FixedElement>,
+    scene: &Scene3d,
+    frame: SceneFrame,
+    front: Effects,
+) -> Vec<FixedElement> {
     let numbers: [f64; 5] = [
         frame.x,
         frame.y,
@@ -888,6 +905,8 @@ pub(super) fn show_scene(
         shown.extend(elements);
         return shown;
     }
+    let place = (frame.x, frame.y, frame.width, frame.height);
+    let elements = wrap_in_effects(elements, front, place, 0.0, true);
     // The outline lies at the foot of a bevel.
     let foot: f64 = scene.bevel.map_or(0.0, |bevel| bevel.height);
     let depth: f64 = if seen_from_behind {

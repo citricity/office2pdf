@@ -652,6 +652,75 @@ fn an_ordinary_svg_keeps_drawingml_stretch_semantics() {
     assert_eq!(svg, SVG, "ordinary a:stretch remains a non-uniform stretch");
 }
 
+/// The picture of `SVG_HOUSE` in a frame twice as wide as high.
+fn svg_house(blip: &str, preset: &str) -> String {
+    const SVG_HOUSE: &str = r##"<svg viewBox="0 0 20 10" xmlns="http://www.w3.org/2000/svg"><rect width="20" height="10" fill="#1F77B4"/></svg>"##;
+    let fill =
+        format!(r#"<a:blip r:embed="rId3">{blip}</a:blip><a:stretch><a:fillRect/></a:stretch>"#);
+    let pic = make_custom_pic_xml(0, 0, 2_000_000, 1_000_000, &fill).replace(
+        "</a:xfrm>",
+        &format!(r#"</a:xfrm><a:prstGeom prst="{preset}"><a:avLst/></a:prstGeom>"#),
+    );
+    parse_svg_picture(pic, SVG_HOUSE)
+}
+
+#[test]
+fn an_svg_takes_the_brightness_and_transparency_of_its_blip() {
+    let bright = svg_house(r#"<a:lum bright="40000"/>"#, "rect");
+    assert!(!bright.contains("#1F77B4"), "{bright}");
+    let faint = svg_house(r#"<a:alphaModFix amt="30000"/>"#, "rect");
+    assert!(faint.contains(r#"opacity="0.3"#), "{faint}");
+}
+
+/// The light and the mirror image belong to the picture's own plane, which the
+/// camera turns with them.
+#[test]
+fn a_picture_under_a_camera_keeps_its_light_and_reflection() {
+    let pic = make_custom_pic_xml(
+        0,
+        0,
+        2_000_000,
+        1_000_000,
+        r#"<a:blip r:embed="rId3"/><a:stretch><a:fillRect/></a:stretch>"#,
+    )
+    .replace(
+        "</a:xfrm>",
+        r#"</a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:effectLst><a:reflection stA="30000" endPos="30000" dir="5400000" sy="-100000" algn="bl" rotWithShape="0"/></a:effectLst><a:scene3d><a:camera prst="perspectiveContrastingLeftFacing"/><a:lightRig rig="threePt" dir="t"/></a:scene3d><a:sp3d extrusionH="127000"><a:bevelT w="63500" h="25400"/></a:sp3d>"#,
+    );
+    let images = vec![TestSlideImage {
+        rid: "rId3".to_string(),
+        path: "../media/image1.bmp".to_string(),
+        data: make_test_bmp(),
+        relationship_type: None,
+    }];
+    let data = build_test_pptx_with_images(SLIDE_CX, SLIDE_CY, &[(make_slide_xml(&[pic]), images)]);
+    let (doc, _) = PptxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let page = first_fixed_page(&doc);
+    let (front, sides) = page.elements.split_last().unwrap();
+    assert!(!sides.is_empty(), "the sides of the solid come first");
+    let FixedElementKind::Projected(turned) = &front.kind else {
+        panic!("a turned picture, got {:?}", front.kind);
+    };
+    let FixedElementKind::Effected(front) = &turned.element.kind else {
+        panic!("its front with effects, got {:?}", turned.element.kind);
+    };
+    assert!(front.effects.reflection.is_some());
+    assert!(
+        front
+            .effects
+            .relief
+            .as_ref()
+            .is_some_and(|it| it.bevel.is_some())
+    );
+}
+
+#[test]
+fn an_svg_cropped_to_an_oval_is_cut_by_an_ellipse() {
+    let oval = svg_house("", "ellipse");
+    // A corner radius of half the height would leave straight sides.
+    assert!(oval.contains("clipPath"), "{oval}");
+}
+
 #[test]
 fn test_image_blip_start_tag_with_children_is_extracted() {
     let bmp_data = make_test_bmp();

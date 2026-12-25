@@ -501,6 +501,23 @@ pub(super) fn parse_presentation_xml(xml: &str) -> Result<(PageSize, Vec<String>
     Ok((slide_size, slide_rids))
 }
 
+/// The number the deck gives its first slide (`firstSlideNum`), which slide
+/// number fields count from.
+pub(super) fn first_slide_number(xml: &str) -> u32 {
+    let mut reader = Reader::from_str(xml);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(root) | Event::Empty(root)) => {
+                return get_attr_str(&root, b"firstSlideNum")
+                    .and_then(|number| number.trim().parse().ok())
+                    .unwrap_or(1);
+            }
+            Ok(Event::Eof) | Err(_) => return 1,
+            _ => {}
+        }
+    }
+}
+
 /// PowerPoint prints at 600 dots an inch and makes its pages whole dots.
 fn printed_length(points: f64) -> f64 {
     const DOT_PT: f64 = 0.12;

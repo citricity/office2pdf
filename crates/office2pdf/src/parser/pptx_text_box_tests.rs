@@ -794,6 +794,45 @@ fn a_slidenum_field_renders_the_decks_own_position() {
 }
 
 #[test]
+fn slide_numbers_count_from_the_number_of_the_first_slide() {
+    let field = r#"<a:fld id="{F7021451-0000-0000-0000-000000000000}" type="slidenum"><a:rPr lang="en-US"/><a:t>9</a:t></a:fld>"#;
+    let slides = vec![slide_with_field(field), slide_with_field(field)];
+    let second = |first: &str| {
+        let plain = build_test_pptx(SLIDE_CX, SLIDE_CY, &slides);
+        let mut archive = zip::ZipArchive::new(Cursor::new(plain)).unwrap();
+        let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).unwrap();
+            let name: String = entry.name().unwrap().into_owned();
+            let mut content = String::new();
+            std::io::Read::read_to_string(&mut entry, &mut content).unwrap();
+            if name == "ppt/presentation.xml" {
+                content = content.replacen(
+                    "<p:presentation ",
+                    &format!(r#"<p:presentation firstSlideNum="{first}" "#),
+                    1,
+                );
+            }
+            out.start_file(name, FileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut out, content.as_bytes()).unwrap();
+        }
+        let data = out.finish().unwrap().into_inner();
+        let (doc, _) = PptxParser.parse(&data, &ConvertOptions::default()).unwrap();
+        let Page::Fixed(page) = &doc.pages[1] else {
+            panic!("expected a fixed page");
+        };
+        match &text_box_blocks(&page.elements[0])[0] {
+            Block::Paragraph(paragraph) => paragraph.runs[0].text.clone(),
+            other => panic!("expected a paragraph, got {other:?}"),
+        }
+    };
+    assert_eq!(second("5"), "6");
+    assert_eq!(second("0"), "1");
+    assert_eq!(second("4294967295"), "4294967295");
+    assert_eq!(second("-3"), "2");
+}
+
+#[test]
 fn an_unhandled_field_type_falls_back_to_its_cached_text() {
     // PowerPoint's own fallback: the text the authoring application last
     // wrote.

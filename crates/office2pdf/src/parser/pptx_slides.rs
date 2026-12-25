@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use super::compound_line::{CompoundLine, compound_line, split_compound_lines};
 use super::custom_geometry::{GeometryTextRect, PaintedPath};
-use super::duotone::{PictureTones, read_duotone, recolor, recolor_metafile};
+use super::duotone::{PictureTones, read_duotone, recolor, recolor_svg};
 use super::effects::{mirror_effects, read_effects_and_overlay, wrap_in_effects};
 use super::group_frame::{GroupFrame, Placement, place_in_groups};
 use super::package::{
@@ -17,7 +17,8 @@ use super::preset_geometry::{
     resolve_paths, resolve_preset,
 };
 use super::scene3d::{
-    DiagramView, Scene3d, SceneFrame, effect_style_scene, show_scene, show_text_scene,
+    DiagramView, Scene3d, SceneFrame, effect_style_scene, show_scene, show_scene_with_front,
+    show_text_scene,
 };
 use super::style_picture::{ThemePictures, add_theme_pictures, is_themes, style_picture};
 use super::text_paint::{cast_effects, fill_with_gradient, leave_unfilled, outline_glyphs};
@@ -1068,6 +1069,17 @@ impl PictureState {
         *self = Self::default();
     }
 
+    /// Take what an `<a:ln>` says of itself.
+    fn start_line(&mut self, element: &BytesStart<'_>) {
+        let width: Option<i64> = get_attr_i64(element, b"w");
+        self.ln_states_width = width.is_some();
+        self.ln_width_emu = (width.unwrap_or(DEFAULT_LINE_WIDTH_EMU)).max(HAIRLINE_WIDTH_EMU);
+        self.ln_dash_style = BorderLineStyle::Solid;
+        self.ln_join = None;
+        self.ln_compound = compound_line(element);
+        self.ln_cap = crate::parser::drawingml::line_cap(element);
+    }
+
     fn place_in_groups(&mut self, groups: &[GroupFrame]) {
         if groups.is_empty() {
             return;
@@ -2071,9 +2083,13 @@ fn stated_pattern(element: &BytesStart<'_>) -> PatternPreset {
         .unwrap_or(PatternPreset::Percent5)
 }
 
-/// Take from a layout's or master's placeholder what a slide's own copy does
-/// not say about its outline and its fill.
-fn inherit_paint(shape: &mut ShapeState, properties: &str, context: &SlideParseContext<'_>) {
+/// What a layout's or master's placeholder states in its `<p:spPr>` and
+/// `<p:style>`, read as a shape's or as a picture's.
+fn read_placeholder_paint<'a>(
+    properties: &'a str,
+    context: &SlideParseContext<'a>,
+    is_picture: bool,
+) -> Option<SlideXmlParser<'a>> {
     if ![
         "<a:ln",
         "<a:noFill",
@@ -2081,16 +2097,23 @@ fn inherit_paint(shape: &mut ShapeState, properties: &str, context: &SlideParseC
         "<a:gradFill",
         "<a:pattFill",
         "<a:blipFill",
+        "<a:effectLst",
+        "<a:scene3d",
+        "<a:sp3d",
         "<p:style",
     ]
     .iter()
     .any(|tag| properties.contains(tag))
     {
-        return;
+        return None;
     }
     let mut parser = SlideXmlParser::new(properties, *context);
-    parser.in_shape = true;
-    parser.shape.depth = 1;
+    if is_picture {
+        parser.in_pic = true;
+    } else {
+        parser.in_shape = true;
+        parser.shape.depth = 1;
+    }
     let mut reader = Reader::from_str(properties);
     loop {
         match reader.read_event() {
@@ -2101,6 +2124,62 @@ fn inherit_paint(shape: &mut ShapeState, properties: &str, context: &SlideParseC
             _ => {}
         }
     }
+    Some(parser)
+}
+
+/// Take from a layout's or master's placeholder what the picture in a slide's
+/// own copy does not say about its line, what shows behind it, its effects and
+/// its form.
+fn inherit_picture_paint(
+    pic: &mut PictureState,
+    properties: &str,
+    context: &SlideParseContext<'_>,
+) {
+    let Some(parser) = read_placeholder_paint(properties, context, true) else {
+        return;
+    };
+    let layer: PictureState = parser.pic;
+    if pic.ln_color.is_none() && !pic.explicit_no_line {
+        pic.ln_color = layer.ln_color;
+        pic.ln_alpha = layer.ln_alpha;
+        pic.explicit_no_line = layer.explicit_no_line;
+    }
+    if !pic.ln_states_width && (layer.ln_states_width || pic.ln_width_emu == 0) {
+        pic.ln_width_emu = layer.ln_width_emu;
+        pic.ln_states_width = layer.ln_states_width;
+    }
+    pic.ln_join = pic.ln_join.or(layer.ln_join);
+    pic.ln_cap = pic.ln_cap.or(layer.ln_cap);
+    pic.ln_compound = pic.ln_compound.or(layer.ln_compound);
+    if pic.ln_dash_style == BorderLineStyle::Solid {
+        pic.ln_dash_style = layer.ln_dash_style;
+    }
+    if pic.fill.is_none() && pic.gradient_fill.is_none() && !pic.explicit_no_fill {
+        pic.fill = layer.fill;
+        pic.gradient_fill = layer.gradient_fill;
+        pic.fill_alpha = layer.fill_alpha;
+        pic.explicit_no_fill = layer.explicit_no_fill;
+    }
+    if !pic.has_direct_effect_lst && layer.has_direct_effect_lst {
+        pic.effects = layer.effects;
+        pic.fill_overlay = layer.fill_overlay;
+        pic.has_direct_effect_lst = true;
+    }
+    if pic.scene.is_none() {
+        pic.scene = layer.scene;
+        pic.is_solid |= layer.is_solid;
+    }
+    if pic.style.is_none() {
+        pic.style = layer.style;
+    }
+}
+
+/// Take from a layout's or master's placeholder what a slide's own copy does
+/// not say about its outline, its fill, its effects and its form.
+fn inherit_paint(shape: &mut ShapeState, properties: &str, context: &SlideParseContext<'_>) {
+    let Some(parser) = read_placeholder_paint(properties, context, false) else {
+        return;
+    };
     let layer: ShapeState = parser.shape;
     // The slide's own style counts before what the layers state directly.
     let has_styled_line: bool = shape.style_ln_idx.is_some();
@@ -2159,6 +2238,18 @@ fn inherit_paint(shape: &mut ShapeState, properties: &str, context: &SlideParseC
         shape.style_fill_idx = layer.style_fill_idx;
         shape.style_fill_color = layer.style_fill_color;
         shape.style_fill_alpha = layer.style_fill_alpha;
+    }
+    if !shape.has_direct_effect_lst && shape.style_effect_idx.is_none() {
+        if layer.has_direct_effect_lst {
+            shape.effects = layer.effects;
+            shape.has_direct_effect_lst = true;
+        } else if layer.style_effect_idx.is_some() {
+            shape.style_effect_idx = layer.style_effect_idx;
+            shape.style_effect_color = layer.style_effect_color;
+        }
+    }
+    if shape.scene.is_none() {
+        shape.scene = layer.scene;
     }
 }
 
@@ -2327,7 +2418,7 @@ fn recolored_bytes(pic: &PictureState, picture: &ImageBytes, format: ImageFormat
     }
     let (data, format) = match pic.blip_color_change {
         Some(change) if format == ImageFormat::Svg => (
-            crate::parser::metafile::change_color(picture, change)
+            crate::parser::svg_colors::change_color(picture, change)
                 .unwrap_or_else(|| picture.to_vec()),
             format,
         ),
@@ -2340,7 +2431,7 @@ fn recolored_bytes(pic: &PictureState, picture: &ImageBytes, format: ImageFormat
         .or(pic.blip_grayscale.then(|| [Color::black(), Color::white()]));
     let (data, format) = match two_tone {
         Some(colors) if format == ImageFormat::Svg => {
-            (recolor_metafile(&data, colors).unwrap_or(data), format)
+            (recolor_svg(&data, colors).unwrap_or(data), format)
         }
         _ => (data, format),
     };
@@ -2356,10 +2447,12 @@ fn recolored_bytes(pic: &PictureState, picture: &ImageBytes, format: ImageFormat
     } else {
         (data, format)
     };
-    let (data, format) = match pic.blip_tones.apply(&data) {
-        Some(recolored) if format != ImageFormat::Svg => (recolored, ImageFormat::Png),
-        _ => (data, format),
+    let toned = if format == ImageFormat::Svg {
+        (pic.blip_tones.apply_to_svg(&data)).map(|toned| (toned, format))
+    } else {
+        (pic.blip_tones.apply(&data)).map(|toned| (toned, ImageFormat::Png))
     };
+    let (data, format) = toned.unwrap_or((data, format));
     Drawn {
         data: data.into(),
         format,
@@ -2403,6 +2496,10 @@ fn finished_bytes(pic: &PictureState, recolored: Drawn) -> Drawn {
         _ => (data, format),
     };
     let (data, format) = match pic.blip_alpha {
+        Some(alpha) if alpha < 1.0 && format == ImageFormat::Svg => (
+            crate::parser::svg_colors::with_opacity(&data, alpha).unwrap_or(data),
+            format,
+        ),
         Some(alpha) if alpha < 1.0 => crate::parser::drawingml::apply_image_alpha(&data, alpha)
             .unwrap_or_else(|| (data.clone(), format)),
         _ => (data, format),
@@ -2451,7 +2548,16 @@ fn finished_bytes(pic: &PictureState, recolored: Drawn) -> Drawn {
         == Some(ImageClipShape::Ellipse)
     {
         // A radius cannot describe a true ellipse on a non-square box.
-        match apply_ellipse_mask(&data, pic.crop, pic.fill_rect) {
+        let clipped: Option<(Vec<u8>, ImageFormat)> = if format == ImageFormat::Svg {
+            evaluate_preset("ellipse", pic.cx, pic.cy, &[]).and_then(|oval| {
+                let faces = faces_of(&oval.subpaths, &oval.painted_paths);
+                let svg = clip_svg_to_path(&data, &faces, pic.crop, pic.fill_rect)?;
+                Some((svg, ImageFormat::Svg))
+            })
+        } else {
+            apply_ellipse_mask(&data, pic.crop, pic.fill_rect)
+        };
+        match clipped {
             Some(masked) => {
                 is_clipped = true;
                 masked
@@ -2775,6 +2881,19 @@ fn apply_picture_style(pic: &mut PictureState, context: &SlideParseContext<'_>) 
     }
 }
 
+/// What a picture's front carries before a camera shows it from the side: its
+/// light and bevel, and its mirror image, which stands in the same plane.
+fn front_effects(scene: &Scene3d, effects: &mut Effects) -> Effects {
+    if scene.faces_viewer() {
+        return Effects::default();
+    }
+    Effects {
+        relief: scene.front_relief(),
+        reflection: effects.reflection.take(),
+        ..Effects::default()
+    }
+}
+
 /// Whether a picture is only linked, names no image or one the package lacks.
 fn is_missing_picture(pic: &PictureState, images: &SlideImageMap) -> bool {
     !(pic.blip_embed.iter())
@@ -2891,7 +3010,15 @@ fn parse_color_change(
 }
 
 /// More adjustments than any preset has.
-const MAX_ADJUSTMENTS: usize = 16;
+pub(super) const MAX_ADJUSTMENTS: usize = 16;
+
+/// What an `<a:gd>` of a preset's `<a:avLst>` states.
+pub(super) fn stated_adjustment(element: &BytesStart<'_>) -> Option<(String, f64)> {
+    let formula: String = get_attr_str(element, b"fmla")?;
+    let value: f64 = formula.strip_prefix("val ")?.trim().parse().ok()?;
+    // Rust reads "NaN" and "1e999" as numbers.
+    (value.is_finite()).then(|| (get_attr_str(element, b"name").unwrap_or_default(), value))
+}
 
 /// Map a picture's preset geometry to a renderable clip shape
 /// (PowerPoint "crop to shape"); unsupported geometries clip nothing.
@@ -3990,13 +4117,8 @@ impl<'a> SlideXmlParser<'a> {
                 }
             }
             b"gd" if self.in_pic && self.pic.in_prst_geom => {
-                if self.pic.adjustments.len() < MAX_ADJUSTMENTS
-                    && let Some(name) = get_attr_str(e, b"name")
-                    && let Some(formula) = get_attr_str(e, b"fmla")
-                    && let Some(value) = formula.strip_prefix("val ")
-                    && let Ok(value) = value.trim().parse::<f64>()
-                {
-                    self.pic.adjustments.push((name, value));
+                if self.pic.adjustments.len() < MAX_ADJUSTMENTS {
+                    self.pic.adjustments.extend(stated_adjustment(e));
                 }
             }
             b"prstGeom" if self.shape.in_sp_pr => {
@@ -4537,14 +4659,7 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"ln" if self.in_pic && self.pic.in_sp_pr => {
                 self.pic.in_ln = true;
-                self.pic.ln_states_width = get_attr_i64(e, b"w").is_some();
-                self.pic.ln_width_emu = get_attr_i64(e, b"w")
-                    .unwrap_or(DEFAULT_LINE_WIDTH_EMU)
-                    .max(HAIRLINE_WIDTH_EMU);
-                self.pic.ln_dash_style = BorderLineStyle::Solid;
-                self.pic.ln_join = None;
-                self.pic.ln_compound = compound_line(e);
-                self.pic.ln_cap = crate::parser::drawingml::line_cap(e);
+                self.pic.start_line(e);
             }
             b"solidFill" if self.in_pic && self.pic.in_ln => {
                 self.solid_fill_ctx = SolidFillCtx::PicLineFill;
@@ -4773,13 +4888,8 @@ impl<'a> SlideXmlParser<'a> {
                 self.pic.prst_geom = get_attr_str(e, b"prst");
             }
             b"gd" if self.in_pic && self.pic.in_prst_geom => {
-                if self.pic.adjustments.len() < MAX_ADJUSTMENTS
-                    && let Some(name) = get_attr_str(e, b"name")
-                    && let Some(formula) = get_attr_str(e, b"fmla")
-                    && let Some(value) = formula.strip_prefix("val ")
-                    && let Ok(value) = value.trim().parse::<f64>()
-                {
-                    self.pic.adjustments.push((name, value));
+                if self.pic.adjustments.len() < MAX_ADJUSTMENTS {
+                    self.pic.adjustments.extend(stated_adjustment(e));
                 }
             }
             // `<a:effectLst/>` carries no effect, but stating it is how a
@@ -4799,6 +4909,7 @@ impl<'a> SlideXmlParser<'a> {
             b"custGeom" if self.shape.in_sp_pr && self.shape.prst_geom.is_none() => {
                 self.shape.prst_geom = Some("rect".to_string());
             }
+            b"ln" if self.in_pic && self.pic.in_sp_pr => self.pic.start_line(e),
             b"ln" if self.shape.in_sp_pr => {
                 self.shape.ln_width_emu = get_attr_i64(e, b"w");
                 self.shape.ln_cap = crate::parser::drawingml::line_cap(e);
@@ -4824,13 +4935,8 @@ impl<'a> SlideXmlParser<'a> {
             }
             // Preset adjustment values, in `<a:avLst>` document order.
             b"gd" if self.in_shape && self.shape.in_sp_pr => {
-                if let Some(val) = get_attr_str(e, b"fmla")
-                    .as_deref()
-                    .and_then(|f| f.strip_prefix("val "))
-                    .and_then(|s| s.parse::<f64>().ok())
-                {
-                    let name: String = get_attr_str(e, b"name").unwrap_or_default();
-                    self.shape.adjustments.push((name, val));
+                if self.shape.adjustments.len() < MAX_ADJUSTMENTS {
+                    self.shape.adjustments.extend(stated_adjustment(e));
                 }
             }
             // `<a:noFill/>` inside `<p:spPr>` (not inside `<a:ln>`) explicitly disables fill,
@@ -5333,26 +5439,11 @@ impl<'a> SlideXmlParser<'a> {
                     // layout says so: a template panel's `<a:custGeom>` (or
                     // preset) travels the same chain as its fill, so the
                     // colour paints the declared path rather than the
-                    // placeholder's bounding box (issue #1029). Gated on the
-                    // shape painting something, so a text-only placeholder
-                    // does not grow an invisible background element.
-                    let paints_something: bool = if self.shape.use_bg_fill {
-                        self.ctx.background.color.is_some()
-                            || self.ctx.background.gradient.is_some()
-                            || self.ctx.background.painted.is_some()
-                    } else {
-                        self.shape.fill.is_some()
-                            || self.shape.gradient_fill.is_some()
-                            || self.shape.pattern_fill.is_some()
-                            || self.shape.blip_embed.is_some()
-                            || (!self.shape.explicit_no_fill
-                                && self.shape.style_fill_color.is_some())
-                    } || (!self.shape.explicit_no_line
-                        && (self.shape.ln_color.is_some() || self.shape.style_ln_color.is_some()));
+                    // placeholder's bounding box (issue #1029). The path also
+                    // says where the text goes, painted or not.
                     if self.shape.has_placeholder
                         && self.shape.prst_geom.is_none()
                         && self.shape.custom_geometry.is_empty()
-                        && paints_something
                         && let Some(map) = self.placeholder_geometry
                         && let Some(inherited) = map.lookup_shape_geometry(
                             self.shape.ph_type.as_deref(),
@@ -5362,6 +5453,7 @@ impl<'a> SlideXmlParser<'a> {
                         self.shape.custom_geometry = inherited.subpaths.to_vec();
                         self.shape.painted_paths = inherited.painted_paths.to_vec();
                         self.shape.custom_text_rect = inherited.text_rect;
+                        self.shape.adjustments = inherited.adjustments.to_vec();
                         // Mirror the slide-side custGeom convention: a preset
                         // name when the layer stated one, otherwise the
                         // rectangle fallback that guards a degenerate path.
@@ -5737,7 +5829,16 @@ impl<'a> SlideXmlParser<'a> {
                 {
                     self.pic.custom_geometry = inherited.subpaths.to_vec();
                     self.pic.painted_paths = inherited.painted_paths.to_vec();
+                    self.pic.adjustments = inherited.adjustments.to_vec();
                     self.pic.prst_geom = Some(inherited.preset.unwrap_or("rect").to_string());
+                }
+                if self.pic.has_placeholder
+                    && let Some(map) = self.placeholder_geometry
+                {
+                    let (of, idx) = (self.pic.ph_type.clone(), self.pic.ph_idx.clone());
+                    for properties in map.lookup_properties(of.as_deref(), idx.as_deref()) {
+                        inherit_picture_paint(&mut self.pic, properties, &self.ctx);
+                    }
                 }
                 self.pic.place_in_groups(groups);
                 apply_picture_style(&mut self.pic, &self.ctx);
@@ -5805,7 +5906,10 @@ impl<'a> SlideXmlParser<'a> {
                     let mirrored: bool = self.pic.flip_h != self.pic.flip_v;
                     let shown = split_compound_lines(shown, compound, mirrored);
                     let mut shown = match staged {
-                        Some((scene, frame)) => show_scene(shown, &scene, frame),
+                        Some((scene, frame)) => {
+                            let front = front_effects(&scene, &mut effects);
+                            show_scene_with_front(shown, &scene, frame, front)
+                        }
                         None => shown,
                     };
                     if is_wrapped {

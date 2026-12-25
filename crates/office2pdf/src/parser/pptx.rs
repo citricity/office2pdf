@@ -25,7 +25,7 @@ use crate::parser::smartart;
 use crate::parser::units::emu_to_pt;
 
 use self::package::{
-    load_master_color_map, load_master_theme, load_table_styles, load_theme,
+    first_slide_number, load_master_color_map, load_master_theme, load_table_styles, load_theme,
     parse_default_language, parse_default_text_size_pt, parse_presentation_xml, parse_rels_xml,
     read_zip_entry,
 };
@@ -617,6 +617,7 @@ impl Parser for PptxParser {
             deck: &deck,
         };
 
+        let first_slide_number: u32 = first_slide_number(&pres_xml);
         let mut warnings = Vec::new();
         // The predicted page of each slide that actually printed, in order.
         let mut printed_predicted_pages: Vec<usize> = Vec::with_capacity(deck.page_count);
@@ -639,7 +640,7 @@ impl Parser for PptxParser {
                 match parse_single_slide(
                     &slide_path,
                     &slide_label,
-                    slide_number,
+                    first_slide_number.saturating_add(slide_idx as u32),
                     slide_size,
                     &presentation_resources,
                     &mut archive,

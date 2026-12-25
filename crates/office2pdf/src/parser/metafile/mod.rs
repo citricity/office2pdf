@@ -10,9 +10,6 @@
 //! The older converters in `parser::emf` and `parser::wmf` still serve DOCX
 //! and XLSX, whose text placement was measured on their own Office exports.
 
-use super::drawingml::ImageColorChange;
-use crate::ir::Color;
-
 mod dc;
 mod emf;
 mod plus;
@@ -65,55 +62,6 @@ pub(crate) fn convert_to_svg(data: &[u8]) -> Option<Picture> {
     } else {
         None
     }
-}
-
-/// Apply a blip's `<a:clrChange>` to a converted metafile: what paints in one
-/// colour paints in the other, or not at all.
-pub(crate) fn change_color(svg: &[u8], change: ImageColorChange) -> Option<Vec<u8>> {
-    let hex = |color: Color| format!("\"#{:02x}{:02x}{:02x}\"", color.r, color.g, color.b);
-    let to = if change.to_alpha == 0 {
-        "\"none\"".to_string()
-    } else {
-        hex(change.to)
-    };
-    let from = hex(change.from);
-    Some(
-        std::str::from_utf8(svg)
-            .ok()?
-            .replace(&format!("fill={from}"), &format!("fill={to}"))
-            .replace(&format!("stroke={from}"), &format!("stroke={to}"))
-            .into_bytes(),
-    )
-}
-
-/// Give every colour a converted metafile paints in the one `change` turns it
-/// into. Bitmaps inside it stay as they are.
-pub(crate) fn map_colors(svg: &[u8], change: impl Fn(Color) -> Color) -> Option<Vec<u8>> {
-    const PAINTS: [&str; 3] = ["fill", "stroke", "stop-color"];
-    const COLOR: &str = "=\"#";
-    let mut rest: &str = std::str::from_utf8(svg).ok()?;
-    let mut out = String::with_capacity(rest.len());
-    while let Some(at) = rest.find(COLOR).map(|at| at + COLOR.len()) {
-        let is_paint: bool = (PAINTS.iter()).any(|paint| rest[..at - COLOR.len()].ends_with(paint));
-        let (before, after) = rest.split_at(at);
-        out.push_str(before);
-        rest = after;
-        let channel = |from: usize| {
-            after
-                .get(from..from + 2)
-                .and_then(|digits| u8::from_str_radix(digits, 16).ok())
-        };
-        if is_paint
-            && after.as_bytes().get(6) == Some(&b'"')
-            && let (Some(r), Some(g), Some(b)) = (channel(0), channel(2), channel(4))
-        {
-            let color: Color = change(Color::new(r, g, b));
-            out.push_str(&format!("{:02x}{:02x}{:02x}", color.r, color.g, color.b));
-            rest = &after[6..];
-        }
-    }
-    out.push_str(rest);
-    Some(out.into_bytes())
 }
 
 fn read_u16(data: &[u8], offset: usize) -> Option<u16> {
