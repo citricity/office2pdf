@@ -297,7 +297,7 @@ fn parse_drawing(
         links: None,
         groups: &[],
         diagram_view,
-        is_diagram: true,
+        prints_unplaced: true,
         choices,
     };
     let parsed: ParsedSlidePart = parse_slide_xml_inner(&drawing_xml, &ctx, false, None)?;
@@ -553,7 +553,7 @@ fn build_background_image_element<R: Read + std::io::Seek>(
         links: None,
         groups: &[],
         diagram_view: None,
-        is_diagram: false,
+        prints_unplaced: false,
         choices: SlideChoices::default(),
     };
     let emu = |length: f64| (length * 12_700.0).round() as i64;
@@ -721,7 +721,7 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
         links: Some(&slide_links),
         groups: &[],
         diagram_view: None,
-        is_diagram: false,
+        prints_unplaced: false,
         choices,
     };
     let slide_part: ParsedSlidePart =
@@ -3440,8 +3440,9 @@ pub(super) struct SlideParseContext<'a> {
     pub(super) groups: &'a [super::group_frame::GroupFrame],
     /// How the diagram being parsed is seen as a whole.
     pub(super) diagram_view: Option<&'a DiagramView>,
-    /// The shapes are those of a SmartArt drawing.
-    pub(super) is_diagram: bool,
+    /// The shapes are not a slide's own, but a SmartArt drawing's or made up
+    /// for a table's cells: they need no place to print.
+    pub(super) prints_unplaced: bool,
     pub(super) choices: SlideChoices,
 }
 
@@ -3789,7 +3790,7 @@ impl<'a> SlideXmlParser<'a> {
             }
             b"grpSp" if !self.in_shape && !self.in_pic && !self.in_graphic_frame => {
                 if let Ok((group_elems, group_warnings)) =
-                    parse_group_shape(reader, self.xml, &self.ctx)
+                    parse_group_shape(reader, self.xml, &self.ctx, self.placeholder_geometry)
                 {
                     self.elements.extend(group_elems);
                     self.warnings.extend(group_warnings);
@@ -4032,6 +4033,7 @@ impl<'a> SlideXmlParser<'a> {
                 self.pic.ph_type = get_attr_str(e, b"type");
                 self.pic.ph_idx = get_attr_str(e, b"idx");
             }
+            b"ph" if self.in_graphic_frame && self.skip_placeholders => self.gf.hidden = true,
             _ => return false,
         }
         true
@@ -4563,20 +4565,20 @@ impl<'a> SlideXmlParser<'a> {
                 }
             }
             b"off" if self.shape.in_xfrm => {
-                self.shape.x = get_attr_i64(e, b"x").unwrap_or(0);
-                self.shape.y = get_attr_i64(e, b"y").unwrap_or(0);
+                self.shape.x = get_attr_emu(e, b"x").unwrap_or(0);
+                self.shape.y = get_attr_emu(e, b"y").unwrap_or(0);
             }
             b"ext" if self.shape.in_xfrm => {
-                self.shape.cx = get_attr_i64(e, b"cx").unwrap_or(0);
-                self.shape.cy = get_attr_i64(e, b"cy").unwrap_or(0);
+                self.shape.cx = get_attr_emu(e, b"cx").unwrap_or(0);
+                self.shape.cy = get_attr_emu(e, b"cy").unwrap_or(0);
             }
             b"off" if self.pic.in_xfrm => {
-                self.pic.x = get_attr_i64(e, b"x").unwrap_or(0);
-                self.pic.y = get_attr_i64(e, b"y").unwrap_or(0);
+                self.pic.x = get_attr_emu(e, b"x").unwrap_or(0);
+                self.pic.y = get_attr_emu(e, b"y").unwrap_or(0);
             }
             b"ext" if self.pic.in_xfrm => {
-                self.pic.cx = get_attr_i64(e, b"cx").unwrap_or(0);
-                self.pic.cy = get_attr_i64(e, b"cy").unwrap_or(0);
+                self.pic.cx = get_attr_emu(e, b"cx").unwrap_or(0);
+                self.pic.cy = get_attr_emu(e, b"cy").unwrap_or(0);
             }
             b"oleObj" if self.in_graphic_frame => {
                 self.gf.ole_shape = get_attr_str(e, b"spid");
@@ -4586,12 +4588,12 @@ impl<'a> SlideXmlParser<'a> {
                 self.finish_control();
             }
             b"off" if self.gf.in_xfrm => {
-                self.gf.x = get_attr_i64(e, b"x").unwrap_or(0);
-                self.gf.y = get_attr_i64(e, b"y").unwrap_or(0);
+                self.gf.x = get_attr_emu(e, b"x").unwrap_or(0);
+                self.gf.y = get_attr_emu(e, b"y").unwrap_or(0);
             }
             b"ext" if self.gf.in_xfrm => {
-                self.gf.cx = get_attr_i64(e, b"cx").unwrap_or(0);
-                self.gf.cy = get_attr_i64(e, b"cy").unwrap_or(0);
+                self.gf.cx = get_attr_emu(e, b"cx").unwrap_or(0);
+                self.gf.cy = get_attr_emu(e, b"cy").unwrap_or(0);
             }
             b"blip" if self.in_pic => {
                 self.pic.blip_embed = get_attr_str(e, b"r:embed").filter(|id| !id.is_empty());
@@ -4663,6 +4665,8 @@ impl<'a> SlideXmlParser<'a> {
                 self.pic.ph_type = get_attr_str(e, b"type");
                 self.pic.ph_idx = get_attr_str(e, b"idx");
             }
+            // A layout's table in place of a placeholder prints nowhere.
+            b"ph" if self.in_graphic_frame && self.skip_placeholders => self.gf.hidden = true,
             // A position that states nothing is nought, not the layout's.
             b"xfrm" if self.in_shape && self.shape.in_sp_pr => {
                 self.shape.has_explicit_xfrm = true;
@@ -5103,9 +5107,25 @@ impl<'a> SlideXmlParser<'a> {
         (x, y, cx, cy) == (0, 0, 0, 0)
             && !self.ctx.choices.include_hidden_objects
             && !self.ctx.choices.not_powerpoint
-            && !self.ctx.is_diagram
+            && !self.ctx.prints_unplaced
             && (self.ctx.groups.is_empty() || !shape.has_explicit_xfrm)
             && !matches!(shape.ph_type.as_deref(), Some("dt" | "ftr" | "sldNum"))
+    }
+
+    /// Say once for a slide that text was left out for want of a place.
+    fn warn_of_unplaced_text(&mut self) {
+        let has_text = (self.paragraphs.iter())
+            .flat_map(|entry| &entry.paragraph.runs)
+            .any(|run| !run.text.trim().is_empty());
+        let warning = ConvertWarning::ParseSkipped {
+            format: "PPTX".to_string(),
+            reason: "text of a shape without a position, which PowerPoint does not print; \
+                     --include-hidden-objects prints it"
+                .to_string(),
+        };
+        if has_text && !self.warnings.contains(&warning) {
+            self.warnings.push(warning);
+        }
     }
 
     /// Shape close (finalizes the accumulated shape) and shape scope flags.
@@ -5130,8 +5150,14 @@ impl<'a> SlideXmlParser<'a> {
                                 self.ctx.choices.include_hidden_objects,
                             )
                         });
-                    if local_name == b"sp" && self.is_nowhere(inherited) {
+                    let is_prompt = self.skip_placeholders && self.shape.has_placeholder;
+                    if local_name == b"sp"
+                        && !self.shape.hidden
+                        && !is_prompt
+                        && self.is_nowhere(inherited)
+                    {
                         self.shape.hidden = true;
+                        self.warn_of_unplaced_text();
                     }
                     if let Some(PlaceholderPosition::At(geometry)) = inherited {
                         self.shape.x = geometry.x;
@@ -5259,10 +5285,12 @@ impl<'a> SlideXmlParser<'a> {
                         // rectangle fallback that guards a degenerate path.
                         self.shape.prst_geom = Some(inherited.preset.unwrap_or("rect").to_string());
                     }
-                    self.shape.place_in_groups(self.ctx.groups);
-                    if !(self.shape.hidden
-                        || (self.skip_placeholders && self.shape.has_placeholder))
-                    {
+                    // The place of the layout is one on the slide, whatever
+                    // group the shape is in.
+                    if inherited.is_none() {
+                        self.shape.place_in_groups(self.ctx.groups);
+                    }
+                    if !(self.shape.hidden || is_prompt) {
                         let mut effects: Effects = std::mem::take(&mut self.shape.effects);
                         if !self.ctx.choices.not_powerpoint {
                             mirror_effects(&mut effects, self.shape.flip_h, self.shape.flip_v);
@@ -5596,6 +5624,7 @@ impl<'a> SlideXmlParser<'a> {
     fn handle_end_picture_and_frame(&mut self, local_name: &[u8]) -> bool {
         match local_name {
             b"pic" if self.in_pic => {
+                let mut groups = self.ctx.groups;
                 if self.pic.has_placeholder
                     && !self.pic.has_explicit_xfrm
                     && let Some(geometry) = self.placeholder_geometry.and_then(|map| {
@@ -5607,6 +5636,7 @@ impl<'a> SlideXmlParser<'a> {
                     self.pic.cx = geometry.cx;
                     self.pic.cy = geometry.cy;
                     self.pic.rotation_deg = geometry.rotation_deg;
+                    groups = &[];
                 }
                 // A template's picture placeholder is often an `ellipse` or a
                 // custom path: PowerPoint crops every photo dropped into it to
@@ -5627,7 +5657,7 @@ impl<'a> SlideXmlParser<'a> {
                     self.pic.painted_paths = inherited.painted_paths.to_vec();
                     self.pic.prst_geom = Some(inherited.preset.unwrap_or("rect").to_string());
                 }
-                self.pic.place_in_groups(self.ctx.groups);
+                self.pic.place_in_groups(groups);
                 apply_picture_style(&mut self.pic, &self.ctx);
                 let mut effects: Effects = std::mem::take(&mut self.pic.effects);
                 if !self.ctx.choices.not_powerpoint {

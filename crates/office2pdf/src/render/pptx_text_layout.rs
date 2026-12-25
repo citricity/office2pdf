@@ -134,6 +134,10 @@ const MAX_UNSPACED: usize = 16;
 /// not break a line: it goes by its dictionary alone.
 fn breaks_by_dictionary(paragraph: &Paragraph, width: f64) -> bool {
     let (mut letters, mut across) = (0, 0.0);
+    // Text that no line ends in breaks nowhere.
+    if width == f64::INFINITY {
+        return false;
+    }
     for run in &paragraph.runs {
         let size = font_size(&run.style);
         let spacing = length(run.style.letter_spacing.unwrap_or(0.0));
@@ -445,8 +449,8 @@ fn equations(run: &Run) -> Option<Vec<&MathEquation>> {
 /// The styles of one text box, as the layout function reads them.
 pub(super) struct Styles<'a> {
     pub(super) source: String,
-    /// The first style that sets each of these.
-    seen: HashMap<StyleKey, usize>,
+    /// Each style as written, and its number.
+    seen: HashMap<String, usize>,
     /// How many styles there are.
     count: usize,
     /// What tells one rule from the next: its paint, kind and height.
@@ -455,10 +459,6 @@ pub(super) struct Styles<'a> {
     natural_lines: bool,
     ctx: &'a mut GenCtx,
 }
-
-/// What makes a style another one, as text: a style holds numbers that have no
-/// hash of their own.
-type StyleKey = String;
 
 type RuleKey = (
     Option<Color>,
@@ -561,39 +561,6 @@ impl<'a> Styles<'a> {
             .font_family
             .as_deref()
             .is_some_and(pptx_fonts::is_missing_bold_face);
-        let named_font = (run.style.font_family.as_deref())
-            .filter(|asked| family.is_some_and(|family| pptx_fonts::is_stand_in(family, asked)));
-        let key = format!(
-            "{:?}",
-            (
-                TextStyle {
-                    line_language: None,
-                    font_family: asked.or(family).map(str::to_string),
-                    ..run.style.clone()
-                },
-                &run.href,
-                script == Script::EastAsian,
-                font_subst::text_script(text),
-                is_joined(text),
-                // A character the font lacks is drawn by another, first in its
-                // list; the rest of the run keeps its own.
-                !text.is_ascii()
-                    && family.is_some_and(|family| {
-                        crate::render::pdf::glyph_advances_em(family, false, text).is_none()
-                    }),
-                font_subst::symbol_fallbacks(text),
-                // One font may draw for several, each at a size of its own.
-                (is_bold_face, family),
-                script_font.map(|font| (font.windows, font.scale)),
-                // Whose letters' widths a stand-in keeps.
-                named_font,
-            )
-        );
-        if let Some(index) = self.seen.get(&key) {
-            return *index;
-        }
-        self.seen.insert(key, self.count);
-
         let size = font_size(&run.style);
         let mut style = run.style.clone();
         style.font_family = family.map(str::to_string);
@@ -737,9 +704,8 @@ impl<'a> Styles<'a> {
         } else {
             format!("{hide}(text({params}{separator}it))")
         };
-        let _ = writeln!(
-            self.source,
-            "(i: it => {draw}, o: it => [{}#it{}], z: {z}, a: {}, d: {}, t: {}, k: {slant}, u: {is_upright}, r: {}, b: {}, x: {}, c: {}, e: {}, w: {advance}, v: {}, ru: {underline}, rs: {strike}),",
+        let written = format!(
+            "(i: it => {draw}, o: it => [{}#it{}], z: {z}, a: {}, d: {}, t: {}, k: {slant}, u: {is_upright}, r: {}, b: {}, x: {}, c: {}, e: {}, w: {advance}, v: {}, ru: {underline}, rs: {strike}),\n",
             wrappers.concat(),
             "]".repeat(wrappers.len()),
             number(ascent),
@@ -748,7 +714,8 @@ impl<'a> Styles<'a> {
             number(cell.height),
             number(cell.baseline),
             number(cell.above),
-            is_joined(text),
+            // Stacked letters stand alone, however they would join.
+            is_joined(text) && upright != UprightCharacters::All,
             if emoji.is_some() {
                 "none"
             } else if script == Script::EastAsian {
@@ -759,6 +726,12 @@ impl<'a> Styles<'a> {
             narrow_letters.map_or("none".to_string(), |font| format!("\"{font}\"")),
             z = number(size),
         );
+        // Text in one style prints alike, whatever the runs say.
+        if let Some(index) = self.seen.get(&written) {
+            return *index;
+        }
+        self.source.push_str(&written);
+        self.seen.insert(written, self.count);
         self.added()
     }
 
