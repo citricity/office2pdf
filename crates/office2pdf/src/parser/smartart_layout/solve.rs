@@ -16,6 +16,13 @@ const TOLERANCE: f64 = 1.0e-3;
 /// How often a shape grows for its text before its height stands: each pass
 /// leaves the share of the last growth that went to the margins.
 const MAX_GROWTH_PASSES: usize = 24;
+/// How far past the frame text may reach, as a share of it: the shapes of
+/// some layouts stand out a little.
+const FRAME_SLACK: f64 = 0.02;
+/// Text a diagram is reduced to below this size, in points, is not worth it.
+const LEAST_REDUCED_FONT: f64 = 4.0;
+/// Fewer letters a line than this many ems hold are no words any more.
+const LEAST_BROKEN_WIDTH: f64 = 2.0;
 
 /// What the solver has decided about a node so far.
 #[derive(Debug, Clone)]
@@ -97,6 +104,14 @@ impl Default for State {
     }
 }
 
+/// Whether text at `place` shows on the slide, within a hair of the frame.
+fn is_inside(frame: [f64; 2], place: &[f64; 4]) -> bool {
+    (0..2).all(|axis| {
+        let slack = frame[axis] * FRAME_SLACK;
+        place[axis] >= -slack && place[axis + 2] <= frame[axis] + slack
+    })
+}
+
 pub(super) struct Solver<'a, 'm> {
     pub(super) nodes: Vec<Node<'a>>,
     pub(super) model: &'m DataModel<'a>,
@@ -125,7 +140,10 @@ impl<'a, 'm> Solver<'a, 'm> {
         }
     }
 
-    pub(super) fn solve(&mut self) {
+    /// Work out where every shape stands. `false` when the text cannot be
+    /// shown in the frame at a size anyone could read.
+    #[must_use]
+    pub(super) fn solve(&mut self) -> bool {
         self.settle();
         for _ in 0..4 {
             let fonts = self.fit_fonts();
@@ -164,6 +182,145 @@ impl<'a, 'm> Solver<'a, 'm> {
         if zoom < 1.0 - TOLERANCE {
             self.reduce(zoom);
         }
+        self.keep_text_in_frame()
+    }
+
+    /// Move a diagram whose text reaches past the frame back into it, reduced
+    /// as a whole where it is larger. What lies off the slide does not print.
+    fn keep_text_in_frame(&mut self) -> bool {
+        let frame = self.frame;
+        for index in 0..self.nodes.len() {
+            self.fit_lone_text(index);
+        }
+        for _ in 0..4 {
+            let shown: Vec<usize> = (0..self.nodes.len())
+                .filter(|index| self.prints_text(*index))
+                .collect();
+            let Some(places) = (shown.iter())
+                .map(|index| self.printed_text(*index))
+                .collect::<Option<Vec<_>>>()
+            else {
+                return false;
+            };
+            if places.iter().all(|place| is_inside(frame, place)) {
+                return true;
+            }
+            let mut bounds = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+            for (index, place) in shown.iter().zip(&places) {
+                let state = &self.nodes[*index].solve;
+                for axis in 0..2 {
+                    let shape = [state.at[axis], state.at[axis] + state.size[axis]];
+                    bounds[axis] = bounds[axis].min(place[axis]).min(shape[0]);
+                    bounds[axis + 2] = bounds[axis + 2].max(place[axis + 2]).max(shape[1]);
+                }
+            }
+            let factor = (0..2)
+                .map(|axis| frame[axis] / (bounds[axis + 2] - bounds[axis]).max(1.0e-6))
+                .fold(1.0, f64::min);
+            if factor < 1.0 {
+                // A size nothing states is reduced like the others.
+                for index in &shown {
+                    let (primary, secondary) = self.fonts(*index);
+                    let cap = &mut self.nodes[*index].solve.font_cap;
+                    *cap = [cap[0].min(primary), cap[1].min(secondary)];
+                }
+                self.reduce(factor);
+                self.frame = frame;
+                if (shown.iter()).any(|index| self.fonts(*index).0 < LEAST_REDUCED_FONT) {
+                    return false;
+                }
+            }
+            for node in &mut self.nodes {
+                for axis in 0..2 {
+                    let [low, high] = [bounds[axis], bounds[axis + 2]].map(|edge| edge * factor);
+                    node.solve.at[axis] +=
+                        (-low).max(0.0) - (high - frame[axis]).clamp(0.0, low.max(0.0));
+                }
+            }
+        }
+        false
+    }
+
+    /// Set text that its shape breaks into letters, or that runs off the frame
+    /// from a shape it is too long for, smaller than the definition lets it
+    /// be, down to the size at which it fits.
+    fn fit_lone_text(&mut self, index: usize) {
+        if !self.prints_text(index)
+            || self.nodes[index].solve.fixed_font.is_some()
+            || (self.printed_text(index)).is_some_and(|place| is_inside(self.frame, &place))
+            || self.text_fits(&[index])
+        {
+            return;
+        }
+        let kept = self.nodes[index].solve.font_cap;
+        let top = self.fonts(index).0;
+        let (mut low, mut high) = (LEAST_REDUCED_FONT, top);
+        while low < high {
+            let middle = ((low + high + 1.0) / 2.0).floor();
+            self.nodes[index].solve.font_cap = [kept[0].min(middle), kept[1].min(middle)];
+            if self.text_fits(&[index]) {
+                low = middle;
+            } else {
+                high = middle - 1.0;
+            }
+        }
+        self.nodes[index].solve.font_cap = [kept[0].min(low), kept[1].min(low)];
+    }
+
+    /// Whether the drawing holds a shape with text for the node.
+    pub(super) fn prints_text(&self, index: usize) -> bool {
+        self.nodes[index]
+            .outline()
+            .is_some_and(|outline| outline != "conn")
+            && self.is_showing_text(index)
+            && self.texts[index]
+                .as_ref()
+                .is_some_and(|text| !text.is_prompt)
+    }
+
+    /// Left, top, right and bottom of the text a node prints, in the diagram;
+    /// `None` when its shape is so narrow that only letters are left of words.
+    fn printed_text(&self, index: usize) -> Option<[f64; 4]> {
+        let node = &self.nodes[index];
+        let text = self.texts[index].as_ref()?;
+        let turn = super::emit::turn_deg(node);
+        let (area, own_turn) = super::emit::text_place(node, turn);
+        let margins = self
+            .margins(index)
+            .map(|margin| margin / super::POINTS_PER_MM);
+        let (primary, secondary) = self.fonts(index);
+        let width = area[2] - margins[0] - margins[2];
+        let room = area[3] - margins[1] - margins[3];
+        let (height, is_broken) =
+            text.printed_height(width * super::POINTS_PER_MM, primary, secondary);
+        if is_broken && width * super::POINTS_PER_MM < primary * LEAST_BROKEN_WIDTH {
+            return None;
+        }
+        let height = height / super::POINTS_PER_MM;
+        let slack = match super::emit::anchor(self, index, text) {
+            "t" => 0.0,
+            "b" => room - height,
+            _ => (room - height) / 2.0,
+        };
+        let (left, top) = (area[0] + margins[0], area[1] + margins[1] + slack);
+        // The text turns about the middle of its box.
+        let centre = [area[0] + area[2] / 2.0, area[1] + area[3] / 2.0];
+        let (sin, cos) = own_turn.to_radians().sin_cos();
+        let mut out = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+        for [x, y] in [
+            [left, top],
+            [left + width, top],
+            [left, top + height],
+            [left + width, top + height],
+        ] {
+            let (x, y) = (x - centre[0], y - centre[1]);
+            let at = [centre[0] + x * cos - y * sin, centre[1] + x * sin + y * cos];
+            for axis in 0..2 {
+                out[axis] = out[axis].min(at[axis]);
+                out[axis + 2] = out[axis + 2].max(at[axis]);
+            }
+        }
+        out.iter().all(|edge| edge.is_finite()).then_some(out)
     }
 
     /// Multiply every length and font size worked out so far.
@@ -975,7 +1132,7 @@ impl<'a, 'm> Solver<'a, 'm> {
         if let Some(value) = rule.value.filter(|value| value.is_finite()) {
             limit = limit.min(value);
         }
-        let limit = limit.min(1.0e4);
+        let limit = self.width_in_frame(node, current, limit.min(1.0e4));
         if limit <= current + TOLERANCE {
             return false;
         }
@@ -1000,6 +1157,40 @@ impl<'a, 'm> Solver<'a, 'm> {
         self.nodes[node].solve.grown[0] = Some(high / shrink);
         self.evaluate();
         true
+    }
+
+    /// How wide a shape may get, up to `limit`, before a side of it leaves the
+    /// frame: no text shows past the edge of a slide.
+    fn width_in_frame(&mut self, node: usize, current: f64, limit: f64) -> f64 {
+        if limit <= current + TOLERANCE {
+            return limit;
+        }
+        let shrink = self.nodes[node].solve.shrink[0].max(1.0e-6);
+        let mut sides = |width: f64| {
+            self.nodes[node].solve.grown[0] = Some(width / shrink);
+            self.evaluate();
+            self.arrange(0);
+            let mut left = 0.0;
+            let mut inner = Some(node);
+            while let Some(index) = inner {
+                left += self.nodes[index].solve.at[0];
+                inner = self.nodes[index].parent;
+            }
+            [left, left + self.nodes[node].solve.size[0]]
+        };
+        let (now, then) = (sides(current), sides(limit));
+        self.nodes[node].solve.grown[0] = None;
+        self.evaluate();
+        // Either side moves in proportion to the width.
+        let share = [
+            (now[0], now[0] - then[0]),
+            (self.frame[0] - now[1], then[1] - now[1]),
+        ]
+        .into_iter()
+        .filter(|(room, moved)| moved > room && *moved > 0.0)
+        .map(|(room, moved)| (room / moved).max(0.0))
+        .fold(1.0, f64::min);
+        current + (limit - current) * share
     }
 
     /// Shapes tied to one height all take the tallest, and those tied to one
@@ -1406,8 +1597,32 @@ impl<'a, 'm> Solver<'a, 'm> {
                 }
             }
         }
+        for axis in 0..2 {
+            let [low, high] = bounds[axis];
+            if high - low < size[axis] && high > low && self.is_sized_by_parts(index, axis) {
+                for child in &children {
+                    self.nodes[*child].solve.at[axis] -= low + shift[axis];
+                }
+                size[axis] = high - low;
+                self.nodes[index].solve.natural[axis] = size[axis];
+            }
+        }
         self.nodes[index].solve.content = size;
         size
+    }
+
+    /// Whether a composite in a row takes no more of it than its parts do:
+    /// they all state how large they are, and none by the composite's size.
+    fn is_sized_by_parts(&self, index: usize, axis: usize) -> bool {
+        let node = &self.nodes[index];
+        let is_in_row =
+            (node.parent).is_some_and(|parent| self.nodes[parent].algorithm.kind == "lin");
+        is_in_row
+            && (node.children.iter()).all(|child| own_extent(&self.nodes, *child, axis).is_some())
+            && !node
+                .constraints
+                .iter()
+                .any(|constraint| constraint.reads_own(axis))
     }
 
     fn arrange_cycle(&mut self, index: usize, size: [f64; 2]) -> [f64; 2] {

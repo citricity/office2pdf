@@ -263,7 +263,7 @@ fn write_shape(
     let mut geometry = String::new();
     // Outline rectangle before its own turn, and that turn.
     let mut outline = [x, y, width, height];
-    let mut turn = node.rotation_deg() + node.solve.angle_deg + node.custom.angle_deg;
+    let mut turn = turn_deg(node);
     let mut is_line = false;
     if node.is_connector() {
         match connector(solver, index) {
@@ -449,29 +449,24 @@ fn write_shape(
         out.push_str(&styles.references(label, *position, *count, true, None));
     }
     if let Some(text) = text {
-        write_text(solver, index, text, [x, y, width, height], turn, out);
+        write_text(solver, index, text, turn, out);
     }
     out.push_str("</dsp:sp>");
 }
 
-fn write_text(
-    solver: &Solver<'_, '_>,
+/// Where text stands in the height of its shape: `t`, `ctr` or `b`.
+pub(super) fn anchor<'a>(
+    solver: &Solver<'a, '_>,
     index: usize,
     text: &super::text::TextBlock,
-    [x, y, width, height]: [f64; 4],
-    turn: f64,
-    out: &mut String,
-) {
+) -> &'a str {
     let node = &solver.nodes[index];
-    let algorithm = &node.algorithm;
-    let (primary, secondary) = solver.fonts(index);
-    let margins = solver.margins(index);
     let own = solver.model.points[node.text[0]]
         .text
         .and_then(|text| text.child("bodyPr"));
     let with_children = text.has_children || text.starts_with_bullet();
-    let anchor = own.and_then(|body| body.attr("anchor")).unwrap_or(
-        match algorithm
+    own.and_then(|body| body.attr("anchor")).unwrap_or(
+        match (node.algorithm)
             .parameter(if with_children {
                 "txAnchorVertCh"
             } else {
@@ -483,7 +478,25 @@ fn write_text(
             "b" => "b",
             _ => "ctr",
         },
-    );
+    )
+}
+
+fn write_text(
+    solver: &Solver<'_, '_>,
+    index: usize,
+    text: &super::text::TextBlock,
+    turn: f64,
+    out: &mut String,
+) {
+    let node = &solver.nodes[index];
+    let algorithm = &node.algorithm;
+    let (primary, secondary) = solver.fonts(index);
+    let margins = solver.margins(index);
+    let own = solver.model.points[node.text[0]]
+        .text
+        .and_then(|text| text.child("bodyPr"));
+    let with_children = text.has_children || text.starts_with_bullet();
+    let anchor = anchor(solver, index, text);
     let centred = algorithm.parameter(if with_children {
         "txAnchorHorzCh"
     } else {
@@ -519,6 +532,29 @@ fn write_text(
     out.push_str(&text.markup(primary, secondary, label, bullets, None));
     out.push_str("</dsp:txBody>");
 
+    let (area, text_turn) = text_place(node, turn);
+    let _ = write!(
+        out,
+        "<dsp:txXfrm rot=\"{}\"><a:off x=\"{}\" y=\"{}\"/><a:ext cx=\"{}\" cy=\"{}\"/></dsp:txXfrm>",
+        ((text_turn - turn) * 60_000.0).round() as i64,
+        emu(area[0]),
+        emu(area[1]),
+        emu(area[2]),
+        emu(area[3]),
+    );
+}
+
+/// How far a shape is turned in all, before anything replaces that.
+pub(super) fn turn_deg(node: &Node<'_>) -> f64 {
+    (node.rotation_deg() + node.solve.angle_deg + node.custom.angle_deg).rem_euclid(360.0)
+}
+
+/// The box of the text of a shape turned by `turn`, before a turn of the
+/// text's own, and that turn.
+pub(super) fn text_place(node: &Node<'_>, turn: f64) -> ([f64; 4], f64) {
+    let algorithm = &node.algorithm;
+    let [x, y] = node.solve.at;
+    let [width, height] = node.solve.size;
     let mut area = text_area(node, [width, height]);
     area[0] += x;
     area[1] += y;
@@ -565,15 +601,7 @@ fn write_text(
         area[0] = x + width / 2.0 + off[0] * cos - off[1] * sin - area[2] / 2.0;
         area[1] = y + height / 2.0 + off[0] * sin + off[1] * cos - area[3] / 2.0;
     }
-    let _ = write!(
-        out,
-        "<dsp:txXfrm rot=\"{}\"><a:off x=\"{}\" y=\"{}\"/><a:ext cx=\"{}\" cy=\"{}\"/></dsp:txXfrm>",
-        ((text_turn - turn) * 60_000.0).round() as i64,
-        emu(area[0]),
-        emu(area[1]),
-        emu(area[2]),
-        emu(area[3]),
-    );
+    (area, text_turn)
 }
 
 /// A run of straight segments as custom geometry; returns its box.

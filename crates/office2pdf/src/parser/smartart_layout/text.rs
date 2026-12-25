@@ -56,6 +56,8 @@ pub(super) struct TextBlock {
     /// Prompt text sizes the shape but does not print.
     pub(super) is_prompt: bool,
     pub(super) has_children: bool,
+    /// Whether the text is longer than one shape is given here.
+    pub(super) is_cut: bool,
 }
 
 /// The fonts text falls back to and the source its markup is copied from.
@@ -99,6 +101,7 @@ impl TextBlock {
         let mut blanks: Vec<(usize, Paragraph)> = Vec::new();
         let mut has_children = false;
         let mut budget = MAX_CHARACTERS;
+        let mut is_cut = false;
         for index in &node.text {
             let point = &model.points[*index];
             let level = point.depth - top;
@@ -116,6 +119,7 @@ impl TextBlock {
                 let length: usize = paragraph.runs.iter().map(|run| run.text.len()).sum();
                 budget = budget.saturating_sub(length);
                 if budget == 0 {
+                    is_cut = true;
                     break;
                 }
                 own.push(paragraph);
@@ -149,6 +153,7 @@ impl TextBlock {
             bullet_level,
             is_prompt,
             has_children,
+            is_cut,
         })
     }
 
@@ -227,6 +232,23 @@ impl TextBlock {
             }
         }
         Some(total)
+    }
+
+    /// Height in points of the text as it prints, and whether any word is
+    /// broken in pieces for want of width.
+    pub(super) fn printed_height(&self, width: f64, primary: f64, secondary: f64) -> (f64, bool) {
+        if let Some(height) = self.height(width, primary, secondary, false) {
+            return (height, false);
+        }
+        // Broken words fill their lines, more or less.
+        let mut total = 0.0;
+        for paragraph in &self.paragraphs {
+            let size = Self::size(paragraph, primary, secondary);
+            total += paragraph
+                .height(width, size, false)
+                .unwrap_or_else(|| paragraph.broken_height(width, size));
+        }
+        (total, true)
     }
 
     /// The paragraphs as DrawingML.
@@ -339,6 +361,18 @@ fn bullet_margin(level: usize, size: f64) -> f64 {
 impl Paragraph {
     fn family(&self) -> &str {
         self.runs.first().map_or("", |run| run.family.as_str())
+    }
+
+    /// The height of the paragraph as one string cut into lines.
+    fn broken_height(&self, width: f64, size: f64) -> f64 {
+        let (length, largest) = self.runs.iter().fold((0.0, size), |(length, most), run| {
+            let size = run.size.unwrap_or(size);
+            let advance = text_advance_em(&run.family, run.bold, &run.text)
+                .unwrap_or(run.text.chars().count() as f64 * 0.5);
+            (length + advance * size, f64::max(most, size))
+        });
+        let lines = (length / width.max(0.1)).ceil().max(1.0);
+        lines * line_height(self.family(), false) * largest * LINE_SPACING
     }
 
     fn height(&self, width: f64, size: f64, is_growing: bool) -> Option<f64> {
@@ -526,7 +560,7 @@ fn parse_paragraph(
 }
 
 /// The characters of a text element, which the tree itself does not keep.
-fn text_content(element: &Element, source: &str) -> String {
+pub(super) fn text_content(element: &Element, source: &str) -> String {
     let raw = element.raw(source);
     let Some(start) = raw.find('>') else {
         return String::new();

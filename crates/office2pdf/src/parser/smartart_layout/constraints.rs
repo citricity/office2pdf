@@ -42,6 +42,14 @@ value_kinds! {
 /// The largest length or factor worth following; keeps every product finite.
 const LIMIT: f64 = 1.0e9;
 
+impl Constraint<'_> {
+    /// Whether the value comes from the extent of the node that states it.
+    pub(super) fn reads_own(&self, axis: usize) -> bool {
+        self.reference_to.scope == Scope::Itself
+            && self.reference.is_some_and(|kind| kind.axis() == Some(axis))
+    }
+}
+
 impl Kind {
     fn parse(name: &str) -> Option<Self> {
         KIND_NAMES

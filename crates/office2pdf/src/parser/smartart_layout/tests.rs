@@ -133,6 +133,8 @@ fn assert_at(shape: &Shape, expected: [f64; 4]) {
 }
 
 const THREE: [(&str, &str, &str); 3] = [("a", "doc", "A"), ("b", "doc", "B"), ("c", "doc", "C")];
+/// The same without a word, for layouts that show none.
+const BLANK: [(&str, &str, &str); 3] = [("a", "doc", ""), ("b", "doc", ""), ("c", "doc", "")];
 const SIZES: &str = "<dgm:constr type=\"w\" for=\"ch\" forName=\"node\" refType=\"w\"/>\
      <dgm:constr type=\"h\" for=\"ch\" forName=\"node\" refType=\"w\" refFor=\"ch\" \
      refForName=\"node\" fact=\"0.5\"/>\
@@ -256,7 +258,7 @@ fn parts_of_a_composite_take_their_stated_places() {
          </dgm:constrLst><dgm:layoutNode name=\"part\"><dgm:alg type=\"sp\"/>\
          <dgm:shape type=\"ellipse\"/></dgm:layoutNode>",
     );
-    let drawing = draw(&data(&THREE, "", ""), &layout, None).unwrap();
+    let drawing = draw(&data(&BLANK, "", ""), &layout, None).unwrap();
     assert!(drawing.contains("prst=\"ellipse\""));
     assert_at(&shapes(&drawing)[0], [25.0, 5.0, 50.0, 40.0]);
 }
@@ -276,8 +278,8 @@ fn a_choice_follows_the_number_of_points() {
         shape("star5"),
         shape("heart")
     ));
-    let three = draw(&data(&THREE, "", ""), &layout, None).unwrap();
-    let two = draw(&data(&THREE[..2], "", ""), &layout, None).unwrap();
+    let three = draw(&data(&BLANK, "", ""), &layout, None).unwrap();
+    let two = draw(&data(&BLANK[..2], "", ""), &layout, None).unwrap();
     assert!(three.contains("star5") && !three.contains("heart"));
     assert!(two.contains("heart") && !two.contains("star5"));
 }
@@ -495,7 +497,7 @@ fn a_curved_connector_is_an_arrow_round_its_circle() {
             place("a"),
             place("b"),
         ));
-        draw(&data(&[("1", "doc", "One")], "", ""), &layout, None).expect("a drawing")
+        draw(&data(&[("1", "doc", "")], "", ""), &layout, None).expect("a drawing")
     };
     let adjustments = |drawing: &str| -> Vec<i64> {
         drawing
@@ -547,9 +549,9 @@ fn a_pyramids_levels_have_the_sides_of_one_triangle() {
             .collect()
     };
     // 100 by 50 mm: half the width over the height, then the same of a half.
-    assert_eq!(slants(&[("1", "doc", "One")]), [100_000]);
+    assert_eq!(slants(&[("1", "doc", "")]), [100_000]);
     assert_eq!(
-        slants(&[("1", "doc", "One"), ("2", "doc", "Two")]),
+        slants(&[("1", "doc", ""), ("2", "doc", "")]),
         [100_000, 100_000]
     );
 }
@@ -830,7 +832,7 @@ fn shapes_sized_from_outside_shrink_to_fit_the_row() {
          <dgm:shape type=\"rect\"/></dgm:layoutNode></dgm:layoutNode></dgm:forEach>\
          </dgm:layoutNode>",
     );
-    let points = [("1", "doc", "One"), ("2", "doc", "Two")];
+    let points = [("1", "doc", ""), ("2", "doc", "")];
     let drawn = shapes(&draw(&data(&points, "", ""), &layout, None).unwrap());
     assert_at(&drawn[0], [12.5, 0.0, 75.0, 25.0]);
     assert_at(&drawn[1], [12.5, 25.0, 75.0, 25.0]);
@@ -864,7 +866,7 @@ fn a_rings_one_arrow_leads_round_to_the_shape_it_names() {
         shape("only"),
         shape("other"),
     ));
-    let drawing = draw(&data(&THREE, "", ""), &layout, None).unwrap();
+    let drawing = draw(&data(&BLANK, "", ""), &layout, None).unwrap();
     assert!(drawing.contains("prst=\"circularArrow\""), "{drawing}");
 }
 
@@ -933,4 +935,151 @@ fn a_tree_of_stated_lengths_is_reduced_as_a_whole() {
     assert_at(&drawn[0], [0.0, 15.0, 40.0, 20.0]);
     assert_at(&drawn[1], [60.0, 15.0, 40.0, 20.0]);
     assert!(drawing.contains("sz=\"2000\""), "{drawing}");
+}
+
+/// A composite of one text box per point, each at its own stated place.
+fn placed(constraints: &str, rules: &str) -> String {
+    definition(&format!(
+        "<dgm:alg type=\"composite\"><dgm:param type=\"horzAlign\" val=\"none\"/>\
+         <dgm:param type=\"vertAlign\" val=\"none\"/></dgm:alg><dgm:shape/>\
+         <dgm:constrLst>{constraints}</dgm:constrLst>\
+         <dgm:layoutNode name=\"one\"><dgm:alg type=\"tx\"/><dgm:shape type=\"rect\"/>\
+         <dgm:presOf axis=\"ch\" ptType=\"node\" cnt=\"1\"/><dgm:ruleLst>{rules}</dgm:ruleLst>\
+         </dgm:layoutNode>\
+         <dgm:layoutNode name=\"two\"><dgm:alg type=\"tx\"/><dgm:shape type=\"rect\"/>\
+         <dgm:presOf axis=\"ch\" ptType=\"node\" st=\"2\" cnt=\"1\"/></dgm:layoutNode>"
+    ))
+}
+
+/// The constraint `kind` of a child of the root, as a share of the root's
+/// `of`.
+fn child(name: &str, kind: &str, of: &str, fact: f64) -> String {
+    format!(
+        "<dgm:constr type=\"{kind}\" for=\"ch\" forName=\"{name}\" refType=\"{of}\" fact=\"{fact}\"/>"
+    )
+}
+
+fn place(name: &str, [left, top, width, height]: [f64; 4]) -> String {
+    [
+        ("l", "w", left),
+        ("t", "h", top),
+        ("w", "w", width),
+        ("h", "h", height),
+    ]
+    .map(|(kind, of, fact)| child(name, kind, of, fact))
+    .concat()
+}
+
+/// Text that would stand off the slide does not print, so the diagram moves
+/// back into its frame, smaller where it is larger than that.
+#[test]
+fn text_outside_the_frame_brings_the_diagram_back_in() {
+    let drawn = |second: [f64; 4]| {
+        let places = place("one", [0.0, 0.0, 0.4, 0.5])
+            + &place("two", second)
+            + "<dgm:constr type=\"primFontSz\" for=\"ch\" val=\"10\"/>";
+        shapes(&draw(&data(&THREE[..2], "", ""), &placed(&places, ""), None).unwrap())
+    };
+    // Within the frame, or by a hair not, all stays as stated.
+    assert_at(&drawn([0.61, 0.5, 0.4, 0.5])[1], [61.0, 25.0, 40.0, 25.0]);
+    // 160 mm by 50 mm do not fit; 62.5 % of that do.
+    let shapes = drawn([1.2, 0.5, 0.4, 0.5]);
+    assert_at(&shapes[0], [0.0, 0.0, 25.0, 15.625]);
+    assert_at(&shapes[1], [75.0, 15.625, 25.0, 15.625]);
+    // Small enough, but above the frame.
+    let shapes = drawn([0.5, -0.6, 0.4, 0.5]);
+    assert_at(&shapes[0], [0.0, 30.0 / 1.1, 40.0 / 1.1, 25.0 / 1.1]);
+    assert_at(&shapes[1], [50.0 / 1.1, 0.0, 40.0 / 1.1, 25.0 / 1.1]);
+}
+
+/// What is left of text at a size nobody can read, or of words a letter wide,
+/// is worth less than a plain list.
+#[test]
+fn a_diagram_without_room_for_its_text_is_not_drawn() {
+    let drawn = |width: f64, text: &str| {
+        let places = place("one", [0.0, 0.0, width, 0.5]) + &place("two", [0.5, 0.5, 0.4, 0.5]);
+        let rows = [("a", "doc", text), ("b", "doc", "B")];
+        draw(&data(&rows, "", ""), &placed(&places, ""), None)
+    };
+    assert!(drawn(0.4, "Registration").is_some());
+    assert!(drawn(0.03, "Registration").is_none());
+    let many: String = "Registration ".repeat(400);
+    assert!(drawn(0.4, &many).is_none());
+}
+
+/// A rule widens a shape for its text up to the edge of the frame.
+#[test]
+fn a_shape_widens_no_further_than_the_frame() {
+    let places = place("one", [0.6, 0.0, 0.1, 0.5])
+        + &place("two", [0.0, 0.5, 0.4, 0.5])
+        + "<dgm:constr type=\"primFontSz\" for=\"ch\" forName=\"one\" val=\"30\"/>";
+    let rules = "<dgm:rule type=\"w\" val=\"INF\" fact=\"NaN\" max=\"NaN\"/>\
+         <dgm:rule type=\"primFontSz\" val=\"5\" fact=\"NaN\" max=\"NaN\"/>";
+    let rows = [
+        ("a", "doc", "Registrations of partnerships"),
+        ("b", "doc", "B"),
+    ];
+    let shapes = shapes(&draw(&data(&rows, "", ""), &placed(&places, rules), None).unwrap());
+    let [left, _, width, _] = shapes[0].at;
+    assert!(
+        (left - 60.0).abs() < 0.1 && (width - 40.0).abs() < 0.1,
+        "{shapes:?}"
+    );
+}
+
+/// A diagram too large to be laid out whole is not laid out in part.
+#[test]
+fn a_diagram_that_is_cut_is_not_drawn() {
+    let layout = boxes("<dgm:alg type=\"lin\"/>", SIZES, SPACE);
+    let ids: Vec<String> = (0..1_600).map(|index| format!("n{index}")).collect();
+    let flat: Vec<(&str, &str, &str)> = ids.iter().map(|id| (id.as_str(), "doc", "A")).collect();
+    assert!(draw(&data(&flat, "", ""), &layout, None).is_none());
+    // As one chain it is deeper than any walk goes.
+    let chain = |length: usize| {
+        let rows: Vec<(&str, &str, &str)> = (0..length)
+            .map(|index| {
+                let parent = index
+                    .checked_sub(1)
+                    .map_or("doc", |index| ids[index].as_str());
+                (ids[index].as_str(), parent, "A")
+            })
+            .collect();
+        draw(&data(&rows, "", ""), &layout, None)
+    };
+    assert!(chain(20).is_some());
+    assert!(chain(70).is_none());
+}
+
+/// A definition that draws shapes but gives none a text algorithm would print
+/// nothing of what the diagram says.
+#[test]
+fn a_layout_without_text_is_not_drawn() {
+    let layout = boxes("<dgm:alg type=\"lin\"/>", SIZES, "").replace("type=\"tx\"", "type=\"sp\"");
+    assert!(draw(&data(&THREE, "", ""), &layout, None).is_none());
+    let wordless = [("a", "doc", ""), ("b", "doc", " ")];
+    assert!(draw(&data(&wordless, "", ""), &layout, None).is_some());
+}
+
+/// Parts that state their own size, not a share of their composite's, are all
+/// the room it takes of a row, however wide it says it is.
+#[test]
+fn a_composite_in_a_row_takes_the_room_of_its_parts() {
+    let drawn = |part: &str| {
+        let layout = definition(&format!(
+            "<dgm:alg type=\"lin\"/><dgm:shape/><dgm:constrLst>\
+             <dgm:constr type=\"w\" for=\"ch\" forName=\"pair\" refType=\"w\"/>\
+             <dgm:constr type=\"h\" for=\"ch\" forName=\"pair\" refType=\"h\"/></dgm:constrLst>\
+             <dgm:forEach axis=\"ch\" ptType=\"node\"><dgm:layoutNode name=\"pair\">\
+             <dgm:alg type=\"composite\"/><dgm:shape/><dgm:constrLst>\
+             <dgm:constr type=\"w\" for=\"ch\" forName=\"part\" {part}/></dgm:constrLst>\
+             <dgm:layoutNode name=\"part\"><dgm:alg type=\"tx\"/><dgm:shape type=\"rect\"/>\
+             <dgm:presOf axis=\"self\"/></dgm:layoutNode></dgm:layoutNode></dgm:forEach>"
+        ));
+        shapes(&draw(&data(&THREE, "", ""), &layout, None).unwrap())
+    };
+    let stated = drawn("val=\"20\"");
+    assert_at(&stated[0], [20.0, 0.0, 20.0, 50.0]);
+    assert_at(&stated[2], [60.0, 0.0, 20.0, 50.0]);
+    let shared = drawn("refType=\"w\" fact=\"0.5\"");
+    assert!((shared[1].at[2] - 50.0 / 3.0).abs() < 0.1, "{shared:?}");
 }
