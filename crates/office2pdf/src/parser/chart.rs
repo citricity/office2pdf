@@ -243,6 +243,7 @@ pub(super) fn parse_chart_xml_with_defaults(
     scheme: &SchemeColors<'_>,
     defaults: ChartDefaults,
 ) -> Option<Chart> {
+    let xml: &str = &super::chart_sparse::close_up_sparse_caches(xml);
     let mut reader = Reader::from_str(xml);
     let stroke_defaults = defaults.stroke;
     // PowerPoint uses classic style 2 when the chart omits c:style.

@@ -1,5 +1,6 @@
 pub(crate) mod chart;
 pub(crate) mod chart_date_axis;
+pub(crate) mod chart_sparse;
 #[path = "chart_drawing.rs"]
 pub(crate) mod chart_drawing;
 pub(crate) mod chart_style;
