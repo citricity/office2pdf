@@ -4,8 +4,8 @@
 //! PowerPoint plays a metafile's GDI records onto the page, so this does the
 //! same: [`emf`] and [`wmf`] read the two record formats and drive one device
 //! context ([`dc::DeviceContext`]), which writes an SVG in device units whose
-//! view box is the picture's frame. EMF+ comments are left out: the files
-//! that carry them carry the GDI records too.
+//! view box is the picture's frame. The EMF+ drawing a file may hold as well
+//! ([`plus`]) is played in place of the GDI records that stand in for it.
 //!
 //! The older converters in `parser::emf` and `parser::wmf` still serve DOCX
 //! and XLSX, whose text placement was measured on their own Office exports.
@@ -15,6 +15,7 @@ use crate::ir::Color;
 
 mod dc;
 mod emf;
+mod plus;
 mod shapes;
 mod text;
 mod wmf;

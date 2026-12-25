@@ -9,6 +9,8 @@ use crate::parser::emf::bitmap::{DibSource, decode_dib};
 
 const PLACEABLE_KEY: u32 = 0x9AC6_CDD7;
 const PLACEABLE_SIZE: usize = 22;
+/// How wide PowerPoint prints a WMF pen of no width, at the picture's own size.
+const HAIRLINE_PT: f64 = 0.14;
 const MAX_OBJECTS: usize = 1 << 16;
 
 #[derive(Clone)]
@@ -48,12 +50,16 @@ pub(super) fn play(data: &[u8]) -> Option<Vec<u8>> {
         objects: Vec::new(),
     };
     player.dc.state.mapping.mode = MM_ANISOTROPIC;
+    player.set_units_per_inch(96.0);
     if header > 0 {
         // The placeable header's box is the window until a record sets one.
         let side = |offset: usize| read_i16(data, offset).map(f64::from);
         let (left, top, right, bottom) = (side(6)?, side(8)?, side(10)?, side(12)?);
         player.dc.state.mapping.window_origin = (left, top);
         player.set_window_extent((right - left, bottom - top));
+        if let Some(per_inch) = read_u16(data, 14).filter(|units| *units > 0) {
+            player.set_units_per_inch(f64::from(per_inch));
+        }
     }
     let mut offset = header + 18;
     while let (Some(words), Some(kind)) = (read_u32(data, offset), read_u16(data, offset + 4)) {
@@ -75,6 +81,12 @@ struct Player {
 }
 
 impl Player {
+    fn set_units_per_inch(&mut self, units: f64) {
+        self.dc.screen_pixel = units / 96.0;
+        self.dc.hatch_pixel = units / 72.0;
+        self.dc.hairline = units * HAIRLINE_PT / 72.0;
+    }
+
     /// The picture shows the first window whole; a later one maps onto the
     /// same viewport.
     fn set_window_extent(&mut self, extent: Point) {
@@ -220,15 +232,8 @@ impl Player {
                 );
                 self.dc.figure(figure, closing != ArcClosing::Open, true);
             }
-            0x0415 | 0x0416 => {
-                let [left, top, right, bottom] = sides(0)?;
-                let corners = [(left, top), (right, bottom)];
-                if kind == 0x0416 {
-                    self.dc.intersect_clip_rect(corners);
-                } else {
-                    self.dc.exclude_clip_rect(corners);
-                }
-            }
+            // INTERSECTCLIPRECT and EXCLUDECLIPRECT are left out: PowerPoint
+            // plays a WMF without its clip.
             // SELECTCLIPREGION: only the region that clears the clip is read.
             0x012C if read_u16(body, 0)? == 0 => self.dc.select_clip_region(&[], false),
             0x0220 => self.dc.offset_clip(point(0)?),
@@ -238,7 +243,11 @@ impl Player {
                 self.dc.fill_figure(&pixel, color(0)?);
             }
             0x02FA => {
-                let pen = Pen::new(u32::from(read_u16(body, 0)?), word(1)?, color(6)?);
+                let pen =
+                    Pen::new(u32::from(read_u16(body, 0)?), word(1)?, color(6)?).map(|pen| Pen {
+                        join: "miter",
+                        ..pen
+                    });
                 self.insert(Object::Pen(pen));
             }
             0x02FB => self.insert(Object::Font(read_font(body)?)),
@@ -252,7 +261,9 @@ impl Player {
             0x0142 => {
                 let dib = body.get(4..)?;
                 let image = packed_dib(dib, None);
-                let monochrome = read_u16(dib, 14)? == 1;
+                // `BS_DIBPATTERN` keeps to the bitmap's own two colours.
+                const BS_DIBPATTERN: u16 = 5;
+                let monochrome = read_u16(dib, 14)? == 1 && read_u16(body, 0)? != BS_DIBPATTERN;
                 self.insert(match image {
                     Some(image) if monochrome => Object::MonochromePattern {
                         share: f64::from(average(&image).0) / 255.0,

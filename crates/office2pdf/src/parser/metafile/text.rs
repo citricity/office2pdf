@@ -26,8 +26,12 @@ const FF_MODERN: u8 = 0x30;
 /// How far the drawn font's own steps may drift from the record's, in em,
 /// before each character is placed on its own.
 const STEP_TOLERANCE_EM: f64 = 0.03;
+/// How much of its width a stand-in keeps when it is condensed: below this the
+/// steps are not a font's own, above it they fit well enough.
+const LEAST_CONDENSED: f64 = 0.6;
+const MOST_CONDENSED: f64 = 0.96;
 /// A record's characters past this many are left out.
-const MAX_CHARS: usize = 1 << 16;
+pub(super) const MAX_CHARS: usize = 1 << 16;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Font {
@@ -110,6 +114,41 @@ impl Font {
             }
         }
         families
+    }
+
+    pub(super) fn line_height_em(&self) -> f64 {
+        let (ascent, descent) = self.metrics();
+        ascent + descent
+    }
+
+    /// `text` in lines of at most `most` em, broken at its spaces.
+    pub(super) fn wrap(&self, text: &[char], most: f64) -> Vec<Vec<char>> {
+        let all: String = text.iter().collect();
+        let advances = [self.face.as_str(), self.fallback()]
+            .into_iter()
+            .find_map(|face| glyph_advances_em(face, self.is_bold(), &all))
+            .filter(|advances| advances.len() == text.len());
+        let Some(advances) = advances.filter(|_| most.is_finite()) else {
+            return vec![text.to_vec()];
+        };
+        let mut lines = Vec::new();
+        let (mut start, mut width) = (0, 0.0);
+        // The last space on the line, and the line's width up to and with it.
+        let mut space: Option<(usize, f64)> = None;
+        for (at, (character, advance)) in text.iter().zip(&advances).enumerate() {
+            width += advance;
+            if *character == ' ' {
+                space = Some((at, width));
+            } else if width > most
+                && let Some((break_at, up_to)) = space.take()
+            {
+                lines.push(text[start..break_at].to_vec());
+                start = break_at + 1;
+                width -= up_to;
+            }
+        }
+        lines.push(text[start..].to_vec());
+        lines
     }
 
     /// Ascent and descent in em, as `TEXTMETRIC` counts them.
@@ -351,10 +390,21 @@ fn paint_characters(dc: &mut DeviceContext, record: TextRecord, matrix: &Matrix)
         let [wa, wb, ..] = dc.state.world;
         wb.atan2(wa) - f64::from(font.escapement).to_radians() / 10.0
     };
-    let (sin, cos) = turn.sin_cos();
-    // The font mapper counts the ascent in whole logical units.
-    let ascent = (ascent_em * em).ceil() * scale_y;
-    let descent = (descent_em * em).ceil() * scale_y;
+    // Exact at the quarter turns: a residue of 1e-17 in a text matrix makes
+    // MuPDF draw a glyph across the page.
+    let whole_zero = |value: f64| if value.abs() < 1e-12 { 0.0 } else { value };
+    let (sin, cos) = (whole_zero(turn.sin()), whole_zero(turn.cos()));
+    // The font mapper counts the ascent in whole logical units. Arial's own
+    // table of heights rounds up, the others go to the nearest.
+    let whole = |length: f64| {
+        if font.face.eq_ignore_ascii_case("Arial") {
+            length.ceil()
+        } else {
+            length.round()
+        }
+    };
+    let ascent = whole(ascent_em * em) * scale_y;
+    let descent = whole(descent_em * em) * scale_y;
     let baseline = match align & TA_BASELINE {
         TA_BASELINE => 0.0,
         TA_BOTTOM => -descent,
@@ -386,7 +436,7 @@ fn paint_characters(dc: &mut DeviceContext, record: TextRecord, matrix: &Matrix)
         ],
         &super::dc::IDENTITY,
     );
-    if dc.state.opaque_background && recorded.is_some() {
+    if dc.state.opaque_background && steps.is_some() {
         dc.fill_figure(&cell, dc.state.background);
     }
 
@@ -402,21 +452,37 @@ fn paint_characters(dc: &mut DeviceContext, record: TextRecord, matrix: &Matrix)
                 positions.push(positions[positions.len() - 1] + step);
             }
         }
+        // A stand-in wider than the face the steps were taken from would run
+        // its characters into one another: it is condensed to fit them.
+        let condense = recorded
+            .as_ref()
+            .zip(natural.as_ref())
+            .map(|(recorded, natural)| {
+                let own: f64 = natural.iter().sum::<f64>() * size;
+                recorded.iter().sum::<f64>() / own
+            })
+            .filter(|ratio| (LEAST_CONDENSED..MOST_CONDENSED).contains(ratio))
+            .unwrap_or(1.0);
         let style = style_attributes(&font, &text, size, dc.state.text_color);
         let upright = sin.abs() < 1e-9 && cos > 0.0;
-        let (shift_x, y, transform) = if upright {
+        let (shift_x, y, transform) = if upright && condense == 1.0 {
             (origin.0, origin.1 + baseline, String::new())
         } else {
             let (x, y) = origin;
             let transform = format!(
-                " transform=\"matrix({cos} {sin} {} {cos} {} {})\"",
+                " transform=\"matrix({} {} {} {cos} {} {})\"",
+                cos * condense,
+                sin * condense,
                 -sin,
                 number(x),
                 number(y)
             );
             (0.0, baseline, transform)
         };
-        let x: Vec<String> = positions.iter().map(|x| number(x + shift_x)).collect();
+        let x: Vec<String> = positions
+            .iter()
+            .map(|x| number(x / condense + shift_x))
+            .collect();
         dc.emit(
             bounds,
             &format!(

@@ -376,13 +376,19 @@ fn a_waiting_bitmap_keeps_the_clip_it_was_drawn_under() {
         &[[0, 0, 0, 0], [255, 255, 255, 0]],
         &[0b0100_0000, 0, 0, 0],
     );
+    // `STRETCHBLT`, its bitmap after the record's own 108 bytes.
+    let mut stretch = i32s(&[0, 0, 0, 0, 5, 6, 20, 10, 0x0088_00C6, 0, 0]);
+    stretch.extend(f32s(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]));
+    let head = mask.len() as i32 - 4;
+    stretch.extend(i32s(&[0, 0, 108, head, 108 + head, 4, 2, 1]));
+    stretch.extend(&mask);
     let records = [
-        wmf_stretch_blt(0x0088_00C6, &mask),
-        // `INTERSECTCLIPRECT`, bottom first.
-        wmr(0x0416, &i16s(&[7, 8, 0, 0])),
-        wmf_patblt(0, 0, 100, 100),
+        emr(77, &stretch),
+        emr(30, &i32s(&[0, 0, 8, 7])),
+        emf_select(BLACK_BRUSH),
+        emf_polygon(&[0, 0, 100, 0, 100, 100]),
     ];
-    let svg = svg(&wmf(100, 100, &records));
+    let svg = svg(&emf(100, 100, &records));
     let image = svg.find("<image ").expect("an image");
     let clip = svg.find("<g clip-path").expect("a clipped fill");
     assert!(image < clip, "{svg}");
@@ -597,9 +603,9 @@ fn a_hatch_brush_draws_its_lines() {
     };
     let (transparent, opaque) = (hatched(1), hatched(2));
     for row in 0..8 {
-        assert_eq!(transparent.get_pixel(4, row).0, [255, 0, 0, 255]);
-        assert_eq!(transparent.get_pixel(0, row).0[3], 0);
-        assert_eq!(opaque.get_pixel(0, row).0, [255, 255, 255, 255]);
+        assert_eq!(transparent.get_pixel(0, row).0, [255, 0, 0, 255]);
+        assert_eq!(transparent.get_pixel(4, row).0[3], 0);
+        assert_eq!(opaque.get_pixel(4, row).0, [255, 255, 255, 255]);
     }
 }
 
@@ -658,4 +664,333 @@ fn a_metafile_of_many_paths_is_recoloured_in_one_pass() {
     assert!(started.elapsed().as_secs() < 10);
     let expected = r##"<path d="M0 0L1 1" fill="#0000ff" stroke="#ff0000"/>"##.repeat(200_000);
     assert!(swapped.unwrap() == expected.as_bytes());
+}
+
+// ── What PowerPoint makes of WMF ────────────────────────────────────────
+
+#[test]
+fn a_wmfs_clip_records_cut_nothing() {
+    let clip = |kind: u16| wmr(kind, &i16s(&[20, 20, 10, 10]));
+    let polygon = wmr(0x0324, &i16s(&[3, 0, 0, 90, 0, 90, 90]));
+    let svg = svg(&wmf(100, 100, &[clip(0x0416), clip(0x0415), polygon]));
+    assert!(!svg.contains("clip-path"), "{svg}");
+}
+
+/// GDI+ writes a see-through fill for GDI as an inversion, a mask of some of
+/// the pixels, and an inversion back.
+#[test]
+fn an_inversion_masked_and_inverted_back_is_one_see_through_fill() {
+    let invert = || {
+        let mut body = 0x005A_0049u32.to_le_bytes().to_vec();
+        body.extend(i16s(&[90, 90, 0, 0]));
+        wmr(0x061D, &body)
+    };
+    // Every other pixel of the mask is black.
+    let mut mask = i16s(&[5, 0]);
+    let mut bitmap = i32s(&[40, 8, 8]);
+    bitmap.extend(i16s(&[1, 1]));
+    bitmap.extend(i32s(&[0, 32, 0, 0, 0, 0]));
+    bitmap.extend([0, 0, 0, 0, 255, 255, 255, 0]);
+    for row in 0..8 {
+        bitmap.extend([if row % 2 == 0 { 0xAA } else { 0x55 }, 0, 0, 0]);
+    }
+    mask.extend(bitmap);
+    let polygon = wmr(0x0324, &i16s(&[3, 0, 0, 90, 0, 90, 90]));
+    let draw = |last: Vec<u8>| {
+        svg(&wmf(
+            100,
+            100,
+            &[
+                wmf_brush(0x0000FF),
+                wmf_select(0),
+                invert(),
+                wmr(0x0142, &mask),
+                wmf_select(1),
+                wmr(0x0104, &i16s(&[9])),
+                polygon.clone(),
+                wmf_select(0),
+                wmr(0x0104, &i16s(&[13])),
+                last,
+                polygon.clone(),
+            ],
+        ))
+    };
+    let whole = draw(invert());
+    assert_eq!(
+        whole.matches("fill-opacity=\"0.502\"").count(),
+        1,
+        "{whole}"
+    );
+    assert!(whole.contains("fill=\"#ff0000\" fill-opacity"), "{whole}");
+    // Without the step back there is no such fill to draw.
+    assert!(!draw(Vec::new()).contains("fill-opacity"));
+}
+
+#[test]
+fn opaque_text_stands_on_its_background() {
+    // `TEXTOUT` records no steps.
+    let mut text = i16s(&[2]);
+    text.extend(b"AB");
+    text.extend(i16s(&[30, 10]));
+    let records = |mode: i16| {
+        svg(&wmf(
+            200,
+            100,
+            &[
+                wmf_font(-20, 0, "Arial"),
+                wmf_select(0),
+                wmr(0x0102, &i16s(&[mode])),
+                wmr(0x0201, &i32s(&[0x00FFFF])),
+                wmr(0x0521, &text),
+            ],
+        ))
+    };
+    assert!(records(2).contains("fill=\"#ffff00\""));
+    assert!(!records(1).contains("fill=\"#ffff00\""));
+}
+
+#[test]
+fn a_stand_in_wider_than_the_recorded_steps_is_condensed() {
+    // Arial's M is .833 em wide.
+    let draw = |step: i16| {
+        svg(&wmf(
+            400,
+            100,
+            &[
+                wmf_font(-100, 0, "Arial"),
+                wmf_select(0),
+                wmf_text(0, 0, b"MM", step),
+            ],
+        ))
+    };
+    let condensed = draw(70);
+    assert!(condensed.contains("transform=\"matrix(0.84"), "{condensed}");
+    assert!(!draw(83).contains("transform=\"matrix("));
+    // These steps are not a face's own.
+    assert!(!draw(20).contains("transform=\"matrix("));
+}
+
+#[test]
+fn a_quarter_turn_is_exact() {
+    let mut font = i16s(&[-20, 0, 900, 900, 400]);
+    font.extend([0; 8]);
+    font.extend(b"Arial\0");
+    let svg = svg(&wmf(
+        200,
+        100,
+        &[
+            wmr(0x02FB, &font),
+            wmf_select(0),
+            wmf_text(50, 80, b"AB", 14),
+        ],
+    ));
+    assert!(svg.contains("transform=\"matrix(0 -1 1 0 "), "{svg}");
+}
+
+// ── EMF+ ────────────────────────────────────────────────────────────────
+
+fn f32s(values: &[f32]) -> Vec<u8> {
+    values
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
+}
+
+fn plus(kind: u16, flags: u16, body: &[u8]) -> Vec<u8> {
+    let mut record = kind.to_le_bytes().to_vec();
+    record.extend(flags.to_le_bytes());
+    record.extend(i32s(&[body.len() as i32 + 12, body.len() as i32]));
+    record.extend(body);
+    record
+}
+
+/// An EMF comment of EMF+ records.
+fn comment(records: &[Vec<u8>]) -> Vec<u8> {
+    let data = records.concat();
+    let mut body = i32s(&[data.len() as i32 + 4]);
+    body.extend(b"EMF+");
+    body.extend(data);
+    emr(70, &body)
+}
+
+fn plus_header(is_dual: bool) -> Vec<u8> {
+    plus(0x4001, u16::from(is_dual), &i32s(&[0, 1, 96, 96]))
+}
+
+/// `FillRects` of one rectangle in the colour `argb`.
+fn plus_fill(argb: u32) -> Vec<u8> {
+    let mut body = i32s(&[argb as i32, 1]);
+    body.extend(f32s(&[10.0, 10.0, 50.0, 20.0]));
+    plus(0x400A, 0x8000, &body)
+}
+
+const GET_DC: u16 = 0x4004;
+
+#[test]
+fn emf_plus_fills_and_leaves_its_stand_ins_out() {
+    let gdi = emf_polygon(&[0, 0, 90, 0, 90, 90]);
+    let svg = svg(&emf(
+        100,
+        100,
+        &[
+            comment(&[plus_header(true), plus_fill(0x80FF_0000)]),
+            gdi.clone(),
+            comment(&[plus(GET_DC, 0, &[])]),
+            emf_select(BLACK_BRUSH),
+            gdi.clone(),
+            comment(&[plus_fill(0xFF00_00FF)]),
+            gdi,
+        ],
+    ));
+    assert_eq!(svg.matches("fill=\"#ff0000\"").count(), 1, "{svg}");
+    assert!(svg.contains("fill-opacity=\"0.502\""), "{svg}");
+    assert_eq!(svg.matches("fill=\"#000000\"").count(), 1, "{svg}");
+    let order = ["#ff0000", "#000000", "#0000ff"].map(|color| svg.find(color).unwrap());
+    assert!(order.is_sorted(), "{svg}");
+}
+
+#[test]
+fn a_record_emf_plus_does_not_play_leaves_its_stand_ins() {
+    let svg = svg(&emf(
+        100,
+        100,
+        &[
+            // `DrawString` in a file that has GDI records too.
+            comment(&[plus_header(true), plus(0x401C, 0, &[0; 40])]),
+            emf_select(BLACK_BRUSH),
+            emf_polygon(&[0, 0, 90, 0, 90, 90]),
+        ],
+    ));
+    assert!(svg.contains("fill=\"#000000\""), "{svg}");
+}
+
+#[test]
+fn an_object_in_pieces_is_put_together() {
+    // A solid brush: version, kind, colour.
+    let brush = i32s(&[0xDBC0_1002u32 as i32, 0, 0xFF12_3456u32 as i32]);
+    let piece = |data: &[u8]| {
+        let mut body = i32s(&[12]);
+        body.extend(data);
+        plus(0x4008, 0x8100, &body)
+    };
+    let mut fill = i32s(&[0, 1]);
+    fill.extend(f32s(&[0.0, 0.0, 50.0, 50.0]));
+    let svg = svg(&emf(
+        100,
+        100,
+        &[
+            comment(&[plus_header(true), piece(&brush[..6])]),
+            comment(&[piece(&brush[6..]), plus(0x400A, 0, &fill)]),
+        ],
+    ));
+    assert!(svg.contains("fill=\"#123456\""), "{svg}");
+}
+
+#[test]
+fn a_gamma_corrected_gradient_mixes_light() {
+    let gradient = |flags: i32| {
+        let mut brush = i32s(&[0xDBC0_1002u32 as i32, 4, flags, 0]);
+        brush.extend(f32s(&[0.0, 0.0, 50.0, 50.0]));
+        brush.extend(i32s(&[0xFF00_0000u32 as i32, -1, 0, 0]));
+        let mut fill = i32s(&[0, 1]);
+        fill.extend(f32s(&[0.0, 0.0, 50.0, 50.0]));
+        svg(&emf(
+            100,
+            100,
+            &[comment(&[
+                plus_header(true),
+                plus(0x4008, 0x100, &brush),
+                plus(0x400A, 0, &fill),
+            ])],
+        ))
+    };
+    // Half the light of white is lighter than the middle grey.
+    let (plain, corrected) = (gradient(0), gradient(0x80));
+    assert!(plain.contains("Gradient"), "{plain}");
+    assert!(!plain.contains("#bababa"), "{plain}");
+    assert!(corrected.contains("#bababa"), "{corrected}");
+}
+
+/// A file of EMF+ records alone has nobody else to write its text.
+#[test]
+fn text_of_an_emf_plus_only_file_stays_text() {
+    let utf16 =
+        |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let mut font = i32s(&[0]);
+    font.extend(f32s(&[20.0]));
+    font.extend(i32s(&[2, 1, 0, 5]));
+    font.extend(utf16("Arial"));
+    font.extend([0; 2]);
+    let draw = |width: f32| {
+        let words = "Some words";
+        let mut string = i32s(&[0xFF00_80FFu32 as i32, 9, words.len() as i32]);
+        string.extend(f32s(&[10.0, 10.0, width, 0.0]));
+        string.extend(utf16(words));
+        svg(&emf(
+            300,
+            100,
+            &[comment(&[
+                plus_header(false),
+                plus(0x4008, 0x601, &font),
+                plus(0x401C, 0x8001, &string),
+            ])],
+        ))
+    };
+    let line = draw(0.0);
+    assert!(line.contains(">Some words</text>"), "{line}");
+    assert!(line.contains("fill=\"#0080ff\""), "{line}");
+    assert!(line.contains("font-weight=\"700\""), "{line}");
+    assert_eq!(attribute(&line, "text", "font-size"), [20.0]);
+    let wrapped = draw(70.0);
+    assert!(wrapped.contains(">Some</text>"), "{wrapped}");
+    assert!(wrapped.contains(">words</text>"), "{wrapped}");
+}
+
+#[test]
+fn damaged_emf_plus_records_end() {
+    let bodies = [
+        Vec::new(),
+        vec![0; 200],
+        vec![0xFF; 200],
+        i32s(&[i32::MAX; 50]),
+        i32s(&[1; 50]),
+        f32s(&[f32::NAN; 50]),
+        f32s(&[1e30; 50]),
+        i32s(&[20_000; 50]),
+    ];
+    for is_dual in [false, true] {
+        let mut records = vec![plus_header(is_dual)];
+        // Objects of every kind in the places that the records ask for.
+        for body in &bodies {
+            for kind in 0..=9u16 {
+                for place in [0, 1, 0xFF] {
+                    let flags = kind << 8 | place;
+                    records.push(plus(0x4008, flags | 0x8000, body));
+                    records.push(plus(0x4008, flags, body));
+                }
+                for kind in 0x4001..=0x403A {
+                    for flags in [0, 0x4000, 0x8000, 0xFFFF] {
+                        records.push(plus(kind, flags, body));
+                    }
+                }
+            }
+        }
+        let svg = convert_to_svg(&emf(100, 100, &[comment(&records)]));
+        if let Some(svg) = svg {
+            let svg = String::from_utf8(svg).unwrap();
+            for odd in ["NaN", "inf"] {
+                let at = svg.find(odd).unwrap_or(0);
+                assert_eq!(
+                    at,
+                    0,
+                    "{}",
+                    &svg[at.saturating_sub(300)..(at + 100).min(svg.len())]
+                );
+            }
+        }
+    }
+    // A record that says it is longer than its comment.
+    let mut long = plus_fill(0xFFFF_0000);
+    long[4..12].fill(0xFF);
+    let _ = convert_to_svg(&emf(100, 100, &[comment(&[plus_header(true), long])]));
 }
