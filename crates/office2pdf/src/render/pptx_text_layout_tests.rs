@@ -19,6 +19,7 @@ struct Glyph {
     y: f64,
     /// The direction the text runs in, in degrees clockwise.
     angle: f64,
+    size: f64,
 }
 
 #[derive(Default)]
@@ -47,7 +48,7 @@ impl pdf_extract::OutputDev for Glyphs {
         transform: &pdf_extract::Transform,
         _width: f64,
         _spacing: f64,
-        _font_size: f64,
+        font_size: f64,
         character: &str,
     ) -> Result<(), pdf_extract::OutputError> {
         if !character.trim().is_empty() {
@@ -59,6 +60,7 @@ impl pdf_extract::OutputDev for Glyphs {
                     .atan2(transform.m11)
                     .to_degrees()
                     .rem_euclid(360.0),
+                size: font_size * transform.m11.hypot(transform.m12),
             });
         }
         Ok(())
@@ -1491,6 +1493,47 @@ fn an_emoji_in_a_justified_line_prints() {
 }
 
 #[test]
+fn an_emoji_keeps_its_size_in_a_stretched_line() {
+    let emoji = |alignment, spacing: f64| {
+        let mut run = run("\u{1F600}n n\u{1F600}n", FACE, 20.0);
+        run.style.letter_spacing = Some(spacing);
+        Text::of(vec![vec![run]])
+            .size(400.0, 100.0)
+            .style(|style| {
+                style.alignment = Some(Alignment::Justify);
+                style.line_break_rules.justification = alignment;
+            })
+            .glyphs()
+    };
+    let plain = emoji(None, 0.0);
+    let stretched = emoji(Some(Justification::Letters), 0.0);
+    let spaced = emoji(None, 6.0);
+    if emoji_family().is_none() {
+        return;
+    }
+    let last = |glyphs: &[Glyph]| glyphs.last().expect("printed").x - LEFT;
+    // The line is filled, and yet the pictures are as large as before.
+    assert!(last(&stretched) > 380.0 && last(&plain) < 150.0);
+    for glyphs in [&stretched, &spaced] {
+        for (glyph, before) in glyphs.iter().zip(&plain) {
+            assert_near(glyph.size, before.size);
+        }
+    }
+}
+
+#[test]
+fn a_word_of_many_lines_loses_no_letter() {
+    // More letters on a line than are looked at together.
+    let word: String = ('a'..='z').cycle().take(3_000).collect();
+    let mut long = run(&word, FACE, 1.0);
+    long.style.pair_kerning = None;
+    let lines = Text::of(vec![vec![long]]).size(350.0, 100.0).lines();
+    assert!(lines.len() > 2 && lines[0].0.len() > 500, "{}", lines.len());
+    let read: String = lines.iter().map(|line| line.0.as_str()).collect();
+    assert_eq!(read, word);
+}
+
+#[test]
 fn an_ellipsis_after_an_emoji_is_as_large_as_the_letters() {
     let glyphs = Text::new(&["aaaa \u{1F600}\u{B}aaaa"])
         .body(|body| body.overflow = TextOverflow::Ellipsis)
@@ -1534,6 +1577,26 @@ fn a_latin_font_does_not_say_how_heavy_east_asian_text_is() {
     for family in [Some("Microsoft YaHei"), None] {
         assert!(!source(family, false).contains("weight:"));
         assert!(source(family, true).contains("weight: \"bold\""));
+    }
+}
+
+/// As PowerPoint printed a list of such bullets.
+#[test]
+fn a_symbol_bullet_may_be_named_by_its_windows_character() {
+    for (character, code) in [
+        ('\u{8C}', 0x8C),
+        ('\u{F08C}', 0x8C),
+        ('\u{152}', 0x8C),
+        ('\u{201A}', 0x82),
+        ('\u{17D}', 0x8E),
+        ('\u{2022}', 0x95),
+        ('\u{20AC}', 0x80),
+        ('\u{178}', 0x9F),
+        ('\u{FC}', 0xFC),
+        ('\u{2794}', 0x94),
+        ('\0', 0),
+    ] {
+        assert_eq!(symbol_code(character), code, "{character:?}");
     }
 }
 

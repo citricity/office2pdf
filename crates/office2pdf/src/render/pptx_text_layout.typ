@@ -281,6 +281,10 @@
     let deep = 0
     let size = 0
     let long-end = -1
+    // The letters of the word that is broken, its item and where to go on.
+    let letters = ()
+    let letters-of = -1
+    let letters-from = 0
     if marked {
       let s = items.first().at(1)
       segs.push((start, ((s, items.first().at(2), ws.first(), false, items.first().at(5)),), ws.first().at(0), none))
@@ -367,18 +371,21 @@
                 if it.at(0) != 5 and it.at(3) != 3 and not fits(ws.at(i).at(0)) {
                   let part = ""
                   let used = 0
-                  let rest = ""
                   let full = false
-                  for c in it.at(2).clusters() {
-                    let a = calc.max(snap(o2p-advance(c, chars.at(str(it.at(1)) + c), st), st) + st.t, 0)
-                    if not full and (fits(used + a) or (cur == 0 and part == "")) {
+                  // A word may be broken over many lines: its letters are told
+                  // apart once, and each line only looks at its own.
+                  if letters-of != i { (letters, letters-of, letters-from) = (it.at(2).clusters(), i, 0) }
+                  for from in range(letters-from, letters.len(), step: 500) {
+                    for c in letters.slice(from, calc.min(from + 500, letters.len())) {
+                      let a = calc.max(snap(o2p-advance(c, chars.at(str(it.at(1)) + c), st), st) + st.t, 0)
+                      if not fits(used + a) and (cur != 0 or part != "") { full = true; break }
                       part += c
                       used += a
-                    } else {
-                      full = true
-                      rest += c
+                      letters-from += 1
                     }
+                    if full { break }
                   }
+                  let rest = it.at(2).slice(part.len())
                   if part == "" {
                     end = 1
                   } else if rest != "" {
@@ -680,6 +687,9 @@
                 let (_, t, m, space, _) = frags.at(fi)
                 if space {
                   text(tracking: 0pt, spacing: space-width(frags.at(fi)) * 1pt, t)
+                } else if st.e == none and m.len() == 2 {
+                  // It is as large as ever: what follows it comes after.
+                  t
                 } else if m.len() > 3 {
                   o2p-pptx-math(t)
                 } else if m.len() > 2 {
@@ -700,8 +710,8 @@
                 }
                 let fi = fi + 1
                 // Typst adds no tracking after the last glyph of an item.
-                if not space and m.len() == 2 {
-                  let own = if st.w > 1 or st.v != none or st.e == none { m.at(1) } else { st.t }
+                if not space and m.len() == 2 and st.e != none {
+                  let own = if st.w > 1 or st.v != none { m.at(1) } else { st.t }
                   let after = own + (if st.u or fi >= last { 0 } else { gap })
                   // Even nothing keeps the next item from being kerned with it.
                   if after != 0 or t != "" and fi < to and frags.at(fi).at(2).len() == 2 and not frags.at(fi).at(3) { std.h(if after == 0 { 0.0001pt } else { after * 1pt }) }
@@ -709,6 +719,10 @@
               }
             }
             (st.o)((st.i)(run))
+            if st.e == none and frags.at(start).at(2).len() == 2 {
+              let after = frags.at(start).at(2).at(1) + (if end >= last { 0 } else { gap })
+              if after != 0 { std.h(after * 1pt) }
+            }
           }
         }
         // The stretches that run one way each. The spaces after the last word

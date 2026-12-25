@@ -1150,7 +1150,7 @@ fn printable_marker(text: &str, style: &TextStyle) -> (String, TextStyle) {
     if let (Some(character), None) = (characters.next(), characters.next())
         && is_symbol_family(family)
     {
-        let code = character as u32 & 0xFF;
+        let code = symbol_code(character);
         if let Some(glyph) = char::from_u32(0xF000 + code) {
             let glyph = glyph.to_string();
             if let Some(family) = pptx_fonts::symbol_family(family, &glyph) {
@@ -1179,6 +1179,23 @@ fn printable_marker(text: &str, style: &TextStyle) -> (String, TextStyle) {
             ..style.clone()
         }),
     )
+}
+
+/// The code of a symbol font's glyph that `character` stands for. PowerPoint
+/// takes the characters that Windows-1252 has between 0x80 and 0x9F for those
+/// bytes, and the low byte of any other.
+fn symbol_code(character: char) -> u32 {
+    // Zero where the code page has no character.
+    const FROM_0X80: [u16; 32] = [
+        0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039,
+        0x0152, 0, 0x017D, 0, 0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC,
+        0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178,
+    ];
+    let code = character as u32;
+    FROM_0X80
+        .iter()
+        .position(|known| *known != 0 && u32::from(*known) == code)
+        .map_or(code & 0xFF, |index| 0x80 + index as u32)
 }
 
 fn is_symbol_family(family: &str) -> bool {
