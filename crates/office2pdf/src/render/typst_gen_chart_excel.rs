@@ -2662,7 +2662,11 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
             w: plot_w,
             h: flat_h.max(MIN_PLOT_PT),
         };
-        let run: f64 = three_d::Scene::new(chart, view, rough).label_run();
+        let run: f64 = if stated.is_some() || view.perspective.is_some() {
+            three_d::label_run(chart, plot_w)
+        } else {
+            three_d::Scene::new(chart, view, rough).label_run()
+        };
         run.min(plot_w).max(MIN_PLOT_PT)
     };
     let mut plan: Option<CategoryPlan> = (category_labels && !horizontal && !xy)

@@ -50,9 +50,16 @@ const VALUE_LABELS_PT: f64 = 6.0;
 type Point = [f64; 3];
 
 /// What a level category label keeps clear of its slot under a 3-D plot on a
-/// slide, and the slots' share it may fill under one in perspective.
-const LABEL_CLEARANCE_PT: f64 = 5.0;
-const PERSPECTIVE_LABEL_SHARE: f64 = 0.79;
+/// slide.
+const LABEL_CLEARANCE_PT: f64 = 5.25;
+/// How wide PowerPoint takes the category labels' slots for, all together,
+/// along an edge `edge` long: a share of it for each label, also where the
+/// points stand on the ticks and the first and last have half a slot.
+pub(super) fn label_run(chart: &Chart, edge: f64) -> f64 {
+    let slot: f64 = edge / chart.categories.len().max(1) as f64;
+    (slot - LABEL_CLEARANCE_PT) * category_spans(chart).max(1.0)
+}
+
 /// How much wider PowerPoint draws a 3-D plot's gridlines than they state.
 const SLIDE_GRIDLINE_SCALE: f64 = 1.9;
 
@@ -311,16 +318,11 @@ impl<'a> Scene<'a> {
         self.scale * self.size[usize::from(!self.horizontal)] - labels
     }
 
-    /// How wide PowerPoint takes the category labels' slots for, all together.
-    /// In perspective they are the narrower for the plot's far side.
+    /// [`label_run`] of the box's front edge.
     pub(super) fn label_run(&self) -> f64 {
         let [w, h, _] = self.size;
         let (from, to) = (self.page([0.0, h, 0.0]), self.page([w, h, 0.0]));
-        let run: f64 = (to.0 - from.0).abs();
-        if self.distance.is_some() {
-            return run * PERSPECTIVE_LABEL_SHARE;
-        }
-        run - self.chart.categories.len() as f64 * LABEL_CLEARANCE_PT
+        label_run(self.chart, (to.0 - from.0).abs())
     }
 
     fn page(&self, [x, y, z]: Point) -> (f64, f64) {
