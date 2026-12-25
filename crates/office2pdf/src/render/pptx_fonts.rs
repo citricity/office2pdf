@@ -369,7 +369,7 @@ pub(super) fn printed_family(family: &str) -> &str {
     } else if let Some(family) = family_of_bold_face(&name) {
         printed_family(family)
     } else if name.starts_with("segoe ui ") {
-        "Segoe UI"
+        missing_stand_in("segoe ui").unwrap_or("Segoe UI")
     } else {
         FALLBACK_FAMILY
     }

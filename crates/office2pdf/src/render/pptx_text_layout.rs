@@ -31,6 +31,7 @@
 //! - Overflowing text keeps its anchor: centred text overflows both ways,
 //!   bottom-anchored text upwards.
 
+use std::collections::HashMap;
 use std::fmt::Write;
 
 use super::lists::renderable_unordered_marker;
@@ -107,25 +108,18 @@ fn script(character: char) -> Script {
 
 /// Scripts whose shaping or line breaks need more than words laid side by
 /// side; Typst keeps laying those out.
-fn needs_complex_layout(text: &str) -> bool {
-    let mut unspaced = 0;
+fn has_complex_script(text: &str) -> bool {
     text.chars().any(|character| {
-        unspaced = if breaks_by_dictionary(character) {
-            unspaced + 1
-        } else {
-            0
-        };
-        unspaced > MAX_UNSPACED
-            || matches!(
-                character as u32,
-                0x0700..=0x074F | 0x0780..=0x08FF | 0x0F00..=0x109F
-                    | 0x1900..=0x1CFF
-                    | 0xA800..=0xA95F
-                    | 0xA980..=0xABFF
-                    | 0x10800..=0x10FFF
-                    | 0x11000..=0x11FFF
-                    | 0x1E800..=0x1EFFF
-            )
+        matches!(
+            character as u32,
+            0x0700..=0x074F | 0x0780..=0x08FF | 0x0F00..=0x109F
+                | 0x1900..=0x1CFF
+                | 0xA800..=0xA95F
+                | 0xA980..=0xABFF
+                | 0x10800..=0x10FFF
+                | 0x11000..=0x11FFF
+                | 0x1E800..=0x1EFFF
+        )
     })
 }
 
@@ -134,9 +128,73 @@ fn needs_complex_layout(text: &str) -> bool {
 /// or a few words among other text do not.
 const MAX_UNSPACED: usize = 16;
 
-fn breaks_by_dictionary(character: char) -> bool {
-    matches!(character as u32, 0x0E00..=0x0EFF | 0x1780..=0x17FF)
+/// Whether `paragraph`, in lines `width` points wide, holds a stretch of Thai,
+/// Lao or Khmer that a line may have to end in. A stretch runs on through runs
+/// of other styles and through the marks of no width, at which PowerPoint does
+/// not break a line: it goes by its dictionary alone.
+fn breaks_by_dictionary(paragraph: &Paragraph, width: f64) -> bool {
+    let (mut letters, mut across) = (0, 0.0);
+    for run in &paragraph.runs {
+        let size = font_size(&run.style);
+        let spacing = length(run.style.letter_spacing.unwrap_or(0.0));
+        for character in run.text.chars() {
+            if matches!(character, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}') {
+                continue;
+            }
+            let Some(share) = unspaced_width_em(character) else {
+                (letters, across) = (0, 0.0);
+                continue;
+            };
+            letters += 1;
+            across += share * size + spacing;
+            if letters > MAX_UNSPACED || across > width {
+                return true;
+            }
+        }
+    }
+    false
 }
+
+/// About how wide a letter of a script that puts no spaces between words is,
+/// rather too wide than too narrow; `None` for other scripts.
+fn unspaced_width_em(character: char) -> Option<f64> {
+    match character as u32 {
+        // What stands above or below another letter.
+        0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E => Some(0.0),
+        0x0EB1 | 0x0EB4..=0x0EBC | 0x0EC8..=0x0ECE => Some(0.0),
+        0x17B4..=0x17B5 | 0x17B7..=0x17BD | 0x17C6 | 0x17C9..=0x17D3 => Some(0.0),
+        0x0E00..=0x0EFF => Some(0.7),
+        0x1780..=0x17FF => Some(0.9),
+        _ => None,
+    }
+}
+
+/// Where the rows of stacked text end: after each letter with all its marks,
+/// and with those stacked under it.
+fn row_ends(text: &str) -> Vec<usize> {
+    let mut ends: Vec<usize> = Vec::new();
+    let mut end = 0;
+    let mut stacks = false;
+    for cluster in typst::foundations::Str::from(text).clusters() {
+        let typst::foundations::Value::Str(cluster) = cluster else {
+            continue;
+        };
+        end += cluster.len();
+        if stacks {
+            ends.pop();
+        }
+        ends.push(end);
+        stacks = cluster.as_str().ends_with(STACKING_SIGNS);
+    }
+    ends
+}
+
+/// The signs that put the next letter under the one before. Unicode's clusters
+/// end after some of them; the Sinhala one does end a row.
+const STACKING_SIGNS: &[char] = &[
+    '\u{094D}', '\u{09CD}', '\u{0A4D}', '\u{0ACD}', '\u{0B4D}', '\u{0C4D}', '\u{0CCD}', '\u{0D4D}',
+    '\u{17D2}',
+];
 
 /// Whether a word's letters join or stack, so that only the whole of it has a
 /// width.
@@ -387,8 +445,10 @@ fn equations(run: &Run) -> Option<Vec<&MathEquation>> {
 /// The styles of one text box, as the layout function reads them.
 pub(super) struct Styles<'a> {
     pub(super) source: String,
-    /// What each style sets; nothing for a picture's.
-    keys: Vec<Option<StyleKey>>,
+    /// The first style that sets each of these.
+    seen: HashMap<StyleKey, usize>,
+    /// How many styles there are.
+    count: usize,
     /// What tells one rule from the next: its paint, kind and height.
     rules: Vec<RuleKey>,
     /// Whether a line is as high as its fonts are.
@@ -396,15 +456,9 @@ pub(super) struct Styles<'a> {
     ctx: &'a mut GenCtx,
 }
 
-type StyleKey = (
-    TextStyle,
-    Option<crate::ir::LinkTarget>,
-    Script,
-    font_subst::TextScript,
-    bool,
-    bool,
-    &'static [&'static str],
-);
+/// What makes a style another one, as text: a style holds numbers that have no
+/// hash of their own.
+type StyleKey = String;
 
 type RuleKey = (
     Option<Color>,
@@ -422,7 +476,8 @@ impl<'a> Styles<'a> {
     pub(super) fn new(ctx: &'a mut GenCtx) -> Self {
         Self {
             source: String::new(),
-            keys: Vec::new(),
+            seen: HashMap::new(),
+            count: 0,
             rules: Vec::new(),
             natural_lines: false,
             ctx,
@@ -445,8 +500,7 @@ impl<'a> Styles<'a> {
             number(size * MARKER_PICTURE_EM),
             number(size),
         );
-        self.keys.push(None);
-        self.keys.len() - 1
+        self.added()
     }
 
     /// The style that draws `bullet` for its text.
@@ -462,8 +516,7 @@ impl<'a> Styles<'a> {
             bullet.typst(size, &paint),
             number(size),
         );
-        self.keys.push(None);
-        self.keys.len() - 1
+        self.added()
     }
 
     /// The style that sets `text`, a part of `run`.
@@ -503,42 +556,48 @@ impl<'a> Styles<'a> {
                 && !pptx_fonts::has_stand_in(asked)
                 && family == Some(pptx_fonts::printed_family(asked))
         });
-        let key = (
-            TextStyle {
-                line_language: None,
-                font_family: asked.or(family).map(str::to_string),
-                ..run.style.clone()
-            },
-            run.href.clone(),
-            script,
-            font_subst::text_script(text),
-            is_joined(text),
-            // A character the font lacks is drawn by another, first in its
-            // list; the rest of the run keeps its own.
-            !text.is_ascii()
-                && family.is_some_and(|family| {
-                    crate::render::pdf::glyph_advances_em(family, false, text).is_none()
-                }),
-            font_subst::symbol_fallbacks(text),
+        let is_bold_face = run
+            .style
+            .font_family
+            .as_deref()
+            .is_some_and(pptx_fonts::is_missing_bold_face);
+        let named_font = (run.style.font_family.as_deref())
+            .filter(|asked| family.is_some_and(|family| pptx_fonts::is_stand_in(family, asked)));
+        let key = format!(
+            "{:?}",
+            (
+                TextStyle {
+                    line_language: None,
+                    font_family: asked.or(family).map(str::to_string),
+                    ..run.style.clone()
+                },
+                &run.href,
+                script == Script::EastAsian,
+                font_subst::text_script(text),
+                is_joined(text),
+                // A character the font lacks is drawn by another, first in its
+                // list; the rest of the run keeps its own.
+                !text.is_ascii()
+                    && family.is_some_and(|family| {
+                        crate::render::pdf::glyph_advances_em(family, false, text).is_none()
+                    }),
+                font_subst::symbol_fallbacks(text),
+                // One font may draw for several, each at a size of its own.
+                (is_bold_face, family),
+                script_font.map(|font| (font.windows, font.scale)),
+                // Whose letters' widths a stand-in keeps.
+                named_font,
+            )
         );
-        if let Some(index) = self
-            .keys
-            .iter()
-            .position(|seen| seen.as_ref() == Some(&key))
-        {
-            return index;
+        if let Some(index) = self.seen.get(&key) {
+            return *index;
         }
-        self.keys.push(Some(key));
+        self.seen.insert(key, self.count);
 
         let size = font_size(&run.style);
         let mut style = run.style.clone();
         style.font_family = family.map(str::to_string);
-        if run
-            .style
-            .font_family
-            .as_deref()
-            .is_some_and(pptx_fonts::is_missing_bold_face)
-        {
+        if is_bold_face {
             style.bold = Some(true);
         }
         if let Some(font) = script_font {
@@ -700,7 +759,13 @@ impl<'a> Styles<'a> {
             narrow_letters.map_or("none".to_string(), |font| format!("\"{font}\"")),
             z = number(size),
         );
-        self.keys.len() - 1
+        self.added()
+    }
+
+    /// The number of the style just written.
+    fn added(&mut self) -> usize {
+        self.count += 1;
+        self.count - 1
     }
 
     /// The underline and the strikethrough of `style`, as the layout function
@@ -1082,12 +1147,22 @@ impl Items<'_, '_> {
         let directions = std::mem::take(&mut self.directions);
         let mut directions = directions.iter().copied();
         let mut characters = run.text.char_indices().peekable();
+        let is_stacked = self.upright == UprightCharacters::All;
+        let mut rows = if is_stacked {
+            row_ends(&run.text)
+        } else {
+            Vec::new()
+        }
+        .into_iter()
+        .peekable();
         let is_kerned = run
             .style
             .pair_kerning
             .is_some_and(|kerning| kerning.applies_at(run.style.font_size));
         while let Some((offset, character)) = characters.next() {
-            let backwards = directions.next().unwrap_or(self.right_to_left);
+            let direction = directions.next().unwrap_or(self.right_to_left);
+            // Letters below one another follow in the order they are read in.
+            let backwards = direction && (!is_stacked || self.right_to_left);
             if backwards != self.backwards {
                 self.word(run, word_start.take(), offset);
                 self.backwards = backwards;
@@ -1126,7 +1201,11 @@ impl Items<'_, '_> {
                     let break_after = script(character) == Script::EastAsian
                         || matches!(character, '-' | '\u{2013}' | '\u{2014}')
                         || following.is_some_and(|c| script(c) == Script::EastAsian);
-                    if break_after || self.upright == UprightCharacters::All {
+                    while rows.next_if(|end| *end < next).is_some() {}
+                    if is_stacked && rows.peek().is_some_and(|end| *end > next) {
+                        continue;
+                    }
+                    if break_after || is_stacked {
                         self.word(run, Some(start), next);
                         word_start = None;
                         self.breakable = break_after;
@@ -1334,7 +1413,7 @@ impl DrawnBullet {
             }
             BulletShape::Ring => ring(0.23),
             BulletShape::Target => format!(
-                "box({{ {}; place(center + horizon, circle(radius: {}pt, fill: {paint})) }})",
+                "box(width: {width}pt, height: {height}pt, {{ place(top + left, {}); place(center + horizon, circle(radius: {}pt, fill: {paint})) }})",
                 ring(0.1),
                 number(self.width * size * 0.23),
             ),
@@ -1527,20 +1606,31 @@ fn write_paragraph(
 }
 
 /// The paragraphs of a text as the layout function reads them, their styles
-/// added to `styles`. `None` when it cannot lay the text out.
+/// added to `styles`, for columns `width` points wide. `None` when it cannot lay the text out.
 pub(super) fn paragraphs_source(
     text_box: &TextBoxData,
     body: &PowerPointTextBody,
+    width: f64,
     styles: &mut Styles<'_>,
 ) -> Option<String> {
     let paragraphs = paragraphs(&text_box.content)?;
+    // Rows of single letters break between any two, and unwrapped lines never.
+    let is_broken = !text_box.no_wrap && body.upright != UprightCharacters::All;
+    let line_width = |paragraph: &Paragraph| {
+        let inset = |inset: Option<f64>| length(inset.unwrap_or(0.0)).max(0.0);
+        if is_broken {
+            width - inset(paragraph.style.indent_left) - inset(paragraph.style.indent_right)
+        } else {
+            f64::INFINITY
+        }
+    };
     if paragraphs.len() != body.paragraphs.len()
         || paragraphs.iter().any(|paragraph| {
             paragraph.runs.iter().any(|run| {
                 run.footnote.is_some()
                     || run.inline_box.is_some() && equations(run).is_none()
-                    || needs_complex_layout(&run.text)
-            })
+                    || has_complex_script(&run.text)
+            }) || breaks_by_dictionary(paragraph, line_width(paragraph))
         })
     {
         return None;
@@ -1666,10 +1756,6 @@ pub(super) fn write_text_body(
 ) -> bool {
     let (middle, turn) = ctx.slide_text_place;
     let mut styles = Styles::new(ctx);
-    let Some(source) = paragraphs_source(text_box, body, &mut styles) else {
-        return false;
-    };
-
     // PowerPoint seats text on the middle of insets wider or higher than the
     // box they leave no room in.
     let padding = &text_box.padding;
@@ -1682,6 +1768,9 @@ pub(super) fn write_text_body(
     let columns = body.columns.max(1);
     let gap = length(body.column_gap_pt).max(0.0);
     let column_width = ((inner_width - gap * f64::from(columns - 1)) / f64::from(columns)).max(0.0);
+    let Some(source) = paragraphs_source(text_box, body, column_width, &mut styles) else {
+        return false;
+    };
     let _ = writeln!(
         out,
         "#place(top + left, dx: {}pt, dy: {}pt, o2p-pptx-body(({}), {}, {}, ({source}), anchor: {}, center: {}, wrap: {}, cols: {}, gap: {}, back: {}, over: {}))",

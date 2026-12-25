@@ -889,27 +889,200 @@ fn a_few_words_of_another_script_leave_the_text_to_powerpoints_rules() {
     assert!(is_laid_out(
         "abc \u{E01}\u{E02}\u{E49} \u{939}\u{93F}\u{928}\u{94D}\u{926}\u{940} \u{1780}"
     ));
-    let thai = format!("{0} {0}", "\u{E01}".repeat(16));
-    assert!(is_laid_out(&thai));
+    assert!(is_laid_out("\u{E01}\u{E02}\u{E49}\u{E01} \u{E01}\u{E02}"));
     // The scripts of India break at spaces.
     assert!(is_laid_out(&"\u{915}\u{93F} ".repeat(500)));
 }
 
+/// How many styles the layout function is given for `runs`.
+fn count_styles(runs: Vec<Run>) -> usize {
+    let text = Text::of(vec![runs]);
+    let body = text.text_box.powerpoint.clone().expect("a text box");
+    let mut out = String::new();
+    let mut context = GenCtx::new();
+    assert!(write_text_body(
+        &mut out,
+        &text.text_box,
+        &body,
+        400.0,
+        100.0,
+        &mut context
+    ));
+    out.matches("(i: it =>").count()
+}
+
 #[test]
 fn a_character_the_font_lacks_does_not_choose_the_font_of_the_run() {
-    let styles = |content: &str| {
-        let text = Text::new(&[content]);
-        let body = text.text_box.powerpoint.clone().expect("a text box");
-        let mut out = String::new();
-        let mut context = GenCtx::new();
-        write_text_body(&mut out, &text.text_box, &body, 400.0, 100.0, &mut context);
-        out.matches("(i: it =>").count()
-    };
+    let styles = |content: &str| count_styles(vec![run(content, FACE, 20.0)]);
     // No font has the second one, a private use character.
     assert_eq!(styles("aa bb"), 1);
     assert_eq!(styles("\u{E000} bb"), 2);
     // Arrows and shapes have fonts of their own before the run's.
     assert_eq!(styles("\u{25CF} bb"), 2);
+}
+
+#[test]
+fn runs_share_a_style_only_where_they_print_alike() {
+    let context = crate::render::font_context::FontSearchContext::for_test(
+        Vec::new(),
+        &["Arial", "Noto Sans Thai"],
+        &[],
+        &[],
+    );
+    crate::render::font_subst::with_font_search_context(Some(&context), || {
+        let styles = |text: &str, first: &str, second: &str| {
+            count_styles(vec![run(text, first, 20.0), run(text, second, 20.0)])
+        };
+        assert_eq!(styles("aa", "Arial", "Arial"), 1);
+        // Both print in Arial, the second in its bold face.
+        assert_eq!(styles("aa", "Arial", "Arial Bold"), 2);
+        // Both print in Noto Sans Thai, each as wide as its own font.
+        assert_eq!(styles("\u{E01}", "Tahoma", "Leelawadee UI"), 2);
+    });
+}
+
+#[test]
+fn thousands_of_styles_are_told_apart_quickly() {
+    let runs = (0..20_000)
+        .map(|n| run("a", FACE, 10.0 + f64::from(n) / 1_000.0))
+        .collect();
+    let started = std::time::Instant::now();
+    assert_eq!(count_styles(runs), 20_000);
+    // Comparing each with every other took minutes.
+    assert!(started.elapsed().as_secs() < 30);
+}
+
+#[test]
+fn text_that_a_dictionary_breaks_is_left_to_typst() {
+    let thai = |count: usize| "\u{E01}".repeat(count);
+    // The box is 100pt wide and the text 20pt high.
+    assert!(is_laid_out(&thai(5)));
+    assert!(!is_laid_out(&thai(12)), "wider than its line");
+    let is_laid_out = |runs: Vec<Run>, no_wrap: bool| {
+        let mut text = Text::of(vec![runs]);
+        text.text_box.no_wrap = no_wrap;
+        let body = text.text_box.powerpoint.clone().expect("a text box");
+        let (mut out, mut context) = (String::new(), GenCtx::new());
+        write_text_body(&mut out, &text.text_box, &body, 400.0, 100.0, &mut context)
+    };
+    let parts = |parts: &[String]| parts.iter().map(|part| run(part, FACE, 10.0)).collect();
+    assert!(is_laid_out(parts(&[thai(16)]), false));
+    assert!(!is_laid_out(parts(&[thai(9), thai(9)]), false));
+    assert!(is_laid_out(
+        parts(&[thai(9), " ".to_string(), thai(9)]),
+        false
+    ));
+    // PowerPoint does not break at a zero width space.
+    for joint in ["\u{200B}", "\u{200C}", "\u{200D}"] {
+        let marked = [thai(9), thai(9)].join(joint);
+        assert!(!is_laid_out(parts(&[marked]), false), "{joint:?}");
+    }
+    let mut large = run(&thai(14), FACE, 60.0);
+    assert!(!is_laid_out(vec![large.clone()], false));
+    assert!(is_laid_out(vec![large.clone()], true));
+    large.style.font_size = Some(f64::NAN);
+    is_laid_out(vec![large], false);
+}
+
+#[test]
+fn a_row_of_stacked_text_holds_a_letter_with_its_marks() {
+    let rows = |text: &str| {
+        let mut from = 0;
+        row_ends(text)
+            .into_iter()
+            .map(|end| std::mem::replace(&mut from, end)..end)
+            .map(|row| text[row].to_string())
+            .collect::<Vec<_>>()
+    };
+    // As PowerPoint parts them.
+    assert_eq!(rows("ab"), ["a", "b"]);
+    assert_eq!(rows("e\u{301}x"), ["e\u{301}", "x"]);
+    assert_eq!(rows("नमस्ते"), ["न", "म", "स्ते"]);
+    assert_eq!(rows("ಸ್ವಾತಂತ್ರ್ಯ"), ["ಸ್ವಾ", "ತಂ", "ತ್ರ್ಯ"]);
+    assert_eq!(rows("ខ្មែរ"), ["ខ្មែ", "រ"]);
+    assert_eq!(rows("ที่นี่"), ["ที่", "นี่"]);
+    assert_eq!(rows("ශ්\u{200D}රී"), ["ශ්\u{200D}", "රී"]);
+    assert_eq!(rows(""), [""; 0]);
+    let text = Text::new(&["e\u{301}ab"]).body(|body| body.upright = UprightCharacters::All);
+    let body = text.text_box.powerpoint.clone().expect("a text box");
+    let (mut out, mut context) = (String::new(), GenCtx::new());
+    write_text_body(&mut out, &text.text_box, &body, 400.0, 100.0, &mut context);
+    assert!(out.contains("\"e\u{301}\""), "{out}");
+}
+
+/// Run `checks`, in Typst, on the layout function; `joined` is a style whose
+/// letters join, spaced by 3pt, and `word` an item of it.
+fn check_layout(checks: &str) {
+    let source = format!(
+        "{LAYOUT_FUNCTION}\n\
+         #let style(spaced) = (i: it => text(font: \"{FACE}\", size: 20pt, tracking: spaced * 1pt, it), o: it => it, \
+           z: 20, a: 18, d: 6, t: spaced, k: false, u: false, r: 0, b: 0, x: 0, c: true, e: false, w: 1, \
+           v: none, ru: none, rs: none)\n\
+         #let word(t) = (0, 0, t, 0, true, false)\n\
+         #let para(..items) = (al: 0, fi: 0, rtl: false, ml: 0, ind: 0, mr: 0, bef: 0, aft: 0, outer: false, \
+           sp: (0, 1), dtab: 72, tabs: (), mz: 20, ma: 0.9, md: 0.3, items: items.pos())\n\
+         #let width(st, t) = measure((st.i)(t)).width / 1pt\n\
+         #let near(a, b) = assert(calc.abs(a - b) < 0.01, message: repr((a, b)))\n\
+         #context {{ {checks} }}"
+    );
+    crate::render::pdf::compile_to_pdf(&source, &[], None, &[], false, false)
+        .expect("the checks should hold");
+}
+
+#[test]
+fn letter_spacing_counts_once_in_a_joined_word() {
+    check_layout(
+        "let st = style(3)
+         let line = o2p-pptx-lines((st,), 400, (para(word(\"nnnn\")),), true).first()
+         near(line.end, width(style(0), \"nnnn\") + 4 * 3)",
+    );
+}
+
+#[test]
+fn a_broken_joined_word_is_measured_part_by_part() {
+    // Letters that are narrower side by side than each alone.
+    check_layout(
+        "let st = style(0)
+         let t = \"AVAVAVAVAVAVAVAVAVAV\"
+         let lines = o2p-pptx-lines((st,), 100, (para(word(t)),), true)
+         assert(lines.len() > 2)
+         for l in lines {
+           let part = l.segs.last().at(1).map(f => f.at(1)).join()
+           near(l.end, width(st, part))
+           assert(l.end <= 100.03)
+         }",
+    );
+    // One of many lines stays quick.
+    check_layout(
+        "let st = style(0)
+         let lines = o2p-pptx-lines((st,), 100, (para(word(\"AV\" * 10000)),), true)
+         assert(lines.len() > 1000)",
+    );
+}
+
+#[test]
+fn an_ellipsis_cuts_only_the_joined_word_at_the_edge() {
+    check_layout(
+        "let st = style(0)
+         let space = (1, 0, \" \", 0, false, false)
+         let paras = (para(word(\"AVAV\"), space, word(\"AVAV\")), para(word(\"x\")))
+         let whole = o2p-pptx-lines((st,), 400, paras, true)
+         let fits = o2p-pptx-cut((st,), 24, whole, true).last().segs.last().at(1)
+         assert.eq(fits.map(f => f.at(1)), (\"AVAV\", \" \", \"AVAV\", \"…\"))
+         let edge = whole.first().end + width(st, \"…\") - 20
+         let lines = whole.map(l => l + (limit: edge))
+         let cut = o2p-pptx-cut((st,), 24, lines, true).last()
+         let kept = cut.segs.last().at(1)
+         assert.eq(kept.first().at(1), \"AVAV\")
+         assert(kept.at(2).at(1) in (\"AVA\", \"AV\"), message: repr(kept))
+         near(kept.at(2).at(2).at(0), width(st, kept.at(2).at(1)))
+         assert(cut.end <= edge + 0.03)",
+    );
+    check_layout(
+        "assert.eq(o2p-joined-clusters(\"ತ್ರ್ಯಾ\u{200C}ಕ\").len(), 2)
+         assert.eq(o2p-joined-clusters(\"ab\"), (\"a\", \"b\"))
+         assert.eq(o2p-joined-clusters(\"\"), ())",
+    );
 }
 
 #[test]
@@ -941,6 +1114,13 @@ fn a_bullet_of_a_missing_symbol_font_is_drawn() {
                     .expect("a drawing");
             }
         }
+        // The disc stands in the middle of its ring.
+        let target = drawn_bullet("Wingdings 2", "\u{F09E}").expect("a ring");
+        assert!(target.typst(100.0, "black").starts_with(&format!(
+            "box(width: {}pt, height: {}pt, ",
+            number(target.width * 100.0),
+            number(target.height * 100.0)
+        )));
         assert!(drawn_bullet("Wingdings", "\u{F06C}").is_none());
         assert!(drawn_bullet("Wingdings 2", "").is_none());
         assert!(drawn_bullet("Wingdings 2", "ab").is_none());

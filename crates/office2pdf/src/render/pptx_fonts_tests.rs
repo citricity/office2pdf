@@ -21,7 +21,7 @@ fn a_font_nobody_has_prints_in_calibri() {
         assert_eq!(printed_family("Arial Narrow"), "Sarrow");
         assert_eq!(printed_family("Palatino"), "Sarlatino");
         assert_eq!(printed_family("Segoe UI Semibold"), "Selawik Semibold");
-        assert_eq!(printed_family("Segoe UI Heavy"), "Segoe UI");
+        assert_eq!(printed_family("Segoe UI Heavy"), "Sargoe");
         assert!(is_stand_in("Selawik Light", "Segoe UI Semilight"));
         assert!(!is_stand_in("Selawik Light", "Segoe UI"));
         assert_eq!(printed_family("Wingdings 2"), "Wingdings 2");
@@ -337,5 +337,20 @@ fn the_name_of_a_face_prints_its_family() {
         for name in ["Arial Black", "Arial Narrow"] {
             assert_ne!(printed_family(name), "Arial", "{name}");
         }
+    });
+}
+
+#[test]
+fn an_unknown_segoe_ui_prints_in_what_stands_in_for_segoe_ui() {
+    let context = |families: &[&str]| {
+        crate::render::font_context::FontSearchContext::for_test(Vec::new(), families, &[], &[])
+    };
+    let (server, windows) = (context(&["Calibri"]), context(&["Calibri", "Segoe UI"]));
+    crate::render::font_subst::with_font_search_context(Some(&server), || {
+        assert_eq!(printed_family("Segoe UI Black"), "Sargoe");
+        assert_eq!(printed_family("Segoe UI Nobody Has"), "Sargoe");
+    });
+    crate::render::font_subst::with_font_search_context(Some(&windows), || {
+        assert_eq!(printed_family("Segoe UI Black"), "Segoe UI");
     });
 }

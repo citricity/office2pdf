@@ -112,6 +112,18 @@
   measured * st.w
 }
 
+// The clusters of text whose letters join. A sign that stacks the next letter
+// under it keeps that one, which Unicode's own clusters part in some scripts.
+#let o2p-joined-clusters(t) = {
+  let whole = ()
+  let stacks = false
+  for c in t.clusters() {
+    if stacks { whole.last() += c } else { whole.push(c) }
+    stacks = c.ends-with(regex("[\u{94D}\u{9CD}\u{A4D}\u{ACD}\u{B4D}\u{C4D}\u{CCD}\u{D4D}\u{17D2}]"))
+  }
+  whole
+}
+
 // The letters of a part of a line. An equation stands as one.
 #let o2p-pptx-count(f) = if f.at(2).len() > 4 { 0 } else if f.at(2).len() > 3 { 1 } else { f.at(1).clusters().len() }
 
@@ -161,6 +173,12 @@
         packed += calc.max(b + st.t, 0)
         n += 1
       }
+      if st.c and it.at(0) != 1 {
+        // Joined letters are as wide as their word is, whose own letter
+        // spacing Typst leaves out after the last of them alone.
+        row.push((calc.max(measure((st.i)(it.at(2))).width / 1pt + st.t, 0), st.t))
+        continue
+      }
       if packed > snapped + n * st.t + 0.001 {
         // No spacing takes a letter back past where it starts.
         row.push((packed, st.t, true))
@@ -169,11 +187,6 @@
       let kerned = if n > 1 and it.at(0) != 1 and not st.u {
         measure((st.i)(it.at(2))).width / 1pt - nominal - (n - 1) * st.t
       } else { 0 }
-      if st.c and it.at(0) != 1 {
-        // Joined letters are as wide as their word is.
-        row.push((measure((st.i)(it.at(2))).width / 1pt + n * st.t, st.t))
-        continue
-      }
       row.push((snapped + kerned + n * st.t, st.t + (snapped - nominal) / calc.max(n, 1)))
     }
     // A single space is kerned with the letters beside it.
@@ -370,10 +383,12 @@
                   let full = false
                   // A word may be broken over many lines: its letters are told
                   // apart once, and each line only looks at its own.
-                  if letters-of != i { (letters, letters-of, letters-from) = (it.at(2).clusters(), i, 0) }
+                  if letters-of != i { (letters, letters-of, letters-from) = (if st.c { o2p-joined-clusters(it.at(2)) } else { it.at(2).clusters() }, i, 0) }
                   for from in range(letters-from, letters.len(), step: 500) {
                     for c in letters.slice(from, calc.min(from + 500, letters.len())) {
-                      let a = calc.max(snap(o2p-advance(c, chars.at(str(it.at(1)) + c), st), st) + st.t, 0)
+                      let key = str(it.at(1)) + c
+                      if key not in chars { chars.insert(key, measure((st.i)(c)).width / 1pt) }
+                      let a = calc.max(snap(o2p-advance(c, chars.at(key), st), st) + st.t, 0)
                       if not fits(used + a) and (cur != 0 or part != "") { full = true; break }
                       part += c
                       used += a
@@ -385,9 +400,16 @@
                   if part == "" {
                     end = 1
                   } else if rest != "" {
+                    let left = ws.at(i).at(0) - used
+                    if st.c {
+                      // Letters are not as wide alone as joined. How wide a
+                      // rest is that fills more lines yet does not matter.
+                      used = calc.max(measure((st.i)(part)).width / 1pt + st.t, 0)
+                      if left < 2 * calc.max(limit, 0) + 2 * st.z { left = calc.max(measure((st.i)(rest)).width / 1pt + st.t, 0) }
+                    }
                     take = (part, (used, ..ws.at(i).slice(1)))
                     items.at(i) = (0, it.at(1), rest, 1, it.at(4), it.at(5))
-                    ws.at(i) = (ws.at(i).at(0) - used, ..ws.at(i).slice(1))
+                    ws.at(i) = (left, ..ws.at(i).slice(1))
                   }
                 }
               }
@@ -569,7 +591,7 @@
     let cut = ()
     for (fs, t, m, space, back) in frags {
         // Maths, kerning and joined clusters stay whole.
-        if m.len() > 2 { cut.push((fs, t, m, space, back)); continue }
+        if m.len() > 2 or styles.at(fs).c and not space { cut.push((fs, t, m, space, back)); continue }
       for c in t.clusters() {
         let fst = styles.at(fs)
         cut.push((fs, c, (if space { m.at(0) / t.clusters().len() } else if fst.u { fst.r + fst.t } else { measure((fst.i)(c)).width / 1pt + m.at(1) }, m.at(1)), space, back))
@@ -577,8 +599,26 @@
     }
     let used = cut.map(f => f.at(2).at(0)).sum(default: 0)
     for f in cut.rev() {
-      if not f.at(3) and x + used + mark <= last.limit + 0.02 { break }
-      used -= cut.pop().at(2).at(0)
+      let room = last.limit + 0.02 - x - mark
+      if not f.at(3) and used <= room { break }
+      let (fs, t, m, space, back) = cut.pop()
+      used -= m.at(0)
+      let fst = styles.at(fs)
+      if m.len() > 2 or not fst.c or space or used >= room { continue }
+      // The word that crosses the edge gives up its last letters.
+      let part = ""
+      let a = 0
+      for c in o2p-joined-clusters(t) {
+        a += measure((fst.i)(c)).width / 1pt + fst.t
+        if used + a > room { break }
+        part += c
+      }
+      if part == "" { continue }
+      let a = calc.max(measure((fst.i)(part)).width / 1pt + fst.t, 0)
+      if used + a > room { continue }
+      cut.push((fs, part, (a, m.at(1)), space, back))
+      used += a
+      break
     }
     cut.push((s, "…", (mark, st.t), false, frags.last().at(4)))
     last.segs.push((x, cut, used + mark, tab))
