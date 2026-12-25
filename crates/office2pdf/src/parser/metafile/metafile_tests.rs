@@ -750,27 +750,6 @@ fn opaque_text_stands_on_its_background() {
 }
 
 #[test]
-fn a_stand_in_wider_than_the_recorded_steps_is_condensed() {
-    // Arial's M is .833 em wide.
-    let draw = |step: i16| {
-        svg(&wmf(
-            400,
-            100,
-            &[
-                wmf_font(-100, 0, "Arial"),
-                wmf_select(0),
-                wmf_text(0, 0, b"MM", step),
-            ],
-        ))
-    };
-    let condensed = draw(70);
-    assert!(condensed.contains("transform=\"matrix(0.84"), "{condensed}");
-    assert!(!draw(83).contains("transform=\"matrix("));
-    // These steps are not a face's own.
-    assert!(!draw(20).contains("transform=\"matrix("));
-}
-
-#[test]
 fn a_quarter_turn_is_exact() {
     let mut font = i16s(&[-20, 0, 900, 900, 400]);
     font.extend([0; 8]);

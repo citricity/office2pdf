@@ -26,10 +26,6 @@ const FF_MODERN: u8 = 0x30;
 /// How far the drawn font's own steps may drift from the record's, in em,
 /// before each character is placed on its own.
 const STEP_TOLERANCE_EM: f64 = 0.03;
-/// How much of its width a stand-in keeps when it is condensed: below this the
-/// steps are not a font's own, above it they fit well enough.
-const LEAST_CONDENSED: f64 = 0.6;
-const MOST_CONDENSED: f64 = 0.96;
 /// A record's characters past this many are left out.
 pub(super) const MAX_CHARS: usize = 1 << 16;
 
@@ -451,37 +447,21 @@ fn paint_characters(dc: &mut DeviceContext, record: TextRecord, matrix: &Matrix)
                 positions.push(positions[positions.len() - 1] + step);
             }
         }
-        // A stand-in wider than the face the steps were taken from would run
-        // its characters into one another: it is condensed to fit them.
-        let condense = recorded
-            .as_ref()
-            .zip(natural.as_ref())
-            .map(|(recorded, natural)| {
-                let own: f64 = natural.iter().sum::<f64>() * size;
-                recorded.iter().sum::<f64>() / own
-            })
-            .filter(|ratio| (LEAST_CONDENSED..MOST_CONDENSED).contains(ratio))
-            .unwrap_or(1.0);
         let style = style_attributes(&font, &text, size, dc.state.text_color);
         let upright = sin.abs() < 1e-9 && cos > 0.0;
-        let (shift_x, y, transform) = if upright && condense == 1.0 {
+        let (shift_x, y, transform) = if upright {
             (origin.0, origin.1 + baseline, String::new())
         } else {
             let (x, y) = origin;
             let transform = format!(
-                " transform=\"matrix({} {} {} {cos} {} {})\"",
-                cos * condense,
-                sin * condense,
+                " transform=\"matrix({cos} {sin} {} {cos} {} {})\"",
                 -sin,
                 number(x),
                 number(y)
             );
             (0.0, baseline, transform)
         };
-        let x: Vec<String> = positions
-            .iter()
-            .map(|x| number(x / condense + shift_x))
-            .collect();
+        let x: Vec<String> = positions.iter().map(|x| number(x + shift_x)).collect();
         dc.emit(
             bounds,
             &format!(
