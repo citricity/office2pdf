@@ -176,6 +176,13 @@ mod tests {
         format!(r#"<c:numCache><c:ptCount val="{count}"/>{points}</c:numCache>"#)
     }
 
+    fn places(xml: &str) -> Vec<usize> {
+        xml.split("idx=\"")
+            .skip(1)
+            .map(|rest| rest.split_once('"').unwrap().0.parse().unwrap())
+            .collect()
+    }
+
     #[test]
     fn caches_that_hold_what_they_state_stay_as_they_are() {
         let dense: Vec<usize> = (0..30_000).collect();
@@ -199,6 +206,18 @@ mod tests {
             close_up_sparse_caches(&cache(1_000_000, &[])),
             cache(20_000, &[])
         );
+    }
+
+    /// All caches share one map, so that values stay with their names, and one
+    /// that holds all its points keeps them where they are.
+    #[test]
+    fn a_full_cache_beside_a_sparse_one_keeps_its_places() {
+        let mut expected: Vec<usize> = (0..45_000).collect();
+        let full = cache(45_000, &expected);
+        let sparse = cache(1_000_000, &[0, 44_999, 999_999]);
+        expected.extend([0, 44_999, 90_001]);
+        let is_same = places(&close_up_sparse_caches(&format!("{full}{sparse}"))) == expected;
+        assert!(is_same);
     }
 
     #[test]
@@ -247,12 +266,7 @@ mod tests {
     fn points_far_apart_keep_their_order_and_places() {
         let xml = cache(1_000_000, &[0, 1, 500_000, 999_998, 999_999]);
         let closed = close_up_sparse_caches(&xml);
-        let places: Vec<usize> = closed
-            .split("idx=\"")
-            .skip(1)
-            .map(|rest| rest.split_once('"').unwrap().0.parse().unwrap())
-            .collect();
-        assert_eq!(places, [0, 1, 10_000, 19_998, 19_999]);
+        assert_eq!(places(&closed), [0, 1, 10_000, 19_998, 19_999]);
         assert!(closed.contains(r#"<c:v>999999</c:v>"#));
         assert!(closed.contains(r#"formatCode="0.0""#));
     }

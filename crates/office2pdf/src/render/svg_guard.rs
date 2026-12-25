@@ -16,7 +16,7 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use resvg::usvg::{
     self, Group, ImageKind, LinearGradient, Node, Paint, RadialGradient, Rect, SpreadMethod, Stop,
@@ -39,6 +39,18 @@ const NODE_BYTES: usize = 1500;
 /// byte of an attribute, such as a path's points.
 const CHARACTER_BYTES: usize = 2400;
 const ATTRIBUTE_BYTES: usize = 3;
+/// What an element takes for a gradient it is painted with: the gradient is
+/// read once, and each user holds little more than its stops.
+const REFERENCE_BYTES: usize = 64;
+const PAINTED_SHARE: usize = 100;
+/// What a declaration of a style sheet takes for each selector of its rule.
+const DECLARATION_BYTES: usize = 48;
+/// References kept from style sheets.
+const MAX_STYLED_REFERENCES: usize = 5_000_000;
+/// What the writer keeps for each time a picture is drawn: for a shape, a
+/// group or a letter, and for a point of a path.
+const DRAWN_NODE_BYTES: f64 = 100.0;
+const DRAWN_POINT_BYTES: f64 = 20.0;
 /// How deep an element may refer to one that refers to another.
 const MAX_REFERENCE_DEPTH: usize = 256;
 /// How deep elements may stand in one another once all that is referred to is
@@ -68,6 +80,8 @@ const LOOK_SPEED: f64 = 1e9;
 const FILL_SPEED: f64 = 1e9;
 /// Rules of a style sheet held against elements in a second.
 const RULE_SPEED: f64 = 1e7;
+/// Declarations given to an element in a second.
+const DECLARATION_SPEED: f64 = 1e8;
 /// Pairs of letters a second: the reader goes through a text again for each.
 const TEXT_SPEED: f64 = 3.5e9;
 /// What all SVG pictures of a document may take: some three gigabytes with
@@ -75,6 +89,12 @@ const TEXT_SPEED: f64 = 3.5e9;
 /// quarter of that, nine metafiles of 100,000 lines half.
 const DOCUMENT_BYTES: f64 = 2.5e9;
 const DOCUMENT_SECONDS: f64 = 180.0;
+/// Bitmaps inside pictures that the writer may hold unpacked at one time: one
+/// for each of its threads, on a large machine.
+const UNPACKED_AT_ONCE: usize = 16;
+/// What those may take together: sixteen photographs of an ordinary camera,
+/// or two of the largest.
+const MAX_UNPACKED_BYTES: usize = 2_500_000_000;
 /// Different unsafe gradients kept.
 const MAX_FAULTS: usize = 4096;
 const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
@@ -105,6 +125,8 @@ pub(crate) struct Placed {
     /// Its longer side in points, where it is largest.
     pub(crate) side: f32,
     pub(crate) uses: usize,
+    /// In how many sizes: what a filter draws is kept once for each.
+    pub(crate) sizes: usize,
 }
 
 impl Default for Placed {
@@ -112,6 +134,7 @@ impl Default for Placed {
         Self {
             side: USUAL_PLACED_SIDE,
             uses: 1,
+            sizes: 1,
         }
     }
 }
@@ -121,6 +144,7 @@ impl Default for Placed {
 pub(crate) struct Room {
     bytes: f64,
     seconds: f64,
+    unpacked: Unpacked,
 }
 
 impl Default for Room {
@@ -128,7 +152,25 @@ impl Default for Room {
         Self {
             bytes: DOCUMENT_BYTES,
             seconds: DOCUMENT_SECONDS,
+            unpacked: Unpacked::default(),
         }
+    }
+}
+
+/// The bytes of the largest bitmaps, which may all be unpacked at one time.
+#[derive(Debug, Clone, Default)]
+struct Unpacked(Vec<usize>);
+
+impl Unpacked {
+    /// Count a bitmap in, and tell whether there is memory for it.
+    fn admits(&mut self, bytes: usize) -> bool {
+        let place = self.0.partition_point(|other| *other >= bytes);
+        self.0.insert(place, bytes);
+        self.0.truncate(UNPACKED_AT_ONCE);
+        self.0
+            .iter()
+            .fold(0, |sum: usize, own| sum.saturating_add(*own))
+            <= MAX_UNPACKED_BYTES
     }
 }
 
@@ -136,9 +178,11 @@ impl Default for Room {
 #[derive(Debug, Clone, Copy, Default)]
 struct Cost {
     bytes: f64,
-    seconds: f64,
     /// For each time it is drawn.
+    bytes_drawn: f64,
     seconds_drawn: f64,
+    /// For each size it is drawn in.
+    bytes_kept: f64,
 }
 
 /// Check an SVG picture and take what it needs from `room`. `font` gives any
@@ -150,18 +194,24 @@ pub(crate) fn check(
     font: impl Fn() -> Option<typst::text::Font>,
 ) -> Checked {
     // The SVG reader itself panics on some numbers.
+    let nested = Arc::new(Nested::new(room));
     let checked = catch_unwind(AssertUnwindSafe(|| {
-        check_or_panic(data, placed, room.bytes, font)
+        check_or_panic(data, placed, room.bytes, &nested, font)
     }));
+    // Reading takes its time whatever comes of it.
+    room.seconds = nested.seconds_left();
     let Ok(Some((checked, cost))) = checked else {
         return Checked::Refused;
     };
-    let seconds = cost.seconds + cost.seconds_drawn * placed.uses.max(1) as f64;
-    if cost.bytes > room.bytes || seconds > room.seconds {
+    let uses = placed.uses.max(1) as f64;
+    let seconds = cost.seconds_drawn * uses;
+    let bytes = cost.bytes + cost.bytes_drawn * uses + cost.bytes_kept * placed.sizes.max(1) as f64;
+    if bytes > room.bytes || seconds > room.seconds {
         return Checked::Refused;
     }
-    room.bytes -= cost.bytes;
+    room.bytes -= bytes;
     room.seconds -= seconds;
+    room.unpacked = nested.unpacked().clone();
     checked
 }
 
@@ -220,6 +270,7 @@ fn check_or_panic(
     data: &[u8],
     placed: Placed,
     most_bytes: f64,
+    nested: &Arc<Nested>,
     font: impl Fn() -> Option<typst::text::Font>,
 ) -> Option<(Checked, Cost)> {
     let data = unpacked(data)?;
@@ -233,6 +284,7 @@ fn check_or_panic(
         needs_font.then(font).flatten(),
         most_bytes as usize,
         placed.side,
+        nested,
     );
     let mut read = reader.read(&text);
     // A gradient of a picture inside cannot be mended there.
@@ -270,52 +322,102 @@ struct Reader {
 }
 
 /// What the pictures inside a picture came to.
-#[derive(Default)]
 struct Nested {
     bytes: AtomicUsize,
+    /// What is left of the document's time, for these and the picture itself.
+    seconds: Mutex<f64>,
     /// Whether one takes more than there is.
     is_too_much: AtomicBool,
     /// Whether one is a link, for which Typst looks in vain and gives up the
     /// whole document, or is damaged, with the same end.
     is_bad: AtomicBool,
+    /// Those of the document, before this picture and with it.
+    unpacked_before: Unpacked,
+    unpacked: Mutex<Unpacked>,
     /// Those looked at, by their hash: whether each is whole.
     known: Mutex<HashMap<u64, bool>>,
 }
 
 impl Nested {
+    fn new(room: &Room) -> Self {
+        Self {
+            bytes: AtomicUsize::new(0),
+            seconds: Mutex::new(room.seconds),
+            unpacked_before: room.unpacked.clone(),
+            unpacked: Mutex::new(room.unpacked.clone()),
+            is_too_much: AtomicBool::new(false),
+            is_bad: AtomicBool::new(false),
+            known: Mutex::default(),
+        }
+    }
+
+    fn seconds_left(&self) -> f64 {
+        *self.seconds.lock().unwrap_or_else(|lock| lock.into_inner())
+    }
+
+    fn unpacked(&self) -> MutexGuard<'_, Unpacked> {
+        self.unpacked
+            .lock()
+            .unwrap_or_else(|lock| lock.into_inner())
+    }
+
+    /// Take time for reading, if there is as much.
+    fn spend(&self, seconds: f64) -> bool {
+        let mut left = self.seconds.lock().unwrap_or_else(|lock| lock.into_inner());
+        let is_enough = seconds <= *left;
+        if is_enough {
+            *left -= seconds;
+        }
+        is_enough
+    }
+
     fn start(&self) {
         self.bytes.store(0, Ordering::Relaxed);
+        *self.unpacked() = self.unpacked_before.clone();
         self.is_too_much.store(false, Ordering::Relaxed);
         self.is_bad.store(false, Ordering::Relaxed);
     }
 
     /// Whether a picture may be read. An unread one leaves its mark.
     fn admits(&self, kind: &str, data: &[u8], most_bytes: usize) -> bool {
+        if self.is_too_much.load(Ordering::Relaxed) {
+            return false;
+        }
         let known = |look: &dyn Fn() -> bool| {
             let mut hasher = DefaultHasher::new();
             data.hash(&mut hasher);
             let mut known = self.known.lock().unwrap_or_else(|lock| lock.into_inner());
             *known.entry(hasher.finish()).or_insert_with(look)
         };
+        let mut unpacked: usize = 0;
         let bytes = if data.starts_with(b"\x89PNG") {
-            let Some(pixels) = known(&|| is_whole_png(data)).then(|| pixels_of(data)) else {
-                self.is_bad.store(true, Ordering::Relaxed);
-                return false;
-            };
-            // Several are packed for the document at a time, not all.
-            data.len() + pixels
+            let left = most_bytes.saturating_sub(self.bytes.load(Ordering::Relaxed));
+            match bytes_of_png(data) {
+                Some(bytes) if bytes > left => usize::MAX / 2,
+                Some(bytes) if known(&|| is_whole_png(data)) => {
+                    unpacked = unpacked_png(data);
+                    bytes
+                }
+                _ => {
+                    self.is_bad.store(true, Ordering::Relaxed);
+                    return false;
+                }
+            }
         } else if data.starts_with(b"GIF8") || data.starts_with(b"RIFF") {
             if !known(&|| is_whole_picture(data)) {
                 self.is_bad.store(true, Ordering::Relaxed);
                 return false;
             }
-            data.len() + pixels_of(data)
+            let pixels = pixels_of(data);
+            unpacked = pixels.saturating_mul(8);
+            data.len() + pixels
         } else if data.starts_with(&[0xFF, 0xD8]) || !matches!(kind, "image/svg+xml" | "text/plain")
         {
             data.len()
         } else {
-            match bytes_of_nested(data, most_bytes) {
-                Ok(bytes) => bytes,
+            match weight_of_nested(data, most_bytes) {
+                Ok(weight) if self.spend(weight.seconds) => weight.bytes,
+                Ok(_) => usize::MAX / 2,
                 Err(Trouble::Element) => {
                     self.is_bad.store(true, Ordering::Relaxed);
                     return false;
@@ -327,7 +429,8 @@ impl Nested {
             .bytes
             .fetch_add(bytes.min(most_bytes), Ordering::Relaxed);
         // Each step past the limit is the last, so the sum never overflows.
-        let is_admitted = before.saturating_add(bytes) <= most_bytes;
+        let is_admitted = before.saturating_add(bytes) <= most_bytes
+            && (unpacked == 0 || self.unpacked().admits(unpacked));
         if !is_admitted {
             self.is_too_much.store(true, Ordering::Relaxed);
         }
@@ -344,6 +447,29 @@ fn pixels_of(data: &[u8]) -> usize {
 
 fn is_whole_picture(data: &[u8]) -> bool {
     pixels_of(data) as u64 <= MAX_PHOTO_PIXELS && image::load_from_memory(data).is_ok()
+}
+
+/// What a PNG takes once read. Several of eight bits are packed for the
+/// document at a time, not all; one of sixteen stays as it is.
+fn bytes_of_png(data: &[u8]) -> Option<usize> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let reader = decoder.read_info().ok()?;
+    let decoded = match reader.info().bit_depth {
+        png::BitDepth::Sixteen => reader.output_buffer_size()?,
+        _ => reader.info().width as usize * reader.info().height as usize,
+    };
+    data.len().checked_add(decoded)
+}
+
+/// What a PNG takes while the writer packs it: its pixels, and as much again
+/// to take them apart into colours and transparency.
+fn unpacked_png(data: &[u8]) -> usize {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
+    decoder.set_transformations(png::Transformations::EXPAND);
+    (decoder.read_info().ok())
+        .and_then(|reader| reader.output_buffer_size())
+        .map_or(0, |bytes| bytes.saturating_mul(2))
 }
 
 /// Whether the writer can read a PNG, told as it reads it.
@@ -377,9 +503,13 @@ struct Read {
 }
 
 impl Reader {
-    fn new(font: Option<typst::text::Font>, most_bytes: usize, placed_side: f32) -> Self {
-        let nested = Arc::new(Nested::default());
-        let (admitting, linked) = (Arc::clone(&nested), Arc::clone(&nested));
+    fn new(
+        font: Option<typst::text::Font>,
+        most_bytes: usize,
+        placed_side: f32,
+        nested: &Arc<Nested>,
+    ) -> Self {
+        let (admitting, linked) = (Arc::clone(nested), Arc::clone(nested));
         let resolve_data = usvg::ImageHrefResolver::default_data_resolver();
         let mut options = usvg::Options {
             image_href_resolver: usvg::ImageHrefResolver {
@@ -412,7 +542,7 @@ impl Reader {
                 .map_or(1000.0, f32::from),
             most_bytes,
             placed_side,
-            nested,
+            nested: Arc::clone(nested),
         }
     }
 
@@ -421,6 +551,10 @@ impl Reader {
         let document = roxmltree::Document::parse_with_options(text, xml_options())
             .map_err(|_| Trouble::Whole)?;
         let weight = weight_of(&document, self.most_bytes)?;
+        self.nested
+            .spend(weight.seconds)
+            .then_some(())
+            .ok_or(Trouble::Whole)?;
         self.nested.start();
         let tree =
             usvg::Tree::from_xmltree(&document, &self.options).map_err(|_| Trouble::Whole)?;
@@ -443,6 +577,7 @@ impl Reader {
             nodes: 0,
             held_pixels: 0.0,
             seconds: 0.0,
+            drawn_bytes: 0.0,
             kept_bytes: 0.0,
             layer_pixels: None,
             // Its longer side is the one it is placed at; both are the
@@ -458,9 +593,10 @@ impl Reader {
         Ok(Read {
             faults: walk.faults,
             cost: Cost {
-                bytes: (weight.bytes + nested) as f64 + walk.kept_bytes,
-                seconds: weight.seconds,
+                bytes: (weight.bytes + nested) as f64,
+                bytes_drawn: walk.drawn_bytes,
                 seconds_drawn: walk.seconds,
+                bytes_kept: walk.kept_bytes,
             },
         })
     }
@@ -473,12 +609,10 @@ impl Reader {
         for node in document.descendants() {
             let name = node.tag_name().name();
             let is_bad = match name {
-                "image" | "feImage" => (node.attributes())
-                    .filter(|attribute| attribute.name() == "href")
-                    .any(|href| {
-                        !(name == "feImage" && href.value().starts_with('#'))
-                            && !self.can_show(href.value())
-                    }),
+                "image" | "feImage" => href_of(node).is_some_and(|href| {
+                    !(name == "feImage" && href.value().starts_with('#'))
+                        && !self.can_show(href.value())
+                }),
                 _ => !has_sane_arcs(node) && node != document.root_element(),
             };
             if is_bad {
@@ -490,7 +624,8 @@ impl Reader {
                         "<feFlood xmlns=\"{SVG_NAMESPACE}\" flood-opacity=\"0\" result=\"{result}\"/>"
                     )
                 } else {
-                    String::new()
+                    // Something stays, for the rules that count elements.
+                    format!("<g xmlns=\"{SVG_NAMESPACE}\"/>")
                 };
                 bad.push((node.range(), instead));
             }
@@ -524,6 +659,8 @@ impl Reader {
         let some = self
             .numbered_faults(text, &gradients)
             .and_then(|numbered| {
+                let originals = Originals::of(text, &gradients, &numbered);
+                let mut places = originals.links_outside(&numbered);
                 let plain = numbered.iter().filter_map(|(number, shape)| {
                     let own = faults.iter().find(|fault| fault.shape == *shape);
                     let node = gradients.get(*number)?;
@@ -531,9 +668,11 @@ impl Reader {
                         || last_color(*node),
                         |fault| (fault.color.clone(), fault.opacity),
                     );
-                    Some((node.range(), plain_gradient(*node, &color, opacity)))
+                    let plain = plain_gradient(*node, &color, opacity);
+                    Some((node.range(), plain + &originals.copy(*number)))
                 });
-                replaced(text, plain.collect())
+                places.extend(plain);
+                replaced(text, places)
             })
             .filter(is_safe);
         some.or_else(|| {
@@ -584,6 +723,110 @@ impl Reader {
             })
             .collect()
     }
+}
+
+/// The unsafe gradients that others take their stops from, which are kept
+/// under another name for them.
+struct Originals<'a, 'input> {
+    text: &'a str,
+    gradients: &'a [roxmltree::Node<'a, 'input>],
+    /// The gradient each one refers to.
+    parents: Vec<Option<usize>>,
+    kept: HashSet<usize>,
+    suffix: String,
+}
+
+impl<'a, 'input> Originals<'a, 'input> {
+    fn of(
+        text: &'a str,
+        gradients: &'a [roxmltree::Node<'a, 'input>],
+        unsafe_ones: &BTreeMap<usize, String>,
+    ) -> Self {
+        let numbers: HashMap<&str, usize> = (gradients.iter().enumerate())
+            .filter_map(|(number, node)| Some((node.attribute("id")?, number)))
+            .collect();
+        let parents: Vec<Option<usize>> = (gradients.iter())
+            .map(|node| {
+                let name = href_of(*node)?.value().trim().strip_prefix('#')?;
+                numbers.get(name).copied()
+            })
+            .collect();
+        let mut kept = HashSet::new();
+        for number in (0..gradients.len()).filter(|number| !unsafe_ones.contains_key(number)) {
+            let mut parent = parents[number];
+            while let Some(number) = parent.filter(|number| unsafe_ones.contains_key(number)) {
+                if !kept.insert(number) {
+                    break;
+                }
+                parent = parents[number];
+            }
+        }
+        let mut suffix = "-whole".to_string();
+        while text.contains(&suffix) {
+            suffix.push('-');
+        }
+        Self {
+            text,
+            gradients,
+            parents,
+            kept,
+            suffix,
+        }
+    }
+
+    fn name(&self, number: usize) -> String {
+        let id = self.gradients[number].attribute("id").unwrap_or_default();
+        escaped(id) + &self.suffix
+    }
+
+    /// Where a gradient names one that is kept, and what to write there.
+    fn link(&self, number: usize) -> Option<(Range<usize>, String)> {
+        let parent = self.parents[number].filter(|parent| self.kept.contains(parent))?;
+        let place = href_of(self.gradients[number])?.range_value();
+        Some((place, format!("#{}", self.name(parent))))
+    }
+
+    /// The links of all gradients that stay as they are.
+    fn links_outside(&self, unsafe_ones: &BTreeMap<usize, String>) -> Vec<(Range<usize>, String)> {
+        (0..self.gradients.len())
+            .filter(|number| !unsafe_ones.contains_key(number))
+            .filter_map(|number| self.link(number))
+            .collect()
+    }
+
+    /// The gradient under its other name, if it is kept.
+    fn copy(&self, number: usize) -> String {
+        let copy = || {
+            let node = self.gradients[number];
+            let range = node.range();
+            let id = node.attribute_node("id")?.range_value();
+            let places = (self.link(number).into_iter())
+                .chain([(id, self.name(number))])
+                .map(|(place, name)| {
+                    let start = place.start.checked_sub(range.start)?;
+                    Some((start..place.end.checked_sub(range.start)?, name))
+                });
+            replaced(
+                self.text.get(range.clone())?,
+                places.collect::<Option<_>>()?,
+            )
+        };
+        (self.kept.contains(&number).then(copy).flatten()).unwrap_or_default()
+    }
+}
+
+/// The link the reader heeds: the first, whether of XLink or not.
+fn href_of<'a, 'input>(
+    node: roxmltree::Node<'a, 'input>,
+) -> Option<roxmltree::Attribute<'a, 'input>> {
+    const XLINK_NAMESPACE: &str = "http://www.w3.org/1999/xlink";
+    node.attributes().find(|attribute| {
+        attribute.name() == "href"
+            && matches!(
+                attribute.namespace(),
+                None | Some(XLINK_NAMESPACE | SVG_NAMESPACE)
+            )
+    })
 }
 
 /// `text` with each of the places in it replaced.
@@ -637,15 +880,18 @@ fn last_color(node: roxmltree::Node) -> (String, f32) {
 }
 
 /// [`weight_of`] for a picture inside a picture.
-fn bytes_of_nested(data: &[u8], most_bytes: usize) -> Result<usize, Trouble> {
+fn weight_of_nested(data: &[u8], most_bytes: usize) -> Result<Weight, Trouble> {
     let data = unpacked(data).ok_or(Trouble::Element)?;
     let Some(document) = (std::str::from_utf8(&data).ok())
         .and_then(|text| roxmltree::Document::parse_with_options(text, xml_options()).ok())
     else {
         // The reader leaves out what is no SVG.
-        return Ok(data.len());
+        return Ok(Weight {
+            bytes: data.len(),
+            seconds: 0.0,
+        });
     };
-    Ok(weight_of(&document, most_bytes)?.bytes)
+    weight_of(&document, most_bytes)
 }
 
 /// What reading a document takes.
@@ -665,15 +911,29 @@ fn weight_of(document: &roxmltree::Document, most_bytes: usize) -> Result<Weight
     if !document.descendants().all(has_sane_arcs) {
         return Err(Trouble::Element);
     }
+    let sheets: Vec<Cow<str>> = (document.descendants())
+        .filter(|node| node.tag_name().name() == "style")
+        .map(|node| without_comments(node.text().unwrap_or_default()))
+        .collect();
     let mut references = References {
         elements: (document.descendants())
             .filter_map(|node| Some((node.attribute("id")?, node)))
             .collect(),
         styles: HashMap::new(),
+        styled: 0,
         sizes: HashMap::new(),
         most_bytes,
     };
-    let (mut elements, mut rules) = (0_usize, 0_usize);
+    let mut rules = Rules::default();
+    for sheet in &sheets {
+        rules.add(sheet);
+    }
+    // Told before any of it is written out, here or by the reader.
+    let rule_bytes = rules.declared.saturating_mul(DECLARATION_BYTES);
+    if rule_bytes > most_bytes || !sheets.iter().all(|sheet| references.add_styles(sheet)) {
+        return Err(Trouble::Whole);
+    }
+    let mut elements = 0_usize;
     let mut seconds = 0.0;
     for node in document.descendants().filter(roxmltree::Node::is_element) {
         elements += 1;
@@ -682,20 +942,60 @@ fn weight_of(document: &roxmltree::Document, most_bytes: usize) -> Result<Weight
             let letters: usize = words.filter_map(|word| word.text()).map(str::len).sum();
             seconds += (letters as f64).powi(2) / TEXT_SPEED;
         }
-        if node.tag_name().name() == "style" {
-            let sheet = node.text().unwrap_or_default();
-            rules += sheet.matches('{').count();
-            references.add_styles(sheet);
-        }
     }
     let Size { bytes, levels } = references.size(document.root_element(), None, 0);
+    let bytes = bytes.saturating_add(rule_bytes);
     if bytes > most_bytes || levels > MAX_LEVELS {
         return Err(Trouble::Whole);
     }
     Ok(Weight {
         bytes,
-        seconds: seconds + elements as f64 * rules as f64 / RULE_SPEED,
+        seconds: seconds
+            + elements as f64 * rules.selectors as f64 / RULE_SPEED
+            + elements as f64 * rules.declared as f64 / DECLARATION_SPEED,
     })
+}
+
+/// What the rules of style sheets come to: the reader makes one with all its
+/// declarations of each selector between commas.
+#[derive(Default)]
+struct Rules {
+    selectors: usize,
+    /// Declarations, with one for the selector itself.
+    declared: usize,
+}
+
+impl Rules {
+    fn add(&mut self, sheet: &str) {
+        let mut selectors = 1;
+        for rule in sheet.split('}') {
+            // One without a selector is the rest of the last, after a bracket
+            // inside quotes.
+            let style = if let Some((selector, style)) = rule.rsplit_once('{') {
+                selectors = 1 + selector.matches(',').count();
+                self.selectors += selectors;
+                style
+            } else {
+                rule
+            };
+            let declarations = 2 + style.matches(';').count();
+            self.declared = (self.declared).saturating_add(selectors.saturating_mul(declarations));
+        }
+    }
+}
+
+fn without_comments(sheet: &str) -> Cow<'_, str> {
+    if !sheet.contains("/*") {
+        return sheet.into();
+    }
+    let mut parts = sheet.split("/*");
+    let first = parts.next().unwrap_or_default().to_string();
+    parts
+        .fold(first, |mut text, part| {
+            text.push_str(part.split_once("*/").map_or("", |(_, rest)| rest));
+            text
+        })
+        .into()
 }
 
 /// The names in every `url(#name)`, or the one in `#name`.
@@ -735,6 +1035,8 @@ struct References<'a, 'input> {
     /// What style sheets refer to for a class (`.`), an id (`#`), a tag
     /// (` `) or anything (`*`): the property and the name.
     styles: HashMap<(char, &'a str), Vec<(&'a str, &'a str)>>,
+    /// How many those are together.
+    styled: usize,
     /// The size of each element referred to; too much while it is being
     /// told, so that no circle gets through.
     sizes: HashMap<&'a str, Size>,
@@ -742,20 +1044,31 @@ struct References<'a, 'input> {
 }
 
 impl<'a, 'input> References<'a, 'input> {
-    fn add_styles(&mut self, sheet: &'a str) {
+    /// `false` if they are too many.
+    #[must_use]
+    fn add_styles(&mut self, sheet: &'a str) -> bool {
+        const NEVER_MATCHED: [&str; 5] = [":hover", ":active", ":focus", ":link", ":visited"];
         for rule in sheet.split('}') {
-            let Some((selector, style)) = rule.rsplit_once('{') else {
-                continue;
-            };
-            let found: Vec<_> = references_in(style)
+            let (selector, style) = rule.rsplit_once('{').unwrap_or(("*", rule));
+            let mut found: Vec<_> = references_in(style)
                 .filter(|(_, name)| self.elements.contains_key(name))
                 .collect();
+            found.sort_unstable();
+            found.dedup();
             if found.is_empty() {
                 continue;
             }
             let is_apart =
                 |character: char| character.is_whitespace() || ",>+~/".contains(character);
             for part in selector.split(is_apart).filter(|part| !part.is_empty()) {
+                // Nothing is pointed at on a page.
+                if NEVER_MATCHED.iter().any(|state| part.ends_with(state)) {
+                    continue;
+                }
+                self.styled += found.len();
+                if self.styled > MAX_STYLED_REFERENCES {
+                    return false;
+                }
                 let key = if part.contains(['*', '[', ':']) {
                     ('*', "")
                 } else if let Some(at) = part.rfind(['.', '#']) {
@@ -771,6 +1084,16 @@ impl<'a, 'input> References<'a, 'input> {
                 self.styles.entry(key).or_default().extend(&found);
             }
         }
+        true
+    }
+
+    fn is_gradient(&self, name: &str) -> bool {
+        (self.elements.get(name)).is_some_and(|element| {
+            matches!(
+                element.tag_name().name(),
+                "linearGradient" | "radialGradient"
+            )
+        })
     }
 
     /// The size of an element with all in it, written out. `name` is its own.
@@ -837,8 +1160,12 @@ impl<'a, 'input> References<'a, 'input> {
                 let own = self.size_of_name(referred, depth);
                 levels = levels.max(own.levels.saturating_add(level));
                 if own.bytes > 0 {
-                    let bytes = own.bytes.saturating_mul(uses_of(property, node));
-                    weight = weight.saturating_add(bytes);
+                    let each = if self.is_gradient(referred) {
+                        REFERENCE_BYTES + own.bytes / PAINTED_SHARE
+                    } else {
+                        own.bytes
+                    };
+                    weight = weight.saturating_add(each.saturating_mul(uses_of(property, node)));
                 }
             }
             if weight > self.most_bytes {
@@ -973,8 +1300,11 @@ struct Walk {
     /// Bitmaps held where the walk stands, inside a filter.
     held_pixels: f64,
     seconds: f64,
-    /// The bitmaps that go into the document, packed.
+    /// The bitmaps that go into the document, packed, and once more while it is
+    /// put together: noise hardly packs.
     kept_bytes: f64,
+    /// What goes into the document anew each time the picture is drawn.
+    drawn_bytes: f64,
     /// The size of the bitmap drawn on, inside a filter.
     layer_pixels: Option<f64>,
     /// What turns the units of the matrices at hand to points.
@@ -984,6 +1314,9 @@ struct Walk {
 impl Walk {
     fn count(&mut self) -> Option<()> {
         self.nodes += 1;
+        if self.layer_pixels.is_none() {
+            self.drawn_bytes += DRAWN_NODE_BYTES;
+        }
         (self.nodes <= self.most_nodes).then_some(())
     }
 
@@ -1074,7 +1407,7 @@ impl Walk {
                 .iter()
                 .flat_map(|filter| filter.primitives()))
             .any(|step| matches!(step.kind(), Kind::Turbulence(_)));
-            self.kept_bytes += pixels * if is_noise { 4.0 } else { 0.5 };
+            self.kept_bytes += pixels * if is_noise { 10.0 } else { 0.8 };
         }
         self.layer_pixels = Some(pixels);
         // The bitmap itself, and what the steps of a filter leave: about
@@ -1141,6 +1474,8 @@ impl Walk {
                 .and_then(|bounds| self.pixels(bounds, matrix))
                 .map_or(layer, |(pixels, _)| pixels.min(layer));
             self.seconds += pixels / FILL_SPEED;
+        } else {
+            self.drawn_bytes += path.data().points().len() as f64 * DRAWN_POINT_BYTES;
         }
         if let Some(fill) = path.fill() {
             let identity = Transform::identity();
