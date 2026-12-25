@@ -6133,8 +6133,13 @@ mod picture_mask_tests {
             (0.5, 1.0),
             (0.0, 1.0),
         ])];
-        let (data, _format) = apply_path_mask(&png.into_inner(), &[half.clone()], Some(crop), None)
-            .expect("the raster is masked");
+        let (data, _format) = apply_path_mask(
+            &png.into_inner(),
+            std::slice::from_ref(&half),
+            Some(crop),
+            None,
+        )
+        .expect("the raster is masked");
         let masked = image::load_from_memory(&data).expect("decode").into_rgba8();
         assert_eq!(
             masked.get_pixel(4, 4)[3],
@@ -6210,7 +6215,8 @@ mod picture_mask_tests {
             left: -0.5,
             ..crate::ir::ImageFillRect::default()
         });
-        let svg = clip_svg_to_path(SVG.as_bytes(), &[half.clone()], crop, fill).unwrap();
+        let svg =
+            clip_svg_to_path(SVG.as_bytes(), std::slice::from_ref(&half), crop, fill).unwrap();
         let svg = std::str::from_utf8(&svg).unwrap();
         assert!(
             svg.contains("M 50 0 L 75 0 L 75 50 L 50 50 Z"),
@@ -6221,7 +6227,8 @@ mod picture_mask_tests {
         image::DynamicImage::ImageRgba8(original)
             .write_to(&mut png, image::ImageFormat::Png)
             .unwrap();
-        let masked = apply_path_mask(&png.into_inner(), &[half.clone()], crop, fill).unwrap();
+        let masked =
+            apply_path_mask(&png.into_inner(), std::slice::from_ref(&half), crop, fill).unwrap();
         let masked = image::load_from_memory(&masked.0).unwrap().into_rgba8();
         assert_eq!(
             masked.get_pixel(5, 4)[3],
