@@ -359,8 +359,10 @@ fn a_face_on_a_face_cuts_no_hole() {
         for step in 0..60 {
             let share = f64::from(step) / 59.0;
             // A little off the middle, where no edge runs along the scan.
-            let (x, y) = (22.3 + 55.0 * share, 24.7);
-            assert!(shows(svg, x, y), "{preset} has a hole at {x} {y}");
+            for y in [19.3, 24.7] {
+                let x = 22.3 + 55.0 * share;
+                assert!(shows(svg, x, y), "{preset} has a hole at {x} {y}");
+            }
             let (x, y) = (50.3, 12.6 + 25.0 * share);
             assert!(shows(svg, x, y), "{preset} has a hole at {x} {y}");
         }
