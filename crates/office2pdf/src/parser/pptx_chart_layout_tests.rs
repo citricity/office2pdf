@@ -3246,3 +3246,86 @@ fn dates_under_a_plot_break_as_names_do() {
     assert!(chart.unwrap().date_axis.is_some());
     assert!(has_label(&source, "Jan") && !source.contains("rotate("));
 }
+
+/// The second value axis stands in for a deleted first one with all it states.
+#[test]
+fn a_second_axis_takes_over_whole() {
+    let title = |text: &str, body: &str| {
+        format!(
+            r#"<c:title><c:tx><c:rich><a:bodyPr {body}/><a:p><a:r><a:t>{text}</a:t></a:r></a:p></c:rich></c:tx></c:title>"#
+        )
+    };
+    let axis = format!(
+        r#"<c:delete val="0"/><c:axPos val="r"/><c:majorGridlines/><c:minorGridlines/>{}<c:minorTickMark val="cross"/><c:tickLblPos val="high"/><c:minorUnit val="2"/>"#,
+        title("Kept", r#"rot="0" vert="horz""#)
+    );
+    let xml = with_second_axis("lineChart", LINE, &[&[29.0, 18.0]], "clustered", &axis);
+    // The first `delete` is the category axis', the second the value axis'.
+    let gone = format!(r#"<c:delete val="1"/>{}"#, title("Gone", ""));
+    let at: usize = xml
+        .match_indices(r#"<c:delete val="0"/>"#)
+        .nth(1)
+        .unwrap()
+        .0;
+    let mut deleted: String = xml.clone();
+    deleted.replace_range(at..at + r#"<c:delete val="0"/>"#.len(), &gone);
+    let (chart, source) = drawn(&deleted, None);
+    let chart = chart.unwrap();
+    let (details, pose) = (&chart.axis_details, &chart.axis_details.pose);
+    assert!(chart.secondary_value_axis.is_none() && !chart.value_axis_deleted);
+    assert_eq!(chart.value_axis_title.as_deref(), Some("Kept"));
+    assert_eq!(details.value_title_turn, crate::ir::ChartTitleTurn::Flat);
+    assert!(pose.value_labels_high && details.value_labels_at_edge);
+    assert!(details.value_gridline.is_some() && pose.value_minor_gridline.is_some());
+    assert_eq!(pose.value_minor_unit, Some(2.0));
+    assert_eq!(
+        pose.value_minor_tick_mark,
+        Some(crate::ir::AxisTickMark::Cross)
+    );
+    // PowerPoint still prints the title of the deleted axis, on its own side.
+    let x = |text: &str| label_place(&source, text).0;
+    assert!(
+        x("Gone") < 60.0 && x("Kept") > 200.0,
+        "{} {}",
+        x("Gone"),
+        x("Kept")
+    );
+}
+
+/// No size DrawingML allows is as large as this one of a style part.
+#[test]
+fn an_impossible_title_size_of_a_style_part_is_ignored() {
+    let size = |sz: &str| {
+        let style = format!(
+            r#"<cs:chartStyle><cs:title><cs:defRPr sz="{sz}"/></cs:title></cs:chartStyle>"#
+        );
+        let scheme = crate::parser::drawingml::SchemeColors {
+            colors: &Default::default(),
+            aliases: &Default::default(),
+        };
+        crate::parser::chart::style_title_look(&style, &scheme)
+            .unwrap()
+            .size_pt
+    };
+    assert_eq!(size("400000"), Some(4000.0));
+    assert_eq!(size("400001"), None);
+    assert_eq!(size("99999999"), None);
+}
+
+/// A word that fits the chart is not broken in a legend beside the plot whose
+/// names print whole.
+#[test]
+fn whole_names_beside_a_plot_keep_their_words() {
+    let options = ConvertOptions {
+        include_hidden_objects: true,
+        ..ConvertOptions::default()
+    };
+    let word = "Donaudampfschifffahrtsgesellschaft";
+    let narrow = r#"<c:layout><c:manualLayout><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="0.3"/><c:y val="0.1"/><c:w val="0.2"/><c:h val="0.5"/></c:manualLayout></c:layout>"#;
+    for (side, layout) in [("r", ""), ("l", ""), ("tr", ""), ("r", narrow)] {
+        let xml: String = chart_xml(2, PIE, &names(&[word, "Short"]), &[1.0; 2], 14)
+            .replace("</c:plotArea>", &legend(side, layout));
+        let (_, source) = drawn_with(&deck(&xml, None), &options);
+        assert!(has_label(&source, word), "{side} {layout}");
+    }
+}

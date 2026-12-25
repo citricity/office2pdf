@@ -793,6 +793,18 @@ pub struct ChartAxisPose {
     pub value_minor_unit: Option<f64>,
 }
 
+/// What the second value axis states of its labels, ticks and gridlines, for a
+/// chart on which it stands in for a deleted first one.
+#[derive(Debug, Clone, Default)]
+pub struct ChartValueAxisMarks {
+    pub labels_high: bool,
+    pub labels_at_edge: bool,
+    pub gridline: Option<ChartLine>,
+    pub minor_gridline: Option<ChartLine>,
+    pub minor_tick_mark: Option<AxisTickMark>,
+    pub minor_unit: Option<f64>,
+}
+
 /// The names a chart's data goes by.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ChartNames {
@@ -933,6 +945,10 @@ pub struct ChartAxisDetails {
     pub x_axis_unit: Option<ChartDisplayUnit>,
     pub secondary_value_unit: Option<ChartDisplayUnit>,
     pub secondary_value_title_turn: ChartTitleTurn,
+    /// The title in the second value axis' place prints without that axis:
+    /// PowerPoint keeps the title of one that is deleted.
+    pub secondary_value_title_alone: bool,
+    pub secondary_value_marks: ChartValueAxisMarks,
     /// `<c:plotArea><c:spPr>`: the plot rectangle's own fill and outline.
     pub plot_area_fill: ChartAreaFill,
     pub plot_area_outline: ChartAreaOutline,

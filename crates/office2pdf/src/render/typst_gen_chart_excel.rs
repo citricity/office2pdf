@@ -230,6 +230,20 @@ struct Face<'a> {
     offset: f64,
 }
 
+/// How wide East Asian faces set a letter of their scripts, in ems; `None` for
+/// letters of others.
+fn ideograph_width_em(letter: char) -> Option<f64> {
+    match letter {
+        // The half-width forms of the block of full-width ones.
+        '\u{ff61}'..='\u{ffdc}' | '\u{ffe8}'..='\u{ffee}' => Some(0.5),
+        '\u{3040}'..='\u{9fff}'
+        | '\u{ac00}'..='\u{d7a3}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{ff00}'..='\u{ffef}' => Some(1.0),
+        _ => None,
+    }
+}
+
 impl<'a> Face<'a> {
     fn new(family: Option<&'a str>, bold: bool, size: f64) -> Self {
         let family: &str = family.unwrap_or(crate::defaults::TYPST_DEFAULT_FONT_FAMILY);
@@ -263,27 +277,31 @@ impl<'a> Face<'a> {
     }
 
     fn width(&self, text: &str) -> f64 {
-        // A face without ideographs measures them as its empty box, while the
-        // one that stands in for it sets them an em wide.
-        let ideographs: usize = text
-            .chars()
-            .filter(|letter| matches!(letter, '\u{3040}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}'))
-            .count();
-        let em: f64 = if ideographs == 0 {
-            chart_text_advance_em(self.family, self.bold, text)
-                .unwrap_or(0.5 * text.chars().count() as f64)
-        } else {
-            let rest: String = text
-                .chars()
-                .filter(
-                    |letter| !matches!(letter, '\u{3040}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}'),
-                )
-                .collect();
-            let rest: f64 = chart_text_advance_em(self.family, self.bold, &rest)
-                .unwrap_or(0.5 * rest.chars().count() as f64);
-            ideographs as f64 + rest
-        };
-        em * self.size
+        let em: Option<f64> = chart_text_advance_em(self.family, self.bold, text);
+        em.unwrap_or_else(|| self.stood_in_width(text)) * self.size
+    }
+
+    /// The width in ems of text the face lacks letters for. The face that
+    /// stands in for it sets an ideograph an em wide.
+    fn stood_in_width(&self, text: &str) -> f64 {
+        let mut ideographs: f64 = 0.0;
+        let mut rest = String::new();
+        for letter in text.chars() {
+            match ideograph_width_em(letter) {
+                Some(width) => {
+                    let own = chart_text_advance_em(
+                        self.family,
+                        self.bold,
+                        letter.encode_utf8(&mut [0; 4]),
+                    );
+                    ideographs += own.unwrap_or(width);
+                }
+                None => rest.push(letter),
+            }
+        }
+        ideographs
+            + chart_text_advance_em(self.family, self.bold, &rest)
+                .unwrap_or(0.5 * rest.chars().count() as f64)
     }
 
     fn widest(&self, texts: &[String]) -> f64 {
@@ -1411,10 +1429,18 @@ impl<'a> Legend<'a> {
             } else {
                 0.0
             };
-            legend.wrap_names(frame.0 * SIDE_LEGEND_SHARE - SIDE_LEGEND_TRAIL_PT + more);
+            // No word of a name that prints whole is broken where the chart has
+            // room for it.
+            let least: f64 = if legend.whole_names {
+                legend.widest_word().min(legend.room_on_chart())
+            } else {
+                0.0
+            };
+            let usual: f64 = frame.0 * SIDE_LEGEND_SHARE - SIDE_LEGEND_TRAIL_PT + more;
+            legend.wrap_names(usual.max(least));
             legend.free_w = legend.widest_entry();
             if let Some(stated) = boxed {
-                legend.wrap_names(stated.w - SIDE_LEGEND_TRAIL_PT / 2.0);
+                legend.wrap_names((stated.w - SIDE_LEGEND_TRAIL_PT / 2.0).max(least));
             }
         } else {
             legend.free_w = legend.widest_entry();
@@ -1425,11 +1451,27 @@ impl<'a> Legend<'a> {
         Some(legend)
     }
 
+    /// How wide an entry of a column may be before it runs off the chart.
+    fn room_on_chart(&self) -> f64 {
+        let left: f64 = self.stated.map_or(0.0, |stated| stated.x);
+        (self.frame.0 - left).max(self.frame.0 / 4.0) - SIDE_LEGEND_TRAIL_PT
+    }
+
+    /// The width of an entry of nothing but the widest word of all names.
+    fn widest_word(&self) -> f64 {
+        let words = (self.entries.iter()).flat_map(|entry| entry.name.split_whitespace());
+        let widest: f64 = words.map(|word| self.face.width(word)).fold(0.0, f64::max);
+        // A little more, or rounding breaks the word after all.
+        self.key_w + self.key_gap + widest + 0.01
+    }
+
     /// Break the names that would run off the chart, or into the next column.
     fn keep_on_chart(&mut self) {
-        let left: f64 = self.stated.map_or(0.0, |stated| stated.x);
-        let most: f64 = (self.frame.0 - left).max(self.frame.0 / 4.0);
+        let most: f64 = self.room_on_chart() + SIDE_LEGEND_TRAIL_PT;
         let room: f64 = match self.stated_box() {
+            Some(stated) if self.box_columns == 1 => (stated.w - BOX_COLUMN_LEAD_PT)
+                .max(self.widest_word())
+                .min(most),
             Some(stated) => (stated.w / self.box_columns as f64 - BOX_COLUMN_LEAD_PT).min(most),
             None if self.position.is_horizontal() => {
                 (LEGEND_ROW_SHARE * most).min(most - self.key_lead())
@@ -2595,7 +2637,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         details
             .secondary_value_title
             .as_deref()
-            .filter(|_| secondary_drawn.is_some())
+            .filter(|_| secondary_drawn.is_some() || details.secondary_value_title_alone)
             // The title of a 3-D chart's depth axis stands there too.
             .or(details.series_axis_title.as_deref()),
         &details.typefaces.secondary_value_title,
@@ -4947,5 +4989,22 @@ mod tests {
         let mut whole = label.clone();
         shorten(&mut whole, &face, 10_000.0);
         assert_eq!(whole, label);
+    }
+
+    /// A face without ideographs has them from one that sets them an em wide,
+    /// and their half-width forms half of one.
+    #[test]
+    fn ideographs_a_face_lacks_are_an_em_wide() {
+        let face = Face::new(Some("Calibri"), false, 10.0);
+        let latin = face.width("AB");
+        for (text, ems) in [
+            ("\u{65e5}\u{672c}", 2.0),
+            ("\u{ff21}\u{ff22}", 2.0),
+            ("\u{f900}", 1.0),
+            ("\u{ff76}\u{ff85}", 1.0),
+        ] {
+            let width = face.width(&format!("A{text}B"));
+            assert!((width - latin - ems * 10.0).abs() < 1e-6, "{text}: {width}");
+        }
     }
 }

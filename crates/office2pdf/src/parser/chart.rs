@@ -1007,6 +1007,21 @@ pub(super) fn parse_chart_xml_with_defaults(
                     .as_ref()
                     .map(|axis| axis.title_turn)
                     .unwrap_or_default(),
+                secondary_value_title_alone: false,
+                secondary_value_marks: secondary_value_axis
+                    .as_ref()
+                    .map(|axis| {
+                        let labels = axis.tick_label_position.as_deref();
+                        crate::ir::ChartValueAxisMarks {
+                            labels_high: labels == Some("high"),
+                            labels_at_edge: labels_keep_to_edge(labels),
+                            gridline: axis.gridline,
+                            minor_gridline: axis.minor_gridline,
+                            minor_tick_mark: axis.minor_tick_mark,
+                            minor_unit: axis.minor_unit,
+                        }
+                    })
+                    .unwrap_or_default(),
                 plot_area_fill,
                 plot_area_outline,
             }
@@ -1243,6 +1258,9 @@ fn parse_edge_layout(reader: &mut Reader<&[u8]>) -> Option<(ChartTitleLayout, Op
     ))
 }
 
+/// `ST_TextFontSize` ends at 400,000 hundredths of a point.
+const MAX_TEXT_PT: f64 = 4_000.0;
+
 /// The look a chart style part gives the title, or `None` where it has none
 /// for it. What it leaves out is as plain text has it.
 pub(crate) fn style_title_look(style: &str, scheme: &SchemeColors<'_>) -> Option<ChartTextStyle> {
@@ -1269,6 +1287,8 @@ pub(crate) fn style_title_look(style: &str, scheme: &SchemeColors<'_>) -> Option
                 b"defRPr" => {
                     if let Some(look) = &mut look {
                         read_def_rpr_into(e, look);
+                        // No size DrawingML allows is larger.
+                        look.size_pt = look.size_pt.filter(|size| *size <= MAX_TEXT_PT);
                     }
                 }
                 name if in_font && COLORS.contains(&name) => {

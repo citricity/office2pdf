@@ -715,7 +715,9 @@ pub(super) fn apply_slide_details(chart: &mut Chart, chart_xml: &str, absent_is_
             })
     {
         // PowerPoint reads what a deleted axis had against the one left. Bars
-        // stay a group of their own, which the layout sees to.
+        // stay a group of their own, which the layout sees to. The title of
+        // the deleted one still prints, on its own side.
+        chart.axis_details.secondary_value_title_alone = true;
         if let Some(left) = chart.secondary_value_axis.take()
             && !left.deleted
         {
@@ -731,13 +733,39 @@ pub(super) fn apply_slide_details(chart: &mut Chart, chart_xml: &str, absent_is_
             let details = &mut chart.axis_details;
             details.value_labels_hidden = details.secondary_value_labels_hidden;
             details.value_unit = details.secondary_value_unit.take();
-            details.stated_value_title = details.secondary_value_title.take();
+            std::mem::swap(
+                &mut details.stated_value_title,
+                &mut details.secondary_value_title,
+            );
+            std::mem::swap(
+                &mut details.value_title_turn,
+                &mut details.secondary_value_title_turn,
+            );
+            std::mem::swap(
+                &mut details.typefaces.value_title,
+                &mut details.typefaces.secondary_value_title,
+            );
+            let marks = std::mem::take(&mut details.secondary_value_marks);
+            details.value_labels_at_edge = marks.labels_at_edge;
+            // The gridlines of a deleted axis stay as well.
+            details.value_gridline = marks.gridline.or(details.value_gridline);
+            details.pose.value_labels_high = marks.labels_high;
+            details.pose.value_minor_gridline =
+                (marks.minor_gridline).or(details.pose.value_minor_gridline);
+            details.pose.value_minor_tick_mark = marks.minor_tick_mark;
+            details.pose.value_minor_unit = marks.minor_unit;
             details.pose.value_reversed = details.pose.secondary_value_reversed;
             details.pose.value_crossing = match left.side {
                 crate::ir::ValueAxisSide::Left => crate::ir::ChartAxisCrossing::Minimum,
                 _ => crate::ir::ChartAxisCrossing::Maximum,
             };
-            chart.axis_title_styles.value = details.secondary_value_title_style;
+            std::mem::swap(
+                &mut chart.axis_title_styles.value,
+                &mut details.secondary_value_title_style,
+            );
+            chart.major_gridline_line = (details.value_gridline)
+                .or(details.category_gridline)
+                .unwrap_or(ChartLine::Suppressed);
             chart.value_axis_title = details.stated_value_title.clone();
         }
         for series in &mut chart.series {
