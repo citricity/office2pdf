@@ -181,8 +181,7 @@ pub(super) fn apply_style_look(
     });
     let own_shadows: HashMap<usize, Option<Shadow>> =
         own_shadows(chart_xml, chart.series.len(), theme, map);
-    let mut series_index: usize = 0;
-    for series in &mut chart.series {
+    for (series_index, series) in chart.series.iter_mut().enumerate() {
         series.style_look = Some(match own_shadows.get(&series_index) {
             Some(own) => Arc::new(ChartStyleLook {
                 shadow: own.clone(),
@@ -190,7 +189,6 @@ pub(super) fn apply_style_look(
             }),
             None => look.clone(),
         });
-        series_index += 1;
         if shaded {
             // Only plain automatic fills turn white below the axis.
             series.invert_if_negative.get_or_insert(false);
