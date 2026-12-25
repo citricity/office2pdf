@@ -419,7 +419,12 @@ impl Scene3d {
 
     /// The form a picture is shown in: its front is lit even where it is flat.
     pub(super) fn picture_relief(&self) -> Option<Relief> {
-        if self.wireframe || !self.faces_viewer() {
+        self.front_relief().filter(|_| self.faces_viewer())
+    }
+
+    /// The same of the front alone, wherever the camera stands.
+    pub(super) fn front_relief(&self) -> Option<Relief> {
+        if self.wireframe {
             return None;
         }
         Some(Relief {

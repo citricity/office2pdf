@@ -2750,6 +2750,19 @@ fn apply_picture_style(pic: &mut PictureState, context: &SlideParseContext<'_>) 
     }
 }
 
+/// What a picture's front carries before a camera shows it from the side: its
+/// light and bevel, and its mirror image, which stands in the same plane.
+fn front_effects(scene: &Scene3d, effects: &mut Effects) -> Effects {
+    if scene.faces_viewer() {
+        return Effects::default();
+    }
+    Effects {
+        relief: scene.front_relief(),
+        reflection: effects.reflection.take(),
+        ..Effects::default()
+    }
+}
+
 /// Whether a picture is only linked, names no image or one the package lacks.
 fn is_missing_picture(pic: &PictureState, images: &SlideImageMap) -> bool {
     !(pic.blip_embed.iter())
@@ -5780,7 +5793,12 @@ impl<'a> SlideXmlParser<'a> {
                     let mirrored: bool = self.pic.flip_h != self.pic.flip_v;
                     let shown = split_compound_lines(shown, compound, mirrored);
                     let mut shown = match staged {
-                        Some((scene, frame)) => show_scene(shown, &scene, frame),
+                        Some((scene, frame)) => {
+                            let front = front_effects(&scene, &mut effects);
+                            let place = (frame.x, frame.y, frame.width, frame.height);
+                            let shown = wrap_in_effects(shown, front, place, 0.0, true);
+                            show_scene(shown, &scene, frame)
+                        }
                         None => shown,
                     };
                     if is_wrapped {

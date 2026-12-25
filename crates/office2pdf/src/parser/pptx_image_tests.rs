@@ -672,6 +672,46 @@ fn an_svg_takes_the_brightness_and_transparency_of_its_blip() {
     assert!(faint.contains(r#"opacity="0.3"#), "{faint}");
 }
 
+/// The light and the mirror image belong to the picture's own plane, which the
+/// camera turns with them.
+#[test]
+fn a_picture_under_a_camera_keeps_its_light_and_reflection() {
+    let pic = make_custom_pic_xml(
+        0,
+        0,
+        2_000_000,
+        1_000_000,
+        r#"<a:blip r:embed="rId3"/><a:stretch><a:fillRect/></a:stretch>"#,
+    )
+    .replace(
+        "</a:xfrm>",
+        r#"</a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:effectLst><a:reflection stA="30000" endPos="30000" dir="5400000" sy="-100000" algn="bl" rotWithShape="0"/></a:effectLst><a:scene3d><a:camera prst="perspectiveContrastingLeftFacing"/><a:lightRig rig="threePt" dir="t"/></a:scene3d><a:sp3d><a:bevelT w="63500" h="25400"/></a:sp3d>"#,
+    );
+    let images = vec![TestSlideImage {
+        rid: "rId3".to_string(),
+        path: "../media/image1.bmp".to_string(),
+        data: make_test_bmp(),
+        relationship_type: None,
+    }];
+    let data = build_test_pptx_with_images(SLIDE_CX, SLIDE_CY, &[(make_slide_xml(&[pic]), images)]);
+    let (doc, _) = PptxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let page = first_fixed_page(&doc);
+    let FixedElementKind::Projected(turned) = &page.elements[0].kind else {
+        panic!("a turned picture, got {:?}", page.elements[0].kind);
+    };
+    let FixedElementKind::Effected(front) = &turned.element.kind else {
+        panic!("its front with effects, got {:?}", turned.element.kind);
+    };
+    assert!(front.effects.reflection.is_some());
+    assert!(
+        front
+            .effects
+            .relief
+            .as_ref()
+            .is_some_and(|it| it.bevel.is_some())
+    );
+}
+
 #[test]
 fn an_svg_cropped_to_an_oval_is_cut_by_an_ellipse() {
     let oval = svg_house("", "ellipse");
