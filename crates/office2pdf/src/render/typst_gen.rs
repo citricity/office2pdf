@@ -3,6 +3,7 @@ use std::fmt::Write;
 use std::io::Cursor;
 
 use super::picture_metadata::without_profile_and_orientation;
+use super::svg_guard::{self, Checked, Room};
 use image::{DynamicImage, GenericImageView, ImageFormat as RasterImageFormat};
 
 use crate::config::ConvertOptions;
@@ -123,6 +124,53 @@ pub struct TypstOutput {
     pub source: String,
     /// Image assets referenced by the markup.
     pub images: Vec<ImageAsset>,
+    /// What was done to SVG pictures that could not be drawn as they are.
+    pub(crate) svg_changes: Vec<SvgChange>,
+}
+
+/// An SVG picture that had to be changed before Typst may see it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SvgChange {
+    /// Its place among the document's pictures, from 1.
+    pub(crate) picture: usize,
+    /// Whether it is left out whole, or only has gradients turned into plain
+    /// colours.
+    pub(crate) is_left_out: bool,
+}
+
+/// Make every SVG picture safe to draw: this is where all of them pass,
+/// whatever document or converter they come from.
+fn guard_svg_pictures(images: &mut [ImageAsset], source: &str) -> Vec<SvgChange> {
+    const NOTHING: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>";
+    let mut changes = Vec::new();
+    let mut room = Room::default();
+    for (index, image) in images.iter_mut().enumerate() {
+        if !image.path.ends_with(".svg") {
+            continue;
+        }
+        let checked = svg_guard::check(
+            &image.data,
+            &mut room,
+            || source.matches(image.path.as_str()).count(),
+            super::pdf::any_text_face,
+        );
+        let is_left_out = match checked {
+            Checked::Safe => continue,
+            Checked::Mended(data) => {
+                image.data = data;
+                false
+            }
+            Checked::Refused => {
+                image.data = NOTHING.to_vec();
+                true
+            }
+        };
+        changes.push(SvgChange {
+            picture: index + 1,
+            is_left_out,
+        });
+    }
+    changes
 }
 
 /// Maximum nesting depth for tables-within-tables, matching the parser limit.
@@ -930,7 +978,7 @@ pub(crate) fn generate_typst_with_options_and_font_context(
         Some(crate::ir::WordCompatibilityMode::Legacy)
     );
     let generated = super::font_subst::with_font_search_context(font_context, || {
-        text::with_legacy_word_justification(legacy_justification, || {
+        let mut output = text::with_legacy_word_justification(legacy_justification, || {
             let first_pass: TypstOutput =
                 text::with_rtl_shaping_exemption(false, || generate_pages(doc, options))?;
             // Whether the document shapes right-to-left is answered by the
@@ -942,7 +990,9 @@ pub(crate) fn generate_typst_with_options_and_font_context(
                 return Ok(first_pass);
             }
             text::with_rtl_shaping_exemption(true, || generate_pages(doc, options))
-        })
+        })?;
+        output.svg_changes = guard_svg_pictures(&mut output.images, &output.source);
+        Ok(output)
     });
     super::font_subst::set_declared_font_classes(previous_classes);
     generated
@@ -1012,6 +1062,7 @@ fn generate_pages(doc: &Document, options: &ConvertOptions) -> Result<TypstOutpu
     Ok(TypstOutput {
         source: out,
         images: ctx.images,
+        svg_changes: Vec::new(),
     })
 }
 

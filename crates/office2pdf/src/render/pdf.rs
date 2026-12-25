@@ -2247,6 +2247,15 @@ fn select_face_index(
     .or_else(|| data.book.select(&candidate.to_lowercase(), variant))
 }
 
+/// Any face at all, for measuring text roughly.
+pub(super) fn any_text_face() -> Option<Font> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(font) = active_font_data().fonts.iter().find_map(FontSlot::get) {
+        return Some(font);
+    }
+    (get_embedded_fonts().fonts.iter()).find_map(FontSlot::get)
+}
+
 /// The font set the compiler shapes with: the caller's search paths when a
 /// conversion has set them, else the Office bundle, each ahead of the system.
 #[cfg(not(target_arch = "wasm32"))]

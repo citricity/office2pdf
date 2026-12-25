@@ -20,6 +20,7 @@ mod relief;
 mod shadow_raster;
 mod sheet_blank_pages;
 pub(crate) mod sheet_stand_in_advances;
+pub(crate) mod svg_guard;
 mod symbol_text;
 pub mod typst_gen;
 mod warp_outline;
