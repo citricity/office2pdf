@@ -87,6 +87,8 @@ struct LayerPlaceholder {
     /// `<a:prstGeom prst>` on the placeholder's `<p:spPr>`. A preset band
     /// (e.g. `roundRect`) inherits along the same chain as a custom path.
     prst_geom: Option<String>,
+    /// The `<a:gd>` values of the preset.
+    adjustments: Vec<(String, f64)>,
     /// The placeholder's `<p:spPr>` and `<p:style>` as written, for what is
     /// only read when a slide's own shape asks for it.
     properties: String,
@@ -101,6 +103,7 @@ pub(super) struct PlaceholderShapeGeometry<'a> {
     /// Where the outline holds its text, if it says.
     pub(super) text_rect: Option<super::custom_geometry::GeometryTextRect>,
     pub(super) preset: Option<&'a str>,
+    pub(super) adjustments: &'a [(String, f64)],
 }
 
 impl PlaceholderShapeGeometry<'_> {
@@ -111,6 +114,7 @@ impl PlaceholderShapeGeometry<'_> {
                 painted_paths: &entry.painted_paths,
                 text_rect: entry.text_rect,
                 preset: entry.prst_geom.as_deref(),
+                adjustments: &entry.adjustments,
             },
         )
     }
@@ -482,6 +486,7 @@ fn scan_layer_placeholders(
         painted_paths: Vec<super::custom_geometry::PaintedPath>,
         text_rect: Option<super::custom_geometry::GeometryTextRect>,
         prst_geom: Option<String>,
+        adjustments: Vec<(String, f64)>,
         properties: String,
         properties_from: usize,
         text_defaults: Option<PptxTextBodyStyleDefaults>,
@@ -554,6 +559,16 @@ fn scan_layer_placeholders(
                     && state.in_sp_pr
                 {
                     state.prst_geom = get_attr_str(e, b"prst");
+                }
+            }
+            b"gd" => {
+                if let Some(state) = current.as_mut()
+                    && state.in_sp_pr
+                    && state.adjustments.len() < super::slides::MAX_ADJUSTMENTS
+                {
+                    state
+                        .adjustments
+                        .extend(super::slides::stated_adjustment(e));
                 }
             }
             b"off" => {
@@ -698,6 +713,7 @@ fn scan_layer_placeholders(
                             painted_paths: state.painted_paths,
                             text_rect: state.text_rect,
                             prst_geom: state.prst_geom,
+                            adjustments: state.adjustments,
                             properties: state.properties,
                         });
                     }

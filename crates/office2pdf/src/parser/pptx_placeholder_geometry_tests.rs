@@ -1547,3 +1547,133 @@ fn a_layouts_table_placeholder_neither_prints_nor_gives_a_place() {
     assert!(page_of("", &plain).contains("Cell"));
     assert!(page_of(&table, "").contains("Cell"));
 }
+
+/// What a layout's placeholder states of its outline, line and effects.
+const STATED_PAINT: &str = r#"<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 40000"/></a:avLst></a:prstGeom><a:solidFill><a:srgbClr val="FFDD99"/></a:solidFill><a:ln w="50800"><a:solidFill><a:srgbClr val="CC4422"/></a:solidFill></a:ln><a:effectLst><a:glow rad="63500"><a:srgbClr val="8844CC"/></a:glow></a:effectLst>"#;
+
+/// The page of a slide whose picture stands in a placeholder that states
+/// `STATED_PAINT` and itself says `own`.
+fn picture_in_painted_placeholder(own: &str) -> Document {
+    let layout = make_shaped_picture_placeholder_sp(
+        r#"type="pic" idx="14""#,
+        (0, 0, 2_000_000, 1_000_000),
+        STATED_PAINT,
+    )
+    .replace(r#"<a:noFill/><a:ln w="387350"><a:noFill/></a:ln>"#, "");
+    parse_document(&build_test_pptx_with_layout_master_and_image(
+        &make_slide_with_shapes(&[make_placeholder_pic(r#"type="pic" idx="14""#, own)]),
+        &make_layout_with_shapes(&[layout]),
+        &make_master_with_shapes(&[]),
+        "png",
+        &make_opaque_png(),
+    ))
+}
+
+#[test]
+fn a_picture_takes_the_line_fill_and_effects_of_its_placeholder() {
+    let doc = picture_in_painted_placeholder("");
+    let FixedElementKind::Effected(shown) = &first_fixed_page(&doc).elements[0].kind else {
+        panic!("a glowing picture");
+    };
+    assert!(shown.effects.glow.is_some());
+    // The placeholder's colour lies behind the picture.
+    assert_eq!(shown.body.len(), 2, "{:?}", shown.body);
+    let picture = image_tests::get_image(&shown.body[1]);
+    let line = picture.stroke.as_ref().expect("the placeholder's line");
+    assert_eq!(
+        (line.width, line.color),
+        (4.0, Color::new(0xCC, 0x44, 0x22))
+    );
+    assert!(matches!(
+        picture.clip_shape,
+        Some(crate::ir::ImageClipShape::RoundedRect(share)) if (share - 0.4).abs() < 1e-9
+    ));
+}
+
+#[test]
+fn what_a_picture_says_itself_counts_before_its_placeholder() {
+    let own = r#"<a:noFill/><a:ln w="12700"/><a:effectLst/>"#;
+    let doc = picture_in_painted_placeholder(own);
+    let page = first_fixed_page(&doc);
+    assert_eq!(page.elements.len(), 1);
+    let line = first_image(page).1.stroke.as_ref().unwrap();
+    assert_eq!(
+        (line.width, line.color),
+        (1.0, Color::new(0xCC, 0x44, 0x22))
+    );
+
+    let unlined = picture_in_painted_placeholder("<a:ln><a:noFill/></a:ln><a:effectLst/>");
+    let page = first_fixed_page(&unlined);
+    assert!(first_image(page).1.stroke.is_none());
+}
+
+#[test]
+fn text_takes_the_effects_and_adjustments_of_its_placeholder() {
+    let page_with = |paint: &str, slide_style: &str| {
+        let sp_pr = format!(
+            r#"<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2000000" cy="1000000"/></a:xfrm>{paint}</p:spPr>"#
+        );
+        let ph = r#"type="body" idx="1""#;
+        let layout = make_placeholder_sp(ph, None, "Prompt").replace("<p:spPr/>", &sp_pr);
+        let slide = make_placeholder_sp(ph, None, "Hello")
+            .replace("<p:spPr/>", &format!("<p:spPr/>{slide_style}"));
+        parse_document(&build_test_pptx_with_layout_master(
+            SLIDE_CX,
+            SLIDE_CY,
+            &make_slide_with_shapes(&[slide]),
+            &make_layout_with_shapes(&[layout]),
+            &make_master_with_shapes(&[]),
+        ))
+    };
+    let doc = page_with(STATED_PAINT, "");
+    let FixedElementKind::Effected(shown) = &first_fixed_page(&doc).elements[0].kind else {
+        panic!("a glowing shape");
+    };
+    assert!(shown.effects.glow.is_some());
+    let FixedElementKind::Shape(shape) = &shown.body[0].kind else {
+        panic!("the shape first, got {:?}", shown.body[0].kind);
+    };
+    assert!(matches!(
+        shape.kind,
+        ShapeKind::RoundedRectangle { radius_fraction } if (radius_fraction - 0.4).abs() < 1e-9
+    ));
+
+    // A style of the slide's own counts first, even one without an effect.
+    let none = r#"<p:style><a:lnRef idx="0"/><a:fillRef idx="0"/><a:effectRef idx="0"><a:srgbClr val="000000"/></a:effectRef><a:fontRef idx="minor"/></p:style>"#;
+    let doc = page_with(STATED_PAINT, none);
+    let elements = &first_fixed_page(&doc).elements;
+    assert!(
+        !(elements.iter()).any(|it| matches!(it.kind, FixedElementKind::Effected(_))),
+        "{elements:?}"
+    );
+}
+
+/// PowerPoint keeps the text of an oval inside it, painted or not.
+#[test]
+fn text_stays_inside_an_outline_nobody_paints() {
+    let room = |preset: &str| {
+        let layout = make_placeholder_sp(r#"type="body" idx="1""#, None, "Prompt").replace(
+            "<p:spPr/>",
+            &format!(
+                r#"<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2000000" cy="1000000"/></a:xfrm><a:prstGeom prst="{preset}"><a:avLst/></a:prstGeom></p:spPr>"#
+            ),
+        );
+        let doc = parse_document(&build_test_pptx_with_layout_master(
+            SLIDE_CX,
+            SLIDE_CY,
+            &make_slide_with_shapes(&[make_placeholder_sp(
+                r#"type="body" idx="1""#,
+                None,
+                "Hello",
+            )]),
+            &make_layout_with_shapes(&[layout]),
+            &make_master_with_shapes(&[]),
+        ));
+        let element = find_text_box_with_text(first_fixed_page(&doc), "Hello");
+        let FixedElementKind::TextBox(text) = &element.kind else {
+            unreachable!()
+        };
+        element.width - text.padding.left - text.padding.right
+    };
+    assert!(room("ellipse") < room("rect") * 0.8);
+}
