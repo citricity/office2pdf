@@ -9,10 +9,11 @@ own: it is taken at the setting of the font's width axis that suits the wanted
 advance, or widened itself where the font has no such axis. Of the Office font
 only numbers are used: advances, x-height, cap height and line metrics, from
 stand_in_targets.json and, for Aptos Narrow, sheet_stand_in_advances.rs. Needs
-HarfBuzz's hb-subset. See crates/office2pdf/fonts/README.md.
+HarfBuzz's hb-subset and hb-shape. See crates/office2pdf/fonts/README.md.
 """
 
 import json
+import math
 import os
 import re
 import struct
@@ -40,13 +41,17 @@ UNITS_PER_EM = 2048
 
 @dataclass(frozen=True)
 class Source:
-    """A free variable font, 1000 units to the em."""
+    """A free font, variable unless its styles have no weight setting."""
 
     name: str
     file: str
     copyright: str
     # The settings of its width axis to choose between, if it has one.
     widths: tuple = ()
+    # Whether its kerning is kept, because it is that of the target.
+    kerned: bool = False
+    # The file with its italic, if it has one.
+    italic_file: str = ""
 
 
 NOTO_SANS = Source(
@@ -70,6 +75,52 @@ ARCHIVO = Source(
     "(https://github.com/Omnibus-Type/Archivo)",
     tuple(62.5 + 2.5 * step for step in range(26)),
 )
+CARLITO = Source(
+    "Carlito",
+    "Carlito-Regular.ttf",
+    "Copyright 2013 The Carlito Project Authors "
+    '(https://github.com/googlefonts/carlito), with Reserved Font Name "Carlito"',
+    kerned=True,
+)
+EB_GARAMOND = Source(
+    "EB Garamond",
+    "EBGaramond[wght].ttf",
+    "Copyright 2017 The EB Garamond Project Authors "
+    "(https://github.com/octaviopardo/EBGaramond12)",
+)
+LIBRE_FRANKLIN = Source(
+    "Libre Franklin",
+    "LibreFranklin[wght].ttf",
+    "Copyright 2020 The Libre Franklin Project Authors "
+    "(https://github.com/googlefonts/Libre-Franklin)",
+)
+NOTO_SERIF = Source(
+    "Noto Serif",
+    "NotoSerif[wdth,wght].ttf",
+    "Copyright 2022 The Noto Project Authors "
+    "(https://github.com/notofonts/latin-greek-cyrillic)",
+    tuple(62.5 + 2.5 * step for step in range(16)),
+    italic_file="NotoSerif-Italic[wdth,wght].ttf",
+)
+NOTO_SANS_MONO = Source(
+    "Noto Sans Mono",
+    "NotoSansMono[wdth,wght].ttf",
+    "Copyright 2022 The Noto Project Authors "
+    "(https://github.com/notofonts/latin-greek-cyrillic)",
+    tuple(62.5 + 2.5 * step for step in range(16)),
+)
+OPEN_SANS = Source(
+    "Open Sans",
+    "OpenSans[wdth,wght].ttf",
+    "Copyright 2020 The Open Sans Project Authors "
+    "(https://github.com/googlefonts/opensans)",
+)
+FRANK_RUHL = Source(
+    "Frank Ruhl Libre",
+    "FrankRuhlLibre[wght].ttf",
+    "Copyright 2015 The Frank Ruhl Libre Project Authors "
+    "(https://github.com/fontef/frankruhllibre)",
+)
 
 
 @dataclass(frozen=True)
@@ -79,6 +130,9 @@ class Style:
     # The source's weight setting whose stems come out as thick as the target's.
     source_weight: int
     target: str
+    # How far to move every outline outwards, in thousandths of an em, where
+    # the source has no weight that thick.
+    grow: float = 0
 
 
 @dataclass(frozen=True)
@@ -91,9 +145,65 @@ class Family:
     # One scale for every letter, rather than one for capitals and one for
     # small letters.
     single_scale: bool = False
+    # Whether it holds Hebrew letters alone, which have one height and each its
+    # whole width in its shape.
+    hebrew: bool = False
+    # The files of a free font whose kerning is the target's, one for each style.
+    kerning: str = ""
 
 
 FAMILIES = (
+    Family(
+        "Sarbria",
+        "Cambria",
+        NOTO_SERIF,
+        (
+            Style("Regular", 400, 395, "cambria-regular"),
+            Style("Bold", 700, 700, "cambria-bold"),
+            Style("Italic", 400, 385, "cambria-italic"),
+            Style("BoldItalic", 700, 700, "cambria-bold-italic"),
+        ),
+        kerning="Caladea-{}.ttf",
+    ),
+    Family(
+        "Sarsolas",
+        "Consolas",
+        NOTO_SANS_MONO,
+        (
+            Style("Regular", 400, 420, "consolas-regular"),
+            Style("Bold", 700, 655, "consolas-bold"),
+        ),
+    ),
+    Family(
+        "Sarvrit",
+        "Arial",
+        OPEN_SANS,
+        (
+            Style("Regular", 400, 550, "arial-hebrew-regular"),
+            Style("Bold", 700, 730, "arial-hebrew-bold"),
+        ),
+        hebrew=True,
+    ),
+    Family(
+        "Sarvrit Text",
+        "Calibri",
+        OPEN_SANS,
+        (
+            Style("Regular", 400, 475, "calibri-hebrew-regular"),
+            Style("Bold", 700, 725, "calibri-hebrew-bold"),
+        ),
+        hebrew=True,
+    ),
+    Family(
+        "Sarvrit Serif",
+        "Times New Roman",
+        FRANK_RUHL,
+        (
+            Style("Regular", 400, 410, "times-hebrew-regular"),
+            Style("Bold", 700, 730, "times-hebrew-bold"),
+        ),
+        hebrew=True,
+    ),
     Family(
         "Sartos Narrow",
         "Aptos Narrow",
@@ -138,12 +248,42 @@ FAMILIES = (
         ARCHIVO,
         (Style("Regular", 900, 900, "arial-black-regular"),),
     ),
+    Family(
+        "Sarlite",
+        "Calibri Light",
+        CARLITO,
+        (Style("Regular", 400, None, "calibri-light-regular", grow=-14),),
+    ),
+    Family(
+        "Sarmond",
+        "Garamond",
+        EB_GARAMOND,
+        (
+            Style("Regular", 400, 400, "garamond-regular"),
+            Style("Bold", 700, 590, "garamond-bold"),
+        ),
+    ),
+    Family(
+        "Sarklin",
+        "Franklin Gothic Medium",
+        LIBRE_FRANKLIN,
+        (Style("Regular", 400, 565, "franklin-gothic-medium-regular"),),
+    ),
+    Family(
+        "Sarcida",
+        "Lucida Sans Unicode",
+        NOTO_SANS,
+        (Style("Regular", 400, 465, "lucida-sans-unicode-regular"),),
+    ),
 )
 # How far each letter goes from the shared width setting to its own. The rest
 # goes into its side bearings, so neighbours do not differ too much in shape.
 OWN_SHARE = 0.5
 # The letters the shared setting is averaged over.
 COMMON_LETTERS = "etaoinshrdlucmfwypvbgk"
+COMMON_HEBREW = "\u05d9\u05d5\u05d4\u05dc\u05d0\u05de\u05e8\u05ea\u05d1\u05e9"
+# The letter whose top is the height of the Hebrew ones.
+TALL_HEBREW = "\u05d4"
 # A letter this much (in em) too wide is narrowed itself, not its bearings.
 BEARING_LIMIT = 0.004
 
@@ -189,10 +329,12 @@ def read_targets():
 
 
 class Face:
-    """One static TrueType face, as hb-subset writes it."""
+    """One static TrueType face, as hb-subset writes it, at 1000 units to the em."""
 
-    def __init__(self, path):
+    def __init__(self, path, grow=0):
+        self.grow = grow
         self.tables = read_tables(Path(path).read_bytes())
+        self.em = struct.unpack_from(">H", self.tables[b"head"], 18)[0]
         self.count = struct.unpack_from(">H", self.tables[b"maxp"], 4)[0]
         long_offsets = struct.unpack_from(">h", self.tables[b"head"], 50)[0]
         size, scale = ("I", 1) if long_offsets else ("H", 2)
@@ -201,6 +343,8 @@ class Face:
         measured = struct.unpack_from(">H", self.tables[b"hhea"], 34)[0]
         self.advances = [
             struct.unpack_from(">H", self.tables[b"hmtx"], 4 * min(glyph, measured - 1))[0]
+            * 1000
+            / self.em
             for glyph in range(self.count)
         ]
         self.glyphs = self.read_cmap()
@@ -245,6 +389,14 @@ class Face:
 
     def outline(self, glyph):
         """The glyph's contours as (x, y, on-curve) points, composites flattened."""
+        scale = 1000 / self.em
+        contours = [
+            [(x * scale, y * scale, on) for x, y, on in contour]
+            for contour in self.drawn_outline(glyph)
+        ]
+        return [grown(contour, self.grow) for contour in contours] if self.grow else contours
+
+    def drawn_outline(self, glyph):
         data = self.tables[b"glyf"][self.offsets[glyph] : self.offsets[glyph + 1]]
         if not data:
             return []
@@ -292,7 +444,7 @@ class Face:
                 2: lambda: (values[0], 0, 0, values[1]),
                 4: lambda: tuple(values),
             }[scales]()
-            for contour in self.outline(part):
+            for contour in self.drawn_outline(part):
                 contours.append(
                     [
                         (x * xx + y * yx + dx, x * xy + y * yy + dy, on)
@@ -301,6 +453,30 @@ class Face:
                 )
             more = flags & 0x20
         return contours
+
+
+def grown(contour, distance):
+    """The contour moved outwards: its ink lies to the right of its direction."""
+    points = [point[:2] for point in contour]
+    moved = []
+    for index, (x, y, on) in enumerate(contour):
+        normals = []
+        for step in (-1, 1):
+            at = index
+            for _ in points:
+                at = (at + step) % len(points)
+                if points[at] != (x, y):
+                    break
+            dx, dy = (points[at][0] - x) * step, (points[at][1] - y) * step
+            length = math.hypot(dx, dy) or 1
+            normals.append((-dy / length, dx / length))
+        across = [first + second for first, second in zip(*normals)]
+        # Sharp corners would shoot out.
+        share = max(sum(value * value for value in across) / 2, 0.5)
+        moved.append(
+            (x + across[0] * distance / share, y + across[1] * distance / share, on)
+        )
+    return moved
 
 
 def read_axis(data, at, flags, short, same):
@@ -331,7 +507,12 @@ def blend(narrower, wider, share):
 class Heights:
     """How the source's heights become the target's."""
 
-    def __init__(self, face, target, single_scale):
+    def __init__(self, face, target, single_scale, hebrew):
+        if hebrew:
+            self.x_height = self.cap_height = self.top(face, TALL_HEBREW)
+            self.small = target["cap_height"] / self.x_height
+            self.capital = self.ascender = self.small
+            return
         # Sartos Narrow's bold is scaled as its regular is.
         self.x_height = NOTO_X_HEIGHT if single_scale else self.top(face, "x")
         wanted = target["x_height"] / UNITS_PER_EM
@@ -433,8 +614,63 @@ def encode_cmap(glyphs):
     return struct.pack(">HHHHIHHI", 0, 2, 0, 3, 20, 3, 1, 20) + table
 
 
+def read_kerning(path, characters):
+    """How far the font moves the second letter of each pair, in thousandths of an em.
+
+    Pairs of Latin letters and punctuation only, the ones that slides hold.
+    """
+    letters = [
+        character
+        for character in characters
+        if 0x20 < character < 0x100 or 0x2010 < character < 0x2027
+    ]
+    pairs = [(first, second) for first in letters for second in letters]
+    em = struct.unpack_from(">H", read_tables(Path(path).read_bytes())[b"head"], 18)[0]
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8") as text:
+        text.writelines(f"{chr(first)}{chr(second)}\n" for first, second in pairs)
+        text.flush()
+        shaped = [
+            subprocess.run(
+                [
+                    *("hb-shape", "--no-glyph-names", "--no-clusters"),
+                    f"--features=-liga,-clig,-calt,{kerning}kern",
+                    *(f"--text-file={text.name}", str(path)),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.splitlines()
+            for kerning in "+-"
+        ]
+    advance = re.compile(r"\[\d+\+(-?\d+)\|")
+    kerning = {}
+    for pair, kerned, plain in zip(pairs, *shaped, strict=True):
+        with_kerning, without = advance.match(kerned), advance.match(plain)
+        if with_kerning and without and with_kerning[1] != without[1]:
+            step = int(with_kerning[1]) - int(without[1])
+            kerning[pair] = step * 1000 / em
+    return kerning
+
+
+def encode_kerning(kerning, numbers, scale):
+    pairs = sorted(
+        (numbers[first], numbers[second], round(value * scale))
+        for (first, second), value in kerning.items()
+        if round(value * scale)
+    )
+    # The table states its length in 16 bits.
+    assert len(pairs) < 10920
+    selector = len(pairs).bit_length() - 1
+    search_range = 6 << selector
+    data = struct.pack(">HH", 0, 1)
+    data += struct.pack(">HHH", 0, 14 + 6 * len(pairs), 1)
+    data += struct.pack(
+        ">4H", len(pairs), search_range, selector, 6 * len(pairs) - search_range
+    )
+    return data + b"".join(struct.pack(">HHh", *pair) for pair in pairs)
+
+
 def encode_names(family, style):
-    bold = style.name == "Bold"
     postscript = f"{family.name.replace(' ', '')}-{style.name}"
     description = (
         f"Modified from {family.source.name}: scaled and with other letter widths, "
@@ -443,9 +679,10 @@ def encode_names(family, style):
     names = {
         0: family.source.copyright,
         1: family.name,
-        2: style.name,
+        2: style.name.replace("BoldItalic", "Bold Italic"),
         3: f"{VERSION};{postscript}",
-        4: f"{family.name} Bold" if bold else family.name,
+        4: f"{family.name} {style.name}".removesuffix(" Regular")
+        .replace("BoldItalic", "Bold Italic"),
         5: f"Version {VERSION}",
         6: postscript,
         10: description,
@@ -466,16 +703,16 @@ def missing_glyph():
     return [outer, inner], 1024
 
 
-def width_instances(source, path, weight, characters, folder):
+def width_instances(source, path, style, characters, folder):
     unicodes = ",".join(f"{character:X}" for character in characters)
     faces = []
     for width in source.widths or (None,):
-        output = os.path.join(folder, f"{weight}-{width}.ttf")
-        variations = f"wght={weight}" + (f",wdth={width}" if width else "")
+        output = os.path.join(folder, f"{width}.ttf")
+        variations = f"wght={style.source_weight}" + (f",wdth={width}" if width else "")
         command = [
             "hb-subset",
             str(path),
-            f"--variations={variations}",
+            *([f"--variations={variations}"] if style.source_weight else []),
             f"--unicodes={unicodes}",
             "--no-hinting",
             "--layout-features=",
@@ -484,7 +721,7 @@ def width_instances(source, path, weight, characters, folder):
             output,
         ]
         subprocess.run(command, check=True)
-        faces.append(Face(output))
+        faces.append(Face(output, style.grow))
     return faces
 
 
@@ -517,23 +754,25 @@ class Setting:
         return contours, advance
 
 
-def draw(faces, target, single_scale):
+def draw(faces, target, family):
     """Each character's outline and advance, `.notdef` first."""
     glyph_of = faces[0].glyphs
     advances = dict(zip(target["characters"], target["advances"], strict=True))
-    heights = Heights(faces[0], target, single_scale)
+    heights = Heights(faces[0], target, family.single_scale, family.hebrew)
+    common = COMMON_HEBREW if family.hebrew else COMMON_LETTERS
+    own_share = 1 if family.hebrew else OWN_SHARE
     setting = Setting(faces, heights.small)
     shared = sum(
         setting.own(glyph_of[ord(letter)], advances[ord(letter)])
-        for letter in COMMON_LETTERS
-    ) / len(COMMON_LETTERS)
+        for letter in common
+    ) / len(common)
     drawn = [missing_glyph()]
     numbers = {}
     for character, wanted in sorted(advances.items()):
         if character not in glyph_of:
             continue
         glyph = glyph_of[character]
-        at = shared + (setting.own(glyph, wanted) - shared) * OWN_SHARE
+        at = shared + (setting.own(glyph, wanted) - shared) * own_share
         contours, advance = setting.drawn(glyph, at)
         spare = wanted - advance
         if advance > 0 and spare < -BEARING_LIMIT * UNITS_PER_EM:
@@ -550,7 +789,7 @@ def draw(faces, target, single_scale):
     return drawn, numbers, heights
 
 
-def assemble(tables, drawn, numbers, heights, target, family, style):
+def assemble(tables, drawn, numbers, heights, target, family, style, kerning):
     glyf, metrics, offsets, boxes = b"", b"", [0], []
     for contours, advance in drawn:
         data, box = encode_glyph(contours)
@@ -560,7 +799,9 @@ def assemble(tables, drawn, numbers, heights, target, family, style):
         if box:
             boxes.append((advance, *box))
     count = len(drawn)
+    em = struct.unpack_from(">H", tables[b"head"], 18)[0]
     bold = style.weight >= 700
+    italic = "Italic" in style.name
     left = min(box[1] for box in boxes)
     right = max(box[3] for box in boxes)
     bottom = min(box[2] for box in boxes)
@@ -569,7 +810,7 @@ def assemble(tables, drawn, numbers, heights, target, family, style):
     head = bytearray(tables[b"head"])
     head[8:12] = b"\0" * 4
     struct.pack_into(">H", head, 18, UNITS_PER_EM)
-    struct.pack_into(">4hH", head, 36, left, bottom, right, top, int(bold))
+    struct.pack_into(">4hH", head, 36, left, bottom, right, top, int(bold) | int(italic) << 1)
     struct.pack_into(">h", head, 50, 1)
 
     hhea = bytearray(tables[b"hhea"])
@@ -594,24 +835,32 @@ def assemble(tables, drawn, numbers, heights, target, family, style):
     # Script positions, strikeout, x-height and cap height are design sizes.
     for at in (*range(10, 30, 2), 86, 88):
         size = struct.unpack_from(">h", os2, at)[0]
-        struct.pack_into(">h", os2, at, round(size * heights.small))
+        struct.pack_into(">h", os2, at, round(size * 1000 / em * heights.small))
     average = round(sum(advance for _, advance in drawn) / count)
     struct.pack_into(">hHH", os2, 2, average, style.weight, family.width_class)
+    if "strikeout" in target:
+        struct.pack_into(">2h", os2, 26, *target["strikeout"])
     os2[58:62] = b"    "
     # BOLD or REGULAR, and USE_TYPO_METRICS where those are the hhea ones.
     typographic = target["typo"][:2] == [target["ascent"], target["descent"]]
-    selection = (0x80 if typographic else 0) | (0x20 if bold else 0x40)
+    shape = (0x20 if bold else 0) | (0x01 if italic else 0) or 0x40
+    selection = (0x80 if typographic else 0) | shape
     struct.pack_into(">HHH", os2, 62, selection, min(numbers), max(numbers))
     struct.pack_into(">hhhHH", os2, 68, *target["typo"], *target["win"])
 
     post = bytearray(tables[b"post"][:32])
     struct.pack_into(">I", post, 0, 0x30000)
     underline = struct.unpack_from(">hh", post, 8)
-    struct.pack_into(">hh", post, 8, *(round(value * heights.small) for value in underline))
+    scaled = (round(value * 1000 / em * heights.small) for value in underline)
+    struct.pack_into(">hh", post, 8, *target.get("underline", scaled))
 
+    kern = {}
+    if kerning:
+        kern[b"kern"] = encode_kerning(kerning, numbers, UNITS_PER_EM / 1000)
     return write_font(
         b"\0\1\0\0",
         {
+            **kern,
             b"head": bytes(head),
             b"hhea": bytes(hhea),
             b"maxp": bytes(maxp),
@@ -632,16 +881,23 @@ def main(sources, output):
         for style in family.styles:
             target = targets[style.target]
             with tempfile.TemporaryDirectory() as folder:
+                italic = "Italic" in style.name
+                file = family.source.italic_file if italic else family.source.file
                 faces = width_instances(
                     family.source,
-                    Path(sources) / family.source.file,
-                    style.source_weight,
+                    Path(sources) / file,
+                    style,
                     target["characters"],
                     folder,
                 )
-            drawn, numbers, heights = draw(faces, target, family.single_scale)
+            drawn, numbers, heights = draw(faces, target, family)
+            kerning = {}
+            if family.source.kerned or family.kerning:
+                file = family.kerning.format(style.name) or family.source.file
+                kerning = read_kerning(Path(sources) / file, numbers)
             font = assemble(
-                faces[0].tables, drawn, numbers, heights, target, family, style
+                *(faces[0].tables, drawn, numbers, heights),
+                *(target, family, style, kerning),
             )
             name = f"{family.name.replace(' ', '')}-{style.name}.ttf"
             (Path(output) / name).write_bytes(font)

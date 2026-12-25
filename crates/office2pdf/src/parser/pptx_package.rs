@@ -1,7 +1,7 @@
 use crate::parser::chart_style::parse_chart_with_style;
 
 use super::*;
-use crate::parser::xml_util::HiddenGroups;
+use crate::parser::xml_util::OpenGroups;
 
 /// Build the .rels path for a given file path.
 ///
@@ -211,7 +211,7 @@ pub(super) fn scan_chart_refs(slide_xml: &str) -> Vec<ChartRef> {
 
     let mut in_graphic_frame = false;
     let mut hidden = false;
-    let mut groups = HiddenGroups::default();
+    let mut groups = OpenGroups::default();
     let mut graphic_frame_x: i64 = 0;
     let mut graphic_frame_y: i64 = 0;
     let mut graphic_frame_cx: i64 = 0;
@@ -257,11 +257,17 @@ pub(super) fn scan_chart_refs(slide_xml: &str) -> Vec<ChartRef> {
                     }
                     b"chart" if in_graphic_frame && !hidden => {
                         if let Some(chart_rid) = get_attr_str(element, b"r:id") {
+                            let [x, y, cx, cy] = groups.place([
+                                graphic_frame_x,
+                                graphic_frame_y,
+                                graphic_frame_cx,
+                                graphic_frame_cy,
+                            ]);
                             refs.push(ChartRef {
-                                x: graphic_frame_x,
-                                y: graphic_frame_y,
-                                cx: graphic_frame_cx,
-                                cy: graphic_frame_cy,
+                                x,
+                                y,
+                                cx,
+                                cy,
                                 chart_rid,
                             });
                         }
@@ -326,9 +332,17 @@ pub(super) fn load_chart_data<R: Read + std::io::Seek>(
             resolve_relative_path(slide_dir, target)
         };
 
-        let Ok(chart_xml) = read_zip_entry(archive, &chart_path) else {
+        let Ok(mut chart_xml) = read_zip_entry(archive, &chart_path) else {
             continue;
         };
+        let mut ex_plot: Option<crate::ir::ChartExPlot> = None;
+        if is_extended_chart(&chart_xml) {
+            let Some((shell, plot)) = read_extended_chart(archive, &chart_path, &chart_xml) else {
+                continue;
+            };
+            chart_xml = shell;
+            ex_plot = Some(plot);
+        }
         let (theme, map): (ThemeData, ColorMapData) =
             super::charts::chart_theme(archive, &chart_path, &chart_xml, slide_theme, slide_map);
         // Chart text resolves its face through the font scheme: that settles
@@ -351,9 +365,16 @@ pub(super) fn load_chart_data<R: Read + std::io::Seek>(
             chart.theme_accent_colors =
                 crate::parser::drawingml::theme_accent_palette(&theme.colors);
             chart.host = crate::ir::ChartHost::Presentation;
+            if ex_plot.is_some() {
+                chart.axis_details.ex_label_pt =
+                    crate::parser::chart_style::related_style(archive, &chart_path).and_then(
+                        |style| crate::parser::xlsx::xlsx_drawing::style_label_pt(&style),
+                    );
+            }
+            chart.ex_plot = ex_plot;
             theme_fonts.resolve_chart_text_fonts(&mut chart);
             super::charts::apply_slide_details(&mut chart, &chart_xml, absent_is_true);
-            super::charts::apply_style_look(&mut chart, &chart_xml, &theme, &map);
+            super::charts::apply_style_look(&mut chart, &chart_xml, !absent_is_true, &theme, &map);
             // The shapes the chart's own drawing part lays over it, which the
             // chart XML can only name through a relationship (issue #1186).
             chart.user_shapes = crate::parser::chart_drawing::load_chart_user_shapes(
@@ -365,12 +386,62 @@ pub(super) fn load_chart_data<R: Read + std::io::Seek>(
                 &theme.line_styles,
             );
             let picture: Option<(String, String)> =
-                super::charts::chart_area_picture(&chart_xml).map(|rid| (chart_path, rid));
+                super::charts::chart_area_picture(&chart_xml).map(|fill| (chart_path, fill));
             charts.insert(id.clone(), (chart, picture));
         }
     }
 
     charts
+}
+
+/// Whether a chart part is one of Office 2016's (`cx:chartSpace`).
+fn is_extended_chart(chart_xml: &str) -> bool {
+    chart_xml.contains("schemas.microsoft.com/office/drawing/2014/chartex")
+}
+
+/// Read an extended chart with its related chart style. It carries its data
+/// itself, so there is no workbook to look a formula up in.
+fn read_extended_chart<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    chart_path: &str,
+    chart_xml: &str,
+) -> Option<(String, crate::ir::ChartExPlot)> {
+    let style: Option<String> = crate::parser::chart_style::related_style(archive, chart_path);
+    crate::parser::xlsx::xlsx_drawing::read_extended_chart(
+        chart_xml,
+        style.as_deref(),
+        &umya_spreadsheet::new_file_empty_worksheet(),
+    )
+}
+
+/// The slide's relationships to extended charts that can be drawn. PowerPoint
+/// draws them; every other one is shown by the picture kept beside it.
+pub(super) fn drawn_extended_charts<R: Read + std::io::Seek>(
+    slide_path: &str,
+    slide_xml: &str,
+    archive: &mut ZipArchive<R>,
+) -> Vec<String> {
+    if !slide_xml.contains("/chartex\"") {
+        return Vec::new();
+    }
+    let Ok(rels_xml) = read_zip_entry(archive, &rels_path_for(slide_path)) else {
+        return Vec::new();
+    };
+    let slide_dir: &str = slide_path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    parse_rels_xml(&rels_xml)
+        .into_iter()
+        .filter(|(_, target)| target.to_ascii_lowercase().contains("chart"))
+        .filter(|(_, target)| {
+            let path: String = match target.strip_prefix('/') {
+                Some(absolute) => absolute.to_string(),
+                None => resolve_relative_path(slide_dir, target),
+            };
+            read_zip_entry(archive, &path).is_ok_and(|xml| {
+                is_extended_chart(&xml) && read_extended_chart(archive, &path, &xml).is_some()
+            })
+        })
+        .map(|(id, _)| id)
+        .collect()
 }
 
 /// Parse presentation.xml to extract slide size and ordered slide relationship IDs.
@@ -403,6 +474,13 @@ pub(super) fn parse_presentation_xml(xml: &str) -> Result<(PageSize, Vec<String>
     Ok((slide_size, slide_rids))
 }
 
+/// PowerPoint prints at 600 dots an inch and makes its pages whole dots.
+fn printed_length(points: f64) -> f64 {
+    const DOT_PT: f64 = 0.12;
+    // Written back as hundredths, which the dots are whole numbers of.
+    ((points / DOT_PT + 0.5).floor() * 12.0) / 100.0
+}
+
 fn handle_presentation_element(
     element: &quick_xml::events::BytesStart,
     slide_size: &mut PageSize,
@@ -413,8 +491,8 @@ fn handle_presentation_element(
             let cx: i64 = get_attr_i64(element, b"cx").unwrap_or(9_144_000);
             let cy: i64 = get_attr_i64(element, b"cy").unwrap_or(6_858_000);
             *slide_size = PageSize {
-                width: emu_to_pt(cx),
-                height: emu_to_pt(cy),
+                width: printed_length(emu_to_pt(cx)),
+                height: printed_length(emu_to_pt(cy)),
             };
         }
         b"sldId" => {
@@ -567,6 +645,7 @@ pub(super) fn load_theme<R: Read + std::io::Seek>(
 
     let mut theme: ThemeData = parse_theme_xml(&theme_xml);
     theme.part = theme_path;
+    theme.script_fonts = Some(parse_theme_script_fonts(&theme_xml));
     theme
 }
 
@@ -586,8 +665,10 @@ pub(super) fn load_master_theme<R: Read + std::io::Seek>(
         })?;
     let directory = master_path.rsplit_once('/').map_or("", |(path, _)| path);
     let path = resolve_relative_path(directory, &theme.target);
-    let mut theme: ThemeData = parse_theme_xml(&read_zip_entry(archive, &path).ok()?);
+    let xml = read_zip_entry(archive, &path).ok()?;
+    let mut theme: ThemeData = parse_theme_xml(&xml);
     theme.part = path;
+    theme.script_fonts = Some(parse_theme_script_fonts(&xml));
     Some(theme)
 }
 

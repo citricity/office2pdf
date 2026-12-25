@@ -76,10 +76,9 @@ impl Track {
     }
 
     fn arc(ellipse: Ellipse, start: f64, sweep: f64) -> Self {
-        let (from, to) = (ellipse.parameter(start), ellipse.parameter(start + sweep));
         Self::through(
             (0..=ARC_STEPS)
-                .map(|step| ellipse.point(from + (to - from) * step as f64 / ARC_STEPS as f64)),
+                .map(|step| ellipse.point(start + sweep * step as f64 / ARC_STEPS as f64)),
         )
     }
 
@@ -120,7 +119,8 @@ fn interpolate(points: &[(f64, Dot)], at: f64) -> (Dot, Dot) {
     ((a.0 + step.0 * share, a.1 + step.1 * share), direction)
 }
 
-/// Angles are in radians, clockwise from the right as DrawingML has them.
+/// Angles are in radians, clockwise from the right as DrawingML has them, but
+/// of the ellipse's own parameter: PowerPoint does not turn them into rays.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Ellipse {
     centre: Dot,
@@ -128,16 +128,6 @@ struct Ellipse {
 }
 
 impl Ellipse {
-    /// The ellipse's own parameter for a ray at `angle`.
-    fn parameter(&self, angle: f64) -> f64 {
-        let turns: f64 = (angle / PI).round() * PI;
-        if self.radii.0 <= 0.0 || self.radii.1 <= 0.0 {
-            return angle;
-        }
-        let rest: f64 = angle - turns;
-        turns + (self.radii.0 * rest.sin()).atan2(self.radii.1 * rest.cos())
-    }
-
     fn point(&self, parameter: f64) -> Dot {
         (
             self.centre.0 + self.radii.0 * parameter.cos(),
@@ -267,6 +257,8 @@ pub(super) fn warp_outline(
             sweep: full(over(start).1),
         },
     };
+    // A ring ends as far below the middle as it starts above it.
+    let round = |start: f64| -> f64 { full((-2.0 * start).rem_euclid(TAU)) };
     // The same along the bottom, from left to right.
     let bottom_arc = |end: f64| Course {
         stack: Stack::First,
@@ -343,14 +335,17 @@ pub(super) fn warp_outline(
         }
         "textArchUp" => Some(WarpOutline::Courses(vec![top_arc(angle(10_800_000.0))])),
         "textArchDown" => Some(WarpOutline::Courses(vec![bottom_arc(angle(0.0))])),
-        "textCircle" => Some(WarpOutline::Courses(vec![Course {
-            stack: Stack::Last,
-            shape: CourseShape::Arc {
-                ellipse: whole,
-                start: angle(10_800_000.0),
-                sweep: TAU,
-            },
-        }])),
+        "textCircle" => {
+            let start: f64 = angle(10_800_000.0);
+            Some(WarpOutline::Courses(vec![Course {
+                stack: Stack::Last,
+                shape: CourseShape::Arc {
+                    ellipse: whole,
+                    start,
+                    sweep: round(start),
+                },
+            }]))
+        }
         "textButton" => {
             let start: f64 = angle(10_800_000.0);
             Some(WarpOutline::Courses(vec![
@@ -362,18 +357,26 @@ pub(super) fn warp_outline(
                         to: (w, h / 2.0),
                     },
                 },
-                bottom_arc((PI - start).rem_euclid(TAU)),
+                bottom_arc((start - PI).rem_euclid(TAU)),
             ]))
         }
-        "textArchUpPour" | "textCirclePour" => {
+        "textArchUpPour" | "textArchDownPour" | "textCirclePour" => {
             let inside: f64 = second(50_000.0, 0.0, 99_000.0);
             let inner = Ellipse {
                 radii: (whole.radii.0 * inside, whole.radii.1 * inside),
                 ..whole
             };
+            if preset == "textArchDownPour" {
+                let end: f64 = angle(0.0);
+                let sweep: f64 = -full((PI - 2.0 * end).rem_euclid(TAU));
+                return one(
+                    Rail::arc(inner, PI - end, sweep),
+                    Rail::arc(whole, PI - end, sweep),
+                );
+            }
             let start: f64 = angle(10_800_000.0);
             let sweep: f64 = if preset == "textCirclePour" {
-                TAU
+                round(start)
             } else {
                 full(over(start).1)
             };

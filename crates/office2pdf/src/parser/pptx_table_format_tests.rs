@@ -43,7 +43,7 @@ fn solid(red: u8, green: u8, blue: u8) -> Option<StatedFill> {
 
 fn width(line: Option<&StatedLine>) -> f64 {
     match line {
-        Some(StatedLine::Drawn(side)) => side.width,
+        Some(StatedLine::Drawn(side, _)) => side.width,
         _ => 0.0,
     }
 }
@@ -116,15 +116,61 @@ fn a_hidden_line_of_a_higher_region_hides_the_edge() {
 }
 
 #[test]
-fn the_grid_style_and_the_plain_grid_rule_every_edge() {
+fn the_grid_style_rules_every_edge() {
     let shape = shape("");
-    for format in [builtin(GRID), TableFormat::plain_grid(Color::black())] {
-        assert_eq!(width(format.edge(&shape, (0, 0), Side::Left, None)), 1.0);
-        let inner = format.edge(&shape, (1, 1), Side::Right, Some(((1, 2), Side::Left)));
-        assert_eq!(width(inner), 1.0);
-        assert!(!matches!(
-            format.fill(&shape, 1, 1),
-            Some(StatedFill::Solid(..))
-        ));
-    }
+    let format = builtin(GRID);
+    assert_eq!(width(format.edge(&shape, (0, 0), Side::Left, None)), 1.0);
+    let inner = format.edge(&shape, (1, 1), Side::Right, Some(((1, 2), Side::Left)));
+    assert_eq!(width(inner), 1.0);
+    assert!(!matches!(
+        format.fill(&shape, 1, 1),
+        Some(StatedFill::Solid(..))
+    ));
+}
+
+#[test]
+fn a_styles_references_take_the_themes_paint() {
+    let mut theme = theme();
+    let gradient = r#"<a:gradFill><a:gsLst><a:gs pos="0"><a:schemeClr val="phClr"/></a:gs><a:gs pos="100000"><a:srgbClr val="000000"/></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill>"#;
+    theme.fill_styles = vec![gradient.to_string()];
+    let styles = parse_table_formats(
+        concat!(
+            r#"<tblStyleLst><tblStyle styleId="s"><tblBg><fillRef idx="1"><srgbClr val="FF0000"/></fillRef>"#,
+            r#"<effect><effectLst><outerShdw dist="12700"><srgbClr val="00FF00"/></outerShdw></effectLst></effect>"#,
+            r#"</tblBg></tblStyle></tblStyleLst>"#,
+        ),
+        &theme,
+        &default_color_map(),
+    );
+    let format = &styles["s"];
+    let Some(StatedFill::Gradient(fill, None)) = &format.background else {
+        panic!("{:?}", format.background);
+    };
+    assert_eq!(fill.stops[0].color, Color::new(255, 0, 0));
+    let shadow = &format.shadow.as_ref().unwrap().shadow;
+    assert_eq!(
+        (shadow.distance, shadow.color),
+        (1.0, Color::new(0, 255, 0))
+    );
+}
+
+/// PowerPoint writes red and blue exchanged in the pictures it prints shadows
+/// as, and a table's sharp shadow becomes one where a cell is see-through.
+#[test]
+fn a_sharp_shadow_of_a_table_is_exchanged_only_as_a_picture() {
+    let colors = |swaps_effect_colors: bool, blur: &str| {
+        let theme = ThemeData {
+            swaps_effect_colors,
+            ..ThemeData::default()
+        };
+        let effects = format!(
+            r#"<a:outerShdw dist="12700"{blur}><a:srgbClr val="FF0000"/></a:outerShdw></a:effectLst>"#
+        );
+        let shadow = table_shadow(&effects, &theme, &default_color_map()).unwrap();
+        (shadow.shadow.color, shadow.picture_color)
+    };
+    let (red, blue) = (Color::new(255, 0, 0), Color::new(0, 0, 255));
+    assert_eq!(colors(true, ""), (red, blue));
+    assert_eq!(colors(true, r#" blurRad="12700""#), (blue, blue));
+    assert_eq!(colors(false, ""), (red, red));
 }

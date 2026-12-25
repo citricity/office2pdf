@@ -2104,6 +2104,7 @@ fn sales_bar_chart() -> crate::ir::Chart {
         categories: vec!["Q1".to_string(), "Q2".to_string()],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -2423,6 +2424,7 @@ fn sheet_page_with_chart_print_scale(print_scale: f64) -> SheetPage {
         categories: vec!["Q1".to_string(), "Q2".to_string()],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -2537,6 +2539,7 @@ fn test_table_page_with_chart_at_end() {
         categories: vec!["A".to_string()],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -6904,8 +6907,8 @@ fn a_page_anchored_header_shape_reserves_space_without_measurable_text_metrics()
                 rotation_deg: None,
                 opacity: None,
                 stroke_opacity: None,
+                stroke_gradient: None,
                 shadow: None,
-                top_bevel: None,
             }),
             frame: HeaderFooterFrame {
                 x: Some(0.0),
@@ -7397,22 +7400,26 @@ fn a_behind_text_header_banner_is_drawn_on_the_background_layer() {
                     GradientStop {
                         position: 0.0,
                         color: Color::new(0x9F, 0xDF, 0xBF),
+                        alpha: None,
                     },
                     GradientStop {
                         position: 1.0,
                         color: Color::new(0x4E, 0xB3, 0xCF),
+                        alpha: None,
                     },
                 ],
                 angle: 32.0,
                 path: None,
+                eased: false,
+                ..GradientFill::default()
             }),
             pattern_fill: None,
             stroke: None,
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: None,
-            top_bevel: None,
         }),
         // Wider than the 595.28pt page, centred, so it hangs off both edges.
         width: 609.12,
@@ -8031,8 +8038,8 @@ fn test_sheet_line_shape_paints_as_a_stroked_line_in_the_drawing_layer() {
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: None,
-            top_bevel: None,
         },
         clip_window: None,
     });
@@ -9199,8 +9206,8 @@ fn test_shaped_sheet_text_box_draws_its_outline_and_turns_with_its_text() {
             rotation_deg: Some(30.0),
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: None,
-            top_bevel: None,
         }),
         text_rotation_deg: None,
     });

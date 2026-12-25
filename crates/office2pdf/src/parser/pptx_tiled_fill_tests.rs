@@ -1,3 +1,7 @@
+use quick_xml::Reader;
+use quick_xml::events::Event;
+
+use super::super::shapes::parse_src_rect;
 use super::*;
 
 /// A 60 by 40 picture in four colours, as a PNG that may state a density.
@@ -28,7 +32,17 @@ fn quarters(density: Option<f64>) -> Vec<u8> {
 }
 
 fn tile(xml: &str) -> (PictureTile, Option<ImageCrop>) {
-    background_tile(&format!("<p:bg><p:bgPr>{xml}</p:bgPr></p:bg>")).unwrap()
+    let mut reader: Reader<&[u8]> = Reader::from_str(xml);
+    let mut crop: Option<ImageCrop> = None;
+    loop {
+        match reader.read_event().unwrap() {
+            Event::Empty(ref element) if element.local_name().as_ref() == b"srcRect" => {
+                crop = parse_src_rect(element);
+            }
+            Event::Empty(ref element) => return (read_tile(element), crop),
+            other => panic!("{other:?}"),
+        }
+    }
 }
 
 /// The colour at a point of a 200 by 130 box.
@@ -93,4 +107,63 @@ fn hostile_tiles_are_refused_or_bounded() {
         stated_density(b"\x89PNG\r\n\x1a\n\xff\xff\xff\xffabcd"),
         (96.0, 96.0)
     );
+}
+
+#[test]
+fn a_dense_picture_is_thinned_out_before_it_repeats() {
+    // One pixel black, one white: at 400 to the inch two make one printed.
+    let checks = image::RgbImage::from_fn(200, 200, |x, _| {
+        image::Rgb([if x % 2 == 0 { 0 } else { 255 }; 3])
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    checks.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    let (tile, _) = tile(r#"<a:tile sx="24000" sy="24000"/>"#);
+    let filled = repeat_picture(&out.into_inner(), None, &tile, (72.0, 72.0)).unwrap();
+    let filled = image::load_from_memory(&filled).unwrap().into_rgb8();
+    let [grey, ..] = filled.get_pixel(50, 50).0;
+    assert!((100..156).contains(&grey), "{grey}");
+}
+
+/// `a:fillOverlay blend="mult"` darkens the picture by its gradient's colour.
+#[test]
+fn an_overlay_multiplies_the_picture() {
+    use crate::ir::{Color, GradientFill, GradientStop};
+    let stop = |position: f64, value: u8, alpha: Option<f64>| GradientStop {
+        position,
+        color: Color::new(value, value, value),
+        alpha,
+    };
+    let overlay = |stops: Vec<GradientStop>| GradientFill {
+        stops,
+        ..GradientFill::default()
+    };
+    const WHOLE: [(f64, f64); 2] = [(0.0, 1.0); 2];
+    let picture: Vec<u8> = quarters(None);
+    let size = (200.0, 130.0);
+    let dark = overlay(vec![stop(0.0, 0, None), stop(1.0, 255, None)]);
+    let filled = multiply_picture(&picture, &dark, size, WHOLE).unwrap();
+    let [red, ..] = at(&filled, 2.0, 5.0);
+    assert!(red < 10, "{red}");
+    let [red, green, _] = at(&filled, 198.0, 125.0);
+    assert!(red > 245 && (210..=220).contains(&green), "{red} {green}");
+    // With its left half cropped away, the gradient starts at its middle.
+    let filled = multiply_picture(&picture, &dark, size, [(-1.0, 1.0), (0.0, 1.0)]).unwrap();
+    let [red, ..] = at(&filled, 102.0, 5.0);
+    assert!(red < 10, "{red}");
+    // PowerPoint mixes the overlay's two colours as light, as in any fill.
+    let mixed = GradientFill {
+        eased: true,
+        ..dark.clone()
+    };
+    let filled = multiply_picture(&picture, &mixed, size, WHOLE).unwrap();
+    let [red, ..] = at(&filled, 98.0, 5.0);
+    assert!((180..=190).contains(&red), "{red}");
+    // Half see-through black leaves half.
+    let veil = overlay(vec![stop(0.0, 0, Some(0.5)), stop(1.0, 0, Some(0.5))]);
+    let filled = multiply_picture(&picture, &veil, size, WHOLE).unwrap();
+    assert_eq!(at(&filled, 5.0, 5.0)[0], 128);
+    // Nothing to paint with, or on.
+    assert!(multiply_picture(&picture, &overlay(Vec::new()), size, WHOLE).is_none());
+    assert!(multiply_picture(&picture, &dark, (0.0, 130.0), WHOLE).is_none());
+    assert!(multiply_picture(b"no picture", &dark, size, WHOLE).is_none());
 }

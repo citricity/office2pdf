@@ -26,6 +26,22 @@ struct Fit {
     r_squared: f64,
 }
 
+/// The points of series `s` by the values its axis counts, a stacked point's
+/// being its stack's so far: a category chart's stand at 1, 2, 3, ...
+fn drawn_points(chart: &Chart, s: usize) -> Vec<(f64, f64)> {
+    let mut drawn: Vec<(f64, f64)> = points(chart, &chart.series[s]);
+    let heights = (0..chart.series[s].values.len())
+        .filter(|index| chart.series[s].value_at_point(*index).is_some())
+        .map(|index| series_span(chart, s, index, 0.0).map_or(f64::NAN, |span| span.end));
+    if !is_xy_chart(chart) {
+        for (point, height) in drawn.iter_mut().zip(heights) {
+            point.1 = height / whole_on_axis(chart);
+        }
+        drawn.retain(|point| point.1.is_finite());
+    }
+    drawn
+}
+
 /// The points of a series, by value: a category chart's stand at 1, 2, 3, ...
 fn points(chart: &Chart, series: &crate::ir::ChartSeries) -> Vec<(f64, f64)> {
     let xy: bool = is_xy_chart(chart);
@@ -227,11 +243,22 @@ impl Fit {
             _ => {
                 let mut parts: Vec<(String, bool)> = Vec::new();
                 let mut open: String = "y = ".to_string();
+                let mut first: bool = true;
                 for (power, factor) in self.coefficients.iter().enumerate().skip(1).rev() {
-                    if parts.is_empty() {
-                        open.push_str(&number(*factor));
-                    } else {
-                        open.push_str(&signed(*factor));
+                    // `y = -x + 20`, and `y = 40` for a level line.
+                    let size: String = number(factor.abs());
+                    if format.is_none() && size == "0" {
+                        continue;
+                    }
+                    open.push_str(match (first, *factor < 0.0) {
+                        (true, true) => "-",
+                        (true, false) => "",
+                        (false, true) => " - ",
+                        (false, false) => " + ",
+                    });
+                    first = false;
+                    if format.is_some() || size != "1" {
+                        open.push_str(&size);
                     }
                     open.push('x');
                     if power > 1 {
@@ -239,7 +266,9 @@ impl Fit {
                         parts.push((power.to_string(), true));
                     }
                 }
-                if a != 0.0 {
+                if first {
+                    open.push_str(&number(a));
+                } else if a != 0.0 {
                     open.push_str(&signed(a));
                 }
                 parts.push(plain(open));
@@ -344,26 +373,69 @@ impl Spread {
     }
 }
 
-/// How far an error bar reaches below and above the point `index` at
-/// `value`, and the value it hangs from.
+/// Where an error bar can hang: a point's own value, where it is drawn on the
+/// axis, and what one of its units comes to there.
+struct Anchorage {
+    value: f64,
+    at: f64,
+    unit: f64,
+}
+
+/// The points of series `s` that have a value, as its error bars measure them.
+fn anchorages(chart: &Chart, s: usize, along_x: bool) -> Vec<(usize, Anchorage)> {
+    let series: &crate::ir::ChartSeries = &chart.series[s];
+    let xy: bool = is_xy_chart(chart);
+    (0..series.values.len())
+        .filter_map(|index| {
+            let value: f64 = series.value_at_point(index)?;
+            let plain = |value: f64| Anchorage {
+                value,
+                at: value,
+                unit: 1.0,
+            };
+            let anchorage: Anchorage = match (along_x, xy) {
+                (true, true) => plain(xy_x_value(series, index)),
+                (true, false) => plain(index as f64 + 1.0),
+                (false, true) => plain(value),
+                (false, false) => {
+                    let span: Span = series_span(chart, s, index, 0.0)?;
+                    Anchorage {
+                        value,
+                        at: span.end,
+                        unit: span.unit,
+                    }
+                }
+            };
+            anchorage.at.is_finite().then_some((index, anchorage))
+        })
+        .collect()
+}
+
+/// How far an error bar reaches below and above point `number` of those that
+/// have a value, and the height it hangs from, all on the axis. The spread is
+/// that of the heights: stacked lines adding up to the same have none.
 fn error_reach(
     bars: &ChartErrorBars,
     spread: &Spread,
-    index: usize,
-    value: f64,
+    number: usize,
+    point: &Anchorage,
 ) -> Option<(f64, f64, f64)> {
     let own = |amounts: &[f64]| -> f64 {
         // One literal amount stands for every point.
-        let only: usize = if amounts.len() == 1 { 0 } else { index };
+        let only: usize = if amounts.len() == 1 { 0 } else { number };
         (amounts.get(only).copied())
             .filter(|amount| amount.is_finite())
             .unwrap_or(0.0)
+            * point.unit
     };
     let (centre, minus, plus): (f64, f64, f64) = match &bars.amount {
-        ChartErrorAmount::Fixed(amount) => (value, *amount, *amount),
+        ChartErrorAmount::Fixed(amount) => {
+            let amount: f64 = amount * point.unit;
+            (point.at, amount, amount)
+        }
         ChartErrorAmount::Percentage(percent) => {
-            let amount: f64 = value.abs() * percent / 100.0;
-            (value, amount, amount)
+            let amount: f64 = point.value.abs() * percent / 100.0 * point.unit;
+            (point.at, amount, amount)
         }
         ChartErrorAmount::StandardDeviation(times) => {
             let amount: f64 = spread.deviation? * times;
@@ -371,9 +443,9 @@ fn error_reach(
         }
         ChartErrorAmount::StandardError => {
             let amount: f64 = spread.deviation? / spread.count.sqrt();
-            (value, amount, amount)
+            (point.at, amount, amount)
         }
-        ChartErrorAmount::Custom { plus, minus } => (value, own(minus), own(plus)),
+        ChartErrorAmount::Custom { plus, minus } => (point.at, own(minus), own(plus)),
     };
     [minus, plus, centre]
         .iter()
@@ -385,21 +457,22 @@ fn error_reach(
         ))
 }
 
-/// The values the error bars of `series` along one axis reach.
-fn error_ends(chart: &Chart, series: &crate::ir::ChartSeries, along_x: bool) -> Vec<f64> {
-    let points: Vec<(f64, f64)> = points(chart, series);
-    let values: Vec<f64> = points
-        .iter()
-        .map(|point| if along_x { point.0 } else { point.1 })
-        .collect();
-    let spread = Spread::of(&values);
-    series
+fn spread_of(points: &[(usize, Anchorage)]) -> Spread {
+    let heights: Vec<f64> = points.iter().map(|(_, point)| point.at).collect();
+    Spread::of(&heights)
+}
+
+/// What the error bars of series `s` along one axis reach on it.
+fn error_ends(chart: &Chart, s: usize, along_x: bool) -> Vec<f64> {
+    let points: Vec<(usize, Anchorage)> = anchorages(chart, s, along_x);
+    let spread: Spread = spread_of(&points);
+    chart.series[s]
         .error_bars
         .iter()
         .filter(|bars| bars.along_x == along_x)
         .flat_map(|bars| {
-            values.iter().enumerate().filter_map(|(at, value)| {
-                error_reach(bars, &spread, at, *value)
+            points.iter().enumerate().filter_map(|(at, (_, point))| {
+                error_reach(bars, &spread, at, point)
                     .map(|(minus, plus, centre)| [centre - minus, centre + plus])
             })
         })
@@ -412,17 +485,16 @@ fn error_ends(chart: &Chart, series: &crate::ir::ChartSeries, along_x: bool) -> 
 /// reach along that axis.
 pub(super) fn scaled_chart(chart: &Chart, posed: Chart, along_x: bool) -> Chart {
     let mut scaled: Chart = posed;
-    if chart.grouping == ChartGrouping::PercentStacked
-        || matches!(chart.chart_type, ChartType::Bar) && along_x
-    {
+    if matches!(chart.chart_type, ChartType::Bar) && along_x {
         return scaled;
     }
-    for series in &chart.series {
-        let mut reached: Vec<f64> = error_ends(chart, series, along_x);
-        let points: Vec<(f64, f64)> = points(chart, series);
+    for (s, series) in chart.series.iter().enumerate() {
+        let mut reached: Vec<f64> = error_ends(chart, s, along_x);
+        let points: Vec<(f64, f64)> = drawn_points(chart, s);
+        let up: f64 = whole_on_axis(chart);
         for trend in &series.trendlines {
             if let Some((run, _)) = trend_run(trend, &points) {
-                reached.extend(run.iter().map(|(x, y)| if along_x { *x } else { *y }));
+                reached.extend(run.iter().map(|(x, y)| if along_x { *x } else { *y * up }));
             }
         }
         reached.retain(|value| value.is_finite());
@@ -432,6 +504,12 @@ pub(super) fn scaled_chart(chart: &Chart, posed: Chart, along_x: bool) -> Chart 
             let mut reach: crate::ir::ChartSeries = series.clone();
             reach.values = vec![low, high];
             reach.plot_type = Some(ChartType::Line);
+            // Not one more series of the stack.
+            reach.drawn = Some(crate::ir::ChartDrawnValues {
+                values: reach.values.clone(),
+                units: Vec::new(),
+                shares: false,
+            });
             if along_x {
                 reach.value_axis = ChartValueAxisRole::Primary;
             }
@@ -473,7 +551,7 @@ pub(super) fn trend_stroke(trend: &ChartTrendline) -> Option<String> {
 impl Canvas<'_> {
     /// Where the value `(x, y)` of `series` is plotted, whatever its axes.
     fn place(&self, series: &crate::ir::ChartSeries, (x, y): (f64, f64)) -> (f64, f64) {
-        let up: f64 = self.scale_of(series).raw_fraction(y);
+        let up: f64 = (self.scale_of(series)).raw_fraction(y * whole_on_axis(self.chart));
         if self.horizontal {
             return (self.plot.x + up * self.plot.w, self.category_y_at(x - 1.0));
         }
@@ -488,10 +566,6 @@ impl Canvas<'_> {
 
     pub(super) fn write_error_bars(&self, out: &mut String) {
         for (s, series) in self.chart.series.iter().enumerate() {
-            let points: Vec<(f64, f64)> = points(self.chart, series);
-            let indices: Vec<usize> = (0..series.values.len())
-                .filter(|index| series.value_at_point(*index).is_some())
-                .collect();
             for bars in &series.error_bars {
                 let Some(stroke) = stroke_of(bars.line, None, None) else {
                     continue;
@@ -500,13 +574,10 @@ impl Canvas<'_> {
                 if bars.along_x && self.x_scale.is_none() {
                     continue;
                 }
-                let values: Vec<f64> = points
-                    .iter()
-                    .map(|point| if bars.along_x { point.0 } else { point.1 })
-                    .collect();
-                let spread = Spread::of(&values);
-                for (at, (index, value)) in indices.iter().zip(&values).enumerate() {
-                    let Some((minus, plus, centre)) = error_reach(bars, &spread, at, *value) else {
+                let points: Vec<(usize, Anchorage)> = anchorages(self.chart, s, bars.along_x);
+                let spread: Spread = spread_of(&points);
+                for (at, (index, point)) in points.iter().enumerate() {
+                    let Some((minus, plus, centre)) = error_reach(bars, &spread, at, point) else {
                         continue;
                     };
                     let Some((x, y)) = self.mark_of(s, *index) else {
@@ -516,13 +587,7 @@ impl Canvas<'_> {
                         (true, Some(scale)) => scale,
                         _ => self.scale_of(series),
                     };
-                    // A stacked point hangs its bar from the stack's height.
-                    let lift: f64 = if self.stacks(series) && !bars.along_x {
-                        self.span(s, *index).map_or(0.0, |span| span.end - value)
-                    } else {
-                        0.0
-                    };
-                    let along = |value: f64| scale.fraction(value + lift);
+                    let along = |value: f64| scale.fraction(value);
                     let across: bool = bars.along_x || self.horizontal;
                     let end = |value: f64| {
                         if across {
@@ -540,7 +605,7 @@ impl Canvas<'_> {
                         continue;
                     }
                     for (reach, tip) in [(minus, low), (plus, high)] {
-                        let inside: bool = (scale.min..=scale.max).contains(&(tip + lift));
+                        let inside: bool = (scale.min..=scale.max).contains(&tip);
                         if reach == 0.0 || !inside {
                             continue;
                         }
@@ -578,8 +643,8 @@ impl Canvas<'_> {
     }
 
     pub(super) fn write_trendlines(&self, out: &mut String) {
-        for series in &self.chart.series {
-            let points: Vec<(f64, f64)> = points(self.chart, series);
+        for (s, series) in self.chart.series.iter().enumerate() {
+            let points: Vec<(f64, f64)> = drawn_points(self.chart, s);
             for trend in &series.trendlines {
                 let Some((run, fit)) = trend_run(trend, &points) else {
                     continue;

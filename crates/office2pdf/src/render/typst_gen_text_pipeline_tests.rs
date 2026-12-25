@@ -413,8 +413,8 @@ fn test_generate_shape_shadow_all_kinds() {
                     stroke: None,
                     opacity: None,
                     stroke_opacity: None,
+                    stroke_gradient: None,
                     shadow: Some(shadow.clone()),
-                    top_bevel: None,
                     rotation_deg: None,
                 }),
             }],
@@ -510,9 +510,12 @@ fn test_gradient_single_stop_fallback_to_solid() {
             stops: vec![GradientStop {
                 position: 0.5,
                 color: Color::new(255, 128, 0),
+                alpha: None,
             }],
             angle: 0.0,
             path: None,
+            eased: false,
+            ..GradientFill::default()
         }),
         links: Vec::new(),
     });
@@ -544,14 +547,18 @@ fn test_gradient_two_stops_still_works() {
                 GradientStop {
                     position: 0.0,
                     color: Color::new(255, 0, 0),
+                    alpha: None,
                 },
                 GradientStop {
                     position: 1.0,
                     color: Color::new(0, 0, 255),
+                    alpha: None,
                 },
             ],
             angle: 90.0,
             path: None,
+            eased: false,
+            ..GradientFill::default()
         }),
         links: Vec::new(),
     });
@@ -3219,6 +3226,20 @@ fn test_tracked_run_in_a_substituted_face_stays_unkerned() {
         source.contains("kerning: false"),
         "a tracked run whose face is substituted stays unkerned: {source}"
     );
+}
+
+#[test]
+fn a_spaced_run_on_a_slide_is_kerned_in_a_stand_in_with_the_same_pairs() {
+    use crate::render::font_context::FontSearchContext;
+    let context = FontSearchContext::for_test(Vec::new(), &["Carlito"], &[], &[]);
+    let kerns = |family: &str| {
+        crate::render::font_subst::with_font_search_context(Some(&context), || {
+            crate::render::font_subst::has_kerning_twin(family)
+        })
+    };
+    assert!(kerns("Calibri"));
+    assert!(!kerns("Arial"));
+    assert!(!kerns("Posterama"));
 }
 
 // ── Excel's whole-point advance grid (issue #1088) ───────────────

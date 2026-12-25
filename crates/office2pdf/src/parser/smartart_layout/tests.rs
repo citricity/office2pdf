@@ -457,3 +457,150 @@ fn a_walk_over_all_siblings_for_each_of_them_is_cut_short() {
     );
     assert!(draw(&data(&points, "", ""), &layout, None).is_none());
 }
+
+/// A curved connector is an arrow round the circle of its stated diameter,
+/// with the adjustments PowerPoint saves for a segmented cycle.
+#[test]
+fn a_curved_connector_is_an_arrow_round_its_circle() {
+    let drawn = |ends: &str| {
+        let constraint = |kind: &str, name: &str, from: &str, share: f64| {
+            format!(
+                "<dgm:constr type=\"{kind}\" for=\"ch\" forName=\"{name}\" \
+                 refType=\"{from}\" fact=\"{share}\"/>"
+            )
+        };
+        let constraints = [
+            constraint("l", "a", "w", 0.5),
+            constraint("t", "a", "h", 0.08),
+            constraint("l", "b", "w", 0.92),
+            constraint("t", "b", "h", 0.5),
+            constraint("h", "arrow", "w", 0.08),
+            constraint("diam", "arrow", "w", 0.84),
+        ]
+        .concat();
+        let place = |name: &str| {
+            format!(
+                "<dgm:layoutNode name=\"{name}\"><dgm:alg type=\"sp\"/><dgm:shape/>\
+                 </dgm:layoutNode>"
+            )
+        };
+        let layout = definition(&format!(
+            "<dgm:alg type=\"composite\"><dgm:param type=\"ar\" val=\"1\"/></dgm:alg><dgm:shape/>\
+             <dgm:constrLst>{constraints}</dgm:constrLst>{}{}\
+             <dgm:layoutNode name=\"arrow\" styleLbl=\"sibTrans2D1\"><dgm:alg type=\"conn\">\
+             <dgm:param type=\"connRout\" val=\"curve\"/>\
+             <dgm:param type=\"srcNode\" val=\"a\"/><dgm:param type=\"dstNode\" val=\"b\"/>\
+             <dgm:param type=\"begPts\" val=\"tL\"/><dgm:param type=\"endPts\" val=\"tL\"/>{ends}\
+             </dgm:alg><dgm:shape type=\"conn\"/></dgm:layoutNode>",
+            place("a"),
+            place("b"),
+        ));
+        draw(&data(&[("1", "doc", "One")], "", ""), &layout, None).expect("a drawing")
+    };
+    let adjustments = |drawing: &str| -> Vec<i64> {
+        drawing
+            .split("fmla=\"val ")
+            .skip(1)
+            .map(|rest| rest[..rest.find('"').unwrap()].parse().unwrap())
+            .collect()
+    };
+    let forward = drawn("");
+    assert!(forward.contains("prst=\"circularArrow\""), "{forward}");
+    let [shaft, head, tip, start, wing] = adjustments(&forward)[..] else {
+        panic!("{forward}")
+    };
+    assert_eq!((shaft, wing), (5085, 5932));
+    // Half the breadth along the circle; the tip itself stands due east.
+    assert!((head - 327_400).abs() < 100, "{head}");
+    assert!((tip + head).rem_euclid(21_600_000) < 100, "{tip}");
+    assert!((start - 16_200_000).abs() < 100, "{start}");
+
+    let back =
+        drawn("<dgm:param type=\"begSty\" val=\"arr\"/><dgm:param type=\"endSty\" val=\"noArr\"/>");
+    assert!(back.contains("flipH=\"1\""), "{back}");
+    let mirrored = adjustments(&back);
+    assert!((mirrored[3] - 10_800_000).abs() < 100, "{back}");
+    assert!(
+        (mirrored[2] + mirrored[1] - 16_200_000).abs() < 100,
+        "{back}"
+    );
+}
+
+/// The levels of a pyramid are cut from one triangle: a lone level is all of
+/// it, as PowerPoint draws it, and the lower of two starts where the upper ends.
+#[test]
+fn a_pyramids_levels_have_the_sides_of_one_triangle() {
+    let layout = definition(
+        "<dgm:alg type=\"pyra\"><dgm:param type=\"linDir\" val=\"fromB\"/></dgm:alg><dgm:shape/>\
+         <dgm:forEach axis=\"ch\" ptType=\"node\"><dgm:layoutNode name=\"slice\">\
+         <dgm:alg type=\"composite\"/><dgm:shape/><dgm:layoutNode name=\"level\" \
+         styleLbl=\"node1\"><dgm:alg type=\"sp\"/><dgm:shape type=\"trapezoid\"/>\
+         </dgm:layoutNode></dgm:layoutNode></dgm:forEach>",
+    );
+    let slants = |points: &[(&str, &str, &str)]| -> Vec<i64> {
+        draw(&data(points, "", ""), &layout, None)
+            .expect("a drawing")
+            .split("fmla=\"val ")
+            .skip(1)
+            .map(|rest| rest[..rest.find('"').unwrap()].parse().unwrap())
+            .collect()
+    };
+    // 100 by 50 mm: half the width over the height, then the same of a half.
+    assert_eq!(slants(&[("1", "doc", "One")]), [100_000]);
+    assert_eq!(
+        slants(&[("1", "doc", "One"), ("2", "doc", "Two")]),
+        [100_000, 100_000]
+    );
+}
+
+/// A gap that states its own size gives way with the boxes it is between.
+#[test]
+fn a_line_scales_its_fixed_gaps_as_well() {
+    let layout = boxes(
+        "<dgm:alg type=\"lin\"/>",
+        "<dgm:constr type=\"w\" for=\"ch\" forName=\"node\" refType=\"w\"/>\
+         <dgm:constr type=\"h\" for=\"ch\" forName=\"node\" refType=\"h\"/>\
+         <dgm:constr type=\"w\" for=\"ch\" forName=\"space\" val=\"50\"/>",
+        SPACE,
+    );
+    let drawn = shapes(&draw(&data(&THREE, "", ""), &layout, None).unwrap());
+    // Three boxes of 100 mm and two gaps of 50 mm share the 100 mm.
+    for (index, shape) in drawn.iter().enumerate() {
+        assert_at(shape, [index as f64 * 37.5, 0.0, 25.0, 50.0]);
+    }
+}
+
+/// A shape whose margins are a share of its height grows until its text fits
+/// between them, and the font stays as large as the column has room for.
+#[test]
+fn a_shape_grows_for_its_text_and_its_margins() {
+    let margins: String = ["tMarg", "bMarg"]
+        .map(|kind| {
+            format!(
+                "<dgm:constr type=\"{kind}\" for=\"ch\" forName=\"node\" refType=\"h\" \
+                 refFor=\"ch\" refForName=\"node\" fact=\"0.6\"/>"
+            )
+        })
+        .concat();
+    let layout = boxes(
+        "<dgm:alg type=\"lin\"><dgm:param type=\"linDir\" val=\"fromT\"/></dgm:alg>",
+        &format!(
+            "<dgm:constr type=\"w\" for=\"ch\" forName=\"node\" refType=\"w\"/>\
+             <dgm:constr type=\"primFontSz\" for=\"ch\" forName=\"node\" op=\"equ\" val=\"30\"/>\
+             <dgm:constr type=\"h\" for=\"ch\" forName=\"node\" refType=\"primFontSz\" \
+             refFor=\"ch\" refForName=\"node\" fact=\"0.1\"/>{margins}"
+        ),
+        "",
+    )
+    .replace(
+        "<dgm:rule type=\"primFontSz\" val=\"5\" fact=\"NaN\" max=\"NaN\"/></dgm:ruleLst>\
+         </dgm:layoutNode></dgm:forEach>",
+        "<dgm:rule type=\"h\" val=\"INF\" fact=\"NaN\" max=\"NaN\"/></dgm:ruleLst>\
+         </dgm:layoutNode></dgm:forEach><dgm:ruleLst><dgm:rule type=\"primFontSz\" for=\"ch\" \
+         forName=\"node\" val=\"5\" fact=\"NaN\" max=\"NaN\"/></dgm:ruleLst>",
+    );
+    assert!(layout.contains("INF"));
+    let drawn = shapes(&draw(&data(&THREE, "", ""), &layout, None).unwrap());
+    let font: f64 = drawn[0].font.unwrap();
+    assert!(font > 20.0, "{drawn:?}");
+}

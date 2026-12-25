@@ -13,6 +13,9 @@ type Line = (Vec<(usize, f64)>, f64, f64);
 /// Constraint passes one diagram may cost; past it the current state stands.
 const MAX_WORK: usize = 60_000_000;
 const TOLERANCE: f64 = 1.0e-3;
+/// How often a shape grows for its text before its height stands: each pass
+/// leaves the share of the last growth that went to the margins.
+const MAX_GROWTH_PASSES: usize = 24;
 
 /// What the solver has decided about a node so far.
 #[derive(Debug, Clone)]
@@ -29,6 +32,8 @@ pub(super) struct State {
     pub(super) shrink: [f64; 2],
     /// The size the user set the shape's text to, which nothing changes.
     pub(super) fixed_font: Option<f64>,
+    /// How far each side of a pyramid's level leans in.
+    pub(super) slant: Option<f64>,
     /// Whether another shape's font size sets this one's, primary first.
     pub(super) is_tied: [bool; 2],
     /// Whether the height is defined as equal to the width, and by how much
@@ -69,6 +74,7 @@ impl Default for State {
             scale: [1.0; 2],
             shrink: [1.0; 2],
             fixed_font: None,
+            slant: None,
             is_tied: [false; 2],
             is_square: false,
             is_given: [false; 2],
@@ -338,7 +344,7 @@ impl<'a, 'm> Solver<'a, 'm> {
             if self.nodes[index].algorithm.kind == "lin" {
                 for axis in 0..2 {
                     if ratio[axis] < 1.0 {
-                        self.nodes[index].solve.scale[axis] *= ratio[axis];
+                        self.scale_line(index, axis, ratio[axis]);
                     }
                 }
             } else {
@@ -364,6 +370,35 @@ impl<'a, 'm> Solver<'a, 'm> {
                     let children = self.nodes[index].children.clone();
                     self.shrink_children(index, axis, &children);
                 }
+            }
+        }
+    }
+
+    /// Scale everything in a line by one factor: the children sized by the
+    /// line, and once those give way also the ones (gaps and overlaps, mostly)
+    /// that take their size from elsewhere.
+    fn scale_line(&mut self, index: usize, axis: usize, ratio: f64) {
+        let children = self.nodes[index].children.clone();
+        let extents = |solver: &Self| -> Vec<f64> {
+            children
+                .iter()
+                .map(|child| extent(&solver.nodes, *child, axis))
+                .collect()
+        };
+        let before: Vec<f64> = extents(self);
+        self.nodes[index].solve.scale[axis] *= ratio;
+        self.evaluate();
+        let kept: Vec<bool> = extents(self)
+            .iter()
+            .zip(&before)
+            .map(|(now, was)| (now - was).abs() <= 1.0e-6 * was.abs())
+            .collect();
+        if kept.iter().all(|kept| *kept) {
+            return;
+        }
+        for ((child, kept), was) in children.iter().zip(kept).zip(before) {
+            if kept && was != 0.0 {
+                self.nodes[*child].solve.shrink[axis] *= ratio;
             }
         }
     }
@@ -683,11 +718,16 @@ impl<'a, 'm> Solver<'a, 'm> {
             }
         }
         self.evaluate();
-        let mut grew = false;
-        for (node, rule) in growing {
-            grew |= self.grow(node, 1, &rule);
-        }
-        if grew {
+        // The margins of a shape may be a share of its height, and then take
+        // part of what it grew by.
+        for _ in 0..MAX_GROWTH_PASSES {
+            let mut grew = false;
+            for (node, rule) in &growing {
+                grew |= self.grow(*node, 1, rule);
+            }
+            if !grew || self.exhausted() {
+                break;
+            }
             self.evaluate();
         }
     }
@@ -1503,6 +1543,8 @@ impl<'a, 'm> Solver<'a, 'm> {
             for part in self.nodes[child].children.clone() {
                 self.nodes[part].solve.size = [width, height];
                 self.nodes[part].solve.at = [0.0; 2];
+                // The level's sides lie on the triangle's.
+                self.nodes[part].solve.slant = Some(size[0] * share / 2.0);
             }
         }
         self.nodes[index].solve.content = size;

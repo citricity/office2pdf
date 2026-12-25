@@ -2145,8 +2145,8 @@ fn default_anchor_shape() -> crate::ir::Shape {
         rotation_deg: None,
         opacity: None,
         stroke_opacity: None,
+        stroke_gradient: None,
         shadow: None,
-        top_bevel: None,
     }
 }
 
@@ -2193,7 +2193,11 @@ pub(in crate::parser) fn parse_docx_shape_gradient(
                     crate::parser::drawingml::parse_color_from_start(reader, element, &scheme)
                 };
                 if let (Some(position), Some(color)) = (pending_position, parsed.color) {
-                    stops.push(crate::ir::GradientStop { position, color });
+                    stops.push(crate::ir::GradientStop {
+                        position,
+                        color,
+                        alpha: None,
+                    });
                     pending_position = None;
                 }
             }
@@ -2211,6 +2215,8 @@ pub(in crate::parser) fn parse_docx_shape_gradient(
         stops,
         angle,
         path: None,
+        eased: false,
+        ..crate::ir::GradientFill::default()
     })
 }
 

@@ -21,9 +21,13 @@ use crate::ir::{
     ChartStyleLook, Color, GradientFill,
 };
 
-/// The size of an automatic marker, and the weight of an automatic line, of
-/// the chart styles that shade their marks.
-const SHADED_STYLE_LINE_PT: f64 = 3.75;
+/// The weight of an automatic series line in weights of the theme's first
+/// line: in the chart styles that shade their marks, and in the others.
+const SHADED_STYLE_LINE_WEIGHTS: f64 = 5.0;
+const PLAIN_STYLE_LINE_WEIGHTS: f64 = 3.0;
+
+/// The weight of the first line of Office's own themes, in points.
+const THEME_LINE_PT: f64 = 0.75;
 
 /// The theme and colour map of the chart at `chart_path`: the slide's, with
 /// what the chart's own theme part (`themeOverride`) and `c:clrMapOvr` put in
@@ -113,9 +117,16 @@ fn own_color_map(chart_xml: &str) -> Option<ColorMapData> {
 pub(super) fn apply_style_look(
     chart: &mut Chart,
     chart_xml: &str,
+    written_before_2010: bool,
     theme: &ThemeData,
     map: &ColorMapData,
 ) {
+    let theme_line_pt: f64 = theme
+        .line_styles
+        .first()
+        .map(|line| line.width_emu as f64 / 12_700.0)
+        .filter(|width| *width > 0.0)
+        .unwrap_or(THEME_LINE_PT);
     let style: i64 = chart.axis_details.chart_style.unwrap_or(2) % 100;
     let shaded: bool = (17..=32).contains(&style) || style > 40;
     let effect: i64 = match style {
@@ -158,7 +169,14 @@ pub(super) fn apply_style_look(
     let look: Arc<ChartStyleLook> = Arc::new(ChartStyleLook {
         marks,
         shadow: resolve_effect_ref(effect, None, theme, map),
-        line_pt: shaded.then_some(SHADED_STYLE_LINE_PT),
+        line_pt: Some(
+            theme_line_pt
+                * if shaded {
+                    SHADED_STYLE_LINE_WEIGHTS
+                } else {
+                    PLAIN_STYLE_LINE_WEIGHTS
+                },
+        ),
     });
     for series in &mut chart.series {
         series.style_look = Some(look.clone());
@@ -167,7 +185,77 @@ pub(super) fn apply_style_look(
             series.invert_if_negative.get_or_insert(false);
         }
     }
-    apply_style_chrome(chart, style, chart_xml, text, light);
+    // A file of a later version that names its style for old versions alone,
+    // or none at all, draws its lines in the plain text colour.
+    let plain: bool =
+        !written_before_2010 && !chart_xml.contains("c14:style ") && (1..=32).contains(&style);
+    let line_of = |share: f64| -> Color {
+        if plain {
+            return text;
+        }
+        let tinted: Color = tint(text, Color::new(255, 255, 255), share);
+        resolve_theme_line_color(1, tinted, theme, map).unwrap_or(tinted)
+    };
+    let lines = ChromeLines {
+        width_pt: theme_line_pt,
+        major: line_of(0.75),
+        minor: line_of(0.5),
+        text,
+    };
+    apply_style_chrome(chart, style, &lines, light);
+    apply_theme_line_width(chart, theme_line_pt);
+}
+
+/// The automatic lines of a chart style.
+struct ChromeLines {
+    width_pt: f64,
+    /// Of the axes and the major gridlines.
+    major: Color,
+    /// Of the minor gridlines.
+    minor: Color,
+    text: Color,
+}
+
+/// Give every line of the chart that states no width of its own the width of
+/// the theme's first line.
+fn apply_theme_line_width(chart: &mut Chart, theme_line_pt: f64) {
+    if (theme_line_pt - THEME_LINE_PT).abs() < 0.01 {
+        return;
+    }
+    let details = &mut chart.axis_details;
+    let of_series = chart.series.iter_mut().flat_map(|series| {
+        std::iter::once(&mut series.marker_style.line)
+            .chain(series.trendlines.iter_mut().map(|trend| &mut trend.line))
+            .chain(series.error_bars.iter_mut().map(|bars| &mut bars.line))
+    });
+    for line in [
+        &mut chart.category_axis_line,
+        &mut chart.value_axis_line,
+        &mut chart.major_gridline_line,
+    ]
+    .into_iter()
+    .chain(details.category_gridline.as_mut())
+    .chain(details.value_gridline.as_mut())
+    .chain(details.pose.category_minor_gridline.as_mut())
+    .chain(details.pose.value_minor_gridline.as_mut())
+    .chain(details.high_low_lines.as_mut())
+    .chain(chart.data_table.as_mut().map(|table| &mut table.line))
+    .chain(of_series)
+    {
+        match line {
+            ChartLine::Automatic => {
+                *line = ChartLine::Explicit {
+                    width_pt: Some(theme_line_pt),
+                    color: None,
+                    alpha: None,
+                }
+            }
+            ChartLine::Explicit { width_pt, .. } => {
+                width_pt.get_or_insert(theme_line_pt);
+            }
+            ChartLine::Suppressed => {}
+        }
+    }
 }
 
 /// An automatic colour goes by the series' `c:idx`, not by its place in the
@@ -200,27 +288,30 @@ fn color_series_by_index(chart: &mut Chart, chart_xml: &str, style: i64) {
 
 /// What a chart style draws round the marks: the lines of the axes and the
 /// grid and, from style 33 on, the plot area, the frame and the text.
-fn apply_style_chrome(chart: &mut Chart, style: i64, chart_xml: &str, text: Color, light: Color) {
+fn apply_style_chrome(chart: &mut Chart, style: i64, lines: &ChromeLines, light: Color) {
     let white = Color::new(255, 255, 255);
-    // A style the file states for old versions alone draws its lines in the
-    // plain text colour.
-    let plain: bool = chart_xml.contains("c:style ") && !chart_xml.contains("c14:style ");
-    let line: Color = if plain && style <= 32 {
-        text
-    } else {
-        tint(text, white, 0.7616)
-    };
-    let automatic: Color = Color::new(0x86, 0x86, 0x86);
-    if line != automatic && style <= 40 {
-        for part in [
+    let (line, text): (Color, Color) = (lines.major, lines.text);
+    if style <= 40 {
+        let details = &mut chart.axis_details;
+        for (part, line) in [
             &mut chart.category_axis_line,
             &mut chart.value_axis_line,
             &mut chart.major_gridline_line,
         ]
         .into_iter()
-        .chain(chart.axis_details.value_gridline.as_mut())
-        .chain(chart.axis_details.category_gridline.as_mut())
-        {
+        .chain(details.value_gridline.as_mut())
+        .chain(details.category_gridline.as_mut())
+        .chain(chart.data_table.as_mut().map(|table| &mut table.line))
+        .map(|part| (part, lines.major))
+        .chain(
+            details
+                .pose
+                .category_minor_gridline
+                .as_mut()
+                .into_iter()
+                .chain(details.pose.value_minor_gridline.as_mut())
+                .map(|part| (part, lines.minor)),
+        ) {
             if *part == ChartLine::Automatic {
                 *part = ChartLine::Explicit {
                     width_pt: None,
@@ -255,7 +346,7 @@ fn apply_style_chrome(chart: &mut Chart, style: i64, chart_xml: &str, text: Colo
         chart.text_style.color.get_or_insert(light);
     } else if chart.chart_area_outline == ChartAreaOutline::Default {
         chart.chart_area_outline = ChartAreaOutline::Explicit {
-            width_pt: Some(0.75),
+            width_pt: Some(lines.width_pt),
             color: Some(line),
         };
     }
@@ -312,8 +403,8 @@ fn end_stops(gradient: &GradientFill) -> Option<ChartAreaGradient> {
     })
 }
 
-/// The relationship id of the picture stretched over the chart area: the
-/// `a:blipFill` of the chart space's own `c:spPr`.
+/// The `a:blipFill` of the chart space's own `c:spPr`, which stretches a picture
+/// over the chart area or repeats it there.
 pub(super) fn chart_area_picture(chart_xml: &str) -> Option<String> {
     let mut reader = Reader::from_str(chart_xml);
     let mut path: Vec<Vec<u8>> = Vec::new();
@@ -328,7 +419,15 @@ pub(super) fn chart_area_picture(chart_xml: &str) -> Option<String> {
                         b"blip" => {
                             picture = crate::parser::xml_util::get_attr_str(e, b"r:embed");
                         }
-                        b"stretch" => return picture,
+                        b"stretch" => {
+                            let stretch = "<a:stretch><a:fillRect/></a:stretch>";
+                            return picture.map(|rid| picture_fill(&rid, stretch));
+                        }
+                        b"tile" => {
+                            let written = String::from_utf8_lossy(e.attributes_raw());
+                            let tile: String = format!("<a:tile{written}/>");
+                            return picture.map(|rid| picture_fill(&rid, &tile));
+                        }
                         _ => {}
                     }
                 }
@@ -345,13 +444,12 @@ pub(super) fn chart_area_picture(chart_xml: &str) -> Option<String> {
     }
 }
 
-/// Whether any text of the chart states a size to kern from: `kern="1200"`,
-/// as opposed to none or `kern="0"`.
-fn states_kerning(chart_xml: &str) -> bool {
-    chart_xml
-        .split(" kern=\"")
-        .skip(1)
-        .any(|rest| !rest.starts_with("0\""))
+fn picture_fill(rid: &str, placement: &str) -> String {
+    let rid: String = rid
+        .chars()
+        .filter(|letter| !matches!(letter, '"' | '<' | '&'))
+        .collect();
+    format!(r#"<a:blipFill><a:blip r:embed="{rid}"/>{placement}</a:blipFill>"#)
 }
 
 /// Whether the chart may hold Hebrew, Arabic or their like. The shaper returns
@@ -417,11 +515,15 @@ const MAX_CATEGORIES: usize = 100_000;
 /// levels of a multi-level category axis, and whether a radar is filled.
 pub(super) fn apply_slide_details(chart: &mut Chart, chart_xml: &str, absent_is_true: bool) {
     chart.axis_details.on_slide = true;
-    chart.axis_details.unkerned = !states_kerning(chart_xml) && !may_run_right_to_left(chart_xml);
+    // PowerPoint kerns the titles alone, whatever the chart's text states.
+    chart.axis_details.unkerned = !may_run_right_to_left(chart_xml);
     let (title, legend) = overlays_stated(chart_xml);
     if absent_is_true {
         chart.axis_details.title_overlay |= !title;
         chart.axis_details.legend_overlay |= !legend;
+    }
+    if title_names_nothing(chart_xml) {
+        chart.auto_title_deleted = true;
     }
     chart.axis_details.radar_filled = chart_xml.contains("radarStyle val=\"filled\"");
     let Some((count, mut levels)) = category_levels(chart_xml) else {
@@ -445,6 +547,42 @@ pub(super) fn apply_slide_details(chart: &mut Chart, chart_xml: &str, absent_is_
     }
     chart.categories = categories;
     chart.axis_details.category_levels = levels;
+}
+
+/// Whether the chart's title states a text that is empty, or takes the name of
+/// a lone series whose own is. Excel falls back on a placeholder there; a
+/// slide shows no title.
+fn title_names_nothing(chart_xml: &str) -> bool {
+    /// The text of the elements `tag` names in `xml`.
+    fn text_in(xml: &str, tag: &str) -> bool {
+        xml.split(tag)
+            .skip(1)
+            .filter_map(|rest| rest.split_once('>')?.1.split_once('<'))
+            .any(|(text, _)| !text.trim().is_empty())
+    }
+    let element = |name: &str, xml: &str| -> Option<String> {
+        let (_, rest) = xml.split_once(&format!("<{name}>"))?;
+        Some(rest.split_once(&format!("</{name}>"))?.0.to_string())
+    };
+    let before_plot: &str = chart_xml
+        .split_once("<c:plotArea>")
+        .map_or("", |(before, _)| before);
+    let Some(title) = element("c:title", before_plot) else {
+        return false;
+    };
+    let named = |tx: &str| text_in(tx, "<a:t") || text_in(tx, "<c:v");
+    if let Some(tx) = element("c:tx", &title) {
+        return !named(&tx);
+    }
+    chart_xml.matches("<c:ser>").count() == 1
+        && element("c:ser", chart_xml)
+            .and_then(|series| {
+                let head: &str = series
+                    .split_once("<c:val>")
+                    .map_or(&*series, |(head, _)| head);
+                element("c:tx", head)
+            })
+            .is_some_and(|tx| !named(&tx))
 }
 
 /// The first multi-level category cache: how many categories it has, and the

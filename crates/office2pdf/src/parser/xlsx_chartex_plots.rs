@@ -32,11 +32,10 @@ const LABEL_GAP_PT: f64 = 1.0;
 
 /// The plot and shell of a chartEx part whose layout is one of those this
 /// module draws, or `None` for any other.
-pub(crate) fn chartex_ex_plot(
-    xml: &str,
+pub(super) fn chartex_ex_plot(
+    root: &Node,
     book: &umya_spreadsheet::Spreadsheet,
 ) -> Option<(String, ChartExPlot)> {
-    let root = parse_tree(xml)?;
     if root.name != "chartSpace" {
         return None;
     }
@@ -76,7 +75,7 @@ pub(crate) fn chartex_ex_plot(
             .child("legend")
             .map(legend_text_xml)
             .unwrap_or_default(),
-        chart_area: chart_area_xml(&root),
+        chart_area: chart_area_xml(root),
     };
     match layout {
         "boxWhisker" => {
@@ -740,7 +739,10 @@ fn insert(nodes: &mut Vec<ChartTreeNode>, path: &[String], size: f64, printed: &
 /// Sum each parent's size, sort every level largest first, colour every
 /// branch by its top-level node and compose the labels.
 fn finish(nodes: &mut [ChartTreeNode], color: Option<usize>, show_name: bool, show_value: bool) {
-    for node in nodes.iter_mut() {
+    for (index, node) in nodes.iter_mut().enumerate() {
+        // A top-level branch keeps the colour of its place in the sheet,
+        // wherever its size puts it.
+        node.color_index = color.unwrap_or(index);
         if !node.children.is_empty() {
             finish(&mut node.children, color, show_name, show_value);
             node.value = node.children.iter().map(|child| child.value).sum();
@@ -751,10 +753,9 @@ fn finish(nodes: &mut [ChartTreeNode], color: Option<usize>, show_name: bool, sh
     // siblings last first.
     nodes.sort_by(|a, b| a.value.total_cmp(&b.value));
     nodes.reverse();
-    for (index, node) in nodes.iter_mut().enumerate() {
-        let branch = color.unwrap_or(index);
-        node.color_index = branch;
+    for node in nodes.iter_mut() {
         if color.is_none() {
+            let branch: usize = node.color_index;
             for child in node.children.iter_mut() {
                 recolor(child, branch);
             }

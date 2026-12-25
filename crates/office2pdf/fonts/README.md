@@ -39,6 +39,9 @@ the two families carry the same glyph advances used by the issue #1472 Gift
 Budget workbook. They are loaded only when a document requests Segoe UI, so an
 unavailable proprietary face keeps its native spreadsheet indents and wrap
 boundaries without changing the fallback book for unrelated conversions.
+A presentation also loads them for the fonts PowerPoint prints in Segoe UI, and
+for Nirmala UI, whose Latin letters have the same advances. `Selawik-Light.ttf`
+is the release's `selawkl.ttf`, for Segoe UI Light in a presentation.
 
 - Release tag: `1.01`
 - Source repository: <https://github.com/microsoft/Selawik>
@@ -46,6 +49,7 @@ boundaries without changing the fallback book for unrelated conversions.
 - Release archive SHA-256: `3f62c51e05e3b5a1e6241cf92a371f0be2ea1183aa87b30718bbd40832a8d423`
 - `Selawik-Regular.ttf` SHA-256: `e9d98518d8ac2817782a9a382430463a2e0793ea68350b695bb727d9a830ee1c`
 - `Selawik-Bold.ttf` SHA-256: `f0db5e174a90e0956ad7d2844bdca1d5e6da92ec65b2c04e57ba9b180668c904`
+- `Selawik-Light.ttf` SHA-256: `8e19d073091a1e869b5b0d48b925e605c0a4c6ece7df7b22a364fb065314c4c5`
 - License: SIL Open Font License 1.1 with Reserved Font Name Selawik; see
   `Selawik-LICENSE.txt`
 - `Selawik-LICENSE.txt` SHA-256: `77b7c2506d4efb22e09c8ccf10159f4956eab3ef7c007fef95de136bcf45300c`
@@ -64,6 +68,8 @@ unzip -p Selawik_Release.zip selawk.ttf \
   > crates/office2pdf/fonts/Selawik-Regular.ttf
 unzip -p Selawik_Release.zip selawkb.ttf \
   > crates/office2pdf/fonts/Selawik-Bold.ttf
+unzip -p Selawik_Release.zip selawkl.ttf \
+  > crates/office2pdf/fonts/Selawik-Light.ttf
 curl -fL \
   https://raw.githubusercontent.com/microsoft/Selawik/1.01/LICENSE.txt \
   -o crates/office2pdf/fonts/Selawik-LICENSE.txt
@@ -72,12 +78,14 @@ printf '%s  %s\n' \
   crates/office2pdf/fonts/Selawik-Regular.ttf \
   f0db5e174a90e0956ad7d2844bdca1d5e6da92ec65b2c04e57ba9b180668c904 \
   crates/office2pdf/fonts/Selawik-Bold.ttf \
+  8e19d073091a1e869b5b0d48b925e605c0a4c6ece7df7b22a364fb065314c4c5 \
+  crates/office2pdf/fonts/Selawik-Light.ttf \
   77b7c2506d4efb22e09c8ccf10159f4956eab3ef7c007fef95de136bcf45300c \
   crates/office2pdf/fonts/Selawik-LICENSE.txt \
   | shasum -a 256 -c -
 ```
 
-The final two checksum commands must report `OK` for the archive, both faces,
+The final two checksum commands must report `OK` for the archive, all faces,
 and the license.
 
 ## Stand-ins for Tahoma, Verdana and Comic Sans MS
@@ -116,6 +124,33 @@ python3 scripts/rename_font.py tahoma.ttf \
   crates/office2pdf/fonts/WineTahoma.ttf "Wine Tahoma"
 python3 scripts/rename_font.py tahomabd.ttf \
   crates/office2pdf/fonts/WineTahoma-Bold.ttf "Wine Tahoma"
+```
+
+### Wine Symbol and Wine Wingdings
+
+`WineSymbol.ttf` and `WineWingdings.ttf` are Wine's `symbol.ttf` and
+`wingding.ttf`, renamed in the same way (24 December 2026) from `Symbol` and
+`Wingdings`. They are for presentations alone, whose bullets name these fonts,
+where the host lacks the font or, as with macOS's Symbol, its copy lacks the
+glyph. Their character map is stated for Unicode too, as Windows' own fonts
+have it, since the converter reads no other. Wine's Symbol has every glyph of the original, at its width. Its
+Wingdings has about a hundred, the usual bullets among them, at theirs. Their
+FontForge sources are `WineSymbol-symbol.sfd.xz` and
+`WineWingdings-wingding.sfd.xz`.
+
+- Source: as for Wine Tahoma
+- Wine's `symbol.ttf` SHA-256: `d79da0fbd9a9f3cf806059bb1f2c9d7ce43dd9e3e4c7d4dcc5d9f2759b81196f`
+- Wine's `wingding.ttf` SHA-256: `cf5784b53e365ecfad1661b8b23d133effa1d3b54fb7a51137c8a9548f0db08e`
+- `WineSymbol.ttf` SHA-256: `14e2743373ff7c4617a5105f96175cccb06c81ddeeb4e9d1bc2fa9bb6b962b7a`
+- `WineWingdings.ttf` SHA-256: `061bbcb84c00e90d471e4963be416ef4ca823b375a06b86f5231f92141f7f0e0`
+- License: GNU LGPL 2.1 or later; see `WineTahoma-LICENSE.txt`. Copyright 2009
+  Jon Parshall for CodeWeavers (Symbol) and 2013 Dmitry Timoshkov (Wingdings).
+
+```sh
+python3 scripts/rename_font.py symbol.ttf \
+  crates/office2pdf/fonts/WineSymbol.ttf "Wine Symbol"
+python3 scripts/rename_font.py wingding.ttf \
+  crates/office2pdf/fonts/WineWingdings.ttf "Wine Wingdings"
 ```
 
 ### DejaVu Sans 2.37
@@ -164,7 +199,7 @@ Fonts.
 - `ComicRelief-Bold.ttf` SHA-256: `33aee007212b696afd57d50c901135cd723cd188f7ad98f3a1c572ea64e8f0d5`
 - License: SIL Open Font License 1.1; see `ComicRelief-LICENSE.txt`
 
-## Sartos, Sarchet, Sartury Emo and Sarero Black 0.1
+## Sartos, Sarchet, Sartury Emo, Sarero Black, Sarlite, Sarmond, Sarklin, Sarcida, Sarbria, Sarsolas and Sarvrit 0.1
 
 These are made here, by `scripts/build_sartos.py`, each to stand in for one
 Office font:
@@ -176,6 +211,15 @@ Office font:
 | Sarchet | Trebuchet MS | Noto Sans | 556 |
 | Sartury Emo | Century Gothic | Outfit | 328 |
 | Sarero Black | Arial Black | Archivo | 418 |
+| Sarlite | Calibri Light | Carlito | 1544 |
+| Sarmond | Garamond | EB Garamond | 661 |
+| Sarklin | Franklin Gothic Medium | Libre Franklin | 491 |
+| Sarcida | Lucida Sans Unicode | Noto Sans | 996 |
+| Sarbria | Cambria | Noto Serif | 733 |
+| Sarsolas | Consolas | Noto Sans Mono | 746 |
+| Sarvrit | Arial's Hebrew | Open Sans | 58 |
+| Sarvrit Text | Calibri's Hebrew | Open Sans | 58 |
+| Sarvrit Serif | Times New Roman's Hebrew | Frank Ruhl Libre | 79 |
 
 Each letter is the free font's own, scaled to the Office font's x-height and
 cap height, taken from the free font's width axis (or widened, for Outfit,
@@ -183,14 +227,23 @@ which has none) and spaced so that its advance is the Office font's, to the
 unit. Of the Office font only those numbers and its line metrics are used; no
 outline, kerning or other table is. Sartos Narrow is scaled to the x-height
 alone. A character that a stand-in lacks comes from the next font in the chain.
+Carlito has no light weight, so Sarlite's outlines are drawn in by 14
+thousandths of an em. It has Carlito's kerning, which is made to follow
+Calibri's, and Sarbria has Caladea's, which is made to follow Cambria's. The
+others have none. The Hebrew letters are widened or narrowed to the original's
+advance.
+
+Those from Sarlite on are for presentations alone, where the host lacks the Office
+font: a Word document and a sheet keep the fonts they had. Each prints decks
+closer to PowerPoint's own PDFs than the font it takes over from.
 
 Sarchet, Sartury Emo and Sarero Black are painted only where the host has not
 the Office font. Sartos and Sartos Narrow are painted also where it has: a
 host's own Aptos is not used, so that output does not depend on the host
 (issue #1463). A copy the document embeds or the caller supplies always wins.
 
-There is no italic, so italic text is slanted by the converter. Sarero Black
-has one weight, as Arial Black does.
+Only Sarbria has an italic; other italic text is slanted by the converter. Sarero Black,
+Sarlite, Sarklin and Sarcida have one weight, as their originals do.
 
 - `Sartos-Regular.ttf` SHA-256: `f9f2d21e7ff0e06766ba21178ffc024be1c595c0fff673a7116468be99204512`
 - `Sartos-Bold.ttf` SHA-256: `410bcb9b4ddb3e10d95eeb3a193b65c84cc19e6b368f31fb9e88ea0ca97b70cb`
@@ -201,11 +254,30 @@ has one weight, as Arial Black does.
 - `SarturyEmo-Regular.ttf` SHA-256: `ec185202c36724952188cb4986adc6b27af27e02dcaaf0c93b0a796fcdde1fdf`
 - `SarturyEmo-Bold.ttf` SHA-256: `7afcb04ebd9b627a4e2602ea7547e1e85a54c6af94e37dbe2bed81049e0b52cb`
 - `SareroBlack-Regular.ttf` SHA-256: `5fcd347675f196e531c074c639c4df847638a33ace02bf09e55ae3c64d287a5b`
+- `Sarlite-Regular.ttf` SHA-256: `66fdfe1dd117cd566296936cd1c932041ebbd20ad39c7f615f629941cd9ab551`
+- `Sarmond-Regular.ttf` SHA-256: `02d9bbdf859c3dc8e9d9ce52186041d63bef10fa89bb4bd41562e5ab1e9850d4`
+- `Sarmond-Bold.ttf` SHA-256: `99bb9f15704f39f2bf962d87af7b2a9ffcfd9d29ef5cc205daa94fc56ede6903`
+- `Sarklin-Regular.ttf` SHA-256: `bf114ec5ef73bfeb9c40d7336a5bfb9820b74344e78588e8b6a97e050c20fec1`
+- `Sarcida-Regular.ttf` SHA-256: `2780fdfc572cc1521d5e851d2363327e795e09d8e8c4fb821fb23ec37c04026a`
+- `Sarbria-Regular.ttf` SHA-256: `b1deeb6e8e4ab993e27e0dc0c61af28e97f29ab40195647ec823fe298c4667c7`
+- `Sarbria-Bold.ttf` SHA-256: `42c655874624406a4103609eb06d4faee792722941c6e70ab960986408e327ef`
+- `Sarbria-Italic.ttf` SHA-256: `598bafe8eb8062d5dfd518ff1f51f109060c68d3f7a99404ae1c0ca4e1865aa0`
+- `Sarbria-BoldItalic.ttf` SHA-256: `75472cefff88f5c360c650142e6373133681f976bf97382287a49c96bd5b8f4c`
+- `Sarsolas-Regular.ttf` SHA-256: `7cb250ce1fec896cc82ec59023cc2b633c673ce35cde72bcfef0961f28339aa2`
+- `Sarsolas-Bold.ttf` SHA-256: `7fc6948f0bea0001651afe5d5c6aeceea017562898ebe4abb8964543bb9285f2`
+- `Sarvrit-Regular.ttf` SHA-256: `ff62527d28c4ea713d7528abfd28f2627f7baf0ad56adcb5d6b36f37fc7d91a0`
+- `Sarvrit-Bold.ttf` SHA-256: `e7452c373010ba093012f5ea847f2e431490dfb1846eab5fcba4c251ed9e92ad`
+- `SarvritText-Regular.ttf` SHA-256: `c58b2ee58be82a412be82105c5e554fe7a56e37eee7543f96d08a4d6e41df3c4`
+- `SarvritText-Bold.ttf` SHA-256: `ae5374b59c624e577c5551ace208c80032e13b4f0b7ccf71ab77303c19fe3941`
+- `SarvritSerif-Regular.ttf` SHA-256: `447817b201daf58ae24d077c7147b72705436c758ac1904df517cc11724f0baa`
+- `SarvritSerif-Bold.ttf` SHA-256: `8060eb9a85294d71a24037056a07782f62d54e086968e4dbd251ddcc6f3b0acf`
 - License: SIL Open Font License 1.1; see `SartosNarrow-LICENSE.txt` (Sartos,
-  Sartos Narrow and Sarchet), `SarturyEmo-LICENSE.txt` and
-  `SareroBlack-LICENSE.txt`
+  Sartos Narrow, Sarchet and Sarcida), `SarturyEmo-LICENSE.txt`,
+  `SareroBlack-LICENSE.txt`, `Sarlite-LICENSE.txt`, `Sarmond-LICENSE.txt`,
+  `Sarklin-LICENSE.txt`, `Sarbria-LICENSE.txt`, `Sarsolas-LICENSE.txt`,
+  `Sarvrit-LICENSE.txt` (also Sarvrit Text) and `SarvritSerif-LICENSE.txt`
 
-Rebuild with HarfBuzz 15.0.0's `hb-subset` and these files in one folder:
+Rebuild with HarfBuzz 15.0.0's `hb-subset` and `hb-shape` and these files in one folder:
 
 - `NotoSans[wdth,wght].ttf` from <https://github.com/google/fonts/tree/2984c575fdce412ee02b2baaba67672b9a9434d8/ofl/notosans>,
   SHA-256 `bfb7bb691513f12e734dc346c03a03f784912432d7e3fa8e56efcf906fe86b3d`
@@ -213,6 +285,30 @@ Rebuild with HarfBuzz 15.0.0's `hb-subset` and these files in one folder:
   SHA-256 `fc7287273e66929776e2ba54f144fe699080bec29f61bf649d70d871468aeade`
 - `Archivo[wdth,wght].ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/archivo>,
   SHA-256 `0e094a7d3c7c4c25cf1310c4b30014f1dae9332220b1c2c88f4fa996f0b05053`
+- `Carlito-Regular.ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/carlito>,
+  SHA-256 `f6418f708baede9789daef5d458c0f53d2a888af9820e8062934e504fedc6595`
+- `EBGaramond[wght].ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/ebgaramond>,
+  SHA-256 `ef9512f92f6d579e5dc75af59a5a4b1b8b47d2eda89e00b954d44520e5369027`
+- `LibreFranklin[wght].ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/librefranklin>,
+  SHA-256 `2329f394b10ed1c71107df20fddc11e2bb1b68c1ecbb385f975b36fd64a971f8`
+- `NotoSerif[wdth,wght].ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notoserif>,
+  SHA-256 `4d8e6761424656867019081a1a01336f3cb086982682698714054fc33f782713`
+- `NotoSerif-Italic[wdth,wght].ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notoserif>,
+  SHA-256 `e87acbc6c0efd0d9a20d6a8cbbda2b266c14be3a3a6f5af8ec9d7b2460570ad1`
+- `NotoSansMono[wdth,wght].ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notosansmono>,
+  SHA-256 `2cb2adb378a8f574213e23df697050b83c54c27df465a2015552740b2769a081`
+- `OpenSans[wdth,wght].ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/opensans>,
+  SHA-256 `36643644f318a812aab2d2ed3bb98f8cf0872527f835fe9398d95fe6b9adb878`
+- `FrankRuhlLibre[wght].ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/frankruhllibre>,
+  SHA-256 `f9bf26966681037aae894b031bd0dcf2c1bfdfa128dd0640cf276fe62a338a43`
+- `Caladea-Regular.ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/caladea>,
+  SHA-256 `f1e899278b7b4491aba5b6a8253c4b04c050cc59b21865be5c37559a775153cd`
+- `Caladea-Bold.ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/caladea>,
+  SHA-256 `ae3cb2dcbc925809dd29d2a44e9802211cab66be541bacbfc9c08c74b27c3742`
+- `Caladea-Italic.ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/caladea>,
+  SHA-256 `4359a8e24f748b6447b1ff6d7a174febe70961d29f8bb8634b56dacd740a3deb`
+- `Caladea-BoldItalic.ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/caladea>,
+  SHA-256 `ccabaa7b7e2fdf253d2b1a5fa699dd8a3df8d835a9eb285ad82631a677eb76c0`
 
 ```sh
 python3 scripts/build_sartos.py SOURCE_DIR crates/office2pdf/fonts

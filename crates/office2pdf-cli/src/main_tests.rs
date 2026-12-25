@@ -537,21 +537,42 @@ fn test_cli_pptx_opt_outs_are_off_unless_asked() {
             options.include_hidden_objects,
             options.shrink_overflowing_text,
             options.straighten_wordart,
+            options.true_effect_colors,
         ]
     };
-    assert_eq!(read(&["office2pdf", "slides.pptx"]), [false; 3]);
+    assert_eq!(read(&["office2pdf", "slides.pptx"]), [false; 4]);
     for (index, flag) in [
         "--include-hidden-objects",
         "--shrink-overflowing-text",
         "--straighten-wordart",
+        "--true-effect-colors",
     ]
     .into_iter()
     .enumerate()
     {
-        let mut expected = [false; 3];
+        let mut expected = [false; 4];
         expected[index] = true;
         assert_eq!(read(&["office2pdf", flag, "slides.pptx"]), expected);
     }
+}
+
+#[test]
+fn test_cli_slide_date_is_the_conversion_unless_told_otherwise() {
+    assert_eq!(default_slide_date(None), SlideDate::Export);
+    assert_eq!(default_slide_date(Some("soon")), SlideDate::Export);
+    let moment = SlideMoment::from_unix_seconds(1_797_447_180);
+    assert_eq!(
+        default_slide_date(Some("1797447180")),
+        SlideDate::At(moment)
+    );
+
+    let read = |date: &str| {
+        let cli = Cli::try_parse_from(["office2pdf", "--slide-date", date, "slides.pptx"])?;
+        Ok::<_, clap::Error>(build_convert_options(&cli, None, None, None).slide_date)
+    };
+    assert_eq!(read("stored").unwrap(), SlideDate::Stored);
+    assert_eq!(read("2026-12-16T18:53").unwrap(), SlideDate::At(moment));
+    assert!(read("yesterday").is_err());
 }
 
 #[test]

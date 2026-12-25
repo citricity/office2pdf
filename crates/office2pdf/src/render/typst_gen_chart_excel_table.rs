@@ -82,6 +82,19 @@ impl<'a> DataTable<'a> {
             .collect();
         if under_bars {
             rows.reverse();
+        } else {
+            // Stacked series are listed as they stand: the last on top.
+            let stack = |row: &Row| {
+                let series: &crate::ir::ChartSeries = &posed.series[row.series];
+                match &series.drawn {
+                    None => stacks(posed, series).then_some(false),
+                    Some(drawn) => (drawn.shares
+                        || posed.grouping != ChartGrouping::PercentStacked)
+                        .then_some(true),
+                }
+            };
+            rows.chunk_by_mut(|one, next| stack(one).is_some() && stack(one) == stack(next))
+                .for_each(<[Row]>::reverse);
         }
         // One line key makes room for a line in every row.
         let wide: Option<(f64, f64)> = rows

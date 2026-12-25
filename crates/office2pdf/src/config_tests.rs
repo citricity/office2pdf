@@ -467,3 +467,42 @@ fn test_system_long_date_and_time_follow_the_regional_order() {
     assert_eq!(DateOrder::Dmy.system_format("[$-809]dd mmmm yyyy"), None);
     assert_eq!(DateOrder::Dmy.system_format("dd"), None);
 }
+
+#[test]
+fn a_slide_date_is_read_from_its_words_or_a_moment() {
+    assert_eq!(SlideDate::default(), SlideDate::Export);
+    assert_eq!(SlideDate::parse("stored"), Ok(SlideDate::Stored));
+    assert_eq!(SlideDate::parse("Export"), Ok(SlideDate::Export));
+    let moment = SlideMoment {
+        year: 2024,
+        month: 2,
+        day: 29,
+        hour: 18,
+        minute: 53,
+        second: 7,
+    };
+    assert_eq!(
+        SlideDate::parse("2024-02-29T18:53:07"),
+        Ok(SlideDate::At(moment))
+    );
+    assert_eq!(SlideMoment::from_unix_seconds(1_709_232_787), moment);
+    assert_eq!(
+        SlideDate::parse("2024-02-29"),
+        Ok(SlideDate::At(SlideMoment {
+            hour: 0,
+            minute: 0,
+            second: 0,
+            ..moment
+        }))
+    );
+    for wrong in [
+        "",
+        "today",
+        "2023-02-29",
+        "2024-13-01",
+        "2024-02-29T24:00",
+        "24-02-29",
+    ] {
+        assert!(SlideDate::parse(wrong).is_err(), "{wrong}");
+    }
+}

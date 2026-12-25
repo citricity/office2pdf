@@ -73,6 +73,7 @@ pub(crate) fn office_stand_in_face(
 ) -> Option<Font> {
     let faces: Vec<&Font> = OFFICE_STAND_INS
         .iter()
+        .chain(&SLIDE_STAND_INS)
         .filter(|stand_in| stand_in.family.eq_ignore_ascii_case(family))
         .flat_map(|stand_in| stand_in.fonts())
         .collect();
@@ -117,6 +118,93 @@ impl OfficeStandIn {
             .get_or_init(|| crate::render::pdf::load_fonts_from_bytes(self.faces.iter().copied()))
     }
 }
+
+/// More of them, for slides alone: the ones a sheet or a letter takes are
+/// left as they are until they are measured there.
+pub(crate) static SLIDE_STAND_INS: [OfficeStandIn; 12] = [
+    OfficeStandIn::new(
+        "cambria",
+        "Sarbria",
+        &[
+            include_bytes!("../fonts/Sarbria-Regular.ttf"),
+            include_bytes!("../fonts/Sarbria-Bold.ttf"),
+            include_bytes!("../fonts/Sarbria-Italic.ttf"),
+            include_bytes!("../fonts/Sarbria-BoldItalic.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "consolas",
+        "Sarsolas",
+        &[
+            include_bytes!("../fonts/Sarsolas-Regular.ttf"),
+            include_bytes!("../fonts/Sarsolas-Bold.ttf"),
+        ],
+    ),
+    // The Hebrew letters of three fonts whose Latin ones have stand-ins.
+    OfficeStandIn::new(
+        "arial",
+        "Sarvrit",
+        &[
+            include_bytes!("../fonts/Sarvrit-Regular.ttf"),
+            include_bytes!("../fonts/Sarvrit-Bold.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "calibri",
+        "Sarvrit Text",
+        &[
+            include_bytes!("../fonts/SarvritText-Regular.ttf"),
+            include_bytes!("../fonts/SarvritText-Bold.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "times new roman",
+        "Sarvrit Serif",
+        &[
+            include_bytes!("../fonts/SarvritSerif-Regular.ttf"),
+            include_bytes!("../fonts/SarvritSerif-Bold.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "calibri light",
+        "Sarlite",
+        &[include_bytes!("../fonts/Sarlite-Regular.ttf")],
+    ),
+    OfficeStandIn::new(
+        "garamond",
+        "Sarmond",
+        &[
+            include_bytes!("../fonts/Sarmond-Regular.ttf"),
+            include_bytes!("../fonts/Sarmond-Bold.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "franklin gothic medium",
+        "Sarklin",
+        &[include_bytes!("../fonts/Sarklin-Regular.ttf")],
+    ),
+    OfficeStandIn::new(
+        "lucida sans unicode",
+        "Sarcida",
+        &[include_bytes!("../fonts/Sarcida-Regular.ttf")],
+    ),
+    // Filed as `Selawik` at weight 300, beside the regular and the bold.
+    OfficeStandIn::new(
+        "segoe ui light",
+        "Selawik",
+        &[include_bytes!("../fonts/Selawik-Light.ttf")],
+    ),
+    OfficeStandIn::new(
+        "symbol",
+        "Wine Symbol",
+        &[include_bytes!("../fonts/WineSymbol.ttf")],
+    ),
+    OfficeStandIn::new(
+        "wingdings",
+        "Wine Wingdings",
+        &[include_bytes!("../fonts/WineWingdings.ttf")],
+    ),
+];
 
 pub(crate) static OFFICE_STAND_INS: [OfficeStandIn; 8] = [
     OfficeStandIn::new(
@@ -306,6 +394,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn every_slide_stand_in_has_the_faces_it_names() {
+        for (family, weights) in [
+            ("Sarlite", &[400][..]),
+            ("Sarmond", &[400, 700]),
+            ("Sarklin", &[400]),
+            ("Sarcida", &[400]),
+            ("Selawik", &[300]),
+            ("Sarbria", &[400, 700, 400, 700]),
+            ("Sarsolas", &[400, 700]),
+            ("Sarvrit", &[400, 700]),
+            ("Sarvrit Text", &[400, 700]),
+            ("Sarvrit Serif", &[400, 700]),
+            ("Wine Symbol", &[400]),
+            ("Wine Wingdings", &[400]),
+        ] {
+            let stand_in = SLIDE_STAND_INS
+                .iter()
+                .find(|stand_in| stand_in.family == family)
+                .expect("a bundled stand-in");
+            let fonts = stand_in.fonts();
+            assert!(fonts.iter().all(|font| font.info().family == family));
+            let found: Vec<u16> = fonts
+                .iter()
+                .map(|font| font.info().variant.weight.to_number())
+                .collect();
+            assert_eq!(found, weights, "{family}");
+        }
+    }
+
     /// The widths decide where a sheet's text wraps, spills and is cut, so the
     /// two metric twins must keep the originals' advances, to the unit their
     /// rounding leaves (2048 units per em, read from the Office faces).
@@ -391,9 +509,40 @@ mod tests {
                 328,
             ),
             ("arial black", &["arial-black-regular"], 418),
+            ("calibri light", &["calibri-light-regular"], 1544),
+            ("garamond", &["garamond-regular", "garamond-bold"], 661),
+            (
+                "franklin gothic medium",
+                &["franklin-gothic-medium-regular"],
+                491,
+            ),
+            ("lucida sans unicode", &["lucida-sans-unicode-regular"], 996),
+            (
+                "cambria",
+                &[
+                    "cambria-regular",
+                    "cambria-bold",
+                    "cambria-italic",
+                    "cambria-bold-italic",
+                ],
+                733,
+            ),
+            ("consolas", &["consolas-regular", "consolas-bold"], 746),
+            ("arial", &["arial-hebrew-regular", "arial-hebrew-bold"], 58),
+            (
+                "calibri",
+                &["calibri-hebrew-regular", "calibri-hebrew-bold"],
+                58,
+            ),
+            (
+                "times new roman",
+                &["times-hebrew-regular", "times-hebrew-bold"],
+                79,
+            ),
         ] {
             let stand_in = OFFICE_STAND_INS
                 .iter()
+                .chain(&SLIDE_STAND_INS)
                 .find(|stand_in| stand_in.requested == requested)
                 .expect("a bundled stand-in");
             assert_eq!(stand_in.fonts().len(), styles.len());

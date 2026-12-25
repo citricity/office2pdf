@@ -12,6 +12,15 @@ const MC: &[u8] = b"http://schemas.openxmlformats.org/markup-compatibility/2006"
 /// Keep selected wrappers so their namespace bindings remain in scope, and
 /// copy original XML slices so text whitespace and entities remain unchanged.
 pub(super) fn select_alternate_content(xml: &str) -> Result<Cow<'_, str>, ConvertError> {
+    select_alternate_content_with(xml, &[])
+}
+
+/// [`select_alternate_content`] for a slide whose extended charts under the
+/// relationships `extended_charts` can be drawn.
+pub(super) fn select_alternate_content_with<'a>(
+    xml: &'a str,
+    extended_charts: &[String],
+) -> Result<Cow<'a, str>, ConvertError> {
     if !xml.contains("AlternateContent") {
         return Ok(Cow::Borrowed(xml));
     }
@@ -39,6 +48,7 @@ pub(super) fn select_alternate_content(xml: &str) -> Result<Cow<'_, str>, Conver
                     && let Some((scope_depth, selected)) = scopes.last_mut()
                     && depth == *scope_depth + 1
                 {
+                    let mut holds_charts = None;
                     let supported = name.as_ref() == b"Fallback"
                         || super::get_attr_str(element, b"Requires").is_some_and(|requires| {
                             let mut prefixes = requires.split_ascii_whitespace().peekable();
@@ -46,7 +56,11 @@ pub(super) fn select_alternate_content(xml: &str) -> Result<Cow<'_, str>, Conver
                                 && prefixes.all(|prefix| {
                                     let qualified = format!("{prefix}:required");
                                     matches!(reader.resolver().resolve_element(QName(qualified.as_bytes())).0,
-                                        ResolveResult::Bound(ns) if supported_namespace(ns.as_ref()))
+                                        ResolveResult::Bound(ns) if supported_namespace(ns.as_ref())
+                                            || (is_extended_chart_namespace(ns.as_ref())
+                                                && *holds_charts.get_or_insert_with(|| {
+                                                    names_one_of(&xml[start..], extended_charts)
+                                                })))
                                 })
                         });
                     if *selected || !supported {
@@ -106,4 +120,18 @@ fn supported_namespace(namespace: &[u8]) -> bool {
             | b"http://schemas.openxmlformats.org/officeDocument/2006/math"
             | b"http://schemas.microsoft.com/office/drawing/2010/main"
     )
+}
+
+/// The versions of the extended charts' vocabulary, `cx1` to `cx8`.
+fn is_extended_chart_namespace(namespace: &[u8]) -> bool {
+    namespace.starts_with(b"http://schemas.microsoft.com/office/drawing/")
+        && namespace.ends_with(b"/chartex")
+}
+
+/// Whether the branch at the start of `xml` shows a chart under one of the
+/// relationships `ids`.
+fn names_one_of(xml: &str, ids: &[String]) -> bool {
+    let branch: &str = xml.split_once("Choice>").map_or(xml, |(branch, _)| branch);
+    ids.iter()
+        .any(|id| branch.contains(&format!("r:id=\"{id}\"")))
 }

@@ -57,14 +57,21 @@ mod line_ends;
 mod lists;
 #[path = "typst_gen_path_gradients.rs"]
 mod path_gradients;
+pub(crate) use self::path_gradients::drawn_stops;
+#[path = "pptx_directions.rs"]
+mod pptx_directions;
 #[path = "pptx_fonts.rs"]
 mod pptx_fonts;
+pub(crate) use pptx_fonts::slide_font_stand_ins;
 #[path = "pptx_line_breaks.rs"]
 mod pptx_line_breaks;
 #[path = "pptx_table_layout.rs"]
 mod pptx_table_layout;
 #[path = "pptx_text_layout.rs"]
 mod pptx_text_layout;
+pub(crate) use pptx_text_layout::natural_line_shares;
+#[path = "typst_gen_printed_patterns.rs"]
+mod printed_patterns;
 #[path = "typst_gen_projection.rs"]
 mod projection;
 #[path = "typst_gen_shadow_outline.rs"]
@@ -187,6 +194,9 @@ struct GenCtx {
     flow_border_layers: [bool; 2],
     has_flow_line_numbering: bool,
     in_flow_body: bool,
+    /// Photographs are to be smoothed where a viewer enlarges them, as those
+    /// in PowerPoint's PDFs are.
+    smooths_photographs: bool,
     /// The section body is written straight into the page flow, with no
     /// single-frame wrapper around it, so a table row there can continue on
     /// the next page (issue #2217).
@@ -205,6 +215,11 @@ struct GenCtx {
     image_paths: HashMap<usize, Vec<(ImageData, String)>>,
     next_image_id: usize,
     next_text_box_id: usize,
+    /// How far down its slide the middle of the text box being written is, and
+    /// how far its text is turned, in degrees clockwise.
+    slide_text_place: (f64, f64),
+    /// How far down its slide the effects being written start.
+    slide_effects_top: f64,
     /// Whether generated table cells belong to their enclosing top-aligned floating text box.
     in_top_aligned_floating_text_box: bool,
     /// Header/footer story tables preserve their sibling-derived blank
@@ -414,6 +429,7 @@ impl GenCtx {
             flow_body_is_breakable: false,
             flow_page_alignments: Vec::new(),
             flow_alignment_index: 0,
+            smooths_photographs: false,
             flow_current_alignment: crate::ir::PageVerticalAlignment::Top,
             preserve_page_after_spacing: false,
             flow_previous_after_spacing: 0.0,
@@ -423,6 +439,8 @@ impl GenCtx {
             image_paths: HashMap::new(),
             next_image_id: 0,
             next_text_box_id: 0,
+            slide_text_place: (0.0, 0.0),
+            slide_effects_top: 0.0,
             in_top_aligned_floating_text_box: false,
             prefer_sibling_metrics_for_empty_cell_paragraphs: false,
             hf_lines_are_word_boxes: false,
@@ -885,7 +903,7 @@ fn generate_pages(doc: &Document, options: &ConvertOptions) -> Result<TypstOutpu
         generate_page_sequence(doc, &alignment_plan, &mut out, &mut ctx, options)
     })?;
     if doc.pages.iter().any(|page| matches!(page, Page::Fixed(_)))
-        && ["o2p-pptx-body(", "o2p-pptx-table("]
+        && ["o2p-pptx-body(", "o2p-pptx-table(", "o2p-math-grid("]
             .iter()
             .any(|call| out[layout_functions_at..].contains(call))
     {
@@ -941,7 +959,12 @@ fn generate_page_sequence(
                 )?;
                 ctx.flow_section_index += 1;
             }
-            Page::Fixed(fixed) => generate_fixed_page(out, fixed, ctx, options)?,
+            Page::Fixed(fixed) => {
+                // PDF/A allows no picture that is smoothed.
+                ctx.smooths_photographs = options.pdf_standard.is_none();
+                generate_fixed_page(out, fixed, ctx, options)?;
+                ctx.smooths_photographs = false;
+            }
             Page::Sheet(sheet_page) => {
                 generate_table_page(out, sheet_page, ctx, options)?;
             }
@@ -1879,6 +1902,7 @@ fn generate_fixed_page(
         );
     }
     out.push('\n');
+    let _ = writeln!(out, "#metadata(\"{}\")", super::symbol_text::MARKER);
 
     let occluding_images: Vec<(usize, &FixedElement)> = page
         .elements
@@ -3374,6 +3398,9 @@ fn generate_fixed_element(
 
     match &elem.kind {
         FixedElementKind::TextBox(text_box) => {
+            let turn = text_box.shape_rotation_deg.unwrap_or(0.0)
+                + text_box.text_rotation_deg.unwrap_or(0.0);
+            ctx.slide_text_place = (ctx.slide_effects_top + elem.y + elem.height / 2.0, turn);
             text::with_drawingml_highlight(|| generate_fixed_text_box(out, elem, text_box, ctx))?
         }
         FixedElementKind::Image(img) => {
@@ -3510,14 +3537,22 @@ fn generate_fixed_element(
         FixedElementKind::Chart(chart) => {
             // A slide chart is laid out at its `<p:graphicFrame>` extent, the
             // way every other fixed element already honours its own.
-            generate_chart_in(out, chart, Some((elem.width, elem.height)));
-            write_chart_user_pictures(out, chart, (elem.width, elem.height), ctx);
+            let chart = pptx_fonts::chart_in_printed_fonts(chart);
+            generate_chart_in(out, &chart, Some((elem.width, elem.height)));
+            write_chart_user_pictures(out, &chart, (elem.width, elem.height), ctx);
         }
         FixedElementKind::Projected(projected) => {
             projection::write_projected(out, projected, ctx)?;
         }
         FixedElementKind::Warped(warped) => {
             projection::write_warped(out, warped, ctx)?;
+        }
+        FixedElementKind::Effected(effected) => {
+            let outer = ctx.slide_effects_top;
+            ctx.slide_effects_top += elem.y;
+            let written = projection::write_effected(out, effected, (elem.width, elem.height), ctx);
+            ctx.slide_effects_top = outer;
+            written?;
         }
     }
 
@@ -3633,6 +3668,24 @@ fn write_text_box_frame_open(
     }
 }
 
+/// Keep text a tenth of a degree off an exact diagonal, on its steeper side.
+///
+/// Viewers built on MuPDF run a font's hinting program for turned text too,
+/// and the programs of Calibri and Carlito go wrong at 45 degrees and just
+/// short of it: their glyphs fill the page. The turn moves the end of a line of
+/// 200 points by a third of a point.
+fn off_the_diagonal(degrees: f64) -> f64 {
+    const NUDGE_DEG: f64 = 0.1;
+    let past: f64 = degrees.rem_euclid(180.0);
+    if (past - 45.0).abs() < NUDGE_DEG {
+        degrees - past + 45.0 + NUDGE_DEG
+    } else if (past - 135.0).abs() < NUDGE_DEG {
+        degrees - past + 135.0 - NUDGE_DEG
+    } else {
+        degrees
+    }
+}
+
 fn generate_fixed_text_box(
     out: &mut String,
     elem: &FixedElement,
@@ -3653,6 +3706,12 @@ fn generate_fixed_text_box(
     // the region is unaffected: the shift is exactly what `origin: center`
     // resolved to there.
     if let Some(rotation) = text_box.shape_rotation_deg.filter(|deg| *deg != 0.0) {
+        let rotation: f64 = if text_box.powerpoint.is_some() {
+            let within: f64 = text_box.text_rotation_deg.unwrap_or(0.0);
+            off_the_diagonal(rotation + within) - within
+        } else {
+            rotation
+        };
         let mut inner: TextBoxData = text_box.clone();
         inner.shape_rotation_deg = None;
         let (dx, dy): (f64, f64) = centre_pivot_shift(
@@ -8556,9 +8615,10 @@ fn format_insets(insets: &Insets) -> String {
 fn border_line_style_to_typst(style: BorderLineStyle) -> &'static str {
     match style {
         BorderLineStyle::Solid => "solid",
-        BorderLineStyle::Dashed | BorderLineStyle::SystemDash | BorderLineStyle::LargeDash => {
-            "dashed"
-        }
+        BorderLineStyle::Dashed
+        | BorderLineStyle::SystemDash
+        | BorderLineStyle::LargeDash
+        | BorderLineStyle::Custom(_) => "dashed",
         BorderLineStyle::Dotted | BorderLineStyle::SystemDot => "dotted",
         BorderLineStyle::DashDot
         | BorderLineStyle::DashDotDot
@@ -8680,6 +8740,9 @@ fn generate_image(out: &mut String, img: &ImageData, ctx: &mut GenCtx) {
     // pixel data.  "stretch" ensures the rendered size matches.
     if img.width.is_some() && img.height.is_some() {
         out.push_str(", fit: \"stretch\"");
+    }
+    if ctx.smooths_photographs && img.format == crate::ir::ImageFormat::Jpeg {
+        out.push_str(", scaling: \"smooth\"");
     }
 
     out.push_str(")\n");

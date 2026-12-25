@@ -3,6 +3,7 @@ import type { DateOrder } from "./DateOrder";
 import type { Layout } from "./Layout";
 import type { PaperSize } from "./PaperSize";
 import type { PdfStandard } from "./PdfStandard";
+import type { SlideDate } from "./SlideDate";
 import type { SlideRange } from "./SlideRange";
 import type { XlsxUiScript } from "./XlsxUiScript";
 
@@ -75,8 +76,9 @@ include_hidden_slides: boolean,
 /**
  * Print PPTX shapes, pictures, tables, charts and diagrams that are
  * hidden (`<p:cNvPr hidden="1">`, off in the Selection Pane), and
- * everything a hidden group holds. Defaults to `false`: PowerPoint leaves
- * them out of its PDF export.
+ * everything a hidden group holds, as well as the lines of a text that a
+ * box set to `vertOverflow="clip"` or `"ellipsis"` has no room for.
+ * Defaults to `false`: PowerPoint leaves them out of its PDF export.
  */
 include_hidden_objects: boolean, 
 /**
@@ -93,6 +95,18 @@ shrink_overflowing_text: boolean,
  * still be searched and copied.
  */
 straighten_wordart: boolean, 
+/**
+ * Print the glows and soft shadows of a PPTX in the colours the file
+ * states. Defaults to `false`: PowerPoint for Windows writes them to its
+ * PDF with red and blue exchanged, so an orange glow prints blue. Greys
+ * are the same either way.
+ */
+true_effect_colors: boolean, 
+/**
+ * What the date fields of a PPTX slide print. Defaults to the moment of
+ * the conversion, as PowerPoint's PDF export does; see [`SlideDate`].
+ */
+slide_date: SlideDate, 
 /**
  * PDF/A level to enforce. If `None`, produces a standard PDF 1.7.
  */

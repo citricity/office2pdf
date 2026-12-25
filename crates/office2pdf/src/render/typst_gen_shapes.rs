@@ -2,7 +2,9 @@ use std::fmt::Write;
 
 use super::shadow_outline::{CornerReach, OffsetCorner, arc_beziers, offset_ring};
 use super::*;
-use crate::ir::{Subpath, TopBevel};
+use crate::ir::Subpath;
+
+type Point = (f64, f64);
 
 pub(super) fn generate_shape(
     out: &mut String,
@@ -62,8 +64,28 @@ pub(super) fn generate_shape(
             })
         });
     let shape: &Shape = without_gradient.as_ref().unwrap_or(shape);
+    // A line's points are turned here, not on the page, so its paint has to be.
+    let turned: Option<Shape> = (!use_typst_rotation)
+        .then_some(shape.rotation_deg)
+        .flatten()
+        .zip(shape.stroke_gradient.as_deref())
+        .map(|(degrees, gradient)| Shape {
+            stroke_gradient: Some(Box::new(GradientFill {
+                angle: (gradient.angle + degrees).rem_euclid(360.0),
+                ..gradient.clone()
+            })),
+            ..shape.clone()
+        });
+    let shape: &Shape = turned.as_ref().unwrap_or(shape);
 
     match &shape.kind {
+        // The corners carry no dash of their own, so where the dashes start
+        // shows: at the bottom left, running right.
+        ShapeKind::Rectangle if shape.stroke.as_ref().is_some_and(is_dashed) => {
+            let corners = vec![(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)];
+            let outline = Subpath::closed_outline(corners);
+            write_subpath_curve(out, shape, width, height, &[outline]);
+        }
         ShapeKind::Rectangle => {
             out.push_str("#rect(");
             write_shape_params(out, shape, width, height);
@@ -89,6 +111,7 @@ pub(super) fn generate_shape(
                     out,
                     &shape.stroke,
                     shape.stroke_opacity,
+                    shape.stroke_gradient.as_deref(),
                     &[(start_x, start_y), (end_x, end_y)],
                     *head_end,
                     *tail_end,
@@ -111,7 +134,7 @@ pub(super) fn generate_shape(
                 format_f64(end_x),
                 format_f64(end_y),
             );
-            write_translucent_shape_stroke(out, &shape.stroke, shape.stroke_opacity);
+            write_outline(out, shape);
             out.push_str(")\n");
             if has_arrowheads {
                 out.push_str("]\n");
@@ -147,13 +170,27 @@ pub(super) fn generate_shape(
                     out,
                     &shape.stroke,
                     shape.stroke_opacity,
+                    shape.stroke_gradient.as_deref(),
                     &rotated_points,
                     *head_end,
                     *tail_end,
                 );
                 return;
             }
-            write_polyline(out, &shape.stroke, shape.stroke_opacity, &rotated_points);
+            if shape.stroke_gradient.is_some() {
+                // As one curve, or a gradient would start again on each segment.
+                super::line_ends::write_line_with_ends(
+                    out,
+                    &shape.stroke,
+                    shape.stroke_opacity,
+                    shape.stroke_gradient.as_deref(),
+                    &rotated_points,
+                    ArrowHead::None,
+                    ArrowHead::None,
+                );
+            } else {
+                write_polyline(out, &shape.stroke, shape.stroke_opacity, &rotated_points);
+            }
             if rotated_points.len() >= 2 {
                 if *tail_end != ArrowHead::None {
                     let last = rotated_points[rotated_points.len() - 1];
@@ -166,6 +203,15 @@ pub(super) fn generate_shape(
                     write_arrowhead_at(out, &shape.stroke, shape.stroke_opacity, second, first);
                 }
             }
+        }
+        ShapeKind::RoundedRectangle { radius_fraction }
+            if casting_stroke(&shape.stroke).is_some() && *radius_fraction > 0.0 =>
+        {
+            let radius: f64 = radius_fraction * width.min(height);
+            out.push_str("#curve(");
+            write_rounded_outline(out, (0.0, 0.0), (width, height), radius);
+            write_shape_paint(out, shape);
+            out.push_str(")\n");
         }
         ShapeKind::RoundedRectangle { radius_fraction } => {
             let radius = radius_fraction * width.min(height);
@@ -182,12 +228,6 @@ pub(super) fn generate_shape(
         }
     }
 
-    if matches!(shape.kind, ShapeKind::Rectangle)
-        && let Some(bevel) = &shape.top_bevel
-    {
-        write_rectangle_top_bevel(out, shape, width, height, bevel);
-    }
-
     if use_typst_rotation {
         out.push_str("]]\n");
     }
@@ -195,128 +235,6 @@ pub(super) fn generate_shape(
 
 fn is_sized(end: &ArrowHead) -> bool {
     matches!(end, ArrowHead::Sized(_))
-}
-
-/// Approximate an orthographic circular top bevel with four inset faces.
-///
-/// Typst has no 3-D shape primitive, so the bevel is painted over the normal
-/// face. A subtle cool front-light pass matches PowerPoint's three-point rig;
-/// the top face carries the circular profile's narrow specular band, while
-/// the remaining faces darken toward their outer edges. Each overlay is
-/// absolutely placed so it cannot change the surrounding fixed layout
-/// (issue #1298).
-fn write_rectangle_top_bevel(
-    out: &mut String,
-    shape: &Shape,
-    width: f64,
-    height: f64,
-    bevel: &TopBevel,
-) {
-    if shape.fill.is_none() && shape.gradient_fill.is_none() && shape.pattern_fill.is_none() {
-        return;
-    }
-
-    let inset = bevel.width.min(width / 2.0).min(height / 2.0).max(0.0);
-    if inset <= 0.0 {
-        return;
-    }
-
-    let strength = (bevel.height / bevel.width.max(f64::EPSILON) / 0.4).clamp(0.25, 2.0);
-    let shape_opacity = shape.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
-    let alpha =
-        |base: f64| -> u8 { (base * strength * shape_opacity).clamp(0.0, 255.0).round() as u8 };
-    let rotation_bias = (bevel.light_rig_rotation_deg.to_radians().sin() * 16.0).clamp(-16.0, 16.0);
-
-    // Three-point lighting lifts the front face slightly toward the cool
-    // highlight. Keeping this translucent preserves solid, gradient, and
-    // pattern fills underneath.
-    let _ = writeln!(
-        out,
-        "#place(top + left)[#rect(width: {}pt, height: {}pt, fill: gradient.linear((rgb(90, 165, 255, {}), 0%), (rgb(90, 165, 255, {}), 100%), angle: 270deg, space: rgb), stroke: none)]",
-        format_f64(width),
-        format_f64(height),
-        alpha(40.0),
-        alpha(64.0),
-    );
-
-    let right = width - inset;
-    let bottom = height - inset;
-    let top_fill = format!(
-        "gradient.linear((rgb(90, 165, 255, 0), 0%), (rgb(150, 225, 255, {}), 25%), (rgb(90, 165, 255, 0), 100%), angle: 90deg, space: rgb)",
-        alpha(255.0),
-    );
-    let left_fill = format!(
-        "gradient.linear((rgb(0, 0, 0, {}), 0%), (rgb(0, 0, 0, {}), 20%), (rgb(0, 0, 0, {}), 50%), (rgb(0, 0, 0, 0), 100%), space: rgb)",
-        alpha(80.0 - rotation_bias),
-        alpha(38.0 - rotation_bias / 2.0),
-        alpha(13.0),
-    );
-
-    write_bevel_face(
-        out,
-        &[(0.0, 0.0), (inset, inset), (right, inset), (width, 0.0)],
-        &top_fill,
-    );
-    write_bevel_face(
-        out,
-        &[(0.0, 0.0), (inset, inset), (inset, bottom), (0.0, height)],
-        &left_fill,
-    );
-
-    // Typst clamps a gradient on the oppositely wound right and bottom
-    // trapezoids to their dark stop. Thin, non-overlapping slices preserve
-    // the circular falloff without introducing layout-visible boxes.
-    const SLICES: usize = 10;
-    for index in 0..SLICES {
-        let start = index as f64 / SLICES as f64;
-        let end = (index + 1) as f64 / SLICES as f64;
-        let midpoint = (start + end) / 2.0;
-
-        let x0 = right + start * inset;
-        let x1 = right + end * inset;
-        let top0 = inset * (1.0 - start);
-        let top1 = inset * (1.0 - end);
-        let bottom0 = height - top0;
-        let bottom1 = height - top1;
-        let side_alpha = alpha((80.0 + rotation_bias) * midpoint.powf(2.0));
-        write_bevel_face(
-            out,
-            &[(x0, top0), (x1, top1), (x1, bottom1), (x0, bottom0)],
-            &format!("rgb(0, 0, 0, {side_alpha})"),
-        );
-
-        let y0 = bottom + start * inset;
-        let y1 = bottom + end * inset;
-        let left0 = inset * (1.0 - start);
-        let left1 = inset * (1.0 - end);
-        let bottom_color = if midpoint < 0.8 {
-            format!("rgb(0, 0, 0, {})", alpha(28.0 * midpoint))
-        } else {
-            let contact = (midpoint - 0.8) / 0.2;
-            format!("rgb(30, 15, 0, {})", alpha(20.0 + 60.0 * contact),)
-        };
-        write_bevel_face(
-            out,
-            &[
-                (left0, y0),
-                (width - left0, y0),
-                (width - left1, y1),
-                (left1, y1),
-            ],
-            &bottom_color,
-        );
-    }
-}
-
-fn write_bevel_face(out: &mut String, vertices: &[(f64, f64)], fill: &str) {
-    out.push_str("#place(top + left)[#polygon(");
-    for (index, (x, y)) in vertices.iter().enumerate() {
-        if index > 0 {
-            out.push_str(", ");
-        }
-        let _ = write!(out, "({}pt, {}pt)", format_f64(*x), format_f64(*y));
-    }
-    let _ = writeln!(out, ", fill: {fill}, stroke: none)]");
 }
 
 fn rotated_line_points(
@@ -692,8 +610,8 @@ fn write_crisp_outline_shadow(
         rotation_deg: None,
         opacity: None,
         stroke_opacity: Some(shadow.opacity.clamp(0.0, 1.0) * source.stroke_alpha),
+        stroke_gradient: None,
         shadow: None,
-        top_bevel: None,
     };
     let _ = write!(
         out,
@@ -1217,6 +1135,71 @@ fn write_shape_params(out: &mut String, shape: &Shape, width: f64, height: f64) 
         format_f64(width),
         format_f64(height),
     );
+    write_shape_paint(out, shape);
+}
+
+/// A rounded rectangle as `curve` segments, from the left side's top on and
+/// clockwise, as Office draws and dashes it. The line runs along the stated
+/// radius; Typst's `rect` would take half the line's width off it.
+fn write_rounded_outline(out: &mut String, (x, y): Point, (width, height): Point, radius: f64) {
+    /// How far a quarter circle's handles reach, as a share of its radius.
+    const HANDLE: f64 = 0.552_284_75;
+    let radius: f64 = radius.clamp(0.0, 0.5 * width.min(height).max(0.0));
+    let rest: f64 = radius * (1.0 - HANDLE);
+    let (right, bottom) = (x + width, y + height);
+    let at = |(x, y): Point| format!("({}pt, {}pt)", format_f64(x), format_f64(y));
+    let _ = write!(out, "curve.move({})", at((x, y + radius)));
+    let corners: [(Point, Point, Point, Point); 4] = [
+        (
+            (x, y + rest),
+            (x + rest, y),
+            (x + radius, y),
+            (right - radius, y),
+        ),
+        (
+            (right - rest, y),
+            (right, y + rest),
+            (right, y + radius),
+            (right, bottom - radius),
+        ),
+        (
+            (right, bottom - rest),
+            (right - rest, bottom),
+            (right - radius, bottom),
+            (x + radius, bottom),
+        ),
+        (
+            (x + rest, bottom),
+            (x, bottom - rest),
+            (x, bottom - radius),
+            (x, y + radius),
+        ),
+    ];
+    for (index, (first, second, end, next)) in corners.into_iter().enumerate() {
+        let _ = write!(
+            out,
+            ", curve.cubic({}, {}, {})",
+            at(first),
+            at(second),
+            at(end)
+        );
+        if index < 3 {
+            let _ = write!(out, ", curve.line({})", at(next));
+        }
+    }
+    out.push_str(", curve.close()");
+}
+
+fn is_dashed(stroke: &BorderSide) -> bool {
+    stroke.width > 0.0
+        && !matches!(
+            stroke.style,
+            BorderLineStyle::Solid | BorderLineStyle::None | BorderLineStyle::Double
+        )
+}
+
+/// The `fill` and `stroke` of a shape.
+fn write_shape_paint(out: &mut String, shape: &Shape) {
     if let Some(pattern) = &shape.pattern_fill {
         out.push_str(", fill: ");
         write_pattern_fill(out, pattern);
@@ -1229,12 +1212,48 @@ fn write_shape_params(out: &mut String, shape: &Shape, width: f64, height: f64) 
         // Typst outlines a shape that has neither.
         out.push_str(", stroke: none");
     }
-    write_translucent_shape_stroke(out, &shape.stroke, shape.stroke_opacity);
+    write_outline(out, shape);
 }
 
 /// Write stroke parameter for shapes, handling dash patterns.
 pub(super) fn write_shape_stroke(out: &mut String, stroke: &Option<BorderSide>) {
     write_translucent_shape_stroke(out, stroke, None);
+}
+
+/// A shape's own line, in its gradient if it has one.
+fn write_outline(out: &mut String, shape: &Shape) {
+    write_line_paint(
+        out,
+        &shape.stroke,
+        shape.stroke_opacity,
+        shape.stroke_gradient.as_deref(),
+    );
+}
+
+pub(super) fn write_line_paint(
+    out: &mut String,
+    stroke: &Option<BorderSide>,
+    opacity: Option<f64>,
+    gradient: Option<&GradientFill>,
+) {
+    match (stroke, gradient) {
+        (Some(side), Some(gradient))
+            if side.style != BorderLineStyle::None && gradient.stops.len() > 1 =>
+        {
+            let mut paint: String = super::glyph_paint::spreading_gradient(gradient);
+            if paint.starts_with("gradient.radial(") && !paint.contains("radius:") {
+                // The last colour lies at the corners of the box.
+                paint.truncate(paint.len() - 1);
+                paint.push_str(", radius: 70.711%)");
+            }
+            let _ = write!(
+                out,
+                ", stroke: {}",
+                drawingml_stroke_value_with_paint(side, &paint)
+            );
+        }
+        _ => write_translucent_shape_stroke(out, stroke, opacity),
+    }
 }
 
 /// [`write_shape_stroke`] for a line paint that may carry its own alpha,
@@ -1389,6 +1408,26 @@ pub(super) fn write_image_outline(out: &mut String, image: &ImageData, width: f6
         0.0
     };
     let is_path = matches!(geometry, ImageOutlineGeometry::Path { .. });
+    // Typst takes half the line's width off a corner's radius.
+    let rounded: Option<f64> = match geometry {
+        ImageOutlineGeometry::RoundedRectangle { radius_fraction } => {
+            Some(radius_fraction * width.min(height) + outset)
+        }
+        _ => None,
+    };
+    if let Some(radius) = rounded.filter(|radius| *radius > 0.0) {
+        let size: Point = (width + 2.0 * outset, height + 2.0 * outset);
+        let _ = write!(
+            out,
+            "#place(top + left, dx: {0}pt, dy: {0}pt)[#curve(",
+            format_f64(-outset)
+        );
+        write_rounded_outline(out, (0.0, 0.0), size, radius);
+        out.push_str(", stroke: ");
+        write_image_line_paint(out, stroke, outline);
+        out.push_str(")]\n");
+        return;
+    }
     let is_moved = outset > 0.0 && !is_path;
     if is_moved {
         let _ = write!(
@@ -1411,6 +1450,20 @@ pub(super) fn write_image_outline(out: &mut String, image: &ImageData, width: f6
         );
     }
     out.push_str("fill: none, stroke: ");
+    write_image_line_paint(out, stroke, outline);
+    if let ImageOutlineGeometry::Path { subpaths } = geometry {
+        for subpath in outset_subpaths(subpaths, width, height, outset) {
+            write_curve_subpath(out, 1.0, 1.0, &subpath);
+        }
+    }
+    out.push_str(if is_moved { ")]\n" } else { ")\n" });
+}
+
+fn write_image_line_paint(
+    out: &mut String,
+    stroke: &BorderSide,
+    outline: Option<&crate::ir::ImageStrokeOutline>,
+) {
     if let Some(opacity) = outline.and_then(|outline| outline.opacity) {
         let paint = rgb_with_alpha(
             &stroke.color,
@@ -1420,22 +1473,6 @@ pub(super) fn write_image_outline(out: &mut String, image: &ImageData, width: f6
     } else {
         write_image_border_stroke(out, stroke);
     }
-    match geometry {
-        ImageOutlineGeometry::RoundedRectangle { radius_fraction } => {
-            let _ = write!(
-                out,
-                ", radius: {}pt",
-                format_f64(radius_fraction * width.min(height) + outset)
-            );
-        }
-        ImageOutlineGeometry::Path { subpaths } => {
-            for subpath in outset_subpaths(subpaths, width, height, outset) {
-                write_curve_subpath(out, 1.0, 1.0, &subpath);
-            }
-        }
-        _ => {}
-    }
-    out.push_str(if is_moved { ")]\n" } else { ")\n" });
 }
 
 /// Write polygon vertex coordinates scaled to actual dimensions.
@@ -1476,7 +1513,7 @@ fn write_subpath_curve(
     } else if let Some(fill) = &shape.fill {
         write_fill_color(out, fill, shape.opacity);
     }
-    write_translucent_shape_stroke(out, &shape.stroke, shape.stroke_opacity);
+    write_outline(out, shape);
     for subpath in subpaths {
         write_curve_subpath(out, width, height, subpath);
     }
@@ -1524,7 +1561,7 @@ fn write_polygon(
     } else if let Some(fill) = &shape.fill {
         write_fill_color(out, fill, shape.opacity);
     }
-    write_translucent_shape_stroke(out, &shape.stroke, shape.stroke_opacity);
+    write_outline(out, shape);
     out.push_str(")\n");
 }
 
@@ -1537,28 +1574,32 @@ fn write_polygon(
 /// `opacity` scales every stop alike, the way a shape's fill opacity masks its
 /// whole resolved gradient (issue #2159).
 pub(super) fn write_gradient_fill(out: &mut String, gradient: &GradientFill, opacity: Option<f64>) {
-    let paint = |color: &Color| -> String {
-        match opacity {
-            Some(opacity) => rgb_with_alpha(color, opacity_byte(opacity)),
-            None => rgb(color),
+    let paint = |stop: &crate::ir::GradientStop| -> String {
+        match super::path_gradients::combined_alpha(stop.alpha, opacity) {
+            Some(opacity) => rgb_with_alpha(&stop.color, opacity_byte(opacity)),
+            None => rgb(&stop.color),
         }
     };
     // Typst requires at least 2 stops for gradient.linear().
     // Fall back to solid fill if fewer than 2 stops.
     if gradient.stops.len() < 2 {
         if let Some(stop) = gradient.stops.first() {
-            out.push_str(&paint(&stop.color));
+            out.push_str(&paint(stop));
         }
         return;
     }
-    let sorted_stops = super::path_gradients::full_range_stops(&gradient.stops);
+    let sorted_stops = super::path_gradients::drawn_stops(gradient);
     out.push_str("gradient.linear(");
     for (i, stop) in sorted_stops.iter().enumerate() {
         if i > 0 {
             out.push_str(", ");
         }
-        let pos_pct = (stop.position * 100.0).round() as i64;
-        let _ = write!(out, "({}, {}%)", paint(&stop.color), pos_pct);
+        let _ = write!(
+            out,
+            "({}, {}%)",
+            paint(stop),
+            format_f64((stop.position * 100_000.0).round() / 1000.0)
+        );
     }
     if gradient.angle.abs() > 0.001 {
         let _ = write!(out, ", angle: {}deg", format_f64(gradient.angle));
@@ -1575,6 +1616,10 @@ pub(super) fn write_gradient_fill(out: &mut String, gradient: &GradientFill, opa
 /// The line-family presets use vector strokes. The remaining presets use
 /// compact vector motifs so they stay resolution-independent in the PDF.
 pub(super) fn write_pattern_fill(out: &mut String, pattern: &PatternFill) {
+    if let Some(origin) = pattern.page_origin {
+        super::printed_patterns::write_printed_pattern(out, pattern, origin);
+        return;
+    }
     use PatternPreset::*;
 
     let tile_size = match pattern.preset {
@@ -2087,6 +2132,18 @@ pub(super) fn write_text_box_shape_background(
         format_f64(padding.top),
     );
     match shape_kind {
+        ShapeKind::RoundedRectangle { radius_fraction }
+            if casting_stroke(stroke).is_some() && *radius_fraction > 0.0 =>
+        {
+            let radius: f64 = radius_fraction * width.min(height);
+            out.push_str("#curve(");
+            write_rounded_outline(out, (0.0, 0.0), (width, height), radius);
+            if let Some(c) = fill {
+                write_fill_color(out, c, opacity);
+            }
+            write_shape_stroke(out, stroke);
+            out.push(')');
+        }
         ShapeKind::RoundedRectangle { radius_fraction } => {
             let radius: f64 = radius_fraction * width.min(height);
             let _ = write!(

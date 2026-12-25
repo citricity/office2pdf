@@ -828,6 +828,9 @@ pub struct ChartAxisDetails {
     pub windows_worksheet: bool,
     /// Set for a chart on a slide.
     pub on_slide: bool,
+    /// The size of the labels an extended chart draws itself, where its chart
+    /// style states one, in points.
+    pub ex_label_pt: Option<f64>,
     /// Whether a radar's series are filled.
     pub radar_filled: bool,
     /// The text states no `kern`, so PowerPoint sets it without kerning.
@@ -855,6 +858,8 @@ pub struct ChartAxisDetails {
     pub title_overlay: bool,
     /// Byte offsets into the chart title at which a new paragraph starts.
     pub title_paragraph_starts: Vec<usize>,
+    /// The title's runs, where they look different from one another.
+    pub title_runs: Vec<ChartRichRun>,
     /// `<c:catAx><c:tickLblPos val="low"/>` (or `high`): the category labels
     /// keep to the plot's edge instead of following an axis that crosses
     /// inside the plot.
@@ -876,6 +881,9 @@ pub struct ChartAxisDetails {
     pub legend_overlay: bool,
     /// `<c:tickLblSkip>`: the category axis labels every n-th category.
     pub category_label_skip: Option<usize>,
+    /// `<c:lblOffset>`: how far the category labels stand from their axis, in
+    /// percent of the usual distance.
+    pub category_label_offset: Option<f64>,
     /// `<c:majorGridlines>` of the category (or X) axis, which run across it;
     /// `None` when the element is absent.
     pub category_gridline: Option<ChartLine>,
@@ -1249,6 +1257,24 @@ pub struct ChartTextStyle {
     /// part prints in capitals itself, save those two parts share: see
     /// [`ChartAxisDetails::names_as_written`].
     pub all_caps: Option<bool>,
+    /// `a:defRPr@i`.
+    pub italic: Option<bool>,
+    /// `a:defRPr@kern`: the least size, in points, whose letters are kerned.
+    /// Zero kerns none.
+    pub kerned_from_pt: Option<f64>,
+}
+
+/// A run of a chart string whose runs look different.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartRichRun {
+    /// The run's text, where a line feed starts a line.
+    pub content: DataLabelRun,
+    /// What the file says a field last printed.
+    pub cached: String,
+    /// What the run, or else its paragraph, states.
+    pub style: ChartTextStyle,
+    pub typeface: Option<String>,
+    pub underline: bool,
 }
 
 impl ChartTextStyle {
@@ -1316,6 +1342,8 @@ impl ChartTextStyle {
             alpha,
             ellipsis_overflow: self.ellipsis_overflow || override_style.ellipsis_overflow,
             all_caps: override_style.all_caps.or(self.all_caps),
+            italic: override_style.italic.or(self.italic),
+            kerned_from_pt: override_style.kerned_from_pt.or(self.kerned_from_pt),
         }
     }
 }
@@ -1548,6 +1576,12 @@ pub struct DataLabels {
     /// `<c:showLeaderLines>` with `<c:leaderLines>` — the line that joins a
     /// moved label to its slice.
     pub leader_lines: Option<ChartSeriesOutline>,
+    /// `<c15:showDataLabelsRange>` — the text of the point's cell in
+    /// [`Self::range`].
+    pub show_range: bool,
+    /// `<c15:datalabelsRange>` — the texts of the cells the labels name, by
+    /// point.
+    pub range: Vec<Option<String>>,
 }
 
 /// The painted box of a data label.
@@ -1579,12 +1613,16 @@ pub struct PointDataLabel {
     pub deleted: bool,
     /// `<c:tx><c:rich>` — custom text that replaces the generated label.
     pub text: Option<Vec<DataLabelRun>>,
+    /// The same text with the look of each run.
+    pub runs: Vec<ChartRichRun>,
     /// The point's own `showVal`, `showCatName`, `showSerName`, and
     /// `showPercent`, where it states them.
     pub show_value: Option<bool>,
     pub show_category: Option<bool>,
     pub show_series: Option<bool>,
     pub show_percent: Option<bool>,
+    /// The point's own `showDataLabelsRange`.
+    pub show_range: Option<bool>,
     /// The format of the point's own cell, where it differs from the series'
     /// (`<c:pt formatCode>`).
     pub number_format: Option<String>,
@@ -1629,6 +1667,8 @@ impl Default for DataLabels {
             points: Vec::new(),
             frame: None,
             leader_lines: None,
+            show_range: false,
+            range: Vec::new(),
         }
     }
 }
@@ -1645,14 +1685,19 @@ impl DataLabels {
 
     /// Whether anything at all is printed.
     pub fn is_empty(&self) -> bool {
-        !(self.show_value || self.show_category || self.show_series || self.show_percent)
+        !(self.show_value
+            || self.show_category
+            || self.show_series
+            || self.show_percent
+            || (self.show_range && !self.range.is_empty()))
             && self.points.iter().all(|point| {
                 point.deleted
                     || (point.text.is_none()
                         && !point.show_value.unwrap_or(false)
                         && !point.show_category.unwrap_or(false)
                         && !point.show_series.unwrap_or(false)
-                        && !point.show_percent.unwrap_or(false))
+                        && !point.show_percent.unwrap_or(false)
+                        && !(point.show_range.unwrap_or(false) && !self.range.is_empty()))
             })
     }
 }
@@ -1923,6 +1968,21 @@ pub struct ChartSeries {
     /// What the chart's style draws the series' automatic marks with, on a
     /// slide. `None` paints them in their plain colour.
     pub style_look: Option<std::sync::Arc<ChartStyleLook>>,
+    /// Where the series is drawn, when it belongs to another family than the
+    /// chart's and that family stacks by a rule of its own. Labels, tables and
+    /// error amounts still take `values`.
+    pub drawn: Option<ChartDrawnValues>,
+}
+
+/// Where a series stands on its value axis when it isn't at its own numbers.
+#[derive(Debug, Clone, Default)]
+pub struct ChartDrawnValues {
+    /// The heights, one for each point.
+    pub values: Vec<f64>,
+    /// What one of the series' own units comes to at each point.
+    pub units: Vec<f64>,
+    /// The heights are shares of each category's whole.
+    pub shares: bool,
 }
 
 /// What a chart style (`c:style`) makes of a chart's automatic colours.
@@ -2050,6 +2110,27 @@ impl ChartSeries {
             .filter(|value| value.is_finite())
     }
 
+    /// The height this point is drawn at, before the chart's own stacking.
+    pub fn drawn_at_point(&self, point_index: usize) -> Option<f64> {
+        let value: f64 = self.value_at_point(point_index)?;
+        match &self.drawn {
+            Some(drawn) => (drawn.values.get(point_index).copied()).filter(|at| at.is_finite()),
+            None => Some(value),
+        }
+    }
+
+    /// What one of the series' own units comes to at this point.
+    pub fn drawn_unit(&self, point_index: usize) -> f64 {
+        (self.drawn.as_ref())
+            .and_then(|drawn| drawn.units.get(point_index).copied())
+            .unwrap_or(1.0)
+    }
+
+    /// Every height [`Self::drawn_at_point`] gives.
+    pub fn drawn_values(&self) -> impl Iterator<Item = f64> + '_ {
+        (0..self.values.len()).filter_map(|index| self.drawn_at_point(index))
+    }
+
     /// All finite values in their original point order.
     pub fn present_values(&self) -> impl Iterator<Item = f64> + '_ {
         self.values
@@ -2092,6 +2173,20 @@ pub struct MathEquation {
     pub content: String,
     /// Whether this is a display equation (centered, on its own line) vs inline.
     pub display: bool,
+    /// The operator this part of a longer equation starts with.
+    pub opens_with: EquationOperator,
+}
+
+/// What a part of an equation may start with, where a line can end before it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum EquationOperator {
+    /// The start of the equation.
+    #[default]
+    None,
+    /// `+`, `×` and the like, between two terms.
+    Binary,
+    /// `=`, `<`, `→` and the like, where a long equation is broken first.
+    Relation,
 }
 
 /// How text wraps around a floating image.
@@ -2375,13 +2470,44 @@ pub struct PowerPointTextBody {
     /// `<a:bodyPr anchorCtr="1">`: the block, as wide as its widest line, is
     /// centred between the left and right insets.
     pub anchor_center: bool,
+    /// `<a:bodyPr spcFirstLastPara="1">`: the space before the first paragraph
+    /// and after the last one counts too.
+    pub keeps_outer_spacing: bool,
     /// `<a:bodyPr numCol>`, at least 1.
     pub columns: u32,
     /// `<a:bodyPr spcCol>` in points.
     pub column_gap_pt: f64,
-    /// `vert="eaVert"`: East Asian characters stand upright in the turned
-    /// line.
-    pub upright_east_asian: bool,
+    /// Which characters stand upright in a turned line.
+    pub upright: UprightCharacters,
+    /// A line is as high as its fonts are, as in SmartArt, and not 1.2 times
+    /// their size.
+    pub natural_lines: bool,
+    /// The lines of a turned text follow one another from left to right.
+    pub lines_from_left: bool,
+    pub overflow: TextOverflow,
+}
+
+/// `a:bodyPr/@vertOverflow`: what becomes of the lines a box has no room for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TextOverflow {
+    #[default]
+    Shown,
+    /// Only the lines that fit whole are printed, and one at least.
+    Cut,
+    /// As `Cut`, and the last line ends in an ellipsis.
+    Ellipsis,
+}
+
+/// Which characters of a turned line PowerPoint keeps upright.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UprightCharacters {
+    #[default]
+    None,
+    /// `vert="eaVert"` and `"mongolianVert"`.
+    EastAsian,
+    /// `vert="wordArtVert"` and `"wordArtVertRtl"`: every character has a row
+    /// of its own.
+    All,
 }
 
 /// The marker and end mark of one [`PowerPointTextBody`] paragraph.
@@ -2393,6 +2519,9 @@ pub struct PowerPointParagraph {
     pub mark_font_family: Option<String>,
     /// The paragraph mark's size, which sizes an empty line.
     pub mark_font_size_pt: f64,
+    /// Whether a wrapped equation is centred as one block, whose lines all
+    /// start where the widest one does.
+    pub lines_start_together: bool,
 }
 
 /// A bullet or number, already formatted.
@@ -2535,7 +2664,8 @@ pub struct PowerPointTable {
     pub column_widths: Vec<f64>,
     /// The stated heights; a row grows to its text.
     pub row_heights: Vec<f64>,
-    pub background: Option<(Color, Option<f64>)>,
+    pub background: PowerPointTableFill,
+    pub shadow: Option<PowerPointTableShadow>,
     pub cells: Vec<PowerPointTableCell>,
     /// In painting order.
     pub lines: Vec<PowerPointTableLine>,
@@ -2550,12 +2680,31 @@ pub struct PowerPointTableCell {
     pub column_span: usize,
     /// The text with the cell's margins, anchor and direction.
     pub text: TextBoxData,
-    pub fill: Option<Color>,
-    pub fill_alpha: Option<f64>,
-    pub gradient_fill: Option<GradientFill>,
-    pub pattern_fill: Option<PatternFill>,
+    pub fill: PowerPointTableFill,
+}
+
+/// What a cell or the whole table is filled with. A gradient or pattern beats
+/// the colour; a picture lies over either.
+#[derive(Debug, Clone, Default)]
+pub struct PowerPointTableFill {
+    pub color: Option<Color>,
+    pub alpha: Option<f64>,
+    pub gradient: Option<GradientFill>,
+    pub pattern: Option<PatternFill>,
     /// A picture stretched over the cell, however high its row becomes.
-    pub picture_fill: Option<Box<ImageData>>,
+    pub picture: Option<Box<ImageData>>,
+}
+
+/// The shadow a table's fills and lines cast, but not its text.
+#[derive(Debug, Clone)]
+pub struct PowerPointTableShadow {
+    pub shadow: Shadow,
+    /// Its colour where it is drawn as a picture.
+    pub picture_color: Color,
+    /// Its size as a share of the table's, across and down.
+    pub scale: (f64, f64),
+    /// The point it is scaled about, as a share of the table's size.
+    pub anchor: (f64, f64),
 }
 
 /// A piece of a grid line, from one crossing line to another.
@@ -2571,6 +2720,7 @@ pub struct PowerPointTableLine {
     pub extends_before_pt: f64,
     pub extends_after_pt: f64,
     pub side: BorderSide,
+    pub alpha: Option<f64>,
 }
 
 /// A table.
@@ -3129,6 +3279,9 @@ pub enum BorderLineStyle {
     SystemDashDotDot,
     /// DrawingML `lgDashDotDot`.
     LargeDashDotDot,
+    /// DrawingML `custDash`: dashes and gaps in turn, in hundredths of the
+    /// line's width, up to the first pair of zeros.
+    Custom([u16; 8]),
 }
 
 /// How a stroke turns a corner.
@@ -3422,6 +3575,8 @@ pub struct GradientStop {
     pub position: f64,
     /// Color at this stop.
     pub color: Color,
+    /// Opacity at this stop, 0.0 to 1.0; `None` is opaque.
+    pub alpha: Option<f64>,
 }
 
 /// What a gradient spreads outwards as (`a:path/@path`).
@@ -3453,6 +3608,70 @@ pub struct GradientFill {
     pub angle: f64,
     /// Set for a gradient that spreads from a focus; `angle` is then unused.
     pub path: Option<GradientPath>,
+    /// The way from one colour to the other eases in and out and is mixed as
+    /// light, as PowerPoint draws a plain two-colour gradient.
+    pub eased: bool,
+    /// How a linear gradient lies on its shape, until [`Self::laid_out`].
+    pub axis: LinearAxis,
+    /// The part of a linear gradient the fill shows, where it is not all.
+    pub window: Option<(f64, f64)>,
+}
+
+/// What `<a:lin>` and `<a:tileRect>` say besides the angle.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LinearAxis {
+    /// The angle is measured on a square, which is then stretched.
+    pub scaled: bool,
+    /// How far the gradient's box lies inside the shape's, from the left, top,
+    /// right and bottom, as shares of it.
+    pub insets: [f64; 4],
+    /// The gradient keeps to the page's own directions when its shape is
+    /// turned or flipped (`rotWithShape="0"`).
+    pub keeps_to_page: bool,
+}
+
+impl GradientFill {
+    /// The gradient on a fill of that size.
+    pub fn laid_out(self, width: f64, height: f64) -> Self {
+        let LinearAxis { scaled, insets, .. } = self.axis;
+        if self.axis == LinearAxis::default()
+            || self.path.is_some()
+            || !(width > 0.0 && height > 0.0)
+        {
+            return self;
+        }
+        let [left, top, right, bottom] = insets;
+        let (tile_width, tile_height) =
+            (width * (1.0 - left - right), height * (1.0 - top - bottom));
+        let (mut sin, mut cos) = self.angle.to_radians().sin_cos();
+        if scaled {
+            (sin, cos) = (sin * tile_width, cos * tile_height);
+            let length: f64 = sin.hypot(cos);
+            (sin, cos) = (sin / length, cos / length);
+        }
+        let tile_reach: f64 = (tile_width * cos).abs() + (tile_height * sin).abs();
+        let has_tile: bool = tile_width > 0.0 && tile_height > 0.0 && insets != [0.0; 4];
+        let window = has_tile.then(|| {
+            let reach: f64 = (width * cos).abs() + (height * sin).abs();
+            // From the middle of the gradient's box to the middle of the fill.
+            let shift: f64 =
+                width * (right - left) / 2.0 * cos + height * (bottom - top) / 2.0 * sin;
+            (
+                0.5 + (shift - reach / 2.0) / tile_reach,
+                0.5 + (shift + reach / 2.0) / tile_reach,
+            )
+        });
+        Self {
+            angle: if scaled {
+                sin.atan2(cos).to_degrees().rem_euclid(360.0)
+            } else {
+                self.angle
+            },
+            axis: LinearAxis::default(),
+            window,
+            ..self
+        }
+    }
 }
 
 /// One of the preset DrawingML patterns from `ST_PresetPatternVal`.
@@ -3641,6 +3860,9 @@ pub struct PatternFill {
     pub preset: PatternPreset,
     pub foreground: Color,
     pub background: Color,
+    /// Where on its page the filled box lies, for a pattern printed as
+    /// PowerPoint's bitmap, which keeps to the page; `None` for one drawn.
+    pub page_origin: Option<(f64, f64)>,
 }
 
 /// An outer shadow effect on a shape.
@@ -3656,22 +3878,6 @@ pub struct Shadow {
     pub color: Color,
     /// Opacity from 0.0 (fully transparent) to 1.0 (fully opaque).
     pub opacity: f64,
-}
-
-/// A supported DrawingML top/front-face bevel.
-///
-/// The current renderer models the default circular bevel under an
-/// orthographic, top-directed three-point light rig. `width` is how far the
-/// bevel reaches into the face; `height` is how far it rises above it. Rendering
-/// is currently limited to rectangles with a solid, gradient, or pattern fill;
-/// other shape kinds and unfilled shapes carry this value without drawing a
-/// rim.
-#[derive(Debug, Clone)]
-pub struct TopBevel {
-    pub width: f64,
-    pub height: f64,
-    /// Rotation of the light rig around the viewing axis, in degrees.
-    pub light_rig_rotation_deg: f64,
 }
 
 /// What a chart axis, gridline, or marker declares for its outline.
@@ -3717,10 +3923,11 @@ pub struct Shape {
     /// Outline opacity from the line paint's `<a:alpha>`, independent of the
     /// fill's. `None` keeps the outline opaque.
     pub stroke_opacity: Option<f64>,
+    /// A gradient that paints the outline, over the box round it, line
+    /// included. `stroke` then holds its first colour.
+    pub stroke_gradient: Option<Box<GradientFill>>,
     /// Outer shadow effect.
     pub shadow: Option<Shadow>,
-    /// Top/front-face bevel effect (rendered on filled rectangles only).
-    pub top_bevel: Option<TopBevel>,
 }
 
 /// Shape types.
