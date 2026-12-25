@@ -1,7 +1,8 @@
 use super::custom_geometry::append_sampled_arc;
+use super::effects::{read_effects, wrap_group_in_effects};
 use super::group_frame::GroupFrame;
 use super::*;
-use crate::ir::{LineEnd, LineEndKind, Subpath};
+use crate::ir::{Effects, LineEnd, LineEndKind, Subpath};
 
 /// Map an `a:prstDash` preset to `BorderLineStyle`, one variant per preset.
 ///
@@ -26,6 +27,35 @@ pub(in crate::parser) fn pptx_dash_to_border_style(val: &str) -> BorderLineStyle
     }
 }
 
+/// Add one `<a:ds>` of an `<a:custDash>` to a line's style.
+pub(super) fn with_custom_dash(style: BorderLineStyle, dash: &BytesStart<'_>) -> BorderLineStyle {
+    let mut stated: [u16; 8] = match style {
+        BorderLineStyle::Custom(stated) => stated,
+        _ => [0; 8],
+    };
+    // Lengths are shares of the line's width: thousandths of a per cent, or in
+    // strict files a number with its per cent sign.
+    let length = |name: &[u8]| {
+        let stated: String = get_attr_str(dash, name).unwrap_or_default();
+        let share: f64 = match stated.strip_suffix('%') {
+            Some(percent) => percent.parse().unwrap_or(0.0),
+            None => stated.parse().unwrap_or(0.0) / 1_000.0,
+        };
+        share.clamp(0.0, f64::from(u16::MAX)) as u16
+    };
+    if let Some(slot) = stated.chunks_mut(2).find(|pair| *pair == [0, 0]) {
+        slot.copy_from_slice(&[length(b"d"), length(b"sp")]);
+    }
+    BorderLineStyle::Custom(stated)
+}
+
+fn is_own_fill(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"solidFill" | b"gradFill" | b"pattFill" | b"blipFill" | b"noFill"
+    )
+}
+
 /// Parse a `<p:grpSp>` group shape from the reader.
 ///
 /// Called right after the `<p:grpSp>` start tag has been consumed.
@@ -39,14 +69,23 @@ pub(super) fn parse_group_shape<'a>(
 ) -> Result<(Vec<FixedElement>, Vec<ConvertWarning>), ConvertError> {
     let mut frame = GroupFrame::default();
     let mut hidden: bool = false;
+    let mut effects = Effects::default();
     let mut in_xfrm = false;
     let mut header_depth: usize = 0;
     let mut children_start = reader.buffer_position() as usize;
+    // The group's own fill, which its shapes may ask for (`a:grpFill`).
+    let mut fill: Option<&str> = None;
+    let mut fill_from: usize = 0;
 
     // Phase 1: Read nvGrpSpPr and grpSpPr sections, extracting the transform.
     loop {
+        let position = reader.buffer_position() as usize;
         match reader.read_event() {
             Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
+                name if header_depth == 1 && is_own_fill(name) => {
+                    fill_from = position;
+                    header_depth += 1;
+                }
                 b"nvGrpSpPr" if header_depth == 0 => header_depth = 1,
                 b"grpSpPr" if header_depth == 0 => header_depth = 1,
                 b"xfrm" if header_depth == 1 => {
@@ -56,6 +95,10 @@ pub(super) fn parse_group_shape<'a>(
                 b"cNvPr" if header_depth == 1 => {
                     hidden = is_hidden_drawing(e);
                     header_depth += 1;
+                }
+                // Reads the list's end too.
+                b"effectLst" if header_depth == 1 => {
+                    effects = read_effects(reader, ctx.theme, ctx.color_map);
                 }
                 _ if header_depth > 0 => header_depth += 1,
                 _ => break,
@@ -87,6 +130,10 @@ pub(super) fn parse_group_shape<'a>(
                     break;
                 }
                 b"nvGrpSpPr" if header_depth == 1 => header_depth = 0,
+                name if header_depth == 2 && is_own_fill(name) => {
+                    fill = xml.get(fill_from..reader.buffer_position() as usize);
+                    header_depth -= 1;
+                }
                 _ if header_depth > 1 => header_depth -= 1,
                 b"grpSp" => return Ok((Vec::new(), Vec::new())),
                 _ => {}
@@ -101,18 +148,63 @@ pub(super) fn parse_group_shape<'a>(
         }
     }
 
-    // Phase 2: Skip to </p:grpSp>, recording where the children end.
+    // Phase 2: Skip to </p:grpSp>, recording where the children end and which
+    // of them, groups included, take this group's fill.
     let mut group_depth: usize = 1;
+    let mut in_inner_header: bool = false;
+    let mut states_fill: bool = false;
+    let mut children_xml = String::new();
+    // What the copies of the fill may add, however many shapes take it.
+    const MAX_COPIED_FILLS: usize = 4 << 20;
+    let mut fill_room: usize = MAX_COPIED_FILLS;
+    let mut take_room = |fill: &&str| {
+        let left: Option<usize> = fill_room.checked_sub(fill.len());
+        fill_room = left.unwrap_or(fill_room);
+        left.is_some()
+    };
+    let mut copied: usize = children_start;
     loop {
         let position = reader.buffer_position() as usize;
         match reader.read_event() {
             Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"grpSp" => {
                 group_depth += 1;
             }
+            Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"grpSpPr" => {
+                in_inner_header = group_depth == 2;
+                states_fill = false;
+            }
+            Ok(Event::Start(ref e) | Event::Empty(ref e))
+                if in_inner_header && is_own_fill(e.local_name().as_ref()) =>
+            {
+                states_fill = true;
+            }
+            Ok(Event::End(ref e)) if e.local_name().as_ref() == b"grpSpPr" => {
+                // A group that says nothing hands on the fill around it.
+                if in_inner_header
+                    && !states_fill
+                    && let Some(fill) = fill.filter(&mut take_room)
+                {
+                    children_xml.push_str(&xml[copied..position]);
+                    children_xml.push_str(fill);
+                    copied = position;
+                }
+                in_inner_header = false;
+            }
+            Ok(Event::Empty(ref e))
+                if e.local_name().as_ref() == b"grpFill"
+                    && (group_depth == 1 || in_inner_header) =>
+            {
+                states_fill = true;
+                if let Some(fill) = fill.filter(&mut take_room) {
+                    children_xml.push_str(&xml[copied..position]);
+                    children_xml.push_str(fill);
+                    copied = reader.buffer_position() as usize;
+                }
+            }
             Ok(Event::End(ref e)) if e.local_name().as_ref() == b"grpSp" => {
                 group_depth -= 1;
                 if group_depth == 0 {
-                    let children_xml = &xml[children_start..position];
+                    children_xml.push_str(&xml[copied..position]);
                     if hidden || children_xml.trim().is_empty() {
                         return Ok((Vec::new(), Vec::new()));
                     }
@@ -131,7 +223,12 @@ pub(super) fn parse_group_shape<'a>(
                     };
                     let parsed =
                         super::slides::parse_slide_xml_inner(&wrapped, &child_ctx, false, None)?;
-                    return Ok((parsed.elements, parsed.warnings));
+                    let elements: Vec<FixedElement> = if ctx.choices.not_powerpoint {
+                        parsed.elements
+                    } else {
+                        wrap_group_in_effects(parsed.elements, effects, &groups)
+                    };
+                    return Ok((elements, parsed.warnings));
                 }
             }
             Ok(Event::Eof) => return Ok((Vec::new(), Vec::new())),
@@ -354,9 +451,12 @@ pub(crate) fn prst_to_shape_kind(
                 ],
             }
         }
-        "triangle" => ShapeKind::Polygon {
-            vertices: vec![(0.5, 0.0), (1.0, 1.0), (0.0, 1.0)],
-        },
+        "triangle" => {
+            let apex: f64 = adj_values.first().copied().unwrap_or(50_000.0) / 100_000.0;
+            ShapeKind::Polygon {
+                vertices: vec![(apex.clamp(0.0, 1.0), 0.0), (1.0, 1.0), (0.0, 1.0)],
+            }
+        }
         "rtTriangle" => ShapeKind::Polygon {
             vertices: vec![(0.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
         },
@@ -759,9 +859,9 @@ fn arrow_vertices(dir: ArrowDir, width: f64, height: f64, adj_values: &[f64]) ->
         ArrowDir::Right | ArrowDir::Left => (width, height),
         ArrowDir::Up | ArrowDir::Down => (height, width),
     };
-    let shaft_thickness = (adj_values.first().copied().unwrap_or(50_000.0) * short_side
-        / 100_000.0)
-        .clamp(0.0, cross);
+    // The shaft is a share of the arrow's breadth, the head one of its short side.
+    let shaft_thickness =
+        (adj_values.first().copied().unwrap_or(50_000.0) * cross / 100_000.0).clamp(0.0, cross);
     let head_length = (adj_values.get(1).copied().unwrap_or(50_000.0) * short_side / 100_000.0)
         .clamp(0.0, length);
     let shaft_half = if cross > f64::EPSILON {

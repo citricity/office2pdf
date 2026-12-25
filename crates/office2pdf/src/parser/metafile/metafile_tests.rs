@@ -321,7 +321,7 @@ fn a_restored_state_brings_back_its_brush() {
 
 #[test]
 fn a_restored_state_drops_the_pattern_selected_since() {
-    // `DIBCREATEPATTERNBRUSH` of an 8 x 8 checkerboard: grey once mixed.
+    // `DIBCREATEPATTERNBRUSH` of an 8 x 8 checkerboard.
     let mut pattern = i16s(&[3, 0]);
     pattern.extend(i32s(&[40, 8, 8]));
     pattern.extend(i16s(&[1, 1]));
@@ -341,8 +341,31 @@ fn a_restored_state_drops_the_pattern_selected_since() {
         wmf_patblt(20, 0, 10, 10),
     ];
     let svg = svg(&wmf(100, 100, &records));
-    assert!(svg.contains("fill=\"#7f7f7f\""), "{svg}");
+    // Its black squares take the text colour, its white ones the background's.
+    assert_eq!(svg.matches("fill=\"url(#mt").count(), 1, "{svg}");
+    let pixels = image_pixels(&svg);
+    assert_eq!(pixels.get_pixel(0, 0).0[..3], [0; 3]);
+    assert_eq!(pixels.get_pixel(1, 0).0[..3], [255; 3]);
     assert_eq!(svg.matches("fill=\"#ff0000\"").count(), 1, "{svg}");
+}
+
+/// The device's size in micrometres, which a longer header adds, does not
+/// count: PowerPoint sizes the frame by the whole millimetres.
+#[test]
+fn a_frame_is_sized_by_whole_millimetres() {
+    let records = [
+        emf_select(NULL_PEN),
+        emf_select(BLACK_BRUSH),
+        emf_polygon(&[0, 0, 100, 0, 100, 100, 0, 100]),
+    ];
+    let short: Vec<u8> = emf(300, 200, &records);
+    let header: usize = u32::from_le_bytes(short[4..8].try_into().unwrap()) as usize;
+    let mut long: Vec<u8> = short[..header].to_vec();
+    long.resize(100, 0);
+    long.extend(i32s(&[104_000, 104_000]));
+    long[4..8].copy_from_slice(&108u32.to_le_bytes());
+    long.extend(&short[header..]);
+    assert_eq!(svg(&long), svg(&short));
 }
 
 #[test]
@@ -519,4 +542,120 @@ fn other_data_is_no_metafile() {
     assert!(!is_metafile(b"\x89PNG\r\n\x1a\n"));
     assert!(!is_metafile(b""));
     assert!(convert_to_svg(b"not a metafile").is_none());
+}
+
+/// A pattern brush repeats its picture from the frame's corner, a screen
+/// pixel to a pixel, and is written once however often it paints.
+#[test]
+fn a_pattern_brush_repeats_its_picture() {
+    // `CREATEDIBPATTERNBRUSHPT`: a 2 x 1 bitmap, red and blue.
+    let bitmap: Vec<u8> = dib(2, 24, &[], &[0, 0, 255, 255, 0, 0, 0, 0]);
+    let mut brush: Vec<u8> = i32s(&[1, 0, 32, 40, 72, 8]);
+    brush.extend(&bitmap);
+    let square = [10, 10, 90, 10, 90, 90, 10, 90];
+    let svg = svg(&emf(
+        300,
+        200,
+        &[
+            emr(94, &brush),
+            emf_select(NULL_PEN),
+            emf_select(1),
+            emf_polygon(&square),
+            emf_polygon(&square),
+            emf_select(BLACK_BRUSH),
+            emf_polygon(&square),
+        ],
+    ));
+    assert_eq!(svg.matches("<pattern").count(), 1, "{svg}");
+    assert_eq!(attribute(&svg, "pattern", "x"), [0.0]);
+    let size = |name: &str| attribute(&svg, "pattern", name)[0];
+    assert!((size("width") - 2.0 * size("height")).abs() < 0.01, "{svg}");
+    let pixels = image_pixels(&svg);
+    assert_eq!(pixels.get_pixel(0, 0).0, [255, 0, 0, 255]);
+    assert_eq!(pixels.get_pixel(1, 0).0, [0, 0, 255, 255]);
+    assert_eq!(svg.matches("fill=\"url(#mt").count(), 2, "{svg}");
+    assert_eq!(svg.matches("fill=\"#000000\"").count(), 1, "{svg}");
+}
+
+/// A hatch brush draws its lines, over the background only where that is
+/// opaque.
+#[test]
+fn a_hatch_brush_draws_its_lines() {
+    let hatched = |mode: i32| {
+        // `SETBKMODE`, then `CREATEBRUSHINDIRECT` with vertical red lines.
+        image_pixels(&svg(&emf(
+            300,
+            200,
+            &[
+                emr(18, &i32s(&[mode])),
+                emr(39, &i32s(&[1, 2, 0xFF, 1])),
+                emf_select(NULL_PEN),
+                emf_select(1),
+                emf_polygon(&[10, 10, 90, 10, 90, 90, 10, 90]),
+            ],
+        )))
+    };
+    let (transparent, opaque) = (hatched(1), hatched(2));
+    for row in 0..8 {
+        assert_eq!(transparent.get_pixel(4, row).0, [255, 0, 0, 255]);
+        assert_eq!(transparent.get_pixel(0, row).0[3], 0);
+        assert_eq!(opaque.get_pixel(0, row).0, [255, 255, 255, 255]);
+    }
+}
+
+/// In a picture that also holds EMF+ records, a line is an outline already as
+/// wide as the line, with a hair round it that PowerPoint does not show.
+#[test]
+fn the_hair_round_a_widened_line_is_left_out() {
+    let mut header = i32s(&[32]);
+    header.extend(b"EMF+");
+    header.extend(i16s(&[0x4001, 1]));
+    header.extend(i32s(&[28, 16, 0, 1, 96, 96]));
+    let header = emr(70, &header);
+    let figure = |pen: i32| {
+        [
+            emr(38, &i32s(&[1, 0, 1, 0, pen])),
+            emf_select(1),
+            emr(39, &i32s(&[2, 0, 0xFF, 0])),
+            emf_select(2),
+            emr(59, &[]),
+            emf_polygon(&[10, 10, 50, 10, 50, 50]),
+            emr(60, &[]),
+            emr(63, &i32s(&[0, 0, 100, 100])),
+        ]
+        .concat()
+    };
+    let strokes = |records: &[Vec<u8>]| svg(&emf(100, 100, records)).matches("stroke=").count();
+    assert_eq!(strokes(&[header.clone(), figure(0xFF)]), 0);
+    assert_eq!(strokes(&[header, figure(0xFF00)]), 1);
+    assert_eq!(strokes(&[figure(0xFF)]), 1);
+}
+
+#[test]
+fn every_paint_of_a_metafile_takes_its_new_colour() {
+    let svg = r##"<svg fill="none"><path fill="#ff0000" stroke="#0000ff"/><stop stop-color="#ff0000"/><a fill="#abc" b="#010203"/></svg>"##;
+    let swapped = super::map_colors(svg.as_bytes(), |color| {
+        crate::ir::Color::new(color.b, color.g, color.r)
+    });
+    assert_eq!(
+        String::from_utf8(swapped.unwrap()).unwrap(),
+        r##"<svg fill="none"><path fill="#0000ff" stroke="#ff0000"/><stop stop-color="#0000ff"/><a fill="#abc" b="#010203"/></svg>"##
+    );
+    assert!(super::map_colors("fill=\"#é".as_bytes(), |color| color).is_some());
+}
+
+/// The search for one kind of paint must not run through the whole drawing
+/// again at each of the others.
+#[test]
+fn a_metafile_of_many_paths_is_recoloured_in_one_pass() {
+    let path = r##"<path d="M0 0L1 1" fill="#ff0000" stroke="#0000ff"/>"##;
+    let svg = path.repeat(200_000);
+    let started = std::time::Instant::now();
+    let swapped = super::map_colors(svg.as_bytes(), |color| {
+        crate::ir::Color::new(color.b, color.g, color.r)
+    });
+    // Some milliseconds; minutes when it starts over at each colour.
+    assert!(started.elapsed().as_secs() < 10);
+    let expected = r##"<path d="M0 0L1 1" fill="#0000ff" stroke="#ff0000"/>"##.repeat(200_000);
+    assert!(swapped.unwrap() == expected.as_bytes());
 }

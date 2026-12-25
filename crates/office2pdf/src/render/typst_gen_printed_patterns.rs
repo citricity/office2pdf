@@ -1,0 +1,177 @@
+//! Preset patterns as PowerPoint prints them: a bitmap of eight by eight
+//! pixels of three quarters of a point, repeated from the page's own corner
+//! whatever shape shows it. Read off PowerPoint's export of every preset.
+
+use std::fmt::Write;
+
+use super::*;
+use crate::ir::{PatternFill, PatternPreset};
+
+/// The side of one repeat, in points.
+const TILE_PT: f64 = 6.0;
+/// How dark the pixels on and beside a thin diagonal are, of 255.
+const ON_DIAGONAL: u8 = 234;
+const BESIDE_DIAGONAL: u8 = 64;
+
+/// The rows of a preset's bitmap, the leftmost pixel in the highest bit.
+fn rows(preset: PatternPreset) -> [u8; 8] {
+    use PatternPreset::*;
+    match preset {
+        Percent5 => [0x80, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00],
+        Percent10 => [0x80, 0x00, 0x08, 0x00, 0x80, 0x00, 0x08, 0x00],
+        Percent20 => [0x88, 0x00, 0x22, 0x00, 0x88, 0x00, 0x22, 0x00],
+        Percent25 => [0x88, 0x22, 0x88, 0x22, 0x88, 0x22, 0x88, 0x22],
+        Percent30 => [0xAA, 0x44, 0xAA, 0x11, 0xAA, 0x44, 0xAA, 0x11],
+        Percent40 => [0xAA, 0x55, 0xAA, 0x51, 0xAA, 0x55, 0xAA, 0x15],
+        Percent50 => [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55],
+        Percent60 => [0xEE, 0x55, 0xBB, 0x55, 0xEE, 0x55, 0xBB, 0x55],
+        Percent70 => [0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD],
+        Percent75 => [0x77, 0xFF, 0xDD, 0xFF, 0x77, 0xFF, 0xDD, 0xFF],
+        Percent80 => [0xEF, 0xFF, 0xFE, 0xFF, 0xEF, 0xFF, 0xFE, 0xFF],
+        Percent90 => [0xFF, 0xFF, 0xFF, 0xF7, 0xFF, 0xFF, 0xFF, 0x7F],
+        Horizontal => [0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        Vertical => [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80],
+        LightHorizontal => [0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00],
+        LightVertical => [0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88],
+        DarkHorizontal => [0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00],
+        DarkVertical => [0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC],
+        NarrowHorizontal => [0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00],
+        NarrowVertical => [0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55],
+        DashedHorizontal => [0xF0, 0x00, 0x00, 0x00, 0x0F, 0x00, 0x00, 0x00],
+        DashedVertical => [0x80, 0x80, 0x80, 0x80, 0x08, 0x08, 0x08, 0x08],
+        Cross => [0xFF, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80],
+        LightDownwardDiagonal => [0x88, 0x44, 0x22, 0x11, 0x88, 0x44, 0x22, 0x11],
+        LightUpwardDiagonal => [0x11, 0x22, 0x44, 0x88, 0x11, 0x22, 0x44, 0x88],
+        DarkDownwardDiagonal => [0xCC, 0x66, 0x33, 0x99, 0xCC, 0x66, 0x33, 0x99],
+        DarkUpwardDiagonal => [0x33, 0x66, 0xCC, 0x99, 0x33, 0x66, 0xCC, 0x99],
+        WideDownwardDiagonal => [0xC1, 0xE0, 0x70, 0x38, 0x1C, 0x0E, 0x07, 0x83],
+        WideUpwardDiagonal => [0x83, 0x07, 0x0E, 0x1C, 0x38, 0x70, 0xE0, 0xC1],
+        DashedDownwardDiagonal => [0x00, 0x00, 0x88, 0x44, 0x22, 0x11, 0x00, 0x00],
+        DashedUpwardDiagonal => [0x00, 0x00, 0x11, 0x22, 0x44, 0x88, 0x00, 0x00],
+        SmallCheck => [0x99, 0x66, 0x66, 0x99, 0x99, 0x66, 0x66, 0x99],
+        LargeCheck => [0xF0, 0xF0, 0xF0, 0xF0, 0x0F, 0x0F, 0x0F, 0x0F],
+        SmallGrid => [0xFF, 0x88, 0x88, 0x88, 0xFF, 0x88, 0x88, 0x88],
+        LargeGrid => [0xFF, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80],
+        DotGrid => [0xAA, 0x00, 0x80, 0x00, 0x80, 0x00, 0x80, 0x00],
+        SmallConfetti => [0x80, 0x08, 0x40, 0x02, 0x10, 0x01, 0x20, 0x04],
+        LargeConfetti => [0xB1, 0x30, 0x03, 0x1B, 0xD8, 0xC0, 0x0C, 0x8D],
+        HorizontalBrick => [0xFF, 0x80, 0x80, 0x80, 0xFF, 0x08, 0x08, 0x08],
+        DiagonalBrick => [0x01, 0x02, 0x04, 0x08, 0x18, 0x24, 0x42, 0x81],
+        SolidDiamond => [0x10, 0x38, 0x7C, 0xFE, 0x7C, 0x38, 0x10, 0x00],
+        OpenDiamond => [0x82, 0x44, 0x28, 0x10, 0x28, 0x44, 0x82, 0x01],
+        DottedDiamond => [0x80, 0x00, 0x22, 0x00, 0x08, 0x00, 0x22, 0x00],
+        Plaid => [0xAA, 0x55, 0xAA, 0x55, 0xF0, 0xF0, 0xF0, 0xF0],
+        Sphere => [0x77, 0x89, 0x8F, 0x8F, 0x77, 0x98, 0xF8, 0xF8],
+        Weave => [0x88, 0x54, 0x22, 0x45, 0x88, 0x14, 0x22, 0x51],
+        Divot => [0x00, 0x10, 0x08, 0x10, 0x00, 0x80, 0x01, 0x80],
+        Shingle => [0x03, 0x84, 0x48, 0x30, 0x0C, 0x02, 0x01, 0x01],
+        Wave => [0x00, 0x18, 0x25, 0xC0, 0x00, 0x18, 0x25, 0xC0],
+        Trellis => [0xFF, 0x66, 0xFF, 0x99, 0xFF, 0x66, 0xFF, 0x99],
+        ZigZag => [0x81, 0x42, 0x24, 0x18, 0x81, 0x42, 0x24, 0x18],
+        // Smoothed lines, see `coverage`.
+        DownwardDiagonal | UpwardDiagonal | DiagonalCross => [0; 8],
+    }
+}
+
+/// How much of the foreground a pixel shows, of 255.
+fn coverage(preset: PatternPreset, x: usize, y: usize) -> u8 {
+    let from_line = |along: usize| match along % 8 {
+        0 => ON_DIAGONAL,
+        1 | 7 => BESIDE_DIAGONAL,
+        _ => 0,
+    };
+    let (down, up) = (from_line(8 + x - y), from_line(x + y + 1));
+    match preset {
+        PatternPreset::DownwardDiagonal => down,
+        PatternPreset::UpwardDiagonal => up,
+        PatternPreset::DiagonalCross => down.max(up),
+        _ if rows(preset)[y] & (0x80 >> x) != 0 => 255,
+        _ => 0,
+    }
+}
+
+/// Write the pattern as a Typst tiling for something whose corner lies at
+/// `origin` on the page.
+pub(super) fn write_printed_pattern(out: &mut String, pattern: &PatternFill, origin: (f64, f64)) {
+    let mix = |share: u8, front: u8, back: u8| {
+        let share: f64 = f64::from(share) / 255.0;
+        (f64::from(front) * share + f64::from(back) * (1.0 - share)).round() as u8
+    };
+    let (front, back) = (&pattern.foreground, &pattern.background);
+    let mut pixels = String::new();
+    // Each pixel twice either way, as PowerPoint writes them.
+    for y in 0..16 {
+        for x in 0..16 {
+            let share: u8 = coverage(pattern.preset, x / 2, y / 2);
+            let _ = write!(
+                pixels,
+                "{},{},{},",
+                mix(share, front.r, back.r),
+                mix(share, front.g, back.g),
+                mix(share, front.b, back.b),
+            );
+        }
+    }
+    let shift = |at: f64| {
+        if at.is_finite() {
+            -at.rem_euclid(TILE_PT)
+        } else {
+            0.0
+        }
+    };
+    let _ = writeln!(
+        out,
+        "tiling(size: ({TILE_PT}pt, {TILE_PT}pt), {{ let tile = image(bytes(({pixels})), \
+         format: (encoding: \"rgb8\", width: 16, height: 16), scaling: \"pixelated\", \
+         width: {TILE_PT}pt, height: {TILE_PT}pt)"
+    );
+    let (left, top) = (shift(origin.0), shift(origin.1));
+    for y in [top, top + TILE_PT] {
+        for x in [left, left + TILE_PT] {
+            if x < TILE_PT && y < TILE_PT {
+                let _ = writeln!(
+                    out,
+                    "place(top + left, dx: {}pt, dy: {}pt, tile)",
+                    format_f64(x),
+                    format_f64(y)
+                );
+            }
+        }
+    }
+    out.push_str("})");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pattern_keeps_to_the_pages_grid() {
+        let pattern = PatternFill {
+            preset: PatternPreset::LightUpwardDiagonal,
+            foreground: Color::black(),
+            background: Color::new(255, 255, 0),
+            page_origin: None,
+        };
+        let mut out = String::new();
+        write_printed_pattern(&mut out, &pattern, (101.0, 12.0));
+        assert!(out.contains("dx: -5pt, dy: 0pt"), "{out}");
+        assert!(out.contains("dx: 1pt, dy: 0pt"), "{out}");
+        assert_eq!(out.matches("place(").count(), 2);
+        // The rightmost pixel of the first row is dark.
+        assert!(out.contains("bytes((255,255,0,255,255,0,"), "{out}");
+    }
+
+    #[test]
+    fn thin_diagonals_are_smoothed() {
+        let at = |x, y| coverage(PatternPreset::DiagonalCross, x, y);
+        assert_eq!((at(0, 0), at(7, 0)), (ON_DIAGONAL, ON_DIAGONAL));
+        assert_eq!((at(1, 0), at(6, 0)), (BESIDE_DIAGONAL, BESIDE_DIAGONAL));
+        assert_eq!(at(3, 0), 0);
+        assert_eq!(
+            coverage(PatternPreset::UpwardDiagonal, 0, 0),
+            BESIDE_DIAGONAL
+        );
+        assert_eq!(coverage(PatternPreset::Percent5, 4, 4), 255);
+    }
+}

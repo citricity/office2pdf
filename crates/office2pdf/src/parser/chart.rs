@@ -38,6 +38,7 @@ const CHART_TAG_TYPES: &[(&[u8], ChartType)] = &[
     (b"areaChart", ChartType::Area),
     (b"area3DChart", ChartType::Area),
     (b"scatterChart", ChartType::Scatter),
+    (b"stockChart", ChartType::Line),
 ];
 
 /// Display labels for the plot-area families ECMA-376 defines that no plot
@@ -49,7 +50,6 @@ const CHART_TAG_TYPES: &[(&[u8], ChartType)] = &[
 const UNPLOTTED_CHART_LABELS: &[(&[u8], &str)] = &[
     (b"radarChart", crate::ir::RADAR_CHART_LABEL),
     (b"bubbleChart", crate::ir::BUBBLE_CHART_LABEL),
-    (b"stockChart", "Stock Chart"),
     (b"surfaceChart", "Surface Chart"),
     (b"surface3DChart", "Surface Chart"),
 ];
@@ -142,6 +142,73 @@ fn legend_position_for(value: &str) -> LegendPosition {
     }
 }
 
+/// Say where a group of a family other than the chart's is drawn, when not at
+/// its own numbers: its lines stack on one another by its own grouping, and on
+/// the axes of a 100% stacked chart one counts as a hundred percent.
+fn place_laid_over_group(group: &mut [ChartSeries], stack: ChartGrouping, chart: ChartGrouping) {
+    let lines: bool = (group.iter()).all(|entry| entry.plot_type == Some(ChartType::Line));
+    // Stacked areas would hide one another.
+    let stack: ChartGrouping = if lines || group.len() == 1 {
+        stack
+    } else {
+        ChartGrouping::Clustered
+    };
+    let one: f64 = match chart {
+        ChartGrouping::PercentStacked => 100.0,
+        _ => 1.0,
+    };
+    if stack == ChartGrouping::Clustered && one == 1.0 {
+        return;
+    }
+    let points: usize = (group.iter().map(|entry| entry.values.len()).max()).unwrap_or(0);
+    let shares: bool = stack == ChartGrouping::PercentStacked;
+    for entry in group.iter_mut() {
+        entry.drawn = Some(crate::ir::ChartDrawnValues {
+            values: vec![f64::NAN; entry.values.len()],
+            units: vec![one; entry.values.len()],
+            shares,
+        });
+    }
+    for index in 0..points {
+        let whole: f64 = (group.iter())
+            .filter_map(|entry| entry.value_at_point(index))
+            .map(f64::abs)
+            .sum();
+        let unit: f64 = match shares {
+            true if whole > 0.0 => one / whole,
+            true => 0.0,
+            false => one,
+        };
+        let mut sum: f64 = 0.0;
+        for entry in group.iter_mut() {
+            let Some(value) = entry.value_at_point(index) else {
+                continue;
+            };
+            if stack == ChartGrouping::Clustered {
+                sum = 0.0;
+            }
+            sum += value;
+            if let Some(drawn) = &mut entry.drawn {
+                drawn.values[index] = sum * unit;
+                drawn.units[index] = unit;
+            }
+        }
+    }
+}
+
+/// Put what a value axis of a 100% stacked chart states in percent, which its
+/// renderers lay the axis out in; the file counts a whole as one.
+fn state_in_percent(axis: &mut Axis) {
+    for stated in [
+        &mut axis.min,
+        &mut axis.max,
+        &mut axis.major_unit,
+        &mut axis.minor_unit,
+    ] {
+        *stated = stated.map(|value| value * 100.0);
+    }
+}
+
 /// Resolve a `<c:grouping>` value to the way a category's series combine.
 ///
 /// Line and area charts spell their unstacked form `standard` where the bar
@@ -191,7 +258,9 @@ pub(super) fn parse_chart_xml_with_defaults(
     let mut grouping: Option<ChartGrouping> = None;
     let mut gap_width_percent: Option<f64> = None;
     let mut overlap_percent: Option<f64> = None;
-    let mut high_low_lines: Option<ChartLine> = None;
+    let mut joins: Vec<crate::ir::ChartJoins> = Vec::new();
+    let mut stack_lines: Option<ChartLine> = None;
+    let mut stock: bool = false;
     let mut legend_position: Option<LegendPosition> = None;
     // `<c:legend>` presence, not its position: a chart that declares no legend
     // still gets a default position, so the position alone cannot say whether
@@ -214,6 +283,7 @@ pub(super) fn parse_chart_xml_with_defaults(
     let mut value_axes: Vec<Axis> = Vec::new();
     let mut series_axis: Option<Axis> = None;
     // The series each family declared, with the `<c:axId>` pair it names.
+    let mut family_stacks: Vec<(std::ops::Range<usize>, ChartGrouping)> = Vec::new();
     let mut family_axis_ids: Vec<(std::ops::Range<usize>, Vec<String>)> = Vec::new();
     // The series range of the family whose first series named the categories.
     let mut categories_family: Option<std::ops::Range<usize>> = None;
@@ -242,6 +312,7 @@ pub(super) fn parse_chart_xml_with_defaults(
     let mut view_3d: Option<crate::ir::ChartView3d> = None;
     let mut pie_view: Option<crate::ir::ChartPieView> = None;
     let mut title_paragraph_starts: Vec<usize> = Vec::new();
+    let mut title_runs: Vec<crate::ir::ChartRichRun> = Vec::new();
     let mut legend_origin: Option<(f64, f64)> = None;
     let mut legend_size: Option<(f64, f64)> = None;
     let mut legend_overlay: bool = false;
@@ -321,6 +392,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                     title_layout = parsed.layout;
                     title_overlay = parsed.overlay;
                     title_paragraph_starts = parsed.paragraph_starts;
+                    title_runs = parsed.runs;
                 } else if tag == b"catAx" {
                     category_axes.push(parse_axis(&mut reader, b"catAx", scheme));
                 } else if tag == b"dateAx" {
@@ -364,6 +436,9 @@ pub(super) fn parse_chart_xml_with_defaults(
                     family_axis_ids
                         .push((family_first_series..series.len(), plot.axis_ids.clone()));
                     category_cache_format = category_cache_format.or(plot.category_format.take());
+                    if let Some(stack) = plot.grouping.as_deref().map(chart_grouping_for) {
+                        family_stacks.push((family_first_series..series.len(), stack));
+                    }
                     let family: ChartType = match ct {
                         // `<c:ofPieChart>` draws as a pie with a second plot
                         // beside it, which its body describes.
@@ -465,7 +540,21 @@ pub(super) fn parse_chart_xml_with_defaults(
                         }
                         _ => plot.bar_band_layout(),
                     };
-                    high_low_lines = high_low_lines.or(plot.high_low_lines);
+                    if plot.high_low_lines.is_some()
+                        || plot.drop_lines.is_some()
+                        || plot.up_down_bars.is_some()
+                    {
+                        joins.push(crate::ir::ChartJoins {
+                            series: family_first_series..series.len(),
+                            high_low_lines: plot.high_low_lines,
+                            drop_lines: plot.drop_lines,
+                            up_down_bars: plot.up_down_bars,
+                        });
+                    }
+                    stock |= tag == b"stockChart";
+                    if tag == b"barChart" {
+                        stack_lines = stack_lines.or(plot.stack_lines);
+                    }
                     gap_width_percent = gap_width_percent.or(gap_width);
                     overlap_percent = overlap_percent.or(overlap);
                 }
@@ -607,6 +696,29 @@ pub(super) fn parse_chart_xml_with_defaults(
         })
         .flatten();
 
+    let governing: ChartGrouping = grouping.unwrap_or_default();
+    for (range, stack) in family_stacks {
+        if let Some(group) = series.get_mut(range)
+            && group.iter().all(|entry| {
+                matches!(
+                    entry.plot_type,
+                    Some(ChartType::Line | ChartType::Area | ChartType::Bar | ChartType::Column)
+                )
+            })
+        {
+            place_laid_over_group(group, stack, governing);
+        }
+    }
+    let (mut category_axis, mut value_axis) = (category_axis, value_axis);
+    let mut secondary_value_axis: Option<Axis> = secondary_value_axis;
+    if governing == ChartGrouping::PercentStacked {
+        state_in_percent(&mut value_axis);
+        secondary_value_axis.iter_mut().for_each(state_in_percent);
+        if let crate::ir::ChartAxisCrossing::At(value) = &mut category_axis.crossing {
+            *value *= 100.0;
+        }
+    }
+
     // A label position the part left out is settled by the grouping, which is
     // only known once the whole plot has been read: a clustered bar puts its
     // labels beyond the bar's end, a stacked one centres them because an
@@ -637,6 +749,14 @@ pub(super) fn parse_chart_xml_with_defaults(
     // in document order.
     let xy_group: Option<crate::ir::ChartXyGroup> = xy_family.map(|(range, x_axis, y_axis)| {
         let range = range.start.min(series.len())..range.end.min(series.len());
+        // The groups after it move up.
+        joins.retain(|group| group.series.start != range.start);
+        for group in &mut joins {
+            if group.series.start >= range.end {
+                group.series.start -= range.len();
+                group.series.end -= range.len();
+            }
+        }
         crate::ir::ChartXyGroup {
             series: series.drain(range).collect(),
             x_axis: xy_axis(x_axis),
@@ -652,8 +772,22 @@ pub(super) fn parse_chart_xml_with_defaults(
         );
     }
 
-    let value_axis_number_format: Option<String> =
-        resolved_value_axis_number_format(grouping, &value_axis);
+    let value_axis_number_format: Option<String> = resolved_value_axis_number_format(
+        grouping,
+        &value_axis,
+        series.first(),
+        &series,
+        ChartValueAxisRole::Primary,
+    );
+    let secondary_number_format: Option<String> = secondary_value_axis.as_ref().and_then(|axis| {
+        resolved_value_axis_number_format(
+            grouping,
+            axis,
+            None,
+            &series,
+            ChartValueAxisRole::Secondary,
+        )
+    });
     let mut chart = Chart {
         chart_type,
         hole_size_percent,
@@ -783,8 +917,11 @@ pub(super) fn parse_chart_xml_with_defaults(
                 ),
                 title_overlay,
                 title_paragraph_starts,
+                title_runs,
                 windows_worksheet: false,
                 on_slide: false,
+                ex_label_pt: None,
+                ex_line_pt: None,
                 radar_filled: false,
                 unkerned: false,
                 category_levels: Vec::new(),
@@ -794,7 +931,9 @@ pub(super) fn parse_chart_xml_with_defaults(
                     series_axis: series_axis_drawn,
                     ..view
                 }),
-                high_low_lines,
+                joins,
+                stack_lines,
+                stock,
                 chart_style: style,
                 rounded_corners,
                 legend_origin,
@@ -803,6 +942,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                 legend_size,
                 legend_overlay,
                 category_label_skip: category_axis.label_skip,
+                category_label_offset: category_axis.label_offset,
                 category_gridline: category_axis.gridline,
                 value_gridline: value_axis.gridline,
                 x_axis_min: category_axis.min,
@@ -813,6 +953,11 @@ pub(super) fn parse_chart_xml_with_defaults(
                     .and_then(|axis| axis.stated_title.clone()),
                 stated_category_title: category_axis.stated_title.clone(),
                 stated_value_title: value_axis.stated_title.clone(),
+                value_unit: value_axis.unit.clone(),
+                x_axis_unit: category_axis.unit.clone(),
+                secondary_value_unit: secondary_value_axis
+                    .as_ref()
+                    .and_then(|axis| axis.unit.clone()),
                 secondary_value_title_style: secondary_value_axis
                     .as_ref()
                     .map(|axis| axis.title_style)
@@ -831,7 +976,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                 _ => ValueAxisSide::Right,
             },
             deleted: axis.deleted,
-            number_format: resolved_value_axis_number_format(grouping, &axis),
+            number_format: secondary_number_format,
             major_unit: axis.major_unit,
             min: axis.min,
             max: axis.max,
@@ -865,9 +1010,16 @@ fn set_in_capitals(chart: &mut Chart) {
                     .map_or(*start, |before| before.to_uppercase().len());
             }
             *title = title.to_uppercase();
-        } else if let ([only], false) = (chart.series.as_slice(), chart.auto_title_deleted) {
+        } else if !chart.auto_title_deleted {
             // The automatic title is the lone series' name.
-            chart.title = only.name.as_ref().map(|name| name.to_uppercase());
+            let lone: Option<&String> = match chart.series.as_slice() {
+                [only] => only.name.as_ref(),
+                _ => None,
+            };
+            let words: Option<&str> = lone
+                .map(String::as_str)
+                .or(chart.has_automatic_title.then_some(AUTOMATIC_CHART_TITLE));
+            chart.title = words.map(str::to_uppercase);
         }
     }
     if capitals(chart.axis_title_styles.category) {
@@ -1203,6 +1355,15 @@ fn read_def_rpr_into(element: &quick_xml::events::BytesStart<'_>, style: &mut Ch
     if style.all_caps.is_none() {
         style.all_caps = xml_util::get_attr_str(element, b"cap").map(|raw| raw.trim() == "all");
     }
+    if style.kerned_from_pt.is_none() {
+        style.kerned_from_pt = xml_util::get_attr_str(element, b"kern")
+            .and_then(|raw| parse_finite(&raw))
+            .map(|hundredths| hundredths / 100.0);
+    }
+    if style.italic.is_none() {
+        style.italic =
+            xml_util::get_attr_str(element, b"i").map(|raw| matches!(raw.trim(), "1" | "true"));
+    }
 }
 
 /// Read `c:chartSpace/c:spPr` into the chart area's fill and outline.
@@ -1234,7 +1395,8 @@ fn parse_chart_area_properties(
     let mut in_area_gradient: bool = false;
     let mut gradient_stop: Option<f64> = None;
     let mut gradient_stops: Vec<(f64, Color, f64)> = Vec::new();
-    let mut gradient_radial: bool = false;
+    let mut gradient_path: Option<crate::ir::GradientPathShape> = None;
+    let mut gradient_focus: (f32, f32) = (0.5, 0.5);
     let mut gradient_angle_deg: f64 = 0.0;
 
     loop {
@@ -1263,7 +1425,12 @@ fn parse_chart_area_properties(
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e))
                 if in_area_gradient && e.local_name().as_ref() == b"path" =>
             {
-                gradient_radial = true;
+                gradient_path = Some(gradient_path_shape(e));
+            }
+            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e))
+                if in_area_gradient && e.local_name().as_ref() == b"fillToRect" =>
+            {
+                gradient_focus = gradient_focus_of(e);
             }
             Ok(Event::Start(ref e))
                 if gradient_stop.is_some()
@@ -1305,6 +1472,10 @@ fn parse_chart_area_properties(
                 if !in_line && e.local_name().as_ref() == b"noFill" =>
             {
                 fill = ChartAreaFill::Transparent;
+            }
+            Ok(Event::Start(ref e)) if !in_line && e.local_name().as_ref() == b"pattFill" => {
+                fill = parse_pattern(reader, e, scheme)
+                    .map_or(ChartAreaFill::Unspecified, ChartAreaFill::Pattern);
             }
             Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"solidFill" => {
                 if in_line {
@@ -1359,10 +1530,12 @@ fn parse_chart_area_properties(
         fill = ChartAreaFill::Gradient(crate::ir::ChartAreaGradient {
             start: first.1,
             end: last.1,
-            radial: gradient_radial,
+            path: gradient_path,
+            focus: gradient_focus,
             angle_deg: gradient_angle_deg,
-            stop_positions: (first.0.clamp(0.0, 1.0), last.0.clamp(0.0, 1.0)),
+            stop_positions: flat_ends(&gradient_stops),
             stop_opacities: (first.2, last.2),
+            middle: middle_stops(&gradient_stops),
         });
     }
 
@@ -1564,6 +1737,8 @@ fn resolve_axis_groups(
 struct Axis {
     /// The title whatever its turn, empty when the file states an empty one.
     stated_title: Option<String>,
+    /// `<c:dispUnits>`.
+    unit: Option<crate::ir::ChartDisplayUnit>,
     /// `<c:axId>` — the identity a chart family references this axis by.
     id: Option<String>,
     /// `<c:axPos>` — the plot edge the axis runs along: `l`, `r`, `t` or `b`.
@@ -1611,6 +1786,8 @@ struct Axis {
     cross_between: Option<String>,
     /// `<c:tickLblSkip>`: a label every n-th category.
     label_skip: Option<usize>,
+    /// `<c:lblOffset>`, in percent.
+    label_offset: Option<f64>,
     /// Whether this is a `<c:dateAx>`.
     is_date: bool,
     /// `<c:baseTimeUnit>` of a date axis.
@@ -1634,15 +1811,48 @@ fn labels_keep_to_edge(position: Option<&str>) -> bool {
 /// on Excel for Microsoft 365 on Windows: a linked `General`, `0%` or `0.0%`
 /// and an absent `<c:numFmt>` all print `0%` to `100%`; an unlinked `0.00`
 /// prints `0.00` to `1.00`.
-fn resolved_value_axis_number_format(grouping: ChartGrouping, axis: &Axis) -> Option<String> {
-    if !matches!(grouping, ChartGrouping::PercentStacked) {
-        return axis.number_format.clone();
+///
+/// Elsewhere a linked axis prints the format its first series' values carry:
+/// the code the axis itself states is only a copy, which may be stale.
+///
+/// Beside a 100% stacked chart, an axis with only laid-over series is an
+/// ordinary one, which must say so where nothing gives it a format.
+fn resolved_value_axis_number_format(
+    grouping: ChartGrouping,
+    axis: &Axis,
+    first_series: Option<&ChartSeries>,
+    series: &[ChartSeries],
+    role: ChartValueAxisRole,
+) -> Option<String> {
+    let percent: bool = grouping == ChartGrouping::PercentStacked;
+    let on_axis = || series.iter().filter(|entry| entry.value_axis == role);
+    let of_shares = |entry: &ChartSeries| match &entry.drawn {
+        Some(drawn) => drawn.shares,
+        None => percent,
+    };
+    let shares: bool = match on_axis().next() {
+        None => percent,
+        Some(_) if percent => on_axis().any(of_shares),
+        Some(_) => on_axis().all(of_shares),
+    };
+    if shares {
+        return Some(
+            axis.unlinked_number_format
+                .clone()
+                .unwrap_or_else(|| "0%".to_string()),
+        );
     }
-    Some(
-        axis.unlinked_number_format
-            .clone()
-            .unwrap_or_else(|| "0%".to_string()),
-    )
+    let first_series = first_series.or_else(|| on_axis().next().filter(|_| percent));
+    let source: Option<&String> = first_series
+        .and_then(|series| series.number_format.as_ref())
+        .filter(|_| axis.unlinked_number_format.is_none());
+    source
+        .filter(|_| axis.number_format.is_some())
+        .or(axis.number_format.as_ref())
+        .or(axis.unlinked_number_format.as_ref())
+        .or(source.filter(|_| percent))
+        .cloned()
+        .or_else(|| percent.then(|| "General".to_string()))
 }
 
 /// The `formatCode` a `<c:numFmt>` states, when it states one that is not
@@ -1699,6 +1909,9 @@ fn parse_axis_scaling(reader: &mut Reader<&[u8]>, axis: &mut Axis) {
     axis.max = max;
 }
 
+/// The words Office prints for a chart title that states none.
+pub(crate) const AUTOMATIC_CHART_TITLE: &str = "Chart Title";
+
 /// The placeholder Office prints for an axis `<c:title>` with no `<c:tx>`.
 const AUTOMATIC_AXIS_TITLE: &str = "Axis Title";
 
@@ -1735,6 +1948,9 @@ fn parse_axis(reader: &mut Reader<&[u8]>, end_tag: &[u8], scheme: &SchemeColors<
                 }
                 let text: Option<String> = text.filter(|_| !title_turn_is_oblique(turn));
                 axis.title = axis.title.or(text);
+            }
+            Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"dispUnits" => {
+                axis.unit = parse_display_unit(reader, scheme);
             }
             Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"txPr" => {
                 (axis.font_family, axis.text_style, axis.label_rotation_deg) =
@@ -1845,6 +2061,13 @@ fn parse_axis(reader: &mut Reader<&[u8]>, end_tag: &[u8], scheme: &SchemeColors<
                 axis.label_skip = xml_util::get_attr_str(e, b"val")
                     .and_then(|val| val.parse().ok())
                     .filter(|skip| *skip > 0);
+            }
+            Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e))
+                if e.local_name().as_ref() == b"lblOffset" =>
+            {
+                axis.label_offset = xml_util::get_attr_str(e, b"val")
+                    .and_then(|val| val.trim_end_matches('%').parse().ok())
+                    .filter(|percent| (0.0..=1000.0).contains(percent));
             }
             Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e))
                 if e.local_name().as_ref() == b"crossBetween" =>
@@ -2173,6 +2396,176 @@ fn parse_chart_rich_text(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) 
     }
 }
 
+/// How many runs of one chart string keep a look of their own.
+const MAX_RICH_RUNS: usize = 200;
+
+/// Read the runs of a `<c:rich>`, whose start tag was read, each with what it
+/// or its paragraph states.
+fn read_rich_runs(
+    reader: &mut Reader<&[u8]>,
+    scheme: &SchemeColors<'_>,
+) -> Vec<crate::ir::ChartRichRun> {
+    use crate::ir::{ChartRichRun, DataLabelRun};
+    #[derive(Clone, Default)]
+    struct Look {
+        style: ChartTextStyle,
+        typeface: Option<String>,
+        underline: Option<bool>,
+    }
+    fn read(element: &BytesStart<'_>) -> Look {
+        let mut look = Look::default();
+        read_def_rpr_into(element, &mut look.style);
+        look.underline = xml_util::get_attr_str(element, b"u").map(|raw| raw.trim() != "none");
+        look
+    }
+    let mut runs: Vec<ChartRichRun> = Vec::new();
+    let mut paragraph = Look::default();
+    let mut run = Look::default();
+    // The look being read, and whether it is the paragraph's.
+    let mut open: Option<bool> = None;
+    let mut field: Option<String> = None;
+    let (mut text, mut cached) = (String::new(), String::new());
+    let mut in_t: bool = false;
+    let mut paragraphs: usize = 0;
+    let push = |runs: &mut Vec<ChartRichRun>, content: DataLabelRun, over: &Look, run: &Look| {
+        if runs.len() < MAX_RICH_RUNS {
+            runs.push(ChartRichRun {
+                content,
+                cached: String::new(),
+                style: over.style.overridden_by(run.style),
+                typeface: run.typeface.clone().or_else(|| over.typeface.clone()),
+                underline: run.underline.or(over.underline).unwrap_or(false),
+            });
+        }
+    };
+    loop {
+        let event = reader.read_event();
+        match event {
+            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
+                let is_start: bool = matches!(event, Ok(Event::Start(_)));
+                let local = e.local_name();
+                match local.as_ref() {
+                    b"p" => {
+                        if paragraphs > 0 {
+                            let feed = DataLabelRun::Text("\n".to_string());
+                            push(&mut runs, feed, &paragraph, &run);
+                        }
+                        paragraphs += 1;
+                        (paragraph, run) = Default::default();
+                    }
+                    b"br" => {
+                        let feed = DataLabelRun::Text("\n".to_string());
+                        push(&mut runs, feed, &paragraph, &run);
+                    }
+                    b"r" | b"fld" => {
+                        run = Look::default();
+                        if local.as_ref() == b"fld" && is_start {
+                            let kind = xml_util::get_attr_str(e, b"type").unwrap_or_default();
+                            field = Some(match (kind.as_str(), xml_util::get_attr_str(e, b"id")) {
+                                ("CELLREF", Some(id)) => format!("CELLREF{id}"),
+                                _ => kind,
+                            });
+                        }
+                    }
+                    // A field's own paragraph properties are not the line's.
+                    b"defRPr" if field.is_none() => {
+                        paragraph = read(e);
+                        open = is_start.then_some(true);
+                    }
+                    b"rPr" => {
+                        run = read(e);
+                        open = is_start.then_some(false);
+                    }
+                    b"t" if is_start => in_t = true,
+                    b"latin" => {
+                        let face = xml_util::get_attr_str(e, b"typeface");
+                        match open {
+                            Some(true) => paragraph.typeface = face,
+                            Some(false) => run.typeface = face,
+                            None => {}
+                        }
+                    }
+                    // Their colours aren't the text's.
+                    b"ln" | b"effectLst" | b"effectDag" | b"highlight" | b"uLn" | b"uFill"
+                        if is_start =>
+                    {
+                        xml_util::skip_element(reader, local.as_ref());
+                    }
+                    b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" if open.is_some() => {
+                        let parsed = if is_start {
+                            drawingml::parse_color_from_start(reader, e, scheme)
+                        } else {
+                            drawingml::parse_color_from_empty(e, scheme)
+                        };
+                        let look: &mut Look = if open == Some(true) {
+                            &mut paragraph
+                        } else {
+                            &mut run
+                        };
+                        if look.style.color.is_none() && parsed.color.is_some() {
+                            (look.style.color, look.style.alpha) = (parsed.color, parsed.alpha);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Text(ref part)) if in_t => {
+                if let Ok(value) = part.xml_content(OOXML_XML_VERSION) {
+                    text.push_str(&value);
+                }
+            }
+            Ok(Event::GeneralRef(ref reference)) if in_t => {
+                text.extend(xml_util::decode_general_ref(reference));
+            }
+            Ok(Event::End(ref e)) => match e.local_name().as_ref() {
+                b"defRPr" | b"rPr" => open = None,
+                b"t" => {
+                    in_t = false;
+                    let mut read: String = std::mem::take(&mut text);
+                    if paragraph.style.overridden_by(run.style).all_caps == Some(true) {
+                        read = read.to_uppercase();
+                    }
+                    if field.is_some() {
+                        cached.push_str(&read);
+                    } else if !read.is_empty() {
+                        push(&mut runs, DataLabelRun::Text(read), &paragraph, &run);
+                    }
+                }
+                b"fld" => {
+                    if let Some(kind) = field.take() {
+                        let read: usize = runs.len();
+                        push(&mut runs, DataLabelRun::Field(kind), &paragraph, &run);
+                        let cached: String = std::mem::take(&mut cached);
+                        if let Some(entry) = runs.get_mut(read) {
+                            entry.cached = cached;
+                        }
+                    }
+                }
+                b"rich" => break,
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    runs
+}
+
+/// Whether every run that prints anything looks like the first one, and like
+/// text a chart sets by its one style.
+fn looks_alike(runs: &[crate::ir::ChartRichRun]) -> bool {
+    let mut shown = runs.iter().filter(
+        |run| !matches!(&run.content, crate::ir::DataLabelRun::Text(text) if text.trim().is_empty()),
+    );
+    let Some(first) = shown.next() else {
+        return true;
+    };
+    let alike = |run: &crate::ir::ChartRichRun| {
+        (run.style, &run.typeface, run.underline) == (first.style, &first.typeface, false)
+    };
+    alike(first) && shown.all(alike)
+}
+
 /// What a title's `<c:tx><c:rich>` says.
 struct ParsedRichText {
     text: String,
@@ -2196,6 +2589,8 @@ struct ParsedChartTitle {
     overlay: bool,
     /// Byte offsets into `text` where a new paragraph or line starts.
     paragraph_starts: Vec<usize>,
+    /// The title's runs, where they look different from one another.
+    runs: Vec<crate::ir::ChartRichRun>,
 }
 
 /// Whether a title is turned by other than a quarter (20 or -45 degrees,
@@ -2250,8 +2645,76 @@ fn rich_scope_style<'a>(
 /// `<c:tx><c:rich>` runs that carry the string are more specific still, and
 /// outrank that `<c:txPr>` in turn (issue #1424).
 fn parse_chart_title(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> ParsedChartTitle {
+    parse_titled(reader, scheme, b"title")
+}
+
+/// The unit an axis' `<c:dispUnits>`, whose start tag was read, counts in.
+fn parse_display_unit(
+    reader: &mut Reader<&[u8]>,
+    scheme: &SchemeColors<'_>,
+) -> Option<crate::ir::ChartDisplayUnit> {
+    let mut unit: Option<(f64, String)> = None;
+    let mut label: Option<ParsedChartTitle> = None;
+    let mut labelled: bool = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"dispUnitsLbl" => {
+                labelled = true;
+                label = Some(parse_titled(reader, scheme, b"dispUnitsLbl"));
+            }
+            Ok(Event::Empty(ref e)) if e.local_name().as_ref() == b"dispUnitsLbl" => {
+                labelled = true;
+            }
+            Ok(Event::Start(ref e) | Event::Empty(ref e))
+                if matches!(e.local_name().as_ref(), b"builtInUnit" | b"custUnit") =>
+            {
+                let stated: String = xml_util::get_attr_str(e, b"val").unwrap_or_default();
+                unit = named_unit(&stated);
+            }
+            Ok(Event::End(ref e)) if e.local_name().as_ref() == b"dispUnits" => break,
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    let (size, name) = unit?;
+    let own: Option<String> = label.as_ref().and_then(|label| label.text.clone());
+    Some(crate::ir::ChartDisplayUnit {
+        size,
+        label: labelled.then(|| own.unwrap_or(name)),
+        label_style: label.as_ref().map(|label| label.style).unwrap_or_default(),
+        label_turn: label.as_ref().map(|label| label.turn).unwrap_or_default(),
+        label_typeface: label.and_then(|label| label.typeface),
+    })
+}
+
+/// The size of an `ST_BuiltInUnit`, or of a number of one's own, and the words
+/// Office labels it with.
+fn named_unit(stated: &str) -> Option<(f64, String)> {
+    let (size, name): (f64, Option<&str>) = match stated {
+        "hundreds" => (1e2, Some("Hundreds")),
+        "thousands" => (1e3, Some("Thousands")),
+        "tenThousands" => (1e4, None),
+        "hundredThousands" => (1e5, None),
+        "millions" => (1e6, Some("Millions")),
+        "tenMillions" => (1e7, None),
+        "hundredMillions" => (1e8, None),
+        "billions" => (1e9, Some("Billions")),
+        "trillions" => (1e12, Some("Trillions")),
+        number => (parse_finite(number).filter(|size| *size > 0.0)?, None),
+    };
+    let name: String = name.map_or_else(|| format!("x {size}"), str::to_string);
+    Some((size, name))
+}
+
+/// [`parse_chart_title`] for any element of a title's make.
+fn parse_titled(
+    reader: &mut Reader<&[u8]>,
+    scheme: &SchemeColors<'_>,
+    tag: &[u8],
+) -> ParsedChartTitle {
     let mut overlay: bool = false;
     let mut paragraph_starts: Vec<usize> = Vec::new();
+    let mut runs: Vec<crate::ir::ChartRichRun> = Vec::new();
     let mut text = String::new();
     let mut in_t = false;
     let mut names_own_text = false;
@@ -2267,7 +2730,7 @@ fn parse_chart_title(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> P
         match reader.read_event() {
             Ok(Event::Start(ref e)) => {
                 let local = e.local_name();
-                if local.as_ref() == b"title" {
+                if local.as_ref() == tag {
                     depth += 1;
                 } else if local.as_ref() == b"txPr" {
                     // Consumes through `</c:txPr>`, so the reader comes back on
@@ -2283,6 +2746,7 @@ fn parse_chart_title(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> P
                 } else if local.as_ref() == b"rich" {
                     // Consumes through `</c:rich>`, text included, so `a:t`
                     // never reaches the arm below.
+                    runs = read_rich_runs(&mut reader.clone(), scheme);
                     let rich: ParsedRichText = parse_chart_rich_text(reader, scheme);
                     turn = rich.turn;
                     typeface = rich.typeface.or(typeface);
@@ -2311,7 +2775,7 @@ fn parse_chart_title(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> P
                 let local = e.local_name();
                 if matches!(local.as_ref(), b"t" | b"v") {
                     in_t = false;
-                } else if local.as_ref() == b"title" {
+                } else if local.as_ref() == tag {
                     depth -= 1;
                     if depth == 0 {
                         break;
@@ -2345,7 +2809,15 @@ fn parse_chart_title(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> P
     } else {
         Some(trimmed)
     };
+    if looks_alike(&runs) {
+        runs.clear();
+    }
+    for run in &mut runs {
+        run.style = tx_pr_style.overridden_by(run.style);
+        run.typeface = run.typeface.take().or_else(|| typeface.clone());
+    }
     ParsedChartTitle {
+        runs,
         text: title,
         names_own_text,
         style: tx_pr_style.overridden_by(rich_style),
@@ -2383,6 +2855,11 @@ struct PlotAreaProps {
     bubbles: crate::ir::ChartBubbles,
     /// `<c:hiLowLines>`, written after a line family's series.
     high_low_lines: Option<ChartLine>,
+    /// `<c:dropLines>` and `<c:upDownBars>`, likewise, and `<c:serLines>` with
+    /// its look.
+    drop_lines: Option<ChartLine>,
+    up_down_bars: Option<crate::ir::ChartUpDownBars>,
+    stack_lines: Option<ChartLine>,
     /// `<c:gapWidth>`, exclusive to the bar family. Office writes it after the
     /// last `</c:ser>`, so it lands here rather than on a series.
     gap_width: Option<String>,
@@ -2425,6 +2902,7 @@ impl StatedView {
         crate::ir::ChartPieView {
             elevation_deg: self.rot_x.unwrap_or(30.0),
             turn_deg: self.rot_y.unwrap_or(0.0),
+            perspective: self.perspective.unwrap_or(30.0),
         }
     }
 
@@ -2612,6 +3090,59 @@ fn pie_palette(
     })
 }
 
+/// Read a `<c:upDownBars>`. One that states no look is white going up and
+/// black going down, both in a thin black outline.
+fn parse_up_down_bars(
+    reader: &mut Reader<&[u8]>,
+    scheme: &SchemeColors<'_>,
+) -> crate::ir::ChartUpDownBars {
+    use crate::ir::ChartBoxLook;
+    // The text colour, black as a rule, at a twentieth and at all but one.
+    let plain = |fill: Color| ChartBoxLook {
+        fill: ChartAreaFill::Solid(fill),
+        outline: ChartLine::Automatic,
+    };
+    let mut bars = crate::ir::ChartUpDownBars {
+        gap_width_percent: 150.0,
+        up: plain(Color::new(249, 249, 249)),
+        down: plain(Color::new(63, 63, 63)),
+    };
+    let mut rising: bool = true;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e) | Event::Empty(ref e))
+                if e.local_name().as_ref() == b"gapWidth" =>
+            {
+                bars.gap_width_percent = xml_util::get_attr_str(e, b"val")
+                    .and_then(|value| bar_percent(&value, 0.0, 500.0))
+                    .unwrap_or(150.0);
+            }
+            Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"upBars" => rising = true,
+            Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"downBars" => rising = false,
+            Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"spPr" => {
+                let (fill, outline) = parse_chart_area_properties(reader, scheme);
+                let look: &mut ChartBoxLook = if rising { &mut bars.up } else { &mut bars.down };
+                if fill != ChartAreaFill::Unspecified {
+                    look.fill = fill;
+                }
+                look.outline = match outline {
+                    ChartAreaOutline::Default => ChartLine::Automatic,
+                    ChartAreaOutline::Suppressed => ChartLine::Suppressed,
+                    ChartAreaOutline::Explicit { width_pt, color } => ChartLine::Explicit {
+                        width_pt,
+                        color,
+                        alpha: None,
+                    },
+                };
+            }
+            Ok(Event::End(ref e)) if e.local_name().as_ref() == b"upDownBars" => break,
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    bars
+}
+
 /// Parse series data from within a chart type element (e.g., `<c:barChart>`).
 fn parse_chart_series(
     reader: &mut Reader<&[u8]>,
@@ -2621,27 +3152,54 @@ fn parse_chart_series(
     plot: &mut PlotAreaProps,
     scheme: &SchemeColors<'_>,
 ) {
+    // The series without labels of their own, which take the group's.
+    let mut unlabelled: Vec<usize> = Vec::new();
     loop {
         match reader.read_event() {
             Ok(Event::Start(ref e)) => {
                 if e.local_name().as_ref() == b"ser" {
                     // CT_PieChart places varyColors before the first series.
                     let pie = plot.classic_pie.then_some(plot.vary_colors.unwrap_or(true));
-                    let (ser, (cats, cats_format)) = parse_single_series(reader, scheme, pie);
+                    let (ser, (cats, cats_format), labelled) =
+                        parse_single_series(reader, scheme, pie);
+                    if !labelled {
+                        unlabelled.push(series.len());
+                    }
                     // Use categories from first series that has them
                     if categories.is_empty() && !cats.is_empty() {
                         *categories = cats;
                         plot.category_format = cats_format;
                     }
                     series.push(ser);
+                } else if e.local_name().as_ref() == b"dLbls" {
+                    let labels: DataLabels = parse_data_labels(reader, scheme);
+                    for index in unlabelled.drain(..) {
+                        if let Some(entry) = series.get_mut(index) {
+                            entry.data_labels = labels.clone();
+                        }
+                    }
                 } else if e.local_name().as_ref() == b"hiLowLines" {
                     plot.high_low_lines = Some(parse_chart_line(reader, b"hiLowLines", scheme));
+                } else if e.local_name().as_ref() == b"dropLines" {
+                    plot.drop_lines = Some(parse_chart_line(reader, b"dropLines", scheme));
+                } else if e.local_name().as_ref() == b"serLines" {
+                    plot.series_lines = true;
+                    plot.stack_lines = Some(parse_chart_line(reader, b"serLines", scheme));
+                } else if e.local_name().as_ref() == b"upDownBars" {
+                    plot.up_down_bars = Some(parse_up_down_bars(reader, scheme));
                 } else {
                     plot.absorb(e);
                 }
             }
             Ok(Event::Empty(ref e)) if e.local_name().as_ref() == b"hiLowLines" => {
                 plot.high_low_lines = Some(ChartLine::Automatic);
+            }
+            Ok(Event::Empty(ref e)) if e.local_name().as_ref() == b"dropLines" => {
+                plot.drop_lines = Some(ChartLine::Automatic);
+            }
+            Ok(Event::Empty(ref e)) if e.local_name().as_ref() == b"serLines" => {
+                plot.series_lines = true;
+                plot.stack_lines = Some(ChartLine::Automatic);
             }
             Ok(Event::Empty(ref e)) => {
                 plot.absorb(e);
@@ -2658,8 +3216,9 @@ fn parse_single_series(
     reader: &mut Reader<&[u8]>,
     scheme: &SchemeColors<'_>,
     pie_vary_colors: Option<bool>,
-) -> (ChartSeries, (Vec<String>, Option<String>)) {
+) -> (ChartSeries, (Vec<String>, Option<String>), bool) {
     let mut name = None;
+    let mut labelled: bool = false;
     let mut values = Vec::new();
     let mut categories = Vec::new();
     let mut category_format: Option<String> = None;
@@ -2685,10 +3244,12 @@ fn parse_single_series(
     let mut line_dash: Option<crate::ir::BorderLineStyle> = None;
     // Kept by point until the values are known: a point can state any index.
     let mut stated_outlines: Vec<(usize, crate::ir::ChartSeriesOutline)> = Vec::new();
+    let mut point_paints: Vec<(usize, crate::ir::ChartAreaPaint)> = Vec::new();
     let mut invert_if_negative: Option<bool> = None;
     let mut trendlines: Vec<crate::ir::ChartTrendline> = Vec::new();
     let mut error_bars: Vec<crate::ir::ChartErrorBars> = Vec::new();
     let mut point_formats: Vec<(usize, String)> = Vec::new();
+    let mut label_range: Vec<Option<String>> = Vec::new();
 
     loop {
         match reader.read_event() {
@@ -2732,6 +3293,9 @@ fn parse_single_series(
                         if let Some(point_outline) = point.outline {
                             stated_outlines.push((index, point_outline));
                         }
+                        if let Some(paint) = point.area_paint {
+                            point_paints.push((index, paint));
+                        }
                         if point.has_shape {
                             point_fills.insert(index, (point.fill, point.fill_mode));
                         }
@@ -2743,10 +3307,14 @@ fn parse_single_series(
                 // Consumed whole: `<c:dLbls>` carries an `<c:spPr>` of its
                 // own for the label box, which would otherwise be read as the
                 // series fill.
-                b"dLbls" => data_labels = parse_data_labels(reader, scheme),
+                b"dLbls" => {
+                    data_labels = parse_data_labels(reader, scheme);
+                    labelled = true;
+                }
                 // So do these, for their own lines.
                 b"trendline" => trendlines.push(parse_trendline(reader, scheme)),
                 b"errBars" => error_bars.extend(parse_error_bars(reader, scheme)),
+                b"datalabelsRange" => label_range = parse_label_range(reader),
                 // A scatter or bubble series' X values. The first series'
                 // also stand in as the chart's categories, for the plots that
                 // have no X axis of their own; every series keeps its own
@@ -2781,6 +3349,7 @@ fn parse_single_series(
         }
     }
 
+    data_labels.range = label_range;
     stated_outlines.retain(|(index, _)| *index < values.len());
     let outline_count = (stated_outlines.iter().map(|(index, _)| index + 1).max()).unwrap_or(0);
     let mut point_outlines = vec![None; outline_count];
@@ -2848,6 +3417,7 @@ fn parse_single_series(
             smooth,
             line_dash,
             point_outlines,
+            point_paints,
             invert_if_negative,
             trendlines,
             error_bars,
@@ -2869,8 +3439,10 @@ fn parse_single_series(
             line_geometry,
             explosion,
             style_look: None,
+            drawn: None,
         },
         (categories, category_format),
+        labelled,
     )
 }
 
@@ -3120,6 +3692,7 @@ fn parse_data_labels(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> D
     }
 
     extension.shape(&mut labels.frame);
+    labels.show_range = extension.show_range.unwrap_or(false);
     if leaders && !leaders_hidden {
         labels.leader_lines = leader_style.or(Some(crate::ir::ChartSeriesOutline {
             width_pt: LEADER_LINE_PT,
@@ -3151,6 +3724,10 @@ struct LabelExtension {
     geometry: Option<(String, Vec<f64>)>,
     /// `<c15:layout>`'s width and height, as fractions of the chart's.
     size: Option<(f64, f64)>,
+    /// `<c15:showDataLabelsRange>`.
+    show_range: Option<bool>,
+    /// `<c15:dlblFTEntry>`: the text of the cell each field names, by its id.
+    cells: Vec<(String, String)>,
 }
 
 impl LabelExtension {
@@ -3163,9 +3740,18 @@ impl LabelExtension {
     }
 }
 
+/// Which text of a field's cell is being read.
+#[derive(Clone, Copy, PartialEq)]
+enum LabelCellPart {
+    None,
+    Id,
+    Text,
+}
+
 /// Read a label's `<c:extLst>`, whose start tag was read.
 fn parse_label_extension(reader: &mut Reader<&[u8]>) -> LabelExtension {
     let mut extension = LabelExtension::default();
+    let mut part = LabelCellPart::None;
     let (mut width, mut height): (Option<f64>, Option<f64>) = (None, None);
     let number = |e: &quick_xml::events::BytesStart<'_>| {
         stated_fraction(e).filter(|fraction| *fraction > 0.0)
@@ -3188,8 +3774,34 @@ fn parse_label_extension(reader: &mut Reader<&[u8]>) -> LabelExtension {
                 }
                 b"w" => width = number(e),
                 b"h" => height = number(e),
+                b"showDataLabelsRange" => extension.show_range = Some(ct_boolean(e)),
+                b"txfldGUID" => part = LabelCellPart::Id,
+                b"v" => part = LabelCellPart::Text,
+                b"dlblFTEntry" if extension.cells.len() < MAX_RICH_RUNS => {
+                    extension.cells.push(Default::default());
+                }
                 _ => {}
             },
+            Ok(Event::Text(ref text)) => {
+                if let (Some(cell), Ok(value)) = (
+                    extension.cells.last_mut(),
+                    text.xml_content(OOXML_XML_VERSION),
+                ) {
+                    match part {
+                        LabelCellPart::Id => cell.0.push_str(value.trim()),
+                        LabelCellPart::Text => cell.1.push_str(&value),
+                        LabelCellPart::None => {}
+                    }
+                }
+            }
+            Ok(Event::GeneralRef(ref reference)) if part == LabelCellPart::Text => {
+                if let Some(cell) = extension.cells.last_mut() {
+                    cell.1.extend(xml_util::decode_general_ref(reference));
+                }
+            }
+            Ok(Event::End(ref e)) if matches!(e.local_name().as_ref(), b"txfldGUID" | b"v") => {
+                part = LabelCellPart::None;
+            }
             Ok(Event::End(ref e)) if e.local_name().as_ref() == b"extLst" => break,
             Ok(Event::Eof) | Err(_) => break,
             _ => {}
@@ -3310,7 +3922,10 @@ fn parse_point_data_label(
                             style.color = Some(color);
                         }
                     }
-                    b"rich" if is_start => in_rich = true,
+                    b"rich" if is_start => {
+                        in_rich = true;
+                        point.runs = read_rich_runs(&mut reader.clone(), scheme);
+                    }
                     b"p" if in_rich && is_start => {
                         if paragraphs > 0 {
                             runs.push(DataLabelRun::Text(" ".to_string()));
@@ -3372,6 +3987,16 @@ fn parse_point_data_label(
         extension.shape(&mut look.frame);
     }
     point.size = extension.size;
+    point.show_range = extension.show_range;
+    // A field that names a cell prints that cell's text.
+    for run in &mut point.runs {
+        if let DataLabelRun::Field(kind) = &run.content
+            && let Some(id) = kind.strip_prefix("CELLREF")
+            && let Some((_, text)) = extension.cells.iter().find(|(own, _)| own == id)
+        {
+            run.content = DataLabelRun::Text(text.clone());
+        }
+    }
     point
 }
 
@@ -3560,6 +4185,7 @@ struct DataPoint {
     has_shape: bool,
     fill: Option<Color>,
     fill_mode: ChartFillMode,
+    area_paint: Option<crate::ir::ChartAreaPaint>,
     outline: Option<crate::ir::ChartSeriesOutline>,
     /// `<c:explosion>`, as a fraction of the radius.
     explosion: Option<f64>,
@@ -3586,6 +4212,7 @@ fn parse_data_point(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> Da
     let mut fill_mode = ChartFillMode::Automatic;
     let mut explosion: Option<f64> = None;
     let mut outline: Option<crate::ir::ChartSeriesOutline> = None;
+    let mut area_paint: Option<crate::ir::ChartAreaPaint> = None;
 
     loop {
         match reader.read_event() {
@@ -3596,9 +4223,17 @@ fn parse_data_point(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> Da
                 has_shape = true;
                 let properties = parse_shape_properties(reader, b"spPr", scheme);
                 outline = outline.or(properties.outline());
-                fill = fill.or(properties.fill);
+                area_paint = area_paint.or(properties.area_paint);
+                fill = fill.or(match properties.area_paint {
+                    // The plain colour of a point filled with a gradient.
+                    Some(crate::ir::ChartAreaPaint::Gradient(gradient)) => Some(gradient.start),
+                    _ => properties.fill,
+                });
                 if fill_mode == ChartFillMode::Automatic {
-                    fill_mode = properties.fill_mode;
+                    fill_mode = match properties.area_paint {
+                        Some(_) => ChartFillMode::Explicit,
+                        None => properties.fill_mode,
+                    };
                 }
             }
             Ok(Event::Empty(ref e)) if e.local_name().as_ref() == b"spPr" => has_shape = true,
@@ -3622,6 +4257,7 @@ fn parse_data_point(reader: &mut Reader<&[u8]>, scheme: &SchemeColors<'_>) -> Da
         fill,
         fill_mode,
         outline,
+        area_paint,
         explosion,
     }
 }
@@ -3659,6 +4295,14 @@ fn parse_chart_line(
             }
             Ok(Event::Start(ref e)) if in_line && e.local_name().as_ref() == b"solidFill" => {
                 in_solid_fill = true;
+            }
+            // A horizontal line shows the start of a gradient that runs down
+            // the page, which is how the chart styles write them.
+            Ok(Event::Start(ref e)) if in_line && e.local_name().as_ref() == b"gradFill" => {
+                if let (Some(gradient), None) = (parse_gradient(reader, scheme), color) {
+                    color = Some(gradient.start);
+                    alpha = Some(gradient.stop_opacities.0).filter(|opacity| *opacity < 1.0);
+                }
             }
             Ok(Event::End(ref e)) if e.local_name().as_ref() == b"solidFill" => {
                 in_solid_fill = false;
@@ -3782,7 +4426,8 @@ fn parse_gradient(
 ) -> Option<crate::ir::ChartAreaGradient> {
     let mut stop: Option<f64> = None;
     let mut stops: Vec<(f64, Color, f64)> = Vec::new();
-    let mut radial: bool = false;
+    let mut path: Option<crate::ir::GradientPathShape> = None;
+    let mut focus: (f32, f32) = (0.5, 0.5);
     let mut angle_deg: f64 = 0.0;
     loop {
         let event = reader.read_event();
@@ -3799,7 +4444,8 @@ fn parse_gradient(
                         .and_then(|ang| parse_finite(&ang))
                         .map_or(0.0, |ang| (ang / 60_000.0) % 360.0);
                 }
-                b"path" => radial = true,
+                b"path" => path = Some(gradient_path_shape(e)),
+                b"fillToRect" => focus = gradient_focus_of(e),
                 b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" => {
                     color = Some(if matches!(event, Ok(Event::Start(_))) {
                         drawingml::parse_color_from_start(reader, e, scheme)
@@ -3824,10 +4470,105 @@ fn parse_gradient(
     Some(crate::ir::ChartAreaGradient {
         start: first.1,
         end: last.1,
-        radial,
+        path,
+        focus,
         angle_deg,
-        stop_positions: (first.0.clamp(0.0, 1.0), last.0.clamp(0.0, 1.0)),
+        stop_positions: flat_ends(&stops),
         stop_opacities: (first.2, last.2),
+        middle: middle_stops(&stops),
+    })
+}
+
+/// What `<a:path path="…">` spreads outwards as.
+fn gradient_path_shape(element: &BytesStart<'_>) -> crate::ir::GradientPathShape {
+    use crate::ir::GradientPathShape;
+    match xml_util::get_attr_str(element, b"path").as_deref() {
+        Some("circle") => GradientPathShape::Circle,
+        Some("rect") => GradientPathShape::Rectangle,
+        _ => GradientPathShape::Shape,
+    }
+}
+
+/// The middle of `<a:fillToRect>`, whose sides are stated as insets, in shares
+/// of the width and the height.
+fn gradient_focus_of(element: &BytesStart<'_>) -> (f32, f32) {
+    let inset = |name: &[u8]| -> f64 {
+        xml_util::get_attr_str(element, name)
+            .and_then(|share| parse_finite(&share))
+            .map_or(0.0, |share| (share / 100_000.0).clamp(0.0, 1.0))
+    };
+    let middle =
+        |near: &[u8], far: &[u8]| ((inset(near) + 1.0 - inset(far)) / 2.0).clamp(0.0, 1.0) as f32;
+    (middle(b"l", b"r"), middle(b"t", b"b"))
+}
+
+/// Whether two stops of a gradient paint alike.
+fn same_stop(one: &(f64, Color, f64), other: &(f64, Color, f64)) -> bool {
+    one.1 == other.1 && (one.2 - other.2).abs() < 1e-6
+}
+
+/// Where a gradient of ordered stops leaves its first colour and where it
+/// reaches its last: the stops next to an end may repeat it.
+fn flat_ends(stops: &[(f64, Color, f64)]) -> (f64, f64) {
+    let same = same_stop;
+    let place = |stop: Option<&(f64, Color, f64)>| stop.map_or(0.0, |stop| stop.0.clamp(0.0, 1.0));
+    let (Some(first), Some(last)) = (stops.first(), stops.last()) else {
+        return (0.0, 1.0);
+    };
+    if first.0 == last.0 {
+        // All at one place: from end to end.
+        return (0.0, 1.0);
+    }
+    if stops.iter().all(|stop| same(stop, first)) {
+        return (place(Some(first)), place(Some(last)));
+    }
+    (
+        place(stops.iter().take_while(|stop| same(stop, first)).last()),
+        place(
+            stops
+                .iter()
+                .rev()
+                .take_while(|stop| same(stop, last))
+                .last(),
+        ),
+    )
+}
+
+/// The ordered stops between the two [`flat_ends`]; of more than there is room
+/// for, some at even places among them.
+fn middle_stops(
+    stops: &[(f64, Color, f64)],
+) -> [Option<(f32, Color, f32)>; crate::ir::CHART_GRADIENT_MIDDLE_STOPS] {
+    // By their order, not their places: two colours at one place are an edge.
+    let runs = |stop: Option<&(f64, Color, f64)>, back: bool| -> usize {
+        let Some(end) = stop else { return 0 };
+        if back {
+            (stops.iter().rev())
+                .take_while(|stop| same_stop(stop, end))
+                .count()
+        } else {
+            (stops.iter())
+                .take_while(|stop| same_stop(stop, end))
+                .count()
+        }
+    };
+    let from: usize = runs(stops.first(), false);
+    let to: usize = stops.len() - runs(stops.last(), true);
+    let between: Vec<(f32, Color, f32)> = stops
+        .get(from..to)
+        .unwrap_or_default()
+        .iter()
+        .map(|(at, color, opacity)| (*at as f32, *color, *opacity as f32))
+        .collect();
+    let room: usize = crate::ir::CHART_GRADIENT_MIDDLE_STOPS;
+    std::array::from_fn(|place| {
+        let at: usize = if between.len() > room {
+            // The middle of each of as many even runs.
+            (2 * place + 1) * between.len() / (2 * room)
+        } else {
+            place
+        };
+        between.get(at).copied()
     })
 }
 
@@ -3973,22 +4714,16 @@ fn parse_shape_properties(
                     .or(gradient.map(crate::ir::ChartAreaPaint::Gradient));
             }
             Ok(Event::Start(ref e)) if !in_line && e.local_name().as_ref() == b"pattFill" => {
-                let preset: Option<crate::ir::PatternPreset> = xml_util::get_attr_str(e, b"prst")
-                    .as_deref()
-                    .and_then(crate::ir::PatternPreset::from_ooxml);
-                let (foreground, background) = parse_pattern_colors(reader, scheme);
+                let pattern = parse_pattern(reader, e, scheme);
                 if properties.fill_mode == ChartFillMode::Automatic {
                     properties.fill_mode = ChartFillMode::Explicit;
                 }
-                properties.fill = properties.fill.or(foreground);
-                if let (Some(preset), None) = (preset, &properties.area_paint) {
-                    properties.area_paint =
-                        Some(crate::ir::ChartAreaPaint::Pattern(crate::ir::PatternFill {
-                            preset,
-                            foreground: foreground.unwrap_or_else(Color::black),
-                            background: background.unwrap_or_else(Color::white),
-                        }));
-                }
+                properties.fill = properties
+                    .fill
+                    .or(pattern.map(|pattern| pattern.foreground));
+                properties.area_paint = properties
+                    .area_paint
+                    .or(pattern.map(crate::ir::ChartAreaPaint::Pattern));
             }
             Ok(Event::Start(ref e))
                 if in_solid_fill
@@ -4037,6 +4772,24 @@ fn parse_shape_properties(
             .filter(|width_pt| *width_pt > HAIRLINE_PT);
     }
     properties
+}
+
+/// The `<a:pattFill>` whose start tag is `element`, consuming it.
+fn parse_pattern(
+    reader: &mut Reader<&[u8]>,
+    element: &quick_xml::events::BytesStart<'_>,
+    scheme: &SchemeColors<'_>,
+) -> Option<crate::ir::PatternFill> {
+    let preset: Option<crate::ir::PatternPreset> = xml_util::get_attr_str(element, b"prst")
+        .as_deref()
+        .and_then(crate::ir::PatternPreset::from_ooxml);
+    let (foreground, background) = parse_pattern_colors(reader, scheme);
+    preset.map(|preset| crate::ir::PatternFill {
+        preset,
+        foreground: foreground.unwrap_or_else(Color::black),
+        background: background.unwrap_or_else(Color::white),
+        page_origin: None,
+    })
 }
 
 /// The `<a:fgClr>` and `<a:bgClr>` of an `<a:pattFill>` whose start tag was
@@ -4215,6 +4968,47 @@ fn resize_chart_cache_to_count<T: Clone>(
             "could not reserve memory for declared chart cache points"
         );
     }
+}
+
+/// Read the cached texts of a `<c15:datalabelsRange>`, whose start tag was
+/// read.
+fn parse_label_range(reader: &mut Reader<&[u8]>) -> Vec<Option<String>> {
+    let mut texts: Vec<Option<String>> = Vec::new();
+    let (mut next, mut at): (usize, Option<usize>) = (0, None);
+    let mut in_v: bool = false;
+    let mut text = String::new();
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
+                b"pt" => at = chart_cache_point_index(e, next),
+                b"v" => in_v = true,
+                _ => {}
+            },
+            Ok(Event::Text(ref part)) if in_v => {
+                if let Ok(value) = part.xml_content(OOXML_XML_VERSION) {
+                    text.push_str(&value);
+                }
+            }
+            Ok(Event::GeneralRef(ref reference)) if in_v => {
+                text.extend(xml_util::decode_general_ref(reference));
+            }
+            Ok(Event::End(ref e)) => match e.local_name().as_ref() {
+                b"v" => in_v = false,
+                b"pt" => {
+                    let read: String = std::mem::take(&mut text);
+                    if let Some(at) = at.take() {
+                        set_chart_cache_point(&mut texts, at, Some(read), None);
+                        next = at + 1;
+                    }
+                }
+                b"datalabelsRange" => break,
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    texts
 }
 
 /// Parse category labels or scatter x-values from `<c:cat>` / `<c:xVal>` caches.

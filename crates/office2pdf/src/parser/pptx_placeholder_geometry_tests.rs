@@ -333,13 +333,16 @@ fn build_test_pptx_with_layout_master_and_image(
     zip.start_file("ppt/slideLayouts/_rels/slideLayout1.xml.rels", opts)
         .unwrap();
     zip.write_all(
-        br#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>"#,
+        br#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/><Relationship Id="rId10" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/layout.png"/></Relationships>"#,
     )
     .unwrap();
 
     zip.start_file("ppt/slideMasters/slideMaster1.xml", opts)
         .unwrap();
     zip.write_all(master_xml.as_bytes()).unwrap();
+
+    zip.start_file("ppt/media/layout.png", opts).unwrap();
+    zip.write_all(&make_opaque_png()).unwrap();
 
     zip.start_file(format!("ppt/media/image1.{image_extension}"), opts)
         .unwrap();
@@ -374,6 +377,42 @@ fn test_picture_placeholder_inherits_layout_geometry() {
         .find(|element| matches!(element.kind, FixedElementKind::Image(_)))
         .expect("no image element on page");
     assert_geometry(element, 2_286_000, 1_143_000, 4_572_000, 3_429_000);
+}
+
+/// An empty placeholder prints the picture that fills the layout's, which the
+/// layout names as the slide names another of its own.
+#[test]
+fn test_an_empty_placeholder_prints_the_picture_that_fills_the_layouts() {
+    let slide = make_slide_with_shapes(&[make_placeholder_sp(r#"type="pic" idx="1""#, None, "")]);
+    let filled = make_filled_placeholder_sp(
+        r#"type="pic" idx="1""#,
+        (2_286_000, 1_143_000, 4_572_000, 3_429_000),
+        "FFFFFF",
+        "Click to add a picture",
+    )
+    .replace(
+        r#"<a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>"#,
+        r#"<a:blipFill><a:blip r:embed="rId10"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>"#,
+    );
+    let data = build_test_pptx_with_layout_master_and_image(
+        &slide,
+        &make_layout_with_shapes(&[filled]),
+        &make_master_with_shapes(&[]),
+        "bmp",
+        &image_tests::make_test_bmp(),
+    );
+
+    let doc = parse_document(&data);
+    let page = first_fixed_page(&doc);
+    let pictures: Vec<_> = (page.elements.iter())
+        .filter_map(|element| match &element.kind {
+            FixedElementKind::Image(image) => Some((element, image)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pictures.len(), 1);
+    assert_geometry(pictures[0].0, 2_286_000, 1_143_000, 4_572_000, 3_429_000);
+    assert_eq!(pictures[0].1.format, ImageFormat::Png);
 }
 
 // ── Picture placeholder shape geometry (issue #1373) ─────────────────
@@ -837,6 +876,17 @@ fn test_layout_placeholder_custom_geometry_shapes_the_inherited_fill() {
 
     assert_is_the_triangle(shape_kind_of_fill(page, Color::new(0x32, 0xB5, 0xDF)));
     assert!(page_text(page).contains("Hello"));
+    // The text keeps to the rectangle the path states, here all of it.
+    let (width, no_wrap) = page
+        .elements
+        .iter()
+        .find_map(|element| match &element.kind {
+            FixedElementKind::TextBox(text_box) => Some((element.width, text_box.no_wrap)),
+            _ => None,
+        })
+        .expect("the title is a text box");
+    assert!((width - 6_067_453.0 / 12_700.0).abs() < 0.01, "{width}");
+    assert!(!no_wrap);
     assert!(!page_text(page).contains("Click to edit title"));
 }
 

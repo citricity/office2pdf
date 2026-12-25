@@ -22,11 +22,11 @@
 use std::fmt::Write as _;
 
 use super::chart_cache::{ReferencedCell, referenced_cells};
-use crate::ir::ChartExClassic;
+use crate::ir::{ChartExClassic, ChartExPlot};
 
 #[path = "xlsx_chartex_plots.rs"]
 mod plots;
-pub(super) use plots::chartex_ex_plot;
+use plots::chartex_ex_plot;
 
 /// A parsed XML element: local name, attributes, own text, children.
 #[derive(Default, Debug)]
@@ -46,6 +46,25 @@ impl Node {
     }
     fn child(&self, name: &str) -> Option<&Node> {
         self.children.iter().find(|child| child.name == name)
+    }
+    fn child_mut(&mut self, name: &str) -> Option<&mut Node> {
+        self.children.iter_mut().find(|child| child.name == name)
+    }
+    /// An element that states nothing but its children.
+    fn holding(name: &str, children: Vec<Node>) -> Node {
+        Node {
+            name: name.to_string(),
+            children,
+            ..Node::default()
+        }
+    }
+    fn copy(&self) -> Node {
+        Node {
+            name: self.name.clone(),
+            attrs: self.attrs.clone(),
+            text: self.text.clone(),
+            children: self.children.iter().map(Node::copy).collect(),
+        }
     }
     fn children_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Node> + 'a {
         self.children.iter().filter(move |child| child.name == name)
@@ -387,6 +406,8 @@ fn series_xml(
             r#"<c:spPr><a:solidFill><a:schemeClr val="{fill}"/></a:solidFill></c:spPr>"#
         );
     }
+    // A column below the axis is as solid as one above it.
+    out.push_str(r#"<c:invertIfNegative val="0"/>"#);
     let labelled: Vec<(usize, &String)> = series
         .points
         .iter()
@@ -566,6 +587,8 @@ pub(super) struct Axes {
     pub(super) value_tail: String,
     pub(super) category_deleted: bool,
     pub(super) value_deleted: bool,
+    /// The [`axis_tail`] of a pareto's percentage axis.
+    pub(super) percent_tail: String,
 }
 
 fn read_axes(plot_area: &Node, book: &umya_spreadsheet::Spreadsheet) -> Axes {
@@ -579,6 +602,7 @@ fn read_axes(plot_area: &Node, book: &umya_spreadsheet::Spreadsheet) -> Axes {
         value_tail: axis_tail(&Node::default(), EX_NO_LINE_SPPR),
         category_deleted: true,
         value_deleted: true,
+        percent_tail: axis_tail(&Node::default(), EX_NO_LINE_SPPR),
     };
     for axis in plot_area.children_named("axis") {
         let hidden = axis.attr("hidden").is_some_and(|v| v == "1" || v == "true");
@@ -620,18 +644,261 @@ fn read_axes(plot_area: &Node, book: &umya_spreadsheet::Spreadsheet) -> Axes {
                     .unwrap_or_default();
                 axes.value_tail = axis_tail(axis, EX_NO_LINE_SPPR);
             }
+        } else if axis.child("valScaling").is_some() {
+            axes.percent_tail = axis_tail(axis, EX_NO_LINE_SPPR);
         }
     }
     axes
 }
 
+/// Read a chartEx part as a chart the renderer draws: the `c:chartSpace` that
+/// stands for it, and what goes over or beside that. `None` for a layout
+/// neither module knows.
+///
+/// `style` is the part's related chart style (`cs:chartStyle`). PowerPoint
+/// takes from it what the part leaves unstyled; without one, the constants
+/// below hold what Excel prints.
+pub(in crate::parser) fn read_extended_chart(
+    xml: &str,
+    style: Option<&str>,
+    book: &umya_spreadsheet::Spreadsheet,
+) -> Option<(String, ChartExPlot)> {
+    let mut root: Node = parse_tree(xml)?;
+    if let Some(style) = style.and_then(parse_tree) {
+        apply_chart_style(&mut root, &style);
+    }
+    chartex_as_chart_xml(&root, book)
+        .map(|(chart, classic)| (chart, ChartExPlot::Classic(classic)))
+        .or_else(|| chartex_ex_plot(&root, book))
+}
+
+/// The size a chart style (`cs:chartStyle`) prints data labels at, in points.
+pub(in crate::parser) fn style_label_pt(style: &str) -> Option<f64> {
+    parse_tree(style)?
+        .path(&["dataLabel", "defRPr"])?
+        .attr("sz")?
+        .parse::<f64>()
+        .ok()
+        .map(|size| size / 100.0)
+        .filter(|size| (1.0..=400.0).contains(size))
+}
+
+/// The width of the line a chart style puts round each data point, in points.
+pub(in crate::parser) fn style_line_pt(style: &str) -> Option<f64> {
+    parse_tree(style)?
+        .path(&["dataPoint", "spPr", "ln"])?
+        .attr("w")?
+        .parse::<f64>()
+        .ok()
+        .map(|width| width / 12_700.0)
+        .filter(|width| (0.0..=100.0).contains(width))
+}
+
+/// Write what `style` gives each part of a chartEx tree into the parts that
+/// state nothing of the kind themselves.
+fn apply_chart_style(root: &mut Node, style: &Node) {
+    let text_of_part = |name: &str| -> Option<Node> {
+        let part: &Node = style.child(name)?;
+        let bare: Node = bare_text(name);
+        let mut run: Node = Node {
+            name: "endParaRPr".to_string(),
+            ..part
+                .child("defRPr")
+                .or_else(|| is_bare(part).then_some(&bare))?
+                .copy()
+        };
+        let color: Vec<Node> = part
+            .child("fontRef")?
+            .children
+            .iter()
+            .map(Node::copy)
+            .collect();
+        if !color.is_empty()
+            && !run
+                .children
+                .iter()
+                .any(|child| child.name.ends_with("Fill"))
+        {
+            run.children.push(Node::holding("solidFill", color));
+        }
+        // A title reads its paragraph's defaults, everything else the end mark.
+        let defaults: Node = Node {
+            name: "defRPr".to_string(),
+            ..run.copy()
+        };
+        Some(Node::holding(
+            "txPr",
+            vec![Node::holding(
+                "p",
+                vec![Node::holding("pPr", vec![defaults]), run],
+            )],
+        ))
+    };
+    let give = |node: &mut Node, name: &str| {
+        if node.child("txPr").is_none()
+            && let Some(text) = text_of_part(name)
+        {
+            node.children.push(text);
+        }
+    };
+    // A style's chart area reaches a slide only where the style lets nothing
+    // stand for it (`mods`): a plain one shows the slide through.
+    if root.child("spPr").is_none() {
+        let area: Option<&Node> = style.child("chartArea");
+        let mods: &str = area.and_then(|area| area.attr("mods")).unwrap_or_default();
+        let stated: &[Node] = area
+            .and_then(|area| area.child("spPr"))
+            .map_or(&[], |shape| &shape.children);
+        let part = |line: bool, may_go: &str| -> Option<Node> {
+            stated
+                .iter()
+                .find(|part| (part.name == "ln") == line && !mods.contains(may_go))
+                .map(|part| in_accent(part, "accent1"))
+        };
+        let fill: Node = part(false, "allowNoFillOverride")
+            .unwrap_or_else(|| Node::holding("noFill", Vec::new()));
+        let line: Node = part(true, "allowNoLineOverride")
+            .unwrap_or_else(|| Node::holding("ln", vec![Node::holding("noFill", Vec::new())]));
+        root.children.push(Node::holding("spPr", vec![fill, line]));
+    }
+    let shape_of_part = |node: &mut Node, name: &str| {
+        if node.child("spPr").is_none()
+            && let Some(part) = style.child(name)
+            && let Some(shape) = shape_of(part)
+        {
+            node.children.push(shape);
+        }
+    };
+    let Some(chart) = root.child_mut("chart") else {
+        return;
+    };
+    for part in &mut chart.children {
+        match part.name.as_str() {
+            "title" => give(part, "title"),
+            "legend" => give(part, "legend"),
+            "plotArea" => {
+                for part in &mut part.children {
+                    match part.name.as_str() {
+                        "axis" => {
+                            let categories: bool = part.child("catScaling").is_some();
+                            give(
+                                part,
+                                if categories {
+                                    "categoryAxis"
+                                } else {
+                                    "valueAxis"
+                                },
+                            );
+                            shape_of_part(
+                                part,
+                                if categories {
+                                    "categoryAxis"
+                                } else {
+                                    "valueAxis"
+                                },
+                            );
+                            if let Some(title) = part.child_mut("title") {
+                                give(title, "axisTitle");
+                            }
+                            if let Some(grid) = part.child_mut("majorGridlines") {
+                                shape_of_part(grid, "gridlineMajor");
+                            }
+                        }
+                        "plotAreaRegion" => part
+                            .children
+                            .iter_mut()
+                            .flat_map(|series| &mut series.children)
+                            .filter(|part| part.name == "dataLabels")
+                            .for_each(|labels| give(labels, "dataLabel")),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(shape) = style.child("dataPoint").and_then(shape_of) {
+        root.children.push(Node::holding("pointStyle", vec![shape]));
+    }
+}
+
+/// Whether a part of a chart style gives nothing at all: neither a look of
+/// its own nor one of the theme's, not even a colour for its text.
+fn is_bare(part: &Node) -> bool {
+    let refers = |name: &str| -> bool {
+        part.child(name).is_none_or(|reference| {
+            reference.children.is_empty() && reference.attr("idx").is_none_or(|idx| idx == "0")
+        })
+    };
+    part.child("spPr").is_none()
+        && part.child("defRPr").is_none()
+        && refers("fillRef")
+        && refers("lnRef")
+        && (part.child("fontRef")).is_some_and(|font| font.children.is_empty())
+}
+
+/// How PowerPoint sets the text of a bare part: small and black.
+fn bare_text(name: &str) -> Node {
+    let size: &str = match name {
+        "title" => "1400",
+        "axisTitle" => "900",
+        _ => "800",
+    };
+    let black = Node {
+        attrs: vec![("val".to_string(), "000000".to_string())],
+        ..Node::holding("srgbClr", Vec::new())
+    };
+    Node {
+        attrs: vec![("sz".to_string(), size.to_string())],
+        ..Node::holding("defRPr", vec![Node::holding("solidFill", vec![black])])
+    }
+}
+
+/// The shape a part of a chart style gives; a bare one is not drawn at all.
+fn shape_of(part: &Node) -> Option<Node> {
+    let nothing = || Node::holding("noFill", Vec::new());
+    part.child("spPr").map(Node::copy).or_else(|| {
+        is_bare(part).then(|| {
+            let line: Node = Node::holding("ln", vec![nothing()]);
+            Node::holding("spPr", vec![nothing(), line])
+        })
+    })
+}
+
+/// `node` with `accent` for the colour a chart style leaves open.
+fn in_accent(node: &Node, accent: &str) -> Node {
+    let named = |value: &str| if value == "phClr" { accent } else { value }.to_string();
+    Node {
+        name: node.name.clone(),
+        attrs: (node.attrs.iter())
+            .map(|(key, value)| (key.clone(), named(value)))
+            .collect(),
+        text: node.text.clone(),
+        children: (node.children.iter())
+            .map(|child| in_accent(child, accent))
+            .collect(),
+    }
+}
+
+/// How a chart style draws a data point of the colour `accent`, unless that
+/// is a plain fill.
+fn styled_point_xml(root: &Node, accent: &str) -> Option<String> {
+    let shape: &Node = root.path(&["pointStyle", "spPr"])?;
+    let is_plain: bool = shape.child("solidFill").is_some() && shape.child("ln").is_none();
+    (!is_plain).then(|| {
+        let inner: String = (shape.children.iter())
+            .map(|child| drawingml_xml(&in_accent(child, accent)))
+            .collect();
+        format!("<c:spPr>{inner}</c:spPr>")
+    })
+}
+
 /// The `c:chartSpace` a chartEx part draws as, or `None` for a layout this
 /// does not translate.
-pub(super) fn chartex_as_chart_xml(
-    xml: &str,
+fn chartex_as_chart_xml(
+    root: &Node,
     book: &umya_spreadsheet::Spreadsheet,
 ) -> Option<(String, ChartExClassic)> {
-    let root = parse_tree(xml)?;
     if root.name != "chartSpace" {
         return None;
     }
@@ -779,6 +1046,13 @@ pub(super) fn chartex_as_chart_xml(
             .path(&["layoutPr", "visibility"])
             .and_then(|visibility| visibility.attr("connectorLines"))
             .is_none_or(|shown| shown != "0" && shown != "false"),
+        labels_inside: labels
+            .and_then(|labels| labels.attr("pos"))
+            .is_some_and(|place| matches!(place, "inEnd" | "ctr" | "inBase")),
+        shaded: main.child("spPr").is_none()
+            && root
+                .path(&["pointStyle", "spPr"])
+                .is_some_and(|shape| shape.child("solidFill").is_none()),
         ..ChartExClassic::default()
     };
     let (bar_dir, grouping, series, categories, overlap, value_axis_deleted) = match layout {
@@ -803,21 +1077,21 @@ pub(super) fn chartex_as_chart_xml(
                 name: "Increase".to_string(),
                 points: vec![None; count],
                 fill: Some("accent1"),
-                shape: None,
+                shape: styled_point_xml(root, "accent1"),
                 hidden: false,
             };
             let mut falls = Series {
                 name: "Decrease".to_string(),
                 points: vec![None; count],
                 fill: Some("accent2"),
-                shape: None,
+                shape: styled_point_xml(root, "accent2"),
                 hidden: false,
             };
             let mut totals = Series {
                 name: "Total".to_string(),
                 points: vec![None; count],
                 fill: Some("accent3"),
-                shape: None,
+                shape: styled_point_xml(root, "accent3"),
                 hidden: false,
             };
             let mut running: f64 = 0.0;
@@ -885,7 +1159,7 @@ pub(super) fn chartex_as_chart_xml(
                     })
                     .collect(),
                 fill: Some("accent1"),
-                shape: shape_xml(main),
+                shape: shape_xml(main).or_else(|| styled_point_xml(root, "accent1")),
                 hidden: false,
             };
             let categories: Vec<String> = order.iter().map(|&i| categories[i].clone()).collect();
@@ -937,7 +1211,7 @@ pub(super) fn chartex_as_chart_xml(
                     .map(|h| h.is_finite().then(|| (*h, labelled.then(|| general(*h)))))
                     .collect(),
                 fill: Some("accent1"),
-                shape: shape_xml(main),
+                shape: shape_xml(main).or_else(|| styled_point_xml(root, "accent1")),
                 hidden: false,
             };
             (
@@ -1017,17 +1291,24 @@ pub(super) fn chartex_as_chart_xml(
         out.push_str(&series_xml(series.len(), &line, &categories, "r", "").replace(
             r#"<c:spPr><a:solidFill><a:schemeClr val="accent2"/></a:solidFill></c:spPr>"#,
             r#"<c:spPr><a:ln w="28575"><a:solidFill><a:schemeClr val="accent2"/></a:solidFill></a:ln></c:spPr><c:marker><c:symbol val="none"/></c:marker>"#,
-        ));
+        ).replace("</c:ser>", r#"<c:smooth val="0"/></c:ser>"#));
         out.push_str(r#"<c:axId val="3"/><c:axId val="4"/></c:lineChart>"#);
     }
     let _ = write!(
         out,
-        r#"<c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="{}"/><c:axPos val="{}"/>{}{}{}<c:crossAx val="2"/></c:catAx>"#,
+        r#"<c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="{}"/><c:axPos val="{}"/>{}{}{}<c:crossAx val="2"/>{}</c:catAx>"#,
         u8::from(axes.category_deleted),
         if bar_dir == "bar" { "l" } else { "b" },
         axes.category_title,
         axes.category_number_format,
         axes.category_tail,
+        // A waterfall's names stand at the foot; the columns of a histogram
+        // still grow from zero.
+        if grouping == "stacked" {
+            r#"<c:crosses val="min"/>"#
+        } else {
+            ""
+        },
     );
     let _ = write!(
         out,
@@ -1045,13 +1326,14 @@ pub(super) fn chartex_as_chart_xml(
     if has_pareto_line && layout == "clusteredColumn" {
         let _ = write!(
             out,
-            r#"<c:catAx><c:axId val="3"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="1"/><c:axPos val="b"/><c:crossAx val="4"/></c:catAx><c:valAx><c:axId val="4"/><c:scaling><c:orientation val="minMax"/><c:max val="1"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="r"/><c:numFmt formatCode="0%" sourceLinked="0"/><c:majorTickMark val="none"/><c:tickLblPos val="nextTo"/>{EX_NO_LINE_SPPR}{EX_TEXT_TXPR}<c:crossAx val="3"/><c:crosses val="max"/><c:majorUnit val="0.1"/></c:valAx>"#
+            r#"<c:catAx><c:axId val="3"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="1"/><c:axPos val="b"/><c:crossAx val="4"/></c:catAx><c:valAx><c:axId val="4"/><c:scaling><c:orientation val="minMax"/><c:max val="1"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="r"/><c:numFmt formatCode="0%" sourceLinked="0"/>{}<c:crossAx val="3"/><c:crosses val="max"/><c:majorUnit val="0.1"/></c:valAx>"#,
+            axes.percent_tail
         );
     }
     out.push_str("</c:plotArea>");
     out.push_str(&legend);
     out.push_str(r#"<c:plotVisOnly val="1"/></c:chart>"#);
-    out.push_str(&chart_area_xml(&root));
+    out.push_str(&chart_area_xml(root));
     out.push_str("</c:chartSpace>");
     Some((out, classic))
 }

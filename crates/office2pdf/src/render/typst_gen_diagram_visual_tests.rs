@@ -24,6 +24,7 @@ fn test_codegen_chart_bar_visual_bars() {
         categories: vec!["Q1".to_string(), "Q2".to_string()],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -33,6 +34,7 @@ fn test_codegen_chart_bar_visual_bars() {
             smooth: None,
             line_dash: None,
             point_outlines: Vec::new(),
+            point_paints: Vec::new(),
             invert_if_negative: None,
             trendlines: Vec::new(),
             error_bars: Vec::new(),
@@ -139,6 +141,7 @@ fn test_codegen_chart_axis_ticks_and_no_raw_floats() {
         categories: vec!["1st Qtr".to_string(), "2nd Qtr".to_string()],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -148,6 +151,7 @@ fn test_codegen_chart_axis_ticks_and_no_raw_floats() {
             smooth: None,
             line_dash: None,
             point_outlines: Vec::new(),
+            point_paints: Vec::new(),
             invert_if_negative: None,
             trendlines: Vec::new(),
             error_bars: Vec::new(),
@@ -242,6 +246,7 @@ fn test_codegen_chart_pie_draws_a_pie() {
         categories: vec!["A".to_string(), "B".to_string()],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -251,6 +256,7 @@ fn test_codegen_chart_pie_draws_a_pie() {
             smooth: None,
             line_dash: None,
             point_outlines: Vec::new(),
+            point_paints: Vec::new(),
             invert_if_negative: None,
             trendlines: Vec::new(),
             error_bars: Vec::new(),
@@ -350,6 +356,7 @@ fn test_codegen_chart_line_trend_indicators() {
         categories: vec!["Jan".to_string(), "Feb".to_string(), "Mar".to_string()],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -359,6 +366,7 @@ fn test_codegen_chart_line_trend_indicators() {
             smooth: None,
             line_dash: None,
             point_outlines: Vec::new(),
+            point_paints: Vec::new(),
             invert_if_negative: None,
             trendlines: Vec::new(),
             error_bars: Vec::new(),
@@ -580,6 +588,7 @@ fn an_axis_chart_that_does_not_fit_moves_to_the_next_page_whole() {
         ],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -589,6 +598,7 @@ fn an_axis_chart_that_does_not_fit_moves_to_the_next_page_whole() {
             smooth: None,
             line_dash: None,
             point_outlines: Vec::new(),
+            point_paints: Vec::new(),
             invert_if_negative: None,
             trendlines: Vec::new(),
             error_bars: Vec::new(),
@@ -681,6 +691,7 @@ fn a_bordered_chart_box_that_does_not_fit_moves_to_the_next_page_whole() {
         categories: vec!["DOCX".to_string(), "PPTX".to_string(), "XLSX".to_string()],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -690,6 +701,7 @@ fn a_bordered_chart_box_that_does_not_fit_moves_to_the_next_page_whole() {
             smooth: None,
             line_dash: None,
             point_outlines: Vec::new(),
+            point_paints: Vec::new(),
             invert_if_negative: None,
             trendlines: Vec::new(),
             error_bars: Vec::new(),
@@ -921,6 +933,7 @@ fn test_codegen_chart_line_plot() {
         series: vec![
             ChartSeries {
                 style_look: None,
+                drawn: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -930,6 +943,7 @@ fn test_codegen_chart_line_plot() {
                 smooth: None,
                 line_dash: None,
                 point_outlines: Vec::new(),
+                point_paints: Vec::new(),
                 invert_if_negative: None,
                 trendlines: Vec::new(),
                 error_bars: Vec::new(),
@@ -951,6 +965,7 @@ fn test_codegen_chart_line_plot() {
             },
             ChartSeries {
                 style_look: None,
+                drawn: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -960,6 +975,7 @@ fn test_codegen_chart_line_plot() {
                 smooth: None,
                 line_dash: None,
                 point_outlines: Vec::new(),
+                point_paints: Vec::new(),
                 invert_if_negative: None,
                 trendlines: Vec::new(),
                 error_bars: Vec::new(),
@@ -1059,6 +1075,7 @@ fn a_chart_too_tall_for_a_page_still_breaks_rather_than_overflowing() {
         categories: categories.clone(),
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -1068,6 +1085,7 @@ fn a_chart_too_tall_for_a_page_still_breaks_rather_than_overflowing() {
             smooth: None,
             line_dash: None,
             point_outlines: Vec::new(),
+            point_paints: Vec::new(),
             invert_if_negative: None,
             trendlines: Vec::new(),
             error_bars: Vec::new(),
@@ -1165,6 +1183,7 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
         series: vec![
             ChartSeries {
                 style_look: None,
+                drawn: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -1174,6 +1193,7 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
                 smooth: None,
                 line_dash: None,
                 point_outlines: Vec::new(),
+                point_paints: Vec::new(),
                 invert_if_negative: None,
                 trendlines: Vec::new(),
                 error_bars: Vec::new(),
@@ -1195,6 +1215,7 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
             },
             ChartSeries {
                 style_look: None,
+                drawn: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -1204,6 +1225,7 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
                 smooth: None,
                 line_dash: None,
                 point_outlines: Vec::new(),
+                point_paints: Vec::new(),
                 invert_if_negative: None,
                 trendlines: Vec::new(),
                 error_bars: Vec::new(),
@@ -1225,6 +1247,7 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
             },
             ChartSeries {
                 style_look: None,
+                drawn: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -1234,6 +1257,7 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
                 smooth: None,
                 line_dash: None,
                 point_outlines: Vec::new(),
+                point_paints: Vec::new(),
                 invert_if_negative: None,
                 trendlines: Vec::new(),
                 error_bars: Vec::new(),
@@ -1255,6 +1279,7 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
             },
             ChartSeries {
                 style_look: None,
+                drawn: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -1264,6 +1289,7 @@ fn stacked_support_chart(grouping: ChartGrouping) -> Chart {
                 smooth: None,
                 line_dash: None,
                 point_outlines: Vec::new(),
+                point_paints: Vec::new(),
                 invert_if_negative: None,
                 trendlines: Vec::new(),
                 error_bars: Vec::new(),
@@ -1441,6 +1467,53 @@ fn a_percent_stacked_column_normalises_every_stack() {
     assert!(source.contains("[100%]"), "the top tick prints 100%");
 }
 
+/// Shares are of the summed lengths, so a stack with a piece below zero stays
+/// on the axis its shares are counted for.
+#[test]
+fn a_percent_stack_divides_by_its_lengths() {
+    let heights = |sign: f64| -> Vec<f64> {
+        let mut chart = stacked_support_chart(ChartGrouping::PercentStacked);
+        for value in &mut chart.series[1].values {
+            *value *= sign;
+        }
+        chart.value_axis_min = Some(-1.0);
+        chart.value_axis_max = Some(1.0);
+        let rects = emitted_rects(&chart_source(chart));
+        rects.iter().map(|rect| rect.height).collect()
+    };
+    let (above, mixed) = (heights(1.0), heights(-1.0));
+    assert_eq!(above.len(), mixed.len());
+    for (above, mixed) in above.iter().zip(&mixed) {
+        assert!((above - mixed).abs() < 0.01, "{above} and {mixed}");
+    }
+}
+
+/// Lines and areas laid over another family stand at their drawn heights in
+/// every renderer, while their labels print the stated numbers.
+#[test]
+fn what_is_laid_over_is_drawn_at_its_height() {
+    for family in [ChartType::Line, ChartType::Area] {
+        let mut stated = line_chart_with_markers([None, None]);
+        stated.series[1].plot_type = Some(family);
+        let mut drawn = stated.clone();
+        let heights: Vec<f64> = vec![16.0, 12.0, 15.0];
+        drawn.series[1].drawn = Some(crate::ir::ChartDrawnValues {
+            values: heights.clone(),
+            units: vec![1.0; 3],
+            shares: false,
+        });
+        stated.series[1].values = heights;
+        assert_eq!(chart_source(stated.clone()), chart_source(drawn.clone()));
+
+        drawn.series[1].data_labels.show_value = true;
+        let source = chart_source(drawn);
+        assert!(
+            source.contains("[5]") && !source.contains("[15]"),
+            "{source}"
+        );
+    }
+}
+
 // ----- Legend position (issue #546) -----
 
 fn legend_chart(position: LegendPosition) -> Chart {
@@ -1453,6 +1526,7 @@ fn legend_chart(position: LegendPosition) -> Chart {
         series: vec![
             ChartSeries {
                 style_look: None,
+                drawn: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -1462,6 +1536,7 @@ fn legend_chart(position: LegendPosition) -> Chart {
                 smooth: None,
                 line_dash: None,
                 point_outlines: Vec::new(),
+                point_paints: Vec::new(),
                 invert_if_negative: None,
                 trendlines: Vec::new(),
                 error_bars: Vec::new(),
@@ -1483,6 +1558,7 @@ fn legend_chart(position: LegendPosition) -> Chart {
             },
             ChartSeries {
                 style_look: None,
+                drawn: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -1492,6 +1568,7 @@ fn legend_chart(position: LegendPosition) -> Chart {
                 smooth: None,
                 line_dash: None,
                 point_outlines: Vec::new(),
+                point_paints: Vec::new(),
                 invert_if_negative: None,
                 trendlines: Vec::new(),
                 error_bars: Vec::new(),
@@ -1632,6 +1709,8 @@ fn every_legend_family_uses_the_legends_own_run_properties() {
         color: Some(Color::new(0xC0, 0x2A, 0x7A)),
         alpha: None,
         ellipsis_overflow: false,
+        italic: None,
+        kerned_from_pt: None,
         all_caps: None,
     };
     for (chart_type, label) in [
@@ -1733,6 +1812,7 @@ fn a_declared_series_fill_reaches_the_bars() {
         categories: vec!["parser".to_string(), "render".to_string()],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -1742,6 +1822,7 @@ fn a_declared_series_fill_reaches_the_bars() {
             smooth: None,
             line_dash: None,
             point_outlines: Vec::new(),
+            point_paints: Vec::new(),
             invert_if_negative: None,
             trendlines: Vec::new(),
             error_bars: Vec::new(),
@@ -1832,6 +1913,7 @@ fn a_series_without_a_fill_still_takes_the_palette() {
         categories: vec!["parser".to_string(), "render".to_string()],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -1841,6 +1923,7 @@ fn a_series_without_a_fill_still_takes_the_palette() {
             smooth: None,
             line_dash: None,
             point_outlines: Vec::new(),
+            point_paints: Vec::new(),
             invert_if_negative: None,
             trendlines: Vec::new(),
             error_bars: Vec::new(),
@@ -1925,6 +2008,7 @@ fn per_point_fills_colour_each_bar_separately() {
         categories: vec!["DOCX".to_string(), "PPTX".to_string(), "XLSX".to_string()],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -1934,6 +2018,7 @@ fn per_point_fills_colour_each_bar_separately() {
             smooth: None,
             line_dash: None,
             point_outlines: Vec::new(),
+            point_paints: Vec::new(),
             invert_if_negative: None,
             trendlines: Vec::new(),
             error_bars: Vec::new(),
@@ -2025,6 +2110,7 @@ fn axis_titled_chart(category: Option<&str>, value: Option<&str>) -> Chart {
         categories: vec!["parser".to_string(), "render".to_string()],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -2034,6 +2120,7 @@ fn axis_titled_chart(category: Option<&str>, value: Option<&str>) -> Chart {
             smooth: None,
             line_dash: None,
             point_outlines: Vec::new(),
+            point_paints: Vec::new(),
             invert_if_negative: None,
             trendlines: Vec::new(),
             error_bars: Vec::new(),
@@ -2171,6 +2258,7 @@ fn labelled_chart(labels: DataLabels) -> Chart {
         categories: vec!["DOCX".to_string(), "PPTX".to_string()],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -2180,6 +2268,7 @@ fn labelled_chart(labels: DataLabels) -> Chart {
             smooth: None,
             line_dash: None,
             point_outlines: Vec::new(),
+            point_paints: Vec::new(),
             invert_if_negative: None,
             trendlines: Vec::new(),
             error_bars: Vec::new(),
@@ -2385,6 +2474,7 @@ fn pie_chart(values: Vec<f64>) -> Chart {
         categories: vec!["DOCX".to_string(), "PPTX".to_string(), "XLSX".to_string()],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -2394,6 +2484,7 @@ fn pie_chart(values: Vec<f64>) -> Chart {
             smooth: None,
             line_dash: None,
             point_outlines: Vec::new(),
+            point_paints: Vec::new(),
             invert_if_negative: None,
             trendlines: Vec::new(),
             error_bars: Vec::new(),
@@ -2615,6 +2706,7 @@ fn test_chart_default_gridline_matches_powerpoint() {
         categories: vec!["Q1".to_string(), "Q2".to_string()],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -2624,6 +2716,7 @@ fn test_chart_default_gridline_matches_powerpoint() {
             smooth: None,
             line_dash: None,
             point_outlines: Vec::new(),
+            point_paints: Vec::new(),
             invert_if_negative: None,
             trendlines: Vec::new(),
             error_bars: Vec::new(),
@@ -2817,6 +2910,7 @@ fn tick_mark_chart(
         categories: TICK_MARK_CATEGORIES.map(str::to_string).to_vec(),
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -2826,6 +2920,7 @@ fn tick_mark_chart(
             smooth: None,
             line_dash: None,
             point_outlines: Vec::new(),
+            point_paints: Vec::new(),
             invert_if_negative: None,
             trendlines: Vec::new(),
             error_bars: Vec::new(),
@@ -3571,6 +3666,7 @@ fn band_layout_chart(
             .enumerate()
             .map(|(index, values)| ChartSeries {
                 style_look: None,
+                drawn: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -3580,6 +3676,7 @@ fn band_layout_chart(
                 smooth: None,
                 line_dash: None,
                 point_outlines: Vec::new(),
+                point_paints: Vec::new(),
                 invert_if_negative: None,
                 trendlines: Vec::new(),
                 error_bars: Vec::new(),
@@ -3889,6 +3986,7 @@ fn two_series_bar_chart(theme_accent_colors: Vec<crate::ir::Color>) -> Chart {
         series: vec![
             ChartSeries {
                 style_look: None,
+                drawn: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -3898,6 +3996,7 @@ fn two_series_bar_chart(theme_accent_colors: Vec<crate::ir::Color>) -> Chart {
                 smooth: None,
                 line_dash: None,
                 point_outlines: Vec::new(),
+                point_paints: Vec::new(),
                 invert_if_negative: None,
                 trendlines: Vec::new(),
                 error_bars: Vec::new(),
@@ -3919,6 +4018,7 @@ fn two_series_bar_chart(theme_accent_colors: Vec<crate::ir::Color>) -> Chart {
             },
             ChartSeries {
                 style_look: None,
+                drawn: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -3928,6 +4028,7 @@ fn two_series_bar_chart(theme_accent_colors: Vec<crate::ir::Color>) -> Chart {
                 smooth: None,
                 line_dash: None,
                 point_outlines: Vec::new(),
+                point_paints: Vec::new(),
                 invert_if_negative: None,
                 trendlines: Vec::new(),
                 error_bars: Vec::new(),
@@ -4792,6 +4893,8 @@ fn sized_bar_chart(size_pt: f64) -> Chart {
         color: None,
         alpha: None,
         ellipsis_overflow: false,
+        italic: None,
+        kerned_from_pt: None,
         all_caps: None,
     };
     chart
@@ -4850,6 +4953,8 @@ fn title_run_style(
         color,
         alpha: None,
         ellipsis_overflow: false,
+        italic: None,
+        kerned_from_pt: None,
         all_caps: None,
     }
 }
@@ -5164,6 +5269,8 @@ fn category_labels_take_the_axis_weight() {
         color: None,
         alpha: None,
         ellipsis_overflow: false,
+        italic: None,
+        kerned_from_pt: None,
         all_caps: None,
     };
     let source: String = chart_source(chart);
@@ -5183,6 +5290,8 @@ fn an_axis_size_overrides_the_chart_space_size_for_that_axis_only() {
         color: None,
         alpha: None,
         ellipsis_overflow: false,
+        italic: None,
+        kerned_from_pt: None,
         all_caps: None,
     };
     let source: String = chart_source(chart);
@@ -5293,6 +5402,8 @@ fn bar_chart_at(size_pt: Option<f64>, categories: &[&str]) -> Chart {
         color: None,
         alpha: None,
         ellipsis_overflow: false,
+        italic: None,
+        kerned_from_pt: None,
         all_caps: None,
     };
     chart
@@ -8512,6 +8623,7 @@ fn test_data_table_prints_a_series_number_format() {
         categories: vec!["Q1".to_string(), "Q2".to_string()],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -8521,6 +8633,7 @@ fn test_data_table_prints_a_series_number_format() {
             smooth: None,
             line_dash: None,
             point_outlines: Vec::new(),
+            point_paints: Vec::new(),
             invert_if_negative: None,
             trendlines: Vec::new(),
             error_bars: Vec::new(),
@@ -8610,6 +8723,7 @@ fn test_data_table_prints_a_declared_thousands_format() {
         categories: vec!["Q1".to_string()],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -8619,6 +8733,7 @@ fn test_data_table_prints_a_declared_thousands_format() {
             smooth: None,
             line_dash: None,
             point_outlines: Vec::new(),
+            point_paints: Vec::new(),
             invert_if_negative: None,
             trendlines: Vec::new(),
             error_bars: Vec::new(),
@@ -8706,6 +8821,7 @@ fn test_data_table_without_a_number_format_prints_plainly() {
         categories: vec!["Q1".to_string()],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -8715,6 +8831,7 @@ fn test_data_table_without_a_number_format_prints_plainly() {
             smooth: None,
             line_dash: None,
             point_outlines: Vec::new(),
+            point_paints: Vec::new(),
             invert_if_negative: None,
             trendlines: Vec::new(),
             error_bars: Vec::new(),
@@ -8801,6 +8918,7 @@ fn test_a_currency_axis_label_is_escaped() {
         categories: vec!["Q1".to_string()],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -8810,6 +8928,7 @@ fn test_a_currency_axis_label_is_escaped() {
             smooth: None,
             line_dash: None,
             point_outlines: Vec::new(),
+            point_paints: Vec::new(),
             invert_if_negative: None,
             trendlines: Vec::new(),
             error_bars: Vec::new(),
@@ -8898,6 +9017,7 @@ fn single_series_chart(auto_title_deleted: bool) -> Chart {
         categories: vec!["Q1".to_string()],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -8907,6 +9027,7 @@ fn single_series_chart(auto_title_deleted: bool) -> Chart {
             smooth: None,
             line_dash: None,
             point_outlines: Vec::new(),
+            point_paints: Vec::new(),
             invert_if_negative: None,
             trendlines: Vec::new(),
             error_bars: Vec::new(),
@@ -9016,6 +9137,7 @@ fn automatic_title_chart(series_names: &[Option<&str>], auto_title_deleted: bool
             .iter()
             .map(|name| ChartSeries {
                 style_look: None,
+                drawn: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -9025,6 +9147,7 @@ fn automatic_title_chart(series_names: &[Option<&str>], auto_title_deleted: bool
                 smooth: None,
                 line_dash: None,
                 point_outlines: Vec::new(),
+                point_paints: Vec::new(),
                 invert_if_negative: None,
                 trendlines: Vec::new(),
                 error_bars: Vec::new(),
@@ -10078,6 +10201,7 @@ fn a_data_label_declaring_no_size_falls_back_to_the_chart_space() {
 fn combo_budget_chart() -> Chart {
     let budget = |name: &str, values: Vec<f64>| ChartSeries {
         style_look: None,
+        drawn: None,
         x_values: Vec::new(),
         bubble_sizes: Vec::new(),
         line_hidden: false,
@@ -10087,6 +10211,7 @@ fn combo_budget_chart() -> Chart {
         smooth: None,
         line_dash: None,
         point_outlines: Vec::new(),
+        point_paints: Vec::new(),
         invert_if_negative: None,
         trendlines: Vec::new(),
         error_bars: Vec::new(),
@@ -10117,6 +10242,7 @@ fn combo_budget_chart() -> Chart {
             budget("Holiday Budget", vec![0.0, 100.0]),
             ChartSeries {
                 style_look: None,
+                drawn: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -10126,6 +10252,7 @@ fn combo_budget_chart() -> Chart {
                 smooth: None,
                 line_dash: None,
                 point_outlines: Vec::new(),
+                point_paints: Vec::new(),
                 invert_if_negative: None,
                 trendlines: Vec::new(),
                 error_bars: Vec::new(),
@@ -10392,6 +10519,7 @@ fn combo_line_and_scatter_chart() -> Chart {
         series: vec![
             ChartSeries {
                 style_look: None,
+                drawn: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -10401,6 +10529,7 @@ fn combo_line_and_scatter_chart() -> Chart {
                 smooth: None,
                 line_dash: None,
                 point_outlines: Vec::new(),
+                point_paints: Vec::new(),
                 invert_if_negative: None,
                 trendlines: Vec::new(),
                 error_bars: Vec::new(),
@@ -10422,6 +10551,7 @@ fn combo_line_and_scatter_chart() -> Chart {
             },
             ChartSeries {
                 style_look: None,
+                drawn: None,
                 x_values: Vec::new(),
                 bubble_sizes: Vec::new(),
                 line_hidden: false,
@@ -10431,6 +10561,7 @@ fn combo_line_and_scatter_chart() -> Chart {
                 smooth: None,
                 line_dash: None,
                 point_outlines: Vec::new(),
+                point_paints: Vec::new(),
                 invert_if_negative: None,
                 trendlines: Vec::new(),
                 error_bars: Vec::new(),
@@ -15181,28 +15312,34 @@ fn a_chart_area_gradient_paints_from_its_end_stops() {
     chart.chart_area_fill = crate::ir::ChartAreaFill::Gradient(crate::ir::ChartAreaGradient {
         start: crate::ir::Color::new(0x59, 0x59, 0x59),
         end: crate::ir::Color::new(0x26, 0x26, 0x26),
-        radial: true,
+        path: Some(crate::ir::GradientPathShape::Circle),
+        focus: (0.5, 0.5),
         angle_deg: 0.0,
         stop_positions: (0.0, 1.0),
         stop_opacities: (1.0, 1.0),
+        middle: Default::default(),
     });
     let source: String = framed_chart_source(&chart, 480.0, 320.0);
     assert!(
-        source.contains("gradient.radial(rgb(89, 89, 89), rgb(38, 38, 38))"),
+        source.contains("gradient.radial((rgb(89, 89, 89), 0%), ")
+            && source.contains("(rgb(38, 38, 38), 100%), space: rgb, radius: 50%)"),
         "{source}"
     );
 
     chart.chart_area_fill = crate::ir::ChartAreaFill::Gradient(crate::ir::ChartAreaGradient {
         start: crate::ir::Color::new(0, 0, 0),
         end: crate::ir::Color::new(255, 255, 255),
-        radial: false,
+        path: None,
+        focus: (0.5, 0.5),
         angle_deg: 90.0,
         stop_positions: (0.0, 1.0),
         stop_opacities: (1.0, 1.0),
+        middle: Default::default(),
     });
     let source: String = framed_chart_source(&chart, 480.0, 320.0);
     assert!(
-        source.contains("gradient.linear(rgb(0, 0, 0), rgb(255, 255, 255), angle: 90deg)"),
+        source.contains("gradient.linear((rgb(0, 0, 0), 0%), ")
+            && source.contains("(rgb(255, 255, 255), 100%), space: rgb, angle: 90deg)"),
         "{source}"
     );
 }
@@ -15216,20 +15353,34 @@ fn a_translucent_chart_area_gradient_stays_translucent() {
     chart.chart_area_fill = crate::ir::ChartAreaFill::Gradient(crate::ir::ChartAreaGradient {
         start: crate::ir::Color::new(255, 255, 0),
         end: crate::ir::Color::new(65, 105, 225),
-        radial: false,
+        path: None,
+        focus: (0.5, 0.5),
         angle_deg: 60.0,
         stop_positions: (0.2, 1.0),
         stop_opacities: (0.3, 0.3),
+        middle: Default::default(),
     });
     let source: String = framed_chart_source(&chart, 480.0, 320.0);
     assert!(
         source.contains(
             "gradient.linear((rgb(255, 255, 0, 77), 0%), (rgb(255, 255, 0, 77), 20%), \
-             (rgb(65, 105, 225, 77), 100%), (rgb(65, 105, 225, 77), 100%), angle: 60deg)"
+             (rgb(65, 105, 225, 77), 100%), space: rgb, angle: 60deg)"
         ),
         "{source}"
     );
     // Typst refuses stops that do not start at 0%; the chart must compile.
     crate::render::pdf::compile_to_pdf(&source, &[], None, &[], false, false)
         .expect("the gradient compiles");
+}
+
+/// The spaces a number format keeps are measured as the plain ones they equal,
+/// also where the face at hand has no glyph for them.
+#[test]
+fn a_no_break_space_is_as_wide_as_a_plain_one() {
+    use super::diagrams::chart_text_advance_em;
+    for family in ["Calibri", "Segoe UI"] {
+        let kept = chart_text_advance_em(family, false, "\u{a0}10\u{a0}");
+        assert!(kept.is_some());
+        assert_eq!(kept, chart_text_advance_em(family, false, " 10 "));
+    }
 }

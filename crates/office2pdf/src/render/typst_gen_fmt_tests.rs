@@ -259,7 +259,7 @@ fn drawingml_stroke_value_carries_each_stated_join() {
     );
     assert_eq!(
         with_join(LineJoin::Miter),
-        "(paint: rgb(0, 0, 0), thickness: 1pt, join: \"miter\")"
+        "(paint: rgb(0, 0, 0), thickness: 1pt, join: \"miter\", miter-limit: 10)"
     );
 }
 
@@ -276,7 +276,7 @@ fn drawingml_stroke_value_keeps_the_join_on_a_dashed_outline() {
     };
     assert_eq!(
         drawingml_stroke_value(&side),
-        "(paint: rgb(200, 0, 0), thickness: 0.5pt, dash: (2pt, 1.5pt), join: \"miter\")"
+        "(paint: rgb(200, 0, 0), thickness: 0.5pt, dash: (2pt, 1.5pt), join: \"miter\", miter-limit: 10)"
     );
 }
 
@@ -362,7 +362,7 @@ fn drawingml_stroke_value_keeps_the_cap_on_a_dashed_outline() {
     };
     assert_eq!(
         drawingml_stroke_value(&side),
-        "(paint: rgb(200, 0, 0), thickness: 0.5pt, dash: (2pt, 1.5pt), join: \"miter\", cap: \"round\")"
+        "(paint: rgb(200, 0, 0), thickness: 0.5pt, dash: (1.5pt, 2pt), join: \"miter\", miter-limit: 10, cap: \"round\")"
     );
 }
 
@@ -379,4 +379,39 @@ fn stroke_value_never_writes_a_cap() {
         cap: LineCap::Round,
     };
     assert_eq!(stroke_value(&side, true), "1pt + rgb(0, 0, 0)");
+}
+
+/// Caps lie within the dashes: `mutool trace` of PowerPoint for Windows's
+/// export shows `[30 40]` for a 10pt `dash` with a round or square cap.
+#[test]
+fn a_cap_shortens_the_dashes_it_lengthens() {
+    let dashes = |cap| {
+        let array = drawingml_dash_array_pt(BorderLineStyle::Dashed, 10.0).unwrap();
+        capped_dash_array(&array, 10.0, cap).collect::<Vec<f64>>()
+    };
+    assert_eq!(dashes(LineCap::Flat), [40.0, 30.0]);
+    assert_eq!(dashes(LineCap::Round), [30.0, 40.0]);
+    assert_eq!(dashes(LineCap::Square), [30.0, 40.0]);
+    let array = drawingml_dash_array_pt(BorderLineStyle::Dotted, 10.0).unwrap();
+    let dots: Vec<f64> = capped_dash_array(&array, 10.0, LineCap::Round).collect();
+    assert_eq!(dots, [0.0, 40.0]);
+}
+
+#[test]
+fn a_custom_dash_is_a_share_of_the_line() {
+    let array = |stated| drawingml_dash_array_pt(BorderLineStyle::Custom(stated), 6.0);
+    assert_eq!(
+        array([300, 100, 50, 100, 0, 0, 0, 0]),
+        Some(vec![18.0, 6.0, 3.0, 6.0])
+    );
+    assert_eq!(array([0; 8]), None);
+    assert_eq!(array([300, 0, 0, 0, 0, 0, 0, 0]), None);
+    let gapless = BorderSide {
+        width: 6.0,
+        color: Color::black(),
+        style: BorderLineStyle::Custom([100, 0, 0, 0, 0, 0, 0, 0]),
+        join: LineJoin::default(),
+        cap: LineCap::default(),
+    };
+    assert!(!drawingml_stroke_value(&gapless).contains("dash"));
 }

@@ -4,12 +4,10 @@
 //! then goes the way of any stretched picture fill. PowerPoint repeats the
 //! picture unmirrored whatever `flip` says, so nothing here reads it.
 
-use quick_xml::Reader;
-use quick_xml::events::{BytesStart, Event};
+use quick_xml::events::BytesStart;
 
 use super::super::xml_util::{get_attr_i64, get_attr_str};
-use super::shapes::parse_src_rect;
-use crate::ir::ImageCrop;
+use crate::ir::{GradientFill, GradientStop, ImageCrop};
 use crate::parser::units::emu_to_pt;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -20,6 +18,16 @@ pub(super) struct PictureTile {
     scale: (f64, f64),
     /// Where the first repeat lies in the box, as shares of the free space.
     anchor: (f64, f64),
+}
+
+impl Default for PictureTile {
+    fn default() -> Self {
+        Self {
+            offset: (0.0, 0.0),
+            scale: (1.0, 1.0),
+            anchor: (0.0, 0.0),
+        }
+    }
 }
 
 pub(super) fn read_tile(element: &BytesStart<'_>) -> PictureTile {
@@ -40,29 +48,6 @@ pub(super) fn read_tile(element: &BytesStart<'_>) -> PictureTile {
         offset: (length(b"tx"), length(b"ty")),
         scale: (scale(b"sx"), scale(b"sy")),
         anchor,
-    }
-}
-
-/// The tile of a slide part's `<p:bg>` picture, with the part of the picture
-/// it repeats.
-pub(super) fn background_tile(xml: &str) -> Option<(PictureTile, Option<ImageCrop>)> {
-    let mut reader: Reader<&[u8]> = Reader::from_str(xml);
-    let mut in_background: bool = false;
-    let mut crop: Option<ImageCrop> = None;
-    loop {
-        match reader.read_event().ok()? {
-            Event::Start(ref element) | Event::Empty(ref element) => {
-                match element.local_name().as_ref() {
-                    b"bgPr" => in_background = true,
-                    b"spTree" => return None,
-                    b"srcRect" if in_background => crop = parse_src_rect(element),
-                    b"tile" if in_background => return Some((read_tile(element), crop)),
-                    _ => {}
-                }
-            }
-            Event::Eof => return None,
-            _ => {}
-        }
     }
 }
 
@@ -109,6 +94,8 @@ fn stated_density(data: &[u8]) -> (f64, f64) {
 /// The bitmap's pixels to the inch: enough for the clean edge of a shape cut
 /// out of it.
 const LEAST_DENSITY: f64 = 192.0;
+/// What PowerPoint thins a denser picture out to before repeating it.
+const PRINTED_DENSITY: f64 = 200.0;
 const MOST_PIXELS: f64 = 8_000_000.0;
 
 /// Repeat a picture over a box, as a PNG.
@@ -137,7 +124,7 @@ pub(super) fn repeat_picture(
         )
         .to_image();
     }
-    let pixels: (f64, f64) = (f64::from(picture.width()), f64::from(picture.height()));
+    let mut pixels: (f64, f64) = (f64::from(picture.width()), f64::from(picture.height()));
     let step: (f64, f64) = (
         pixels.0 * 72.0 / density.0 * tile.scale.0,
         pixels.1 * 72.0 / density.1 * tile.scale.1,
@@ -145,6 +132,17 @@ pub(super) fn repeat_picture(
     let usable = |length: f64| length.is_finite() && length > 1e-3;
     if ![step.0, step.1, width, height].into_iter().all(usable) {
         return None;
+    }
+    let printed = |own: f64, step: f64| own.min((step * PRINTED_DENSITY / 72.0).floor().max(1.0));
+    let thinned: (f64, f64) = (printed(pixels.0, step.0), printed(pixels.1, step.1));
+    if thinned != pixels {
+        picture = image::imageops::resize(
+            &picture,
+            thinned.0 as u32,
+            thinned.1 as u32,
+            image::imageops::FilterType::Triangle,
+        );
+        pixels = thinned;
     }
     // Pixels to the point, a whole number of them to each of the picture's.
     let finer = |own: f64| own * (LEAST_DENSITY / 72.0 / own).ceil().clamp(1.0, 64.0);
@@ -182,6 +180,74 @@ pub(super) fn repeat_picture(
         .write_to(&mut out, image::ImageFormat::Png)
         .ok()?;
     Some(out.into_inner())
+}
+
+/// A picture multiplied by a linear gradient over the box it fills
+/// (`a:fillOverlay blend="mult"`), as a PNG. Its sides lie at `shown` across
+/// and down the box: at 0 and 1 unless it is cropped or inset.
+pub(super) fn multiply_picture(
+    data: &[u8],
+    overlay: &GradientFill,
+    (width, height): (f64, f64),
+    [(left, right), (top, bottom)]: [(f64, f64); 2],
+) -> Option<Vec<u8>> {
+    if overlay.path.is_some() || overlay.stops.is_empty() || !(width > 0.0 && height > 0.0) {
+        return None;
+    }
+    let overlay: GradientFill = overlay.clone().laid_out(width, height);
+    let (sin, cos): (f64, f64) = overlay.angle.to_radians().sin_cos();
+    let reach: f64 = (width * cos).abs() + (height * sin).abs();
+    let stops: Vec<GradientStop> = crate::render::typst_gen::drawn_stops(&overlay);
+    // The colour at each step of the way, as factors of the picture's.
+    const STEPS: usize = 1024;
+    let factors: Vec<[f64; 3]> = (0..=STEPS)
+        .map(|step| factor_at(&stops, step as f64 / STEPS as f64))
+        .collect();
+    let mut picture = image::load_from_memory(data).ok()?.into_rgba8();
+    let (across, down) = (f64::from(picture.width()), f64::from(picture.height()));
+    for (x, y, pixel) in picture.enumerate_pixels_mut() {
+        let across: f64 = left + (f64::from(x) + 0.5) / across * (right - left);
+        let down: f64 = top + (f64::from(y) + 0.5) / down * (bottom - top);
+        let at: f64 = 0.5 + ((across - 0.5) * width * cos + (down - 0.5) * height * sin) / reach;
+        let factor: &[f64; 3] = &factors[(at.clamp(0.0, 1.0) * STEPS as f64).round() as usize];
+        for (value, factor) in pixel.0.iter_mut().zip(factor) {
+            *value = (f64::from(*value) * factor).round() as u8;
+        }
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(picture)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .ok()?;
+    Some(out.into_inner())
+}
+
+/// What the gradient of `stops` at `position` leaves of the red, green and blue under it.
+fn factor_at(stops: &[GradientStop], position: f64) -> [f64; 3] {
+    let factor = |stop: &GradientStop| -> [f64; 3] {
+        let opacity: f64 = stop.alpha.unwrap_or(1.0).clamp(0.0, 1.0);
+        [stop.color.r, stop.color.g, stop.color.b]
+            .map(|value| 1.0 - opacity + opacity * f64::from(value) / 255.0)
+    };
+    let after = stops
+        .iter()
+        .find(|stop| stop.position >= position)
+        .or(stops.last());
+    let before = stops
+        .iter()
+        .rev()
+        .find(|stop| stop.position <= position)
+        .or(stops.first());
+    let (Some(before), Some(after)) = (before, after) else {
+        return [1.0; 3];
+    };
+    let span: f64 = after.position - before.position;
+    let share: f64 = if span > 0.0 {
+        ((position - before.position) / span).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let (from, to) = (factor(before), factor(after));
+    [0, 1, 2].map(|part| from[part] + (to[part] - from[part]) * share)
 }
 
 #[cfg(test)]

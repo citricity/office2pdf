@@ -6614,6 +6614,9 @@ fn write_inline_text_box(
     exact_line_ascent_pt: Option<f64>,
     ctx: &mut super::GenCtx,
 ) -> Result<(), ConvertError> {
+    if write_equation(out, inline_box) {
+        return Ok(());
+    }
     let padding: &Insets = &inline_box.padding;
     let drawing_spacing_pt: f64 = if inline_box
         .content
@@ -6678,7 +6681,27 @@ fn write_inline_text_box(
     Ok(())
 }
 
+/// Write a slide's equation, which has no box of its own, in the line.
+/// Returns whether the box holds one.
+fn write_equation(out: &mut String, inline_box: &InlineTextBox) -> bool {
+    let is_equation = inline_box
+        .content
+        .iter()
+        .all(|block| matches!(block, Block::MathEquation(_)));
+    if is_equation {
+        for block in &inline_box.content {
+            if let Block::MathEquation(equation) = block {
+                let _ = write!(out, "${}$", equation.content);
+            }
+        }
+    }
+    is_equation && !inline_box.content.is_empty()
+}
+
 fn write_inline_text_box_without_context(out: &mut String, inline_box: &InlineTextBox) {
+    if write_equation(out, inline_box) {
+        return;
+    }
     // Legacy markup-only callers have no image registry or block-generation
     // context. DOCX flow paragraphs, table cells, lists, and headers use the
     // context-aware writer above; this path remains for paragraph-only metric
@@ -7252,6 +7275,23 @@ fn write_synthetic_oblique_content(
     out.push(']');
 }
 
+/// The weight `style` asks a font for, as the compiler counts it.
+pub(super) fn typst_font_weight(style: &TextStyle) -> Option<typst::text::FontWeight> {
+    effective_font_weight(style).map(|weight| {
+        typst::text::FontWeight::from_number(match weight {
+            "thin" => 100,
+            "extralight" => 200,
+            "light" => 300,
+            "medium" => 500,
+            "semibold" => 600,
+            "bold" => 700,
+            "extrabold" => 800,
+            "black" => 900,
+            _ => 400,
+        })
+    })
+}
+
 /// Builds the ordered list of `#command[` openers that wrap a run's content.
 /// The order matches the original nesting: link > highlight > strike >
 /// underline > super/sub > smallcaps.
@@ -7259,6 +7299,15 @@ pub(super) fn collect_formatting_wrappers(run: &Run) -> Vec<String> {
     let style: &TextStyle = &run.style;
     let mut wrappers: Vec<String> = Vec::new();
 
+    if let Some(effects) = style.effects.as_ref().filter(|effects| !effects.is_empty())
+        && let Ok(effects) = serde_json::to_string(effects)
+    {
+        use crate::render::effects::TEXT_EFFECTS_MARKER;
+        wrappers.push(format!(
+            "#(it => metadata(\"{TEXT_EFFECTS_MARKER}{}\") + it + metadata(\"{TEXT_EFFECTS_MARKER}\"))[",
+            escape_typst_string(&effects),
+        ));
+    }
     if let Some(destination) = run.href.as_ref().and_then(link_destination) {
         wrappers.push(format!("#link({destination})["));
     }
@@ -7274,22 +7323,9 @@ pub(super) fn collect_formatting_wrappers(run: &Run) -> Vec<String> {
                     style.east_asian_font_family.as_deref(),
                     &run.text,
                 );
-                let weight = effective_font_weight(style).map(|weight| {
-                    typst::text::FontWeight::from_number(match weight {
-                        "thin" => 100,
-                        "extralight" => 200,
-                        "light" => 300,
-                        "medium" => 500,
-                        "semibold" => 600,
-                        "bold" => 700,
-                        "extrabold" => 800,
-                        "black" => 900,
-                        _ => 400,
-                    })
-                });
                 crate::render::pdf::font_highlight_edges_em(
                     &family,
-                    weight,
+                    typst_font_weight(style),
                     style.italic == Some(true),
                 )
             })
@@ -7650,7 +7686,10 @@ fn kerning_param(style: &TextStyle, kerning_text: KerningText<'_>) -> Option<Str
             return Some("kerning: false".to_string());
         }
     }
-    let pair_kerning: PairKerning = style.pair_kerning?;
+    // Excel kerns none of a sheet's text, which includes what the grid has no
+    // correction for.
+    let on_sheet = sheet_advance_grid_scale().map(|_| PairKerning::Never);
+    let pair_kerning: PairKerning = style.pair_kerning.or(on_sheet)?;
     let kerns: bool = pair_kerning.applies_at(style.font_size)
         || rtl_shaping_exemption_is_active()
         || match kerning_text {
@@ -7672,13 +7711,14 @@ fn kerning_param(style: &TextStyle, kerning_text: KerningText<'_>) -> Option<Str
 /// present, because #864's failure is specifically a *substitute's* kern pairs
 /// riding on top of tracking the document sized for a different face: the
 /// stated threshold says what PowerPoint would do with the real font, and says
-/// nothing about the one we actually reach for.
+/// nothing about the one we actually reach for. On a slide, a substitute with
+/// the pairs of the very face, as Carlito has Calibri's, counts as that face.
 fn tracked_run_states_its_own_kerning(style: &TextStyle) -> bool {
     style.pair_kerning.is_some()
-        && style
-            .font_family
-            .as_deref()
-            .is_some_and(font_subst::is_primary_font_available)
+        && style.font_family.as_deref().is_some_and(|family| {
+            font_subst::is_primary_font_available(family)
+                || powerpoint_advance_grid_is_active() && font_subst::has_kerning_twin(family)
+        })
 }
 
 thread_local! {

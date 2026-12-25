@@ -756,6 +756,9 @@ pub fn compile_to_pdf(
 ) -> Result<Vec<u8>, ConvertError> {
     let mut world = MinimalWorld::new(typst_source, images, font_paths);
     super::shadow_raster::draw_blurred_shadows(&mut world.images);
+    if pdf_standard.is_some() {
+        super::cmyk_pictures::turn_to_rgb(&mut world.images);
+    }
     compile_to_pdf_inner(&world, pdf_standard, tagged, pdf_ua).map(|compiled| compiled.pdf)
 }
 
@@ -850,7 +853,7 @@ pub(crate) fn compile_to_pdf_with_fonts_reported(
     pdf_ua: bool,
 ) -> Result<CompiledPdf, ConvertError> {
     #[cfg(not(target_arch = "wasm32"))]
-    let world = {
+    let mut world = {
         let mut world = MinimalWorld::new_with_in_memory_fonts(
             typst_source,
             images,
@@ -861,10 +864,13 @@ pub(crate) fn compile_to_pdf_with_fonts_reported(
         world
     };
     #[cfg(target_arch = "wasm32")]
-    let world = {
+    let mut world = {
         let _ = font_paths;
         MinimalWorld::new_embedded_with_fonts(typst_source, images, in_memory_fonts)
     };
+    if pdf_standard.is_some() {
+        super::cmyk_pictures::turn_to_rgb(&mut world.images);
+    }
     compile_to_pdf_inner(&world, pdf_standard, tagged, pdf_ua)
 }
 
@@ -922,9 +928,13 @@ fn apply_completed_frame_passes_with(document: &mut PagedDocument, drop_clipped_
     super::word_justified_gap_phases::spread_justified_gaps_as_word_does(&mut pages);
     // After the passes that work in the page's own coordinates.
     super::excel_paper_map::map_marked_pages(&mut pages);
+    super::effects::start_document();
     // Before clipping is looked at: warped text is not clipped to its box.
     super::warped_text::warp_marked_text(&mut pages);
     super::typst_gen::fit_text_gradients(&mut pages);
+    super::symbol_text::name_symbols(&mut pages);
+    // From what is painted by now.
+    super::effects::draw_effects(&mut pages);
     // Once every glyph sits where it paints, and before the blank-page check,
     // so a page whose only text was clipped out of sight counts as blank.
     if drop_clipped_glyphs {
@@ -2612,12 +2622,29 @@ pub(crate) fn font_highlight_edges_em(
     weight: Option<typst::text::FontWeight>,
     italic: bool,
 ) -> Option<(f64, f64)> {
+    let font = variant_face(family, weight, italic)?;
+    let instance = measured_instance(&font);
+    let ttf = instance.ttf();
+    let hhea = ttf.tables().hhea;
+    let upem: f64 = f64::from(ttf.units_per_em()).max(1.0);
+    Some((
+        (f64::from(hhea.ascender) + f64::from(hhea.line_gap)) / upem,
+        -f64::from(hhea.descender) / upem,
+    ))
+}
+
+/// The face that paints `family` at `weight`.
+fn variant_face(
+    family: &str,
+    weight: Option<typst::text::FontWeight>,
+    italic: bool,
+) -> Option<Font> {
     let mut variant: typst::text::FontVariant = chain_variant(family, weight);
     if italic {
         variant.style = typst::text::FontStyle::Italic;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let font: Font = {
+    {
         let data = active_font_data();
         first_face_in_chain(family, variant, |candidate| {
             let index: usize = select_face_index(&data, candidate, variant)?;
@@ -2627,18 +2654,30 @@ pub(crate) fn font_highlight_edges_em(
                 macos_system_font_dirs(),
                 index,
             )
-        })?
-    };
+        })
+    }
     #[cfg(target_arch = "wasm32")]
-    let font: Font = super::font_subst::active_in_memory_font(family, variant)?;
+    super::font_subst::active_in_memory_font(family, variant)
+}
+
+/// Where a face's underline and strikethrough start and how thick they are:
+/// `(below the baseline, thickness, above it, thickness)`, in em.
+pub(crate) fn font_rules_em(
+    family: &str,
+    weight: Option<typst::text::FontWeight>,
+    italic: bool,
+) -> Option<[f64; 4]> {
+    let font = variant_face(family, weight, italic)?;
     let instance = measured_instance(&font);
-    let ttf = instance.ttf();
-    let hhea = ttf.tables().hhea;
-    let upem: f64 = f64::from(ttf.units_per_em()).max(1.0);
-    Some((
-        (f64::from(hhea.ascender) + f64::from(hhea.line_gap)) / upem,
-        -f64::from(hhea.descender) / upem,
-    ))
+    let metrics = instance.metrics();
+    let (under, strike) = (metrics.underline, metrics.strikethrough);
+    let rules = [
+        -under.position.get(),
+        under.thickness.get(),
+        strike.position.get(),
+        strike.thickness.get(),
+    ];
+    rules.iter().all(|value| value.is_finite()).then_some(rules)
 }
 
 /// The cap height of the best face for `family`, in em units.

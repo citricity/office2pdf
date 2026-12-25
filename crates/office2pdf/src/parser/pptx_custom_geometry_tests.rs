@@ -819,3 +819,18 @@ fn a_guide_driven_rounded_rectangle_turns_its_corners() {
     assert!(vertices.iter().any(|(_, y)| *y < 1e-9));
     assert!(vertices.iter().any(|(_, y)| (y - 1.0).abs() < 1e-9));
 }
+
+/// Office goes round once at most and ends where it began.
+#[test]
+fn an_arc_past_a_full_turn_stops_at_one() {
+    for swing in [32_400_000_i64, -32_400_000, i64::MAX] {
+        let paths = parse(&format!(
+            r#"<a:custGeom><a:pathLst><a:path w="100" h="100"><a:moveTo><a:pt x="100" y="50"/></a:moveTo>
+            <a:arcTo wR="50" hR="50" stAng="0" swAng="{swing}"/></a:path></a:pathLst></a:custGeom>"#
+        ));
+        assert!(
+            close_to(paths[0][paths[0].len() - 1], (1.0, 0.5)),
+            "{swing}"
+        );
+    }
+}
