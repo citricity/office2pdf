@@ -1459,7 +1459,7 @@ fn finalize_shape(
     let is_opaque: bool = effective_opacity.is_none_or(|opacity| opacity >= 1.0);
     let effective_gradient_fill = effective_gradient_fill.map(|gradient| GradientFill {
         eased: gradient.eased && is_opaque && !context.choices.not_powerpoint,
-        ..on_shape(gradient, shape, context.choices.not_powerpoint)
+        ..on_shape(gradient, shape, Paint::Fill, context.choices.not_powerpoint)
     });
 
     // The outline is shared by solid/gradient shape paint and by an ordinary
@@ -1494,7 +1494,7 @@ fn finalize_shape(
         .filter(|_| !shape.explicit_no_line)
         .map(|gradient| GradientFill {
             eased: gradient.eased && !context.choices.not_powerpoint,
-            ..on_shape(gradient, shape, context.choices.not_powerpoint)
+            ..on_shape(gradient, shape, Paint::Line, context.choices.not_powerpoint)
         });
     let no_line = BorderSide {
         width: 0.0,
@@ -1849,20 +1849,47 @@ fn finalize_shape(
 }
 
 /// A shape's outline in shares of its box, turned over by its flips.
-fn flipped_outline(shape: &ShapeState) -> Vec<Subpath> {
-    let mut outline: Vec<Subpath> = if !shape.custom_geometry.is_empty() {
-        shape.custom_geometry.clone()
-    } else {
+fn flipped_outline(shape: &ShapeState, paint: Paint) -> Vec<Subpath> {
+    let geometry = shape.custom_geometry.is_empty().then(|| {
         (shape.prst_geom.as_deref())
             .and_then(|preset| evaluate_preset(preset, shape.cx, shape.cy, &shape.adjustments))
-            .map(|geometry| geometry.subpaths)
-            .unwrap_or_default()
+    });
+    let (whole, painted): (&[Subpath], &[PaintedPath]) = match &geometry {
+        None => (&shape.custom_geometry, &shape.painted_paths),
+        Some(Some(geometry)) => (&geometry.subpaths, &geometry.painted_paths),
+        Some(None) => (&[], &[]),
     };
+    let mut outline: Vec<Subpath> = match paint {
+        Paint::Fill => faces_of(whole, painted).concat(),
+        Paint::Line => whole.to_vec(),
+    };
+    if outline.is_empty() {
+        outline = whole.to_vec();
+    }
     if outline.is_empty() {
         outline.push(whole_box());
     }
     flip_subpaths(&mut outline, shape.flip_h, shape.flip_v);
     outline
+}
+
+/// What a gradient paints. PowerPoint lays a fill's on the paths that are
+/// filled, so that a callout's leader does not widen it, and a line's on all.
+#[derive(Clone, Copy, PartialEq)]
+enum Paint {
+    Fill,
+    Line,
+}
+
+/// The faces an outline fills, each of them even-odd on its own.
+fn faces_of(whole: &[Subpath], painted_paths: &[PaintedPath]) -> Vec<Vec<Subpath>> {
+    if painted_paths.is_empty() {
+        return vec![whole.to_vec()];
+    }
+    (painted_paths.iter())
+        .filter(|path| path.paint.tone != super::custom_geometry::PathTone::Unfilled)
+        .map(|path| path.subpaths.clone())
+        .collect()
 }
 
 /// Set a shape's picture upright (`rotWithShape="0"`): PowerPoint fits it to
@@ -1916,19 +1943,26 @@ fn whole_box() -> Subpath {
 }
 
 /// The gradient as it lies on the shape, before the shape is turned.
-fn on_shape(gradient: GradientFill, shape: &ShapeState, not_powerpoint: bool) -> GradientFill {
+fn on_shape(
+    gradient: GradientFill,
+    shape: &ShapeState,
+    paint: Paint,
+    not_powerpoint: bool,
+) -> GradientFill {
     if not_powerpoint {
         return gradient.laid_out(shape.cx as f64, shape.cy as f64);
     }
     let mut size: (f64, f64) = (shape.cx as f64, shape.cy as f64);
     let rotation_deg: f64 = shape.rotation_deg.unwrap_or(0.0) - shape.camera_turn_deg;
-    // A freeform's gradient is laid on what is drawn, not on its box.
-    let drawn: Option<[f64; 4]> = (!shape.custom_geometry.is_empty())
-        .then(|| outline_box(&flipped_outline(shape)))
-        .flatten();
+    // A freeform's gradient is laid on what is drawn, not on its box, and so is
+    // the line of a callout, whose leader runs out of the box.
+    let drawn: Option<[f64; 4]> = (!shape.custom_geometry.is_empty()
+        || paint == Paint::Line && !shape.is_line())
+    .then(|| outline_box(&flipped_outline(shape, paint)))
+    .flatten();
     let mut page_box: Option<[f64; 4]> = None;
     if gradient.axis.keeps_to_page && !shape.is_line() {
-        let mut outline: Vec<Subpath> = flipped_outline(shape);
+        let mut outline: Vec<Subpath> = flipped_outline(shape, paint);
         if let Some(drawn) = drawn {
             size = (
                 size.0 * (drawn[2] - drawn[0]),
@@ -2553,13 +2587,7 @@ impl PictureState {
     /// The faces the picture shows on, each filled even-odd on its own: an eye
     /// on a face, or an icon on its button, cuts no hole.
     fn faces(&self) -> Vec<Vec<Subpath>> {
-        if self.painted_paths.is_empty() {
-            return vec![self.custom_geometry.clone()];
-        }
-        (self.painted_paths.iter())
-            .filter(|path| path.paint.tone != super::custom_geometry::PathTone::Unfilled)
-            .map(|path| path.subpaths.clone())
-            .collect()
+        faces_of(&self.custom_geometry, &self.painted_paths)
     }
 
     /// Fit the picture that fills a freeform to what is drawn of it, as
@@ -2713,7 +2741,7 @@ fn picture_backdrop(pic: &PictureState) -> Option<FixedElement> {
         }
     } else {
         ShapeKind::Path {
-            subpaths: pic.faces().concat(),
+            subpaths: super::face_union::union(&pic.faces()),
         }
     };
     Some(FixedElement {
@@ -2987,38 +3015,42 @@ fn clip_svg_to_path(
         height * kept_height,
     );
 
-    let mut paths: String = String::new();
-    // A clip region is an area however the geometry ended, so every subpath
-    // closes here whether or not it stated `a:close`.
-    for face in faces {
-        let mut path: String = String::new();
-        for subpath in face.iter().filter(|path| path.vertices.len() >= 3) {
-            for (index, (fx, fy)) in subpath.vertices.iter().enumerate() {
-                let _ = write!(
-                    path,
-                    "{} {} {} ",
-                    if index == 0 { "M" } else { "L" },
-                    format_svg_number(frame_x + fx * frame_w),
-                    format_svg_number(frame_y + fy * frame_h),
-                );
-            }
-            path.push_str("Z ");
+    // One path, whatever the faces: with a path for each the PDF writer cuts by
+    // a mask, which leaves seams and which PDF/A-1b forbids. A clip region is an
+    // area however the geometry ended, so every subpath closes here whether or
+    // not it stated `a:close`.
+    let mut path: String = String::new();
+    for subpath in super::face_union::union(faces)
+        .iter()
+        .filter(|path| path.vertices.len() >= 3)
+    {
+        for (index, (fx, fy)) in subpath.vertices.iter().enumerate() {
+            let _ = write!(
+                path,
+                "{} {} {} ",
+                if index == 0 { "M" } else { "L" },
+                format_svg_number(frame_x + fx * frame_w),
+                format_svg_number(frame_y + fy * frame_h),
+            );
         }
-        if !path.is_empty() {
-            let path: &str = path.trim_end();
-            let _ = write!(paths, "<path clip-rule=\"evenodd\" d=\"{path}\"/>");
-        }
+        path.push_str("Z ");
     }
+    let path: &str = path.trim_end();
     // No face at all, as in a connector, shows nothing of the picture.
-    if paths.is_empty() && !faces.is_empty() {
+    if path.is_empty() && !faces.is_empty() {
         return None;
     }
+    let clip: String = if path.is_empty() {
+        String::new()
+    } else {
+        format!("<path clip-rule=\"evenodd\" d=\"{path}\"/>")
+    };
 
-    let mut out: String = String::with_capacity(text.len() + paths.len() + 128);
+    let mut out: String = String::with_capacity(text.len() + clip.len() + 128);
     out.push_str(&text[..=open_end]);
     let _ = write!(
         out,
-        "<clipPath id=\"o2pPicClip\" clipPathUnits=\"userSpaceOnUse\">{paths}</clipPath><g clip-path=\"url(#o2pPicClip)\" clip-rule=\"evenodd\">"
+        "<clipPath id=\"o2pPicClip\" clipPathUnits=\"userSpaceOnUse\">{clip}</clipPath><g clip-path=\"url(#o2pPicClip)\" clip-rule=\"evenodd\">"
     );
     out.push_str(&text[open_end + 1..close]);
     out.push_str("</g>");
@@ -3158,12 +3190,23 @@ fn apply_path_mask(
     // evaluated in the cropped frame's coordinates: a full-bitmap mapping
     // would clip the pre-crop artwork instead (issue #1018).
     let (frame_x, frame_y, frame_w, frame_h) = picture_mask_source_frame(crop, fill_rect);
-    for (x, y, pixel) in rgba.enumerate_pixels_mut() {
-        let px = ((f64::from(x) + 0.5) / f64::from(width) - frame_x) / frame_w;
+    let mut row_faces: Vec<Vec<f64>> = vec![Vec::new(); faces.len()];
+    for (y, row) in rgba.enumerate_rows_mut() {
         let py = ((f64::from(y) + 0.5) / f64::from(height) - frame_y) / frame_h;
-        if !(faces.iter()).any(|face| point_is_inside_even_odd(face, px, py)) {
-            pixel[3] = 0;
+        for (crossings, face) in row_faces.iter_mut().zip(faces) {
+            row_crossings(face, py, crossings);
         }
+        row_faces.retain(|crossings| !crossings.is_empty());
+        for (x, _, pixel) in row {
+            let px = ((f64::from(x) + 0.5) / f64::from(width) - frame_x) / frame_w;
+            // Inside a face where an odd number of its edges lie further on.
+            if !(row_faces.iter())
+                .any(|face| (face.len() - face.partition_point(|&at| at <= px)) % 2 == 1)
+            {
+                pixel[3] = 0;
+            }
+        }
+        row_faces.resize_with(faces.len(), Vec::new);
     }
     let mut out = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(rgba)
@@ -3172,32 +3215,28 @@ fn apply_path_mask(
     Some((out.into_inner(), ImageFormat::Png))
 }
 
-/// Whether a point falls inside a set of subpaths under the even-odd rule:
-/// cast a ray and count the edges it crosses.
+/// Where a horizontal line at `py` crosses the edges of `subpaths`, from left
+/// to right.
 ///
 /// Each subpath is treated as closed, as a filled region is: DrawingML closes
 /// an unclosed outline to fill it and only leaves it open for the stroke.
-fn point_is_inside_even_odd(subpaths: &[crate::ir::Subpath], px: f64, py: f64) -> bool {
-    let mut crossings: usize = 0;
-    for subpath in subpaths {
-        let vertices: &[(f64, f64)] = &subpath.vertices;
+fn row_crossings(subpaths: &[Subpath], py: f64, crossings: &mut Vec<f64>) {
+    crossings.clear();
+    for vertices in subpaths.iter().map(|path| &path.vertices) {
         if vertices.len() < 3 {
             continue;
         }
         for index in 0..vertices.len() {
             let (x1, y1) = vertices[index];
             let (x2, y2) = vertices[(index + 1) % vertices.len()];
-            // A horizontal edge cannot be crossed by a horizontal ray, and the
+            // A horizontal edge cannot be crossed by a horizontal line, and the
             // half-open test keeps a vertex from counting twice.
             if (y1 > py) != (y2 > py) {
-                let t: f64 = (py - y1) / (y2 - y1);
-                if px < x1 + t * (x2 - x1) {
-                    crossings += 1;
-                }
+                crossings.push(x1 + (py - y1) / (y2 - y1) * (x2 - x1));
             }
         }
     }
-    crossings % 2 == 1
+    crossings.sort_unstable_by(f64::total_cmp);
 }
 
 /// Apply a parsed solid fill color to the appropriate target based on the current context.
@@ -5959,7 +5998,13 @@ fn observe_click_action(
 
 #[cfg(test)]
 mod picture_mask_tests {
-    use super::{apply_path_mask, clip_svg_to_path, point_is_inside_even_odd};
+    use super::{apply_path_mask, clip_svg_to_path, row_crossings};
+
+    fn point_is_inside_even_odd(subpaths: &[crate::ir::Subpath], px: f64, py: f64) -> bool {
+        let mut crossings: Vec<f64> = Vec::new();
+        row_crossings(subpaths, py, &mut crossings);
+        crossings.iter().filter(|&&x| px < x).count() % 2 == 1
+    }
     use crate::config::ConvertOptions;
     use crate::ir::{FixedElementKind, ImageCrop, ImageFormat, Page};
     use crate::parser::Parser as _;

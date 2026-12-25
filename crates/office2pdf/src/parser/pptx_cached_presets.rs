@@ -56,6 +56,12 @@ pub(super) fn definition(preset: &str) -> Option<&'static str> {
         .map(|span| &DEFINITIONS[span.clone()])
 }
 
+/// The name of every preset ECMA-376 defines.
+#[cfg(test)]
+pub(super) fn preset_names() -> Vec<&'static str> {
+    definitions().keys().map(String::as_str).collect()
+}
+
 fn lacks_native_outline(preset: &str) -> bool {
     preset != "rect"
         && matches!(
