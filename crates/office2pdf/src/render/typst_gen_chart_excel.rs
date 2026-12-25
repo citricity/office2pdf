@@ -2747,30 +2747,32 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         PLOT_INSET_PT
     };
     let mut moved = false;
-    if let Some(plot) = &mut stated {
-        if held && !horizontal && left_labels {
-            if !on_right && side_seat(value_scale_primary).share() == 0.0 {
-                let least: f64 = left_face.clearance() + left_w + STATED_SIDE_LABEL_EDGE_PT;
-                moved = least > plot.x;
-                plot.x = plot.x.max(least);
-                if moved {
-                    plot.w = plot.w.min(frame_w - plot.x).max(MIN_PLOT_PT);
-                }
-                // So do those of a second axis, across the plot.
-                if let Some(face) = &secondary_face {
-                    let most: f64 = frame_w
-                        - face.widest(&right_labels)
-                        - face.clearance()
-                        - STATED_SIDE_LABEL_EDGE_PT;
-                    if plot.right() > most {
-                        plot.x = (most - plot.w).max(least.min(plot.x));
-                        plot.w = (most - plot.x).max(MIN_PLOT_PT);
-                    }
+    if let Some(plot) = &mut stated
+        && held
+        && !horizontal
+        && left_labels
+    {
+        if !on_right && side_seat(value_scale_primary).share() == 0.0 {
+            let least: f64 = left_face.clearance() + left_w + STATED_SIDE_LABEL_EDGE_PT;
+            moved = least > plot.x;
+            plot.x = plot.x.max(least);
+            if moved {
+                plot.w = plot.w.min(frame_w - plot.x).max(MIN_PLOT_PT);
+            }
+            // So do those of a second axis, across the plot.
+            if let Some(face) = &secondary_face {
+                let most: f64 = frame_w
+                    - face.widest(&right_labels)
+                    - face.clearance()
+                    - STATED_SIDE_LABEL_EDGE_PT;
+                if plot.right() > most {
+                    plot.x = (most - plot.w).max(least.min(plot.x));
+                    plot.w = (most - plot.x).max(MIN_PLOT_PT);
                 }
             }
-            let least: f64 = left_face.line / 2.0;
-            plot.y = plot.y.max(least.min(frame_h - plot.h));
         }
+        let least: f64 = left_face.line / 2.0;
+        plot.y = plot.y.max(least.min(frame_h - plot.h));
     }
     let is_stated: bool = stated.is_some();
     // The names' column runs under an axis title.
