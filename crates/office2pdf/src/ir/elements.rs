@@ -978,6 +978,8 @@ pub struct ChartPieView {
     pub elevation_deg: f64,
     /// `<c:rotY>`: how far the disc is turned clockwise, in degrees.
     pub turn_deg: f64,
+    /// `<c:perspective>`: twice the angle the view opens by, in degrees.
+    pub perspective: f64,
 }
 
 /// [`Chart::axis_title_styles`].

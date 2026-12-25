@@ -920,10 +920,43 @@ fn a_tilted_pie_is_an_ellipse_with_a_shaded_rim() {
     let source = source_in(&xml, FRAME);
     assert!(source.contains("gradient.linear"), "{source}");
     // Excel's face is .472 as high as it is wide, and the whole .972 of the
-    // area inside the chart.
-    let height: f64 = pie_height(&source);
+    // area inside the chart. The slices meet above its middle.
+    let height: f64 = pie_height(&source) / (1.0 - 0.215 * 30_f64.to_radians().cos());
     let width: f64 = 0.972 * (187.0 / (0.472 + 0.116));
     assert!((height - 0.472 * width).abs() < 1.0, "{height}");
+}
+
+/// The back half of a tilted pie looks shorter than its front, so its slices
+/// meet above the middle of the ellipse; pulled apart, they stand off by less
+/// than the file says and the pie keeps nearly its whole width.
+#[test]
+fn a_tilted_pie_is_seen_in_perspective() {
+    let source = |extra: &str| {
+        let xml = part("", &pie("pie3DChart", "", ""), "").replace(
+            "<c:plotArea>",
+            r#"<c:view3D><c:rotX val="30"/><c:rotY val="0"/></c:view3D><c:plotArea>"#,
+        );
+        source_in(&xml.replace("<c:cat>", &format!("{extra}<c:cat>")), FRAME)
+    };
+    let corners = |source: &str| -> Vec<(f64, f64)> {
+        source
+            .lines()
+            .filter_map(|line| {
+                let rest = &line[line.find("curve.move((")? + "curve.move((".len()..];
+                let (x, rest) = rest.split_once("pt, ")?;
+                Some((x.parse().ok()?, rest.split_once("pt")?.0.parse().ok()?))
+            })
+            .collect()
+    };
+    let whole = corners(&source(""));
+    assert_eq!(whole.len(), 4);
+    assert!(whole.iter().all(|corner| *corner == whole[0]), "{whole:?}");
+    // The face is 0.572 of the height, the depth below it the rest.
+    let middle: f64 = FRAME.1 / 2.0 - 0.116 / 2.0 * 0.972 * (187.0 / 0.588);
+    assert!(middle - whole[0].1 > 10.0, "{middle} {whole:?}");
+    let apart = corners(&source(r#"<c:explosion val="25"/>"#));
+    let right: f64 = apart.iter().map(|corner| corner.0).fold(0.0, f64::max);
+    assert!(right > whole[0].0 + 10.0, "{apart:?}");
 }
 
 fn accents() -> Vec<Color> {

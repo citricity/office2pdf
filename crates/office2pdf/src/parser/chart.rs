@@ -2791,6 +2791,7 @@ impl StatedView {
         crate::ir::ChartPieView {
             elevation_deg: self.rot_x.unwrap_or(30.0),
             turn_deg: self.rot_y.unwrap_or(0.0),
+            perspective: self.perspective.unwrap_or(30.0),
         }
     }
 
