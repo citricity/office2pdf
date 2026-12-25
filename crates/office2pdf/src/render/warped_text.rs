@@ -585,9 +585,16 @@ fn letter(text: &TextItem, glyph: &Glyph) -> Option<TextItem> {
     })
 }
 
-/// Set each mark that was laid out apart with the nearest letter.
+/// Set each mark that was laid out apart with the letter it is over: of those
+/// with the same characters, the one nearest to the ink of the mark. Its pen
+/// stands at the end of that letter, as near to the next one.
 fn join_marks(line: &mut Line) {
     for ((x, y), mark) in std::mem::take(&mut line.marks) {
+        let ink = mark.bbox();
+        let over: f64 = x + (ink.min.x + ink.max.x).to_pt() / 2.0;
+        let read: &str = (mark.glyphs.first())
+            .and_then(|glyph| mark.text.get(glyph.range()))
+            .unwrap_or_default();
         let nearest = line
             .letters
             .iter_mut()
@@ -599,9 +606,10 @@ fn join_marks(line: &mut Line) {
             .min_by(|a, b| {
                 let off = |letter: &Letter| {
                     let Reach { left, right, .. } = letter.reach;
-                    ((left + right) / 2.0 - x).abs()
+                    ((left + right) / 2.0 - over).abs()
                 };
-                off(a).total_cmp(&off(b))
+                let is_other = |letter: &Letter| letter.text.text != read;
+                (is_other(a).cmp(&is_other(b))).then(off(a).total_cmp(&off(b)))
             });
         let (Some(letter), Some(glyph)) = (nearest, mark.glyphs.first()) else {
             continue;
