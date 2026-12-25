@@ -1238,12 +1238,12 @@ pub(super) fn push_pptx_run_by_script(runs: &mut Vec<Run>, run: Run, theme: &The
 pub(super) fn push_pptx_run(runs: &mut Vec<Run>, mut run: Run) {
     // They have done their work, and tell apart runs that print alike.
     run.style.script_fonts = None;
-    // The decimal sign of a language matters to tabs alone.
+    // How a language writes numbers matters to tabs alone.
     if let Some(previous) = runs.last_mut() {
         if !run.text.contains('\t') {
-            run.style.decimal_comma = previous.style.decimal_comma;
+            run.style.number_marks = previous.style.number_marks;
         } else if !previous.text.contains('\t') {
-            previous.style.decimal_comma = run.style.decimal_comma;
+            previous.style.number_marks = run.style.number_marks;
         }
     }
     if let Some(previous) = runs.last_mut()
@@ -1735,7 +1735,7 @@ pub(super) fn extract_rpr_attributes(e: &quick_xml::events::BytesStart, style: &
     let language = |name| get_attr_str(e, name).map(|tag| crate::ir::LineLanguage::of_tag(&tag));
     let stated = language(b"lang");
     if let Some(tag) = get_attr_str(e, b"lang") {
-        style.decimal_comma = Some(crate::ir::writes_decimal_comma(&tag));
+        style.number_marks = Some(crate::ir::number_marks(&tag));
     }
     if stated.is_none() || stated == Some(crate::ir::LineLanguage::Other) {
         style.line_language = language(b"altLang").or(stated).or(style.line_language);

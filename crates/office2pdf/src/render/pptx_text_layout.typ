@@ -137,11 +137,15 @@
   if letters == none { frags.last().at(0) } else { letters.at(0) }
 }
 
+// What of a number and its unit stays together where text runs backwards.
+#let o2p-in-word = regex("[\\p{L}\\p{N}%°]")
+
 // The lines of a text in columns `w` wide. Needs a context.
 #let o2p-pptx-lines(styles, w, paras, wrap) = {
   // Letters keep to eighths of a point, to which any spacing adds as it is.
   let snap(advance, st) = calc.round(advance * 8) / 8
   let eps = 0.004
+  let digits = ("0", "1", "2", "3", "4", "5", "6", "7", "8", "9")
   // Width of each item, and the tracking that sets its glyphs on the grid.
   let chars = (:)
   let widths = ()
@@ -237,7 +241,6 @@
     widths.push(row)
   }
 
-  let seg-x(kind, pos, prev, width) = if kind == 1 { calc.max(prev, pos - width / 2) } else if kind == 2 { calc.max(prev, pos - width) } else { pos }
 
   let lines = ()
   let after = 0
@@ -272,6 +275,13 @@
     let limit = w - p.mr
     // A line's room ends on an eighth of a point.
     let edge = if wrap { calc.floor((limit + eps) * 8) / 8 + eps } else { limit }
+    // Where text of a width starts after a tab: at the stop, around it (1), up
+    // to it (2) or with its number there (4). Text that would cross the edge of
+    // the box moves back as far as the text before it.
+    let seg-x(kind, pos, prev, width) = if kind == 0 { pos } else {
+      let x = pos - if kind == 1 { width / 2 } else if kind == 2 { width } else { 0 }
+      calc.max(prev, if wrap { calc.min(x, edge - eps - width) } else { x })
+    }
     let natural = p.at("natural", default: false)
     // No indent starts a line outside its box.
     let first = calc.max(p.ml + p.ind, 0)
@@ -345,25 +355,43 @@
               pos = stop.at(0)
               kind = stop.at(1)
               if kind == 3 {
-                // The text up to its point starts that much before the stop.
-                let before = 0
-                let point = none
+                // Its first number has the decimal sign, or its end, at the stop.
+                let (decimal, group) = it.at(2).clusters()
+                let inner = digits + (group,) + if group == "\u{a0}" { (" ",) } else { () }
+                // A number runs from left to right in any paragraph: how wide
+                // the text is before it, and what is left of it after the sign.
+                let (before, start, point, rest, open) = (0, 0, none, 0, 0)
                 let digit = false
-                kind = 2
+                let ended = false
+                let over = false
                 for j in range(i + 1, items.len()) {
                   let next = items.at(j)
-                  if next.at(0) > 1 or point != none { break }
-                  let part = 0
-                  for c in next.at(2).clusters() {
-                    if c == (if it.at(3) == 1 { "," } else { "." }) or digit and c not in ("0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", ",") { point = before + part; break }
-                    digit = digit or c in ("0", "1", "2", "3", "4", "5", "6", "7", "8", "9")
-                    let st = styles.at(next.at(1))
-                    let a = chars.at(str(next.at(1)) + c, default: 0)
-                    part += calc.max(snap(o2p-advance(c, a, st), st) + st.t, 0)
+                  if next.at(0) > 1 or over { break }
+                  let text = next.at(2)
+                  if not digit and point == none and not p.rtl and not text.contains(decimal) and not text.contains(regex("[0-9]")) {
+                    before += ws.at(j).at(0)
+                    continue
                   }
-                  before += ws.at(j).at(0)
+                  let st = styles.at(next.at(1))
+                  for c in text.clusters() {
+                    let a = calc.max(snap(o2p-advance(c, chars.at(str(next.at(1)) + c, default: 0), st), st) + st.t, 0)
+                    if point == none {
+                      ended = digit and c != decimal and c not in inner
+                      if c == decimal or ended { point = before }
+                    }
+                    if point == none {
+                      digit = digit or c in digits
+                      before += a
+                      if p.rtl and (next.at(5) or c not in inner and c.match(o2p-in-word) == none) { start = before }
+                    } else {
+                      if not p.rtl or next.at(5) or next.at(0) == 1 { over = true; break }
+                      open += a
+                      if c.match(o2p-in-word) != none { rest = open }
+                    }
+                  }
                 }
-                if point != none { (kind, pos) = (0, calc.max(prev, pos - point)) }
+                if p.rtl and (point == none and digit or ended or rest > 0) { point = start + rest }
+                (kind, pos) = if point == none { (2, pos) } else { (4, pos - point) }
               }
               frags = ()
               cur = 0

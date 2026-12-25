@@ -209,13 +209,13 @@ fn a_word_in_two_languages_stays_whole() {
             push_pptx_run(&mut runs, run);
         }
         runs.into_iter()
-            .map(|run| (run.text, run.style.decimal_comma))
+            .map(|run| (run.text, run.style.number_marks))
             .collect::<Vec<_>>()
     };
     let words = joined(&[("fr-FR", "l"), ("en-US", "\u{2019}"), ("fr-FR", "eau")]);
     assert_eq!(words.len(), 1);
     let comma = joined(&[("en-US", "a"), ("fr-FR", "b\t1,5"), ("en-US", "0")]);
-    assert_eq!(comma, [("ab\t1,50".to_string(), Some(true))]);
+    assert_eq!(comma, [("ab\t1,50".to_string(), Some((',', '\u{202F}')))]);
     let both = joined(&[("en-US", "\t1.5"), ("fr-FR", "\t1,5")]);
     assert_eq!(both.len(), 2);
 }

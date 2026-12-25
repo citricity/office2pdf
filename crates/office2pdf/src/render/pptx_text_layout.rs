@@ -1221,11 +1221,16 @@ impl Items<'_, '_> {
                 2 | 3 => {
                     let style = self.styles.index(run, "", self.upright);
                     // Unlike `a:br`, a line feed in the text counts for its line.
-                    let counts = matches!(character, '\n' | '\r')
-                        // And a decimal tab goes by the comma of its language.
-                        || kind == 2 && run.style.decimal_comma == Some(true);
+                    let counts = matches!(character, '\n' | '\r');
+                    // A decimal tab goes by the marks of its language.
+                    let (decimal, group) = run.style.number_marks.unwrap_or(('.', ','));
+                    let marks = if kind == 2 {
+                        format!("{decimal}{group}")
+                    } else {
+                        String::new()
+                    };
                     let join = if counts { Join::Kept } else { Join::Free };
-                    self.item(kind, style, "", join, false);
+                    self.item(kind, style, &marks, join, false);
                     self.breaks.gap();
                     self.breakable = true;
                 }

@@ -189,7 +189,7 @@ pub(super) fn extract_cell_text_style(
         glyph_outline: None,
         effects: None,
         line_language: None,
-        decimal_comma: None,
+        number_marks: None,
         script_fonts: None,
         highlight: None,
         vertical_align: None,

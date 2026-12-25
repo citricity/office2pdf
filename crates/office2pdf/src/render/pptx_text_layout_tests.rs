@@ -917,11 +917,11 @@ fn a_word_broken_between_letters_is_kerned() {
 #[test]
 fn a_decimal_tab_lines_up_the_point_or_the_end_of_the_number() {
     // Where the text after the tab starts, before the stop at 150.
-    let before = |runs: &[&str], comma: bool| {
+    let before = |runs: &[&str], language: &str| {
         let first = runs[0].find('\t').unwrap();
         let mut runs: Vec<Run> = runs.iter().map(|text| run(text, FACE, 20.0)).collect();
         for run in &mut runs {
-            run.style.decimal_comma = Some(comma);
+            run.style.number_marks = Some(crate::ir::number_marks(language));
         }
         let glyphs = Text::of(vec![runs])
             .style(|style| {
@@ -943,17 +943,104 @@ fn a_decimal_tab_lines_up_the_point_or_the_end_of_the_number() {
         ("abc", "abc"),
         ("5,5 m", "5,5"),
     ] {
-        assert_near(before(&[&format!("a\t{text}")], false), advance(part, 20.0));
+        assert_near(
+            before(&[&format!("a\t{text}")], "en-US"),
+            advance(part, 20.0),
+        );
     }
-    assert_near(before(&["a\t1.234,75"], true), advance("1.234", 20.0));
+    assert_near(before(&["a\t1.234,75"], "de-DE"), advance("1.234", 20.0));
+    // Only the grouping sign of the language stands within a number.
+    for (text, part, language) in [
+        ("1.234,75", "1", "fr-FR"),
+        ("1\u{202F}234,75", "1\u{202F}234", "fr-FR"),
+        ("1\u{A0}234,75", "1", "fr-FR"),
+        ("1\u{A0}234,75", "1\u{A0}234", "sv-SE"),
+        ("1 234,75", "1 234", "sv-SE"),
+        ("1 234.75", "1", "en-US"),
+    ] {
+        let width = part.chars().map(|c| advance(&c.to_string(), 20.0));
+        assert_near(before(&[&format!("a\t{text}")], language), width.sum());
+    }
     // The number may go on in another run, and ends at the next tab.
-    assert_near(before(&["a\t12", "34.5"], false), advance("1234", 20.0));
-    assert_near(before(&["a\t12\t3.5"], false), advance("12", 20.0));
+    assert_near(before(&["a\t12", "34.5"], "en-US"), advance("1234", 20.0));
+    assert_near(before(&["a\t12\t3.5"], "en-US"), advance("12", 20.0));
     // The text before leaves no room for all of it.
     assert_near(
-        before(&["mmmmmmmmm\t1234567890.5"], false),
+        before(&["mmmmmmmmm\t1234567890.5"], "en-US"),
         150.0 - advance("mmmmmmmmm", 20.0),
     );
+}
+
+#[test]
+fn text_after_a_tab_moves_back_from_the_edge_until_it_fits() {
+    let lines = |alignment: TabAlignment, text: &str| {
+        Text::new(&[text])
+            .style(|style| {
+                style.tab_stops = Some(vec![TabStop {
+                    position: 280.0,
+                    alignment,
+                    leader: crate::ir::TabLeader::None,
+                }]);
+            })
+            .lines()
+    };
+    for alignment in [TabAlignment::Decimal, TabAlignment::Center] {
+        let printed = lines(alignment, "a\t12 apples and pears");
+        assert_eq!(texts(printed.clone()), ["a12applesandpears"]);
+        let glyphs = Text::new(&["a\t12 apples and pears"])
+            .style(|style| {
+                style.tab_stops = Some(vec![TabStop {
+                    position: 280.0,
+                    alignment,
+                    leader: crate::ir::TabLeader::None,
+                }]);
+            })
+            .glyphs();
+        let first = glyphs.iter().find(|glyph| glyph.character == "1");
+        let width = advance("12", 20.0)
+            + ["apples", "and", "pears"]
+                .map(|word| advance(" ", 20.0) + advance(word, 20.0))
+                .iter()
+                .sum::<f64>();
+        let end = first.expect("printed").x - LEFT + width;
+        assert!((299.8..=300.05).contains(&end), "{end}");
+    }
+    // Only what is wider than all the room after the text before it wraps.
+    let long = lines(
+        TabAlignment::Decimal,
+        "aaaa\t12 apples and pears and lemons and plums",
+    );
+    assert_eq!(long.len(), 2);
+}
+
+/// Measured in PowerPoint: a number runs from left to right in a paragraph
+/// that does not, and its point stands at the stop all the same.
+#[test]
+fn a_decimal_tab_lines_up_numbers_from_right_to_left_too() {
+    let glyphs = |text: &str| {
+        Text::new(&[text])
+            .style(|style| {
+                style.direction = Some(crate::ir::TextDirection::Rtl);
+                style.alignment = Some(Alignment::Right);
+                style.tab_stops = Some(vec![TabStop {
+                    position: 150.0,
+                    alignment: TabAlignment::Decimal,
+                    leader: crate::ir::TabLeader::None,
+                }]);
+            })
+            .glyphs()
+    };
+    let x_of = |text: &str, character: &str| {
+        let glyphs = glyphs(text);
+        let glyph = glyphs.iter().find(|glyph| glyph.character == character);
+        glyph.expect("printed").x - LEFT
+    };
+    // What comes before the point ends at the stop.
+    for (text, before) in [("\t1.5", "1"), ("\t1.2345", "1"), ("\t1234.5", "1234")] {
+        assert_near(x_of(text, "1"), 150.0 - advance(before, 20.0));
+    }
+    // A number without one ends there.
+    assert_near(x_of("\t12", "1"), 150.0 - advance("12", 20.0));
 }
 
 #[test]
