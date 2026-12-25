@@ -601,7 +601,7 @@ fn extended_deck_with(layout: &str, around: &str, data_point: &str) -> Vec<u8> {
         r#"<cx:chartSpace xmlns:cx="{EXTENDED}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cx:chartData><cx:data id="0"><cx:strDim type="cat"><cx:lvl ptCount="3">{leaves}</cx:lvl><cx:lvl ptCount="3">{branches}</cx:lvl></cx:strDim><cx:numDim type="size"><cx:lvl ptCount="3" formatCode="General">{sizes}</cx:lvl></cx:numDim></cx:data></cx:chartData><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="{layout}"><cx:dataLabels pos="ctr"><cx:visibility seriesName="0" categoryName="1" value="0"/></cx:dataLabels><cx:dataId val="0"/></cx:series></cx:plotAreaRegion></cx:plotArea>{around}</cx:chart></cx:chartSpace>"#
     );
     let style: &str = &format!(
-        r#"<cs:chartStyle xmlns:cs="http://schemas.microsoft.com/office/drawing/2012/chartStyle" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cs:chartArea><cs:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></cs:spPr></cs:chartArea><cs:dataLabel><cs:fontRef idx="minor"><a:schemeClr val="lt1"/></cs:fontRef><cs:defRPr sz="1300"/></cs:dataLabel>{data_point}</cs:chartStyle>"#
+        r#"<cs:chartStyle xmlns:cs="http://schemas.microsoft.com/office/drawing/2012/chartStyle" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cs:chartArea mods="allowNoFillOverride allowNoLineOverride"><cs:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></cs:spPr></cs:chartArea><cs:dataLabel><cs:fontRef idx="minor"><a:schemeClr val="lt1"/></cs:fontRef><cs:defRPr sz="1300"/></cs:dataLabel>{data_point}</cs:chartStyle>"#
     );
     with_parts(
         &deck("<c:chartSpace/>", None),
@@ -645,6 +645,68 @@ fn an_extended_chart_on_a_slide_is_drawn() {
     let (_, treemap) = drawn_with(&extended_deck("treemap"), &ConvertOptions::default());
     assert!(treemap.contains("0.75pt + white"), "{treemap}");
     assert!(!treemap.contains("1.5pt + white"));
+}
+
+/// PowerPoint takes the look of the newer charts from their style: the chart
+/// area it insists on, the columns' fill, and a label's place in a column,
+/// where it turns light on a dark one.
+#[test]
+fn an_extended_chart_looks_as_its_style_says() {
+    let cells = |values: &[&str]| -> String {
+        (values.iter().enumerate())
+            .map(|(at, value)| format!(r#"<cx:pt idx="{at}">{value}</cx:pt>"#))
+            .collect()
+    };
+    let drawn = |series: &str, style: &str| -> String {
+        let deck = extended_deck_with("funnel", "", "");
+        let chart = format!(
+            r#"<cx:chartSpace xmlns:cx="{EXTENDED}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cx:chartData><cx:data id="0"><cx:strDim type="cat"><cx:lvl ptCount="3">{}</cx:lvl></cx:strDim><cx:numDim type="val"><cx:lvl ptCount="3" formatCode="General">{}</cx:lvl></cx:numDim></cx:data></cx:chartData><cx:chart><cx:plotArea><cx:plotAreaRegion>{series}</cx:plotAreaRegion><cx:axis id="0"><cx:catScaling/><cx:tickLabels/></cx:axis><cx:axis id="1"><cx:valScaling/><cx:tickLabels/></cx:axis></cx:plotArea></cx:chart></cx:chartSpace>"#,
+            cells(&["One", "Two", "Three"]),
+            cells(&["90", "40", "-20"]),
+        );
+        let style = format!(
+            r#"<cs:chartStyle xmlns:cs="http://schemas.microsoft.com/office/drawing/2012/chartStyle" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">{style}<cs:dataLabel><cs:fontRef idx="minor"><a:srgbClr val="595959"/></cs:fontRef></cs:dataLabel></cs:chartStyle>"#
+        );
+        let deck = with_parts(
+            &deck,
+            &[
+                ("ppt/charts/chart1.xml", &chart),
+                ("ppt/charts/style1.xml", &style),
+            ],
+        );
+        drawn_with(&deck, &ConvertOptions::default()).1
+    };
+    let area = |mods: &str| {
+        format!(
+            r#"<cs:chartArea{mods}><cs:spPr><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FFFFFF"/></a:gs><a:gs pos="39000"><a:srgbClr val="FFFFFF"/></a:gs><a:gs pos="100000"><a:srgbClr val="BFBFBF"/></a:gs></a:gsLst><a:path path="circle"/></a:gradFill></cs:spPr></cs:chartArea>"#
+        )
+    };
+    let funnel = r#"<cx:series layoutId="funnel"><cx:spPr><a:solidFill><a:srgbClr val="156082"/></a:solidFill></cx:spPr><cx:dataLabels><cx:visibility value="1"/></cx:dataLabels><cx:dataId val="0"/></cx:series>"#;
+    let plain = drawn(funnel, &area(r#" mods="allowNoFillOverride""#));
+    assert!(!plain.contains("gradient.radial("), "{plain}");
+    assert!(plain.contains("fill: rgb(254, 254, 254)"), "{plain}");
+    let insisted = drawn(funnel, &area(""));
+    // White up to the second stop, and grey in the corners.
+    assert!(
+        insisted.contains("(rgb(255, 255, 255), 39%), (rgb(191, 191, 191), 100%)"),
+        "{insisted}"
+    );
+    assert!(insisted.contains("radius: 70.711%"));
+
+    // A column's gradient stands for a light one, whatever its colour.
+    let waterfall = r#"<cx:series layoutId="waterfall"><cx:dataLabels pos="inEnd"><cx:visibility value="1"/></cx:dataLabels><cx:dataId val="0"/><cx:layoutPr><cx:subtotals><cx:idx val="2"/></cx:subtotals></cx:layoutPr></cx:series>"#;
+    let point = r#"<cs:dataPoint><cs:spPr><a:gradFill><a:gsLst><a:gs pos="0"><a:schemeClr val="phClr"/></a:gs><a:gs pos="100000"><a:schemeClr val="phClr"><a:lumMod val="50000"/></a:schemeClr></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill></cs:spPr></cs:dataPoint>"#;
+    let shaded = drawn(waterfall, point);
+    assert!(shaded.contains("gradient.linear("), "{shaded}");
+    assert!(!shaded.contains("rgb(254, 254, 254)"), "{shaded}");
+    // The columns got to 130 and the total stands at -20, so the line between
+    // them slopes.
+    let slopes = shaded
+        .lines()
+        .filter(|line| line.contains("line(end:") && line.contains("rgb(217, 217, 217)"))
+        .filter(|line| !line.contains(", 0pt)") && !line.contains("(0pt, "))
+        .count();
+    assert_eq!(slopes, 1, "{shaded}");
 }
 
 /// A treemap's lines are as wide as its style says, and its legend stands

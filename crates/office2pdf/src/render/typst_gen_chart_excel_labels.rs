@@ -21,6 +21,47 @@ const LEADER_TEXT_GAP_PT: f64 = 1.5;
 const LEADER_DROP_PT: f64 = 3.2;
 const LEADER_CALLOUT_RISE_PT: f64 = 4.6;
 
+/// The contrast below which a label takes another colour.
+const READABLE_CONTRAST: f64 = 4.5;
+
+/// How well two colours stand out from one another (WCAG): 1 to 21.
+fn contrast(one: Color, other: Color) -> f64 {
+    let light = |color: Color| -> f64 {
+        [(color.r, 0.2126), (color.g, 0.7152), (color.b, 0.0722)]
+            .iter()
+            .map(|(channel, share)| {
+                let value: f64 = f64::from(*channel) / 255.0;
+                share
+                    * if value <= 0.04045 {
+                        value / 12.92
+                    } else {
+                        ((value + 0.055) / 1.055).powf(2.4)
+                    }
+            })
+            .sum()
+    };
+    let (one, other): (f64, f64) = (light(one), light(other));
+    (one.max(other) + 0.05) / (one.min(other) + 0.05)
+}
+
+/// The colour that stands out on `behind` where a label's own is hard to read
+/// there: near white or near black, as PowerPoint takes in the columns of its
+/// newer charts.
+pub(super) fn readable_color(chart: &Chart, series: &ChartSeries, behind: Color) -> Option<Color> {
+    let own: Color = (series.data_labels.text_style.color)
+        .or(chart.text_style.color)
+        .unwrap_or(Color::new(0, 0, 0));
+    if contrast(own, behind) >= READABLE_CONTRAST {
+        return None;
+    }
+    let [light, dark] = [Color::new(254, 254, 254), Color::new(66, 66, 66)];
+    Some(if contrast(light, behind) >= contrast(dark, behind) {
+        light
+    } else {
+        dark
+    })
+}
+
 /// One point's label, before it is placed.
 pub(super) struct PointLabel<'a> {
     pub(super) face: Face<'a>,

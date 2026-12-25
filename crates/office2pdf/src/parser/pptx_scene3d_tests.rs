@@ -309,18 +309,25 @@ fn a_wire_frame_draws_edges_and_no_faces() {
     assert_eq!(wires(0), 1);
 }
 
-fn letters(xml: &str) -> Option<Relief> {
-    let element = FixedElement {
+/// A box of 200 by 50 points with one line of 20 pt text.
+fn line(text: &str, alignment: Option<Alignment>) -> FixedElement {
+    FixedElement {
         x: 0.0,
         y: 0.0,
         width: 200.0,
         height: 50.0,
         kind: FixedElementKind::TextBox(TextBoxData {
             content: vec![Block::Paragraph(Paragraph {
-                style: ParagraphStyle::default(),
+                style: ParagraphStyle {
+                    alignment,
+                    ..ParagraphStyle::default()
+                },
                 runs: vec![Run {
-                    text: "Solid".to_string(),
-                    style: TextStyle::default(),
+                    text: text.to_string(),
+                    style: TextStyle {
+                        font_size: Some(20.0),
+                        ..TextStyle::default()
+                    },
                     href: None,
                     footnote: None,
                     inline_box: None,
@@ -338,7 +345,11 @@ fn letters(xml: &str) -> Option<Relief> {
             shape_rotation_deg: None,
             powerpoint: None,
         }),
-    };
+    }
+}
+
+fn letters(xml: &str) -> Option<Relief> {
+    let element: FixedElement = line("Solid", None);
     let shown = show_text_scene(vec![element], &scene(xml)).remove(0);
     let element = match shown.kind {
         FixedElementKind::Projected(projected) => projected.element,
@@ -515,4 +526,16 @@ fn a_diagrams_style_turns_it_as_a_whole() {
     let turned = shown(0.0, 90.0);
     assert!((turned.x - left.x).abs() < 1e-6 && (turned.height - left.height).abs() < 1e-6);
     assert!(shown(0.0, 45.0).width > left.width + 10.0);
+}
+
+/// The text of a wide bar stands where the camera puts the text, not where a
+/// view that bends about the bar's middle would.
+#[test]
+fn text_at_one_end_of_a_bar_is_seen_there() {
+    let middle = |text: &str, alignment| text_middle(&line(text, Some(alignment)));
+    assert_eq!(middle("ten chars.", Alignment::Left), -50.0);
+    assert_eq!(middle("ten chars.", Alignment::Right), 50.0);
+    assert_eq!(middle("ten chars.", Alignment::Center), 0.0);
+    assert_eq!(middle(&"ten chars.".repeat(9), Alignment::Left), 0.0);
+    assert_eq!(text_middle(&rectangle(PALE)), 0.0);
 }

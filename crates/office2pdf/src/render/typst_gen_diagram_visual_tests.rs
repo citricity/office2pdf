@@ -15283,7 +15283,7 @@ fn a_chart_area_gradient_paints_from_its_end_stops() {
     });
     let source: String = framed_chart_source(&chart, 480.0, 320.0);
     assert!(
-        source.contains("gradient.radial(rgb(89, 89, 89), rgb(38, 38, 38))"),
+        source.contains("gradient.radial(rgb(89, 89, 89), rgb(38, 38, 38), radius: 70.711%)"),
         "{source}"
     );
 

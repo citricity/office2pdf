@@ -710,28 +710,50 @@ fn write_names(
 
 /// The lines from each waterfall column to the next, at the running total.
 fn write_connectors(out: &mut String, canvas: &Canvas, plan: &ChartExClassic) {
-    let columns: Vec<(Plot, f64)> = plan
+    let columns: Vec<(Plot, f64, f64)> = plan
         .running
         .iter()
         .enumerate()
         .filter_map(|(index, span)| {
-            let (_, end): (f64, f64) = (*span)?;
+            let (start, end): (f64, f64) = (*span)?;
+            let (from, to): (f64, f64) = if index_is_total(plan, index) {
+                (end, end)
+            } else {
+                (start, end)
+            };
             let (_, rect) = canvas
                 .bar_rects(ChartValueAxisRole::Primary, index)
                 .into_iter()
                 .next()?;
-            Some((rect, end))
+            Some((rect, from, to))
         })
         .collect();
     for pair in columns.windows(2) {
-        let [(from, end), (to, _)] = pair else {
+        let [(from, _, end), (to, start, _)] = pair else {
             continue;
         };
-        let y: f64 = canvas.plot.y + (1.0 - canvas.primary.raw_fraction(*end)) * canvas.plot.h;
+        let y =
+            |value: f64| canvas.plot.y + (1.0 - canvas.primary.raw_fraction(value)) * canvas.plot.h;
         if to.x > from.right() {
-            write_rule(out, (from.right(), y), (to.x, y), CONNECTOR);
+            // A total that is not where the columns got to leaves a slope.
+            write_rule(out, (from.right(), y(*end)), (to.x, y(*start)), CONNECTOR);
         }
     }
+}
+
+/// Whether a waterfall's column is a total, which starts at nothing after
+/// columns that got somewhere.
+fn index_is_total(plan: &ChartExClassic, index: usize) -> bool {
+    plan.running
+        .get(index)
+        .copied()
+        .flatten()
+        .is_some_and(|(start, _)| start == 0.0)
+        && plan.running[..index]
+            .iter()
+            .rev()
+            .find_map(|span| *span)
+            .is_some_and(|(_, end)| end != 0.0)
 }
 
 /// How Excel draws a waterfall's connector lines.
@@ -744,6 +766,32 @@ fn write_labels(out: &mut String, canvas: &Canvas, plan: &ChartExClassic) {
     for index in 0..chart.categories.len() {
         for (s, rect) in canvas.bar_rects(ChartValueAxisRole::Primary, index) {
             let series: &crate::ir::ChartSeries = &chart.series[s];
+            // Inside a column the label must stand out from it.
+            let recolored: Option<crate::ir::ChartSeries> = (chart.axis_details.on_slide
+                && (canvas.horizontal || plan.labels_inside))
+                .then(|| {
+                    let behind: Color = series
+                        .fill_for_point(index)
+                        .or_else(|| chart.theme_accent_colors.first().copied())
+                        .filter(|_| !plan.shaded)
+                        .unwrap_or(Color::new(255, 255, 255));
+                    labels::readable_color(chart, series, behind)
+                })
+                .flatten()
+                .map(|color| {
+                    let mut recolored = series.clone();
+                    recolored.data_labels.text_style.color = Some(color);
+                    for point in &mut recolored.data_labels.points {
+                        if let Some(look) = &mut point.look {
+                            look.text_style.color = Some(color);
+                        }
+                        for run in &mut point.runs {
+                            run.style.color = Some(color);
+                        }
+                    }
+                    recolored
+                });
+            let series: &crate::ir::ChartSeries = recolored.as_ref().unwrap_or(series);
             let Some(text) = data_label_text_sharing(chart, series, index, 0.0, None) else {
                 continue;
             };
@@ -761,10 +809,15 @@ fn write_labels(out: &mut String, canvas: &Canvas, plan: &ChartExClassic) {
                     .value_at_point(index)
                     .is_some_and(|value| value < 0.0),
             };
-            let y: f64 = if falls {
-                rect.bottom() + label.text_h / 2.0
+            let half: f64 = if plan.labels_inside {
+                -label.text_h / 2.0
             } else {
-                rect.y - label.text_h / 2.0
+                label.text_h / 2.0
+            };
+            let y: f64 = if falls {
+                rect.bottom() + half
+            } else {
+                rect.y - half
             };
             label.write(out, (middle.0, y), middle);
         }

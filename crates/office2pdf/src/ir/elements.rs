@@ -1036,6 +1036,10 @@ pub struct ChartExClassic {
     pub running: Vec<Option<(f64, f64)>>,
     /// Whether lines join a waterfall's columns.
     pub connectors: bool,
+    /// Whether the labels of columns stand inside them.
+    pub labels_inside: bool,
+    /// Whether the columns are filled with something else than one colour.
+    pub shaded: bool,
 }
 
 /// One shape of [`ChartExPlot::AxisMarks`].

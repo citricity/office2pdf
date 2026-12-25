@@ -1498,7 +1498,7 @@ fn parse_chart_area_properties(
             end: last.1,
             radial: gradient_radial,
             angle_deg: gradient_angle_deg,
-            stop_positions: (first.0.clamp(0.0, 1.0), last.0.clamp(0.0, 1.0)),
+            stop_positions: flat_ends(&gradient_stops),
             stop_opacities: (first.2, last.2),
         });
     }
@@ -4334,9 +4334,34 @@ fn parse_gradient(
         end: last.1,
         radial,
         angle_deg,
-        stop_positions: (first.0.clamp(0.0, 1.0), last.0.clamp(0.0, 1.0)),
+        stop_positions: flat_ends(&stops),
         stop_opacities: (first.2, last.2),
     })
+}
+
+/// Where a gradient of ordered stops leaves its first colour and where it
+/// reaches its last: the stops next to an end may repeat it.
+fn flat_ends(stops: &[(f64, Color, f64)]) -> (f64, f64) {
+    let same = |one: &(f64, Color, f64), other: &(f64, Color, f64)| {
+        one.1 == other.1 && (one.2 - other.2).abs() < 1e-6
+    };
+    let place = |stop: Option<&(f64, Color, f64)>| stop.map_or(0.0, |stop| stop.0.clamp(0.0, 1.0));
+    let (Some(first), Some(last)) = (stops.first(), stops.last()) else {
+        return (0.0, 1.0);
+    };
+    if stops.iter().all(|stop| same(stop, first)) {
+        return (place(Some(first)), place(Some(last)));
+    }
+    (
+        place(stops.iter().take_while(|stop| same(stop, first)).last()),
+        place(
+            stops
+                .iter()
+                .rev()
+                .take_while(|stop| same(stop, last))
+                .last(),
+        ),
+    )
 }
 
 /// Read only the chart style's direct dataPointLine shape properties. Other

@@ -1726,7 +1726,8 @@ fn chart_area_fill(fill: &ChartAreaFill) -> String {
                 )
             };
             if gradient.radial {
-                format!("gradient.radial({stops})")
+                // The last colour is reached in the corners.
+                format!("gradient.radial({stops}, radius: 70.711%)")
             } else {
                 format!(
                     "gradient.linear({stops}, angle: {}deg)",
