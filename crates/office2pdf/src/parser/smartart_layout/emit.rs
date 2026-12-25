@@ -26,11 +26,15 @@ fn emu(millimetres: f64) -> i64 {
 /// degrees for the shapes whose adjustments are angles.
 fn adjustments(node: &Node<'_>) -> Vec<Option<f64>> {
     let [width, height] = node.solve.size;
-    if let Some(slant) = node.solve.slant
-        && node.outline() == Some("trapezoid")
+    if let Some(sides) = node.solve.slant
         && width.min(height) > 0.0
     {
-        return vec![Some((slant / width.min(height) * 100_000.0).round())];
+        let sides = sides.map(|side| Some((side / width.min(height) * 100_000.0).round()));
+        match node.outline() {
+            Some("trapezoid") => return sides[..1].to_vec(),
+            Some("nonIsoscelesTrapezoid") => return sides.to_vec(),
+            _ => {}
+        }
     }
     let Some(list) = node.shape.and_then(|shape| shape.child("adjLst")) else {
         return Vec::new();
@@ -64,6 +68,12 @@ fn adjustments(node: &Node<'_>) -> Vec<Option<f64>> {
 fn is_sideways(node: &Node<'_>) -> bool {
     let rotation = node.rotation_deg();
     (rotation - 90.0).abs() < 1.0 || (rotation - 270.0).abs() < 1.0
+}
+
+/// How many quarter turns back bring text turned by `angle` closest to
+/// upright.
+pub(super) fn upright_turns(angle: f64) -> i64 {
+    ((angle / 90.0).round() as i64).rem_euclid(4)
 }
 
 /// The box a shape's text gets inside its constrained one, in millimetres.
@@ -254,7 +264,7 @@ fn write_shape(
     // Outline rectangle before its own turn, and that turn.
     let mut outline = [x, y, width, height];
     let mut turn = node.rotation_deg() + node.solve.angle_deg + node.custom.angle_deg;
-    let mut flip = "";
+    let mut is_line = false;
     if node.is_connector() {
         match connector(solver, index) {
             Some(Connector::Arrow {
@@ -279,29 +289,14 @@ fn write_shape(
                 );
             }
             Some(Connector::Arc {
+                preset,
                 frame,
-                breadth,
-                head_deg,
-                start_deg,
-                tip_deg,
-                reversed,
+                adjustments,
             }) => {
                 outline = frame;
                 turn = 0.0;
-                flip = if reversed { " flipH=\"1\"" } else { "" };
-                let share = |part: f64| (part * breadth / frame[2] * 100_000.0).round() as i64;
-                let angle = |degrees: f64| (degrees * 60_000.0).round() as i64;
-                let _ = write!(geometry, "<a:prstGeom prst=\"circularArrow\"><a:avLst>");
-                for (index, value) in [
-                    share(0.6),
-                    angle(head_deg),
-                    angle((tip_deg - head_deg).rem_euclid(360.0)),
-                    angle(start_deg),
-                    share(0.7),
-                ]
-                .into_iter()
-                .enumerate()
-                {
+                let _ = write!(geometry, "<a:prstGeom prst=\"{preset}\"><a:avLst>");
+                for (index, value) in adjustments.into_iter().enumerate() {
                     let _ = write!(
                         geometry,
                         "<a:gd name=\"adj{}\" fmla=\"val {value}\"/>",
@@ -310,8 +305,39 @@ fn write_shape(
                 }
                 geometry.push_str("</a:avLst></a:prstGeom>");
             }
+            Some(Connector::Curve {
+                middle,
+                radius,
+                start_deg,
+                sweep_deg,
+            }) => {
+                turn = 0.0;
+                is_line = true;
+                outline = [
+                    middle[0] - radius,
+                    middle[1] - radius,
+                    2.0 * radius,
+                    2.0 * radius,
+                ];
+                let (sin, cos) = start_deg.to_radians().sin_cos();
+                let _ = write!(
+                    geometry,
+                    "<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/>\
+                     <a:rect l=\"0\" t=\"0\" r=\"0\" b=\"0\"/><a:pathLst>\
+                     <a:path w=\"{side}\" h=\"{side}\" fill=\"none\"><a:moveTo>\
+                     <a:pt x=\"{}\" y=\"{}\"/></a:moveTo><a:arcTo wR=\"{radius}\" \
+                     hR=\"{radius}\" stAng=\"{}\" swAng=\"{}\"/></a:path></a:pathLst></a:custGeom>",
+                    emu(radius * (1.0 + cos)),
+                    emu(radius * (1.0 + sin)),
+                    (start_deg.rem_euclid(360.0) * 60_000.0).round() as i64,
+                    (sweep_deg * 60_000.0).round() as i64,
+                    side = emu(2.0 * radius),
+                    radius = emu(radius),
+                );
+            }
             Some(Connector::Path(points)) => {
                 turn = 0.0;
+                is_line = true;
                 outline = path_geometry(&points, &mut geometry);
             }
             None => return,
@@ -327,15 +353,19 @@ fn write_shape(
             quick_xml::escape::escape(preset)
         );
         let values = adjustments(node);
-        let single = values.len() == 1 && !matches!(preset, "round2SameRect" | "round2DiagRect");
+        let single = values.len() == 1;
         for (index, value) in values.iter().enumerate() {
             if let Some(value) = value {
-                let name = if single {
-                    "adj".to_string()
-                } else {
-                    format!("adj{}", index + 1)
-                };
-                let _ = write!(geometry, "<a:gd name=\"{name}\" fmla=\"val {value}\"/>");
+                // Which of the two names a preset with one of them stated
+                // goes by depends on how many it has.
+                if single {
+                    let _ = write!(geometry, "<a:gd name=\"adj\" fmla=\"val {value}\"/>");
+                }
+                let _ = write!(
+                    geometry,
+                    "<a:gd name=\"adj{}\" fmla=\"val {value}\"/>",
+                    index + 1
+                );
             }
         }
         geometry.push_str("</a:avLst></a:prstGeom>");
@@ -365,7 +395,7 @@ fn write_shape(
     let _ = write!(
         out,
         "<dsp:sp modelId=\"{}\"><dsp:nvSpPr><dsp:cNvPr id=\"0\" name=\"\"/><dsp:cNvSpPr/>\
-         </dsp:nvSpPr><dsp:spPr><a:xfrm rot=\"{}\"{flip}><a:off x=\"{}\" y=\"{}\"/>\
+         </dsp:nvSpPr><dsp:spPr><a:xfrm rot=\"{}\"><a:off x=\"{}\" y=\"{}\"/>\
          <a:ext cx=\"{}\" cy=\"{}\"/></a:xfrm>{geometry}",
         quick_xml::escape::escape(model_id),
         (turn * 60_000.0).round() as i64,
@@ -374,11 +404,36 @@ fn write_shape(
         emu(outline[2]),
         emu(outline[3]),
     );
+    // A connector drawn as a line ends in an arrow unless it says not to.
+    let mut heads = String::new();
+    if is_line {
+        for (name, default, element) in
+            [("begSty", "noArr", "headEnd"), ("endSty", "arr", "tailEnd")]
+        {
+            if node.algorithm.parameter(name).unwrap_or(default) == "arr" {
+                let _ = write!(heads, "<a:{element} type=\"arrow\"/>");
+            }
+        }
+    }
     const FILLS: [&str; 5] = ["noFill", "solidFill", "gradFill", "blipFill", "pattFill"];
     if visible {
         for names in [&FILLS[..], &["ln"], &["effectLst"]] {
-            if let Some(element) = chosen(names) {
-                out.push_str(element.raw(data_xml));
+            let element = chosen(names).map(|element| element.raw(data_xml));
+            if names[0] == "ln" && !heads.is_empty() {
+                // A line that has its own ends, or is closed at once, keeps them.
+                match element {
+                    None => {
+                        let _ = write!(out, "<a:ln>{heads}</a:ln>");
+                    }
+                    Some(own) => match own.strip_suffix("</a:ln>") {
+                        Some(open) if !own.contains("End") => {
+                            let _ = write!(out, "{open}{heads}</a:ln>");
+                        }
+                        _ => out.push_str(own),
+                    },
+                }
+            } else if let Some(own) = element {
+                out.push_str(own);
             }
         }
         out.push_str("</dsp:spPr>");
@@ -467,7 +522,6 @@ fn write_text(
     let mut area = text_area(node, [width, height]);
     area[0] += x;
     area[1] += y;
-    let own_turn = node.rotation_deg();
     let text_turn = match algorithm.parameter("autoTxRot") {
         Some("none") => turn,
         Some("grav") => {
@@ -478,7 +532,11 @@ fn write_text(
                 turn
             }
         }
-        _ => (node.custom.angle_deg).rem_euclid(360.0),
+        // As near to upright as quarter turns of the shape's own bring it.
+        _ => {
+            let own = turn - node.custom.angle_deg;
+            (turn - upright_turns(own) as f64 * 90.0).rem_euclid(360.0)
+        }
     };
     let quarter = |angle: f64| ((angle / 90.0).round() as i64).rem_euclid(2) == 1;
     if is_sideways(node) && quarter(text_turn) {
@@ -490,7 +548,23 @@ fn write_text(
             area[2],
         ];
     }
-    let _ = own_turn;
+    if node.solve.angle_deg != 0.0
+        && algorithm
+            .parameter("autoTxRot")
+            .is_none_or(|way| way == "upr")
+    {
+        // The text goes round with a shape that a ring turned.
+        let (sin, cos) = node.solve.angle_deg.to_radians().sin_cos();
+        let off = [
+            area[0] + area[2] / 2.0 - x - width / 2.0,
+            area[1] + area[3] / 2.0 - y - height / 2.0,
+        ];
+        if upright_turns(node.solve.angle_deg) % 2 == 1 {
+            area = [area[0], area[1], area[3], area[2]];
+        }
+        area[0] = x + width / 2.0 + off[0] * cos - off[1] * sin - area[2] / 2.0;
+        area[1] = y + height / 2.0 + off[0] * sin + off[1] * cos - area[3] / 2.0;
+    }
     let _ = write!(
         out,
         "<dsp:txXfrm rot=\"{}\"><a:off x=\"{}\" y=\"{}\"/><a:ext cx=\"{}\" cy=\"{}\"/></dsp:txXfrm>",
@@ -552,5 +626,5 @@ pub(super) fn paddings(node: &Node<'_>, distance: f64) -> [f64; 2] {
             distance * share
         })
     };
-    [value(Kind::BegPad, 0.25), value(Kind::EndPad, 0.22)]
+    [value(Kind::BegPad, 0.22), value(Kind::EndPad, 0.25)]
 }

@@ -95,6 +95,8 @@ impl TextBlock {
             .map_or(2, |level| level.clamp(0.0, 9.0) as usize);
         let mut paragraphs: Vec<Paragraph> = Vec::new();
         let mut prompts: Vec<Paragraph> = Vec::new();
+        // Points without text take a line of their own once others have some.
+        let mut blanks: Vec<(usize, Paragraph)> = Vec::new();
         let mut has_children = false;
         let mut budget = MAX_CHARACTERS;
         for index in &node.text {
@@ -132,11 +134,15 @@ impl TextBlock {
                         alignment: None,
                     });
                 }
+                blanks.extend(own.into_iter().map(|blank| (paragraphs.len(), blank)));
                 continue;
             }
             paragraphs.extend(own);
         }
         let is_prompt = paragraphs.is_empty();
+        for (place, blank) in blanks.into_iter().rev().filter(|_| !is_prompt) {
+            paragraphs.insert(place, blank);
+        }
         let paragraphs = if is_prompt { prompts } else { paragraphs };
         (!paragraphs.is_empty()).then_some(Self {
             paragraphs,
@@ -191,8 +197,15 @@ impl TextBlock {
     }
 
     /// Height in points of the text wrapped to `width`, or `None` when one of
-    /// its words is wider than that.
-    pub(super) fn height(&self, width: f64, primary: f64, secondary: f64) -> Option<f64> {
+    /// its words is wider than that; `is_growing` where a shape takes its own
+    /// height from it.
+    pub(super) fn height(
+        &self,
+        width: f64,
+        primary: f64,
+        secondary: f64,
+        is_growing: bool,
+    ) -> Option<f64> {
         let mut total = 0.0;
         for (index, paragraph) in self.paragraphs.iter().enumerate() {
             let size = Self::size(paragraph, primary, secondary);
@@ -202,10 +215,10 @@ impl TextBlock {
             } else {
                 0.0
             };
-            total += paragraph.height(width - indent, size)?;
+            total += paragraph.height(width - indent, size, is_growing)?;
             if index + 1 < self.paragraphs.len() {
                 total += size
-                    * line_height(paragraph.family())
+                    * line_height(paragraph.family(), is_growing)
                     * if bullet {
                         BULLET_SPACE_AFTER
                     } else {
@@ -297,8 +310,12 @@ impl TextBlock {
     }
 }
 
-/// In a diagram a line is as high as its font is.
-fn line_height(family: &str) -> f64 {
+/// In a diagram a line is as high as its font is. Where a shape grows with its
+/// text, one of Aptos is given more than the font states.
+fn line_height(family: &str, is_growing: bool) -> f64 {
+    if is_growing && family.eq_ignore_ascii_case("Aptos") {
+        return 1.2735;
+    }
     let (ascent, descent) = natural_line_shares(family);
     ascent + descent
 }
@@ -324,7 +341,7 @@ impl Paragraph {
         self.runs.first().map_or("", |run| run.family.as_str())
     }
 
-    fn height(&self, width: f64, size: f64) -> Option<f64> {
+    fn height(&self, width: f64, size: f64, is_growing: bool) -> Option<f64> {
         let largest = self
             .runs
             .iter()
@@ -333,7 +350,7 @@ impl Paragraph {
                 Some(most.map_or(size, |most| most.max(size)))
             })
             .unwrap_or(size);
-        let line = line_height(self.family()) * largest * LINE_SPACING;
+        let line = line_height(self.family(), is_growing) * largest * LINE_SPACING;
         let mut lines = 1.0;
         let mut cursor = 0.0;
         // Width of the blanks since the last word: dropped at a line's end.

@@ -517,11 +517,12 @@ fn a_curved_connector_is_an_arrow_round_its_circle() {
 
     let back =
         drawn("<dgm:param type=\"begSty\" val=\"arr\"/><dgm:param type=\"endSty\" val=\"noArr\"/>");
-    assert!(back.contains("flipH=\"1\""), "{back}");
+    // The same way round the circle, with the tip where it began.
+    assert!(back.contains("prst=\"leftCircularArrow\""), "{back}");
     let mirrored = adjustments(&back);
-    assert!((mirrored[3] - 10_800_000).abs() < 100, "{back}");
+    assert!(mirrored[3].rem_euclid(21_600_000) < 100, "{back}");
     assert!(
-        (mirrored[2] + mirrored[1] - 16_200_000).abs() < 100,
+        (mirrored[2] - mirrored[1] - 16_200_000).abs() < 100,
         "{back}"
     );
 }
@@ -540,7 +541,7 @@ fn a_pyramids_levels_have_the_sides_of_one_triangle() {
     let slants = |points: &[(&str, &str, &str)]| -> Vec<i64> {
         draw(&data(points, "", ""), &layout, None)
             .expect("a drawing")
-            .split("fmla=\"val ")
+            .split("name=\"adj\" fmla=\"val ")
             .skip(1)
             .map(|rest| rest[..rest.find('"').unwrap()].parse().unwrap())
             .collect()
@@ -603,4 +604,310 @@ fn a_shape_grows_for_its_text_and_its_margins() {
     let drawn = shapes(&draw(&data(&THREE, "", ""), &layout, None).unwrap());
     let font: f64 = drawn[0].font.unwrap();
     assert!(font > 20.0, "{drawn:?}");
+}
+
+/// A constraint of one shape's `kind` from another's, `fact` of it.
+fn tied(kind: &str, name: &str, of: &str, source: &str, fact: f64) -> String {
+    let source = if source.is_empty() {
+        String::new()
+    } else {
+        format!("refFor=\"ch\" refForName=\"{source}\"")
+    };
+    let target = if name.is_empty() {
+        String::new()
+    } else {
+        format!("for=\"ch\" forName=\"{name}\"")
+    };
+    format!("<dgm:constr type=\"{kind}\" {target} refType=\"{of}\" {source} fact=\"{fact}\"/>")
+}
+
+/// [`boxes`] whose nodes follow `rules` and are drawn as `preset`.
+fn ruled(algorithm: &str, constraints: &str, between: &str, preset: &str, rules: &str) -> String {
+    boxes(algorithm, constraints, between)
+        .replace(
+            "<dgm:shape type=\"rect\"/>",
+            &format!("<dgm:shape type=\"{preset}\"/>"),
+        )
+        .replace(
+            "<dgm:rule type=\"primFontSz\" val=\"5\" fact=\"NaN\" max=\"NaN\"/>",
+            rules,
+        )
+}
+
+/// An upside-down pyramid starts with its widest level at the top, and what
+/// goes with a level stands beside it, over the share kept for it.
+#[test]
+fn a_pyramid_that_points_down_keeps_the_order_of_its_levels() {
+    let layout = definition(
+        "<dgm:alg type=\"pyra\"><dgm:param type=\"linDir\" val=\"fromT\"/>\
+         <dgm:param type=\"pyraLvlNode\" val=\"level\"/>\
+         <dgm:param type=\"pyraAcctTxNode\" val=\"note\"/></dgm:alg><dgm:shape/><dgm:constrLst>\
+         <dgm:constr type=\"pyraAcctRatio\" val=\"0.4\"/></dgm:constrLst>\
+         <dgm:forEach axis=\"ch\" ptType=\"node\"><dgm:layoutNode name=\"slice\">\
+         <dgm:alg type=\"composite\"/><dgm:shape/>\
+         <dgm:layoutNode name=\"note\"><dgm:alg type=\"sp\"/><dgm:shape type=\"rect\"/>\
+         </dgm:layoutNode><dgm:layoutNode name=\"level\" styleLbl=\"node1\">\
+         <dgm:alg type=\"tx\"/><dgm:shape type=\"trapezoid\"/>\
+         <dgm:presOf axis=\"self\"/></dgm:layoutNode></dgm:layoutNode></dgm:forEach>",
+    );
+    let points = [("1", "doc", "One"), ("2", "doc", "Two")];
+    let drawing = draw(&data(&points, "", ""), &layout, None).unwrap();
+    let drawn = shapes(&drawing);
+    let [note, first, lower_note, second] = &drawn[..] else {
+        panic!("{drawn:?}")
+    };
+    assert_eq!((first.text.as_str(), second.text.as_str()), ("One", "Two"));
+    assert_at(first, [0.0, 0.0, 60.0, 25.0]);
+    assert_at(note, [60.0, 0.0, 40.0, 25.0]);
+    assert_at(second, [15.0, 25.0, 30.0, 25.0]);
+    assert_at(lower_note, [45.0, 25.0, 55.0, 25.0]);
+    assert_eq!(drawing.matches("rot=\"10800000\"").count(), 2, "{drawing}");
+}
+
+/// Where a shape's rule widens it, the widths tied to it follow the widest,
+/// and a row they overfill is made smaller as a whole.
+#[test]
+fn boxes_widen_for_their_text_and_stay_alike() {
+    let constraints = |width: f64| {
+        format!(
+            "{}{}<dgm:constr type=\"w\" for=\"ch\" ptType=\"node\" op=\"equ\"/>\
+             <dgm:constr type=\"primFontSz\" for=\"ch\" ptType=\"node\" op=\"equ\" val=\"14\"/>",
+            tied("h", "node", "h", "", 0.3),
+            tied("w", "node", "w", "", width),
+        )
+    };
+    let widened = |points: &[(&str, &str, &str)]| {
+        let layout = ruled(
+            "<dgm:alg type=\"lin\"/>",
+            &constraints(0.1),
+            "",
+            "rect",
+            "<dgm:rule type=\"w\" val=\"NaN\" fact=\"9\" max=\"NaN\"/>\
+             <dgm:rule type=\"primFontSz\" val=\"5\" fact=\"NaN\" max=\"NaN\"/>",
+        );
+        shapes(&draw(&data(points, "", ""), &layout, None).unwrap())
+    };
+    let two = widened(&[("1", "doc", "Up"), ("2", "doc", "Turnover up")]);
+    assert_eq!(two[0].font, Some(14.0), "{two:?}");
+    assert!((two[0].at[2] - two[1].at[2]).abs() < 0.05, "{two:?}");
+    assert!((20.0..49.0).contains(&two[0].at[2]), "{two:?}");
+    let many: Vec<(String, String)> = (0..5)
+        .map(|at| (format!("n{at}"), "Turnover up".to_string()))
+        .collect();
+    let many: Vec<(&str, &str, &str)> = many
+        .iter()
+        .map(|(id, text)| (id.as_str(), "doc", text.as_str()))
+        .collect();
+    let many = widened(&many);
+    let last = many.last().unwrap();
+    assert!((last.at[0] + last.at[2] - 100.0).abs() < 0.1, "{many:?}");
+    assert!(many[0].font < Some(14.0), "{many:?}");
+}
+
+/// Every rule is tried on all shapes before the next: the second shape grows
+/// before the font goes below what the first rule allows.
+#[test]
+fn a_rule_has_its_turn_on_every_shape() {
+    let layout = ruled(
+        "<dgm:alg type=\"lin\"/>",
+        &format!(
+            "{}{}<dgm:constr type=\"primFontSz\" for=\"ch\" ptType=\"node\" op=\"equ\" \
+             val=\"40\"/>",
+            tied("w", "node", "w", "", 0.5),
+            tied("h", "node", "h", "", 0.2),
+        ),
+        "",
+        "rect",
+        "<dgm:rule type=\"primFontSz\" val=\"18\" fact=\"NaN\" max=\"NaN\"/>\
+         <dgm:rule type=\"h\" val=\"INF\" fact=\"NaN\" max=\"NaN\"/>\
+         <dgm:rule type=\"primFontSz\" val=\"5\" fact=\"NaN\" max=\"NaN\"/>",
+    );
+    let long = "Many more words than one line has room for here";
+    let points = [("1", "doc", "Short"), ("2", "doc", long)];
+    let drawn = shapes(&draw(&data(&points, "", ""), &layout, None).unwrap());
+    assert_eq!(drawn[1].font, Some(18.0), "{drawn:?}");
+    assert!(drawn[1].at[3] > 11.0, "{drawn:?}");
+}
+
+/// Circles on a ring keep their distance along the line between centres, and
+/// a stated gap shrinks with them.
+#[test]
+fn circles_on_a_ring_keep_the_gap_between_them() {
+    let layout = ruled(
+        "<dgm:alg type=\"cycle\"/>",
+        &format!(
+            "{}{}<dgm:constr type=\"sibSp\" val=\"20\"/>",
+            tied("w", "node", "w", "", 1.0),
+            tied("h", "node", "w", "node", 1.0),
+        ),
+        "",
+        "ellipse",
+        "",
+    );
+    let drawn = shapes(&draw(&data(&THREE, "", ""), &layout, None).unwrap());
+    let middle = |shape: &Shape| {
+        [
+            shape.at[0] + shape.at[2] / 2.0,
+            shape.at[1] + shape.at[3] / 2.0,
+        ]
+    };
+    let (from, to) = (middle(&drawn[0]), middle(&drawn[1]));
+    let size = drawn[0].at[2];
+    let gap = (from[0] - to[0]).hypot(from[1] - to[1]) - size;
+    // 20 mm for circles of 100 mm.
+    assert!((gap / size - 0.2).abs() < 0.01, "{gap} {drawn:?}");
+}
+
+/// A rule that states another share puts it in the place of the constraint's
+/// before a ring is scaled down.
+#[test]
+fn a_rule_takes_the_place_of_a_constraints_share() {
+    let layout = ruled(
+        "<dgm:alg type=\"cycle\"><dgm:param type=\"ctrShpMap\" val=\"fNode\"/></dgm:alg>",
+        &format!(
+            "{}{}{}",
+            tied("w", "node", "w", "", 1.0),
+            tied("h", "node", "h", "", 2.0),
+            "<dgm:constr type=\"sp\" val=\"1\"/>"
+        ),
+        "",
+        "rect",
+        "",
+    )
+    .replace(
+        "<dgm:forEach",
+        "<dgm:ruleLst><dgm:rule type=\"w\" for=\"ch\" forName=\"node\" val=\"NaN\" \
+         fact=\"0.5\" max=\"NaN\"/></dgm:ruleLst><dgm:forEach",
+    );
+    let drawn = shapes(&draw(&data(&THREE, "", ""), &layout, None).unwrap());
+    let [_, _, width, height] = drawn[0].at;
+    // 50 by 100 mm, scaled alike.
+    assert!((width / height - 0.5).abs() < 0.01, "{drawn:?}");
+}
+
+/// Text in a shape that a ring turned stands as near to upright as quarter
+/// turns bring it, across the shape.
+#[test]
+fn text_in_a_shape_turned_by_a_ring_stays_upright() {
+    let layout = ruled(
+        "<dgm:alg type=\"cycle\"><dgm:param type=\"rotPath\" val=\"alongPath\"/></dgm:alg>",
+        &format!(
+            "{}{}",
+            tied("w", "node", "w", "", 0.2),
+            tied("h", "node", "w", "", 0.1)
+        ),
+        "",
+        "rect",
+        "",
+    );
+    let drawing = draw(&data(&THREE, "", ""), &layout, None).unwrap();
+    for turned in ["rot=\"-5400000\"", "rot=\"5400000\""] {
+        let at = drawing
+            .find(&format!("<dsp:txXfrm {turned}"))
+            .expect(turned);
+        let size = drawing[at..].split("<a:ext ").nth(1).unwrap();
+        // 20 by 10 mm, across.
+        assert!(size.starts_with("cx=\"360000\" cy=\"720000\""), "{size}");
+    }
+}
+
+/// Shapes that a composite further out sizes give way when the row they stand
+/// in has no room for them, and the row is centred by what it holds.
+#[test]
+fn shapes_sized_from_outside_shrink_to_fit_the_row() {
+    let layout = definition(
+        "<dgm:alg type=\"composite\"/><dgm:shape/><dgm:constrLst>\
+         <dgm:constr type=\"w\" for=\"ch\" forName=\"row\" refType=\"w\"/>\
+         <dgm:constr type=\"h\" for=\"ch\" forName=\"row\" refType=\"h\"/>\
+         <dgm:constr type=\"h\" for=\"des\" forName=\"node\" refType=\"h\"/>\
+         <dgm:constr type=\"w\" for=\"des\" forName=\"node\" refType=\"h\" refFor=\"des\" \
+         refForName=\"node\" fact=\"3\"/></dgm:constrLst>\
+         <dgm:layoutNode name=\"row\"><dgm:alg type=\"lin\">\
+         <dgm:param type=\"linDir\" val=\"fromT\"/><dgm:param type=\"horzAlign\" val=\"l\"/>\
+         </dgm:alg><dgm:shape/><dgm:forEach axis=\"ch\" ptType=\"node\">\
+         <dgm:layoutNode name=\"family\"><dgm:alg type=\"lin\"/><dgm:shape/>\
+         <dgm:layoutNode name=\"node\" styleLbl=\"node1\"><dgm:alg type=\"sp\"/>\
+         <dgm:shape type=\"rect\"/></dgm:layoutNode></dgm:layoutNode></dgm:forEach>\
+         </dgm:layoutNode>",
+    );
+    let points = [("1", "doc", "One"), ("2", "doc", "Two")];
+    let drawn = shapes(&draw(&data(&points, "", ""), &layout, None).unwrap());
+    assert_at(&drawn[0], [12.5, 0.0, 75.0, 25.0]);
+    assert_at(&drawn[1], [12.5, 25.0, 75.0, 25.0]);
+}
+
+/// A curved connector that names the shape it leads to runs there, also where
+/// that is the one it comes from: right round the ring.
+#[test]
+fn a_rings_one_arrow_leads_round_to_the_shape_it_names() {
+    let shape = |name: &str| {
+        format!(
+            "<dgm:layoutNode name=\"{name}\" styleLbl=\"node1\"><dgm:alg type=\"sp\"/>\
+             <dgm:shape type=\"rect\"/></dgm:layoutNode>"
+        )
+    };
+    let layout = definition(&format!(
+        "<dgm:alg type=\"cycle\"/><dgm:shape/><dgm:constrLst>{}{}\
+         <dgm:constr type=\"diam\" val=\"30\"/>{}</dgm:constrLst>\
+         <dgm:forEach axis=\"ch\" ptType=\"node\" cnt=\"1\">{}\
+         <dgm:forEach axis=\"followSib\" ptType=\"sibTrans\" cnt=\"1\">\
+         <dgm:layoutNode name=\"ring\"><dgm:alg type=\"conn\">\
+         <dgm:param type=\"connRout\" val=\"longCurve\"/>\
+         <dgm:param type=\"begPts\" val=\"midR\"/><dgm:param type=\"endPts\" val=\"midL\"/>\
+         <dgm:param type=\"dstNode\" val=\"only\"/></dgm:alg><dgm:shape type=\"conn\"/>\
+         <dgm:constrLst><dgm:constr type=\"h\" val=\"2\"/></dgm:constrLst>\
+         </dgm:layoutNode></dgm:forEach></dgm:forEach>\
+         <dgm:forEach axis=\"ch\" ptType=\"node\" st=\"2\">{}</dgm:forEach>",
+        "<dgm:constr type=\"w\" for=\"ch\" ptType=\"node\" val=\"10\"/>",
+        "<dgm:constr type=\"h\" for=\"ch\" ptType=\"node\" val=\"10\"/>",
+        tied("diam", "ring", "diam", "", -1.0),
+        shape("only"),
+        shape("other"),
+    ));
+    let drawing = draw(&data(&THREE, "", ""), &layout, None).unwrap();
+    assert!(drawing.contains("prst=\"circularArrow\""), "{drawing}");
+}
+
+/// An entry of a list that fills its frame does not grow into its neighbours.
+#[test]
+fn entries_of_a_full_list_stay_in_the_frame() {
+    let layout = definition(
+        "<dgm:alg type=\"lin\"><dgm:param type=\"linDir\" val=\"fromT\"/></dgm:alg><dgm:shape/>\
+         <dgm:constrLst><dgm:constr type=\"w\" for=\"ch\" forName=\"entry\" refType=\"w\"/>\
+         <dgm:constr type=\"h\" for=\"ch\" forName=\"entry\" refType=\"h\"/></dgm:constrLst>\
+         <dgm:forEach axis=\"ch\" ptType=\"node\"><dgm:layoutNode name=\"entry\">\
+         <dgm:alg type=\"composite\"/><dgm:shape/><dgm:constrLst>\
+         <dgm:constr type=\"w\" for=\"ch\" forName=\"part\" refType=\"w\" fact=\"0.2\"/>\
+         <dgm:constr type=\"h\" for=\"ch\" forName=\"part\" refType=\"h\"/></dgm:constrLst>\
+         <dgm:layoutNode name=\"part\" styleLbl=\"node1\"><dgm:alg type=\"tx\"/>\
+         <dgm:shape type=\"rect\"/><dgm:presOf axis=\"self\"/><dgm:ruleLst>\
+         <dgm:rule type=\"h\" val=\"100\" fact=\"NaN\" max=\"NaN\"/>\
+         <dgm:rule type=\"primFontSz\" val=\"5\" fact=\"NaN\" max=\"NaN\"/></dgm:ruleLst>\
+         </dgm:layoutNode></dgm:layoutNode></dgm:forEach>",
+    );
+    let long = "Some words that take a few lines";
+    let points = [("1", "doc", long), ("2", "doc", long), ("3", "doc", long)];
+    let drawn = shapes(&draw(&data(&points, "", ""), &layout, None).unwrap());
+    for shape in &drawn {
+        assert!(shape.at[1] > -0.05, "{drawn:?}");
+        assert!(shape.at[1] + shape.at[3] < 50.05, "{drawn:?}");
+    }
+}
+
+/// A line between entries takes no room where its height is only named.
+#[test]
+fn a_rule_between_entries_is_flat() {
+    let layout = boxes(
+        "<dgm:alg type=\"lin\"><dgm:param type=\"linDir\" val=\"fromT\"/></dgm:alg>",
+        "<dgm:constr type=\"h\" for=\"ch\" ptType=\"node\" refType=\"h\"/>\
+         <dgm:constr type=\"h\" for=\"ch\" forName=\"rule\" refType=\"h\"/>\
+         <dgm:constr type=\"h\" for=\"ch\" forName=\"rule\"/>",
+        "<dgm:layoutNode name=\"rule\" styleLbl=\"node1\"><dgm:alg type=\"sp\"/>\
+         <dgm:shape type=\"line\"/></dgm:layoutNode>",
+    );
+    let points = [("1", "doc", "One"), ("2", "doc", "Two")];
+    let drawn = shapes(&draw(&data(&points, "", ""), &layout, None).unwrap());
+    assert_at(&drawn[0], [0.0, 0.0, 100.0, 25.0]);
+    assert_at(&drawn[1], [0.0, 25.0, 100.0, 0.0]);
+    assert_at(&drawn[2], [0.0, 25.0, 100.0, 25.0]);
 }

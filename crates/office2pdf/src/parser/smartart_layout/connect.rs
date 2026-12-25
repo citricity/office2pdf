@@ -14,16 +14,18 @@ pub(super) enum Connector {
         breadth: f64,
         angle_deg: f64,
     },
-    /// An arrow round a circle, clockwise from `start_deg` to its tip.
+    /// A shape round a circle: the preset with its box and adjustments.
     Arc {
-        /// The box of the preset, which the head's outer corner touches.
+        preset: &'static str,
         frame: [f64; 4],
-        breadth: f64,
-        head_deg: f64,
+        adjustments: Vec<i64>,
+    },
+    /// A line round a circle, angles clockwise from the right.
+    Curve {
+        middle: [f64; 2],
+        radius: f64,
         start_deg: f64,
-        tip_deg: f64,
-        /// Mirrored left to right: the tip is at the connector's start.
-        reversed: bool,
+        sweep_deg: f64,
     },
     Path(Vec<[f64; 2]>),
 }
@@ -90,6 +92,14 @@ fn endpoint(
     nearest(&named)
 }
 
+/// The one shape of a given name, which a connector may name as its end
+/// whatever point that stands for.
+fn only_named(solver: &Solver<'_, '_>, name: Option<&str>) -> Option<usize> {
+    let name = name.filter(|name| !name.is_empty())?;
+    let mut found = (0..solver.nodes.len()).filter(|index| solver.nodes[*index].name == name);
+    found.next().filter(|_| found.next().is_none())
+}
+
 pub(super) fn ends(solver: &Solver<'_, '_>, index: usize) -> Option<(usize, usize)> {
     let node = &solver.nodes[index];
     let joined = joined_points(solver, node.point);
@@ -99,13 +109,11 @@ pub(super) fn ends(solver: &Solver<'_, '_>, index: usize) -> Option<(usize, usiz
         joined.map(|(from, _)| from),
         node.algorithm.parameter("srcNode"),
     )?;
-    let to = endpoint(
-        solver,
-        index,
-        joined.map(|(_, to)| to),
-        node.algorithm.parameter("dstNode"),
-    )?;
-    (from != to).then_some((from, to))
+    let name = node.algorithm.parameter("dstNode");
+    let to = only_named(solver, name)
+        .or_else(|| endpoint(solver, index, joined.map(|(_, to)| to), name))?;
+    // A ring's one arrow may lead from a shape round to itself.
+    (from != to || is_curved(solver, index)).then_some((from, to))
 }
 
 fn is_in_cycle(solver: &Solver<'_, '_>, index: usize) -> bool {
@@ -146,8 +154,16 @@ fn gap(solver: &Solver<'_, '_>, index: usize) -> Option<([f64; 2], [f64; 2], f64
     }
     let direction = across.map(|part| part / distance);
     let round = is_in_cycle(solver, index);
-    let near = reach(from, direction, round);
-    let clear = distance - near - reach(to, direction, round);
+    // One that ends at a shape's centre runs in under it.
+    let edge = |name: &str, area: [f64; 4]| {
+        if solver.nodes[index].algorithm.parameter(name) == Some("ctr") {
+            0.0
+        } else {
+            reach(area, direction, round)
+        }
+    };
+    let near = edge("begPts", from);
+    let clear = distance - near - edge("endPts", to);
     let begin = [
         start[0] + direction[0] * near,
         start[1] + direction[1] * near,
@@ -156,6 +172,11 @@ fn gap(solver: &Solver<'_, '_>, index: usize) -> Option<([f64; 2], [f64; 2], f64
 }
 
 pub(super) fn distance(solver: &Solver<'_, '_>, index: usize) -> Option<f64> {
+    if is_curved(solver, index)
+        && let Some(round) = round(solver, index)
+    {
+        return Some(round.distance);
+    }
     gap(solver, index).map(|(_, _, clear)| clear.max(0.0))
 }
 
@@ -192,69 +213,213 @@ fn sites(rectangle: [f64; 4], names: Option<&str>) -> Vec<([f64; 2], Side)> {
         .collect()
 }
 
-/// A curved arrow on the circle of the connector's stated diameter, clockwise
-/// from one shape's connection site to the other's.
-///
-/// The measures are those of PowerPoint's segmented cycle: a shaft of .6 of
-/// the arrow's breadth and a head of 1.4 of it, half as long as the breadth.
-fn arc(solver: &Solver<'_, '_>, index: usize) -> Option<Connector> {
+/// The way round a circle a connector takes, angles in degrees clockwise from
+/// the right.
+struct Round {
+    middle: [f64; 2],
+    radius: f64,
+    start_deg: f64,
+    /// Clockwise where it is positive.
+    sweep_deg: f64,
+    /// The straight way between its ends, before any padding.
+    distance: f64,
+}
+
+fn is_curved(solver: &Solver<'_, '_>, index: usize) -> bool {
+    matches!(
+        solver.nodes[index].algorithm.parameter("connRout"),
+        Some("curve" | "longCurve")
+    )
+}
+
+/// The angle at which the circle round `middle` leaves a shape it runs
+/// through the centre of, going the way of `turn`.
+fn leaving(area: [f64; 4], is_round: bool, middle: [f64; 2], radius: f64, turn: f64) -> f64 {
+    let at = centre(area);
+    let own = (at[1] - middle[1]).atan2(at[0] - middle[0]);
+    let half = [area[2] / 2.0, area[3] / 2.0];
+    let is_inside = |angle: f64| {
+        let point = [
+            middle[0] + radius * angle.cos() - at[0],
+            middle[1] + radius * angle.sin() - at[1],
+        ];
+        if is_round {
+            (point[0] / half[0]).hypot(point[1] / half[1]) < 1.0
+        } else {
+            point[0].abs() < half[0] && point[1].abs() < half[1]
+        }
+    };
+    const STEP: f64 = std::f64::consts::PI / 180.0;
+    let Some(steps) = (1..=180).find(|step| !is_inside(own + turn * STEP * f64::from(*step)))
+    else {
+        return own;
+    };
+    let (mut inside, mut outside) = (f64::from(steps - 1), f64::from(steps));
+    for _ in 0..30 {
+        let half_way = (inside + outside) / 2.0;
+        if is_inside(own + turn * STEP * half_way) {
+            inside = half_way;
+        } else {
+            outside = half_way;
+        }
+    }
+    own + turn * STEP * outside
+}
+
+/// The circle a curved connector of a stated diameter follows; a negative
+/// diameter turns it the other way, and a long curve goes round the far side.
+fn round(solver: &Solver<'_, '_>, index: usize) -> Option<Round> {
     let node = &solver.nodes[index];
     let algorithm = &node.algorithm;
-    let reversed = match (algorithm.parameter("begSty"), algorithm.parameter("endSty")) {
-        (Some("arr"), Some("noArr")) => true,
-        (None | Some("noArr"), None | Some("arr")) => false,
-        _ => return None,
-    };
-    let radius = node.values[Kind::Diam as usize]? / 2.0;
-    let breadth = extent(&solver.nodes, index, 1);
+    let diameter = node.values[Kind::Diam as usize]?;
     let (from, to) = ends(solver, index)?;
-    let end = |shape: usize, sites: Option<&str>| {
+    let point = |shape: usize, names: Option<&str>| {
         let area = rectangle(solver, shape);
-        sites
-            .and_then(|names| site(area, names.split_whitespace().next()?))
-            .map_or(centre(area), |(at, _)| at)
+        let name = names.and_then(|names| names.split_whitespace().next());
+        let stated = name.and_then(|name| site(area, name)).map(|(at, _)| at);
+        (stated.unwrap_or(centre(area)), name == Some("radial"))
     };
-    let start = end(from, algorithm.parameter("begPts"));
-    let stop = end(to, algorithm.parameter("endPts"));
+    let (start, from_edge) = point(from, algorithm.parameter("begPts"));
+    let (stop, to_edge) = point(to, algorithm.parameter("endPts"));
     let half = [(stop[0] - start[0]) / 2.0, (stop[1] - start[1]) / 2.0];
     let reach = half[0].hypot(half[1]);
-    if radius <= 0.0 || breadth <= 0.0 || reach <= 1.0e-6 {
+    let radius = (diameter.abs() / 2.0).max(reach);
+    if diameter == 0.0 || !radius.is_finite() || reach <= 1.0e-6 {
         return None;
     }
-    // The centre lies to the right of the way from one to the other.
-    let away = (radius * radius - reach * reach).max(0.0).sqrt() / reach;
+    let mut turn = diameter.signum();
+    // The centre lies to the right of the way there when that is clockwise.
+    let away = (radius * radius - reach * reach).max(0.0).sqrt() / reach * turn;
     let middle = [
         start[0] + half[0] - half[1] * away,
         start[1] + half[1] + half[0] * away,
     ];
-    let angle = |at: [f64; 2]| {
-        let across = at[0] - middle[0];
-        // A mirrored arrow turns the other way from the other side.
-        let across = if reversed { -across } else { across };
-        (at[1] - middle[1])
-            .atan2(across)
-            .to_degrees()
-            .rem_euclid(360.0)
+    if algorithm.parameter("connRout") == Some("longCurve") {
+        turn = -turn;
+    }
+    let angle = |shape: usize, at: [f64; 2], from_edge: bool, turn: f64| {
+        if from_edge {
+            let is_round = solver.nodes[shape].outline() == Some("ellipse");
+            leaving(rectangle(solver, shape), is_round, middle, radius, turn)
+        } else {
+            (at[1] - middle[1]).atan2(at[0] - middle[0])
+        }
     };
-    let (start_deg, tip_deg) = if reversed {
-        (angle(stop), angle(start))
-    } else {
-        (angle(start), angle(stop))
-    };
-    let side = 2.0 * radius + 1.3 * breadth;
-    Some(Connector::Arc {
-        frame: [middle[0] - side / 2.0, middle[1] - side / 2.0, side, side],
-        breadth,
-        head_deg: (breadth / 2.0 / radius).to_degrees(),
+    let begin = angle(from, start, from_edge, turn).to_degrees();
+    let end = angle(to, stop, to_edge, -turn).to_degrees();
+    let sweep = turn * (turn * (end - begin)).rem_euclid(360.0);
+    Some(Round {
+        middle,
+        radius,
+        start_deg: begin,
+        sweep_deg: sweep,
+        distance: 2.0 * radius * (sweep.to_radians() / 2.0).sin().abs(),
+    })
+}
+
+/// A connector on a circle: an arrow with a body, or a line.
+///
+/// Its body is .6 of its breadth thick, with a head as wide as that breadth
+/// and half as long, unless its constraints say otherwise. The preset's box
+/// stands off the circle by half the head and a quarter of the body.
+fn arc(solver: &Solver<'_, '_>, index: usize) -> Option<Connector> {
+    let node = &solver.nodes[index];
+    let algorithm = &node.algorithm;
+    let Round {
+        middle,
+        radius,
         start_deg,
-        tip_deg,
-        reversed,
+        sweep_deg,
+        ..
+    } = round(solver, index)?;
+    let value = |kind: Kind| node.values[kind as usize].filter(|value| value.is_finite());
+    let turn = sweep_deg.signum();
+    let padding = |kind: Kind| (value(kind).unwrap_or(0.0) / radius).to_degrees();
+    let (before, after) = (padding(Kind::BegPad), padding(Kind::EndPad));
+    let sweep = sweep_deg.abs() - before - after;
+    if sweep <= 0.0 || !sweep.is_finite() {
+        return None;
+    }
+    let sweep = sweep.min(359.9);
+    let start_deg = start_deg + turn * before;
+    if algorithm.parameter("dim") == Some("1D") {
+        return Some(Connector::Curve {
+            middle,
+            radius,
+            start_deg,
+            sweep_deg: turn * sweep,
+        });
+    }
+    let breadth = extent(&solver.nodes, index, 1);
+    let body = value(Kind::StemThick).unwrap_or(0.6 * breadth);
+    let has_arrow = [("begSty", "noArr"), ("endSty", "arr")]
+        .map(|(name, default)| algorithm.parameter(name).unwrap_or(default) != "noArr");
+    if has_arrow == [true, true] {
+        return None;
+    }
+    let is_plain = has_arrow == [false, false];
+    let head = if is_plain {
+        [0.0; 2]
+    } else {
+        [
+            value(Kind::HArH).unwrap_or(breadth),
+            value(Kind::WArH).unwrap_or(breadth / 2.0),
+        ]
+    };
+    let side = 2.0 * radius + head[0] + body / 2.0;
+    if body <= 0.0 || !side.is_finite() {
+        return None;
+    }
+    // An arrow whose tip is at the start is the one that comes the other way.
+    let (begin, tip, clockwise) = if has_arrow[0] {
+        (start_deg + turn * sweep, start_deg, turn < 0.0)
+    } else {
+        (start_deg, start_deg + turn * sweep, turn > 0.0)
+    };
+    let (first, last) = if clockwise {
+        (begin, tip)
+    } else {
+        (tip, begin)
+    };
+    Some(Connector::Arc {
+        preset: match (is_plain, clockwise) {
+            (true, _) => "blockArc",
+            (false, true) => "circularArrow",
+            (false, false) => "leftCircularArrow",
+        },
+        frame: [middle[0] - side / 2.0, middle[1] - side / 2.0, side, side],
+        adjustments: if is_plain {
+            vec![
+                (first.rem_euclid(360.0) * 60_000.0).round() as i64,
+                (last.rem_euclid(360.0) * 60_000.0).round() as i64,
+                (body / side * 100_000.0).round() as i64,
+            ]
+        } else {
+            let head_deg = (head[1] / radius).to_degrees();
+            let base = if clockwise {
+                tip - head_deg
+            } else {
+                tip + head_deg
+            };
+            vec![
+                (body / side * 100_000.0).round() as i64,
+                (head_deg * 60_000.0).round() as i64,
+                (base.rem_euclid(360.0) * 60_000.0).round() as i64,
+                (begin.rem_euclid(360.0) * 60_000.0).round() as i64,
+                ((head[0] - body / 2.0) / side * 100_000.0).round() as i64,
+            ]
+        },
     })
 }
 
 pub(super) fn connector(solver: &Solver<'_, '_>, index: usize) -> Option<Connector> {
     let node = &solver.nodes[index];
     let algorithm = &node.algorithm;
+    if is_curved(solver, index)
+        && let Some(arc) = arc(solver, index)
+    {
+        return Some(arc);
+    }
     let (begin, direction, clear) = gap(solver, index)?;
     if algorithm.parameter("dim") == Some("1D") {
         let (from, to) = ends(solver, index)?;
@@ -308,17 +473,14 @@ pub(super) fn connector(solver: &Solver<'_, '_>, index: usize) -> Option<Connect
         path.dedup_by(|a, b| (a[0] - b[0]).abs() < 1.0e-3 && (a[1] - b[1]).abs() < 1.0e-3);
         return (path.len() > 1).then_some(Connector::Path(path));
     }
-    if algorithm.parameter("connRout") == Some("curve")
-        && let Some(arc) = arc(solver, index)
-    {
-        return Some(arc);
-    }
     let [before, after] = paddings(node, clear);
     let length = clear - before - after;
     if length <= 0.0 {
         return None;
     }
-    let breadth = extent(&solver.nodes, index, 1);
+    let breadth = node.values[Kind::HArH as usize]
+        .filter(|breadth| *breadth > 0.0)
+        .unwrap_or_else(|| extent(&solver.nodes, index, 1));
     let along = before + length / 2.0;
     let has_arrow = |name: &str, default: bool| match algorithm.parameter(name) {
         Some("noArr") => false,
