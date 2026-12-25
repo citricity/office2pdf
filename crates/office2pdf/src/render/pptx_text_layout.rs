@@ -1031,6 +1031,8 @@ struct Items<'a, 'b> {
     right_to_left: bool,
     /// The direction of the item at hand.
     backwards: bool,
+    /// Whether the paragraph holds anything a decimal tab lines up.
+    has_numbers: bool,
 }
 
 impl Items<'_, '_> {
@@ -1224,7 +1226,7 @@ impl Items<'_, '_> {
                     let counts = matches!(character, '\n' | '\r');
                     // A decimal tab goes by the marks of its language.
                     let (decimal, group) = run.style.number_marks.unwrap_or(('.', ','));
-                    let marks = if kind == 2 {
+                    let marks = if kind == 2 && self.has_numbers {
                         format!("{decimal}{group}")
                     } else {
                         String::new()
@@ -1649,6 +1651,10 @@ pub(super) fn paragraphs_source(
             breaks: LineBreaks::new(paragraph.style.line_break_rules),
             following: None,
             hyphenated: false,
+            has_numbers: paragraph.runs.iter().any(|run| {
+                let (decimal, _) = run.style.number_marks.unwrap_or(('.', ','));
+                (run.text.chars()).any(|c| c.is_ascii_digit() || c == decimal)
+            }),
             directions: Vec::new(),
             right_to_left,
             backwards: right_to_left,

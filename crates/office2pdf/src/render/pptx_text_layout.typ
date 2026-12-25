@@ -139,6 +139,7 @@
 
 // What of a number and its unit stays together where text runs backwards.
 #let o2p-in-word = regex("[\\p{L}\\p{N}%°]")
+#let o2p-letter = regex("\\p{L}")
 
 // The lines of a text in columns `w` wide. Needs a context.
 #let o2p-pptx-lines(styles, w, paras, wrap) = {
@@ -354,6 +355,7 @@
               prev = x
               pos = stop.at(0)
               kind = stop.at(1)
+              if kind == 3 and it.at(2) == "" { kind = 2 }
               if kind == 3 {
                 // Its first number has the decimal sign, or its end, at the stop.
                 let (decimal, group) = it.at(2).clusters()
@@ -375,6 +377,8 @@
                   let st = styles.at(next.at(1))
                   for c in text.clusters() {
                     let a = calc.max(snap(o2p-advance(c, chars.at(str(next.at(1)) + c, default: 0), st), st) + st.t, 0)
+                    // Digits have the direction of a number, whatever is beside them.
+                    let turned = p.rtl and next.at(5) and c.match(o2p-letter) != none
                     if point == none {
                       ended = digit and c != decimal and c not in inner
                       if c == decimal or ended { point = before }
@@ -382,9 +386,9 @@
                     if point == none {
                       digit = digit or c in digits
                       before += a
-                      if p.rtl and (next.at(5) or c not in inner and c.match(o2p-in-word) == none) { start = before }
+                      if p.rtl and (turned or c not in inner and c.match(o2p-in-word) == none) { start = before }
                     } else {
-                      if not p.rtl or next.at(5) or next.at(0) == 1 { over = true; break }
+                      if not p.rtl or turned or next.at(0) == 1 { over = true; break }
                       open += a
                       if c.match(o2p-in-word) != none { rest = open }
                     }
