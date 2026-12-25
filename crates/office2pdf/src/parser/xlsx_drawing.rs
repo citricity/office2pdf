@@ -2254,6 +2254,8 @@ fn parse_drawing_text_boxes_with_theme_lines(
                     b"gd" if in_preset => {
                         if let Some(value) = xml_util::get_attr_str(e, b"fmla")
                             .and_then(|formula| formula.strip_prefix("val ")?.trim().parse().ok())
+                            // Rust reads "NaN" and "1e999" as numbers.
+                            .filter(|value: &f64| value.is_finite())
                         {
                             adjust.push(value);
                         }
