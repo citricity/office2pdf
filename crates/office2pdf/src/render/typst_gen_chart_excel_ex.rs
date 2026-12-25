@@ -25,8 +25,9 @@ const BAND_GAP_PT: f64 = 3.8;
 const TITLE_MARGIN_PT: f64 = 8.0;
 /// What a legend's box adds to its row, and to its widest entry.
 const LEGEND_PAD_PT: f64 = 14.0;
-/// The same on a slide, along a row.
+/// The same on a slide, along a row, and the least a row of small text takes.
 const SLIDE_LEGEND_PAD_PT: f64 = 10.3;
+const SLIDE_LEGEND_ROW_PT: f64 = 25.0;
 const LEGEND_SIDE_PAD_PT: f64 = 14.4;
 /// From a side legend's box to its keys.
 const LEGEND_KEY_LEAD_PT: f64 = 8.95;
@@ -191,14 +192,15 @@ impl<'a> ExLegend<'a> {
         for (name, _, _) in &mut entries {
             shorten(name, &face, longest.max(0.0));
         }
+        let row_pad: f64 = if chart.axis_details.on_slide {
+            SLIDE_LEGEND_PAD_PT.max(SLIDE_LEGEND_ROW_PT - face.line)
+        } else {
+            LEGEND_PAD_PT
+        };
         (!entries.is_empty()).then_some(ExLegend {
             entries,
             face,
-            row_pad: if chart.axis_details.on_slide {
-                SLIDE_LEGEND_PAD_PT
-            } else {
-                LEGEND_PAD_PT
-            },
+            row_pad,
         })
     }
 
