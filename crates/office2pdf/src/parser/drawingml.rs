@@ -1,5 +1,5 @@
 //! Shared DrawingML primitives: scheme-color resolution, OOXML color
-//! transforms (tint/shade/hueOff/satMod/satOff/lumMod/lumOff/alpha), picture
+//! transforms (tint, shade, hue, sat, lum and so on), picture
 //! transparency, and validation of raster media before it reaches the renderer.
 //!
 //! DrawingML color markup (`<a:srgbClr>`, `<a:schemeClr>`, `<a:sysClr>` with
@@ -116,11 +116,30 @@ pub(crate) fn resolve_scheme_color(scheme: &SchemeColors<'_>, scheme_name: &str)
 pub(crate) enum ColorTransform {
     Tint(f64),
     Shade(f64),
+    /// In degrees, as `HueOff` is.
+    Hue(f64),
+    HueMod(f64),
     HueOff(f64),
+    Sat(f64),
     SatMod(f64),
     SatOff(f64),
+    Lum(f64),
     LumMod(f64),
     LumOff(f64),
+    /// Set, scale or shift the light of channel 0, 1 or 2.
+    Channel(usize, ChannelChange),
+    Complement,
+    Inverse,
+    Gray,
+    Gamma,
+    InverseGamma,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ChannelChange {
+    To(f64),
+    By(f64),
+    Plus(f64),
 }
 
 /// A parsed DrawingML color: the resolved RGB value plus an optional alpha.
@@ -145,18 +164,55 @@ fn parse_base_color(element: &BytesStart<'_>, scheme: &SchemeColors<'_>) -> Opti
 }
 
 pub(crate) fn parse_color_transform(element: &BytesStart<'_>) -> Option<ColorTransform> {
-    let raw_value: i64 = get_attr_i64(element, b"val")?;
+    let name = element.local_name();
+    match name.as_ref() {
+        b"comp" => return Some(ColorTransform::Complement),
+        b"inv" => return Some(ColorTransform::Inverse),
+        b"gray" => return Some(ColorTransform::Gray),
+        b"gamma" => return Some(ColorTransform::Gamma),
+        b"invGamma" => return Some(ColorTransform::InverseGamma),
+        _ => {}
+    }
+    let raw_value = get_attr_i64(element, b"val")? as f64;
+    // DrawingML stores hue angles in 1/60,000 degree units, unlike the
+    // percentage scale everything else uses.
+    let degrees = raw_value / 60_000.0;
+    let share = raw_value / 100_000.0;
+    Some(match name.as_ref() {
+        b"tint" => ColorTransform::Tint(share),
+        b"shade" => ColorTransform::Shade(share),
+        b"hue" => ColorTransform::Hue(degrees),
+        b"hueMod" => ColorTransform::HueMod(share),
+        b"hueOff" => ColorTransform::HueOff(degrees),
+        b"sat" => ColorTransform::Sat(share),
+        b"satMod" => ColorTransform::SatMod(share),
+        b"satOff" => ColorTransform::SatOff(share),
+        b"lum" => ColorTransform::Lum(share),
+        b"lumMod" => ColorTransform::LumMod(share),
+        b"lumOff" => ColorTransform::LumOff(share),
+        b"red" => ColorTransform::Channel(0, ChannelChange::To(share)),
+        b"redMod" => ColorTransform::Channel(0, ChannelChange::By(share)),
+        b"redOff" => ColorTransform::Channel(0, ChannelChange::Plus(share)),
+        b"green" => ColorTransform::Channel(1, ChannelChange::To(share)),
+        b"greenMod" => ColorTransform::Channel(1, ChannelChange::By(share)),
+        b"greenOff" => ColorTransform::Channel(1, ChannelChange::Plus(share)),
+        b"blue" => ColorTransform::Channel(2, ChannelChange::To(share)),
+        b"blueMod" => ColorTransform::Channel(2, ChannelChange::By(share)),
+        b"blueOff" => ColorTransform::Channel(2, ChannelChange::Plus(share)),
+        _ => return None,
+    })
+}
+
+/// The opacity after `a:alpha`, `a:alphaMod` or `a:alphaOff`, where it is
+/// `alpha` before; as it was after any other element.
+fn changed_alpha(element: &BytesStart<'_>, alpha: Option<f64>) -> Option<f64> {
+    let share = || get_attr_i64(element, b"val").map(|value| value as f64 / 100_000.0);
+    let before = alpha.unwrap_or(1.0);
     match element.local_name().as_ref() {
-        b"tint" => Some(ColorTransform::Tint(raw_value as f64 / 100_000.0)),
-        b"shade" => Some(ColorTransform::Shade(raw_value as f64 / 100_000.0)),
-        // DrawingML stores hue angles in 1/60,000 degree units, unlike the
-        // percentage scale used by saturation and luminance transforms.
-        b"hueOff" => Some(ColorTransform::HueOff(raw_value as f64 / 60_000.0)),
-        b"satMod" => Some(ColorTransform::SatMod(raw_value as f64 / 100_000.0)),
-        b"satOff" => Some(ColorTransform::SatOff(raw_value as f64 / 100_000.0)),
-        b"lumMod" => Some(ColorTransform::LumMod(raw_value as f64 / 100_000.0)),
-        b"lumOff" => Some(ColorTransform::LumOff(raw_value as f64 / 100_000.0)),
-        _ => None,
+        b"alpha" => share(),
+        b"alphaMod" => share().map_or(alpha, |share| Some((before * share).clamp(0.0, 1.0))),
+        b"alphaOff" => share().map_or(alpha, |share| Some((before + share).clamp(0.0, 1.0))),
+        _ => alpha,
     }
 }
 
@@ -201,24 +257,51 @@ pub(crate) fn apply_color_transforms(color: Color, transforms: &[ColorTransform]
             ColorTransform::Shade(s) => {
                 rgb.map(|c| linear_to_srgb_channel(srgb_channel_to_linear(c) * s))
             }
+            ColorTransform::Channel(channel, change) => {
+                let mut changed = rgb;
+                if let Some(value) = changed.get_mut(channel) {
+                    let light = srgb_channel_to_linear(*value);
+                    let light = match change {
+                        ChannelChange::To(share) => share,
+                        ChannelChange::By(share) => light * share,
+                        ChannelChange::Plus(share) => light + share,
+                    };
+                    *value = linear_to_srgb_channel(light);
+                }
+                changed
+            }
+            ColorTransform::Inverse => {
+                rgb.map(|c| linear_to_srgb_channel(1.0 - srgb_channel_to_linear(c)))
+            }
+            // Brightness is weighed in encoded bytes here, not in light.
+            ColorTransform::Gray => [0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]; 3],
+            // Between these two, tint and shade work on encoded bytes.
+            ColorTransform::Gamma => rgb.map(|c| linear_to_srgb_channel(c / 255.0)),
+            ColorTransform::InverseGamma => rgb.map(|c| srgb_channel_to_linear(c) * 255.0),
             _ => {
                 let [red, green, blue] = rgb;
                 let (mut hue, mut saturation, mut lightness) =
                     channels_to_hsl(red / 255.0, green / 255.0, blue / 255.0);
                 match *transform {
+                    ColorTransform::Hue(value) => hue = value.rem_euclid(360.0),
+                    ColorTransform::HueMod(value) => hue = (hue * value).rem_euclid(360.0),
                     ColorTransform::HueOff(value) => hue = (hue + value).rem_euclid(360.0),
+                    ColorTransform::Complement => hue = (hue + 180.0).rem_euclid(360.0),
+                    ColorTransform::Sat(value) => saturation = value,
                     // Saturation may pass full: PowerPoint paints #00ADDC with
                     // `shade` 94% and `satMod` 135% as #00BDFB, clipping the
                     // channels and not the saturation.
-                    ColorTransform::SatMod(value) => saturation = (saturation * value).max(0.0),
-                    ColorTransform::SatOff(value) => saturation = (saturation + value).max(0.0),
+                    ColorTransform::SatMod(value) => saturation *= value,
+                    // Below none it is the colour across the wheel.
+                    ColorTransform::SatOff(value) => saturation += value,
+                    ColorTransform::Lum(value) => lightness = value.clamp(0.0, 1.0),
                     ColorTransform::LumMod(value) => {
                         lightness = (lightness * value).clamp(0.0, 1.0)
                     }
                     ColorTransform::LumOff(value) => {
                         lightness = (lightness + value).clamp(0.0, 1.0)
                     }
-                    ColorTransform::Tint(_) | ColorTransform::Shade(_) => {}
+                    _ => {}
                 }
                 hsl_to_channels(hue, saturation, lightness)
             }
@@ -258,15 +341,15 @@ pub(crate) fn parse_color_from_start(
                 depth += 1;
                 if let Some(transform) = parse_color_transform(child) {
                     transforms.push(transform);
-                } else if child.local_name().as_ref() == b"alpha" {
-                    alpha = get_attr_i64(child, b"val").map(|v| v as f64 / 100_000.0);
+                } else {
+                    alpha = changed_alpha(child, alpha);
                 }
             }
             Ok(Event::Empty(ref child)) => {
                 if let Some(transform) = parse_color_transform(child) {
                     transforms.push(transform);
-                } else if child.local_name().as_ref() == b"alpha" {
-                    alpha = get_attr_i64(child, b"val").map(|v| v as f64 / 100_000.0);
+                } else {
+                    alpha = changed_alpha(child, alpha);
                 }
             }
             Ok(Event::End(_)) => {
@@ -283,7 +366,8 @@ pub(crate) fn parse_color_from_start(
     ParsedColor { color, alpha }
 }
 
-/// Hue in degrees, saturation and lightness of channels from 0 to 1.
+/// Hue in degrees, saturation and lightness of channels from 0 to 1. A grey has
+/// no hue: not a number.
 fn channels_to_hsl(red: f64, green: f64, blue: f64) -> (f64, f64, f64) {
     let max = red.max(green.max(blue));
     let min = red.min(green.min(blue));
@@ -291,7 +375,7 @@ fn channels_to_hsl(red: f64, green: f64, blue: f64) -> (f64, f64, f64) {
     let lightness = (max + min) / 2.0;
 
     if delta == 0.0 {
-        return (0.0, 0.0, lightness);
+        return (f64::NAN, 0.0, lightness);
     }
 
     let saturation = delta / (1.0 - (2.0 * lightness - 1.0).abs());
@@ -312,13 +396,18 @@ fn hsl_to_rgb(hue: f64, saturation: f64, lightness: f64) -> Color {
     Color::new(red, green, blue)
 }
 
-/// The channels from 0 to 255, out of range where the saturation is.
+/// The channels from 0 to 255, out of range where the saturation is. Office
+/// turns a grey that is given saturation orange, by a hue out of range too.
 fn hsl_to_channels(hue: f64, saturation: f64, lightness: f64) -> [f64; 3] {
     if saturation == 0.0 {
         return [lightness * 255.0; 3];
     }
 
     let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
+    if hue.is_nan() {
+        let least = lightness - chroma / 2.0;
+        return [chroma, 0.0, -2.0 * chroma].map(|part| (least + part) * 255.0);
+    }
     let hue_prime = hue / 60.0;
     let secondary = chroma * (1.0 - ((hue_prime.rem_euclid(2.0)) - 1.0).abs());
     let match_lightness = lightness - chroma / 2.0;
