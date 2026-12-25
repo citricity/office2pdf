@@ -22,6 +22,12 @@ It bundles these fonts, whose licenses are in the crate's fonts folder:
   modified from Noto Sans Mono, Sarvrit and Sarvrit Text, modified from Open
   Sans, and Sarvrit Serif, modified from Frank Ruhl Libre, under the SIL Open
   Font License 1.1
+- Sarorgia, modified from Gelasio, Sarrow and Sarsans, modified from Arimo,
+  Sarqua and Sarlatino, modified from Libertinus Serif, Sarokman and Sarentury,
+  modified from Besley, Sarstantia, modified from Newsreader, Sarndara, modified
+  from Source Sans 3, Sarbel, modified from Commissioner, Sargoe, modified from
+  Selawik, and Sarpact and Sarschweiler, modified from Anton, under the SIL Open
+  Font License 1.1
 - Wine Tahoma, from Wine's Tahoma, under the GNU Lesser General Public License
   2.1 or later. Copyright 2004 Larry Snyder, based on Bitstream Vera Sans,
   copyright 2003 Bitstream, Inc. Renamed on 24 December 2026; its source is

@@ -434,8 +434,13 @@ impl<'a> Styles<'a> {
             .font_family
             .as_deref()
             .map(pptx_fonts::printed_family);
+        let script_font = family
+            .filter(|_| script == Script::Latin)
+            .and_then(|family| pptx_fonts::script_stand_in(family, text));
         let family = family.map(|family| match script {
-            Script::Latin => pptx_fonts::hebrew_stand_in(family, text)
+            Script::Latin => script_font
+                .map(|font| font.family)
+                .or_else(|| pptx_fonts::hebrew_stand_in(family, text))
                 .or_else(|| pptx_fonts::family_for_missing_glyphs(family, text))
                 .unwrap_or(family),
             Script::EastAsian => family,
@@ -481,6 +486,10 @@ impl<'a> Styles<'a> {
         let size = font_size(&run.style);
         let mut style = run.style.clone();
         style.font_family = family.map(str::to_string);
+        if let Some(font) = script_font {
+            let is_bold = usize::from(style.bold == Some(true));
+            style.font_size = Some(size * font.scale[is_bold]);
+        }
         if emoji.is_some() {
             // It has one face, which prints in its own colours.
             (style.bold, style.italic, style.east_asian_font_family) = (None, None, None);
@@ -538,6 +547,7 @@ impl<'a> Styles<'a> {
         };
         let named = match named {
             _ if emoji.is_some() => WINDOWS_EMOJI,
+            _ if script_font.is_some() => script_font.map_or("", |font| font.windows),
             Some(named) => named,
             None if family == "Noto Sans CJK KR" => "Malgun Gothic",
             None => &family,
@@ -827,14 +837,19 @@ const WINDOWS_SHARES: &[(&str, (f64, f64))] = &[
     ("Aptos", (0.939, 0.2817)),
     ("Aptos Narrow", (0.939, 0.2817)),
     ("Arial Black", (1.1006, 0.3096)),
+    ("Ebrima", (1.079, 0.251)),
+    ("Leelawadee UI", (1.079, 0.251)),
     ("Malgun Gothic", (1.0884, 0.2417)),
     ("Microsoft JhengHei", (1.0757, 0.2544)),
     ("Microsoft YaHei", (1.0581, 0.2617)),
     ("MS Gothic", (0.8594, 0.1406)),
     ("MS PGothic", (0.8594, 0.1406)),
+    ("Nirmala UI", (1.079, 0.251)),
     ("Palatino Linotype", (1.0498, 0.2993)),
     (WINDOWS_EMOJI, (1.079, 0.251)),
     ("SimSun", (0.8594, 0.1406)),
+    ("Segoe UI", (1.079, 0.251)),
+    ("Tahoma", (1.0005, 0.2065)),
     ("Verdana", (1.0054, 0.21)),
     ("Yu Gothic", (0.9849, 0.3022)),
 ];

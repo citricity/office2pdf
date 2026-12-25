@@ -121,7 +121,7 @@ impl OfficeStandIn {
 
 /// More of them, for slides alone: the ones a sheet or a letter takes are
 /// left as they are until they are measured there.
-pub(crate) static SLIDE_STAND_INS: [OfficeStandIn; 14] = [
+pub(crate) static SLIDE_STAND_INS: [OfficeStandIn; 27] = [
     OfficeStandIn::new(
         "cambria",
         "Sarbria",
@@ -187,6 +187,114 @@ pub(crate) static SLIDE_STAND_INS: [OfficeStandIn; 14] = [
         "lucida sans unicode",
         "Sarcida",
         &[include_bytes!("../fonts/Sarcida-Regular.ttf")],
+    ),
+    OfficeStandIn::new(
+        "georgia",
+        "Sarorgia",
+        &[
+            include_bytes!("../fonts/Sarorgia-Regular.ttf"),
+            include_bytes!("../fonts/Sarorgia-Bold.ttf"),
+            include_bytes!("../fonts/Sarorgia-Italic.ttf"),
+            include_bytes!("../fonts/Sarorgia-BoldItalic.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "arial narrow",
+        "Sarrow",
+        &[
+            include_bytes!("../fonts/Sarrow-Regular.ttf"),
+            include_bytes!("../fonts/Sarrow-Bold.ttf"),
+            include_bytes!("../fonts/Sarrow-Italic.ttf"),
+            include_bytes!("../fonts/Sarrow-BoldItalic.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "book antiqua",
+        "Sarqua",
+        &[
+            include_bytes!("../fonts/Sarqua-Regular.ttf"),
+            include_bytes!("../fonts/Sarqua-Bold.ttf"),
+            include_bytes!("../fonts/Sarqua-Italic.ttf"),
+            include_bytes!("../fonts/Sarqua-BoldItalic.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "palatino linotype",
+        "Sarlatino",
+        &[
+            include_bytes!("../fonts/Sarlatino-Regular.ttf"),
+            include_bytes!("../fonts/Sarlatino-Bold.ttf"),
+            include_bytes!("../fonts/Sarlatino-Italic.ttf"),
+            include_bytes!("../fonts/Sarlatino-BoldItalic.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "bookman old style",
+        "Sarokman",
+        &[
+            include_bytes!("../fonts/Sarokman-Regular.ttf"),
+            include_bytes!("../fonts/Sarokman-Bold.ttf"),
+            include_bytes!("../fonts/Sarokman-Italic.ttf"),
+            include_bytes!("../fonts/Sarokman-BoldItalic.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "constantia",
+        "Sarstantia",
+        &[
+            include_bytes!("../fonts/Sarstantia-Regular.ttf"),
+            include_bytes!("../fonts/Sarstantia-Bold.ttf"),
+            include_bytes!("../fonts/Sarstantia-Italic.ttf"),
+            include_bytes!("../fonts/Sarstantia-BoldItalic.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "candara",
+        "Sarndara",
+        &[
+            include_bytes!("../fonts/Sarndara-Regular.ttf"),
+            include_bytes!("../fonts/Sarndara-Bold.ttf"),
+            include_bytes!("../fonts/Sarndara-Italic.ttf"),
+            include_bytes!("../fonts/Sarndara-BoldItalic.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "corbel",
+        "Sarbel",
+        &[
+            include_bytes!("../fonts/Sarbel-Regular.ttf"),
+            include_bytes!("../fonts/Sarbel-Bold.ttf"),
+            include_bytes!("../fonts/Sarbel-Italic.ttf"),
+            include_bytes!("../fonts/Sarbel-BoldItalic.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "segoe ui",
+        "Sargoe",
+        &[
+            include_bytes!("../fonts/Sargoe-Regular.ttf"),
+            include_bytes!("../fonts/Sargoe-Bold.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "century",
+        "Sarentury",
+        &[include_bytes!("../fonts/Sarentury-Regular.ttf")],
+    ),
+    OfficeStandIn::new(
+        "microsoft sans serif",
+        "Sarsans",
+        &[include_bytes!("../fonts/Sarsans-Regular.ttf")],
+    ),
+    OfficeStandIn::new(
+        "impact",
+        "Sarpact",
+        &[include_bytes!("../fonts/Sarpact-Regular.ttf")],
+    ),
+    OfficeStandIn::new(
+        "haettenschweiler",
+        "Sarschweiler",
+        &[include_bytes!("../fonts/Sarschweiler-Regular.ttf")],
     ),
     // Filed as `Selawik` at weight 300, beside the regular and the bold.
     OfficeStandIn::new(
@@ -411,6 +519,19 @@ mod tests {
             ("Sarmond", &[400, 700]),
             ("Sarklin", &[400]),
             ("Sarcida", &[400]),
+            ("Sarorgia", &[400, 700, 400, 700]),
+            ("Sarrow", &[400, 700, 400, 700]),
+            ("Sarqua", &[400, 700, 400, 700]),
+            ("Sarlatino", &[400, 700, 400, 700]),
+            ("Sarokman", &[400, 700, 400, 700]),
+            ("Sarstantia", &[400, 700, 400, 700]),
+            ("Sarndara", &[400, 700, 400, 700]),
+            ("Sarbel", &[400, 700, 400, 700]),
+            ("Sargoe", &[400, 700]),
+            ("Sarentury", &[400]),
+            ("Sarsans", &[400]),
+            ("Sarpact", &[400]),
+            ("Sarschweiler", &[400]),
             ("Selawik", &[300]),
             ("Selawik", &[600]),
             ("Sarbria", &[400, 700, 400, 700]),
@@ -539,6 +660,95 @@ mod tests {
                 ],
                 733,
             ),
+            (
+                "georgia",
+                &[
+                    "georgia-regular",
+                    "georgia-bold",
+                    "georgia-italic",
+                    "georgia-bold-italic",
+                ],
+                509,
+            ),
+            (
+                "arial narrow",
+                &[
+                    "arial-narrow-regular",
+                    "arial-narrow-bold",
+                    "arial-narrow-italic",
+                    "arial-narrow-bold-italic",
+                ],
+                563,
+            ),
+            (
+                "book antiqua",
+                &[
+                    "book-antiqua-regular",
+                    "book-antiqua-bold",
+                    "book-antiqua-italic",
+                    "book-antiqua-bold-italic",
+                ],
+                547,
+            ),
+            (
+                "palatino linotype",
+                &[
+                    "palatino-linotype-regular",
+                    "palatino-linotype-bold",
+                    "palatino-linotype-italic",
+                    "palatino-linotype-bold-italic",
+                ],
+                674,
+            ),
+            (
+                "bookman old style",
+                &[
+                    "bookman-old-style-regular",
+                    "bookman-old-style-bold",
+                    "bookman-old-style-italic",
+                    "bookman-old-style-bold-italic",
+                ],
+                372,
+            ),
+            (
+                "constantia",
+                &[
+                    "constantia-regular",
+                    "constantia-bold",
+                    "constantia-italic",
+                    "constantia-bold-italic",
+                ],
+                454,
+            ),
+            (
+                "candara",
+                &[
+                    "candara-regular",
+                    "candara-bold",
+                    "candara-italic",
+                    "candara-bold-italic",
+                ],
+                668,
+            ),
+            (
+                "corbel",
+                &[
+                    "corbel-regular",
+                    "corbel-bold",
+                    "corbel-italic",
+                    "corbel-bold-italic",
+                ],
+                650,
+            ),
+            ("segoe ui", &["segoe-ui-regular", "segoe-ui-bold"], 332),
+            ("century", &["century-regular"], 372),
+            (
+                "microsoft sans serif",
+                &["microsoft-sans-serif-regular"],
+                726,
+            ),
+            ("impact", &["impact-regular"], 393),
+            ("haettenschweiler", &["haettenschweiler-regular"], 239),
             ("consolas", &["consolas-regular", "consolas-bold"], 746),
             ("arial", &["arial-hebrew-regular", "arial-hebrew-bold"], 58),
             (
@@ -558,6 +768,8 @@ mod tests {
                 .find(|stand_in| stand_in.requested == requested)
                 .expect("a bundled stand-in");
             assert_eq!(stand_in.fonts().len(), styles.len());
+            // Some faces have a few more than the least complete one.
+            let mut fewest = usize::MAX;
             for (font, style) in stand_in.fonts().iter().zip(styles) {
                 let target = &targets[*style];
                 let instance = crate::render::pdf::measured_instance(font);
@@ -579,8 +791,9 @@ mod tests {
                     assert_eq!(units, advance.as_u64(), "{style} {character:?}");
                     checked += 1;
                 }
-                assert_eq!(checked, characters, "{style}");
+                fewest = fewest.min(checked);
             }
+            assert_eq!(fewest, characters, "{requested}");
         }
     }
 

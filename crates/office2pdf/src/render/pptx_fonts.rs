@@ -275,20 +275,27 @@ const INSTALLED: &[(&str, &str)] = &[
     ("segoe ui light", "Selawik Light"),
     ("segoe ui semibold", "Selawik Semibold"),
     ("segoe ui semilight", "Selawik Light"),
+    ("segoe ui", "Sargoe"),
+    ("georgia", "Sarorgia"),
+    ("arial narrow", "Sarrow"),
+    ("candara", "Sarndara"),
+    ("corbel", "Sarbel"),
+    ("impact", "Sarpact"),
+    ("haettenschweiler", "Sarschweiler"),
     ("symbol", "Wine Symbol"),
     ("wingdings", "Wine Wingdings"),
-    ("book antiqua", "Times New Roman"),
-    ("bookman old style", "Times New Roman"),
+    ("book antiqua", "Sarqua"),
+    ("bookman old style", "Sarokman"),
     ("cambria math", "Cambria"),
-    ("century", "Times New Roman"),
+    ("century", "Sarentury"),
     ("century schoolbook", "Times New Roman"),
-    ("constantia", "Cambria"),
+    ("constantia", "Sarstantia"),
     ("lucida console", "DejaVu Sans Mono"),
     ("leelawadee ui", "Segoe UI"),
-    ("microsoft sans serif", "Arial"),
+    ("microsoft sans serif", "Sarsans"),
     ("nirmala ui", "Segoe UI"),
-    ("palatino", "Times New Roman"),
-    ("palatino linotype", "Times New Roman"),
+    ("palatino", "Palatino Linotype"),
+    ("palatino linotype", "Sarlatino"),
     ("segoe print", "Comic Sans MS"),
     ("segoe script", "Comic Sans MS"),
     ("sylfaen", "Times New Roman"),
@@ -430,6 +437,150 @@ const HEBREW_STAND_INS: &[(&str, &str)] = &[
     ("times new roman", "Sarvrit Serif"),
 ];
 
+/// A free font for the letters of a script, where a machine lacks the font of
+/// Windows that PowerPoint draws them in.
+pub(super) struct ScriptFont {
+    /// The font of Windows, whose lines are as high as they were.
+    pub(super) windows: &'static str,
+    pub(super) family: &'static str,
+    /// The size, against that of the text, at which its words are as wide as
+    /// those of the Windows font: measured on a sentence, regular and bold.
+    pub(super) scale: [f64; 2],
+}
+
+const fn script_font(
+    windows: &'static str,
+    family: &'static str,
+    regular: f64,
+    bold: f64,
+) -> ScriptFont {
+    ScriptFont {
+        windows,
+        family,
+        scale: [regular, bold],
+    }
+}
+
+/// The scripts by their characters, each with its fonts: the last one also
+/// draws text that names a font without the script.
+const SCRIPT_FONTS: &[(&[(u32, u32)], &[ScriptFont])] = &[
+    (
+        ARABIC,
+        &[
+            script_font("Tahoma", "Noto Sans Arabic", 1.035, 1.095),
+            script_font("Segoe UI", "Noto Sans Arabic", 1.045, 0.94),
+            script_font("Calibri", "Noto Naskh Arabic", 0.945, 0.94),
+            script_font("Arial", "Noto Naskh Arabic", 0.895, 0.88),
+        ],
+    ),
+    (
+        HEBREW,
+        &[
+            script_font("Tahoma", "Noto Sans Hebrew", 1.047, 1.133),
+            script_font("Segoe UI", "Noto Sans Hebrew", 0.994, 1.006),
+        ],
+    ),
+    (
+        &[(0x0E00, 0x0E7F)],
+        &[
+            script_font("Tahoma", "Noto Sans Thai", 1.046, 1.08),
+            script_font("Leelawadee UI", "Noto Sans Thai", 0.94, 1.018),
+        ],
+    ),
+    (
+        &[(0x1780, 0x17FF)],
+        &[script_font(
+            "Leelawadee UI",
+            "Noto Sans Khmer",
+            1.168,
+            1.111,
+        )],
+    ),
+    (
+        &[(0x0900, 0x097F)],
+        &[script_font(
+            "Nirmala UI",
+            "Noto Sans Devanagari",
+            1.057,
+            1.055,
+        )],
+    ),
+    (
+        &[(0x0980, 0x09FF)],
+        &[script_font("Nirmala UI", "Noto Sans Bengali", 1.067, 1.113)],
+    ),
+    (
+        &[(0x0A00, 0x0A7F)],
+        &[script_font("Nirmala UI", "Noto Sans Gurmukhi", 1.08, 1.091)],
+    ),
+    (
+        &[(0x0A80, 0x0AFF)],
+        &[script_font(
+            "Nirmala UI",
+            "Noto Sans Gujarati",
+            1.123,
+            1.117,
+        )],
+    ),
+    (
+        &[(0x0B80, 0x0BFF)],
+        &[script_font("Nirmala UI", "Noto Sans Tamil", 1.247, 1.247)],
+    ),
+    (
+        &[(0x0C00, 0x0C7F)],
+        &[script_font("Nirmala UI", "Noto Sans Telugu", 1.128, 1.123)],
+    ),
+    (
+        &[(0x0C80, 0x0CFF)],
+        &[script_font("Nirmala UI", "Noto Sans Kannada", 1.12, 1.131)],
+    ),
+    (
+        &[(0x0D00, 0x0D7F)],
+        &[script_font(
+            "Nirmala UI",
+            "Noto Sans Malayalam",
+            1.146,
+            1.096,
+        )],
+    ),
+    (
+        &[(0x0D80, 0x0DFF)],
+        &[script_font("Nirmala UI", "Noto Sans Sinhala", 0.991, 1.072)],
+    ),
+    (
+        &[(0x1200, 0x137F)],
+        &[script_font("Ebrima", "Noto Sans Ethiopic", 1.096, 1.126)],
+    ),
+];
+const ARABIC: &[(u32, u32)] = &[
+    (0x0600, 0x06FF),
+    (0x0750, 0x077F),
+    (0xFB50, 0xFDFF),
+    (0xFE70, 0xFEFC),
+];
+const HEBREW: &[(u32, u32)] = &[(0x0590, 0x05FF), (0xFB1D, 0xFB4F)];
+
+/// What draws `text` naming `family` here, where it is in a script of
+/// [`SCRIPT_FONTS`] and this machine lacks the font it prints in.
+pub(super) fn script_stand_in(family: &str, text: &str) -> Option<&'static ScriptFont> {
+    let holds = |ranges: &[(u32, u32)]| {
+        text.chars().any(|character| {
+            let code = character as u32;
+            (ranges.iter()).any(|(first, last)| (*first..=*last).contains(&code))
+        })
+    };
+    let (ranges, fonts) = SCRIPT_FONTS.iter().find(|(ranges, _)| holds(ranges))?;
+    let named = |font: &&ScriptFont| {
+        font.windows.eq_ignore_ascii_case(family) || is_stand_in(family, font.windows)
+    };
+    let font = fonts.iter().find(named);
+    // Hebrew has letters made for its other fonts.
+    let usual = (*ranges != HEBREW).then(|| fonts.last()).flatten();
+    let font = font.or(usual)?;
+    (!is_primary_font_available(font.windows) && is_primary_font_available(font.family))
+        .then_some(font)
+}
+
 /// The font to draw the Hebrew `text` naming `family` in, where this machine
 /// lacks the one PowerPoint draws it in: Arial where `family` has no Hebrew.
 pub(super) fn hebrew_stand_in(family: &str, text: &str) -> Option<&'static str> {
@@ -456,7 +607,6 @@ const ASCII_ADVANCES: &[(&str, Faces)] = &[
     ("segoe ui light", Faces::Italic),
     ("segoe ui semibold", Faces::Italic),
     ("segoe ui semilight", Faces::Italic),
-    ("palatino linotype", Faces::BoldAndItalic),
     ("simsun", Faces::One),
     ("verdana", Faces::BoldAndItalic),
     ("yu gothic", Faces::Bold),

@@ -792,6 +792,11 @@ fn table_entry(normalized_family: &str) -> Option<(FamilyClass, &'static [&'stat
         // bundled Wine Tahoma has Tahoma's own widths, so it leads both.
         "tahoma" => (SansSerif, &["Wine Tahoma", "Liberation Sans", "Arimo"]),
         "georgia" => (Serif, &["DejaVu Serif"]),
+        // The fonts made here for slides: what draws the characters they lack.
+        "sarentury" | "sarlatino" | "sarmond" | "sarokman" | "sarorgia" | "sarqua"
+        | "sarstantia" => (Serif, SERIF_SUBSTITUTES),
+        "sarbel" | "sarcida" | "sargoe" | "sarklin" | "sarlite" | "sarndara" | "sarpact"
+        | "sarrow" | "sarsans" | "sarschweiler" => (SansSerif, SANS_SERIF_SUBSTITUTES),
         "consolas" => (Monospace, &["Inconsolata"]),
         "trebuchet ms" => (SansSerif, &["Sarchet", "Ubuntu"]),
         "century gothic" => (SansSerif, &["Sartury Emo"]),
@@ -1205,6 +1210,19 @@ pub(crate) fn has_kerning_twin(font_family: &str) -> bool {
         "franklin gothic medium" => &["Sarklin"],
         "garamond" => &["Sarmond"],
         "trebuchet ms" => &["Sarchet"],
+        "georgia" => &["Sarorgia"],
+        "arial narrow" => &["Sarrow"],
+        "book antiqua" => &["Sarqua"],
+        "palatino linotype" => &["Sarlatino"],
+        "bookman old style" => &["Sarokman"],
+        "constantia" => &["Sarstantia"],
+        "candara" => &["Sarndara"],
+        "corbel" => &["Sarbel"],
+        "segoe ui" => &["Sargoe"],
+        "century" => &["Sarentury"],
+        "microsoft sans serif" => &["Sarsans"],
+        "impact" => &["Sarpact"],
+        "haettenschweiler" => &["Sarschweiler"],
         _ => &[],
     };
     twins.iter().any(|twin| is_primary_font_available(twin))
@@ -1381,7 +1399,13 @@ pub(crate) fn family_is_serif(font_family: &str) -> bool {
             | "century schoolbook"
             | "caladea"
             | "sarbria"
+            | "sarentury"
+            | "sarlatino"
             | "sarmond"
+            | "sarokman"
+            | "sarorgia"
+            | "sarqua"
+            | "sarstantia"
             | "sarvrit serif"
             | "tinos"
     ) {
