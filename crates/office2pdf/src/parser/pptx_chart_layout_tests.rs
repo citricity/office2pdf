@@ -3041,3 +3041,21 @@ fn a_stated_3d_axis_counts_by_its_own_length() {
     };
     assert!(unit_is_five(0.67) && !unit_is_five(0.85));
 }
+
+/// PowerPoint counts a row begun within the half of the chart as one, and
+/// leaves out the entries after the last.
+#[test]
+fn a_legend_under_a_plot_has_the_rows_powerpoint_counts() {
+    let entries: Vec<String> = (0..12)
+        .map(|at| format!("Person{at} Surname{at}"))
+        .collect();
+    let entries: Vec<&str> = entries.iter().map(String::as_str).collect();
+    let xml: String = chart_xml(2, PIE, &names(&entries), &[1.0; 12], 12)
+        .replace("</c:plotArea>", &legend("b", ""));
+    let shown = |height: u32| {
+        let deck: Vec<u8> = deck_sized(&xml, 180 * 12_700, height * 12_700);
+        let (_, source) = drawn_with(&deck, &ConvertOptions::default());
+        labels_where(&source, |text| text.starts_with("Person")).len()
+    };
+    assert_eq!([90, 110, 130, 150, 170].map(shown), [3, 3, 4, 4, 5]);
+}
