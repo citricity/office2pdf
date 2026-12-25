@@ -10985,19 +10985,37 @@ pub(super) fn generate_smartart(out: &mut String, smartart: &SmartArt, width: f6
     }
     let _ = writeln!(
         out,
-        "#block(width: {}pt, height: {}pt, inset: 10pt)[",
+        "#block(width: {}pt, height: {}pt, inset: 10pt)[#context {{\n\
+         let (w, h) = ({}pt, {}pt)\n\
+         let list(step, col) = {{\n\
+         let item(depth, body) = pad(left: calc.min(depth * step, col / 2), body)",
         format_f64(width),
         format_f64(height),
+        format_f64((width - 20.0).max(1.0)),
+        format_f64((height - 20.0).max(1.0)),
     );
     for node in &smartart.items {
-        let _ = writeln!(
-            out,
-            "#pad(left: {}pt)[{}]",
-            format_f64(node.depth as f64 * 16.0),
-            escape_typst(&node.text),
-        );
+        let lines: Vec<String> = node.text.split('\n').map(escape_typst).collect();
+        let _ = writeln!(out, "item({})[{}]", node.depth, lines.join(" \\\n"));
     }
-    out.push_str("]\n");
+    // As large as the rest of the page's text where that has room, else
+    // smaller and in columns, so that no line runs off the slide.
+    out.push_str(
+        "}\n\
+         let shown = none\n\
+         if measure(block(width: w, list(16pt, w))).height <= h { shown = list(16pt, w) }\n\
+         for (size, count) in ((9pt, 1), (8pt, 2), (7pt, 2), (6pt, 3), (5pt, 4), (4pt, 6), \
+         (3pt, 8), (2pt, 12), (1pt, 20)) {\n\
+         if shown != none { break }\n\
+         let col = calc.max(1pt, (w - (count - 1) * size) / count)\n\
+         let body = { set text(size: size); list(1.5 * size, col) }\n\
+         if measure(block(width: col, body)).height <= count * h * 0.9 or size == 1pt {\n\
+         shown = columns(count, gutter: size, body)\n\
+         }\n\
+         }\n\
+         shown\n\
+         }]\n",
+    );
 }
 
 #[cfg(test)]
