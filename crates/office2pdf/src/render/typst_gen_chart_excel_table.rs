@@ -200,7 +200,8 @@ impl<'a> DataTable<'a> {
             .iter()
             .map(|category| {
                 if let Some(most) = most {
-                    return side_label_lines(
+                    return name_lines(
+                        chart,
                         &formatted_category_axis_label(chart, category),
                         (band - SLIDE_HEADER_CLEARANCE_PT).max(self.face.size / 2.0),
                         most,

@@ -80,6 +80,9 @@ include_hidden_slides: boolean,
  * box set to `vertOverflow="clip"` or `"ellipsis"` has no room for.
  * So is the text of a shape without a place: neither the slide nor, for a
  * placeholder, its layout and master state a position or a size.
+ * Charts print the names of their categories whole, not cut short with an
+ * ellipsis, and every entry of their legends, though these may then
+ * overlap other parts of the chart.
  * Defaults to `false`: PowerPoint leaves them out of its PDF export.
  */
 include_hidden_objects: boolean, 

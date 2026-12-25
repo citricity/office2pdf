@@ -89,6 +89,9 @@ const LEGEND_KEY_SHIFT_PT: f64 = 0.75;
 /// it spreads evenly, but no wider than this share of the chart.
 const LEGEND_ROW_STRETCH: f64 = 1.2;
 const LEGEND_ROW_SHARE: f64 = 0.9;
+/// What a row takes on top of its pitch where PowerPoint counts how many rows
+/// a legend may have.
+const LEGEND_CUT_ROW_PT: f64 = 0.55;
 /// What the columns of a legend of several rows leave of that width at least.
 const LEGEND_GRID_SPARE_PT: f64 = 1.0;
 /// How much nearer the chart area's edge a legend of several rows ends.
@@ -168,6 +171,8 @@ const SLIDE_SIDE_CATEGORY_TRIM: (f64, f64) = (10.4, 0.42);
 const STATED_SIDE_LABEL_EDGE_PT: f64 = 1.7;
 /// What the last value label under such a plot keeps clear of it.
 const STATED_FOOT_LABEL_EDGE_PT: f64 = 6.05;
+/// The share of a category's slot beside a stated 3-D plot that its name gets.
+const STATED_3D_SLOT_SHARE: f64 = 0.8;
 /// What labels beside a plot that had to move give up of half the chart:
 /// 155.4pt fit in a chart 329.2pt wide, and 156 do not.
 const CROWDED_SIDE_LABEL_TRIM_PT: f64 = 9.0;
@@ -1149,6 +1154,8 @@ struct Legend<'a> {
     on_slide: bool,
     /// The lines of the tallest entry.
     most_lines: usize,
+    /// List every entry, whether or not there is room.
+    whole_names: bool,
     /// The widest entry as it would stand beside the plot without a stated box.
     free_w: f64,
     /// How many columns the entries fill in a stated box, one row of them
@@ -1294,6 +1301,7 @@ impl<'a> Legend<'a> {
             rows: Vec::new(),
             empty_rows: 0,
             on_slide: chart.axis_details.on_slide,
+            whole_names: chart.axis_details.whole_names,
             most_lines: 1,
             free_w: 0.0,
             box_columns: 1,
@@ -1310,8 +1318,19 @@ impl<'a> Legend<'a> {
         };
         if legend.position.is_horizontal() {
             legend.rows = legend.break_rows();
-            let most: f64 = frame.1 / 2.0 / legend.row_pitch();
-            if legend.on_slide && legend.stated.is_none() && legend.rows.len() as f64 > most {
+            // PowerPoint keeps the rows that half the chart holds, the last one
+            // in part, or under a title in full.
+            let titled: bool = ChartTitle::new(chart, frame.0).band > 0.0;
+            let most: f64 = if titled {
+                frame.1 / 2.0 / legend.row_pitch()
+            } else {
+                (frame.1 / 2.0 / (legend.row_pitch() + LEGEND_CUT_ROW_PT)).ceil()
+            };
+            if legend.on_slide
+                && legend.stated.is_none()
+                && !legend.whole_names
+                && legend.rows.len() as f64 > most
+            {
                 legend.rows.truncate((most as usize).max(1));
                 legend.empty_rows = usize::from(most > 1.0);
             }
@@ -1491,7 +1510,7 @@ impl<'a> Legend<'a> {
     }
 
     fn entry_height(&self, entry: &LegendEntry) -> f64 {
-        let lines: usize = if self.on_slide {
+        let lines: usize = if self.on_slide && !self.whole_names {
             self.most_lines
         } else {
             entry.lines.len()
@@ -1624,7 +1643,12 @@ impl<'a> Legend<'a> {
         let column_w: f64 = stated.w / columns as f64;
         let lead: f64 =
             (column_w - self.widest_entry() - self.side_space()) / 2.0 + BOX_COLUMN_LEAD_PT;
-        for (at, entry) in self.entries.iter().take(rows * columns).enumerate() {
+        let shown: usize = if self.whole_names {
+            count
+        } else {
+            rows * columns
+        };
+        for (at, entry) in self.entries.iter().take(shown).enumerate() {
             let x: f64 = stated.x + (at % columns) as f64 * column_w + lead;
             self.write_entry(out, chart, entry, x, baseline(at / columns), attrs);
         }
@@ -1646,7 +1670,7 @@ impl<'a> Legend<'a> {
         let mut shown: usize = 0;
         let mut height: f64 = 0.0;
         for entry in &self.entries {
-            if shown > 0 && height + self.entry_height(entry) > room {
+            if shown > 0 && height + self.entry_height(entry) > room && !self.whole_names {
                 break;
             }
             height += self.entry_height(entry);
@@ -1662,7 +1686,7 @@ impl<'a> Legend<'a> {
             (None, LegendPosition::TopRight) => {
                 top + LEGEND_ROW_LEAD_PT + 0.3 - SIDE_LEGEND_ROW_PT / 2.0
             }
-            _ => (top + foot - height) / 2.0,
+            _ => ((top + foot - height) / 2.0).max(top.min(h)),
         };
         for entry in self.entries.iter().take(shown) {
             let baseline: f64 = y + self.row_pitch() / 2.0 + self.key_drop();
@@ -1746,7 +1770,7 @@ impl<'a> Legend<'a> {
 /// are cut short.
 fn plan_categories(chart: &Chart, face: &Face, plot_w: f64, free_h: f64) -> CategoryPlan {
     let mut plan: CategoryPlan = arrange_categories(chart, face, plot_w);
-    if let Some(deg) = plan.turn {
+    if let Some(deg) = plan.turn.filter(|_| !chart.axis_details.whole_names) {
         let turn: f64 = deg.to_radians();
         let on_slide: bool = chart.axis_details.on_slide;
         let lean: f64 = if on_slide {
@@ -1775,7 +1799,7 @@ fn cut_to_room(chart: &Chart, plan: &mut CategoryPlan, face: &Face, room: f64) {
     let reach: f64 = room - face.label_gap() - (face.ascent + face.descent) * turn.cos().abs();
     let longest: f64 = reach / turn.sin().abs().max(0.01);
     // With no room for a few letters the labels are left to overrun.
-    if longest < 2.0 * face.size {
+    if longest < 2.0 * face.size || chart.axis_details.whole_names {
         return;
     }
     for line in plan.labels.iter_mut().flat_map(|(_, lines)| lines) {
@@ -1809,6 +1833,18 @@ fn shorten_at_words(text: &mut String, face: &Face, max_w: f64) {
     text.truncate(end.max(first));
     text.truncate(text.trim_end().len());
     text.push_str(ELLIPSIS);
+}
+
+/// [`side_label_lines`], or where names print whole as many lines as this one
+/// takes, wide enough for each of its words.
+fn name_lines(chart: &Chart, text: &str, max_w: f64, most: usize, face: &Face) -> Vec<String> {
+    if !chart.axis_details.whole_names {
+        return side_label_lines(text, max_w, most, face);
+    }
+    let widest: f64 = (text.split_whitespace())
+        .map(|word| face.width(word))
+        .fold(0.0, f64::max);
+    flowed_lines(text, max_w.max(widest + 0.1), face)
 }
 
 /// The lines of a label beside the plot, at most `most` of them: what is left
@@ -2073,7 +2109,7 @@ fn slant_overhang(plan: &CategoryPlan, face: &Face, chart: &Chart, plot_w: f64) 
     };
     // PowerPoint makes way for the label nearest the edge alone, and lets a
     // longer one behind it run past the chart's.
-    let nearest: Option<f64> = if deg < 0.0 {
+    let nearest: Option<f64> = if (deg < 0.0) != chart.axis_details.pose.category_reversed {
         plan.labels.first().map(reach)
     } else {
         plan.labels.last().map(reach)
@@ -2223,6 +2259,20 @@ fn run_beside_crossing(room: f64, band: f64, share: f64) -> f64 {
     }
 }
 
+/// Whether PowerPoint reads bars against the other value axis because their
+/// own, the second one, is deleted. Bars that would stand on the first axis'
+/// ones then are left alone.
+fn reads_one_scale(chart: &Chart) -> bool {
+    chart.axis_details.on_slide
+        && !chart.value_axis_deleted
+        && chart_secondary_axis(chart).is_some_and(|axis| axis.deleted)
+        && (chart.grouping == ChartGrouping::Clustered
+            || chart.grouping != ChartGrouping::PercentStacked
+                && (chart.series.iter())
+                    .filter(|series| series.value_axis == ChartValueAxisRole::Secondary)
+                    .all(|series| !stacks(chart, series)))
+}
+
 /// Draw `chart` over a frame `(width, height)`.
 pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let chart: &Chart = &with_windows_defaults(chart);
@@ -2247,6 +2297,13 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let view: Option<crate::ir::ChartView3d> = three_d::view_of(chart);
     if view.is_some() {
         scaled = three_d::without_headroom(scaled);
+    }
+    // PowerPoint reads the bars of a deleted second axis against the one left.
+    let one_scale: bool = reads_one_scale(chart);
+    if one_scale {
+        for series in &mut scaled.series {
+            series.value_axis = ChartValueAxisRole::Primary;
+        }
     }
     let scaled: &Chart = &scaled;
 
@@ -2473,20 +2530,41 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         stated_plot_rect(chart, Some(frame), 0.0).map(|(x, y, w, h)| Plot { x, y, w, h });
     // On a slide a stated plot stands where its labels stay in the chart.
     let held: bool = details.on_slide && view.is_none() && !chart.categories.is_empty();
+    if let (Some(plot), Some(_)) = (&mut stated, &view) {
+        // A box without any extent cannot be turned.
+        (plot.w, plot.h) = (plot.w.max(1.0), plot.h.max(1.0));
+    }
     let mut crowded = false;
+    // From the ends of the plot to where the outer value labels want the
+    // chart's edges.
+    let mut foot_ends: (f64, f64) = (STATED_FOOT_LABEL_EDGE_PT, STATED_FOOT_LABEL_EDGE_PT);
     // The lowest its foot can stand over one line of labels.
     let lowest_foot =
         |face: &Face| -> f64 { frame_h - STATED_SIDE_LABEL_EDGE_PT - face.descent - face.drop() };
     if let (Some(plot), true) = (&mut stated, held && (horizontal || xy) && bottom_labels) {
         let posed: &Chart = x_chart.as_ref().unwrap_or(scaled);
         let scale: ValueScale = value_scale(posed, ChartValueAxisRole::Primary, plot.w, true);
-        let last: f64 = tick_labels(posed, ChartValueAxisRole::Primary, scale)
-            .last()
-            .map_or(0.0, |label| bottom_face.width(label));
-        let over: f64 = plot.x + plot.w + last / 2.0 + STATED_FOOT_LABEL_EDGE_PT - frame_w;
+        let labels: Vec<String> = tick_labels(posed, ChartValueAxisRole::Primary, scale);
+        let reach = |label: Option<&String>| -> f64 {
+            label.map_or(0.0, |label| bottom_face.width(label)) / 2.0 + STATED_FOOT_LABEL_EDGE_PT
+        };
+        let ends: [f64; 2] = [reach(labels.first()), reach(labels.last())];
+        foot_ends = if scale.reversed {
+            (ends[1], ends[0])
+        } else {
+            (ends[0], ends[1])
+        };
+        let over: f64 = plot.x + plot.w + foot_ends.1 - frame_w;
         if over > 0.0 {
             plot.x -= over;
             crowded = horizontal;
+        }
+        // Names inside the plot leave its first value label at the edge.
+        let inside: bool = horizontal && side_seat(scale).share() > 0.0;
+        if inside && plot.x < foot_ends.0 {
+            plot.x = foot_ends.0;
+            plot.w = plot.w.min(frame_w - foot_ends.1 - plot.x).max(MIN_PLOT_PT);
+            crowded = true;
         }
         if horizontal && plot.bottom() > lowest_foot(bottom_face) {
             let y: f64 = (plot.y + lowest_foot(bottom_face) - plot.bottom()).max(0.0);
@@ -2543,8 +2621,10 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         horizontal,
         units,
     );
-    let secondary_scale: Option<ValueScale> = secondary
-        .map(|_| value_scale_in(scaled, ChartValueAxisRole::Secondary, flat_h, false, units));
+    let secondary_scale: Option<ValueScale> = secondary.map(|_| match one_scale {
+        true => value_scale_primary,
+        false => value_scale_in(scaled, ChartValueAxisRole::Secondary, flat_h, false, units),
+    });
     let right_labels: Vec<String> = secondary_drawn
         .zip(secondary_scale)
         .map_or_else(Vec::new, |(_, scale)| {
@@ -2568,31 +2648,88 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     } else {
         frame_w / 2.0 - SIDE_CATEGORY_TRIM_PT
     };
-    let side_room: f64 = if crowded {
-        frame_w / 2.0 - CROWDED_SIDE_LABEL_TRIM_PT
-    } else if let (Some(plot), true) = (&stated, details.on_slide) {
-        // What the stated plot leaves them, which PowerPoint keeps to.
-        let beside: f64 = if on_right {
-            frame_w - band_r - plot.x - plot.w
-        } else {
-            plot.x - band_l
-        };
-        (beside - left_face.clearance() - STATED_SIDE_LABEL_EDGE_PT).max(0.0)
-    } else {
-        automatic_side_room
-    };
     let side_lines: usize = if details.on_slide && horizontal {
         let slot: f64 =
             stated.map_or(automatic_h, |plot| plot.h) / chart.categories.len().max(1) as f64;
-        (slot * side_label_step(details, left_face, slot) as f64 / left_face.line) as usize
+        // In a stated 3-D plot they get less.
+        let share: f64 = if view.is_some() && stated.is_some() {
+            STATED_3D_SLOT_SHARE
+        } else {
+            1.0
+        };
+        let step: usize = side_label_step(details, left_face, slot);
+        (share * slot * step as f64 / left_face.line) as usize
     } else {
         usize::MAX
+    };
+    // What the names beside a stated plot take where they may be `room` wide.
+    let names_run = |room: f64| -> f64 {
+        if !(details.on_slide && horizontal && stated.is_some() && left_labels) {
+            return 0.0;
+        }
+        let widest: f64 = left_texts
+            .iter()
+            .map(|text| {
+                let lines = name_lines(chart, text, room, side_lines, left_face);
+                left_face.widest_seated(chart, &lines)
+            })
+            .fold(0.0, f64::max);
+        widest + left_face.clearance() + STATED_SIDE_LABEL_EDGE_PT
+    };
+    let crowded_room: f64 = frame_w / 2.0 - CROWDED_SIDE_LABEL_TRIM_PT;
+    let (names_beside, automatic_names): (f64, f64) =
+        (names_run(crowded_room), names_run(automatic_side_room));
+    // From the chart's edge to the line the names stand at.
+    let side_reach = |plot: &Plot| -> f64 {
+        let line: f64 = plot.x + side_seat(value_scale_primary).at * plot.w;
+        if on_right {
+            frame_w - band_r - line
+        } else {
+            line - band_l
+        }
+    };
+    if let (Some(plot), true) = (&mut stated, names_beside > 0.0 && outer_levels == 0) {
+        let edge: f64 = if view.is_some() {
+            0.0
+        } else {
+            STATED_SIDE_LABEL_EDGE_PT
+        };
+        let short: f64 = names_beside - side_reach(plot);
+        // Names at the left are cut to what room there is, if any. At the
+        // right the plot always makes way.
+        let makes_way: bool = on_right
+            || crowded
+            || details.whole_names
+            || side_reach(plot) - left_face.clearance() - edge <= 0.0;
+        if makes_way && short > 0.0 {
+            let (least, most): (f64, f64) = (
+                (band_l + foot_ends.0).min(plot.x),
+                (frame_w - band_r - foot_ends.1).max(plot.right()),
+            );
+            if on_right {
+                let right: f64 = plot.right() - short;
+                plot.x = (plot.x - short).max(least);
+                plot.w = (right - plot.x).max(MIN_PLOT_PT);
+            } else {
+                plot.x += short;
+                plot.w = (plot.w).min(most - plot.x).max(MIN_PLOT_PT);
+            }
+            crowded = true;
+        }
+    }
+    let side_room: f64 = if crowded {
+        crowded_room
+    } else if let (Some(plot), true) = (&stated, details.on_slide) {
+        // What the stated plot leaves them, which PowerPoint keeps to.
+        (side_reach(plot) - left_face.clearance() - STATED_SIDE_LABEL_EDGE_PT).max(0.0)
+    } else {
+        automatic_side_room
     };
     let left_lines: Vec<Vec<String>> = left_texts
         .iter()
         .map(|text| {
             if horizontal {
-                side_label_lines(text, side_room, side_lines, left_face)
+                name_lines(chart, text, side_room, side_lines, left_face)
             } else {
                 vec![text.clone()]
             }
@@ -2610,41 +2747,32 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         PLOT_INSET_PT
     };
     let mut moved = false;
-    if let Some(plot) = &mut stated {
-        if crowded {
-            // Once moved, the plot also makes way for the labels beside it.
-            let right: f64 = plot.x + plot.w;
-            let least: f64 = band_l + left_band - LABEL_EDGE_PT + STATED_SIDE_LABEL_EDGE_PT;
-            if !on_right && plot.x < least && least < right - MIN_PLOT_PT {
-                *plot = Plot {
-                    x: least,
-                    w: right - least,
-                    ..*plot
-                };
+    if let Some(plot) = &mut stated
+        && held
+        && !horizontal
+        && left_labels
+    {
+        if !on_right && side_seat(value_scale_primary).share() == 0.0 {
+            let least: f64 = left_face.clearance() + left_w + STATED_SIDE_LABEL_EDGE_PT;
+            moved = least > plot.x;
+            plot.x = plot.x.max(least);
+            if moved {
+                plot.w = plot.w.min(frame_w - plot.x).max(MIN_PLOT_PT);
             }
-        } else if held && !horizontal && left_labels {
-            if !on_right && side_seat(value_scale_primary).share() == 0.0 {
-                let least: f64 = left_face.clearance() + left_w + STATED_SIDE_LABEL_EDGE_PT;
-                moved = least > plot.x;
-                plot.x = plot.x.max(least);
-                if moved {
-                    plot.w = plot.w.min(frame_w - plot.x).max(MIN_PLOT_PT);
-                }
-                // So do those of a second axis, across the plot.
-                if let Some(face) = &secondary_face {
-                    let most: f64 = frame_w
-                        - face.widest(&right_labels)
-                        - face.clearance()
-                        - STATED_SIDE_LABEL_EDGE_PT;
-                    if plot.right() > most {
-                        plot.x = (most - plot.w).max(least.min(plot.x));
-                        plot.w = (most - plot.x).max(MIN_PLOT_PT);
-                    }
+            // So do those of a second axis, across the plot.
+            if let Some(face) = &secondary_face {
+                let most: f64 = frame_w
+                    - face.widest(&right_labels)
+                    - face.clearance()
+                    - STATED_SIDE_LABEL_EDGE_PT;
+                if plot.right() > most {
+                    plot.x = (most - plot.w).max(least.min(plot.x));
+                    plot.w = (most - plot.x).max(MIN_PLOT_PT);
                 }
             }
-            let least: f64 = left_face.line / 2.0;
-            plot.y = plot.y.max(least.min(frame_h - plot.h));
         }
+        let least: f64 = left_face.line / 2.0;
+        plot.y = plot.y.max(least.min(frame_h - plot.h));
     }
     let is_stated: bool = stated.is_some();
     // The names' column runs under an axis title.
@@ -2663,15 +2791,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     // How long the axis along the foot of a stated plot were at its automatic
     // length, which PowerPoint takes its unit for where it is the longer.
     let automatic_run: f64 = if held && horizontal && is_stated && left_labels {
-        let widest: f64 = left_texts
-            .iter()
-            .map(|text| {
-                let lines: Vec<String> =
-                    side_label_lines(text, automatic_side_room, side_lines, left_face);
-                left_face.widest_seated(chart, &lines)
-            })
-            .fold(0.0, f64::max);
-        room_w - LABEL_EDGE_PT - widest - left_face.clearance() - PLOT_INSET_PT
+        room_w - automatic_names + STATED_SIDE_LABEL_EDGE_PT - LABEL_EDGE_PT - PLOT_INSET_PT
     } else {
         0.0
     };
@@ -2680,6 +2800,9 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let foot_run = |plot_w: f64| -> f64 {
         if details.on_slide && stated.is_some() && !crowded {
             plot_w.max(automatic_run)
+        } else if view.is_some() && stated.is_some() {
+            // A 3-D plot's axis is as long as its names leave it.
+            room_w - PLOT_INSET_PT - names_beside
         } else if details.on_slide {
             room_w - 2.0 * PLOT_INSET_PT
         } else {
@@ -2712,7 +2835,16 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
                     value_scale(
                         scaled,
                         ChartValueAxisRole::Primary,
-                        foot_run(plot_w) * value_share,
+                        // A plot that made way has its axis' own length.
+                        if view.is_some() && details.on_slide && is_stated {
+                            if crowded {
+                                foot_run(plot_w)
+                            } else {
+                                (foot_run(plot_w) + PLOT_INSET_PT) * value_share
+                            }
+                        } else {
+                            foot_run(plot_w) * value_share
+                        },
                         true,
                     ),
                 ),

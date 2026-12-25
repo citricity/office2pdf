@@ -124,8 +124,11 @@
   whole
 }
 
+// What a line may break between, or a row of stacked text hold.
+#let o2p-parts(st, t) = if st.c or st.u { o2p-joined-clusters(t) } else { t.clusters() }
+
 // The letters of a part of a line. An equation stands as one.
-#let o2p-pptx-count(f) = if f.at(2).len() > 4 { 0 } else if f.at(2).len() > 3 { 1 } else { f.at(1).clusters().len() }
+#let o2p-pptx-count(f, styles) = if f.at(2).len() > 4 { 0 } else if f.at(2).len() > 3 { 1 } else { o2p-parts(styles.at(str(f.at(0))), f.at(1)).len() }
 
 // The style of the last letters of a part of a line: an emoji's sets anything
 // at the size of its picture.
@@ -158,7 +161,7 @@
       let snapped = 0
       let packed = 0
       let n = 0
-      for c in it.at(2).clusters() {
+      for c in (if st.u { o2p-joined-clusters(it.at(2)) } else { it.at(2).clusters() }) {
         let key = str(it.at(1)) + c
         let a = chars.at(key, default: none)
         if a == none {
@@ -409,11 +412,11 @@
                   let kern = 0
                   // A word may be broken over many lines: its letters are told
                   // apart once, and each line only looks at its own.
-                  if letters-of != i { (letters, letters-of, letters-from) = (if st.c { o2p-joined-clusters(it.at(2)) } else { it.at(2).clusters() }, i, 0) }
+                  if letters-of != i { (letters, letters-of, letters-from) = (o2p-parts(st, it.at(2)), i, 0) }
                   for from in range(letters-from, letters.len(), step: 500) {
                     for c in letters.slice(from, calc.min(from + 500, letters.len())) {
                       let key = str(it.at(1)) + c
-                      if key not in chars { chars.insert(key, measure((st.i)(c)).width / 1pt) }
+                      if key not in chars { chars.insert(key, if st.u { st.r } else { measure((st.i)(c)).width / 1pt }) }
                       let a = calc.max(snap(o2p-advance(c, chars.at(key), st), st) + st.t, 0)
                       kern = 0
                       if before != none and not (st.u or st.c or st.e == true) {
@@ -631,9 +634,10 @@
     for (fs, t, m, space, back) in frags {
         // Maths, kerning and joined clusters stay whole.
         if m.len() > 2 or styles.at(fs).c and not space { cut.push((fs, t, m, space, back)); continue }
-      for c in t.clusters() {
-        let fst = styles.at(fs)
-        cut.push((fs, c, (if space { m.at(0) / t.clusters().len() } else if fst.u { fst.r + fst.t } else { measure((fst.i)(c)).width / 1pt + m.at(1) }, m.at(1)), space, back))
+      let fst = styles.at(fs)
+      let parts = o2p-parts(fst, t)
+      for c in parts {
+        cut.push((fs, c, (if space { m.at(0) / parts.len() } else if fst.u { fst.r + fst.t } else { measure((fst.i)(c)).width / 1pt + m.at(1) }, m.at(1)), space, back))
       }
     }
     let used = cut.map(f => f.at(2).at(0)).sum(default: 0)
@@ -743,7 +747,7 @@
           if not joined and (l.fi == 2 or l.fi == 0 and seen.any(f => own.at(str(f.at(0))).e == true)) {
             let lack = spaces.map(f => calc.max(f.at(1).len() * own.at(str(f.at(0))).z / 2 - f.at(2).at(0), 0)).sum(default: 0)
             if lack > 0 { ease = calc.min(room / lack, 1) }
-            let gaps = seen.map(o2p-pptx-count).sum(default: 0) - 1
+            let gaps = seen.map(f => o2p-pptx-count(f, own)).sum(default: 0) - 1
             if gaps > 0 { gap = (room - ease * lack) / gaps } else { x += room / 2 }
           } else if spaces.len() > 0 {
             extra = room / spaces.map(f => f.at(1).len()).sum()
@@ -759,10 +763,10 @@
         }
         let widths = frags.enumerate().map(((fi, f)) => {
           if f.at(3) { f.at(1).len() * space-width(f) } else {
-            f.at(2).at(0) + gap * (o2p-pptx-count(f) - int(fi + 1 == last))
+            f.at(2).at(0) + gap * (o2p-pptx-count(f, own) - int(fi + 1 == last))
           }
         })
-        let body(from, to) = {
+        let body(from, to, back) = {
           box(width: 0pt, height: l.asc * 1pt)
           // What has one style is set together, but each emoji is a picture of
           // its own.
@@ -790,7 +794,7 @@
                     box(width: (calc.max(a + st.t, 0) + gap) * 1pt, c)
                   }
                 } else if st.u {
-                  for c in t.clusters() {
+                  for c in o2p-joined-clusters(t) {
                     if c == "…" { text(c); continue }
                     // Turned about its corner: the middle of a box of no height is not its own.
                     box(width: (st.r + gap) * 1pt, height: 0pt, place(top + left, dy: (st.r - st.x) * 1pt, rotate(-90deg, origin: top + left, box(width: st.r * 1pt, height: st.r * 1pt, align(std.center, text(top-edge: st.b * 1pt, bottom-edge: (st.b - st.r) * 1pt, c))))))
@@ -810,7 +814,8 @@
                 }
               }
             }
-            (st.o)((st.i)(run))
+            // Typst mixes up what it sets right to left without kerning.
+            (st.o)((st.i)(if back { text(kerning: true, run) } else { run }))
             if st.e == none and frags.at(start).at(2).len() == 2 {
               let after = frags.at(start).at(2).at(1) + (if end >= last { 0 } else { gap })
               if after != 0 { std.h(after * 1pt) }
@@ -844,7 +849,7 @@
             box(width: room * 1pt, {
               set text(top-edge: l.asc * 1pt, bottom-edge: -l.desc * 1pt, dir: if back { rtl } else { ltr })
               set align(start)
-              body(from, to)
+              body(from, to, back)
             }))
           done += across
         }

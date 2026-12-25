@@ -47,7 +47,7 @@ pub(super) fn close_up_sparse_caches(xml: &str) -> Cow<'_, str> {
             places.insert(*index, place);
         }
     }
-    rewritten(xml, slots, &places).map_or(Cow::Borrowed(xml), Cow::Owned)
+    Cow::Owned(rewritten(xml, slots, &places))
 }
 
 /// The indices of all points held and the highest number of slots stated, or
@@ -85,16 +85,22 @@ fn number(e: &BytesStart<'_>, name: &[u8]) -> Option<usize> {
 }
 
 /// `xml` with every stated count cut to `slots` and every point moved to its
-/// place.
-fn rewritten(xml: &str, slots: usize, places: &HashMap<usize, usize>) -> Option<String> {
+/// place, and what the file says of single points (`<c:dLbl>`, `<c:dPt>`) with
+/// it. It ends where `xml` stops being well formed, as reading it does.
+fn rewritten(xml: &str, slots: usize, places: &HashMap<usize, usize>) -> String {
     let mut reader = Reader::from_str(xml);
     let mut writer = Writer::new(Vec::with_capacity(xml.len()));
-    let changed = |e: &BytesStart<'_>| -> Option<BytesStart<'static>> {
+    let changed = |e: &BytesStart<'_>, of_point: bool| -> Option<BytesStart<'static>> {
         let (name, value): (&str, usize) = match e.local_name().as_ref() {
             b"ptCount" => ("val", number(e, b"val")?.min(slots)),
             b"pt" => {
                 let index: usize = number(e, b"idx")?;
                 ("idx", *places.get(&index)?)
+            }
+            // What is said of a point that is not held stays off the others.
+            b"idx" if of_point && !places.is_empty() => {
+                let index: usize = number(e, b"val")?;
+                ("val", places.get(&index).copied().unwrap_or(slots))
             }
             _ => return None,
         };
@@ -107,16 +113,28 @@ fn rewritten(xml: &str, slots: usize, places: &HashMap<usize, usize>) -> Option<
         start.push_attribute((name, value.to_string().as_str()));
         Some(start)
     };
-    loop {
-        let event = match reader.read_event().ok()? {
+    // `<c:idx>` comes first in what belongs to a point.
+    let mut of_point = false;
+    while let Ok(event) = reader.read_event() {
+        let event = match event {
             Event::Eof => break,
-            Event::Start(e) => Event::Start(changed(&e).unwrap_or(e)),
-            Event::Empty(e) => Event::Empty(changed(&e).unwrap_or(e)),
+            Event::Start(e) => {
+                let event = Event::Start(changed(&e, of_point).unwrap_or_else(|| e.to_owned()));
+                of_point = matches!(e.local_name().as_ref(), b"dLbl" | b"dPt");
+                event
+            }
+            Event::Empty(e) => {
+                let event = Event::Empty(changed(&e, of_point).unwrap_or(e));
+                of_point = false;
+                event
+            }
             other => other,
         };
-        writer.write_event(event).ok()?;
+        if writer.write_event(event).is_err() {
+            break;
+        }
     }
-    String::from_utf8(writer.into_inner()).ok()
+    String::from_utf8_lossy(&writer.into_inner()).into_owned()
 }
 
 #[cfg(test)]
@@ -156,6 +174,29 @@ mod tests {
             close_up_sparse_caches(&cache(1_000_000, &[])),
             cache(20_000, &[])
         );
+    }
+
+    #[test]
+    fn a_part_that_breaks_off_is_closed_up_as_far_as_it_goes() {
+        let xml = format!("{}</c:oops>", cache(1_000_000, &[0]));
+        assert_eq!(close_up_sparse_caches(&xml), cache(20_000, &[0]));
+    }
+
+    #[test]
+    fn what_is_said_of_a_point_moves_with_it() {
+        let of = |place: usize, other: usize| {
+            format!(
+                r#"<c:ser><c:idx val="7"/><c:dPt><c:idx val="{place}"/></c:dPt><c:dLbl><c:idx val="{place}"/><c:x/></c:dLbl><c:dLbl><c:idx val="{other}"/></c:dLbl><c:trendlineLbl><c:idx val="500000"/></c:trendlineLbl>"#
+            )
+        };
+        let end = "</c:ser>";
+        let xml = format!(
+            "{}{}{end}",
+            of(500_000, 10_001),
+            cache(1_000_000, &[0, 500_000, 999_999])
+        );
+        let closed = close_up_sparse_caches(&xml);
+        assert!(closed.starts_with(&of(10_000, 20_000)), "{closed}");
     }
 
     #[test]
