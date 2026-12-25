@@ -390,8 +390,7 @@ fn paint_characters(dc: &mut DeviceContext, record: TextRecord, matrix: &Matrix)
         let [wa, wb, ..] = dc.state.world;
         wb.atan2(wa) - f64::from(font.escapement).to_radians() / 10.0
     };
-    // Exact at the quarter turns: a residue of 1e-17 in a text matrix makes
-    // MuPDF draw a glyph across the page.
+    // Exact at the quarter turns, without the residue of 1e-17.
     let whole_zero = |value: f64| if value.abs() < 1e-12 { 0.0 } else { value };
     let (sin, cos) = (whole_zero(turn.sin()), whole_zero(turn.cos()));
     // The font mapper counts the ascent in whole logical units. Arial's own
