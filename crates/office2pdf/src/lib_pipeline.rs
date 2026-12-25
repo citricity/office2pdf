@@ -22,6 +22,52 @@ fn dedup_warnings(warnings: &mut Vec<ConvertWarning>) {
     warnings.retain(|warning| seen.insert(warning.to_string()));
 }
 
+/// One warning for each SVG picture that was changed to keep it from ending
+/// the conversion.
+fn svg_warnings(
+    changes: &[render::typst_gen::SvgChange],
+    format: Format,
+) -> impl Iterator<Item = ConvertWarning> {
+    use render::typst_gen::SvgChangeKind;
+    changes.iter().map(move |change| {
+        let format = format_label(format).to_string();
+        let detail = match change.change {
+            SvgChangeKind::LeftOut => {
+                return ConvertWarning::UnsupportedElement {
+                    format,
+                    element: format!(
+                        "SVG image omitted: picture {} cannot be read or takes too much memory",
+                        change.picture
+                    ),
+                };
+            }
+            SvgChangeKind::Twin => "drawn from the bitmap beside it".to_string(),
+            SvgChangeKind::Mended(losses) => {
+                let told = [
+                    (
+                        losses.has_plain_gradient,
+                        "gradient replaced by a plain color",
+                    ),
+                    (
+                        losses.has_cut_element,
+                        "linked or damaged picture inside it omitted",
+                    ),
+                ];
+                let told = told
+                    .iter()
+                    .filter(|(is_so, _)| *is_so)
+                    .map(|(_, text)| *text);
+                told.collect::<Vec<_>>().join("; ")
+            }
+        };
+        ConvertWarning::PartialElement {
+            format,
+            element: format!("SVG image, picture {}", change.picture),
+            detail,
+        }
+    })
+}
+
 /// Build a `ConvertResult`, deduplicating warnings automatically so callers
 /// don't need to remember to call `dedup_warnings` before every return site.
 fn build_convert_result(
@@ -391,6 +437,7 @@ fn convert_bytes_inner(
         None => render::typst_gen::generate_typst_with_options(&doc, options)?,
     };
     let codegen_duration = codegen_start.elapsed();
+    warnings.extend(svg_warnings(&output.svg_changes, format));
 
     let compile_start: Instant = Instant::now();
     #[cfg(not(target_arch = "wasm32"))]
@@ -830,6 +877,7 @@ fn convert_bytes_streaming_xlsx(
             options,
             font_context.as_ref(),
         )?;
+        warnings.extend(svg_warnings(&output.svg_changes, Format::Xlsx));
         let (pdf, page_count) = render::pdf::compile_to_pdf_with_fonts_counted(
             &output.source,
             &output.images,
@@ -885,6 +933,7 @@ fn convert_bytes_streaming_xlsx(
             font_context.as_ref(),
         )?;
         codegen_duration_total += codegen_start.elapsed();
+        warnings.extend(svg_warnings(&output.svg_changes, Format::Xlsx));
 
         let compile_start: Instant = Instant::now();
         let compiled = render::pdf::compile_to_pdf_with_fonts_reported(

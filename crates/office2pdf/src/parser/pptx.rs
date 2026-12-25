@@ -157,6 +157,8 @@ struct SlideImageAsset {
     path: String,
     data: crate::ir::ImageBytes,
     source: SlideImageSource,
+    /// What a metafile holds and its picture does not show.
+    losses: crate::parser::metafile::Losses,
     /// The frame a legacy VML shape gives the picture it names.
     vml: Option<vml::VmlFrame>,
 }
@@ -167,6 +169,10 @@ impl SlideImageAsset {
             SlideImageSource::Supported(format) => Some(format),
             SlideImageSource::Unsupported => None,
         }
+    }
+
+    fn is_svg(&self) -> bool {
+        self.format() == Some(ImageFormat::Svg)
     }
 
     fn is_supported(&self) -> bool {

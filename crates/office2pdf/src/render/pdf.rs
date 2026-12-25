@@ -21,6 +21,7 @@ use typst_layout::{Page, PagedDocument};
 use crate::config::PdfStandard;
 use crate::error::ConvertError;
 
+use super::gdi_heights::Height as GdiHeight;
 use super::typst_gen::ImageAsset;
 
 /// Cached font data (book + font slots). Font discovery is expensive because
@@ -2246,6 +2247,15 @@ fn select_face_index(
     .or_else(|| data.book.select(&candidate.to_lowercase(), variant))
 }
 
+/// Any face at all, for measuring text roughly.
+pub(super) fn any_text_face() -> Option<Font> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(font) = active_font_data().fonts.iter().find_map(FontSlot::get) {
+        return Some(font);
+    }
+    (get_embedded_fonts().fonts.iter()).find_map(FontSlot::get)
+}
+
 /// The font set the compiler shapes with: the caller's search paths when a
 /// conversion has set them, else the Office bundle, each ahead of the system.
 #[cfg(not(target_arch = "wasm32"))]
@@ -3409,6 +3419,52 @@ pub(crate) fn font_chart_band_metrics_em(family: &str) -> Option<(f64, f64, f64)
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn font_chart_band_metrics_em(family: &str) -> Option<(f64, f64, f64)> {
     best_face(family).map(|font| chart_band_face_metrics_em(&font))
+}
+
+/// The heights GDI gives the best face resolved for `family` at each whole
+/// size; empty where it goes by the font's plain ascent and descent.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn font_gdi_heights(family: &str, bold: bool) -> Arc<Vec<GdiHeight>> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    type Heights = HashMap<(String, bool), Arc<Vec<GdiHeight>>>;
+    static CACHE: OnceLock<Mutex<Heights>> = OnceLock::new();
+
+    let read = || {
+        let data = active_font_data();
+        let weight = bold.then_some(typst::text::FontWeight::BOLD);
+        let variant = chain_variant(family, weight);
+        first_face_in_chain(family, variant, |candidate| {
+            select_face_index(&data, candidate, variant)
+                .and_then(|index| data.fonts.get(index))
+                .and_then(|slot| slot.get())
+        })
+        .map(|font| super::gdi_heights::heights(measured_instance(&font).ttf(), family, bold))
+        .unwrap_or_default()
+    };
+    if super::font_subst::active_font_search_paths().is_some() {
+        return Arc::new(read());
+    }
+    let cache = CACHE.get_or_init(Default::default);
+    let key = (family.to_lowercase(), bold);
+    if let Ok(cache) = cache.lock()
+        && let Some(heights) = cache.get(&key)
+    {
+        return heights.clone();
+    }
+    let heights = Arc::new(read());
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(key, heights.clone());
+    }
+    heights
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn font_gdi_heights(family: &str, bold: bool) -> Arc<Vec<GdiHeight>> {
+    let heights = best_face(family)
+        .map(|font| super::gdi_heights::heights(measured_instance(&font).ttf(), family, bold))
+        .unwrap_or_default();
+    Arc::new(heights)
 }
 
 /// The `(ascent, descent)` pair the best face resolved for `family` measures

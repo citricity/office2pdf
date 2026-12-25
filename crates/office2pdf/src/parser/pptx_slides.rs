@@ -383,7 +383,7 @@ fn collect_chart_elements<R: Read + std::io::Seek>(
         let (x, y): (f64, f64) = (emu_to_pt(c_ref.x), emu_to_pt(c_ref.y));
         let (width, height): (f64, f64) = (emu_to_pt(c_ref.cx), emu_to_pt(c_ref.cy));
         if let Some((part, fill)) = picture
-            && let Some(behind) = build_background_image_element(
+            && let (Some(behind), _) = build_background_image_element(
                 &BackgroundPicture {
                     layer_path: part.clone(),
                     fill: fill.clone(),
@@ -531,7 +531,7 @@ fn build_background_image_element<R: Read + std::io::Seek>(
     theme: &ThemeData,
     color_map: &ColorMapData,
     archive: &mut ZipArchive<R>,
-) -> Option<FixedElement> {
+) -> (Option<FixedElement>, Vec<ConvertWarning>) {
     let images: SlideImageMap = load_slide_images(&background.layer_path, archive);
     let colored: Option<ThemeData> = background.placeholder_color.map(|color| {
         let mut theme: ThemeData = theme.clone();
@@ -563,11 +563,12 @@ fn build_background_image_element<R: Read + std::io::Seek>(
         emu(slide_size.height),
         background.fill,
     );
-    let parsed: ParsedSlidePart = parse_slide_xml_inner(&page, &ctx, false, None).ok()?;
-    parsed
+    let parsed = parse_slide_xml_inner(&page, &ctx, false, None).unwrap_or_default();
+    let picture = parsed
         .elements
         .into_iter()
-        .find(|element| matches!(element.kind, FixedElementKind::Image(_)))
+        .find(|element| matches!(element.kind, FixedElementKind::Image(_)));
+    (picture, parsed.warnings)
 }
 
 // ── Public entry point ──────────────────────────────────────────────────
@@ -655,9 +656,11 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
     }
 
     let mut background: ResolvedBackground = resolve_slide_background(&chain, slide_path, theme);
-    background.painted = background.image.as_ref().and_then(|picture| {
-        build_background_image_element(picture, slide_size, theme, &chain.color_map, archive)
-    });
+    let mut warnings: Vec<ConvertWarning> = Vec::new();
+    if let Some(picture) = &background.image {
+        (background.painted, warnings) =
+            build_background_image_element(picture, slide_size, theme, &chain.color_map, archive);
+    }
 
     // Each layer resolves its click actions through its own relationships,
     // on the page this slide prints on (issue #2473).
@@ -677,7 +680,6 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
 
     let mut slide_images: SlideImageMap = load_slide_images(slide_path, archive);
     add_theme_pictures(&mut slide_images, theme, archive);
-    let mut warnings: Vec<ConvertWarning> = Vec::new();
 
     let mut placeholder_geometry: PlaceholderGeometryMap = PlaceholderGeometryMap::build(
         chain.layout_xml.as_deref(),
@@ -899,7 +901,7 @@ fn select_picture_asset(
         });
     }
 
-    let selected = svg_rid
+    let mut selected = svg_rid
         .and_then(|rid| pick_supported_asset(rid, images))
         .or_else(|| base_rid.and_then(|rid| pick_supported_asset(rid, images)))
         .or_else(|| {
@@ -907,7 +909,22 @@ fn select_picture_asset(
                 .iter()
                 .find_map(|rid| pick_supported_asset(rid, images))
         });
-    if selected.is_some() {
+    if let Some(asset) = &mut selected {
+        // An SVG that cannot be drawn gives way to the bitmap kept beside it.
+        if asset.is_svg()
+            && let Some(twin) = base_rid
+                .and_then(|rid| pick_supported_asset(rid, images))
+                .filter(|twin| !twin.is_svg())
+        {
+            asset.data = asset.data.with_twin(twin.data);
+        }
+        if let Some(loss) = asset.losses.describe() {
+            warnings.push(ConvertWarning::PartialElement {
+                format: "PPTX".to_string(),
+                element: format!("{warning_context} picture"),
+                detail: format!("metafile {loss}: {}", asset.file_name()),
+            });
+        }
         return (selected, warnings);
     }
 
@@ -2147,6 +2164,7 @@ fn background_behind(
         path: NAME.to_string(),
         data: image.data.clone(),
         source: SlideImageSource::Supported(image.format),
+        losses: Default::default(),
         vml: None,
     };
     let picture = PictureState {
@@ -2561,6 +2579,7 @@ fn png_in_place_of(rid: &str, asset: &SlideImageAsset, data: ImageBytes) -> Slid
         path: asset.path.clone(),
         data,
         source: SlideImageSource::Supported(ImageFormat::Png),
+        losses: asset.losses,
         vml: None,
     };
     SlideImageMap::from([(rid.to_string(), png)])
@@ -2713,6 +2732,7 @@ fn missing_picture(pic: &mut PictureState, warning_context: &str) -> Option<Fixe
         path: NAME.to_string(),
         data: super::picture_style::blank_picture(width, height).into(),
         source: SlideImageSource::Supported(ImageFormat::Svg),
+        losses: Default::default(),
         vml: None,
     };
     pic.blip_embed = Some(NAME.to_string());
@@ -2903,7 +2923,7 @@ fn fine_enough_to_mask(
     data: &[u8],
     (width_pt, height_pt): (f64, f64),
 ) -> Option<(Vec<u8>, ImageFormat)> {
-    let picture = image::load_from_memory(data).ok()?;
+    let picture = crate::render::load_picture(data)?;
     let times = |samples: u32, length: f64| {
         let wanted: f64 = (length * MASK_SAMPLES_PER_PT).min(MAX_MASK_SIDE);
         (wanted / f64::from(samples.max(1))).ceil().max(1.0) as u32
@@ -2935,7 +2955,7 @@ fn apply_ellipse_mask(
     crop: Option<ImageCrop>,
     fill_rect: Option<crate::ir::ImageFillRect>,
 ) -> Option<(Vec<u8>, ImageFormat)> {
-    let decoded = image::load_from_memory(data).ok()?;
+    let decoded = crate::render::load_picture(data)?;
     let mut rgba = decoded.into_rgba8();
     let (width, height) = rgba.dimensions();
     if width == 0 || height == 0 {
@@ -3186,7 +3206,7 @@ fn apply_path_mask(
     crop: Option<ImageCrop>,
     fill_rect: Option<crate::ir::ImageFillRect>,
 ) -> Option<(Vec<u8>, ImageFormat)> {
-    let decoded = image::load_from_memory(data).ok()?;
+    let decoded = crate::render::load_picture(data)?;
     let mut rgba = decoded.into_rgba8();
     let (width, height) = rgba.dimensions();
     if width == 0 || height == 0 {

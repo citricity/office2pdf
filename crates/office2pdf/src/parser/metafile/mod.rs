@@ -26,8 +26,38 @@ pub(crate) fn is_metafile(data: &[u8]) -> bool {
     emf::is_emf(data) || wmf::is_wmf(data)
 }
 
+/// A metafile as an SVG document.
+pub(crate) struct Picture {
+    pub(crate) svg: Vec<u8>,
+    pub(crate) losses: Losses,
+}
+
+/// What a converted metafile does not show, though its file does: words may
+/// be among it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Losses {
+    /// It asks for more than is drawn for one picture.
+    pub(crate) is_cut_short: bool,
+    /// It holds text as glyph numbers of a font, which say no characters.
+    pub(crate) has_glyph_numbers: bool,
+}
+
+impl Losses {
+    /// What to tell the user, if anything is lost.
+    pub(crate) fn describe(self) -> Option<&'static str> {
+        match (self.is_cut_short, self.has_glyph_numbers) {
+            (false, false) => None,
+            (true, false) => Some("too large, part of it omitted"),
+            (false, true) => Some("text stored as glyph numbers omitted"),
+            (true, true) => {
+                Some("too large, part of it omitted; text stored as glyph numbers omitted")
+            }
+        }
+    }
+}
+
 /// The metafile as an SVG document, or `None` when it paints nothing.
-pub(crate) fn convert_to_svg(data: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn convert_to_svg(data: &[u8]) -> Option<Picture> {
     if emf::is_emf(data) {
         emf::play(data)
     } else if wmf::is_wmf(data) {
@@ -104,8 +134,11 @@ fn read_i32(data: &[u8], offset: usize) -> Option<i32> {
     read_u32(data, offset).map(|value| value as i32)
 }
 
+/// A number; what is none, or endless, is as good as missing.
 fn read_f32(data: &[u8], offset: usize) -> Option<f64> {
-    read_u32(data, offset).map(|value| f64::from(f32::from_bits(value)))
+    read_u32(data, offset)
+        .map(|value| f64::from(f32::from_bits(value)))
+        .filter(|value| value.is_finite())
 }
 
 #[cfg(test)]

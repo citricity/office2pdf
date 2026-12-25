@@ -6,7 +6,7 @@ use std::fmt::Write;
 use super::dc::{DeviceContext, Matrix, Point, Rgb, apply, number};
 use super::shapes::Path;
 use crate::render::font_subst::family_chain_for_text;
-use crate::render::pdf::{font_chart_band_metrics_em, glyph_advances_em};
+use crate::render::pdf::{font_chart_band_metrics_em, font_gdi_heights, glyph_advances_em};
 
 const TA_UPDATECP: u32 = 0x1;
 const TA_RIGHT: u32 = 0x2;
@@ -149,11 +149,49 @@ impl Font {
 
     /// Ascent and descent in em, as `TEXTMETRIC` counts them.
     fn metrics(&self) -> (f64, f64) {
+        self.face_and_metrics()
+            .map_or((0.905, 0.212), |(_, metrics)| metrics)
+    }
+
+    fn face_and_metrics(&self) -> Option<(&str, (f64, f64))> {
         [self.face.as_str(), self.fallback()]
             .into_iter()
             .filter(|face| !face.is_empty())
-            .find_map(font_chart_band_metrics_em)
-            .map_or((0.905, 0.212), |(ascent, descent, _)| (ascent, descent))
+            .find_map(|face| {
+                let (ascent, descent, _) = font_chart_band_metrics_em(face)?;
+                Some((face, (ascent, descent)))
+            })
+    }
+
+    /// The em, the ascent and the descent GDI's font mapper settles on, in
+    /// logical units.
+    fn mapped_size(&self) -> (f64, f64, f64) {
+        const DEFAULT_EM: f64 = 16.0;
+        let (ascent_em, descent_em) = self.metrics();
+        let heights = self
+            .face_and_metrics()
+            .map(|(face, _)| font_gdi_heights(face, self.is_bold()))
+            .unwrap_or_default();
+        // The largest size whose cell fits, where the table goes on past it.
+        let fitting = |cell: f64| {
+            let last = (heights.iter())
+                .rposition(|own| f64::from(own.ascent) + f64::from(own.descent) <= cell)?;
+            (last + 1 < heights.len()).then(|| f64::from(heights[last].size))
+        };
+        let em = match self.height {
+            0 => DEFAULT_EM,
+            height if height < 0 => f64::from(height.unsigned_abs()),
+            height => {
+                let cell = f64::from(height);
+                fitting(cell).unwrap_or(cell / (ascent_em + descent_em).max(0.1))
+            }
+        };
+        if let Some(own) = heights.iter().find(|own| f64::from(own.size) == em) {
+            return (em, own.ascent.into(), own.descent.into());
+        }
+        // A stand-in's half of a unit may fall just short of one.
+        let whole = |share: f64| (share * em + 0.05).round();
+        (em, whole(ascent_em), whole(descent_em))
     }
 }
 
@@ -326,6 +364,7 @@ fn paint_characters(dc: &mut DeviceContext, record: TextRecord, matrix: &Matrix)
     let font = dc.state.font.clone();
     let align = dc.state.text_align;
     let mut characters: Vec<(char, Option<f64>)> = Vec::new();
+    dc.losses.is_cut_short |= record.text.len() > MAX_CHARS;
     for (index, &character) in record.text.iter().take(MAX_CHARS).enumerate() {
         let step = record
             .steps
@@ -343,12 +382,7 @@ fn paint_characters(dc: &mut DeviceContext, record: TextRecord, matrix: &Matrix)
     }
     let text: String = characters.iter().map(|(character, _)| *character).collect();
 
-    let (ascent_em, descent_em) = font.metrics();
-    let em = match font.height {
-        0 => 16.0,
-        height if height < 0 => f64::from(height.unsigned_abs()),
-        height => f64::from(height) / (ascent_em + descent_em).max(0.1),
-    };
+    let (em, ascent, descent) = font.mapped_size();
     let [a, b, c, d, _, _] = *matrix;
     let (scale_x, scale_y) = (a.hypot(b), c.hypot(d));
     let size = em * scale_y;
@@ -389,18 +423,7 @@ fn paint_characters(dc: &mut DeviceContext, record: TextRecord, matrix: &Matrix)
     // Exact at the quarter turns, without the residue of 1e-17.
     let whole_zero = |value: f64| if value.abs() < 1e-12 { 0.0 } else { value };
     let (sin, cos) = (whole_zero(turn.sin()), whole_zero(turn.cos()));
-    // The font mapper counts the ascent in whole logical units. Arial's own
-    // table of heights rounds up, the others go to the nearest.
-    let whole = |length: f64| {
-        if font.face.eq_ignore_ascii_case("Arial") {
-            length.ceil()
-        } else {
-            // A stand-in's half of a unit may fall just short of one.
-            (length + 0.05).round()
-        }
-    };
-    let ascent = whole(ascent_em * em) * scale_y;
-    let descent = whole(descent_em * em) * scale_y;
+    let (ascent, descent) = (ascent * scale_y, descent * scale_y);
     let baseline = match align & TA_BASELINE {
         TA_BASELINE => 0.0,
         TA_BOTTOM => -descent,
@@ -463,6 +486,7 @@ fn paint_characters(dc: &mut DeviceContext, record: TextRecord, matrix: &Matrix)
             (0.0, baseline, transform)
         };
         let x: Vec<String> = positions.iter().map(|x| number(x + shift_x)).collect();
+        dc.count_letters(text.len());
         dc.emit(
             bounds,
             &format!(
@@ -530,8 +554,10 @@ fn escape(value: &str) -> String {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
-            // Not characters XML allows.
+            // Not characters XML allows: one would lose the whole picture,
+            // and the presentation with it.
             '\u{FFFE}' | '\u{FFFF}' => out.push('\u{FFFD}'),
+            '\0'..='\u{8}' | '\u{B}' | '\u{C}' | '\u{E}'..='\u{1F}' => {}
             other => out.push(other),
         }
     }

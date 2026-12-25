@@ -1758,6 +1758,44 @@ fn bitmaps_and_tiffs_become_pngs() {
     }
 }
 
+#[test]
+fn a_tiffs_colours_are_freed_of_their_alpha() {
+    let mut encoded = Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([100, 50, 0, 128]))
+        .write_to(&mut encoded, RasterImageFormat::Tiff)
+        .unwrap();
+    let plain = encoded.into_inner();
+    let color = |tiff: Vec<u8>| {
+        let (png, _) = preprocess_image_asset(&ImageData::plain(tiff.into(), ImageFormat::Tiff));
+        let picture = image::load_from_memory(&png).unwrap().to_rgba8();
+        picture.get_pixel(0, 0).0
+    };
+    assert_eq!(color(plain.clone()), [100, 50, 0, 128]);
+    // The encoder says nothing of the alpha: write its directory again at the
+    // end, with an `ExtraSamples` of `kind`.
+    let with_alpha = |kind: u8| {
+        let mut tiff = plain.clone();
+        let at = u32::from_le_bytes(tiff[4..8].try_into().unwrap()) as usize;
+        let count = u16::from_le_bytes([tiff[at], tiff[at + 1]]);
+        let entries = tiff[at + 2..at + 2 + usize::from(count) * 12].to_vec();
+        tiff.resize(tiff.len().next_multiple_of(2), 0);
+        let end = tiff.len() as u32;
+        tiff[4..8].copy_from_slice(&end.to_le_bytes());
+        tiff.extend((count + 1).to_le_bytes());
+        let after = (entries.as_chunks::<12>().0.iter())
+            .position(|entry| u16::from_le_bytes([entry[0], entry[1]]) > 338)
+            .unwrap_or(usize::from(count));
+        tiff.extend(&entries[..after * 12]);
+        tiff.extend([0x52, 0x01, 3, 0, 1, 0, 0, 0, kind, 0, 0, 0]);
+        tiff.extend(&entries[after * 12..]);
+        tiff.extend([0; 4]);
+        tiff
+    };
+    let (associated, unassociated) = (with_alpha(1), with_alpha(2));
+    assert_eq!(color(unassociated), [100, 50, 0, 128]);
+    assert_eq!(color(associated), [199, 100, 0, 128]);
+}
+
 /// Office turns a photo as the document says, and prints its stored colours.
 #[test]
 fn a_photos_own_turn_and_profile_do_not_reach_typst() {
