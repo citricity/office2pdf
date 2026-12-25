@@ -1043,6 +1043,19 @@ fn a_decimal_tab_lines_up_numbers_from_right_to_left_too() {
     assert_near(x_of("\t12", "1"), 150.0 - advance("12", 20.0));
 }
 
+/// Letters drawn one by one are not kerned, so nor is what they measure.
+#[test]
+fn a_tightly_spaced_word_broken_between_letters_stays_in_its_line() {
+    let mut tight = run(&"AVAVAVilVAVATo".repeat(5), FACE, 20.0);
+    tight.style.pair_kerning = Some(PairKerning::AtOrAbovePt(1.0));
+    tight.style.letter_spacing = Some(-6.0);
+    let glyphs = Text::of(vec![vec![tight]]).size(80.0, 400.0).glyphs();
+    for glyph in &glyphs {
+        let packed = (advance(&glyph.character, 20.0) - 6.0).max(0.0);
+        assert!(glyph.x - LEFT + packed <= 80.05, "{}", glyph.x - LEFT);
+    }
+}
+
 #[test]
 fn a_lines_room_ends_on_an_eighth_of_a_point() {
     let width = advance("mm", 20.0) + advance(" ", 20.0) + advance("mm", 20.0);

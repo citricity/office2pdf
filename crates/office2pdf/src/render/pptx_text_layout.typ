@@ -447,7 +447,7 @@
                       if key not in chars { chars.insert(key, if st.u { st.r } else { measure((st.i)(c)).width / 1pt }) }
                       let a = calc.max(snap(o2p-advance(c, chars.at(key), st), st) + st.t, 0)
                       kern = 0
-                      if before != none and not (st.u or st.c or st.e == true) {
+                      if before != none and ws.at(i).len() == 2 and not (st.u or st.c or st.e == true) {
                         let key = str(it.at(1)) + before + "|" + c
                         kern = chars.at(key, default: none)
                         if kern == none {
