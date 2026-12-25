@@ -894,7 +894,7 @@ fn hides_text(scene: &Scene3d, frame: &SceneFrame, is_filled: bool) -> bool {
     let [xx, xy, yx, yy] = projection.slope((0.0, 0.0));
     let area: f64 = (xx * yy - xy * yx).abs();
     let is_solid: bool = is_filled && (scene.depth > 0.0 || scene.bevel.is_some());
-    !(area > LEAST_AREA) || is_solid && projection.rows[2][2] < 0.0
+    area.is_nan() || area <= LEAST_AREA || is_solid && projection.rows[2][2] < 0.0
 }
 
 /// Draw a shape's finished elements as its scene shows them.
