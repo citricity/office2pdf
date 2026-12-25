@@ -1862,11 +1862,22 @@ fn on_shape(gradient: GradientFill, shape: &ShapeState, not_powerpoint: bool) ->
     if not_powerpoint {
         return gradient.laid_out(shape.cx as f64, shape.cy as f64);
     }
-    let size: (f64, f64) = (shape.cx as f64, shape.cy as f64);
+    let mut size: (f64, f64) = (shape.cx as f64, shape.cy as f64);
     let rotation_deg: f64 = shape.rotation_deg.unwrap_or(0.0) - shape.camera_turn_deg;
-    let page_box: Option<[f64; 4]> = (gradient.axis.keeps_to_page && !shape.is_line())
-        .then(|| turned_box(&mut flipped_outline(shape), size, rotation_deg))
-        .flatten();
+    let mut page_box: Option<[f64; 4]> = None;
+    if gradient.axis.keeps_to_page && !shape.is_line() {
+        let mut outline: Vec<Subpath> = flipped_outline(shape);
+        // A freeform's gradient is laid on what is drawn, not on its box.
+        if !shape.custom_geometry.is_empty()
+            && let Some([left, top, right, bottom]) = turned_box(&mut outline, size, 0.0)
+        {
+            size = (right - left, bottom - top);
+            for (x, y) in outline.iter_mut().flat_map(|path| &mut path.vertices) {
+                (*x, *y) = ((*x - left) / size.0, (*y - top) / size.1);
+            }
+        }
+        page_box = turned_box(&mut outline, size, rotation_deg);
+    }
     let placed = PlacedFill {
         size,
         rotation_deg,
