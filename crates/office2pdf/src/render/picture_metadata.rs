@@ -3,18 +3,43 @@
 //! PowerPoint, Word and Excel print a picture's stored colours whatever
 //! profile comes with them, and lay out its stored rows: they turn a photo as
 //! the document says (a `rot` they write when it is inserted), not as its EXIF
-//! orientation does. Typst heeds both, so both are taken out.
+//! orientation does. Typst heeds both, so both are taken out. A photograph in
+//! printer's colours gets the profile Office turns every such one by.
+
+use super::cmyk_pictures::jpeg_components;
+use super::cmyk_profile::office_profile;
 
 /// `data` without its EXIF block and its colour profile, or `None` when it has
-/// neither.
+/// neither; a CMYK photograph with Office's profile in place of its own.
 pub(crate) fn without_profile_and_orientation(data: &[u8]) -> Option<Vec<u8>> {
     if data.starts_with(&[0xFF, 0xD8]) {
-        strip_jpeg(data)
+        let plain = strip_jpeg(data);
+        if jpeg_components(data) == Some(4) {
+            Some(with_office_profile(plain.as_deref().unwrap_or(data)))
+        } else {
+            plain
+        }
     } else if data.starts_with(b"\x89PNG\r\n\x1a\n") {
         strip_png(data)
     } else {
         None
     }
+}
+
+/// A JPEG with the CMYK profile put first of its segments.
+fn with_office_profile(jpeg: &[u8]) -> Vec<u8> {
+    const MOST_IN_A_SEGMENT: usize = 65_519;
+    let parts: Vec<&[u8]> = office_profile().chunks(MOST_IN_A_SEGMENT).collect();
+    let mut out = jpeg[..2].to_vec();
+    for (index, part) in parts.iter().enumerate() {
+        out.extend([0xFF, 0xE2]);
+        out.extend((part.len() as u16 + 16).to_be_bytes());
+        out.extend(b"ICC_PROFILE\0");
+        out.extend([index as u8 + 1, parts.len() as u8]);
+        out.extend(*part);
+    }
+    out.extend(&jpeg[2..]);
+    out
 }
 
 fn strip_jpeg(data: &[u8]) -> Option<Vec<u8>> {
@@ -130,6 +155,22 @@ mod tests {
             without_profile_and_orientation(&picture),
             Some(plain.clone())
         );
+        assert_eq!(without_profile_and_orientation(&plain), None);
+    }
+
+    #[test]
+    fn a_cmyk_photograph_gets_offices_profile() {
+        let frame = |components: u8| segment(0xC0, &[8, 0, 1, 0, 1, components]);
+        let own = segment(0xE2, b"ICC_PROFILE\0\x01\x01own");
+        let picture = [vec![0xFF, 0xD8], own, frame(4)].concat();
+        let changed = without_profile_and_orientation(&picture).unwrap();
+        assert!(!changed.windows(3).any(|part| part == b"own"));
+        assert!(changed.ends_with(&frame(4)));
+        assert_eq!(&changed[2..4], [0xFF, 0xE2]);
+        assert_eq!(&changed[6..20], b"ICC_PROFILE\0\x01\x01");
+        let length = usize::from(u16::from_be_bytes([changed[4], changed[5]]));
+        assert_eq!(&changed[20..4 + length], super::office_profile());
+        let plain = [vec![0xFF, 0xD8], frame(3)].concat();
         assert_eq!(without_profile_and_orientation(&plain), None);
     }
 

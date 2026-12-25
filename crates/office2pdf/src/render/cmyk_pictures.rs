@@ -14,7 +14,7 @@ const JPEG_QUALITY: u8 = 92;
 const MOST_PIXELS: u64 = 200_000_000;
 
 /// The number of colour components a JPEG's frame header states.
-fn jpeg_components(data: &[u8]) -> Option<u8> {
+pub(super) fn jpeg_components(data: &[u8]) -> Option<u8> {
     let mut at = data.starts_with(&[0xFF, 0xD8]).then_some(2_usize)?;
     loop {
         let [0xFF, marker] = *data.get(at..at.checked_add(2)?)? else {
