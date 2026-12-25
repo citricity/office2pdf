@@ -665,3 +665,62 @@ fn all_text_of_a_diagram_has_lines_as_high_as_its_fonts() {
     }
     assert_eq!(nested, 3);
 }
+
+/// Items a layout has no shape for are left out as in PowerPoint, with a
+/// warning; `include_hidden_objects` lists them under or beside the diagram.
+#[test]
+fn items_a_layout_leaves_out_are_reported_or_listed() {
+    let shape = |text: &str| {
+        format!(
+            r#"<dsp:sp><dsp:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1800000" cy="900000"/></a:xfrm><a:prstGeom prst="rect"/></dsp:spPr><dsp:txBody><a:bodyPr/><a:p><a:r><a:t>{text}</a:t></a:r></a:p></dsp:txBody></dsp:sp>"#
+        )
+    };
+    let one_only = ROW_LAYOUT.replace(
+        r#"<dgm:forEach axis="ch" ptType="node">"#,
+        r#"<dgm:forEach axis="ch" ptType="node" cnt="1">"#,
+    );
+    let frame = make_smartart_graphic_frame(914_400, 914_400, 3_600_000, 1_800_000, "rId5");
+    let slide_xml = make_slide_xml(&[frame]);
+    let run = |data_xml: &str, cached: &str, layout: &str, all: bool| {
+        let cached = cached_drawing(cached);
+        let parts = [
+            ("rId99", "layout1.xml", layout.as_bytes()),
+            ("rId50", "drawing1.xml", cached.as_bytes()),
+        ];
+        let deck = build_test_pptx_with_diagram_parts(
+            SLIDE_CX, SLIDE_CY, &slide_xml, "rId5", data_xml, &parts,
+        );
+        let options = ConvertOptions {
+            include_hidden_objects: all,
+            ..Default::default()
+        };
+        let (doc, warnings) = PptxParser.parse(&deck, &options).unwrap();
+        let listed: Vec<FixedElement> = (first_fixed_page(&doc).elements.iter())
+            .filter(|element| matches!(element.kind, FixedElementKind::SmartArt(_)))
+            .cloned()
+            .collect();
+        let reasons: Vec<String> = (warnings.iter().map(ToString::to_string))
+            .filter(|reason| reason.contains("--include-hidden-objects"))
+            .collect();
+        (listed, reasons)
+    };
+    let data_xml = data_with_drawing(&["Al", "Alan", "Bea"], "rId50");
+    // Laid out here, and from a cache; a cache may break words and lines.
+    for (cached, left) in [(String::new(), 2), (shape("Alan") + &shape(" BEA"), 1)] {
+        let (listed, reasons) = run(&data_xml, &cached, &one_only, false);
+        assert!(listed.is_empty());
+        assert_eq!(reasons.len(), 1);
+        assert!(reasons[0].contains(&format!("{left} of 3 items")) && !reasons[0].contains("Al"));
+        let (listed, reasons) = run(&data_xml, &cached, &one_only, true);
+        assert!(reasons.is_empty());
+        assert_eq!(get_smartart(&listed[0]).items.len(), left);
+        // Under the frame, whose foot is at 213.7pt.
+        let place = &listed[0];
+        assert!(
+            place.y + 0.1 > emu_to_pt(2_714_400) && place.height > 100.0,
+            "{place:?}"
+        );
+    }
+    let (listed, reasons) = run(&data_xml, "", ROW_LAYOUT, false);
+    assert!(listed.is_empty() && reasons.is_empty());
+}

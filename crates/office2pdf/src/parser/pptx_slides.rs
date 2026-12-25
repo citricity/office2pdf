@@ -134,14 +134,15 @@ fn parse_layer_elements<R: Read + std::io::Seek>(
 /// The shapes of each diagram on the slide, by its data relationship, in the
 /// slide's order.
 fn collect_smartart_elements<R: Read + std::io::Seek>(
-    slide_xml: &str,
+    chain: &SlideInheritanceChain,
     slide_path: &str,
     archive: &mut ZipArchive<R>,
     theme: &ThemeData,
-    color_map: &ColorMapData,
     choices: SlideChoices,
+    slide_size: PageSize,
+    warnings: &mut Vec<ConvertWarning>,
 ) -> Vec<(String, Vec<FixedElement>)> {
-    let smartart_refs = smartart::scan_smartart_refs(slide_xml);
+    let smartart_refs = smartart::scan_smartart_refs(&chain.slide_xml);
     if smartart_refs.is_empty() {
         return Vec::new();
     }
@@ -151,7 +152,12 @@ fn collect_smartart_elements<R: Read + std::io::Seek>(
     for sa_ref in &smartart_refs {
         // The plain node list is for diagrams nothing else can place.
         let mut shapes: Vec<FixedElement> = super::diagrams::diagram_elements(
-            slide_path, archive, sa_ref, theme, color_map, choices,
+            slide_path,
+            archive,
+            sa_ref,
+            theme,
+            &chain.color_map,
+            choices,
         );
         if shapes.is_empty()
             && let Some(items) = smartart_data.get(&sa_ref.data_rid)
@@ -165,6 +171,21 @@ fn collect_smartart_elements<R: Read + std::io::Seek>(
                     items: items.clone(),
                 }),
             });
+        } else if let Some(items) = smartart_data.get(&sa_ref.data_rid) {
+            let hidden = super::diagrams::items_left_out(&shapes, items);
+            if choices.include_hidden_objects && !hidden.is_empty() {
+                shapes.push(super::diagrams::list_beside(sa_ref, slide_size, hidden));
+            } else if !hidden.is_empty() {
+                warnings.push(ConvertWarning::ParseSkipped {
+                    format: "PPTX".to_string(),
+                    reason: format!(
+                        "{} of {} items of a SmartArt diagram, which its layout does not show; \
+                         --include-hidden-objects prints them",
+                        hidden.len(),
+                        items.len()
+                    ),
+                });
+            }
         }
         diagrams.push((sa_ref.data_rid.clone(), shapes));
     }
@@ -780,12 +801,13 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
     // those after it. One in a group has no place of its own and stays in
     // front.
     let diagrams = collect_smartart_elements(
-        &chain.slide_xml,
+        &chain,
         slide_path,
         archive,
         theme,
-        &chain.color_map,
         choices,
+        slide_size,
+        &mut warnings,
     );
     let charts = collect_chart_elements(
         &chain.slide_xml,

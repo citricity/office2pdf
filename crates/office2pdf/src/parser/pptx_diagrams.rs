@@ -1,7 +1,7 @@
 //! SmartArt on a slide: the shapes cached in the package, or the ones a
 //! layout run generates when there is no usable cache.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 
 use quick_xml::events::Event;
@@ -12,11 +12,16 @@ use super::scene3d::DiagramView;
 use super::slides::{SlideChoices, parse_smartart_drawing};
 use super::style_picture::add_theme_pictures;
 use super::{ColorMapData, ThemeData, emu_to_pt, read_zip_entry};
-use crate::ir::FixedElement;
+use crate::ir::{
+    Block, FixedElement, FixedElementKind, PageSize, Paragraph, SmartArt, SmartArtNode,
+};
 use crate::parser::smartart::SmartArtRef;
 use crate::parser::smartart_layout::{
     DiagramParts, DiagramTheme, complete_drawing, generate_drawing,
 };
+
+/// The least room beside a diagram, in points, worth a list of its own.
+const LEAST_LIST_SIDE: f64 = 50.0;
 
 /// The shapes of one diagram, or none when it can neither be read from the
 /// package nor laid out.
@@ -125,6 +130,97 @@ pub(super) fn diagram_elements<R: Read + std::io::Seek>(
         view.as_ref(),
         choices,
     )
+}
+
+/// The items of a diagram none of its shapes shows: a layout may have room for
+/// one or four only, and PowerPoint leaves the others out without a word.
+pub(super) fn items_left_out(shapes: &[FixedElement], items: &[SmartArtNode]) -> Vec<SmartArtNode> {
+    let mut printed: HashSet<String> = HashSet::new();
+    for shape in shapes {
+        collect_text(shape, &mut printed);
+    }
+    let is_printed = |line: &str| {
+        let line = comparable(line);
+        line.is_empty() || printed.contains(&line)
+    };
+    items
+        .iter()
+        .filter(|item| !item.text.split('\n').all(is_printed))
+        .cloned()
+        .collect()
+}
+
+/// Text without its blanks and case, which a shape may show differently.
+fn comparable(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn collect_text(element: &FixedElement, out: &mut HashSet<String>) {
+    let mut add = |paragraph: &Paragraph| {
+        let text: String = paragraph.runs.iter().map(|run| run.text.as_str()).collect();
+        out.insert(comparable(&text));
+    };
+    match &element.kind {
+        FixedElementKind::TextBox(text_box) => {
+            for block in &text_box.content {
+                match block {
+                    Block::Paragraph(paragraph) => add(paragraph),
+                    Block::List(list) => list
+                        .items
+                        .iter()
+                        .flat_map(|item| &item.content)
+                        .for_each(&mut add),
+                    _ => {}
+                }
+            }
+        }
+        FixedElementKind::Projected(projected) => collect_text(&projected.element, out),
+        FixedElementKind::Warped(warped) => collect_text(&warped.element, out),
+        FixedElementKind::Effected(effected) => {
+            for part in effected.body.iter().chain(&effected.text) {
+                collect_text(part, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A plain list of items under or beside a diagram, wherever the slide has the
+/// most room; over it where the diagram fills the slide.
+pub(super) fn list_beside(
+    diagram: &SmartArtRef,
+    slide: PageSize,
+    items: Vec<SmartArtNode>,
+) -> FixedElement {
+    let [x, y, width, height] = [diagram.x, diagram.y, diagram.cx, diagram.cy].map(emu_to_pt);
+    let (right, bottom) = (x + width, y + height);
+    let (from, to) = (x.max(0.0), right.min(slide.width));
+    let (top, low) = (y.max(0.0), bottom.min(slide.height));
+    let [x, y, width, height] = [
+        [from, bottom, to - from, slide.height - bottom],
+        [right, top, slide.width - right, low - top],
+        [0.0, top, x, low - top],
+        [from, 0.0, to - from, y],
+    ]
+    .into_iter()
+    .filter(|place| {
+        place[0] >= 0.0
+            && place[1] >= 0.0
+            && place[2] >= LEAST_LIST_SIDE
+            && place[3] >= LEAST_LIST_SIDE
+    })
+    .max_by(|one, other| (one[2] * one[3]).total_cmp(&(other[2] * other[3])))
+    .unwrap_or([0.0, 0.0, slide.width, slide.height]);
+    FixedElement {
+        x,
+        y,
+        width,
+        height,
+        kind: FixedElementKind::SmartArt(SmartArt { items }),
+    }
 }
 
 /// Whether a drawing or a diagram's data holds text in an `<a:t>`, whatever its
