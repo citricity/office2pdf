@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use super::slides::parse_slide_xml_inner;
 use super::table_format::{
-    LineReader, Side, StatedFill, StatedLine, TableFormat, TableShape, builtin_table_format,
+    LineReader, Place, Side, StatedFill, StatedLine, TableFormat, TableShape, builtin_table_format,
     is_color, table_shadow,
 };
 use super::*;
@@ -349,6 +349,16 @@ fn table_lines(
             None => line,
         }
     };
+    let place = |(row, column): (usize, usize)| {
+        let stated = &source.rows[row][column];
+        Place {
+            rows: (row, row + stated.row_span.clamp(1, shape.rows - row) - 1),
+            columns: (
+                column,
+                column + stated.column_span.clamp(1, shape.columns - column) - 1,
+            ),
+        }
+    };
     let unstated = StatedLine::unstated();
     let drawn = |line: Option<&StatedLine>| match line.unwrap_or(&unstated) {
         StatedLine::Drawn(side, alpha) => Some((side.clone(), *alpha)),
@@ -365,18 +375,14 @@ fn table_lines(
                 continue;
             }
             vertical[line][row] = match before {
-                Some(cell) => drawn(shared(cell, Side::Right, after, Side::Left).or_else(|| {
-                    format.edge(
-                        shape,
-                        (row, line - 1),
-                        Side::Right,
-                        after.map(|_| ((row, line), Side::Left)),
-                    )
-                })),
+                Some(cell) => drawn(
+                    shared(cell, Side::Right, after, Side::Left)
+                        .or_else(|| format.edge(shape, place(cell), Side::Right, after.map(place))),
+                ),
                 None => after.and_then(|cell| {
                     drawn(
                         stated(cell, Side::Left)
-                            .or_else(|| format.edge(shape, (row, line), Side::Left, None)),
+                            .or_else(|| format.edge(shape, place(cell), Side::Left, None)),
                     )
                 }),
             };
@@ -390,18 +396,15 @@ fn table_lines(
                 continue;
             }
             horizontal[line][column] = match before {
-                Some(cell) => drawn(shared(cell, Side::Bottom, after, Side::Top).or_else(|| {
-                    format.edge(
-                        shape,
-                        (line - 1, column),
-                        Side::Bottom,
-                        after.map(|_| ((line, column), Side::Top)),
-                    )
-                })),
+                Some(cell) => {
+                    drawn(shared(cell, Side::Bottom, after, Side::Top).or_else(|| {
+                        format.edge(shape, place(cell), Side::Bottom, after.map(place))
+                    }))
+                }
                 None => after.and_then(|cell| {
                     drawn(
                         stated(cell, Side::Top)
-                            .or_else(|| format.edge(shape, (line, column), Side::Top, None)),
+                            .or_else(|| format.edge(shape, place(cell), Side::Top, None)),
                     )
                 }),
             };

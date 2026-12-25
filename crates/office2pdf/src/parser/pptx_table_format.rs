@@ -138,6 +138,17 @@ pub(super) enum Side {
     Bottom,
 }
 
+impl Side {
+    fn opposite(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Top,
+        }
+    }
+}
+
 /// The lines a region states: its outline by [`Side`], then the edges inside
 /// it.
 #[derive(Debug, Clone, Default)]
@@ -205,6 +216,34 @@ impl Region {
         })
     }
 
+    /// The layers of one cell.
+    const HIGHEST_FIRST: [Self; REGION_COUNT] = [
+        Self::TopLeft,
+        Self::TopRight,
+        Self::BottomLeft,
+        Self::BottomRight,
+        Self::FirstRow,
+        Self::LastRow,
+        Self::FirstColumn,
+        Self::LastColumn,
+        Self::Band1H,
+        Self::Band2H,
+        Self::Band1V,
+        Self::Band2V,
+        Self::Whole,
+    ];
+
+    /// The side of a first or last row or column that faces the table.
+    fn inner_side(self) -> Option<Side> {
+        match self {
+            Self::FirstRow => Some(Side::Bottom),
+            Self::LastRow => Some(Side::Top),
+            Self::FirstColumn => Some(Side::Right),
+            Self::LastColumn => Some(Side::Left),
+            _ => None,
+        }
+    }
+
     /// Whether the region is one cell high or wide, so that this side of any
     /// of its cells is its outline.
     fn is_outline(self, side: Side) -> bool {
@@ -242,7 +281,35 @@ pub(super) struct TableShape {
     pub(super) band_columns: bool,
 }
 
+/// The first and the last row and column of a cell, merged ones included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Place {
+    pub(super) rows: (usize, usize),
+    pub(super) columns: (usize, usize),
+}
+
 impl TableShape {
+    /// The regions whose lines a cell has. A merged cell counts to every first
+    /// and last row and column it reaches, and to the band it starts in.
+    fn line_regions(&self, place: Place) -> [bool; REGION_COUNT] {
+        let Place { rows, columns } = place;
+        let mut found: [bool; REGION_COUNT] = [false; REGION_COUNT];
+        for row in [rows.0, rows.1] {
+            for column in [columns.0, columns.1] {
+                for region in self.regions(row, column) {
+                    let is_band = matches!(
+                        region,
+                        Region::Band1V | Region::Band2V | Region::Band1H | Region::Band2H
+                    );
+                    if !is_band || (row, column) == (rows.0, columns.0) {
+                        found[region as usize] = true;
+                    }
+                }
+            }
+        }
+        found
+    }
+
     /// The regions a cell lies in, the highest layer first.
     fn regions(&self, row: usize, column: usize) -> impl Iterator<Item = Region> {
         let top = self.first_row && row == 0;
@@ -298,28 +365,33 @@ impl TableFormat {
         text
     }
 
-    /// The line the style gives one side of a cell, and how high its region is
-    /// layered.
+    /// The line the style gives one side of a cell, and the region it is of. A
+    /// region the cell across does not lie in draws its outline there, one that
+    /// both lie in the line inside it.
     fn side(
         &self,
         shape: &TableShape,
-        (row, column): (usize, usize),
+        cell: Place,
         side: Side,
+        across: Option<Place>,
     ) -> Option<(Region, &StatedLine)> {
-        let at_edge = match side {
-            Side::Left => column == 0,
-            Side::Right => column + 1 == shape.columns,
-            Side::Top => row == 0,
-            Side::Bottom => row + 1 == shape.rows,
-        };
-        shape.regions(row, column).find_map(|region| {
+        let across: Option<[bool; REGION_COUNT]> = across.map(|place| shape.line_regions(place));
+        let own: [bool; REGION_COUNT] = shape.line_regions(cell);
+        let mut layers = Region::HIGHEST_FIRST
+            .into_iter()
+            .filter(|region| own[*region as usize]);
+        layers.find_map(|region| {
             let lines = &self.regions[region as usize].lines;
-            let line = if at_edge || region.is_outline(side) {
-                &lines.outline[side as usize]
-            } else if matches!(side, Side::Left | Side::Right) {
-                &lines.inside_v
+            let is_shared: bool = across.is_some_and(|across| across[region as usize]);
+            let outline: Option<Side> = if across.is_none() || region.is_outline(side) {
+                Some(side)
             } else {
-                &lines.inside_h
+                region.inner_side()
+            };
+            let line = match outline.filter(|_| !is_shared) {
+                Some(outline) => &lines.outline[outline as usize],
+                None if matches!(side, Side::Left | Side::Right) => &lines.inside_v,
+                None => &lines.inside_h,
             };
             line.as_ref().map(|line| (region, line))
         })
@@ -329,12 +401,13 @@ impl TableFormat {
     pub(super) fn edge(
         &self,
         shape: &TableShape,
-        cell: (usize, usize),
+        cell: Place,
         side: Side,
-        neighbour: Option<((usize, usize), Side)>,
+        neighbour: Option<Place>,
     ) -> Option<&StatedLine> {
-        let own = self.side(shape, cell, side);
-        let other = neighbour.and_then(|(cell, side)| self.side(shape, cell, side));
+        let own = self.side(shape, cell, side, neighbour);
+        let other = neighbour
+            .and_then(|neighbour| self.side(shape, neighbour, side.opposite(), Some(cell)));
         match (own, other) {
             (Some((own, line)), Some((other, other_line))) => Some(if other as u8 > own as u8 {
                 other_line
