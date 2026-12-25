@@ -1284,7 +1284,7 @@ fn dots(length: f64) -> f64 {
 }
 
 #[test]
-fn spaced_letters_keep_to_the_printers_dots() {
+fn letter_spacing_adds_to_the_grid_of_the_letters_as_it_is() {
     let next_x = |spacing: f64| {
         let mut spaced = run("aaaa", FACE, 20.0);
         spaced.style.letter_spacing = Some(spacing);
@@ -1292,8 +1292,9 @@ fn spaced_letters_keep_to_the_printers_dots() {
         let next = glyphs.iter().find(|glyph| glyph.character == "b");
         next.expect("printed").x - LEFT
     };
-    assert_near(next_x(0.05), advance("aaaa", 20.0));
-    assert_near(next_x(0.2), 4.0 * (dots(advance("a", 20.0)) + 0.24));
+    assert_near(next_x(0.05), advance("aaaa", 20.0) + 0.2);
+    assert_near(next_x(0.2), advance("aaaa", 20.0) + 0.8);
+    assert_near(next_x(-0.55), advance("aaaa", 20.0) - 2.2);
 }
 
 #[test]
@@ -1301,7 +1302,7 @@ fn no_spacing_takes_a_letter_back_past_the_one_before() {
     let mut tight = run("mi", FACE, 20.0);
     tight.style.letter_spacing = Some(-10.0);
     let glyphs = Text::of(vec![vec![tight, run("b", FACE, 20.0)]]).glyphs();
-    let after_m = dots(advance("m", 20.0)) - dots(10.0);
+    let after_m = advance("m", 20.0) - 10.0;
     assert!(after_m > 0.0 && advance("i", 20.0) < 10.0);
     assert_near(glyphs[1].x - LEFT, after_m);
     assert_near(glyphs[2].x - LEFT, after_m);

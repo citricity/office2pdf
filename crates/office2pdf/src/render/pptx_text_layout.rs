@@ -16,8 +16,9 @@
 //! - `lnSpc` changes the advance and keeps the descent, but the baseline is
 //!   never higher than three quarters of the advance; above 100% it is
 //!   exactly there. The last line ends at its plain descent.
-//! - It prints at 600 dots an inch: a baseline's seat in its line, the place
-//!   and thickness of a rule and the spacing of letters are whole dots.
+//! - It prints at 600 dots an inch: a baseline's seat in its line and the
+//!   place and thickness of a rule are whole dots. Letters are whole eighths of a
+//!   point wide, before any spacing.
 //! - The first paragraph's space before and the last one's space after are
 //!   dropped; between paragraphs the two add up.
 //! - Lines are filled greedily. They break after a space, a hyphen and a dash
@@ -637,9 +638,7 @@ impl<'a> Styles<'a> {
         {
             style.bold = None;
         }
-        // Letter spacing is a whole number of the printer's dots.
-        let spacing = (run.style.letter_spacing.unwrap_or(0.0) / DOT_PT).round() * DOT_PT;
-        style.letter_spacing = (spacing != 0.0).then_some(spacing);
+        let spacing = style.letter_spacing.unwrap_or(0.0);
         let mut advance = 1.0;
         // PowerPoint thickens no text that it paints as a shape.
         let is_plain: bool = style.color_alpha.is_none_or(|alpha| alpha >= 1.0)

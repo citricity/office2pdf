@@ -136,8 +136,8 @@
 
 // The lines of a text in columns `w` wide. Needs a context.
 #let o2p-pptx-lines(styles, w, paras, wrap) = {
-  // Letters keep to eighths of a point, spaced ones to the printer's dots.
-  let snap(advance, st) = if st.t == 0 { calc.round(advance * 8) / 8 } else { calc.round(advance / o2p-dot) * o2p-dot }
+  // Letters keep to eighths of a point, to which any spacing adds as it is.
+  let snap(advance, st) = calc.round(advance * 8) / 8
   let eps = 0.004
   // Width of each item, and the tracking that sets its glyphs on the grid.
   let chars = (:)
