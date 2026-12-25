@@ -857,6 +857,27 @@ fn small_capitals_are_kerned_by_the_size_of_their_run_and_shrink_only_once() {
 }
 
 #[test]
+fn a_line_of_small_letters_is_as_high_as_its_capitals_would_be() {
+    let mut run = run("no capital", FACE, 20.0);
+    run.style.small_caps = Some(true);
+    let lines = Text::of(vec![vec![run.clone()], vec![run]]).lines();
+    let first = ascent(FACE, 20.0);
+    assert_baselines(&lines, &[first, first + 24.0]);
+}
+
+#[test]
+fn a_word_broken_between_letters_is_kerned() {
+    let first_line = |kerning| {
+        let mut run = run(&"AV".repeat(30), FACE, 20.0);
+        run.style.pair_kerning = Some(kerning);
+        let lines = Text::of(vec![vec![run]]).lines();
+        lines[0].0.len()
+    };
+    let kerned = first_line(PairKerning::AtOrAbovePt(1.0));
+    assert!(kerned > first_line(PairKerning::Never));
+}
+
+#[test]
 fn a_decimal_tab_lines_up_the_point_or_the_end_of_the_number() {
     // Where the text after the tab starts, before the stop at 150.
     let before = |runs: &[&str], comma: bool| {
@@ -1099,7 +1120,7 @@ fn check_layout(checks: &str) {
         "{LAYOUT_FUNCTION}\n\
          #let style(spaced) = (i: it => text(font: \"{FACE}\", size: 20pt, tracking: spaced * 1pt, it), o: it => it, \
            z: 20, a: 18, d: 6, t: spaced, k: false, u: false, r: 0, b: 0, x: 0, c: true, e: false, w: 1, \
-           v: none, ru: none, rs: none)\n\
+           v: none, ru: none, rs: none, l: 20)\n\
          #let word(t) = (0, 0, t, 0, true, false)\n\
          #let para(..items) = (al: 0, fi: 0, rtl: false, ml: 0, ind: 0, mr: 0, bef: 0, aft: 0, outer: false, \
            sp: (0, 1), dtab: 72, tabs: (), mz: 20, ma: 0.9, md: 0.3, items: items.pos())\n\

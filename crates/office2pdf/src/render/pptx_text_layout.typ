@@ -320,13 +320,13 @@
           let st = styles.at(it.at(1))
           if k == 3 {
             end = 2
-            if frags.len() == 0 and size == 0 { asc = st.a; desc = st.d; size = st.z }
-            if it.at(3) == 1 { asc = calc.max(asc, st.a); desc = calc.max(desc, st.d); size = calc.max(size, st.z) }
+            if frags.len() == 0 and size == 0 { asc = st.a; desc = st.d; size = st.l }
+            if it.at(3) == 1 { asc = calc.max(asc, st.a); desc = calc.max(desc, st.d); size = calc.max(size, st.l) }
             i += 1
           } else if k == 1 {
             frags.push((it.at(1), it.at(2), ws.at(i), true, it.at(5)))
             cur += ws.at(i).at(0)
-            asc = calc.max(asc, st.a); desc = calc.max(desc, st.d); size = calc.max(size, st.z)
+            asc = calc.max(asc, st.a); desc = calc.max(desc, st.d); size = calc.max(size, st.l)
             i += 1
           } else if k == 2 {
             let x = seg-x(kind, pos, prev, cur) + cur
@@ -365,7 +365,7 @@
               frags = ()
               cur = 0
               vis = 0
-              asc = calc.max(asc, st.a); desc = calc.max(desc, st.d); size = calc.max(size, st.z)
+              asc = calc.max(asc, st.a); desc = calc.max(desc, st.d); size = calc.max(size, st.l)
               i += 1
             }
           } else {
@@ -404,6 +404,9 @@
                   let part = ""
                   let used = 0
                   let full = false
+                  // The letter before, and what kerning takes back to it.
+                  let before = none
+                  let kern = 0
                   // A word may be broken over many lines: its letters are told
                   // apart once, and each line only looks at its own.
                   if letters-of != i { (letters, letters-of, letters-from) = (if st.c { o2p-joined-clusters(it.at(2)) } else { it.at(2).clusters() }, i, 0) }
@@ -412,9 +415,21 @@
                       let key = str(it.at(1)) + c
                       if key not in chars { chars.insert(key, measure((st.i)(c)).width / 1pt) }
                       let a = calc.max(snap(o2p-advance(c, chars.at(key), st), st) + st.t, 0)
-                      if not fits(used + a) and (cur != 0 or part != "") { full = true; break }
+                      kern = 0
+                      if before != none and not (st.u or st.c or st.e == true) {
+                        let key = str(it.at(1)) + before + "|" + c
+                        kern = chars.at(key, default: none)
+                        if kern == none {
+                          kern = measure((st.i)(before + c)).width / 1pt - chars.at(str(it.at(1)) + before) - chars.at(str(it.at(1)) + c) - st.t
+                          // More than that is no kerning, but letters joined.
+                          if calc.abs(kern) > 0.25 * st.z { kern = 0 }
+                          chars.insert(key, kern)
+                        }
+                      }
+                      if not fits(used + kern + a) and (cur != 0 or part != "") { full = true; break }
                       part += c
-                      used += a
+                      used += kern + a
+                      before = c
                       letters-from += 1
                     }
                     if full { break }
@@ -423,7 +438,7 @@
                   if part == "" {
                     end = 1
                   } else if rest != "" {
-                    let left = ws.at(i).at(0) - used
+                    let left = ws.at(i).at(0) - used - if full { kern } else { 0 }
                     if st.c {
                       // Letters are not as wide alone as joined. How wide a
                       // rest is that fills more lines yet does not matter.
@@ -447,7 +462,7 @@
               if m.len() > 3 { tall = calc.max(tall, m.at(2) + 0.15 * st.z); deep = calc.max(deep, m.at(3)) }
               cur += m.at(0)
               vis = cur
-              asc = calc.max(asc, st.a); desc = calc.max(desc, st.d); size = calc.max(size, st.z)
+              asc = calc.max(asc, st.a); desc = calc.max(desc, st.d); size = calc.max(size, st.l)
               if take != none { end = 1 } else { i += 1 }
             }
           }

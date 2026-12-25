@@ -458,6 +458,9 @@ pub(super) struct Styles<'a> {
     rules: Vec<RuleKey>,
     /// Whether a line is as high as its fonts are.
     natural_lines: bool,
+    /// How many times as large as its letters the text at hand counts in the
+    /// height of its line.
+    line_scale: f64,
     ctx: &'a mut GenCtx,
 }
 
@@ -483,6 +486,7 @@ impl<'a> Styles<'a> {
             source: String::new(),
             seen: HashMap::new(),
             count: 0,
+            line_scale: 1.0,
             rules: Vec::new(),
             natural_lines: false,
             ctx,
@@ -501,8 +505,9 @@ impl<'a> Styles<'a> {
         let size = font_size(style);
         let _ = writeln!(
             self.source,
-            "(i: it => {{ let g = image(\"{path}\", height: {}pt); box(width: measure(g).width, height: 0pt, place(bottom + left, g)) }}, o: it => it, z: {}, a: 0, d: 0, t: 0, k: false, u: false, r: 0, b: 0, x: 0, c: false, e: false, w: 1, v: none, ru: none, rs: none),",
+            "(i: it => {{ let g = image(\"{path}\", height: {}pt); box(width: measure(g).width, height: 0pt, place(bottom + left, g)) }}, o: it => it, z: {}, a: 0, d: 0, t: 0, k: false, u: false, r: 0, b: 0, x: 0, c: false, e: false, w: 1, v: none, ru: none, rs: none, l: {}),",
             number(size * MARKER_PICTURE_EM),
+            number(size),
             number(size),
         );
         self.added()
@@ -514,11 +519,12 @@ impl<'a> Styles<'a> {
         let paint = style.color.as_ref().map_or("black".to_string(), rgb);
         let _ = writeln!(
             self.source,
-            "(i: it => box(width: {}pt, height: 0pt, place(bottom + left, dx: {}pt, dy: {}pt, {})), o: it => it, z: {}, a: 0, d: 0, t: 0, k: false, u: false, r: 0, b: 0, x: 0, c: false, e: false, w: 1, v: none, ru: none, rs: none),",
+            "(i: it => box(width: {}pt, height: 0pt, place(bottom + left, dx: {}pt, dy: {}pt, {})), o: it => it, z: {}, a: 0, d: 0, t: 0, k: false, u: false, r: 0, b: 0, x: 0, c: false, e: false, w: 1, v: none, ru: none, rs: none, l: {}),",
             number(bullet.advance * size),
             number(bullet.left * size),
             number(-bullet.bottom * size),
             bullet.typst(size, &paint),
+            number(size),
             number(size),
         );
         self.added()
@@ -592,7 +598,7 @@ impl<'a> Styles<'a> {
                 (is_bold_face, family),
                 script_font.map(|font| (font.windows, font.scale)),
                 // Whose letters' widths a stand-in keeps.
-                named_font,
+                (named_font, self.line_scale),
             )
         );
         if let Some(index) = self.seen.get(&key) {
@@ -714,7 +720,8 @@ impl<'a> Styles<'a> {
             ""
         };
         let mut size = size;
-        let (mut ascent, mut descent) = (ascent * size, descent * size);
+        let line_size = size * self.line_scale;
+        let (mut ascent, mut descent) = (ascent * line_size, descent * line_size);
         let cell = match upright {
             UprightCharacters::All => {
                 let cell = Cell::stacked(measured, size);
@@ -745,7 +752,7 @@ impl<'a> Styles<'a> {
         };
         let _ = writeln!(
             self.source,
-            "(i: it => {draw}, o: it => [{}#it{}], z: {z}, a: {}, d: {}, t: {}, k: {slant}, u: {is_upright}, r: {}, b: {}, x: {}, c: {}, e: {}, w: {advance}, v: {}, ru: {underline}, rs: {strike}),",
+            "(i: it => {draw}, o: it => [{}#it{}], z: {z}, a: {}, d: {}, t: {}, k: {slant}, u: {is_upright}, r: {}, b: {}, x: {}, c: {}, e: {}, w: {advance}, v: {}, ru: {underline}, rs: {strike}, l: {}),",
             wrappers.concat(),
             "]".repeat(wrappers.len()),
             number(ascent),
@@ -763,6 +770,7 @@ impl<'a> Styles<'a> {
                 "false"
             },
             narrow_letters.map_or("none".to_string(), |font| format!("\"{font}\"")),
+            number(if cell.height > 0.0 { size } else { line_size }),
             z = number(size),
         );
         self.added()
@@ -1148,8 +1156,11 @@ impl Items<'_, '_> {
                 part.style.font_size = Some(size * SMALL_CAPS_SCALE);
                 part.style.pair_kerning =
                     (run.style.pair_kerning).map(|kerning| kerning.at_part_of(size));
+                // Its line stays as high as capitals would make it.
+                self.styles.line_scale = 1.0 / SMALL_CAPS_SCALE;
             }
             self.plain(&part);
+            self.styles.line_scale = 1.0;
             start = end;
         }
     }
