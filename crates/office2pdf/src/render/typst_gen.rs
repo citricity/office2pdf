@@ -194,6 +194,9 @@ struct GenCtx {
     flow_border_layers: [bool; 2],
     has_flow_line_numbering: bool,
     in_flow_body: bool,
+    /// Photographs are to be smoothed where a viewer enlarges them, as those
+    /// in PowerPoint's PDFs are.
+    smooths_photographs: bool,
     /// The section body is written straight into the page flow, with no
     /// single-frame wrapper around it, so a table row there can continue on
     /// the next page (issue #2217).
@@ -426,6 +429,7 @@ impl GenCtx {
             flow_body_is_breakable: false,
             flow_page_alignments: Vec::new(),
             flow_alignment_index: 0,
+            smooths_photographs: false,
             flow_current_alignment: crate::ir::PageVerticalAlignment::Top,
             preserve_page_after_spacing: false,
             flow_previous_after_spacing: 0.0,
@@ -955,7 +959,10 @@ fn generate_page_sequence(
                 )?;
                 ctx.flow_section_index += 1;
             }
-            Page::Fixed(fixed) => generate_fixed_page(out, fixed, ctx, options)?,
+            Page::Fixed(fixed) => {
+                ctx.smooths_photographs = true;
+                generate_fixed_page(out, fixed, ctx, options)?;
+            }
             Page::Sheet(sheet_page) => {
                 generate_table_page(out, sheet_page, ctx, options)?;
             }
@@ -8731,6 +8738,9 @@ fn generate_image(out: &mut String, img: &ImageData, ctx: &mut GenCtx) {
     // pixel data.  "stretch" ensures the rendered size matches.
     if img.width.is_some() && img.height.is_some() {
         out.push_str(", fit: \"stretch\"");
+    }
+    if ctx.smooths_photographs && img.format == crate::ir::ImageFormat::Jpeg {
+        out.push_str(", scaling: \"smooth\"");
     }
 
     out.push_str(")\n");

@@ -335,6 +335,7 @@ Native Rust callers can use the same per-conversion path through
 | `--shrink-overflowing-text` | Shrink PPTX text to fit a box set to shrink it, where the file saves no scale (default: full size, as PowerPoint exports) |
 | `--slide-date <WHEN>` | What PPTX date fields print: `export` (the date and time of the conversion, in UTC), `stored` (the text saved in the file) or a date such as `2026-12-16` or `2026-12-16T18:53:00` (default: `export`, as PowerPoint exports, or the time in `SOURCE_DATE_EPOCH` when that is set) |
 | `--straighten-wordart` | Print bent PPTX WordArt as ordinary straight text (default: bent, as PowerPoint exports) |
+| `--true-effect-colors` | Print PPTX glows and soft shadows in the colours the file states (default: with red and blue exchanged, as PowerPoint for Windows writes them to its PDFs) |
 | `--font-path <DIR>` | Additional font directory override (repeatable) |
 | `--no-font-index` | Read every installed font on each run (default: a saved font index is kept, see [Font index](#font-index)) |
 

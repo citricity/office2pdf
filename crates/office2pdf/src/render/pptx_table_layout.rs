@@ -113,7 +113,7 @@ fn shadow_source(cast: &PowerPointTableShadow) -> String {
     let Color { r, g, b } = shadow.color;
     format!(
         "(dx: {}, dy: {}, sx: {}, sy: {}, ax: {}, ay: {}, sigma: {}, alpha: {}, paint: {}, \
-         soft: \"#{b:02x}{g:02x}{r:02x}\")",
+         soft: \"#{r:02x}{g:02x}{b:02x}\")",
         number(shadow.distance * angle.cos()),
         number(shadow.distance * angle.sin()),
         number(cast.scale.0),

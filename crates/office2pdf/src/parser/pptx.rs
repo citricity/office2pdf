@@ -73,6 +73,8 @@ pub(crate) mod cached_presets;
 mod charts;
 #[path = "pptx_compatibility.rs"]
 mod compatibility;
+#[path = "pptx_compound_line.rs"]
+mod compound_line;
 #[path = "pptx_custom_geometry.rs"]
 pub(crate) mod custom_geometry;
 #[path = "pptx_date_fields.rs"]
@@ -133,6 +135,8 @@ mod text_warp;
 mod theme;
 #[path = "pptx_tiled_fill.rs"]
 mod tiled_fill;
+#[path = "pptx_turned_fill.rs"]
+mod turned_fill;
 #[path = "pptx_vml.rs"]
 mod vml;
 
@@ -578,7 +582,8 @@ impl Parser for PptxParser {
         let rel_map = parse_rels_xml(&rels_xml);
 
         // Load theme data (if available)
-        let theme = load_theme(&rel_map, &mut archive);
+        let mut theme = load_theme(&rel_map, &mut archive);
+        theme.swaps_effect_colors = !options.true_effect_colors;
 
         // Load table styles (uses theme colors for scheme color resolution)
         let master_color_map: ColorMapData = load_master_color_map(&rel_map, &mut archive);

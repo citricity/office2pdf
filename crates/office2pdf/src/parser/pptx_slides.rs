@@ -2,9 +2,10 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use super::compound_line::{CompoundLine, compound_line, split_compound_lines};
 use super::custom_geometry::{GeometryTextRect, PaintedPath};
 use super::duotone::{PictureTones, read_duotone, recolor};
-use super::effects::{read_effects_and_overlay, wrap_in_effects};
+use super::effects::{mirror_effects, read_effects_and_overlay, wrap_in_effects};
 use super::group_frame::{GroupFrame, Placement, place_in_groups};
 use super::package::{
     load_chart_data, load_slide_images, load_smartart_data, resolve_layout_master_paths,
@@ -17,8 +18,9 @@ use super::preset_geometry::{
 use super::scene3d::{Scene3d, SceneFrame, effect_style_scene, show_scene, show_text_scene};
 use super::text_paint::{cast_effects, fill_with_gradient, leave_unfilled, outline_glyphs};
 use super::text_warp::{TextWarp, turn_text, warp_text};
-use super::theme::{resolve_effects_ref, resolve_theme_line_color};
+use super::theme::{keeps_to_page, resolve_effects_ref, resolve_theme_line_color};
 use super::tiled_fill::{PictureTile, multiply_picture, read_tile, repeat_picture};
+use super::turned_fill::{PlacedFill, keep_patterns_upright};
 use super::*;
 use crate::config::SlideMoment;
 use crate::ir::Effects;
@@ -603,7 +605,7 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
     let master_theme = part_paths
         .1
         .as_deref()
-        .and_then(|path| master_themes.get(path, archive));
+        .and_then(|path| master_themes.get(path, archive, !choices.true_effect_colors));
     let theme = master_theme
         .as_deref()
         .map_or(theme, |master| &master.theme);
@@ -977,6 +979,8 @@ struct PictureState {
     /// The `a:ln` end geometry, or `None` when the element states no `cap`
     /// (issue #1682).
     ln_cap: Option<LineCap>,
+    /// `cmpd`, where the line states one.
+    ln_compound: Option<CompoundLine>,
 }
 
 impl PictureState {
@@ -1052,6 +1056,9 @@ struct ShapeState {
     /// one inherit geometry from the layout/master chain.
     has_explicit_xfrm: bool,
     rotation_deg: Option<f64>,
+    /// The part of the turn that its camera adds. PowerPoint turns the finished
+    /// drawing by it, with a fill that otherwise keeps to the page.
+    camera_turn_deg: f64,
     flip_h: bool,
     flip_v: bool,
     opacity: Option<f64>,
@@ -1080,6 +1087,8 @@ struct ShapeState {
     fill: Option<Color>,
     gradient_fill: Option<GradientFill>,
     pattern_fill: Option<PatternFill>,
+    /// The picture keeps to the page when the shape is flipped.
+    blip_keeps_to_page: bool,
     /// Relationship id from an ordinary shape's `<a:blipFill>`. DrawingML
     /// permits a bitmap to paint a `<p:sp>` just as it permits solid,
     /// gradient, and pattern fills (issue #1220).
@@ -1117,6 +1126,7 @@ struct ShapeState {
     /// which case the `<a:lnRef>` theme line decides and DrawingML's flat
     /// default backs it (issue #1682).
     ln_cap: Option<LineCap>,
+    ln_compound: Option<CompoundLine>,
     /// Arrowhead at line start.
     head_end: ArrowHead,
     /// Arrowhead at line end.
@@ -1186,6 +1196,7 @@ impl Default for ShapeState {
             style_effect_color: None,
             has_direct_effect_lst: false,
             rotation_deg: None,
+            camera_turn_deg: 0.0,
             flip_h: false,
             flip_v: false,
             opacity: None,
@@ -1200,6 +1211,7 @@ impl Default for ShapeState {
             gradient_fill: None,
             pattern_fill: None,
             blip_embed: None,
+            blip_keeps_to_page: false,
             blip_alpha: None,
             blip_grayscale: false,
             blip_duotone: None,
@@ -1221,6 +1233,7 @@ impl Default for ShapeState {
             ln_dash_style: BorderLineStyle::Solid,
             ln_join: None,
             ln_cap: None,
+            ln_compound: None,
             head_end: ArrowHead::None,
             tail_end: ArrowHead::None,
             adjustments: Vec::new(),
@@ -1340,6 +1353,12 @@ fn finalize_shape(
         .ln_cap
         .or_else(|| referenced_line_style.and_then(|style| style.cap))
         .unwrap_or_default();
+    let compound: CompoundLine = shape
+        .ln_compound
+        .or_else(|| referenced_line_style.and_then(|style| style.compound))
+        .filter(|_| !context.choices.not_powerpoint)
+        .unwrap_or(CompoundLine::Single);
+    let mirrored: bool = shape.flip_h != shape.flip_v;
 
     // The background replaces the shape's direct and style fills; its picture
     // is laid over the shape below, where it lies on the page.
@@ -1384,7 +1403,7 @@ fn finalize_shape(
     let is_opaque: bool = effective_opacity.is_none_or(|opacity| opacity >= 1.0);
     let effective_gradient_fill = effective_gradient_fill.map(|gradient| GradientFill {
         eased: gradient.eased && is_opaque && !context.choices.not_powerpoint,
-        ..gradient.laid_out(shape.cx as f64, shape.cy as f64)
+        ..on_shape(gradient, shape, context.choices.not_powerpoint)
     });
 
     // The outline is shared by solid/gradient shape paint and by an ordinary
@@ -1419,7 +1438,7 @@ fn finalize_shape(
         .filter(|_| !shape.explicit_no_line)
         .map(|gradient| GradientFill {
             eased: gradient.eased && !context.choices.not_powerpoint,
-            ..gradient.laid_out(shape.cx as f64, shape.cy as f64)
+            ..on_shape(gradient, shape, context.choices.not_powerpoint)
         });
     let no_line = BorderSide {
         width: 0.0,
@@ -1501,6 +1520,17 @@ fn finalize_shape(
         };
         if picture.custom_geometry.is_empty() {
             picture.custom_geometry = preset_clip_path(&picture);
+        }
+        if shape.blip_keeps_to_page && shape.rotation_deg.unwrap_or(0.0) == 0.0 {
+            // The flip turns the outline over, not what fills it.
+            let (flip_h, flip_v) = (
+                std::mem::take(&mut picture.flip_h),
+                std::mem::take(&mut picture.flip_v),
+            );
+            for (x, y) in (picture.custom_geometry.iter_mut()).flat_map(|path| &mut path.vertices) {
+                *x = if flip_h { 1.0 - *x } else { *x };
+                *y = if flip_v { 1.0 - *y } else { *y };
+            }
         }
         let repeated: Option<SlideImageMap> = shape
             .blip_tile
@@ -1591,6 +1621,10 @@ fn finalize_shape(
             || shape.is_wrapped
             || effective_ln_alpha.is_some_and(|alpha| alpha < 1.0)
             || ln_gradient.is_some()
+            || compound != CompoundLine::Single && stroke.is_some()
+            || stroke.as_ref().is_some_and(|stroke| {
+                !matches!(stroke.style, BorderLineStyle::Solid | BorderLineStyle::None)
+            })
             || text_box.keeps_upright && shape.rotation_deg.is_some();
         let shape_width = emu_to_pt(shape.cx);
         let shape_height = emu_to_pt(shape.cy);
@@ -1749,7 +1783,26 @@ fn finalize_shape(
     if shape.prst_geom.as_deref() == Some("bracePair") && shape.custom_geometry.is_empty() {
         super::shapes::separate_brace_pair_fill(&mut elements);
     }
+    let mut elements = split_compound_lines(elements, compound, mirrored);
+    if shape.camera_turn_deg == 0.0 {
+        keep_patterns_upright(&mut elements);
+    }
     elements
+}
+
+/// The gradient as it lies on the shape, before the shape is turned.
+fn on_shape(gradient: GradientFill, shape: &ShapeState, not_powerpoint: bool) -> GradientFill {
+    if not_powerpoint {
+        return gradient.laid_out(shape.cx as f64, shape.cy as f64);
+    }
+    let placed = PlacedFill {
+        size: (shape.cx as f64, shape.cy as f64),
+        rotation_deg: shape.rotation_deg.unwrap_or(0.0) - shape.camera_turn_deg,
+        flip_h: shape.flip_h,
+        flip_v: shape.flip_v,
+    };
+    // Points of a line are turned one by one and the box of its paint with them.
+    placed.lay_out(gradient, shape.is_line())
 }
 
 /// The preset an `<a:pattFill>` names, or the one PowerPoint takes for none.
@@ -1803,6 +1856,7 @@ fn inherit_paint(shape: &mut ShapeState, properties: &str, context: &SlideParseC
         shape.ln_width_emu = layer.ln_width_emu;
         shape.ln_join = shape.ln_join.or(layer.ln_join);
         shape.ln_cap = shape.ln_cap.or(layer.ln_cap);
+        shape.ln_compound = shape.ln_compound.or(layer.ln_compound);
     }
     if shape.ln_dash_style == BorderLineStyle::Solid {
         shape.ln_dash_style = layer.ln_dash_style;
@@ -2900,12 +2954,14 @@ impl MasterThemes {
         &self,
         master_path: &str,
         archive: &mut ZipArchive<R>,
+        swaps_effect_colors: bool,
     ) -> Option<Rc<MasterTheme>> {
         self.0
             .borrow_mut()
             .entry(master_path.to_string())
             .or_insert_with(|| {
-                load_master_theme(master_path, archive).map(|theme| {
+                load_master_theme(master_path, archive).map(|mut theme| {
+                    theme.swaps_effect_colors = swaps_effect_colors;
                     Rc::new(MasterTheme {
                         theme,
                         table_styles: RefCell::default(),
@@ -2923,6 +2979,7 @@ pub(super) struct SlideChoices {
     include_hidden_objects: bool,
     shrink_overflowing_text: bool,
     straighten_wordart: bool,
+    true_effect_colors: bool,
     /// What date fields print; `None` for the text they save.
     date: Option<SlideMoment>,
     /// Leave text to the layout Word's and Excel's own text goes through, and
@@ -2936,6 +2993,7 @@ impl SlideChoices {
             include_hidden_objects: options.include_hidden_objects,
             shrink_overflowing_text: options.shrink_overflowing_text,
             straighten_wordart: options.straighten_wordart,
+            true_effect_colors: options.true_effect_colors,
             date: super::date_fields::moment(options.slide_date),
             not_powerpoint: false,
         }
@@ -3498,8 +3556,12 @@ impl<'a> SlideXmlParser<'a> {
                 self.solid_fill_ctx = SolidFillCtx::ShapeFill;
             }
             b"gradFill" if self.shape.in_sp_pr && !self.shape.in_ln && !self.in_rpr => {
+                let keeps_to_page: bool = keeps_to_page(e);
                 self.shape.gradient_fill =
                     parse_shape_gradient_fill(reader, self.ctx.theme, self.ctx.color_map);
+                if let Some(gradient) = &mut self.shape.gradient_fill {
+                    gradient.axis.keeps_to_page = keeps_to_page;
+                }
                 if let Some(ref gradient_fill) = self.shape.gradient_fill
                     && self.shape.fill.is_none()
                 {
@@ -3535,6 +3597,7 @@ impl<'a> SlideXmlParser<'a> {
                 self.shape.ln_dash_style = BorderLineStyle::Solid;
                 self.shape.ln_join = None;
                 self.shape.ln_cap = crate::parser::drawingml::line_cap(e);
+                self.shape.ln_compound = compound_line(e);
             }
             b"ds" if self.shape.in_ln => {
                 self.shape.ln_dash_style = with_custom_dash(self.shape.ln_dash_style, e);
@@ -3555,9 +3618,11 @@ impl<'a> SlideXmlParser<'a> {
                 self.shape.head_end = parse_line_end(e);
             }
             b"gradFill" if self.shape.in_ln && !self.in_rpr => {
+                let keeps_to_page: bool = keeps_to_page(e);
                 self.shape.ln_gradient =
                     parse_shape_gradient_fill(reader, self.ctx.theme, self.ctx.color_map);
-                if let Some(gradient) = &self.shape.ln_gradient {
+                if let Some(gradient) = &mut self.shape.ln_gradient {
+                    gradient.axis.keeps_to_page = keeps_to_page;
                     self.shape.ln_color = gradient.stops.first().map(|stop| stop.color);
                     self.shape.ln_alpha = gradient.stops.first().and_then(|stop| stop.alpha);
                 }
@@ -3867,6 +3932,7 @@ impl<'a> SlideXmlParser<'a> {
         match local.as_ref() {
             b"blipFill" if self.shape.in_sp_pr && !self.shape.in_ln => {
                 self.shape.in_blip_fill = true;
+                self.shape.blip_keeps_to_page = keeps_to_page(e);
                 // A fill that says neither `stretch` nor `tile` is repeated.
                 self.shape.blip_tile = Some(PictureTile::default());
             }
@@ -4001,6 +4067,7 @@ impl<'a> SlideXmlParser<'a> {
                     .max(HAIRLINE_WIDTH_EMU);
                 self.pic.ln_dash_style = BorderLineStyle::Solid;
                 self.pic.ln_join = None;
+                self.pic.ln_compound = compound_line(e);
                 self.pic.ln_cap = crate::parser::drawingml::line_cap(e);
             }
             b"solidFill" if self.in_pic && self.pic.in_ln => {
@@ -4249,6 +4316,7 @@ impl<'a> SlideXmlParser<'a> {
             b"ln" if self.shape.in_sp_pr => {
                 self.shape.ln_width_emu = get_attr_i64(e, b"w");
                 self.shape.ln_cap = crate::parser::drawingml::line_cap(e);
+                self.shape.ln_compound = compound_line(e);
             }
             b"ds" if self.shape.in_ln => {
                 self.shape.ln_dash_style = with_custom_dash(self.shape.ln_dash_style, e);
@@ -4763,6 +4831,9 @@ impl<'a> SlideXmlParser<'a> {
                         || (self.skip_placeholders && self.shape.has_placeholder))
                     {
                         let mut effects: Effects = std::mem::take(&mut self.shape.effects);
+                        if !self.ctx.choices.not_powerpoint {
+                            mirror_effects(&mut effects, self.shape.flip_h, self.shape.flip_v);
+                        }
                         let is_filled: bool = self.shape.is_filled();
                         let authored_turn: Option<f64> = self.shape.rotation_deg;
                         let staged = stage_scene(
@@ -4778,6 +4849,9 @@ impl<'a> SlideXmlParser<'a> {
                             &mut self.shape.rotation_deg,
                         );
                         if let Some((scene, _)) = &staged {
+                            if scene.faces_viewer() {
+                                self.shape.camera_turn_deg = scene.flat_turn();
+                            }
                             scene.limit(&mut effects);
                             effects.relief = if self.shape.blip_embed.is_some() {
                                 scene.picture_relief()
@@ -5108,6 +5182,9 @@ impl<'a> SlideXmlParser<'a> {
                 self.pic.place_in_groups(self.ctx.groups);
                 apply_picture_style(&mut self.pic, &self.ctx);
                 let mut effects: Effects = std::mem::take(&mut self.pic.effects);
+                if !self.ctx.choices.not_powerpoint {
+                    mirror_effects(&mut effects, self.pic.flip_h, self.pic.flip_v);
+                }
                 let authored_turn: Option<f64> = self.pic.rotation_deg;
                 let staged = stage_scene(
                     self.pic
@@ -5132,7 +5209,13 @@ impl<'a> SlideXmlParser<'a> {
                 // An opaque, upright picture's frame casts the shadow; any other
                 // casts it from what it shows.
                 let rotation_deg: f64 = self.pic.rotation_deg.or(authored_turn).unwrap_or(0.0);
+                let compound: CompoundLine = self
+                    .pic
+                    .ln_compound
+                    .filter(|_| !self.ctx.choices.not_powerpoint)
+                    .unwrap_or(CompoundLine::Single);
                 let is_plain: bool = rotation_deg == 0.0
+                    && compound == CompoundLine::Single
                     && backdrop.is_none()
                     && staged
                         .as_ref()
@@ -5157,6 +5240,8 @@ impl<'a> SlideXmlParser<'a> {
                 // An OLE object's preview is hidden with its frame.
                 if !(self.pic.hidden || self.in_graphic_frame && self.gf.hidden) {
                     let shown = backdrop.into_iter().chain(element).collect();
+                    let mirrored: bool = self.pic.flip_h != self.pic.flip_v;
+                    let shown = split_compound_lines(shown, compound, mirrored);
                     let mut shown = match staged {
                         Some((scene, frame)) => show_scene(shown, &scene, frame),
                         None => shown,

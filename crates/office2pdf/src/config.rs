@@ -541,6 +541,11 @@ pub struct ConvertOptions {
     /// office2pdf draws its outlines, with invisible text on top that can
     /// still be searched and copied.
     pub straighten_wordart: bool,
+    /// Print the glows and soft shadows of a PPTX in the colours the file
+    /// states. Defaults to `false`: PowerPoint for Windows writes them to its
+    /// PDF with red and blue exchanged, so an orange glow prints blue. Greys
+    /// are the same either way.
+    pub true_effect_colors: bool,
     /// What the date fields of a PPTX slide print. Defaults to the moment of
     /// the conversion, as PowerPoint's PDF export does; see [`SlideDate`].
     pub slide_date: SlideDate,

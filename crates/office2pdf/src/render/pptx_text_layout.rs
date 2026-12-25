@@ -547,7 +547,7 @@ fn windows_shares(family: &str) -> Option<(f64, f64)> {
 }
 
 /// A font's ascent and descent in the 1.2em line, in em.
-fn line_shares(family: &str) -> (f64, f64) {
+pub(super) fn line_shares(family: &str) -> (f64, f64) {
     if let Some((ascent, descent)) = windows_shares(family) {
         let scale = 1.2 / (ascent + descent);
         return (ascent * scale, descent * scale);
