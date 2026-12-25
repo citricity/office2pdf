@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use super::compound_line::{CompoundLine, compound_line, split_compound_lines};
 use super::custom_geometry::{GeometryTextRect, PaintedPath};
-use super::duotone::{PictureTones, read_duotone, recolor};
+use super::duotone::{PictureTones, read_duotone, recolor, recolor_metafile};
 use super::effects::{mirror_effects, read_effects_and_overlay, wrap_in_effects};
 use super::group_frame::{GroupFrame, Placement, place_in_groups};
 use super::package::{
@@ -13,7 +13,8 @@ use super::package::{
 };
 use super::placeholders::PlaceholderGeometryMap;
 use super::preset_geometry::{
-    GeometrySource, ResolvedGeometry, flip_text_rect, paint_paths, resolve_paths, resolve_preset,
+    GeometrySource, ResolvedGeometry, evaluate_preset, flip_text_rect, paint_paths, resolve_paths,
+    resolve_preset,
 };
 use super::scene3d::{Scene3d, SceneFrame, effect_style_scene, show_scene, show_text_scene};
 use super::style_picture::{add_theme_pictures, style_picture};
@@ -953,8 +954,8 @@ struct PictureState {
     effects: Effects,
     /// The outer shadow, where the picture's own frame casts it.
     shadow: Option<Shadow>,
-    /// First `<a:gd>` adjust value inside the picture's prstGeom avLst.
-    prst_adj: Option<f64>,
+    /// The `<a:gd>` values inside the picture's prstGeom avLst.
+    adjustments: Vec<(String, f64)>,
     in_prst_geom: bool,
     svg_blip_embed: Option<String>,
     /// Office 2021 live-feed pictures (PowerPoint Cameo) use cover sizing,
@@ -1521,10 +1522,7 @@ fn finalize_shape(
             cx: shape.cx,
             cy: shape.cy,
             prst_geom: shape.prst_geom.clone(),
-            prst_adj: shape
-                .adjustments
-                .first()
-                .map(|(_, value)| value / 100_000.0),
+            adjustments: shape.adjustments.clone(),
             custom_geometry: shape.custom_geometry.clone(),
             rotation_deg: shape.rotation_deg,
             ln_width_emu: effective_ln_width_emu,
@@ -2047,7 +2045,7 @@ fn finalize_picture(
                 subpaths: pic.custom_geometry.clone(),
             }
         } else {
-            match picture_clip_shape(pic.prst_geom.as_deref(), pic.prst_adj) {
+            match picture_clip_shape(pic.prst_geom.as_deref(), &pic.adjustments) {
                 Some(ImageClipShape::Ellipse) => ImageOutlineGeometry::Ellipse,
                 Some(ImageClipShape::RoundedRect(radius_fraction)) => {
                     ImageOutlineGeometry::RoundedRectangle { radius_fraction }
@@ -2063,7 +2061,7 @@ fn finalize_picture(
     });
     let element = selected_asset.and_then(|asset| {
         asset.format().map(|format| {
-            let mut clip_shape = picture_clip_shape(pic.prst_geom.as_deref(), pic.prst_adj);
+            let mut clip_shape = picture_clip_shape(pic.prst_geom.as_deref(), &pic.adjustments);
             let (data, format) = match pic.blip_color_change {
                 Some(change) if format == ImageFormat::Svg => (
                     crate::parser::metafile::change_color(&asset.data, change)
@@ -2075,6 +2073,15 @@ fn finalize_picture(
                         .unwrap_or_else(|| (asset.data.clone(), format))
                 }
                 None => (asset.data.clone(), format),
+            };
+            let two_tone: Option<[Color; 2]> = pic
+                .blip_duotone
+                .or(pic.blip_grayscale.then(|| [Color::black(), Color::white()]));
+            let (data, format) = match two_tone {
+                Some(colors) if format == ImageFormat::Svg => {
+                    (recolor_metafile(&data, colors).unwrap_or(data), format)
+                }
+                _ => (data, format),
             };
             let (data, format) = match pic.blip_duotone {
                 Some(colors) if format != ImageFormat::Svg => match recolor(&data, colors) {
@@ -2259,35 +2266,19 @@ fn png_in_place_of(rid: &str, asset: &SlideImageAsset, data: Vec<u8>) -> SlideIm
 /// a picture to; empty when there is none.
 fn preset_clip_path(pic: &PictureState) -> Vec<crate::ir::Subpath> {
     let Some(preset) = pic.prst_geom.as_deref().filter(|&preset| {
-        preset != "rect" && picture_clip_shape(Some(preset), pic.prst_adj).is_none()
+        preset != "rect" && picture_clip_shape(Some(preset), &pic.adjustments).is_none()
     }) else {
         return Vec::new();
     };
-    let adjusts: Vec<f64> = pic
-        .prst_adj
-        .map(|value| value * 100_000.0)
-        .into_iter()
-        .collect();
-    match super::shapes::prst_to_shape_kind(
-        preset,
-        emu_to_pt(pic.cx),
-        emu_to_pt(pic.cy),
-        false,
-        false,
-        ArrowHead::None,
-        ArrowHead::None,
-        &adjusts,
-    ) {
-        ShapeKind::Polygon { vertices } => vec![crate::ir::Subpath::closed_outline(vertices)],
-        ShapeKind::Path { subpaths } => subpaths,
-        // No outline of our own: the preset's definition has it.
-        _ => super::cached_presets::preset_outline(
-            preset,
-            pic.prst_adj,
-            pic.cx as f64,
-            pic.cy as f64,
-        ),
+    let Some(geometry) = evaluate_preset(preset, pic.cx, pic.cy, &pic.adjustments) else {
+        return Vec::new();
+    };
+    if geometry.painted_paths.is_empty() {
+        return geometry.subpaths;
     }
+    let faces = (geometry.painted_paths.into_iter())
+        .filter(|path| path.paint.tone != super::custom_geometry::PathTone::Unfilled);
+    faces.flat_map(|path| path.subpaths).collect()
 }
 
 /// Fill in from the picture's `<p:style>` what it does not say itself: a line,
@@ -2391,7 +2382,7 @@ fn picture_backdrop(pic: &PictureState) -> Option<FixedElement> {
         return None;
     }
     let kind = if pic.custom_geometry.is_empty() {
-        match picture_clip_shape(pic.prst_geom.as_deref(), pic.prst_adj) {
+        match picture_clip_shape(pic.prst_geom.as_deref(), &pic.adjustments) {
             Some(ImageClipShape::Ellipse) => ShapeKind::Ellipse,
             Some(ImageClipShape::RoundedRect(radius_fraction)) => {
                 ShapeKind::RoundedRectangle { radius_fraction }
@@ -2463,15 +2454,19 @@ fn parse_color_change(
 
 /// Map a picture's preset geometry to a renderable clip shape
 /// (PowerPoint "crop to shape"); unsupported geometries clip nothing.
+/// More adjustments than any preset has.
+const MAX_ADJUSTMENTS: usize = 16;
+
 fn picture_clip_shape(
     prst: Option<&str>,
-    adjust: Option<f64>,
+    adjustments: &[(String, f64)],
 ) -> Option<crate::ir::ImageClipShape> {
+    let adjust: f64 = (adjustments.first()).map_or(0.16667, |(_, value)| value / 100_000.0);
     match prst? {
         "ellipse" => Some(crate::ir::ImageClipShape::Ellipse),
-        "roundRect" | "round1Rect" | "round2SameRect" => Some(
-            crate::ir::ImageClipShape::RoundedRect(adjust.unwrap_or(0.16667).clamp(0.0, 0.5)),
-        ),
+        "roundRect" => Some(crate::ir::ImageClipShape::RoundedRect(
+            adjust.clamp(0.0, 0.5),
+        )),
         _ => None,
     }
 }
@@ -3535,12 +3530,13 @@ impl<'a> SlideXmlParser<'a> {
                 }
             }
             b"gd" if self.in_pic && self.pic.in_prst_geom => {
-                if self.pic.prst_adj.is_none()
+                if self.pic.adjustments.len() < MAX_ADJUSTMENTS
+                    && let Some(name) = get_attr_str(e, b"name")
                     && let Some(formula) = get_attr_str(e, b"fmla")
                     && let Some(value) = formula.strip_prefix("val ")
                     && let Ok(value) = value.trim().parse::<f64>()
                 {
-                    self.pic.prst_adj = Some(value / 100_000.0);
+                    self.pic.adjustments.push((name, value));
                 }
             }
             b"prstGeom" if self.shape.in_sp_pr => {
@@ -4307,12 +4303,13 @@ impl<'a> SlideXmlParser<'a> {
                 self.pic.prst_geom = get_attr_str(e, b"prst");
             }
             b"gd" if self.in_pic && self.pic.in_prst_geom => {
-                if self.pic.prst_adj.is_none()
+                if self.pic.adjustments.len() < MAX_ADJUSTMENTS
+                    && let Some(name) = get_attr_str(e, b"name")
                     && let Some(formula) = get_attr_str(e, b"fmla")
                     && let Some(value) = formula.strip_prefix("val ")
                     && let Ok(value) = value.trim().parse::<f64>()
                 {
-                    self.pic.prst_adj = Some(value / 100_000.0);
+                    self.pic.adjustments.push((name, value));
                 }
             }
             // `<a:effectLst/>` carries no effect, but stating it is how a

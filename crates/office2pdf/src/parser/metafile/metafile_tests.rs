@@ -630,3 +630,16 @@ fn the_hair_round_a_widened_line_is_left_out() {
     assert_eq!(strokes(&[header, figure(0xFF00)]), 1);
     assert_eq!(strokes(&[figure(0xFF)]), 1);
 }
+
+#[test]
+fn every_paint_of_a_metafile_takes_its_new_colour() {
+    let svg = r##"<svg fill="none"><path fill="#ff0000" stroke="#0000ff"/><a fill="#abc" b="#010203"/></svg>"##;
+    let swapped = super::map_colors(svg.as_bytes(), |color| {
+        crate::ir::Color::new(color.b, color.g, color.r)
+    });
+    assert_eq!(
+        String::from_utf8(swapped.unwrap()).unwrap(),
+        r##"<svg fill="none"><path fill="#0000ff" stroke="#ff0000"/><a fill="#abc" b="#010203"/></svg>"##
+    );
+    assert!(super::map_colors("fill=\"#é".as_bytes(), |color| color).is_some());
+}

@@ -55,6 +55,37 @@ pub(crate) fn change_color(svg: &[u8], change: ImageColorChange) -> Option<Vec<u
     )
 }
 
+/// Give every colour a converted metafile paints in the one `change` turns it
+/// into. Bitmaps inside it stay as they are.
+pub(crate) fn map_colors(svg: &[u8], change: impl Fn(Color) -> Color) -> Option<Vec<u8>> {
+    const PAINTS: [&str; 2] = ["fill=\"#", "stroke=\"#"];
+    let mut rest: &str = std::str::from_utf8(svg).ok()?;
+    let mut out = String::with_capacity(rest.len());
+    while let Some(at) = PAINTS
+        .iter()
+        .filter_map(|paint| rest.find(paint).map(|at| at + paint.len()))
+        .min()
+    {
+        let (before, after) = rest.split_at(at);
+        out.push_str(before);
+        rest = after;
+        let channel = |from: usize| {
+            after
+                .get(from..from + 2)
+                .and_then(|digits| u8::from_str_radix(digits, 16).ok())
+        };
+        if after.as_bytes().get(6) == Some(&b'"')
+            && let (Some(r), Some(g), Some(b)) = (channel(0), channel(2), channel(4))
+        {
+            let color: Color = change(Color::new(r, g, b));
+            out.push_str(&format!("{:02x}{:02x}{:02x}", color.r, color.g, color.b));
+            rest = &after[6..];
+        }
+    }
+    out.push_str(rest);
+    Some(out.into_bytes())
+}
+
 fn read_u16(data: &[u8], offset: usize) -> Option<u16> {
     let bytes = data.get(offset..offset.checked_add(2)?)?;
     Some(u16::from_le_bytes(bytes.try_into().ok()?))

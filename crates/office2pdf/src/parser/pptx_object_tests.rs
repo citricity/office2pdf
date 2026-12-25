@@ -289,6 +289,32 @@ fn a_preset_outline_crops_the_picture() {
     assert!(svg.contains("<clipPath"), "{svg}");
 }
 
+/// The first two corners round by the first adjustment, the others by the
+/// second.
+#[test]
+fn a_crop_to_a_preset_takes_all_its_adjustments() {
+    let clip = |preset: &str, adjustments: &str| {
+        let picture = preview(r#"<a:blip r:embed="rId3"/>"#, "")
+            .replace(r#"prst="rect""#, &format!(r#"prst="{preset}""#))
+            .replacen(
+                "<a:avLst/>",
+                &format!("<a:avLst>{adjustments}</a:avLst>"),
+                1,
+            );
+        let elements = parse(&picture, vec![image("rId3", "image1.wmf", green_wmf())]);
+        let svg = String::from_utf8_lossy(&get_image(&elements[0]).data).into_owned();
+        let start = svg.find("<clipPath").expect("a clip");
+        svg[start..start + svg[start..].find("</clipPath>").unwrap()].to_string()
+    };
+    let gd = |name: &str, value: u32| format!(r#"<a:gd name="{name}" fmla="val {value}"/>"#);
+    let top = clip("round2SameRect", &(gd("adj1", 40_000) + &gd("adj2", 0)));
+    let both = clip(
+        "round2SameRect",
+        &(gd("adj1", 40_000) + &gd("adj2", 40_000)),
+    );
+    assert_ne!(both, top);
+}
+
 #[test]
 fn a_crop_past_the_edges_leaves_a_margin() {
     // The source rectangle is twice as wide as the picture.
