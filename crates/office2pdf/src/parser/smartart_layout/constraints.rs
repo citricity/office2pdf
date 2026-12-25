@@ -42,6 +42,14 @@ value_kinds! {
 /// The largest length or factor worth following; keeps every product finite.
 const LIMIT: f64 = 1.0e9;
 
+impl Constraint<'_> {
+    /// Whether the value comes from the extent of the node that states it.
+    pub(super) fn reads_own(&self, axis: usize) -> bool {
+        self.reference_to.scope == Scope::Itself
+            && self.reference.is_some_and(|kind| kind.axis() == Some(axis))
+    }
+}
+
 impl Kind {
     fn parse(name: &str) -> Option<Self> {
         KIND_NAMES
@@ -225,6 +233,36 @@ fn select(
     }
 }
 
+/// Shapes inside a node that `owner`, further out, sizes along an axis from
+/// anything but another shape inside it.
+pub(super) fn sized_by(
+    nodes: &[Node<'_>],
+    model: &DataModel<'_>,
+    owner: usize,
+    axis: usize,
+    is_inside: &[bool],
+    found: &mut Vec<usize>,
+) {
+    for constraint in &nodes[owner].constraints {
+        if constraint.kind.axis() != Some(axis)
+            || constraint.target.scope == Scope::Itself
+            || matches!(constraint.relation, Relation::AtLeast | Relation::AtMost)
+        {
+            continue;
+        }
+        if constraint.reference.is_some() {
+            let mut sources = Vec::new();
+            select(nodes, model, owner, &constraint.reference_to, &mut sources);
+            if sources.iter().any(|source| is_inside[*source]) {
+                continue;
+            }
+        }
+        let mut targets = Vec::new();
+        select(nodes, model, owner, &constraint.target, &mut targets);
+        found.extend(targets.into_iter().filter(|target| is_inside[*target]));
+    }
+}
+
 /// A shape's extent along an axis before the user's own scaling, falling back
 /// from an explicit value to its edges, its aspect ratio, and its container.
 pub(super) fn extent(nodes: &[Node<'_>], node: usize, axis: usize) -> f64 {
@@ -246,6 +284,20 @@ pub(super) fn extent(nodes: &[Node<'_>], node: usize, axis: usize) -> f64 {
         Some(ratio) => size.min(full(0) / ratio),
         None => size,
     }
+}
+
+/// What a shape's extent would be with another share of what its own
+/// constraint takes it from, or of its other extent where it states none.
+pub(super) fn share_of(nodes: &[Node<'_>], index: usize, axis: usize, factor: f64) -> f64 {
+    let own = nodes[index].constraints.iter().rev().find(|constraint| {
+        constraint.kind.axis() == Some(axis)
+            && constraint.target.scope == Scope::Itself
+            && constraint.reference_to.scope == Scope::Itself
+            && !matches!(constraint.relation, Relation::AtLeast | Relation::AtMost)
+    });
+    own.and_then(|constraint| read(nodes, index, constraint.reference?, true))
+        .unwrap_or_else(|| extent(nodes, index, 1 - axis))
+        * factor
 }
 
 /// [`extent`] as the shape's own contents see it: scaled by the user.
@@ -276,11 +328,19 @@ pub(super) fn own_extent(nodes: &[Node<'_>], index: usize, axis: usize) -> Optio
             Kind::BOff,
         )
     };
+    // A width that grew for the text gives way like any other.
+    let grown = node.solve.grown[axis].map(|grown| {
+        if axis == 0 {
+            grown * node.solve.shrink[0]
+        } else {
+            grown
+        }
+    });
     sum(size, size_offset)
-        .map(|value| value.max(node.solve.grown[axis].unwrap_or(f64::NEG_INFINITY)))
+        .map(|value| value.max(grown.unwrap_or(f64::NEG_INFINITY)))
         .or_else(|| match (sum(low, low_offset), sum(high, high_offset)) {
             (Some(low), Some(high)) => Some((high - low).max(0.0)),
-            _ => node.solve.grown[axis],
+            _ => grown,
         })
 }
 
@@ -308,6 +368,12 @@ fn read(nodes: &[Node<'_>], index: usize, kind: Kind, own: bool) -> Option<f64> 
         });
     }
     let get = |kind: Kind| nodes[index].values[kind as usize];
+    // What is measured by a ring goes by the one its shapes came to stand on.
+    if kind == Kind::Diam
+        && let Some(ring) = nodes[index].solve.ring
+    {
+        return Some(ring);
+    }
     if let Some(value) = get(kind) {
         return Some(value);
     }
@@ -420,12 +486,14 @@ fn apply<'a>(
                 let axis = reference.axis().unwrap_or(0);
                 sources.retain(|source| nodes[*source].solve.grown[axis].is_some());
             }
-            if to_itself
-                && let Some(axis) = kind.axis()
-                && let Some(raised) = nodes[owner].solve.factor[axis]
+            // A rule may have put another share in the place of this one.
+            if let Some(axis) = kind.axis()
                 && !bound
+                && let Some(ruled) = targets
+                    .first()
+                    .and_then(|target| nodes[*target].solve.factor[axis])
             {
-                factor = raised;
+                factor = ruled;
             }
             let mut found: Option<f64> = None;
             let mut drawn: Option<f64> = None;
@@ -462,6 +530,12 @@ fn apply<'a>(
                 None => return,
             }
         }
+        // So does a gap the ring states outright.
+        None if kind == Kind::SibSp && to_itself && nodes[owner].algorithm.kind == "cycle" => {
+            constraint
+                .value
+                .map(|value| value * nodes[owner].solve.scale[0])
+        }
         None => constraint.value,
     };
 
@@ -469,8 +543,11 @@ fn apply<'a>(
         // No value and no reference: a declaration, or zero.
         if constraint.relation != Relation::Equal || !kind.is_declared_by_name() {
             for target in targets {
+                // A rule across a list is as flat as this says.
+                let is_flat =
+                    kind == Kind::H && !to_itself && nodes[target].outline() == Some("line");
                 let slot = &mut nodes[target].values[kind as usize];
-                if !kind.is_declared_by_name() || slot.is_none() {
+                if is_flat || !kind.is_declared_by_name() || slot.is_none() {
                     *slot = Some(if kind.is_font() { 65.0 } else { 0.0 });
                 }
             }

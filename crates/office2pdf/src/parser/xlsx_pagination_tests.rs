@@ -1073,8 +1073,8 @@ fn test_fit_to_width_scales_an_anchored_line_shape_with_the_grid() {
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: None,
-            top_bevel: None,
         },
         clip_window: None,
     }];

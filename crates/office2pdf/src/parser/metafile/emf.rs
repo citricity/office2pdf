@@ -2,11 +2,12 @@
 
 use std::collections::HashMap;
 
-use super::dc::{DeviceContext, Matrix, Pen, Point, Rgb, compose};
+use super::dc::{DeviceContext, Matrix, Pen, Point, Rgb, Tile, compose};
+use super::plus::{self, Plus};
 use super::shapes::{ArcClosing, Path};
 use super::text::{ETO_GLYPH_INDEX, Font, TextRecord};
 use super::{read_f32, read_i16, read_i32, read_u16, read_u32, text};
-use crate::parser::emf::bitmap::{DibSource, decode_dib};
+use crate::parser::emf::bitmap::DibSource;
 
 const ROP_SRCCOPY: u32 = 0x00CC_0020;
 const STOCK_OBJECT: u32 = 0x8000_0000;
@@ -18,7 +19,7 @@ const ETO_SMALL_CHARS: u32 = 0x200;
 
 #[derive(Clone)]
 enum Object {
-    Brush(Option<Rgb>),
+    Brush(Option<Rgb>, Option<Tile>),
     Pen(Option<Pen>),
     Font(Font),
 }
@@ -27,24 +28,23 @@ pub(super) fn is_emf(data: &[u8]) -> bool {
     read_u32(data, 0) == Some(1) && data.get(40..44) == Some(b" EMF")
 }
 
-pub(super) fn play(data: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn play(data: &[u8]) -> Option<super::Picture> {
     let mut player = Player {
         dc: DeviceContext::new(),
         objects: HashMap::new(),
+        plus: None,
     };
     player.read_header(data)?;
-    let mut offset = 0usize;
-    while let (Some(kind), Some(size)) = (read_u32(data, offset), read_u32(data, offset + 4)) {
-        let size = size as usize;
-        let Some(record) = data.get(offset..offset.saturating_add(size)) else {
-            break;
-        };
-        if size < 8 {
-            break;
-        }
-        offset += size;
-        const EMR_EOF: u32 = 14;
-        if kind == EMR_EOF {
+    if plus::draws(
+        records(data)
+            .filter_map(|(kind, record)| plus_comment(kind, record))
+            .flat_map(plus::records)
+            .map(|(kind, _, _)| kind),
+    ) {
+        player.plus = Some(Plus::new(&player.dc));
+    }
+    for (kind, record) in records(data) {
+        if player.dc.is_full() {
             break;
         }
         // A record too short for its own fields is left out.
@@ -53,24 +53,47 @@ pub(super) fn play(data: &[u8]) -> Option<Vec<u8>> {
     player.dc.finish()
 }
 
+/// The records up to the one that ends the file, each whole.
+fn records(data: &[u8]) -> impl Iterator<Item = (u32, &[u8])> {
+    const EMR_EOF: u32 = 14;
+    let mut offset = 0usize;
+    std::iter::from_fn(move || {
+        let kind = read_u32(data, offset)?;
+        let size = read_u32(data, offset + 4)? as usize;
+        let record = data.get(offset..offset.checked_add(size)?)?;
+        if size < 8 || kind == EMR_EOF {
+            return None;
+        }
+        offset += size;
+        Some((kind, record))
+    })
+}
+
+/// The EMF+ records in a comment that holds some.
+fn plus_comment(kind: u32, record: &[u8]) -> Option<&[u8]> {
+    const EMR_GDICOMMENT: u32 = 70;
+    if kind != EMR_GDICOMMENT || record.get(12..16) != Some(b"EMF+") {
+        return None;
+    }
+    let size = read_u32(record, 8)? as usize;
+    record.get(16..12usize.checked_add(size)?.min(record.len()))
+}
+
 struct Player {
     dc: DeviceContext,
     objects: HashMap<u32, Object>,
+    /// The EMF+ side of a file that has one.
+    plus: Option<Plus>,
 }
 
 impl Player {
     fn read_header(&mut self, data: &[u8]) -> Option<()> {
         let pixels = pair(data, 72)?;
         let millimeters = pair(data, 80)?;
-        // The micrometres come with the header's second extension; a
-        // description may start there instead.
-        let header_size = read_u32(data, 4)?;
-        let has_description = read_u32(data, 60)? != 0 && read_u32(data, 64)? < 108;
-        let micrometers = pair(data, 100)
-            .filter(|&(x, y)| header_size >= 108 && !has_description && x > 0.0 && y > 0.0);
-        let size = micrometers.map_or(millimeters, |(x, y)| (x / 1000.0, y / 1000.0));
-        if pixels.0 > 0.0 && pixels.1 > 0.0 && size.0 > 0.0 && size.1 > 0.0 {
-            self.dc.pixels_per_mm = (pixels.0 / size.0, pixels.1 / size.1);
+        // PowerPoint goes by the whole millimetres, not by the micrometres a
+        // longer header adds.
+        if pixels.0 > 0.0 && pixels.1 > 0.0 && millimeters.0 > 0.0 && millimeters.1 > 0.0 {
+            self.dc.pixels_per_mm = (pixels.0 / millimeters.0, pixels.1 / millimeters.1);
         }
         let (per_mm_x, per_mm_y) = self.dc.pixels_per_mm;
         self.set_dpi((per_mm_x * 25.4, per_mm_y * 25.4));
@@ -91,11 +114,19 @@ impl Player {
         let pixel = (x * y).sqrt() / 96.0;
         if pixel.is_finite() && pixel > 0.0 {
             self.dc.screen_pixel = pixel;
+            self.dc.hairline = pixel;
+            self.dc.hatch_pixel = pixel * 4.0 / 3.0;
         }
     }
 
     /// Play one record; offsets count from its start, header included.
     fn record(&mut self, kind: u32, record: &[u8]) -> Option<()> {
+        if let Some(comment) = plus_comment(kind, record)
+            && let Some(plus) = self.plus.as_mut()
+        {
+            let gdi_draws = plus.play(&mut self.dc, comment);
+            self.dc.set_muted(!gdi_draws);
+        }
         let value = || read_u32(record, 8);
         match kind {
             2..=6 | 85..=89 => self.points_record(kind, record)?,
@@ -106,6 +137,7 @@ impl Player {
             12 => self.dc.state.mapping.viewport_origin = pair(record, 8)?,
             // The resolution an EMF+ header states overrides the device's.
             70 if record.get(12..18) == Some(b"EMF+\x01\x40") => {
+                self.dc.widened_lines = true;
                 self.set_dpi(pair(record, 36)?);
             }
             15 => {
@@ -173,10 +205,12 @@ impl Player {
                 self.objects.insert(value()?, Object::Pen(pen));
             }
             39 => {
-                // CREATEBRUSHINDIRECT; a hatch is drawn as its lines' colour.
-                let brush = (read_u32(record, 12)? != 1)
-                    .then_some(Rgb::from_colorref(read_u32(record, 16)?));
-                self.objects.insert(value()?, Object::Brush(brush));
+                // CREATEBRUSHINDIRECT
+                let style = read_u32(record, 12)?;
+                let color = Rgb::from_colorref(read_u32(record, 16)?);
+                let tile = read_u32(record, 20).and_then(|hatch| Tile::hatch(style, hatch));
+                self.objects
+                    .insert(value()?, Object::Brush((style != 1).then_some(color), tile));
             }
             40 => {
                 self.objects.remove(&value()?);
@@ -227,13 +261,9 @@ impl Player {
             68 => self.dc.abort_path(),
             71 => {
                 // FILLRGN
-                let brush = match self.object(read_u32(record, 28)?) {
-                    Some(Object::Brush(brush)) => brush,
-                    _ => None,
-                };
-                if let Some(color) = brush {
+                if let Some(Object::Brush(brush, tile)) = self.object(read_u32(record, 28)?) {
                     let rects = region(record, 32)?;
-                    self.dc.fill_figure(&Path::rectangles(&rects), color);
+                    self.dc.fill_with(&Path::rectangles(&rects), brush, tile);
                 }
             }
             74 => {
@@ -265,9 +295,13 @@ impl Player {
             }
             83 | 84 => self.text_record(kind, record)?,
             93 | 94 => {
-                // CREATEMONOBRUSH, CREATEDIBPATTERNBRUSHPT: the pattern's average colour.
-                let brush = self.dib(record, 16, None).map(|image| average(&image));
-                self.objects.insert(value()?, Object::Brush(brush));
+                // CREATEMONOBRUSH, CREATEDIBPATTERNBRUSHPT
+                let image = self.dib(record, 16, None);
+                let brush = image.as_ref().map(average);
+                self.objects.insert(
+                    value()?,
+                    Object::Brush(brush, image.and_then(Tile::picture)),
+                );
             }
             95 => {
                 // EXTCREATEPEN
@@ -294,14 +328,14 @@ impl Player {
         if handle & STOCK_OBJECT == 0 {
             return self.objects.get(&handle).cloned();
         }
-        let gray = |level: u8| Some(Object::Brush(Some(Rgb(level, level, level))));
+        let gray = |level: u8| Some(Object::Brush(Some(Rgb(level, level, level)), None));
         match handle & !STOCK_OBJECT {
             0 => gray(255),
             1 => gray(192),
             2 => gray(128),
             3 => gray(64),
             4 => gray(0),
-            5 => Some(Object::Brush(None)),
+            5 => Some(Object::Brush(None, None)),
             6 => Some(Object::Pen(Pen::new(0, 0.0, Rgb::WHITE))),
             7 => Some(Object::Pen(Pen::new(0, 0.0, Rgb::BLACK))),
             8 => Some(Object::Pen(None)),
@@ -312,7 +346,10 @@ impl Player {
 
     fn select(&mut self, handle: u32) {
         match self.object(handle) {
-            Some(Object::Brush(brush)) => self.dc.state.brush = brush,
+            Some(Object::Brush(brush, tile)) => {
+                self.dc.state.brush = brush;
+                self.dc.state.tile = tile;
+            }
             Some(Object::Pen(pen)) => self.dc.state.pen = pen,
             Some(Object::Font(font)) => self.dc.state.font = font,
             None => {}
@@ -372,12 +409,12 @@ impl Player {
     /// The bitmap whose place the record gives at `fields`: offset and size
     /// of its header, then of its bits.
     fn dib(
-        &self,
+        &mut self,
         record: &[u8],
         fields: usize,
         source: Option<(i32, i32, i32, i32)>,
     ) -> Option<image::RgbaImage> {
-        decode_dib(
+        self.dc.decode_dib(
             record,
             &DibSource {
                 bmi_offset: read_u32(record, fields)? as usize,
@@ -400,6 +437,9 @@ impl Player {
             self.dc.pattern_blit([x, y, width, height], rop);
             return Some(());
         }
+        if self.dc.muted {
+            return Some(());
+        }
         let source_at = (read_i32(record, 44)?, read_i32(record, 48)?);
         let source_size = if matches!(kind, 76 | 78) {
             (read_i32(record, 32)?, read_i32(record, 36)?)
@@ -407,7 +447,7 @@ impl Player {
             (read_i32(record, 100)?, read_i32(record, 104)?)
         };
         let blend = rop.to_le_bytes();
-        let mut image = decode_dib(
+        let mut image = self.dc.decode_dib(
             record,
             &DibSource {
                 bmi_offset: read_u32(record, 84)? as usize,
@@ -455,6 +495,9 @@ impl Player {
         } else {
             source[1]
         };
+        if self.dc.muted {
+            return Some(());
+        }
         let image = self.dib(record, 48, Some((source[0], top, source[2], source[3])))?;
         self.dc.blit([x, y, width, height], image, rop);
         Some(())
@@ -712,8 +755,5 @@ fn xform(record: &[u8], offset: usize) -> Option<Matrix> {
     for (index, value) in matrix.iter_mut().enumerate() {
         *value = read_f32(record, offset + index * 4)?;
     }
-    matrix
-        .iter()
-        .all(|value| value.is_finite())
-        .then_some(matrix)
+    Some(matrix)
 }

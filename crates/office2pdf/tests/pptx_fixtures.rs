@@ -98,7 +98,11 @@ fn structure_pr_188_contributor_acceptance_supported_behavior() {
         reset_pages[0].background_color,
         Some(Color::new(0xC0, 0x00, 0x00))
     );
-    assert_eq!(reset_pages[1].background_color, None);
+    // Without a background of its own, a slide has the theme's first one.
+    assert_eq!(
+        reset_pages[1].background_color,
+        Some(Color::new(0xFF, 0xFF, 0xFF))
+    );
     assert!(reset_pages[1].background_gradient.is_none());
 
     let gradient_pages = fixed_pages(PR_188_LAYOUT_GRADIENT_FIXTURE);
@@ -144,7 +148,7 @@ fn acceptance_pr_188_contributor_acceptance_page_fill_reset() {
 
     assert_eq!(page_settings.len(), 2);
     assert!(page_settings[0].contains("fill: rgb(192, 0, 0)"));
-    assert!(page_settings[1].contains("fill: white"));
+    assert!(page_settings[1].contains("fill: rgb(255, 255, 255)"));
 }
 
 // ---------------------------------------------------------------------------

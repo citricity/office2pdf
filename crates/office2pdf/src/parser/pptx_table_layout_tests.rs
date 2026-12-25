@@ -95,7 +95,7 @@ fn a_table_without_a_known_style_has_a_black_grid() {
                 .iter()
                 .all(|line| line.side.color == Color::black() && line.side.width == 1.0)
         );
-        assert_eq!(table.cells[0].fill, None);
+        assert_eq!(table.cells[0].fill.color, None);
     }
 }
 
@@ -103,7 +103,7 @@ fn a_table_without_a_known_style_has_a_black_grid() {
 fn a_builtin_style_is_known_without_its_definition() {
     let style = "<a:tableStyleId>{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}</a:tableStyleId>";
     let table = table(&styled(style), 1, &[vec![plain("a")], vec![plain("b")]]);
-    assert!(table.cells.iter().all(|cell| cell.fill.is_some()));
+    assert!(table.cells.iter().all(|cell| cell.fill.color.is_some()));
     let Block::Paragraph(header) = &table.cells[0].text.content[0] else {
         panic!("expected a paragraph");
     };
@@ -111,7 +111,7 @@ fn a_builtin_style_is_known_without_its_definition() {
 }
 
 #[test]
-fn a_shared_line_needs_both_cells_and_is_the_first_ones() {
+fn a_shared_line_is_the_first_cells() {
     let right = |points| format!("<a:tcPr>{}</a:tcPr>", stated_line("lnR", points, "FF0000"));
     let left = |points| format!("<a:tcPr>{}</a:tcPr>", stated_line("lnL", points, "0000FF"));
     let inner = |first: &str, second: &str| {
@@ -126,7 +126,7 @@ fn a_shared_line_needs_both_cells_and_is_the_first_ones() {
             .map(|line| line.4)
     };
     assert_eq!(inner(&right(6.0), &left(2.0)), Some(6.0));
-    assert_eq!(inner(&right(6.0), "<a:tcPr/>"), Some(1.0));
+    assert_eq!(inner(&right(6.0), "<a:tcPr/>"), Some(6.0));
     assert_eq!(inner("<a:tcPr/>", &left(2.0)), Some(1.0));
     let hidden = "<a:tcPr><a:lnR><a:noFill/></a:lnR></a:tcPr>";
     assert_eq!(inner(hidden, &left(2.0)), None);
@@ -199,7 +199,7 @@ fn a_cells_properties_set_its_text_body() {
     );
     let table = table(&styled(GRID), 1, &[vec![cell("", properties, "a")]]);
     let cell = &table.cells[0];
-    assert_eq!(cell.fill, Some(Color::new(0, 255, 0)));
+    assert_eq!(cell.fill.color, Some(Color::new(0, 255, 0)));
     assert_eq!(cell.text.vertical_align, TextBoxVerticalAlign::Center);
     assert_eq!(cell.text.text_rotation_deg, Some(270.0));
     assert_eq!((cell.text.padding.left, cell.text.padding.top), (10.0, 0.0));
@@ -280,7 +280,61 @@ fn a_cells_pattern_replaces_the_styles_fill() {
     let pattern = r#"<a:tcPr><a:pattFill prst="pct50"><a:fgClr><a:srgbClr val="FF0000"/></a:fgClr><a:bgClr><a:srgbClr val="00FF00"/></a:bgClr></a:pattFill></a:tcPr>"#;
     let table = table(&styled(GRID), 1, &[vec![cell("", pattern, "a")]]);
     let cell = &table.cells[0];
-    let fill = cell.pattern_fill.as_ref().expect("the pattern");
+    let fill = cell.fill.pattern.as_ref().expect("the pattern");
     assert_eq!(fill.foreground, Color::new(255, 0, 0));
-    assert_eq!((cell.fill, cell.picture_fill.is_some()), (None, false));
+    assert_eq!(
+        (cell.fill.color, cell.fill.picture.is_some()),
+        (None, false)
+    );
+}
+
+#[test]
+fn an_edge_is_black_unless_its_line_is_hidden_or_stated() {
+    let bottom = |alpha: &str| {
+        format!(
+            r#"<a:tcPr><a:lnB w="38100"><a:solidFill><a:srgbClr val="FF0000"><a:alpha val="{alpha}"/></a:srgbClr></a:solidFill></a:lnB></a:tcPr>"#
+        )
+    };
+    let table = table("", 1, &[vec![cell("", &bottom("50000"), "a")]]);
+    let last = table.lines.last().unwrap();
+    assert_eq!((last.side.width, last.alpha), (3.0, Some(0.5)));
+    assert_eq!(table.lines.len(), 4);
+}
+
+#[test]
+fn a_tables_own_effect_and_fill_lie_under_its_cells() {
+    let properties = r#"<a:tblPr><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill><a:effectLst><a:outerShdw dist="127000" dir="5400000" sx="130000" algn="r"><a:srgbClr val="FF0000"/></a:outerShdw></a:effectLst></a:tblPr>"#;
+    let table = table(properties, 1, &[vec![plain("a")]]);
+    assert_eq!(table.background.gradient.unwrap().stops.len(), 2);
+    let shadow = table.shadow.unwrap();
+    assert_eq!(shadow.shadow.distance, 10.0);
+    assert_eq!((shadow.scale, shadow.anchor), ((1.3, 1.0), (1.0, 0.5)));
+}
+
+#[test]
+fn patterns_start_where_their_cell_lies_on_the_page() {
+    let pattern = r#"<a:tcPr><a:pattFill prst="pct50"><a:fgClr><a:srgbClr val="FF0000"/></a:fgClr><a:bgClr><a:srgbClr val="00FF00"/></a:bgClr></a:pattFill></a:tcPr>"#;
+    let row = || vec![plain("a"), cell("", pattern, "b")];
+    let table = table("", 2, &[row(), row()]);
+    let origin = |index: usize| table.cells[index].fill.pattern.unwrap().page_origin;
+    assert_eq!(origin(1), Some((table.column_widths[0], 0.0)));
+    assert_eq!(origin(3), Some((table.column_widths[0], 30.0)));
+}
+
+#[test]
+fn a_cell_keeps_its_diagonals_and_the_ends_of_its_dots() {
+    let red = stated_line("lnTlToBr", 1.5, "FF0000");
+    let dots = r#"<a:lnB w="12700" cap="rnd"><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill><a:prstDash val="dot"/></a:lnB>"#;
+    let crossed = cell("", &format!("<a:tcPr>{dots}{red}</a:tcPr>"), "a");
+    let table = table("<a:tblPr/>", 1, &[vec![crossed]]);
+    let [Some((falling, None)), None] = &table.cells[0].diagonals else {
+        panic!("{:?}", table.cells[0].diagonals);
+    };
+    assert_eq!((falling.width, falling.color), (1.5, Color::new(255, 0, 0)));
+    let bottom = table
+        .lines
+        .iter()
+        .find(|line| !line.vertical && line.index == 1)
+        .unwrap();
+    assert_eq!(bottom.side.cap, LineCap::Round);
 }

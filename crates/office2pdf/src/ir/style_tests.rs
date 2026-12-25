@@ -75,11 +75,20 @@ fn text_style_merge_from_all_none_source_preserves_target() {
         italic: Some(false),
         underline: Some(true),
         strikethrough: Some(false),
+        underline_style: Some(UnderlineStyle {
+            pattern: UnderlinePattern::Double,
+            heavy: false,
+        }),
+        underline_color: Some(Color::new(3, 2, 1)),
+        double_strikethrough: Some(true),
         color: Some(Color::new(255, 0, 0)),
         color_alpha: None,
         glyph_fill: None,
         glyph_outline: None,
+        effects: None,
         line_language: None,
+        number_marks: None,
+        script_fonts: None,
         highlight: Some(Color::new(0, 255, 0)),
         vertical_align: Some(VerticalTextAlign::Superscript),
         baseline_shift: Some(BaselineShiftEm(0.2)),
@@ -111,11 +120,20 @@ fn text_style_merge_from_all_some_source_overwrites_target() {
         italic: Some(true),
         underline: Some(true),
         strikethrough: Some(true),
+        underline_style: Some(UnderlineStyle {
+            pattern: UnderlinePattern::Double,
+            heavy: false,
+        }),
+        underline_color: Some(Color::new(3, 2, 1)),
+        double_strikethrough: Some(true),
         color: Some(Color::new(255, 0, 0)),
         color_alpha: None,
         glyph_fill: None,
         glyph_outline: None,
+        effects: None,
         line_language: None,
+        number_marks: None,
+        script_fonts: None,
         highlight: Some(Color::new(0, 255, 0)),
         vertical_align: Some(VerticalTextAlign::Superscript),
         baseline_shift: Some(BaselineShiftEm(0.2)),
@@ -137,11 +155,20 @@ fn text_style_merge_from_all_some_source_overwrites_target() {
         italic: Some(false),
         underline: Some(false),
         strikethrough: Some(false),
+        underline_style: Some(UnderlineStyle {
+            pattern: UnderlinePattern::Wave,
+            heavy: true,
+        }),
+        underline_color: Some(Color::new(1, 2, 3)),
+        double_strikethrough: Some(false),
         color: Some(Color::new(0, 0, 255)),
         color_alpha: None,
         glyph_fill: None,
         glyph_outline: None,
+        effects: None,
         line_language: None,
+        number_marks: None,
+        script_fonts: None,
         highlight: Some(Color::new(128, 128, 128)),
         vertical_align: Some(VerticalTextAlign::Subscript),
         baseline_shift: Some(BaselineShiftEm(-0.25)),
@@ -180,7 +207,10 @@ fn text_style_merge_from_partial_overlap() {
         color_alpha: None,
         glyph_fill: None,
         glyph_outline: None,
+        effects: None,
         line_language: None,
+        number_marks: None,
+        script_fonts: None,
         ..TextStyle::default()
     };
 
@@ -558,4 +588,27 @@ fn test_document_language_rejects_tags_typst_cannot_take() {
         DocumentLanguage::from_office_tag("es-419"),
         language("es", None)
     );
+}
+
+/// As Windows lists them: by region, by language, and as English otherwise.
+#[test]
+fn numbers_are_written_as_the_language_does() {
+    for (tag, marks) in [
+        ("en-US", ('.', ',')),
+        ("en-ZA", (',', '\u{A0}')),
+        ("de-DE", (',', '.')),
+        ("de_AT", (',', '\u{A0}')),
+        ("de-CH", ('.', '\u{2019}')),
+        ("fr-FR", (',', '\u{202F}')),
+        ("fr-CA", (',', '\u{A0}')),
+        ("es-MX", ('.', ',')),
+        ("es-ES_tradnl", (',', '.')),
+        ("sr-Cyrl-RS", (',', '.')),
+        ("ar-SA", ('.', ',')),
+        ("", ('.', ',')),
+        ("-", ('.', ',')),
+        ("\u{130}-x", ('.', ',')),
+    ] {
+        assert_eq!(number_marks(tag), marks, "{tag}");
+    }
 }

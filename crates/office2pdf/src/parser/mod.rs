@@ -2,6 +2,7 @@ pub(crate) mod chart;
 pub(crate) mod chart_date_axis;
 #[path = "chart_drawing.rs"]
 pub(crate) mod chart_drawing;
+pub(crate) mod chart_sparse;
 pub(crate) mod chart_style;
 pub(crate) mod cond_fmt;
 pub mod docx;
@@ -11,12 +12,14 @@ pub(crate) mod drawingml;
 pub(crate) mod embedded_fonts;
 #[path = "pptx_emf.rs"]
 pub(crate) mod emf;
+mod eot_font;
 pub(crate) mod metadata;
 pub(crate) mod metafile;
 pub(crate) mod omml;
 pub mod pptx;
 pub(crate) mod smartart;
 pub(crate) mod smartart_layout;
+pub(crate) mod svg_colors;
 pub(crate) mod units;
 pub(crate) mod wmf;
 pub mod xlsx;

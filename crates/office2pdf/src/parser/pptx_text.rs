@@ -1,4 +1,5 @@
 use super::*;
+use crate::ir::{Justification, UnderlinePattern, UnderlineStyle, UprightCharacters};
 
 /// Overwrite each `Option` field in `target` with `source` when the source is `Some`.
 /// Fields that require `.clone()` must be listed after a `;` separator.
@@ -53,11 +54,17 @@ pub(super) fn apply_typeface_to_style(
         b"ea" if style.east_asian_font_family.is_none() => {
             style.east_asian_font_family = Some(resolved());
         }
-        // TextStyle does not yet carry DrawingML's complex-script slot. It
-        // must not be folded into the Latin slot: the issue #1333 fixture puts
-        // `<a:cs typeface="Times New Roman"/>` on text that inherits Calibri,
-        // while only its final punctuation declares `<a:latin>`.
-        b"cs" => {}
+        // It must not be folded into the Latin slot: the issue #1333 fixture
+        // puts `<a:cs typeface="Times New Roman"/>` on text that inherits
+        // Calibri, while only its final punctuation declares `<a:latin>`.
+        b"cs" => {
+            let fonts = style.script_fonts.get_or_insert_default();
+            fonts.complex.get_or_insert_with(resolved);
+        }
+        b"sym" => {
+            let fonts = style.script_fonts.get_or_insert_default();
+            fonts.symbol.get_or_insert_with(resolved);
+        }
         _ => {}
     }
 }
@@ -81,6 +88,8 @@ pub(super) fn apply_typeface_to_style(
 pub(super) struct PptxRunPropertyTypefaces {
     latin_applied: bool,
     east_asian_applied: bool,
+    complex_applied: bool,
+    symbol_applied: bool,
 }
 
 impl PptxRunPropertyTypefaces {
@@ -88,11 +97,10 @@ impl PptxRunPropertyTypefaces {
     /// element opens, so the next declaration in each slot is recognised as
     /// that element's own.
     pub(super) fn enter_run_properties(&mut self) {
-        self.latin_applied = false;
-        self.east_asian_applied = false;
+        *self = Self::default();
     }
 
-    /// Apply one `<a:latin>`, `<a:ea>` or `<a:cs>` child of the open run
+    /// Apply one `<a:latin>`, `<a:ea>`, `<a:cs>` or `<a:sym>` child of the open run
     /// property element, overriding whatever `style` inherited.
     pub(super) fn apply_typeface(
         &mut self,
@@ -115,7 +123,21 @@ impl PptxRunPropertyTypefaces {
                 apply_typeface_to_style(element, style, theme);
                 self.east_asian_applied |= style.east_asian_font_family.is_some();
             }
-            // `<a:cs>` fills no slot; see `apply_typeface_to_style`.
+            slot @ (b"cs" | b"sym")
+                if get_attr_str(element, b"typeface")
+                    .is_some_and(|typeface| !typeface.trim().is_empty()) =>
+            {
+                let fonts = style.script_fonts.get_or_insert_default();
+                let (applied, family) = if slot == b"cs" {
+                    (&mut self.complex_applied, &mut fonts.complex)
+                } else {
+                    (&mut self.symbol_applied, &mut fonts.symbol)
+                };
+                if !std::mem::replace(applied, true) {
+                    *family = None;
+                }
+                apply_typeface_to_style(element, style, theme);
+            }
             _ => {}
         }
     }
@@ -171,14 +193,15 @@ impl<'a> PptxParagraphMark<'a> {
 /// whole point PowerPoint rounds the story position to.
 ///
 /// A paragraph with no runs has no such face, so its absent mark keeps the
-/// inherited resolution — the blank line still has to be set in something.
+/// inherited resolution — the blank line still has to be set in something. So
+/// does the mark after an equation, whose font is not text's.
 pub(super) fn pptx_paragraph_mark_font_family(
     end_run_style: &TextStyle,
     theme: &ThemeData,
     mark: PptxParagraphMark<'_>,
 ) -> Option<Box<str>> {
     if let PptxParagraphMark::Undeclared { runs } = mark
-        && !runs.is_empty()
+        && runs.last().is_some_and(|run| run.inline_box.is_none())
     {
         return runs
             .iter()
@@ -637,6 +660,12 @@ pub(super) fn parse_pptx_list_style(
                             super::text_paint::fill_with_gradient(style, reader, theme, color_map);
                         }
                     }
+                    b"effectLst" if state.active_run_target.is_some() => {
+                        if let Some(target) = state.active_run_target {
+                            let style: &mut TextStyle = state.run_style_mut(target);
+                            super::text_paint::cast_effects(style, reader, theme, color_map);
+                        }
+                    }
                     b"ln" if state.active_run_target.is_some() => {
                         if let Some(target) = state.active_run_target {
                             let style: &mut TextStyle = state.run_style_mut(target);
@@ -646,7 +675,7 @@ pub(super) fn parse_pptx_list_style(
                     name if crate::parser::drawingml::is_color(name) && state.is_in_run_fill => {
                         state.handle_run_color_start(reader, e, theme, color_map);
                     }
-                    b"latin" | b"ea" | b"cs" if state.active_run_target.is_some() => {
+                    b"latin" | b"ea" | b"cs" | b"sym" if state.active_run_target.is_some() => {
                         state.handle_typeface(e, theme);
                     }
                     name if crate::parser::drawingml::is_color(name) && state.is_in_bullet_fill => {
@@ -699,6 +728,11 @@ pub(super) fn parse_pptx_list_style(
                     b"defRPr" if state.active_paragraph_target.is_some() => {
                         state.handle_default_run_props_empty(e);
                     }
+                    b"effectLst" if state.active_run_target.is_some() => {
+                        if let Some(target) = state.active_run_target {
+                            state.run_style_mut(target).effects = Some(Box::default());
+                        }
+                    }
                     b"noFill" if state.active_run_target.is_some() => {
                         if let Some(target) = state.active_run_target {
                             super::text_paint::leave_unfilled(state.run_style_mut(target));
@@ -707,7 +741,7 @@ pub(super) fn parse_pptx_list_style(
                     name if crate::parser::drawingml::is_color(name) && state.is_in_run_fill => {
                         state.handle_run_color_empty(e, theme, color_map);
                     }
-                    b"latin" | b"ea" | b"cs" if state.active_run_target.is_some() => {
+                    b"latin" | b"ea" | b"cs" | b"sym" if state.active_run_target.is_some() => {
                         state.handle_typeface(e, theme);
                     }
                     name if crate::parser::drawingml::is_color(name) && state.is_in_bullet_fill => {
@@ -773,6 +807,12 @@ pub(super) fn extract_paragraph_props(
             breaks_words: is_on(b"latinLnBrk"),
             keeps_marks: is_on(b"eaLnBrk"),
             hangs_marks: is_on(b"hangingPunct"),
+            justification: match get_attr_str(e, b"algn").as_deref() {
+                Some("just") => Some(Justification::Usual),
+                Some("justLow" | "thaiDist") => Some(Justification::Spaces),
+                Some("dist") => Some(Justification::Letters),
+                _ => None,
+            },
         });
 }
 
@@ -857,13 +897,18 @@ pub(super) struct PptxTextBoxSettings {
     /// normal autofit.
     pub(super) normal_autofit_line_spacing_reduction: Option<f64>,
     pub(super) text_rotation_deg: Option<f64>,
-    /// `vert="eaVert"`: East Asian characters stand upright.
-    pub(super) upright_east_asian: bool,
+    /// What `vert` keeps upright, and whether its lines start at the left.
+    pub(super) upright: UprightCharacters,
+    pub(super) lines_from_left: bool,
+    /// `upright="1"`: the text does not turn with its shape.
+    pub(super) keeps_upright: bool,
     /// `anchorCtr="1"`.
     pub(super) anchor_center: bool,
+    pub(super) keeps_outer_spacing: bool,
     /// `numCol`, at least 1, and `spcCol` in points.
     pub(super) columns: u32,
     pub(super) column_gap_pt: f64,
+    pub(super) overflow: TextOverflow,
 }
 
 impl Default for PptxTextBoxSettings {
@@ -876,10 +921,14 @@ impl Default for PptxTextBoxSettings {
             unscaled_autofit: false,
             normal_autofit_line_spacing_reduction: None,
             text_rotation_deg: None,
-            upright_east_asian: false,
+            upright: UprightCharacters::None,
+            lines_from_left: false,
+            keeps_upright: false,
             anchor_center: false,
+            keeps_outer_spacing: false,
             columns: 1,
             column_gap_pt: 0.0,
+            overflow: TextOverflow::Shown,
         }
     }
 }
@@ -1002,10 +1051,14 @@ pub(super) struct PptxBodyProps {
     pub(super) padding_bottom: Option<f64>,
     pub(super) vertical_align: Option<TextBoxVerticalAlign>,
     pub(super) no_wrap: Option<bool>,
-    pub(super) upright_east_asian: Option<bool>,
+    pub(super) upright: Option<UprightCharacters>,
+    pub(super) lines_from_left: Option<bool>,
+    pub(super) keeps_upright: Option<bool>,
     pub(super) anchor_center: Option<bool>,
+    pub(super) keeps_outer_spacing: Option<bool>,
     pub(super) columns: Option<u32>,
     pub(super) column_gap_pt: Option<f64>,
+    pub(super) overflow: Option<TextOverflow>,
 }
 
 impl PptxBodyProps {
@@ -1020,10 +1073,14 @@ impl PptxBodyProps {
             padding_bottom,
             vertical_align,
             no_wrap,
-            upright_east_asian,
+            upright,
+            lines_from_left,
+            keeps_upright,
             anchor_center,
+            keeps_outer_spacing,
             columns,
             column_gap_pt,
+            overflow,
         } = *nearer;
         self.text_rotation_deg = text_rotation_deg.or(self.text_rotation_deg);
         self.padding_left = padding_left.or(self.padding_left);
@@ -1032,10 +1089,14 @@ impl PptxBodyProps {
         self.padding_bottom = padding_bottom.or(self.padding_bottom);
         self.vertical_align = vertical_align.or(self.vertical_align);
         self.no_wrap = no_wrap.or(self.no_wrap);
-        self.upright_east_asian = upright_east_asian.or(self.upright_east_asian);
+        self.upright = upright.or(self.upright);
+        self.lines_from_left = lines_from_left.or(self.lines_from_left);
+        self.keeps_upright = keeps_upright.or(self.keeps_upright);
         self.anchor_center = anchor_center.or(self.anchor_center);
+        self.keeps_outer_spacing = keeps_outer_spacing.or(self.keeps_outer_spacing);
         self.columns = columns.or(self.columns);
         self.column_gap_pt = column_gap_pt.or(self.column_gap_pt);
+        self.overflow = overflow.or(self.overflow);
     }
 
     pub(super) fn apply_to(&self, settings: &mut PptxTextBoxSettings) {
@@ -1060,11 +1121,20 @@ impl PptxBodyProps {
         if let Some(no_wrap) = self.no_wrap {
             settings.no_wrap = no_wrap;
         }
-        if let Some(upright) = self.upright_east_asian {
-            settings.upright_east_asian = upright;
+        if let Some(upright) = self.upright {
+            settings.upright = upright;
+        }
+        if let Some(from_left) = self.lines_from_left {
+            settings.lines_from_left = from_left;
+        }
+        if let Some(upright) = self.keeps_upright {
+            settings.keeps_upright = upright;
         }
         if let Some(center) = self.anchor_center {
             settings.anchor_center = center;
+        }
+        if let Some(keeps) = self.keeps_outer_spacing {
+            settings.keeps_outer_spacing = keeps;
         }
         if let Some(columns) = self.columns {
             settings.columns = columns;
@@ -1072,14 +1142,18 @@ impl PptxBodyProps {
         if let Some(gap) = self.column_gap_pt {
             settings.column_gap_pt = gap;
         }
+        if let Some(overflow) = self.overflow {
+            settings.overflow = overflow;
+        }
     }
 }
 
 pub(super) fn parse_pptx_body_props(e: &quick_xml::events::BytesStart) -> PptxBodyProps {
+    let vert: Option<String> = get_attr_str(e, b"vert");
     PptxBodyProps {
-        text_rotation_deg: get_attr_str(e, b"vert").map(|vert| match vert.as_str() {
+        text_rotation_deg: vert.as_deref().map(|vert| match vert {
             // "vert" runs top-to-bottom (90° cw), "vert270" bottom-to-top.
-            "vert" | "eaVert" | "mongolianVert" => Some(90.0),
+            "vert" | "eaVert" | "mongolianVert" | "wordArtVert" | "wordArtVertRtl" => Some(90.0),
             "vert270" => Some(270.0),
             _ => None,
         }),
@@ -1093,11 +1167,26 @@ pub(super) fn parse_pptx_body_props(e: &quick_xml::events::BytesStart) -> PptxBo
             _ => TextBoxVerticalAlign::Top,
         }),
         no_wrap: get_attr_str(e, b"wrap").map(|wrap| wrap == "none"),
-        upright_east_asian: get_attr_str(e, b"vert").map(|vert| vert == "eaVert"),
+        upright: vert.as_deref().map(|vert| match vert {
+            "eaVert" | "mongolianVert" => UprightCharacters::EastAsian,
+            "wordArtVert" | "wordArtVertRtl" => UprightCharacters::All,
+            _ => UprightCharacters::None,
+        }),
+        lines_from_left: vert
+            .as_deref()
+            .map(|vert| matches!(vert, "wordArtVert" | "mongolianVert")),
+        keeps_upright: get_attr_str(e, b"upright").map(|value| value == "1" || value == "true"),
         anchor_center: get_attr_str(e, b"anchorCtr").map(|value| value == "1" || value == "true"),
+        keeps_outer_spacing: get_attr_str(e, b"spcFirstLastPara")
+            .map(|value| value == "1" || value == "true"),
         // ST_TextColumnCount stops at 16.
         columns: get_attr_i64(e, b"numCol").map(|count| count.clamp(1, 16) as u32),
         column_gap_pt: get_attr_i64(e, b"spcCol").map(|gap| emu_to_pt(gap.max(0))),
+        overflow: get_attr_str(e, b"vertOverflow").map(|overflow| match overflow.as_str() {
+            "clip" => TextOverflow::Cut,
+            "ellipsis" => TextOverflow::Ellipsis,
+            _ => TextOverflow::Shown,
+        }),
     }
 }
 
@@ -1137,19 +1226,39 @@ pub(super) fn extract_pptx_table_cell_props(
     }
 }
 
-pub(super) fn push_pptx_run(runs: &mut Vec<Run>, run: Run) {
+/// Add a slide's run, each script of it in its own font.
+pub(super) fn push_pptx_run_by_script(runs: &mut Vec<Run>, run: Run, theme: &ThemeData) {
+    let mut parts = super::script_fonts::split_by_script(run, theme).into_iter();
+    if let Some(first) = parts.next() {
+        push_pptx_run(runs, first);
+    }
+    runs.extend(parts);
+}
+
+pub(super) fn push_pptx_run(runs: &mut Vec<Run>, mut run: Run) {
+    // They have done their work, and tell apart runs that print alike.
+    run.style.script_fonts = None;
+    // How a language writes numbers matters to tabs alone.
+    if let Some(previous) = runs.last_mut() {
+        if !run.text.contains('\t') {
+            run.style.number_marks = previous.style.number_marks;
+        } else if !previous.text.contains('\t') {
+            previous.style.number_marks = run.style.number_marks;
+        }
+    }
     if let Some(previous) = runs.last_mut()
         && previous.style == run.style
         && previous.href == run.href
         // Slides carry no notes, so both sides are `None` here; comparing
               // presence keeps the merge total without requiring `Run: PartialEq`.
         && previous.footnote.is_none() == run.footnote.is_none()
+        && previous.inline_box.is_none()
+        && run.inline_box.is_none()
     {
         previous.text.push_str(&run.text);
         return;
     }
 
-    let mut run = run;
     normalize_pptx_run_boundary_spacing(runs.last(), &mut run);
     runs.push(run);
 }
@@ -1530,33 +1639,27 @@ pub(super) fn group_pptx_text_blocks(entries: Vec<PptxParagraphEntry>) -> Vec<Bl
     blocks
 }
 
-/// PowerPoint renders DrawingML baseline-shifted runs at two-thirds of their
-/// declared size, rounded to a whole point. Preserve their source baseline
-/// distance in points as the smaller visual size enters the IR.
+/// PowerPoint prints raised and lowered runs at two thirds of their size and
+/// moves them by whole dots of its 600 to the inch, upwards where that falls
+/// between two. Whether they are kerned goes by the size they are a part of.
 fn scale_pptx_baseline_shifted_runs(entry: &mut PptxParagraphEntry) {
-    const BASELINE_SHIFT_FONT_SCALE: f64 = 2.0 / 3.0;
+    const SCALE: f64 = 2.0 / 3.0;
+    const DOTS_PER_PT: f64 = 600.0 / 72.0;
 
     for run in &mut entry.paragraph.runs {
-        let Some(declared_font_size_pt) = run.style.font_size else {
-            continue;
-        };
-        let Some(BaselineShiftEm(baseline_shift_em)) = run
-            .style
-            .baseline_shift
-            .filter(|BaselineShiftEm(value)| *value != 0.0)
+        let style = &mut run.style;
+        let (Some(size), Some(BaselineShiftEm(shift))) = (style.font_size, style.baseline_shift)
         else {
             continue;
         };
-        let scaled_font_size_pt: f64 =
-            round_pptx_scaled_font_size(declared_font_size_pt, BASELINE_SHIFT_FONT_SCALE);
-        if scaled_font_size_pt <= 0.0 {
+        let scaled = size * SCALE;
+        if shift == 0.0 || scaled <= 0.0 {
             continue;
         }
-
-        run.style.font_size = Some(scaled_font_size_pt);
-        run.style.baseline_shift = Some(BaselineShiftEm(
-            baseline_shift_em * declared_font_size_pt / scaled_font_size_pt,
-        ));
+        let dots = (shift * size * DOTS_PER_PT - 1e-6).ceil();
+        style.pair_kerning = style.pair_kerning.map(|kerning| kerning.at_part_of(size));
+        style.font_size = Some(scaled);
+        style.baseline_shift = Some(BaselineShiftEm(dots / DOTS_PER_PT / scaled));
     }
 }
 
@@ -1626,10 +1729,14 @@ pub(super) fn pptx_paragraph_has_visible_content(paragraph: &Paragraph) -> bool 
 }
 
 pub(super) fn extract_rpr_attributes(e: &quick_xml::events::BytesStart, style: &mut TextStyle) {
+    super::script_fonts::read_language(e, style);
     // Latin text typed in an East Asian PowerPoint states that language as its
     // other one, and its marks follow it.
     let language = |name| get_attr_str(e, name).map(|tag| crate::ir::LineLanguage::of_tag(&tag));
     let stated = language(b"lang");
+    if let Some(tag) = get_attr_str(e, b"lang") {
+        style.number_marks = Some(crate::ir::number_marks(&tag));
+    }
     if stated.is_none() || stated == Some(crate::ir::LineLanguage::Other) {
         style.line_language = language(b"altLang").or(stated).or(style.line_language);
     } else {
@@ -1643,9 +1750,11 @@ pub(super) fn extract_rpr_attributes(e: &quick_xml::events::BytesStart, style: &
     }
     if let Some(val) = get_attr_str(e, b"u") {
         style.underline = Some(val != "none");
+        style.underline_style = Some(underline_style(&val));
     }
     if let Some(val) = get_attr_str(e, b"strike") {
         style.strikethrough = Some(val != "noStrike");
+        style.double_strikethrough = Some(val == "dblStrike");
     }
     // PowerPoint cases the run at render time and leaves the stored text
     // alone, so a title written mixed-case prints uppercase (issue #875).
@@ -1678,6 +1787,60 @@ pub(super) fn extract_rpr_attributes(e: &quick_xml::events::BytesStart, style: &
         // and the `a:defRPr` of every list style, which is where decks
         // actually state it (issue #1073).
         style.pair_kerning = Some(PairKerning::from_threshold_pt(kern as f64 / 100.0));
+    }
+}
+
+/// Read `<a:uFill>` or `<a:uLn>` to its end: the paint of an underline, which
+/// is not the text's.
+pub(super) fn underline_color(
+    reader: &mut Reader<&[u8]>,
+    end_tag: &[u8],
+    theme: &ThemeData,
+    color_map: &ColorMapData,
+) -> Option<Color> {
+    let mut color = None;
+    let mut is_solid = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
+                b"solidFill" => is_solid = true,
+                b"srgbClr" | b"schemeClr" | b"sysClr" if is_solid => {
+                    color = parse_color_from_start(reader, e, theme, color_map).color;
+                }
+                _ => {}
+            },
+            Ok(Event::Empty(ref e))
+                if is_solid
+                    && matches!(
+                        e.local_name().as_ref(),
+                        b"srgbClr" | b"schemeClr" | b"sysClr"
+                    ) =>
+            {
+                color = parse_color_from_empty(e, theme, color_map).color;
+            }
+            Ok(Event::End(ref e)) if e.local_name().as_ref() == end_tag => return color,
+            Ok(Event::Eof) | Err(_) => return color,
+            _ => {}
+        }
+    }
+}
+
+/// `ST_TextUnderlineType`. PowerPoint underlines the spaces of `words` too.
+fn underline_style(value: &str) -> UnderlineStyle {
+    let pattern = match value.strip_suffix("Heavy").unwrap_or(value) {
+        "dbl" => UnderlinePattern::Double,
+        "dotted" => UnderlinePattern::Dotted,
+        "dash" => UnderlinePattern::Dash,
+        "dashLong" => UnderlinePattern::LongDash,
+        "dotDash" => UnderlinePattern::DotDash,
+        "dotDotDash" => UnderlinePattern::DotDotDash,
+        "wavy" => UnderlinePattern::Wave,
+        "wavyDbl" => UnderlinePattern::DoubleWave,
+        _ => UnderlinePattern::Solid,
+    };
+    UnderlineStyle {
+        pattern,
+        heavy: value == "heavy" || value.ends_with("Heavy"),
     }
 }
 

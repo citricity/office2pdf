@@ -13,6 +13,16 @@ type Line = (Vec<(usize, f64)>, f64, f64);
 /// Constraint passes one diagram may cost; past it the current state stands.
 const MAX_WORK: usize = 60_000_000;
 const TOLERANCE: f64 = 1.0e-3;
+/// How often a shape grows for its text before its height stands: each pass
+/// leaves the share of the last growth that went to the margins.
+const MAX_GROWTH_PASSES: usize = 24;
+/// How far past the frame text may reach, as a share of it: the shapes of
+/// some layouts stand out a little.
+const FRAME_SLACK: f64 = 0.02;
+/// Text a diagram is reduced to below this size, in points, is not worth it.
+const LEAST_REDUCED_FONT: f64 = 4.0;
+/// Fewer letters a line than this many ems hold are no words any more.
+const LEAST_BROKEN_WIDTH: f64 = 2.0;
 
 /// What the solver has decided about a node so far.
 #[derive(Debug, Clone)]
@@ -29,6 +39,8 @@ pub(super) struct State {
     pub(super) shrink: [f64; 2],
     /// The size the user set the shape's text to, which nothing changes.
     pub(super) fixed_font: Option<f64>,
+    /// How far each side of a shape in a pyramid leans in.
+    pub(super) slant: Option<[f64; 2]>,
     /// Whether another shape's font size sets this one's, primary first.
     pub(super) is_tied: [bool; 2],
     /// Whether the height is defined as equal to the width, and by how much
@@ -53,6 +65,8 @@ pub(super) struct State {
     pub(super) at: [f64; 2],
     /// Clear distance between the shapes a connector joins, once placed.
     pub(super) connector_gap: Option<f64>,
+    /// The diameter of the ring a cycle puts its shapes on.
+    pub(super) ring: Option<f64>,
     /// Clockwise turn a cycle gave the shape.
     pub(super) angle_deg: f64,
     /// The box a hierarchy lines up: the node's own, without descendants.
@@ -69,6 +83,7 @@ impl Default for State {
             scale: [1.0; 2],
             shrink: [1.0; 2],
             fixed_font: None,
+            slant: None,
             is_tied: [false; 2],
             is_square: false,
             is_given: [false; 2],
@@ -81,11 +96,20 @@ impl Default for State {
             natural: [0.0; 2],
             at: [0.0; 2],
             connector_gap: None,
+            ring: None,
             angle_deg: 0.0,
             anchor: [0.0; 4],
             content: [0.0; 2],
         }
     }
+}
+
+/// Whether text at `place` shows on the slide, within a hair of the frame.
+fn is_inside(frame: [f64; 2], place: &[f64; 4]) -> bool {
+    (0..2).all(|axis| {
+        let slack = frame[axis] * FRAME_SLACK;
+        place[axis] >= -slack && place[axis + 2] <= frame[axis] + slack
+    })
 }
 
 pub(super) struct Solver<'a, 'm> {
@@ -116,15 +140,30 @@ impl<'a, 'm> Solver<'a, 'm> {
         }
     }
 
-    pub(super) fn solve(&mut self) {
+    /// Work out where every shape stands. `false` when the text cannot be
+    /// shown in the frame at a size anyone could read.
+    #[must_use]
+    pub(super) fn solve(&mut self) -> bool {
         self.settle();
         for _ in 0..4 {
             let fonts = self.fit_fonts();
-            let heights = self.equalize_heights();
+            let heights = self.equalize();
             if !(fonts || heights) || self.exhausted() {
                 break;
             }
             self.settle();
+        }
+        // A tree whose shapes and gaps are stated as lengths, which nothing
+        // in the frame changes, is drawn as large as they say and then
+        // reduced as a whole, its text with it.
+        let zoom = if self.is_family(0) && !self.exhausted() {
+            let ratio = self.overflow(0);
+            ratio[0].min(ratio[1]).clamp(1.0e-3, 1.0)
+        } else {
+            1.0
+        };
+        if zoom < 1.0 - TOLERANCE {
+            self.frame = self.frame.map(|extent| extent / zoom);
         }
         self.evaluate();
         self.arrange(0);
@@ -140,6 +179,179 @@ impl<'a, 'm> Solver<'a, 'm> {
             }
         }
         self.evaluate();
+        if zoom < 1.0 - TOLERANCE {
+            self.reduce(zoom);
+        }
+        self.keep_text_in_frame()
+    }
+
+    /// Move a diagram whose text reaches past the frame back into it, reduced
+    /// as a whole where it is larger. What lies off the slide does not print.
+    fn keep_text_in_frame(&mut self) -> bool {
+        let frame = self.frame;
+        for index in 0..self.nodes.len() {
+            self.fit_lone_text(index);
+        }
+        for _ in 0..4 {
+            let shown: Vec<usize> = (0..self.nodes.len())
+                .filter(|index| self.prints_text(*index))
+                .collect();
+            let Some(places) = (shown.iter())
+                .map(|index| self.printed_text(*index))
+                .collect::<Option<Vec<_>>>()
+            else {
+                return false;
+            };
+            if places.iter().all(|place| is_inside(frame, place)) {
+                return true;
+            }
+            let mut bounds = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+            for (index, place) in shown.iter().zip(&places) {
+                let state = &self.nodes[*index].solve;
+                for axis in 0..2 {
+                    let shape = [state.at[axis], state.at[axis] + state.size[axis]];
+                    bounds[axis] = bounds[axis].min(place[axis]).min(shape[0]);
+                    bounds[axis + 2] = bounds[axis + 2].max(place[axis + 2]).max(shape[1]);
+                }
+            }
+            let factor = (0..2)
+                .map(|axis| frame[axis] / (bounds[axis + 2] - bounds[axis]).max(1.0e-6))
+                .fold(1.0, f64::min);
+            if factor < 1.0 {
+                // A size nothing states is reduced like the others.
+                for index in &shown {
+                    let (primary, secondary) = self.fonts(*index);
+                    let cap = &mut self.nodes[*index].solve.font_cap;
+                    *cap = [cap[0].min(primary), cap[1].min(secondary)];
+                }
+                self.reduce(factor);
+                self.frame = frame;
+                if (shown.iter()).any(|index| self.fonts(*index).0 < LEAST_REDUCED_FONT) {
+                    return false;
+                }
+            }
+            for node in &mut self.nodes {
+                for axis in 0..2 {
+                    let [low, high] = [bounds[axis], bounds[axis + 2]].map(|edge| edge * factor);
+                    node.solve.at[axis] +=
+                        (-low).max(0.0) - (high - frame[axis]).clamp(0.0, low.max(0.0));
+                }
+            }
+        }
+        false
+    }
+
+    /// Set text that its shape breaks into letters, or that runs off the frame
+    /// from a shape it is too long for, smaller than the definition lets it
+    /// be, down to the size at which it fits.
+    fn fit_lone_text(&mut self, index: usize) {
+        if !self.prints_text(index)
+            || self.nodes[index].solve.fixed_font.is_some()
+            || (self.printed_text(index)).is_some_and(|place| is_inside(self.frame, &place))
+            || self.text_fits(&[index])
+        {
+            return;
+        }
+        let kept = self.nodes[index].solve.font_cap;
+        let top = self.fonts(index).0;
+        let (mut low, mut high) = (LEAST_REDUCED_FONT, top);
+        while low < high {
+            let middle = ((low + high + 1.0) / 2.0).floor();
+            self.nodes[index].solve.font_cap = [kept[0].min(middle), kept[1].min(middle)];
+            if self.text_fits(&[index]) {
+                low = middle;
+            } else {
+                high = middle - 1.0;
+            }
+        }
+        self.nodes[index].solve.font_cap = [kept[0].min(low), kept[1].min(low)];
+    }
+
+    /// Whether the drawing holds a shape with text for the node.
+    pub(super) fn prints_text(&self, index: usize) -> bool {
+        self.nodes[index]
+            .outline()
+            .is_some_and(|outline| outline != "conn")
+            && self.is_showing_text(index)
+            && self.texts[index]
+                .as_ref()
+                .is_some_and(|text| !text.is_prompt)
+    }
+
+    /// Left, top, right and bottom of the text a node prints, in the diagram;
+    /// `None` when its shape is so narrow that only letters are left of words.
+    fn printed_text(&self, index: usize) -> Option<[f64; 4]> {
+        let node = &self.nodes[index];
+        let text = self.texts[index].as_ref()?;
+        let turn = super::emit::turn_deg(node);
+        let (area, own_turn) = super::emit::text_place(node, turn);
+        let margins = self
+            .margins(index)
+            .map(|margin| margin / super::POINTS_PER_MM);
+        let (primary, secondary) = self.fonts(index);
+        let width = area[2] - margins[0] - margins[2];
+        let room = area[3] - margins[1] - margins[3];
+        let (height, is_broken) =
+            text.printed_height(width * super::POINTS_PER_MM, primary, secondary);
+        if is_broken && width * super::POINTS_PER_MM < primary * LEAST_BROKEN_WIDTH {
+            return None;
+        }
+        let height = height / super::POINTS_PER_MM;
+        let slack = match super::emit::anchor(self, index, text) {
+            "t" => 0.0,
+            "b" => room - height,
+            _ => (room - height) / 2.0,
+        };
+        let (left, top) = (area[0] + margins[0], area[1] + margins[1] + slack);
+        // The text turns about the middle of its box.
+        let centre = [area[0] + area[2] / 2.0, area[1] + area[3] / 2.0];
+        let (sin, cos) = own_turn.to_radians().sin_cos();
+        let mut out = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+        for [x, y] in [
+            [left, top],
+            [left + width, top],
+            [left, top + height],
+            [left + width, top + height],
+        ] {
+            let (x, y) = (x - centre[0], y - centre[1]);
+            let at = [centre[0] + x * cos - y * sin, centre[1] + x * sin + y * cos];
+            for axis in 0..2 {
+                out[axis] = out[axis].min(at[axis]);
+                out[axis + 2] = out[axis + 2].max(at[axis]);
+            }
+        }
+        out.iter().all(|edge| edge.is_finite()).then_some(out)
+    }
+
+    /// Multiply every length and font size worked out so far.
+    fn reduce(&mut self, factor: f64) {
+        self.frame = self.frame.map(|extent| extent * factor);
+        for node in &mut self.nodes {
+            let state = &mut node.solve;
+            let maybe = (node.values.iter_mut())
+                .chain(&mut state.grown)
+                .chain(&mut state.ceiling)
+                .chain(&mut state.settled)
+                .chain([
+                    &mut state.spacing,
+                    &mut state.connector_gap,
+                    &mut state.ring,
+                ])
+                .flatten();
+            let known = (state.font_cap.iter_mut())
+                .chain(&mut state.size)
+                .chain(&mut state.natural)
+                .chain(&mut state.at)
+                .chain(&mut state.anchor)
+                .chain(&mut state.content);
+            for length in maybe.chain(known) {
+                *length *= factor;
+            }
+        }
+    }
+
+    fn is_family(&self, index: usize) -> bool {
+        matches!(self.nodes[index].algorithm.kind, "hierRoot" | "hierChild")
     }
 
     fn exhausted(&self) -> bool {
@@ -215,10 +427,26 @@ impl<'a, 'm> Solver<'a, 'm> {
         if self.is_elastic(index, axis) || self.wraps_elastic(index, axis) {
             return false;
         }
-        if own_extent(&self.nodes, index, axis).is_some() {
+        // A family is as large as its members, even where a size is stated for
+        // every shape that stands for a point.
+        let kind = self.nodes[index].algorithm.kind;
+        if own_extent(&self.nodes, index, axis).is_some()
+            && !(self.is_family(index)
+                && self.nodes[index]
+                    .parent
+                    .is_some_and(|parent| self.is_family(parent)))
+        {
             return true;
         }
-        match self.nodes[index].algorithm.kind {
+        match kind {
+            // Part of a composite gets the composite's own box.
+            "lin"
+                if self.nodes[index]
+                    .parent
+                    .is_some_and(|parent| self.nodes[parent].algorithm.kind == "composite") =>
+            {
+                true
+            }
             // These wrap their contents when nothing sizes them.
             "lin" | "snake" | "hierRoot" | "hierChild" => false,
             _ => true,
@@ -276,6 +504,18 @@ impl<'a, 'm> Solver<'a, 'm> {
                 continue;
             }
             let chosen = targets(&self.nodes, self.model, index, &rule);
+            if let (Kind::W | Kind::H, Some(factor), None) = (rule.kind, rule.factor, rule.value) {
+                // The rule's share takes the place of the constraint's.
+                for node in &chosen {
+                    self.nodes[*node].solve.factor[usize::from(rule.kind == Kind::H)] =
+                        Some(factor.max(0.0));
+                }
+                self.measure();
+                if self.fits(index) {
+                    return;
+                }
+                continue;
+            }
             let Some(floor) = rule.value.filter(|value| value.is_finite()) else {
                 continue;
             };
@@ -304,7 +544,7 @@ impl<'a, 'm> Solver<'a, 'm> {
                             self.nodes[*node].solve.font_cap[0] = cap.min(middle as f64);
                         }
                         self.regrow(&growing);
-                        self.equalize_heights();
+                        self.equalize();
                         self.measure();
                         if self.fits(index) {
                             low = middle;
@@ -316,7 +556,7 @@ impl<'a, 'm> Solver<'a, 'm> {
                         self.nodes[*node].solve.font_cap[0] = cap.min(low as f64);
                     }
                     self.regrow(&growing);
-                    self.equalize_heights();
+                    self.equalize();
                     self.measure();
                 }
                 Kind::W | Kind::H => {
@@ -329,6 +569,11 @@ impl<'a, 'm> Solver<'a, 'm> {
                 return;
             }
         }
+        let untouched: Vec<[[f64; 2]; 2]> = self
+            .nodes
+            .iter()
+            .map(|node| [node.solve.scale, node.solve.shrink])
+            .collect();
         for _ in 0..10 {
             if self.fits(index) || self.exhausted() {
                 return;
@@ -338,7 +583,7 @@ impl<'a, 'm> Solver<'a, 'm> {
             if self.nodes[index].algorithm.kind == "lin" {
                 for axis in 0..2 {
                     if ratio[axis] < 1.0 {
-                        self.nodes[index].solve.scale[axis] *= ratio[axis];
+                        self.scale_line(index, axis, ratio[axis]);
                     }
                 }
             } else {
@@ -364,6 +609,98 @@ impl<'a, 'm> Solver<'a, 'm> {
                     let children = self.nodes[index].children.clone();
                     self.shrink_children(index, axis, &children);
                 }
+            }
+        }
+        if self.fits(index) || self.exhausted() {
+            return;
+        }
+        // Nothing here has a say: a shape further out sizes what is inside.
+        let sized = self.sized_from_outside(index);
+        if sized.iter().all(Vec::is_empty) {
+            return;
+        }
+        let kept: Vec<[[f64; 2]; 2]> = self
+            .nodes
+            .iter()
+            .map(|node| [node.solve.scale, node.solve.shrink])
+            .collect();
+        let restore = |solver: &mut Self, factors: &[[[f64; 2]; 2]]| {
+            for (node, [scale, shrink]) in solver.nodes.iter_mut().zip(factors) {
+                node.solve.scale = *scale;
+                node.solve.shrink = *shrink;
+            }
+            solver.measure();
+        };
+        restore(self, &untouched);
+        for axis in [1, 0] {
+            for by in [axis, 1 - axis] {
+                if !sized[by].is_empty() {
+                    self.shrink_to_fit(index, axis, by, &sized[by]);
+                }
+            }
+        }
+        if !self.fits(index) {
+            restore(self, &kept);
+        }
+    }
+
+    /// Shapes inside a node whose size, along each axis, a shape further out
+    /// takes from something that is not inside the node.
+    fn sized_from_outside(&self, index: usize) -> [Vec<usize>; 2] {
+        let mut is_inside = vec![false; self.nodes.len()];
+        for node in index + 1..self.nodes.len() {
+            // Parents come before their children.
+            is_inside[node] = self.nodes[node]
+                .parent
+                .is_some_and(|parent| parent == index || is_inside[parent]);
+        }
+        let mut sized = [Vec::new(), Vec::new()];
+        let mut owner = self.nodes[index].parent;
+        while let Some(outer) = owner {
+            for (axis, found) in sized.iter_mut().enumerate() {
+                super::constraints::sized_by(
+                    &self.nodes,
+                    self.model,
+                    outer,
+                    axis,
+                    &is_inside,
+                    found,
+                );
+            }
+            owner = self.nodes[outer].parent;
+        }
+        for found in &mut sized {
+            found.sort_unstable();
+            found.dedup();
+        }
+        sized
+    }
+
+    /// Scale everything in a line by one factor: the children sized by the
+    /// line, and once those give way also the ones (gaps and overlaps, mostly)
+    /// that take their size from elsewhere.
+    fn scale_line(&mut self, index: usize, axis: usize, ratio: f64) {
+        let children = self.nodes[index].children.clone();
+        let extents = |solver: &Self| -> Vec<f64> {
+            children
+                .iter()
+                .map(|child| extent(&solver.nodes, *child, axis))
+                .collect()
+        };
+        let before: Vec<f64> = extents(self);
+        self.nodes[index].solve.scale[axis] *= ratio;
+        self.evaluate();
+        let kept: Vec<bool> = extents(self)
+            .iter()
+            .zip(&before)
+            .map(|(now, was)| (now - was).abs() <= 1.0e-6 * was.abs())
+            .collect();
+        if kept.iter().all(|kept| *kept) {
+            return;
+        }
+        for ((child, kept), was) in children.iter().zip(kept).zip(before) {
+            if kept && was != 0.0 {
+                self.nodes[*child].solve.shrink[axis] *= ratio;
             }
         }
     }
@@ -396,16 +733,21 @@ impl<'a, 'm> Solver<'a, 'm> {
 
     /// Reduce some children by one factor until the row they are in fits.
     fn shrink_children(&mut self, index: usize, axis: usize, chosen: &[usize]) {
+        self.shrink_to_fit(index, axis, axis, chosen);
+    }
+
+    /// The same, where the extent along `by` is the one that gives way.
+    fn shrink_to_fit(&mut self, index: usize, axis: usize, by: usize, chosen: &[usize]) {
         if !self.is_definite(index, axis) {
             return;
         }
         let before: Vec<f64> = chosen
             .iter()
-            .map(|node| self.nodes[*node].solve.shrink[axis])
+            .map(|node| self.nodes[*node].solve.shrink[by])
             .collect();
         let excess = |solver: &mut Self, factor: f64| {
             for (node, before) in chosen.iter().zip(&before) {
-                solver.nodes[*node].solve.shrink[axis] = before * factor;
+                solver.nodes[*node].solve.shrink[by] = before * factor;
             }
             solver.measure();
             solver.nodes[index].solve.content[axis] - sized_extent(&solver.nodes, index, axis)
@@ -528,6 +870,18 @@ impl<'a, 'm> Solver<'a, 'm> {
         };
         let area = super::emit::text_area(node, size);
         let margins = self.margins(index);
+        // Text in a shape that a ring turned stands across it.
+        let is_across = super::emit::upright_turns(node.solve.angle_deg) % 2 == 1
+            && node
+                .algorithm
+                .parameter("autoTxRot")
+                .is_none_or(|way| way == "upr");
+        if is_across {
+            return [
+                area[3] * super::POINTS_PER_MM - margins[0] - margins[2],
+                area[2] * super::POINTS_PER_MM - margins[1] - margins[3],
+            ];
+        }
         [
             area[2] * super::POINTS_PER_MM - margins[0] - margins[2],
             area[3] * super::POINTS_PER_MM - margins[1] - margins[3],
@@ -536,20 +890,21 @@ impl<'a, 'm> Solver<'a, 'm> {
 
     /// Points by which the text is too tall for its shape, or `None` when a
     /// word is wider than it.
-    fn text_excess(&self, index: usize) -> Option<f64> {
+    fn text_excess(&self, index: usize, is_growing: bool) -> Option<f64> {
         let Some(text) = &self.texts[index] else {
             return Some(f64::NEG_INFINITY);
         };
         let room = self.text_room(index);
         let (primary, secondary) = self.fonts(index);
-        let needed = text.height(room[0], primary, secondary)?;
+        let needed = text.height(room[0], primary, secondary, is_growing)?;
         Some(needed - room[1])
     }
 
     fn text_fits(&self, group: &[usize]) -> bool {
-        group
-            .iter()
-            .all(|node| self.text_excess(*node).is_some_and(|excess| excess <= 0.01))
+        group.iter().all(|node| {
+            self.text_excess(*node, false)
+                .is_some_and(|excess| excess <= 0.01)
+        })
     }
 
     fn fit_fonts(&mut self) -> bool {
@@ -591,15 +946,25 @@ impl<'a, 'm> Solver<'a, 'm> {
 
     fn fit_group(&mut self, group: &[usize]) -> bool {
         // The shapes' own rules, then those of the containers above them.
-        let mut rules: Vec<(Option<usize>, super::constraints::Rule<'a>)> = Vec::new();
+        // Each rule is tried on all of the shapes before the next one.
+        let mut placed: Vec<(usize, Option<usize>, super::constraints::Rule<'a>)> = Vec::new();
+        let mut fonts: Vec<super::constraints::Rule<'a>> = Vec::new();
         for node in group {
-            for rule in self.nodes[*node].rules.iter().filter(|rule| rule.is_own()) {
-                let owner = matches!(rule.kind, Kind::W | Kind::H).then_some(*node);
-                if owner.is_some() || !rules.iter().any(|(_, known)| known.same_as(rule)) {
-                    rules.push((owner, *rule));
+            let own = self.nodes[*node].rules.iter().filter(|rule| rule.is_own());
+            for (place, rule) in own.enumerate() {
+                if matches!(rule.kind, Kind::W | Kind::H) {
+                    placed.push((place, Some(*node), *rule));
+                } else if !fonts.iter().any(|known| known.same_as(rule)) {
+                    fonts.push(*rule);
+                    placed.push((place, None, *rule));
                 }
             }
         }
+        placed.sort_by_key(|(place, _, _)| *place);
+        let mut rules: Vec<(Option<usize>, super::constraints::Rule<'a>)> = placed
+            .into_iter()
+            .map(|(_, owner, rule)| (owner, rule))
+            .collect();
         let mut ancestor = self.nodes[group[0]].parent;
         while let Some(index) = ancestor {
             for rule in &self.nodes[index].rules {
@@ -615,7 +980,13 @@ impl<'a, 'm> Solver<'a, 'm> {
             ancestor = self.nodes[index].parent;
         }
         let mut changed = false;
+        let mut widened = false;
         for (owner, rule) in rules {
+            if widened && rule.kind != Kind::W {
+                self.equalize_along(0);
+                self.evaluate();
+                widened = false;
+            }
             if self.text_fits(group) {
                 break;
             }
@@ -656,7 +1027,9 @@ impl<'a, 'm> Solver<'a, 'm> {
                 Kind::H | Kind::W => {
                     let axis = usize::from(rule.kind == Kind::H);
                     if let Some(owner) = owner {
-                        changed |= self.grow(owner, axis, &rule);
+                        let grew = self.grow(owner, axis, &rule);
+                        widened |= grew && axis == 0;
+                        changed |= grew;
                         self.evaluate();
                     }
                 }
@@ -683,11 +1056,16 @@ impl<'a, 'm> Solver<'a, 'm> {
             }
         }
         self.evaluate();
-        let mut grew = false;
-        for (node, rule) in growing {
-            grew |= self.grow(node, 1, &rule);
-        }
-        if grew {
+        // The margins of a shape may be a share of its height, and then take
+        // part of what it grew by.
+        for _ in 0..MAX_GROWTH_PASSES {
+            let mut grew = false;
+            for (node, rule) in &growing {
+                grew |= self.grow(*node, 1, rule);
+            }
+            if !grew || self.exhausted() {
+                break;
+            }
             self.evaluate();
         }
     }
@@ -701,12 +1079,12 @@ impl<'a, 'm> Solver<'a, 'm> {
     /// Let a rule widen or heighten a shape until its text fits.
     fn grow(&mut self, node: usize, axis: usize, rule: &super::constraints::Rule<'_>) -> bool {
         let current = extent(&self.nodes, node, axis);
-        let excess = match self.text_excess(node) {
+        let excess = match self.text_excess(node, axis == 1) {
             Some(excess) if excess <= 0.01 => return false,
-            Some(excess) if axis == 1 => excess / super::POINTS_PER_MM,
+            _ if axis == 0 => return self.widen(node, rule),
+            Some(excess) => excess / super::POINTS_PER_MM,
             // A word too wide is no reason to grow taller.
-            None if axis == 1 => return false,
-            _ => current,
+            None => return false,
         };
         let mut limit = self.nodes[node].solve.ceiling[axis].unwrap_or(f64::INFINITY);
         if let Some(factor) = rule.factor {
@@ -714,6 +1092,19 @@ impl<'a, 'm> Solver<'a, 'm> {
         }
         if let Some(value) = rule.value.filter(|value| value.is_finite()) {
             limit = limit.min(value);
+        }
+        // A part of an entry in a list that already fills its frame has nothing
+        // to grow into: the entries would push each other off the slide.
+        let entry = self.nodes[node].parent.unwrap_or(0);
+        if self.nodes[entry].algorithm.kind == "composite"
+            && self.nodes[entry].parent.is_some_and(|list| {
+                let list = &self.nodes[list];
+                list.algorithm.kind == "lin"
+                    && matches!(list.algorithm.parameter("linDir"), Some("fromT" | "fromB"))
+                    && list.solve.scale[1] < 1.0 - TOLERANCE
+            })
+        {
+            return false;
         }
         let target = (current + excess).min(limit).min(1.0e6);
         if target <= current + TOLERANCE {
@@ -723,26 +1114,115 @@ impl<'a, 'm> Solver<'a, 'm> {
         true
     }
 
-    /// Shapes tied to one height all take the tallest.
-    fn equalize_heights(&mut self) -> bool {
-        if self.nodes.iter().all(|node| node.solve.grown[1].is_none()) {
+    /// Let a rule widen a shape, once, until its text fits, as far as the
+    /// rule's own share of what the width is taken from.
+    fn widen(&mut self, node: usize, rule: &super::constraints::Rule<'_>) -> bool {
+        // A ring has no room to give that its other shapes would not lose.
+        let is_in_ring = self.nodes[node]
+            .parent
+            .is_some_and(|parent| self.nodes[parent].algorithm.kind == "cycle");
+        if self.nodes[node].solve.grown[0].is_some() || is_in_ring {
             return false;
         }
-        let groups = equal_groups(&self.nodes, self.model, &[Kind::H]);
-        let mut tallest: Vec<f64> = vec![f64::NEG_INFINITY; self.nodes.len()];
+        let current = extent(&self.nodes, node, 0);
+        let mut limit = self.nodes[node].solve.ceiling[0].unwrap_or(f64::INFINITY);
+        if let Some(factor) = rule.factor {
+            limit = limit.min(super::constraints::share_of(&self.nodes, node, 0, factor));
+        }
+        if let Some(value) = rule.value.filter(|value| value.is_finite()) {
+            limit = limit.min(value);
+        }
+        let limit = self.width_in_frame(node, current, limit.min(1.0e4));
+        if limit <= current + TOLERANCE {
+            return false;
+        }
+        let (mut low, mut high) = (current, limit);
+        let shrink = self.nodes[node].solve.shrink[0].max(1.0e-6);
+        for _ in 0..16 {
+            let middle = (low + high) / 2.0;
+            self.nodes[node].solve.grown[0] = Some(middle / shrink);
+            self.evaluate();
+            if self
+                .text_excess(node, true)
+                .is_some_and(|excess| excess <= 0.01)
+            {
+                high = middle;
+            } else {
+                low = middle;
+            }
+            if self.exhausted() {
+                break;
+            }
+        }
+        self.nodes[node].solve.grown[0] = Some(high / shrink);
+        self.evaluate();
+        true
+    }
+
+    /// How wide a shape may get, up to `limit`, before a side of it leaves the
+    /// frame: no text shows past the edge of a slide.
+    fn width_in_frame(&mut self, node: usize, current: f64, limit: f64) -> f64 {
+        if limit <= current + TOLERANCE {
+            return limit;
+        }
+        let shrink = self.nodes[node].solve.shrink[0].max(1.0e-6);
+        let mut sides = |width: f64| {
+            self.nodes[node].solve.grown[0] = Some(width / shrink);
+            self.evaluate();
+            self.arrange(0);
+            let mut left = 0.0;
+            let mut inner = Some(node);
+            while let Some(index) = inner {
+                left += self.nodes[index].solve.at[0];
+                inner = self.nodes[index].parent;
+            }
+            [left, left + self.nodes[node].solve.size[0]]
+        };
+        let (now, then) = (sides(current), sides(limit));
+        self.nodes[node].solve.grown[0] = None;
+        self.evaluate();
+        // Either side moves in proportion to the width.
+        let share = [
+            (now[0], now[0] - then[0]),
+            (self.frame[0] - now[1], then[1] - now[1]),
+        ]
+        .into_iter()
+        .filter(|(room, moved)| moved > room && *moved > 0.0)
+        .map(|(room, moved)| (room / moved).max(0.0))
+        .fold(1.0, f64::min);
+        current + (limit - current) * share
+    }
+
+    /// Shapes tied to one height all take the tallest, and those tied to one
+    /// width the widest.
+    fn equalize(&mut self) -> bool {
+        let heights = self.equalize_along(1);
+        self.equalize_along(0) || heights
+    }
+
+    fn equalize_along(&mut self, axis: usize) -> bool {
+        if self
+            .nodes
+            .iter()
+            .all(|node| node.solve.grown[axis].is_none())
+        {
+            return false;
+        }
+        let groups = equal_groups(&self.nodes, self.model, &[[Kind::W, Kind::H][axis]]);
+        let mut largest: Vec<f64> = vec![f64::NEG_INFINITY; self.nodes.len()];
         for index in 0..self.nodes.len() {
-            if let Some(grown) = self.nodes[index].solve.grown[1] {
-                tallest[groups[index]] = tallest[groups[index]].max(grown);
+            if let Some(grown) = self.nodes[index].solve.grown[axis] {
+                largest[groups[index]] = largest[groups[index]].max(grown);
             }
         }
         let mut changed = false;
         for index in 0..self.nodes.len() {
-            let height = tallest[groups[index]];
-            if height.is_finite()
-                && extent(&self.nodes, index, 1) < height - TOLERANCE
-                && self.nodes[index].solve.grown[1] != Some(height)
+            let size = largest[groups[index]];
+            if size.is_finite()
+                && extent(&self.nodes, index, axis) < size - TOLERANCE
+                && self.nodes[index].solve.grown[axis] != Some(size)
             {
-                self.nodes[index].solve.grown[1] = Some(height);
+                self.nodes[index].solve.grown[axis] = Some(size);
                 changed = true;
             }
         }
@@ -951,9 +1431,6 @@ impl<'a, 'm> Solver<'a, 'm> {
             }
             if !is_item {
                 gap = gap.max(size[main]);
-                if self.nodes[*child].is_connector() {
-                    continue;
-                }
                 cursor += size[main];
                 continue;
             }
@@ -1046,14 +1523,33 @@ impl<'a, 'm> Solver<'a, 'm> {
                     _ => 0.0,
                 } + (given - actual) / 2.0;
                 self.nodes[*child].solve.at[axis] = at;
-                bounds[axis][0] = bounds[axis][0].min(at);
-                bounds[axis][1] = bounds[axis][1].max(at + actual);
+                // A row counts by what stands in it.
+                let is_row = self.nodes[*child].algorithm.kind == "lin";
+                let parts = &self.nodes[*child].children;
+                let (from, to) = if is_row {
+                    parts.iter().map(|part| &self.nodes[*part].solve).fold(
+                        (f64::INFINITY, f64::NEG_INFINITY),
+                        |(from, to), part| {
+                            (
+                                from.min(part.at[axis]),
+                                to.max(part.at[axis] + part.size[axis]),
+                            )
+                        },
+                    )
+                } else {
+                    (0.0, actual)
+                };
+                bounds[axis][0] = bounds[axis][0].min(at + from);
+                bounds[axis][1] = bounds[axis][1].max(at + to);
             }
         }
         let algorithm = &self.nodes[index].algorithm;
         let mut shift = [0.0; 2];
         for (axis, name) in [(0, "horzAlign"), (1, "vertAlign")] {
             let [low, high] = bounds[axis];
+            if low > high {
+                continue;
+            }
             let slack = size[axis] - (high - low);
             shift[axis] = match algorithm.parameter(name) {
                 Some("none") => 0.0,
@@ -1101,8 +1597,32 @@ impl<'a, 'm> Solver<'a, 'm> {
                 }
             }
         }
+        for axis in 0..2 {
+            let [low, high] = bounds[axis];
+            if high - low < size[axis] && high > low && self.is_sized_by_parts(index, axis) {
+                for child in &children {
+                    self.nodes[*child].solve.at[axis] -= low + shift[axis];
+                }
+                size[axis] = high - low;
+                self.nodes[index].solve.natural[axis] = size[axis];
+            }
+        }
         self.nodes[index].solve.content = size;
         size
+    }
+
+    /// Whether a composite in a row takes no more of it than its parts do:
+    /// they all state how large they are, and none by the composite's size.
+    fn is_sized_by_parts(&self, index: usize, axis: usize) -> bool {
+        let node = &self.nodes[index];
+        let is_in_row =
+            (node.parent).is_some_and(|parent| self.nodes[parent].algorithm.kind == "lin");
+        is_in_row
+            && (node.children.iter()).all(|child| own_extent(&self.nodes, *child, axis).is_some())
+            && !node
+                .constraints
+                .iter()
+                .any(|constraint| constraint.reads_own(axis))
     }
 
     fn arrange_cycle(&mut self, index: usize, size: [f64; 2]) -> [f64; 2] {
@@ -1134,43 +1654,52 @@ impl<'a, 'm> Solver<'a, 'm> {
         } else {
             span / count.saturating_sub(1).max(1) as f64
         };
-        let across = |child: usize| self.size(child)[0];
+        // From a shape's centre to its edge, the way of that sine and cosine;
+        // shapes that turn with the ring count as upright.
+        let reach = |child: usize, sin: f64, cos: f64| -> f64 {
+            let [width, height] = self.size(child).map(|extent| extent / 2.0);
+            if !along && self.nodes[child].outline() == Some("ellipse") {
+                let share = (sin / width).hypot(cos / height);
+                return if share.is_finite() && share > 0.0 {
+                    1.0 / share
+                } else {
+                    0.0
+                };
+            }
+            (width / sin.abs().max(1.0e-9)).min(height / cos.abs().max(1.0e-9))
+        };
+        let angle_of = |order: f64| (start + step * order).to_radians().sin_cos();
         let widest = ring
             .iter()
-            .map(|child| across(*child))
+            .map(|child| self.size(*child)[0])
             .fold(0.0_f64, f64::max);
         let mut radius: f64 = 0.0;
         let half_turn = (step.abs().to_radians() / 2.0).sin();
-        if count > 1 && half_turn > 1.0e-6 {
-            radius = match value(Kind::SibSp) {
-                Some(gap) if along => {
-                    // Shapes that turn with the ring keep their distance as
-                    // if upright, measured along the line between centres.
-                    let reach = (0..count)
-                        .map(|order| {
-                            let (sin, cos) =
-                                (start + step * (order as f64 + 0.5)).to_radians().sin_cos();
-                            [order, (order + 1) % count]
-                                .map(|at| {
-                                    let [width, height] = self.size(ring[at]);
-                                    (width / 2.0 / cos.abs().max(1.0e-9))
-                                        .min(height / 2.0 / sin.abs().max(1.0e-9))
-                                })
-                                .iter()
-                                .sum::<f64>()
-                        })
-                        .fold(0.0_f64, f64::max);
-                    let radius = |gap: f64| (reach + gap) / 2.0 / half_turn;
-                    // An overlap that would take them to the middle is not
-                    // made at all.
-                    if radius(gap) < widest / 2.0 {
-                        radius(gap.max(0.0))
-                    } else {
-                        radius(gap)
-                    }
-                }
-                Some(gap) => (widest + gap) / 2.0 / half_turn,
-                None => 0.0,
+        // Where the ring is not closed, its last shape has none after it.
+        let pairs = if span.abs() >= 360.0 {
+            count
+        } else {
+            count.saturating_sub(1)
+        };
+        if count > 1
+            && half_turn > 1.0e-6
+            && let Some(gap) = value(Kind::SibSp)
+        {
+            // Shapes keep their distance along the line between centres.
+            let needed = (0..pairs)
+                .map(|order| {
+                    // That line is square to the way out halfway along it.
+                    let (sin, cos) = angle_of(order as f64 + 0.5);
+                    reach(ring[order], cos, sin) + reach(ring[(order + 1) % count], cos, sin)
+                })
+                .fold(0.0_f64, f64::max);
+            let from = |gap: f64| (needed + gap) / 2.0 / half_turn;
+            // An overlap that would take turned shapes to the middle is not
+            // made at all.
+            radius = if along && from(gap) < widest / 2.0 {
+                from(gap.max(0.0))
+            } else {
+                from(gap)
             };
         }
         if let Some(diameter) = value(Kind::Diam)
@@ -1179,8 +1708,18 @@ impl<'a, 'm> Solver<'a, 'm> {
             radius = radius.max(diameter / 2.0);
         }
         if let (Some(middle), Some(gap)) = (middle, value(Kind::Sp)) {
-            radius = radius.max((across(middle) + widest) / 2.0 + gap);
+            let needed = ring
+                .iter()
+                .enumerate()
+                .map(|(order, child)| {
+                    let (sin, cos) = angle_of(order as f64);
+                    reach(middle, sin, cos) + reach(*child, sin, cos)
+                })
+                .fold(0.0_f64, f64::max);
+            radius = radius.max(needed + gap);
         }
+        let diameter = (radius > 0.0).then_some(2.0 * radius);
+        self.nodes[index].solve.ring = diameter;
         let mut bounds = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
         let mut place = |solver: &mut Self, child: usize, centre: [f64; 2], angle: f64| {
             let size = solver.size(child);
@@ -1353,7 +1892,14 @@ impl<'a, 'm> Solver<'a, 'm> {
             anchor[2] - anchor[0],
             anchor[3] - anchor[1],
         ];
-        self.enclose(index, size, content, [0.5, 0.5])
+        let align = ["horzAlign", "vertAlign"].map(|name| {
+            match self.nodes[index].algorithm.parameter(name) {
+                Some("l" | "t") => 0.0,
+                Some("r" | "b") => 1.0,
+                _ => 0.5,
+            }
+        });
+        self.enclose(index, size, content, align)
     }
 
     /// The boxes of a subtree's members, relative to the subtree.
@@ -1469,40 +2015,90 @@ impl<'a, 'm> Solver<'a, 'm> {
         })
     }
 
-    /// Slices of a triangle, widest at the base.
+    /// Slices of a triangle, the first at the top, with the text that goes
+    /// with each beside it.
     fn arrange_pyramid(&mut self, index: usize, size: [f64; 2]) -> [f64; 2] {
-        let children: Vec<usize> = self.nodes[index].children.clone();
-        let upward = self.nodes[index].algorithm.parameter("linDir") == Some("fromB");
+        let node = &self.nodes[index];
+        let children: Vec<usize> = node.children.clone();
+        let upward = node.algorithm.parameter("linDir") == Some("fromB");
+        let named = |name: &str| node.algorithm.parameter(name).unwrap_or("");
+        let (level, beside, beside_text) = (
+            named("pyraLvlNode"),
+            named("pyraAcctBkgdNode"),
+            named("pyraAcctTxNode"),
+        );
+        let is_before = named("pyraAcctPos") == "bef";
         let total: f64 = children
             .iter()
             .map(|child| self.nodes[*child].custom.scale[1].max(0.01))
             .sum();
-        let mut order = children.clone();
-        let mut from_top = 0.0;
-        // The first level is the tip in both directions; the direction turns
-        // the whole triangle over.
-        if order.is_empty() || total <= 0.0 {
+        if children.is_empty() || total <= 0.0 {
             return size;
         }
-        if !upward {
-            order.reverse();
-        }
-        for child in order {
+        let kept = node.values[Kind::PyraAcctRatio as usize]
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0)
+            * size[0];
+        let whole = size[0] - kept;
+        let triangle = if is_before { kept } else { 0.0 };
+        let mut from_top = 0.0;
+        for child in children {
             let share = self.nodes[child].custom.scale[1].max(0.01) / total;
             let height = size[1] * share;
-            let base = if upward {
-                from_top + share
-            } else {
-                1.0 - from_top
-            };
+            let edges =
+                [from_top, from_top + share].map(|down| if upward { down } else { 1.0 - down });
+            let (wide, narrow) = (
+                edges[0].max(edges[1]) * whole,
+                edges[0].min(edges[1]) * whole,
+            );
             let state = &mut self.nodes[child].solve;
-            state.size = [size[0] * base, height];
-            state.at = [size[0] * (1.0 - base) / 2.0, size[1] * from_top];
+            state.size = [wide, height];
+            state.at = [triangle + (whole - wide) / 2.0, size[1] * from_top];
             from_top += share;
-            let [width, height] = state.size;
-            for part in self.nodes[child].children.clone() {
-                self.nodes[part].solve.size = [width, height];
-                self.nodes[part].solve.at = [0.0; 2];
+            // The level's sides lie on the triangle's.
+            let lean = (wide - narrow) / 2.0;
+            let parts = self.nodes[child].children.clone();
+            let width_of = |solver: &Self, part: usize| extent(&solver.nodes, part, 0);
+            let base = parts
+                .iter()
+                .find(|part| self.nodes[**part].name == level)
+                .map(|part| width_of(self, *part))
+                .filter(|width| *width > 0.0);
+            for part in parts {
+                let name = self.nodes[part].name;
+                let is_ground = !beside.is_empty() && name == beside;
+                let is_note = !beside_text.is_empty() && name == beside_text;
+                // What stands beside a level starts under its slope, its text
+                // where the level is widest.
+                let (left, width, sides) = if is_ground || is_note {
+                    let start = if is_ground { lean } else { 0.0 };
+                    let width = (kept + (whole - wide) / 2.0 + start).max(0.0);
+                    let left = if is_before {
+                        start - width
+                    } else {
+                        wide - start
+                    };
+                    let slope = if is_before == upward {
+                        [lean, 0.0]
+                    } else {
+                        [0.0, lean]
+                    };
+                    (left, width, slope)
+                } else {
+                    let share = match base {
+                        Some(base) if name != level => {
+                            (width_of(self, part) / base).clamp(0.0, 1.0)
+                        }
+                        _ => 1.0,
+                    };
+                    (wide * (1.0 - share) / 2.0, wide * share, [lean; 2])
+                };
+                let is_turned = (name == level && !upward) || (is_ground && upward);
+                let state = &mut self.nodes[part].solve;
+                state.size = [width, height];
+                state.at = [left, 0.0];
+                state.slant = Some(sides);
+                state.angle_deg = if is_turned { 180.0 } else { 0.0 };
             }
         }
         self.nodes[index].solve.content = size;

@@ -25,6 +25,17 @@ fn emu(millimetres: f64) -> i64 {
 /// Adjust values as DrawingML counts them. Layouts give fractions, and
 /// degrees for the shapes whose adjustments are angles.
 fn adjustments(node: &Node<'_>) -> Vec<Option<f64>> {
+    let [width, height] = node.solve.size;
+    if let Some(sides) = node.solve.slant
+        && width.min(height) > 0.0
+    {
+        let sides = sides.map(|side| Some((side / width.min(height) * 100_000.0).round()));
+        match node.outline() {
+            Some("trapezoid") => return sides[..1].to_vec(),
+            Some("nonIsoscelesTrapezoid") => return sides.to_vec(),
+            _ => {}
+        }
+    }
     let Some(list) = node.shape.and_then(|shape| shape.child("adjLst")) else {
         return Vec::new();
     };
@@ -57,6 +68,12 @@ fn adjustments(node: &Node<'_>) -> Vec<Option<f64>> {
 fn is_sideways(node: &Node<'_>) -> bool {
     let rotation = node.rotation_deg();
     (rotation - 90.0).abs() < 1.0 || (rotation - 270.0).abs() < 1.0
+}
+
+/// How many quarter turns back bring text turned by `angle` closest to
+/// upright.
+pub(super) fn upright_turns(angle: f64) -> i64 {
+    ((angle / 90.0).round() as i64).rem_euclid(4)
 }
 
 /// The box a shape's text gets inside its constrained one, in millimetres.
@@ -145,6 +162,13 @@ fn paint_order(nodes: &[Node<'_>]) -> Vec<usize> {
             }
         }
     }
+    let offset_of = |index: usize| {
+        nodes[index]
+            .shape
+            .and_then(|shape| shape.attr("zOrderOff"))
+            .and_then(|value| value.parse::<i32>().ok())
+            .map_or(0, i64::from)
+    };
     let mut order = Vec::new();
     visit(nodes, 0, false, &mut order);
     // Shapes are stacked one by one; an offset moves one down past those
@@ -157,16 +181,28 @@ fn paint_order(nodes: &[Node<'_>]) -> Vec<usize> {
         if nodes[index].shape.is_none() {
             continue;
         }
-        let offset = nodes[index]
-            .shape
-            .and_then(|shape| shape.attr("zOrderOff"))
-            .and_then(|value| value.parse::<i32>().ok())
-            .map_or(0, i64::from);
+        let offset = offset_of(index);
         if offset > 0 {
             waiting.push((offset, index));
             continue;
         }
-        let place = (stack.len() as i64 + offset).max(0) as usize;
+        let mut place = (stack.len() as i64 + offset).max(0) as usize;
+        // Text without an outline does not go under the shape it lies on, a
+        // sibling moved down just as far.
+        let is_bare = |index: usize| {
+            nodes[index]
+                .shape
+                .and_then(|shape| shape.attr("hideGeom"))
+                .is_some_and(|value| matches!(value, "1" | "true"))
+        };
+        if offset < 0
+            && is_bare(index)
+            && let Some(under) = stack[place..].iter().rposition(|other| {
+                nodes[*other].parent == nodes[index].parent && offset_of(*other) == offset
+            })
+        {
+            place += under + 1;
+        }
         stack.insert(place, index);
         for (left, _) in &mut waiting {
             *left -= 1;
@@ -246,7 +282,8 @@ fn write_shape(
     let mut geometry = String::new();
     // Outline rectangle before its own turn, and that turn.
     let mut outline = [x, y, width, height];
-    let mut turn = node.rotation_deg() + node.solve.angle_deg + node.custom.angle_deg;
+    let mut turn = turn_deg(node);
+    let mut is_line = false;
     if node.is_connector() {
         match connector(solver, index) {
             Some(Connector::Arrow {
@@ -270,8 +307,56 @@ fn write_shape(
                      </a:avLst></a:prstGeom>"
                 );
             }
+            Some(Connector::Arc {
+                preset,
+                frame,
+                adjustments,
+            }) => {
+                outline = frame;
+                turn = 0.0;
+                let _ = write!(geometry, "<a:prstGeom prst=\"{preset}\"><a:avLst>");
+                for (index, value) in adjustments.into_iter().enumerate() {
+                    let _ = write!(
+                        geometry,
+                        "<a:gd name=\"adj{}\" fmla=\"val {value}\"/>",
+                        index + 1
+                    );
+                }
+                geometry.push_str("</a:avLst></a:prstGeom>");
+            }
+            Some(Connector::Curve {
+                middle,
+                radius,
+                start_deg,
+                sweep_deg,
+            }) => {
+                turn = 0.0;
+                is_line = true;
+                outline = [
+                    middle[0] - radius,
+                    middle[1] - radius,
+                    2.0 * radius,
+                    2.0 * radius,
+                ];
+                let (sin, cos) = start_deg.to_radians().sin_cos();
+                let _ = write!(
+                    geometry,
+                    "<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/>\
+                     <a:rect l=\"0\" t=\"0\" r=\"0\" b=\"0\"/><a:pathLst>\
+                     <a:path w=\"{side}\" h=\"{side}\" fill=\"none\"><a:moveTo>\
+                     <a:pt x=\"{}\" y=\"{}\"/></a:moveTo><a:arcTo wR=\"{radius}\" \
+                     hR=\"{radius}\" stAng=\"{}\" swAng=\"{}\"/></a:path></a:pathLst></a:custGeom>",
+                    emu(radius * (1.0 + cos)),
+                    emu(radius * (1.0 + sin)),
+                    (start_deg.rem_euclid(360.0) * 60_000.0).round() as i64,
+                    (sweep_deg * 60_000.0).round() as i64,
+                    side = emu(2.0 * radius),
+                    radius = emu(radius),
+                );
+            }
             Some(Connector::Path(points)) => {
                 turn = 0.0;
+                is_line = true;
                 outline = path_geometry(&points, &mut geometry);
             }
             None => return,
@@ -287,15 +372,19 @@ fn write_shape(
             quick_xml::escape::escape(preset)
         );
         let values = adjustments(node);
-        let single = values.len() == 1 && !matches!(preset, "round2SameRect" | "round2DiagRect");
+        let single = values.len() == 1;
         for (index, value) in values.iter().enumerate() {
             if let Some(value) = value {
-                let name = if single {
-                    "adj".to_string()
-                } else {
-                    format!("adj{}", index + 1)
-                };
-                let _ = write!(geometry, "<a:gd name=\"{name}\" fmla=\"val {value}\"/>");
+                // Which of the two names a preset with one of them stated
+                // goes by depends on how many it has.
+                if single {
+                    let _ = write!(geometry, "<a:gd name=\"adj\" fmla=\"val {value}\"/>");
+                }
+                let _ = write!(
+                    geometry,
+                    "<a:gd name=\"adj{}\" fmla=\"val {value}\"/>",
+                    index + 1
+                );
             }
         }
         geometry.push_str("</a:avLst></a:prstGeom>");
@@ -334,11 +423,36 @@ fn write_shape(
         emu(outline[2]),
         emu(outline[3]),
     );
+    // A connector drawn as a line ends in an arrow unless it says not to.
+    let mut heads = String::new();
+    if is_line {
+        for (name, default, element) in
+            [("begSty", "noArr", "headEnd"), ("endSty", "arr", "tailEnd")]
+        {
+            if node.algorithm.parameter(name).unwrap_or(default) == "arr" {
+                let _ = write!(heads, "<a:{element} type=\"arrow\"/>");
+            }
+        }
+    }
     const FILLS: [&str; 5] = ["noFill", "solidFill", "gradFill", "blipFill", "pattFill"];
     if visible {
         for names in [&FILLS[..], &["ln"], &["effectLst"]] {
-            if let Some(element) = chosen(names) {
-                out.push_str(element.raw(data_xml));
+            let element = chosen(names).map(|element| element.raw(data_xml));
+            if names[0] == "ln" && !heads.is_empty() {
+                // A line that has its own ends, or is closed at once, keeps them.
+                match element {
+                    None => {
+                        let _ = write!(out, "<a:ln>{heads}</a:ln>");
+                    }
+                    Some(own) => match own.strip_suffix("</a:ln>") {
+                        Some(open) if !own.contains("End") => {
+                            let _ = write!(out, "{open}{heads}</a:ln>");
+                        }
+                        _ => out.push_str(own),
+                    },
+                }
+            } else if let Some(own) = element {
+                out.push_str(own);
             }
         }
         out.push_str("</dsp:spPr>");
@@ -354,29 +468,24 @@ fn write_shape(
         out.push_str(&styles.references(label, *position, *count, true, None));
     }
     if let Some(text) = text {
-        write_text(solver, index, text, [x, y, width, height], turn, out);
+        write_text(solver, index, text, turn, out);
     }
     out.push_str("</dsp:sp>");
 }
 
-fn write_text(
-    solver: &Solver<'_, '_>,
+/// Where text stands in the height of its shape: `t`, `ctr` or `b`.
+pub(super) fn anchor<'a>(
+    solver: &Solver<'a, '_>,
     index: usize,
     text: &super::text::TextBlock,
-    [x, y, width, height]: [f64; 4],
-    turn: f64,
-    out: &mut String,
-) {
+) -> &'a str {
     let node = &solver.nodes[index];
-    let algorithm = &node.algorithm;
-    let (primary, secondary) = solver.fonts(index);
-    let margins = solver.margins(index);
     let own = solver.model.points[node.text[0]]
         .text
         .and_then(|text| text.child("bodyPr"));
     let with_children = text.has_children || text.starts_with_bullet();
-    let anchor = own.and_then(|body| body.attr("anchor")).unwrap_or(
-        match algorithm
+    own.and_then(|body| body.attr("anchor")).unwrap_or(
+        match (node.algorithm)
             .parameter(if with_children {
                 "txAnchorVertCh"
             } else {
@@ -388,7 +497,25 @@ fn write_text(
             "b" => "b",
             _ => "ctr",
         },
-    );
+    )
+}
+
+fn write_text(
+    solver: &Solver<'_, '_>,
+    index: usize,
+    text: &super::text::TextBlock,
+    turn: f64,
+    out: &mut String,
+) {
+    let node = &solver.nodes[index];
+    let algorithm = &node.algorithm;
+    let (primary, secondary) = solver.fonts(index);
+    let margins = solver.margins(index);
+    let own = solver.model.points[node.text[0]]
+        .text
+        .and_then(|text| text.child("bodyPr"));
+    let with_children = text.has_children || text.starts_with_bullet();
+    let anchor = anchor(solver, index, text);
     let centred = algorithm.parameter(if with_children {
         "txAnchorHorzCh"
     } else {
@@ -424,10 +551,32 @@ fn write_text(
     out.push_str(&text.markup(primary, secondary, label, bullets, None));
     out.push_str("</dsp:txBody>");
 
+    let (area, text_turn) = text_place(node, turn);
+    let _ = write!(
+        out,
+        "<dsp:txXfrm rot=\"{}\"><a:off x=\"{}\" y=\"{}\"/><a:ext cx=\"{}\" cy=\"{}\"/></dsp:txXfrm>",
+        ((text_turn - turn) * 60_000.0).round() as i64,
+        emu(area[0]),
+        emu(area[1]),
+        emu(area[2]),
+        emu(area[3]),
+    );
+}
+
+/// How far a shape is turned in all, before anything replaces that.
+pub(super) fn turn_deg(node: &Node<'_>) -> f64 {
+    (node.rotation_deg() + node.solve.angle_deg + node.custom.angle_deg).rem_euclid(360.0)
+}
+
+/// The box of the text of a shape turned by `turn`, before a turn of the
+/// text's own, and that turn.
+pub(super) fn text_place(node: &Node<'_>, turn: f64) -> ([f64; 4], f64) {
+    let algorithm = &node.algorithm;
+    let [x, y] = node.solve.at;
+    let [width, height] = node.solve.size;
     let mut area = text_area(node, [width, height]);
     area[0] += x;
     area[1] += y;
-    let own_turn = node.rotation_deg();
     let text_turn = match algorithm.parameter("autoTxRot") {
         Some("none") => turn,
         Some("grav") => {
@@ -438,7 +587,11 @@ fn write_text(
                 turn
             }
         }
-        _ => (node.custom.angle_deg).rem_euclid(360.0),
+        // As near to upright as quarter turns of the shape's own bring it.
+        _ => {
+            let own = turn - node.custom.angle_deg;
+            (turn - upright_turns(own) as f64 * 90.0).rem_euclid(360.0)
+        }
     };
     let quarter = |angle: f64| ((angle / 90.0).round() as i64).rem_euclid(2) == 1;
     if is_sideways(node) && quarter(text_turn) {
@@ -450,16 +603,24 @@ fn write_text(
             area[2],
         ];
     }
-    let _ = own_turn;
-    let _ = write!(
-        out,
-        "<dsp:txXfrm rot=\"{}\"><a:off x=\"{}\" y=\"{}\"/><a:ext cx=\"{}\" cy=\"{}\"/></dsp:txXfrm>",
-        ((text_turn - turn) * 60_000.0).round() as i64,
-        emu(area[0]),
-        emu(area[1]),
-        emu(area[2]),
-        emu(area[3]),
-    );
+    if node.solve.angle_deg != 0.0
+        && algorithm
+            .parameter("autoTxRot")
+            .is_none_or(|way| way == "upr")
+    {
+        // The text goes round with a shape that a ring turned.
+        let (sin, cos) = node.solve.angle_deg.to_radians().sin_cos();
+        let off = [
+            area[0] + area[2] / 2.0 - x - width / 2.0,
+            area[1] + area[3] / 2.0 - y - height / 2.0,
+        ];
+        if upright_turns(node.solve.angle_deg) % 2 == 1 {
+            area = [area[0], area[1], area[3], area[2]];
+        }
+        area[0] = x + width / 2.0 + off[0] * cos - off[1] * sin - area[2] / 2.0;
+        area[1] = y + height / 2.0 + off[0] * sin + off[1] * cos - area[3] / 2.0;
+    }
+    (area, text_turn)
 }
 
 /// A run of straight segments as custom geometry; returns its box.
@@ -512,5 +673,5 @@ pub(super) fn paddings(node: &Node<'_>, distance: f64) -> [f64; 2] {
             distance * share
         })
     };
-    [value(Kind::BegPad, 0.25), value(Kind::EndPad, 0.22)]
+    [value(Kind::BegPad, 0.22), value(Kind::EndPad, 0.25)]
 }

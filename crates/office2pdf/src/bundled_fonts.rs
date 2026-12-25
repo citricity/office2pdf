@@ -73,6 +73,7 @@ pub(crate) fn office_stand_in_face(
 ) -> Option<Font> {
     let faces: Vec<&Font> = OFFICE_STAND_INS
         .iter()
+        .chain(&SLIDE_STAND_INS)
         .filter(|stand_in| stand_in.family.eq_ignore_ascii_case(family))
         .flat_map(|stand_in| stand_in.fonts())
         .collect();
@@ -117,6 +118,216 @@ impl OfficeStandIn {
             .get_or_init(|| crate::render::pdf::load_fonts_from_bytes(self.faces.iter().copied()))
     }
 }
+
+/// More of them, for slides alone: the ones a sheet or a letter takes are
+/// left as they are until they are measured there.
+pub(crate) static SLIDE_STAND_INS: [OfficeStandIn; 28] = [
+    OfficeStandIn::new(
+        "cambria",
+        "Sarbria",
+        &[
+            include_bytes!("../fonts/Sarbria-Regular.ttf"),
+            include_bytes!("../fonts/Sarbria-Bold.ttf"),
+            include_bytes!("../fonts/Sarbria-Italic.ttf"),
+            include_bytes!("../fonts/Sarbria-BoldItalic.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "consolas",
+        "Sarsolas",
+        &[
+            include_bytes!("../fonts/Sarsolas-Regular.ttf"),
+            include_bytes!("../fonts/Sarsolas-Bold.ttf"),
+        ],
+    ),
+    // The Hebrew letters of three fonts whose Latin ones have stand-ins.
+    OfficeStandIn::new(
+        "arial",
+        "Sarvrit",
+        &[
+            include_bytes!("../fonts/Sarvrit-Regular.ttf"),
+            include_bytes!("../fonts/Sarvrit-Bold.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "calibri",
+        "Sarvrit Text",
+        &[
+            include_bytes!("../fonts/SarvritText-Regular.ttf"),
+            include_bytes!("../fonts/SarvritText-Bold.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "times new roman",
+        "Sarvrit Serif",
+        &[
+            include_bytes!("../fonts/SarvritSerif-Regular.ttf"),
+            include_bytes!("../fonts/SarvritSerif-Bold.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "calibri light",
+        "Sarlite",
+        &[include_bytes!("../fonts/Sarlite-Regular.ttf")],
+    ),
+    OfficeStandIn::new(
+        "garamond",
+        "Sarmond",
+        &[
+            include_bytes!("../fonts/Sarmond-Regular.ttf"),
+            include_bytes!("../fonts/Sarmond-Bold.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "franklin gothic medium",
+        "Sarklin",
+        &[include_bytes!("../fonts/Sarklin-Regular.ttf")],
+    ),
+    OfficeStandIn::new(
+        "lucida sans unicode",
+        "Sarcida",
+        &[include_bytes!("../fonts/Sarcida-Regular.ttf")],
+    ),
+    OfficeStandIn::new(
+        "georgia",
+        "Sarorgia",
+        &[
+            include_bytes!("../fonts/Sarorgia-Regular.ttf"),
+            include_bytes!("../fonts/Sarorgia-Bold.ttf"),
+            include_bytes!("../fonts/Sarorgia-Italic.ttf"),
+            include_bytes!("../fonts/Sarorgia-BoldItalic.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "arial narrow",
+        "Sarrow",
+        &[
+            include_bytes!("../fonts/Sarrow-Regular.ttf"),
+            include_bytes!("../fonts/Sarrow-Bold.ttf"),
+            include_bytes!("../fonts/Sarrow-Italic.ttf"),
+            include_bytes!("../fonts/Sarrow-BoldItalic.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "book antiqua",
+        "Sarqua",
+        &[
+            include_bytes!("../fonts/Sarqua-Regular.ttf"),
+            include_bytes!("../fonts/Sarqua-Bold.ttf"),
+            include_bytes!("../fonts/Sarqua-Italic.ttf"),
+            include_bytes!("../fonts/Sarqua-BoldItalic.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "palatino linotype",
+        "Sarlatino",
+        &[
+            include_bytes!("../fonts/Sarlatino-Regular.ttf"),
+            include_bytes!("../fonts/Sarlatino-Bold.ttf"),
+            include_bytes!("../fonts/Sarlatino-Italic.ttf"),
+            include_bytes!("../fonts/Sarlatino-BoldItalic.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "bookman old style",
+        "Sarokman",
+        &[
+            include_bytes!("../fonts/Sarokman-Regular.ttf"),
+            include_bytes!("../fonts/Sarokman-Bold.ttf"),
+            include_bytes!("../fonts/Sarokman-Italic.ttf"),
+            include_bytes!("../fonts/Sarokman-BoldItalic.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "constantia",
+        "Sarstantia",
+        &[
+            include_bytes!("../fonts/Sarstantia-Regular.ttf"),
+            include_bytes!("../fonts/Sarstantia-Bold.ttf"),
+            include_bytes!("../fonts/Sarstantia-Italic.ttf"),
+            include_bytes!("../fonts/Sarstantia-BoldItalic.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "candara",
+        "Sarndara",
+        &[
+            include_bytes!("../fonts/Sarndara-Regular.ttf"),
+            include_bytes!("../fonts/Sarndara-Bold.ttf"),
+            include_bytes!("../fonts/Sarndara-Italic.ttf"),
+            include_bytes!("../fonts/Sarndara-BoldItalic.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "corbel",
+        "Sarbel",
+        &[
+            include_bytes!("../fonts/Sarbel-Regular.ttf"),
+            include_bytes!("../fonts/Sarbel-Bold.ttf"),
+            include_bytes!("../fonts/Sarbel-Italic.ttf"),
+            include_bytes!("../fonts/Sarbel-BoldItalic.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "segoe ui",
+        "Sargoe",
+        &[
+            include_bytes!("../fonts/Sargoe-Regular.ttf"),
+            include_bytes!("../fonts/Sargoe-Bold.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "century",
+        "Sarentury",
+        &[include_bytes!("../fonts/Sarentury-Regular.ttf")],
+    ),
+    OfficeStandIn::new(
+        "microsoft sans serif",
+        "Sarsans",
+        &[include_bytes!("../fonts/Sarsans-Regular.ttf")],
+    ),
+    OfficeStandIn::new(
+        "impact",
+        "Sarpact",
+        &[include_bytes!("../fonts/Sarpact-Regular.ttf")],
+    ),
+    OfficeStandIn::new(
+        "haettenschweiler",
+        "Sarschweiler",
+        &[include_bytes!("../fonts/Sarschweiler-Regular.ttf")],
+    ),
+    OfficeStandIn::new(
+        "cambria math",
+        "Sarbria Math",
+        &[include_bytes!("../fonts/SarbriaMath-Regular.ttf")],
+    ),
+    // Filed as `Selawik` at weight 300, beside the regular and the bold.
+    OfficeStandIn::new(
+        "segoe ui light",
+        "Selawik",
+        &[include_bytes!("../fonts/Selawik-Light.ttf")],
+    ),
+    OfficeStandIn::new(
+        "segoe ui semilight",
+        "Selawik",
+        &[include_bytes!("../fonts/Selawik-Light.ttf")],
+    ),
+    OfficeStandIn::new(
+        "segoe ui semibold",
+        "Selawik",
+        &[include_bytes!("../fonts/Selawik-Semibold.ttf")],
+    ),
+    OfficeStandIn::new(
+        "symbol",
+        "Wine Symbol",
+        &[include_bytes!("../fonts/WineSymbol.ttf")],
+    ),
+    OfficeStandIn::new(
+        "wingdings",
+        "Wine Wingdings",
+        &[include_bytes!("../fonts/WineWingdings.ttf")],
+    ),
+];
 
 pub(crate) static OFFICE_STAND_INS: [OfficeStandIn; 8] = [
     OfficeStandIn::new(
@@ -306,6 +517,52 @@ mod tests {
         }
     }
 
+    #[test]
+    fn every_slide_stand_in_has_the_faces_it_names() {
+        for (family, weights) in [
+            ("Sarlite", &[400][..]),
+            ("Sarmond", &[400, 700]),
+            ("Sarklin", &[400]),
+            ("Sarcida", &[400]),
+            ("Sarorgia", &[400, 700, 400, 700]),
+            ("Sarrow", &[400, 700, 400, 700]),
+            ("Sarqua", &[400, 700, 400, 700]),
+            ("Sarlatino", &[400, 700, 400, 700]),
+            ("Sarokman", &[400, 700, 400, 700]),
+            ("Sarstantia", &[400, 700, 400, 700]),
+            ("Sarndara", &[400, 700, 400, 700]),
+            ("Sarbel", &[400, 700, 400, 700]),
+            ("Sargoe", &[400, 700]),
+            ("Sarentury", &[400]),
+            ("Sarsans", &[400]),
+            ("Sarpact", &[400]),
+            ("Sarschweiler", &[400]),
+            ("Selawik", &[300]),
+            ("Selawik", &[600]),
+            ("Sarbria", &[400, 700, 400, 700]),
+            ("Sarsolas", &[400, 700]),
+            ("Sarvrit", &[400, 700]),
+            ("Sarvrit Text", &[400, 700]),
+            ("Sarvrit Serif", &[400, 700]),
+            ("Sarbria Math", &[400]),
+            ("Wine Symbol", &[400]),
+            ("Wine Wingdings", &[400]),
+        ] {
+            let found: Vec<Vec<u16>> = SLIDE_STAND_INS
+                .iter()
+                .filter(|stand_in| stand_in.family == family)
+                .map(|stand_in| {
+                    let fonts = stand_in.fonts().iter();
+                    fonts
+                        .inspect(|font| assert_eq!(font.info().family, family))
+                        .map(|font| font.info().variant.weight.to_number())
+                        .collect()
+                })
+                .collect();
+            assert!(found.contains(&weights.to_vec()), "{family}: {found:?}");
+        }
+    }
+
     /// The widths decide where a sheet's text wraps, spills and is cut, so the
     /// two metric twins must keep the originals' advances, to the unit their
     /// rounding leaves (2048 units per em, read from the Office faces).
@@ -391,12 +648,134 @@ mod tests {
                 328,
             ),
             ("arial black", &["arial-black-regular"], 418),
+            ("calibri light", &["calibri-light-regular"], 1544),
+            ("garamond", &["garamond-regular", "garamond-bold"], 661),
+            (
+                "franklin gothic medium",
+                &["franklin-gothic-medium-regular"],
+                491,
+            ),
+            ("lucida sans unicode", &["lucida-sans-unicode-regular"], 996),
+            (
+                "cambria",
+                &[
+                    "cambria-regular",
+                    "cambria-bold",
+                    "cambria-italic",
+                    "cambria-bold-italic",
+                ],
+                733,
+            ),
+            (
+                "georgia",
+                &[
+                    "georgia-regular",
+                    "georgia-bold",
+                    "georgia-italic",
+                    "georgia-bold-italic",
+                ],
+                509,
+            ),
+            (
+                "arial narrow",
+                &[
+                    "arial-narrow-regular",
+                    "arial-narrow-bold",
+                    "arial-narrow-italic",
+                    "arial-narrow-bold-italic",
+                ],
+                563,
+            ),
+            (
+                "book antiqua",
+                &[
+                    "book-antiqua-regular",
+                    "book-antiqua-bold",
+                    "book-antiqua-italic",
+                    "book-antiqua-bold-italic",
+                ],
+                547,
+            ),
+            (
+                "palatino linotype",
+                &[
+                    "palatino-linotype-regular",
+                    "palatino-linotype-bold",
+                    "palatino-linotype-italic",
+                    "palatino-linotype-bold-italic",
+                ],
+                674,
+            ),
+            (
+                "bookman old style",
+                &[
+                    "bookman-old-style-regular",
+                    "bookman-old-style-bold",
+                    "bookman-old-style-italic",
+                    "bookman-old-style-bold-italic",
+                ],
+                372,
+            ),
+            (
+                "constantia",
+                &[
+                    "constantia-regular",
+                    "constantia-bold",
+                    "constantia-italic",
+                    "constantia-bold-italic",
+                ],
+                454,
+            ),
+            (
+                "candara",
+                &[
+                    "candara-regular",
+                    "candara-bold",
+                    "candara-italic",
+                    "candara-bold-italic",
+                ],
+                668,
+            ),
+            (
+                "corbel",
+                &[
+                    "corbel-regular",
+                    "corbel-bold",
+                    "corbel-italic",
+                    "corbel-bold-italic",
+                ],
+                650,
+            ),
+            ("segoe ui", &["segoe-ui-regular", "segoe-ui-bold"], 332),
+            ("century", &["century-regular"], 372),
+            (
+                "microsoft sans serif",
+                &["microsoft-sans-serif-regular"],
+                726,
+            ),
+            ("impact", &["impact-regular"], 393),
+            ("haettenschweiler", &["haettenschweiler-regular"], 239),
+            ("consolas", &["consolas-regular", "consolas-bold"], 746),
+            ("arial", &["arial-hebrew-regular", "arial-hebrew-bold"], 58),
+            (
+                "calibri",
+                &["calibri-hebrew-regular", "calibri-hebrew-bold"],
+                58,
+            ),
+            (
+                "times new roman",
+                &["times-hebrew-regular", "times-hebrew-bold"],
+                79,
+            ),
         ] {
             let stand_in = OFFICE_STAND_INS
                 .iter()
+                .chain(&SLIDE_STAND_INS)
                 .find(|stand_in| stand_in.requested == requested)
                 .expect("a bundled stand-in");
             assert_eq!(stand_in.fonts().len(), styles.len());
+            // Some faces have a few more than the least complete one.
+            let mut fewest = usize::MAX;
             for (font, style) in stand_in.fonts().iter().zip(styles) {
                 let target = &targets[*style];
                 let instance = crate::render::pdf::measured_instance(font);
@@ -418,8 +797,9 @@ mod tests {
                     assert_eq!(units, advance.as_u64(), "{style} {character:?}");
                     checked += 1;
                 }
-                assert_eq!(checked, characters, "{style}");
+                fewest = fewest.min(checked);
             }
+            assert_eq!(fewest, characters, "{requested}");
         }
     }
 

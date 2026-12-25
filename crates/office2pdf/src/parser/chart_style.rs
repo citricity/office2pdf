@@ -76,6 +76,17 @@ fn load_style<R: Read + Seek>(
     Some(defaults)
 }
 
+/// The chart style part (`cs:chartStyle`) a chart part names.
+pub(crate) fn related_style<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    chart_path: &str,
+) -> Option<String> {
+    let (directory, file) = chart_path.rsplit_once('/')?;
+    let rels_xml = read_part(archive, &format!("{directory}/_rels/{file}.rels"))?;
+    let (target, _) = chart_style_targets(&rels_xml);
+    read_part(archive, &resolve_part(directory, &target?))
+}
+
 fn read_part<R: Read + Seek>(archive: &mut ZipArchive<R>, path: &str) -> Option<String> {
     let mut part = archive.by_name(path).ok()?;
     let mut text = String::new();

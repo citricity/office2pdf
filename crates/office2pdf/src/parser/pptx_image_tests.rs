@@ -386,6 +386,8 @@ pub(super) fn build_test_pptx_with_images(
 pub(super) fn get_image(elem: &FixedElement) -> &ImageData {
     match &elem.kind {
         FixedElementKind::Image(img) => img,
+        // A picture with effects of its own, which has nothing else in it.
+        FixedElementKind::Effected(effected) => get_image(&effected.body[0]),
         other => panic!("Expected Image, got {other:?}"),
     }
 }
@@ -613,8 +615,8 @@ fn cameo_svg_cover_crops_before_applying_its_custom_geometry() {
         "the SVG viewport should adopt the cropped aspect ratio: {svg}"
     );
     assert!(
-        svg.contains("M 135 20 L 185 20 L 185 120 L 135 120 Z"),
-        "the custom picture clip should span the cropped viewBox, not be cropped with the artwork: {svg}"
+        svg.contains("M 0 0 L 50 0 L 50 100 L 0 100 Z"),
+        "the custom picture clip should span the cropped picture, not be cropped with the artwork: {svg}"
     );
 }
 
@@ -648,6 +650,131 @@ fn an_ordinary_svg_keeps_drawingml_stretch_semantics() {
     let svg = parse_svg_picture(pic, SVG);
 
     assert_eq!(svg, SVG, "ordinary a:stretch remains a non-uniform stretch");
+}
+
+/// The picture of `SVG_HOUSE` in a frame twice as wide as high.
+fn svg_house(blip: &str, preset: &str) -> String {
+    const SVG_HOUSE: &str = r##"<svg viewBox="0 0 20 10" xmlns="http://www.w3.org/2000/svg"><rect width="20" height="10" fill="#1F77B4"/></svg>"##;
+    let fill =
+        format!(r#"<a:blip r:embed="rId3">{blip}</a:blip><a:stretch><a:fillRect/></a:stretch>"#);
+    let pic = make_custom_pic_xml(0, 0, 2_000_000, 1_000_000, &fill).replace(
+        "</a:xfrm>",
+        &format!(r#"</a:xfrm><a:prstGeom prst="{preset}"><a:avLst/></a:prstGeom>"#),
+    );
+    parse_svg_picture(pic, SVG_HOUSE)
+}
+
+#[test]
+fn an_svg_takes_the_brightness_and_transparency_of_its_blip() {
+    let bright = svg_house(r#"<a:lum bright="40000"/>"#, "rect");
+    assert!(!bright.contains("#1F77B4"), "{bright}");
+    let faint = svg_house(r#"<a:alphaModFix amt="30000"/>"#, "rect");
+    assert!(faint.contains("opacity:0.3"), "{faint}");
+}
+
+/// Each effect works on what the one before has made.
+#[test]
+fn an_svg_takes_all_the_effects_of_its_blip() {
+    let two = r#"<a:duotone><a:srgbClr val="000000"/><a:srgbClr val="800000"/></a:duotone>"#;
+    let tone = svg_house(&format!(r#"{two}<a:lum bright="100000"/>"#), "rect");
+    assert!(tone.contains(r##"height="10" fill="#ffffff""##), "{tone}");
+    let change = r#"<a:clrChange><a:clrFrom><a:srgbClr val="1F77B4"/></a:clrFrom><a:clrTo><a:srgbClr val="FFFFFF"/></a:clrTo></a:clrChange>"#;
+    let both = svg_house(&format!("{change}{two}"), "rect");
+    assert!(both.contains(r##"height="10" fill="#800000""##), "{both}");
+}
+
+/// A mask shows by its colours, so a picture with one is not rewritten: the
+/// bitmap beside it takes the colours, unless words would be lost with it.
+#[test]
+fn an_svg_with_a_mask_is_drawn_from_its_bitmap_in_other_colours() {
+    let shown = |content: &str, has_twin: bool| {
+        let svg = format!(
+            r##"<svg viewBox="0 0 20 10" xmlns="http://www.w3.org/2000/svg"><mask id="m"><rect width="9" height="9" fill="#fff"/></mask><g mask="url(#m)"><rect width="20" height="10" fill="red"/>{content}</g></svg>"##
+        );
+        let svg_id = "rId4";
+        let lum = r#"<a:lum bright="100000"/>"#;
+        let blip = if has_twin {
+            format!(
+                r#"<a:blip r:embed="rId3">{lum}<a:extLst><a:ext uri="{{96DAC541-7B7A-43D3-8B79-37D633B846F1}}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="{svg_id}"/></a:ext></a:extLst></a:blip>"#
+            )
+        } else {
+            format!(r#"<a:blip r:embed="{svg_id}">{lum}</a:blip>"#)
+        };
+        let fill = format!("{blip}<a:stretch><a:fillRect/></a:stretch>");
+        let image = |rid: &str, name: &str, data: Vec<u8>| TestSlideImage {
+            rid: rid.to_string(),
+            path: format!("../media/{name}"),
+            data,
+            relationship_type: None,
+        };
+        let slide = make_slide_xml(&[make_custom_pic_xml(0, 0, 2_000_000, 1_000_000, &fill)]);
+        let images = vec![
+            image("rId3", "image1.bmp", make_test_bmp()),
+            image(svg_id, "image2.svg", svg.clone().into_bytes()),
+        ];
+        let data = build_test_pptx_with_images(SLIDE_CX, SLIDE_CY, &[(slide, images)]);
+        let (doc, _) = PptxParser.parse(&data, &ConvertOptions::default()).unwrap();
+        let picture = get_image(&first_fixed_page(&doc).elements[0]).clone();
+        if picture.format == ImageFormat::Svg {
+            assert!(picture.data[..] == *svg.as_bytes(), "its own colours");
+            return "svg";
+        }
+        let pixels = image::load_from_memory(&picture.data).unwrap().into_rgb8();
+        assert!(pixels.pixels().all(|pixel| pixel.0 == [255; 3]));
+        "bitmap"
+    };
+    assert_eq!(shown("", true), "bitmap");
+    assert_eq!(shown("", false), "svg");
+    assert_eq!(shown("<text>Words</text>", true), "svg");
+}
+
+/// The light and the mirror image belong to the picture's own plane, which the
+/// camera turns with them.
+#[test]
+fn a_picture_under_a_camera_keeps_its_light_and_reflection() {
+    let pic = make_custom_pic_xml(
+        0,
+        0,
+        2_000_000,
+        1_000_000,
+        r#"<a:blip r:embed="rId3"/><a:stretch><a:fillRect/></a:stretch>"#,
+    )
+    .replace(
+        "</a:xfrm>",
+        r#"</a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:effectLst><a:reflection stA="30000" endPos="30000" dir="5400000" sy="-100000" algn="bl" rotWithShape="0"/></a:effectLst><a:scene3d><a:camera prst="perspectiveContrastingLeftFacing"/><a:lightRig rig="threePt" dir="t"/></a:scene3d><a:sp3d extrusionH="127000"><a:bevelT w="63500" h="25400"/></a:sp3d>"#,
+    );
+    let images = vec![TestSlideImage {
+        rid: "rId3".to_string(),
+        path: "../media/image1.bmp".to_string(),
+        data: make_test_bmp(),
+        relationship_type: None,
+    }];
+    let data = build_test_pptx_with_images(SLIDE_CX, SLIDE_CY, &[(make_slide_xml(&[pic]), images)]);
+    let (doc, _) = PptxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let page = first_fixed_page(&doc);
+    let (front, sides) = page.elements.split_last().unwrap();
+    assert!(!sides.is_empty(), "the sides of the solid come first");
+    let FixedElementKind::Projected(turned) = &front.kind else {
+        panic!("a turned picture, got {:?}", front.kind);
+    };
+    let FixedElementKind::Effected(front) = &turned.element.kind else {
+        panic!("its front with effects, got {:?}", turned.element.kind);
+    };
+    assert!(front.effects.reflection.is_some());
+    assert!(
+        front
+            .effects
+            .relief
+            .as_ref()
+            .is_some_and(|it| it.bevel.is_some())
+    );
+}
+
+#[test]
+fn an_svg_cropped_to_an_oval_is_cut_by_an_ellipse() {
+    let oval = svg_house("", "ellipse");
+    // A corner radius of half the height would leave straight sides.
+    assert!(oval.contains("clipPath"), "{oval}");
 }
 
 #[test]
@@ -712,6 +839,144 @@ fn test_svg_blip_is_preferred_over_base_raster() {
     let img = get_image(&page.elements[0]);
     assert_eq!(img.format, ImageFormat::Svg);
     assert_eq!(img.data, svg_data);
+}
+
+const SVG_BESIDE_PNG: &str = r#"<a:blip r:embed="rId3"><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rId4"/></a:ext></a:extLst></a:blip><a:stretch><a:fillRect/></a:stretch>"#;
+
+/// A deck whose slide 1 shows `files`, the first as `rId3`, by `fill`.
+fn deck_of_picture(fill: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
+    let pic = make_custom_pic_xml(0, 0, 1_000_000, 1_000_000, fill);
+    let images = files
+        .iter()
+        .enumerate()
+        .map(|(at, (name, data))| TestSlideImage {
+            rid: format!("rId{}", at + 3),
+            path: format!("../media/{name}"),
+            data: data.to_vec(),
+            relationship_type: None,
+        });
+    let slide = (make_slide_xml(&[pic.clone(), pic]), images.collect());
+    build_test_pptx_with_images(SLIDE_CX, SLIDE_CY, &[slide])
+}
+
+#[test]
+fn an_svg_that_cannot_be_read_gives_way_to_the_picture_beside_it() {
+    let bmp = make_test_bmp();
+    let files: [(&str, &[u8]); 2] = [("a.bmp", &bmp), ("b.svg", b"<svg><rect></svg>")];
+    let deck = deck_of_picture(SVG_BESIDE_PNG, &files);
+    let (doc, _) = PptxParser.parse(&deck, &ConvertOptions::default()).unwrap();
+    let typst = crate::render::typst_gen::generate_typst(&doc).unwrap();
+    // Both places show the one bitmap.
+    assert_eq!(typst.images.len(), 1);
+    assert!(typst.images[0].data.starts_with(b"\x89PNG"));
+    assert_eq!(typst.source.matches(&typst.images[0].path).count(), 2);
+    assert!(!typst.source.contains(".svg"));
+    let options = ConvertOptions::default();
+    let result = crate::convert_bytes(&deck, crate::config::Format::Pptx, &options).unwrap();
+    let told: Vec<String> = result.warnings.iter().map(ToString::to_string).collect();
+    assert!(
+        told.iter().any(|text| text.contains("bitmap beside it")),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn the_picture_beside_an_svg_is_changed_as_the_svg_is() {
+    let red = image::RgbImage::from_pixel(40, 40, image::Rgb([200, 0, 0]));
+    let mut png = Vec::new();
+    red.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let files: [(&str, &[u8]); 2] = [("a.png", &png), ("b.svg", b"<svg><rect></svg>")];
+    // The pixels at a corner and in the middle, and whether Typst cuts it.
+    let shown = |blip: &str, geometry: &str| {
+        let fill = SVG_BESIDE_PNG.replace("<a:extLst>", &format!("{blip}<a:extLst>"));
+        let pic = make_custom_pic_xml(0, 0, 1_000_000, 500_000, &fill).replace(
+            "</a:xfrm>",
+            &format!(r#"</a:xfrm><a:prstGeom prst="{geometry}"><a:avLst/></a:prstGeom>"#),
+        );
+        let images = files
+            .iter()
+            .enumerate()
+            .map(|(at, (name, data))| TestSlideImage {
+                rid: format!("rId{}", at + 3),
+                path: format!("../media/{name}"),
+                data: data.to_vec(),
+                relationship_type: None,
+            });
+        let slide = (make_slide_xml(&[pic]), images.collect());
+        let deck = build_test_pptx_with_images(SLIDE_CX, SLIDE_CY, &[slide]);
+        let (doc, _) = PptxParser.parse(&deck, &ConvertOptions::default()).unwrap();
+        let typst = crate::render::typst_gen::generate_typst(&doc).unwrap();
+        assert_eq!(typst.images.len(), 1, "{blip} {geometry}");
+        let drawn = image::load_from_memory(&typst.images[0].data)
+            .unwrap()
+            .to_rgba8();
+        let middle = drawn.get_pixel(drawn.width() / 2, drawn.height() / 2).0;
+        (drawn.get_pixel(0, 0).0, middle)
+    };
+    const RED: [u8; 4] = [200, 0, 0, 255];
+    assert_eq!(shown("", "rect"), (RED, RED));
+    for geometry in ["ellipse", "hexagon"] {
+        let (corner, middle) = shown("", geometry);
+        assert_eq!((corner[3], middle), (0, RED), "{geometry}");
+    }
+    let (_, gray) = shown("<a:grayscl/>", "rect");
+    assert!(gray[0] == gray[1] && gray[0] > 0, "{gray:?}");
+    let (_, thin) = shown(r#"<a:alphaModFix amt="50000"/>"#, "rect");
+    assert!((126..=129).contains(&thin[3]), "{thin:?}");
+    let (_, light) = shown(r#"<a:lum bright="50000"/>"#, "rect");
+    assert!(light[1] > 60, "{light:?}");
+    let (_, blue) = shown(
+        r#"<a:duotone><a:srgbClr val="0000FF"/><a:srgbClr val="FFFFFF"/></a:duotone>"#,
+        "rect",
+    );
+    assert!(blue[2] > 200 && blue[0] < 200, "{blue:?}");
+    let (corner, middle) = shown("<a:grayscl/>", "ellipse");
+    assert!(corner[3] == 0 && middle[0] == middle[1], "{middle:?}");
+}
+
+#[test]
+fn an_svg_gradient_that_would_end_the_process_is_replaced_with_a_warning() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 20"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="100" spreadMethod="repeat" gradientTransform="matrix(1e-20 1e-21 -.1 1 5 5)"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="30" height="20" fill="url(#g)"/></svg>"##;
+    let bmp = make_test_bmp();
+    let files: [(&str, &[u8]); 2] = [("a.bmp", &bmp), ("b.svg", svg.as_bytes())];
+    let deck = deck_of_picture(SVG_BESIDE_PNG, &files);
+    let options = ConvertOptions::default();
+    let result = crate::convert_bytes(&deck, crate::config::Format::Pptx, &options).unwrap();
+    let told = result.warnings.iter().map(ToString::to_string);
+    let told: Vec<String> = told.filter(|text| text.contains("SVG")).collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("plain color"), "{told:?}");
+}
+
+#[test]
+fn a_metafile_that_leaves_something_out_is_told_of_once() {
+    // A WMF of one filled box, and a bitmap past what is decoded.
+    let mut wmf: Vec<u8> = Vec::new();
+    let mut record = |kind: u16, words: &[i16]| {
+        wmf.extend((words.len() as u32 + 3).to_le_bytes());
+        wmf.extend(kind.to_le_bytes());
+        wmf.extend(words.iter().flat_map(|word| word.to_le_bytes()));
+    };
+    record(0x020C, &[100, 100]);
+    record(0x02FC, &[0, 255, 0, 0]);
+    record(0x012D, &[0]);
+    record(0x061D, &[0x21, 0xF0, 50, 50, 0, 0]);
+    let mut blit = vec![0x20, 0xCC, 1, 2, 0, 0, 10, 20, 5, 6];
+    blit.extend([40, 0, 20_000, 0, 20_000, 0, 1, 24]);
+    blit.extend([0; 14]);
+    record(0x0B41, &blit);
+    record(0, &[]);
+    let header = [1i16, 9, 0x300, 0, 0, 0, 0, 0, 0];
+    let header: Vec<u8> = header.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let fill = r#"<a:blip r:embed="rId3"/><a:stretch><a:fillRect/></a:stretch>"#;
+    let deck = deck_of_picture(fill, &[("a.wmf", &[header, wmf].concat())]);
+    let options = ConvertOptions::default();
+    let result = crate::convert_bytes(&deck, crate::config::Format::Pptx, &options).unwrap();
+    let told: Vec<String> = result.warnings.iter().map(ToString::to_string).collect();
+    let told: Vec<&String> = told.iter().filter(|text| text.contains("a.wmf")).collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("part of it omitted"), "{told:?}");
 }
 
 #[test]
@@ -930,8 +1195,10 @@ fn test_image_missing_rid_draws_a_blank_frame() {
     let page = first_fixed_page(&doc);
     // PowerPoint shows the box it has no image for, white with a thin line.
     assert_eq!(page.elements.len(), 1);
-    let frame = get_shape(&page.elements[0]);
-    assert_eq!(frame.fill, Some(Color::white()));
+    let FixedElementKind::Image(frame) = &page.elements[0].kind else {
+        panic!("{:?}", page.elements[0].kind);
+    };
+    assert_eq!(frame.format, ImageFormat::Svg);
 }
 
 #[test]

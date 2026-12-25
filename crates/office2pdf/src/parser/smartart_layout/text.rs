@@ -6,7 +6,8 @@ use std::fmt::Write as _;
 use super::dom::Element;
 use super::model::DataModel;
 use super::tree::Node;
-use crate::render::pdf::{powerpoint_line_box_em, text_advance_em};
+use crate::render::pdf::text_advance_em;
+use crate::render::typst_gen::natural_line_shares;
 
 /// Diagram paragraphs are set at 90% line spacing, whatever the theme.
 const LINE_SPACING: f64 = 0.9;
@@ -55,6 +56,8 @@ pub(super) struct TextBlock {
     /// Prompt text sizes the shape but does not print.
     pub(super) is_prompt: bool,
     pub(super) has_children: bool,
+    /// Whether the text is longer than one shape is given here.
+    pub(super) is_cut: bool,
 }
 
 /// The fonts text falls back to and the source its markup is copied from.
@@ -94,8 +97,11 @@ impl TextBlock {
             .map_or(2, |level| level.clamp(0.0, 9.0) as usize);
         let mut paragraphs: Vec<Paragraph> = Vec::new();
         let mut prompts: Vec<Paragraph> = Vec::new();
+        // Points without text take a line of their own once others have some.
+        let mut blanks: Vec<(usize, Paragraph)> = Vec::new();
         let mut has_children = false;
         let mut budget = MAX_CHARACTERS;
+        let mut is_cut = false;
         for index in &node.text {
             let point = &model.points[*index];
             let level = point.depth - top;
@@ -113,6 +119,7 @@ impl TextBlock {
                 let length: usize = paragraph.runs.iter().map(|run| run.text.len()).sum();
                 budget = budget.saturating_sub(length);
                 if budget == 0 {
+                    is_cut = true;
                     break;
                 }
                 own.push(paragraph);
@@ -131,17 +138,22 @@ impl TextBlock {
                         alignment: None,
                     });
                 }
+                blanks.extend(own.into_iter().map(|blank| (paragraphs.len(), blank)));
                 continue;
             }
             paragraphs.extend(own);
         }
         let is_prompt = paragraphs.is_empty();
+        for (place, blank) in blanks.into_iter().rev().filter(|_| !is_prompt) {
+            paragraphs.insert(place, blank);
+        }
         let paragraphs = if is_prompt { prompts } else { paragraphs };
         (!paragraphs.is_empty()).then_some(Self {
             paragraphs,
             bullet_level,
             is_prompt,
             has_children,
+            is_cut,
         })
     }
 
@@ -190,8 +202,29 @@ impl TextBlock {
     }
 
     /// Height in points of the text wrapped to `width`, or `None` when one of
-    /// its words is wider than that.
-    pub(super) fn height(&self, width: f64, primary: f64, secondary: f64) -> Option<f64> {
+    /// its words is wider than that; `is_growing` where a shape takes its own
+    /// height from it.
+    pub(super) fn height(
+        &self,
+        width: f64,
+        primary: f64,
+        secondary: f64,
+        is_growing: bool,
+    ) -> Option<f64> {
+        self.stacked(primary, secondary, is_growing, |paragraph, indent, size| {
+            paragraph.height(width - indent, size, is_growing)
+        })
+    }
+
+    /// The heights of the paragraphs, as `height_of` gives them for an indent
+    /// and a size, with the space between them.
+    fn stacked(
+        &self,
+        primary: f64,
+        secondary: f64,
+        is_growing: bool,
+        height_of: impl Fn(&Paragraph, f64, f64) -> Option<f64>,
+    ) -> Option<f64> {
         let mut total = 0.0;
         for (index, paragraph) in self.paragraphs.iter().enumerate() {
             let size = Self::size(paragraph, primary, secondary);
@@ -201,10 +234,10 @@ impl TextBlock {
             } else {
                 0.0
             };
-            total += paragraph.height(width - indent, size)?;
+            total += height_of(paragraph, indent, size)?;
             if index + 1 < self.paragraphs.len() {
                 total += size
-                    * line_height(paragraph.family())
+                    * line_height(paragraph.family(), is_growing)
                     * if bullet {
                         BULLET_SPACE_AFTER
                     } else {
@@ -213,6 +246,21 @@ impl TextBlock {
             }
         }
         Some(total)
+    }
+
+    /// Height in points of the text as it prints, and whether any word is
+    /// broken in pieces for want of width.
+    pub(super) fn printed_height(&self, width: f64, primary: f64, secondary: f64) -> (f64, bool) {
+        if let Some(height) = self.height(width, primary, secondary, false) {
+            return (height, false);
+        }
+        // Broken words fill their lines, more or less.
+        let total = self.stacked(primary, secondary, false, |paragraph, indent, size| {
+            let room = width - indent;
+            (paragraph.height(room, size, false))
+                .or_else(|| Some(paragraph.broken_height(room, size)))
+        });
+        (total.unwrap_or_default(), true)
     }
 
     /// The paragraphs as DrawingML.
@@ -296,16 +344,22 @@ impl TextBlock {
     }
 }
 
-fn line_height(family: &str) -> f64 {
-    powerpoint_line_box_em(family).map_or(1.2, |(above, below)| above + below)
+/// In a diagram a line is as high as its font is. Where a shape grows with its
+/// text, one of Aptos is given more than the font states.
+fn line_height(family: &str, is_growing: bool) -> f64 {
+    if is_growing && family.eq_ignore_ascii_case("Aptos") {
+        return 1.2735;
+    }
+    let (ascent, descent) = natural_line_shares(family);
+    ascent + descent
 }
 
 /// Bullets step in by whole sixteenths of an inch, more for larger text.
 fn bullet_step(size: f64) -> u32 {
     BULLET_STEP_EMU
         * match size as u32 {
-            0..=11 => 1,
-            12..=15 => 2,
+            0..=10 => 1,
+            11..=15 => 2,
             16..=19 => 3,
             20..=26 => 4,
             _ => 5,
@@ -321,7 +375,19 @@ impl Paragraph {
         self.runs.first().map_or("", |run| run.family.as_str())
     }
 
-    fn height(&self, width: f64, size: f64) -> Option<f64> {
+    /// The height of the paragraph as one string cut into lines.
+    fn broken_height(&self, width: f64, size: f64) -> f64 {
+        let (length, largest) = self.runs.iter().fold((0.0, size), |(length, most), run| {
+            let size = run.size.unwrap_or(size);
+            let advance = text_advance_em(&run.family, run.bold, &run.text)
+                .unwrap_or(run.text.chars().count() as f64 * 0.5);
+            (length + advance * size, f64::max(most, size))
+        });
+        let lines = (length / width.max(0.1)).ceil().max(1.0);
+        lines * line_height(self.family(), false) * largest * LINE_SPACING
+    }
+
+    fn height(&self, width: f64, size: f64, is_growing: bool) -> Option<f64> {
         let largest = self
             .runs
             .iter()
@@ -330,7 +396,7 @@ impl Paragraph {
                 Some(most.map_or(size, |most| most.max(size)))
             })
             .unwrap_or(size);
-        let line = line_height(self.family()) * largest * LINE_SPACING;
+        let line = line_height(self.family(), is_growing) * largest * LINE_SPACING;
         let mut lines = 1.0;
         let mut cursor = 0.0;
         // Width of the blanks since the last word: dropped at a line's end.
@@ -506,7 +572,7 @@ fn parse_paragraph(
 }
 
 /// The characters of a text element, which the tree itself does not keep.
-fn text_content(element: &Element, source: &str) -> String {
+pub(super) fn text_content(element: &Element, source: &str) -> String {
     let raw = element.raw(source);
     let Some(start) = raw.find('>') else {
         return String::new();
@@ -518,4 +584,58 @@ fn text_content(element: &Element, source: &str) -> String {
     quick_xml::escape::unescape(inner)
         .map(|text| text.into_owned())
         .unwrap_or_else(|_| inner.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Paragraph, Run, TextBlock, bullet_step};
+
+    /// The indent of a bullet grows by a step at 11, 16, 20 and 27 points.
+    #[test]
+    fn a_bullets_indent_grows_in_steps() {
+        let steps = |size: f64| bullet_step(size) / bullet_step(8.0);
+        assert_eq!(
+            [10.0, 11.0, 15.0, 16.0, 20.0, 27.0].map(steps),
+            [1, 2, 2, 3, 4, 5]
+        );
+    }
+
+    /// A word too wide for its shape, which is broken, takes nothing from the
+    /// space between the paragraphs nor from the indent of the bullets.
+    #[test]
+    fn text_with_a_broken_word_keeps_its_spaces_and_indents() {
+        let block = |texts: &[(usize, &str)]| TextBlock {
+            paragraphs: (texts.iter())
+                .map(|(level, text)| Paragraph {
+                    level: *level,
+                    runs: vec![Run {
+                        text: text.to_string(),
+                        bold: false,
+                        family: "Arial".to_string(),
+                        size: None,
+                    }],
+                    markup: Vec::new(),
+                    alignment: None,
+                })
+                .collect(),
+            bullet_level: 1,
+            is_prompt: false,
+            has_children: true,
+            is_cut: false,
+        };
+        let long = "W".repeat(40);
+        let short = [
+            (0, "Label"),
+            (1, "One"),
+            (1, "Two and three and four and five"),
+        ];
+        let height = |texts: &[(usize, &str)]| block(texts).printed_height(100.0, 20.0, 16.0);
+        let (whole, is_broken) = height(&short);
+        assert!(!is_broken);
+        let (word, is_broken) = height(&[(0, &long)]);
+        assert!(is_broken);
+        let (both, is_broken) = height(&[&[(0, long.as_str())], &short[..]].concat());
+        assert!(is_broken);
+        assert!(both > whole + word, "{both} against {whole} and {word}");
+    }
 }
