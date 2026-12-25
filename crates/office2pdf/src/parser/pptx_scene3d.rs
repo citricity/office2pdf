@@ -34,6 +34,8 @@ const LONGEST_DEPTH: f64 = 7200.0;
 const MAX_SIDE_EDGES: usize = 4000;
 /// How much of a shape of translucent powder shows.
 const POWDER_OPACITY: f64 = 0.72;
+/// How wide a letter is on average, over its size.
+const MEAN_LETTER_EM: f64 = 0.5;
 const CURVE_STEPS: usize = 24;
 
 /// How far a rig that states no `a:rot` is turned, by its `a:lightRig/@dir`.
@@ -864,6 +866,15 @@ pub(super) fn show_scene(
             if scene.see_through {
                 shape.opacity = Some(shape.opacity.unwrap_or(1.0) * POWDER_OPACITY);
             }
+        }
+    }
+    // The sides show the shape's own colours, not the contour's.
+    let mut shown: Vec<FixedElement> = side_faces(&elements, scene, &projection);
+    if scene.wireframe {
+        return shown;
+    }
+    for element in &mut elements {
+        if let FixedElementKind::Shape(shape) = &mut element.kind {
             let lined: bool = shape
                 .stroke
                 .as_ref()
@@ -872,11 +883,6 @@ pub(super) fn show_scene(
                 shape.stroke = Some(contour.clone());
             }
         }
-    }
-
-    let mut shown: Vec<FixedElement> = side_faces(&elements, scene, &projection);
-    if scene.wireframe {
-        return shown;
     }
     if scene.faces_viewer() {
         shown.extend(elements);
@@ -924,9 +930,17 @@ pub(super) fn show_scene(
             // The text is on the front, which is now turned away.
             FixedElementKind::TextBox(_) if seen_from_behind => {}
             _ => {
-                let (x, y) = projection.see(middle, depth);
-                let [xx, xy, yx, yy]: [f64; 4] = projection.slope(middle);
+                // Straight lines bend in perspective where text cannot, so it
+                // is shown as its own middle is.
                 let (sin, cos) = projection.own_turn;
+                let off: f64 = text_middle(&element);
+                let seen: Point = (middle.0 + off * cos, middle.1 + off * sin);
+                let [xx, xy, yx, yy]: [f64; 4] = projection.slope(seen);
+                let (x, y) = projection.see(seen, depth);
+                let (x, y) = (
+                    x - off * (xx * cos + xy * sin),
+                    y - off * (yx * cos + yy * sin),
+                );
                 let matrix: [f64; 4] = [
                     xx * cos + xy * sin,
                     xy * cos - xx * sin,
@@ -952,6 +966,40 @@ pub(super) fn show_scene(
         }
     }
     shown
+}
+
+/// How far right of its box's middle the text of an element stands, roughly.
+fn text_middle(element: &FixedElement) -> f64 {
+    let FixedElementKind::TextBox(text_box) = &element.kind else {
+        return 0.0;
+    };
+    if text_box.text_rotation_deg.is_some() || text_box.shape_rotation_deg.is_some() {
+        return 0.0;
+    }
+    let room: f64 = element.width - text_box.padding.left - text_box.padding.right;
+    let mut widest: f64 = 0.0;
+    let mut side: Alignment = Alignment::Center;
+    for block in &text_box.content {
+        let Block::Paragraph(paragraph) = block else {
+            return 0.0;
+        };
+        let width: f64 = (paragraph.runs.iter())
+            .map(|run| {
+                let size: f64 = run.style.font_size.unwrap_or(18.0);
+                run.text.chars().count() as f64 * size * MEAN_LETTER_EM
+            })
+            .sum();
+        if width > widest {
+            widest = width;
+            side = paragraph.style.alignment.unwrap_or(Alignment::Left);
+        }
+    }
+    let spare: f64 = (room - widest).max(0.0) / 2.0;
+    match side {
+        Alignment::Left | Alignment::Justify => -spare,
+        Alignment::Right => spare,
+        Alignment::Center => 0.0,
+    }
 }
 
 /// Turn a text body by the camera of its own `a:bodyPr/a:scene3d`, which
