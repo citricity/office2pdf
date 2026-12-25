@@ -89,7 +89,8 @@ pub(super) fn paint(gradient: &ChartAreaGradient, size: Option<(f64, f64)>) -> S
         )
     };
     if shape == GradientPathShape::Circle {
-        // A true circle through the corners, wherever its focus is stated.
+        // A true circle about the middle and through the corners, wherever its
+        // focus is stated: so Excel, Word and PowerPoint draw it.
         let across: f64 = w.hypot(h);
         return tile(&format!(
             "place(top + left, dx: {}pt, dy: {}pt, square(size: {}pt, fill: gradient.radial({stops}, radius: 50%)))",

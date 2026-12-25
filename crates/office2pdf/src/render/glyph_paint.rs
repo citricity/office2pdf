@@ -76,12 +76,12 @@ pub(super) fn glyph_outline_param(style: &TextStyle) -> Option<String> {
         return None;
     }
     let paint: String = match (&outline.gradient, outline.alpha) {
-        (Some(gradient), _) => line_gradient(gradient),
-        (None, Some(alpha)) => rgb_with_alpha(
+        (Some(gradient), _) if gradient.stops.len() >= 2 => line_gradient(gradient),
+        (_, Some(alpha)) => rgb_with_alpha(
             &outline.color,
             (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
         ),
-        (None, None) => rgb(&outline.color),
+        (_, None) => rgb(&outline.color),
     };
     let mut param = String::new();
     let _ = write!(
