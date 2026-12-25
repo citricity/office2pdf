@@ -63,6 +63,9 @@ const GAMMA: f64 = 2.2;
 ///
 /// Where the fill shows only part of the gradient, or more than all of it,
 /// they are the stops of what it shows.
+///
+/// A gradient there and back between two colours eases both ways. Along a line
+/// PowerPoint turns it round in the middle, wherever the stop between is.
 pub(crate) fn drawn_stops(gradient: &GradientFill) -> Vec<GradientStop> {
     let stops: Vec<GradientStop> = whole_stops(gradient);
     let Some((from, to)) = gradient.window.filter(|(from, to)| to > from) else {
@@ -110,9 +113,23 @@ pub(super) fn stop_at(stops: &[GradientStop], position: f64) -> GradientStop {
 
 fn whole_stops(gradient: &GradientFill) -> Vec<GradientStop> {
     let stops: Vec<GradientStop> = full_range_stops(&gradient.stops);
-    let ([from, to], true) = (stops.as_slice(), gradient.eased) else {
-        return stops;
-    };
+    match stops.as_slice() {
+        [from, to] if gradient.eased => eased(from, to),
+        [from, between, to] if gradient.eased => {
+            let mut between: GradientStop = between.clone();
+            if gradient.path.is_none() {
+                between.position = 0.5;
+            }
+            let mut there: Vec<GradientStop> = eased(from, &between);
+            there.extend(eased(&between, to).into_iter().skip(1));
+            there
+        }
+        _ => stops,
+    }
+}
+
+/// The stops of an eased blend from one colour to the next.
+fn eased(from: &GradientStop, to: &GradientStop) -> Vec<GradientStop> {
     // Up to `end` deviations from the middle, by Simpson's rule.
     let area = |end: f64| -> f64 {
         const PARTS: usize = 32;
@@ -131,15 +148,15 @@ fn whole_stops(gradient: &GradientFill) -> Vec<GradientStop> {
     let whole: f64 = area(DEVIATIONS);
     (0..=EASED_STEPS)
         .map(|step| {
-            let position: f64 = step as f64 / EASED_STEPS as f64;
-            let share: f64 = area((2.0 * position - 1.0) * DEVIATIONS) / whole;
+            let along: f64 = step as f64 / EASED_STEPS as f64;
+            let share: f64 = area((2.0 * along - 1.0) * DEVIATIONS) / whole;
             let mix = |a: u8, b: u8| {
                 let light = |level: u8| (f64::from(level) / 255.0).powf(GAMMA);
                 let mixed: f64 = light(a) * (1.0 - share) + light(b) * share;
                 (mixed.max(0.0).powf(1.0 / GAMMA) * 255.0).round() as u8
             };
             GradientStop {
-                position,
+                position: from.position + (to.position - from.position) * along,
                 color: Color::new(
                     mix(from.color.r, to.color.r),
                     mix(from.color.g, to.color.g),
@@ -451,6 +468,31 @@ mod tests {
         }
         gradient.eased = false;
         assert_eq!(drawn_stops(&gradient).len(), 2);
+    }
+
+    /// Read off PowerPoint's own functions for 0, 70 and 100 %.
+    #[test]
+    fn a_gradient_there_and_back_turns_round_in_the_middle_of_a_line() {
+        let red: Color = Color::new(255, 0, 0);
+        let mut gradient = GradientFill {
+            stops: vec![
+                stop(0.0, red),
+                stop(0.7, Color::new(255, 255, 255)),
+                stop(1.0, red),
+            ],
+            eased: true,
+            ..GradientFill::default()
+        };
+        let green = |gradient: &GradientFill, at: f64| stop_at(&drawn_stops(gradient), at).color.g;
+        for (at, printed) in [(0.1, 88), (0.2, 156), (0.4, 243), (0.5, 255), (0.8, 156)] {
+            assert!(green(&gradient, at).abs_diff(printed) <= 4, "{at}");
+        }
+        gradient.path = Some(GradientPath {
+            shape: GradientPathShape::Rectangle,
+            focus: [0.5, 0.5, 0.5, 0.5],
+            bounds: [0.0, 0.0, 1.0, 1.0],
+        });
+        assert_eq!(green(&gradient, 0.7), 255);
     }
 
     #[test]
