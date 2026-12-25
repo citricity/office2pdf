@@ -7160,6 +7160,13 @@ fn axis_legend_items(chart: &Chart) -> Vec<AxisLegendItem> {
             })
             .collect();
     }
+    series_legend_items(chart)
+}
+
+/// One entry for each series whose `c:legendEntry` is not deleted, as a data
+/// table lists them, too, whatever the legend names.
+fn series_legend_items(chart: &Chart) -> Vec<AxisLegendItem> {
+    let series: &[crate::ir::ChartSeries] = &chart.series;
     (0..series.len())
         .filter(|index| !series[*index].legend_hidden)
         .map(|index| AxisLegendItem {

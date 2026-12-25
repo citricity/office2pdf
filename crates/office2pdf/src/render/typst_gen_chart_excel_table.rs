@@ -71,7 +71,7 @@ impl<'a> DataTable<'a> {
             chart_axis_text_pt(posed, table.text_style),
         );
         let under_bars: bool = matches!(posed.chart_type, ChartType::Bar);
-        let mut rows: Vec<Row> = axis_legend_items(posed)
+        let mut rows: Vec<Row> = series_legend_items(posed)
             .into_iter()
             .filter_map(|item| {
                 Some(Row {

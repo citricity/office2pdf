@@ -1896,3 +1896,19 @@ fn a_stock_chart_printed_as_numbers_is_warned_of() {
     chart.axis_details.windows_worksheet = false;
     assert!(chart_uses_data_table(&chart));
 }
+
+/// A data table has a row for the series, also where the series' points have
+/// looks of their own.
+#[test]
+fn a_data_table_lists_the_series_not_its_points() {
+    let point = r#"<c:dPt><c:idx val="1"/><c:spPr><a:solidFill><a:srgbClr val="112233"/></a:solidFill></c:spPr></c:dPt>"#;
+    let cats = categories("Kind", 3);
+    let axes: String = axis("catAx", (1, 2), "b", "", "") + &axis("valAx", (2, 1), "l", "", "");
+    let table = r#"<c:dTable><c:showHorzBorder val="1"/><c:showVertBorder val="1"/><c:showOutline val="1"/><c:showKeys val="1"/></c:dTable>"#;
+    let plot: String = bars("col", &series(0, point, &cats, &[31.0, 22.0, 13.0]), &axes) + table;
+    let source = source_in(&part("", &plot, ""), FRAME);
+    for text in ["31", "22", "13", "Kind1", "S1"] {
+        let word = format!("[{text}]");
+        assert_eq!(source.matches(&word).count(), 1, "{text}: {source}");
+    }
+}
