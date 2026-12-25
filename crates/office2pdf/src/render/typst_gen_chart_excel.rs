@@ -2640,9 +2640,9 @@ impl<'a> ChartTitle<'a> {
         });
         let runs: &[crate::ir::ChartRichRun] = &chart.axis_details.title_runs;
         let rich = (!runs.is_empty() && !lines.is_empty()).then(|| {
-            let shown = runs.iter().filter_map(|run| match &run.content {
-                crate::ir::DataLabelRun::Text(text) => Some((text.clone(), run)),
-                crate::ir::DataLabelRun::Field(_) => Some((run.cached.clone(), run)),
+            let shown = runs.iter().map(|run| match &run.content {
+                crate::ir::DataLabelRun::Text(text) => (text.clone(), run),
+                crate::ir::DataLabelRun::Field(_) => (run.cached.clone(), run),
             });
             let base = ChartTextStyle {
                 bold: Some(chart.text_style.bold.unwrap_or(true)),
@@ -2652,7 +2652,7 @@ impl<'a> ChartTitle<'a> {
                 (size * TITLE_SCALE * 100.0).round() / 100.0
             });
             let own_face = &chart.axis_details.typefaces.title;
-            rich::RichText::new(chart, shown, base, own_face, size, max_w).as_title(chart)
+            rich::RichText::new(chart, shown, base, own_face, size, max_w).in_title(chart)
         });
         let height: f64 = rich
             .as_ref()

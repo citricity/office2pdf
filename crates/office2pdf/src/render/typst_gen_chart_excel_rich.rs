@@ -108,7 +108,7 @@ impl<'a> RichText<'a> {
         }
     }
 
-    pub(super) fn as_title(self, chart: &'a Chart) -> Self {
+    pub(super) fn in_title(self, chart: &'a Chart) -> Self {
         RichText {
             title_of: Some(chart),
             ..self
