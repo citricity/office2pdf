@@ -546,6 +546,21 @@ pub struct ConvertOptions {
     /// office2pdf draws its outlines, with invisible text on top that can
     /// still be searched and copied.
     pub straighten_wordart: bool,
+    /// Print text without its effects, for a PDF whose text is to be searched
+    /// and redacted. Shadows, glows, soft edges, reflections, bevels and depth
+    /// are pictures in the shape of the words: a search does not find them,
+    /// and a box over the real letters may leave them readable. With this
+    /// option none is drawn of any text, nor are the outlines of bent WordArt:
+    /// its letters stand along the curve, or stretched to its box, as real
+    /// text. Text that nobody could see without its effects, such as hollow
+    /// WordArt, prints in the colour of its outline or effect; if some text
+    /// still cannot be told from what is behind it, a
+    /// [`crate::error::ConvertWarning`] says on which pages.
+    /// The effects of filled shapes and of pictures stay, and so do words that
+    /// are part of a picture. DOCX and XLSX files draw such effects only in
+    /// the drawings of their SmartArt; the check for unseen text covers all
+    /// formats. Defaults to `false`: PowerPoint exports the effects.
+    pub disable_text_effects: bool,
     /// Print the glows and soft shadows of a PPTX in the colours the file
     /// states. Defaults to `false`: PowerPoint for Windows writes them to its
     /// PDF with red and blue exchanged, so an orange glow prints blue. Greys

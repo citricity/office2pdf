@@ -8,7 +8,8 @@ use resvg::tiny_skia::{
 use typst::layout::{Abs, Frame, FrameItem, Point, Size, Transform};
 use typst::text::TextItem;
 use typst::visualize::{
-    CurveItem, FixedStroke, Geometry, Gradient, Image, ImageKind, LineCap, LineJoin, Paint, Shape,
+    Curve, CurveItem, FixedStroke, Geometry, Gradient, Image, ImageKind, LineCap, LineJoin, Paint,
+    Shape,
 };
 
 /// A box in points: left, top, right, bottom.
@@ -56,7 +57,7 @@ impl Grid {
     }
 
     /// Maps points to samples.
-    fn to_samples(self) -> tiny_skia::Transform {
+    pub(super) fn to_samples(self) -> tiny_skia::Transform {
         tiny_skia::Transform::from_row(
             self.scale as f32,
             0.0,
@@ -75,7 +76,7 @@ impl Grid {
     }
 }
 
-fn skia(transform: Transform) -> tiny_skia::Transform {
+pub(super) fn skia(transform: Transform) -> tiny_skia::Transform {
     tiny_skia::Transform::from_row(
         transform.sx.get() as f32,
         transform.ky.get() as f32,
@@ -96,6 +97,55 @@ pub(super) fn draw(frames: &[(&Frame, Transform)], grid: Grid, ink: Ink) -> Opti
     Some(canvas)
 }
 
+/// Draw one item of a frame, `position` being its place there.
+pub(super) fn draw_item(
+    canvas: &mut Pixmap,
+    position: Point,
+    item: &FrameItem,
+    transform: tiny_skia::Transform,
+    clip: Option<&Mask>,
+) {
+    let mut lone = Frame::hard(Size::zero());
+    lone.push(position, item.clone());
+    draw_frame(canvas, &lone, transform, clip, Ink::All);
+}
+
+/// Fill a page's whole box.
+pub(super) fn fill_page(canvas: &mut Pixmap, paint: &Paint, page: Bounds, grid: Grid) {
+    let [left, top, right, bottom] = page.map(|side| side as f32);
+    if let Some(rect) = tiny_skia::Rect::from_ltrb(left, top, right, bottom) {
+        let path = PathBuilder::from_rect(rect);
+        let at = grid.to_samples();
+        fill_path(canvas, &path, paint, FillRule::Winding, at, None);
+    }
+}
+
+/// `outer`, or the whole canvas, as far as a group's clip lets through.
+pub(super) fn clip_within(
+    canvas: &Pixmap,
+    outer: Option<&Mask>,
+    curve: &Curve,
+    at: tiny_skia::Transform,
+) -> Option<Mask> {
+    let path = curve_path(&curve.0)?;
+    match outer {
+        Some(outer) => {
+            let mut mask = outer.clone();
+            mask.intersect_path(&path, FillRule::Winding, true, at);
+            Some(mask)
+        }
+        None => Mask::new(canvas.width(), canvas.height()).map(|mut mask| {
+            mask.fill_path(&path, FillRule::Winding, true, at);
+            mask
+        }),
+    }
+}
+
+/// The box on the page around a group's clip.
+pub(super) fn clip_bounds(curve: &Curve, at: Transform) -> Option<Bounds> {
+    curve_path(&curve.0).and_then(|path| path_bounds(&path, at, 0.0))
+}
+
 fn draw_frame(
     canvas: &mut Pixmap,
     frame: &Frame,
@@ -112,20 +162,10 @@ fn draw_frame(
                     draw_frame(canvas, &group.frame, inner, clip, ink);
                     continue;
                 };
-                let Some(path) = curve_path(&curve.0) else {
+                if curve_path(&curve.0).is_none() {
                     continue;
-                };
-                let mask: Option<Mask> = match clip {
-                    Some(outer) => {
-                        let mut mask = outer.clone();
-                        mask.intersect_path(&path, FillRule::Winding, true, inner);
-                        Some(mask)
-                    }
-                    None => Mask::new(canvas.width(), canvas.height()).map(|mut mask| {
-                        mask.fill_path(&path, FillRule::Winding, true, inner);
-                        mask
-                    }),
-                };
+                }
+                let mask: Option<Mask> = clip_within(canvas, clip, curve, inner);
                 draw_frame(canvas, &group.frame, inner, mask.as_ref(), ink);
             }
             FrameItem::Text(text) => draw_text(canvas, text, at, clip, ink),
@@ -545,8 +585,7 @@ pub(super) fn ink_bounds(frame: &Frame, transform: Transform) -> Option<Bounds> 
                 let inner = at.pre_concat(group.transform);
                 let held = ink_bounds(&group.frame, inner);
                 match &group.clip {
-                    Some(curve) => curve_path(&curve.0)
-                        .and_then(|path| path_bounds(&path, inner, 0.0))
+                    Some(curve) => clip_bounds(curve, inner)
                         .zip(held)
                         .and_then(|(clip, held)| meet(clip, held)),
                     None => held,
@@ -618,7 +657,7 @@ pub(super) fn join(a: Option<Bounds>, b: Option<Bounds>) -> Option<Bounds> {
     }
 }
 
-fn meet(a: Bounds, b: Bounds) -> Option<Bounds> {
+pub(super) fn meet(a: Bounds, b: Bounds) -> Option<Bounds> {
     let met = [
         a[0].max(b[0]),
         a[1].max(b[1]),

@@ -9,15 +9,16 @@
 
 use typst::foundations::Value;
 use typst::introspection::{MetadataElem, Tag};
-use typst::layout::{Abs, Axes, Frame, FrameItem, GroupItem, Point, Ratio, Size, Transform};
+use typst::layout::{Abs, Axes, Em, Frame, FrameItem, GroupItem, Point, Ratio, Size, Transform};
 use typst::model::Destination;
 use typst::syntax::Span;
 use typst::text::{Glyph, TextItem};
 use typst::visualize::{Color, Curve, CurveItem, FillRule, Geometry, Gradient, Paint, Shape};
 use typst_layout::Page;
 
-use super::effects::{run_effects, surrounded};
+use super::effects::{TEXT_EFFECTS_MARKER, marker, run_effects, surrounded};
 use super::frame_raster::{Bounds, ink_bounds};
+use super::plain_text;
 use super::warp_outline::{Course, Dot, Rail, Stack, Track, WarpOutline, warp_outline};
 
 /// What the metadata of a box of warped text starts with.
@@ -193,6 +194,9 @@ struct Line {
     pieces: Vec<Inked>,
     /// The advances of its glyphs, blank ones among them.
     letters: Vec<Letter>,
+    /// Marks laid out apart from the letters they are read with, where those
+    /// are drawn as real text.
+    marks: Vec<(Dot, TextItem)>,
 }
 
 /// One glyph to read, whatever is drawn for it.
@@ -223,12 +227,25 @@ fn warp_box(frame: &mut Frame, warp: &Warp) -> Transform {
         return Transform::identity();
     }
     lines.sort_by(|a, b| a.baseline.total_cmp(&b.baseline));
-    let lines: Vec<Line> = join_lines(lines);
+    let mut lines: Vec<Line> = join_lines(lines);
+    lines.iter_mut().for_each(join_marks);
     let mut placed: Vec<GroupItem> = Vec::new();
     let drawn: Vec<Shape> = match &warp.outline {
         WarpOutline::Bands(bands) => stretch(&lines, bands, warp.fit.wraps),
         WarpOutline::Courses(courses) => follow(&lines, courses, warp, &mut placed),
     };
+    if plain_text::is_on() {
+        let rules: Vec<Shape> = match &warp.outline {
+            WarpOutline::Courses(courses) if !placed.is_empty() => {
+                for line in &mut lines {
+                    line.pieces.retain(|piece| piece.is_rule);
+                }
+                follow(&lines, courses, warp, &mut Vec::new())
+            }
+            _ => Vec::new(),
+        };
+        return set_plainly(frame, warp, drawn, placed, rules);
+    }
     let effects = run_effects(frame);
     // Straight text and its links part ways here, so all of it gets the link.
     let link: Option<Destination> = (!placed.is_empty()).then(|| first_link(frame)).flatten();
@@ -277,6 +294,92 @@ fn warp_box(frame: &mut Frame, warp: &Warp) -> Transform {
             .map(|letter| (Point::zero(), FrameItem::Group(letter))),
     );
     turned
+}
+
+/// Set warped text as real letters, with no outlines of them. Along a track each
+/// letter stands where its outline would; text between two rails fills the box
+/// round its outlines, but does not bend with the rails.
+fn set_plainly(
+    frame: &mut Frame,
+    warp: &Warp,
+    drawn: Vec<Shape>,
+    placed: Vec<GroupItem>,
+    rules: Vec<Shape>,
+) -> Transform {
+    let mut ink = Frame::hard(frame.size());
+    let covered: Option<(Point, Point)> = outline_box(&drawn);
+    let has_letters: bool = !placed.is_empty();
+    for shape in drawn {
+        push_shape(&mut ink, shape, covered);
+    }
+    let reached: Option<Bounds> = ink_bounds(&ink, Transform::identity());
+    let turned: Transform = (warp.camera.zip(reached))
+        .map_or(Transform::identity(), |(matrix, bounds)| {
+            shown_about(matrix, bounds)
+        });
+    if has_letters {
+        let link: Option<Destination> = first_link(frame);
+        let (open, close) = run_marks(frame);
+        frame.clear();
+        frame.push_multiple(open);
+        frame.push_multiple(
+            (placed.into_iter()).map(|letter| (Point::zero(), FrameItem::Group(letter))),
+        );
+        frame.push_multiple(close);
+        for rule in rules {
+            push_shape(frame, rule, covered);
+        }
+        if let (Some(link), Some([left, top, right, bottom])) = (link, reached) {
+            let size = Size::new(Abs::pt(right - left), Abs::pt(bottom - top));
+            let at = Point::new(Abs::pt(left), Abs::pt(top));
+            frame.push(at, FrameItem::Link(link, size));
+        }
+        return turned;
+    }
+    let own: Option<Bounds> = ink_bounds(frame, Transform::identity());
+    let (Some(own), Some(reached)) = (own, reached) else {
+        return turned;
+    };
+    /// More than any box needs, and few enough for a PDF.
+    const MOST: f64 = 1_000.0;
+    let along = |from: usize| {
+        let share: f64 = (reached[from + 2] - reached[from]) / (own[from + 2] - own[from]);
+        if share.is_finite() {
+            share.clamp(1.0 / MOST, MOST)
+        } else {
+            1.0
+        }
+    };
+    let (x, y) = (along(0), along(1));
+    let mut group = GroupItem::new(frame.clone());
+    group.transform = Transform {
+        tx: Abs::pt(reached[0] - own[0] * x),
+        ty: Abs::pt(reached[1] - own[1] * y),
+        ..Transform::scale(Ratio::new(x), Ratio::new(y))
+    };
+    frame.clear();
+    frame.push(Point::zero(), FrameItem::Group(group));
+    turned
+}
+
+/// The first and the last of the markers of a frame's runs with effects.
+fn run_marks(frame: &Frame) -> (Vec<(Point, FrameItem)>, Vec<(Point, FrameItem)>) {
+    fn gather(frame: &Frame, marks: &mut Vec<(Point, FrameItem)>) {
+        for (_, item) in frame.items() {
+            match item {
+                FrameItem::Group(group) => gather(&group.frame, marks),
+                item if marker(item).is_some_and(|text| text.starts_with(TEXT_EFFECTS_MARKER)) => {
+                    marks.push((Point::zero(), item.clone()));
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut marks: Vec<(Point, FrameItem)> = Vec::new();
+    gather(frame, &mut marks);
+    let close = marks.pop();
+    marks.truncate(1);
+    (marks, close.into_iter().collect())
 }
 
 /// The corners of the box round everything drawn, lines left out.
@@ -373,6 +476,7 @@ fn text_line(text: &TextItem, at: Transform) -> Line {
     let mut pen: f64 = 0.0;
     let mut pieces: Vec<Inked> = Vec::new();
     let mut letters: Vec<Letter> = Vec::new();
+    let mut marks: Vec<(Dot, Glyph)> = Vec::new();
     let mut cluster: Option<std::ops::Range<usize>> = None;
     for glyph in &text.glyphs {
         let advance: f64 = glyph.x_advance.at(text.size).to_pt();
@@ -409,11 +513,20 @@ fn text_line(text: &TextItem, at: Transform) -> Line {
         let is_mark: bool = advance == 0.0
             && (text.text.get(glyph.range())).is_some_and(|read| read.chars().count() > 1);
         if is_mark {
+            // Read with its letter, but it has to be seen too.
+            if plain_text::is_on() {
+                marks.push(((origin.0 + pen, origin.1), glyph.clone()));
+            }
             continue;
         }
         if cluster.as_ref() == Some(&glyph.range())
             && let Some(last) = letters.last_mut()
         {
+            if plain_text::is_on() {
+                let mut glyph: Glyph = glyph.clone();
+                glyph.range = last.text.glyphs[0].range.clone();
+                last.text.glyphs.push(glyph);
+            }
             last.reach.right += advance;
             pen += advance;
             continue;
@@ -439,21 +552,68 @@ fn text_line(text: &TextItem, at: Transform) -> Line {
         right: origin.0 + pen,
         pieces,
         letters,
+        marks: (marks.into_iter())
+            .map(|(at, glyph)| {
+                (
+                    at,
+                    TextItem {
+                        glyphs: vec![glyph],
+                        ..text.clone()
+                    },
+                )
+            })
+            .collect(),
     }
 }
 
-/// A clear text of this one glyph.
+/// A clear text of this one glyph, or one as the glyph is if that is not drawn.
 fn letter(text: &TextItem, glyph: &Glyph) -> Option<TextItem> {
     let characters: &str = text.text.get(glyph.range())?;
     let mut glyph: Glyph = glyph.clone();
     glyph.range = 0..u16::try_from(characters.len()).ok()?;
+    let is_drawn: bool = plain_text::is_on();
     Some(TextItem {
-        fill: Paint::Solid(Color::from_u8(0, 0, 0, 0)),
-        stroke: None,
+        fill: if is_drawn {
+            text.fill.clone()
+        } else {
+            Paint::Solid(Color::from_u8(0, 0, 0, 0))
+        },
+        stroke: text.stroke.clone().filter(|_| is_drawn),
         text: characters.into(),
         glyphs: vec![glyph],
         ..text.clone()
     })
+}
+
+/// Set each mark that was laid out apart with the nearest letter.
+fn join_marks(line: &mut Line) {
+    for ((x, y), mark) in std::mem::take(&mut line.marks) {
+        let nearest = line
+            .letters
+            .iter_mut()
+            .filter(|letter| {
+                letter.text.font == mark.font
+                    && letter.text.size == mark.size
+                    && !letter.reach.is_space
+            })
+            .min_by(|a, b| {
+                let off = |letter: &Letter| {
+                    let Reach { left, right, .. } = letter.reach;
+                    ((left + right) / 2.0 - x).abs()
+                };
+                off(a).total_cmp(&off(b))
+            });
+        let (Some(letter), Some(glyph)) = (nearest, mark.glyphs.first()) else {
+            continue;
+        };
+        let size: Abs = letter.text.size;
+        let pen: Abs = letter.text.width();
+        let mut glyph: Glyph = glyph.clone();
+        glyph.range = letter.text.glyphs[0].range.clone();
+        glyph.x_offset += Em::from_abs(Abs::pt(x - letter.reach.left) - pen, size);
+        glyph.y_offset += Em::from_abs(Abs::pt(letter.baseline - y), size);
+        letter.text.glyphs.push(glyph);
+    }
 }
 
 /// How far above its baseline PowerPoint hangs a line on a track, in ems: a
@@ -558,6 +718,7 @@ fn join_lines(items: Vec<Line>) -> Vec<Line> {
                 line.right = line.right.max(item.right);
                 line.pieces.extend(item.pieces);
                 line.letters.extend(item.letters);
+                line.marks.extend(item.marks);
             }
             _ => lines.push(item),
         }

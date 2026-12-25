@@ -181,6 +181,10 @@ struct Cli {
     #[arg(long)]
     straighten_wordart: bool,
 
+    /// Print text without shadows, glows, reflections, bevels and other effects that copy its shape as a picture, so that it can be searched and redacted; default: with them, as PowerPoint exports
+    #[arg(long)]
+    disable_text_effects: bool,
+
     /// Print PPTX glows and soft shadows in the colours the file states; default: red and blue exchanged, as PowerPoint exports
     #[arg(long)]
     true_effect_colors: bool,
@@ -461,6 +465,7 @@ fn build_convert_options(
         include_hidden_objects: cli.include_hidden_objects,
         shrink_overflowing_text: cli.shrink_overflowing_text,
         straighten_wordart: cli.straighten_wordart,
+        disable_text_effects: cli.disable_text_effects,
         true_effect_colors: cli.true_effect_colors,
         slide_date: cli.slide_date.unwrap_or_else(|| {
             default_slide_date(std::env::var("SOURCE_DATE_EPOCH").ok().as_deref())

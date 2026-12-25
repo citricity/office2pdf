@@ -250,7 +250,18 @@ pub(super) fn convert_bytes(
     format: Format,
     options: &ConvertOptions,
 ) -> Result<ConvertResult, ConvertError> {
-    catch_panic(|| convert_bytes_inner(data, format, options))
+    catch_panic(|| {
+        let plain = render::plain_text::enter(options.disable_text_effects);
+        let mut result = convert_bytes_inner(data, format, options)?;
+        if let Some(detail) = plain.unseen().detail() {
+            result.warnings.push(ConvertWarning::PartialElement {
+                format: format_label(format).to_string(),
+                element: "text".to_string(),
+                detail,
+            });
+        }
+        Ok(result)
+    })
 }
 
 fn convert_bytes_inner(

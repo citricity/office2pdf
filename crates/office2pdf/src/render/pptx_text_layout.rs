@@ -43,6 +43,7 @@ use crate::ir::{
     PowerPointTextBody, TextOverflow, UnderlinePattern, UnderlineStyle, UprightCharacters,
 };
 use crate::render::font_subst;
+use crate::render::plain_text::{self, HIDDEN_TEXT_MARKER};
 
 const LAYOUT_FUNCTION: &str = include_str!("pptx_text_layout.typ");
 
@@ -669,10 +670,15 @@ impl<'a> Styles<'a> {
         undecorated.style.strikethrough = None;
         let wrappers = collect_formatting_wrappers(&undecorated);
         // Text without a fill takes its room and prints nothing.
-        let hide = if style.color_alpha.is_some_and(|alpha| alpha <= 0.0) {
-            "hide"
+        let hide: String = if !style.color_alpha.is_some_and(|alpha| alpha <= 0.0) {
+            String::new()
+        } else if plain_text::is_on() {
+            // Whether it had an effect to be seen by is found out later.
+            format!(
+                "(it => metadata(\"{HIDDEN_TEXT_MARKER}|\") + it + metadata(\"{HIDDEN_TEXT_MARKER}\"))"
+            )
         } else {
-            ""
+            "hide".to_string()
         };
         let mut size = size;
         let (mut ascent, mut descent) = (ascent * size, descent * size);

@@ -940,6 +940,9 @@ fn apply_completed_frame_passes_with(document: &mut PagedDocument, drop_clipped_
     if drop_clipped_glyphs {
         super::clipped_text::drop_clipped_glyphs(&mut pages);
     }
+    if super::plain_text::is_on() {
+        super::plain_text::show(&mut pages);
+    }
     // Last: it only removes pages, and only those codegen marked.
     super::sheet_blank_pages::drop_blank_sheet_pages(&mut pages);
     let info: typst::model::DocumentInfo = typst::model::Document::info(document).clone();

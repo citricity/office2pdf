@@ -260,7 +260,7 @@ fn reflection(e: &BytesStart<'_>) -> Reflection {
 }
 
 /// Whether an element is text, on its own or shown by a camera.
-fn is_text(kind: &FixedElementKind) -> bool {
+pub(crate) fn is_text(kind: &FixedElementKind) -> bool {
     match kind {
         FixedElementKind::TextBox(text_box) => {
             text_box.fill.is_none()
