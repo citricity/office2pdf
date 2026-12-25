@@ -699,9 +699,13 @@ pub(in crate::parser) fn style_line_pt(style: &str) -> Option<f64> {
 fn apply_chart_style(root: &mut Node, style: &Node) {
     let text_of_part = |name: &str| -> Option<Node> {
         let part: &Node = style.child(name)?;
+        let bare: Node = bare_text(name);
         let mut run: Node = Node {
             name: "endParaRPr".to_string(),
-            ..part.child("defRPr")?.copy()
+            ..part
+                .child("defRPr")
+                .or_else(|| is_bare(part).then_some(&bare))?
+                .copy()
         };
         let color: Vec<Node> = part
             .child("fontRef")?
@@ -759,9 +763,10 @@ fn apply_chart_style(root: &mut Node, style: &Node) {
     }
     let shape_of_part = |node: &mut Node, name: &str| {
         if node.child("spPr").is_none()
-            && let Some(shape) = style.path(&[name, "spPr"])
+            && let Some(part) = style.child(name)
+            && let Some(shape) = shape_of(part)
         {
-            node.children.push(shape.copy());
+            node.children.push(shape);
         }
     };
     let Some(chart) = root.child_mut("chart") else {
@@ -812,10 +817,52 @@ fn apply_chart_style(root: &mut Node, style: &Node) {
             _ => {}
         }
     }
-    if let Some(shape) = style.path(&["dataPoint", "spPr"]) {
-        root.children
-            .push(Node::holding("pointStyle", vec![shape.copy()]));
+    if let Some(shape) = style.child("dataPoint").and_then(shape_of) {
+        root.children.push(Node::holding("pointStyle", vec![shape]));
     }
+}
+
+/// Whether a part of a chart style gives nothing at all: neither a look of
+/// its own nor one of the theme's, not even a colour for its text.
+fn is_bare(part: &Node) -> bool {
+    let refers = |name: &str| -> bool {
+        part.child(name).is_none_or(|reference| {
+            reference.children.is_empty() && reference.attr("idx").is_none_or(|idx| idx == "0")
+        })
+    };
+    part.child("spPr").is_none()
+        && part.child("defRPr").is_none()
+        && refers("fillRef")
+        && refers("lnRef")
+        && (part.child("fontRef")).is_some_and(|font| font.children.is_empty())
+}
+
+/// How PowerPoint sets the text of a bare part: small and black.
+fn bare_text(name: &str) -> Node {
+    let size: &str = match name {
+        "title" => "1400",
+        "axisTitle" => "900",
+        _ => "800",
+    };
+    let black = Node {
+        attrs: vec![("val".to_string(), "000000".to_string())],
+        ..Node::holding("srgbClr", Vec::new())
+    };
+    Node {
+        attrs: vec![("sz".to_string(), size.to_string())],
+        ..Node::holding("defRPr", vec![Node::holding("solidFill", vec![black])])
+    }
+}
+
+/// The shape a part of a chart style gives; a bare one is not drawn at all.
+fn shape_of(part: &Node) -> Option<Node> {
+    let nothing = || Node::holding("noFill", Vec::new());
+    part.child("spPr").map(Node::copy).or_else(|| {
+        is_bare(part).then(|| {
+            let line: Node = Node::holding("ln", vec![nothing()]);
+            Node::holding("spPr", vec![nothing(), line])
+        })
+    })
 }
 
 /// `node` with `accent` for the colour a chart style leaves open.

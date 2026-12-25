@@ -161,7 +161,7 @@ impl<'a> ExLegend<'a> {
                 let series: &crate::ir::ChartSeries = &chart.series[item.series];
                 (
                     item.name,
-                    fill_paint(series, &item.color),
+                    fill_paint(series, &item.color, None),
                     bar_outline_stroke(series),
                 )
             })
@@ -773,16 +773,50 @@ fn index_is_total(plan: &ChartExClassic, index: usize) -> bool {
 /// How Excel draws a waterfall's connector lines.
 const CONNECTOR: &str = "0.75pt + rgb(217, 217, 217)";
 
-/// The data labels: past the end of a column, inside a funnel's bar where it
-/// is as high as the text.
+/// The data labels: past the end of a column, inside a funnel's bar where the
+/// text fits it both ways.
 fn write_labels(out: &mut String, canvas: &Canvas, plan: &ChartExClassic) {
     let chart: &Chart = canvas.chart;
+    // The series with its labels in a colour that stands out from the points
+    // behind them, which few colours do for any number of points.
+    let mut recolored: Vec<(usize, Color, crate::ir::ChartSeries)> = Vec::new();
     for index in 0..chart.categories.len() {
         for (s, rect) in canvas.bar_rects(ChartValueAxisRole::Primary, index) {
             let series: &crate::ir::ChartSeries = &chart.series[s];
-            // Inside a column the label must stand out from it.
-            let recolored: Option<crate::ir::ChartSeries> = (canvas.horizontal
-                || plan.labels_inside)
+            let Some(text) = data_label_text_sharing(chart, series, index, 0.0, None) else {
+                continue;
+            };
+            let label = labels::PointLabel::new(chart, series, index, &text, canvas.frame);
+            let middle: (f64, f64) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+            let place: (f64, f64) = if canvas.horizontal {
+                if label.text_h > rect.h || label.text_w > rect.w {
+                    continue;
+                }
+                middle
+            } else {
+                let falls: bool = match plan.running.get(index).copied().flatten() {
+                    Some((start, end)) => end < start,
+                    None => series
+                        .value_at_point(index)
+                        .is_some_and(|value| value < 0.0),
+                };
+                let half: f64 = if plan.labels_inside {
+                    -label.text_h / 2.0
+                } else {
+                    label.text_h / 2.0
+                };
+                let y: f64 = if falls {
+                    rect.bottom() + half
+                } else {
+                    rect.y - half
+                };
+                (middle.0, y)
+            };
+            // A label with its middle on a mark must stand out from it; that of
+            // a lower column lies on the chart's own ground.
+            let on_mark: bool = canvas.horizontal
+                || plan.labels_inside && (rect.y..=rect.bottom()).contains(&place.1);
+            let color: Option<Color> = on_mark
                 .then(|| {
                     let behind: Color = series
                         .fill_for_point(index)
@@ -791,49 +825,36 @@ fn write_labels(out: &mut String, canvas: &Canvas, plan: &ChartExClassic) {
                         .unwrap_or(Color::new(255, 255, 255));
                     labels::readable_color(chart, series, behind)
                 })
-                .flatten()
-                .map(|color| {
-                    let mut recolored = series.clone();
-                    recolored.data_labels.text_style.color = Some(color);
-                    for point in &mut recolored.data_labels.points {
-                        if let Some(look) = &mut point.look {
-                            look.text_style.color = Some(color);
-                        }
-                        for run in &mut point.runs {
-                            run.style.color = Some(color);
-                        }
-                    }
-                    recolored
-                });
-            let series: &crate::ir::ChartSeries = recolored.as_ref().unwrap_or(series);
-            let Some(text) = data_label_text_sharing(chart, series, index, 0.0, None) else {
+                .flatten();
+            let Some(color) = color else {
+                label.write(out, place, middle);
                 continue;
             };
-            let label = labels::PointLabel::new(chart, series, index, &text, canvas.frame);
-            let middle: (f64, f64) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-            if canvas.horizontal {
-                if label.text_h <= rect.h {
-                    label.write(out, middle, middle);
-                }
-                continue;
+            let known = |own: &(usize, Color, _)| (own.0, own.1) == (s, color);
+            let at: usize = recolored.iter().position(known).unwrap_or_else(|| {
+                recolored.push((s, color, with_label_color(series, color)));
+                recolored.len() - 1
+            });
+            let series: &crate::ir::ChartSeries = &recolored[at].2;
+            if let Some(text) = data_label_text_sharing(chart, series, index, 0.0, None) {
+                labels::PointLabel::new(chart, series, index, &text, canvas.frame)
+                    .write(out, place, middle);
             }
-            let falls: bool = match plan.running.get(index).copied().flatten() {
-                Some((start, end)) => end < start,
-                None => series
-                    .value_at_point(index)
-                    .is_some_and(|value| value < 0.0),
-            };
-            let half: f64 = if plan.labels_inside {
-                -label.text_h / 2.0
-            } else {
-                label.text_h / 2.0
-            };
-            let y: f64 = if falls {
-                rect.bottom() + half
-            } else {
-                rect.y - half
-            };
-            label.write(out, (middle.0, y), middle);
         }
     }
+}
+
+/// `series` with all its labels in `color`.
+fn with_label_color(series: &crate::ir::ChartSeries, color: Color) -> crate::ir::ChartSeries {
+    let mut recolored = series.clone();
+    recolored.data_labels.text_style.color = Some(color);
+    for point in &mut recolored.data_labels.points {
+        if let Some(look) = &mut point.look {
+            look.text_style.color = Some(color);
+        }
+        for run in &mut point.runs {
+            run.style.color = Some(color);
+        }
+    }
+    recolored
 }

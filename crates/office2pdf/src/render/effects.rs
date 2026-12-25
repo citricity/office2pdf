@@ -358,9 +358,10 @@ fn turn(degrees: f64, (x, y): (f64, f64)) -> Transform {
         .pre_concat(Transform::translate(Abs::pt(-x), Abs::pt(-y)))
 }
 
-/// A bitmap and where it lies.
 /// The alpha of a layer too strong to see through.
 const NEARLY_OPAQUE: u8 = 250;
+
+/// A bitmap and where it lies.
 type Layer = (Pixmap, Grid);
 
 /// Add a bitmap drawn in the axes `axes` leads to.

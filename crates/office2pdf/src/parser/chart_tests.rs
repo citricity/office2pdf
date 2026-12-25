@@ -4546,7 +4546,8 @@ fn a_chart_space_gradient_keeps_its_end_stops_and_shape() {
         ChartAreaFill::Gradient(crate::ir::ChartAreaGradient {
             start: Color::new(0x59, 0x59, 0x59),
             end: Color::new(0x26, 0x26, 0x26),
-            radial: true,
+            path: Some(crate::ir::GradientPathShape::Circle),
+            focus: (0.5, 0.5),
             angle_deg: 0.0,
             stop_positions: (0.0, 1.0),
             stop_opacities: (1.0, 1.0),
@@ -4814,4 +4815,54 @@ fn text_set_in_capitals_is_printed_in_them() {
         part("", "", capitals, ""),
         of("First", &[], "North", "FIRST")
     );
+}
+
+/// Two colours at one place are a sharp edge, and a colour that shares its place
+/// with the end of a run is not lost.
+#[test]
+fn a_gradients_hard_edges_stay() {
+    let (red, white, blue) = (
+        Color::new(255, 0, 0),
+        Color::new(255, 255, 255),
+        Color::new(0, 0, 255),
+    );
+    let edge = [
+        (0.0, red, 1.0),
+        (0.5, red, 1.0),
+        (0.5, blue, 1.0),
+        (1.0, blue, 1.0),
+    ];
+    assert_eq!(flat_ends(&edge), (0.5, 0.5));
+    assert_eq!(middle_stops(&edge).iter().flatten().count(), 0);
+    let through = [
+        (0.0, red, 1.0),
+        (0.5, red, 1.0),
+        (0.5, white, 1.0),
+        (1.0, blue, 1.0),
+    ];
+    let kept: Vec<Color> = (middle_stops(&through).iter().flatten())
+        .map(|(_, color, _)| *color)
+        .collect();
+    assert_eq!(kept, [white]);
+    // Nothing to tell apart, and all at one place.
+    assert_eq!(middle_stops(&[(0.2, red, 1.0), (0.7, red, 1.0)]), [None; 6]);
+    assert_eq!(flat_ends(&[(0.4, red, 1.0), (0.4, blue, 1.0)]), (0.0, 1.0));
+}
+
+/// Of more stops than a gradient keeps, some at even places stay, first and
+/// last of all among them the ends.
+#[test]
+fn many_gradient_stops_are_thinned_evenly() {
+    let stops: Vec<(f64, Color, f64)> = (0..=20u8)
+        .map(|at| (f64::from(at) / 20.0, Color::new(at, 0, 0), 1.0))
+        .collect();
+    let kept: Vec<u8> = (middle_stops(&stops).iter().flatten())
+        .map(|(_, color, _)| color.r)
+        .collect();
+    assert_eq!(kept.len(), crate::ir::CHART_GRADIENT_MIDDLE_STOPS);
+    assert!(kept[0] <= 4 && *kept.last().unwrap() >= 16, "{kept:?}");
+    let gaps: Vec<u8> = kept.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert!(gaps.iter().all(|gap| (2..=5).contains(gap)), "{kept:?}");
+    // As many as there is room for all stay.
+    assert_eq!(middle_stops(&stops[..5]).iter().flatten().count(), 3);
 }

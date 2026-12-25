@@ -238,8 +238,11 @@ fn apply_theme_line_width(chart: &mut Chart, theme_line_pt: f64) {
     .chain(details.value_gridline.as_mut())
     .chain(details.pose.category_minor_gridline.as_mut())
     .chain(details.pose.value_minor_gridline.as_mut())
-    .chain(details.high_low_lines.as_mut())
-    .chain(details.drop_lines.as_mut())
+    .chain(details.joins.iter_mut().flat_map(|group| {
+        [&mut group.high_low_lines, &mut group.drop_lines]
+            .into_iter()
+            .flatten()
+    }))
     .chain(details.stack_lines.as_mut())
     .chain(chart.data_table.as_mut().map(|table| &mut table.line))
     .chain(of_series)
@@ -313,6 +316,14 @@ fn apply_style_chrome(chart: &mut Chart, style: i64, lines: &ChromeLines, light:
                 .into_iter()
                 .chain(details.pose.value_minor_gridline.as_mut())
                 .map(|part| (part, lines.minor)),
+        )
+        // What joins the points is as dark as the text.
+        .chain(
+            (details.joins.iter_mut())
+                .flat_map(|group| [&mut group.high_low_lines, &mut group.drop_lines])
+                .chain([&mut details.stack_lines])
+                .flatten()
+                .map(|part| (part, lines.text)),
         ) {
             if *part == ChartLine::Automatic {
                 *part = ChartLine::Explicit {
@@ -398,7 +409,8 @@ fn end_stops(gradient: &GradientFill) -> Option<ChartAreaGradient> {
     Some(ChartAreaGradient {
         start: first.color,
         end: last.color,
-        radial: false,
+        path: None,
+        focus: (0.5, 0.5),
         angle_deg: gradient.angle,
         stop_positions: (first.position, settled),
         stop_opacities: (1.0, 1.0),

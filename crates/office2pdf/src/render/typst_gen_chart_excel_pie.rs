@@ -576,7 +576,8 @@ fn generate_of_pie(
                 format_f64(step.h),
                 look::fill(
                     posed_series,
-                    &slice_color(&posed, posed_series, slice.index)
+                    &slice_color(&posed, posed_series, slice.index),
+                    None,
                 ),
                 outline_stroke(posed_series, slice.index),
             );
@@ -645,12 +646,16 @@ fn write_slice(
         point_paint(
             series,
             slice.index,
-            &slice_color(chart, series, slice.index)
+            &slice_color(chart, series, slice.index),
+            None,
         ),
         outline_stroke(series, slice.index),
         slice_path(centre, disc, slice),
     );
 }
+
+/// The least angle a tilted pie is drawn from.
+const MIN_PIE_ELEVATION_DEG: f64 = 0.01;
 
 /// How a pie tilted by `elevation_deg` fills `area`, as Excel draws it: the
 /// height of its face and its depth, over its width, at five elevations.
@@ -665,7 +670,8 @@ fn tilted_disc(view: crate::ir::ChartPieView, area: &Plot, share: f64, shift: f6
         (60.0, 0.862, 0.0485),
         (90.0, 1.0, 0.0),
     ];
-    let elevation: f64 = view.elevation_deg.abs().min(90.0);
+    // A pie seen from its side still has a face, too thin to see.
+    let elevation: f64 = view.elevation_deg.abs().clamp(MIN_PIE_ELEVATION_DEG, 90.0);
     let (mut face, mut depth): (f64, f64) = (1.0, 0.0);
     for pair in VIEWS.windows(2) {
         let (from, to) = (pair[0], pair[1]);

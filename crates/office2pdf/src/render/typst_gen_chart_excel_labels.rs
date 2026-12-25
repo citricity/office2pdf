@@ -23,6 +23,9 @@ const LEADER_CALLOUT_RISE_PT: f64 = 4.6;
 
 /// The contrast below which a label takes another colour.
 const READABLE_CONTRAST: f64 = 4.5;
+/// The contrast from which the light colour will do, even where the dark one
+/// stands out more: Excel writes near white on an orange with 3.06.
+const LIGHT_CONTRAST: f64 = 3.0;
 
 /// How well two colours stand out from one another (WCAG): 1 to 21.
 fn contrast(one: Color, other: Color) -> f64 {
@@ -55,7 +58,8 @@ pub(super) fn readable_color(chart: &Chart, series: &ChartSeries, behind: Color)
         return None;
     }
     let [light, dark] = [Color::new(254, 254, 254), Color::new(66, 66, 66)];
-    Some(if contrast(light, behind) >= contrast(dark, behind) {
+    let on: f64 = contrast(light, behind);
+    Some(if on >= LIGHT_CONTRAST || on >= contrast(dark, behind) {
         light
     } else {
         dark
