@@ -756,6 +756,61 @@ fn an_svg_that_cannot_be_read_gives_way_to_the_picture_beside_it() {
 }
 
 #[test]
+fn the_picture_beside_an_svg_is_changed_as_the_svg_is() {
+    let red = image::RgbImage::from_pixel(40, 40, image::Rgb([200, 0, 0]));
+    let mut png = Vec::new();
+    red.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let files: [(&str, &[u8]); 2] = [("a.png", &png), ("b.svg", b"<svg><rect></svg>")];
+    // The pixels at a corner and in the middle, and whether Typst cuts it.
+    let shown = |blip: &str, geometry: &str| {
+        let fill = SVG_BESIDE_PNG.replace("<a:extLst>", &format!("{blip}<a:extLst>"));
+        let pic = make_custom_pic_xml(0, 0, 1_000_000, 500_000, &fill).replace(
+            "</a:xfrm>",
+            &format!(r#"</a:xfrm><a:prstGeom prst="{geometry}"><a:avLst/></a:prstGeom>"#),
+        );
+        let images = files
+            .iter()
+            .enumerate()
+            .map(|(at, (name, data))| TestSlideImage {
+                rid: format!("rId{}", at + 3),
+                path: format!("../media/{name}"),
+                data: data.to_vec(),
+                relationship_type: None,
+            });
+        let slide = (make_slide_xml(&[pic]), images.collect());
+        let deck = build_test_pptx_with_images(SLIDE_CX, SLIDE_CY, &[slide]);
+        let (doc, _) = PptxParser.parse(&deck, &ConvertOptions::default()).unwrap();
+        let typst = crate::render::typst_gen::generate_typst(&doc).unwrap();
+        assert_eq!(typst.images.len(), 1, "{blip} {geometry}");
+        let drawn = image::load_from_memory(&typst.images[0].data)
+            .unwrap()
+            .to_rgba8();
+        let middle = drawn.get_pixel(drawn.width() / 2, drawn.height() / 2).0;
+        (drawn.get_pixel(0, 0).0, middle)
+    };
+    const RED: [u8; 4] = [200, 0, 0, 255];
+    assert_eq!(shown("", "rect"), (RED, RED));
+    for geometry in ["ellipse", "hexagon"] {
+        let (corner, middle) = shown("", geometry);
+        assert_eq!((corner[3], middle), (0, RED), "{geometry}");
+    }
+    let (_, gray) = shown("<a:grayscl/>", "rect");
+    assert!(gray[0] == gray[1] && gray[0] > 0, "{gray:?}");
+    let (_, thin) = shown(r#"<a:alphaModFix amt="50000"/>"#, "rect");
+    assert!((126..=129).contains(&thin[3]), "{thin:?}");
+    let (_, light) = shown(r#"<a:lum bright="50000"/>"#, "rect");
+    assert!(light[1] > 60, "{light:?}");
+    let (_, blue) = shown(
+        r#"<a:duotone><a:srgbClr val="0000FF"/><a:srgbClr val="FFFFFF"/></a:duotone>"#,
+        "rect",
+    );
+    assert!(blue[2] > 200 && blue[0] < 200, "{blue:?}");
+    let (corner, middle) = shown("<a:grayscl/>", "ellipse");
+    assert!(corner[3] == 0 && middle[0] == middle[1], "{middle:?}");
+}
+
+#[test]
 fn an_svg_gradient_that_would_end_the_process_is_replaced_with_a_warning() {
     let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 20"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="100" spreadMethod="repeat" gradientTransform="matrix(1e-20 1e-21 -.1 1 5 5)"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="30" height="20" fill="url(#g)"/></svg>"##;
     let bmp = make_test_bmp();

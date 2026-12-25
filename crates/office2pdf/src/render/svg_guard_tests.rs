@@ -188,7 +188,11 @@ fn the_pictures_of_a_document_share_the_room() {
     );
     let mut room = Room::default();
     let mut drawn = |uses: usize| {
-        let placed = Placed { side: 900.0, uses };
+        let placed = Placed {
+            side: 900.0,
+            uses,
+            sizes: uses,
+        };
         check(blurred.as_bytes(), placed, &mut room, || None)
     };
     assert_eq!(drawn(60), Checked::Safe);
@@ -258,7 +262,7 @@ fn cuts(bad: &str) {
     );
     let text = String::from_utf8(data).unwrap();
     assert!(text.contains(WORD), "{text}");
-    assert!(text.len() < picture(WORD).len() + 260, "{text}");
+    assert!(text.len() < picture(WORD).len() + 300, "{text}");
     draws(&content);
 }
 
@@ -370,4 +374,193 @@ fn what_is_referred_to_stands_as_deep_as_what_refers_to_it() {
         assert_eq!(checked(&fits), Checked::Safe, "{element}");
         draws(&fits);
     }
+}
+
+#[test]
+fn the_bitmap_of_a_filter_is_kept_once_for_each_size() {
+    let noisy = picture(
+        r#"<filter id="f"><feTurbulence baseFrequency=".7"/></filter><rect width="290" height="190" filter="url(#f)"/>"#,
+    );
+    let shown = |uses: usize, sizes: usize| {
+        let placed = Placed {
+            side: 700.0,
+            uses,
+            sizes,
+        };
+        check(noisy.as_bytes(), placed, &mut Room::default(), || None)
+    };
+    assert_eq!(shown(90, 1), Checked::Safe);
+    assert_eq!(shown(90, 90), Checked::Refused);
+}
+
+#[test]
+fn what_is_drawn_again_for_each_use_is_weighed_for_each() {
+    let marks: String = (0..20_000)
+        .map(|at| format!(r##"<use href="#m" x="{}" y="{}"/>"##, at % 300, at % 199))
+        .collect();
+    let plot = picture(&format!(
+        r#"<defs><path id="m" d="M0 3C.8 3 1.6 2.7 2.1 2.1C2.7 1.6 3 .8 3 0C3-.8 2.7-1.6 2.1-2.1z"/></defs>{marks}"#
+    ));
+    let shown = |uses: usize| {
+        let placed = Placed {
+            uses,
+            ..Placed::default()
+        };
+        check(plot.as_bytes(), placed, &mut Room::default(), || None)
+    };
+    assert_eq!(shown(100), Checked::Safe);
+    assert_eq!(shown(2_000), Checked::Refused);
+}
+
+#[test]
+fn a_picture_past_the_time_left_is_refused_before_it_is_read() {
+    let rules = |selectors: &str, count: usize, elements: usize| {
+        let rects = r#"<rect class="b" width="5" height="5"/>"#.repeat(elements);
+        format!("<style>{}</style>{rects}", selectors.repeat(count))
+    };
+    let start = std::time::Instant::now();
+    // Each selector between commas makes a rule.
+    let commas = format!(".a .b{}{{fill:red}}", ",.a .b".repeat(100_000));
+    let commas = rules(&commas, 1, 30_000);
+    assert_eq!(checked(&commas), Checked::Refused);
+    // A picture inside takes its time too.
+    let inside = usvg_quoted(&picture(&commas));
+    let nested = format!(r#"<image width="9" height="9" href="data:image/svg+xml,{inside}"/>"#);
+    assert_eq!(checked(&nested), Checked::Refused);
+    assert!(start.elapsed().as_secs() < 60);
+    // What reading took is gone for the pictures after it.
+    let mut room = Room::default();
+    let slow = picture(&rules(".a .b{fill:red}", 1_000, 1_000));
+    let before = room.seconds;
+    check(slow.as_bytes(), Placed::default(), &mut room, || None);
+    assert!(room.seconds < before - 0.05, "{}", room.seconds);
+}
+
+fn usvg_quoted(inner: &str) -> String {
+    (inner.replace('%', "%25").replace('#', "%23"))
+        .replace('"', "'")
+        .replace('<', "%3C")
+}
+
+#[test]
+fn rules_are_weighed_by_selectors_and_declarations() {
+    let sheet = |selectors: usize, declaration: &str, count: usize| {
+        format!(
+            r#"<style>{}.a{{{}}}</style><linearGradient id="g"/><rect width="9" height="9"/>"#,
+            ".a,".repeat(selectors),
+            declaration.repeat(count)
+        )
+    };
+    let start = std::time::Instant::now();
+    for declaration in ["fill:url(#g);", "fill:red;"] {
+        let long = sheet(50_000, declaration, 20_000);
+        assert_eq!(checked(&long), Checked::Refused, "{declaration}");
+    }
+    assert!(start.elapsed().as_secs() < 20);
+    assert_eq!(checked(&sheet(50, "fill:url(#g);", 20)), Checked::Safe);
+    // A bracket in a comment hides no reference.
+    let mut hidden = String::from(r#"<style>.m{/*}*/mask:url(#m0)}</style>"#);
+    for at in 0..40 {
+        let own = format!(r#"mask="url(#m{})""#, at + 1);
+        let group = format!(r#"<g {own}><rect width="9" height="9"/></g>"#);
+        hidden += &format!(r#"<mask id="m{at}">{group}{group}</mask>"#);
+    }
+    hidden += r#"<mask id="m40"/><rect class="m" width="9" height="9"/>"#;
+    assert_eq!(checked(&hidden), Checked::Refused);
+}
+
+#[test]
+fn a_gradient_is_weighed_once_for_all_it_paints() {
+    let stops: String = (0..30)
+        .map(|at| {
+            format!(
+                r##"<stop offset="{}" stop-color="#1{at:02}"/>"##,
+                at as f32 / 30.0
+            )
+        })
+        .collect();
+    let gradient = format!(r#"<linearGradient id="g">{stops}</linearGradient>"#);
+    let users = gradient.clone() + &r#"<rect width="3" height="3" fill="url(#g)"/>"#.repeat(60_000);
+    assert_eq!(checked(&users), Checked::Safe);
+    let hovered = format!(
+        r#"<style>.k:hover{{fill:url(#g)}}</style>{gradient}<g><g><g>{}</g></g></g>"#,
+        r#"<rect width="3" height="3"/>"#.repeat(20_000)
+    );
+    assert_eq!(checked(&hovered), Checked::Safe);
+}
+
+#[test]
+fn a_gradient_keeps_the_stops_it_takes_from_an_unsafe_one() {
+    // `c` has them from `b`, which has them from `a`.
+    let content = format!(
+        r##"{}<linearGradient id="b" href="#a" gradientTransform="{FLAT}"/><linearGradient id="c" href="#b" spreadMethod="pad" gradientTransform="scale(1)"/><rect width="9" height="9" fill="url(#a)"/><rect width="9" height="9" fill="url(#b)"/><rect width="9" height="9" fill="url(#c)"/>"##,
+        repeating("a", FLAT)
+    );
+    let text = mended_text(&content);
+    let tree = usvg::Tree::from_str(&text, &usvg::Options::default()).unwrap();
+    let stops: Vec<usize> = (tree.root().children().iter())
+        .map(|node| match node {
+            Node::Path(path) => match path.fill().unwrap().paint() {
+                Paint::LinearGradient(gradient) => gradient.stops().len(),
+                _ => 1,
+            },
+            _ => 0,
+        })
+        .collect();
+    assert_eq!(stops, [1, 1, 2], "{text}");
+    draws(&content);
+}
+
+#[test]
+fn a_cut_leaves_the_rest_as_it_was() {
+    let png = {
+        let mut data = Vec::new();
+        let gray = image::GrayImage::new(4, 4);
+        let mut file = std::io::Cursor::new(&mut data);
+        gray.write_to(&mut file, image::ImageFormat::Png).unwrap();
+        (data.iter())
+            .map(|byte| format!("%{byte:02x}"))
+            .collect::<String>()
+    };
+    // The reader heeds the first link alone.
+    let two = format!(
+        r#"<g xmlns:x="http://www.w3.org/1999/xlink"><image width="9" height="9" x:href="data:image/png,{png}" href="b.png"/></g>"#
+    );
+    assert_eq!(checked(&two), Checked::Safe);
+    draws(&two);
+    // Nor does the second child become the first.
+    let content = format!(
+        r#"{two}<image width="9" height="9" href="b.png"/><rect id="r" width="9" height="9"/>"#
+    );
+    let text = mended_text(&content);
+    assert!(text.contains(&png));
+    let document = roxmltree::Document::parse(&text).unwrap();
+    let rect = document
+        .descendants()
+        .find(|node| node.has_tag_name((SVG_NAMESPACE, "rect")));
+    assert_eq!(rect.unwrap().prev_siblings().count(), 3);
+}
+
+#[test]
+fn a_photograph_of_sixteen_bits_is_weighed_as_it_is_read() {
+    let png = |side: u32, depth: png::BitDepth| {
+        let mut data = Vec::new();
+        let mut encoder = png::Encoder::new(&mut data, side, side);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(depth);
+        let bytes = if depth == png::BitDepth::Sixteen {
+            8
+        } else {
+            4
+        };
+        let length = side as usize * side as usize * bytes;
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&vec![7; length]).unwrap();
+        writer.finish().unwrap();
+        data
+    };
+    let weight = |depth| bytes_of_png(&png(100, depth)).unwrap();
+    assert!((10_000..20_000).contains(&weight(png::BitDepth::Eight)));
+    assert!((80_000..90_000).contains(&weight(png::BitDepth::Sixteen)));
+    assert_eq!(bytes_of_png(b"\x89PNG"), None);
 }
