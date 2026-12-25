@@ -71,7 +71,7 @@ impl PictureTones {
     }
 
     /// What becomes of one opaque colour.
-    fn of_color(self, color: Color) -> Color {
+    pub(super) fn of_color(self, color: Color) -> Color {
         let mut channels = [color.r, color.g, color.b].map(f64::from);
         if let Some(threshold) = self.threshold {
             let [r, g, b] = channels;
@@ -85,14 +85,6 @@ impl PictureTones {
         let [r, g, b] =
             channels.map(|channel| (channel * slope + shift).clamp(0.0, 255.0).round() as u8);
         Color::new(r, g, b)
-    }
-
-    /// The recoloured SVG picture, or `None` when there is nothing to do.
-    pub(super) fn apply_to_svg(self, svg: &[u8]) -> Option<Vec<u8>> {
-        if self == Self::default() {
-            return None;
-        }
-        crate::parser::svg_colors::map_colors(svg, |color| Some(self.of_color(color)))
     }
 
     /// How steeply a channel rises, and where it starts.
@@ -137,7 +129,7 @@ impl PictureTones {
 
 /// What a duotone makes of one colour: PowerPoint weighs the stored channels as
 /// Rec. 709 does and mixes the two colours in sRGB.
-fn duotone(color: Color, [dark, light]: [Color; 2]) -> Color {
+pub(super) fn duotone(color: Color, [dark, light]: [Color; 2]) -> Color {
     let share: f64 = brightness([color.r, color.g, color.b, 0].map(f64::from)) / 255.0;
     let mix = |dark: u8, light: u8| {
         (f64::from(dark) + (f64::from(light) - f64::from(dark)) * share).round() as u8
@@ -158,11 +150,6 @@ pub(super) fn recolor(data: &[u8], colors: [Color; 2]) -> Option<Vec<u8>> {
         pixel.0[..3].copy_from_slice(&[color.r, color.g, color.b]);
     }
     png(picture)
-}
-
-/// Colour an SVG picture likewise, a converted metafile too.
-pub(super) fn recolor_svg(svg: &[u8], colors: [Color; 2]) -> Option<Vec<u8>> {
-    crate::parser::svg_colors::map_colors(svg, |color| Some(duotone(color, colors)))
 }
 
 #[cfg(test)]

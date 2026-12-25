@@ -1,16 +1,13 @@
 //! The colours an SVG picture paints in, changed as a blip's effects ask.
 //!
-//! In a mask a colour says how much is seen, so what a mask or a clip path
-//! holds or refers to keeps its colours: changed, it could show what the
-//! picture hides.
+//! Where a colour says how much is seen, as in a mask, a changed one could show
+//! what the picture hides. Such a picture is not rewritten at all, nor is one
+//! whose colours cannot be told for certain.
 
-use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use resvg::usvg::roxmltree::{Document, Node, NodeId};
+use resvg::usvg::roxmltree::{Document, Node};
 
-use super::drawingml::ImageColorChange;
 use crate::ir::Color;
 use crate::render::svg_guard;
 
@@ -23,12 +20,19 @@ const PAINTS: [&str; 6] = [
     "lighting-color",
     "color",
 ];
-/// Those an element takes from the one around it.
-const INHERITED: [&str; 3] = ["fill", "stroke", "color"];
-/// Marks an element that keeps its colours, for the rules of style sheets.
-const KEPT: &str = "o2p-kept";
-/// Characters read to find out what masks refer to and inherit.
-const MAX_STEPS: usize = 50_000_000;
+/// Words in a style after which colours show or hide, or cannot be told.
+const UNSURE_WORDS: [&str; 5] = ["mask", "blend", "inherit", "!", "\\"];
+/// Elements that make colours into what is seen, or where.
+const UNSURE_ELEMENTS: [&str; 5] = [
+    "mask",
+    "feImage",
+    "feBlend",
+    "feDisplacementMap",
+    "feSpecularLighting",
+];
+/// Undoes what the picture's own sheet says of the elements put around it.
+const AS_IT_IS: &str = "display:inline;visibility:visible;transform:scale(1);filter:none;mask:none;\
+                        mix-blend-mode:normal;overflow:hidden";
 
 /// An SVG picture with the places of its root.
 pub(crate) struct SvgText<'input> {
@@ -42,24 +46,8 @@ impl<'input> SvgText<'input> {
         (document.root_element().tag_name().name() == "svg").then_some(Self { text, document })
     }
 
-    fn root(&self) -> Node<'_, 'input> {
-        self.document.root_element()
-    }
-
-    /// Where the start tag of an element ends, before its `>` or `/>`.
-    fn start_tag_end(&self, node: Node) -> Option<usize> {
-        let start: usize = node.range().start;
-        let mut quote: Option<u8> = None;
-        let bytes: &[u8] = self.text.as_bytes().get(start..)?;
-        let end: usize = bytes.iter().position(|&byte| {
-            match quote {
-                Some(open) if byte == open => quote = None,
-                None if matches!(byte, b'"' | b'\'') => quote = Some(byte),
-                _ => {}
-            }
-            quote.is_none() && byte == b'>'
-        })?;
-        Some(start + end - usize::from(bytes[..end].ends_with(b"/")))
+    fn elements(&self) -> impl Iterator<Item = Node<'_, 'input>> {
+        self.document.descendants().filter(Node::is_element)
     }
 
     /// Where the name of an element ends, for an attribute to follow.
@@ -69,54 +57,83 @@ impl<'input> SvgText<'input> {
         Some(start + self.text.get(start..)?.find(ends)?)
     }
 
-    /// Everything inside an element, or `None` if it has no end tag.
-    fn inside(&self, node: Node) -> Option<Range<usize>> {
-        let open: usize = self.start_tag_end(node)?;
-        let range = node.range();
-        if self.text.as_bytes().get(open) != Some(&b'>') {
-            return None;
-        }
-        let close: usize = range.start + self.text.get(range)?.rfind("</")?;
-        (open < close).then_some(open + 1..close)
-    }
-
-    /// The box the picture draws in: what it states, or its own size.
-    pub(crate) fn view_box(&self) -> Option<[f64; 4]> {
-        let root = self.root();
-        let numbers: [f64; 4] = if let Some(stated) = root.attribute("viewBox") {
-            let numbers: Vec<f64> = stated
-                .split(|c: char| c.is_whitespace() || c == ',')
+    /// The size the picture is drawn in: what its root states, or else that of
+    /// its box.
+    pub(crate) fn size(&self) -> Option<(f64, f64)> {
+        let root = self.document.root_element();
+        let view_box: Option<Vec<f64>> = root.attribute("viewBox").and_then(|stated| {
+            (stated.split(|c: char| c.is_whitespace() || c == ','))
                 .filter(|part| !part.is_empty())
                 .map(|part| part.parse().ok())
-                .collect::<Option<_>>()?;
-            numbers.try_into().ok()?
-        } else {
-            let length = |name: &str| pixels(root.attribute(name)?);
-            [0.0, 0.0, length("width")?, length("height")?]
+                .collect()
+        });
+        let of_box = |index: usize| match view_box.as_deref() {
+            Some(numbers @ [_, _, _, _]) => Some(numbers[index]),
+            _ => None,
         };
-        let [_, _, width, height] = numbers;
-        (numbers.iter().all(|value| value.is_finite()) && width > 0.0 && height > 0.0)
-            .then_some(numbers)
+        let length = |name: &str, index: usize| match root.attribute(name).map(str::trim) {
+            None => of_box(index),
+            Some(stated) => match stated.strip_suffix('%') {
+                Some(share) => Some(of_box(index)? * share.trim().parse::<f64>().ok()? / 100.0),
+                None => pixels(stated),
+            },
+        };
+        let (width, height) = (length("width", 2)?, length("height", 3)?);
+        let is_size = |value: f64| value.is_finite() && value > 0.0;
+        (is_size(width) && is_size(height)).then_some((width, height))
     }
 
-    /// The picture with all it draws in a group of the given attributes,
-    /// behind what `before` makes of the prefix of its names.
-    pub(crate) fn wrapped(
-        &self,
-        attributes: &str,
-        before: impl FnOnce(&str) -> String,
-    ) -> Option<Vec<u8>> {
-        let root = self.root();
-        let inside = self.inside(root)?;
-        let name = self
-            .text
-            .get(root.range().start + 1..self.name_end(root)?)?;
-        let prefix = name.strip_suffix("svg")?;
-        let (head, body) = (&self.text[..inside.start], &self.text[inside.clone()]);
-        let (tail, before) = (&self.text[inside.end..], before(prefix));
-        let out = format!("{head}{before}<{prefix}g {attributes}>{body}</{prefix}g>{tail}");
-        checked(out)
+    /// The whole picture within another that first holds `before` and draws it
+    /// in the given style. Its own sheets see it as it was.
+    pub(crate) fn within(&self, style: &str, before: &str) -> Option<Vec<u8>> {
+        let (width, height) = self.size()?;
+        let root = self.document.root_element();
+        let own = root.range();
+        // A picture in another has a place, and a size in the other's units.
+        let mut places: Vec<(Range<usize>, String)> = Vec::new();
+        let mut added = String::new();
+        for (name, value) in [("x", 0.0), ("y", 0.0), ("width", width), ("height", height)] {
+            match root.attribute_node(name) {
+                Some(stated) => places.push((stated.range_value(), value.to_string())),
+                None => added.push_str(&format!(" {name}=\"{value}\"")),
+            }
+        }
+        let name_end: usize = self.name_end(root)?;
+        places.push((name_end..name_end, added));
+        let open = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" \
+             viewBox=\"0 0 {width} {height}\" style=\"opacity:1;{AS_IT_IS}\">{before}\
+             <g style=\"opacity:1;clip-path:none;{AS_IT_IS};{style}\">"
+        );
+        // Only a document type has to stay in front.
+        if !self.text.get(..own.start)?.contains("<!DOCTYPE") {
+            places.push((0..own.start, open));
+        } else {
+            places.push((own.start..own.start, open));
+        }
+        places.push((own.end..own.end, "</g></svg>".to_string()));
+        checked(svg_guard::replaced(self.text, places)?)
     }
+}
+
+/// Whether a picture holds words, or one that cannot be read may.
+pub(crate) fn may_hold_text(svg: &[u8]) -> bool {
+    let text = svg_guard::text_of(svg);
+    SvgText::parse(&text).is_none_or(|svg| {
+        (svg.elements()).any(|node| node.tag_name().name() == "text" || holds_svg(node))
+    })
+}
+
+/// Whether an element shows an SVG picture of its own.
+fn holds_svg(node: Node) -> bool {
+    matches!(node.tag_name().name(), "image" | "feImage")
+        && (node.attributes()).any(|own| {
+            let link: &str = own.value().trim_start();
+            own.name() == "href"
+                && !["png", "jpeg", "jpg", "gif", "webp"].iter().any(|kind| {
+                    (link.strip_prefix("data:image/")).is_some_and(|rest| rest.starts_with(kind))
+                })
+        })
 }
 
 /// A length in pixels, as a picture without a `viewBox` counts.
@@ -145,78 +162,60 @@ fn checked(out: String) -> Option<Vec<u8>> {
 }
 
 /// Give every colour a picture paints in the one `change` turns it into, in
-/// attributes and in styles; none leaves the area unpainted. Words, comments,
-/// masks and the bitmaps inside it stay as they are. `None` if it cannot be
-/// read, or not told what its masks take from the rest.
+/// attributes and in styles; none leaves the area unpainted. Words, comments
+/// and the bitmaps inside it stay as they are. `None` if that is not certain
+/// to change its colours alone, and all of them.
 pub(crate) fn map_colors(svg: &[u8], change: impl Fn(Color) -> Option<Color>) -> Option<Vec<u8>> {
     let text = svg_guard::text_of(svg);
     let svg = SvgText::parse(&text)?;
-    let elements = || svg.document.descendants().filter(Node::is_element);
-    if elements().any(shows_by_color) {
-        return None;
-    }
-    let sheets: Vec<(Node, Cow<str>)> = elements()
-        .filter(|node| node.tag_name().name() == "style")
-        .filter_map(|node| Some((node, svg_guard::without_comments(node.text()?))))
-        .collect();
-    let rules: Vec<Rule> = (sheets.iter())
-        .flat_map(|(_, sheet)| rules_of(sheet))
-        .collect();
-    let kept = Kept::of(&svg, &rules)?;
     let mut places: Vec<(Range<usize>, String)> = Vec::new();
-    let has_colored_rules: bool = rules.iter().any(|rule| rule.has_color);
-    for (node, sheet) in &sheets {
-        if let Some(mapped) = map_declarations(sheet, &change) {
-            let mut mapped: String = mapped;
-            if !kept.elements.is_empty() {
-                (rules_of(sheet).iter()).for_each(|rule| rule.write_for_kept(&mut mapped));
-            }
-            places.push((svg.inside(*node)?, escaped(&mapped)));
+    for node in svg.elements() {
+        let name: &str = node.tag_name().name();
+        if UNSURE_ELEMENTS.contains(&name) || !keeps_opacity(node) || holds_svg(node) {
+            return None;
         }
-    }
-    let black = Color::black();
-    for node in elements() {
-        let mut added = String::new();
-        if kept.elements.contains(&node.id()) {
-            if has_colored_rules {
-                added.push_str(&format!(" {KEPT}=\"\""));
-            }
-            if is_mask(node) {
-                // What is around it changes, and it does not.
-                for (property, value) in Kept::inherited(node) {
-                    added.push_str(&format!(" {property}=\"{}\"", escaped(value)));
-                }
-            }
-        } else {
-            for attribute in node.attributes().filter(|own| own.namespace().is_none()) {
-                let value: &str = attribute.value();
-                let mapped = if attribute.name() == "style" {
-                    map_declarations(value, &change)
-                } else {
-                    (PAINTS.iter().find(|paint| **paint == attribute.name()))
-                        .and_then(|paint| map_value(paint, value, &change))
-                };
-                if let Some(mapped) = mapped {
-                    places.push((attribute.range_value(), escaped(&mapped)));
-                }
-            }
-            // What states no colour has one all the same.
-            let is_root: bool = node == svg.root();
-            let unstated: &[(&str, Color)] = match node.tag_name().name() {
-                "svg" if is_root => &[("fill", black), ("color", black)],
-                "stop" => &[("stop-color", black)],
-                "feFlood" | "feDropShadow" => &[("flood-color", black)],
-                "feDiffuseLighting" | "feSpecularLighting" => &[("lighting-color", Color::white())],
-                _ => &[],
+        if name == "style" {
+            // Its text may come in pieces, of which one at most is a sheet.
+            let mut pieces = node.children().filter(Node::is_text);
+            let Some(piece) = pieces.next() else {
+                continue;
             };
-            for (property, color) in unstated {
-                let instead: Option<Color> = change(*color);
-                if instead != Some(*color)
-                    && (instead.is_some() || *property == "fill")
-                    && stated(node, property).is_none()
-                {
-                    added.push_str(&format!(" {property}=\"{}\"", written(instead, None)));
-                }
+            let sheet = svg_guard::without_comments(piece.text()?);
+            if pieces.next().is_some() || sheet.contains('[') {
+                return None;
+            }
+            if let Some(mapped) = map_declarations(&sheet, &change)? {
+                places.push((piece.range(), escaped(&mapped)));
+            }
+            continue;
+        }
+        for attribute in node.attributes() {
+            let value: &str = attribute.value();
+            let mapped = match attribute.name() {
+                "mask" => return None,
+                "style" => map_declarations(value, &change)?,
+                name if PAINTS.contains(&name) => map_value(name, value, &change)?,
+                _ => None,
+            };
+            if let Some(mapped) = mapped {
+                places.push((attribute.range_value(), escaped(&mapped)));
+            }
+        }
+        // What states no colour has one all the same.
+        let black = Color::black();
+        let unstated: &[(&str, Color)] = match name {
+            "svg" if node == svg.document.root_element() => &[("fill", black), ("color", black)],
+            "stop" => &[("stop-color", black)],
+            "feFlood" | "feDropShadow" => &[("flood-color", black)],
+            "feDiffuseLighting" => &[("lighting-color", Color::white())],
+            _ => &[],
+        };
+        let mut added = String::new();
+        for (property, color) in unstated {
+            if !states(node, property)
+                && let Some(value) = instead_of(property, *color, None, &change)
+            {
+                added.push_str(&format!(" {property}=\"{value}\""));
             }
         }
         if !added.is_empty() {
@@ -227,228 +226,52 @@ pub(crate) fn map_colors(svg: &[u8], change: impl Fn(Color) -> Option<Color>) ->
     checked(svg_guard::replaced(&text, places)?)
 }
 
-fn is_mask(node: Node) -> bool {
-    matches!(node.tag_name().name(), "mask" | "clipPath")
-}
-
-/// Whether a step of a filter makes colours into how much is seen.
-fn shows_by_color(node: Node) -> bool {
+/// Whether what an element makes of colours leaves alone how much is seen.
+fn keeps_opacity(node: Node) -> bool {
     if node.tag_name().name() != "feColorMatrix" {
-        return false;
+        return true;
     }
     match node.attribute("type") {
-        Some("luminanceToAlpha") => true,
-        Some("saturate" | "hueRotate") => false,
-        _ => (node.attribute("values").unwrap_or_default())
-            .split(|c: char| c.is_whitespace() || c == ',')
-            .filter(|part| !part.is_empty())
-            .skip(15)
-            .take(3)
-            .any(|part| part.parse::<f64>().is_ok_and(|number| number != 0.0)),
+        Some("saturate" | "hueRotate") => return true,
+        None | Some("matrix") => {}
+        _ => return false,
     }
-}
-
-/// What an element states for a property itself.
-fn stated<'a>(node: Node<'a, '_>, property: &str) -> Option<&'a str> {
-    (declarations(node.attribute("style").unwrap_or_default()))
-        .filter(|(name, _)| *name == property)
-        .last()
-        .map(|(_, value)| value)
-        .or_else(|| node.attribute(property))
-}
-
-/// The declarations of a style, trimmed.
-fn declarations(style: &str) -> impl Iterator<Item = (&str, &str)> {
-    style.split(';').filter_map(|part| {
-        let (name, value) = part.split_once(':')?;
-        Some((name.trim(), value.trim()))
+    let Some(values) = node.attribute("values") else {
+        return true;
+    };
+    let numbers: Option<Vec<f64>> = (values.split(|c: char| c.is_whitespace() || c == ','))
+        .filter(|part| !part.is_empty())
+        .map(|part| part.parse().ok())
+        .collect();
+    numbers.is_some_and(|numbers| {
+        numbers.len() == 20 && numbers[15..18].iter().all(|number| *number == 0.0)
     })
 }
 
-/// A rule of a style sheet, for the selectors between its commas.
-struct Rule<'a> {
-    selectors: &'a str,
-    style: &'a str,
-    has_color: bool,
+/// Whether an element states a property itself.
+fn states(node: Node, property: &str) -> bool {
+    node.attribute(property).is_some()
+        || (node.attribute("style").unwrap_or_default().split(';'))
+            .filter_map(|part| part.split_once(':'))
+            .any(|(name, _)| name.trim() == property)
 }
 
-/// The rules of a sheet without comments; those the reader passes over, such
-/// as `@media`, are left out.
-fn rules_of(sheet: &str) -> Vec<Rule<'_>> {
-    let mut rules: Vec<Rule> = Vec::new();
-    let (mut start, mut depth, mut open) = (0_usize, 0_usize, 0_usize);
-    for (at, byte) in sheet.bytes().enumerate() {
-        match byte {
-            b'{' => {
-                if depth == 0 {
-                    open = at;
-                }
-                depth += 1;
-            }
-            b'}' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    let selectors: &str = sheet.get(start..open).unwrap_or_default().trim();
-                    let style: &str = sheet.get(open + 1..at).unwrap_or_default();
-                    if !selectors.starts_with('@') && !selectors.is_empty() {
-                        rules.push(Rule {
-                            selectors,
-                            style,
-                            has_color: (declarations(style))
-                                .any(|(name, _)| PAINTS.contains(&name)),
-                        });
-                    }
-                    (start, open) = (at + 1, at + 1);
-                }
-            }
-            b';' if depth == 0 => (start, open) = (at + 1, at + 1),
-            _ => {}
-        }
+/// The text of a style or a sheet with its colours changed, or nothing if none
+/// is; `None` if they cannot be told.
+fn map_declarations(
+    text: &str,
+    change: &impl Fn(Color) -> Option<Color>,
+) -> Option<Option<String>> {
+    if UNSURE_WORDS.iter().any(|word| text.contains(word)) {
+        return None;
     }
-    rules
-}
-
-impl Rule<'_> {
-    /// The rule as it was, for the elements that keep their colours: it says
-    /// more than the changed one, and so counts before it.
-    fn write_for_kept(&self, out: &mut String) {
-        if !self.has_color {
-            return;
-        }
-        let colors: String = (self.style.split(';'))
-            .filter(|part| {
-                (part.split_once(':')).is_some_and(|(name, _)| PAINTS.contains(&name.trim()))
-            })
-            .map(|part| part.to_string() + ";")
-            .collect();
-        let mut start: char = '\n';
-        for selector in self.selectors.split(',') {
-            out.push(start);
-            out.push_str(&format!("{}[{KEPT}]", selector.trim()));
-            start = ',';
-        }
-        out.push_str(&format!("{{{colors}}}"));
-    }
-
-    /// Whether the rule may hold for an element, by its name, classes and id.
-    fn may_match(&self, node: Node) -> bool {
-        self.selectors.split(',').any(|selector| {
-            let last: &str = (selector.trim())
-                .rsplit(|c: char| c.is_whitespace() || ">+~".contains(c))
-                .next()
-                .unwrap_or_default();
-            let end: usize = last.find(['[', ':']).unwrap_or(last.len());
-            let last: &str = &last[..end];
-            let name_end: usize = last.find(['.', '#']).unwrap_or(last.len());
-            let (name, mut rest) = last.split_at(name_end);
-            if !(name.is_empty() || name == "*" || name == node.tag_name().name()) {
-                return false;
-            }
-            while let Some(kind) = rest.chars().next() {
-                let own: &str = &rest[1..];
-                let end: usize = own.find(['.', '#']).unwrap_or(own.len());
-                let has: bool = if kind == '.' {
-                    (node.attribute("class").unwrap_or_default())
-                        .split_whitespace()
-                        .any(|class| class == &own[..end])
-                } else {
-                    node.attribute("id") == Some(&own[..end])
-                };
-                if !has {
-                    return false;
-                }
-                rest = &own[end..];
-            }
-            true
-        })
-    }
-}
-
-/// The elements whose colours stay: masks and clip paths, with all they hold
-/// and refer to.
-#[derive(Default)]
-struct Kept {
-    elements: HashSet<NodeId>,
-}
-
-impl Kept {
-    fn of(svg: &SvgText, rules: &[Rule]) -> Option<Self> {
-        let mut kept = Self::default();
-        let mut waiting: Vec<Node> = (svg.document.descendants())
-            .filter(|node| is_mask(*node))
-            .collect();
-        if waiting.is_empty() {
-            return Some(kept);
-        }
-        let mut steps: usize = 0;
-        let mut spend = |count: usize| {
-            steps = steps.saturating_add(count);
-            (steps <= MAX_STEPS).then_some(())
-        };
-        let selectors: usize = rules.iter().map(|rule| rule.selectors.len()).sum();
-        let length = |node: Node| {
-            (node.attributes())
-                .map(|attribute| attribute.value().len())
-                .sum::<usize>()
-        };
-        // What it takes from around it has to be plain to see.
-        for mask in &waiting {
-            for around in mask.ancestors().skip(1).filter(Node::is_element) {
-                spend(1 + selectors + length(around))?;
-                let is_told = |rule: &Rule| !(rule.has_color && rule.may_match(around));
-                rules.iter().all(is_told).then_some(())?;
-            }
-        }
-        let named: HashMap<&str, Node> = (svg.document.descendants())
-            .filter_map(|node| Some((node.attribute("id")?, node)))
-            .collect();
-        while let Some(top) = waiting.pop() {
-            for node in top.descendants().filter(Node::is_element) {
-                spend(1)?;
-                if !kept.elements.insert(node.id()) {
-                    continue;
-                }
-                spend(selectors + length(node))?;
-                let styles = (rules.iter())
-                    .filter(|rule| rule.style.contains('#') && rule.may_match(node))
-                    .map(|rule| rule.style);
-                let values = node.attributes().map(|attribute| attribute.value());
-                for value in values.chain(styles).filter(|value| value.contains('#')) {
-                    waiting.extend(
-                        svg_guard::names_in(value)
-                            .filter_map(|name| named.get(name))
-                            .filter(|node| !kept.elements.contains(&node.id())),
-                    );
-                }
-            }
-        }
-        Some(kept)
-    }
-
-    /// The colours a mask takes from the elements around it.
-    fn inherited<'a>(mask: Node<'a, '_>) -> impl Iterator<Item = (&'static str, &'a str)> {
-        INHERITED.into_iter().filter_map(move |property| {
-            if stated(mask, property).is_some() {
-                return None;
-            }
-            let around = (mask.ancestors().skip(1))
-                .filter_map(|around| stated(around, property))
-                .find(|value| *value != "inherit");
-            let unstated = (property != "stroke").then_some("#000000");
-            Some((property, around.or(unstated)?))
-        })
-    }
-}
-
-/// The text of a style or a sheet with its colours changed; `None` if none is.
-fn map_declarations(text: &str, change: &impl Fn(Color) -> Option<Color>) -> Option<String> {
     let mut out = String::new();
     let mut copied: usize = 0;
     let mut start: usize = 0;
     for part in text.split(['{', '}', ';']) {
         if let Some((name, value)) = part.split_once(':')
-            && let Some(paint) = PAINTS.iter().find(|paint| **paint == name.trim())
-            && let Some(mapped) = map_value(paint, value, change)
+            && PAINTS.contains(&name.trim())
+            && let Some(mapped) = map_value(name.trim(), value, change)?
         {
             let at: usize = start + name.len() + 1;
             out.push_str(&text[copied..at]);
@@ -458,51 +281,66 @@ fn map_declarations(text: &str, change: &impl Fn(Color) -> Option<Color>) -> Opt
         start += part.len() + 1;
     }
     if copied == 0 {
-        return None;
+        return Some(None);
     }
     out.push_str(&text[copied..]);
-    Some(out)
+    Some(Some(out))
 }
 
-/// The value of a paint with its colour changed; `None` if it stays.
+/// The value of a paint with its colour changed, or nothing if it stays; `None`
+/// if it is not understood.
 fn map_value(
     property: &str,
     value: &str,
     change: &impl Fn(Color) -> Option<Color>,
-) -> Option<String> {
-    let mut rest: &str = value.trim_start();
+) -> Option<Option<String>> {
+    let mut rest: &str = value.trim();
+    let mut before: &str = "";
     // A colour to fall back on follows what is referred to.
     if rest.starts_with("url(") {
-        rest = rest[rest.find(')')? + 1..].trim_start();
+        let end: usize = rest.find(')')? + 1;
+        (before, rest) = (&rest[..end], rest[end..].trim_start());
+        if rest.is_empty() {
+            return Some(None);
+        }
     }
-    let at: usize = value.len() - rest.len();
+    let same = ["none", "currentColor", "currentcolor", "transparent"];
+    if same.contains(&rest) || rest.starts_with("context-") {
+        return Some(None);
+    }
     let (color, alpha, length) = color_at(rest)?;
-    let instead: Option<Color> = change(color);
-    if instead == Some(color) || instead.is_none() && !matches!(property, "fill" | "stroke") {
+    if length < rest.len() {
         return None;
     }
-    let instead: String = written(instead, alpha);
-    Some(format!("{}{instead}{}", &value[..at], &rest[length..]))
+    let instead = instead_of(property, color, alpha, change);
+    Some(instead.map(|instead| format!("{before} {instead}").trim_start().to_string()))
 }
 
-/// Apply a blip's `<a:clrChange>`: what paints in one colour paints in the
-/// other, or not at all.
-pub(crate) fn change_color(svg: &[u8], change: ImageColorChange) -> Option<Vec<u8>> {
-    let to: Option<Color> = (change.to_alpha > 0).then_some(change.to);
-    map_colors(svg, |color| {
-        if color == change.from {
-            to
-        } else {
-            Some(color)
-        }
-    })
+/// How the colour is written that takes the place of another, if one does.
+fn instead_of(
+    property: &str,
+    color: Color,
+    alpha: Option<f64>,
+    change: &impl Fn(Color) -> Option<Color>,
+) -> Option<String> {
+    match change(color) {
+        Some(instead) if instead == color => None,
+        Some(Color { r, g, b }) => Some(match alpha {
+            None => format!("#{r:02x}{g:02x}{b:02x}"),
+            Some(alpha) => format!("rgba({r}, {g}, {b}, {alpha})"),
+        }),
+        None if matches!(property, "fill" | "stroke") => Some("none".to_string()),
+        // Taken out of a gradient, it would thin the colours beside it.
+        None if property == "stop-color" => None,
+        None => Some("rgba(0, 0, 0, 0)".to_string()),
+    }
 }
 
 /// The picture seen through, as `<a:alphaModFix>` asks.
 pub(crate) fn with_opacity(svg: &[u8], opacity: f64) -> Option<Vec<u8>> {
     let opacity: f64 = opacity.clamp(0.0, 1.0);
     let text = svg_guard::text_of(svg);
-    SvgText::parse(&text)?.wrapped(&format!("opacity=\"{opacity}\""), |_| String::new())
+    SvgText::parse(&text)?.within(&format!("opacity:{opacity}"), "")
 }
 
 fn escaped(value: &str) -> String {
@@ -511,16 +349,6 @@ fn escaped(value: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
-}
-
-fn written(color: Option<Color>, alpha: Option<f64>) -> String {
-    match (color, alpha) {
-        (None, _) => "none".to_string(),
-        (Some(color), None) => format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b),
-        (Some(color), Some(alpha)) => {
-            format!("rgba({}, {}, {}, {alpha})", color.r, color.g, color.b)
-        }
-    }
 }
 
 /// The colour a text begins with, how much is seen of it if that is stated,

@@ -1808,13 +1808,23 @@ fn text_that_a_camera_hides_is_told_of_and_may_be_kept() {
     let fill = r#"<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>"#;
     let deep = r#"<a:sp3d extrusionH="127000"/>"#;
     // How the text is shown, and whether there is a warning.
-    let shown = |turn: u32, paint: &str, solid: &str, all: bool| {
+    let shown_with = |turn: u32, paint: &str, solid: &str, all: bool, is_texts: bool| {
         let shape = make_placeholder_sp(r#"type="body" idx="1""#, None, "Hello").replace(
             "<p:spPr/>",
             &format!(
                 r#"<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2540000" cy="1270000"/></a:xfrm><a:prstGeom prst="rect"/>{paint}<a:scene3d><a:camera prst="orthographicFront"><a:rot lat="0" lon="{turn}" rev="0"/></a:camera><a:lightRig rig="threePt" dir="t"/></a:scene3d>{solid}</p:spPr>"#
             ),
         );
+        // The same camera, looking at the text alone.
+        let scene = shape.find("<a:scene3d>").unwrap()..shape.find("</p:spPr>").unwrap();
+        let shape = if is_texts {
+            let body = format!("<a:bodyPr>{}</a:bodyPr>", &shape[scene.clone()]);
+            shape
+                .replace(&shape[scene], "")
+                .replace("<a:bodyPr/>", &body)
+        } else {
+            shape
+        };
         let data = build_test_pptx_with_layout_master(
             SLIDE_CX,
             SLIDE_CY,
@@ -1843,6 +1853,8 @@ fn text_that_a_camera_hides_is_told_of_and_may_be_kept() {
         let is_told = (warnings.iter()).any(|it| it.to_string().contains("3-D view hides"));
         (seen, is_told)
     };
+    let shown =
+        |turn: u32, paint: &str, solid: &str, all: bool| shown_with(turn, paint, solid, all, false);
     let (behind, side) = (10_800_000, 5_400_000);
     assert_eq!(shown(2_400_000, fill, deep, false), (Some("turned"), false));
     assert_eq!(shown(behind, "", deep, false), (Some("mirrored"), false));
@@ -1851,6 +1863,11 @@ fn text_that_a_camera_hides_is_told_of_and_may_be_kept() {
         assert_eq!(shown(turn, fill, solid, false), (None, true));
         assert_eq!(shown(turn, fill, solid, true), (Some("flat"), false));
     }
+    assert_eq!(shown_with(side, fill, "", false, true), (None, true));
+    assert_eq!(
+        shown_with(side, fill, "", true, true),
+        (Some("flat"), false)
+    );
 }
 
 #[test]
