@@ -716,6 +716,78 @@ fn test_svg_blip_is_preferred_over_base_raster() {
     assert_eq!(img.data, svg_data);
 }
 
+const SVG_BESIDE_PNG: &str = r#"<a:blip r:embed="rId3"><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rId4"/></a:ext></a:extLst></a:blip><a:stretch><a:fillRect/></a:stretch>"#;
+
+/// A deck whose slide 1 shows `files`, the first as `rId3`, by `fill`.
+fn deck_of_picture(fill: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
+    let pic = make_custom_pic_xml(0, 0, 1_000_000, 1_000_000, fill);
+    let images = files
+        .iter()
+        .enumerate()
+        .map(|(at, (name, data))| TestSlideImage {
+            rid: format!("rId{}", at + 3),
+            path: format!("../media/{name}"),
+            data: data.to_vec(),
+            relationship_type: None,
+        });
+    let slide = (make_slide_xml(&[pic.clone(), pic]), images.collect());
+    build_test_pptx_with_images(SLIDE_CX, SLIDE_CY, &[slide])
+}
+
+#[test]
+fn an_svg_that_cannot_be_read_gives_way_to_the_picture_beside_it() {
+    let bmp = make_test_bmp();
+    let files: [(&str, &[u8]); 2] = [("a.bmp", &bmp), ("b.svg", b"<svg><rect></svg>")];
+    let deck = deck_of_picture(SVG_BESIDE_PNG, &files);
+    let (doc, _) = PptxParser.parse(&deck, &ConvertOptions::default()).unwrap();
+    let image = get_image(&first_fixed_page(&doc).elements[0]);
+    assert_eq!(image.format, ImageFormat::Bmp);
+}
+
+#[test]
+fn an_svg_gradient_that_would_end_the_process_is_replaced_with_a_warning() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 20"><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="100" spreadMethod="repeat" gradientTransform="matrix(1e-20 1e-21 -.1 1 5 5)"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="30" height="20" fill="url(#g)"/></svg>"##;
+    let bmp = make_test_bmp();
+    let files: [(&str, &[u8]); 2] = [("a.bmp", &bmp), ("b.svg", svg.as_bytes())];
+    let deck = deck_of_picture(SVG_BESIDE_PNG, &files);
+    let options = ConvertOptions::default();
+    let result = crate::convert_bytes(&deck, crate::config::Format::Pptx, &options).unwrap();
+    let told = result.warnings.iter().map(ToString::to_string);
+    let told: Vec<String> = told.filter(|text| text.contains("SVG")).collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("plain color"), "{told:?}");
+}
+
+#[test]
+fn a_metafile_that_leaves_something_out_is_told_of_once() {
+    // A WMF of one filled box, and a bitmap past what is decoded.
+    let mut wmf: Vec<u8> = Vec::new();
+    let mut record = |kind: u16, words: &[i16]| {
+        wmf.extend((words.len() as u32 + 3).to_le_bytes());
+        wmf.extend(kind.to_le_bytes());
+        wmf.extend(words.iter().flat_map(|word| word.to_le_bytes()));
+    };
+    record(0x020C, &[100, 100]);
+    record(0x02FC, &[0, 255, 0, 0]);
+    record(0x012D, &[0]);
+    record(0x061D, &[0x21, 0xF0, 50, 50, 0, 0]);
+    let mut blit = vec![0x20, 0xCC, 1, 2, 0, 0, 10, 20, 5, 6];
+    blit.extend([40, 0, 20_000, 0, 20_000, 0, 1, 24]);
+    blit.extend([0; 14]);
+    record(0x0B41, &blit);
+    record(0, &[]);
+    let header = [1i16, 9, 0x300, 0, 0, 0, 0, 0, 0];
+    let header: Vec<u8> = header.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let fill = r#"<a:blip r:embed="rId3"/><a:stretch><a:fillRect/></a:stretch>"#;
+    let deck = deck_of_picture(fill, &[("a.wmf", &[header, wmf].concat())]);
+    let options = ConvertOptions::default();
+    let result = crate::convert_bytes(&deck, crate::config::Format::Pptx, &options).unwrap();
+    let told: Vec<String> = result.warnings.iter().map(ToString::to_string).collect();
+    let told: Vec<&String> = told.iter().filter(|text| text.contains("a.wmf")).collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("part of it omitted"), "{told:?}");
+}
+
 #[test]
 fn test_src_rect_crop_is_extracted() {
     let bmp_data = make_test_bmp();

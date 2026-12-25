@@ -28,7 +28,7 @@ pub(super) fn is_emf(data: &[u8]) -> bool {
     read_u32(data, 0) == Some(1) && data.get(40..44) == Some(b" EMF")
 }
 
-pub(super) fn play(data: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn play(data: &[u8]) -> Option<super::Picture> {
     let mut player = Player {
         dc: DeviceContext::new(),
         objects: HashMap::new(),

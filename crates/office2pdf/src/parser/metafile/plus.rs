@@ -345,7 +345,7 @@ impl Plus {
                     self.dpi = f64::from(dpi);
                 }
             }
-            0x4008 => return self.object(flags, data),
+            0x4008 => return self.object(dc, flags, data),
             0x4009 => {
                 let color = Argb(read_u32(data, 0)?);
                 if let Some([left, top, right, bottom]) = dc.frame {
@@ -550,6 +550,7 @@ impl Plus {
                 let count = read_u32(data, 8)? as usize;
                 let bounds = rect(data, 12, false)?;
                 let bytes = data.get(28..)?;
+                dc.losses.is_cut_short |= count > text::MAX_CHARS;
                 let units: Vec<u16> = bytes
                     .as_chunks::<2>()
                     .0
@@ -832,7 +833,7 @@ impl Plus {
         let positions_at = 16 + bytes.len();
         let positions = points(data, positions_at, count, false)?;
         if options & IS_TEXT == 0 || options & IS_VERTICAL != 0 {
-            tracing::warn!("a metafile's text is stored as glyph numbers and is left out");
+            dc.losses.has_glyph_numbers |= count > 0;
             return Some(false);
         }
         let Some(size) = self.text_state(dc, font, color) else {
@@ -859,6 +860,7 @@ impl Plus {
                 || (last.1 == next.1 && (0.0..3.0 * size).contains(&(next.0 - last.0)))
         };
         let mut start = 0;
+        dc.losses.is_cut_short |= units.len() > text::MAX_CHARS;
         while start < units.len().min(text::MAX_CHARS) {
             let end = (start + 1..units.len())
                 .find(|&at| !follows(at))
@@ -940,7 +942,7 @@ impl Plus {
 
     // ── Objects ─────────────────────────────────────────────────────────
 
-    fn object(&mut self, flags: u16, data: &[u8]) -> Option<bool> {
+    fn object(&mut self, dc: &mut DeviceContext, flags: u16, data: &[u8]) -> Option<bool> {
         const CONTINUES: u16 = 0x8000;
         let place = flags & !CONTINUES;
         if flags & CONTINUES != 0 {
@@ -951,6 +953,8 @@ impl Plus {
             };
             if bytes.len() + data.len() <= MAX_OBJECT {
                 bytes.extend(&data[4..]);
+            } else {
+                dc.losses.is_cut_short = true;
             }
             if bytes.len() < total {
                 return None;

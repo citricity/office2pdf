@@ -364,6 +364,7 @@ fn paint_characters(dc: &mut DeviceContext, record: TextRecord, matrix: &Matrix)
     let font = dc.state.font.clone();
     let align = dc.state.text_align;
     let mut characters: Vec<(char, Option<f64>)> = Vec::new();
+    dc.losses.is_cut_short |= record.text.len() > MAX_CHARS;
     for (index, &character) in record.text.iter().take(MAX_CHARS).enumerate() {
         let step = record
             .steps

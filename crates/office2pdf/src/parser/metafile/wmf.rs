@@ -43,7 +43,7 @@ fn header_offset(data: &[u8]) -> Option<usize> {
     (memory_or_disk && read_u16(data, offset + 2)? == 9).then_some(offset)
 }
 
-pub(super) fn play(data: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn play(data: &[u8]) -> Option<super::Picture> {
     let header = header_offset(data)?;
     let mut player = Player {
         dc: DeviceContext::new(),

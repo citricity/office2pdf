@@ -1,4 +1,4 @@
-use super::{convert_to_svg, is_metafile};
+use super::{Losses, convert_to_svg, is_metafile};
 
 // ── Building blocks ─────────────────────────────────────────────────────
 
@@ -57,7 +57,7 @@ fn wmf(width: i16, height: i16, records: &[Vec<u8>]) -> Vec<u8> {
 }
 
 fn svg(data: &[u8]) -> String {
-    String::from_utf8(convert_to_svg(data).expect("the metafile paints")).unwrap()
+    String::from_utf8(convert_to_svg(data).expect("the metafile paints").svg).unwrap()
 }
 
 fn wmf_brush(colorref: u32) -> Vec<u8> {
@@ -956,8 +956,8 @@ fn damaged_emf_plus_records_end() {
             }
         }
         let svg = convert_to_svg(&emf(100, 100, &[comment(&records)]));
-        if let Some(svg) = svg {
-            let svg = String::from_utf8(svg).unwrap();
+        if let Some(picture) = svg {
+            let svg = String::from_utf8(picture.svg).unwrap();
             for odd in ["NaN", "inf"] {
                 let at = svg.find(odd).unwrap_or(0);
                 assert_eq!(
@@ -1347,4 +1347,43 @@ fn text_hangs_by_the_fonts_table_of_heights() {
     assert_eq!(baseline(-100, 0), (90.0, 100.0));
     // A cell of 23 holds 19 and 4, the size 20.
     assert_eq!(baseline(23, 0), (19.0, 20.0));
+}
+
+#[test]
+fn what_a_picture_leaves_out_is_known() {
+    let losses = |data: &[u8]| convert_to_svg(data).expect("it paints").losses;
+    let paint = wmf_patblt(0, 0, 50, 50);
+    let brush = [wmf_brush(0x0000FF), wmf_select(0), paint.clone()].concat();
+    let small = dib(1, 24, &[], &[0, 0, 0, 0]);
+    let mut huge = small.clone();
+    huge[4..8].copy_from_slice(&20_000i32.to_le_bytes());
+    huge[8..12].copy_from_slice(&20_000i32.to_le_bytes());
+    let blit = |dib: &[u8]| {
+        losses(&wmf(
+            100,
+            100,
+            &[brush.clone(), wmf_stretch_blt(0x00CC_0020, dib)],
+        ))
+    };
+    assert_eq!(blit(&small), Losses::default());
+    assert!(blit(&huge).is_cut_short);
+    // More than may be drawn, in few bytes each.
+    let many = vec![paint; 400_001];
+    assert!(losses(&wmf(100, 100, &[brush.clone(), many.concat()])).is_cut_short);
+
+    let run = |options: i32| {
+        let mut body = i32s(&[0xFF00_0000u32 as i32, options, 0, 1, 65]);
+        body.truncate(18);
+        body.extend(f32s(&[50.0, 100.0]));
+        let records = [
+            plus_header(false),
+            plus_font(1, "Arial"),
+            plus(0x4036, 0x8001, &body),
+            plus_fill(0xFFFF_0000),
+        ];
+        losses(&emf(100, 100, &[comment(&records)]))
+    };
+    assert_eq!(run(1), Losses::default());
+    assert!(run(0).has_glyph_numbers && !run(0).is_cut_short);
+    assert!(run(3).has_glyph_numbers);
 }

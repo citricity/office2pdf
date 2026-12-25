@@ -1,7 +1,9 @@
 use crate::parser::chart_style::parse_chart_with_style;
 
 use super::*;
+use crate::parser::metafile::{self, Losses};
 use crate::parser::xml_util::OpenGroups;
+use crate::render::svg_guard::{self, Checked, Room};
 
 /// Build the .rels path for a given file path.
 ///
@@ -131,8 +133,22 @@ fn load_image_asset<R: Read + std::io::Seek>(
     let path = target_path(part, target);
     let mut data = Vec::new();
     archive.by_name(&path).ok()?.read_to_end(&mut data).ok()?;
-    let (data, source) = normalize_slide_image_asset(target, data);
+    let mut losses = Losses::default();
+    // By content: decks carry EMF data in a `.wmf` part and PNG data in an
+    // `.emf` part, and PowerPoint draws both.
+    let (data, source) = if metafile::is_metafile(&data) {
+        match metafile::convert_to_svg(&data) {
+            Some(picture) => {
+                losses = picture.losses;
+                (picture.svg, SlideImageSource::Supported(ImageFormat::Svg))
+            }
+            None => (data, SlideImageSource::Unsupported),
+        }
+    } else {
+        normalize_slide_image_asset(target, data)
+    };
     Some(SlideImageAsset {
+        losses,
         path,
         data: data.into(),
         source,
@@ -751,18 +767,13 @@ fn image_format_from_ext(path: &str) -> Option<ImageFormat> {
 }
 
 fn normalize_slide_image_asset(target: &str, data: Vec<u8>) -> (Vec<u8>, SlideImageSource) {
-    // By content: decks carry EMF data in a `.wmf` part and PNG data in an
-    // `.emf` part, and PowerPoint draws both.
-    if crate::parser::metafile::is_metafile(&data) {
-        return match crate::parser::metafile::convert_to_svg(&data) {
-            Some(svg) => (svg, SlideImageSource::Supported(ImageFormat::Svg)),
-            None => (data, SlideImageSource::Unsupported),
-        };
-    }
-
     if let Some(format) = image_format_from_ext(target) {
         if format == ImageFormat::Svg {
-            return (data, SlideImageSource::Supported(format));
+            // One that cannot be drawn gives way to the PNG kept beside it.
+            return match svg_guard::check(&data, &mut Room::default(), || 1, || None) {
+                Checked::Refused => (data, SlideImageSource::Unsupported),
+                Checked::Safe | Checked::Mended(_) => (data, SlideImageSource::Supported(format)),
+            };
         }
         return match crate::parser::drawingml::validated_raster_format(&data) {
             Some(actual_format) => (data, SlideImageSource::Supported(actual_format)),

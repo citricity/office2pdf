@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use super::shapes::Path;
 use super::text::Font;
+use super::{Losses, Picture};
 use crate::parser::emf::bitmap;
 
 /// `[a b c d e f]`: `x' = a·x + c·y + e`, `y' = b·x + d·y + f`.
@@ -326,6 +327,8 @@ struct Shape {
 }
 
 pub(super) struct DeviceContext {
+    /// What was asked for and is not drawn.
+    pub(super) losses: Losses,
     /// The device box the picture's frame shows, `[left, top, right, bottom]`.
     pub(super) frame: Option<[f64; 4]>,
     pub(super) pixels_per_mm: Point,
@@ -415,6 +418,7 @@ impl DeviceContext {
             tile_paints: HashMap::new(),
             last_rect_clip: None,
             bounds: None,
+            losses: Losses::default(),
         }
     }
 
@@ -425,9 +429,21 @@ impl DeviceContext {
     }
 
     /// Whether nothing more is to be drawn: a small file can ask for far more
-    /// work than it takes to store.
-    pub(super) fn is_full(&self) -> bool {
-        self.svg.len() >= MAX_OUTPUT || self.elements >= MAX_ELEMENTS || self.points >= MAX_POINTS
+    /// work than it takes to store. Asked only by what would draw, so a yes
+    /// is noted as something lost.
+    pub(super) fn is_full(&mut self) -> bool {
+        let is_full = self.svg.len() >= MAX_OUTPUT
+            || self.elements >= MAX_ELEMENTS
+            || self.points >= MAX_POINTS;
+        self.losses.is_cut_short |= is_full;
+        is_full
+    }
+
+    /// Whether this much more markup may be written; a no is noted.
+    fn has_room(&mut self, length: usize) -> bool {
+        let has_room = !self.is_full() && self.svg.len().saturating_add(length) <= MAX_OUTPUT;
+        self.losses.is_cut_short |= !has_room;
+        has_room
     }
 
     /// Count points about to be placed.
@@ -442,6 +458,7 @@ impl DeviceContext {
         if fits {
             self.pixels += pixels;
         }
+        self.losses.is_cut_short |= !fits;
         fits
     }
 
@@ -450,7 +467,7 @@ impl DeviceContext {
     }
 
     /// The SVG document, or `None` when nothing was painted.
-    pub(super) fn finish(mut self) -> Option<Vec<u8>> {
+    pub(super) fn finish(mut self) -> Option<Picture> {
         self.flush_pending();
         self.muted = false;
         self.end_see_through();
@@ -460,17 +477,18 @@ impl DeviceContext {
         if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
             return None;
         }
-        Some(
-            format!(
-                "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{} {} {} {}\">\n{}</svg>\n",
-                number(left),
-                number(top),
-                number(width),
-                number(height),
-                self.svg
-            )
-            .into_bytes(),
-        )
+        let svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{} {} {} {}\">\n{}</svg>\n",
+            number(left),
+            number(top),
+            number(width),
+            number(height),
+            self.svg
+        );
+        Some(Picture {
+            svg: svg.into_bytes(),
+            losses: self.losses,
+        })
     }
 
     /// The transform from logical to device units.
@@ -696,6 +714,7 @@ impl DeviceContext {
             return paint.clone();
         }
         if self.tile_paints.len() >= MAX_TILES || self.is_full() {
+            self.losses.is_cut_short = true;
             return None;
         }
         let paint: Option<String> = self.new_tile_paint(&tile, color);
@@ -736,7 +755,7 @@ impl DeviceContext {
             return Some(format!("url(#mt{id})"));
         }
         let uri: String = bitmap::data_uri(&image)?;
-        if self.is_full() || self.svg.len().saturating_add(uri.len()) > MAX_OUTPUT {
+        if !self.has_room(uri.len()) {
             return None;
         }
         self.flush_pending();
@@ -821,7 +840,7 @@ impl DeviceContext {
     /// Write a picture once, for [`Self::emit_defined_image`] to place.
     pub(super) fn define_image(&mut self, image: &image::RgbaImage) -> Option<DefinedImage> {
         let uri = bitmap::data_uri(image)?;
-        if self.is_full() || self.svg.len().saturating_add(uri.len()) > MAX_OUTPUT {
+        if !self.has_room(uri.len()) {
             return None;
         }
         self.elements += 2;
@@ -846,10 +865,13 @@ impl DeviceContext {
     pub(super) fn emit_defined_image(&mut self, corners: [Point; 4], image: &mut DefinedImage) {
         let uses = image.uses + 1;
         let pixels = u64::from(image.size.0) * u64::from(image.size.1);
-        if self.muted
-            || image.length.saturating_mul(uses) > MAX_OUTPUT
+        if self.muted {
+            return;
+        }
+        if image.length.saturating_mul(uses) > MAX_OUTPUT
             || pixels.saturating_mul(uses as u64) > MAX_PIXELS
         {
+            self.losses.is_cut_short = true;
             return;
         }
         image.uses = uses;
@@ -957,10 +979,7 @@ impl DeviceContext {
     pub(super) fn define_clip(&mut self, path: &Path, even_odd: bool) -> u32 {
         self.next_id += 1;
         let id = self.next_id;
-        if self.is_full() {
-            return id;
-        }
-        if self.svg.len().saturating_add(path.data().len()) <= MAX_OUTPUT {
+        if self.has_room(path.data().len()) {
             self.elements += 2;
             let rule = if even_odd {
                 " clip-rule=\"evenodd\""
@@ -1226,9 +1245,7 @@ impl DeviceContext {
         }
         self.flush_pending();
         self.end_see_through();
-        if self.is_full()
-            || !bounds.iter().all(|value| value.abs() <= MAX_COORDINATE)
-            || self.svg.len().saturating_add(markup.len()) > MAX_OUTPUT
+        if !bounds.iter().all(|value| value.abs() <= MAX_COORDINATE) || !self.has_room(markup.len())
         {
             return;
         }
@@ -1372,7 +1389,11 @@ pub(super) fn decode_picture(dc: &mut DeviceContext, data: &[u8]) -> Option<imag
             .ok()
     };
     let (width, height) = reader()?.into_dimensions().ok()?;
-    if u64::from(width) * u64::from(height) * 4 > MAX_BYTES || !dc.may_decode(width, height) {
+    let is_too_large = width.max(height) > MAX_SIDE
+        || u64::from(width) * u64::from(height) * 4 > MAX_BYTES
+        || !dc.may_decode(width, height);
+    if is_too_large {
+        dc.losses.is_cut_short = true;
         return None;
     }
     let mut reader = reader()?;
