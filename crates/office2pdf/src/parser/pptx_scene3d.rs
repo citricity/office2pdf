@@ -32,6 +32,8 @@ const NEAREST_SHARE: f64 = 0.02;
 const LONGEST_DEPTH: f64 = 7200.0;
 /// An outline with more edges than this casts no sides.
 const MAX_SIDE_EDGES: usize = 4000;
+/// How much of a shape of translucent powder shows.
+const POWDER_OPACITY: f64 = 0.72;
 const CURVE_STEPS: usize = 24;
 
 /// How far a rig that states no `a:rot` is turned, by its `a:lightRig/@dir`.
@@ -71,6 +73,8 @@ pub(super) struct Scene3d {
     rig: Option<String>,
     rig_turn: (f64, f64, f64),
     material: Material,
+    /// The material lets what lies behind the shape through.
+    see_through: bool,
     bevel: Option<Bevel>,
     /// How far in front of the slide the shape stands.
     lift: f64,
@@ -91,6 +95,7 @@ impl Default for Scene3d {
             rig: None,
             rig_turn: (0.0, 0.0, 0.0),
             material: Material::default(),
+            see_through: false,
             bevel: None,
             lift: 0.0,
             depth: 0.0,
@@ -260,6 +265,7 @@ impl Scene3d {
         let preset: String = get_attr_str(element, b"prstMaterial").unwrap_or_default();
         self.wireframe = preset == "legacyWireframe";
         self.material = material(&preset);
+        self.see_through = preset == "translucentPowder";
     }
 
     fn read_bevel(&mut self, element: &BytesStart<'_>) {
@@ -338,6 +344,19 @@ impl Scene3d {
                     self.contour_color = color;
                 }
             }
+        }
+    }
+
+    /// The solid this describes, before the camera and the lights of `view`.
+    pub(super) fn seen_as(self, view: &Scene3d) -> Scene3d {
+        Scene3d {
+            lens: view.lens,
+            turn: view.turn,
+            zoom: view.zoom,
+            carries_lights: view.carries_lights,
+            rig: view.rig.clone(),
+            rig_turn: view.rig_turn,
+            ..self
         }
     }
 
@@ -499,6 +518,47 @@ pub(super) struct SceneFrame {
     pub(super) width: f64,
     pub(super) height: f64,
     pub(super) rotation_deg: f64,
+    /// The clockwise turn of each element in the plane the camera sees, about
+    /// its own middle: a shape's in a diagram seen as a whole.
+    pub(super) own_turn_deg: f64,
+}
+
+/// How a diagram is seen as a whole, by its style's camera.
+#[derive(Debug, Clone)]
+pub(super) struct DiagramView {
+    pub(super) scene: Scene3d,
+    /// The diagram's extent.
+    pub(super) frame: SceneFrame,
+}
+
+impl DiagramView {
+    /// The view that a diagram's quick style gives it, unless that looks
+    /// straight at the slide.
+    pub(super) fn read(quick_style: &str, (width, height): (f64, f64)) -> Option<Self> {
+        let mut reader = Reader::from_str(quick_style);
+        loop {
+            match reader.read_event() {
+                Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"scene3d" => break,
+                // The labels' own scenes come after the diagram's.
+                Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"styleLbl" => return None,
+                Ok(Event::Eof) | Err(_) => return None,
+                _ => {}
+            }
+        }
+        let mut scene = Scene3d::default();
+        scene.read_scene(&mut reader);
+        (!scene.faces_viewer()).then_some(DiagramView {
+            scene,
+            frame: SceneFrame {
+                x: 0.0,
+                y: 0.0,
+                width,
+                height,
+                rotation_deg: 0.0,
+                own_turn_deg: 0.0,
+            },
+        })
+    }
 }
 
 struct Projection {
@@ -509,6 +569,8 @@ struct Projection {
     centre: Point,
     half: Point,
     turn: Point,
+    /// Sine and cosine of [`SceneFrame::own_turn_deg`].
+    own_turn: Point,
 }
 
 impl Projection {
@@ -522,6 +584,7 @@ impl Projection {
             centre: (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0),
             half: (frame.width / 2.0, frame.height / 2.0),
             turn: (sin, cos),
+            own_turn: frame.own_turn_deg.to_radians().sin_cos(),
         }
     }
 
@@ -559,6 +622,12 @@ impl Projection {
             self.centre.0 + px * cos - py * sin,
             self.centre.1 + px * sin + py * cos,
         )
+    }
+
+    /// A point given from its element's middle, turned with the element.
+    fn turned(&self, (x, y): Point) -> Point {
+        let (sin, cos) = self.own_turn;
+        (x * cos - y * sin, x * sin + y * cos)
     }
 
     /// The linear part of the projection around a point of the front face, as
@@ -792,6 +861,9 @@ pub(super) fn show_scene(
             if let Some(shade) = shade {
                 light(shape, shade);
             }
+            if scene.see_through {
+                shape.opacity = Some(shape.opacity.unwrap_or(1.0) * POWDER_OPACITY);
+            }
             let lined: bool = shape
                 .stroke
                 .as_ref()
@@ -829,7 +901,10 @@ pub(super) fn show_scene(
                     .map(|(ring, closed)| {
                         let ring = ring
                             .into_iter()
-                            .map(|(x, y)| projection.see((x + middle.0, y + middle.1), depth))
+                            .map(|point| {
+                                let (x, y) = projection.turned(point);
+                                projection.see((x + middle.0, y + middle.1), depth)
+                            })
                             .collect();
                         (ring, closed)
                     })
@@ -850,7 +925,14 @@ pub(super) fn show_scene(
             FixedElementKind::TextBox(_) if seen_from_behind => {}
             _ => {
                 let (x, y) = projection.see(middle, depth);
-                let matrix: [f64; 4] = projection.slope(middle);
+                let [xx, xy, yx, yy]: [f64; 4] = projection.slope(middle);
+                let (sin, cos) = projection.own_turn;
+                let matrix: [f64; 4] = [
+                    xx * cos + xy * sin,
+                    xy * cos - xx * sin,
+                    yx * cos + yy * sin,
+                    yy * cos - yx * sin,
+                ];
                 if !matrix.iter().all(|value| value.is_finite()) {
                     continue;
                 }
@@ -881,6 +963,7 @@ pub(super) fn show_text_scene(elements: Vec<FixedElement>, scene: &Scene3d) -> V
         width: 0.0,
         height: 0.0,
         rotation_deg: 0.0,
+        own_turn_deg: 0.0,
     };
     let projection = Projection::new(scene, &frame);
     let matrix: [f64; 4] = projection.slope((0.0, 0.0));
@@ -1132,7 +1215,10 @@ fn side_faces(
         .map(|(ring, closed)| {
             let ring = ring
                 .into_iter()
-                .map(|(x, y)| (x + middle.0, y + middle.1))
+                .map(|point| {
+                    let (x, y) = projection.turned(point);
+                    (x + middle.0, y + middle.1)
+                })
                 .collect();
             (ring, closed)
         })

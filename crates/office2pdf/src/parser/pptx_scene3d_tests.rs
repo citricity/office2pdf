@@ -6,6 +6,7 @@ const FRAME: SceneFrame = SceneFrame {
     width: 200.0,
     height: 100.0,
     rotation_deg: 0.0,
+    own_turn_deg: 0.0,
 };
 
 fn scene(xml: &str) -> Scene3d {
@@ -258,6 +259,16 @@ fn a_material_changes_the_light() {
     assert!(lit("metal") > lit("plastic") && lit("plastic") > 0x99);
 }
 
+#[test]
+fn translucent_powder_shows_what_lies_behind() {
+    let powder = scene(r#"<x><a:sp3d prstMaterial="translucentPowder"/></x>"#);
+    let shown = show_scene(vec![rectangle(PALE)], &powder, FRAME);
+    match &shown[0].kind {
+        FixedElementKind::Shape(shape) => assert_eq!(shape.opacity, Some(0.72)),
+        other => panic!("a shape, got {other:?}"),
+    }
+}
+
 /// A bevel is drawn with the finished shape, which then is not lit here.
 #[test]
 fn a_bevel_becomes_a_relief_only_where_the_shape_faces_the_viewer() {
@@ -470,4 +481,38 @@ fn sides_facing_away_are_painted_first() {
         })
         .collect();
     assert_eq!(seen, [false, false, true, true]);
+}
+
+/// A diagram's quick style may look at the whole of it from the side: its
+/// shapes stay in one plane, turned ones too.
+#[test]
+fn a_diagrams_style_turns_it_as_a_whole() {
+    let style = |camera: &str| {
+        format!(
+            r#"<dgm:styleDef xmlns:dgm="d" xmlns:a="a"><dgm:scene3d><a:camera prst="{camera}"/><a:lightRig rig="threePt" dir="t"/></dgm:scene3d><dgm:styleLbl name="node0"><dgm:scene3d><a:camera prst="isometricLeftDown"/></dgm:scene3d></dgm:styleLbl></dgm:styleDef>"#
+        )
+    };
+    let size = (600.0, 400.0);
+    assert!(DiagramView::read(&style("orthographicFront"), size).is_none());
+    assert!(DiagramView::read("<broken", size).is_none());
+    let view = DiagramView::read(&style("isometricRightUp"), size).unwrap();
+
+    let shown = |x: f64, own_turn_deg: f64| -> FixedElement {
+        let mut shape = rectangle(PALE);
+        (shape.x, shape.y, shape.width, shape.height) = (x, 150.0, 100.0, 100.0);
+        let frame = SceneFrame {
+            own_turn_deg,
+            ..view.frame
+        };
+        let scene = Scene3d::default().seen_as(&view.scene);
+        show_scene(vec![shape], &scene, frame).remove(0)
+    };
+    // Straight above one another on the screen's slope, not each about itself.
+    let (left, right) = (shown(0.0, 0.0), shown(500.0, 0.0));
+    assert!((left.y - right.y).abs() > 100.0, "{} {}", left.y, right.y);
+    assert!((left.width - right.width).abs() < 1e-6);
+    // A square turned a quarter covers the same place.
+    let turned = shown(0.0, 90.0);
+    assert!((turned.x - left.x).abs() < 1e-6 && (turned.height - left.height).abs() < 1e-6);
+    assert!(shown(0.0, 45.0).width > left.width + 10.0);
 }

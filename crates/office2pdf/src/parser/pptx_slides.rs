@@ -15,7 +15,9 @@ use super::placeholders::PlaceholderGeometryMap;
 use super::preset_geometry::{
     GeometrySource, ResolvedGeometry, flip_text_rect, paint_paths, resolve_paths, resolve_preset,
 };
-use super::scene3d::{Scene3d, SceneFrame, effect_style_scene, show_scene, show_text_scene};
+use super::scene3d::{
+    DiagramView, Scene3d, SceneFrame, effect_style_scene, show_scene, show_text_scene,
+};
 use super::text_paint::{cast_effects, fill_with_gradient, leave_unfilled, outline_glyphs};
 use super::text_warp::{TextWarp, turn_text, warp_text};
 use super::theme::{keeps_to_page, resolve_effects_ref, resolve_theme_line_color};
@@ -197,14 +199,21 @@ pub(super) fn parse_smartart_drawing(
     color_map: &ColorMapData,
     images: &SlideImageMap,
     (frame_x_pt, frame_y_pt): (f64, f64),
+    view: Option<&DiagramView>,
     choices: SlideChoices,
 ) -> Vec<FixedElement> {
     let mut defaults = PptxTextBodyStyleDefaults::default();
     // PowerPoint states it in every drawing it caches.
     defaults.default_run.pair_kerning = Some(super::theme::BUILT_IN_KERNING);
-    let Ok((mut elements, _warnings)) =
-        parse_drawing(drawing_xml, theme, color_map, images, choices, &defaults)
-    else {
+    let Ok((mut elements, _warnings)) = parse_drawing(
+        drawing_xml,
+        theme,
+        color_map,
+        images,
+        choices,
+        &defaults,
+        view,
+    ) else {
         return Vec::new();
     };
     for element in &mut elements {
@@ -241,7 +250,15 @@ pub(super) fn parse_cached_drawing(
     choices: SlideChoices,
 ) -> Result<(Vec<FixedElement>, Vec<ConvertWarning>), ConvertError> {
     let defaults = PptxTextBodyStyleDefaults::default();
-    parse_drawing(drawing_xml, theme, color_map, images, choices, &defaults)
+    parse_drawing(
+        drawing_xml,
+        theme,
+        color_map,
+        images,
+        choices,
+        &defaults,
+        None,
+    )
 }
 
 fn parse_drawing(
@@ -251,6 +268,7 @@ fn parse_drawing(
     images: &SlideImageMap,
     choices: SlideChoices,
     text_defaults: &PptxTextBodyStyleDefaults,
+    diagram_view: Option<&DiagramView>,
 ) -> Result<(Vec<FixedElement>, Vec<ConvertWarning>), ConvertError> {
     let selected_xml = super::compatibility::select_alternate_content(drawing_xml)?;
     let shown_xml: Cow<'_, str> = if choices.include_hidden_objects {
@@ -275,6 +293,7 @@ fn parse_drawing(
         background: &background,
         links: None,
         groups: &[],
+        diagram_view,
         choices,
     };
     let parsed: ParsedSlidePart = parse_slide_xml_inner(&drawing_xml, &ctx, false, None)?;
@@ -527,6 +546,7 @@ fn build_background_image_element<R: Read + std::io::Seek>(
         background: &ResolvedBackground::default(),
         links: None,
         groups: &[],
+        diagram_view: None,
         choices: SlideChoices::default(),
     };
     let emu = |length: f64| (length * 12_700.0).round() as i64;
@@ -684,6 +704,7 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
         background: &background,
         links: Some(&slide_links),
         groups: &[],
+        diagram_view: None,
         choices,
     };
     let slide_part: ParsedSlidePart =
@@ -1949,6 +1970,7 @@ fn stage_scene(
         width: emu_to_pt(cx),
         height: emu_to_pt(cy),
         rotation_deg: rotation_deg.unwrap_or(0.0),
+        own_turn_deg: 0.0,
     };
     if !scene.faces_viewer() {
         *rotation_deg = None;
@@ -3057,6 +3079,8 @@ pub(super) struct SlideParseContext<'a> {
     pub(super) links: Option<&'a super::links::PartLinks<'a>>,
     /// The groups around the shapes being parsed, outermost first.
     pub(super) groups: &'a [super::group_frame::GroupFrame],
+    /// How the diagram being parsed is seen as a whole.
+    pub(super) diagram_view: Option<&'a DiagramView>,
     pub(super) choices: SlideChoices,
 }
 
@@ -4840,18 +4864,32 @@ impl<'a> SlideXmlParser<'a> {
                         }
                         let is_filled: bool = self.shape.is_filled();
                         let authored_turn: Option<f64> = self.shape.rotation_deg;
-                        let staged = stage_scene(
-                            self.shape
-                                .scene
-                                .take()
-                                .filter(|scene| {
-                                    self.shape.cached_text_transform.is_none()
-                                        || scene.faces_viewer()
-                                })
-                                .filter(|_| !self.ctx.choices.not_powerpoint),
-                            (self.shape.x, self.shape.y, self.shape.cx, self.shape.cy),
-                            &mut self.shape.rotation_deg,
-                        );
+                        let staged = if let Some(view) = self
+                            .ctx
+                            .diagram_view
+                            .filter(|_| !self.ctx.choices.not_powerpoint)
+                        {
+                            // A shape stands in the scene of its diagram.
+                            let scene = self.shape.scene.take().unwrap_or_default();
+                            let frame = SceneFrame {
+                                own_turn_deg: self.shape.rotation_deg.take().unwrap_or(0.0),
+                                ..view.frame
+                            };
+                            Some((scene.seen_as(&view.scene), frame))
+                        } else {
+                            stage_scene(
+                                self.shape
+                                    .scene
+                                    .take()
+                                    .filter(|scene| {
+                                        self.shape.cached_text_transform.is_none()
+                                            || scene.faces_viewer()
+                                    })
+                                    .filter(|_| !self.ctx.choices.not_powerpoint),
+                                (self.shape.x, self.shape.y, self.shape.cx, self.shape.cy),
+                                &mut self.shape.rotation_deg,
+                            )
+                        };
                         if let Some((scene, _)) = &staged {
                             if scene.faces_viewer() {
                                 self.shape.camera_turn_deg = scene.flat_turn();
