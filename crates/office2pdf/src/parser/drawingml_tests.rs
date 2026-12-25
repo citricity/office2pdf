@@ -344,6 +344,33 @@ fn hue_and_saturation_offsets_use_drawingml_units() {
 #[test]
 fn every_transform_gives_powerpoints_colour() {
     let printed = [
+        // A grey keeps no hue for the saturation after it, in Word and Excel
+        // neither: SmartArt that goes from one accent to another starts so.
+        (
+            "A5A5A5",
+            r#"<a:hueOff val="2710599"/><a:satOff val="100000"/><a:lumOff val="-14706"/>"#,
+            "B43500",
+        ),
+        (
+            "A5A5A5",
+            r#"<a:hueOff val="1355300"/><a:satOff val="50000"/><a:lumOff val="-7353"/>"#,
+            "AD6300",
+        ),
+        (
+            "808080",
+            r#"<a:hue val="7200000"/><a:sat val="50000"/>"#,
+            "BF4000",
+        ),
+        (
+            "808080",
+            r#"<a:sat val="50000"/><a:hue val="7200000"/>"#,
+            "00BF00",
+        ),
+        (
+            "4472C4",
+            r#"<a:satOff val="100000"/><a:satOff val="-50000"/>"#,
+            "4067BF",
+        ),
         ("0E5580", r#"<a:hueMod val="50000"/>"#, "30800D"),
         ("0E5580", r#"<a:hueMod val="90000"/>"#, "0D7B80"),
         ("0E5580", r#"<a:hueMod val="124000"/>"#, "220D80"),
