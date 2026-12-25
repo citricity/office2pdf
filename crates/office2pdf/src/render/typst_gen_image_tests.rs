@@ -1734,3 +1734,42 @@ fn a_photograph_on_a_slide_can_be_archived() {
         .expect("a valid archive");
     }
 }
+
+/// Typst reads neither BMP nor TIFF, and one such picture lost the document.
+#[test]
+fn bitmaps_and_tiffs_become_pngs() {
+    let picture = image::load_from_memory(&make_quadrant_png()).unwrap();
+    for (format, encoder) in [
+        (ImageFormat::Bmp, RasterImageFormat::Bmp),
+        (ImageFormat::Tiff, RasterImageFormat::Tiff),
+    ] {
+        let mut encoded = Cursor::new(Vec::new());
+        picture.write_to(&mut encoded, encoder).unwrap();
+        let image = ImageData::plain(encoded.into_inner().into(), format);
+        let (png, as_format) = preprocess_image_asset(&image);
+        assert_eq!(as_format, ImageFormat::Png);
+        assert_eq!(
+            image::load_from_memory(&png).unwrap().to_rgba8(),
+            picture.to_rgba8()
+        );
+        // One that cannot be read is left as it is.
+        let broken = ImageData::plain(b"BM?".to_vec().into(), format);
+        assert_eq!(preprocess_image_asset(&broken).0, b"BM?");
+    }
+}
+
+/// Office turns a photo as the document says, and prints its stored colours.
+#[test]
+fn a_photos_own_turn_and_profile_do_not_reach_typst() {
+    let mut photo = Cursor::new(Vec::new());
+    image::load_from_memory(&make_quadrant_png())
+        .unwrap()
+        .to_rgb8()
+        .write_to(&mut photo, RasterImageFormat::Jpeg)
+        .unwrap();
+    let plain = photo.into_inner();
+    let exif: &[u8] = b"\xFF\xE1\x00\x0AExif\0\0MM";
+    let turned = [&plain[..2], exif, &plain[2..]].concat();
+    let image = ImageData::plain(turned.into(), ImageFormat::Jpeg);
+    assert_eq!(preprocess_image_asset(&image).0, plain);
+}

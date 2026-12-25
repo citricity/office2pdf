@@ -74,7 +74,7 @@ fn rows(preset: PatternPreset) -> [u8; 8] {
 }
 
 /// How much of the foreground a pixel shows, of 255.
-fn coverage(preset: PatternPreset, x: usize, y: usize) -> u8 {
+pub(crate) fn coverage(preset: PatternPreset, x: usize, y: usize) -> u8 {
     let from_line = |along: usize| match along % 8 {
         0 => ON_DIAGONAL,
         1 | 7 => BESIDE_DIAGONAL,

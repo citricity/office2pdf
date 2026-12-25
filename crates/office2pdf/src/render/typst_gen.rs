@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::io::Cursor;
 
-use image::{GenericImageView, ImageFormat as RasterImageFormat};
+use super::picture_metadata::without_profile_and_orientation;
+use image::{DynamicImage, GenericImageView, ImageFormat as RasterImageFormat};
 
 use crate::config::ConvertOptions;
 use crate::error::ConvertError;
@@ -72,6 +73,7 @@ mod pptx_text_layout;
 pub(crate) use pptx_text_layout::natural_line_shares;
 #[path = "typst_gen_printed_patterns.rs"]
 mod printed_patterns;
+pub(crate) use printed_patterns::coverage as pattern_coverage;
 #[path = "typst_gen_projection.rs"]
 mod projection;
 #[path = "typst_gen_shadow_outline.rs"]
@@ -675,7 +677,7 @@ fn replace_svg_length(text: &str, name: &str, value: f64) -> String {
 
 fn preprocess_image_asset(image: &ImageData) -> (Vec<u8>, ImageFormat) {
     let Some(crop) = image.crop.filter(|crop| !crop.is_empty()) else {
-        return (image.data.to_vec(), image.format);
+        return readable_by_typst(image);
     };
     if image.format == ImageFormat::Svg {
         return match crop_svg_view_box(&image.data, crop) {
@@ -684,14 +686,14 @@ fn preprocess_image_asset(image: &ImageData) -> (Vec<u8>, ImageFormat) {
         };
     }
     let Some(raster_format) = raster_image_format(image.format) else {
-        return (image.data.to_vec(), image.format);
+        return readable_by_typst(image);
     };
     let Ok(decoded) = image::load_from_memory_with_format(&image.data, raster_format) else {
-        return (image.data.to_vec(), image.format);
+        return readable_by_typst(image);
     };
     let (width, height) = decoded.dimensions();
     let Some((left, top, crop_width, crop_height)) = crop_to_pixels(crop, width, height) else {
-        return (image.data.to_vec(), image.format);
+        return readable_by_typst(image);
     };
 
     let cropped = decoded.crop_imm(left, top, crop_width, crop_height);
@@ -702,7 +704,35 @@ fn preprocess_image_asset(image: &ImageData) -> (Vec<u8>, ImageFormat) {
     {
         (encoded.into_inner(), ImageFormat::Png)
     } else {
-        (image.data.to_vec(), image.format)
+        readable_by_typst(image)
+    }
+}
+
+/// The picture in a format Typst reads, and as Office reads it. Typst knows no
+/// BMP and no TIFF, and one picture it cannot read loses the whole document.
+fn readable_by_typst(image: &ImageData) -> (Vec<u8>, ImageFormat) {
+    let unchanged = || {
+        let data = without_profile_and_orientation(&image.data);
+        (data.unwrap_or_else(|| image.data.to_vec()), image.format)
+    };
+    if !matches!(image.format, ImageFormat::Bmp | ImageFormat::Tiff) {
+        return unchanged();
+    }
+    let Some(decoded) = raster_image_format(image.format)
+        .and_then(|format| image::load_from_memory_with_format(&image.data, format).ok())
+    else {
+        return unchanged();
+    };
+    // PNG holds no floating-point samples.
+    let decoded: DynamicImage = match decoded {
+        DynamicImage::ImageRgb32F(_) => decoded.into_rgb8().into(),
+        DynamicImage::ImageRgba32F(_) => decoded.into_rgba8().into(),
+        other => other,
+    };
+    let mut encoded = Cursor::new(Vec::new());
+    match decoded.write_to(&mut encoded, RasterImageFormat::Png) {
+        Ok(()) => (encoded.into_inner(), ImageFormat::Png),
+        Err(_) => unchanged(),
     }
 }
 

@@ -33,11 +33,15 @@ const ROP_SRCPAINT: u32 = 0x00EE_0086;
 const ROP_SRCAND: u32 = 0x0088_00C6;
 const ROP_SRCINVERT: u32 = 0x0066_0046;
 const ROP_NOTSRCCOPY: u32 = 0x0033_0008;
+const ROP_PATINVERT: u32 = 0x005A_0049;
+/// The page where the brush is white, black elsewhere.
+const ROP_DPA: u32 = 0x00A0_00C9;
 const ROP_PATCOPY: u32 = 0x00F0_0021;
 const ROP_BLACKNESS: u32 = 0x0000_0042;
 const ROP_WHITENESS: u32 = 0x00FF_0062;
 
 const R2_BLACK: u32 = 1;
+const R2_MASKPEN: u32 = 9;
 const R2_NOP: u32 = 11;
 const R2_WHITE: u32 = 16;
 
@@ -206,7 +210,7 @@ impl Tile {
         };
         let between: Option<Rgb> = state.opaque_background.then_some(state.background);
         Rc::new(image::RgbaImage::from_fn(8, 8, |x, y| {
-            let (across, down) = (y == 3, x == 4);
+            let (across, down) = (y == 0, x == 0);
             let (falling, rising) = (x == y, x + y == 7);
             let is_line: bool = match hatch {
                 0 => across,
@@ -294,6 +298,15 @@ struct PendingBlit {
     image: image::RgbaImage,
 }
 
+/// A see-through fill under way, as GDI+ writes one for GDI: the page
+/// inverted by the brush, part of its pixels kept by a mask in the figure's
+/// shape, and the page inverted back.
+struct SeeThrough {
+    color: Rgb,
+    corners: Path,
+    shape: Option<(Path, bool, f64)>,
+}
+
 pub(super) struct DeviceContext {
     /// The device box the picture's frame shows, `[left, top, right, bottom]`.
     pub(super) frame: Option<[f64; 4]>,
@@ -301,15 +314,23 @@ pub(super) struct DeviceContext {
     /// The 96 dpi pixel PowerPoint plays the metafile at, in device units: no
     /// pen draws thinner.
     pub(super) screen_pixel: f64,
+    /// The width a pen of no width draws at, in device units.
+    pub(super) hairline: f64,
+    /// A pixel of a hatch, in device units.
+    pub(super) hatch_pixel: f64,
     /// Whether the records stand in for EMF+ ones, whose lines they fill as
     /// outlines already as wide as the line.
     pub(super) widened_lines: bool,
+    /// Whether the records at hand only stand in for EMF+ ones already played:
+    /// they set state, and paint nothing.
+    pub(super) muted: bool,
     pub(super) state: State,
     saved: Vec<State>,
     /// The path bracket being built, then the last one that ended.
     open_path: Option<Path>,
     ended_path: Option<Path>,
     pending: Option<PendingBlit>,
+    see_through: Option<SeeThrough>,
     svg: String,
     next_id: u32,
     /// The last pattern written, and its element.
@@ -327,7 +348,10 @@ impl DeviceContext {
             // 96 dots per inch, until a header says otherwise.
             pixels_per_mm: (96.0 / 25.4, 96.0 / 25.4),
             screen_pixel: 1.0,
+            hairline: 1.0,
+            hatch_pixel: 4.0 / 3.0,
             widened_lines: false,
+            muted: false,
             state: State {
                 world: IDENTITY,
                 mapping: Mapping {
@@ -357,6 +381,7 @@ impl DeviceContext {
             open_path: None,
             ended_path: None,
             pending: None,
+            see_through: None,
             svg: String::new(),
             next_id: 0,
             last_tile: None,
@@ -364,6 +389,12 @@ impl DeviceContext {
             last_rect_clip: None,
             bounds: None,
         }
+    }
+
+    /// Go on without painting, or paint again.
+    pub(super) fn set_muted(&mut self, muted: bool) {
+        self.flush_pending();
+        self.muted = muted;
     }
 
     pub(super) fn has_painted(&self) -> bool {
@@ -532,6 +563,9 @@ impl DeviceContext {
         if rop2 == R2_NOP {
             return;
         }
+        if rop2 == R2_MASKPEN && fill && self.shape_see_through(path, self.state.even_odd) {
+            return;
+        }
         let brush = self.state.brush.filter(|_| fill);
         let pen = self.state.pen.filter(|_| stroke);
         if let Some(color) = brush {
@@ -554,13 +588,13 @@ impl DeviceContext {
             let [a, b, c, d, _, _] = self.transform();
             let scale = (a * d - b * c).abs().sqrt();
             let width = pen.width * scale;
-            let thin = !width.is_finite() || width <= self.screen_pixel;
+            let thin = !width.is_finite() || width <= self.hairline;
             // The hair round an outline in its own colour is not to be seen in
             // PowerPoint, which draws the EMF+ line itself.
             if thin && self.widened_lines && brush == Some(pen.color) {
                 return;
             }
-            let unit = if thin { self.screen_pixel } else { width };
+            let unit = if thin { self.hairline } else { width };
             let mut attributes = format!("stroke=\"{}\" ", recolor(pen.color, rop2).hex());
             if thin {
                 // A one-pixel line runs through its pixels' centres.
@@ -573,7 +607,8 @@ impl DeviceContext {
             } else {
                 let _ = write!(
                     attributes,
-                    "stroke-width=\"{}\" stroke-linecap=\"{}\" stroke-linejoin=\"{}\"",
+                    "stroke-width=\"{}\" stroke-linecap=\"{}\" stroke-linejoin=\"{}\" \
+                     stroke-miterlimit=\"10\"",
                     number(unit),
                     pen.cap,
                     pen.join
@@ -605,7 +640,7 @@ impl DeviceContext {
 
     /// The paint of the selected brush's pattern, its element written before.
     fn tile_paint(&mut self, color: Rgb) -> Option<String> {
-        let tile: Tile = self.state.tile.clone()?;
+        let tile: Tile = self.state.tile.clone().filter(|_| !self.muted)?;
         let key: TileKey = tile.key(color, &self.state);
         if let Some((_, paint)) = self.tile_paints.get(&key) {
             return paint.clone();
@@ -621,6 +656,30 @@ impl DeviceContext {
 
     fn new_tile_paint(&mut self, tile: &Tile, color: Rgb) -> Option<String> {
         let image = tile.image(color, &self.state);
+        let pixel = match tile {
+            Tile::Hatch(_) => self.hatch_pixel,
+            _ => self.screen_pixel,
+        };
+        self.pattern_paint(image, pixel)
+    }
+
+    /// The paint that repeats `image` from the frame's corner, `pixel` device
+    /// units to each of its pixels.
+    pub(super) fn pattern_paint(
+        &mut self,
+        image: Rc<image::RgbaImage>,
+        pixel: f64,
+    ) -> Option<String> {
+        // Small patterns repeat in a larger picture, as PowerPoint writes
+        // them: every edge of a tile is a seam a viewer may show.
+        let (width, height) = image.dimensions();
+        let image = if width <= 8 && height <= 8 {
+            Rc::new(image::RgbaImage::from_fn(width * 4, height * 4, |x, y| {
+                *image.get_pixel(x % width, y % height)
+            }))
+        } else {
+            image
+        };
         if let Some((last, id)) = &self.last_tile
             && *last == image
         {
@@ -634,7 +693,7 @@ impl DeviceContext {
         self.next_id += 1;
         let id: u32 = self.next_id;
         let [left, top, _, _] = self.frame.unwrap_or_default();
-        let side = |pixels: u32| number(f64::from(pixels) * self.screen_pixel);
+        let side = |pixels: u32| number(f64::from(pixels) * pixel);
         let (width, height) = (side(image.width()), side(image.height()));
         let _ = writeln!(
             self.svg,
@@ -731,16 +790,26 @@ impl DeviceContext {
         let Some(path) = self.ended_path.take() else {
             return;
         };
-        self.flush_pending();
         if replace {
-            self.state.clip = Clip::default();
+            self.clear_clip();
         }
+        self.clip_to(&path, self.state.even_odd);
+    }
+
+    pub(super) fn clear_clip(&mut self) {
+        self.flush_pending();
+        self.state.clip = Clip::default();
+    }
+
+    /// Cut the clip by a figure in device units.
+    pub(super) fn clip_to(&mut self, path: &Path, even_odd: bool) {
+        self.flush_pending();
         if path.is_upright_rectangle()
             && let Some(bounds) = path.bounds()
         {
             self.state.clip.add_rect(bounds);
         } else {
-            let id = self.define_clip(&path, self.state.even_odd);
+            let id = self.define_clip(path, even_odd);
             self.state.clip.add_path(id);
         }
     }
@@ -766,7 +835,7 @@ impl DeviceContext {
         }
     }
 
-    fn define_clip(&mut self, path: &Path, even_odd: bool) -> u32 {
+    pub(super) fn define_clip(&mut self, path: &Path, even_odd: bool) -> u32 {
         self.next_id += 1;
         let id = self.next_id;
         if self.svg.len() < MAX_OUTPUT {
@@ -799,11 +868,74 @@ impl DeviceContext {
             return;
         }
         let path = Path::rectangle((x, y), (x + width, y + height), &self.transform());
+        match rop {
+            ROP_PATINVERT => return self.invert_page(path),
+            ROP_DPA => {
+                self.shape_see_through(&path, false);
+                return;
+            }
+            _ => {}
+        }
         if let Some(color) = color {
             self.fill_figure(&path, color);
         } else if rop == ROP_PATCOPY {
             self.fill_with_brush(&path);
         }
+    }
+
+    /// The first and the last step of a see-through fill.
+    fn invert_page(&mut self, corners: Path) {
+        let started = self
+            .see_through
+            .take()
+            .filter(|started| started.corners.data() == corners.data());
+        match (started, self.state.brush) {
+            (Some(started), Some(color)) if started.color == color => {
+                if let Some((path, even_odd, opacity)) = started.shape
+                    && let Some(bounds) = path.bounds()
+                {
+                    let rule = if even_odd {
+                        " fill-rule=\"evenodd\""
+                    } else {
+                        ""
+                    };
+                    self.emit(
+                        bounds,
+                        &format!(
+                            "<path d=\"{}\" fill=\"{}\" fill-opacity=\"{}\"{rule}/>",
+                            path.data(),
+                            color.hex(),
+                            number(opacity)
+                        ),
+                    );
+                }
+            }
+            (_, Some(color)) => {
+                self.see_through = Some(SeeThrough {
+                    color,
+                    corners,
+                    shape: None,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// The step between: the mask's black pixels take the fill, and
+    /// PowerPoint prints their share as the opacity, in steps of a 64th.
+    /// False when no such fill is under way.
+    fn shape_see_through(&mut self, path: &Path, even_odd: bool) -> bool {
+        let (Some(_), Some(tile)) = (&self.see_through, &self.state.tile) else {
+            return false;
+        };
+        let mask = tile.image(Rgb::BLACK, &self.state);
+        let dark = mask.pixels().filter(|pixel| pixel.0[0] < 128).count();
+        let all = (mask.width() * mask.height()).max(1);
+        let opacity = (dark as f64 / f64::from(all) * 256.0 / 255.0).min(1.0);
+        if let Some(under_way) = &mut self.see_through {
+            under_way.shape = Some((path.clone(), even_odd, opacity));
+        }
+        true
     }
 
     /// Paint `image` over the logical rectangle `[x, y, width, height]`.
@@ -813,7 +945,7 @@ impl DeviceContext {
     /// combined into it; the first waits here for the second.
     pub(super) fn blit(&mut self, rect: [f64; 4], image: image::RgbaImage, rop: u32) {
         let [x, y, width, height] = rect;
-        if width == 0.0 || height == 0.0 {
+        if width == 0.0 || height == 0.0 || self.muted {
             return;
         }
         let matrix = self.transform();
@@ -917,6 +1049,9 @@ impl DeviceContext {
 
     /// Write one element covering the device box `bounds`, cut by the clip.
     pub(super) fn emit(&mut self, bounds: [f64; 4], markup: &str) {
+        if self.muted {
+            return;
+        }
         self.flush_pending();
         if bounds.iter().any(|value| !value.is_finite())
             || self.svg.len().saturating_add(markup.len()) > MAX_OUTPUT
@@ -982,10 +1117,26 @@ impl DeviceContext {
     }
 }
 
+/// A picture file's pixels, unless they are too many to hold.
+pub(super) fn decode_picture(data: &[u8]) -> Option<image::RgbaImage> {
+    const MAX_SIDE: u32 = 1 << 15;
+    const MAX_BYTES: u64 = 1 << 28;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(data))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(MAX_BYTES);
+    reader.limits(limits);
+    reader.decode().ok().map(image::DynamicImage::into_rgba8)
+}
+
 /// A coordinate for SVG markup, to 1/1000 unit.
 pub(super) fn number(value: f64) -> String {
     let rounded = (value * 1000.0).round() / 1000.0;
-    if rounded == 0.0 {
+    // A number SVG does not know would lose the whole picture.
+    if rounded == 0.0 || !rounded.is_finite() {
         "0".to_string()
     } else {
         format!("{rounded}")

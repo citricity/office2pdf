@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use super::dc::{DeviceContext, Matrix, Pen, Point, Rgb, Tile, compose};
+use super::plus::{self, Plus};
 use super::shapes::{ArcClosing, Path};
 use super::text::{ETO_GLYPH_INDEX, Font, TextRecord};
 use super::{read_f32, read_i16, read_i32, read_u16, read_u32, text};
@@ -31,31 +32,55 @@ pub(super) fn play(data: &[u8]) -> Option<Vec<u8>> {
     let mut player = Player {
         dc: DeviceContext::new(),
         objects: HashMap::new(),
+        plus: None,
     };
     player.read_header(data)?;
-    let mut offset = 0usize;
-    while let (Some(kind), Some(size)) = (read_u32(data, offset), read_u32(data, offset + 4)) {
-        let size = size as usize;
-        let Some(record) = data.get(offset..offset.saturating_add(size)) else {
-            break;
-        };
-        if size < 8 {
-            break;
-        }
-        offset += size;
-        const EMR_EOF: u32 = 14;
-        if kind == EMR_EOF {
-            break;
-        }
+    if plus::draws(
+        records(data)
+            .filter_map(|(kind, record)| plus_comment(kind, record))
+            .flat_map(plus::records)
+            .map(|(kind, _, _)| kind),
+    ) {
+        player.plus = Some(Plus::new(&player.dc));
+    }
+    for (kind, record) in records(data) {
         // A record too short for its own fields is left out.
         let _ = player.record(kind, record);
     }
     player.dc.finish()
 }
 
+/// The records up to the one that ends the file, each whole.
+fn records(data: &[u8]) -> impl Iterator<Item = (u32, &[u8])> {
+    const EMR_EOF: u32 = 14;
+    let mut offset = 0usize;
+    std::iter::from_fn(move || {
+        let kind = read_u32(data, offset)?;
+        let size = read_u32(data, offset + 4)? as usize;
+        let record = data.get(offset..offset.checked_add(size)?)?;
+        if size < 8 || kind == EMR_EOF {
+            return None;
+        }
+        offset += size;
+        Some((kind, record))
+    })
+}
+
+/// The EMF+ records in a comment that holds some.
+fn plus_comment(kind: u32, record: &[u8]) -> Option<&[u8]> {
+    const EMR_GDICOMMENT: u32 = 70;
+    if kind != EMR_GDICOMMENT || record.get(12..16) != Some(b"EMF+") {
+        return None;
+    }
+    let size = read_u32(record, 8)? as usize;
+    record.get(16..12usize.checked_add(size)?.min(record.len()))
+}
+
 struct Player {
     dc: DeviceContext,
     objects: HashMap<u32, Object>,
+    /// The EMF+ side of a file that has one.
+    plus: Option<Plus>,
 }
 
 impl Player {
@@ -86,11 +111,19 @@ impl Player {
         let pixel = (x * y).sqrt() / 96.0;
         if pixel.is_finite() && pixel > 0.0 {
             self.dc.screen_pixel = pixel;
+            self.dc.hairline = pixel;
+            self.dc.hatch_pixel = pixel * 4.0 / 3.0;
         }
     }
 
     /// Play one record; offsets count from its start, header included.
     fn record(&mut self, kind: u32, record: &[u8]) -> Option<()> {
+        if let Some(comment) = plus_comment(kind, record)
+            && let Some(plus) = self.plus.as_mut()
+        {
+            let gdi_draws = plus.play(&mut self.dc, comment);
+            self.dc.set_muted(!gdi_draws);
+        }
         let value = || read_u32(record, 8);
         match kind {
             2..=6 | 85..=89 => self.points_record(kind, record)?,
