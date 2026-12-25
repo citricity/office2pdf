@@ -740,8 +740,19 @@ fn an_svg_that_cannot_be_read_gives_way_to_the_picture_beside_it() {
     let files: [(&str, &[u8]); 2] = [("a.bmp", &bmp), ("b.svg", b"<svg><rect></svg>")];
     let deck = deck_of_picture(SVG_BESIDE_PNG, &files);
     let (doc, _) = PptxParser.parse(&deck, &ConvertOptions::default()).unwrap();
-    let image = get_image(&first_fixed_page(&doc).elements[0]);
-    assert_eq!(image.format, ImageFormat::Bmp);
+    let typst = crate::render::typst_gen::generate_typst(&doc).unwrap();
+    // Both places show the one bitmap.
+    assert_eq!(typst.images.len(), 1);
+    assert!(typst.images[0].data.starts_with(b"\x89PNG"));
+    assert_eq!(typst.source.matches(&typst.images[0].path).count(), 2);
+    assert!(!typst.source.contains(".svg"));
+    let options = ConvertOptions::default();
+    let result = crate::convert_bytes(&deck, crate::config::Format::Pptx, &options).unwrap();
+    let told: Vec<String> = result.warnings.iter().map(ToString::to_string).collect();
+    assert!(
+        told.iter().any(|text| text.contains("bitmap beside it")),
+        "{told:?}"
+    );
 }
 
 #[test]

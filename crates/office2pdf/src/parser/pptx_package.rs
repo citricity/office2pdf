@@ -3,7 +3,6 @@ use crate::parser::chart_style::parse_chart_with_style;
 use super::*;
 use crate::parser::metafile::{self, Losses};
 use crate::parser::xml_util::OpenGroups;
-use crate::render::svg_guard::{self, Checked, Room};
 
 /// Build the .rels path for a given file path.
 ///
@@ -775,11 +774,7 @@ fn image_format_from_ext(path: &str) -> Option<ImageFormat> {
 fn normalize_slide_image_asset(target: &str, data: Vec<u8>) -> (Vec<u8>, SlideImageSource) {
     if let Some(format) = image_format_from_ext(target) {
         if format == ImageFormat::Svg {
-            // One that cannot be drawn gives way to the PNG kept beside it.
-            return match svg_guard::check(&data, &mut Room::default(), || 1, || None) {
-                Checked::Refused => (data, SlideImageSource::Unsupported),
-                Checked::Safe | Checked::Mended(_) => (data, SlideImageSource::Supported(format)),
-            };
+            return (data, SlideImageSource::Supported(format));
         }
         return match crate::parser::drawingml::validated_raster_format(&data) {
             Some(actual_format) => (data, SlideImageSource::Supported(actual_format)),

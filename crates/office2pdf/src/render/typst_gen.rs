@@ -3,7 +3,7 @@ use std::fmt::Write;
 use std::io::Cursor;
 
 use super::picture_metadata::without_profile_and_orientation;
-use super::svg_guard::{self, Checked, Room};
+use super::svg_guard::{self, Checked, Losses, Placed, Room};
 use image::{DynamicImage, GenericImageView, ImageFormat as RasterImageFormat};
 
 use crate::config::ConvertOptions;
@@ -126,6 +126,15 @@ pub struct TypstOutput {
     pub images: Vec<ImageAsset>,
     /// What was done to SVG pictures that could not be drawn as they are.
     pub(crate) svg_changes: Vec<SvgChange>,
+    svg_places: HashMap<String, SvgPlace>,
+}
+
+/// Where an SVG picture is shown, and what to show if it cannot be drawn.
+#[derive(Debug, Clone)]
+struct SvgPlace {
+    placed: Placed,
+    /// The bitmap kept beside it, cropped as it is.
+    twin: Option<Box<ImageData>>,
 }
 
 /// An SVG picture that had to be changed before Typst may see it.
@@ -133,44 +142,79 @@ pub struct TypstOutput {
 pub(crate) struct SvgChange {
     /// Its place among the document's pictures, from 1.
     pub(crate) picture: usize,
-    /// Whether it is left out whole, or only has gradients turned into plain
-    /// colours.
-    pub(crate) is_left_out: bool,
+    pub(crate) change: SvgChangeKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SvgChangeKind {
+    /// Parts of it are gone.
+    Mended(Losses),
+    /// The bitmap beside it is drawn.
+    Twin,
+    LeftOut,
 }
 
 /// Make every SVG picture safe to draw: this is where all of them pass,
 /// whatever document or converter they come from.
-fn guard_svg_pictures(images: &mut [ImageAsset], source: &str) -> Vec<SvgChange> {
+fn guard_svg_pictures(output: &mut TypstOutput) -> Vec<SvgChange> {
     const NOTHING: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>";
     let mut changes = Vec::new();
     let mut room = Room::default();
-    for (index, image) in images.iter_mut().enumerate() {
+    for (index, image) in output.images.iter_mut().enumerate() {
         if !image.path.ends_with(".svg") {
             continue;
         }
-        let checked = svg_guard::check(
-            &image.data,
-            &mut room,
-            || source.matches(image.path.as_str()).count(),
-            super::pdf::any_text_face,
-        );
-        let is_left_out = match checked {
+        let place = output.svg_places.get(&image.path);
+        let placed = place.map(|place| place.placed).unwrap_or_default();
+        let checked = svg_guard::check(&image.data, placed, &mut room, super::pdf::any_text_face);
+        let change = match checked {
             Checked::Safe => continue,
-            Checked::Mended(data) => {
+            Checked::Mended(data, losses) => {
                 image.data = data;
-                false
+                if losses == Losses::default() {
+                    continue;
+                }
+                SvgChangeKind::Mended(losses)
             }
-            Checked::Refused => {
-                image.data = NOTHING.to_vec();
-                true
-            }
+            Checked::Refused => match place.and_then(|place| place.twin.as_deref()) {
+                Some(twin) => {
+                    let (data, format) = preprocess_image_asset(twin);
+                    let stem = image.path.trim_end_matches("svg");
+                    let path = format!("{stem}{}", format.extension());
+                    let quoted = |path: &str| format!("\"{path}\"");
+                    output.source = (output.source).replace(&quoted(&image.path), &quoted(&path));
+                    image.path = path;
+                    image.data = data;
+                    SvgChangeKind::Twin
+                }
+                None => {
+                    image.data = NOTHING.to_vec();
+                    SvgChangeKind::LeftOut
+                }
+            },
         };
         changes.push(SvgChange {
             picture: index + 1,
-            is_left_out,
+            change,
         });
     }
     changes
+}
+
+/// Give photographs in printer's colours the profile Office turns them by.
+/// Other pictures have none, and the PDF writer heeds one for four inks only
+/// where there are four.
+fn name_cmyk_profile(output: &mut TypstOutput) {
+    const PATH: &str = "office-cmyk.icc";
+    let has_inks =
+        |image: &ImageAsset| super::cmyk_pictures::jpeg_components(&image.data) == Some(4);
+    if output.images.iter().any(has_inks) {
+        (output.source).insert_str(0, &format!("#set image(icc: \"{PATH}\");"));
+        output.images.push(ImageAsset {
+            path: PATH.to_string(),
+            data: super::cmyk_profile::office_profile().to_vec(),
+        });
+    }
 }
 
 /// Maximum nesting depth for tables-within-tables, matching the parser limit.
@@ -263,6 +307,10 @@ struct GenCtx {
     /// The pictures written so far, by the address of their bytes, each with
     /// its asset path: one placed on several pages is one asset.
     image_paths: HashMap<usize, Vec<(ImageData, String)>>,
+    /// The same by what a picture holds: each slide reads its own copy of a
+    /// logo.
+    image_paths_by_content: HashMap<u64, Vec<(ImageData, String)>>,
+    svg_places: HashMap<String, SvgPlace>,
     next_image_id: usize,
     next_text_box_id: usize,
     /// How far down its slide the middle of the text box being written is, and
@@ -487,6 +535,8 @@ impl GenCtx {
             images: Vec::new(),
             blurred_shadow_paths: HashMap::new(),
             image_paths: HashMap::new(),
+            image_paths_by_content: HashMap::new(),
+            svg_places: HashMap::new(),
             next_image_id: 0,
             next_text_box_id: 0,
             slide_text_place: (0.0, 0.0),
@@ -545,28 +595,62 @@ impl GenCtx {
     }
 
     fn add_image(&mut self, image: &ImageData) -> String {
+        let path = self.path_of_image(image);
+        if path.ends_with(".svg") {
+            let place = (self.svg_places.entry(path.clone())).or_insert_with(|| SvgPlace {
+                placed: Placed { side: 0.0, uses: 0 },
+                twin: None,
+            });
+            let side = image.width.unwrap_or(0.0).max(image.height.unwrap_or(0.0)) as f32;
+            let side = if side > 0.0 {
+                side
+            } else {
+                Placed::default().side
+            };
+            place.placed.side = place.placed.side.max(side);
+            place.placed.uses += 1;
+            if let (None, Some(twin)) = (&place.twin, image.data.twin())
+                && let Some(format) = crate::parser::drawingml::validated_raster_format(twin)
+            {
+                place.twin = Some(Box::new(ImageData {
+                    crop: image.crop,
+                    ..ImageData::plain(twin.clone(), format)
+                }));
+            }
+        }
+        path
+    }
+
+    fn path_of_image(&mut self, image: &ImageData) -> String {
+        let is_same = |other: &ImageData| other.crop == image.crop && other.format == image.format;
         // Holding the picture keeps its address from being used again.
-        let known: &mut Vec<(ImageData, String)> = self
-            .image_paths
-            .entry(image.data.as_ptr() as usize)
-            .or_default();
-        if let Some((_, path)) = known.iter().find(|(other, _)| {
-            other.data.is_same(&image.data)
-                && other.crop == image.crop
-                && other.format == image.format
-        }) {
+        let address = image.data.as_ptr() as usize;
+        let copies = self.image_paths.entry(address).or_default();
+        if let Some((_, path)) =
+            (copies.iter()).find(|(other, _)| other.data.is_same(&image.data) && is_same(other))
+        {
             return path.clone();
         }
-        let (data, format) = preprocess_image_asset(image);
-        let ext = format.extension();
-        let id = self.next_image_id;
-        self.next_image_id += 1;
-        let path = format!("img-{id}.{ext}");
-        known.push((image.clone(), path.clone()));
-        self.images.push(ImageAsset {
-            path: path.clone(),
-            data,
+        let mut hasher = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&image.data[..], &mut hasher);
+        let content = std::hash::Hasher::finish(&hasher);
+        let alike = self.image_paths_by_content.entry(content).or_default();
+        let known = (alike.iter())
+            .find(|(other, _)| other.data[..] == image.data[..] && is_same(other))
+            .map(|(_, path)| path.clone());
+        let path = known.unwrap_or_else(|| {
+            let (data, format) = preprocess_image_asset(image);
+            let id = self.next_image_id;
+            self.next_image_id += 1;
+            let path = format!("img-{id}.{}", format.extension());
+            alike.push((image.clone(), path.clone()));
+            self.images.push(ImageAsset {
+                path: path.clone(),
+                data,
+            });
+            path
         });
+        copies.push((image.clone(), path.clone()));
         path
     }
 
@@ -736,7 +820,11 @@ fn preprocess_image_asset(image: &ImageData) -> (Vec<u8>, ImageFormat) {
     let Some(raster_format) = raster_image_format(image.format) else {
         return readable_by_typst(image);
     };
-    let Ok(decoded) = image::load_from_memory_with_format(&image.data, raster_format) else {
+    let decoded = match raster_format {
+        RasterImageFormat::Jpeg => super::load_picture(&image.data),
+        _ => image::load_from_memory_with_format(&image.data, raster_format).ok(),
+    };
+    let Some(decoded) = decoded else {
         return readable_by_typst(image);
     };
     let (width, height) = decoded.dimensions();
@@ -991,7 +1079,8 @@ pub(crate) fn generate_typst_with_options_and_font_context(
             }
             text::with_rtl_shaping_exemption(true, || generate_pages(doc, options))
         })?;
-        output.svg_changes = guard_svg_pictures(&mut output.images, &output.source);
+        output.svg_changes = guard_svg_pictures(&mut output);
+        name_cmyk_profile(&mut output);
         Ok(output)
     });
     super::font_subst::set_declared_font_classes(previous_classes);
@@ -1063,6 +1152,7 @@ fn generate_pages(doc: &Document, options: &ConvertOptions) -> Result<TypstOutpu
         source: out,
         images: ctx.images,
         svg_changes: Vec::new(),
+        svg_places: ctx.svg_places,
     })
 }
 

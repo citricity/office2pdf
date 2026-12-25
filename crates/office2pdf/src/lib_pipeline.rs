@@ -28,22 +28,42 @@ fn svg_warnings(
     changes: &[render::typst_gen::SvgChange],
     format: Format,
 ) -> impl Iterator<Item = ConvertWarning> {
+    use render::typst_gen::SvgChangeKind;
     changes.iter().map(move |change| {
         let format = format_label(format).to_string();
-        if change.is_left_out {
-            ConvertWarning::UnsupportedElement {
-                format,
-                element: format!(
-                    "SVG image omitted: picture {} cannot be read or drawn safely",
-                    change.picture
-                ),
+        let detail = match change.change {
+            SvgChangeKind::LeftOut => {
+                return ConvertWarning::UnsupportedElement {
+                    format,
+                    element: format!(
+                        "SVG image omitted: picture {} cannot be read or takes too much memory",
+                        change.picture
+                    ),
+                };
             }
-        } else {
-            ConvertWarning::PartialElement {
-                format,
-                element: format!("SVG image, picture {}", change.picture),
-                detail: "gradient replaced by a plain color".to_string(),
+            SvgChangeKind::Twin => "drawn from the bitmap beside it".to_string(),
+            SvgChangeKind::Mended(losses) => {
+                let told = [
+                    (
+                        losses.has_plain_gradient,
+                        "gradient replaced by a plain color",
+                    ),
+                    (
+                        losses.has_cut_element,
+                        "linked or damaged picture inside it omitted",
+                    ),
+                ];
+                let told = told
+                    .iter()
+                    .filter(|(is_so, _)| *is_so)
+                    .map(|(_, text)| *text);
+                told.collect::<Vec<_>>().join("; ")
             }
+        };
+        ConvertWarning::PartialElement {
+            format,
+            element: format!("SVG image, picture {}", change.picture),
+            detail,
         }
     })
 }

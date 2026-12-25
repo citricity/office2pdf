@@ -3489,18 +3489,37 @@ pub struct SheetMergeRowWindow {
 /// An encoded image's bytes, shared by its copies: a picture that lies over
 /// several printed pages is placed on each of them.
 #[derive(Clone, PartialEq, Eq)]
-pub struct ImageBytes(std::sync::Arc<Vec<u8>>);
+pub struct ImageBytes(std::sync::Arc<EncodedPicture>);
+
+#[derive(PartialEq, Eq)]
+struct EncodedPicture {
+    data: Vec<u8>,
+    /// The bitmap kept beside an SVG for programs that cannot draw it.
+    twin: Option<ImageBytes>,
+}
 
 impl ImageBytes {
     /// Whether both are copies of one image, without comparing their bytes.
     pub(crate) fn is_same(&self, other: &Self) -> bool {
         std::sync::Arc::ptr_eq(&self.0, &other.0)
     }
+
+    /// The same bytes, with the bitmap to draw if they cannot be.
+    pub(crate) fn with_twin(&self, twin: Self) -> Self {
+        Self(std::sync::Arc::new(EncodedPicture {
+            data: self.0.data.clone(),
+            twin: Some(twin),
+        }))
+    }
+
+    pub(crate) fn twin(&self) -> Option<&Self> {
+        self.0.twin.as_ref()
+    }
 }
 
 impl std::fmt::Debug for ImageBytes {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "ImageBytes({} bytes)", self.0.len())
+        write!(f, "ImageBytes({} bytes)", self.0.data.len())
     }
 }
 
@@ -3508,19 +3527,19 @@ impl std::ops::Deref for ImageBytes {
     type Target = [u8];
 
     fn deref(&self) -> &[u8] {
-        &self.0
+        &self.0.data
     }
 }
 
 impl From<Vec<u8>> for ImageBytes {
     fn from(data: Vec<u8>) -> Self {
-        Self(std::sync::Arc::new(data))
+        Self(std::sync::Arc::new(EncodedPicture { data, twin: None }))
     }
 }
 
 impl PartialEq<Vec<u8>> for ImageBytes {
     fn eq(&self, other: &Vec<u8>) -> bool {
-        *self.0 == *other
+        self.0.data == *other
     }
 }
 

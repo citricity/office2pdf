@@ -901,7 +901,7 @@ fn select_picture_asset(
         });
     }
 
-    let selected = svg_rid
+    let mut selected = svg_rid
         .and_then(|rid| pick_supported_asset(rid, images))
         .or_else(|| base_rid.and_then(|rid| pick_supported_asset(rid, images)))
         .or_else(|| {
@@ -909,7 +909,15 @@ fn select_picture_asset(
                 .iter()
                 .find_map(|rid| pick_supported_asset(rid, images))
         });
-    if let Some(asset) = &selected {
+    if let Some(asset) = &mut selected {
+        // An SVG that cannot be drawn gives way to the bitmap kept beside it.
+        if asset.is_svg()
+            && let Some(twin) = base_rid
+                .and_then(|rid| pick_supported_asset(rid, images))
+                .filter(|twin| !twin.is_svg())
+        {
+            asset.data = asset.data.with_twin(twin.data);
+        }
         if let Some(loss) = asset.losses.describe() {
             warnings.push(ConvertWarning::PartialElement {
                 format: "PPTX".to_string(),
@@ -2915,7 +2923,7 @@ fn fine_enough_to_mask(
     data: &[u8],
     (width_pt, height_pt): (f64, f64),
 ) -> Option<(Vec<u8>, ImageFormat)> {
-    let picture = image::load_from_memory(data).ok()?;
+    let picture = crate::render::load_picture(data)?;
     let times = |samples: u32, length: f64| {
         let wanted: f64 = (length * MASK_SAMPLES_PER_PT).min(MAX_MASK_SIDE);
         (wanted / f64::from(samples.max(1))).ceil().max(1.0) as u32
@@ -2947,7 +2955,7 @@ fn apply_ellipse_mask(
     crop: Option<ImageCrop>,
     fill_rect: Option<crate::ir::ImageFillRect>,
 ) -> Option<(Vec<u8>, ImageFormat)> {
-    let decoded = image::load_from_memory(data).ok()?;
+    let decoded = crate::render::load_picture(data)?;
     let mut rgba = decoded.into_rgba8();
     let (width, height) = rgba.dimensions();
     if width == 0 || height == 0 {
@@ -3198,7 +3206,7 @@ fn apply_path_mask(
     crop: Option<ImageCrop>,
     fill_rect: Option<crate::ir::ImageFillRect>,
 ) -> Option<(Vec<u8>, ImageFormat)> {
-    let decoded = image::load_from_memory(data).ok()?;
+    let decoded = crate::render::load_picture(data)?;
     let mut rgba = decoded.into_rgba8();
     let (width, height) = rgba.dimensions();
     if width == 0 || height == 0 {

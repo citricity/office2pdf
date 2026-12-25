@@ -17,15 +17,15 @@ fn repeating(id: &str, matrix: &str) -> String {
 fn checked(content: &str) -> Checked {
     check(
         picture(content).as_bytes(),
+        Placed::default(),
         &mut Room::default(),
-        || 1,
         || None,
     )
 }
 
 fn mended_text(content: &str) -> String {
     match checked(content) {
-        Checked::Mended(data) => String::from_utf8(data).unwrap(),
+        Checked::Mended(data, _) => String::from_utf8(data).unwrap(),
         other => panic!("{other:?}"),
     }
 }
@@ -35,7 +35,7 @@ fn mended_text(content: &str) -> String {
 fn draws(content: &str) {
     let svg = match checked(content) {
         Checked::Safe => picture(content).into_bytes(),
-        Checked::Mended(data) => data,
+        Checked::Mended(data, _) => data,
         Checked::Refused => panic!("refused"),
     };
     let image = crate::render::typst_gen::ImageAsset {
@@ -55,7 +55,6 @@ fn a_harmless_picture_is_left_as_it_is() {
             r#"<linearGradient id="g" spreadMethod="reflect" x2=".1">{STOPS}</linearGradient><ellipse cx="9" cy="9" rx="8" ry=".5" fill="url(#g)"/>"#
         ),
         r#"<path d="M5-20A5.5.3-4 010-.1a2e1.5 0 0 1 3 3"/>"#.to_string(),
-        r#"<filter id="f"><feMorphology radius="1"/><feGaussianBlur stdDeviation="3"/></filter><rect width="250" height="190" filter="url(#f)"/>"#.to_string(),
         r#"<filter id="f"><feMorphology radius="1"/><feGaussianBlur stdDeviation="3"/></filter><rect width="250" height="190" filter="url(#f)"/>"#.to_string(),
         // Style sheets as drawing programs write them.
         r#"<style>.a{clip-path:url(#c)}.bg,.b{fill:#fff}</style><clipPath id="c"><rect class="b" width="9" height="9"/></clipPath><g class="a"><g class="bg"><rect width="9" height="9"/></g></g>"#.to_string(),
@@ -125,11 +124,11 @@ fn text_in_an_unsafe_gradient_is_found() {
     let svg = picture(&content);
     let mended = check(
         svg.as_bytes(),
+        Placed::default(),
         &mut Room::default(),
-        || 1,
         crate::render::pdf::any_text_face,
     );
-    assert!(matches!(mended, Checked::Mended(_)), "{mended:?}");
+    assert!(matches!(mended, Checked::Mended(..)), "{mended:?}");
 }
 
 #[test]
@@ -150,18 +149,13 @@ fn a_compressed_picture_is_read() {
     packed.extend((!sum).to_le_bytes());
     packed.extend((text.len() as u32).to_le_bytes());
     assert!(matches!(
-        check(&packed, &mut Room::default(), || 1, || None),
-        Checked::Mended(_)
+        check(&packed, Placed::default(), &mut Room::default(), || None),
+        Checked::Mended(..)
     ));
 }
 
 #[test]
 fn what_cannot_be_read_or_mended_is_refused() {
-    let inner = picture(&(repeating("g", FLAT) + r#"<rect width="9" height="9" fill="url(#g)"/>"#));
-    let inner = inner
-        .replace('%', "%25")
-        .replace('#', "%23")
-        .replace('"', "'");
     let mut nested =
         r#"<pattern id="p0" width=".5" height=".5"><rect width="9" height="9"/></pattern>"#
             .to_string();
@@ -173,21 +167,14 @@ fn what_cannot_be_read_or_mended_is_refused() {
     }
     for content in [
         "<rect>".to_string(),
-        r#"<image width="9" height="9" href="other.png"/>"#.to_string(),
         r#"<path d="M0 0L1e33 0L1e33 9e32z"/>"#.to_string(),
-        format!(r#"<image width="9" height="9" href="data:image/svg+xml,{inner}"/>"#),
-        // Filters that read far more pixels than the picture has.
-        r#"<filter id="f"><feMorphology radius="90"/></filter><rect width="250" height="190" filter="url(#f)"/>"#.to_string(),
+        // Filters that look at far more pixels than the picture has.
+        r#"<filter id="f"><feMorphology radius="900"/></filter><rect width="250" height="190" filter="url(#f)"/>"#.to_string(),
         r#"<filter id="f"><feTurbulence numOctaves="99999999" baseFrequency=".1"/></filter><rect width="250" height="190" filter="url(#f)"/>"#.to_string(),
-        // Filters that read far more pixels than the picture has.
-        r#"<filter id="f"><feMorphology radius="90"/></filter><rect width="250" height="190" filter="url(#f)"/>"#.to_string(),
-        r#"<filter id="f"><feTurbulence numOctaves="99999999" baseFrequency=".1"/></filter><rect width="250" height="190" filter="url(#f)"/>"#.to_string(),
-        // Bitmaps past counting.
+        // Bitmaps past holding.
         format!(r#"<filter id="f">{}</filter><rect width="250" height="190" filter="url(#f)"/>"#, "<feOffset/>".repeat(200)),
-        format!(r#"<filter id="f"><feOffset/></filter>{}"#, r#"<rect width="250" height="190" filter="url(#f)"/>"#.repeat(200)),
-        // Arcs the reader would cut into pieces for ever.
-        r#"<path d="M0 0a1e999 9 0 0 1 9 9"/>"#.to_string(),
-        r#"<image width="9" height="9" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Cellipse rx='1e999' ry='3'/%3E%3C/svg%3E"/>"#.to_string(),
+        // A circle of references, each written out twice.
+        r#"<pattern id="a" width=".5" height=".5"><rect width="9" height="9" fill="url(#b)"/><rect width="9" height="9" fill="url(#b)"/></pattern><pattern id="b" width=".5" height=".5"><rect width="9" height="9" fill="url(#a)"/><rect width="9" height="9" fill="url(#a)"/></pattern><rect width="9" height="9" fill="url(#a)"/>"#.to_string(),
         nested + r#"<rect width="9" height="9" fill="url(#p23)"/>"#,
     ] {
         assert_eq!(checked(&content), Checked::Refused, "{content}");
@@ -200,10 +187,14 @@ fn the_pictures_of_a_document_share_the_room() {
         r#"<filter id="f"><feOffset/></filter><rect width="250" height="190" filter="url(#f)"/>"#,
     );
     let mut room = Room::default();
-    let mut drawn = |uses: usize| check(blurred.as_bytes(), &mut room, || uses, || None);
-    assert_eq!(drawn(1), Checked::Safe);
-    assert_eq!(drawn(1000), Checked::Refused);
-    assert!((0..1000).any(|_| drawn(1) == Checked::Refused));
+    let mut drawn = |uses: usize| {
+        let placed = Placed { side: 900.0, uses };
+        check(blurred.as_bytes(), placed, &mut room, || None)
+    };
+    assert_eq!(drawn(60), Checked::Safe);
+    assert_eq!(drawn(100_000), Checked::Refused);
+    assert_eq!(drawn(60), Checked::Safe);
+    assert!((0..10_000).any(|_| drawn(1) == Checked::Refused));
 }
 
 #[test]
@@ -251,4 +242,132 @@ fn a_chain_of_references_is_weighed_by_what_it_writes_out() {
     };
     assert_eq!(checked(&sheet(40)), Checked::Refused);
     assert_eq!(checked(&sheet(4)), Checked::Safe);
+}
+
+const WORD: &str = r#"<text x="9" y="50">Word</text>"#;
+
+/// Checks that the picture keeps everything but one element, and is drawn.
+fn cuts(bad: &str) {
+    let content = format!("{bad}{WORD}");
+    let Checked::Mended(data, losses) = checked(&content) else {
+        panic!("not mended: {bad}");
+    };
+    assert!(
+        losses.has_cut_element && !losses.has_plain_gradient,
+        "{bad}"
+    );
+    let text = String::from_utf8(data).unwrap();
+    assert!(text.contains(WORD), "{text}");
+    assert!(text.len() < picture(WORD).len() + 260, "{text}");
+    draws(&content);
+}
+
+#[test]
+fn a_link_or_a_damaged_picture_inside_is_cut_out() {
+    // A PNG and a GIF that end too early.
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAB4AAAAeCAAAAAAeW/F+AAAAGklEQVR42mNg";
+    let gif = "data:image/gif;base64,R0lGODlhEAAQAIAAAA==";
+    for href in [
+        r"C:\pictures\a.png",
+        "https://example.com/a.png",
+        "",
+        "a.png",
+        png,
+        gif,
+    ] {
+        cuts(&format!(r#"<image width="9" height="9" href="{href}"/>"#));
+    }
+    cuts(
+        r#"<filter id="f"><feImage href="a.png" result="a"/><feOffset in="a"/></filter><rect width="9" height="9" filter="url(#f)"/>"#,
+    );
+    // Not drawn, so it does no harm.
+    let unused = format!(r#"<defs><image width="9" height="9" href="{png}"/></defs>{WORD}"#);
+    assert_eq!(checked(&unused), Checked::Safe);
+    draws(&unused);
+}
+
+#[test]
+fn a_bad_picture_or_arc_inside_is_cut_out() {
+    let quoted = |inner: &str| {
+        (inner.replace('%', "%25").replace('#', "%23"))
+            .replace('"', "'")
+            .replace('<', "%3C")
+    };
+    let flat = repeating("g", FLAT) + r#"<rect width="9" height="9" fill="url(#g)"/>"#;
+    // Arcs the reader would cut into pieces for ever.
+    let arc = r#"<path d="M0 0a1e999 9 0 0 1 9 9"/>"#;
+    cuts(arc);
+    for inner in [flat.as_str(), arc] {
+        let inner = quoted(&picture(inner));
+        cuts(&format!(
+            r#"<image width="9" height="9" href="data:image/svg+xml,{inner}"/>"#
+        ));
+    }
+}
+
+#[test]
+fn any_encoding_is_read() {
+    let text = format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>{}"#,
+        picture("<text>caf\u{e9}</text>")
+    );
+    let wide: Vec<u8> = (std::iter::once(0xFEFF).chain(text.encode_utf16()))
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let narrow: Vec<u8> = text.chars().map(|character| character as u8).collect();
+    for data in [wide, narrow, text.replace("caf", "\u{1}caf").into_bytes()] {
+        let read = check(&data, Placed::default(), &mut Room::default(), || None);
+        let Checked::Mended(data, losses) = read else {
+            panic!("{read:?}");
+        };
+        assert_eq!(losses, Losses::default());
+        assert!(String::from_utf8(data).unwrap().contains("caf\u{e9}"));
+    }
+}
+
+#[test]
+fn many_gradients_are_mended_at_once() {
+    let content: String = (0..200)
+        .map(|at| {
+            let matrix = format!("matrix(1 1 1 1 {at} 0)");
+            let own = format!(r#"<linearGradient id="g{at}" href="{}g{at}s" spreadMethod="repeat" gradientTransform="{matrix}"/><linearGradient id="g{at}s">{STOPS}</linearGradient>"#, '#');
+            own + &format!(r#"<rect width="9" height="9" fill="url(#g{at})"/>"#)
+        })
+        .collect();
+    let text = mended_text(&content);
+    assert!(!text.contains("matrix"));
+    assert_eq!(
+        text.matches("stop-color:#0000ff;stop-opacity:0.5").count(),
+        200
+    );
+    draws(&content);
+}
+
+#[test]
+fn what_is_referred_to_stands_as_deep_as_what_refers_to_it() {
+    // Each holds 90 groups, the innermost referring to the one before.
+    let chain = |count: usize, element: &str, property: &str| {
+        let own: String = (0..count)
+            .map(|at| {
+                let before = at.checked_sub(1).map_or(String::new(), |before| {
+                    format!(r#"{property}="url(#e{before})""#)
+                });
+                format!(
+                    r#"<{element} id="e{at}" width="300" height="200" patternUnits="userSpaceOnUse">{}<rect width="300" height="200" {before}/>{}</{element}>"#,
+                    r#"<g opacity=".99">"#.repeat(90),
+                    "</g>".repeat(90)
+                )
+            })
+            .collect();
+        format!(
+            r#"{own}<rect width="9" height="9" {property}="url(#e{})"/>"#,
+            count - 1
+        )
+    };
+    for (element, property) in [("pattern", "fill"), ("mask", "mask")] {
+        assert_eq!(checked(&chain(60, element, property)), Checked::Refused);
+        let fits = chain(4, element, property);
+        assert_eq!(checked(&fits), Checked::Safe, "{element}");
+        draws(&fits);
+    }
 }

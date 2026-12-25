@@ -1370,6 +1370,17 @@ fn what_a_picture_leaves_out_is_known() {
     // More than may be drawn, in few bytes each.
     let many = vec![paint; 400_001];
     assert!(losses(&wmf(100, 100, &[brush.clone(), many.concat()])).is_cut_short);
+    // What is left is still little enough to be drawn.
+    let words = vec![wmf_text(9, 50, &[b'a'; 30_000], 1); 30];
+    let picture = convert_to_svg(&wmf(100, 100, &words)).expect("it paints");
+    assert!(picture.losses.is_cut_short);
+    let checked = crate::render::svg_guard::check(
+        &picture.svg,
+        Default::default(),
+        &mut Default::default(),
+        || None,
+    );
+    assert_eq!(checked, crate::render::svg_guard::Checked::Safe);
 
     let run = |options: i32| {
         let mut body = i32s(&[0xFF00_0000u32 as i32, options, 0, 1, 65]);

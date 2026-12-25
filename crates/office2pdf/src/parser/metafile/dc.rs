@@ -26,6 +26,9 @@ const MAX_OUTPUT: usize = 64 << 20;
 const MAX_ELEMENTS: usize = 400_000;
 /// Points placed, whether or not what they draw is written.
 const MAX_POINTS: usize = 8_000_000;
+/// Letters written: each is read into an outline of its own, so that more than
+/// these would have the whole picture refused.
+const MAX_LETTERS: usize = 500_000;
 /// Pixels of all the bitmaps decoded for one metafile.
 const MAX_PIXELS: u64 = 1 << 27;
 /// Farther than any drawing reaches, and still a number for the SVG reader
@@ -355,6 +358,7 @@ pub(super) struct DeviceContext {
     svg: String,
     elements: usize,
     points: usize,
+    letters: usize,
     pixels: u64,
     next_id: u32,
     /// Stop lists written so far, by the gradient that holds each.
@@ -411,6 +415,7 @@ impl DeviceContext {
             svg: String::new(),
             elements: 0,
             points: 0,
+            letters: 0,
             pixels: 0,
             next_id: 0,
             stop_lists: HashMap::new(),
@@ -434,7 +439,8 @@ impl DeviceContext {
     pub(super) fn is_full(&mut self) -> bool {
         let is_full = self.svg.len() >= MAX_OUTPUT
             || self.elements >= MAX_ELEMENTS
-            || self.points >= MAX_POINTS;
+            || self.points >= MAX_POINTS
+            || self.letters >= MAX_LETTERS;
         self.losses.is_cut_short |= is_full;
         is_full
     }
@@ -449,6 +455,11 @@ impl DeviceContext {
     /// Count points about to be placed.
     pub(super) fn count_points(&mut self, count: usize) {
         self.points = self.points.saturating_add(count);
+    }
+
+    /// Count letters about to be written.
+    pub(super) fn count_letters(&mut self, count: usize) {
+        self.letters = self.letters.saturating_add(count);
     }
 
     /// Whether a bitmap of this size may still be decoded.

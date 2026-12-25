@@ -171,6 +171,10 @@ impl SlideImageAsset {
         }
     }
 
+    fn is_svg(&self) -> bool {
+        self.format() == Some(ImageFormat::Svg)
+    }
+
     fn is_supported(&self) -> bool {
         matches!(self.source, SlideImageSource::Supported(_))
     }

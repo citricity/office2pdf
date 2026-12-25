@@ -486,6 +486,7 @@ fn paint_characters(dc: &mut DeviceContext, record: TextRecord, matrix: &Matrix)
             (0.0, baseline, transform)
         };
         let x: Vec<String> = positions.iter().map(|x| number(x + shift_x)).collect();
+        dc.count_letters(text.len());
         dc.emit(
             bounds,
             &format!(

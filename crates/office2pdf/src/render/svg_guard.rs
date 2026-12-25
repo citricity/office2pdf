@@ -2,17 +2,21 @@
 //!
 //! The PDF writer (krilla) aborts the process, with every other job in it, on
 //! a repeating gradient whose matrix has no inverse and on coordinates past
-//! what an `f32` holds; an SVG that cannot be read loses the whole document.
-//! So each picture is read here first, as Typst reads it, and what the writer
-//! would draw is walked with the matrices it would use. A gradient that is
-//! not safe becomes its last colour; what cannot be mended is refused. A safe
-//! picture is left byte for byte as it is.
+//! what an `f32` holds. An SVG that cannot be read, that links to a file or
+//! holds a damaged photograph loses the whole document. So each picture is
+//! read here first, as Typst reads it, and what the writer would draw is
+//! walked with the matrices it would use. What is at fault is cut out: a
+//! gradient becomes its last colour, a photograph goes. A picture is refused
+//! only if it cannot be read, or if it takes more memory or time than a
+//! document may. A safe picture is left byte for byte as it is.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use resvg::usvg::{
     self, Group, ImageKind, LinearGradient, Node, Paint, RadialGradient, Rect, SpreadMethod, Stop,
@@ -28,47 +32,51 @@ const MIN_DETERMINANT: f32 = 2e-11;
 const MIN_TEXT_DETERMINANT: f32 = 1e-9;
 /// The longest side, in points, a picture is thought to be placed at.
 const MAX_PLACED_SIDE: f32 = 1e5;
-/// What the writer may be made to draw. It draws a pattern or a mask again
-/// for each use, so a few nested ones can ask for endless work. The reader
-/// holds up to a kilobyte or so for each.
-const MAX_NODES: usize = 500_000;
-const BYTES_PER_NODE: f64 = 1200.0;
-/// Bytes of attributes or text that weigh as much as a node.
-const NODE_LENGTH: usize = 64;
-/// What a character set as text weighs, in nodes: the reader lays it out.
-const CHARACTER_WEIGHT: usize = 2;
-/// The reader holds every rule of a style sheet against every element. So
-/// many of these take as long as a node.
-const RULES_PER_NODE: usize = 200;
+/// What one shape takes once read, in bytes: measured on plots of 120,000
+/// markers and metafiles of 390,000 lines.
+const NODE_BYTES: usize = 1500;
+/// The same for a character set as text, which the reader lays out, and for a
+/// byte of an attribute, such as a path's points.
+const CHARACTER_BYTES: usize = 2400;
+const ATTRIBUTE_BYTES: usize = 3;
 /// How deep an element may refer to one that refers to another.
 const MAX_REFERENCE_DEPTH: usize = 256;
-/// The longest picture read, unpacked.
-const MAX_LENGTH: usize = 64 << 20;
+/// How deep elements may stand in one another once all that is referred to is
+/// written out. The reader and the writer call themselves for each level, and
+/// a server's threads have a small stack. Drawings go some dozens deep.
+const MAX_LEVELS: usize = 400;
+/// XML nodes in a picture, blanks and all.
+const MAX_XML_NODES: u32 = 8_000_000;
 /// The longest packed picture: a byte unpacks to a thousand at most, and the
 /// reader has no limit of its own.
-const MAX_PACKED_LENGTH: usize = 512 << 10;
+const MAX_PACKED_LENGTH: usize = 1 << 20;
 /// The largest number let through where arcs are drawn from it. The reader
 /// cuts an arc into more pieces the larger it is, and one without end into
 /// pieces without end.
 const MAX_ARC_NUMBER: f64 = 1e15;
-/// The side, in points, a picture is reckoned to be placed at to tell what
-/// its filters cost.
+/// The side, in points, of a picture placed at its own size.
 const USUAL_PLACED_SIDE: f32 = 1000.0;
-/// Pixels read by all filters. The writer draws them as bitmaps, and some of
-/// them read a whole field of pixels for each.
-const MAX_FILTER_READS: f64 = 1.5e10;
 /// Pixels of the bitmaps held at one time to draw a filter.
-const MAX_HELD_PIXELS: f64 = 2e8;
-/// Pixels of all bitmaps drawn on the way.
-const MAX_DRAWN_PIXELS: f64 = 1e9;
-const BYTES_PER_PIXEL: f64 = 4.0;
-/// Bytes that all SVG pictures of a document may take once read and drawn.
-const DOCUMENT_ROOM: f64 = 1e9;
+const MAX_HELD_PIXELS: f64 = 3.5e8;
+/// Pixels of a photograph inside a picture: as many as the largest cameras
+/// take.
+const MAX_PHOTO_PIXELS: u64 = 151_000_000;
+/// How fast the writer draws the bitmaps of a filter: a step of it, a pixel
+/// looked up around another, and a shape filled, in pixels a second.
+const STEP_SPEED: f64 = 4e8;
+const LOOK_SPEED: f64 = 1e9;
+const FILL_SPEED: f64 = 1e9;
+/// Rules of a style sheet held against elements in a second.
+const RULE_SPEED: f64 = 1e7;
+/// Pairs of letters a second: the reader goes through a text again for each.
+const TEXT_SPEED: f64 = 3.5e9;
+/// What all SVG pictures of a document may take: some three gigabytes with
+/// the rest of it, and a few minutes. Nine plots of 40,000 markers take a
+/// quarter of that, nine metafiles of 100,000 lines half.
+const DOCUMENT_BYTES: f64 = 2.5e9;
+const DOCUMENT_SECONDS: f64 = 180.0;
 /// Different unsafe gradients kept.
 const MAX_FAULTS: usize = 4096;
-/// Bytes of SVG read again while looking for the gradients to change.
-const MAX_REREAD: usize = 64 << 20;
-
 const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
 
 /// What became of a picture.
@@ -76,119 +84,311 @@ const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
 pub(crate) enum Checked {
     /// Safe as it is.
     Safe,
-    /// Safe with these bytes: gradients in it are plain colours now.
-    Mended(Vec<u8>),
-    /// Cannot be read, or cannot be drawn safely.
+    /// Safe with these bytes.
+    Mended(Vec<u8>, Losses),
+    /// Cannot be read, or takes too much.
     Refused,
 }
 
-/// The memory left for the SVG pictures of one document: all of them stay
-/// read until it is written.
-pub(crate) struct Room(f64);
+/// What a mended picture lost.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Losses {
+    /// Gradients in it are plain colours now.
+    pub(crate) has_plain_gradient: bool,
+    /// Pictures inside it are gone: links, or damaged.
+    pub(crate) has_cut_element: bool,
+}
+
+/// How a document shows a picture.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Placed {
+    /// Its longer side in points, where it is largest.
+    pub(crate) side: f32,
+    pub(crate) uses: usize,
+}
+
+impl Default for Placed {
+    fn default() -> Self {
+        Self {
+            side: USUAL_PLACED_SIDE,
+            uses: 1,
+        }
+    }
+}
+
+/// What is left for the SVG pictures of one document: all of them stay read
+/// until it is written.
+pub(crate) struct Room {
+    bytes: f64,
+    seconds: f64,
+}
 
 impl Default for Room {
     fn default() -> Self {
-        Self(DOCUMENT_ROOM)
+        Self {
+            bytes: DOCUMENT_BYTES,
+            seconds: DOCUMENT_SECONDS,
+        }
     }
 }
 
-/// What a picture takes in bytes.
+/// What a picture takes.
 #[derive(Debug, Clone, Copy, Default)]
 struct Cost {
-    read: f64,
-    /// The bitmaps, for each time the picture is drawn.
-    drawn: f64,
+    bytes: f64,
+    seconds: f64,
+    /// For each time it is drawn.
+    seconds_drawn: f64,
 }
 
-/// Check an SVG picture and take what it needs from `room`. `uses` tells how
-/// often it is drawn, asked for only when that matters. `font` gives any face, asked for only when the
-/// picture sets text in a repeating gradient.
+/// Check an SVG picture and take what it needs from `room`. `font` gives any
+/// face, asked for only when the picture sets text in a gradient.
 pub(crate) fn check(
     data: &[u8],
+    placed: Placed,
     room: &mut Room,
-    uses: impl Fn() -> usize,
     font: impl Fn() -> Option<typst::text::Font>,
 ) -> Checked {
     // The SVG reader itself panics on some numbers.
-    let Ok(Some((checked, cost))) = catch_unwind(AssertUnwindSafe(|| check_or_panic(data, font)))
-    else {
+    let checked = catch_unwind(AssertUnwindSafe(|| {
+        check_or_panic(data, placed, room.bytes, font)
+    }));
+    let Ok(Some((checked, cost))) = checked else {
         return Checked::Refused;
     };
-    let mut bytes = cost.read;
-    if cost.drawn > 0.0 {
-        bytes += cost.drawn * uses().max(1) as f64;
-    }
-    if bytes > room.0 {
+    let seconds = cost.seconds + cost.seconds_drawn * placed.uses.max(1) as f64;
+    if cost.bytes > room.bytes || seconds > room.seconds {
         return Checked::Refused;
     }
-    room.0 -= bytes;
+    room.bytes -= cost.bytes;
+    room.seconds -= seconds;
     checked
 }
 
 /// The bytes of a picture, unpacked if need be.
 fn unpacked(data: &[u8]) -> Option<Cow<'_, [u8]>> {
-    let data: Cow<[u8]> = if data.starts_with(&[0x1f, 0x8b]) {
-        (data.len() <= MAX_PACKED_LENGTH).then_some(())?;
-        usvg::decompress_svgz(data).ok()?.into()
-    } else {
-        data.into()
+    if !data.starts_with(&[0x1f, 0x8b]) {
+        return Some(data.into());
+    }
+    (data.len() <= MAX_PACKED_LENGTH).then_some(())?;
+    Some(usvg::decompress_svgz(data).ok()?.into())
+}
+
+/// The text of a picture, in whatever encoding; owned if it had to be
+/// changed. Typst reads UTF-8 alone, and XML knows no control characters.
+fn text_of(data: &[u8]) -> Cow<'_, str> {
+    let wide = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = rest.as_chunks::<2>().0.iter().copied().map(unit).collect();
+        String::from_utf16_lossy(&units)
     };
-    (data.len() <= MAX_LENGTH).then_some(data)
+    let text: Cow<str> = match data {
+        [0xFF, 0xFE, rest @ ..] => wide(rest, u16::from_le_bytes).into(),
+        [0xFE, 0xFF, rest @ ..] => wide(rest, u16::from_be_bytes).into(),
+        [b'<', 0, ..] => wide(data, u16::from_le_bytes).into(),
+        [0, b'<', ..] => wide(data, u16::from_be_bytes).into(),
+        _ => match std::str::from_utf8(data) {
+            Ok(text) => text.into(),
+            Err(_) => data
+                .iter()
+                .map(|byte| western(*byte))
+                .collect::<String>()
+                .into(),
+        },
+    };
+    let is_control = |character: char| matches!(character, '\0'..='\x08' | '\x0B' | '\x0C' | '\x0E'..='\x1F' | '\u{FFFE}' | '\u{FFFF}');
+    if text.contains(is_control) {
+        text.replace(is_control, " ").into()
+    } else {
+        text
+    }
+}
+
+/// A byte of Windows-1252, which holds ISO-8859-1.
+fn western(byte: u8) -> char {
+    const HIGH: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
+        '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}',
+        'ž', 'Ÿ',
+    ];
+    match byte {
+        0x80..=0x9F => HIGH[usize::from(byte - 0x80)],
+        _ => char::from(byte),
+    }
 }
 
 fn check_or_panic(
     data: &[u8],
+    placed: Placed,
+    most_bytes: f64,
     font: impl Fn() -> Option<typst::text::Font>,
 ) -> Option<(Checked, Cost)> {
     let data = unpacked(data)?;
-    let text = std::str::from_utf8(&data).ok()?;
+    let mut text = text_of(&data);
+    let mut is_changed = matches!(text, Cow::Owned(_));
+    let mut losses = Losses::default();
     // Without a face the reader leaves text out, and its gradients with it.
     let needs_font =
         text.contains("<!ENTITY") || text.contains("text") && text.contains("linearGradient");
-    let reader = Reader::new(needs_font.then(font).flatten());
-    let (faults, cost) = reader.read(text)?;
-    if faults.is_empty() {
-        return Some((Checked::Safe, cost));
+    let reader = Reader::new(
+        needs_font.then(font).flatten(),
+        most_bytes as usize,
+        placed.side,
+    );
+    let mut read = reader.read(&text);
+    // A gradient of a picture inside cannot be mended there.
+    let is_past_mending = |read: &Result<Read, Trouble>| match read {
+        Ok(read) => !read.faults.is_empty() && reader.mended(&text, &read.faults).is_none(),
+        Err(trouble) => *trouble == Trouble::Element,
+    };
+    if is_past_mending(&read) {
+        text = reader.without_bad_elements(&text)?.into();
+        losses.has_cut_element = true;
+        is_changed = true;
+        read = reader.read(&text);
     }
-    let mended = reader.mended(text, faults)?;
-    Some((Checked::Mended(mended.into_bytes()), cost))
+    let read = read.ok()?;
+    if !read.faults.is_empty() {
+        text = reader.mended(&text, &read.faults)?.into();
+        losses.has_plain_gradient = true;
+        is_changed = true;
+    }
+    let checked = if is_changed {
+        Checked::Mended(text.into_owned().into_bytes(), losses)
+    } else {
+        Checked::Safe
+    };
+    Some((checked, read.cost))
 }
 
 /// Reads pictures as Typst does, but for the fonts.
 struct Reader {
     options: usvg::Options<'static>,
     units_per_em: f32,
-    /// What the pictures inside the picture weigh, in nodes. Past counting
-    /// where one is no good: one linked to by a file name or an address, for
-    /// which Typst looks in vain and gives up the whole document, or one
-    /// without end.
-    nested_weight: Arc<AtomicUsize>,
+    most_bytes: usize,
+    placed_side: f32,
+    nested: Arc<Nested>,
+}
+
+/// What the pictures inside a picture came to.
+#[derive(Default)]
+struct Nested {
+    bytes: AtomicUsize,
+    /// Whether one takes more than there is.
+    is_too_much: AtomicBool,
+    /// Whether one is a link, for which Typst looks in vain and gives up the
+    /// whole document, or is damaged, with the same end.
+    is_bad: AtomicBool,
+    /// Those looked at, by their hash: whether each is whole.
+    known: Mutex<HashMap<u64, bool>>,
+}
+
+impl Nested {
+    fn start(&self) {
+        self.bytes.store(0, Ordering::Relaxed);
+        self.is_too_much.store(false, Ordering::Relaxed);
+        self.is_bad.store(false, Ordering::Relaxed);
+    }
+
+    /// Whether a picture may be read. An unread one leaves its mark.
+    fn admits(&self, kind: &str, data: &[u8], most_bytes: usize) -> bool {
+        let known = |look: &dyn Fn() -> bool| {
+            let mut hasher = DefaultHasher::new();
+            data.hash(&mut hasher);
+            let mut known = self.known.lock().unwrap_or_else(|lock| lock.into_inner());
+            *known.entry(hasher.finish()).or_insert_with(look)
+        };
+        let bytes = if data.starts_with(b"\x89PNG") {
+            let Some(pixels) = known(&|| is_whole_png(data)).then(|| pixels_of(data)) else {
+                self.is_bad.store(true, Ordering::Relaxed);
+                return false;
+            };
+            // Several are packed for the document at a time, not all.
+            data.len() + pixels
+        } else if data.starts_with(b"GIF8") || data.starts_with(b"RIFF") {
+            if !known(&|| is_whole_picture(data)) {
+                self.is_bad.store(true, Ordering::Relaxed);
+                return false;
+            }
+            data.len() + pixels_of(data)
+        } else if data.starts_with(&[0xFF, 0xD8]) || !matches!(kind, "image/svg+xml" | "text/plain")
+        {
+            data.len()
+        } else {
+            match bytes_of_nested(data, most_bytes) {
+                Ok(bytes) => bytes,
+                Err(Trouble::Element) => {
+                    self.is_bad.store(true, Ordering::Relaxed);
+                    return false;
+                }
+                Err(Trouble::Whole) => usize::MAX / 2,
+            }
+        };
+        let before = self
+            .bytes
+            .fetch_add(bytes.min(most_bytes), Ordering::Relaxed);
+        // Each step past the limit is the last, so the sum never overflows.
+        let is_admitted = before.saturating_add(bytes) <= most_bytes;
+        if !is_admitted {
+            self.is_too_much.store(true, Ordering::Relaxed);
+        }
+        is_admitted && !self.is_too_much.load(Ordering::Relaxed)
+    }
+}
+
+fn pixels_of(data: &[u8]) -> usize {
+    (image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format())
+        .ok()
+        .and_then(|reader| reader.into_dimensions().ok())
+        .map_or(0, |(width, height)| width as usize * height as usize)
+}
+
+fn is_whole_picture(data: &[u8]) -> bool {
+    pixels_of(data) as u64 <= MAX_PHOTO_PIXELS && image::load_from_memory(data).is_ok()
+}
+
+/// Whether the writer can read a PNG, told as it reads it.
+fn is_whole_png(data: &[u8]) -> bool {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let Ok(mut reader) = decoder.read_info() else {
+        return false;
+    };
+    let info = reader.info();
+    if u64::from(info.width) * u64::from(info.height) > MAX_PHOTO_PIXELS {
+        return false;
+    }
+    let Some(length) = reader.output_buffer_size() else {
+        return false;
+    };
+    reader.next_frame(&mut vec![0; length]).is_ok()
+}
+
+/// Why a picture cannot be drawn as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Trouble {
+    /// An element of it that can be cut out.
+    Element,
+    Whole,
+}
+
+struct Read {
+    faults: Vec<Fault>,
+    cost: Cost,
 }
 
 impl Reader {
-    fn new(font: Option<typst::text::Font>) -> Self {
-        let nested_weight = Arc::new(AtomicUsize::new(0));
-        let (weight, weight_of_links) = (Arc::clone(&nested_weight), Arc::clone(&nested_weight));
+    fn new(font: Option<typst::text::Font>, most_bytes: usize, placed_side: f32) -> Self {
+        let nested = Arc::new(Nested::default());
+        let (admitting, linked) = (Arc::clone(&nested), Arc::clone(&nested));
         let resolve_data = usvg::ImageHrefResolver::default_data_resolver();
         let mut options = usvg::Options {
             image_href_resolver: usvg::ImageHrefResolver {
                 resolve_data: Box::new(move |kind, data, options| {
-                    let own = if matches!(kind, "image/svg+xml" | "text/plain") {
-                        weight_of_nested(&data)
-                    } else {
-                        data.len() / NODE_LENGTH
-                    };
-                    // Far from overflowing: each step past the limit is the last.
-                    if weight.load(Ordering::Relaxed) > MAX_NODES
-                        || weight.fetch_add(own.min(REFUSED), Ordering::Relaxed) + own.min(REFUSED)
-                            > MAX_NODES
-                    {
-                        return None;
-                    }
+                    (admitting.admits(kind, &data, most_bytes)).then_some(())?;
                     resolve_data(kind, data, options)
                 }),
                 resolve_string: Box::new(move |_, _| {
-                    weight_of_links.store(REFUSED, Ordering::Relaxed);
+                    linked.is_bad.store(true, Ordering::Relaxed);
                     None
                 }),
             },
@@ -210,139 +410,292 @@ impl Reader {
                         .map(|face| face.units_per_em())
                 })
                 .map_or(1000.0, f32::from),
-            nested_weight,
+            most_bytes,
+            placed_side,
+            nested,
         }
     }
 
-    fn faults(&self, text: &str) -> Option<Vec<Fault>> {
-        self.read(text).map(|(faults, _)| faults)
-    }
-
-    /// The unsafe gradients of a picture, and what it takes; `None` if it
-    /// cannot be read or is unsafe in some other way.
-    fn read(&self, text: &str) -> Option<(Vec<Fault>, Cost)> {
-        let document = roxmltree::Document::parse_with_options(text, xml_options()).ok()?;
-        let weight = weight_of(&document)?;
-        self.nested_weight.store(0, Ordering::Relaxed);
-        let tree = usvg::Tree::from_xmltree(&document, &self.options).ok()?;
-        let weight = weight + self.nested_weight.load(Ordering::Relaxed);
-        (weight <= MAX_NODES).then_some(())?;
+    /// The unsafe gradients of a picture, and what it takes.
+    fn read(&self, text: &str) -> Result<Read, Trouble> {
+        let document = roxmltree::Document::parse_with_options(text, xml_options())
+            .map_err(|_| Trouble::Whole)?;
+        let weight = weight_of(&document, self.most_bytes)?;
+        self.nested.start();
+        let tree =
+            usvg::Tree::from_xmltree(&document, &self.options).map_err(|_| Trouble::Whole)?;
+        let nested = self.nested.bytes.load(Ordering::Relaxed);
+        if self.nested.is_too_much.load(Ordering::Relaxed)
+            || weight.bytes.saturating_add(nested) > self.most_bytes
+        {
+            return Err(Trouble::Whole);
+        }
+        if self.nested.is_bad.load(Ordering::Relaxed) {
+            return Err(Trouble::Element);
+        }
         let size = tree.size();
+        let longer = size.width().max(size.height());
         let mut walk = Walk {
             units_per_em: self.units_per_em,
             faults: Vec::new(),
-            known: HashMap::new(),
+            known: HashSet::new(),
+            most_nodes: self.most_bytes / NODE_BYTES,
             nodes: 0,
-            filter_reads: 0.0,
             held_pixels: 0.0,
-            drawn_pixels: 0.0,
-            kept_pixels: 0.0,
+            seconds: 0.0,
+            kept_bytes: 0.0,
             layer_pixels: None,
-            // Its longer side is the usual one; both are the longest below.
-            points_per_unit: USUAL_PLACED_SIDE / MAX_PLACED_SIDE * size.width().min(size.height())
-                / size.width().max(size.height()),
+            // Its longer side is the one it is placed at; both are the
+            // longest below.
+            points_per_unit: self.placed_side / MAX_PLACED_SIDE * size.width().min(size.height())
+                / longer,
         };
         let placed = Transform::from_scale(
             MAX_PLACED_SIDE / size.width(),
             MAX_PLACED_SIDE / size.height(),
         );
-        walk.group(tree.root(), placed)?;
-        let cost = Cost {
-            read: weight.max(walk.nodes) as f64 * BYTES_PER_NODE,
-            drawn: walk.kept_pixels * BYTES_PER_PIXEL,
-        };
-        Some((walk.faults, cost))
+        walk.group(tree.root(), placed).ok_or(Trouble::Whole)?;
+        Ok(Read {
+            faults: walk.faults,
+            cost: Cost {
+                bytes: (weight.bytes + nested) as f64 + walk.kept_bytes,
+                seconds: weight.seconds,
+                seconds_drawn: walk.seconds,
+            },
+        })
+    }
+
+    /// The picture without the elements that spoil it: links to other files,
+    /// damaged photographs and arcs without end.
+    fn without_bad_elements(&self, text: &str) -> Option<String> {
+        let document = roxmltree::Document::parse_with_options(text, xml_options()).ok()?;
+        let mut bad: Vec<(Range<usize>, String)> = Vec::new();
+        for node in document.descendants() {
+            let name = node.tag_name().name();
+            let is_bad = match name {
+                "image" | "feImage" => (node.attributes())
+                    .filter(|attribute| attribute.name() == "href")
+                    .any(|href| {
+                        !(name == "feImage" && href.value().starts_with('#'))
+                            && !self.can_show(href.value())
+                    }),
+                _ => !has_sane_arcs(node) && node != document.root_element(),
+            };
+            if is_bad {
+                // A step of a filter hands its result on.
+                let instead = if name == "feImage" {
+                    let result = node.attribute("result").unwrap_or_default();
+                    let result = escaped(result);
+                    format!(
+                        "<feFlood xmlns=\"{SVG_NAMESPACE}\" flood-opacity=\"0\" result=\"{result}\"/>"
+                    )
+                } else {
+                    String::new()
+                };
+                bad.push((node.range(), instead));
+            }
+        }
+        replaced(text, bad)
+    }
+
+    /// Whether the picture a link names is there and whole.
+    fn can_show(&self, href: &str) -> bool {
+        if !href.trim_start().starts_with("data:") {
+            return false;
+        }
+        let href = escaped(href);
+        let picture = format!(
+            "<svg xmlns=\"{SVG_NAMESPACE}\"><image width=\"1\" height=\"1\" href=\"{href}\"/></svg>"
+        );
+        (self.read(&picture)).is_ok_and(|read| read.faults.is_empty())
     }
 
     /// The picture with every unsafe gradient turned into its last colour, or
     /// `None` when the gradients cannot be found in the text.
-    fn mended(&self, text: &str, mut left: Vec<Fault>) -> Option<String> {
-        let gradients: Vec<(std::ops::Range<usize>, String)> =
-            roxmltree::Document::parse_with_options(text, xml_options())
-                .ok()?
-                .descendants()
-                .filter(|node| {
-                    node.has_tag_name((SVG_NAMESPACE, "linearGradient"))
-                        || node.has_tag_name((SVG_NAMESPACE, "radialGradient"))
-                })
-                .filter_map(|node| Some((node.range(), node.attribute("id")?.to_string())))
-                .collect();
-        let mut text = text.to_string();
-        if gradients.len().saturating_mul(text.len()) > MAX_REREAD {
-            return None;
-        }
-        // From the last on, so that the places of the others stay as they were.
-        for (range, id) in gradients.into_iter().rev() {
-            let Some(tried) = with_plain_gradient(&text, &range, &id, "#000", 1.0) else {
-                continue;
-            };
-            let Some(after) = self.faults(&tried) else {
-                continue;
-            };
-            let uses = |faults: &[Fault]| faults.iter().map(|fault| fault.uses).sum::<usize>();
-            let gone = left.iter().find(|fault| {
-                (after.iter().find(|other| other.key == fault.key))
-                    .is_none_or(|other| other.uses < fault.uses)
+    fn mended(&self, text: &str, faults: &[Fault]) -> Option<String> {
+        let document = roxmltree::Document::parse_with_options(text, xml_options()).ok()?;
+        let gradients: Vec<roxmltree::Node> = (document.descendants())
+            .filter(|node| {
+                node.has_tag_name((SVG_NAMESPACE, "linearGradient"))
+                    || node.has_tag_name((SVG_NAMESPACE, "radialGradient"))
+            })
+            .collect();
+        let is_safe = |text: &String| self.read(text).is_ok_and(|read| read.faults.is_empty());
+        let some = self
+            .numbered_faults(text, &gradients)
+            .and_then(|numbered| {
+                let plain = numbered.iter().filter_map(|(number, shape)| {
+                    let own = faults.iter().find(|fault| fault.shape == *shape);
+                    let node = gradients.get(*number)?;
+                    let (color, opacity) = own.map_or_else(
+                        || last_color(*node),
+                        |fault| (fault.color.clone(), fault.opacity),
+                    );
+                    Some((node.range(), plain_gradient(*node, &color, opacity)))
+                });
+                replaced(text, plain.collect())
+            })
+            .filter(is_safe);
+        some.or_else(|| {
+            // Which ones cannot be told, so all of them.
+            let plain = gradients.iter().map(|node| {
+                let (color, opacity) = last_color(*node);
+                (node.range(), plain_gradient(*node, &color, opacity))
             });
-            let Some(gone) = gone.filter(|_| uses(&after) < uses(&left)) else {
-                continue;
+            replaced(text, plain.collect()).filter(is_safe)
+        })
+    }
+
+    /// The unsafe ones among a picture's gradients, with their shape as in
+    /// [`Fault`]. Each is given its number for a colour, so that one reading
+    /// tells them all.
+    fn numbered_faults(
+        &self,
+        text: &str,
+        gradients: &[roxmltree::Node],
+    ) -> Option<BTreeMap<usize, String>> {
+        let numbered = gradients.iter().enumerate().filter_map(|(number, node)| {
+            let source = text.get(node.range())?;
+            let name_end = source.find(|c: char| c.is_whitespace() || c == '/' || c == '>')?;
+            let name = source.get(1..name_end)?;
+            let prefix = name.split_once(':').map_or("", |(prefix, _)| prefix);
+            let colon = if prefix.is_empty() { "" } else { ":" };
+            let open = match node.first_child() {
+                Some(child) => text.get(node.range().start..child.range().start)?,
+                None => {
+                    let end = source.rfind("/>").or_else(|| source.find("></"))?;
+                    source.get(..end)?
+                }
             };
-            text = with_plain_gradient(&text, &range, &id, &gone.color, gone.opacity)?;
-            left = after;
-            if left.is_empty() {
-                // The colour is not all that differs from what was tried.
-                return self
-                    .faults(&text)
-                    .is_some_and(|faults| faults.is_empty())
-                    .then_some(text);
-            }
+            let open = open.strip_suffix('>').unwrap_or(open);
+            let stop = |offset: u8| {
+                let color = number + 1;
+                format!("<{prefix}{colon}stop offset=\"{offset}\" style=\"stop-color:#{color:06x};stop-opacity:1\"/>")
+            };
+            Some((node.range(), format!("{open}>{}{}</{name}>", stop(0), stop(1))))
+        });
+        let text = replaced(text, numbered.collect())?;
+        let faults = self.read(&text).ok()?.faults;
+        faults
+            .into_iter()
+            .map(|fault| {
+                let number = usize::from_str_radix(fault.color.get(1..)?, 16).ok()?;
+                Some((number.checked_sub(1)?, fault.shape))
+            })
+            .collect()
+    }
+}
+
+/// `text` with each of the places in it replaced.
+fn replaced(text: &str, mut places: Vec<(Range<usize>, String)>) -> Option<String> {
+    places.sort_by_key(|(range, _)| range.start);
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for (range, instead) in places {
+        // One inside another, or told of twice.
+        if range.start < done {
+            continue;
         }
-        None
+        out.push_str(text.get(done..range.start)?);
+        out.push_str(&instead);
+        done = range.end;
     }
+    out.push_str(text.get(done..)?);
+    Some(out)
 }
 
-/// More than any picture may weigh.
-const REFUSED: usize = MAX_NODES + 1;
+fn escaped(value: &str) -> String {
+    (value.replace('&', "&amp;"))
+        .replace('<', "&lt;")
+        .replace('"', "&quot;")
+}
 
-/// [`weight_of`] for a picture inside a picture. What is no SVG weighs what
-/// its bytes do.
-fn weight_of_nested(data: &[u8]) -> usize {
-    let Some(data) = unpacked(data) else {
-        return REFUSED;
+/// A gradient element of a single stop, which is a plain colour.
+fn plain_gradient(node: roxmltree::Node, color: &str, opacity: f32) -> String {
+    let id = escaped(node.attribute("id").unwrap_or_default());
+    format!(
+        "<linearGradient xmlns=\"{SVG_NAMESPACE}\" id=\"{id}\">\
+         <stop offset=\"0\" style=\"stop-color:{color};stop-opacity:{opacity}\"/>\
+         </linearGradient>"
+    )
+}
+
+/// The colour a gradient element states last, as far as that is plain to see.
+fn last_color(node: roxmltree::Node) -> (String, f32) {
+    let stated = |stop: roxmltree::Node| {
+        let style = stop.attribute("style").unwrap_or_default();
+        (style.split(';').filter_map(|part| part.split_once(':')))
+            .find(|(name, _)| name.trim() == "stop-color")
+            .map(|(_, value)| value.trim().to_string())
+            .or_else(|| stop.attribute("stop-color").map(str::to_string))
     };
-    let document = (std::str::from_utf8(&data).ok())
-        .and_then(|text| roxmltree::Document::parse_with_options(text, xml_options()).ok());
-    match document {
-        Some(document) => weight_of(&document).unwrap_or(REFUSED),
-        None => data.len() / NODE_LENGTH,
-    }
+    let color = (node.children().rev())
+        .find(|child| child.tag_name().name() == "stop")
+        .and_then(stated)
+        .filter(|color| (color.chars()).all(|c| c.is_ascii_alphanumeric() || c == '#'));
+    (color.unwrap_or_else(|| "#808080".to_string()), 1.0)
 }
 
-/// How many nodes the reader makes of a document, or `None` if that is too
-/// many or it would never come to an end. It writes an element out again for
-/// most references to it, so that a few that refer to one another twice make
-/// thousands of millions.
-fn weight_of(document: &roxmltree::Document) -> Option<usize> {
-    has_sane_arcs(document).then_some(())?;
+/// [`weight_of`] for a picture inside a picture.
+fn bytes_of_nested(data: &[u8], most_bytes: usize) -> Result<usize, Trouble> {
+    let data = unpacked(data).ok_or(Trouble::Element)?;
+    let Some(document) = (std::str::from_utf8(&data).ok())
+        .and_then(|text| roxmltree::Document::parse_with_options(text, xml_options()).ok())
+    else {
+        // The reader leaves out what is no SVG.
+        return Ok(data.len());
+    };
+    Ok(weight_of(&document, most_bytes)?.bytes)
+}
+
+/// What reading a document takes.
+struct Weight {
+    bytes: usize,
+    seconds: f64,
+}
+
+/// What the reader makes of a document, unless that is too much or would
+/// never come to an end. It writes an element out again for most references
+/// to it, so that a few that refer to one another twice make thousands of
+/// millions.
+fn weight_of(document: &roxmltree::Document, most_bytes: usize) -> Result<Weight, Trouble> {
+    if !has_sane_arcs(document.root_element()) {
+        return Err(Trouble::Whole);
+    }
+    if !document.descendants().all(has_sane_arcs) {
+        return Err(Trouble::Element);
+    }
     let mut references = References {
         elements: (document.descendants())
             .filter_map(|node| Some((node.attribute("id")?, node)))
             .collect(),
         styles: HashMap::new(),
-        weights: HashMap::new(),
+        sizes: HashMap::new(),
+        most_bytes,
     };
-    let (mut nodes, mut rules) = (0_usize, 0_usize);
-    for node in document.descendants() {
-        nodes += 1;
+    let (mut elements, mut rules) = (0_usize, 0_usize);
+    let mut seconds = 0.0;
+    for node in document.descendants().filter(roxmltree::Node::is_element) {
+        elements += 1;
+        if node.tag_name().name() == "text" {
+            let words = node.descendants().filter(roxmltree::Node::is_text);
+            let letters: usize = words.filter_map(|word| word.text()).map(str::len).sum();
+            seconds += (letters as f64).powi(2) / TEXT_SPEED;
+        }
         if node.tag_name().name() == "style" {
             let sheet = node.text().unwrap_or_default();
             rules += sheet.matches('{').count();
             references.add_styles(sheet);
         }
     }
-    let weight = (references.weight(document.root_element(), 0))
-        .saturating_add(nodes.saturating_mul(rules) / RULES_PER_NODE);
-    (weight <= MAX_NODES).then_some(weight)
+    let Size { bytes, levels } = references.size(document.root_element(), None, 0);
+    if bytes > most_bytes || levels > MAX_LEVELS {
+        return Err(Trouble::Whole);
+    }
+    Ok(Weight {
+        bytes,
+        seconds: seconds + elements as f64 * rules as f64 / RULE_SPEED,
+    })
 }
 
 /// The names in every `url(#name)`, or the one in `#name`.
@@ -363,14 +716,29 @@ fn references_in(style: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
+/// What an element comes to with all it refers to.
+#[derive(Clone, Copy)]
+struct Size {
+    bytes: usize,
+    levels: usize,
+}
+
+impl Size {
+    const TOO_MUCH: Self = Self {
+        bytes: usize::MAX,
+        levels: usize::MAX,
+    };
+}
+
 struct References<'a, 'input> {
     elements: HashMap<&'a str, roxmltree::Node<'a, 'input>>,
     /// What style sheets refer to for a class (`.`), an id (`#`), a tag
     /// (` `) or anything (`*`): the property and the name.
     styles: HashMap<(char, &'a str), Vec<(&'a str, &'a str)>>,
-    /// The weight of each element referred to; too much while it is being
+    /// The size of each element referred to; too much while it is being
     /// told, so that no circle gets through.
-    weights: HashMap<&'a str, usize>,
+    sizes: HashMap<&'a str, Size>,
+    most_bytes: usize,
 }
 
 impl<'a, 'input> References<'a, 'input> {
@@ -405,30 +773,52 @@ impl<'a, 'input> References<'a, 'input> {
         }
     }
 
-    fn weight(&mut self, element: roxmltree::Node<'a, 'input>, depth: usize) -> usize {
+    /// The size of an element with all in it, written out. `name` is its own.
+    fn size(
+        &mut self,
+        element: roxmltree::Node<'a, 'input>,
+        name: Option<&'a str>,
+        depth: usize,
+    ) -> Size {
+        const HOLD_TEXT: [&str; 5] = ["text", "tspan", "textPath", "tref", "a"];
         if depth > MAX_REFERENCE_DEPTH {
-            return REFUSED;
+            return Size::TOO_MUCH;
         }
         let mut weight: usize = 0;
+        let mut above = Vec::new();
+        let mut levels = 0_usize;
         for node in element.descendants() {
-            const HOLD_TEXT: [&str; 5] = ["text", "tspan", "textPath", "tref", "a"];
-            let is_set = node.is_text()
-                && (node.parent())
-                    .is_some_and(|parent| HOLD_TEXT.contains(&parent.tag_name().name()));
-            let text = node.text().filter(|_| is_set).unwrap_or_default();
-            weight = weight.saturating_add(text.len().saturating_mul(CHARACTER_WEIGHT));
-            let mut length = 0;
+            while above
+                .last()
+                .is_some_and(|last| Some(*last) != node.parent())
+            {
+                above.pop();
+            }
+            above.push(node);
+            let level = above.len();
+            levels = levels.max(level);
+            if !node.is_element() {
+                let is_set = node.is_text()
+                    && (node.parent())
+                        .is_some_and(|parent| HOLD_TEXT.contains(&parent.tag_name().name()));
+                if is_set {
+                    let length = node.text().map_or(0, str::len);
+                    weight = weight.saturating_add(length.saturating_mul(CHARACTER_BYTES));
+                }
+                continue;
+            }
+            weight = weight.saturating_add(NODE_BYTES);
             let mut found: Vec<(&str, &str)> = Vec::new();
             for attribute in node.attributes() {
                 let (name, value) = (attribute.name(), attribute.value());
-                length += value.len();
+                weight = weight.saturating_add(value.len().saturating_mul(ATTRIBUTE_BYTES));
                 match name {
                     "style" => found.extend(references_in(value)),
                     "href" if node.tag_name().name() == "a" || !value.starts_with('#') => {}
                     _ => found.extend(names_in(value).map(|id| (name, id))),
                 }
             }
-            if !self.styles.is_empty() && node.is_element() {
+            if !self.styles.is_empty() {
                 let classes = node.attribute("class").unwrap_or_default();
                 let keys = (classes.split_whitespace().map(|class| ('.', class))).chain([
                     ('#', node.attribute("id").unwrap_or_default()),
@@ -439,31 +829,42 @@ impl<'a, 'input> References<'a, 'input> {
                     found.extend(self.styles.get(&key).into_iter().flatten());
                 }
             }
-            weight = weight.saturating_add(1 + length / NODE_LENGTH);
-            for (property, name) in found {
-                let own = self.weight_of_name(name, depth);
-                if own > 0 {
-                    weight = weight.saturating_add(own.saturating_mul(uses_of(property, node)));
+            for (property, referred) in found {
+                // The reader heeds no reference from an element to itself.
+                if name == Some(referred) {
+                    continue;
+                }
+                let own = self.size_of_name(referred, depth);
+                levels = levels.max(own.levels.saturating_add(level));
+                if own.bytes > 0 {
+                    let bytes = own.bytes.saturating_mul(uses_of(property, node));
+                    weight = weight.saturating_add(bytes);
                 }
             }
-            if weight > MAX_NODES {
-                return REFUSED;
+            if weight > self.most_bytes {
+                return Size::TOO_MUCH;
             }
         }
-        weight
+        Size {
+            bytes: weight,
+            levels,
+        }
     }
 
-    fn weight_of_name(&mut self, name: &'a str, depth: usize) -> usize {
-        if let Some(weight) = self.weights.get(name) {
-            return *weight;
+    fn size_of_name(&mut self, name: &'a str, depth: usize) -> Size {
+        if let Some(size) = self.sizes.get(name) {
+            return *size;
         }
         let Some(element) = self.elements.get(name).copied() else {
-            return 0;
+            return Size {
+                bytes: 0,
+                levels: 0,
+            };
         };
-        self.weights.insert(name, REFUSED);
-        let weight = self.weight(element, depth + 1);
-        self.weights.insert(name, weight);
-        weight
+        self.sizes.insert(name, Size::TOO_MUCH);
+        let size = self.size(element, Some(name), depth + 1);
+        self.sizes.insert(name, size);
+        size
     }
 }
 
@@ -482,21 +883,18 @@ fn uses_of(property: &str, node: roxmltree::Node) -> usize {
     node.descendants().map(points).sum()
 }
 
-/// Whether every number an arc may come from is small enough to draw it.
-fn has_sane_arcs(document: &roxmltree::Document) -> bool {
-    document.descendants().all(|node| {
-        let is_round = (["r", "rx", "ry"].iter()).any(|name| node.has_attribute(*name));
-        node.attributes().all(|attribute| {
-            let value = attribute.value();
-            match attribute.name() {
-                "d" => !value.contains(['a', 'A']) || has_small_numbers(value),
-                "r" | "rx" | "ry" | "viewBox" | "font-size" => has_small_numbers(value),
-                "x" | "y" | "cx" | "cy" | "width" | "height" => {
-                    !is_round || has_small_numbers(value)
-                }
-                _ => true,
-            }
-        })
+/// Whether every number an arc of an element may come from is small enough to
+/// draw it.
+fn has_sane_arcs(node: roxmltree::Node) -> bool {
+    let is_round = (["r", "rx", "ry"].iter()).any(|name| node.has_attribute(*name));
+    node.attributes().all(|attribute| {
+        let value = attribute.value();
+        match attribute.name() {
+            "d" => !value.contains(['a', 'A']) || has_small_numbers(value),
+            "r" | "rx" | "ry" | "viewBox" | "font-size" => has_small_numbers(value),
+            "x" | "y" | "cx" | "cy" | "width" | "height" => !is_round || has_small_numbers(value),
+            _ => true,
+        }
     })
 }
 
@@ -527,42 +925,19 @@ fn has_small_numbers(text: &str) -> bool {
 fn xml_options<'a>() -> roxmltree::ParsingOptions<'a> {
     roxmltree::ParsingOptions {
         allow_dtd: true,
-        nodes_limit: 2 * MAX_NODES as u32,
+        nodes_limit: MAX_XML_NODES,
         ..Default::default()
     }
-}
-
-/// `text` with one gradient element replaced by one of a single stop, which
-/// is a plain colour.
-fn with_plain_gradient(
-    text: &str,
-    range: &std::ops::Range<usize>,
-    id: &str,
-    color: &str,
-    opacity: f32,
-) -> Option<String> {
-    let id = (id.replace('&', "&amp;"))
-        .replace('<', "&lt;")
-        .replace('"', "&quot;");
-    Some(format!(
-        "{}<linearGradient xmlns=\"{SVG_NAMESPACE}\" id=\"{id}\">\
-         <stop offset=\"0\" style=\"stop-color:{color};stop-opacity:{opacity}\"/>\
-         </linearGradient>{}",
-        text.get(..range.start)?,
-        text.get(range.end..)?
-    ))
 }
 
 /// A gradient the writer cannot be given.
 #[derive(Debug, Clone, PartialEq)]
 struct Fault {
-    /// What tells it from the others.
-    key: String,
+    /// Its numbers and its matrix.
+    shape: String,
     /// Its last stop.
     color: String,
     opacity: f32,
-    /// How often it paints.
-    uses: usize,
 }
 
 fn is_sane(number: f32) -> bool {
@@ -592,25 +967,24 @@ fn is_sane_box(bounds: Rect, matrix: Transform) -> bool {
 struct Walk {
     units_per_em: f32,
     faults: Vec<Fault>,
-    known: HashMap<String, usize>,
+    known: HashSet<String>,
+    most_nodes: usize,
     nodes: usize,
-    filter_reads: f64,
     /// Bitmaps held where the walk stands, inside a filter.
     held_pixels: f64,
-    /// All bitmaps on the way.
-    drawn_pixels: f64,
-    /// The bitmaps that go into the document.
-    kept_pixels: f64,
+    seconds: f64,
+    /// The bitmaps that go into the document, packed.
+    kept_bytes: f64,
     /// The size of the bitmap drawn on, inside a filter.
     layer_pixels: Option<f64>,
-    /// What turns the units of the matrices at hand to usual points.
+    /// What turns the units of the matrices at hand to points.
     points_per_unit: f32,
 }
 
 impl Walk {
     fn count(&mut self) -> Option<()> {
         self.nodes += 1;
-        (self.nodes <= MAX_NODES).then_some(())
+        (self.nodes <= self.most_nodes).then_some(())
     }
 
     /// The pixels of a box, in bitmaps of the writer's resolution, and what
@@ -629,8 +1003,8 @@ impl Walk {
     /// Note bitmaps that stay until the element at hand is drawn.
     fn hold(&mut self, pixels: f64) -> Option<()> {
         self.held_pixels += pixels;
-        self.drawn_pixels += pixels;
-        (self.held_pixels <= MAX_HELD_PIXELS && self.drawn_pixels <= MAX_DRAWN_PIXELS).then_some(())
+        self.seconds += pixels / STEP_SPEED;
+        (self.held_pixels <= MAX_HELD_PIXELS).then_some(())
     }
 
     fn group(&mut self, group: &Group, outer: Transform) -> Option<()> {
@@ -670,8 +1044,7 @@ impl Walk {
             self.hold(self.layer_pixels.unwrap_or(0.0))?;
             self.group(tree.root(), matrix)?;
         } else {
-            let pixels = f64::from(image.size().width()) * f64::from(image.size().height());
-            self.hold(pixels + self.layer_pixels.unwrap_or(0.0))?;
+            self.hold(self.layer_pixels.unwrap_or(0.0))?;
         }
         self.held_pixels = held;
         Some(())
@@ -696,18 +1069,26 @@ impl Walk {
         let own = group.layer_bounding_box().to_rect();
         let (pixels, scale) = self.pixels(own, matrix)?;
         if self.layer_pixels.is_none() {
-            self.kept_pixels += pixels;
+            let is_noise = (group
+                .filters()
+                .iter()
+                .flat_map(|filter| filter.primitives()))
+            .any(|step| matches!(step.kind(), Kind::Turbulence(_)));
+            self.kept_bytes += pixels * if is_noise { 4.0 } else { 0.5 };
         }
         self.layer_pixels = Some(pixels);
-        // The bitmap itself, and what every step of a filter leaves.
-        let steps = (group.filters().iter()).map(|filter| filter.primitives().len() + 1);
-        self.hold(pixels * (steps.sum::<usize>() + 1) as f64)?;
+        // The bitmap itself, and what the steps of a filter leave: about
+        // every second is a new one.
+        let steps = (group.filters().iter()).map(|filter| filter.primitives().len());
+        let steps = steps.sum::<usize>() as f64;
+        self.hold(pixels * (2.0 + steps / 2.0))?;
+        self.seconds += pixels * steps / STEP_SPEED;
         let across = |radius: f32, side: f32| {
             (f64::from(radius * scale).ceil() * 2.0 + 1.0).min(f64::from(side * scale) + 1.0)
         };
         for filter in group.filters() {
             for primitive in filter.primitives() {
-                let reads = match primitive.kind() {
+                let looks = match primitive.kind() {
                     Kind::Morphology(shape) => {
                         across(shape.radius_x().get(), own.width())
                             * across(shape.radius_y().get(), own.height())
@@ -715,17 +1096,17 @@ impl Walk {
                     Kind::ConvolveMatrix(filter) => {
                         f64::from(filter.matrix().columns()) * f64::from(filter.matrix().rows())
                     }
-                    Kind::Turbulence(filter) => f64::from(filter.num_octaves()) * 64.0,
+                    Kind::Turbulence(filter) => f64::from(filter.num_octaves()) * 32.0,
                     Kind::Image(image) => {
                         self.own_page(image.root(), matrix)?;
-                        8.0
+                        0.0
                     }
-                    _ => 8.0,
+                    _ => 0.0,
                 };
-                self.filter_reads += pixels * reads;
+                self.seconds += pixels * looks / LOOK_SPEED;
             }
         }
-        (self.filter_reads <= MAX_FILTER_READS).then_some(())
+        Some(())
     }
 
     fn clip(&mut self, clip: &usvg::ClipPath, outer: Transform) -> Option<()> {
@@ -754,6 +1135,13 @@ impl Walk {
         }
         let bounds = path.data().bounds();
         is_sane_box(bounds, matrix).then_some(())?;
+        if let Some(layer) = self.layer_pixels {
+            // No more of it is drawn than the bitmap holds.
+            let pixels = (Rect::from_xywh(0.0, 0.0, bounds.width(), bounds.height()))
+                .and_then(|bounds| self.pixels(bounds, matrix))
+                .map_or(layer, |(pixels, _)| pixels.min(layer));
+            self.seconds += pixels / FILL_SPEED;
+        }
         if let Some(fill) = path.fill() {
             let identity = Transform::identity();
             self.paint(fill.paint(), bounds, matrix, identity, MIN_DETERMINANT)?;
@@ -858,18 +1246,14 @@ impl Walk {
         let color = last.color();
         let color = format!("#{:02x}{:02x}{:02x}", color.red, color.green, color.blue);
         let opacity = last.opacity().get();
-        let key = format!("{numbers:?} {matrix:?} {color} {opacity}");
-        if let Some(&known) = self.known.get(&key) {
-            self.faults[known].uses += 1;
-            return Some(());
+        let shape = format!("{numbers:?} {matrix:?}");
+        if self.known.insert(format!("{shape} {color} {opacity}")) {
+            self.faults.push(Fault {
+                shape,
+                color,
+                opacity,
+            });
         }
-        self.known.insert(key.clone(), self.faults.len());
-        self.faults.push(Fault {
-            key,
-            color,
-            opacity,
-            uses: 1,
-        });
         (self.faults.len() <= MAX_FAULTS).then_some(())
     }
 }
