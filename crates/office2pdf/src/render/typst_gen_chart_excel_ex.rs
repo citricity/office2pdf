@@ -779,8 +779,8 @@ fn write_labels(out: &mut String, canvas: &Canvas, plan: &ChartExClassic) {
         for (s, rect) in canvas.bar_rects(ChartValueAxisRole::Primary, index) {
             let series: &crate::ir::ChartSeries = &chart.series[s];
             // Inside a column the label must stand out from it.
-            let recolored: Option<crate::ir::ChartSeries> = (chart.axis_details.on_slide
-                && (canvas.horizontal || plan.labels_inside))
+            let recolored: Option<crate::ir::ChartSeries> = (canvas.horizontal
+                || plan.labels_inside)
                 .then(|| {
                     let behind: Color = series
                         .fill_for_point(index)

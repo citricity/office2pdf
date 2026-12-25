@@ -45,8 +45,8 @@ fn contrast(one: Color, other: Color) -> f64 {
 }
 
 /// The colour that stands out on `behind` where a label's own is hard to read
-/// there: near white or near black, as PowerPoint takes in the columns of its
-/// newer charts.
+/// there: near white or near black, as Excel and PowerPoint take in the columns
+/// of their newer charts.
 pub(super) fn readable_color(chart: &Chart, series: &ChartSeries, behind: Color) -> Option<Color> {
     let own: Color = (series.data_labels.text_style.color)
         .or(chart.text_style.color)
