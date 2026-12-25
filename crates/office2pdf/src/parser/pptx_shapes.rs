@@ -333,6 +333,10 @@ pub(in crate::parser) fn parse_src_rect(e: &quick_xml::events::BytesStart) -> Op
     (!crop.is_empty()).then_some(crop)
 }
 
+/// What a shape without any width is divided by: a corner that is no number
+/// would lose the whole document.
+const LEAST_EXTENT_PT: f64 = 1.0e-6;
+
 /// Map a PPTX preset geometry name to an IR ShapeKind.
 ///
 /// `flip_h`/`flip_v` from `<a:xfrm>` reverse the line endpoint direction,
@@ -420,7 +424,7 @@ pub(crate) fn prst_to_shape_kind(
             let adj: f64 = adj_values.first().copied().unwrap_or(50_000.0);
             let ss: f64 = width.min(height);
             let dx: f64 = (adj / 100_000.0 * ss).min(width);
-            let notch_x: f64 = (width - dx) / width;
+            let notch_x: f64 = (width - dx) / width.max(LEAST_EXTENT_PT);
             ShapeKind::Polygon {
                 vertices: vec![
                     (0.0, 0.0),
@@ -438,8 +442,8 @@ pub(crate) fn prst_to_shape_kind(
             let adj: f64 = adj_values.first().copied().unwrap_or(50_000.0);
             let ss: f64 = width.min(height);
             let dx: f64 = (adj / 100_000.0 * ss).min(width);
-            let notch_x: f64 = dx / width;
-            let shoulder_x: f64 = ((width - dx) / width).max(0.0);
+            let notch_x: f64 = dx / width.max(LEAST_EXTENT_PT);
+            let shoulder_x: f64 = ((width - dx) / width.max(LEAST_EXTENT_PT)).max(0.0);
             ShapeKind::Polygon {
                 vertices: vec![
                     (0.0, 0.0),
