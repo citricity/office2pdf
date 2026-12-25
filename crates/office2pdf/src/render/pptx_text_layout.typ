@@ -24,6 +24,16 @@
   (size.width, size.height - below, below)
 }
 
+// A formula in a frame.
+#let o2p-math-frame(it) = context {
+  let (width, up, down) = o2p-math-extent(it)
+  let room = 0.2 * text.size
+  box(width: width + 2 * room, height: up + down + 2 * room, baseline: down + room, stroke: 0.065em, {
+    set text(top-edge: 0pt, bottom-edge: 0pt)
+    place(top + std.left, dx: room, dy: room, it)
+  })
+}
+
 // A matrix, or the rows of an equation array, which line up at their marks.
 // A matrix keeps no more room than it fills, an array a little around it.
 #let o2p-math-grid(align: center, rows) = context {
@@ -76,6 +86,16 @@
   "palatino linotype bold": (512, 569, 789, 986, 1024, 1821, 1706, 465, 682, 682, 909, 1024, 512, 682, 512, 606, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 512, 512, 1024, 1024, 1024, 909, 1428, 1593, 1353, 1479, 1702, 1241, 1142, 1706, 1706, 797, 797, 1576, 1241, 2048, 1706, 1706, 1250, 1706, 1462, 1251, 1366, 1593, 1593, 2048, 1366, 1366, 1366, 682, 606, 682, 1024, 1024, 682, 1024, 1251, 909, 1251, 1024, 797, 1138, 1251, 682, 682, 1251, 682, 1821, 1251, 1139, 1251, 1251, 797, 909, 682, 1251, 1138, 1706, 1024, 1139, 1024, 635, 1024, 635, 1024),
   "palatino linotype italic": (512, 682, 1024, 980, 1024, 1821, 1593, 682, 682, 682, 797, 1024, 512, 682, 512, 607, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 512, 512, 1024, 1024, 1024, 1024, 1399, 1479, 1251, 1366, 1593, 1251, 1138, 1479, 1593, 682, 682, 1366, 1139, 1933, 1593, 1593, 1251, 1593, 1366, 1138, 1252, 1593, 1347, 1933, 1478, 1366, 1366, 682, 1241, 682, 1024, 1024, 682, 909, 948, 833, 1024, 797, 569, 1024, 1024, 569, 569, 909, 569, 1593, 1139, 909, 1024, 948, 797, 797, 682, 1139, 1024, 1479, 1024, 1024, 909, 682, 1024, 682, 1024),
   "palatino linotype bold italic": (512, 682, 1024, 987, 1024, 1821, 1706, 512, 682, 682, 909, 1024, 512, 796, 512, 645, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 512, 512, 1024, 1024, 1024, 909, 1428, 1479, 1366, 1403, 1593, 1251, 1139, 1593, 1594, 797, 797, 1479, 1251, 1933, 1593, 1706, 1366, 1706, 1479, 1139, 1251, 1593, 1366, 2048, 1479, 1251, 1366, 682, 1241, 682, 1024, 1022, 682, 1139, 1100, 909, 1139, 909, 682, 1024, 1139, 682, 682, 1139, 682, 1706, 1139, 1139, 1139, 1100, 797, 909, 797, 1139, 1139, 1706, 1024, 1139, 1024, 682, 1024, 682, 1024),
+  "segoe ui": (561, 582, 803, 1210, 1104, 1675, 1638, 471, 618, 618, 854, 1401, 444, 819, 444, 799, 1104, 1104, 1104, 1104, 1104, 1104, 1104, 1104, 1104, 1104, 444, 444, 1401, 1401, 1401, 918, 1956, 1321, 1174, 1268, 1436, 1036, 999, 1405, 1454, 545, 731, 1188, 965, 1839, 1532, 1544, 1147, 1544, 1225, 1087, 1073, 1407, 1272, 1913, 1208, 1133, 1167, 618, 776, 618, 1401, 850, 549, 1042, 1204, 946, 1206, 1071, 641, 1206, 1159, 496, 496, 1018, 496, 1763, 1159, 1200, 1204, 1206, 713, 868, 694, 1159, 981, 1481, 940, 991, 926, 618, 489, 618, 1401),
+  "segoe ui bold": (565, 670, 1010, 1212, 1178, 1776, 1741, 600, 756, 756, 932, 1448, 555, 827, 555, 907, 1178, 1178, 1178, 1178, 1178, 1178, 1178, 1178, 1178, 1178, 555, 555, 1448, 1448, 1448, 897, 1954, 1440, 1313, 1278, 1509, 1090, 1065, 1456, 1569, 649, 911, 1329, 1047, 1960, 1618, 1552, 1257, 1552, 1337, 1149, 1200, 1481, 1366, 2058, 1341, 1243, 1243, 756, 893, 756, 1448, 850, 643, 1102, 1270, 983, 1268, 1108, 784, 1268, 1233, 582, 582, 1145, 582, 1876, 1239, 1251, 1270, 1268, 815, 901, 797, 1239, 1110, 1632, 1130, 1102, 981, 756, 668, 756, 1448),
+  "segoe ui italic": (563, 653, 766, 1210, 1104, 1686, 1577, 463, 623, 623, 856, 1403, 446, 819, 446, 811, 1104, 1104, 1104, 1104, 1104, 1104, 1104, 1104, 1104, 1104, 446, 446, 1403, 1403, 1403, 881, 1966, 1294, 1174, 1309, 1458, 1022, 1001, 1409, 1450, 545, 709, 1229, 948, 1675, 1538, 1544, 1178, 1544, 1192, 1018, 1077, 1411, 1286, 1903, 1210, 1135, 1167, 623, 791, 623, 1403, 850, 715, 1110, 1110, 893, 1110, 997, 604, 1110, 1141, 530, 492, 1004, 530, 1757, 1151, 1096, 1110, 1110, 727, 809, 662, 1143, 969, 1475, 932, 991, 926, 623, 492, 623, 1403),
+  "segoe ui bold italic": (563, 709, 1010, 1171, 1180, 1778, 1640, 600, 758, 758, 932, 1450, 555, 827, 555, 909, 1180, 1180, 1180, 1180, 1180, 1180, 1180, 1180, 1180, 1180, 555, 555, 1450, 1450, 1450, 920, 1954, 1440, 1327, 1300, 1542, 1085, 1067, 1452, 1565, 649, 907, 1333, 1049, 1782, 1636, 1554, 1290, 1554, 1311, 1100, 1202, 1481, 1366, 2064, 1341, 1245, 1243, 758, 895, 758, 1450, 850, 899, 1214, 1214, 946, 1214, 1065, 768, 1214, 1225, 649, 539, 1151, 649, 1866, 1225, 1178, 1214, 1214, 819, 899, 768, 1225, 1092, 1628, 1122, 1102, 995, 758, 668, 758, 1450),
+  "segoe ui light": (561, 582, 686, 1237, 1055, 1606, 1427, 438, 578, 578, 831, 1331, 455, 815, 455, 750, 1055, 729, 1055, 1055, 1087, 1055, 1055, 1022, 1055, 1055, 455, 455, 1331, 1331, 1331, 881, 1933, 1288, 1114, 1272, 1380, 1024, 952, 1368, 1386, 467, 664, 1079, 938, 1706, 1452, 1559, 1114, 1544, 1137, 1018, 1047, 1327, 1237, 1833, 1153, 1106, 1167, 578, 750, 578, 1331, 850, 508, 1012, 1147, 909, 1147, 1034, 565, 1147, 1096, 420, 420, 909, 420, 1683, 1096, 1149, 1147, 1147, 676, 795, 608, 1096, 928, 1386, 862, 928, 950, 578, 463, 578, 1331),
+  "segoe ui light italic": (563, 537, 662, 1237, 1055, 1632, 1470, 414, 588, 588, 831, 1331, 455, 815, 455, 791, 1055, 836, 958, 1055, 1032, 942, 1055, 944, 1026, 1055, 455, 455, 1331, 1331, 1331, 756, 1966, 1206, 1106, 1294, 1386, 989, 952, 1421, 1386, 467, 655, 1079, 868, 1706, 1452, 1544, 1114, 1544, 1137, 1018, 1047, 1327, 1282, 1767, 1153, 1106, 1167, 588, 791, 588, 1331, 850, 614, 1071, 1071, 838, 1071, 956, 528, 1071, 1102, 428, 428, 891, 428, 1704, 1104, 1061, 1071, 1071, 684, 795, 608, 1104, 928, 1386, 883, 928, 950, 588, 463, 588, 1331),
+  "segoe ui semibold": (563, 623, 897, 1210, 1137, 1720, 1464, 528, 680, 680, 889, 1421, 494, 823, 494, 848, 1137, 823, 1137, 1137, 1180, 1137, 1143, 1098, 1137, 1143, 494, 494, 1421, 1421, 1421, 909, 1956, 1374, 1237, 1272, 1468, 1061, 1028, 1427, 1505, 598, 811, 1251, 1001, 1892, 1571, 1548, 1196, 1548, 1276, 1114, 1130, 1440, 1315, 1978, 1268, 1182, 1202, 680, 829, 680, 1421, 850, 592, 1069, 1235, 963, 1235, 1087, 707, 1235, 1192, 535, 535, 1075, 535, 1815, 1194, 1223, 1235, 1235, 758, 883, 739, 1194, 1038, 1548, 1026, 1040, 950, 680, 569, 680, 1421),
+  "segoe ui semibold italic": (563, 682, 889, 1190, 1143, 1733, 1481, 530, 690, 690, 895, 1425, 500, 823, 500, 860, 1169, 844, 1040, 987, 1153, 1020, 1114, 1026, 1143, 1124, 500, 500, 1425, 1425, 1425, 899, 1960, 1366, 1249, 1305, 1499, 1053, 1034, 1430, 1507, 598, 809, 1280, 997, 1729, 1587, 1548, 1235, 1548, 1251, 1059, 1139, 1446, 1325, 1982, 1276, 1190, 1204, 690, 844, 690, 1425, 850, 807, 1161, 1161, 920, 1161, 1030, 686, 1161, 1184, 590, 514, 1077, 590, 1810, 1188, 1137, 1161, 1161, 772, 854, 715, 1184, 1030, 1550, 1026, 1047, 961, 690, 580, 690, 1425),
+  "segoe ui semilight": (561, 582, 743, 1223, 1079, 1640, 1436, 455, 598, 598, 842, 1366, 449, 817, 449, 774, 1079, 768, 1079, 1079, 1124, 1079, 1079, 1034, 1079, 1079, 449, 449, 1366, 1366, 1366, 899, 1944, 1303, 1145, 1270, 1409, 1030, 977, 1386, 1419, 506, 696, 1133, 950, 1772, 1493, 1550, 1130, 1550, 1182, 1053, 1061, 1366, 1253, 1874, 1180, 1118, 1167, 598, 764, 598, 1366, 850, 528, 1026, 1176, 928, 1176, 1053, 602, 1176, 1126, 459, 459, 963, 459, 1722, 1126, 1174, 1176, 1176, 694, 831, 651, 1128, 954, 1434, 901, 958, 938, 598, 475, 598, 1366),
+  "segoe ui semilight italic": (563, 590, 711, 1225, 1077, 1657, 1530, 436, 604, 604, 844, 1364, 451, 817, 451, 801, 1110, 817, 979, 940, 1087, 963, 1063, 965, 1049, 1071, 451, 451, 1364, 1364, 1364, 813, 1966, 1247, 1137, 1300, 1419, 1004, 975, 1415, 1415, 504, 680, 1149, 905, 1692, 1493, 1544, 1143, 1544, 1161, 1018, 1061, 1366, 1284, 1831, 1180, 1118, 1167, 604, 791, 604, 1364, 850, 662, 1090, 1090, 862, 1090, 975, 563, 1090, 1120, 475, 457, 942, 475, 1729, 1126, 1077, 1090, 1090, 705, 801, 633, 1122, 946, 1427, 905, 956, 938, 604, 475, 604, 1364),
   "simsun": (1024,) * 95,
   "ms gothic": (1024,) * 95,
   "ms pgothic": (624, 448, 1024, 1024, 1024, 1024, 1216, 416, 624, 624, 1024, 1024, 416, 1024, 416, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 416, 416, 1024, 1024, 1024, 928, 1368, 1296, 1304, 1360, 1328, 1160, 1128, 1392, 1312, 504, 1112, 1224, 1104, 1520, 1312, 1448, 1264, 1448, 1280, 1232, 1208, 1312, 1296, 1520, 1232, 1208, 1160, 688, 1032, 688, 848, 624, 848, 976, 1016, 1024, 1016, 1024, 624, 944, 1024, 432, 448, 944, 432, 1504, 1024, 1040, 1016, 1016, 712, 944, 720, 1024, 976, 1328, 944, 976, 936, 480, 480, 480, 848),
@@ -97,7 +117,7 @@
 }
 
 // The letters of a part of a line. An equation stands as one.
-#let o2p-pptx-count(f) = if f.at(2).len() > 3 { 1 } else { f.at(1).clusters().len() }
+#let o2p-pptx-count(f) = if f.at(2).len() > 4 { 0 } else if f.at(2).len() > 3 { 1 } else { f.at(1).clusters().len() }
 
 // The lines of a text in columns `w` wide. Needs a context.
 #let o2p-pptx-lines(styles, w, paras, wrap) = {
@@ -107,6 +127,8 @@
   // Width of each item, and the tracking that sets its glyphs on the grid.
   let chars = (:)
   let widths = ()
+  // How far the letter after a dash moves back to it, by its item.
+  let leads = ()
   for p in paras {
     let row = ()
     for it in p.items {
@@ -125,7 +147,9 @@
         let key = str(it.at(1)) + c
         let a = chars.at(key, default: none)
         if a == none {
-          a = if st.u { st.r } else { measure((st.i)(c)).width / 1pt }
+          // Typst trims an East Asian mark that starts or ends its line, which
+          // room on either side keeps it from.
+          a = if st.u { st.r } else if st.e == true { measure(std.h(1pt) + (st.i)(c) + std.h(1pt)).width / 1pt - 2 } else { measure((st.i)(c)).width / 1pt }
           chars.insert(key, a)
         }
         nominal += a
@@ -155,7 +179,7 @@
       if it.at(0) != 1 or it.at(2) != " " or before.at(0) != 0 or next.at(0) != 0 { continue }
       let (s, st, blank) = (str(before.at(1)), styles.at(before.at(1)), styles.at(it.at(1)))
       // Typst trims East Asian marks that it measures alone.
-      if next.at(1) != before.at(1) or st.u or st.c or st.e or it.at(5) { continue }
+      if next.at(1) != before.at(1) or st.u or st.c or st.e == true or it.at(5) { continue }
       if (st.z, st.a, st.t) != (blank.z, blank.a, blank.t) { continue }
       let (first, last) = (before.at(2).clusters().last(), next.at(2).clusters().first())
       let key = s + first + " " + last
@@ -172,6 +196,25 @@
       }
       row.at(i).at(0) += kern
     }
+    // A line may break after a dash, which is kerned with the next letter still.
+    let lead = (:)
+    for i in range(1, p.items.len()) {
+      let (before, it) = p.items.slice(i - 1, i + 1)
+      if it.at(0) != 0 or before.at(0) != 0 or it.at(1) != before.at(1) or it.at(5) or before.at(5) { continue }
+      let st = styles.at(it.at(1))
+      let dash = before.at(2).clusters().last()
+      if dash not in ("-", "–", "—") or st.u or st.c or st.e == true { continue }
+      let (s, first) = (str(it.at(1)), it.at(2).clusters().first())
+      let key = s + dash + " " + first + "|"
+      let kern = chars.at(key, default: none)
+      if kern == none {
+        kern = measure((st.i)(dash + first)).width / 1pt - chars.at(s + dash) - chars.at(s + first) - st.t
+        if calc.abs(kern) < 0.004 * st.z or calc.abs(kern) > 0.25 * st.z { kern = 0 }
+        chars.insert(key, kern)
+      }
+      if kern != 0 { lead.insert(str(i), kern) }
+    }
+    leads.push(lead)
     widths.push(row)
   }
 
@@ -209,7 +252,7 @@
     let long-end = -1
     if marked {
       let s = items.first().at(1)
-      segs.push((start, ((s, items.first().at(2), ws.first(), false, p.rtl),), ws.first().at(0), none))
+      segs.push((start, ((s, items.first().at(2), ws.first(), false, items.first().at(5)),), ws.first().at(0), none))
       prev = start + ws.first().at(0)
       // The text hangs by its whole indent even where the marker could not.
       let hung = first - p.ind
@@ -286,6 +329,8 @@
               need += width - hanging
               j += 1
             }
+            let lead = if frags.len() > 0 { leads.at(pi).at(str(i), default: 0) } else { 0 }
+            need += lead
             let fits(width) = not wrap or seg-x(kind, pos, prev, cur + width) + cur + width <= limit + eps
             let take = none
             if i < long-end or not fits(need) {
@@ -321,6 +366,10 @@
             }
             if end == 0 {
               let (t, m) = if take != none { take } else { (it.at(2), ws.at(i)) }
+              if lead != 0 {
+                frags.push((it.at(1), std.h(lead * 1pt), (lead, 0, 0, 0, 0), false, it.at(5)))
+                cur += lead
+              }
               frags.push((it.at(1), t, m, false, it.at(5)))
               if m.len() > 3 { tall = calc.max(tall, m.at(2) + 0.15 * st.z); deep = calc.max(deep, m.at(3)) }
               cur += m.at(0)
@@ -374,7 +423,7 @@
             start: segs.first().at(0),
             end: segs.last().at(0) + vis,
             limit: limit, mr: p.mr, al: if p.rtl { (2, 1, 0, 3).at(p.al) } else { p.al }, rtl: p.rtl,
-            stretch: p.al == 3 and (end < 3 or p.fi == 2) and segs.len() == 1 + int(marked and lines.len() == 0),
+            stretch: p.al == 3 and (end < 3 or p.fi == 2) and segs.len() == 1 + int(marked and lines.len() == of-before),
             fi: p.fi,
           ))
           gap-before = 0
@@ -491,7 +540,7 @@
     let mark = measure((st.i)("…")).width / 1pt + st.t
     let cut = ()
     for (fs, t, m, space, back) in frags {
-        // Maths and joined clusters stay whole.
+        // Maths, kerning and joined clusters stay whole.
         if m.len() > 2 { cut.push((fs, t, m, space, back)); continue }
       for c in t.clusters() {
         let fst = styles.at(fs)
@@ -621,10 +670,13 @@
                 fi += 1
                 // Typst adds no tracking after the last glyph of an item.
                 if not space and m.len() == 2 {
-                  let own = if st.w > 1 or st.v != none { m.at(1) } else { st.t }
+                  let own = if st.w > 1 or st.v != none or st.e == none { m.at(1) } else { st.t }
                   let after = own + (if st.u or fi >= last { 0 } else { gap })
-                  if after != 0 { std.h(after * 1pt) }
+                  // Even nothing keeps the next item from being kerned with it.
+                  if after != 0 or t != "" and fi < to and frags.at(fi).at(2).len() == 2 and not frags.at(fi).at(3) { std.h(if after == 0 { 0.0001pt } else { after * 1pt }) }
                 }
+                // Each emoji is a picture of its own.
+                if st.e == none { break }
               }
             }
             (st.o)((st.i)(run))

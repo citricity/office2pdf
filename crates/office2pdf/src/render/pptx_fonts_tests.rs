@@ -16,7 +16,10 @@ fn a_font_nobody_has_prints_in_calibri() {
         assert_eq!(printed_family("Cambria"), "Sarbria");
         assert_eq!(printed_family("Constantia"), "Sarbria");
         assert_eq!(printed_family("Garamond"), "Sarmond");
-        assert_eq!(printed_family("Segoe UI Semibold"), "Segoe UI");
+        assert_eq!(printed_family("Segoe UI Semibold"), "Selawik Semibold");
+        assert_eq!(printed_family("Segoe UI Heavy"), "Segoe UI");
+        assert!(is_stand_in("Selawik Light", "Segoe UI Semilight"));
+        assert!(!is_stand_in("Selawik Light", "Segoe UI"));
         assert_eq!(printed_family("Wingdings 2"), "Wingdings 2");
         assert_eq!(printed_family("Helvetica Neue"), "Arial");
         assert_eq!(printed_family("맑은 고딕"), "Malgun Gothic");
@@ -178,6 +181,11 @@ fn a_missing_east_asian_font_keeps_its_widths() {
         (table("verdana bold italic"), false)
     );
     assert_eq!(of(&[], "Calibri", false), (None, false));
+    // A family of one weight has an italic, but no bold of its own.
+    assert_eq!(
+        of(&[], "Segoe UI Semibold", true),
+        (table("segoe ui semibold italic"), false)
+    );
 }
 
 #[test]
@@ -198,6 +206,7 @@ fn every_listed_font_has_its_letters_in_the_layout() {
     for (name, faces) in ASCII_ADVANCES {
         let suffixes: &[&str] = match faces {
             Faces::One => &[""],
+            Faces::Italic => &["", " italic"],
             Faces::Bold => &["", " bold"],
             Faces::BoldAndItalic => &["", " bold", " italic", " bold italic"],
         };

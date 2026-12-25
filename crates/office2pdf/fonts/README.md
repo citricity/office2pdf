@@ -41,7 +41,11 @@ unavailable proprietary face keeps its native spreadsheet indents and wrap
 boundaries without changing the fallback book for unrelated conversions.
 A presentation also loads them for the fonts PowerPoint prints in Segoe UI, and
 for Nirmala UI, whose Latin letters have the same advances. `Selawik-Light.ttf`
-is the release's `selawkl.ttf`, for Segoe UI Light in a presentation.
+is the release's `selawkl.ttf`, for Segoe UI Light and Semilight in a
+presentation, and `Selawik-Semibold.ttf` its `selawksb.ttf`, for Segoe UI
+Semibold in one. The release's own semilight face states the weight of the light
+one, so Typst cannot tell them apart. Where Segoe UI's widths differ, the slides'
+layout keeps to Segoe UI's (`o2p-ascii-advances`).
 
 - Release tag: `1.01`
 - Source repository: <https://github.com/microsoft/Selawik>
@@ -50,6 +54,7 @@ is the release's `selawkl.ttf`, for Segoe UI Light in a presentation.
 - `Selawik-Regular.ttf` SHA-256: `e9d98518d8ac2817782a9a382430463a2e0793ea68350b695bb727d9a830ee1c`
 - `Selawik-Bold.ttf` SHA-256: `f0db5e174a90e0956ad7d2844bdca1d5e6da92ec65b2c04e57ba9b180668c904`
 - `Selawik-Light.ttf` SHA-256: `8e19d073091a1e869b5b0d48b925e605c0a4c6ece7df7b22a364fb065314c4c5`
+- `Selawik-Semibold.ttf` SHA-256: `0a9e9d0549a10f24bef9b3a29e06fe6e0b5c21e7a784c503b048a307841a7783`
 - License: SIL Open Font License 1.1 with Reserved Font Name Selawik; see
   `Selawik-LICENSE.txt`
 - `Selawik-LICENSE.txt` SHA-256: `77b7c2506d4efb22e09c8ccf10159f4956eab3ef7c007fef95de136bcf45300c`
@@ -70,6 +75,8 @@ unzip -p Selawik_Release.zip selawkb.ttf \
   > crates/office2pdf/fonts/Selawik-Bold.ttf
 unzip -p Selawik_Release.zip selawkl.ttf \
   > crates/office2pdf/fonts/Selawik-Light.ttf
+unzip -p Selawik_Release.zip selawksb.ttf \
+  > crates/office2pdf/fonts/Selawik-Semibold.ttf
 curl -fL \
   https://raw.githubusercontent.com/microsoft/Selawik/1.01/LICENSE.txt \
   -o crates/office2pdf/fonts/Selawik-LICENSE.txt
@@ -80,6 +87,8 @@ printf '%s  %s\n' \
   crates/office2pdf/fonts/Selawik-Bold.ttf \
   8e19d073091a1e869b5b0d48b925e605c0a4c6ece7df7b22a364fb065314c4c5 \
   crates/office2pdf/fonts/Selawik-Light.ttf \
+  0a9e9d0549a10f24bef9b3a29e06fe6e0b5c21e7a784c503b048a307841a7783 \
+  crates/office2pdf/fonts/Selawik-Semibold.ttf \
   77b7c2506d4efb22e09c8ccf10159f4956eab3ef7c007fef95de136bcf45300c \
   crates/office2pdf/fonts/Selawik-LICENSE.txt \
   | shasum -a 256 -c -
@@ -225,12 +234,14 @@ Each letter is the free font's own, scaled to the Office font's x-height and
 cap height, taken from the free font's width axis (or widened, for Outfit,
 which has none) and spaced so that its advance is the Office font's, to the
 unit. Of the Office font only those numbers and its line metrics are used; no
-outline, kerning or other table is. Sartos Narrow is scaled to the x-height
+outline or other table is. Sartos Narrow is scaled to the x-height
 alone. A character that a stand-in lacks comes from the next font in the chain.
 Carlito has no light weight, so Sarlite's outlines are drawn in by 14
 thousandths of an em. It has Carlito's kerning, which is made to follow
-Calibri's, and Sarbria has Caladea's, which is made to follow Cambria's. The
-others have none. The Hebrew letters are widened or narrowed to the original's
+Calibri's, and Sarbria has Caladea's, which is made to follow Cambria's. Sartos,
+Sarchet, Sarero Black, Sarmond and Sarklin have the kerning that PowerPoint was
+seen to print each pair of letters with, measured in PDFs of a deck of all
+pairs; Sartos Bold has that of Sartos Regular. The others have none. The Hebrew letters are widened or narrowed to the original's
 advance.
 
 Those from Sarlite on are for presentations alone, where the host lacks the Office
@@ -245,19 +256,19 @@ host's own Aptos is not used, so that output does not depend on the host
 Only Sarbria has an italic; other italic text is slanted by the converter. Sarero Black,
 Sarlite, Sarklin and Sarcida have one weight, as their originals do.
 
-- `Sartos-Regular.ttf` SHA-256: `f9f2d21e7ff0e06766ba21178ffc024be1c595c0fff673a7116468be99204512`
-- `Sartos-Bold.ttf` SHA-256: `410bcb9b4ddb3e10d95eeb3a193b65c84cc19e6b368f31fb9e88ea0ca97b70cb`
+- `Sartos-Regular.ttf` SHA-256: `101c4ab107d9eb2f5b92c2b79180289723506294955fb5bc6882c0510e0bb939`
+- `Sartos-Bold.ttf` SHA-256: `cee489e208c28629e5a4503bd3924d7bca26918fab8225aedfd8d37fe70bef4e`
 - `SartosNarrow-Regular.ttf` SHA-256: `4261cbfa868daa90d298a96b4af96107eaa373525ed053105ad63aea727f68ee`
 - `SartosNarrow-Bold.ttf` SHA-256: `028e0e617c74dd9374578a87e9375c245ab98de80ef509e5825cc808b0216687`
-- `Sarchet-Regular.ttf` SHA-256: `fdeda0df083532580fac94380aea2ff278371ab87cf9a6dd00573d5d3879269f`
-- `Sarchet-Bold.ttf` SHA-256: `0f08296eaaf6e8542543e0844cbe1e282a3d8e0b5cb3b7137a598ab35f6c5a66`
+- `Sarchet-Regular.ttf` SHA-256: `c42d601a8bbb075c31c7d2046aff36dcef5c6fbe2a512e64b8e027ca6fc27f30`
+- `Sarchet-Bold.ttf` SHA-256: `9c4134ebaf5361431aeacbe2287a7489ea4ec0f624da71d7c0c5d794e99079ff`
 - `SarturyEmo-Regular.ttf` SHA-256: `ec185202c36724952188cb4986adc6b27af27e02dcaaf0c93b0a796fcdde1fdf`
 - `SarturyEmo-Bold.ttf` SHA-256: `7afcb04ebd9b627a4e2602ea7547e1e85a54c6af94e37dbe2bed81049e0b52cb`
-- `SareroBlack-Regular.ttf` SHA-256: `5fcd347675f196e531c074c639c4df847638a33ace02bf09e55ae3c64d287a5b`
+- `SareroBlack-Regular.ttf` SHA-256: `10d0b1c6b06c05c92a47355bcab7b2826890204143feb7fead30f8a5201c2aa9`
 - `Sarlite-Regular.ttf` SHA-256: `66fdfe1dd117cd566296936cd1c932041ebbd20ad39c7f615f629941cd9ab551`
-- `Sarmond-Regular.ttf` SHA-256: `02d9bbdf859c3dc8e9d9ce52186041d63bef10fa89bb4bd41562e5ab1e9850d4`
-- `Sarmond-Bold.ttf` SHA-256: `99bb9f15704f39f2bf962d87af7b2a9ffcfd9d29ef5cc205daa94fc56ede6903`
-- `Sarklin-Regular.ttf` SHA-256: `bf114ec5ef73bfeb9c40d7336a5bfb9820b74344e78588e8b6a97e050c20fec1`
+- `Sarmond-Regular.ttf` SHA-256: `4caf0aad23357f605bab948dbd36e14d4eb9149c8daa517ee71fb00857929b22`
+- `Sarmond-Bold.ttf` SHA-256: `7c62d3fdefaadc8e6253dce1816f8d8bdef45fa283148044e48ae2450790b244`
+- `Sarklin-Regular.ttf` SHA-256: `db6835d729673633c92ef591dcda886b9e10757d33d766f3ae1de0c202d2544f`
 - `Sarcida-Regular.ttf` SHA-256: `2780fdfc572cc1521d5e851d2363327e795e09d8e8c4fb821fb23ec37c04026a`
 - `Sarbria-Regular.ttf` SHA-256: `b1deeb6e8e4ab993e27e0dc0c61af28e97f29ab40195647ec823fe298c4667c7`
 - `Sarbria-Bold.ttf` SHA-256: `42c655874624406a4103609eb06d4faee792722941c6e70ab960986408e327ef`

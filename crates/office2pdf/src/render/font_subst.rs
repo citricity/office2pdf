@@ -1199,6 +1199,12 @@ pub(crate) fn has_kerning_twin(font_family: &str) -> bool {
         "calibri" => &["Carlito"],
         "arial" => &["Liberation Sans", "Arimo"],
         "times new roman" => &["Liberation Serif", "Tinos"],
+        "aptos" => &["Sartos"],
+        "arial black" => &["Sarero Black"],
+        "calibri light" => &["Sarlite"],
+        "franklin gothic medium" => &["Sarklin"],
+        "garamond" => &["Sarmond"],
+        "trebuchet ms" => &["Sarchet"],
         _ => &[],
     };
     twins.iter().any(|twin| is_primary_font_available(twin))

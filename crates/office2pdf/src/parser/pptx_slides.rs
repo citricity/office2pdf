@@ -648,7 +648,7 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
         .as_deref()
         .map(|path| part_links(path, archive));
 
-    let slide_images: SlideImageMap = load_slide_images(slide_path, archive);
+    let mut slide_images: SlideImageMap = load_slide_images(slide_path, archive);
     let mut warnings: Vec<ConvertWarning> = Vec::new();
 
     let mut placeholder_geometry: PlaceholderGeometryMap = PlaceholderGeometryMap::build(
@@ -668,6 +668,14 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
         {
             placeholder_geometry
                 .resolve_bullet_pictures(is_master, &load_slide_images(path, archive));
+        }
+        // The pictures that fill a placeholder go to the slide's own copy.
+        if let Some(path) = path
+            && let Some(layer) = placeholder_geometry.name_fill_pictures(is_master)
+        {
+            let pictures = load_slide_images(path, archive);
+            slide_images
+                .extend((pictures.into_iter()).map(|(id, asset)| (format!("{layer}{id}"), asset)));
         }
     }
 
@@ -1826,6 +1834,7 @@ fn inherit_paint(shape: &mut ShapeState, properties: &str, context: &SlideParseC
         "<a:solidFill",
         "<a:gradFill",
         "<a:pattFill",
+        "<a:blipFill",
         "<p:style",
     ]
     .iter()
@@ -1878,6 +1887,19 @@ fn inherit_paint(shape: &mut ShapeState, properties: &str, context: &SlideParseC
         shape.gradient_fill = layer.gradient_fill;
         shape.pattern_fill = layer.pattern_fill;
         shape.fill = layer.fill;
+        if layer.blip_embed.is_some() {
+            shape.blip_embed = layer.blip_embed;
+            shape.blip_keeps_to_page = layer.blip_keeps_to_page;
+            shape.blip_alpha = layer.blip_alpha;
+            shape.blip_grayscale = layer.blip_grayscale;
+            shape.blip_duotone = layer.blip_duotone;
+            shape.blip_tones = layer.blip_tones;
+            shape.blip_crop = layer.blip_crop;
+            shape.blip_crop_margin = layer.blip_crop_margin;
+            shape.blip_fill_rect = layer.blip_fill_rect;
+            shape.blip_tile = layer.blip_tile;
+            shape.fill_overlay = layer.fill_overlay;
+        }
         if shape.opacity.is_none() {
             shape.opacity = layer.opacity;
         }
@@ -4825,6 +4847,7 @@ impl<'a> SlideXmlParser<'a> {
                     {
                         self.shape.custom_geometry = inherited.subpaths.to_vec();
                         self.shape.painted_paths = inherited.painted_paths.to_vec();
+                        self.shape.custom_text_rect = inherited.text_rect;
                         // Mirror the slide-side custGeom convention: a preset
                         // name when the layer stated one, otherwise the
                         // rectangle fallback that guards a degenerate path.

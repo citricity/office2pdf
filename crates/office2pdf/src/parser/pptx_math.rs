@@ -68,6 +68,8 @@ struct Scope {
     aligned: bool,
     /// At full size, on a line of its own.
     display: bool,
+    /// Where a fraction is at full size: anywhere but in a script.
+    full_fractions: bool,
 }
 
 impl Scope {
@@ -79,11 +81,18 @@ impl Scope {
         }
     }
 
-    /// In a script, a fraction or a matrix.
+    /// In a fraction or a matrix.
     fn small(self) -> Self {
         Self {
             display: false,
             ..self
+        }
+    }
+
+    fn script(self) -> Self {
+        Self {
+            full_fractions: false,
+            ..self.small()
         }
     }
 }
@@ -144,6 +153,7 @@ pub(super) fn typst_math(xml: &str, display: bool) -> Vec<MathEquation> {
         depth: 0,
         aligned: false,
         display,
+        full_fractions: display,
     };
     let part = |content: &str, opens_with| MathEquation {
         content: content.to_string(),
@@ -169,15 +179,27 @@ pub(super) fn typst_math(xml: &str, display: bool) -> Vec<MathEquation> {
             }
             if follows_term && is_operator(character) {
                 let written = &mut parts.last_mut().expect("there is always a part").content;
-                write_run(written, node, &text[start..offset], false);
-                start = offset;
-                // An empty term keeps the operator between two terms.
                 let operator = if is_binary(character) {
                     EquationOperator::Binary
                 } else {
                     EquationOperator::Relation
                 };
-                parts.push(part("#math.class(\"normal\", box())", operator));
+                // Within text a line ends after an operator, and the next one
+                // starts without the room that follows it.
+                let end = if display {
+                    offset
+                } else {
+                    offset + character.len_utf8()
+                };
+                write_run(written, node, &text[start..end], false);
+                start = end;
+                let opening = match operator {
+                    // An empty term keeps the operator between two terms.
+                    _ if display => "#math.class(\"normal\", box())",
+                    EquationOperator::Relation => "#h(5em / 18)",
+                    _ => "#h(4em / 18)",
+                };
+                parts.push(part(opening, operator));
             }
             follows_term = !is_operator(character) && !is_opening(character);
         }
@@ -188,7 +210,7 @@ pub(super) fn typst_math(xml: &str, display: bool) -> Vec<MathEquation> {
     parts
 }
 
-/// Signs PowerPoint starts a new line before.
+/// Signs PowerPoint starts a new line before, or within text after.
 fn is_operator(character: char) -> bool {
     matches!(
         character,
@@ -246,6 +268,10 @@ fn escaped(out: &mut String, character: char) {
     let _ = write!(out, "\\u{{{:x}}}", u32::from(character));
 }
 
+fn symbol_of(character: char) -> String {
+    symbol(character.encode_utf8(&mut [0; 4]))
+}
+
 fn symbol(text: &str) -> String {
     let mut out = String::new();
     for character in text.chars() {
@@ -269,6 +295,7 @@ fn math_italic(character: char) -> char {
         'h' => 0x210E,
         'A'..='Z' => u32::from(character) - u32::from('A') + 0x1D434,
         'a'..='z' => u32::from(character) - u32::from('a') + 0x1D44E,
+        '\u{391}'..='\u{3A9}' => u32::from(character) - 0x391 + 0x1D6E2,
         '\u{3B1}'..='\u{3C9}' => u32::from(character) - 0x3B1 + 0x1D6FC,
         _ => return character,
     };
@@ -333,6 +360,16 @@ fn write_text(out: &mut String, text: &str, aligned: bool, faced: bool) {
                 out.push_str(SPACE);
             }
             character if character.is_control() => {}
+            // They stand against what is before them, as a comma does.
+            ':' | '!' => {
+                let _ = write!(
+                    out,
+                    "#math.class(\"punctuation\", {})",
+                    symbol_of(character)
+                );
+            }
+            // Typst slants the other letters itself.
+            '\u{391}'..='\u{3A9}' if !faced => escaped(out, math_italic(character)),
             character => escaped(out, character),
         }
     }
@@ -437,6 +474,7 @@ fn write_node(out: &mut String, node: &Node, scope: Scope) {
     let inner = scope.inside();
     let part = |name: &[u8]| group(node.child(name), inner);
     let small = |name: &[u8]| group(node.child(name), inner.small());
+    let script = |name: &[u8]| group(node.child(name), inner.script());
     let is_there = |name: &[u8]| {
         node.child(name)
             .is_some_and(|child| !child.children.is_empty())
@@ -458,25 +496,32 @@ fn write_node(out: &mut String, node: &Node, scope: Scope) {
                     "#math.vec({numerator}, {denominator}, delim: none, gap: 0.36em)"
                 ),
                 // Typst leaves room at both ends of the bar.
-                _ => write!(
-                    out,
-                    "#math.class(\"normal\", $#h(-0.1em)#math.frac({numerator}, {denominator})#h(-0.1em)$)"
-                ),
+                _ => {
+                    let size = if scope.full_fractions && !scope.display {
+                        "math.display"
+                    } else {
+                        ""
+                    };
+                    write!(
+                        out,
+                        "#math.class(\"normal\", $#h(-0.1em)#{size}(math.frac({numerator}, {denominator}))#h(-0.1em)$)"
+                    )
+                }
             };
         }
         b"sSup" => {
-            let _ = write!(out, "#math.attach({}, tr: {})", part(b"e"), small(b"sup"));
+            let _ = write!(out, "#math.attach({}, tr: {})", part(b"e"), script(b"sup"));
         }
         b"sSub" => {
-            let _ = write!(out, "#math.attach({}, br: {})", part(b"e"), small(b"sub"));
+            let _ = write!(out, "#math.attach({}, br: {})", part(b"e"), script(b"sub"));
         }
         b"sSubSup" => {
             let _ = write!(
                 out,
                 "#math.attach({}, tr: {}, br: {})",
                 part(b"e"),
-                small(b"sup"),
-                small(b"sub")
+                script(b"sup"),
+                script(b"sub")
             );
         }
         b"sPre" => {
@@ -484,15 +529,15 @@ fn write_node(out: &mut String, node: &Node, scope: Scope) {
                 out,
                 "#math.attach({}, tl: {}, bl: {})",
                 part(b"e"),
-                small(b"sup"),
-                small(b"sub")
+                script(b"sup"),
+                script(b"sub")
             );
         }
         b"rad" => {
             let _ = if node.is_on(b"degHide") || !is_there(b"deg") {
                 write!(out, "#math.sqrt({})", part(b"e"))
             } else {
-                write!(out, "#math.root({}, {})", small(b"deg"), part(b"e"))
+                write!(out, "#math.root({}, {})", script(b"deg"), part(b"e"))
             };
         }
         b"d" if binomial(node).is_some() => {
@@ -542,10 +587,10 @@ fn write_node(out: &mut String, node: &Node, scope: Scope) {
             let _ = write!(out, "#math.attach(math.{placed}({operator})");
             let (upper, lower) = if above { ("t", "b") } else { ("tr", "br") };
             if is_there(b"sup") && !node.is_on(b"supHide") {
-                let _ = write!(out, ", {upper}: {}", small(b"sup"));
+                let _ = write!(out, ", {upper}: {}", script(b"sup"));
             }
             if is_there(b"sub") && !node.is_on(b"subHide") {
-                let _ = write!(out, ", {lower}: {}", small(b"sub"));
+                let _ = write!(out, ", {lower}: {}", script(b"sub"));
             }
             out.push_str(if tight { ")#h(0pt)" } else { ")" });
             if let Some(body) = node.child(b"e") {
@@ -564,7 +609,7 @@ fn write_node(out: &mut String, node: &Node, scope: Scope) {
                 out,
                 "#math.attach(math.limits({}), {side}: {})",
                 part(b"e"),
-                small(b"lim")
+                script(b"lim")
             );
         }
         b"acc" => {
@@ -643,11 +688,12 @@ fn write_node(out: &mut String, node: &Node, scope: Scope) {
             out.push_str("))");
         }
         b"borderBox" => {
-            let _ = write!(
-                out,
-                "#box(stroke: 0.065em, inset: 0.24em, baseline: 0.24em, {})",
-                part(b"e")
-            );
+            // A frame is a box, which starts at the size of a line of text.
+            let _ = if scope.display {
+                write!(out, "#o2p-math-frame($#math.display({})$)", part(b"e"))
+            } else {
+                write!(out, "#o2p-math-frame({})", part(b"e"))
+            };
         }
         b"phant" if node.property(b"show").is_some() && !node.is_on(b"show") => {
             let _ = write!(out, "#hide({})", part(b"e"));
