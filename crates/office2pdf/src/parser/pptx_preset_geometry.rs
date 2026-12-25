@@ -8,7 +8,9 @@
 
 use std::borrow::Cow;
 
-use crate::ir::{ArrowHead, FixedElement, FixedElementKind, Shape, ShapeKind, Subpath};
+use crate::ir::{
+    ArrowHead, FixedElement, FixedElementKind, GradientFill, Shape, ShapeKind, Subpath,
+};
 use crate::parser::units::emu_to_pt;
 
 use super::custom_geometry::{
@@ -213,6 +215,38 @@ fn is_full_box(rect: &GeometryTextRect) -> bool {
         && (rect.bottom - 1.0).abs() < SLACK
 }
 
+/// The part of its shape's linear gradient that one of several paths shows:
+/// the gradient lies on the whole shape, not on each face of it.
+fn shown_part(
+    gradient: &GradientFill,
+    subpaths: &[Subpath],
+    (width, height): (f64, f64),
+) -> Option<(f64, f64)> {
+    let (sin, cos) = gradient.angle.to_radians().sin_cos();
+    let (across, down) = (width * cos, height * sin);
+    let length: f64 = across.abs() + down.abs();
+    let ends = |of: fn(&(f64, f64)) -> f64| {
+        subpaths
+            .iter()
+            .flat_map(|subpath| subpath.vertices.iter().map(of))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(least, most), at| {
+                (least.min(at), most.max(at))
+            })
+    };
+    let ((left, right), (top, bottom)) = (ends(|at| at.0), ends(|at| at.1));
+    let middle: f64 = ((left + right - 1.0) * across + (top + bottom - 1.0) * down) / 2.0 / length;
+    let reach: f64 = ((right - left) * across.abs() + (bottom - top) * down.abs()) / length;
+    if !middle.is_finite() || !reach.is_finite() || reach <= 0.0 {
+        return gradient.window;
+    }
+    let (from, to) = gradient.window.unwrap_or((0.0, 1.0));
+    let at = |share: f64| from + (to - from) * share;
+    Some((
+        at(0.5 + middle - reach / 2.0),
+        at(0.5 + middle + reach / 2.0),
+    ))
+}
+
 /// Split a shape into one element per painted path, in the order the geometry
 /// lists them, or keep it whole where it has just the one paint.
 pub(super) fn paint_paths(
@@ -264,6 +298,10 @@ pub(super) fn paint_paths(
         if filled {
             toned.fill = shape.fill.map(|color| path.paint.tone.apply(color));
             if let Some(gradient) = &mut toned.gradient_fill {
+                if painted_paths.len() > 1 && gradient.path.is_none() {
+                    gradient.window =
+                        shown_part(gradient, &path.subpaths, (element.width, element.height));
+                }
                 for stop in &mut gradient.stops {
                     stop.color = path.paint.tone.apply(stop.color);
                 }
