@@ -1189,7 +1189,7 @@ fn a_path_filled_over_and_over_ends() {
     let clip = plus(0x4032, 0, &f32s(&[900.0, 900.0, 1.0, 1.0]));
     let started = std::time::Instant::now();
     let first = [plus_fill(0xFF00_FF00), plus_object(3, 1, &path)];
-    let shown = plus_only(&[&first[..], &[fill.clone()]].concat());
+    let shown = plus_only(&[&first[..], std::slice::from_ref(&fill)].concat());
     assert!(shown.contains("#ff0000"));
     let hidden = plus_only(&[&first[..], &[clip], &vec![fill; 12_000]].concat());
     assert!(!hidden.contains("#ff0000"));
