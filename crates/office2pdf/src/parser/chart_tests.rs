@@ -4546,7 +4546,8 @@ fn a_chart_space_gradient_keeps_its_end_stops_and_shape() {
         ChartAreaFill::Gradient(crate::ir::ChartAreaGradient {
             start: Color::new(0x59, 0x59, 0x59),
             end: Color::new(0x26, 0x26, 0x26),
-            radial: true,
+            path: Some(crate::ir::GradientPathShape::Circle),
+            focus: (0.5, 0.5),
             angle_deg: 0.0,
             stop_positions: (0.0, 1.0),
             stop_opacities: (1.0, 1.0),
@@ -4814,4 +4815,22 @@ fn text_set_in_capitals_is_printed_in_them() {
         part("", "", capitals, ""),
         of("First", &[], "North", "FIRST")
     );
+}
+
+/// Of more stops than a gradient keeps, some at even places stay, first and
+/// last of all among them the ends.
+#[test]
+fn many_gradient_stops_are_thinned_evenly() {
+    let stops: Vec<(f64, Color, f64)> = (0..=20u8)
+        .map(|at| (f64::from(at) / 20.0, Color::new(at, 0, 0), 1.0))
+        .collect();
+    let kept: Vec<u8> = (middle_stops(&stops).iter().flatten())
+        .map(|(_, color, _)| color.r)
+        .collect();
+    assert_eq!(kept.len(), crate::ir::CHART_GRADIENT_MIDDLE_STOPS);
+    assert!(kept[0] <= 4 && *kept.last().unwrap() >= 16, "{kept:?}");
+    let gaps: Vec<u8> = kept.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert!(gaps.iter().all(|gap| (2..=5).contains(gap)), "{kept:?}");
+    // As many as there is room for all stay.
+    assert_eq!(middle_stops(&stops[..5]).iter().flatten().count(), 3);
 }

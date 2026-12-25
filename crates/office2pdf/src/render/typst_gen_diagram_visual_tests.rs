@@ -15312,7 +15312,8 @@ fn a_chart_area_gradient_paints_from_its_end_stops() {
     chart.chart_area_fill = crate::ir::ChartAreaFill::Gradient(crate::ir::ChartAreaGradient {
         start: crate::ir::Color::new(0x59, 0x59, 0x59),
         end: crate::ir::Color::new(0x26, 0x26, 0x26),
-        radial: true,
+        path: Some(crate::ir::GradientPathShape::Circle),
+        focus: (0.5, 0.5),
         angle_deg: 0.0,
         stop_positions: (0.0, 1.0),
         stop_opacities: (1.0, 1.0),
@@ -15320,14 +15321,16 @@ fn a_chart_area_gradient_paints_from_its_end_stops() {
     });
     let source: String = framed_chart_source(&chart, 480.0, 320.0);
     assert!(
-        source.contains("gradient.radial(rgb(89, 89, 89), rgb(38, 38, 38), radius: 70.711%)"),
+        source.contains("gradient.radial((rgb(89, 89, 89), 0%), ")
+            && source.contains("(rgb(38, 38, 38), 100%), space: rgb, radius: 50%)"),
         "{source}"
     );
 
     chart.chart_area_fill = crate::ir::ChartAreaFill::Gradient(crate::ir::ChartAreaGradient {
         start: crate::ir::Color::new(0, 0, 0),
         end: crate::ir::Color::new(255, 255, 255),
-        radial: false,
+        path: None,
+        focus: (0.5, 0.5),
         angle_deg: 90.0,
         stop_positions: (0.0, 1.0),
         stop_opacities: (1.0, 1.0),
@@ -15335,7 +15338,8 @@ fn a_chart_area_gradient_paints_from_its_end_stops() {
     });
     let source: String = framed_chart_source(&chart, 480.0, 320.0);
     assert!(
-        source.contains("gradient.linear(rgb(0, 0, 0), rgb(255, 255, 255), angle: 90deg)"),
+        source.contains("gradient.linear((rgb(0, 0, 0), 0%), ")
+            && source.contains("(rgb(255, 255, 255), 100%), space: rgb, angle: 90deg)"),
         "{source}"
     );
 }
@@ -15349,7 +15353,8 @@ fn a_translucent_chart_area_gradient_stays_translucent() {
     chart.chart_area_fill = crate::ir::ChartAreaFill::Gradient(crate::ir::ChartAreaGradient {
         start: crate::ir::Color::new(255, 255, 0),
         end: crate::ir::Color::new(65, 105, 225),
-        radial: false,
+        path: None,
+        focus: (0.5, 0.5),
         angle_deg: 60.0,
         stop_positions: (0.2, 1.0),
         stop_opacities: (0.3, 0.3),
@@ -15359,7 +15364,7 @@ fn a_translucent_chart_area_gradient_stays_translucent() {
     assert!(
         source.contains(
             "gradient.linear((rgb(255, 255, 0, 77), 0%), (rgb(255, 255, 0, 77), 20%), \
-             (rgb(65, 105, 225, 77), 100%), (rgb(65, 105, 225, 77), 100%), angle: 60deg)"
+             (rgb(65, 105, 225, 77), 100%), space: rgb, angle: 60deg)"
         ),
         "{source}"
     );

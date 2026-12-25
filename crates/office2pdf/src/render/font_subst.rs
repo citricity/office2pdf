@@ -2074,6 +2074,7 @@ pub(super) fn visit_chart_fonts(
     .chain(
         [
             &chart.axis_details.value_unit,
+            &chart.axis_details.x_axis_unit,
             &chart.axis_details.secondary_value_unit,
         ]
         .map(|unit| unit.as_ref()?.label_typeface.as_deref()),

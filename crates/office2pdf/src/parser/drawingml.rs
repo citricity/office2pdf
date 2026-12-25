@@ -610,6 +610,7 @@ pub(crate) fn part_typefaces_mut(
     });
     let details: &mut crate::ir::ChartAxisDetails = &mut chart.axis_details;
     let unit_faces = (details.value_unit.iter_mut())
+        .chain(details.x_axis_unit.iter_mut())
         .chain(details.secondary_value_unit.iter_mut())
         .map(|unit| &mut unit.label_typeface);
     let typefaces: &mut crate::ir::ChartTypefaces = &mut details.typefaces;

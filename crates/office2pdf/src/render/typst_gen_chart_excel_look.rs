@@ -26,12 +26,12 @@ pub(super) fn gradient(series: &ChartSeries, color: Color) -> Option<ChartAreaGr
 }
 
 /// The paint of a mark whose plain colour is `color`.
-pub(super) fn fill(series: &ChartSeries, color: &str) -> String {
+pub(super) fn fill(series: &ChartSeries, color: &str, size: Option<(f64, f64)>) -> String {
     look_of(series, color)
         .and_then(|look| look.fill)
         .map_or_else(
             || color.to_string(),
-            |gradient| chart_area_fill(&ChartAreaFill::Gradient(gradient)),
+            |gradient| chart_area_fill(&ChartAreaFill::Gradient(gradient), size),
         )
 }
 
