@@ -42,7 +42,8 @@ pub(super) fn turned_box(
         ];
     }
     let [left, top, right, bottom] = edges;
-    (edges.iter().all(|edge| edge.is_finite()) && right > left && bottom > top).then_some(edges)
+    (edges.iter().all(|edge| edge.is_finite()) && right >= left && (right > left || bottom > top))
+        .then_some(edges)
 }
 
 impl PlacedFill {
@@ -96,11 +97,14 @@ impl PlacedFill {
         // From the shape's middle to that of the box.
         let shift: (f64, f64) = ((left + right) / 2.0, (top + bottom) / 2.0);
         let is_turned: bool = self.rotation_deg.rem_euclid(360.0) != 0.0;
-        if !is_turned || !(width > 0.0 && height > 0.0) && !is_line {
+        if !is_turned || !(width > 0.0 || height > 0.0) && !is_line {
             return gradient.laid_out(width, height);
         }
         let mut gradient: GradientFill = gradient.laid_out(page.0, page.1);
         if let Some(path) = &mut gradient.path {
+            if !(width > 0.0 && height > 0.0) {
+                return gradient;
+            }
             let shift: (f64, f64) = (
                 (shift.0 * cos + shift.1 * sin) / width,
                 (shift.1 * cos - shift.0 * sin) / height,

@@ -80,6 +80,10 @@ fn baselines(cells: Vec<PowerPointTableCell>, rows: usize) -> Vec<f64> {
 
 /// The PDF of a page with the table at its top left corner.
 fn printed(table: PowerPointTable) -> Vec<u8> {
+    crate::render_document(&slide(table)).expect("the slide should render")
+}
+
+fn slide(table: PowerPointTable) -> Document {
     let page = Page::Fixed(FixedPage {
         size: PageSize {
             width: 400.0,
@@ -99,12 +103,11 @@ fn printed(table: PowerPointTable) -> Vec<u8> {
         background_gradient: None,
         links: Vec::new(),
     });
-    let document = Document {
+    Document {
         metadata: crate::ir::Metadata::default(),
         pages: vec![page],
         styles: crate::ir::StyleSheet::default(),
-    };
-    crate::render_document(&document).expect("the slide should render")
+    }
 }
 
 #[track_caller]
@@ -289,6 +292,13 @@ fn a_cell_shows_its_diagonals_and_a_line_its_round_dots() {
         "{stroke}"
     );
 
+    // PowerPoint's solid lines reach half their width past a corner as well.
+    let solid = BorderSide {
+        style: BorderLineStyle::Solid,
+        ..side.clone()
+    };
+    assert!(stroke_source(&solid, None).contains("dash: none, cap: \"round\""));
+
     let mut crossed = cell(0, 0, 1, text(1, 12.0));
     crossed.diagonals = [Some((side.clone(), None)), Some((side, Some(0.5)))];
     let table = PowerPointTable {
@@ -302,4 +312,78 @@ fn a_cell_shows_its_diagonals_and_a_line_its_round_dots() {
     assert!(source.contains("diagonals: ((false, (paint"), "{source}");
     assert!(source.contains("(true, (paint"), "{source}");
     printed(table);
+}
+
+/// A round or square dot is a dash of no length: without its cap a shadow of
+/// it would be nothing.
+#[test]
+fn the_shadow_of_dots_keeps_their_caps() {
+    use typst::layout::{Frame, FrameItem};
+    use typst::visualize::{Geometry, ImageKind, LineCap as TypstCap};
+
+    fn round_lines(frame: &Frame) -> usize {
+        frame
+            .items()
+            .map(|(_, item)| match item {
+                FrameItem::Group(group) => round_lines(&group.frame),
+                FrameItem::Shape(shape, _) => usize::from(
+                    matches!(shape.geometry, Geometry::Line(_))
+                        && (shape.stroke.as_ref())
+                            .is_some_and(|stroke| stroke.cap == TypstCap::Round),
+                ),
+                FrameItem::Image(image, ..) => match image.kind() {
+                    ImageKind::Svg(svg) => usize::from(
+                        String::from_utf8_lossy(svg.data()).contains("stroke-linecap='round'"),
+                    ),
+                    _ => 0,
+                },
+                _ => 0,
+            })
+            .sum()
+    }
+    for blur_radius in [0.0, 6.0] {
+        let table = PowerPointTable {
+            column_widths: vec![60.0],
+            row_heights: vec![30.0],
+            shadow: Some(PowerPointTableShadow {
+                picture_color: Color::new(255, 0, 0),
+                shadow: crate::ir::Shadow {
+                    blur_radius,
+                    distance: 10.0,
+                    direction: 90.0,
+                    color: Color::new(255, 0, 0),
+                    opacity: 1.0,
+                },
+                scale: (1.0, 1.0),
+                anchor: (0.0, 0.0),
+            }),
+            cells: vec![cell(0, 0, 1, text(0, 10.0))],
+            lines: vec![PowerPointTableLine {
+                vertical: false,
+                index: 1,
+                from: 0,
+                to: 1,
+                extends_before_pt: 0.0,
+                extends_after_pt: 0.0,
+                side: BorderSide {
+                    width: 4.0,
+                    color: Color::black(),
+                    style: BorderLineStyle::Dotted,
+                    join: Default::default(),
+                    cap: LineCap::Round,
+                },
+                alpha: None,
+            }],
+            ..PowerPointTable::default()
+        };
+        let source = crate::render::typst_gen::generate_typst(&slide(table))
+            .expect("Typst source")
+            .source;
+        let world = crate::render::pdf::MinimalWorld::new(&source, &[], &[]);
+        let document = typst::compile::<typst_layout::PagedDocument>(&world)
+            .output
+            .expect("compiles");
+        // The line and its shadow.
+        assert_eq!(round_lines(&document.pages()[0].frame), 2, "{blur_radius}");
+    }
 }

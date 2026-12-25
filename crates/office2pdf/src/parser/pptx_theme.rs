@@ -33,6 +33,8 @@ pub(super) struct ThemeData {
     /// Whether soft shadows and glows print with red and blue exchanged, as
     /// PowerPoint's PDFs have them.
     pub(super) swaps_effect_colors: bool,
+    /// The pictures of `fill_styles`, shared by every copy of the theme.
+    pub(super) pictures: std::sync::Arc<super::style_picture::ThemePictures>,
 }
 
 /// Effective scheme-color aliases for a slide part.
@@ -322,6 +324,7 @@ pub(super) fn parse_theme_xml(xml: &str) -> ThemeData {
     let line_entries: Vec<String> = extract_style_list_entries(xml, b"lnStyleLst");
     ThemeData {
         swaps_effect_colors: false,
+        pictures: Default::default(),
         part: String::new(),
         colors: drawingml::parse_theme_color_scheme(xml),
         major_font: fonts.major_latin.map(trimmed).filter(|s| !s.is_empty()),

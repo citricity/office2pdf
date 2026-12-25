@@ -134,7 +134,7 @@ fn load_image_asset<R: Read + std::io::Seek>(
     let (data, source) = normalize_slide_image_asset(target, data);
     Some(SlideImageAsset {
         path,
-        data,
+        data: data.into(),
         source,
         vml: None,
     })

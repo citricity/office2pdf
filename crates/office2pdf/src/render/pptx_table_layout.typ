@@ -2,7 +2,7 @@
 // Every length is a number of points until something is placed.
 
 // The shadow of `boxes` (x, y, w, h, opacity) and `rules` (horizontal or not,
-// from, to, across, thickness, dash, opacity), placed from the table's corner.
+// from, to, across, thickness, dash, cap, opacity), placed from the table's corner.
 #let o2p-pptx-table-shadow(s, size, reach, boxes, rules) = {
   let (w, h) = size
   let (l, t, r, b) = reach
@@ -23,11 +23,11 @@
       let (x1, y1, width, height) = corners(box)
       place(top + left, dx: x1 * 1pt, dy: y1 * 1pt, rect(width: width * 1pt, height: height * 1pt, fill: s.paint, stroke: none))
     }
-    for (vertical, from, to, at, thick, dash, _) in rules {
+    for (vertical, from, to, at, thick, dash, cap, _) in rules {
       let ((x0, y0), (x1, y1)) = ends(vertical, from, to, at)
       let dash = dashes(dash, vertical)
       place(top + left, line(start: (x0 * 1pt, y0 * 1pt), end: (x1 * 1pt, y1 * 1pt),
-        stroke: (paint: s.paint, thickness: thick * across(vertical) * 1pt, dash: if dash != none { dash.map(d => d * 1pt) })))
+        stroke: (paint: s.paint, thickness: thick * across(vertical) * 1pt, cap: cap, dash: if dash != none { dash.map(d => d * 1pt) })))
     }
   } else {
     let pad = 3 * s.sigma + 1
@@ -42,10 +42,10 @@
       let (x1, y1, width, height) = corners(box)
       shapes += "<rect x='" + str(x1 - x0) + "' y='" + str(y1 - y0) + "' width='" + str(width) + "' height='" + str(height) + "' fill-opacity='" + str(box.at(4)) + "'/>"
     }
-    for (vertical, from, to, at, thick, dash, alpha) in rules {
+    for (vertical, from, to, at, thick, dash, cap, alpha) in rules {
       let ((x1, y1), (x2, y2)) = ends(vertical, from, to, at)
       let dash = dashes(dash, vertical)
-      shapes += "<path d='M" + str(x1 - x0) + " " + str(y1 - y0) + "L" + str(x2 - x0) + " " + str(y2 - y0) + "' stroke='" + s.soft + "' stroke-opacity='" + str(alpha) + "' stroke-width='" + str(thick * across(vertical)) + "'"
+      shapes += "<path d='M" + str(x1 - x0) + " " + str(y1 - y0) + "L" + str(x2 - x0) + " " + str(y2 - y0) + "' stroke='" + s.soft + "' stroke-opacity='" + str(alpha) + "' stroke-width='" + str(thick * across(vertical)) + "' stroke-linecap='" + cap + "'"
       if dash != none { shapes += " stroke-dasharray='" + dash.map(str).join(" ") + "'" }
       shapes += "/>"
     }
@@ -101,7 +101,7 @@
     })
     let outline(vertical, index) = rules.filter(r => r.at(0) == vertical and r.at(1) == index).map(r => r.at(6) / 2)
     let reach = ((true, 0), (false, 0), (true, cols.len()), (false, stated.len())).map(((v, i)) => calc.max(0, ..outline(v, i)))
-    let lines = ruled.map(((vertical, start, end, at, stroke, alpha)) => (vertical, start, end, at, stroke.thickness / 1pt, stroke.dash, alpha))
+    let lines = ruled.map(((vertical, start, end, at, stroke, alpha)) => (vertical, start, end, at, stroke.thickness / 1pt, stroke.dash, stroke.cap, alpha))
     if boxes.len() + lines.len() > 0 {
       o2p-pptx-table-shadow(shadow, (xs.last(), ys.last()), reach, boxes, lines)
     }

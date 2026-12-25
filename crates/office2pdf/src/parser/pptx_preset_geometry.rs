@@ -215,36 +215,44 @@ fn is_full_box(rect: &GeometryTextRect) -> bool {
         && (rect.bottom - 1.0).abs() < SLACK
 }
 
+/// The left, top, right and bottom that subpaths reach.
+pub(super) fn reach<'a>(subpaths: impl IntoIterator<Item = &'a Subpath>) -> [f64; 4] {
+    subpaths
+        .into_iter()
+        .flat_map(|subpath| &subpath.vertices)
+        .fold(
+            [f64::MAX, f64::MAX, f64::MIN, f64::MIN],
+            |[left, top, right, bottom], &(x, y)| {
+                [left.min(x), top.min(y), right.max(x), bottom.max(y)]
+            },
+        )
+}
+
 /// The part of its shape's linear gradient that one of several paths shows:
-/// the gradient lies on the whole shape, not on each face of it.
+/// the gradient lies on all that is drawn, not on each face of it.
 fn shown_part(
     gradient: &GradientFill,
-    subpaths: &[Subpath],
+    face: [f64; 4],
+    drawn: [f64; 4],
     (width, height): (f64, f64),
 ) -> Option<(f64, f64)> {
     let (sin, cos) = gradient.angle.to_radians().sin_cos();
-    let (across, down) = (width * cos, height * sin);
-    let length: f64 = across.abs() + down.abs();
-    let ends = |of: fn(&(f64, f64)) -> f64| {
-        subpaths
-            .iter()
-            .flat_map(|subpath| subpath.vertices.iter().map(of))
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(least, most), at| {
-                (least.min(at), most.max(at))
-            })
+    // A box's middle along the gradient, and how long the gradient is on it.
+    let along = |[left, top, right, bottom]: [f64; 4]| {
+        (
+            ((left + right) * width * cos + (top + bottom) * height * sin) / 2.0,
+            (right - left) * width * cos.abs() + (bottom - top) * height * sin.abs(),
+        )
     };
-    let ((left, right), (top, bottom)) = (ends(|at| at.0), ends(|at| at.1));
-    let middle: f64 = ((left + right - 1.0) * across + (top + bottom - 1.0) * down) / 2.0 / length;
-    let reach: f64 = ((right - left) * across.abs() + (bottom - top) * down.abs()) / length;
+    let ((middle, length), (whole_middle, whole_length)) = (along(face), along(drawn));
+    let middle: f64 = 0.5 + (middle - whole_middle) / whole_length;
+    let reach: f64 = length / whole_length;
     if !middle.is_finite() || !reach.is_finite() || reach <= 0.0 {
         return gradient.window;
     }
     let (from, to) = gradient.window.unwrap_or((0.0, 1.0));
     let at = |share: f64| from + (to - from) * share;
-    Some((
-        at(0.5 + middle - reach / 2.0),
-        at(0.5 + middle + reach / 2.0),
-    ))
+    Some((at(middle - reach / 2.0), at(middle + reach / 2.0)))
 }
 
 /// Split a shape into one element per painted path, in the order the geometry
@@ -272,6 +280,7 @@ pub(super) fn paint_paths(
             kind: FixedElementKind::Shape(shape),
         });
     };
+    let drawn: [f64; 4] = reach(painted_paths.iter().flat_map(|path| &path.subpaths));
     for path in painted_paths {
         let filled: bool = path.paint.tone != PathTone::Unfilled
             && (shape.fill.is_some()
@@ -299,8 +308,8 @@ pub(super) fn paint_paths(
             toned.fill = shape.fill.map(|color| path.paint.tone.apply(color));
             if let Some(gradient) = &mut toned.gradient_fill {
                 if painted_paths.len() > 1 && gradient.path.is_none() {
-                    gradient.window =
-                        shown_part(gradient, &path.subpaths, (element.width, element.height));
+                    let size: (f64, f64) = (element.width, element.height);
+                    gradient.window = shown_part(gradient, reach(&path.subpaths), drawn, size);
                 }
                 for stop in &mut gradient.stops {
                     stop.color = path.paint.tone.apply(stop.color);

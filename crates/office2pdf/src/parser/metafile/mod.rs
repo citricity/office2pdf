@@ -58,7 +58,7 @@ pub(crate) fn change_color(svg: &[u8], change: ImageColorChange) -> Option<Vec<u
 /// Give every colour a converted metafile paints in the one `change` turns it
 /// into. Bitmaps inside it stay as they are.
 pub(crate) fn map_colors(svg: &[u8], change: impl Fn(Color) -> Color) -> Option<Vec<u8>> {
-    const PAINTS: [&str; 2] = ["fill=\"#", "stroke=\"#"];
+    const PAINTS: [&str; 3] = ["fill=\"#", "stroke=\"#", "stop-color=\"#"];
     let mut rest: &str = std::str::from_utf8(svg).ok()?;
     let mut out = String::with_capacity(rest.len());
     while let Some(at) = PAINTS

@@ -153,7 +153,7 @@ struct Relationship {
 #[derive(Debug, Clone)]
 struct SlideImageAsset {
     path: String,
-    data: Vec<u8>,
+    data: crate::ir::ImageBytes,
     source: SlideImageSource,
     /// The frame a legacy VML shape gives the picture it names.
     vml: Option<vml::VmlFrame>,
@@ -310,7 +310,7 @@ impl PptxBulletDefinition {
             && let Some(format) = asset.format()
         {
             bullet.picture = Some(crate::ir::MarkerPicture {
-                data: asset.data.clone().into(),
+                data: asset.data.clone(),
                 format,
             });
         }
