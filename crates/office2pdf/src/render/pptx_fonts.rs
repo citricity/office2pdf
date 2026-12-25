@@ -248,11 +248,27 @@ const APPLE_FONTS: &[&str] = &[
     "zapfino",
 ];
 
+/// Fonts that come with Linux, which PowerPoint for Windows prints in Calibri.
+const LINUX_FONTS: &[&str] = &[
+    "caladea",
+    "carlito",
+    "dejavu serif",
+    "liberation mono",
+    "opensymbol",
+];
+
+/// Whether a font this machine may have is one that Windows lacks.
+fn is_foreign(name: &str) -> bool {
+    APPLE_FONTS.contains(&name) || LINUX_FONTS.contains(&name) || name.starts_with("noto ")
+}
+
 /// Fonts Windows or Office installs that have no substitutes of their own
 /// here, with what to print where they are missing. The first ones are the
 /// stand-ins made or bundled for slides, see `fonts/README.md`.
 const INSTALLED: &[(&str, &str)] = &[
     ("calibri light", "Sarlite"),
+    ("cambria", "Sarbria"),
+    ("consolas", "Sarsolas"),
     ("franklin gothic medium", "Sarklin"),
     ("garamond", "Sarmond"),
     ("lucida sans unicode", "Sarcida"),
@@ -265,7 +281,7 @@ const INSTALLED: &[(&str, &str)] = &[
     ("century", "Times New Roman"),
     ("century schoolbook", "Times New Roman"),
     ("constantia", "Cambria"),
-    ("lucida console", "Consolas"),
+    ("lucida console", "DejaVu Sans Mono"),
     ("leelawadee ui", "Segoe UI"),
     ("microsoft sans serif", "Arial"),
     ("nirmala ui", "Segoe UI"),
@@ -328,7 +344,7 @@ pub(super) fn printed_family(family: &str) -> &str {
     if let Some(stand_in) = stand_in(&name) {
         return missing_stand_in(stand_in).unwrap_or(stand_in);
     }
-    if APPLE_FONTS.contains(&name.as_str()) {
+    if is_foreign(&name) {
         return FALLBACK_FAMILY;
     }
     if let Some(stand_in) = missing_stand_in(&name) {
@@ -357,8 +373,22 @@ pub(crate) fn slide_font_stand_ins(family: &str) -> Vec<&'static str> {
     };
     let first = stand_in(&name);
     let second = listed(&first.map_or(name.clone(), str::to_lowercase));
+    let third = second.and_then(|second| listed(&second.to_lowercase()));
     let base = name.starts_with("segoe ui ").then_some("Segoe UI");
-    first.into_iter().chain(second).chain(base).collect()
+    (first.into_iter().chain(second).chain(third).chain(base)).collect()
+}
+
+/// Whether PowerPoint prints `family` in some other font of its own choice.
+pub(super) fn has_stand_in(family: &str) -> bool {
+    stand_in(&family.trim().to_lowercase()).is_some()
+}
+
+/// The font PowerPoint prints the Korean syllables of `text` in where `named`,
+/// the font it names for them, has none: Malgun Gothic.
+pub(super) fn korean_family(named: &str, text: &str) -> Option<&'static str> {
+    let is_korean = text.starts_with(|character| matches!(character, '\u{AC00}'..='\u{D7A3}'));
+    let lacks_them = !is_east_asian_family(named) && !is_supplied_font(named);
+    (is_korean && lacks_them && named.is_ascii()).then_some("Malgun Gothic")
 }
 
 /// What PowerPoint prints for a font called `name` that Windows lacks, where
@@ -382,7 +412,76 @@ fn missing_stand_in(family: &str) -> Option<&'static str> {
     INSTALLED
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case(family))
-        .map(|(_, stand_in)| *stand_in)
+        .map(|(_, stand_in)| missing_stand_in(stand_in).unwrap_or(stand_in))
+}
+
+/// The Hebrew letters bundled for fonts of Windows that a machine lacks: the
+/// font and the family with its letters, see `fonts/README.md`.
+const HEBREW_STAND_INS: &[(&str, &str)] = &[
+    ("arial", "Sarvrit"),
+    ("calibri", "Sarvrit Text"),
+    ("times new roman", "Sarvrit Serif"),
+];
+
+/// The font to draw the Hebrew `text` naming `family` in, where this machine
+/// lacks the one PowerPoint draws it in: Arial where `family` has no Hebrew.
+pub(super) fn hebrew_stand_in(family: &str, text: &str) -> Option<&'static str> {
+    let is_hebrew =
+        |character| matches!(character, '\u{0590}'..='\u{05FF}' | '\u{FB1D}'..='\u{FB4F}');
+    if !text.chars().any(is_hebrew) || is_primary_font_available(family) {
+        return None;
+    }
+    let name = family.trim().to_lowercase();
+    let listed = HEBREW_STAND_INS.iter().find(|(font, _)| *font == name);
+    let (font, stand_in) = listed.unwrap_or(&HEBREW_STAND_INS[0]);
+    (!is_primary_font_available(font) && is_primary_font_available(stand_in)).then_some(stand_in)
+}
+
+/// The fonts of Windows whose letters `o2p-ascii-advances` states, and which of
+/// their faces set otherwise.
+const ASCII_ADVANCES: &[(&str, Faces)] = &[
+    ("malgun gothic", Faces::Bold),
+    ("microsoft jhenghei", Faces::Bold),
+    ("microsoft yahei", Faces::Bold),
+    ("ms gothic", Faces::One),
+    ("ms pgothic", Faces::One),
+    ("palatino linotype", Faces::BoldAndItalic),
+    ("simsun", Faces::One),
+    ("verdana", Faces::BoldAndItalic),
+    ("yu gothic", Faces::Bold),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Faces {
+    One,
+    Bold,
+    BoldAndItalic,
+}
+
+/// The entry of `o2p-ascii-advances` for text of `style` naming `family`, if
+/// that is one of them and this machine lacks it.
+pub(super) fn missing_ascii_advances(family: &str, style: &TextStyle) -> Option<String> {
+    let name = family.trim().to_lowercase();
+    let (name, faces) = ASCII_ADVANCES.iter().find(|(font, _)| *font == name)?;
+    let is_bold = *faces != Faces::One && style.bold == Some(true);
+    let is_italic = *faces == Faces::BoldAndItalic && style.italic == Some(true);
+    let bold = if is_bold { " bold" } else { "" };
+    let italic = if is_italic { " italic" } else { "" };
+    (!is_primary_font_available(family)).then(|| format!("{name}{bold}{italic}"))
+}
+
+/// The share of its own advances that East Asian `text` naming `family` takes.
+/// Malgun Gothic sets a syllable an em wide, the Noto font for it .92 em.
+pub(super) fn east_asian_advance(family: &str, text: &str) -> f64 {
+    let is_syllable = |character| matches!(character, '\u{AC00}'..='\u{D7A3}');
+    if !text.starts_with(is_syllable) || is_primary_font_available(family) {
+        return 1.0;
+    }
+    if family.trim().eq_ignore_ascii_case("Malgun Gothic") {
+        1.0 / 0.92
+    } else {
+        1.0
+    }
 }
 
 /// The family PowerPoint prints East Asian text naming `family` in: one that
@@ -393,7 +492,7 @@ pub(super) fn printed_east_asian_family(family: &str) -> &str {
         family
     } else if let Some(stand_in) = stand_in(&name) {
         stand_in
-    } else if is_primary_font_available(family) && !APPLE_FONTS.contains(&name.as_str())
+    } else if is_primary_font_available(family) && !is_foreign(&name)
         || !name.is_ascii()
         || is_east_asian_family(family)
     {

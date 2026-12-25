@@ -50,6 +50,8 @@ class Source:
     widths: tuple = ()
     # Whether its kerning is kept, because it is that of the target.
     kerned: bool = False
+    # The file with its italic, if it has one.
+    italic_file: str = ""
 
 
 NOTO_SANS = Source(
@@ -92,6 +94,33 @@ LIBRE_FRANKLIN = Source(
     "Copyright 2020 The Libre Franklin Project Authors "
     "(https://github.com/googlefonts/Libre-Franklin)",
 )
+NOTO_SERIF = Source(
+    "Noto Serif",
+    "NotoSerif[wdth,wght].ttf",
+    "Copyright 2022 The Noto Project Authors "
+    "(https://github.com/notofonts/latin-greek-cyrillic)",
+    tuple(62.5 + 2.5 * step for step in range(16)),
+    italic_file="NotoSerif-Italic[wdth,wght].ttf",
+)
+NOTO_SANS_MONO = Source(
+    "Noto Sans Mono",
+    "NotoSansMono[wdth,wght].ttf",
+    "Copyright 2022 The Noto Project Authors "
+    "(https://github.com/notofonts/latin-greek-cyrillic)",
+    tuple(62.5 + 2.5 * step for step in range(16)),
+)
+OPEN_SANS = Source(
+    "Open Sans",
+    "OpenSans[wdth,wght].ttf",
+    "Copyright 2020 The Open Sans Project Authors "
+    "(https://github.com/googlefonts/opensans)",
+)
+FRANK_RUHL = Source(
+    "Frank Ruhl Libre",
+    "FrankRuhlLibre[wght].ttf",
+    "Copyright 2015 The Frank Ruhl Libre Project Authors "
+    "(https://github.com/fontef/frankruhllibre)",
+)
 
 
 @dataclass(frozen=True)
@@ -116,9 +145,65 @@ class Family:
     # One scale for every letter, rather than one for capitals and one for
     # small letters.
     single_scale: bool = False
+    # Whether it holds Hebrew letters alone, which have one height and each its
+    # whole width in its shape.
+    hebrew: bool = False
+    # The files of a free font whose kerning is the target's, one for each style.
+    kerning: str = ""
 
 
 FAMILIES = (
+    Family(
+        "Sarbria",
+        "Cambria",
+        NOTO_SERIF,
+        (
+            Style("Regular", 400, 395, "cambria-regular"),
+            Style("Bold", 700, 700, "cambria-bold"),
+            Style("Italic", 400, 385, "cambria-italic"),
+            Style("BoldItalic", 700, 700, "cambria-bold-italic"),
+        ),
+        kerning="Caladea-{}.ttf",
+    ),
+    Family(
+        "Sarsolas",
+        "Consolas",
+        NOTO_SANS_MONO,
+        (
+            Style("Regular", 400, 420, "consolas-regular"),
+            Style("Bold", 700, 655, "consolas-bold"),
+        ),
+    ),
+    Family(
+        "Sarvrit",
+        "Arial",
+        OPEN_SANS,
+        (
+            Style("Regular", 400, 550, "arial-hebrew-regular"),
+            Style("Bold", 700, 730, "arial-hebrew-bold"),
+        ),
+        hebrew=True,
+    ),
+    Family(
+        "Sarvrit Text",
+        "Calibri",
+        OPEN_SANS,
+        (
+            Style("Regular", 400, 475, "calibri-hebrew-regular"),
+            Style("Bold", 700, 725, "calibri-hebrew-bold"),
+        ),
+        hebrew=True,
+    ),
+    Family(
+        "Sarvrit Serif",
+        "Times New Roman",
+        FRANK_RUHL,
+        (
+            Style("Regular", 400, 410, "times-hebrew-regular"),
+            Style("Bold", 700, 730, "times-hebrew-bold"),
+        ),
+        hebrew=True,
+    ),
     Family(
         "Sartos Narrow",
         "Aptos Narrow",
@@ -196,6 +281,9 @@ FAMILIES = (
 OWN_SHARE = 0.5
 # The letters the shared setting is averaged over.
 COMMON_LETTERS = "etaoinshrdlucmfwypvbgk"
+COMMON_HEBREW = "\u05d9\u05d5\u05d4\u05dc\u05d0\u05de\u05e8\u05ea\u05d1\u05e9"
+# The letter whose top is the height of the Hebrew ones.
+TALL_HEBREW = "\u05d4"
 # A letter this much (in em) too wide is narrowed itself, not its bearings.
 BEARING_LIMIT = 0.004
 
@@ -419,7 +507,12 @@ def blend(narrower, wider, share):
 class Heights:
     """How the source's heights become the target's."""
 
-    def __init__(self, face, target, single_scale):
+    def __init__(self, face, target, single_scale, hebrew):
+        if hebrew:
+            self.x_height = self.cap_height = self.top(face, TALL_HEBREW)
+            self.small = target["cap_height"] / self.x_height
+            self.capital = self.ascender = self.small
+            return
         # Sartos Narrow's bold is scaled as its regular is.
         self.x_height = NOTO_X_HEIGHT if single_scale else self.top(face, "x")
         wanted = target["x_height"] / UNITS_PER_EM
@@ -522,7 +615,7 @@ def encode_cmap(glyphs):
 
 
 def read_kerning(path, characters):
-    """How far the source moves the second letter of each pair, in its units.
+    """How far the font moves the second letter of each pair, in thousandths of an em.
 
     Pairs of Latin letters and punctuation only, the ones that slides hold.
     """
@@ -532,6 +625,7 @@ def read_kerning(path, characters):
         if 0x20 < character < 0x100 or 0x2010 < character < 0x2027
     ]
     pairs = [(first, second) for first in letters for second in letters]
+    em = struct.unpack_from(">H", read_tables(Path(path).read_bytes())[b"head"], 18)[0]
     with tempfile.NamedTemporaryFile("w", encoding="utf-8") as text:
         text.writelines(f"{chr(first)}{chr(second)}\n" for first, second in pairs)
         text.flush()
@@ -553,7 +647,8 @@ def read_kerning(path, characters):
     for pair, kerned, plain in zip(pairs, *shaped, strict=True):
         with_kerning, without = advance.match(kerned), advance.match(plain)
         if with_kerning and without and with_kerning[1] != without[1]:
-            kerning[pair] = int(with_kerning[1]) - int(without[1])
+            step = int(with_kerning[1]) - int(without[1])
+            kerning[pair] = step * 1000 / em
     return kerning
 
 
@@ -576,7 +671,6 @@ def encode_kerning(kerning, numbers, scale):
 
 
 def encode_names(family, style):
-    bold = style.name == "Bold"
     postscript = f"{family.name.replace(' ', '')}-{style.name}"
     description = (
         f"Modified from {family.source.name}: scaled and with other letter widths, "
@@ -585,9 +679,10 @@ def encode_names(family, style):
     names = {
         0: family.source.copyright,
         1: family.name,
-        2: style.name,
+        2: style.name.replace("BoldItalic", "Bold Italic"),
         3: f"{VERSION};{postscript}",
-        4: f"{family.name} Bold" if bold else family.name,
+        4: f"{family.name} {style.name}".removesuffix(" Regular")
+        .replace("BoldItalic", "Bold Italic"),
         5: f"Version {VERSION}",
         6: postscript,
         10: description,
@@ -659,23 +754,25 @@ class Setting:
         return contours, advance
 
 
-def draw(faces, target, single_scale):
+def draw(faces, target, family):
     """Each character's outline and advance, `.notdef` first."""
     glyph_of = faces[0].glyphs
     advances = dict(zip(target["characters"], target["advances"], strict=True))
-    heights = Heights(faces[0], target, single_scale)
+    heights = Heights(faces[0], target, family.single_scale, family.hebrew)
+    common = COMMON_HEBREW if family.hebrew else COMMON_LETTERS
+    own_share = 1 if family.hebrew else OWN_SHARE
     setting = Setting(faces, heights.small)
     shared = sum(
         setting.own(glyph_of[ord(letter)], advances[ord(letter)])
-        for letter in COMMON_LETTERS
-    ) / len(COMMON_LETTERS)
+        for letter in common
+    ) / len(common)
     drawn = [missing_glyph()]
     numbers = {}
     for character, wanted in sorted(advances.items()):
         if character not in glyph_of:
             continue
         glyph = glyph_of[character]
-        at = shared + (setting.own(glyph, wanted) - shared) * OWN_SHARE
+        at = shared + (setting.own(glyph, wanted) - shared) * own_share
         contours, advance = setting.drawn(glyph, at)
         spare = wanted - advance
         if advance > 0 and spare < -BEARING_LIMIT * UNITS_PER_EM:
@@ -704,6 +801,7 @@ def assemble(tables, drawn, numbers, heights, target, family, style, kerning):
     count = len(drawn)
     em = struct.unpack_from(">H", tables[b"head"], 18)[0]
     bold = style.weight >= 700
+    italic = "Italic" in style.name
     left = min(box[1] for box in boxes)
     right = max(box[3] for box in boxes)
     bottom = min(box[2] for box in boxes)
@@ -712,7 +810,7 @@ def assemble(tables, drawn, numbers, heights, target, family, style, kerning):
     head = bytearray(tables[b"head"])
     head[8:12] = b"\0" * 4
     struct.pack_into(">H", head, 18, UNITS_PER_EM)
-    struct.pack_into(">4hH", head, 36, left, bottom, right, top, int(bold))
+    struct.pack_into(">4hH", head, 36, left, bottom, right, top, int(bold) | int(italic) << 1)
     struct.pack_into(">h", head, 50, 1)
 
     hhea = bytearray(tables[b"hhea"])
@@ -740,21 +838,25 @@ def assemble(tables, drawn, numbers, heights, target, family, style, kerning):
         struct.pack_into(">h", os2, at, round(size * 1000 / em * heights.small))
     average = round(sum(advance for _, advance in drawn) / count)
     struct.pack_into(">hHH", os2, 2, average, style.weight, family.width_class)
+    if "strikeout" in target:
+        struct.pack_into(">2h", os2, 26, *target["strikeout"])
     os2[58:62] = b"    "
     # BOLD or REGULAR, and USE_TYPO_METRICS where those are the hhea ones.
     typographic = target["typo"][:2] == [target["ascent"], target["descent"]]
-    selection = (0x80 if typographic else 0) | (0x20 if bold else 0x40)
+    shape = (0x20 if bold else 0) | (0x01 if italic else 0) or 0x40
+    selection = (0x80 if typographic else 0) | shape
     struct.pack_into(">HHH", os2, 62, selection, min(numbers), max(numbers))
     struct.pack_into(">hhhHH", os2, 68, *target["typo"], *target["win"])
 
     post = bytearray(tables[b"post"][:32])
     struct.pack_into(">I", post, 0, 0x30000)
     underline = struct.unpack_from(">hh", post, 8)
-    struct.pack_into(">hh", post, 8, *(round(value * 1000 / em * heights.small) for value in underline))
+    scaled = (round(value * 1000 / em * heights.small) for value in underline)
+    struct.pack_into(">hh", post, 8, *target.get("underline", scaled))
 
     kern = {}
     if kerning:
-        kern[b"kern"] = encode_kerning(kerning, numbers, UNITS_PER_EM / em)
+        kern[b"kern"] = encode_kerning(kerning, numbers, UNITS_PER_EM / 1000)
     return write_font(
         b"\0\1\0\0",
         {
@@ -779,18 +881,20 @@ def main(sources, output):
         for style in family.styles:
             target = targets[style.target]
             with tempfile.TemporaryDirectory() as folder:
+                italic = "Italic" in style.name
+                file = family.source.italic_file if italic else family.source.file
                 faces = width_instances(
                     family.source,
-                    Path(sources) / family.source.file,
+                    Path(sources) / file,
                     style,
                     target["characters"],
                     folder,
                 )
-            drawn, numbers, heights = draw(faces, target, family.single_scale)
+            drawn, numbers, heights = draw(faces, target, family)
             kerning = {}
-            if family.source.kerned:
-                source = Path(sources) / family.source.file
-                kerning = read_kerning(source, numbers)
+            if family.source.kerned or family.kerning:
+                file = family.kerning.format(style.name) or family.source.file
+                kerning = read_kerning(Path(sources) / file, numbers)
             font = assemble(
                 *(faces[0].tables, drawn, numbers, heights),
                 *(target, family, style, kerning),

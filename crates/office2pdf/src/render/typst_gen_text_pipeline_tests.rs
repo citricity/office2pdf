@@ -3228,6 +3228,20 @@ fn test_tracked_run_in_a_substituted_face_stays_unkerned() {
     );
 }
 
+#[test]
+fn a_spaced_run_on_a_slide_is_kerned_in_a_stand_in_with_the_same_pairs() {
+    use crate::render::font_context::FontSearchContext;
+    let context = FontSearchContext::for_test(Vec::new(), &["Carlito"], &[], &[]);
+    let kerns = |family: &str| {
+        crate::render::font_subst::with_font_search_context(Some(&context), || {
+            crate::render::font_subst::has_kerning_twin(family)
+        })
+    };
+    assert!(kerns("Calibri"));
+    assert!(!kerns("Arial"));
+    assert!(!kerns("Posterama"));
+}
+
 // ── Excel's whole-point advance grid (issue #1088) ───────────────
 
 /// A spreadsheet page whose single cell holds `text` in `style`.

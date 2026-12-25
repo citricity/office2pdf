@@ -384,6 +384,26 @@ fn a_stand_in_keeps_the_seat_of_the_font_it_replaces() {
 }
 
 #[test]
+fn an_equation_keeps_the_seat_of_cambria_math() {
+    let lines = Text::of(vec![vec![run("H", "Cambria Math", 100.0)]]).lines();
+    // Its ascent, and above it what its line lacks of 1.2 em.
+    let (ascent, descent) = line_shares("Cambria Math");
+    let seat = (1.2 - descent) * 100.0;
+    assert!(
+        seat > ascent * 100.0 && (lines[0].2 - seat).abs() < 0.2,
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn letters_keep_the_widths_of_the_east_asian_font_they_name() {
+    // Half an em each, whether or not this machine has the font.
+    let runs = vec![run("iMi", "SimSun", 40.0), run("H", FACE, 40.0)];
+    let glyphs = Text::of(vec![runs]).glyphs();
+    assert_near(glyphs[3].x, LEFT + 60.0);
+}
+
+#[test]
 fn the_spaces_that_end_a_line_count_where_text_does_not_wrap() {
     let start = |text: &str, no_wrap| {
         Text::of(vec![vec![run(text, FACE, 40.0)]])
