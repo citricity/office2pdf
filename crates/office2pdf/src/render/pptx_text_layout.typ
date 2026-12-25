@@ -119,6 +119,13 @@
 // The letters of a part of a line. An equation stands as one.
 #let o2p-pptx-count(f) = if f.at(2).len() > 4 { 0 } else if f.at(2).len() > 3 { 1 } else { f.at(1).clusters().len() }
 
+// The style of the last letters of a part of a line: an emoji's sets anything
+// at the size of its picture.
+#let o2p-letter-style(styles, frags) = {
+  let letters = frags.rev().find(f => styles.at(f.at(0)).e != none)
+  if letters == none { frags.last().at(0) } else { letters.at(0) }
+}
+
 // The lines of a text in columns `w` wide. Needs a context.
 #let o2p-pptx-lines(styles, w, paras, wrap) = {
   // Letters keep to eighths of a point, spaced ones to the printer's dots.
@@ -226,6 +233,30 @@
     let items = p.items
     let ws = widths.at(pi)
     let of-before = lines.len()
+    // What a word is joined to stays on its line: where that ends, and how
+    // wide it is but for a mark at its end that may hang. `related` is the same
+    // for the parts of an equation up to its next relation.
+    let chains = ()
+    let related = ()
+    for i in range(items.len()).rev() {
+      let (chain, relation) = ((i + 1, 0), (i + 1, 0))
+      if i + 1 < items.len() {
+        let next = items.at(i + 1)
+        let width = ws.at(i + 1).at(0)
+        if next.at(0) == 0 and next.at(3) in (1, 3) and not next.at(4) {
+          let (end, rest) = chains.last()
+          chain = (end, rest + if end == i + 2 and next.at(3) == 3 { 0 } else { width })
+        }
+        if next.at(0) == 5 and next.at(6) > 0 and not next.at(7) {
+          let (end, rest) = related.last()
+          relation = (end, rest + width)
+        }
+      }
+      chains.push(chain)
+      related.push(relation)
+    }
+    chains = chains.rev()
+    related = related.rev()
     let limit = w - p.mr
     let natural = p.at("natural", default: false)
     // No indent starts a line outside its box.
@@ -305,7 +336,6 @@
             let j = i + 1
             // A mark that may hang needs no room at the end of a line.
             let need = if it.at(3) == 3 { 0 } else { ws.at(i).at(0) }
-            let hanging = 0
             if k == 5 and it.at(6) > 0 {
               if cur == 0 and segs.len() == int(marked) {
                 // An operator starts a line without the room before it.
@@ -316,19 +346,14 @@
                 it = items.at(i)
               } else if it.at(7) {
                 // A long equation is broken at its relations first.
-                while j < items.len() and items.at(j).at(0) == 5 and items.at(j).at(6) > 0 and not items.at(j).at(7) {
-                  need += ws.at(j).at(0)
-                  j += 1
-                }
+                let (end, rest) = related.at(i)
+                need += rest
+                j = end
               }
             }
-            while j < items.len() and items.at(j).at(0) == 0 and items.at(j).at(3) in (1, 3) and not items.at(j).at(4) {
-              need += hanging
-              let width = ws.at(j).at(0)
-              hanging = if items.at(j).at(3) == 3 { width } else { 0 }
-              need += width - hanging
-              j += 1
-            }
+            let (end-of-chain, rest) = chains.at(j - 1)
+            need += rest
+            j = end-of-chain
             let lead = if frags.len() > 0 { leads.at(pi).at(str(i), default: 0) } else { 0 }
             need += lead
             let fits(width) = not wrap or seg-x(kind, pos, prev, cur + width) + cur + width <= limit + eps
@@ -383,7 +408,7 @@
           // Without wrapping, the spaces that end a line count towards it.
           if not wrap { vis = cur }
           if end == 1 and i < items.len() and items.at(i).at(3) == 2 and frags.len() > 0 {
-            let s = frags.last().at(0)
+            let s = o2p-letter-style(styles, frags)
             let a = measure((styles.at(s).i)("-")).width / 1pt
             frags.push((s, "-", (a, styles.at(s).t), false, frags.last().at(4)))
             vis = cur + a
@@ -535,7 +560,7 @@
   let last = kept.pop()
   if ellipsis and last.segs.last().at(1).len() > 0 {
     let (x, frags, width, tab) = last.segs.pop()
-    let s = frags.last().at(0)
+    let s = o2p-letter-style(styles, frags)
     let st = styles.at(s)
     let mark = measure((st.i)("…")).width / 1pt + st.t
     let cut = ()
@@ -610,14 +635,14 @@
         let extra = 0
         let ease = 0
         let gap = 0
-        let last = frags.len()
-        while last > 0 and frags.at(last - 1).at(3) { last -= 1 }
+        let trailing = frags.rev().position(f => not f.at(3))
+        let last = if trailing == none { 0 } else { frags.len() - trailing }
         if l.stretch and si + 1 == l.segs.len() {
           let seen = frags.slice(0, last)
           let spaces = seen.filter(f => f.at(3))
           let room = calc.max(limit - l.end, 0)
           let joined = seen.any(f => styles.at(f.at(0)).c)
-          if not joined and (l.fi == 2 or l.fi == 0 and seen.any(f => styles.at(f.at(0)).e)) {
+          if not joined and (l.fi == 2 or l.fi == 0 and seen.any(f => styles.at(f.at(0)).e == true)) {
             let lack = spaces.map(f => calc.max(f.at(1).len() * styles.at(f.at(0)).z / 2 - f.at(2).at(0), 0)).sum(default: 0)
             if lack > 0 { ease = calc.min(room / lack, 1) }
             let gaps = seen.map(o2p-pptx-count).sum(default: 0) - 1
@@ -640,12 +665,18 @@
         })
         let body(from, to) = {
           box(width: 0pt, height: l.asc * 1pt)
-          let fi = from
-          while fi < to {
+          // What has one style is set together, but each emoji is a picture of
+          // its own.
+          let runs = ()
+          for fi in range(from, to) {
             let s = frags.at(fi).at(0)
+            if runs.len() == 0 or runs.last().at(0) != s or styles.at(s).e == none { runs.push((s, fi, fi)) }
+            runs.last().at(2) += 1
+          }
+          for (s, start, end) in runs {
             let st = styles.at(s)
             let run = {
-              while fi < to and frags.at(fi).at(0) == s {
+              for fi in range(start, end) {
                 let (_, t, m, space, _) = frags.at(fi)
                 if space {
                   text(tracking: 0pt, spacing: space-width(frags.at(fi)) * 1pt, t)
@@ -667,7 +698,7 @@
                 } else {
                   text(tracking: (m.at(1) + gap) * 1pt, t)
                 }
-                fi += 1
+                let fi = fi + 1
                 // Typst adds no tracking after the last glyph of an item.
                 if not space and m.len() == 2 {
                   let own = if st.w > 1 or st.v != none or st.e == none { m.at(1) } else { st.t }
@@ -675,8 +706,6 @@
                   // Even nothing keeps the next item from being kerned with it.
                   if after != 0 or t != "" and fi < to and frags.at(fi).at(2).len() == 2 and not frags.at(fi).at(3) { std.h(if after == 0 { 0.0001pt } else { after * 1pt }) }
                 }
-                // Each emoji is a picture of its own.
-                if st.e == none { break }
               }
             }
             (st.o)((st.i)(run))
@@ -685,13 +714,15 @@
         // The stretches that run one way each. The spaces after the last word
         // follow the paragraph.
         let runs-back(fi) = if fi < last { frags.at(fi).at(4) } else { l.rtl }
-        let from = 0
+        let stretches = ()
+        for fi in range(frags.len()) {
+          let back = runs-back(fi)
+          if stretches.len() == 0 or stretches.last().at(0) != back { stretches.push((back, fi, fi, 0)) }
+          stretches.last().at(2) += 1
+          stretches.last().at(3) += widths.at(fi)
+        }
         let done = 0
-        while from < frags.len() {
-          let back = runs-back(from)
-          let to = from
-          let across = 0
-          while to < frags.len() and runs-back(to) == back { across += widths.at(to); to += 1 }
+        for (back, from, to, across) in stretches {
           // Right to left, everything is measured from the right edge.
           let left = if l.rtl { 2 * ci * (w + column-gap) + w - dx - x - done - across } else { dx + x + done }
           let at = 0
@@ -710,7 +741,6 @@
               body(from, to)
             }))
           done += across
-          from = to
         }
         if tab != none {
           let (start, end) = (dx + x + done, dx + l.segs.at(si + 1).at(0))
