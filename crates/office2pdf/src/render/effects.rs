@@ -33,6 +33,7 @@ use typst::visualize::{
 use typst_layout::Page;
 
 use super::frame_raster::{Bounds, Grid, Ink, Plane, draw, ink_bounds, join};
+use super::plain_text;
 use super::relief::{light_pictures, raise};
 use super::warped_text::clear_ink;
 use crate::ir::{EffectPose, EffectShadow, Effects, Glow, Reflection};
@@ -107,7 +108,7 @@ fn grid_over([left, top, right, bottom]: Bounds, margin: f64, scale: f64) -> Opt
     Some(grid)
 }
 
-fn marker(item: &FrameItem) -> Option<&str> {
+pub(super) fn marker(item: &FrameItem) -> Option<&str> {
     let FrameItem::Tag(Tag::Start(content, _)) = item else {
         return None;
     };
@@ -215,13 +216,22 @@ fn draw_in(frame: &mut Frame, transform: Transform, run: &mut Option<Effects>) {
 
 /// Unclip the boxes a marked shape's body and text stand in, and add the
 /// effects around them.
-fn draw_around(frame: &mut Frame, shape: &ShapeEffects) {
+fn draw_around(frame: &mut Frame, marked: &ShapeEffects) {
     let mut held: Vec<GroupItem> = Vec::new();
+    let note: Option<FrameItem> = plain_text::is_on().then(|| kept_note(frame)).flatten();
     gather_boxes(frame, Transform::identity(), &mut held);
     let (texts, bodies): (Vec<GroupItem>, Vec<GroupItem>) = held
         .into_iter()
         .partition(|group| is_text_box(&group.frame));
     let (mut body, text) = (bodies.into_iter().next(), texts.into_iter().next());
+    // A copy of the text would be in all that is drawn of the shape.
+    let (is_plain, mut shape) = (plain_text::is_on(), marked.clone());
+    if is_plain {
+        shape.text_casts = false;
+        if body.as_ref().is_some_and(|body| holds_text(&body.frame)) {
+            shape.effects.soft_edge = None;
+        }
+    }
     // A bevel lights the picture anew, so it starts from the unlit one.
     let raised: Option<Layer> = shape.effects.relief.as_ref().and_then(|relief| {
         let group = body.as_mut()?;
@@ -229,7 +239,12 @@ fn draw_around(frame: &mut Frame, shape: &ShapeEffects) {
         let is_picture: bool = holds_picture(&group.frame);
         // The light turns with the shape.
         let at: Transform = turned.pre_concat(group.transform);
-        let layer = raise(&[(&group.frame, at)], relief, is_picture);
+        let layer = if is_plain {
+            let textless: Frame = plain_text::without_text(&group.frame);
+            raise(&[(&textless, at)], relief, is_picture)
+        } else {
+            raise(&[(&group.frame, at)], relief, is_picture)
+        };
         if is_picture {
             group.frame = light_pictures(&group.frame, relief);
         }
@@ -239,17 +254,27 @@ fn draw_around(frame: &mut Frame, shape: &ShapeEffects) {
     let mut add = |item: FrameItem| items.push((Point::zero(), item));
 
     let turned: Transform = turn(-shape.rotation_deg, shape.centre);
-    let casting: Vec<(&Frame, Transform)> = body
+    let textless: Option<GroupItem> = body.as_ref().map(|group| {
+        let mut group = group.clone();
+        if is_plain {
+            group.frame = plain_text::without_text(&group.frame);
+        }
+        group
+    });
+    if is_plain && let Some(body) = &mut body {
+        plain_text::unclip_text(&mut body.frame);
+    }
+    let casting: Vec<(&Frame, Transform)> = textless
         .iter()
         .chain(text.as_ref().filter(|_| shape.text_casts))
         .map(|group| (&group.frame, group.transform))
         .collect();
-    let every: Vec<(&Frame, Transform)> = body
+    let every: Vec<(&Frame, Transform)> = textless
         .iter()
-        .chain(&text)
+        .chain(text.as_ref().filter(|_| !is_plain))
         .map(|group| (&group.frame, group.transform))
         .collect();
-    let solid: Vec<(&Frame, Transform)> = body
+    let solid: Vec<(&Frame, Transform)> = textless
         .iter()
         .map(|group| (&group.frame, group.transform))
         .collect();
@@ -319,8 +344,45 @@ fn draw_around(frame: &mut Frame, shape: &ShapeEffects) {
     if let Some(text) = text {
         add(FrameItem::Group(text));
     }
+    if let Some(note) = note {
+        items.insert(0, (Point::zero(), note));
+    }
     frame.clear();
     frame.push_multiple(items);
+}
+
+/// The marker of a shape's effects in a box of its own, where no pass takes it
+/// for one that is still to be drawn. [`effects_in_note`] reads it.
+fn kept_note(frame: &Frame) -> Option<FrameItem> {
+    fn find(frame: &Frame) -> Option<&FrameItem> {
+        frame.items().find_map(|(_, item)| match item {
+            FrameItem::Group(group) if group.clip.is_none() => find(&group.frame),
+            FrameItem::Group(_) => None,
+            item => marker(item)
+                .is_some_and(|text| text.starts_with(EFFECTS_MARKER))
+                .then_some(item),
+        })
+    }
+    let mut frame_of_note = Frame::hard(Size::zero());
+    frame_of_note.push(Point::zero(), find(frame)?.clone());
+    let mut group = GroupItem::new(frame_of_note);
+    group.clip = Some(Curve::rect(Size::zero()));
+    Some(FrameItem::Group(group))
+}
+
+/// The effects that [`kept_note`] kept in an item.
+pub(super) fn effects_in_note(item: &FrameItem) -> Option<Effects> {
+    let FrameItem::Group(group) = item else {
+        return None;
+    };
+    let (_, item) = group
+        .frame
+        .items()
+        .next()
+        .filter(|_| group.clip.is_some() && group.frame.items().len() == 1)?;
+    let shape: ShapeEffects =
+        serde_json::from_str(marker(item)?.strip_prefix(EFFECTS_MARKER)?).ok()?;
+    Some(shape.effects)
 }
 
 fn holds_picture(frame: &Frame) -> bool {
@@ -757,6 +819,9 @@ fn draw_runs(
     transform: Transform,
     runs: &[Option<Effects>],
 ) -> Vec<(Point, FrameItem)> {
+    if plain_text::is_on() {
+        return items;
+    }
     let mut shares: Vec<RunShare> = Vec::new();
     for (index, ((position, item), run)) in items.iter().zip(runs).enumerate() {
         let (Some(effects), FrameItem::Text(text)) = (run, item) else {

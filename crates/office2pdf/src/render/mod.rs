@@ -12,6 +12,7 @@ pub mod font_subst;
 mod frame_raster;
 pub mod pdf;
 mod picture_metadata;
+pub(crate) mod plain_text;
 mod powerpoint_line_paint;
 mod relief;
 #[cfg(not(target_arch = "wasm32"))]

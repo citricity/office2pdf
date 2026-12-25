@@ -85,6 +85,7 @@ mod diagrams;
 mod duotone;
 #[path = "pptx_effects.rs"]
 mod effects;
+pub(crate) use effects::is_text;
 #[path = "pptx_face_union.rs"]
 mod face_union;
 #[path = "pptx_geometry_guides.rs"]
