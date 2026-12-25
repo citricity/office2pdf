@@ -3028,3 +3028,16 @@ fn names_print_whole_where_hidden_objects_do() {
         assert!(found(&ConvertOptions::default()) < times);
     }
 }
+
+/// The value axis of a stated 3-D plot is shorter than the plot by what the
+/// depth takes, and its unit goes by that.
+#[test]
+fn a_stated_3d_axis_counts_by_its_own_length() {
+    let view = r#"<c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:rAngAx val="1"/></c:view3D><c:plotArea>"#;
+    let unit_is_five = |w: f64| {
+        let xml: String = chart_xml(2, ("bar3DChart", BARS.1), &names(&["A"]), &[13.0], 10);
+        let xml: String = stated_at(&xml, [0.1, 0.1, w, 0.75]).replace("<c:plotArea>", view);
+        has_label(&drawn(&xml, None).1, "15")
+    };
+    assert!(unit_is_five(0.67) && !unit_is_five(0.85));
+}

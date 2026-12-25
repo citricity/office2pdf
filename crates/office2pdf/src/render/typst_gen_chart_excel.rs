@@ -2833,13 +2833,16 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
                     value_scale(
                         scaled,
                         ChartValueAxisRole::Primary,
-                        // The length a stated plot has is that of its axis.
-                        foot_run(plot_w)
-                            * if details.on_slide && is_stated {
-                                1.0
+                        // A plot that made way has its axis' own length.
+                        if view.is_some() && details.on_slide && is_stated {
+                            if crowded {
+                                foot_run(plot_w)
                             } else {
-                                value_share
-                            },
+                                (foot_run(plot_w) + PLOT_INSET_PT) * value_share
+                            }
+                        } else {
+                            foot_run(plot_w) * value_share
+                        },
                         true,
                     ),
                 ),
