@@ -211,6 +211,20 @@ impl TextBlock {
         secondary: f64,
         is_growing: bool,
     ) -> Option<f64> {
+        self.stacked(primary, secondary, is_growing, |paragraph, indent, size| {
+            paragraph.height(width - indent, size, is_growing)
+        })
+    }
+
+    /// The heights of the paragraphs, as `height_of` gives them for an indent
+    /// and a size, with the space between them.
+    fn stacked(
+        &self,
+        primary: f64,
+        secondary: f64,
+        is_growing: bool,
+        height_of: impl Fn(&Paragraph, f64, f64) -> Option<f64>,
+    ) -> Option<f64> {
         let mut total = 0.0;
         for (index, paragraph) in self.paragraphs.iter().enumerate() {
             let size = Self::size(paragraph, primary, secondary);
@@ -220,7 +234,7 @@ impl TextBlock {
             } else {
                 0.0
             };
-            total += paragraph.height(width - indent, size, is_growing)?;
+            total += height_of(paragraph, indent, size)?;
             if index + 1 < self.paragraphs.len() {
                 total += size
                     * line_height(paragraph.family(), is_growing)
@@ -241,14 +255,12 @@ impl TextBlock {
             return (height, false);
         }
         // Broken words fill their lines, more or less.
-        let mut total = 0.0;
-        for paragraph in &self.paragraphs {
-            let size = Self::size(paragraph, primary, secondary);
-            total += paragraph
-                .height(width, size, false)
-                .unwrap_or_else(|| paragraph.broken_height(width, size));
-        }
-        (total, true)
+        let total = self.stacked(primary, secondary, false, |paragraph, indent, size| {
+            let room = width - indent;
+            (paragraph.height(room, size, false))
+                .or_else(|| Some(paragraph.broken_height(room, size)))
+        });
+        (total.unwrap_or_default(), true)
     }
 
     /// The paragraphs as DrawingML.
@@ -576,7 +588,7 @@ pub(super) fn text_content(element: &Element, source: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::bullet_step;
+    use super::{Paragraph, Run, TextBlock, bullet_step};
 
     /// The indent of a bullet grows by a step at 11, 16, 20 and 27 points.
     #[test]
@@ -586,5 +598,44 @@ mod tests {
             [10.0, 11.0, 15.0, 16.0, 20.0, 27.0].map(steps),
             [1, 2, 2, 3, 4, 5]
         );
+    }
+
+    /// A word too wide for its shape, which is broken, takes nothing from the
+    /// space between the paragraphs nor from the indent of the bullets.
+    #[test]
+    fn text_with_a_broken_word_keeps_its_spaces_and_indents() {
+        let block = |texts: &[(usize, &str)]| TextBlock {
+            paragraphs: (texts.iter())
+                .map(|(level, text)| Paragraph {
+                    level: *level,
+                    runs: vec![Run {
+                        text: text.to_string(),
+                        bold: false,
+                        family: "Arial".to_string(),
+                        size: None,
+                    }],
+                    markup: Vec::new(),
+                    alignment: None,
+                })
+                .collect(),
+            bullet_level: 1,
+            is_prompt: false,
+            has_children: true,
+            is_cut: false,
+        };
+        let long = "W".repeat(40);
+        let short = [
+            (0, "Label"),
+            (1, "One"),
+            (1, "Two and three and four and five"),
+        ];
+        let height = |texts: &[(usize, &str)]| block(texts).printed_height(100.0, 20.0, 16.0);
+        let (whole, is_broken) = height(&short);
+        assert!(!is_broken);
+        let (word, is_broken) = height(&[(0, &long)]);
+        assert!(is_broken);
+        let (both, is_broken) = height(&[&[(0, long.as_str())], &short[..]].concat());
+        assert!(is_broken);
+        assert!(both > whole + word, "{both} against {whole} and {word}");
     }
 }
