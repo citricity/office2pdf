@@ -1116,11 +1116,13 @@ fn a_bullet_of_a_missing_symbol_font_is_drawn() {
         }
         // The disc stands in the middle of its ring.
         let target = drawn_bullet("Wingdings 2", "\u{F09E}").expect("a ring");
-        assert!(target.typst(100.0, "black").starts_with(&format!(
-            "box(width: {}pt, height: {}pt, ",
+        let drawn = target.typst(100.0, "black");
+        assert!(drawn.starts_with(&format!(
+            "box(width: {}pt, height: {}pt, {{ place(top + left, ",
             number(target.width * 100.0),
             number(target.height * 100.0)
         )));
+        assert!(drawn.contains("place(center + horizon, circle"));
         assert!(drawn_bullet("Wingdings", "\u{F06C}").is_none());
         assert!(drawn_bullet("Wingdings 2", "").is_none());
         assert!(drawn_bullet("Wingdings 2", "ab").is_none());
