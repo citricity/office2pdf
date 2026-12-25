@@ -1083,3 +1083,21 @@ fn a_composite_in_a_row_takes_the_room_of_its_parts() {
     let shared = drawn("refType=\"w\" fact=\"0.5\"");
     assert!((shared[1].at[2] - 50.0 / 3.0).abs() < 0.1, "{shared:?}");
 }
+
+/// `zOrderOff` takes a box behind all else, and the text on it no further
+/// than the box.
+#[test]
+fn text_moved_down_with_its_box_stays_in_front_of_it() {
+    let layout = definition(
+        "<dgm:alg type=\"lin\"/><dgm:shape/><dgm:forEach axis=\"ch\" ptType=\"node\">\
+         <dgm:layoutNode name=\"pair\"><dgm:alg type=\"composite\"/><dgm:shape/>\
+         <dgm:layoutNode name=\"box\"><dgm:alg type=\"sp\"/>\
+         <dgm:shape type=\"rect\" zOrderOff=\"-999\"/></dgm:layoutNode>\
+         <dgm:layoutNode name=\"text\"><dgm:alg type=\"tx\"/>\
+         <dgm:shape type=\"rect\" hideGeom=\"1\" zOrderOff=\"-999\"/><dgm:presOf axis=\"self\"/>\
+         </dgm:layoutNode></dgm:layoutNode></dgm:forEach>",
+    );
+    let drawn = shapes(&draw(&data(&THREE, "", ""), &layout, None).unwrap());
+    let is_text: Vec<bool> = drawn.iter().map(|shape| !shape.text.is_empty()).collect();
+    assert_eq!(is_text, [false, true, false, true, false, true]);
+}

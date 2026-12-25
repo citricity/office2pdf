@@ -162,6 +162,13 @@ fn paint_order(nodes: &[Node<'_>]) -> Vec<usize> {
             }
         }
     }
+    let offset_of = |index: usize| {
+        nodes[index]
+            .shape
+            .and_then(|shape| shape.attr("zOrderOff"))
+            .and_then(|value| value.parse::<i32>().ok())
+            .map_or(0, i64::from)
+    };
     let mut order = Vec::new();
     visit(nodes, 0, false, &mut order);
     // Shapes are stacked one by one; an offset moves one down past those
@@ -174,16 +181,28 @@ fn paint_order(nodes: &[Node<'_>]) -> Vec<usize> {
         if nodes[index].shape.is_none() {
             continue;
         }
-        let offset = nodes[index]
-            .shape
-            .and_then(|shape| shape.attr("zOrderOff"))
-            .and_then(|value| value.parse::<i32>().ok())
-            .map_or(0, i64::from);
+        let offset = offset_of(index);
         if offset > 0 {
             waiting.push((offset, index));
             continue;
         }
-        let place = (stack.len() as i64 + offset).max(0) as usize;
+        let mut place = (stack.len() as i64 + offset).max(0) as usize;
+        // Text without an outline does not go under the shape it lies on, a
+        // sibling moved down just as far.
+        let is_bare = |index: usize| {
+            nodes[index]
+                .shape
+                .and_then(|shape| shape.attr("hideGeom"))
+                .is_some_and(|value| matches!(value, "1" | "true"))
+        };
+        if offset < 0
+            && is_bare(index)
+            && let Some(under) = stack[place..].iter().rposition(|other| {
+                nodes[*other].parent == nodes[index].parent && offset_of(*other) == offset
+            })
+        {
+            place += under + 1;
+        }
         stack.insert(place, index);
         for (left, _) in &mut waiting {
             *left -= 1;
