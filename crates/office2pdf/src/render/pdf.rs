@@ -756,6 +756,9 @@ pub fn compile_to_pdf(
 ) -> Result<Vec<u8>, ConvertError> {
     let mut world = MinimalWorld::new(typst_source, images, font_paths);
     super::shadow_raster::draw_blurred_shadows(&mut world.images);
+    if pdf_standard.is_some() {
+        super::cmyk_pictures::turn_to_rgb(&mut world.images);
+    }
     compile_to_pdf_inner(&world, pdf_standard, tagged, pdf_ua).map(|compiled| compiled.pdf)
 }
 
@@ -850,7 +853,7 @@ pub(crate) fn compile_to_pdf_with_fonts_reported(
     pdf_ua: bool,
 ) -> Result<CompiledPdf, ConvertError> {
     #[cfg(not(target_arch = "wasm32"))]
-    let world = {
+    let mut world = {
         let mut world = MinimalWorld::new_with_in_memory_fonts(
             typst_source,
             images,
@@ -861,10 +864,13 @@ pub(crate) fn compile_to_pdf_with_fonts_reported(
         world
     };
     #[cfg(target_arch = "wasm32")]
-    let world = {
+    let mut world = {
         let _ = font_paths;
         MinimalWorld::new_embedded_with_fonts(typst_source, images, in_memory_fonts)
     };
+    if pdf_standard.is_some() {
+        super::cmyk_pictures::turn_to_rgb(&mut world.images);
+    }
     compile_to_pdf_inner(&world, pdf_standard, tagged, pdf_ua)
 }
 
