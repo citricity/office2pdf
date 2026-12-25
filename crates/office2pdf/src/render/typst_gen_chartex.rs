@@ -25,7 +25,9 @@ const EX_SLIDE_SEPARATOR_PT: f64 = 0.75;
 
 /// The white line between the pieces of `chart`.
 fn separator_pt(chart: &Chart) -> f64 {
-    if chart.axis_details.on_slide {
+    if let Some(width) = chart.axis_details.ex_line_pt {
+        width
+    } else if chart.axis_details.on_slide {
         EX_SLIDE_SEPARATOR_PT
     } else {
         EX_SEPARATOR_PT
@@ -33,9 +35,10 @@ fn separator_pt(chart: &Chart) -> f64 {
 }
 /// A label's inset from its treemap cell's left edge, and its baseline's
 /// height above the cell's bottom (leaves) or below its top (parents).
+/// Both grow with the text.
 const TREEMAP_LABEL_X_PT: f64 = 3.8;
-const TREEMAP_LABEL_BASELINE_PT: f64 = 6.2;
-const TREEMAP_PARENT_BASELINE_PT: f64 = 12.4;
+const TREEMAP_LABEL_BASELINE: (f64, f64) = (3.5, 0.3);
+const TREEMAP_PARENT_BASELINE: (f64, f64) = (5.2, 0.8);
 /// Region-map fills: regions without a value, and the colour scale's ends.
 const MAP_EMPTY_FILL: Color = Color {
     r: 0xd9,
@@ -286,6 +289,12 @@ pub(super) struct Area {
 
 /// Draw a treemap, sunburst or region map in a chart area of `frame`.
 pub(super) fn generate_chart_ex_plot(out: &mut String, chart: &Chart, frame: Option<(f64, f64)>) {
+    if let (Some(frame), Some(ChartExPlot::Treemap(nodes) | ChartExPlot::Sunburst(nodes))) =
+        (frame, &chart.ex_plot)
+        && chart.axis_details.windows_worksheet
+    {
+        return write_tree_chart(out, chart, nodes, frame);
+    }
     let (total_w, total_h): (f64, f64) = frame.unwrap_or((360.0, 216.0));
     let title: Option<&str> = chart.title.as_deref();
     // Excel insets the plot evenly, except below a title, where it starts a
@@ -328,6 +337,31 @@ pub(super) fn generate_chart_ex_plot(out: &mut String, chart: &Chart, frame: Opt
         _ => {}
     }
     write_chart_area_end(out, wraps_title);
+}
+
+/// Draw a treemap or a sunburst as Office on Windows lays it out, on a slide
+/// or a worksheet.
+fn write_tree_chart(out: &mut String, chart: &Chart, nodes: &[ChartTreeNode], frame: (f64, f64)) {
+    let line: String = format!("{}pt + white", format_f64(separator_pt(chart)));
+    let entries: Vec<(String, String, String)> = nodes
+        .iter()
+        .map(|node| {
+            let color = ChartColorRef::Accent {
+                index: node.color_index,
+                lum_mod: 1.0,
+            };
+            (node.name.clone(), ex_color(chart, &color), line.clone())
+        })
+        .collect();
+    let (x, y, w, h) = chart_excel::ex::write_surround(out, chart, entries, frame);
+    let plot = Area { x, y, w, h };
+    if matches!(chart.ex_plot, Some(ChartExPlot::Treemap(_))) {
+        write_treemap(out, chart, nodes, plot);
+    } else {
+        write_sunburst(out, chart, nodes, plot);
+    }
+    write_chart_user_shapes(out, chart, frame, 0.0);
+    write_chart_area_end(out, false);
 }
 
 /// Draw a legend of the top-level branches at the right of `plot`, when the
@@ -492,7 +526,9 @@ fn write_treemap(out: &mut String, chart: &Chart, nodes: &[ChartTreeNode], plot:
                 chart,
                 (
                     cell.x + TREEMAP_LABEL_X_PT,
-                    cell.y + TREEMAP_PARENT_BASELINE_PT,
+                    cell.y
+                        + TREEMAP_PARENT_BASELINE.0
+                        + TREEMAP_PARENT_BASELINE.1 * label_pt(chart),
                 ),
                 &node.label,
             );
@@ -533,7 +569,9 @@ fn write_treemap_node(out: &mut String, chart: &Chart, node: &ChartTreeNode, cel
             chart,
             (
                 cell.x + TREEMAP_LABEL_X_PT,
-                cell.y + cell.h - TREEMAP_LABEL_BASELINE_PT,
+                cell.y + cell.h
+                    - TREEMAP_LABEL_BASELINE.0
+                    - TREEMAP_LABEL_BASELINE.1 * label_pt(chart),
             ),
             &node.label,
         );

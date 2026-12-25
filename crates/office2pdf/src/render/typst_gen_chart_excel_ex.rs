@@ -17,6 +17,8 @@ const EDGE_PT: f64 = 5.47;
 const CLEARANCE_PT: f64 = 6.55;
 /// What a side without labels adds to [`EDGE_PT`].
 const BARE_PT: f64 = 1.07;
+/// What a plot without axes adds to [`EDGE_PT`].
+const NO_AXES_PT: f64 = 0.33;
 /// Between the title or the legend and the plot's part of the chart.
 const BAND_GAP_PT: f64 = 3.8;
 /// What the title's line leaves of the room between the edge clearances.
@@ -148,10 +150,7 @@ impl<'a> ExLegend<'a> {
     /// Names are cut to what a chart `frame_w` wide has room for: its whole
     /// width in a row, and the share a legend may take beside its plot.
     fn new(chart: &'a Chart, frame_w: f64) -> Option<Self> {
-        if !chart.has_legend {
-            return None;
-        }
-        let mut entries: Vec<(String, String, String)> = axis_legend_items(chart)
+        let entries: Vec<(String, String, String)> = axis_legend_items(chart)
             .into_iter()
             .map(|item| {
                 let series: &crate::ir::ChartSeries = &chart.series[item.series];
@@ -162,6 +161,18 @@ impl<'a> ExLegend<'a> {
                 )
             })
             .collect();
+        Self::of(chart, frame_w, entries)
+    }
+
+    /// The same for these entries, each a name, a fill and an outline.
+    fn of(
+        chart: &'a Chart,
+        frame_w: f64,
+        mut entries: Vec<(String, String, String)>,
+    ) -> Option<Self> {
+        if !chart.has_legend {
+            return None;
+        }
         let face = Face::new(
             part_face(chart, &chart.axis_details.typefaces.legend),
             chart_legend_text_is_bold(chart),
@@ -282,6 +293,45 @@ fn spanned_chart(chart: &Chart, plan: &ChartExClassic) -> Chart {
     spanned
 }
 
+/// Draw the chart area, the title and a legend of `entries` (each a name, a
+/// fill and an outline), and return what they leave for a plot without axes.
+pub(in crate::render::typst_gen) fn write_surround(
+    out: &mut String,
+    chart: &Chart,
+    entries: Vec<(String, String, String)>,
+    frame: (f64, f64),
+) -> (f64, f64, f64, f64) {
+    let (frame_w, frame_h): (f64, f64) = frame;
+    let title = ChartTitle::wrapped_at(chart, frame_w - 2.0 * EDGE_PT - TITLE_MARGIN_PT);
+    let title_band: f64 = title_band(&title);
+    let legend: Option<ExLegend> = ExLegend::of(chart, frame_w, entries);
+    let (left, top, right, bottom): (f64, f64, f64, f64) =
+        legend.as_ref().map_or((0.0, 0.0, 0.0, 0.0), |legend| {
+            legend.bands(chart.legend_position)
+        });
+    write_chart_area(out, chart, frame);
+    title.write_from(out, chart, frame, EDGE_PT);
+    if let Some(legend) = &legend {
+        legend.write(out, chart, frame, title_band);
+    }
+    let edge: f64 = EDGE_PT + NO_AXES_PT;
+    (
+        edge + left,
+        edge + title_band + top,
+        (frame_w - left - right - 2.0 * edge).max(MIN_PLOT_PT),
+        (frame_h - title_band - top - bottom - 2.0 * edge).max(MIN_PLOT_PT),
+    )
+}
+
+/// What the title takes off the top of the chart.
+fn title_band(title: &ChartTitle) -> f64 {
+    if title.lines.is_empty() {
+        0.0
+    } else {
+        title.lines.len() as f64 * title.face.line + BAND_GAP_PT
+    }
+}
+
 /// Draw `chart` over a frame `(width, height)`.
 pub(super) fn generate(out: &mut String, chart: &Chart, plan: &ChartExClassic, frame: (f64, f64)) {
     let (frame_w, frame_h): (f64, f64) = frame;
@@ -307,11 +357,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, plan: &ChartExClassic, f
     let category_labels: bool = !chart.category_axis_deleted;
 
     let title = ChartTitle::wrapped_at(chart, frame_w - 2.0 * EDGE_PT - TITLE_MARGIN_PT);
-    let title_band: f64 = if title.lines.is_empty() {
-        0.0
-    } else {
-        title.lines.len() as f64 * title.face.line + BAND_GAP_PT
-    };
+    let title_band: f64 = title_band(&title);
     let legend: Option<ExLegend> = ExLegend::new(chart, frame_w);
     let (legend_l, legend_t, legend_r, legend_b): (f64, f64, f64, f64) =
         legend.as_ref().map_or((0.0, 0.0, 0.0, 0.0), |legend| {

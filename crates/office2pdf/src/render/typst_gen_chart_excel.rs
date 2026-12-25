@@ -17,7 +17,7 @@ mod analysis;
 #[path = "typst_gen_chart_excel_bubble.rs"]
 mod bubble;
 #[path = "typst_gen_chart_excel_ex.rs"]
-mod ex;
+pub(super) mod ex;
 #[path = "typst_gen_chart_excel_labels.rs"]
 mod labels;
 #[path = "typst_gen_chart_excel_levels.rs"]
@@ -2826,8 +2826,11 @@ impl Canvas<'_> {
         self.write_gridlines(out);
         self.write_areas(out);
         self.write_bars(out);
+        self.write_stack_lines(out);
         self.write_axes(out);
+        self.write_drop_lines(out);
         self.write_high_low_lines(out);
+        self.write_up_down_bars(out);
         self.write_error_bars(out);
         self.write_lines(out);
         self.write_trendlines(out);
@@ -3403,6 +3406,116 @@ impl Canvas<'_> {
                     (*x, lowest.min(self.plot.bottom())),
                     &stroke,
                 );
+            }
+        }
+    }
+
+    /// The lines from each category's highest line or area point to the
+    /// category axis.
+    fn write_drop_lines(&self, out: &mut String) {
+        let Some(stroke) = (self.chart.axis_details.drop_lines).and_then(chart_chrome_stroke)
+        else {
+            return;
+        };
+        let foot: f64 = self.plot.bottom() - self.primary.zero_fraction() * self.plot.h;
+        for index in 0..self.chart.categories.len() {
+            let highest: Option<(f64, f64)> = (0..self.chart.series.len())
+                .filter(|s| {
+                    matches!(
+                        self.chart.plot_type_of(&self.chart.series[*s]),
+                        ChartType::Line | ChartType::Area
+                    )
+                })
+                .filter_map(|s| self.point(s, index))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((x, y)) = highest {
+                write_rule(out, (x, y.max(self.plot.y)), (x, foot), &stroke);
+            }
+        }
+    }
+
+    /// A bar from the first line's point to the last one's in each category.
+    fn write_up_down_bars(&self, out: &mut String) {
+        let Some(bars) = self.chart.axis_details.up_down_bars else {
+            return;
+        };
+        let lines: Vec<usize> = (0..self.chart.series.len())
+            .filter(|s| {
+                matches!(
+                    self.chart.plot_type_of(&self.chart.series[*s]),
+                    ChartType::Line
+                )
+            })
+            .collect();
+        let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+            return;
+        };
+        let width: f64 = self.band() / (1.0 + bars.gap_width_percent / 100.0);
+        for index in 0..self.chart.categories.len() {
+            let (Some((x, from)), Some((_, to))) =
+                (self.point(*first, index), self.point(*last, index))
+            else {
+                continue;
+            };
+            let look = if to <= from { bars.up } else { bars.down };
+            let held = |y: f64| y.clamp(self.plot.y, self.plot.bottom());
+            let (top, foot): (f64, f64) = (held(from.min(to)), held(from.max(to)));
+            let _ = writeln!(
+                out,
+                "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, fill: {}, stroke: {}))",
+                format_f64(x - width / 2.0),
+                format_f64(top),
+                format_f64(width),
+                format_f64(foot - top),
+                chart_area_fill(&look.fill),
+                match look.outline {
+                    ChartLine::Automatic => "0.75pt + rgb(0, 0, 0)".to_string(),
+                    line => chart_chrome_stroke(line).unwrap_or_else(|| "none".to_string()),
+                },
+            );
+        }
+    }
+
+    /// The lines joining the ends of each stacked series from bar to bar.
+    fn write_stack_lines(&self, out: &mut String) {
+        let Some(stroke) = (self.chart.axis_details.stack_lines).and_then(chart_chrome_stroke)
+        else {
+            return;
+        };
+        if self.chart.grouping == ChartGrouping::Clustered {
+            return;
+        }
+        let role = ChartValueAxisRole::Primary;
+        for index in 1..self.chart.categories.len() {
+            let before: Vec<(usize, Plot)> = self.bar_rects(role, index - 1);
+            for (s, rect) in self.bar_rects(role, index) {
+                let Some((_, prior)) = before.iter().find(|(at, _)| *at == s) else {
+                    continue;
+                };
+                let (Some(from), Some(to)) = (self.bar_ends(s, index - 1), self.bar_ends(s, index))
+                else {
+                    continue;
+                };
+                // From the side of one bar that faces the other.
+                if self.horizontal {
+                    let up: bool = rect.y < prior.y;
+                    let edge = |bar: &Plot, top: bool| if top { bar.y } else { bar.bottom() };
+                    write_rule(
+                        out,
+                        (from.tip, edge(prior, up)),
+                        (to.tip, edge(&rect, !up)),
+                        &stroke,
+                    );
+                } else {
+                    let on: bool = rect.x > prior.x;
+                    let edge = |bar: &Plot, right: bool| if right { bar.right() } else { bar.x };
+                    write_rule(
+                        out,
+                        (edge(prior, on), from.tip),
+                        (edge(&rect, !on), to.tip),
+                        &stroke,
+                    );
+                }
             }
         }
     }

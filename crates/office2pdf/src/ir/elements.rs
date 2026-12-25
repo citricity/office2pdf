@@ -831,6 +831,8 @@ pub struct ChartAxisDetails {
     /// The size of the labels an extended chart draws itself, where its chart
     /// style states one, in points.
     pub ex_label_pt: Option<f64>,
+    /// The width of the line its style puts between their pieces.
+    pub ex_line_pt: Option<f64>,
     /// Whether a radar's series are filled.
     pub radar_filled: bool,
     /// The text states no `kern`, so PowerPoint sets it without kerning.
@@ -851,6 +853,16 @@ pub struct ChartAxisDetails {
     /// `<c:hiLowLines>`: a line from each category's highest line point to its
     /// lowest.
     pub high_low_lines: Option<ChartLine>,
+    /// `<c:dropLines>`: a line from each category's highest line or area
+    /// point down to the category axis.
+    pub drop_lines: Option<ChartLine>,
+    /// `<c:upDownBars>` between the first and last line of each category.
+    pub up_down_bars: Option<ChartUpDownBars>,
+    /// `<c:serLines>` of a stacked bar family: lines joining each series'
+    /// ends from bar to bar.
+    pub stack_lines: Option<ChartLine>,
+    /// The lines come from a `<c:stockChart>`.
+    pub stock: bool,
     /// `<c:roundedCorners>`.
     pub rounded_corners: Option<bool>,
     /// `<c:title><c:overlay val="1"/>`: the chart title prints over the plot,
@@ -905,6 +917,25 @@ pub struct ChartAxisDetails {
     /// `<c:plotArea><c:spPr>`: the plot rectangle's own fill and outline.
     pub plot_area_fill: ChartAreaFill,
     pub plot_area_outline: ChartAreaOutline,
+}
+
+/// `<c:upDownBars>`: a bar per category from the first line's point to the
+/// last one's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChartUpDownBars {
+    /// `<c:gapWidth>`, as of columns.
+    pub gap_width_percent: f64,
+    /// The look of the bars whose last point is the higher one, and of those
+    /// whose first is.
+    pub up: ChartBoxLook,
+    pub down: ChartBoxLook,
+}
+
+/// The fill and outline a `<c:spPr>` states.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ChartBoxLook {
+    pub fill: ChartAreaFill,
+    pub outline: ChartLine,
 }
 
 /// How a 3-D bar, line or area chart is seen (`<c:view3D>`) and what stands

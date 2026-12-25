@@ -1146,7 +1146,6 @@ fn test_an_unmapped_family_keeps_a_readable_label() {
     // The label is what the data-table fallback prints as the chart's kind.
     for (element, expected) in [
         ("bubbleChart", "Bubble Chart"),
-        ("stockChart", "Stock Chart"),
         ("surface3DChart", "Surface Chart"),
     ] {
         let xml = chart_of_type(element, "");

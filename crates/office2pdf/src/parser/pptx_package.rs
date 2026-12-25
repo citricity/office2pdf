@@ -366,10 +366,11 @@ pub(super) fn load_chart_data<R: Read + std::io::Seek>(
                 crate::parser::drawingml::theme_accent_palette(&theme.colors);
             chart.host = crate::ir::ChartHost::Presentation;
             if ex_plot.is_some() {
-                chart.axis_details.ex_label_pt =
-                    crate::parser::chart_style::related_style(archive, &chart_path).and_then(
-                        |style| crate::parser::xlsx::xlsx_drawing::style_label_pt(&style),
-                    );
+                use crate::parser::xlsx::xlsx_drawing::{style_label_pt, style_line_pt};
+                let style: Option<String> =
+                    crate::parser::chart_style::related_style(archive, &chart_path);
+                chart.axis_details.ex_label_pt = style.as_deref().and_then(style_label_pt);
+                chart.axis_details.ex_line_pt = style.as_deref().and_then(style_line_pt);
             }
             chart.ex_plot = ex_plot;
             theme_fonts.resolve_chart_text_fonts(&mut chart);

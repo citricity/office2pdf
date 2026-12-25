@@ -273,6 +273,18 @@ fn generate_chart_body(
     if let Some(frame) = frame.filter(|_| chart_excel::lays_out(chart)) {
         return chart_excel::generate(out, chart, frame);
     }
+    // The other layouts draw no stock marks, and its lines are hidden: they
+    // print its numbers.
+    let as_table: Chart;
+    let chart: &Chart = if chart.axis_details.stock && matches!(chart.chart_type, ChartType::Line) {
+        as_table = Chart {
+            chart_type: ChartType::Other("Stock Chart".to_string()),
+            ..chart.clone()
+        };
+        &as_table
+    } else {
+        chart
+    };
     match chart_variant(chart) {
         ChartVariant::AxisPlot => {
             return generate_chart_axis(out, chart, frame, sheet_frame_origin_pt);

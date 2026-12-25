@@ -585,6 +585,8 @@ pub(super) struct Axes {
     pub(super) value_tail: String,
     pub(super) category_deleted: bool,
     pub(super) value_deleted: bool,
+    /// The [`axis_tail`] of a pareto's percentage axis.
+    pub(super) percent_tail: String,
 }
 
 fn read_axes(plot_area: &Node, book: &umya_spreadsheet::Spreadsheet) -> Axes {
@@ -598,6 +600,7 @@ fn read_axes(plot_area: &Node, book: &umya_spreadsheet::Spreadsheet) -> Axes {
         value_tail: axis_tail(&Node::default(), EX_NO_LINE_SPPR),
         category_deleted: true,
         value_deleted: true,
+        percent_tail: axis_tail(&Node::default(), EX_NO_LINE_SPPR),
     };
     for axis in plot_area.children_named("axis") {
         let hidden = axis.attr("hidden").is_some_and(|v| v == "1" || v == "true");
@@ -639,6 +642,8 @@ fn read_axes(plot_area: &Node, book: &umya_spreadsheet::Spreadsheet) -> Axes {
                     .unwrap_or_default();
                 axes.value_tail = axis_tail(axis, EX_NO_LINE_SPPR);
             }
+        } else if axis.child("valScaling").is_some() {
+            axes.percent_tail = axis_tail(axis, EX_NO_LINE_SPPR);
         }
     }
     axes
@@ -674,6 +679,17 @@ pub(in crate::parser) fn style_label_pt(style: &str) -> Option<f64> {
         .ok()
         .map(|size| size / 100.0)
         .filter(|size| (1.0..=400.0).contains(size))
+}
+
+/// The width of the line a chart style puts round each data point, in points.
+pub(in crate::parser) fn style_line_pt(style: &str) -> Option<f64> {
+    parse_tree(style)?
+        .path(&["dataPoint", "spPr", "ln"])?
+        .attr("w")?
+        .parse::<f64>()
+        .ok()
+        .map(|width| width / 12_700.0)
+        .filter(|width| (0.0..=100.0).contains(width))
 }
 
 /// Write what `style` gives each part of a chartEx tree into the parts that
@@ -1157,7 +1173,7 @@ fn chartex_as_chart_xml(
         out.push_str(&series_xml(series.len(), &line, &categories, "r", "").replace(
             r#"<c:spPr><a:solidFill><a:schemeClr val="accent2"/></a:solidFill></c:spPr>"#,
             r#"<c:spPr><a:ln w="28575"><a:solidFill><a:schemeClr val="accent2"/></a:solidFill></a:ln></c:spPr><c:marker><c:symbol val="none"/></c:marker>"#,
-        ));
+        ).replace("</c:ser>", r#"<c:smooth val="0"/></c:ser>"#));
         out.push_str(r#"<c:axId val="3"/><c:axId val="4"/></c:lineChart>"#);
     }
     let _ = write!(
@@ -1185,7 +1201,8 @@ fn chartex_as_chart_xml(
     if has_pareto_line && layout == "clusteredColumn" {
         let _ = write!(
             out,
-            r#"<c:catAx><c:axId val="3"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="1"/><c:axPos val="b"/><c:crossAx val="4"/></c:catAx><c:valAx><c:axId val="4"/><c:scaling><c:orientation val="minMax"/><c:max val="1"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="r"/><c:numFmt formatCode="0%" sourceLinked="0"/><c:majorTickMark val="none"/><c:tickLblPos val="nextTo"/>{EX_NO_LINE_SPPR}{EX_TEXT_TXPR}<c:crossAx val="3"/><c:crosses val="max"/><c:majorUnit val="0.1"/></c:valAx>"#
+            r#"<c:catAx><c:axId val="3"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="1"/><c:axPos val="b"/><c:crossAx val="4"/></c:catAx><c:valAx><c:axId val="4"/><c:scaling><c:orientation val="minMax"/><c:max val="1"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="r"/><c:numFmt formatCode="0%" sourceLinked="0"/>{}<c:crossAx val="3"/><c:crosses val="max"/><c:majorUnit val="0.1"/></c:valAx>"#,
+            axes.percent_tail
         );
     }
     out.push_str("</c:plotArea>");

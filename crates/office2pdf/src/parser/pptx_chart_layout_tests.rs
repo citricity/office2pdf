@@ -577,6 +577,11 @@ const EXTENDED: &str = "http://schemas.microsoft.com/office/drawing/2014/chartex
 /// A deck whose slide shows an extended chart of `layout`, with a shape
 /// beside it for older versions.
 fn extended_deck(layout: &str) -> Vec<u8> {
+    extended_deck_with(layout, "", "")
+}
+
+/// The same with a title and a legend, and what its style says of each point.
+fn extended_deck_with(layout: &str, around: &str, data_point: &str) -> Vec<u8> {
     let slide: String = format!(
         r#"<p:sld {NS}><p:cSld><p:spTree><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="cx1" xmlns:cx1="http://schemas.microsoft.com/office/drawing/2015/9/8/chartex"><p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="c"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="1524000" y="1397000"/><a:ext cx="6096000" cy="4064000"/></p:xfrm><a:graphic><a:graphicData uri="{EXTENDED}"><cx:chart xmlns:cx="{EXTENDED}" r:id="rId1"/></a:graphicData></a:graphic></p:graphicFrame></mc:Choice><mc:Fallback><p:sp><p:nvSpPr><p:cNvPr id="3" name="s"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="3000000" cy="900000"/></a:xfrm><a:prstGeom prst="rect"/></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>Fallback</a:t></a:r></a:p></p:txBody></p:sp></mc:Fallback></mc:AlternateContent></p:spTree></p:cSld></p:sld>"#
     );
@@ -593,9 +598,11 @@ fn extended_deck(layout: &str) -> Vec<u8> {
         .map(|(at, size)| point(at, &size.to_string()))
         .collect();
     let chart: String = format!(
-        r#"<cx:chartSpace xmlns:cx="{EXTENDED}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cx:chartData><cx:data id="0"><cx:strDim type="cat"><cx:lvl ptCount="3">{leaves}</cx:lvl><cx:lvl ptCount="3">{branches}</cx:lvl></cx:strDim><cx:numDim type="size"><cx:lvl ptCount="3" formatCode="General">{sizes}</cx:lvl></cx:numDim></cx:data></cx:chartData><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="{layout}"><cx:dataLabels pos="ctr"><cx:visibility seriesName="0" categoryName="1" value="0"/></cx:dataLabels><cx:dataId val="0"/></cx:series></cx:plotAreaRegion></cx:plotArea></cx:chart></cx:chartSpace>"#
+        r#"<cx:chartSpace xmlns:cx="{EXTENDED}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cx:chartData><cx:data id="0"><cx:strDim type="cat"><cx:lvl ptCount="3">{leaves}</cx:lvl><cx:lvl ptCount="3">{branches}</cx:lvl></cx:strDim><cx:numDim type="size"><cx:lvl ptCount="3" formatCode="General">{sizes}</cx:lvl></cx:numDim></cx:data></cx:chartData><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="{layout}"><cx:dataLabels pos="ctr"><cx:visibility seriesName="0" categoryName="1" value="0"/></cx:dataLabels><cx:dataId val="0"/></cx:series></cx:plotAreaRegion></cx:plotArea>{around}</cx:chart></cx:chartSpace>"#
     );
-    let style = r#"<cs:chartStyle xmlns:cs="http://schemas.microsoft.com/office/drawing/2012/chartStyle" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cs:chartArea><cs:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></cs:spPr></cs:chartArea><cs:dataLabel><cs:fontRef idx="minor"><a:schemeClr val="lt1"/></cs:fontRef><cs:defRPr sz="1300"/></cs:dataLabel></cs:chartStyle>"#;
+    let style: &str = &format!(
+        r#"<cs:chartStyle xmlns:cs="http://schemas.microsoft.com/office/drawing/2012/chartStyle" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cs:chartArea><cs:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></cs:spPr></cs:chartArea><cs:dataLabel><cs:fontRef idx="minor"><a:schemeClr val="lt1"/></cs:fontRef><cs:defRPr sz="1300"/></cs:dataLabel>{data_point}</cs:chartStyle>"#
+    );
     with_parts(
         &deck("<c:chartSpace/>", None),
         &[
@@ -638,6 +645,40 @@ fn an_extended_chart_on_a_slide_is_drawn() {
     let (_, treemap) = drawn_with(&extended_deck("treemap"), &ConvertOptions::default());
     assert!(treemap.contains("0.75pt + white"), "{treemap}");
     assert!(!treemap.contains("1.5pt + white"));
+}
+
+/// A treemap's lines are as wide as its style says, and its legend stands
+/// where the file puts it, keyed by the branches.
+#[test]
+fn a_treemap_follows_its_style_and_its_legends_place() {
+    let line = r#"<cs:dataPoint><cs:spPr><a:ln w="19050"/></cs:spPr></cs:dataPoint>"#;
+    let row = r#"<cx:legend pos="t" align="ctr" overlay="0"/>"#;
+    let (_, bare) = drawn_with(
+        &extended_deck_with("treemap", "", line),
+        &ConvertOptions::default(),
+    );
+    assert!(bare.contains("1.5pt + white"), "{bare}");
+    let (_, keyed) = drawn_with(
+        &extended_deck_with("treemap", row, line),
+        &ConvertOptions::default(),
+    );
+    assert_eq!(keyed.matches("rect(width: 7.08pt").count(), 2, "{keyed}");
+    // The largest branch's first cell starts at the left edge, below the row.
+    let corner = |source: &str| -> (f64, f64) {
+        let cell: &str = source
+            .lines()
+            .find(|line| {
+                line.contains("rect(") && !line.contains("7.08pt") && line.contains("1.5pt + white")
+            })
+            .expect("a cell is drawn");
+        let number = |key: &str| -> f64 {
+            let rest = &cell[cell.find(key).unwrap() + key.len()..];
+            rest[..rest.find("pt").unwrap()].parse().unwrap()
+        };
+        (number("dx: "), number("dy: "))
+    };
+    assert_eq!(corner(&bare).0, corner(&keyed).0);
+    assert!(corner(&keyed).1 - corner(&bare).1 > 15.0);
 }
 
 /// One of a kind this cannot draw leaves the picture kept beside it.

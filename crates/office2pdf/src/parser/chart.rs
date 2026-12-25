@@ -38,6 +38,7 @@ const CHART_TAG_TYPES: &[(&[u8], ChartType)] = &[
     (b"areaChart", ChartType::Area),
     (b"area3DChart", ChartType::Area),
     (b"scatterChart", ChartType::Scatter),
+    (b"stockChart", ChartType::Line),
 ];
 
 /// Display labels for the plot-area families ECMA-376 defines that no plot
@@ -49,7 +50,6 @@ const CHART_TAG_TYPES: &[(&[u8], ChartType)] = &[
 const UNPLOTTED_CHART_LABELS: &[(&[u8], &str)] = &[
     (b"radarChart", crate::ir::RADAR_CHART_LABEL),
     (b"bubbleChart", crate::ir::BUBBLE_CHART_LABEL),
-    (b"stockChart", "Stock Chart"),
     (b"surfaceChart", "Surface Chart"),
     (b"surface3DChart", "Surface Chart"),
 ];
@@ -259,6 +259,10 @@ pub(super) fn parse_chart_xml_with_defaults(
     let mut gap_width_percent: Option<f64> = None;
     let mut overlap_percent: Option<f64> = None;
     let mut high_low_lines: Option<ChartLine> = None;
+    let mut drop_lines: Option<ChartLine> = None;
+    let mut up_down_bars: Option<crate::ir::ChartUpDownBars> = None;
+    let mut stack_lines: Option<ChartLine> = None;
+    let mut stock: bool = false;
     let mut legend_position: Option<LegendPosition> = None;
     // `<c:legend>` presence, not its position: a chart that declares no legend
     // still gets a default position, so the position alone cannot say whether
@@ -539,6 +543,12 @@ pub(super) fn parse_chart_xml_with_defaults(
                         _ => plot.bar_band_layout(),
                     };
                     high_low_lines = high_low_lines.or(plot.high_low_lines);
+                    drop_lines = drop_lines.or(plot.drop_lines);
+                    up_down_bars = up_down_bars.or(plot.up_down_bars);
+                    stock |= tag == b"stockChart";
+                    if tag == b"barChart" {
+                        stack_lines = stack_lines.or(plot.stack_lines);
+                    }
                     gap_width_percent = gap_width_percent.or(gap_width);
                     overlap_percent = overlap_percent.or(overlap);
                 }
@@ -897,6 +907,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                 windows_worksheet: false,
                 on_slide: false,
                 ex_label_pt: None,
+                ex_line_pt: None,
                 radar_filled: false,
                 unkerned: false,
                 category_levels: Vec::new(),
@@ -907,6 +918,10 @@ pub(super) fn parse_chart_xml_with_defaults(
                     ..view
                 }),
                 high_low_lines,
+                drop_lines,
+                up_down_bars,
+                stack_lines,
+                stock,
                 chart_style: style,
                 rounded_corners,
                 legend_origin,
@@ -2729,6 +2744,11 @@ struct PlotAreaProps {
     bubbles: crate::ir::ChartBubbles,
     /// `<c:hiLowLines>`, written after a line family's series.
     high_low_lines: Option<ChartLine>,
+    /// `<c:dropLines>` and `<c:upDownBars>`, likewise, and `<c:serLines>` with
+    /// its look.
+    drop_lines: Option<ChartLine>,
+    up_down_bars: Option<crate::ir::ChartUpDownBars>,
+    stack_lines: Option<ChartLine>,
     /// `<c:gapWidth>`, exclusive to the bar family. Office writes it after the
     /// last `</c:ser>`, so it lands here rather than on a series.
     gap_width: Option<String>,
@@ -2958,6 +2978,58 @@ fn pie_palette(
     })
 }
 
+/// Read a `<c:upDownBars>`. One that states no look is white going up and
+/// black going down, both in a thin black outline.
+fn parse_up_down_bars(
+    reader: &mut Reader<&[u8]>,
+    scheme: &SchemeColors<'_>,
+) -> crate::ir::ChartUpDownBars {
+    use crate::ir::ChartBoxLook;
+    let plain = |fill: Color| ChartBoxLook {
+        fill: ChartAreaFill::Solid(fill),
+        outline: ChartLine::Automatic,
+    };
+    let mut bars = crate::ir::ChartUpDownBars {
+        gap_width_percent: 150.0,
+        up: plain(Color::new(255, 255, 255)),
+        down: plain(Color::new(0, 0, 0)),
+    };
+    let mut rising: bool = true;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e) | Event::Empty(ref e))
+                if e.local_name().as_ref() == b"gapWidth" =>
+            {
+                bars.gap_width_percent = xml_util::get_attr_str(e, b"val")
+                    .and_then(|value| bar_percent(&value, 0.0, 500.0))
+                    .unwrap_or(150.0);
+            }
+            Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"upBars" => rising = true,
+            Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"downBars" => rising = false,
+            Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"spPr" => {
+                let (fill, outline) = parse_chart_area_properties(reader, scheme);
+                let look: &mut ChartBoxLook = if rising { &mut bars.up } else { &mut bars.down };
+                if fill != ChartAreaFill::Unspecified {
+                    look.fill = fill;
+                }
+                look.outline = match outline {
+                    ChartAreaOutline::Default => ChartLine::Automatic,
+                    ChartAreaOutline::Suppressed => ChartLine::Suppressed,
+                    ChartAreaOutline::Explicit { width_pt, color } => ChartLine::Explicit {
+                        width_pt,
+                        color,
+                        alpha: None,
+                    },
+                };
+            }
+            Ok(Event::End(ref e)) if e.local_name().as_ref() == b"upDownBars" => break,
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    bars
+}
+
 /// Parse series data from within a chart type element (e.g., `<c:barChart>`).
 fn parse_chart_series(
     reader: &mut Reader<&[u8]>,
@@ -2995,12 +3067,26 @@ fn parse_chart_series(
                     }
                 } else if e.local_name().as_ref() == b"hiLowLines" {
                     plot.high_low_lines = Some(parse_chart_line(reader, b"hiLowLines", scheme));
+                } else if e.local_name().as_ref() == b"dropLines" {
+                    plot.drop_lines = Some(parse_chart_line(reader, b"dropLines", scheme));
+                } else if e.local_name().as_ref() == b"serLines" {
+                    plot.series_lines = true;
+                    plot.stack_lines = Some(parse_chart_line(reader, b"serLines", scheme));
+                } else if e.local_name().as_ref() == b"upDownBars" {
+                    plot.up_down_bars = Some(parse_up_down_bars(reader, scheme));
                 } else {
                     plot.absorb(e);
                 }
             }
             Ok(Event::Empty(ref e)) if e.local_name().as_ref() == b"hiLowLines" => {
                 plot.high_low_lines = Some(ChartLine::Automatic);
+            }
+            Ok(Event::Empty(ref e)) if e.local_name().as_ref() == b"dropLines" => {
+                plot.drop_lines = Some(ChartLine::Automatic);
+            }
+            Ok(Event::Empty(ref e)) if e.local_name().as_ref() == b"serLines" => {
+                plot.series_lines = true;
+                plot.stack_lines = Some(ChartLine::Automatic);
             }
             Ok(Event::Empty(ref e)) => {
                 plot.absorb(e);
