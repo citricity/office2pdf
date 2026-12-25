@@ -258,7 +258,28 @@ pub(super) fn convert_with_options(
     convert_bytes(&data, format, options)
 }
 
+/// What a panic in the operation is reported as: neither one of our own nor
+/// one of the libraries' may take the caller's process down.
+pub(super) fn catch_panic<T>(
+    operation: impl FnOnce() -> Result<T, ConvertError>,
+) -> Result<T, ConvertError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation)).unwrap_or_else(|payload| {
+        Err(ConvertError::Render(format!(
+            "the conversion panicked: {}",
+            extract_panic_message(&payload)
+        )))
+    })
+}
+
 pub(super) fn convert_bytes(
+    data: &[u8],
+    format: Format,
+    options: &ConvertOptions,
+) -> Result<ConvertResult, ConvertError> {
+    catch_panic(|| convert_bytes_inner(data, format, options))
+}
+
+fn convert_bytes_inner(
     data: &[u8],
     format: Format,
     options: &ConvertOptions,
@@ -963,6 +984,10 @@ fn convert_bytes_streaming_xlsx(
 }
 
 pub(super) fn render_document(doc: &ir::Document) -> Result<Vec<u8>, ConvertError> {
+    catch_panic(|| render_document_inner(doc))
+}
+
+fn render_document_inner(doc: &ir::Document) -> Result<Vec<u8>, ConvertError> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let options = ConvertOptions::default();

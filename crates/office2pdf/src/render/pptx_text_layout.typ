@@ -4,7 +4,7 @@
 // An equation, in Cambria Math where it is installed.
 #let o2p-pptx-math(it) = {
   set text(top-edge: 0pt, bottom-edge: 0pt)
-  show math.equation: set text(font: ("Cambria Math", "New Computer Modern Math"))
+  show math.equation: set text(font: ("Cambria Math", "Sarbria Math", "New Computer Modern Math"))
   it
 }
 
@@ -82,10 +82,6 @@
   "microsoft yahei bold": (610, 714, 1067, 1311, 1263, 1907, 1866, 631, 798, 798, 998, 1559, 585, 894, 585, 968, 1263, 1263, 1263, 1263, 1263, 1263, 1263, 1263, 1263, 1263, 585, 585, 1559, 1559, 1559, 971, 2109, 1540, 1400, 1379, 1621, 1171, 1143, 1567, 1682, 687, 963, 1419, 1120, 2106, 1737, 1676, 1346, 1676, 1430, 1232, 1281, 1590, 1464, 2204, 1434, 1328, 1332, 798, 951, 798, 1559, 918, 683, 1183, 1364, 1058, 1361, 1192, 830, 1361, 1322, 606, 618, 1221, 606, 2011, 1327, 1346, 1364, 1361, 868, 1011, 848, 1327, 1182, 1744, 1198, 1176, 1052, 798, 699, 798, 1559),
   "microsoft jhenghei": (512, 623, 852, 1307, 1187, 1803, 1763, 500, 657, 657, 916, 1510, 472, 884, 472, 854, 1187, 1187, 1187, 1187, 1187, 1187, 1187, 1187, 1187, 1187, 472, 472, 1510, 1510, 1510, 992, 2112, 1419, 1258, 1368, 1546, 1115, 1075, 1513, 1562, 582, 776, 1273, 1035, 1977, 1649, 1667, 1231, 1667, 1315, 1171, 1150, 1515, 1367, 2056, 1296, 1215, 1256, 657, 830, 657, 1510, 918, 586, 1121, 1295, 1019, 1298, 1154, 682, 1298, 1247, 531, 530, 1090, 531, 1897, 1246, 1292, 1295, 1298, 762, 934, 743, 1246, 1050, 1587, 1002, 1062, 996, 657, 516, 657, 1510),
   "microsoft jhenghei bold": (512, 988, 946, 1308, 1220, 1848, 1808, 557, 719, 719, 952, 1531, 521, 889, 521, 904, 1220, 1220, 1220, 1220, 1220, 1220, 1220, 1220, 1220, 1220, 521, 521, 1531, 1531, 1531, 983, 2111, 1472, 1320, 1373, 1579, 1140, 1105, 1537, 1614, 628, 858, 1337, 1072, 2032, 1687, 1671, 1281, 1671, 1365, 1197, 1207, 1548, 1409, 2121, 1356, 1264, 1289, 719, 883, 719, 1531, 918, 628, 1148, 1325, 1036, 1325, 1171, 747, 1325, 1280, 564, 569, 1147, 564, 1947, 1282, 1316, 1325, 1325, 808, 967, 789, 1282, 1108, 1656, 1087, 1112, 1021, 719, 596, 719, 1531),
-  "palatino linotype": (512, 569, 760, 981, 1024, 1720, 1593, 426, 682, 682, 797, 1024, 512, 682, 512, 656, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 512, 512, 1024, 1024, 1024, 909, 1399, 1593, 1251, 1452, 1585, 1251, 1139, 1563, 1704, 690, 682, 1487, 1251, 1937, 1702, 1610, 1237, 1610, 1368, 1075, 1255, 1593, 1479, 2048, 1366, 1366, 1366, 682, 1241, 682, 1024, 1024, 682, 1024, 1133, 909, 1251, 981, 682, 1139, 1192, 596, 479, 1139, 596, 1808, 1192, 1118, 1231, 1147, 809, 868, 668, 1235, 1157, 1708, 1057, 1139, 1024, 682, 1024, 682, 1024),
-  "palatino linotype bold": (512, 569, 789, 986, 1024, 1821, 1706, 465, 682, 682, 909, 1024, 512, 682, 512, 606, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 512, 512, 1024, 1024, 1024, 909, 1428, 1593, 1353, 1479, 1702, 1241, 1142, 1706, 1706, 797, 797, 1576, 1241, 2048, 1706, 1706, 1250, 1706, 1462, 1251, 1366, 1593, 1593, 2048, 1366, 1366, 1366, 682, 606, 682, 1024, 1024, 682, 1024, 1251, 909, 1251, 1024, 797, 1138, 1251, 682, 682, 1251, 682, 1821, 1251, 1139, 1251, 1251, 797, 909, 682, 1251, 1138, 1706, 1024, 1139, 1024, 635, 1024, 635, 1024),
-  "palatino linotype italic": (512, 682, 1024, 980, 1024, 1821, 1593, 682, 682, 682, 797, 1024, 512, 682, 512, 607, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 512, 512, 1024, 1024, 1024, 1024, 1399, 1479, 1251, 1366, 1593, 1251, 1138, 1479, 1593, 682, 682, 1366, 1139, 1933, 1593, 1593, 1251, 1593, 1366, 1138, 1252, 1593, 1347, 1933, 1478, 1366, 1366, 682, 1241, 682, 1024, 1024, 682, 909, 948, 833, 1024, 797, 569, 1024, 1024, 569, 569, 909, 569, 1593, 1139, 909, 1024, 948, 797, 797, 682, 1139, 1024, 1479, 1024, 1024, 909, 682, 1024, 682, 1024),
-  "palatino linotype bold italic": (512, 682, 1024, 987, 1024, 1821, 1706, 512, 682, 682, 909, 1024, 512, 796, 512, 645, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 512, 512, 1024, 1024, 1024, 909, 1428, 1479, 1366, 1403, 1593, 1251, 1139, 1593, 1594, 797, 797, 1479, 1251, 1933, 1593, 1706, 1366, 1706, 1479, 1139, 1251, 1593, 1366, 2048, 1479, 1251, 1366, 682, 1241, 682, 1024, 1022, 682, 1139, 1100, 909, 1139, 909, 682, 1024, 1139, 682, 682, 1139, 682, 1706, 1139, 1139, 1139, 1100, 797, 909, 797, 1139, 1139, 1706, 1024, 1139, 1024, 682, 1024, 682, 1024),
   "segoe ui": (561, 582, 803, 1210, 1104, 1675, 1638, 471, 618, 618, 854, 1401, 444, 819, 444, 799, 1104, 1104, 1104, 1104, 1104, 1104, 1104, 1104, 1104, 1104, 444, 444, 1401, 1401, 1401, 918, 1956, 1321, 1174, 1268, 1436, 1036, 999, 1405, 1454, 545, 731, 1188, 965, 1839, 1532, 1544, 1147, 1544, 1225, 1087, 1073, 1407, 1272, 1913, 1208, 1133, 1167, 618, 776, 618, 1401, 850, 549, 1042, 1204, 946, 1206, 1071, 641, 1206, 1159, 496, 496, 1018, 496, 1763, 1159, 1200, 1204, 1206, 713, 868, 694, 1159, 981, 1481, 940, 991, 926, 618, 489, 618, 1401),
   "segoe ui bold": (565, 670, 1010, 1212, 1178, 1776, 1741, 600, 756, 756, 932, 1448, 555, 827, 555, 907, 1178, 1178, 1178, 1178, 1178, 1178, 1178, 1178, 1178, 1178, 555, 555, 1448, 1448, 1448, 897, 1954, 1440, 1313, 1278, 1509, 1090, 1065, 1456, 1569, 649, 911, 1329, 1047, 1960, 1618, 1552, 1257, 1552, 1337, 1149, 1200, 1481, 1366, 2058, 1341, 1243, 1243, 756, 893, 756, 1448, 850, 643, 1102, 1270, 983, 1268, 1108, 784, 1268, 1233, 582, 582, 1145, 582, 1876, 1239, 1251, 1270, 1268, 815, 901, 797, 1239, 1110, 1632, 1130, 1102, 981, 756, 668, 756, 1448),
   "segoe ui italic": (563, 653, 766, 1210, 1104, 1686, 1577, 463, 623, 623, 856, 1403, 446, 819, 446, 811, 1104, 1104, 1104, 1104, 1104, 1104, 1104, 1104, 1104, 1104, 446, 446, 1403, 1403, 1403, 881, 1966, 1294, 1174, 1309, 1458, 1022, 1001, 1409, 1450, 545, 709, 1229, 948, 1675, 1538, 1544, 1178, 1544, 1192, 1018, 1077, 1411, 1286, 1903, 1210, 1135, 1167, 623, 791, 623, 1403, 850, 715, 1110, 1110, 893, 1110, 997, 604, 1110, 1141, 530, 492, 1004, 530, 1757, 1151, 1096, 1110, 1110, 727, 809, 662, 1143, 969, 1475, 932, 991, 926, 623, 492, 623, 1403),
@@ -116,8 +112,23 @@
   measured * st.w
 }
 
+// The clusters of text whose letters join. A sign that stacks the next letter
+// under it keeps that one, which Unicode's own clusters part in some scripts.
+#let o2p-joined-clusters(t) = {
+  let whole = ()
+  let stacks = false
+  for c in t.clusters() {
+    if stacks { whole.last() += c } else { whole.push(c) }
+    stacks = c.ends-with(regex("[\u{94D}\u{9CD}\u{A4D}\u{ACD}\u{B4D}\u{C4D}\u{CCD}\u{D4D}\u{17D2}]"))
+  }
+  whole
+}
+
+// What a line may break between, or a row of stacked text hold.
+#let o2p-parts(st, t) = if st.c or st.u { o2p-joined-clusters(t) } else { t.clusters() }
+
 // The letters of a part of a line. An equation stands as one.
-#let o2p-pptx-count(f) = if f.at(2).len() > 4 { 0 } else if f.at(2).len() > 3 { 1 } else { f.at(1).clusters().len() }
+#let o2p-pptx-count(f, styles) = if f.at(2).len() > 4 { 0 } else if f.at(2).len() > 3 { 1 } else { o2p-parts(styles.at(str(f.at(0))), f.at(1)).len() }
 
 // The style of the last letters of a part of a line: an emoji's sets anything
 // at the size of its picture.
@@ -150,7 +161,7 @@
       let snapped = 0
       let packed = 0
       let n = 0
-      for c in it.at(2).clusters() {
+      for c in (if st.u { o2p-joined-clusters(it.at(2)) } else { it.at(2).clusters() }) {
         let key = str(it.at(1)) + c
         let a = chars.at(key, default: none)
         if a == none {
@@ -165,6 +176,12 @@
         packed += calc.max(b + st.t, 0)
         n += 1
       }
+      if st.c and it.at(0) != 1 {
+        // Joined letters are as wide as their word is, whose own letter
+        // spacing Typst leaves out after the last of them alone.
+        row.push((calc.max(measure((st.i)(it.at(2))).width / 1pt + st.t, 0), st.t))
+        continue
+      }
       if packed > snapped + n * st.t + 0.001 {
         // No spacing takes a letter back past where it starts.
         row.push((packed, st.t, true))
@@ -173,11 +190,6 @@
       let kerned = if n > 1 and it.at(0) != 1 and not st.u {
         measure((st.i)(it.at(2))).width / 1pt - nominal - (n - 1) * st.t
       } else { 0 }
-      if st.c and it.at(0) != 1 {
-        // Joined letters are as wide as their word is.
-        row.push((measure((st.i)(it.at(2))).width / 1pt + n * st.t, st.t))
-        continue
-      }
       row.push((snapped + kerned + n * st.t, st.t + (snapped - nominal) / calc.max(n, 1)))
     }
     // A single space is kerned with the letters beside it.
@@ -374,10 +386,12 @@
                   let full = false
                   // A word may be broken over many lines: its letters are told
                   // apart once, and each line only looks at its own.
-                  if letters-of != i { (letters, letters-of, letters-from) = (it.at(2).clusters(), i, 0) }
+                  if letters-of != i { (letters, letters-of, letters-from) = (o2p-parts(st, it.at(2)), i, 0) }
                   for from in range(letters-from, letters.len(), step: 500) {
                     for c in letters.slice(from, calc.min(from + 500, letters.len())) {
-                      let a = calc.max(snap(o2p-advance(c, chars.at(str(it.at(1)) + c), st), st) + st.t, 0)
+                      let key = str(it.at(1)) + c
+                      if key not in chars { chars.insert(key, if st.u { st.r } else { measure((st.i)(c)).width / 1pt }) }
+                      let a = calc.max(snap(o2p-advance(c, chars.at(key), st), st) + st.t, 0)
                       if not fits(used + a) and (cur != 0 or part != "") { full = true; break }
                       part += c
                       used += a
@@ -389,9 +403,16 @@
                   if part == "" {
                     end = 1
                   } else if rest != "" {
+                    let left = ws.at(i).at(0) - used
+                    if st.c {
+                      // Letters are not as wide alone as joined. How wide a
+                      // rest is that fills more lines yet does not matter.
+                      used = calc.max(measure((st.i)(part)).width / 1pt + st.t, 0)
+                      if left < 2 * calc.max(limit, 0) + 2 * st.z { left = calc.max(measure((st.i)(rest)).width / 1pt + st.t, 0) }
+                    }
                     take = (part, (used, ..ws.at(i).slice(1)))
                     items.at(i) = (0, it.at(1), rest, 1, it.at(4), it.at(5))
-                    ws.at(i) = (ws.at(i).at(0) - used, ..ws.at(i).slice(1))
+                    ws.at(i) = (left, ..ws.at(i).slice(1))
                   }
                 }
               }
@@ -493,13 +514,14 @@
 }
 
 // The underlines and strikethroughs of a line whose baseline is at `y`.
-// `pieces` are its parts: from, to and the style. Neighbours of one kind share
-// one rule, which averages what their fonts ask for by their widths.
+// `pieces` are its parts: from, to and the number of the style in `styles`.
+// Neighbours of one kind share one rule, which averages what their fonts ask
+// for by their widths.
 #let o2p-pptx-rules(styles, pieces, y) = {
   for slot in ("ru", "rs") {
     let groups = ()
     for (from, to, s) in pieces.filter(p => p.at(1) > p.at(0)).sorted(key: p => p.at(0)) {
-      let rule = styles.at(s).at(slot)
+      let rule = styles.at(str(s)).at(slot)
       if rule == none { continue }
       let part = (to - from, rule, s)
       if groups.len() > 0 and calc.abs(groups.last().to - from) < 0.05 and groups.last().rule.g == rule.g {
@@ -521,7 +543,7 @@
       if t <= 0 { continue }
       t = calc.max(o2p-dots(t), o2p-dot)
       let at(dx, dy, it) = place(std.top + left, dx: (from + dx) * 1pt, dy: (top + dy) * 1pt, it)
-      place(std.top + left, (styles.at(s).i)(context {
+      place(std.top + left, (styles.at(str(s)).i)(context {
         let paint = if rule.c == none { text.fill } else { rule.c }
         for (dy, h) in rule.bars {
           let bar(x, w) = at(x, dy * t, rect(width: w * 1pt, height: h * t * 1pt, fill: paint, stroke: none))
@@ -573,16 +595,35 @@
     let cut = ()
     for (fs, t, m, space, back) in frags {
         // Maths, kerning and joined clusters stay whole.
-        if m.len() > 2 { cut.push((fs, t, m, space, back)); continue }
-      for c in t.clusters() {
-        let fst = styles.at(fs)
-        cut.push((fs, c, (if space { m.at(0) / t.clusters().len() } else if fst.u { fst.r + fst.t } else { measure((fst.i)(c)).width / 1pt + m.at(1) }, m.at(1)), space, back))
+        if m.len() > 2 or styles.at(fs).c and not space { cut.push((fs, t, m, space, back)); continue }
+      let fst = styles.at(fs)
+      let parts = o2p-parts(fst, t)
+      for c in parts {
+        cut.push((fs, c, (if space { m.at(0) / parts.len() } else if fst.u { fst.r + fst.t } else { measure((fst.i)(c)).width / 1pt + m.at(1) }, m.at(1)), space, back))
       }
     }
     let used = cut.map(f => f.at(2).at(0)).sum(default: 0)
     for f in cut.rev() {
-      if not f.at(3) and x + used + mark <= last.limit + 0.02 { break }
-      used -= cut.pop().at(2).at(0)
+      let room = last.limit + 0.02 - x - mark
+      if not f.at(3) and used <= room { break }
+      let (fs, t, m, space, back) = cut.pop()
+      used -= m.at(0)
+      let fst = styles.at(fs)
+      if m.len() > 2 or not fst.c or space or used >= room { continue }
+      // The word that crosses the edge gives up its last letters.
+      let part = ""
+      let a = 0
+      for c in o2p-joined-clusters(t) {
+        a += measure((fst.i)(c)).width / 1pt + fst.t
+        if used + a > room { break }
+        part += c
+      }
+      if part == "" { continue }
+      let a = calc.max(measure((fst.i)(part)).width / 1pt + fst.t, 0)
+      if used + a > room { continue }
+      cut.push((fs, part, (a, m.at(1)), space, back))
+      used += a
+      break
     }
     cut.push((s, "…", (mark, st.t), false, frags.last().at(4)))
     last.segs.push((x, cut, used + mark, tab))
@@ -636,6 +677,13 @@
       // What stands where on the line, for the rules under and through it:
       // from, to and the style.
       let pieces = ()
+      // The styles of this line alone, by number: Typst hashes all that a
+      // function takes or holds, and the whole list for every line is slow.
+      let own = (:)
+      for (_, frags, _, tab) in l.segs {
+        for f in frags { own.insert(str(f.at(0)), styles.at(f.at(0))) }
+        if tab != none { own.insert(str(tab), styles.at(tab)) }
+      }
       for (si, (x, frags, width, tab)) in l.segs.enumerate() {
         // To fill the line: `extra` goes to every space, a share `ease` of what
         // it lacks to half an em too, and `gap` after every letter and space.
@@ -648,11 +696,11 @@
           let seen = frags.slice(0, last)
           let spaces = seen.filter(f => f.at(3))
           let room = calc.max(limit - l.end, 0)
-          let joined = seen.any(f => styles.at(f.at(0)).c)
-          if not joined and (l.fi == 2 or l.fi == 0 and seen.any(f => styles.at(f.at(0)).e == true)) {
-            let lack = spaces.map(f => calc.max(f.at(1).len() * styles.at(f.at(0)).z / 2 - f.at(2).at(0), 0)).sum(default: 0)
+          let joined = seen.any(f => own.at(str(f.at(0))).c)
+          if not joined and (l.fi == 2 or l.fi == 0 and seen.any(f => own.at(str(f.at(0))).e == true)) {
+            let lack = spaces.map(f => calc.max(f.at(1).len() * own.at(str(f.at(0))).z / 2 - f.at(2).at(0), 0)).sum(default: 0)
             if lack > 0 { ease = calc.min(room / lack, 1) }
-            let gaps = seen.map(o2p-pptx-count).sum(default: 0) - 1
+            let gaps = seen.map(f => o2p-pptx-count(f, own)).sum(default: 0) - 1
             if gaps > 0 { gap = (room - ease * lack) / gaps } else { x += room / 2 }
           } else if spaces.len() > 0 {
             extra = room / spaces.map(f => f.at(1).len()).sum()
@@ -663,25 +711,25 @@
         }
         let space-width(f) = {
           let a = f.at(2).at(0) / f.at(1).len()
-          a + extra + gap + ease * calc.max(styles.at(f.at(0)).z / 2 - a, 0)
+          a + extra + gap + ease * calc.max(own.at(str(f.at(0))).z / 2 - a, 0)
         }
         let widths = frags.enumerate().map(((fi, f)) => {
           if f.at(3) { f.at(1).len() * space-width(f) } else {
-            f.at(2).at(0) + gap * (o2p-pptx-count(f) - int(fi + 1 == last))
+            f.at(2).at(0) + gap * (o2p-pptx-count(f, own) - int(fi + 1 == last))
           }
         })
-        let body(from, to) = {
+        let body(from, to, back) = {
           box(width: 0pt, height: l.asc * 1pt)
           // What has one style is set together, but each emoji is a picture of
           // its own.
           let runs = ()
           for fi in range(from, to) {
             let s = frags.at(fi).at(0)
-            if runs.len() == 0 or runs.last().at(0) != s or styles.at(s).e == none { runs.push((s, fi, fi)) }
+            if runs.len() == 0 or runs.last().at(0) != s or own.at(str(s)).e == none { runs.push((s, fi, fi)) }
             runs.last().at(2) += 1
           }
           for (s, start, end) in runs {
-            let st = styles.at(s)
+            let st = own.at(str(s))
             let run = {
               for fi in range(start, end) {
                 let (_, t, m, space, _) = frags.at(fi)
@@ -698,7 +746,7 @@
                     box(width: (calc.max(a + st.t, 0) + gap) * 1pt, c)
                   }
                 } else if st.u {
-                  for c in t.clusters() {
+                  for c in o2p-joined-clusters(t) {
                     if c == "…" { text(c); continue }
                     // Turned about its corner: the middle of a box of no height is not its own.
                     box(width: (st.r + gap) * 1pt, height: 0pt, place(top + left, dy: (st.r - st.x) * 1pt, rotate(-90deg, origin: top + left, box(width: st.r * 1pt, height: st.r * 1pt, align(std.center, text(top-edge: st.b * 1pt, bottom-edge: (st.b - st.r) * 1pt, c))))))
@@ -711,14 +759,15 @@
                 let fi = fi + 1
                 // Typst adds no tracking after the last glyph of an item.
                 if not space and m.len() == 2 and st.e != none {
-                  let own = if st.w > 1 or st.v != none { m.at(1) } else { st.t }
-                  let after = own + (if st.u or fi >= last { 0 } else { gap })
+                  let spaced = if st.w > 1 or st.v != none { m.at(1) } else { st.t }
+                  let after = spaced + (if st.u or fi >= last { 0 } else { gap })
                   // Even nothing keeps the next item from being kerned with it.
                   if after != 0 or t != "" and fi < to and frags.at(fi).at(2).len() == 2 and not frags.at(fi).at(3) { std.h(if after == 0 { 0.0001pt } else { after * 1pt }) }
                 }
               }
             }
-            (st.o)((st.i)(run))
+            // Typst mixes up what it sets right to left without kerning.
+            (st.o)((st.i)(if back { text(kerning: true, run) } else { run }))
             if st.e == none and frags.at(start).at(2).len() == 2 {
               let after = frags.at(start).at(2).at(1) + (if end >= last { 0 } else { gap })
               if after != 0 { std.h(after * 1pt) }
@@ -752,7 +801,7 @@
             box(width: room * 1pt, {
               set text(top-edge: l.asc * 1pt, bottom-edge: -l.desc * 1pt, dir: if back { rtl } else { ltr })
               set align(start)
-              body(from, to)
+              body(from, to, back)
             }))
           done += across
         }
@@ -764,7 +813,7 @@
           } else { (start, end, tab) })
         }
       }
-      o2p-pptx-rules(styles, pieces, top-y + l.drop)
+      o2p-pptx-rules(own, pieces, top-y + l.drop)
       y += l.adv
     }
   }

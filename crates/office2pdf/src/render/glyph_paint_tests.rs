@@ -90,3 +90,30 @@ fn a_gradient_outline_runs_over_the_line_too() {
     let width = share(&pages[0].frame).expect("the letters");
     assert!(width > 20.0 && width < 80.0, "{width}");
 }
+
+/// A gradient of one stop is no gradient, and the outline's colour stands.
+#[test]
+fn an_outline_with_a_single_stop_is_plain() {
+    let red = crate::ir::Color::new(255, 0, 0);
+    let style = crate::ir::TextStyle {
+        glyph_outline: Some(crate::ir::GlyphOutline {
+            width: 2.0,
+            color: red,
+            alpha: None,
+            gradient: Some(Box::new(crate::ir::GradientFill {
+                stops: vec![crate::ir::GradientStop {
+                    position: 0.0,
+                    color: red,
+                    alpha: None,
+                }],
+                ..Default::default()
+            })),
+        }),
+        ..Default::default()
+    };
+    let stroke = super::glyph_outline_param(&style).expect("an outline");
+    assert_eq!(
+        stroke,
+        "stroke: (paint: rgb(255, 0, 0), thickness: 2pt, join: \"round\")"
+    );
+}

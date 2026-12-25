@@ -331,7 +331,7 @@ Native Rust callers can use the same per-conversion path through
 | `--xlsx-print-time <TEXT>` | Text the XLSX header/footer field `&T` (print time) prints (default: nothing) |
 | `--slides <RANGE>` | PPTX slide range by source ordinal (e.g. `1-5` or `3`); hidden slides are omitted unless opted in |
 | `--include-hidden-slides` | Include PPTX slides marked `show="0"` or `show="false"` (default: omitted) |
-| `--include-hidden-objects` | Print PPTX objects hidden in the Selection Pane, and the lines a text box set to cut its text has no room for (default: omitted, as PowerPoint exports) |
+| `--include-hidden-objects` | Print PPTX objects hidden in the Selection Pane, text boxes and placeholders that nothing gives a position, and the lines a text box set to cut its text has no room for; print the category names and legend entries of PPTX charts whole where PowerPoint cuts or drops them (default: as PowerPoint exports) |
 | `--shrink-overflowing-text` | Shrink PPTX text to fit a box set to shrink it, where the file saves no scale (default: full size, as PowerPoint exports) |
 | `--slide-date <WHEN>` | What PPTX date fields print: `export` (the date and time of the conversion, in UTC), `stored` (the text saved in the file) or a date such as `2026-12-16` or `2026-12-16T18:53:00` (default: `export`, as PowerPoint exports, or the time in `SOURCE_DATE_EPOCH` when that is set) |
 | `--straighten-wordart` | Print bent PPTX WordArt as ordinary straight text (default: bent, as PowerPoint exports) |

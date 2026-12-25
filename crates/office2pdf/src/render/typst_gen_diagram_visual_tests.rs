@@ -1498,6 +1498,7 @@ fn what_is_laid_over_is_drawn_at_its_height() {
         let mut drawn = stated.clone();
         let heights: Vec<f64> = vec![16.0, 12.0, 15.0];
         drawn.series[1].drawn = Some(crate::ir::ChartDrawnValues {
+            bases: Vec::new(),
             values: heights.clone(),
             units: vec![1.0; 3],
             shares: false,

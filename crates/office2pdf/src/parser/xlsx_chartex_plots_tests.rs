@@ -92,19 +92,19 @@ fn a_stream_ending_on_a_sync_flush_inflates() {
 }
 
 /// A cached `cx:lvl`'s `ptCount` and point `idx` come from the file: they
-/// are capped at the worksheet row limit, as the classic chart cache is, and
-/// a point past it is dropped rather than sizing the vectors.
+/// are capped by the number of points it holds, as the classic chart cache is,
+/// and a point past that is dropped rather than sizing the vectors.
 #[test]
-fn cached_levels_cap_point_count_and_index_at_the_row_limit() {
+fn cached_levels_cap_point_count_and_index_by_the_points_held() {
     let book = umya_spreadsheet::new_file();
     let xml = r#"<cx:strDim xmlns:cx="x" type="cat"><cx:lvl ptCount="2000000"><cx:pt idx="0">a</cx:pt><cx:pt idx="5000000">far</cx:pt></cx:lvl></cx:strDim>"#;
     let dim = parse_tree(xml).unwrap();
     let dim = dim.child("strDim").unwrap_or(&dim);
     let points = read_dimension(dim, &book).points;
-    assert_eq!(points.len(), 1_048_576);
+    assert_eq!(points.len(), 20_000);
     assert!(points[0].is_some());
     let levels = category_levels(dim, &book);
     assert_eq!(levels.len(), 1);
-    assert_eq!(levels[0].len(), 1_048_576);
+    assert_eq!(levels[0].len(), 20_000);
     assert_eq!(levels[0][0], "a");
 }

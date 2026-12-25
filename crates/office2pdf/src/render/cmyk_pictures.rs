@@ -10,8 +10,9 @@ use image::ImageDecoder as _;
 use typst::foundations::Bytes;
 
 const JPEG_QUALITY: u8 = 92;
-/// More pixels than any camera's picture: past this the picture is left as it is.
-const MOST_PIXELS: u64 = 200_000_000;
+/// As many pixels as the largest cameras take, or 450 MB while one picture is
+/// turned. A larger picture is left as it is.
+const MOST_PIXELS: u64 = 151_000_000;
 
 /// The number of colour components a JPEG's frame header states.
 pub(super) fn jpeg_components(data: &[u8]) -> Option<u8> {
