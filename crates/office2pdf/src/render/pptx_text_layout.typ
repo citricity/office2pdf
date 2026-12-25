@@ -339,6 +339,27 @@
               prev = x
               pos = stop.at(0)
               kind = stop.at(1)
+              if kind == 3 {
+                // The text up to its point starts that much before the stop.
+                let before = 0
+                let point = none
+                let digit = false
+                kind = 2
+                for j in range(i + 1, items.len()) {
+                  let next = items.at(j)
+                  if next.at(0) > 1 or point != none { break }
+                  let part = 0
+                  for c in next.at(2).clusters() {
+                    if c == (if it.at(3) == 1 { "," } else { "." }) or digit and c not in ("0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", ",") { point = before + part; break }
+                    digit = digit or c in ("0", "1", "2", "3", "4", "5", "6", "7", "8", "9")
+                    let st = styles.at(next.at(1))
+                    let a = chars.at(str(next.at(1)) + c, default: 0)
+                    part += calc.max(snap(o2p-advance(c, a, st), st) + st.t, 0)
+                  }
+                  before += ws.at(j).at(0)
+                }
+                if point != none { (kind, pos) = (0, calc.max(prev, pos - point)) }
+              }
               frags = ()
               cur = 0
               vis = 0

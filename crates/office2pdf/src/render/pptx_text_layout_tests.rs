@@ -835,12 +835,55 @@ fn a_tab_goes_to_the_margin_then_to_the_stops() {
 }
 
 #[test]
+fn a_decimal_tab_lines_up_the_point_or_the_end_of_the_number() {
+    // Where the text after the tab starts, before the stop at 150.
+    let before = |runs: &[&str], comma: bool| {
+        let first = runs[0].find('\t').unwrap();
+        let mut runs: Vec<Run> = runs.iter().map(|text| run(text, FACE, 20.0)).collect();
+        for run in &mut runs {
+            run.style.decimal_comma = Some(comma);
+        }
+        let glyphs = Text::of(vec![runs])
+            .style(|style| {
+                style.tab_stops = Some(vec![TabStop {
+                    position: 150.0,
+                    alignment: TabAlignment::Decimal,
+                    leader: crate::ir::TabLeader::None,
+                }]);
+            })
+            .glyphs();
+        150.0 - (glyphs[first].x - LEFT)
+    };
+    for (text, part) in [
+        ("12.75", "12"),
+        ("1,284.50", "1,284"),
+        ("310", "310"),
+        ("10%", "10"),
+        ("no. 5", "no"),
+        ("abc", "abc"),
+        ("5,5 m", "5,5"),
+    ] {
+        assert_near(before(&[&format!("a\t{text}")], false), advance(part, 20.0));
+    }
+    assert_near(before(&["a\t1.234,75"], true), advance("1.234", 20.0));
+    // The number may go on in another run, and ends at the next tab.
+    assert_near(before(&["a\t12", "34.5"], false), advance("1234", 20.0));
+    assert_near(before(&["a\t12\t3.5"], false), advance("12", 20.0));
+    // The text before leaves no room for all of it.
+    assert_near(
+        before(&["mmmmmmmmm\t1234567890.5"], false),
+        150.0 - advance("mmmmmmmmm", 20.0),
+    );
+}
+
+#[test]
 fn hostile_numbers_still_give_a_page() {
     for value in [f64::NAN, f64::INFINITY, -1e300, 1e300, 0.0] {
         let glyphs = Text::new(&["ab cd\tef", "mmmmmmmmmmmmmmmm"])
             .style(|style| {
                 style.indent_left = Some(value);
                 style.indent_first_line = Some(value);
+                style.indent_right = Some(value);
                 style.space_before = Some(value);
                 style.line_spacing = Some(LineSpacing::Proportional(value));
                 style.default_tab_stop_pt = Some(value);

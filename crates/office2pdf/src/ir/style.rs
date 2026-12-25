@@ -174,6 +174,27 @@ impl LineLanguage {
     }
 }
 
+/// Whether the language of a BCP 47 tag such as `de-DE` writes its decimals
+/// after a comma, as Windows has it.
+pub fn writes_decimal_comma(tag: &str) -> bool {
+    let tag = tag.to_ascii_lowercase();
+    let mut parts = tag.split(['-', '_']);
+    let language = parts.next().unwrap_or_default();
+    // Where the same language is written with a point.
+    let has_point = |regions: &[&str]| parts.clone().any(|part| regions.contains(&part));
+    match language {
+        "af" | "az" | "be" | "bg" | "bs" | "ca" | "cs" | "da" | "el" | "et" | "eu" | "fi"
+        | "fr" | "gl" | "hr" | "hu" | "hy" | "id" | "is" | "ka" | "kk" | "ky" | "lt" | "lv"
+        | "mk" | "nb" | "nl" | "nn" | "no" | "pl" | "pt" | "ro" | "ru" | "sk" | "sl" | "sq"
+        | "sr" | "sv" | "tr" | "uk" | "vi" => true,
+        "de" | "it" => !has_point(&["ch", "li"]),
+        "es" => !has_point(&[
+            "mx", "us", "gt", "sv", "hn", "ni", "pa", "pr", "do", "pe", "419",
+        ]),
+        _ => false,
+    }
+}
+
 /// Paragraph-level formatting.
 #[derive(Debug, Clone, Default)]
 pub struct ParagraphStyle {
@@ -601,6 +622,8 @@ pub struct TextStyle {
     pub effects: Option<Box<super::Effects>>,
     /// The language whose marks a slide's text keeps from its lines' edges.
     pub line_language: Option<LineLanguage>,
+    /// Whether that language writes 1,5 for one and a half, for decimal tabs.
+    pub decimal_comma: Option<bool>,
     /// The fonts a slide's run names for other scripts, until the parser has
     /// split the run by script.
     pub script_fonts: Option<Box<ScriptFonts>>,
@@ -731,6 +754,9 @@ impl TextStyle {
         }
         if other.line_language.is_some() {
             self.line_language = other.line_language;
+        }
+        if other.decimal_comma.is_some() {
+            self.decimal_comma = other.decimal_comma;
         }
         if let Some(other) = &other.script_fonts {
             let fonts = self.script_fonts.get_or_insert_default();

@@ -28,6 +28,9 @@
 //!   the hanging indent.
 //! - A right-to-left paragraph is laid out from the right edge, `marL` on the
 //!   right; `algn` still names the side of the page.
+//! - A decimal tab lines up the point (or the comma, in a language that writes
+//!   one) of the text up to the next tab, else the end of its first number,
+//!   else its end.
 //! - Overflowing text keeps its anchor: centred text overflows both ways,
 //!   bottom-anchored text upwards.
 
@@ -568,6 +571,7 @@ impl<'a> Styles<'a> {
             (
                 TextStyle {
                     line_language: None,
+                    decimal_comma: None,
                     font_family: asked.or(family).map(str::to_string),
                     ..run.style.clone()
                 },
@@ -1028,7 +1032,7 @@ fn shares_of(family: &str, natural_lines: bool) -> (f64, f64) {
 /// link of 1 joins a word to the item before, of 2 prints a hyphen if the line
 /// breaks between them and of 3 joins it past the end of the line if need be;
 /// a word that splits fills the line it does not fit. A line break of link 1
-/// is as high as text. Kind 0 is a word, 1
+/// is as high as text, a tab of link 1 lines decimals up at a comma. Kind 0 is a word, 1
 /// spaces, 2 a tab, 3 a line break, 4 the marker and 5 a part of an equation,
 /// whose text is Typst maths. A last field says whether
 /// the item runs from right to left.
@@ -1230,7 +1234,9 @@ impl Items<'_, '_> {
                 2 | 3 => {
                     let style = self.styles.index(run, "", self.upright);
                     // Unlike `a:br`, a line feed in the text counts for its line.
-                    let counts = matches!(character, '\n' | '\r');
+                    let counts = matches!(character, '\n' | '\r')
+                        // And a decimal tab goes by the comma of its language.
+                        || kind == 2 && run.style.decimal_comma == Some(true);
                     let join = if counts { Join::Kept } else { Join::Free };
                     self.item(kind, style, "", join, false);
                     self.breaks.gap();
@@ -1576,7 +1582,8 @@ fn write_paragraph(
         let kind = match stop.alignment {
             TabAlignment::Left => 0,
             TabAlignment::Center => 1,
-            TabAlignment::Right | TabAlignment::Decimal => 2,
+            TabAlignment::Right => 2,
+            TabAlignment::Decimal => 3,
         };
         let _ = write!(tabs, "({}, {kind}),", number(stop.position));
     }

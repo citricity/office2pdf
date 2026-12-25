@@ -87,6 +87,7 @@ fn text_style_merge_from_all_none_source_preserves_target() {
         glyph_outline: None,
         effects: None,
         line_language: None,
+        decimal_comma: None,
         script_fonts: None,
         highlight: Some(Color::new(0, 255, 0)),
         vertical_align: Some(VerticalTextAlign::Superscript),
@@ -131,6 +132,7 @@ fn text_style_merge_from_all_some_source_overwrites_target() {
         glyph_outline: None,
         effects: None,
         line_language: None,
+        decimal_comma: None,
         script_fonts: None,
         highlight: Some(Color::new(0, 255, 0)),
         vertical_align: Some(VerticalTextAlign::Superscript),
@@ -165,6 +167,7 @@ fn text_style_merge_from_all_some_source_overwrites_target() {
         glyph_outline: None,
         effects: None,
         line_language: None,
+        decimal_comma: None,
         script_fonts: None,
         highlight: Some(Color::new(128, 128, 128)),
         vertical_align: Some(VerticalTextAlign::Subscript),
@@ -206,6 +209,7 @@ fn text_style_merge_from_partial_overlap() {
         glyph_outline: None,
         effects: None,
         line_language: None,
+        decimal_comma: None,
         script_fonts: None,
         ..TextStyle::default()
     };

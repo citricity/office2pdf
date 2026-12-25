@@ -1732,6 +1732,9 @@ pub(super) fn extract_rpr_attributes(e: &quick_xml::events::BytesStart, style: &
     // other one, and its marks follow it.
     let language = |name| get_attr_str(e, name).map(|tag| crate::ir::LineLanguage::of_tag(&tag));
     let stated = language(b"lang");
+    if let Some(tag) = get_attr_str(e, b"lang") {
+        style.decimal_comma = Some(crate::ir::writes_decimal_comma(&tag));
+    }
     if stated.is_none() || stated == Some(crate::ir::LineLanguage::Other) {
         style.line_language = language(b"altLang").or(stated).or(style.line_language);
     } else {
