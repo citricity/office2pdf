@@ -10,7 +10,7 @@
 use typst::foundations::Value;
 use typst::introspection::{MetadataElem, Tag};
 use typst::layout::{Abs, Axes, Em, Frame, FrameItem, GroupItem, Point, Ratio, Size, Transform};
-use typst::model::Destination;
+use typst::model::{Destination, LinkMarker};
 use typst::syntax::Span;
 use typst::text::{Glyph, TextItem};
 use typst::visualize::{Color, Curve, CurveItem, FillRule, Geometry, Gradient, Paint, Shape};
@@ -244,11 +244,12 @@ fn warp_box(frame: &mut Frame, warp: &Warp) -> Transform {
             }
             _ => Vec::new(),
         };
-        return set_plainly(frame, warp, drawn, placed, rules);
+        return set_plainly(frame, warp, drawn, placed, rules, &lines);
     }
     let effects = run_effects(frame);
     // Straight text and its links part ways here, so all of it gets the link.
     let link: Option<Destination> = (!placed.is_empty()).then(|| first_link(frame)).flatten();
+    let tags: Option<(FrameItem, FrameItem)> = link.as_ref().and_then(|_| link_tags(frame));
     clear_ink(frame);
     if !placed.is_empty() {
         // Text along a track is read where its letters stand.
@@ -271,6 +272,8 @@ fn warp_box(frame: &mut Frame, warp: &Warp) -> Transform {
         push_shape(&mut ink, shape, covered);
     }
     let reached: Option<Bounds> = ink_bounds(&ink, Transform::identity());
+    let (open, close) = tags.unzip();
+    frame.push_multiple(open.map(|tag| (Point::zero(), tag)));
     if let (Some(link), Some([left, top, right, bottom])) = (link, reached) {
         let size = Size::new(Abs::pt(right - left), Abs::pt(bottom - top));
         frame.push(
@@ -293,18 +296,21 @@ fn warp_box(frame: &mut Frame, warp: &Warp) -> Transform {
             .into_iter()
             .map(|letter| (Point::zero(), FrameItem::Group(letter))),
     );
+    frame.push_multiple(close.map(|tag| (Point::zero(), tag)));
     turned
 }
 
 /// Set warped text as real letters, with no outlines of them. Along a track each
 /// letter stands where its outline would; text between two rails fills the box
-/// round its outlines, but does not bend with the rails.
+/// round its outlines as far as [`kept_apart`] lets it, but does not bend with
+/// the rails.
 fn set_plainly(
     frame: &mut Frame,
     warp: &Warp,
     drawn: Vec<Shape>,
     placed: Vec<GroupItem>,
     rules: Vec<Shape>,
+    lines: &[Line],
 ) -> Transform {
     let mut ink = Frame::hard(frame.size());
     let covered: Option<(Point, Point)> = outline_box(&drawn);
@@ -319,8 +325,10 @@ fn set_plainly(
         });
     if has_letters {
         let link: Option<Destination> = first_link(frame);
+        let (link_open, link_close) = link_tags(frame).unzip();
         let (open, close) = run_marks(frame);
         frame.clear();
+        frame.push_multiple(link_open.map(|tag| (Point::zero(), tag)));
         frame.push_multiple(open);
         frame.push_multiple(
             (placed.into_iter()).map(|letter| (Point::zero(), FrameItem::Group(letter))),
@@ -334,6 +342,7 @@ fn set_plainly(
             let at = Point::new(Abs::pt(left), Abs::pt(top));
             frame.push(at, FrameItem::Link(link, size));
         }
+        frame.push_multiple(link_close.map(|tag| (Point::zero(), tag)));
         return turned;
     }
     let own: Option<Bounds> = ink_bounds(frame, Transform::identity());
@@ -350,16 +359,47 @@ fn set_plainly(
             1.0
         }
     };
-    let (x, y) = (along(0), along(1));
+    let (x, y) = kept_apart(along(0), along(1), smallest_space(lines));
+    // In the middle of its box, where it does not fill it.
+    let home = |from: usize, share: f64| {
+        let middle = |bounds: Bounds| (bounds[from] + bounds[from + 2]) / 2.0;
+        Abs::pt(middle(reached) - middle(own) * share)
+    };
     let mut group = GroupItem::new(frame.clone());
     group.transform = Transform {
-        tx: Abs::pt(reached[0] - own[0] * x),
-        ty: Abs::pt(reached[1] - own[1] * y),
+        tx: home(0, x),
+        ty: home(1, y),
         ..Transform::scale(Ratio::new(x), Ratio::new(y))
     };
     frame.clear();
     frame.push(Point::zero(), FrameItem::Group(group));
     turned
+}
+
+/// The scales along and across a text, made less unlike where readers of the
+/// PDF would lose words: the larger one shrinks. They tell words by the gap
+/// between them against the height of the type, take a letter close to one like
+/// it for a second print of that, and part letters that stand far apart.
+/// Measured with Poppler, MuPDF and PDFium over seven fonts: a space has to be
+/// 0.2 to 0.25 of the height wide, and kerned letters part from 2.3 times the width.
+fn kept_apart(x: f64, y: f64, space: f64) -> (f64, f64) {
+    const SPACE: f64 = 0.26;
+    const WIDEST: f64 = 1.8;
+    /// What letters side by side need, whatever the space.
+    const NARROWEST: f64 = 0.7;
+    let narrowest: f64 = (SPACE / space).clamp(NARROWEST, WIDEST);
+    (x.min(y * WIDEST), y.min(x / narrowest))
+}
+
+/// The advance of the smallest space of a text, in ems.
+fn smallest_space(lines: &[Line]) -> f64 {
+    (lines.iter())
+        .flat_map(|line| {
+            let spaces = line.letters.iter().filter(|letter| letter.reach.is_space);
+            spaces.map(|letter| (letter.reach.right - letter.reach.left) / line.size)
+        })
+        .filter(|share| *share > 0.0)
+        .fold(f64::INFINITY, f64::min)
 }
 
 type Items = Vec<(Point, FrameItem)>;
@@ -1072,6 +1112,25 @@ fn paint<'a>(pieces: impl Iterator<Item = (&'a Inked, Vec<Stroke>)>, drawn: &mut
             }),
         }
     }
+}
+
+/// The tags round the first link of a frame, between which a tagged PDF
+/// expects it.
+fn link_tags(frame: &Frame) -> Option<(FrameItem, FrameItem)> {
+    fn find(frame: &Frame, wanted: &dyn Fn(&Tag) -> bool) -> Option<Tag> {
+        frame.items().find_map(|(_, item)| match item {
+            FrameItem::Group(group) => find(&group.frame, wanted),
+            FrameItem::Tag(tag) if wanted(tag) => Some(tag.clone()),
+            _ => None,
+        })
+    }
+    let is_link = |tag: &Tag| matches!(tag, Tag::Start(content, _) if content.is::<LinkMarker>());
+    let start: Tag = find(frame, &is_link)?;
+    let location = start.location();
+    let end: Tag = find(frame, &|tag| {
+        matches!(tag, Tag::End(..)) && tag.location() == location
+    })?;
+    Some((FrameItem::Tag(start), FrameItem::Tag(end)))
 }
 
 /// Keep the text for readers and leave its ink to the outlines.

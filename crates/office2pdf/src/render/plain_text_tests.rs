@@ -39,3 +39,43 @@ fn the_guard_ends_the_plain_mode() {
     }
     assert!(!is_on());
 }
+
+/// The PDF writer would draw these outlines as paths of their own.
+#[test]
+fn an_outline_stays_part_of_its_text() {
+    let source = |fill: &str, line: &str| {
+        format!("#text(fill: {fill}, stroke: 1pt + {line})[Word]\n\n#rect(fill: red)")
+    };
+    let (clear, faded) = (
+        "gradient.linear(rgb(0, 0, 0, 0), blue)",
+        "rgb(255, 0, 0, 50%)",
+    );
+    for (fill, line) in [
+        (clear, "red"),
+        ("blue", clear),
+        ("blue", faded),
+        (clear, faded),
+    ] {
+        let paths = |plain: bool| {
+            let _plain = enter(plain);
+            let pdf = crate::render::pdf::compile_to_pdf(
+                &source(fill, line),
+                &[],
+                None,
+                &[],
+                false,
+                false,
+            )
+            .unwrap();
+            let pdf = lopdf::Document::load_mem(&pdf).unwrap();
+            let page = pdf.page_iter().next().unwrap();
+            let content = pdf.get_and_decode_page_content(page).unwrap();
+            let operators = content.operations.iter();
+            operators
+                .filter(|operation| operation.operator == "c")
+                .count()
+        };
+        assert!(paths(false) > 0, "{fill} {line}");
+        assert_eq!(paths(true), 0, "{fill} {line}");
+    }
+}

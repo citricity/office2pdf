@@ -163,3 +163,79 @@ fn a_group_casts_no_shadow_of_an_underline() {
     assert_eq!(pictures(&convert(&shapes, false).pdf), 1);
     assert_eq!(pictures(&convert(&shapes, true).pdf), 0);
 }
+
+/// Two words, doubled letters and gaps, as programs that read the PDF find them.
+#[test]
+fn stretched_words_are_read_as_they_are() {
+    let body = r#"<a:prstTxWarp prst="textPlain"><a:avLst/></a:prstTxWarp>"#;
+    for (width, height) in [
+        (1_500_000, 5_000_000),
+        (3_000_000, 3_000_000),
+        (7_000_000, 300_000),
+    ] {
+        let size = format!(r#"<a:ext cx="{width}" cy="{height}"/>"#);
+        let shapes = shape("", body, BLUE)
+            .replace("Gamma", "Anna Hammill")
+            .replace(r#"<a:ext cx="6350000" cy="2000000"/>"#, &size);
+        assert!(shapes.contains(&size));
+        let pdf = convert(&shapes, true).pdf;
+        let text = pdf_extract::extract_text_from_mem(&pdf).expect("the PDF reads");
+        let words: Vec<&str> = text.split_whitespace().collect();
+        assert_eq!(words, ["Anna", "Hammill"], "{width} by {height}");
+        let scales = scales_of_text(&pdf);
+        let (x, y) = scales;
+        assert!((0.7..=1.81).contains(&(x / y)), "{scales:?}");
+    }
+}
+
+/// How much the first text of a page is stretched along and across.
+fn scales_of_text(pdf: &[u8]) -> (f64, f64) {
+    let pdf = lopdf::Document::load_mem(pdf).expect("the PDF reads");
+    let page = pdf.page_iter().next().expect("a page");
+    let content = pdf.get_and_decode_page_content(page).expect("content");
+    let mut scales: Vec<(f64, f64)> = vec![(1.0, 1.0)];
+    for operation in &content.operations {
+        let number = |index: usize| f64::from(operation.operands[index].as_float().unwrap());
+        match operation.operator.as_str() {
+            "q" => scales.push(*scales.last().unwrap()),
+            "Q" => drop(scales.pop()),
+            "cm" => {
+                let scale = scales.last_mut().unwrap();
+                *scale = (scale.0 * number(0).abs(), scale.1 * number(3).abs());
+            }
+            "Tj" | "TJ" => return *scales.last().unwrap(),
+            _ => {}
+        }
+    }
+    panic!("no text");
+}
+
+#[test]
+fn text_under_something_is_reported() {
+    let text = shape("", "", BLUE);
+    let empty = |fill: &str| shape(fill, "", BLUE).replace("Gamma", "");
+    let half = YELLOW.replace(r#""/>"#, r#""><a:alpha val="50000"/></a:srgbClr>"#);
+    let small = r#"<a:ext cx="300000" cy="2000000"/>"#;
+    let corner = empty(YELLOW).replace(r#"<a:ext cx="6350000" cy="2000000"/>"#, small);
+    for (case, shapes, count) in [
+        ("over it", format!("{text}{}", empty(YELLOW)), 1),
+        ("under it", format!("{}{text}", empty(YELLOW)), 0),
+        ("white on white", format!("{text}{}", empty(WHITE)), 1),
+        ("half clear", format!("{text}{}", empty(&half)), 0),
+        ("no fill", format!("{text}{}", empty("")), 0),
+        ("a corner", format!("{text}{corner}"), 0),
+    ] {
+        assert_eq!(unseen_warnings(&convert(&shapes, true)), count, "{case}");
+        assert_eq!(unseen_warnings(&convert(&shapes, false)), 0, "{case}");
+    }
+    // A fifth of it is a good part of a name.
+    let more = corner.replace("300000", "900000");
+    assert_eq!(unseen_warnings(&convert(&format!("{text}{more}"), true)), 1);
+}
+
+#[test]
+fn text_barely_apart_from_its_ground_is_reported() {
+    let run = |color: &str| shape("", "", &BLUE.replace("224488", color));
+    assert_eq!(unseen_warnings(&convert(&run("E0E0E0"), true)), 1);
+    assert_eq!(unseen_warnings(&convert(&run("C0C0C0"), true)), 0);
+}

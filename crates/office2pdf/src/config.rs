@@ -551,15 +551,25 @@ pub struct ConvertOptions {
     /// are pictures in the shape of the words: a search does not find them,
     /// and a box over the real letters may leave them readable. With this
     /// option none is drawn of any text, nor are the outlines of bent WordArt:
-    /// its letters stand along the curve, or stretched to its box, as real
-    /// text. Text that nobody could see without its effects, such as hollow
-    /// WordArt, prints in the colour of its outline or effect; if some text
-    /// still cannot be told from what is behind it, a
-    /// [`crate::error::ConvertWarning`] says on which pages.
-    /// The effects of filled shapes and of pictures stay, and so do words that
-    /// are part of a picture. DOCX and XLSX files draw such effects only in
-    /// the drawings of their SmartArt; the check for unseen text covers all
-    /// formats. Defaults to `false`: PowerPoint exports the effects.
+    /// its letters stand along the curve as real text, or are stretched to its
+    /// box as far as its words can still be told apart by programs that read
+    /// the PDF. A soft edge of a whole group goes too if the group holds text.
+    /// Text that nobody could see without its effects, such as hollow WordArt,
+    /// prints in the colour of its outline or effect.
+    ///
+    /// A [`crate::error::ConvertWarning`] names the pages where some text still
+    /// cannot be seen, or not all of it: transparent, covered by something
+    /// drawn over it, or hard to tell from the colour behind it. It is a search
+    /// for such text by samples, not a proof that there is none.
+    ///
+    /// Not covered: words that are part of a picture, with that picture's
+    /// shadow and other effects, and text that a 3-D camera shows from behind
+    /// or as a wireframe, which is not printed with or without this option.
+    /// Effects of filled shapes and of pictures stay.
+    ///
+    /// DOCX and XLSX files print no text effects in the first place, but the
+    /// warnings are given for them too. Defaults to `false`: PowerPoint exports
+    /// the effects.
     pub disable_text_effects: bool,
     /// Print the glows and soft shadows of a PPTX in the colours the file
     /// states. Defaults to `false`: PowerPoint for Windows writes them to its
