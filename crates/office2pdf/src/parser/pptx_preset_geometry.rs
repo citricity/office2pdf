@@ -9,7 +9,8 @@
 use std::borrow::Cow;
 
 use crate::ir::{
-    ArrowHead, FixedElement, FixedElementKind, GradientFill, Shape, ShapeKind, Subpath,
+    ArrowHead, BorderLineStyle, BorderSide, Color, FixedElement, FixedElementKind, GradientFill,
+    LineCap, LineJoin, Shape, ShapeKind, Subpath,
 };
 use crate::parser::units::emu_to_pt;
 
@@ -229,7 +230,7 @@ pub(super) fn reach<'a>(subpaths: impl IntoIterator<Item = &'a Subpath>) -> [f64
 }
 
 /// The part of its shape's linear gradient that one of several paths shows:
-/// the gradient lies on all that is drawn, not on each face of it.
+/// the gradient lies on all it paints, not on each face of it.
 fn shown_part(
     gradient: &GradientFill,
     face: [f64; 4],
@@ -247,9 +248,11 @@ fn shown_part(
     let ((middle, length), (whole_middle, whole_length)) = (along(face), along(drawn));
     let middle: f64 = 0.5 + (middle - whole_middle) / whole_length;
     let reach: f64 = length / whole_length;
-    if !middle.is_finite() || !reach.is_finite() || reach <= 0.0 {
+    if !middle.is_finite() || !reach.is_finite() || reach < 0.0 {
         return gradient.window;
     }
+    // A line across the gradient has one of its colours all along.
+    let reach: f64 = reach.max(1e-4);
     let (from, to) = gradient.window.unwrap_or((0.0, 1.0));
     let at = |share: f64| from + (to - from) * share;
     Some((at(middle - reach / 2.0), at(middle + reach / 2.0)))
@@ -280,7 +283,23 @@ pub(super) fn paint_paths(
             kind: FixedElementKind::Shape(shape),
         });
     };
-    let drawn: [f64; 4] = reach(painted_paths.iter().flat_map(|path| &path.subpaths));
+    // PowerPoint lays a fill on the filled paths alone, and a line's gradient
+    // on all of them, painted or not.
+    let filled_box: [f64; 4] = reach(
+        (painted_paths.iter())
+            .filter(|path| path.paint.tone != PathTone::Unfilled)
+            .flat_map(|path| &path.subpaths),
+    );
+    let whole_box: [f64; 4] = reach(painted_paths.iter().flat_map(|path| &path.subpaths));
+    let size: (f64, f64) = (element.width, element.height);
+    let line_on = |part: [f64; 4]| {
+        shape.stroke_gradient.clone().map(|mut gradient| {
+            if painted_paths.len() > 1 && gradient.path.is_none() {
+                gradient.window = shown_part(&gradient, part, whole_box, size);
+            }
+            gradient
+        })
+    };
     for path in painted_paths {
         let filled: bool = path.paint.tone != PathTone::Unfilled
             && (shape.fill.is_some()
@@ -308,8 +327,7 @@ pub(super) fn paint_paths(
             toned.fill = shape.fill.map(|color| path.paint.tone.apply(color));
             if let Some(gradient) = &mut toned.gradient_fill {
                 if painted_paths.len() > 1 && gradient.path.is_none() {
-                    let size: (f64, f64) = (element.width, element.height);
-                    gradient.window = shown_part(gradient, reach(&path.subpaths), drawn, size);
+                    gradient.window = shown_part(gradient, reach(&path.subpaths), filled_box, size);
                 }
                 for stop in &mut gradient.stops {
                     stop.color = path.paint.tone.apply(stop.color);
@@ -320,8 +338,19 @@ pub(super) fn paint_paths(
             toned.gradient_fill = None;
             toned.pattern_fill = None;
         }
+        toned.stroke_gradient = line_on(reach(&path.subpaths));
         if !stroked || !ended.is_empty() {
-            toned.stroke = None;
+            // The renderer lays a gradient that spreads from a focus down on its
+            // own and would give the outline left a line of its choice.
+            let spreads: bool =
+                (toned.gradient_fill.as_ref()).is_some_and(|gradient| gradient.path.is_some());
+            toned.stroke = spreads.then_some(BorderSide {
+                width: 0.0,
+                color: Color::black(),
+                style: BorderLineStyle::None,
+                join: LineJoin::default(),
+                cap: LineCap::default(),
+            });
         }
         if toned.stroke.is_some() || filled {
             push(toned.clone());
@@ -334,14 +363,12 @@ pub(super) fn paint_paths(
             outline.gradient_fill = None;
             outline.pattern_fill = None;
             outline.shadow = None;
-            outline.kind = ShapeKind::Path {
-                subpaths: path
-                    .subpaths
-                    .iter()
-                    .filter(|subpath| subpath.closed)
-                    .cloned()
-                    .collect(),
-            };
+            let closed: Vec<Subpath> = (path.subpaths.iter())
+                .filter(|subpath| subpath.closed)
+                .cloned()
+                .collect();
+            outline.stroke_gradient = line_on(reach(&closed));
+            outline.kind = ShapeKind::Path { subpaths: closed };
             push(outline);
         }
         for subpath in ended {
@@ -350,6 +377,7 @@ pub(super) fn paint_paths(
             line.gradient_fill = None;
             line.pattern_fill = None;
             line.shadow = None;
+            line.stroke_gradient = line_on(reach([subpath]));
             line.kind = ShapeKind::Polyline {
                 points: subpath
                     .vertices

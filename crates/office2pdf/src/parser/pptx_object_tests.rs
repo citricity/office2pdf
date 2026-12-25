@@ -359,11 +359,64 @@ fn a_face_on_a_face_cuts_no_hole() {
         for step in 0..60 {
             let share = f64::from(step) / 59.0;
             // A little off the middle, where no edge runs along the scan.
-            let (x, y) = (22.3 + 55.0 * share, 24.7);
-            assert!(shows(svg, x, y), "{preset} has a hole at {x} {y}");
+            for y in [19.3, 24.7] {
+                let x = 22.3 + 55.0 * share;
+                assert!(shows(svg, x, y), "{preset} has a hole at {x} {y}");
+            }
             let (x, y) = (50.3, 12.6 + 25.0 * share);
             assert!(shows(svg, x, y), "{preset} has a hole at {x} {y}");
         }
+    }
+}
+
+/// PDF/A-1b knows no soft mask, which the PDF writer takes for a clip of
+/// several paths, and other output shows seams where they meet.
+#[test]
+fn a_picture_on_several_faces_is_cut_by_one_path() {
+    use crate::config::PdfStandard;
+    let picture = preview(r#"<a:blip r:embed="rId3"/>"#, "").replace(r#""rect""#, r#""cube""#);
+    let slide = make_slide_xml(&[picture]);
+    let data = build_test_pptx_with_images(
+        SLIDE_CX,
+        SLIDE_CY,
+        &[(slide, vec![image("rId3", "image1.wmf", green_wmf())])],
+    );
+    for standard in [None, Some(PdfStandard::PdfA1b)] {
+        let options = ConvertOptions {
+            pdf_standard: standard,
+            ..ConvertOptions::default()
+        };
+        let (doc, _warnings) = PptxParser.parse(&data, &options).unwrap();
+        let output = crate::render::typst_gen::generate_typst_with_options(&doc, &options).unwrap();
+        let pdf = crate::render::pdf::compile_to_pdf(
+            &output.source,
+            &output.images,
+            standard,
+            &[],
+            false,
+            false,
+        )
+        .expect("a document");
+        let has_mask = pdf.windows(6).any(|part| part == b"/SMask");
+        assert!(!has_mask, "{standard:?}");
+    }
+}
+
+/// What fills the box of a transparent picture lies under all of its faces.
+#[test]
+fn the_fill_behind_a_picture_has_no_holes() {
+    for preset in ["smileyFace", "foldedCorner"] {
+        let fill = r#"<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>"#;
+        let picture = preview(r#"<a:blip r:embed="rId3"/>"#, fill)
+            .replace(r#""rect""#, &format!(r#""{preset}""#));
+        let elements = parse(&picture, vec![image("rId3", "image1.wmf", green_wmf())]);
+        let FixedElementKind::Shape(shape) = &elements[0].kind else {
+            panic!("no fill behind {preset}");
+        };
+        let ShapeKind::Path { subpaths } = &shape.kind else {
+            panic!("no outline: {:?}", shape.kind);
+        };
+        assert_eq!(subpaths.len(), 1, "{preset}");
     }
 }
 

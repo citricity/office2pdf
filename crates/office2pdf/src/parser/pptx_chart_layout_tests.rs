@@ -267,7 +267,7 @@ fn shaded_chart_styles_take_the_themes_fill_and_shadow() {
     assert!(!plain.contains("gradient.linear") && !plain.contains("rgb(0, 0, 0, 15)"));
     let (_, shaded) = drawn(&xml(18), None);
     assert!(
-        shaded.contains("gradient.linear(rgb(64, 128, 192)"),
+        shaded.contains("gradient.linear((rgb(64, 128, 192), 0%)"),
         "{shaded}"
     );
     assert!(shaded.contains("rgb(0, 0, 0, 15)"));
@@ -698,7 +698,8 @@ fn an_extended_chart_looks_as_its_style_says() {
         insisted.contains("(rgb(255, 255, 255), 39%), (rgb(191, 191, 191), 100%)"),
         "{insisted}"
     );
-    assert!(insisted.contains("radius: 70.711%"));
+    // A circle through the corners of the chart, 480 by 320 points.
+    assert!(insisted.contains("square(size: 576.888"), "{insisted}");
 
     // A column's gradient stands for a light one, whatever its colour.
     let waterfall = r#"<cx:series layoutId="waterfall"><cx:dataLabels pos="inEnd"><cx:visibility value="1"/></cx:dataLabels><cx:dataId val="0"/><cx:layoutPr><cx:subtotals><cx:idx val="2"/></cx:subtotals></cx:layoutPr></cx:series>"#;
@@ -877,7 +878,7 @@ fn a_slice_keeps_its_own_gradient_or_pattern() {
     let shaded = pie(
         r#"<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="112233"/></a:gs><a:gs pos="100000"><a:srgbClr val="445566"/></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill>"#,
     );
-    let gradient = "gradient.linear(rgb(17, 34, 51), rgb(68, 85, 102)";
+    let gradient = "gradient.linear((rgb(17, 34, 51), 0%), ";
     assert_eq!(shaded.matches(gradient).count(), 2, "{shaded}");
     let hatched = pie(
         r#"<a:pattFill prst="ltUpDiag"><a:fgClr><a:srgbClr val="112233"/></a:fgClr><a:bgClr><a:srgbClr val="FFFFFF"/></a:bgClr></a:pattFill>"#,
@@ -2230,4 +2231,143 @@ fn a_legends_rows_line_up_in_columns() {
         )
     };
     assert!(named(2).1 > named(0).1 && (named(2).0 - named(0).0).abs() < 0.01);
+}
+
+/// The page of an extended chart of one series over `values`, in `style`.
+fn extended_drawn(series: &str, values: &[&str], style: &str) -> String {
+    let points = |of: &dyn Fn(usize) -> String| -> String {
+        (0..values.len())
+            .map(|at| format!(r#"<cx:pt idx="{at}">{}</cx:pt>"#, of(at)))
+            .collect()
+    };
+    let count: usize = values.len();
+    let kind: &str = if series.contains("treemap") || series.contains("sunburst") {
+        "size"
+    } else {
+        "val"
+    };
+    let chart = format!(
+        r#"<cx:chartSpace xmlns:cx="{EXTENDED}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cx:chartData><cx:data id="0"><cx:strDim type="cat"><cx:lvl ptCount="{count}">{}</cx:lvl></cx:strDim><cx:numDim type="{kind}"><cx:lvl ptCount="{count}" formatCode="General">{}</cx:lvl></cx:numDim></cx:data></cx:chartData><cx:chart><cx:plotArea><cx:plotAreaRegion>{series}</cx:plotAreaRegion><cx:axis id="0"><cx:catScaling/><cx:tickLabels/></cx:axis><cx:axis id="1"><cx:valScaling/><cx:majorGridlines/><cx:tickLabels/></cx:axis></cx:plotArea></cx:chart></cx:chartSpace>"#,
+        points(&|at| format!("N{at}")),
+        points(&|at| values[at].to_string()),
+    );
+    let style = format!(
+        r#"<cs:chartStyle xmlns:cs="http://schemas.microsoft.com/office/drawing/2012/chartStyle" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">{style}</cs:chartStyle>"#
+    );
+    let deck = with_parts(
+        &extended_deck("funnel"),
+        &[
+            ("ppt/charts/chart1.xml", &chart),
+            ("ppt/charts/style1.xml", &style),
+        ],
+    );
+    drawn_with(&deck, &ConvertOptions::default()).1
+}
+
+const GREY_LABELS: &str = r#"<cs:dataLabel><cs:fontRef idx="minor"><a:srgbClr val="595959"/></cs:fontRef><cs:defRPr sz="900"/></cs:dataLabel>"#;
+const DARK_FUNNEL: &str = r#"<cx:series layoutId="funnel"><cx:spPr><a:solidFill><a:srgbClr val="156082"/></a:solidFill></cx:spPr><cx:dataLabels><cx:visibility value="1"/></cx:dataLabels><cx:dataId val="0"/></cx:series>"#;
+const INNER_WATERFALL: &str = r#"<cx:series layoutId="waterfall"><cx:dataLabels pos="inEnd"><cx:visibility value="1"/></cx:dataLabels><cx:dataId val="0"/></cx:series>"#;
+
+/// The line that prints `text`.
+fn printing<'a>(source: &'a str, text: &str) -> Option<&'a str> {
+    let word = format!("[{text}]");
+    source.lines().find(|line| line.contains(&word))
+}
+
+/// Measured in Excel: a label inside a column turns light where its middle
+/// lies on the column; one that hangs from a lower column keeps its colour.
+#[test]
+fn a_label_that_misses_its_column_keeps_its_colour() {
+    let source = extended_drawn(INNER_WATERFALL, &["1000", "0", "3", "996"], GREY_LABELS);
+    for (text, light) in [("1000", true), ("996", true), ("3", false)] {
+        let line: &str = printing(&source, text).unwrap_or_else(|| panic!("{text}: {source}"));
+        let is_light: bool = line.contains("rgb(254, 254, 254)");
+        assert_eq!(is_light, light, "{text}: {line}");
+    }
+    assert_eq!(source.matches("rgb(254, 254, 254)").count(), 2, "{source}");
+}
+
+/// A funnel prints no label that is wider than its bar.
+#[test]
+fn a_funnels_label_fits_its_bar() {
+    let source = extended_drawn(DARK_FUNNEL, &["1000", "300", "2", "0"], GREY_LABELS);
+    assert!(printing(&source, "300").is_some(), "{source}");
+    assert!(printing(&source, "2").is_none() && printing(&source, "0").is_none());
+}
+
+/// Recolouring the labels of very many points copies nothing for each: this
+/// took half a minute for 20,000.
+#[test]
+fn very_many_inner_labels_are_written_in_no_time() {
+    let values: Vec<String> = (0..12_000)
+        .map(|at| if at % 2 == 0 { "500" } else { "-500" }.to_string())
+        .collect();
+    let values: Vec<&str> = values.iter().map(String::as_str).collect();
+    let from = std::time::Instant::now();
+    let source = extended_drawn(INNER_WATERFALL, &values, GREY_LABELS);
+    assert!(source.contains("rgb(254, 254, 254)"));
+    let waterfall = from.elapsed();
+    assert!(waterfall.as_secs() < 30, "{waterfall:?}");
+}
+
+/// Sizes at the end of what a number holds, and what is none, leave a treemap
+/// and a sunburst without a length that is not finite.
+#[test]
+fn a_treemap_of_impossible_sizes_is_drawn() {
+    for layout in ["treemap", "sunburst"] {
+        let series = format!(
+            r#"<cx:series layoutId="{layout}"><cx:dataLabels><cx:visibility categoryName="1" value="1"/></cx:dataLabels><cx:dataId val="0"/></cx:series>"#
+        );
+        for values in [
+            &["1e308", "1e308", "1e308"][..],
+            &["inf", "1", "NaN"],
+            &["-1", "0", "1e-320"],
+            &["1e308", "1", "1e-320", "1e-320", "1e300"],
+        ] {
+            let source = extended_drawn(&series, values, "");
+            assert!(
+                !source.contains("infpt") && !source.contains("NaNpt"),
+                "{layout} {values:?}"
+            );
+            crate::render::pdf::compile_to_pdf(&source, &[], None, &[], false, false)
+                .unwrap_or_else(|error| panic!("{layout} {values:?}: {error}"));
+        }
+    }
+}
+
+/// Measured with PowerPoint's styles 401, 402 and 420 to 422: a part to which
+/// the style gives nothing is not drawn, and its text is small and black.
+#[test]
+fn a_style_without_a_look_draws_the_text_alone() {
+    let empty: String = [
+        "dataPoint",
+        "dataLabel",
+        "categoryAxis",
+        "valueAxis",
+        "gridlineMajor",
+    ]
+    .iter()
+    .map(|part| {
+        format!(
+            r#"<cs:{part}><cs:lnRef idx="0"/><cs:fillRef idx="0"/><cs:effectRef idx="0"/><cs:fontRef idx="minor"/></cs:{part}>"#
+        )
+    })
+    .collect();
+    let labels = r#"<cx:series layoutId="waterfall"><cx:dataLabels pos="outEnd"><cx:visibility value="1"/></cx:dataLabels><cx:dataId val="0"/></cx:series>"#;
+    let bare = extended_drawn(labels, &["30", "20"], &empty);
+    let bars = |source: &str| {
+        (source.lines())
+            .filter(|line| line.contains("rect(") && !line.contains("fill: none"))
+            .count()
+    };
+    assert_eq!(bars(&bare), 0, "{bare}");
+    for text in ["30", "20", "N0", "N1"] {
+        let line: &str = printing(&bare, text).unwrap_or_else(|| panic!("{text}: {bare}"));
+        assert!(line.contains("size: 8pt"), "{line}");
+    }
+    // A style that is silent about a part, or names a look of the theme's,
+    // leaves it drawn; so does a colour of the series' own.
+    assert_eq!(bars(&extended_drawn(labels, &["30", "20"], "")), 2);
+    let own = extended_drawn(DARK_FUNNEL, &["30", "20"], &empty);
+    assert_eq!(bars(&own), 2, "{own}");
 }

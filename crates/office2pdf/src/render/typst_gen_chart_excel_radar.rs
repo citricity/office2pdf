@@ -17,6 +17,8 @@ const LABEL_FOOT_DROP_EM: f64 = 1.22;
 /// this far under their rings, in ems.
 const VALUE_GAP_EM: f64 = 1.01;
 const VALUE_DROP_EM: f64 = 0.342;
+/// From a point to the middle of its label, as a share of the rings' radius.
+const POINT_LABEL_SHARE: f64 = 0.2;
 /// Categories a radar draws spokes for.
 const MAX_SPOKES: usize = 2000;
 
@@ -87,7 +89,13 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     }
     .max(MIN_PLOT_PT / 2.0);
     let centre: (f64, f64) = (area.x + area.w / 2.0, area.y + area.h / 2.0);
-    let scale: ValueScale = value_scale(chart, ChartValueAxisRole::Primary, area.h / 2.0, false);
+    // The outermost ring may carry the largest value itself.
+    let scale: ValueScale = value_scale(
+        &three_d::without_headroom(chart.clone()),
+        ChartValueAxisRole::Primary,
+        area.h / 2.0,
+        false,
+    );
     let turn = |index: usize| -> f64 { index as f64 / spokes as f64 * std::f64::consts::TAU };
     let place = |index: usize, share: f64| -> (f64, f64) {
         // A value that is not a number sits at the centre.
@@ -124,6 +132,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
             write_rule(out, centre, place(index, 1.0), &stroke);
         }
     }
+    let mut labels = String::new();
     for (at, series) in chart.series.iter().enumerate() {
         let color: String = series_color(series, at, 0, &chart.theme_accent_colors);
         let points: Vec<Option<(f64, f64)>> = (0..spokes)
@@ -133,6 +142,20 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
                     .map(|value| place(index, scale.fraction(value)))
             })
             .collect();
+        for (index, point) in points.iter().enumerate() {
+            let (Some((x, y)), Some(text)) = (
+                *point,
+                data_label_text_sharing(chart, series, index, 0.0, None),
+            ) else {
+                continue;
+            };
+            // A label stands on its spoke, beyond the point.
+            let label = labels::PointLabel::new(chart, series, index, &text, frame);
+            let (across, up): (f64, f64) = (turn(index).sin(), turn(index).cos());
+            let off: f64 = POINT_LABEL_SHARE * radius;
+            let middle: (f64, f64) = (x + across * off, y - up * off);
+            label.write(&mut labels, middle, (x, y));
+        }
         if details.radar_filled {
             let corners: Vec<(f64, f64)> =
                 points.iter().map(|point| point.unwrap_or(centre)).collect();
@@ -140,7 +163,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
             let _ = writeln!(
                 out,
                 "#place(top + left, polygon(fill: {}, stroke: {}, {}))",
-                fill_paint(series, &color),
+                fill_paint(series, &color, None),
                 bar_outline_stroke(series),
                 ring(&corners)
             );
@@ -239,6 +262,17 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
                 &escape_typst(text),
             );
         }
+    }
+    out.push_str(&labels);
+    let unit: Option<AxisTitle> = AxisTitle::of_unit(
+        chart,
+        ChartValueAxisRole::Primary,
+        (details.value_unit.as_ref())
+            .filter(|_| !chart.value_axis_deleted && !details.value_labels_hidden),
+        frame_w,
+    );
+    if let Some(unit) = &unit {
+        unit.write_beside_rings(out, chart, (centre.0 - radius, centre.1 - radius));
     }
     title.write(out, chart, frame);
     if let Some(legend) = &legend {

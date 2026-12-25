@@ -258,9 +258,7 @@ pub(super) fn parse_chart_xml_with_defaults(
     let mut grouping: Option<ChartGrouping> = None;
     let mut gap_width_percent: Option<f64> = None;
     let mut overlap_percent: Option<f64> = None;
-    let mut high_low_lines: Option<ChartLine> = None;
-    let mut drop_lines: Option<ChartLine> = None;
-    let mut up_down_bars: Option<crate::ir::ChartUpDownBars> = None;
+    let mut joins: Vec<crate::ir::ChartJoins> = Vec::new();
     let mut stack_lines: Option<ChartLine> = None;
     let mut stock: bool = false;
     let mut legend_position: Option<LegendPosition> = None;
@@ -542,9 +540,17 @@ pub(super) fn parse_chart_xml_with_defaults(
                         }
                         _ => plot.bar_band_layout(),
                     };
-                    high_low_lines = high_low_lines.or(plot.high_low_lines);
-                    drop_lines = drop_lines.or(plot.drop_lines);
-                    up_down_bars = up_down_bars.or(plot.up_down_bars);
+                    if plot.high_low_lines.is_some()
+                        || plot.drop_lines.is_some()
+                        || plot.up_down_bars.is_some()
+                    {
+                        joins.push(crate::ir::ChartJoins {
+                            series: family_first_series..series.len(),
+                            high_low_lines: plot.high_low_lines,
+                            drop_lines: plot.drop_lines,
+                            up_down_bars: plot.up_down_bars,
+                        });
+                    }
                     stock |= tag == b"stockChart";
                     if tag == b"barChart" {
                         stack_lines = stack_lines.or(plot.stack_lines);
@@ -743,6 +749,14 @@ pub(super) fn parse_chart_xml_with_defaults(
     // in document order.
     let xy_group: Option<crate::ir::ChartXyGroup> = xy_family.map(|(range, x_axis, y_axis)| {
         let range = range.start.min(series.len())..range.end.min(series.len());
+        // The groups after it move up.
+        joins.retain(|group| group.series.start != range.start);
+        for group in &mut joins {
+            if group.series.start >= range.end {
+                group.series.start -= range.len();
+                group.series.end -= range.len();
+            }
+        }
         crate::ir::ChartXyGroup {
             series: series.drain(range).collect(),
             x_axis: xy_axis(x_axis),
@@ -917,9 +931,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                     series_axis: series_axis_drawn,
                     ..view
                 }),
-                high_low_lines,
-                drop_lines,
-                up_down_bars,
+                joins,
                 stack_lines,
                 stock,
                 chart_style: style,
@@ -942,6 +954,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                 stated_category_title: category_axis.stated_title.clone(),
                 stated_value_title: value_axis.stated_title.clone(),
                 value_unit: value_axis.unit.clone(),
+                x_axis_unit: category_axis.unit.clone(),
                 secondary_value_unit: secondary_value_axis
                     .as_ref()
                     .and_then(|axis| axis.unit.clone()),
@@ -1382,7 +1395,8 @@ fn parse_chart_area_properties(
     let mut in_area_gradient: bool = false;
     let mut gradient_stop: Option<f64> = None;
     let mut gradient_stops: Vec<(f64, Color, f64)> = Vec::new();
-    let mut gradient_radial: bool = false;
+    let mut gradient_path: Option<crate::ir::GradientPathShape> = None;
+    let mut gradient_focus: (f32, f32) = (0.5, 0.5);
     let mut gradient_angle_deg: f64 = 0.0;
 
     loop {
@@ -1411,7 +1425,12 @@ fn parse_chart_area_properties(
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e))
                 if in_area_gradient && e.local_name().as_ref() == b"path" =>
             {
-                gradient_radial = true;
+                gradient_path = Some(gradient_path_shape(e));
+            }
+            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e))
+                if in_area_gradient && e.local_name().as_ref() == b"fillToRect" =>
+            {
+                gradient_focus = gradient_focus_of(e);
             }
             Ok(Event::Start(ref e))
                 if gradient_stop.is_some()
@@ -1511,7 +1530,8 @@ fn parse_chart_area_properties(
         fill = ChartAreaFill::Gradient(crate::ir::ChartAreaGradient {
             start: first.1,
             end: last.1,
-            radial: gradient_radial,
+            path: gradient_path,
+            focus: gradient_focus,
             angle_deg: gradient_angle_deg,
             stop_positions: flat_ends(&gradient_stops),
             stop_opacities: (first.2, last.2),
@@ -1889,10 +1909,10 @@ fn parse_axis_scaling(reader: &mut Reader<&[u8]>, axis: &mut Axis) {
     axis.max = max;
 }
 
-/// The placeholder Office prints for an axis `<c:title>` with no `<c:tx>`.
 /// The words Office prints for a chart title that states none.
 pub(crate) const AUTOMATIC_CHART_TITLE: &str = "Chart Title";
 
+/// The placeholder Office prints for an axis `<c:title>` with no `<c:tx>`.
 const AUTOMATIC_AXIS_TITLE: &str = "Axis Title";
 
 /// Read an axis element, consuming it to `end_tag`.
@@ -3077,14 +3097,15 @@ fn parse_up_down_bars(
     scheme: &SchemeColors<'_>,
 ) -> crate::ir::ChartUpDownBars {
     use crate::ir::ChartBoxLook;
+    // The text colour, black as a rule, at a twentieth and at all but one.
     let plain = |fill: Color| ChartBoxLook {
         fill: ChartAreaFill::Solid(fill),
         outline: ChartLine::Automatic,
     };
     let mut bars = crate::ir::ChartUpDownBars {
         gap_width_percent: 150.0,
-        up: plain(Color::new(255, 255, 255)),
-        down: plain(Color::new(0, 0, 0)),
+        up: plain(Color::new(249, 249, 249)),
+        down: plain(Color::new(63, 63, 63)),
     };
     let mut rising: bool = true;
     loop {
@@ -4405,7 +4426,8 @@ fn parse_gradient(
 ) -> Option<crate::ir::ChartAreaGradient> {
     let mut stop: Option<f64> = None;
     let mut stops: Vec<(f64, Color, f64)> = Vec::new();
-    let mut radial: bool = false;
+    let mut path: Option<crate::ir::GradientPathShape> = None;
+    let mut focus: (f32, f32) = (0.5, 0.5);
     let mut angle_deg: f64 = 0.0;
     loop {
         let event = reader.read_event();
@@ -4422,7 +4444,8 @@ fn parse_gradient(
                         .and_then(|ang| parse_finite(&ang))
                         .map_or(0.0, |ang| (ang / 60_000.0) % 360.0);
                 }
-                b"path" => radial = true,
+                b"path" => path = Some(gradient_path_shape(e)),
+                b"fillToRect" => focus = gradient_focus_of(e),
                 b"srgbClr" | b"schemeClr" | b"sysClr" | b"prstClr" => {
                     color = Some(if matches!(event, Ok(Event::Start(_))) {
                         drawingml::parse_color_from_start(reader, e, scheme)
@@ -4447,7 +4470,8 @@ fn parse_gradient(
     Some(crate::ir::ChartAreaGradient {
         start: first.1,
         end: last.1,
-        radial,
+        path,
+        focus,
         angle_deg,
         stop_positions: flat_ends(&stops),
         stop_opacities: (first.2, last.2),
@@ -4455,16 +4479,46 @@ fn parse_gradient(
     })
 }
 
+/// What `<a:path path="…">` spreads outwards as.
+fn gradient_path_shape(element: &BytesStart<'_>) -> crate::ir::GradientPathShape {
+    use crate::ir::GradientPathShape;
+    match xml_util::get_attr_str(element, b"path").as_deref() {
+        Some("circle") => GradientPathShape::Circle,
+        Some("rect") => GradientPathShape::Rectangle,
+        _ => GradientPathShape::Shape,
+    }
+}
+
+/// The middle of `<a:fillToRect>`, whose sides are stated as insets, in shares
+/// of the width and the height.
+fn gradient_focus_of(element: &BytesStart<'_>) -> (f32, f32) {
+    let inset = |name: &[u8]| -> f64 {
+        xml_util::get_attr_str(element, name)
+            .and_then(|share| parse_finite(&share))
+            .map_or(0.0, |share| (share / 100_000.0).clamp(0.0, 1.0))
+    };
+    let middle =
+        |near: &[u8], far: &[u8]| ((inset(near) + 1.0 - inset(far)) / 2.0).clamp(0.0, 1.0) as f32;
+    (middle(b"l", b"r"), middle(b"t", b"b"))
+}
+
+/// Whether two stops of a gradient paint alike.
+fn same_stop(one: &(f64, Color, f64), other: &(f64, Color, f64)) -> bool {
+    one.1 == other.1 && (one.2 - other.2).abs() < 1e-6
+}
+
 /// Where a gradient of ordered stops leaves its first colour and where it
 /// reaches its last: the stops next to an end may repeat it.
 fn flat_ends(stops: &[(f64, Color, f64)]) -> (f64, f64) {
-    let same = |one: &(f64, Color, f64), other: &(f64, Color, f64)| {
-        one.1 == other.1 && (one.2 - other.2).abs() < 1e-6
-    };
+    let same = same_stop;
     let place = |stop: Option<&(f64, Color, f64)>| stop.map_or(0.0, |stop| stop.0.clamp(0.0, 1.0));
     let (Some(first), Some(last)) = (stops.first(), stops.last()) else {
         return (0.0, 1.0);
     };
+    if first.0 == last.0 {
+        // All at one place: from end to end.
+        return (0.0, 1.0);
+    }
     if stops.iter().all(|stop| same(stop, first)) {
         return (place(Some(first)), place(Some(last)));
     }
@@ -4480,16 +4534,42 @@ fn flat_ends(stops: &[(f64, Color, f64)]) -> (f64, f64) {
     )
 }
 
-/// The ordered stops between the two [`flat_ends`], the first few of them.
+/// The ordered stops between the two [`flat_ends`]; of more than there is room
+/// for, some at even places among them.
 fn middle_stops(
     stops: &[(f64, Color, f64)],
 ) -> [Option<(f32, Color, f32)>; crate::ir::CHART_GRADIENT_MIDDLE_STOPS] {
-    let (from, to) = flat_ends(stops);
-    let mut between = stops
+    // By their order, not their places: two colours at one place are an edge.
+    let runs = |stop: Option<&(f64, Color, f64)>, back: bool| -> usize {
+        let Some(end) = stop else { return 0 };
+        if back {
+            (stops.iter().rev())
+                .take_while(|stop| same_stop(stop, end))
+                .count()
+        } else {
+            (stops.iter())
+                .take_while(|stop| same_stop(stop, end))
+                .count()
+        }
+    };
+    let from: usize = runs(stops.first(), false);
+    let to: usize = stops.len() - runs(stops.last(), true);
+    let between: Vec<(f32, Color, f32)> = stops
+        .get(from..to)
+        .unwrap_or_default()
         .iter()
-        .filter(|(at, _, _)| *at > from && *at < to)
-        .map(|(at, color, opacity)| (*at as f32, *color, *opacity as f32));
-    std::array::from_fn(|_| between.next())
+        .map(|(at, color, opacity)| (*at as f32, *color, *opacity as f32))
+        .collect();
+    let room: usize = crate::ir::CHART_GRADIENT_MIDDLE_STOPS;
+    std::array::from_fn(|place| {
+        let at: usize = if between.len() > room {
+            // The middle of each of as many even runs.
+            (2 * place + 1) * between.len() / (2 * room)
+        } else {
+            place
+        };
+        between.get(at).copied()
+    })
 }
 
 /// Read only the chart style's direct dataPointLine shape properties. Other

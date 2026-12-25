@@ -503,3 +503,51 @@ fn a_freeforms_faces_share_the_gradient_over_what_is_drawn() {
         assert!((from - first).abs() < 1e-9 && (to - last).abs() < 1e-9);
     }
 }
+
+/// PowerPoint lays a callout's fill on its box, however far the leader runs,
+/// and the gradient of its line on box and leader together.
+#[test]
+fn a_callouts_leader_widens_its_lines_gradient_only() {
+    let paint = r#"<a:gradFill rotWithShape="KEEPS"><a:gsLst><a:gs pos="0"><a:srgbClr val="FFFF00"/></a:gs><a:gs pos="100000"><a:srgbClr val="00B0F0"/></a:gs></a:gsLst><a:lin ang="0" scaled="0"/></a:gradFill>"#;
+    let freeform = r#"<a:custGeom><a:pathLst><a:path w="100" h="100"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="50" y="0"/></a:lnTo><a:lnTo><a:pt x="50" y="50"/></a:lnTo><a:lnTo><a:pt x="0" y="50"/></a:lnTo><a:close/></a:path><a:path w="100" h="100" fill="none"><a:moveTo><a:pt x="50" y="50"/></a:moveTo><a:lnTo><a:pt x="100" y="100"/></a:lnTo></a:path></a:pathLst></a:custGeom>"#;
+    let callout = r#"<a:prstGeom prst="borderCallout1"><a:avLst/></a:prstGeom>"#;
+    // The leader starts at -8333 and ends at -38333 of the width.
+    let far = 0.38333 / 1.38333;
+    let of_callout = [(far, 1.0), (0.0, 0.3 / 1.38333)];
+    for (geometry, lines) in [(freeform, [(0.0, 0.5), (0.5, 1.0)]), (callout, of_callout)] {
+        for keeps in ["1", "0"] {
+            let paint = paint.replace("KEEPS", keeps);
+            let xfrm = XFRM.to_string();
+            let page = page(&[sp(
+                "",
+                &format!(r#"{xfrm}{geometry}{paint}<a:ln w="38100">{paint}</a:ln>"#),
+                "",
+            )]);
+            let near = |window: Option<(f64, f64)>, (from, to): (f64, f64)| {
+                let (start, end) = window.unwrap_or((0.0, 1.0));
+                assert!(
+                    (start - from).abs() < 1e-3 && (end - to).abs() < 1e-3,
+                    "{geometry} {keeps}: {start} {end}, not {from} {to}"
+                );
+            };
+            let shapes: Vec<&Shape> = page.elements.iter().map(get_shape).collect();
+            assert_eq!(shapes.len(), 2);
+            near(shapes[0].gradient_fill.as_ref().unwrap().window, (0.0, 1.0));
+            for (shape, line) in shapes.iter().zip(lines) {
+                near(shape.stroke_gradient.as_ref().unwrap().window, line);
+            }
+        }
+    }
+}
+
+/// A face without a line stays without one under a gradient that spreads.
+#[test]
+fn a_round_gradient_brings_no_line_of_its_own() {
+    let paint = r#"<a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:srgbClr val="FFFF00"/></a:gs><a:gs pos="100000"><a:srgbClr val="00B0F0"/></a:gs></a:gsLst><a:path path="circle"><a:fillToRect l="50000" t="50000" r="50000" b="50000"/></a:path></a:gradFill><a:ln w="12700"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln>"#;
+    let callout = r#"<a:prstGeom prst="callout1"><a:avLst/></a:prstGeom>"#;
+    let page = page(&[sp("", &format!("{XFRM}{callout}{paint}"), "")]);
+    let face = get_shape(&page.elements[0]);
+    assert!(face.gradient_fill.is_some());
+    let line = face.stroke.as_ref().expect("a word on the line");
+    assert_eq!(line.style, BorderLineStyle::None);
+}
