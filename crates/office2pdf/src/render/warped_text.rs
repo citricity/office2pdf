@@ -362,9 +362,11 @@ fn set_plainly(
     turned
 }
 
+type Items = Vec<(Point, FrameItem)>;
+
 /// The first and the last of the markers of a frame's runs with effects.
-fn run_marks(frame: &Frame) -> (Vec<(Point, FrameItem)>, Vec<(Point, FrameItem)>) {
-    fn gather(frame: &Frame, marks: &mut Vec<(Point, FrameItem)>) {
+fn run_marks(frame: &Frame) -> (Items, Items) {
+    fn gather(frame: &Frame, marks: &mut Items) {
         for (_, item) in frame.items() {
             match item {
                 FrameItem::Group(group) => gather(&group.frame, marks),
