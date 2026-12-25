@@ -1,7 +1,9 @@
 //! Pictures the theme's fill styles paint shapes with (`a:fillRef` to a
 //! `a:blipFill`), as the intense shape styles of Office's textured themes do.
 
+use std::collections::HashMap;
 use std::io::Read;
+use std::sync::{Mutex, OnceLock};
 
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -10,15 +12,46 @@ use zip::ZipArchive;
 use super::super::xml_util::get_attr_str;
 use super::duotone::{PictureTones, read_duotone};
 use super::package::load_slide_images;
+use super::slides::Drawn;
 use super::theme::{ColorMapData, ThemeData, keeps_to_page};
 use super::tiled_fill::{PictureTile, read_tile};
 use super::{SlideImageMap, parse_src_rect};
 use crate::ir::{Color, ImageCrop};
 
+/// Whether a picture among those of a slide is a theme's.
+pub(super) fn is_themes(id: &str) -> bool {
+    id.starts_with("theme:")
+}
+
 /// The key of a theme's picture among those of a slide. No relationship id
 /// holds a colon.
 fn key(id: &str) -> String {
     format!("theme:{id}")
+}
+
+/// A theme's pictures, read once for the whole deck, and what has been made of
+/// them: a deck may paint every shape of every slide with the same one.
+#[derive(Debug, Default)]
+pub(super) struct ThemePictures {
+    read: OnceLock<SlideImageMap>,
+    made: Mutex<HashMap<String, Drawn>>,
+}
+
+impl ThemePictures {
+    /// What `make` makes, or made of the same picture and `settings` before.
+    pub(super) fn once(
+        &self,
+        settings: &dyn std::fmt::Debug,
+        make: impl FnOnce() -> Option<Drawn>,
+    ) -> Option<Drawn> {
+        let key: String = format!("{settings:?}");
+        if let Some(made) = self.made.lock().ok()?.get(&key) {
+            return Some(made.clone());
+        }
+        let made: Drawn = make()?;
+        self.made.lock().ok()?.insert(key, made.clone());
+        Some(made)
+    }
 }
 
 /// Put the pictures of the theme's fill styles among a part's own.
@@ -31,9 +64,17 @@ pub(super) fn add_theme_pictures<R: Read + std::io::Seek>(
     if theme.part.is_empty() || !theme.fill_styles.iter().any(has_pictures) {
         return;
     }
-    for (id, asset) in load_slide_images(&theme.part, archive) {
-        images.insert(key(&id), asset);
-    }
+    let pictures = theme.pictures.read.get_or_init(|| {
+        load_slide_images(&theme.part, archive)
+            .into_iter()
+            .map(|(id, asset)| (key(&id), asset))
+            .collect()
+    });
+    images.extend(
+        pictures
+            .iter()
+            .map(|(id, asset)| (id.clone(), asset.clone())),
+    );
 }
 
 /// The picture of one of the theme's fill styles.
