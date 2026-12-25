@@ -4817,6 +4817,38 @@ fn text_set_in_capitals_is_printed_in_them() {
     );
 }
 
+/// Two colours at one place are a sharp edge, and a colour that shares its place
+/// with the end of a run is not lost.
+#[test]
+fn a_gradients_hard_edges_stay() {
+    let (red, white, blue) = (
+        Color::new(255, 0, 0),
+        Color::new(255, 255, 255),
+        Color::new(0, 0, 255),
+    );
+    let edge = [
+        (0.0, red, 1.0),
+        (0.5, red, 1.0),
+        (0.5, blue, 1.0),
+        (1.0, blue, 1.0),
+    ];
+    assert_eq!(flat_ends(&edge), (0.5, 0.5));
+    assert_eq!(middle_stops(&edge).iter().flatten().count(), 0);
+    let through = [
+        (0.0, red, 1.0),
+        (0.5, red, 1.0),
+        (0.5, white, 1.0),
+        (1.0, blue, 1.0),
+    ];
+    let kept: Vec<Color> = (middle_stops(&through).iter().flatten())
+        .map(|(_, color, _)| *color)
+        .collect();
+    assert_eq!(kept, [white]);
+    // Nothing to tell apart, and all at one place.
+    assert_eq!(middle_stops(&[(0.2, red, 1.0), (0.7, red, 1.0)]), [None; 6]);
+    assert_eq!(flat_ends(&[(0.4, red, 1.0), (0.4, blue, 1.0)]), (0.0, 1.0));
+}
+
 /// Of more stops than a gradient keeps, some at even places stay, first and
 /// last of all among them the ends.
 #[test]

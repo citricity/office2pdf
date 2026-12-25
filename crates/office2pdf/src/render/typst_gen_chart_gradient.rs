@@ -8,6 +8,9 @@ use crate::ir::{ChartAreaGradient, GradientPathShape, GradientStop};
 /// Below this width or height the ease of a two-colour gradient is not to be
 /// seen, and a chart may hold thousands of such bars.
 const EASE_FROM_PT: f64 = 2.0;
+/// Below this one the sides of a rectangular gradient are not to be told from a
+/// radial one, which costs a tenth of the memory.
+const SIDES_FROM_PT: f64 = 4.0;
 /// A radial paint that reaches its last colour in the corners.
 const CORNER_RADIUS: &str = "70.711%";
 
@@ -44,13 +47,6 @@ fn stops(gradient: &ChartAreaGradient, fine: bool) -> String {
         && to >= 1.0
         && gradient.start != gradient.end
         && stated.iter().all(|stop| stop.alpha.is_none());
-    if from >= to {
-        // All at one place, or not at all: from end to end.
-        stated[0].position = 0.0;
-        if let Some(last) = stated.last_mut() {
-            last.position = 1.0;
-        }
-    }
     let drawn: Vec<GradientStop> = path_gradients::drawn_stops(&GradientFill {
         stops: stated,
         eased,
@@ -102,6 +98,9 @@ pub(super) fn paint(gradient: &ChartAreaGradient, size: Option<(f64, f64)>) -> S
             format_f64(across),
         ));
     }
+    if w.min(h) < SIDES_FROM_PT {
+        return format!("gradient.radial({stops}, radius: {CORNER_RADIUS})");
+    }
     // From the focus to each side, the colours keep level with the side.
     let focus: (f64, f64) = (
         f64::from(gradient.focus.0).clamp(0.0, 1.0) * w,
@@ -113,17 +112,22 @@ pub(super) fn paint(gradient: &ChartAreaGradient, size: Option<(f64, f64)>) -> S
         ((0.0, 0.0), (w, 0.0), focus.1, 270),
         ((0.0, h), (w, h), h - focus.1, 90),
     ];
+    let opaque: bool = gradient.stop_opacities.0 >= 1.0
+        && gradient.stop_opacities.1 >= 1.0
+        && (gradient.middle.iter().flatten()).all(|(_, _, opacity)| *opacity >= 1.0);
+    // The sides share their edges, so a hairline closes the seams. Where they
+    // let through what is behind them, it would show as a cross itself.
+    let stroke: &str = if opaque { "0.1pt + side" } else { "none" };
     let mut body = String::new();
     for (from, to, reach, angle) in sides {
         if reach < 0.01 {
             continue;
         }
         let point = |(x, y): (f64, f64)| format!("({}pt, {}pt)", format_f64(x), format_f64(y));
-        let paint: String = format!("gradient.linear({stops}, angle: {angle}deg)");
-        // The sides share their edges, so a hairline closes the seams.
         let _ = write!(
             body,
-            "place(top + left, polygon(fill: {paint}, stroke: 0.1pt + {paint}, {}, {}, {})); ",
+            "let side = gradient.linear({stops}, angle: {angle}deg); \
+             place(top + left, polygon(fill: side, stroke: {stroke}, {}, {}, {})); ",
             point(focus),
             point(from),
             point(to),
@@ -189,9 +193,36 @@ mod tests {
     }
 
     #[test]
+    fn a_translucent_rectangle_has_no_strokes_over_its_sides() {
+        let mut gradient: ChartAreaGradient = plain(Some(GradientPathShape::Rectangle));
+        assert!(paint(&gradient, Some((30.0, 40.0))).contains("stroke: 0.1pt + side"));
+        gradient.stop_opacities = (0.5, 0.5);
+        let paint: String = paint(&gradient, Some((30.0, 40.0)));
+        assert!(
+            paint.contains("stroke: none") && !paint.contains("0.1pt"),
+            "{paint}"
+        );
+    }
+
+    #[test]
+    fn a_tiny_rectangle_is_radial() {
+        let gradient: ChartAreaGradient = plain(Some(GradientPathShape::Rectangle));
+        assert!(paint(&gradient, Some((3.0, 40.0))).starts_with("gradient.radial("));
+    }
+
+    #[test]
+    fn two_colours_at_one_place_meet_in_an_edge() {
+        let mut gradient: ChartAreaGradient = plain(None);
+        gradient.stop_positions = (0.5, 0.5);
+        let paint: String = paint(&gradient, None);
+        assert_eq!(paint.matches(", 50%)").count(), 2, "{paint}");
+    }
+
+    #[test]
     fn marks_without_a_size_or_a_range_still_have_a_paint() {
         let mut gradient: ChartAreaGradient = plain(Some(GradientPathShape::Circle));
         gradient.stop_positions = (0.4, 0.4);
+        // Both at one place: an edge there, not a blend.
         for size in [None, Some((0.0, 10.0)), Some((0.01, 10.0))] {
             let paint: String = paint(&gradient, size);
             assert!(paint.starts_with("gradient.radial("), "{paint}");
