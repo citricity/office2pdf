@@ -7686,7 +7686,10 @@ fn kerning_param(style: &TextStyle, kerning_text: KerningText<'_>) -> Option<Str
             return Some("kerning: false".to_string());
         }
     }
-    let pair_kerning: PairKerning = style.pair_kerning?;
+    // Excel kerns none of a sheet's text, which includes what the grid has no
+    // correction for.
+    let on_sheet = sheet_advance_grid_scale().map(|_| PairKerning::Never);
+    let pair_kerning: PairKerning = style.pair_kerning.or(on_sheet)?;
     let kerns: bool = pair_kerning.applies_at(style.font_size)
         || rtl_shaping_exemption_is_active()
         || match kerning_text {
