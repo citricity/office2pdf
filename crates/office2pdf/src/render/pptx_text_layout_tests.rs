@@ -835,6 +835,28 @@ fn a_tab_goes_to_the_margin_then_to_the_stops() {
 }
 
 #[test]
+fn small_capitals_are_kerned_by_the_size_of_their_run_and_shrink_only_once() {
+    let last = |change: &dyn Fn(&mut TextStyle)| {
+        let mut run = run("avavav", FACE, 12.0);
+        run.style.small_caps = Some(true);
+        change(&mut run.style);
+        let glyphs = Text::of(vec![vec![run]]).glyphs();
+        (glyphs[5].x - LEFT, glyphs[5].size)
+    };
+    let kerned_from = |points| {
+        last(&|style: &mut TextStyle| {
+            style.pair_kerning = Some(PairKerning::AtOrAbovePt(points));
+        })
+        .0
+    };
+    assert!(kerned_from(12.0) < kerned_from(12.5) - 1.0);
+    let raised = last(&|style: &mut TextStyle| {
+        style.baseline_shift = Some(crate::ir::BaselineShiftEm(0.3));
+    });
+    assert_near(raised.1, 12.0);
+}
+
+#[test]
 fn a_decimal_tab_lines_up_the_point_or_the_end_of_the_number() {
     // Where the text after the tab starts, before the stop at 150.
     let before = |runs: &[&str], comma: bool| {

@@ -514,6 +514,16 @@ impl PairKerning {
         }
     }
 
+    /// The model for letters that are drawn smaller than the run of
+    /// `font_size_pt` they belong to, whose size still decides.
+    pub fn at_part_of(self, font_size_pt: f64) -> Self {
+        if self.applies_at(Some(font_size_pt)) {
+            PairKerning::AtOrAbovePt(0.0)
+        } else {
+            PairKerning::Never
+        }
+    }
+
     /// Whether kerning applies to a run set at `font_size_pt`.
     ///
     /// The comparison is inclusive: Word kerns text *at* the threshold, so a

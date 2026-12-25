@@ -1128,6 +1128,9 @@ impl Items<'_, '_> {
         let directions = std::mem::take(&mut self.directions);
         let mut start = 0;
         let is_small = |character: char| character.is_lowercase();
+        // Raised and lowered text is small already.
+        let is_shifted = (run.style.baseline_shift)
+            .is_some_and(|crate::ir::BaselineShiftEm(shift)| shift != 0.0);
         while let Some(first) = run.text[start..].chars().next() {
             let end = run.text[start..]
                 .find(|character| is_small(character) != is_small(first))
@@ -1140,8 +1143,11 @@ impl Items<'_, '_> {
                 &run.text[start..end],
                 directions.get(before..).unwrap_or_default(),
             );
-            if is_small(first) {
-                part.style.font_size = Some(font_size(&run.style) * SMALL_CAPS_SCALE);
+            if is_small(first) && !is_shifted {
+                let size = font_size(&run.style);
+                part.style.font_size = Some(size * SMALL_CAPS_SCALE);
+                part.style.pair_kerning =
+                    (run.style.pair_kerning).map(|kerning| kerning.at_part_of(size));
             }
             self.plain(&part);
             start = end;
