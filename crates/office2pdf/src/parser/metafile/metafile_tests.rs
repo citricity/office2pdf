@@ -643,3 +643,19 @@ fn every_paint_of_a_metafile_takes_its_new_colour() {
     );
     assert!(super::map_colors("fill=\"#é".as_bytes(), |color| color).is_some());
 }
+
+/// The search for one kind of paint must not run through the whole drawing
+/// again at each of the others.
+#[test]
+fn a_metafile_of_many_paths_is_recoloured_in_one_pass() {
+    let path = r##"<path d="M0 0L1 1" fill="#ff0000" stroke="#0000ff"/>"##;
+    let svg = path.repeat(200_000);
+    let started = std::time::Instant::now();
+    let swapped = super::map_colors(svg.as_bytes(), |color| {
+        crate::ir::Color::new(color.b, color.g, color.r)
+    });
+    // Some milliseconds; minutes when it starts over at each colour.
+    assert!(started.elapsed().as_secs() < 10);
+    let expected = r##"<path d="M0 0L1 1" fill="#0000ff" stroke="#ff0000"/>"##.repeat(200_000);
+    assert!(swapped.unwrap() == expected.as_bytes());
+}
