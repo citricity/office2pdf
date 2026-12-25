@@ -8,7 +8,8 @@
 //! - A cell's text is laid out like a text box's (see `pptx_text_layout.rs`).
 //!   Turned text wraps at the row height and never grows the row.
 //! - Fills are painted first, then the inner lines, vertical before
-//!   horizontal, then the outline. Lines are centred on the grid.
+//!   horizontal, then the outline, then the cells' diagonals. Lines are
+//!   centred on the grid.
 //! - Each fill and line casts the table's shadow on its own; the text casts
 //!   none. A shadow that is neither blurred nor transparent is drawn in shapes,
 //!   any other as a bitmap, in which PowerPoint swaps red and blue.
@@ -147,11 +148,19 @@ fn write_cell(
     };
     let fill = fill_source(&cell.fill, styles);
     let padding = &text.padding;
+    let diagonals: String = cell
+        .diagonals
+        .iter()
+        .enumerate()
+        .filter_map(|(at, line)| line.as_ref().map(|line| (at == 1, line)))
+        .filter(|(_, (side, _))| side.width > 0.0)
+        .map(|(rises, (side, alpha))| format!("({rises}, {}),", stroke_source(side, *alpha)))
+        .collect();
     let _ = writeln!(
         out,
         "(row: {}, col: {}, rows: {}, cols: {}, w: {}, left: {}, top: {}, pad: {}, anchor: {}, \
          center: {}, wrap: {}, turn: {turn}, {fill}, \
-         paras: ({paragraphs})),",
+         diagonals: ({diagonals}), paras: ({paragraphs})),",
         cell.row,
         cell.column,
         cell.row_span,
@@ -173,20 +182,9 @@ fn write_line(out: &mut String, line: &PowerPointTableLine) {
         return;
     }
     let double = side.style == BorderLineStyle::Double;
-    let width = if double { side.width / 3.0 } else { side.width };
-    let dash = match drawingml_dash_array_pt(side.style, side.width) {
-        Some(pattern) => format!(
-            "({})",
-            pattern
-                .iter()
-                .map(|length| format!("{}pt,", number(*length)))
-                .collect::<String>()
-        ),
-        None => "none".to_string(),
-    };
     let _ = writeln!(
         out,
-        "({}, {}, {}, {}, {}, {}, {double}, {}, (paint: {}, thickness: {}pt, dash: {dash}), {}),",
+        "({}, {}, {}, {}, {}, {}, {double}, {}, {}, {}),",
         line.vertical,
         line.index,
         line.from,
@@ -194,10 +192,34 @@ fn write_line(out: &mut String, line: &PowerPointTableLine) {
         number(line.extends_before_pt),
         number(line.extends_after_pt),
         number(side.width),
-        paint(&side.color, line.alpha),
-        number(width),
+        stroke_source(side, line.alpha),
         opacity(line.alpha),
     );
+}
+
+/// A line as a Typst stroke; a double one as either of its two lines.
+fn stroke_source(side: &BorderSide, alpha: Option<f64>) -> String {
+    let double = side.style == BorderLineStyle::Double;
+    let width = if double { side.width / 3.0 } else { side.width };
+    let dash = match drawingml_dash_array_pt(side.style, side.width) {
+        Some(pattern) => format!(
+            "({})",
+            super::fmt::capped_dash_array(&pattern, side.width, side.cap)
+                .map(|length| format!("{}pt,", number(length)))
+                .collect::<String>()
+        ),
+        None => "none".to_string(),
+    };
+    let cap = match side.cap {
+        LineCap::Flat => "butt",
+        LineCap::Round => "round",
+        LineCap::Square => "square",
+    };
+    format!(
+        "(paint: {}, thickness: {}pt, dash: {dash}, cap: \"{cap}\")",
+        paint(&side.color, alpha),
+        number(width),
+    )
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

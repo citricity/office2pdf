@@ -343,3 +343,24 @@ fn a_revolving_camera_turns_a_gradient_that_keeps_to_the_page() {
     let turned = XFRM.replace("<a:xfrm>", r#"<a:xfrm rot="5400000">"#);
     assert_eq!(gradient(&turned, ""), (Some(90.0), 270.0));
 }
+
+/// A gradient that keeps to the page runs over what the turned outline
+/// reaches. A freeform's is laid on what is drawn, however little of the box.
+#[test]
+fn a_turned_freeforms_gradient_runs_over_what_is_drawn() {
+    let window = |geometry: &str| {
+        let fill = r#"<a:gradFill rotWithShape="0"><a:gsLst><a:gs pos="0"><a:srgbClr val="FFFF00"/></a:gs><a:gs pos="100000"><a:srgbClr val="00B0F0"/></a:gs></a:gsLst><a:lin ang="0" scaled="0"/></a:gradFill>"#;
+        let xfrm = XFRM.replace("<a:xfrm>", r#"<a:xfrm rot="5400000">"#);
+        let page = page(&[sp("", &format!("{xfrm}{geometry}{fill}"), "")]);
+        let shape = get_shape(&page.elements[0]);
+        shape.gradient_fill.as_ref().expect("a gradient").window
+    };
+    let half = r#"<a:custGeom><a:pathLst><a:path w="10" h="10"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="10" y="0"/></a:lnTo><a:lnTo><a:pt x="10" y="5"/></a:lnTo><a:lnTo><a:pt x="0" y="5"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>"#;
+    let near = |window: Option<(f64, f64)>| {
+        let (from, to) = window.unwrap_or((0.0, 1.0));
+        from.abs() < 1e-6 && (to - 1.0).abs() < 1e-6
+    };
+    assert!(near(window(RECT)));
+    assert!(near(window(half)));
+    assert!(!near(window(&RECT.replace("rect", "wave"))));
+}

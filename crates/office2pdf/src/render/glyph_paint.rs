@@ -55,27 +55,33 @@ pub(super) fn glyph_fill_param(style: &TextStyle) -> Option<String> {
         GlyphFill::Hollow => param.push_str("rgb(0, 0, 0, 0)"),
         GlyphFill::Gradient(gradient) if gradient.stops.len() < 2 => return None,
         GlyphFill::Gradient(gradient) => {
-            let mut fill: String = spreading_gradient(gradient);
-            fill.truncate(fill.len() - 1);
-            param.push_str(&fill);
-            param.push_str(", relative: \"parent\")");
+            param.push_str(&line_gradient(gradient));
         }
     }
     Some(param)
 }
 
+/// A gradient that runs over the text's line, not over each glyph.
+fn line_gradient(gradient: &GradientFill) -> String {
+    let mut paint: String = spreading_gradient(gradient);
+    paint.truncate(paint.len() - 1);
+    paint.push_str(", relative: \"parent\")");
+    paint
+}
+
 /// The `stroke` of a run whose glyphs are outlined.
 pub(super) fn glyph_outline_param(style: &TextStyle) -> Option<String> {
-    let outline = style.glyph_outline?;
+    let outline = style.glyph_outline.as_ref()?;
     if outline.width <= 0.0 || !outline.width.is_finite() {
         return None;
     }
-    let paint: String = match outline.alpha {
-        Some(alpha) => rgb_with_alpha(
+    let paint: String = match (&outline.gradient, outline.alpha) {
+        (Some(gradient), _) => line_gradient(gradient),
+        (None, Some(alpha)) => rgb_with_alpha(
             &outline.color,
             (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
         ),
-        None => rgb(&outline.color),
+        (None, None) => rgb(&outline.color),
     };
     let mut param = String::new();
     let _ = write!(
@@ -86,15 +92,20 @@ pub(super) fn glyph_outline_param(style: &TextStyle) -> Option<String> {
     Some(param)
 }
 
-/// The gradient of a text item's own fill, if it is stated over its container.
+/// The gradient of a text item's own fill, or else of its outline, which are
+/// stated over its container.
 fn text_gradient(item: &FrameItem) -> Option<&Gradient> {
-    match item {
-        FrameItem::Text(text) => match &text.fill {
+    let FrameItem::Text(text) = item else {
+        return None;
+    };
+    let outline = text.stroke.as_ref().map(|stroke| &stroke.paint);
+    [Some(&text.fill), outline]
+        .into_iter()
+        .flatten()
+        .find_map(|paint| match paint {
             Paint::Gradient(gradient) => Some(gradient),
             _ => None,
-        },
-        _ => None,
-    }
+        })
 }
 
 /// One line's share of a gradient.

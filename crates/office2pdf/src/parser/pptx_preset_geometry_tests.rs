@@ -155,6 +155,34 @@ fn a_closed_part_beside_an_open_one_with_ends_keeps_its_outline() {
     assert_eq!(stroked, [1, 0], "the box, then the line with its end");
 }
 
+/// The lid of a can shows the top of the gradient that runs down all of it.
+#[test]
+fn a_gradient_lies_on_the_shape_and_not_on_each_face() {
+    let face = |top: f64, bottom: f64| {
+        [Subpath::closed_outline(vec![
+            (0.0, top),
+            (1.0, top),
+            (1.0, bottom),
+        ])]
+    };
+    let down = crate::ir::GradientFill {
+        angle: 90.0,
+        ..Default::default()
+    };
+    let part = |gradient: &crate::ir::GradientFill, top: f64, bottom: f64| {
+        let (from, to) = shown_part(gradient, &face(top, bottom), (300.0, 100.0)).unwrap();
+        ((from * 1e6).round() / 1e6, (to * 1e6).round() / 1e6)
+    };
+    assert_eq!(part(&down, 0.0, 0.25), (0.0, 0.25));
+    let half = crate::ir::GradientFill {
+        window: Some((0.0, 0.5)),
+        ..down.clone()
+    };
+    assert_eq!(part(&half, 0.5, 1.0), (0.25, 0.5));
+    assert_eq!(shown_part(&down, &[], (300.0, 100.0)), None);
+    assert_eq!(shown_part(&down, &face(0.0, 1.0), (0.0, 0.0)), None);
+}
+
 /// ECMA-376's own file swaps the top and the right of this one's.
 #[test]
 fn a_pie_holds_its_text_in_its_inscribed_box() {
@@ -179,5 +207,18 @@ fn a_preset_without_a_text_rectangle_starts_its_text_at_the_corner() {
             (0.0, 0.0, 0.0, 0.0),
             "{preset}"
         );
+    }
+}
+
+/// The definitions stroke the cross first, under the box they then fill.
+#[test]
+fn a_charts_cross_is_painted_over_its_box() {
+    for preset in ["chartPlus", "chartStar", "chartX"] {
+        let tones: Vec<bool> = resolve_preset(&source(preset, &[]))
+            .painted_paths
+            .iter()
+            .map(|path| path.paint.tone == PathTone::Unfilled)
+            .collect();
+        assert_eq!(tones, [false, true], "{preset}");
     }
 }

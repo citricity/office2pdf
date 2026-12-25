@@ -2681,6 +2681,9 @@ pub struct PowerPointTableCell {
     /// The text with the cell's margins, anchor and direction.
     pub text: TextBoxData,
     pub fill: PowerPointTableFill,
+    /// The line from the top left corner to the bottom right one, and the line
+    /// from the bottom left to the top right, each with its opacity.
+    pub diagonals: [Option<(BorderSide, Option<f64>)>; 2],
 }
 
 /// What a cell or the whole table is filled with. A gradient or pattern beats

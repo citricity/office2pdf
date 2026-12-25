@@ -79,16 +79,63 @@ fn a_banded_style_fills_its_regions_by_layer() {
     assert_eq!(format.text(&banded, 1, 1).bold, None);
 }
 
+fn place(rows: (usize, usize), columns: (usize, usize)) -> Place {
+    Place { rows, columns }
+}
+
+fn one(row: usize, column: usize) -> Place {
+    place((row, row), (column, column))
+}
+
+/// Read off PowerPoint's own prints of merged cells. A line's width names it.
+#[test]
+fn the_line_of_a_merged_cell_is_that_of_the_regions_it_reaches() {
+    let line = |side: &str, points: u32| {
+        format!(
+            r#"<{side}><ln w="{}"><solidFill><srgbClr val="000000"/></solidFill></ln></{side}>"#,
+            points * 12_700
+        )
+    };
+    let region = |name: &str, lines: String| {
+        format!("<{name}><tcStyle><tcBdr>{lines}</tcBdr></tcStyle></{name}>")
+    };
+    let styles = parse_table_formats(
+        &format!(
+            r#"<tblStyleLst><tblStyle styleId="s">{}{}{}{}</tblStyle></tblStyleLst>"#,
+            region("wholeTbl", line("insideH", 1) + &line("insideV", 2)),
+            region("band1H", line("top", 3) + &line("bottom", 4)),
+            region("lastRow", line("top", 5)),
+            region("firstRow", line("bottom", 6)),
+        ),
+        &theme(),
+        &default_color_map(),
+    );
+    let format = &styles["s"];
+    let below = |shape: &TableShape, upper: Place, lower: Place| {
+        width(format.edge(shape, upper, Side::Bottom, Some(lower)))
+    };
+    let banded = shape("top rows");
+    assert_eq!(below(&banded, one(1, 0), one(2, 0)), 4.0);
+    // Both in a first band, as neighbours only a merged cell makes.
+    assert_eq!(below(&banded, place((1, 2), (0, 0)), one(3, 0)), 1.0);
+    // A cell that reaches into the first or last row takes its line along.
+    let ruled = shape("top bottom");
+    let header = place((0, 1), (0, 0));
+    assert_eq!(below(&ruled, header, one(2, 0)), 6.0);
+    let beside = format.edge(&ruled, header, Side::Right, Some(one(1, 1)));
+    assert_eq!(width(beside), 6.0);
+    let last = ruled.rows - 1;
+    let footer = place((last - 1, last), (0, 0));
+    assert_eq!(below(&ruled, one(last - 2, 0), footer), 5.0);
+    let within = format.edge(&ruled, footer, Side::Right, Some(one(last, 1)));
+    assert_eq!(width(within), 2.0);
+}
+
 #[test]
 fn the_line_under_a_header_is_the_header_rows() {
     let format = builtin(MEDIUM_2);
     let below = |shape: &TableShape, row: usize| {
-        width(format.edge(
-            shape,
-            (row, 1),
-            Side::Bottom,
-            Some(((row + 1, 1), Side::Top)),
-        ))
+        width(format.edge(shape, one(row, 1), Side::Bottom, Some(one(row + 1, 1))))
     };
     assert_eq!(below(&shape("top rows"), 0), 3.0);
     assert_eq!(below(&shape("top rows"), 1), 1.0);
@@ -110,7 +157,7 @@ fn a_hidden_line_of_a_higher_region_hides_the_edge() {
     );
     let format = &styles["s"];
     let shape = shape("top");
-    let edge = |row| format.edge(&shape, (row, 0), Side::Right, Some(((row, 1), Side::Left)));
+    let edge = |row| format.edge(&shape, one(row, 0), Side::Right, Some(one(row, 1)));
     assert_eq!(edge(0), Some(&StatedLine::Hidden));
     assert_eq!(width(edge(1)), 1.0);
 }
@@ -119,8 +166,8 @@ fn a_hidden_line_of_a_higher_region_hides_the_edge() {
 fn the_grid_style_rules_every_edge() {
     let shape = shape("");
     let format = builtin(GRID);
-    assert_eq!(width(format.edge(&shape, (0, 0), Side::Left, None)), 1.0);
-    let inner = format.edge(&shape, (1, 1), Side::Right, Some(((1, 2), Side::Left)));
+    assert_eq!(width(format.edge(&shape, one(0, 0), Side::Left, None)), 1.0);
+    let inner = format.edge(&shape, one(1, 1), Side::Right, Some(one(1, 2)));
     assert_eq!(width(inner), 1.0);
     assert!(!matches!(
         format.fill(&shape, 1, 1),

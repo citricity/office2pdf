@@ -795,7 +795,9 @@ fn gradient_stop(position: f64, paint: &ParsedColor) -> Option<GradientStop> {
 
 /// A gradient as PowerPoint draws it. Of the stops at one position only the
 /// first counts, once the outermost ones reach the ends; two opaque colours at
-/// the very ends ease into each other.
+/// the very ends ease into each other, also there and back, but a circle or
+/// an outline keeps the latter even. A rectangle whose outermost colour is
+/// opaque is opaque all over.
 fn printed_gradient(
     mut stops: Vec<GradientStop>,
     angle: f64,
@@ -817,13 +819,26 @@ fn printed_gradient(
         }
         stops.dedup_by(|later, earlier| later.position == earlier.position);
     }
-    let eased: bool = matches!(
-        stops.as_slice(),
-        [from, to] if from.position == 0.0
-            && to.position == 1.0
-            && from.alpha.is_none()
-            && to.alpha.is_none()
-    );
+    let rectangle: bool = path
+        .as_ref()
+        .is_some_and(|path| path.shape == GradientPathShape::Rectangle);
+    let opaque = |stop: &GradientStop| stop.alpha.is_none_or(|alpha| alpha >= 1.0);
+    let eased: bool = stops.iter().all(|stop| stop.alpha.is_none())
+        && match stops.as_slice() {
+            [from, to] => from.position == 0.0 && to.position == 1.0,
+            [from, _, to] => {
+                from.position == 0.0
+                    && to.position == 1.0
+                    && from.color == to.color
+                    && (rectangle || path.is_none())
+            }
+            _ => false,
+        };
+    if rectangle && stops.last().is_some_and(opaque) {
+        for stop in &mut stops {
+            stop.alpha = None;
+        }
+    }
     GradientFill {
         stops,
         angle,

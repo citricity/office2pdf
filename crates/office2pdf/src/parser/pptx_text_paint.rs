@@ -9,7 +9,7 @@ use super::theme::{
     ColorMapData, ParsedColor, ThemeData, parse_color_from_empty, parse_color_from_start,
     parse_shape_gradient_fill,
 };
-use crate::ir::{Color, GlyphFill, GlyphOutline, TextStyle};
+use crate::ir::{Color, GlyphFill, GlyphOutline, GradientFill, TextStyle};
 use crate::parser::units::emu_to_pt;
 
 /// Take the `a:gradFill` whose start was just read.
@@ -58,6 +58,7 @@ pub(super) fn outline_glyphs(
     // The default of `a:ln/@w` is 9525 EMU.
     let width: f64 = emu_to_pt(get_attr_i64(line, b"w").unwrap_or(9525)).max(0.0);
     let mut paint: Option<ParsedColor> = None;
+    let mut gradient: Option<GradientFill> = None;
     let mut is_unpainted: bool = false;
     let mut depth: usize = 1;
     while let Ok(event) = reader.read_event() {
@@ -67,6 +68,10 @@ pub(super) fn outline_glyphs(
                     // Reads the element's end too.
                     let color = parse_color_from_start(reader, element, theme, color_map);
                     paint.get_or_insert(color);
+                }
+                // Reads the gradient's end too.
+                b"gradFill" => {
+                    gradient = parse_shape_gradient_fill(reader, theme, color_map);
                 }
                 name => {
                     is_unpainted |= name == b"noFill";
@@ -94,12 +99,23 @@ pub(super) fn outline_glyphs(
             width: 0.0,
             color: Color::black(),
             alpha: None,
+            gradient: None,
+        });
+    } else if let Some(gradient) = gradient
+        && let Some(first) = gradient.stops.first()
+    {
+        style.glyph_outline = Some(GlyphOutline {
+            width,
+            color: first.color,
+            alpha: first.alpha,
+            gradient: (gradient.stops.len() > 1).then(|| Box::new(gradient)),
         });
     } else if let Some(color) = paint.as_ref().and_then(|paint| paint.color) {
         style.glyph_outline = Some(GlyphOutline {
             width,
             color,
             alpha: paint.and_then(|paint| paint.alpha),
+            gradient: None,
         });
     }
 }

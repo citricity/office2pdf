@@ -667,12 +667,14 @@ pub enum GlyphFill {
 }
 
 /// A line along the edges of glyphs; no line at all when it has no width.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GlyphOutline {
     /// In points.
     pub width: f64,
     pub color: Color,
     pub alpha: Option<f64>,
+    /// Painted instead of `color`.
+    pub gradient: Option<Box<super::GradientFill>>,
 }
 
 impl TextStyle {
@@ -722,7 +724,7 @@ impl TextStyle {
             self.glyph_fill = other.glyph_fill.clone();
         }
         if other.glyph_outline.is_some() {
-            self.glyph_outline = other.glyph_outline;
+            self.glyph_outline = other.glyph_outline.clone();
         }
         if other.effects.is_some() {
             self.effects = other.effects.clone();
