@@ -1413,3 +1413,136 @@ fn nought_in_a_group_is_the_groups_corner() {
     }
     assert_eq!(printed_at(&group(""), &[], &[], false), None);
 }
+
+/// `shapes` in a group whose corner is at 100pt, twice as wide as it says.
+fn grouped(shapes: &str) -> String {
+    format!(
+        r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="9" name="G"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="1270000" y="1270000"/><a:ext cx="5000000" cy="3000000"/><a:chOff x="0" y="0"/><a:chExt cx="2500000" cy="1500000"/></a:xfrm></p:grpSpPr>{shapes}</p:grpSp>"#
+    )
+}
+
+#[test]
+fn a_placeholder_in_a_group_stands_where_the_layout_says() {
+    let layer = |place| {
+        [make_placeholder_sp(
+            r#"type="body" idx="1""#,
+            place,
+            "Prompt",
+        )]
+    };
+    let shape = grouped(&make_placeholder_sp(
+        r#"type="body" idx="1""#,
+        None,
+        "Hello",
+    ));
+    let at = Some((emu_to_pt(PLACE.0), emu_to_pt(PLACE.1)));
+    // On the slide, not in the group's own coordinates.
+    assert_eq!(printed_at(&shape, &layer(Some(PLACE)), &[], false), at);
+    assert_eq!(
+        printed_at(&shape, &layer(None), &layer(Some(PLACE)), false),
+        at
+    );
+    assert_eq!(printed_at(&shape, &[], &layer(Some(PLACE)), false), None);
+}
+
+#[test]
+fn a_placeholder_in_a_layouts_group_is_a_shape_of_the_layout() {
+    let held = |text| {
+        [grouped(&make_placeholder_sp(
+            r#"type="body" idx="1""#,
+            Some(PLACE),
+            text,
+        ))]
+    };
+    let shape = make_placeholder_sp(r#"type="body" idx="1""#, None, "Lost");
+    // It prints itself, prompt and all, and gives the slide's no place.
+    assert!(printed_at(&shape, &held("Hello"), &[], false).is_some());
+}
+
+#[test]
+fn a_position_may_be_a_measure_or_a_decimal() {
+    let shape = make_placeholder_sp("", None, "Hello").replace("<p:ph />", "");
+    let at = |x: &str, y: &str| {
+        let place = format!(r#"<a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="0" cy="0"/></a:xfrm>"#);
+        printed_at(&with_xfrm(&shape, &place), &[], &[], false)
+    };
+    assert_eq!(at("1in", "2.54cm"), Some((72.0, 72.0)));
+    assert_eq!(at("36pt", "25.4mm"), Some((36.0, 72.0)));
+    assert_eq!(at("914400.0", "9.144e5"), Some((72.0, 72.0)));
+    // Nobody knows where, but somewhere.
+    for odd in ["abc", "1 mile", "NaN", "inf", "1e999", "in"] {
+        assert!(at(odd, "0").is_some(), "{odd}");
+    }
+    assert_eq!(at("0.0", "0in"), None);
+    assert_eq!(at("", ""), None);
+    // The same on the layout.
+    let layout = with_xfrm(
+        &make_placeholder_sp(r#"idx="1""#, None, "Prompt"),
+        r#"<a:xfrm><a:off x="1in" y="914400.0"/><a:ext cx="4in" cy="1in"/></a:xfrm>"#,
+    );
+    let shape = make_placeholder_sp(r#"idx="1""#, None, "Hello");
+    assert_eq!(
+        printed_at(&shape, &[layout], &[], false),
+        Some((72.0, 72.0))
+    );
+}
+
+#[test]
+fn text_left_out_for_want_of_a_place_is_reported() {
+    let warnings = |text: &str, all: bool| {
+        let shape = make_placeholder_sp(r#"type="body" idx="1""#, None, text);
+        let slide = make_slide_with_shapes(&[shape.clone(), shape]);
+        let layer = make_layout_with_shapes(&[make_placeholder_sp("idx=\"9\"", None, "Prompt")]);
+        let master = make_master_with_shapes(&[]);
+        let data = build_test_pptx_with_layout_master(SLIDE_CX, SLIDE_CY, &slide, &layer, &master);
+        let options = ConvertOptions {
+            include_hidden_objects: all,
+            ..Default::default()
+        };
+        let (_, warnings) = PptxParser.parse(&data, &options).unwrap();
+        let reasons = warnings.iter().map(ToString::to_string);
+        reasons
+            .filter(|reason| reason.contains("--include-hidden-objects"))
+            .collect::<Vec<_>>()
+    };
+    let reasons = warnings("Private words", false);
+    assert_eq!(reasons.len(), 1);
+    assert!(!reasons[0].contains("Private"));
+    assert!(warnings(" ", false).is_empty());
+    assert!(warnings("Private words", true).is_empty());
+}
+
+fn make_table(placeholder: &str, width: i64, height: i64) -> String {
+    let cell = r#"<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"/><a:t>Cell</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc>"#;
+    format!(
+        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="4" name="T"/><p:cNvGraphicFramePr/><p:nvPr>{placeholder}</p:nvPr></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="{width}" cy="{height}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="{width}"/></a:tblGrid><a:tr h="{height}">{cell}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#
+    )
+}
+
+fn page_of(slide: &str, layout: &str) -> String {
+    let data = build_test_pptx_with_layout_master(
+        SLIDE_CX,
+        SLIDE_CY,
+        &make_slide_with_shapes(&[slide.to_string()]),
+        &make_layout_with_shapes(&[layout.to_string()]),
+        &make_master_with_shapes(&[]),
+    );
+    format!("{:?}", first_fixed_page(&parse_document(&data)).elements)
+}
+
+#[test]
+fn a_cell_without_a_size_keeps_its_text() {
+    assert!(page_of(&make_table("", 0, 0), "").contains("Cell"));
+    assert!(page_of(&make_table("", 3_000_000, 0), "").contains("Cell"));
+}
+
+#[test]
+fn a_layouts_table_placeholder_neither_prints_nor_gives_a_place() {
+    let table = make_table(r#"<p:ph type="tbl" idx="5"/>"#, 3_000_000, 400_000);
+    let shape = make_placeholder_sp(r#"type="body" idx="5""#, None, "Hello");
+    assert_eq!(page_of(&shape, &table), "[]");
+    // A table that holds no place prints with its layout, and one on a slide.
+    let plain = make_table("", 3_000_000, 400_000);
+    assert!(page_of("", &plain).contains("Cell"));
+    assert!(page_of(&table, "").contains("Cell"));
+}
