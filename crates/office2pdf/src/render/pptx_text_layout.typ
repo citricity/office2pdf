@@ -511,13 +511,14 @@
 }
 
 // The underlines and strikethroughs of a line whose baseline is at `y`.
-// `pieces` are its parts: from, to and the style. Neighbours of one kind share
-// one rule, which averages what their fonts ask for by their widths.
+// `pieces` are its parts: from, to and the number of the style in `styles`.
+// Neighbours of one kind share one rule, which averages what their fonts ask
+// for by their widths.
 #let o2p-pptx-rules(styles, pieces, y) = {
   for slot in ("ru", "rs") {
     let groups = ()
     for (from, to, s) in pieces.filter(p => p.at(1) > p.at(0)).sorted(key: p => p.at(0)) {
-      let rule = styles.at(s).at(slot)
+      let rule = styles.at(str(s)).at(slot)
       if rule == none { continue }
       let part = (to - from, rule, s)
       if groups.len() > 0 and calc.abs(groups.last().to - from) < 0.05 and groups.last().rule.g == rule.g {
@@ -539,7 +540,7 @@
       if t <= 0 { continue }
       t = calc.max(o2p-dots(t), o2p-dot)
       let at(dx, dy, it) = place(std.top + left, dx: (from + dx) * 1pt, dy: (top + dy) * 1pt, it)
-      place(std.top + left, (styles.at(s).i)(context {
+      place(std.top + left, (styles.at(str(s)).i)(context {
         let paint = if rule.c == none { text.fill } else { rule.c }
         for (dy, h) in rule.bars {
           let bar(x, w) = at(x, dy * t, rect(width: w * 1pt, height: h * t * 1pt, fill: paint, stroke: none))
@@ -672,6 +673,13 @@
       // What stands where on the line, for the rules under and through it:
       // from, to and the style.
       let pieces = ()
+      // The styles of this line alone, by number: Typst hashes all that a
+      // function takes or holds, and the whole list for every line is slow.
+      let own = (:)
+      for (_, frags, _, tab) in l.segs {
+        for f in frags { own.insert(str(f.at(0)), styles.at(f.at(0))) }
+        if tab != none { own.insert(str(tab), styles.at(tab)) }
+      }
       for (si, (x, frags, width, tab)) in l.segs.enumerate() {
         // To fill the line: `extra` goes to every space, a share `ease` of what
         // it lacks to half an em too, and `gap` after every letter and space.
@@ -684,9 +692,9 @@
           let seen = frags.slice(0, last)
           let spaces = seen.filter(f => f.at(3))
           let room = calc.max(limit - l.end, 0)
-          let joined = seen.any(f => styles.at(f.at(0)).c)
-          if not joined and (l.fi == 2 or l.fi == 0 and seen.any(f => styles.at(f.at(0)).e == true)) {
-            let lack = spaces.map(f => calc.max(f.at(1).len() * styles.at(f.at(0)).z / 2 - f.at(2).at(0), 0)).sum(default: 0)
+          let joined = seen.any(f => own.at(str(f.at(0))).c)
+          if not joined and (l.fi == 2 or l.fi == 0 and seen.any(f => own.at(str(f.at(0))).e == true)) {
+            let lack = spaces.map(f => calc.max(f.at(1).len() * own.at(str(f.at(0))).z / 2 - f.at(2).at(0), 0)).sum(default: 0)
             if lack > 0 { ease = calc.min(room / lack, 1) }
             let gaps = seen.map(o2p-pptx-count).sum(default: 0) - 1
             if gaps > 0 { gap = (room - ease * lack) / gaps } else { x += room / 2 }
@@ -699,7 +707,7 @@
         }
         let space-width(f) = {
           let a = f.at(2).at(0) / f.at(1).len()
-          a + extra + gap + ease * calc.max(styles.at(f.at(0)).z / 2 - a, 0)
+          a + extra + gap + ease * calc.max(own.at(str(f.at(0))).z / 2 - a, 0)
         }
         let widths = frags.enumerate().map(((fi, f)) => {
           if f.at(3) { f.at(1).len() * space-width(f) } else {
@@ -713,11 +721,11 @@
           let runs = ()
           for fi in range(from, to) {
             let s = frags.at(fi).at(0)
-            if runs.len() == 0 or runs.last().at(0) != s or styles.at(s).e == none { runs.push((s, fi, fi)) }
+            if runs.len() == 0 or runs.last().at(0) != s or own.at(str(s)).e == none { runs.push((s, fi, fi)) }
             runs.last().at(2) += 1
           }
           for (s, start, end) in runs {
-            let st = styles.at(s)
+            let st = own.at(str(s))
             let run = {
               for fi in range(start, end) {
                 let (_, t, m, space, _) = frags.at(fi)
@@ -747,8 +755,8 @@
                 let fi = fi + 1
                 // Typst adds no tracking after the last glyph of an item.
                 if not space and m.len() == 2 and st.e != none {
-                  let own = if st.w > 1 or st.v != none { m.at(1) } else { st.t }
-                  let after = own + (if st.u or fi >= last { 0 } else { gap })
+                  let spaced = if st.w > 1 or st.v != none { m.at(1) } else { st.t }
+                  let after = spaced + (if st.u or fi >= last { 0 } else { gap })
                   // Even nothing keeps the next item from being kerned with it.
                   if after != 0 or t != "" and fi < to and frags.at(fi).at(2).len() == 2 and not frags.at(fi).at(3) { std.h(if after == 0 { 0.0001pt } else { after * 1pt }) }
                 }
@@ -800,7 +808,7 @@
           } else { (start, end, tab) })
         }
       }
-      o2p-pptx-rules(styles, pieces, top-y + l.drop)
+      o2p-pptx-rules(own, pieces, top-y + l.drop)
       y += l.adv
     }
   }
