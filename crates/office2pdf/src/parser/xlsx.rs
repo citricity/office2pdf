@@ -77,7 +77,8 @@ use self::xlsx_hf_pictures::{HfStory, HfVariant};
 // Share cell addressing with conditional formatting and literal formats with charts.
 pub(crate) use self::windows_metrics::{GRID_INSET_PT, windows_sheet_line_track_pt};
 pub(crate) use self::xlsx_cells::{
-    CellPos, CellRange, literal_number_format_text, parse_cell_ref, selected_number_format_section,
+    CellPos, CellRange, literal_number_format_text, number_format_sections, parse_cell_ref,
+    selected_number_format_section,
 };
 
 /// Parser for XLSX (Office Open XML Excel) spreadsheets.

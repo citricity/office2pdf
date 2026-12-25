@@ -179,6 +179,17 @@ impl<'a> PointLabel<'a> {
         )
     }
 
+    /// `centre`, moved as little as keeps the label's box in a chart of
+    /// `frame`: the label of a bar that ends far off the plot stays in sight.
+    pub(super) fn kept_inside(&self, centre: (f64, f64), frame: (f64, f64)) -> (f64, f64) {
+        let (w, h): (f64, f64) = self.extent();
+        let keep = |at: f64, extent: f64, room: f64| {
+            let half: f64 = extent / 2.0;
+            at.min(room - half).max(half)
+        };
+        (keep(centre.0, w, frame.0), keep(centre.1, h, frame.1))
+    }
+
     /// The label's middle, given the one it has unless it is moved.
     fn middle(&self, centre: (f64, f64)) -> (f64, f64) {
         let Some((dx, dy)) = self.moved else {

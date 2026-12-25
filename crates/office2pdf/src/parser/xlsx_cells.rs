@@ -343,7 +343,7 @@ fn is_date_time_format(format_code: &str) -> bool {
 /// Semicolons inside quoted literals and escaped/control arguments are not
 /// separators. Returning `None` for an unterminated construct keeps callers
 /// from guessing which section Excel would select.
-pub(super) fn number_format_sections(format: &str) -> Option<Vec<&str>> {
+pub(crate) fn number_format_sections(format: &str) -> Option<Vec<&str>> {
     let mut sections: Vec<&str> = Vec::with_capacity(4);
     let mut section_start: usize = 0;
     let mut in_quotes = false;

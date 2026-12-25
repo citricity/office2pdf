@@ -1413,6 +1413,10 @@ fn a_formats_padding_is_printed() {
     for (code, value, printed) in [
         ("??0_)", 123.0, "123"),
         ("??0_)", 45.0, "\u{a0}45"),
+        // Two sections alike are two, and the second prints no sign.
+        ("??0;??0", -62.0, "\u{a0}62"),
+        ("??0;-??0", -62.0, "-\u{a0}62"),
+        ("??0", -62.0, "-\u{a0}62"),
         ("???0", 6.0, "\u{a0}\u{a0}\u{a0}6"),
         ("?,??0_)", 62.0, "\u{a0}\u{a0}\u{a0}62"),
         ("?,??0_)", 1234.0, "1,234"),
@@ -1603,7 +1607,7 @@ fn a_share_axis_takes_its_stated_bounds_as_fractions() {
 /// run up to 100%, and a line's own numbers stand on a scale of theirs.
 #[test]
 fn lines_over_a_100_percent_stack_share_its_scale() {
-    let over = |grouping: &str, second: bool| {
+    let edited = |grouping: &str, second: bool, edit: fn(String) -> String| {
         let xml = stacked_pair("barChart", "percentStacked", &[3.0; 4], &[1.0; 4]);
         let ids: [u8; 2] = if second { [3, 4] } else { [1, 2] };
         let lines: String = format!(
@@ -1627,14 +1631,12 @@ fn lines_over_a_100_percent_stack_share_its_scale() {
         } else {
             "</c:plotArea>".to_string()
         };
-        let (chart, source) = drawn(
-            &xml.replace("</c:barChart>", &lines)
-                .replace("</c:plotArea>", &axes),
-            None,
-        );
+        let xml: String = (xml.replace("</c:barChart>", &lines)).replace("</c:plotArea>", &axes);
+        let (chart, source) = drawn(&edit(xml), None);
         let top: Vec<f64> = chart.unwrap().series[3].drawn_values().collect();
         (top, source)
     };
+    let over = |grouping: &str, second: bool| edited(grouping, second, |xml| xml);
     for second in [false, true] {
         let (top, source) = over("percentStacked", second);
         assert_eq!(top, [100.0; 4]);
@@ -1645,6 +1647,91 @@ fn lines_over_a_100_percent_stack_share_its_scale() {
     axis_ends(&source, ["3500%", "500%"], ["4000%", "100%"]);
     let (_, source) = over("stacked", true);
     axis_ends(&source, ["45", "100%"], ["50", "4500%"]);
+    // Linked to its source, that scale prints the lines' own format.
+    let (_, source) = edited("stacked", true, |xml| {
+        xml.replace(
+            "<c:numCache>",
+            "<c:numCache><c:formatCode>0.00</c:formatCode>",
+        )
+        .replace(
+            r#"<c:axPos val="r"/><c:majorGridlines/>"#,
+            r#"<c:axPos val="r"/><c:numFmt formatCode="0.0" sourceLinked="1"/>"#,
+        )
+    });
+    axis_ends(&source, ["45.00", "100%"], ["45.0", "45"]);
+}
+
+/// An axis starts near its data only where all of it lies high: a stack's
+/// pieces below zero count, and so do the sums a line falls to.
+#[test]
+fn a_narrow_band_takes_in_what_a_stack_loses() {
+    let high = [95.0, 97.0, 98.0, 100.0];
+    let ends = |tag: &str, two: &[f64], printed, beyond| {
+        let source = drawn(&stacked_pair(tag, "stacked", &high, two), None).1;
+        axis_ends(&source, printed, beyond);
+    };
+    let (deep, slight) = ([-50.0, -40.0, -50.0, -45.0], [-3.0, -4.0, -2.0, -5.0]);
+    ends("barChart", &deep, ["120", "-60"], ["101", "92"]);
+    ends("barChart", &slight, ["120", "-20"], ["101", "92"]);
+    for tag in ["lineChart", "areaChart"] {
+        ends(tag, &deep, ["120", "0"], ["101", "92"]);
+        // The sums run from 92 to 96, half a span of eight above 88.
+        ends(tag, &slight, ["102", "88"], ["101", "0"]);
+    }
+}
+
+/// A stacked bar is negative by its own value, wherever the axis crosses, and
+/// one whose foot is off the plot grows from the plot's edge.
+#[test]
+fn a_stacked_bar_grows_by_its_own_value() {
+    let placed = |crossing: &str, position: &str, bounds: &str| {
+        let labels: String = format!(
+            r#"<c:invertIfNegative val="1"/><c:dLbls><c:dLblPos val="{position}"/><c:showVal val="1"/></c:dLbls><c:cat>"#
+        );
+        let xml: String = stacked_pair("barChart", "stacked", &[31.0; 4], &[69.0; 4])
+            .replace("<c:cat>", &labels)
+            .replacen(r#"<c:crosses val="autoZero"/>"#, crossing, 1);
+        let at: usize = xml.find("<c:valAx>").unwrap();
+        let axis: String = xml[at..].replacen(
+            r#"<c:orientation val="minMax"/>"#,
+            &format!(r#"<c:orientation val="minMax"/>{bounds}"#),
+            1,
+        );
+        drawn(&format!("{}{axis}", &xml[..at]), None).1
+    };
+    let zero = r#"<c:crosses val="autoZero"/>"#;
+    let half = r#"<c:crossesAt val="50"/>"#;
+    for (position, high) in [("inEnd", true), ("inBase", false)] {
+        for crossing in [zero, half] {
+            let source = placed(crossing, position, "");
+            assert!(!source.contains("fill: white"), "{source}");
+            // The label is inside the bar, below its end at 31 or above its
+            // foot at 0.
+            let at = |text: &str| label_place(&source, text).1;
+            let value: f64 = 20.0 * (1.0 + (at("20") - at("31")) / (at("20") - at("40")));
+            let inside = if high { 22.0..30.5 } else { 0.5..9.0 };
+            assert!(inside.contains(&value), "{position}, {crossing}: {value}");
+        }
+    }
+    let cut = |position| {
+        let bounds = r#"<c:max val="120"/><c:min val="40"/>"#;
+        placed(r#"<c:crosses val="min"/>"#, position, bounds)
+    };
+    // 69 stands on 31, and so runs from the foot of the plot at 40 to 100.
+    let foot: f64 = label_place(&cut("inBase"), "69").1;
+    let middle: f64 = label_place(&cut("ctr"), "69").1;
+    let tip: f64 = label_place(&cut("inEnd"), "69").1;
+    let floor: f64 = label_place(&cut("ctr"), "40").1;
+    assert!(
+        (8.0..11.0).contains(&(floor - foot)),
+        "{floor}, {foot}, {middle}, {tip}"
+    );
+    assert!((middle - (foot + tip) / 2.0).abs() < 0.1);
+    // 31 ends below the plot, and its label hangs from the edge.
+    assert!(label_place(&cut("inBase"), "31").1 > foot + 15.0);
+    // However far it ends, the label stays in the chart, 320pt high.
+    let cut_off: f64 = label_place(&cut("inEnd"), "31").1;
+    assert!((floor + 10.0..floor + 20.0).contains(&cut_off), "{cut_off}");
 }
 
 /// The table under a chart prints the numbers of lines that stack, and lists

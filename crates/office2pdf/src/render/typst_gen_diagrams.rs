@@ -1170,8 +1170,9 @@ fn formatted_with_padding(
     let Some(section) = section else {
         return text();
     };
-    let alone: bool = crate::parser::xlsx::selected_number_format_section(format, -1.0)
-        == crate::parser::xlsx::selected_number_format_section(format, 1.0);
+    // Two sections that read the same are still two: `??0;??0` drops the sign.
+    let alone: bool = crate::parser::xlsx::number_format_sections(format)
+        .is_some_and(|sections| sections.len() == 1);
     if let Some(text) = with_blank_digits(section, value, alone) {
         return text;
     }
@@ -3909,13 +3910,28 @@ fn axis_counts_shares(chart: &Chart, role: crate::ir::ChartValueAxisRole) -> boo
 /// against the same axis and is no part of it (issue #1067), and only the
 /// series on this axis count (issue #1374).
 fn axis_reach(chart: &Chart, role: crate::ir::ChartValueAxisRole) -> (f64, f64) {
-    let mut reach: (f64, f64) = (0.0, 0.0);
-    let mut extend = |value: f64| reach = (reach.0.min(value), reach.1.max(value));
+    let mut reach: (f64, f64) = (drawn_ends(chart, role).into_iter())
+        .fold((0.0, 0.0), |reach, end| {
+            (f64::min(reach.0, end), f64::max(reach.1, end))
+        });
+    if axis_counts_shares(chart, role) {
+        let whole: f64 = whole_on_axis(chart);
+        // A full stack is a whole however its shares round, and so is none.
+        if (reach.1 - whole).abs() < whole * 1e-9 || reach == (0.0, 0.0) {
+            reach.1 = whole;
+        }
+    }
+    reach
+}
+
+/// Where on the value axis `role` each point drawn against it ends.
+fn drawn_ends(chart: &Chart, role: crate::ir::ChartValueAxisRole) -> Vec<f64> {
+    let mut ends: Vec<f64> = Vec::new();
     let (stack, laid_over): (Vec<_>, Vec<_>) =
         axis_series(chart, role).partition(|series| stands_in_the_stack(chart, series));
-    (laid_over.iter().flat_map(|series| series.drawn_values())).for_each(&mut extend);
+    ends.extend(laid_over.iter().flat_map(|series| series.drawn_values()));
     if chart.grouping == ChartGrouping::Clustered {
-        (stack.iter().flat_map(|series| series.present_values())).for_each(&mut extend);
+        ends.extend(stack.iter().flat_map(|series| series.present_values()));
     } else {
         for index in 0..chart.categories.len() {
             let values = || {
@@ -3938,18 +3954,11 @@ fn axis_reach(chart: &Chart, role: crate::ir::ChartValueAxisRole) -> (f64, f64) 
                     _ => &mut running,
                 };
                 *sum += value;
-                extend(*sum * share);
+                ends.push(*sum * share);
             }
         }
     }
-    if axis_counts_shares(chart, role) {
-        let whole: f64 = whole_on_axis(chart);
-        // A full stack is a whole however its shares round, and so is none.
-        if (reach.1 - whole).abs() < whole * 1e-9 || reach == (0.0, 0.0) {
-            reach.1 = whole;
-        }
-    }
-    reach
+    ends
 }
 
 /// How far below its data a [`narrow_band_scale`] goes, in spans of the data:
@@ -3966,18 +3975,12 @@ fn narrow_band_clearance(chart: &Chart) -> f64 {
 
 const XY_BAND_CLEARANCE: f64 = 1.0 / AXIS_HEADROOM_DIVISOR;
 
-/// The smallest value the value axis `role` plots, as the narrow band of
-/// [`narrow_band_scale`] reads it: every value of the axis' series, or, for a
-/// stacked chart, the foot of every category's stack, its first series.
-/// Infinite when the axis has nothing to plot.
+/// The lowest end on the value axis `role`, as the narrow band of
+/// [`narrow_band_scale`] reads it. A stack's is its first piece where all are
+/// above zero, and in lines and areas the lowest running sum: 95 with 3 taken
+/// off it counts as 92. Infinite when the axis has nothing to plot.
 fn chart_auto_positive_min_value(chart: &Chart, role: crate::ir::ChartValueAxisRole) -> f64 {
-    let (stack, others): (Vec<_>, Vec<_>) = axis_series(chart, role).partition(|series| {
-        chart.grouping != ChartGrouping::Clustered && stands_in_the_stack(chart, series)
-    });
-    (0..chart.categories.len())
-        .filter_map(|index| (stack.iter()).find_map(|series| series.value_at_point(index)))
-        .chain(others.iter().flat_map(|series| series.drawn_values()))
-        .fold(f64::INFINITY, f64::min)
+    (drawn_ends(chart, role).into_iter()).fold(f64::INFINITY, f64::min)
 }
 
 /// The automatic axis minimum for data reaching down to `data_min`.
@@ -7792,6 +7795,11 @@ fn generate_chart_axis(
         let mut stack_positive: f64 = 0.0;
         let mut stack_negative: f64 = 0.0;
         let category_total: f64 = category_total(bar_series(), cat_index);
+        // A share is one of all the lengths, whichever way they run.
+        let whole: f64 = (bar_series())
+            .filter_map(|series| series.value_at_point(cat_index))
+            .map(f64::abs)
+            .sum();
         for (band_slot, s_index) in bar_slots.iter().copied().enumerate() {
             let s: &crate::ir::ChartSeries = &series[s_index];
             let value: f64 = s.value_at_point(cat_index).unwrap_or(0.0);
@@ -7799,9 +7807,7 @@ fn generate_chart_axis(
             // XLSX column totalling 6 reads the same height as a DOCX one
             // totalling 9.
             let value: f64 = match chart.grouping {
-                ChartGrouping::PercentStacked if category_total > 0.0 => {
-                    value / category_total * 100.0
-                }
+                ChartGrouping::PercentStacked if whole > 0.0 => value / whole * 100.0,
                 ChartGrouping::PercentStacked => 0.0,
                 _ => value,
             };
@@ -9361,7 +9367,7 @@ fn generate_chart_line_plot(
         let mut paths: Vec<Vec<(f64, f64)>> = Vec::new();
         let mut path: Vec<(f64, f64)> = Vec::new();
         for index in 0..categories {
-            if let Some(value) = s.value_at_point(index) {
+            if let Some(value) = s.drawn_at_point(index) {
                 path.push((point_x(s, index), point_y(s, value)));
             } else if !path.is_empty() && chart.date_axis.is_none() {
                 // On a date axis the empty slots between two points are
@@ -9383,7 +9389,7 @@ fn generate_chart_line_plot(
                 &color,
                 plot_w.min(plot_h),
                 |index| {
-                    s.value_at_point(index)
+                    s.drawn_at_point(index)
                         .map(|value| (point_x(s, index), point_y(s, value)))
                 },
             );
@@ -9428,7 +9434,7 @@ fn generate_chart_line_plot(
         }
         // Data labels, after every marker of the series so none buries one.
         for index in 0..categories {
-            if let Some(value) = s.value_at_point(index) {
+            if let Some(value) = s.drawn_at_point(index) {
                 write_point_data_label(
                     out,
                     chart,

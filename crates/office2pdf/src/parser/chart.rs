@@ -1772,18 +1772,15 @@ fn resolved_value_axis_number_format(
     role: ChartValueAxisRole,
 ) -> Option<String> {
     let percent: bool = grouping == ChartGrouping::PercentStacked;
-    let mut on_axis = series
-        .iter()
-        .filter(|entry| entry.value_axis == role)
-        .peekable();
+    let on_axis = || series.iter().filter(|entry| entry.value_axis == role);
     let of_shares = |entry: &ChartSeries| match &entry.drawn {
         Some(drawn) => drawn.shares,
         None => percent,
     };
-    let shares: bool = match on_axis.peek() {
+    let shares: bool = match on_axis().next() {
         None => percent,
-        Some(_) if percent => on_axis.any(of_shares),
-        Some(_) => on_axis.all(of_shares),
+        Some(_) if percent => on_axis().any(of_shares),
+        Some(_) => on_axis().all(of_shares),
     };
     if shares {
         return Some(
@@ -1792,7 +1789,7 @@ fn resolved_value_axis_number_format(
                 .unwrap_or_else(|| "0%".to_string()),
         );
     }
-    let first_series = first_series.or_else(|| on_axis.next().filter(|_| percent));
+    let first_series = first_series.or_else(|| on_axis().next().filter(|_| percent));
     let source: Option<&String> = first_series
         .and_then(|series| series.number_format.as_ref())
         .filter(|_| axis.unlinked_number_format.is_none());

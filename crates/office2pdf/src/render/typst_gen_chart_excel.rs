@@ -3120,9 +3120,7 @@ impl Canvas<'_> {
                         .invert_if_negative
                         .unwrap_or(self.chart.axis_details.absent_is_true)
                         && color != "none"
-                        && series
-                            .drawn_at_point(index)
-                            .is_some_and(|value| value < self.scale_of(series).crossing);
+                        && self.is_negative(series, index);
                     if color != "none" {
                         look::write_rect_shadow(out, series, rect);
                     }
@@ -3487,17 +3485,33 @@ impl Canvas<'_> {
         }
     }
 
+    /// Whether `invertIfNegative` counts a bar as negative: a stacked one where
+    /// its own value is, wherever the category axis crosses, and any other
+    /// where it ends below that crossing. Measured in Excel and PowerPoint for
+    /// Windows.
+    fn is_negative(&self, series: &crate::ir::ChartSeries, index: usize) -> bool {
+        if stacks(self.chart, series) {
+            return series
+                .value_at_point(index)
+                .is_some_and(|value| value < 0.0);
+        }
+        (series.drawn_at_point(index)).is_some_and(|value| value < self.scale_of(series).crossing)
+    }
+
     fn write_bar_label(&self, out: &mut String, s: usize, index: usize, rect: Plot, total: f64) {
         let series: &crate::ir::ChartSeries = &self.chart.series[s];
         let Some(text) = data_label_text_sharing(self.chart, series, index, total, None) else {
             return;
         };
         let label = labels::PointLabel::new(self.chart, series, index, &text, self.frame);
+        let Some(span) = self.span(s, index) else {
+            return;
+        };
+        // Office starts a bar at the plot's edge where its foot lies outside,
+        // and lets it run on to its end: 31 on an axis from 40 grows down.
         let scale: ValueScale = self.scale_of(series);
-        let negative: bool = scale.reversed
-            != series
-                .drawn_at_point(index)
-                .is_some_and(|value| value < scale.crossing);
+        let (from, to): (f64, f64) = (scale.fraction(span.base), scale.raw_fraction(span.end));
+        let negative: bool = to < from || (to == from && scale.reversed);
         let gap: f64 = if self.horizontal {
             LABEL_SIDE_GAP_PT
         } else {
@@ -3508,12 +3522,15 @@ impl Canvas<'_> {
         let position: DataLabelPosition = label.position.unwrap_or(series.data_labels.position);
         let half_w: f64 = label.text_w / 2.0;
         let half_h: f64 = label.text_h / 2.0;
-        let (half, start, end): (f64, f64, f64) = if self.horizontal {
-            (half_w, rect.x, rect.right())
-        } else {
-            (half_h, rect.bottom(), rect.y)
+        let half: f64 = if self.horizontal { half_w } else { half_h };
+        let place = |share: f64| {
+            if self.horizontal {
+                self.plot.x + share * self.plot.w
+            } else {
+                self.plot.y + (1.0 - share) * self.plot.h
+            }
         };
-        let (foot, tip): (f64, f64) = if negative { (end, start) } else { (start, end) };
+        let (foot, tip): (f64, f64) = (place(from), place(to));
         let outward: f64 = if self.horizontal != negative {
             1.0
         } else {
@@ -3530,6 +3547,7 @@ impl Canvas<'_> {
         } else {
             (middle.0, along)
         };
+        let centre: (f64, f64) = label.kept_inside(centre, self.frame);
         let aim: f64 = tip - outward * labels::BAR_TIP_PT;
         let aim: (f64, f64) = if self.horizontal {
             (aim, middle.1)

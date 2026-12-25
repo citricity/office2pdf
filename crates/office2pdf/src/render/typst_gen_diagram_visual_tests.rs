@@ -1454,6 +1454,53 @@ fn a_percent_stacked_column_normalises_every_stack() {
     assert!(source.contains("[100%]"), "the top tick prints 100%");
 }
 
+/// Shares are of the summed lengths, so a stack with a piece below zero stays
+/// on the axis its shares are counted for.
+#[test]
+fn a_percent_stack_divides_by_its_lengths() {
+    let heights = |sign: f64| -> Vec<f64> {
+        let mut chart = stacked_support_chart(ChartGrouping::PercentStacked);
+        for value in &mut chart.series[1].values {
+            *value *= sign;
+        }
+        chart.value_axis_min = Some(-1.0);
+        chart.value_axis_max = Some(1.0);
+        let rects = emitted_rects(&chart_source(chart));
+        rects.iter().map(|rect| rect.height).collect()
+    };
+    let (above, mixed) = (heights(1.0), heights(-1.0));
+    assert_eq!(above.len(), mixed.len());
+    for (above, mixed) in above.iter().zip(&mixed) {
+        assert!((above - mixed).abs() < 0.01, "{above} and {mixed}");
+    }
+}
+
+/// Lines and areas laid over another family stand at their drawn heights in
+/// every renderer, while their labels print the stated numbers.
+#[test]
+fn what_is_laid_over_is_drawn_at_its_height() {
+    for family in [ChartType::Line, ChartType::Area] {
+        let mut stated = line_chart_with_markers([None, None]);
+        stated.series[1].plot_type = Some(family);
+        let mut drawn = stated.clone();
+        let heights: Vec<f64> = vec![16.0, 12.0, 15.0];
+        drawn.series[1].drawn = Some(crate::ir::ChartDrawnValues {
+            values: heights.clone(),
+            units: vec![1.0; 3],
+            shares: false,
+        });
+        stated.series[1].values = heights;
+        assert_eq!(chart_source(stated.clone()), chart_source(drawn.clone()));
+
+        drawn.series[1].data_labels.show_value = true;
+        let source = chart_source(drawn);
+        assert!(
+            source.contains("[5]") && !source.contains("[15]"),
+            "{source}"
+        );
+    }
+}
+
 // ----- Legend position (issue #546) -----
 
 fn legend_chart(position: LegendPosition) -> Chart {
