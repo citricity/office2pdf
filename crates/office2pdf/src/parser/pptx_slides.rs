@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use super::compound_line::{CompoundLine, compound_line, split_compound_lines};
 use super::custom_geometry::{GeometryTextRect, PaintedPath};
-use super::duotone::{PictureTones, read_duotone, recolor, recolor_metafile};
+use super::duotone::{PictureTones, read_duotone, recolor, recolor_svg};
 use super::effects::{mirror_effects, read_effects_and_overlay, wrap_in_effects};
 use super::group_frame::{GroupFrame, Placement, place_in_groups};
 use super::package::{
@@ -2299,7 +2299,7 @@ fn recolored_picture(pic: &PictureState, asset: &SlideImageAsset, format: ImageF
     }
     let (data, format) = match pic.blip_color_change {
         Some(change) if format == ImageFormat::Svg => (
-            crate::parser::metafile::change_color(&asset.data, change)
+            crate::parser::svg_colors::change_color(&asset.data, change)
                 .unwrap_or_else(|| asset.data.to_vec()),
             format,
         ),
@@ -2312,7 +2312,7 @@ fn recolored_picture(pic: &PictureState, asset: &SlideImageAsset, format: ImageF
         .or(pic.blip_grayscale.then(|| [Color::black(), Color::white()]));
     let (data, format) = match two_tone {
         Some(colors) if format == ImageFormat::Svg => {
-            (recolor_metafile(&data, colors).unwrap_or(data), format)
+            (recolor_svg(&data, colors).unwrap_or(data), format)
         }
         _ => (data, format),
     };
@@ -2328,10 +2328,12 @@ fn recolored_picture(pic: &PictureState, asset: &SlideImageAsset, format: ImageF
     } else {
         (data, format)
     };
-    let (data, format) = match pic.blip_tones.apply(&data) {
-        Some(recolored) if format != ImageFormat::Svg => (recolored, ImageFormat::Png),
-        _ => (data, format),
+    let toned = if format == ImageFormat::Svg {
+        (pic.blip_tones.apply_to_svg(&data)).map(|toned| (toned, format))
+    } else {
+        (pic.blip_tones.apply(&data)).map(|toned| (toned, ImageFormat::Png))
     };
+    let (data, format) = toned.unwrap_or((data, format));
     Drawn {
         data: data.into(),
         format,
@@ -2363,6 +2365,10 @@ fn finished_picture(pic: &PictureState, recolored: Drawn) -> Drawn {
         _ => (data, format),
     };
     let (data, format) = match pic.blip_alpha {
+        Some(alpha) if alpha < 1.0 && format == ImageFormat::Svg => (
+            crate::parser::svg_colors::with_opacity(&data, alpha).unwrap_or(data),
+            format,
+        ),
         Some(alpha) if alpha < 1.0 => crate::parser::drawingml::apply_image_alpha(&data, alpha)
             .unwrap_or_else(|| (data.clone(), format)),
         _ => (data, format),
@@ -2411,7 +2417,16 @@ fn finished_picture(pic: &PictureState, recolored: Drawn) -> Drawn {
         == Some(ImageClipShape::Ellipse)
     {
         // A radius cannot describe a true ellipse on a non-square box.
-        match apply_ellipse_mask(&data, pic.crop, pic.fill_rect) {
+        let clipped: Option<(Vec<u8>, ImageFormat)> = if format == ImageFormat::Svg {
+            evaluate_preset("ellipse", pic.cx, pic.cy, &[]).and_then(|oval| {
+                let faces = faces_of(&oval.subpaths, &oval.painted_paths);
+                let svg = clip_svg_to_path(&data, &faces, pic.crop, pic.fill_rect)?;
+                Some((svg, ImageFormat::Svg))
+            })
+        } else {
+            apply_ellipse_mask(&data, pic.crop, pic.fill_rect)
+        };
+        match clipped {
             Some(masked) => {
                 is_clipped = true;
                 masked

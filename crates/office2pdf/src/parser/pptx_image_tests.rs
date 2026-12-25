@@ -652,6 +652,33 @@ fn an_ordinary_svg_keeps_drawingml_stretch_semantics() {
     assert_eq!(svg, SVG, "ordinary a:stretch remains a non-uniform stretch");
 }
 
+/// The picture of `SVG_HOUSE` in a frame twice as wide as high.
+fn svg_house(blip: &str, preset: &str) -> String {
+    const SVG_HOUSE: &str = r##"<svg viewBox="0 0 20 10" xmlns="http://www.w3.org/2000/svg"><rect width="20" height="10" fill="#1F77B4"/></svg>"##;
+    let fill =
+        format!(r#"<a:blip r:embed="rId3">{blip}</a:blip><a:stretch><a:fillRect/></a:stretch>"#);
+    let pic = make_custom_pic_xml(0, 0, 2_000_000, 1_000_000, &fill).replace(
+        "</a:xfrm>",
+        &format!(r#"</a:xfrm><a:prstGeom prst="{preset}"><a:avLst/></a:prstGeom>"#),
+    );
+    parse_svg_picture(pic, SVG_HOUSE)
+}
+
+#[test]
+fn an_svg_takes_the_brightness_and_transparency_of_its_blip() {
+    let bright = svg_house(r#"<a:lum bright="40000"/>"#, "rect");
+    assert!(!bright.contains("#1F77B4"), "{bright}");
+    let faint = svg_house(r#"<a:alphaModFix amt="30000"/>"#, "rect");
+    assert!(faint.contains(r#"opacity="0.3"#), "{faint}");
+}
+
+#[test]
+fn an_svg_cropped_to_an_oval_is_cut_by_an_ellipse() {
+    let oval = svg_house("", "ellipse");
+    // A corner radius of half the height would leave straight sides.
+    assert!(oval.contains("clipPath"), "{oval}");
+}
+
 #[test]
 fn test_image_blip_start_tag_with_children_is_extracted() {
     let bmp_data = make_test_bmp();

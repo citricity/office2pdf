@@ -18,7 +18,7 @@ use crate::parser::xml_util::{get_attr_i64, get_attr_str, parse_hex_color};
 
 #[path = "drawingml_colors.rs"]
 mod colors;
-pub(crate) use colors::is_color;
+pub(crate) use colors::{is_color, preset as preset_color};
 
 /// Detect and fully decode a supported raster image.
 ///
