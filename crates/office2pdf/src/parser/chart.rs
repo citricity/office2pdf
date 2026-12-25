@@ -866,7 +866,10 @@ pub(super) fn parse_chart_xml_with_defaults(
         value_axis_text_font_family: value_axis.font_family,
         category_axis_text_style: category_axis.text_style,
         value_axis_text_style: value_axis.text_style,
-        category_axis_number_format: category_axis.number_format.or(category_cache_format),
+        // Nor does a date axis' format change them.
+        category_axis_number_format: (category_axis.number_format)
+            .filter(|_| !(of_texts && category_axis.is_date))
+            .or(category_cache_format),
         date_axis,
         value_axis_number_format,
         axis_details: {

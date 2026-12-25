@@ -2558,7 +2558,12 @@ fn a_3d_plot_leaves_its_names_less_room() {
 #[test]
 fn texts_on_a_date_axis_stay_as_they_are() {
     let xml: String = chart_xml(2, COLUMNS, &names(&["2021", "2022", "2030"]), &[3.0; 3], 10)
-        .replace("c:catAx", "c:dateAx");
+        .replace("c:catAx", "c:dateAx")
+        .replacen(
+            r#"<c:majorTickMark"#,
+            r#"<c:numFmt formatCode="m/d/yyyy" sourceLinked="1"/><c:majorTickMark"#,
+            1,
+        );
     let (_, source) = drawn(&xml, None);
     let x = |text: &str| label_place(&source, text).0;
     let (one, two): (f64, f64) = (x("2022") - x("2021"), x("2030") - x("2022"));
