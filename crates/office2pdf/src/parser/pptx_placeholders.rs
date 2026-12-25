@@ -164,6 +164,26 @@ impl PlaceholderGeometryMap {
         }
     }
 
+    /// Tell the pictures that fill the layout's or the master's placeholders
+    /// from those of the slide, whose relationships have the same names.
+    /// Returns what their names now start with, or `None` without any.
+    pub(super) fn name_fill_pictures(&mut self, is_master: bool) -> Option<&'static str> {
+        let (entries, layer) = if is_master {
+            (&mut self.master, "master:")
+        } else {
+            (&mut self.layout, "layout:")
+        };
+        let mut has_pictures = false;
+        for entry in entries {
+            if entry.properties.contains("<a:blipFill") {
+                entry.properties =
+                    (entry.properties).replace("r:embed=\"", &format!("r:embed=\"{layer}"));
+                has_pictures = true;
+            }
+        }
+        has_pictures.then_some(layer)
+    }
+
     /// Resolve the inherited text style defaults for a slide placeholder:
     /// the master `txStyles` bucket for the placeholder type, overlaid by the
     /// master placeholder's `<a:lstStyle>`, then the layout placeholder's.
