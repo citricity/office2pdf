@@ -366,6 +366,8 @@ pub(super) fn printed_family(family: &str) -> &str {
         || has_named_substitutes(family) && !SUBSTITUTED_ELSEWHERE.contains(&name.as_str());
     if is_known {
         family
+    } else if let Some(family) = family_of_bold_face(&name) {
+        printed_family(family)
     } else if name.starts_with("segoe ui ") {
         "Segoe UI"
     } else {
@@ -380,7 +382,7 @@ pub(crate) fn slide_font_stand_ins(family: &str) -> Vec<&'static str> {
         let found = INSTALLED.iter().find(|(missing, _)| *missing == name);
         found.map(|(_, stand_in)| *stand_in)
     };
-    let first = stand_in(&name);
+    let first = stand_in(&name).or_else(|| family_of_bold_face(&name));
     let second = listed(&first.map_or(name.clone(), str::to_lowercase));
     let third = second.and_then(|second| listed(&second.to_lowercase()));
     let base = name.starts_with("segoe ui ").then_some("Segoe UI");
@@ -435,6 +437,35 @@ const NAMED_BY_FACE: &[&str] = &[
     "Tahoma",
     "Verdana",
 ];
+
+/// The family whose bold face has this full name, such as "Arial Bold".
+fn family_of_bold_face(name: &str) -> Option<&'static str> {
+    let family = name.strip_suffix(" bold")?;
+    if family == "helvetica neue" {
+        return Some("Arial");
+    }
+    let others = [
+        "Arial",
+        "Arial Narrow",
+        "Courier New",
+        "Segoe UI",
+        "Times New Roman",
+        "Trebuchet MS",
+    ];
+    (NAMED_BY_FACE.iter().chain(&others))
+        .find(|known| known.eq_ignore_ascii_case(family))
+        .copied()
+}
+
+/// Whether `family` is the full name of a bold face that this machine finds no
+/// font under, so that its family's has to be made bold.
+pub(super) fn is_missing_bold_face(family: &str) -> bool {
+    let name = family.trim().to_lowercase();
+    name != "helvetica neue bold"
+        && family_of_bold_face(&name).is_some()
+        && !is_primary_font_available(family)
+        && !is_supplied_font(family)
+}
 
 fn family_of_face(name: &str) -> Option<&'static str> {
     // One word up to the style, unlike a family of its own such as Arial Black.
@@ -512,9 +543,12 @@ const fn script_font(
     }
 }
 
+/// The first and last characters of blocks of Unicode.
+type Blocks = &'static [(u32, u32)];
+
 /// The scripts by their characters, each with its fonts: the last one also
 /// draws text that names a font without the script.
-const SCRIPT_FONTS: &[(&[(u32, u32)], &[ScriptFont])] = &[
+const SCRIPT_FONTS: &[(Blocks, &[ScriptFont])] = &[
     (
         ARABIC,
         &[
@@ -621,15 +655,15 @@ const SCRIPT_FONTS: &[(&[(u32, u32)], &[ScriptFont])] = &[
         &[script_font("Ebrima", "Noto Sans Ethiopic", 1.105, 1.135)],
     ),
 ];
-const ARMENIAN: &[(u32, u32)] = &[(0x0530, 0x058F)];
-const GEORGIAN: &[(u32, u32)] = &[(0x10A0, 0x10FF)];
-const ARABIC: &[(u32, u32)] = &[
+const ARMENIAN: Blocks = &[(0x0530, 0x058F)];
+const GEORGIAN: Blocks = &[(0x10A0, 0x10FF)];
+const ARABIC: Blocks = &[
     (0x0600, 0x06FF),
     (0x0750, 0x077F),
     (0xFB50, 0xFDFF),
     (0xFE70, 0xFEFC),
 ];
-const HEBREW: &[(u32, u32)] = &[(0x0590, 0x05FF), (0xFB1D, 0xFB4F)];
+const HEBREW: Blocks = &[(0x0590, 0x05FF), (0xFB1D, 0xFB4F)];
 
 /// What draws `text` naming `family` here, where it is in a script of
 /// [`SCRIPT_FONTS`] and this machine lacks the font it prints in.

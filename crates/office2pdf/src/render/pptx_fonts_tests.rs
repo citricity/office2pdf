@@ -323,6 +323,16 @@ fn the_name_of_a_face_prints_its_family() {
         ] {
             assert_eq!(printed_family(name), printed, "{name}");
         }
+        for (name, printed, is_bold) in [
+            ("Arial Bold", "Arial", true),
+            ("Verdana Bold", "Verdana", true),
+            ("Helvetica Neue Bold", "Arial", false),
+            ("Lato Bold", "Calibri", false),
+            (" bold", "Calibri", false),
+        ] {
+            assert_eq!(printed_family(name), printed, "{name}");
+            assert_eq!(is_missing_bold_face(name), is_bold, "{name}");
+        }
         // Families of their own.
         for name in ["Arial Black", "Arial Narrow"] {
             assert_ne!(printed_family(name), "Arial", "{name}");

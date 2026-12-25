@@ -908,6 +908,8 @@ fn a_character_the_font_lacks_does_not_choose_the_font_of_the_run() {
     // No font has the second one, a private use character.
     assert_eq!(styles("aa bb"), 1);
     assert_eq!(styles("\u{E000} bb"), 2);
+    // Arrows and shapes have fonts of their own before the run's.
+    assert_eq!(styles("\u{25CF} bb"), 2);
 }
 
 #[test]

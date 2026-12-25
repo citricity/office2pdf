@@ -1450,7 +1450,7 @@ fn has_symbol_needing_latin_fallback(text: &str) -> bool {
 
 /// Latin faces to try for `text`, after the declared family and its script's
 /// faces but ahead of the family's own substitute chain.
-fn symbol_fallbacks(text: &str) -> &'static [&'static str] {
+pub(crate) fn symbol_fallbacks(text: &str) -> &'static [&'static str] {
     if has_symbol_needing_latin_fallback(text) {
         SYMBOL_FALLBACKS
     } else {

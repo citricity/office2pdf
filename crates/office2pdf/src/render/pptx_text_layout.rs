@@ -403,6 +403,7 @@ type StyleKey = (
     font_subst::TextScript,
     bool,
     bool,
+    &'static [&'static str],
 );
 
 type RuleKey = (
@@ -518,6 +519,7 @@ impl<'a> Styles<'a> {
                 && family.is_some_and(|family| {
                     crate::render::pdf::glyph_advances_em(family, false, text).is_none()
                 }),
+            font_subst::symbol_fallbacks(text),
         );
         if let Some(index) = self
             .keys
@@ -531,6 +533,14 @@ impl<'a> Styles<'a> {
         let size = font_size(&run.style);
         let mut style = run.style.clone();
         style.font_family = family.map(str::to_string);
+        if run
+            .style
+            .font_family
+            .as_deref()
+            .is_some_and(pptx_fonts::is_missing_bold_face)
+        {
+            style.bold = Some(true);
+        }
         if let Some(font) = script_font {
             let is_bold = usize::from(style.bold == Some(true));
             style.font_size = Some(size * font.scale[is_bold]);
