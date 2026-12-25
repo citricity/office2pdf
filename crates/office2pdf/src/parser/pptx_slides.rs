@@ -2375,28 +2375,56 @@ pub(super) struct Drawn {
     is_clipped: bool,
 }
 
+impl Drawn {
+    /// The bitmap kept beside an SVG, to be drawn if the SVG cannot be, with
+    /// the same done to it.
+    fn with_twin_of(
+        self,
+        source: &ImageBytes,
+        change: impl FnOnce(ImageBytes, ImageFormat) -> Self,
+    ) -> Self {
+        let twin = source.twin().filter(|_| self.format == ImageFormat::Svg);
+        let Some((twin, format)) = twin.and_then(|twin| {
+            let format = crate::parser::drawingml::validated_raster_format(twin)?;
+            Some((twin.clone(), format))
+        }) else {
+            return self;
+        };
+        Self {
+            data: self.data.with_twin(change(twin, format).data),
+            ..self
+        }
+    }
+}
+
 /// The picture in the colours its blip asks for.
 fn recolored_picture(pic: &PictureState, asset: &SlideImageAsset, format: ImageFormat) -> Drawn {
+    recolored_bytes(pic, &asset.data, format).with_twin_of(&asset.data, |twin, format| {
+        recolored_bytes(pic, &twin, format)
+    })
+}
+
+fn recolored_bytes(pic: &PictureState, picture: &ImageBytes, format: ImageFormat) -> Drawn {
     if pic.blip_color_change.is_none()
         && pic.blip_duotone.is_none()
         && !pic.blip_grayscale
         && pic.blip_tones == PictureTones::default()
     {
         return Drawn {
-            data: asset.data.clone(),
+            data: picture.clone(),
             format,
             is_clipped: false,
         };
     }
     let (data, format) = match pic.blip_color_change {
         Some(change) if format == ImageFormat::Svg => (
-            crate::parser::svg_colors::change_color(&asset.data, change)
-                .unwrap_or_else(|| asset.data.to_vec()),
+            crate::parser::svg_colors::change_color(picture, change)
+                .unwrap_or_else(|| picture.to_vec()),
             format,
         ),
-        Some(change) => crate::parser::drawingml::apply_image_color_change(&asset.data, change)
-            .unwrap_or_else(|| (asset.data.to_vec(), format)),
-        None => (asset.data.to_vec(), format),
+        Some(change) => crate::parser::drawingml::apply_image_color_change(picture, change)
+            .unwrap_or_else(|| (picture.to_vec(), format)),
+        None => (picture.to_vec(), format),
     };
     let two_tone: Option<[Color; 2]> = pic
         .blip_duotone
@@ -2434,6 +2462,18 @@ fn recolored_picture(pic: &PictureState, asset: &SlideImageAsset, format: ImageF
 
 /// The recoloured picture, darkened, thinned and cut out as its shape asks for.
 fn finished_picture(pic: &PictureState, recolored: Drawn) -> Drawn {
+    let source = recolored.data.clone();
+    finished_bytes(pic, recolored).with_twin_of(&source, |data, format| {
+        let twin = Drawn {
+            data,
+            format,
+            is_clipped: false,
+        };
+        finished_bytes(pic, twin)
+    })
+}
+
+fn finished_bytes(pic: &PictureState, recolored: Drawn) -> Drawn {
     let is_masked: bool = !pic.custom_geometry.is_empty()
         || picture_clip_shape(pic.prst_geom.as_deref(), &pic.adjustments)
             == Some(ImageClipShape::Ellipse);
