@@ -788,7 +788,21 @@ impl<'a> Scene<'a> {
                     w: to.0 - from.0,
                     h: (to.1 - from.1).abs(),
                 };
-                canvas.write_bar_label(out, s, index, seen, total);
+                // The bar runs along the turned box, not the flat plot.
+                let backward: bool =
+                    scale.reversed != canvas.is_negative(&self.chart.series[s], index);
+                let (low, high): (f64, f64) = if self.horizontal {
+                    (seen.x, seen.right())
+                } else {
+                    (seen.bottom(), seen.y)
+                };
+                let (foot, tip): (f64, f64) = if backward { (high, low) } else { (low, high) };
+                let ends = BarEnds {
+                    foot,
+                    tip,
+                    backward,
+                };
+                canvas.write_bar_label(out, (s, index), seen, ends, total, None);
             }
         }
     }

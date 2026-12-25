@@ -2755,6 +2755,15 @@ struct Canvas<'a> {
 /// drawn, and where along the axis they stand.
 type TickSet = (Option<(f64, f64)>, Vec<f64>);
 
+/// Where a bar starts and ends along its value axis, on the page.
+#[derive(Clone, Copy)]
+struct BarEnds {
+    foot: f64,
+    tip: f64,
+    /// It grows left or down.
+    backward: bool,
+}
+
 /// One point of a stacked or plain series, as shares of its value axis.
 #[derive(Clone, Copy)]
 struct Span {
@@ -3467,7 +3476,9 @@ impl Canvas<'_> {
                 let total: f64 =
                     category_total(rects.iter().map(|(s, _)| &chart.series[*s]), index);
                 for (s, rect) in rects {
-                    self.write_bar_label(out, s, index, rect, total);
+                    if let Some(ends) = self.bar_ends(s, index) {
+                        self.write_bar_label(out, (s, index), rect, ends, total, Some(self.frame));
+                    }
                 }
             }
         }
@@ -3498,20 +3509,47 @@ impl Canvas<'_> {
         (series.drawn_at_point(index)).is_some_and(|value| value < self.scale_of(series).crossing)
     }
 
-    fn write_bar_label(&self, out: &mut String, s: usize, index: usize, rect: Plot, total: f64) {
+    /// The ends of a flat bar. Office starts a bar at the plot's edge where its
+    /// foot lies outside, and lets it run on to its end: 31 on an axis from 40
+    /// grows down.
+    fn bar_ends(&self, s: usize, index: usize) -> Option<BarEnds> {
+        let span: Span = self.span(s, index)?;
+        let scale: ValueScale = self.scale_of(self.chart.series.get(s)?);
+        let (from, to): (f64, f64) = (scale.fraction(span.base), scale.raw_fraction(span.end));
+        let place = |share: f64| {
+            if self.horizontal {
+                self.plot.x + share * self.plot.w
+            } else {
+                self.plot.y + (1.0 - share) * self.plot.h
+            }
+        };
+        Some(BarEnds {
+            foot: place(from),
+            tip: place(to),
+            backward: to < from || (to == from && scale.reversed),
+        })
+    }
+
+    /// The label of the bar `rect`, kept in a chart of the size `inside`.
+    fn write_bar_label(
+        &self,
+        out: &mut String,
+        (s, index): (usize, usize),
+        rect: Plot,
+        ends: BarEnds,
+        total: f64,
+        inside: Option<(f64, f64)>,
+    ) {
         let series: &crate::ir::ChartSeries = &self.chart.series[s];
         let Some(text) = data_label_text_sharing(self.chart, series, index, total, None) else {
             return;
         };
         let label = labels::PointLabel::new(self.chart, series, index, &text, self.frame);
-        let Some(span) = self.span(s, index) else {
-            return;
-        };
-        // Office starts a bar at the plot's edge where its foot lies outside,
-        // and lets it run on to its end: 31 on an axis from 40 grows down.
-        let scale: ValueScale = self.scale_of(series);
-        let (from, to): (f64, f64) = (scale.fraction(span.base), scale.raw_fraction(span.end));
-        let negative: bool = to < from || (to == from && scale.reversed);
+        let BarEnds {
+            foot,
+            tip,
+            backward: negative,
+        } = ends;
         let gap: f64 = if self.horizontal {
             LABEL_SIDE_GAP_PT
         } else {
@@ -3523,14 +3561,6 @@ impl Canvas<'_> {
         let half_w: f64 = label.text_w / 2.0;
         let half_h: f64 = label.text_h / 2.0;
         let half: f64 = if self.horizontal { half_w } else { half_h };
-        let place = |share: f64| {
-            if self.horizontal {
-                self.plot.x + share * self.plot.w
-            } else {
-                self.plot.y + (1.0 - share) * self.plot.h
-            }
-        };
-        let (foot, tip): (f64, f64) = (place(from), place(to));
         let outward: f64 = if self.horizontal != negative {
             1.0
         } else {
@@ -3547,7 +3577,7 @@ impl Canvas<'_> {
         } else {
             (middle.0, along)
         };
-        let centre: (f64, f64) = label.kept_inside(centre, self.frame);
+        let centre: (f64, f64) = inside.map_or(centre, |frame| label.kept_inside(centre, frame));
         let aim: f64 = tip - outward * labels::BAR_TIP_PT;
         let aim: (f64, f64) = if self.horizontal {
             (aim, middle.1)

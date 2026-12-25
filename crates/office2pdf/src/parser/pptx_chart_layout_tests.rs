@@ -1182,6 +1182,11 @@ fn the_dots_of_a_cut_upright_label_hang_over() {
 
 /// A 3-D chart in perspective, its series one behind another.
 fn in_perspective(pt: u32, turn: u32) -> String {
+    in_perspective_with(pt, turn, "<c:cat>")
+}
+
+/// [`in_perspective`] with `extra` before the categories.
+fn in_perspective_with(pt: u32, turn: u32, extra: &str) -> String {
     let view: String = format!(
         r#"<c:view3D><c:rotX val="15"/><c:rotY val="{turn}"/><c:rAngAx val="0"/><c:perspective val="30"/></c:view3D><c:plotArea><c:layout><c:manualLayout><c:layoutTarget val="inner"/><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="0.1"/><c:y val="0.1"/><c:w val="0.7"/><c:h val="0.7"/></c:manualLayout></c:layout>"#
     );
@@ -1195,7 +1200,8 @@ fn in_perspective(pt: u32, turn: u32) -> String {
         &[4.3, 2.5, 3.5, 4.5],
         pt,
     )
-    .replace("<c:plotArea><c:layout/>", &view);
+    .replace("<c:plotArea><c:layout/>", &view)
+    .replace("<c:cat>", extra);
     drawn(&xml, None).1
 }
 
@@ -1224,6 +1230,22 @@ fn a_box_in_perspective_fills_the_plot_area() {
     );
     let filled: f64 = ((right - left) / 336.0).max((foot - top) / 224.0);
     assert!(filled > 0.9, "{left} {right} {top} {foot}");
+}
+
+/// A label stands on the bar the turned box shows, not where a flat plot would
+/// have it, a step of one value as high as the next.
+#[test]
+fn labels_follow_the_bars_of_a_turned_box() {
+    let labels = r#"<c:dLbls><c:showVal val="1"/></c:dLbls><c:cat>"#;
+    let steps = |turn: u32| {
+        let source = in_perspective_with(10, turn, labels);
+        let at = |text: &str| label_place(&source, text).1;
+        (at("2.5") - at("3.5"), at("3.5") - at("4.5"))
+    };
+    // Seen from the side, bars nearer the viewer look taller.
+    let (first, second) = steps(20);
+    assert!(first > 5.0 && second > 5.0, "{first} {second}");
+    assert!((first - second).abs() > 0.5, "{first} {second}");
 }
 
 /// Under a sloping axis a label hangs lower the wider it is.
