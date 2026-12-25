@@ -267,7 +267,8 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let unit: Option<AxisTitle> = AxisTitle::of_unit(
         chart,
         ChartValueAxisRole::Primary,
-        details.value_unit.as_ref(),
+        (details.value_unit.as_ref())
+            .filter(|_| !chart.value_axis_deleted && !details.value_labels_hidden),
         frame_w,
     );
     if let Some(unit) = &unit {

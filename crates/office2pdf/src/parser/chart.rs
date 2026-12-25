@@ -4502,16 +4502,23 @@ fn gradient_focus_of(element: &BytesStart<'_>) -> (f32, f32) {
     (middle(b"l", b"r"), middle(b"t", b"b"))
 }
 
+/// Whether two stops of a gradient paint alike.
+fn same_stop(one: &(f64, Color, f64), other: &(f64, Color, f64)) -> bool {
+    one.1 == other.1 && (one.2 - other.2).abs() < 1e-6
+}
+
 /// Where a gradient of ordered stops leaves its first colour and where it
 /// reaches its last: the stops next to an end may repeat it.
 fn flat_ends(stops: &[(f64, Color, f64)]) -> (f64, f64) {
-    let same = |one: &(f64, Color, f64), other: &(f64, Color, f64)| {
-        one.1 == other.1 && (one.2 - other.2).abs() < 1e-6
-    };
+    let same = same_stop;
     let place = |stop: Option<&(f64, Color, f64)>| stop.map_or(0.0, |stop| stop.0.clamp(0.0, 1.0));
     let (Some(first), Some(last)) = (stops.first(), stops.last()) else {
         return (0.0, 1.0);
     };
+    if first.0 == last.0 {
+        // All at one place: from end to end.
+        return (0.0, 1.0);
+    }
     if stops.iter().all(|stop| same(stop, first)) {
         return (place(Some(first)), place(Some(last)));
     }
@@ -4532,10 +4539,25 @@ fn flat_ends(stops: &[(f64, Color, f64)]) -> (f64, f64) {
 fn middle_stops(
     stops: &[(f64, Color, f64)],
 ) -> [Option<(f32, Color, f32)>; crate::ir::CHART_GRADIENT_MIDDLE_STOPS] {
-    let (from, to) = flat_ends(stops);
+    // By their order, not their places: two colours at one place are an edge.
+    let runs = |stop: Option<&(f64, Color, f64)>, back: bool| -> usize {
+        let Some(end) = stop else { return 0 };
+        if back {
+            (stops.iter().rev())
+                .take_while(|stop| same_stop(stop, end))
+                .count()
+        } else {
+            (stops.iter())
+                .take_while(|stop| same_stop(stop, end))
+                .count()
+        }
+    };
+    let from: usize = runs(stops.first(), false);
+    let to: usize = stops.len() - runs(stops.last(), true);
     let between: Vec<(f32, Color, f32)> = stops
+        .get(from..to)
+        .unwrap_or_default()
         .iter()
-        .filter(|(at, _, _)| *at > from && *at < to)
         .map(|(at, color, opacity)| (*at as f32, *color, *opacity as f32))
         .collect();
     let room: usize = crate::ir::CHART_GRADIENT_MIDDLE_STOPS;

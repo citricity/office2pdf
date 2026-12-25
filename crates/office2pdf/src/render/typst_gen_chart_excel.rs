@@ -3994,9 +3994,15 @@ fn marker_markup(
     }
 }
 
+/// The most marks of one series that get a gradient fitted to their size. Each
+/// such paint is its own, and thousands of them cost gigabytes, while marks so
+/// many are too small to show the difference.
+const SIZED_PAINTS: usize = 500;
+
 /// A filled series' paint, gradients and patterns included, on a mark `size`
 /// wide and high, where that is known.
 fn fill_paint(series: &crate::ir::ChartSeries, color: &str, size: Option<(f64, f64)>) -> String {
+    let size: Option<(f64, f64)> = size.filter(|_| series.values.len() <= SIZED_PAINTS);
     match &series.area_paint {
         Some(paint) => own_paint(paint, color, size),
         None => look::fill(series, color, size),
@@ -4021,6 +4027,7 @@ fn point_paint(
     color: &str,
     size: Option<(f64, f64)>,
 ) -> String {
+    let size: Option<(f64, f64)> = size.filter(|_| series.values.len() <= SIZED_PAINTS);
     let own = series.point_paints.iter().find(|(at, _)| *at == index);
     if let Some((_, paint)) = own {
         own_paint(paint, color, size)

@@ -1165,7 +1165,7 @@ fn display_unit(chart: &Chart, role: crate::ir::ChartValueAxisRole, axis: bool) 
         return 1.0;
     }
     // Shares of a whole are not counted in a unit.
-    if axis && matches!(chart.grouping, ChartGrouping::PercentStacked) {
+    if axis && axis_counts_shares(chart, role) {
         return 1.0;
     }
     match role {

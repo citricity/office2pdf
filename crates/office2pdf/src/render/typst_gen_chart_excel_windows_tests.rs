@@ -1769,6 +1769,45 @@ fn the_axes_of_a_scatter_have_a_unit_each() {
     }
 }
 
+/// Only the axis that counts shares is without a unit, whichever of the two
+/// it is.
+#[test]
+fn a_share_axis_leaves_the_other_its_unit() {
+    let cats = categories("C", 2);
+    let source = |columns: &str, line: &str| {
+        let plot = format!(
+            r#"{}<c:lineChart><c:grouping val="{line}"/>{}<c:axId val="3"/><c:axId val="4"/></c:lineChart>{}{}"#,
+            bars(
+                "col",
+                &(series(0, "", &cats, &[2e6, 3e6]) + &series(1, "", &cats, &[4e6, 5e6])),
+                &(axis("catAx", (1, 2), "b", "", "") + &axis("valAx", (2, 1), "l", "", MILLIONS)),
+            )
+            .replace(r#"val="clustered""#, &format!(r#"val="{columns}""#)),
+            series(2, "", &cats, &[5e4, 9e4]),
+            axis("catAx", (3, 4), "b", "", "").replace(r#"delete val="0""#, r#"delete val="1""#),
+            axis(
+                "valAx",
+                (4, 3),
+                "r",
+                "",
+                &format!(r#"<c:crosses val="max"/>{THOUSANDS}"#)
+            ),
+        );
+        source_in(&part("", &plot, ""), FRAME)
+    };
+    let columns: String = source("percentStacked", "standard");
+    assert!(
+        columns.contains("Thousands") && !columns.contains("Millions"),
+        "{columns}"
+    );
+    assert!(!columns.contains("[100000]"), "{columns}");
+    let line: String = source("clustered", "percentStacked");
+    assert!(
+        line.contains("Millions") && !line.contains("Thousands"),
+        "{line}"
+    );
+}
+
 /// Excel, Word and PowerPoint leave the axis of a 100% stack in per cent,
 /// whatever unit it states, and do not name the unit.
 #[test]
@@ -1875,6 +1914,24 @@ fn a_radars_points_are_labelled() {
     generate_chart_in(&mut source, &chart, Some((400.0, 300.0)));
     for value in ["17", "13", "19", "11"] {
         assert!(source.contains(&format!("[{value}]")), "{value}: {source}");
+    }
+    // The unit is named beside the numbers only.
+    chart.axis_details.value_unit = windows_chart(&part(
+        "",
+        &bar_plot("col", &categories("C", 4), &FOUR).replacen(
+            r#"<c:crossAx val="1"/>"#,
+            &format!(r#"<c:crossAx val="1"/>{THOUSANDS}"#),
+            1,
+        ),
+        "",
+    ))
+    .axis_details
+    .value_unit;
+    for deleted in [false, true] {
+        chart.value_axis_deleted = deleted;
+        let mut source = String::new();
+        generate_chart_in(&mut source, &chart, Some((400.0, 300.0)));
+        assert_eq!(source.contains("Thousands"), !deleted, "{source}");
     }
 }
 
