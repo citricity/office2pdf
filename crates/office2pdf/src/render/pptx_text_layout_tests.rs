@@ -916,7 +916,7 @@ fn a_character_the_font_lacks_does_not_choose_the_font_of_the_run() {
     let styles = |content: &str| count_styles(vec![run(content, FACE, 20.0)]);
     // No font has the second one, a private use character.
     assert_eq!(styles("aa bb"), 1);
-    assert_eq!(styles("\u{E000} bb"), 2);
+    assert_eq!(styles("\u{E000} \u{6F22}\u{E000}"), 2);
     // Arrows and shapes have fonts of their own before the run's.
     assert_eq!(styles("\u{25CF} bb"), 2);
 }
@@ -1008,6 +1008,91 @@ fn a_row_of_stacked_text_holds_a_letter_with_its_marks() {
     let (mut out, mut context) = (String::new(), GenCtx::new());
     write_text_body(&mut out, &text.text_box, &body, 400.0, 100.0, &mut context);
     assert!(out.contains("\"e\u{301}\""), "{out}");
+}
+
+#[test]
+fn what_runs_from_right_to_left_keeps_its_order_without_kerning() {
+    // Typst mixes the glyphs up where kerning is off, even spaces and dashes.
+    for text in ["  ", "   ", "--", "- ", "ab \u{2014}  cd", "\u{202E}abc"] {
+        for size in [6.0, 8.0, 10.0, 20.0] {
+            let mut run = run(text, FACE, size);
+            run.style.pair_kerning = Some(PairKerning::Never);
+            let glyphs = Text::of(vec![vec![run]])
+                .style(|style| style.direction = Some(TextDirection::Rtl))
+                .glyphs();
+            let letters = text.chars().filter(|letter| letter.is_alphabetic()).count();
+            assert!(glyphs.len() >= letters, "{text:?} at {size}");
+        }
+    }
+}
+
+#[test]
+fn a_run_has_another_style_where_it_stands_upright() {
+    let mut context = GenCtx::new();
+    let mut styles = Styles::new(&mut context);
+    let mut index = |text: &str, upright| styles.index(&run(text, FACE, 20.0), text, upright);
+    let (none, all, east) = (
+        UprightCharacters::None,
+        UprightCharacters::All,
+        UprightCharacters::EastAsian,
+    );
+    let plain = index("ab", none);
+    assert_eq!(index("cd", none), plain);
+    assert_ne!(index("ab", all), plain);
+    assert_eq!(index("ab", east), plain);
+    let square = index("\u{6F22}", none);
+    assert_ne!(square, plain);
+    assert_ne!(index("\u{6F22}", east), square);
+}
+
+#[test]
+fn stacked_letters_take_a_row_each_however_they_would_join() {
+    let mut context = GenCtx::new();
+    let mut styles = Styles::new(&mut context);
+    styles.index(
+        &run("\u{915}", FACE, 20.0),
+        "\u{915}",
+        UprightCharacters::All,
+    );
+    assert!(styles.source.contains("u: true"));
+    assert!(styles.source.contains("c: false"));
+    let stacked = "let st = style(0) + (u: true, c: false, r: 30)\n";
+    let checks = |checks: &str| check_layout(&format!("{stacked}{checks}"));
+    checks(
+        "let line = o2p-pptx-lines((st,), 400, (para(word(\"नमस्ते\")),), true).first()
+         near(line.end, 3 * 30)",
+    );
+    // Two rows a line, and none is parted.
+    checks(
+        "let lines = o2p-pptx-lines((st,), 70, (para(word(\"नमस्ते\")),), true)
+         assert.eq(lines.map(l => l.segs.last().at(1).map(f => f.at(1)).join()), (\"नम\", \"स्ते\"))
+         near(lines.last().end, 30)",
+    );
+    checks(
+        "let whole = o2p-pptx-lines((st,), 400, (para(word(\"नमस्ते\")), para(word(\"x\"))), true)
+         let lines = whole.map(l => l + (limit: 80 + measure((st.i)(\"…\")).width / 1pt))
+         let cut = o2p-pptx-cut((st,), 24, lines, true).last().segs.last().at(1)
+         assert.eq(cut.map(f => f.at(1)), (\"न\", \"म\", \"…\"))",
+    );
+    // Rows, not letters, share what fills the line.
+    checks("assert.eq(o2p-pptx-count((0, \"स्ते\", (30, 0), false, false), (\"0\": st)), 1)");
+}
+
+#[test]
+fn long_thai_that_no_line_ends_in_is_laid_out_here() {
+    let text = "\u{E01}".repeat(40);
+    let is_laid_out = |text: Text| {
+        let body = text.text_box.powerpoint.clone().expect("a text box");
+        let (mut out, mut context) = (String::new(), GenCtx::new());
+        write_text_body(&mut out, &text.text_box, &body, 100.0, 100.0, &mut context)
+    };
+    assert!(!is_laid_out(Text::new(&[&text])));
+    assert!(is_laid_out(
+        Text::new(&[&text]).boxed(|text_box| text_box.no_wrap = true)
+    ));
+    assert!(is_laid_out(
+        Text::new(&[&text]).body(|body| body.upright = UprightCharacters::All)
+    ));
 }
 
 /// Run `checks`, in Typst, on the layout function; `joined` is a style whose
