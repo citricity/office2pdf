@@ -95,7 +95,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let label_w: f64 = (LABEL_ROOM.0 * area.w - LABEL_ROOM.1).max(size);
     let texts: Vec<Vec<String>> = texts
         .iter()
-        .map(|text| side_label_lines(text, label_w, most_lines, &category_face))
+        .map(|text| name_lines(chart, text, label_w, most_lines, &category_face))
         .collect();
     let widest: f64 = (texts.iter())
         .map(|lines| category_face.widest(lines))

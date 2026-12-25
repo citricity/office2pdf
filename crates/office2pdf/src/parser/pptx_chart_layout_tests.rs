@@ -2427,7 +2427,8 @@ fn a_long_legend_under_a_plot_is_cut_at_half_the_chart() {
     let (_, source) = drawn(&xml, None);
     let shown = labels_where(&source, |text| text.starts_with("Entry"));
     assert!(!shown.is_empty() && shown.len() < 30, "{}", shown.len());
-    assert!(shown[0].1.1 > 150.0, "{:?}", shown[0]);
+    // The rows of half the chart, begun ones too, stand over an empty one.
+    assert!(shown[0].1.1 > 120.0, "{:?}", shown[0]);
 }
 
 /// Names of a radar wrap at about a quarter of its width.
@@ -2722,11 +2723,17 @@ fn a_second_axis_is_hidden_or_deleted() {
 fn a_second_axis_beside_shares_prints_plain_numbers() {
     let axis = r#"<c:delete val="0"/><c:axPos val="r"/><c:numFmt formatCode="0%" sourceLinked="1"/><c:tickLblPos val="nextTo"/>"#;
     let xml = with_second_axis("lineChart", LINE, &[&[0.29, 0.18]], "percentStacked", axis);
-    let (_, source) = drawn(&xml, None);
+    let general = xml.replace(
+        "<c:numCache>",
+        "<c:numCache><c:formatCode>General</c:formatCode>",
+    );
+    let (_, source) = drawn(&general, None);
     assert!(
         has_label(&source, "0.25") && source.contains("100%"),
         "{source}"
     );
+    // Cells of no known format leave it the format it states.
+    assert!(!has_label(&drawn(&xml, None).1, "0.25"));
 }
 
 /// Bars on the second axis stand on one another where their own group says so.
@@ -2746,4 +2753,278 @@ fn a_group_of_bars_stacks_by_its_own_grouping() {
         (&vec![7.0, -7.0], &vec![3.0, -2.0])
     );
     assert!(chart.series[0].drawn.is_none());
+}
+
+/// Names stand whole where the axis they stand at crosses inside the plot, and
+/// a stated plot that leaves them no room at all makes way for them.
+#[test]
+fn names_beside_an_axis_inside_a_stated_plot_are_whole() {
+    let bars = |of: &[f64], pose: &str, at: [f64; 4]| -> String {
+        let xml: String = chart_xml(2, BARS, &names(&["Annabel Smith", "Bernard Jones"]), of, 12)
+            .replace(
+                r#"<c:axId val="2"/><c:scaling><c:orientation val="minMax"/>"#,
+                &format!(r#"<c:axId val="2"/><c:scaling><c:orientation val="{pose}"/>"#),
+            );
+        drawn(&stated_at(&xml, at), None).1
+    };
+    let whole =
+        |source: &str| has_label(source, "Annabel Smith") && has_label(source, "Bernard Jones");
+    assert!(whole(&bars(
+        &[-5.0, -3.0],
+        "minMax",
+        [0.02, 0.05, 0.9, 0.8]
+    )));
+    assert!(whole(&bars(
+        &[-5.0, 3.0],
+        "minMax",
+        [0.05, 0.05, 0.85, 0.8]
+    )));
+    assert!(whole(&bars(&[-5.0, 3.0], "maxMin", [0.1, 0.05, 0.85, 0.8])));
+    // No room at the left, then a little, then some at the right.
+    assert!(whole(&bars(&[5.0, 3.0], "minMax", [0.02, 0.05, 0.6, 0.8])));
+    assert!(!whole(&bars(&[5.0, 3.0], "minMax", [0.05, 0.05, 0.6, 0.8])));
+    assert!(whole(&bars(&[5.0, 3.0], "maxMin", [0.35, 0.05, 0.6, 0.8])));
+}
+
+/// A name beside a stated 3-D plot has no more lines than its bar has room for.
+#[test]
+fn names_beside_a_stated_3d_plot_keep_apart() {
+    let view = r#"<c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:rAngAx val="1"/></c:view3D><c:plotArea>"#;
+    let xml: String = chart_xml(
+        2,
+        ("bar3DChart", BARS.1),
+        &names(&[LONG_NAME; 5]),
+        &[3.0; 5],
+        12,
+    );
+    let xml: String = stated_at(&xml, [0.06, 0.05, 0.8, 0.8]).replace("<c:plotArea>", view);
+    let (_, source) = drawn(&xml, None);
+    let cut = labels_where(&source, |text| text.ends_with('…'));
+    assert_eq!(cut.len(), 5);
+    let all = labels_where(&source, |text| {
+        !text.is_empty() && text.trim_end_matches('…').chars().all(char::is_alphabetic)
+    });
+    assert!(all.len() <= 2 * 5, "{} lines", all.len());
+}
+
+/// The same chart in a frame `cx` by `cy`.
+fn deck_sized(chart: &str, cx: u32, cy: u32) -> Vec<u8> {
+    let deck: Vec<u8> = deck(chart, None);
+    let slide: String = part_text(&deck, "ppt/slides/slide1.xml").replace(
+        r#"cx="6096000" cy="4064000""#,
+        &format!(r#"cx="{cx}" cy="{cy}""#),
+    );
+    with_parts(&deck, &[("ppt/slides/slide1.xml", &slide)])
+}
+
+/// A stated 3-D plot in a frame without any extent is still a number of points.
+#[test]
+fn a_3d_chart_without_extent_is_no_error() {
+    let view = r#"<c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:rAngAx val="1"/></c:view3D><c:plotArea>"#;
+    for (tag, head) in [("bar3DChart", BARS.1), ("bar3DChart", COLUMNS.1)] {
+        let xml: String = chart_xml(2, (tag, head), &names(&["A", "B"]), &[3.0; 2], 12);
+        let xml: String = stated_at(&xml, [0.1, 0.1, 0.8, 0.8]).replace("<c:plotArea>", view);
+        for (cx, cy) in [(0, 0), (0, 4_064_000), (6_096_000, 0)] {
+            let deck: Vec<u8> = deck_sized(&xml, cx, cy);
+            let (_, source) = drawn_with(&deck, &ConvertOptions::default());
+            assert!(!source.contains("NaN") && !source.contains("inf"));
+        }
+    }
+}
+
+/// The points of a chart with far more slots than points keep the names of
+/// every level.
+#[test]
+fn levels_of_a_sparse_chart_stay_with_their_points() {
+    let level = |of: [&str; 3]| -> String {
+        let points: String = (of.iter().zip([0, 30_000, 90_000]))
+            .map(|(name, at)| format!(r#"<c:pt idx="{at}"><c:v>{name}</c:v></c:pt>"#))
+            .collect();
+        format!("<c:lvl>{points}</c:lvl>")
+    };
+    let cats: String = format!(
+        r#"<c:cat><c:multiLvlStrRef><c:multiLvlStrCache><c:ptCount val="1048576"/>{}{}</c:multiLvlStrCache></c:multiLvlStrRef></c:cat>"#,
+        level(["Ann", "Bob", "Cyd"]),
+        level(["East", "West", "North"])
+    );
+    let xml: String = chart_xml(2, COLUMNS, &cats, &[1.0, 2.0, 3.0], 12)
+        .replace(r#"<c:pt idx="1"><c:v>2<"#, r#"<c:pt idx="30000"><c:v>2<"#)
+        .replace(r#"<c:pt idx="2"><c:v>3<"#, r#"<c:pt idx="90000"><c:v>3<"#);
+    let chart: Chart = drawn(&xml, None).0.unwrap();
+    let at = |name: &str| chart.categories.iter().position(|text| text == name);
+    for (name, value) in [("Ann", 1.0), ("Bob", 2.0), ("Cyd", 3.0)] {
+        assert_eq!(chart.series[0].values[at(name).expect(name)], value);
+    }
+    assert!(chart.axis_details.category_levels[0].contains(&(at("Cyd").unwrap(), "North".into())));
+}
+
+/// A scatter family between two groups of bars, on axes of its own.
+fn with_scatter_between(xml: &str) -> String {
+    let axis = |id: u32, across: u32, side: &str| {
+        format!(
+            r#"<c:valAx><c:axId val="{id}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="1"/><c:axPos val="{side}"/><c:crossAx val="{across}"/><c:crosses val="autoZero"/></c:valAx>"#
+        )
+    };
+    let scatter: String = format!(
+        r#"</c:barChart><c:scatterChart><c:scatterStyle val="lineMarker"/><c:ser><c:idx val="8"/><c:order val="8"/>{}</c:ser><c:axId val="5"/><c:axId val="6"/></c:scatterChart>"#,
+        values("yVal", &[1.0, 2.0])
+    );
+    xml.replacen("</c:barChart>", &scatter, 1).replace(
+        "</c:plotArea>",
+        &format!("{}{}</c:plotArea>", axis(5, 6, "b"), axis(6, 5, "r")),
+    )
+}
+
+/// What is known of a series by its place holds beside a scatter family.
+#[test]
+fn a_scatter_family_leaves_the_others_their_places() {
+    let axis = r#"<c:delete val="0"/><c:axPos val="r"/><c:tickLblPos val="nextTo"/>"#;
+    let head = r#"<c:barDir val="col"/><c:grouping val="stacked"/>"#;
+    let own = r#"<c:order val="2"/><c:spPr><a:effectLst><a:outerShdw blurRad="57150" dist="19050" dir="5400000"><a:srgbClr val="FF0000"/></a:outerShdw></a:effectLst></c:spPr>"#;
+    let xml: String = with_second_axis(
+        "barChart",
+        head,
+        &[&[3.0, 2.0], &[4.0, 5.0]],
+        "clustered",
+        axis,
+    )
+    .replace(r#"<c:order val="2"/>"#, own);
+    let chart: Chart = drawn(&with_scatter_between(&xml), None).0.unwrap();
+    assert_eq!(chart.series.len(), 3);
+    assert_eq!(chart.series[2].drawn.as_ref().unwrap().values, [7.0, 7.0]);
+    assert!(chart.series[0].drawn.is_none());
+    let shadowed: Vec<bool> = (chart.series.iter())
+        .map(|series| series.style_look.as_ref().unwrap().shadow.is_some())
+        .collect();
+    assert_eq!(shadowed, [false, false, true]);
+    // However many series state effects, the colours of the style exist once.
+    let marks = |at: usize| &chart.series[at].style_look.as_ref().unwrap().marks;
+    assert!(std::sync::Arc::ptr_eq(marks(0), marks(2)));
+}
+
+/// Leaning names push the plot in at the left, whichever category is there.
+#[test]
+fn leaning_names_on_a_reversed_axis_stay_in_the_chart() {
+    let all = [
+        "Northern area",
+        "Southern area",
+        "Eastern area",
+        "Western area",
+        "Central area",
+        "Outermost area",
+    ];
+    let second = |pose: &str, wide: &str| -> f64 {
+        let mut all = all;
+        all[5] = wide;
+        let xml: String = chart_xml(2, COLUMNS, &names(&all), &[3.0; 6], 18).replacen(
+            r#"<c:orientation val="minMax"/>"#,
+            &format!(r#"<c:orientation val="{pose}"/>"#),
+            1,
+        );
+        let (_, source) = drawn(&xml, None);
+        let line: &str = (source.lines().find(|line| line.contains("Central"))).unwrap();
+        assert!(line.contains("rotate(-45"), "{line}");
+        line.split("dx: ")
+            .nth(1)
+            .unwrap()
+            .split("pt")
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    // The last name stands at the left of a reversed axis alone.
+    let (short, long) = ("Outside area", "Outermostandfurther area");
+    assert!((second("minMax", short) - second("minMax", long)).abs() < 0.1);
+    assert!(second("maxMin", long) > second("maxMin", short) + 5.0);
+}
+
+/// PowerPoint reads every kind of chart on a deleted second axis against the
+/// axis that is left.
+#[test]
+fn whatever_stands_on_a_deleted_axis_takes_the_one_left() {
+    let axis = r#"<c:delete val="1"/><c:axPos val="r"/><c:tickLblPos val="nextTo"/>"#;
+    let bars = r#"<c:barDir val="col"/><c:grouping val="clustered"/>"#;
+    for (tag, head) in [("lineChart", LINE), ("areaChart", LINE), ("barChart", bars)] {
+        let xml: String = with_second_axis(tag, head, &[&[290.0, 180.0]], "clustered", axis);
+        for xml in [xml.clone(), as_lines(&xml)] {
+            let (_, source) = drawn(&xml, None);
+            assert!(
+                has_label(&source, "300") && !has_label(&source, "60"),
+                "{tag}"
+            );
+        }
+    }
+}
+
+/// The first group of bars drawn as lines.
+fn as_lines(xml: &str) -> String {
+    xml.replacen("<c:barChart>", "<c:lineChart>", 1)
+        .replacen("</c:barChart>", "</c:lineChart>", 1)
+        .replacen(COLUMNS.1, LINE, 1)
+}
+
+/// Numbers are dates on a date axis, also where their cells print as texts.
+#[test]
+fn numbers_in_text_cells_are_dates_on_a_date_axis() {
+    let cats: String = values("cat", &[44197.0, 44198.0, 44205.0])
+        .replace("<c:numCache>", "<c:numCache><c:formatCode>@</c:formatCode>");
+    let xml: String = chart_xml(2, COLUMNS, &cats, &[3.0; 3], 10).replace("c:catAx", "c:dateAx");
+    assert!(drawn(&xml, None).0.unwrap().date_axis.is_some());
+}
+
+/// `include_hidden_objects` prints whole what PowerPoint cuts or drops.
+#[test]
+fn names_print_whole_where_hidden_objects_do() {
+    let options = ConvertOptions {
+        include_hidden_objects: true,
+        ..ConvertOptions::default()
+    };
+    let all: Vec<String> = (0..60)
+        .map(|at| format!("Entry with number {at}x"))
+        .collect();
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    let pie = |side: &str| {
+        chart_xml(2, PIE, &names(&all), &[1.0; 60], 14).replace("</c:plotArea>", &legend(side, ""))
+    };
+    let radar = ("radarChart", r#"<c:radarStyle val="marker"/>"#);
+    let bars: String = chart_xml(2, BARS, &names(&[LONG_NAME; 9]), &[3.0; 9], 18);
+    let count: usize = LONG_NAME.split_whitespace().count();
+    for (xml, last, times) in [
+        (pie("b"), "59x", 1),
+        (pie("r"), "59x", 1),
+        (bars.clone(), "", 9 * count),
+        (stated_at(&bars, [0.05, 0.1, 0.8, 0.8]), "", 9 * count),
+        (
+            chart_xml(2, COLUMNS, &names(&[LONG_NAME; 8]), &[3.0; 8], 18),
+            "",
+            8 * count,
+        ),
+        (
+            chart_xml(2, radar, &names(&[LONG_NAME; 9]), &[3.0; 9], 18),
+            "",
+            9 * count,
+        ),
+        (
+            chart_xml(2, COLUMNS, &names(&[LONG_NAME; 6]), &[3.0; 6], 18).replace(
+                "</c:plotArea>",
+                r#"<c:dTable><c:showKeys val="1"/></c:dTable></c:plotArea>"#,
+            ),
+            "",
+            6 * count,
+        ),
+    ] {
+        let found = |options: &ConvertOptions| -> usize {
+            let (_, source) = drawn_with(&deck(&xml, None), options);
+            if last.is_empty() {
+                (LONG_NAME.split_whitespace())
+                    .map(|part| source.matches(part).count())
+                    .sum()
+            } else {
+                source.matches(last).count()
+            }
+        };
+        assert_eq!(found(&options), times);
+        assert!(found(&ConvertOptions::default()) < times);
+    }
 }

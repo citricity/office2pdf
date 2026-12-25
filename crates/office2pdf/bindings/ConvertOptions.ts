@@ -78,6 +78,9 @@ include_hidden_slides: boolean,
  * hidden (`<p:cNvPr hidden="1">`, off in the Selection Pane), and
  * everything a hidden group holds, as well as the lines of a text that a
  * box set to `vertOverflow="clip"` or `"ellipsis"` has no room for.
+ * Charts print the names of their categories whole, not cut short with an
+ * ellipsis, and every entry of their legends, though these may then
+ * overlap other parts of the chart.
  * Defaults to `false`: PowerPoint leaves them out of its PDF export.
  */
 include_hidden_objects: boolean, 
