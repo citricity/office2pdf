@@ -317,7 +317,7 @@ pub struct ChartAreaGradient {
     pub stop_opacities: (f64, f64),
     /// The stops strictly between the two positions, in order: where each
     /// sits, its colour and its opacity.
-    pub middle: [Option<(f64, Color, f64)>; CHART_GRADIENT_MIDDLE_STOPS],
+    pub middle: [Option<(f32, Color, f32)>; CHART_GRADIENT_MIDDLE_STOPS],
 }
 
 /// The Office application and surface a chart came from.

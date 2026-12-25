@@ -4483,12 +4483,12 @@ fn flat_ends(stops: &[(f64, Color, f64)]) -> (f64, f64) {
 /// The ordered stops between the two [`flat_ends`], the first few of them.
 fn middle_stops(
     stops: &[(f64, Color, f64)],
-) -> [Option<(f64, Color, f64)>; crate::ir::CHART_GRADIENT_MIDDLE_STOPS] {
+) -> [Option<(f32, Color, f32)>; crate::ir::CHART_GRADIENT_MIDDLE_STOPS] {
     let (from, to) = flat_ends(stops);
     let mut between = stops
         .iter()
         .filter(|(at, _, _)| *at > from && *at < to)
-        .copied();
+        .map(|(at, color, opacity)| (*at as f32, *color, *opacity as f32));
     std::array::from_fn(|_| between.next())
 }
 

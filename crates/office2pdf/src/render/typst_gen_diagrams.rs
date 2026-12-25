@@ -1152,9 +1152,13 @@ fn general_label(value: f64) -> String {
 /// fractions: 0% to 100%, as Excel prints them. Such an axis stating no
 /// format prints `0%`, as the chart parser resolves it.
 /// What a number printed on a value axis, or in a label of its series, stands
-/// for one of (`<c:dispUnits>`).
+/// for one of (`<c:dispUnits>`). Only the layout of Excel on Windows and of
+/// slides scales its axes so.
 fn display_unit(chart: &Chart, role: crate::ir::ChartValueAxisRole) -> f64 {
     let details: &crate::ir::ChartAxisDetails = &chart.axis_details;
+    if !(details.on_slide || details.windows_worksheet) {
+        return 1.0;
+    }
     match role {
         crate::ir::ChartValueAxisRole::Primary => &details.value_unit,
         crate::ir::ChartValueAxisRole::Secondary => &details.secondary_value_unit,
@@ -1733,7 +1737,13 @@ fn chart_area_fill(fill: &ChartAreaFill) -> String {
             let (from, to) = gradient.stop_positions;
             let middle: String = (gradient.middle.iter().flatten())
                 .map(|(at, color, opacity)| {
-                    format!("({}, {}%), ", stop(color, *opacity), format_f64(at * 100.0))
+                    // A place is kept to a thousandth of a per cent.
+                    let at: f64 = (f64::from(*at) * 100_000.0).round() / 1000.0;
+                    format!(
+                        "({}, {}%), ",
+                        stop(color, f64::from(*opacity)),
+                        format_f64(at)
+                    )
                 })
                 .collect();
             // Typst's stops must run from 0% to 100%: the colour is flat
