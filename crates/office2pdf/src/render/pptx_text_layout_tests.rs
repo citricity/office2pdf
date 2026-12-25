@@ -716,6 +716,31 @@ fn justified_lines_reach_the_edge_but_the_last_does_not() {
 }
 
 #[test]
+fn the_first_line_of_every_justified_bullet_reaches_the_edge() {
+    let width = 30.0 + advance("m m m", 20.0) + 6.0;
+    let glyphs = Text::new(&["m m m m", "m m m m"])
+        .size(width, 200.0)
+        .style(|style| {
+            style.alignment = Some(Alignment::Justify);
+            style.indent_left = Some(30.0);
+            style.indent_first_line = Some(-30.0);
+        })
+        .body(|body| {
+            for paragraph in &mut body.paragraphs {
+                paragraph.marker = Some(PowerPointMarker {
+                    text: "-".to_string(),
+                    style: run("", FACE, 20.0).style,
+                    picture: None,
+                });
+            }
+        })
+        .glyphs();
+    let step = advance("m ", 20.0) + 3.0;
+    assert_near(glyphs[3].x - LEFT, 30.0 + 2.0 * step);
+    assert_near(glyphs[8].x - LEFT, 30.0 + 2.0 * step);
+}
+
+#[test]
 fn text_follows_a_marker_wider_than_its_hanging_indent() {
     let marked = |indent: f64, marker: &str| {
         Text::new(&["ab"])
@@ -1366,4 +1391,124 @@ fn stacked_letters_of_a_missing_font_are_a_row_high() {
     };
     assert!(source(UprightCharacters::None).contains("v: \"verdana\""));
     assert!(source(UprightCharacters::All).contains("v: none"));
+}
+
+#[test]
+fn a_dash_is_kerned_with_the_letter_after_it_and_not_with_the_one_before() {
+    // PowerPoint's own output: `T-` and `T;` stand apart, `-T` close up.
+    let second = |text: &str, kerning| {
+        let mut run = run(text, FACE, 100.0);
+        run.style.pair_kerning = Some(kerning);
+        Text::of(vec![vec![run]]).glyphs()[1].x - LEFT
+    };
+    let kerned = PairKerning::AtOrAbovePt(1.0);
+    for apart in ["T-", "T;", "T-T"] {
+        assert_near(second(apart, kerned), advance("T", 100.0));
+    }
+    for close in ["-T", "\u{2013}T"] {
+        let dash: String = close.chars().take(1).collect();
+        assert_near(second(close, PairKerning::Never), advance(&dash, 100.0));
+        assert!(
+            second(close, kerned) < advance(&dash, 100.0) - 1.0,
+            "{close}"
+        );
+    }
+}
+
+#[test]
+fn an_emoji_is_a_part_of_its_own_with_all_that_changes_it() {
+    let length = |text: &str| emoji_end(text).map(|end| text[..end].chars().count());
+    assert_eq!(length("\u{1F600}a"), Some(1));
+    assert_eq!(length("\u{2705}\u{2705}"), Some(1));
+    // A heart is text unless a selector follows it, and an emoji is not if one does.
+    assert_eq!(length("\u{2764}"), None);
+    assert_eq!(length("\u{2764}\u{FE0F}b"), Some(2));
+    assert_eq!(length("\u{2B50}\u{FE0E}"), None);
+    assert_eq!(length("\u{1F44D}\u{1F3FD} "), Some(2));
+    assert_eq!(length("\u{1F468}\u{200D}\u{1F469}\u{200D}"), Some(4));
+    assert_eq!(length("a\u{1F600}"), None);
+    assert_eq!(length(""), None);
+}
+
+#[test]
+fn an_emoji_takes_the_room_of_the_windows_font() {
+    let width = |text: &str| {
+        let runs = vec![run(text, FACE, 40.0)];
+        let glyphs = Text::of(vec![runs]).glyphs();
+        let after = glyphs.iter().find(|glyph| glyph.character == "n");
+        after.expect("printed").x - LEFT
+    };
+    let room = width("\u{1F600}n");
+    let with_two = width("\u{1F600}\u{2764}\u{FE0F}n");
+    // A machine without a font for it has nothing to print it with.
+    if emoji_family().is_some() {
+        assert_near(room, 54.875);
+        assert_near(with_two, 2.0 * 54.875);
+    }
+}
+
+#[test]
+fn east_asian_marks_count_with_the_whole_of_their_width_at_a_line_end() {
+    // Typst sets a mark that starts or ends a line at half its width, and
+    // measures it so; PowerPoint does not.
+    let japanese = |text: &str| {
+        let mut run = run(text, "Noto Sans CJK SC", 20.0);
+        run.style.line_language = Some(LineLanguage::Japanese);
+        Text::of(vec![vec![run]]).size(201.0, 200.0).lines()
+    };
+    let marks = japanese("「あい」「う」「」あいうえお");
+    let letters = japanese(&"あ".repeat(15));
+    if letters[0].0.chars().count() == 10 {
+        assert_eq!(marks[0].0.chars().count(), 10);
+    }
+}
+
+#[test]
+fn a_number_before_right_to_left_text_runs_with_its_alignment() {
+    let marker = |alignment| {
+        let text = Text::new(&["\u{5E9}"])
+            .style(|style| {
+                style.direction = Some(crate::ir::TextDirection::Rtl);
+                style.indent_left = Some(60.0);
+                style.indent_first_line = Some(-60.0);
+                style.alignment = alignment;
+            })
+            .body(|body| {
+                body.paragraphs[0].marker = Some(PowerPointMarker {
+                    text: "1.".to_string(),
+                    style: run("", FACE, 20.0).style,
+                    picture: None,
+                });
+            });
+        let glyphs = text.glyphs();
+        let at = |wanted: &str| {
+            let glyph = glyphs.iter().find(|glyph| glyph.character == wanted);
+            glyph.expect("the number").x
+        };
+        // The reader of the PDF takes a lone digit for one without a width.
+        at("1") < at(".") + 1.0
+    };
+    assert!(marker(None));
+    assert!(marker(Some(Alignment::Right)));
+    assert!(!marker(Some(Alignment::Center)));
+    assert!(!marker(Some(Alignment::Justify)));
+}
+
+#[test]
+fn heavy_families_are_slanted_and_thickened_as_windows_does() {
+    let source = |family: &str, bold: bool, italic: bool| {
+        let mut run = run("a", family, 20.0);
+        (run.style.bold, run.style.italic) = (Some(bold), Some(italic));
+        let mut context = GenCtx::new();
+        let mut styles = Styles::new(&mut context);
+        styles.index(&run, "a", UprightCharacters::None);
+        styles.source
+    };
+    // Arial Black has neither a bold nor an italic of its own.
+    assert!(source("Arial Black", false, true).contains("k: true"));
+    assert!(source("Arial Black", true, false).contains("stroke:"));
+    // Segoe UI Semibold is its own bold.
+    let plain = source("Segoe UI Semibold", false, false);
+    assert_eq!(source("Segoe UI Semibold", true, false), plain);
+    assert!(!plain.contains("stroke:"));
 }
