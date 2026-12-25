@@ -164,6 +164,7 @@ fn place_laid_over_group(group: &mut [ChartSeries], stack: ChartGrouping, chart:
     let shares: bool = stack == ChartGrouping::PercentStacked;
     for entry in group.iter_mut() {
         entry.drawn = Some(crate::ir::ChartDrawnValues {
+            bases: Vec::new(),
             values: vec![f64::NAN; entry.values.len()],
             units: vec![one; entry.values.len()],
             shares,
@@ -193,6 +194,15 @@ fn place_laid_over_group(group: &mut [ChartSeries], stack: ChartGrouping, chart:
                 drawn.units[index] = unit;
             }
         }
+    }
+}
+
+/// How bars share their band, with the defaults for what is not stated.
+fn bar_layout((gap_width_percent, overlap_percent): (Option<f64>, Option<f64>)) -> BarBandLayout {
+    let default_band_layout: BarBandLayout = BarBandLayout::default();
+    BarBandLayout {
+        gap_width_percent: gap_width_percent.unwrap_or(default_band_layout.gap_width_percent),
+        overlap_percent: overlap_percent.unwrap_or(default_band_layout.overlap_percent),
     }
 }
 
@@ -243,6 +253,7 @@ pub(super) fn parse_chart_xml_with_defaults(
     scheme: &SchemeColors<'_>,
     defaults: ChartDefaults,
 ) -> Option<Chart> {
+    let xml: &str = &super::chart_sparse::close_up_sparse_caches(xml);
     let mut reader = Reader::from_str(xml);
     let stroke_defaults = defaults.stroke;
     // PowerPoint uses classic style 2 when the chart omits c:style.
@@ -282,6 +293,7 @@ pub(super) fn parse_chart_xml_with_defaults(
     let mut category_cache_format: Option<String> = None;
     let mut value_axes: Vec<Axis> = Vec::new();
     let mut series_axis: Option<Axis> = None;
+    let mut bar_groups: Vec<crate::ir::ChartBarGroup> = Vec::new();
     // The series each family declared, with the `<c:axId>` pair it names.
     let mut family_stacks: Vec<(std::ops::Range<usize>, ChartGrouping)> = Vec::new();
     let mut family_axis_ids: Vec<(std::ops::Range<usize>, Vec<String>)> = Vec::new();
@@ -553,6 +565,13 @@ pub(super) fn parse_chart_xml_with_defaults(
                     }
                     stock |= tag == b"stockChart";
                     if tag == b"barChart" {
+                        bar_groups.push(crate::ir::ChartBarGroup {
+                            series: family_first_series..series.len(),
+                            grouping: (plot.grouping.as_deref())
+                                .map(chart_grouping_for)
+                                .unwrap_or_default(),
+                            layout: bar_layout((gap_width, overlap)),
+                        });
                         stack_lines = stack_lines.or(plot.stack_lines);
                     }
                     gap_width_percent = gap_width_percent.or(gap_width);
@@ -599,8 +618,6 @@ pub(super) fn parse_chart_xml_with_defaults(
     let vary_colors: bool = bar_vary_colors
         && series.len() == 1
         && matches!(chart_type, ChartType::Bar | ChartType::Column);
-    let default_band_layout: BarBandLayout = BarBandLayout::default();
-
     // `plot_type` records the family only where it differs from the chart's,
     // so a single-family chart carries none of it and hand-built IR reads the
     // same as parsed IR (issue #1067).
@@ -679,22 +696,28 @@ pub(super) fn parse_chart_xml_with_defaults(
         categories = (1..=point_count).map(|i| i.to_string()).collect();
     }
 
-    // A date axis spreads its points over time, one slot per base unit.
-    let date_axis: Option<crate::ir::ChartDateAxis> = (category_axis.is_date && !is_xy)
-        .then(|| {
-            super::chart_date_axis::spread_over_time(
-                super::chart_date_axis::DateAxisSpec {
-                    base: category_axis.base_time_unit,
-                    major_unit: category_axis.major_unit,
-                    major_time_unit: category_axis.major_time_unit,
-                    min: category_axis.min,
-                    max: category_axis.max,
-                },
-                &mut categories,
-                &mut series,
-            )
-        })
-        .flatten();
+    // A date axis spreads its points over time, one slot per base unit. Names
+    // held as texts are no dates, whatever numbers they look like.
+    let of_texts: bool = category_cache_format.as_deref() == Some(TEXT_FORMAT);
+    if of_texts {
+        category_cache_format = None;
+    }
+    let date_axis: Option<crate::ir::ChartDateAxis> =
+        (category_axis.is_date && !is_xy && !of_texts)
+            .then(|| {
+                super::chart_date_axis::spread_over_time(
+                    super::chart_date_axis::DateAxisSpec {
+                        base: category_axis.base_time_unit,
+                        major_unit: category_axis.major_unit,
+                        major_time_unit: category_axis.major_time_unit,
+                        min: category_axis.min,
+                        max: category_axis.max,
+                    },
+                    &mut categories,
+                    &mut series,
+                )
+            })
+            .flatten();
 
     let governing: ChartGrouping = grouping.unwrap_or_default();
     for (range, stack) in family_stacks {
@@ -836,10 +859,7 @@ pub(super) fn parse_chart_xml_with_defaults(
             .unwrap_or(ChartLine::Suppressed),
         category_axis_deleted: category_axis.deleted,
         value_axis_deleted: value_axis.deleted,
-        bar_band_layout: BarBandLayout {
-            gap_width_percent: gap_width_percent.unwrap_or(default_band_layout.gap_width_percent),
-            overlap_percent: overlap_percent.unwrap_or(default_band_layout.overlap_percent),
-        },
+        bar_band_layout: bar_layout((gap_width_percent, overlap_percent)),
         // The chart part names no theme of its own; the package that holds it
         // does. Whoever loaded this XML fills these in, since only they know
         // which theme part applies.
@@ -859,7 +879,10 @@ pub(super) fn parse_chart_xml_with_defaults(
         value_axis_text_font_family: value_axis.font_family,
         category_axis_text_style: category_axis.text_style,
         value_axis_text_style: value_axis.text_style,
-        category_axis_number_format: category_axis.number_format.or(category_cache_format),
+        // Nor does a date axis' format change them.
+        category_axis_number_format: (category_axis.number_format)
+            .filter(|_| !(of_texts && category_axis.is_date))
+            .or(category_cache_format),
         date_axis,
         value_axis_number_format,
         axis_details: {
@@ -907,6 +930,9 @@ pub(super) fn parse_chart_xml_with_defaults(
                 category_axis_on_top: category_axis.position.as_deref() == Some("t"),
                 category_points_on_ticks: value_axis.cross_between.as_deref() == Some("midCat"),
                 value_labels_hidden: value_axis.tick_label_position.as_deref() == Some("none"),
+                secondary_value_labels_hidden: secondary_value_axis
+                    .as_ref()
+                    .is_some_and(|axis| axis.tick_label_position.as_deref() == Some("none")),
                 category_labels_hidden: category_axis.tick_label_position.as_deref()
                     == Some("none"),
                 category_labels_at_edge: labels_keep_to_edge(
@@ -932,6 +958,11 @@ pub(super) fn parse_chart_xml_with_defaults(
                     ..view
                 }),
                 joins,
+                bar_groups: if bar_groups.len() > 1 {
+                    bar_groups
+                } else {
+                    Vec::new()
+                },
                 stack_lines,
                 stock,
                 chart_style: style,
@@ -1843,6 +1874,13 @@ fn resolved_value_axis_number_format(
         );
     }
     let first_series = first_series.or_else(|| on_axis().next().filter(|_| percent));
+    // Such an axis copies the format its shares had: plain cells print plainly.
+    if percent
+        && axis.unlinked_number_format.is_none()
+        && first_series.is_some_and(|series| series.number_format.is_none())
+    {
+        return Some("General".to_string());
+    }
     let source: Option<&String> = first_series
         .and_then(|series| series.number_format.as_ref())
         .filter(|_| axis.unlinked_number_format.is_none());
@@ -5011,7 +5049,11 @@ fn parse_label_range(reader: &mut Reader<&[u8]>) -> Vec<Option<String>> {
     texts
 }
 
-/// Parse category labels or scatter x-values from `<c:cat>` / `<c:xVal>` caches.
+/// The format of cells that hold texts.
+const TEXT_FORMAT: &str = "@";
+
+/// Parse category labels or scatter x-values from `<c:cat>` / `<c:xVal>`
+/// caches, with the format their cells have.
 fn parse_category_data(reader: &mut Reader<&[u8]>) -> (Vec<String>, Option<String>) {
     let mut categories: Vec<String> = Vec::new();
     // A `<c:numCache>`'s `<c:formatCode>`: how the source cells print the
@@ -5030,6 +5072,7 @@ fn parse_category_data(reader: &mut Reader<&[u8]>) -> (Vec<String>, Option<Strin
         match reader.read_event() {
             Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
                 b"multiLvlStrCache" => in_multi_level_cache = true,
+                b"strCache" | b"strLit" => format_code = Some(TEXT_FORMAT.to_string()),
                 b"ptCount" if !in_multi_level_cache => {
                     point_count = chart_cache_point_count(e);
                 }

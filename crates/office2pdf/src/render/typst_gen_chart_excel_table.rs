@@ -12,6 +12,13 @@ const SIDE_PT: f64 = 17.0;
 /// What a series row and the header row take beyond their lines.
 const ROW_PADDING_PT: f64 = 3.35;
 const HEADER_PADDING_PT: f64 = 3.1;
+/// What a header cell keeps clear of its text on a slide.
+const SLIDE_HEADER_CLEARANCE_PT: f64 = 5.55;
+/// How far from the table's edge a series name may end on a slide before it
+/// wraps, as a share of the chart's width.
+const SLIDE_NAME_SHARE: f64 = 0.375;
+/// The header row's share of the height the series rows leave it on a slide.
+const SLIDE_HEADER_SHARE: f64 = 0.5;
 /// From a row's top to its text's ascent.
 const ROW_LEAD_PT: f64 = 1.1;
 /// From the table's edge to a name without a key, and from the longest name
@@ -29,6 +36,8 @@ struct Row<'a> {
     series: usize,
     /// The series' legend entry, for its key and name.
     legend: Legend<'a>,
+    /// Its name's lines, where it takes several.
+    name: Vec<String>,
 }
 
 pub(super) struct DataTable<'a> {
@@ -41,6 +50,8 @@ pub(super) struct DataTable<'a> {
     header: Vec<Vec<String>>,
     key_lead: f64,
     absent_is_true: bool,
+    /// The chart's height, on a slide.
+    frame_h: Option<f64>,
 }
 
 /// `chart` with its legend naming every series, in the table's own text.
@@ -77,6 +88,7 @@ impl<'a> DataTable<'a> {
                 Some(Row {
                     series: item.series,
                     legend: Legend::new(posed, vec![item], frame)?,
+                    name: Vec::new(),
                 })
             })
             .collect();
@@ -112,7 +124,8 @@ impl<'a> DataTable<'a> {
                 (row.legend.key_w, row.legend.key_gap) = (key_w, key_gap);
             }
         }
-        Some(DataTable {
+        let mut table = DataTable {
+            frame_h: posed.axis_details.on_slide.then_some(frame.1),
             table,
             face,
             under_bars,
@@ -120,7 +133,20 @@ impl<'a> DataTable<'a> {
             header: Vec::new(),
             key_lead,
             absent_is_true: posed.axis_details.absent_is_true,
-        })
+        };
+        if posed.axis_details.on_slide {
+            let room: f64 = (SLIDE_NAME_SHARE * frame.0 - table.name_x()).max(face.size);
+            for row in &mut table.rows {
+                let entry: &mut LegendEntry = &mut row.legend.entries[0];
+                let lines: Vec<String> = flowed_lines(&entry.name, room, &face);
+                // The table draws a name of several lines itself, centred.
+                if lines.len() > 1 {
+                    entry.lines.clear();
+                    row.name = lines;
+                }
+            }
+        }
+        Some(table)
     }
 
     /// What a switch says, or the reading of one left out.
@@ -143,7 +169,10 @@ impl<'a> DataTable<'a> {
         let widest: f64 = self
             .rows
             .iter()
-            .map(|row| self.face.widest(&row.legend.entries[0].lines))
+            .map(|row| {
+                let lines: &[String] = &row.legend.entries[0].lines;
+                self.face.widest(lines).max(self.face.widest(&row.name))
+            })
             .fold(0.0, f64::max);
         self.name_x() + widest + NAME_TRAIL_PT
     }
@@ -160,10 +189,24 @@ impl<'a> DataTable<'a> {
 
     /// Break the category names into columns `band` wide.
     pub(super) fn set_header(&mut self, chart: &Chart, band: f64) {
+        // PowerPoint cuts names that would take more than half of what the
+        // series leave.
+        let most: Option<usize> = self.frame_h.map(|height| {
+            let free: f64 = height - self.rows.len() as f64 * self.row_h();
+            (SLIDE_HEADER_SHARE * free / self.face.line).max(1.0) as usize
+        });
         self.header = chart
             .categories
             .iter()
             .map(|category| {
+                if let Some(most) = most {
+                    return side_label_lines(
+                        &formatted_category_axis_label(chart, category),
+                        (band - SLIDE_HEADER_CLEARANCE_PT).max(self.face.size / 2.0),
+                        most,
+                        &self.face,
+                    );
+                }
                 broken_lines(
                     &formatted_category_axis_label(chart, category),
                     band - NAME_LEAD_PT,
@@ -175,6 +218,15 @@ impl<'a> DataTable<'a> {
 
     fn row_h(&self) -> f64 {
         self.face.ascent + self.face.descent + ROW_PADDING_PT
+    }
+
+    /// The height of one series' row, which its name's lines raise.
+    fn height_of(&self, row: &Row) -> f64 {
+        self.row_h() + row.name.len().saturating_sub(1) as f64 * self.face.line
+    }
+
+    fn rows_h(&self) -> f64 {
+        self.rows.iter().map(|row| self.height_of(row)).sum()
     }
 
     fn header_h(&self) -> f64 {
@@ -190,7 +242,7 @@ impl<'a> DataTable<'a> {
     /// The band under the plot that holds the table and, for a bar chart, the
     /// value labels' `labels_band` above it.
     pub(super) fn foot_band(&self, labels_band: f64) -> f64 {
-        let table: f64 = self.header_h() + self.rows.len() as f64 * self.row_h();
+        let table: f64 = self.header_h() + self.rows_h();
         if self.under_bars {
             labels_band + UNDER_LABELS_PT + table + PLOT_INSET_PT
         } else {
@@ -213,7 +265,7 @@ impl<'a> DataTable<'a> {
         let left: f64 = plot.x - self.name_w();
         let band: f64 = plot.w / self.header.len().max(1) as f64;
         let body: f64 = top + self.header_h();
-        let foot: f64 = body + self.rows.len() as f64 * self.row_h();
+        let foot: f64 = body + self.rows_h();
         let first: f64 = if self.under_bars {
             face.ascent
         } else {
@@ -231,19 +283,30 @@ impl<'a> DataTable<'a> {
                 &escape_typst(text),
             );
         };
+        let tallest: usize = self.header.iter().map(Vec::len).max().unwrap_or(0);
         for (column, lines) in self.header.iter().enumerate() {
+            // PowerPoint centres the shorter names on the tallest.
+            let drop: f64 = if self.frame_h.is_some() {
+                (tallest - lines.len()) as f64 * face.line / 2.0
+            } else {
+                0.0
+            };
             for (number, line) in lines.iter().enumerate() {
-                let y: f64 = top + first + number as f64 * face.line;
+                let y: f64 = top + first + drop + number as f64 * face.line;
                 set(out, (centre(column), y), Anchor::Center, line);
             }
         }
-        for (number, row) in self.rows.iter().enumerate() {
-            let baseline: f64 = body + number as f64 * self.row_h() + face.ascent + ROW_LEAD_PT;
+        let mut row_tops: Vec<f64> = Vec::with_capacity(self.rows.len());
+        let mut row_top: f64 = body;
+        for row in &self.rows {
+            row_tops.push(row_top);
+            let baseline: f64 = row_top + face.ascent + ROW_LEAD_PT;
+            row_top += self.height_of(row);
             let entry: &LegendEntry = &row.legend.entries[0];
             if self.draws(self.table.keys) {
                 row.legend
                     .write_entry(out, chart, entry, left + self.key_lead, baseline, &attrs);
-            } else {
+            } else if row.name.is_empty() {
                 set(
                     out,
                     (left + NAME_LEAD_PT, baseline),
@@ -251,6 +314,12 @@ impl<'a> DataTable<'a> {
                     &entry.name,
                 );
             }
+            let name_middle: f64 = left + self.name_x() + face.widest(&row.name) / 2.0;
+            for (number, line) in row.name.iter().enumerate() {
+                let y: f64 = baseline + number as f64 * face.line;
+                set(out, (name_middle, y), Anchor::Center, line);
+            }
+            let baseline: f64 = baseline + (self.height_of(row) - self.row_h()) / 2.0;
             let series: &crate::ir::ChartSeries = &chart.series[row.series];
             for column in 0..self.header.len() {
                 if let Some(value) = series.value_at_point(column) {
@@ -274,9 +343,8 @@ impl<'a> DataTable<'a> {
         }
         if self.draws(self.table.horizontal_borders) {
             let from: usize = usize::from(self.draws(self.table.outline));
-            for number in from..self.rows.len() {
-                let y: f64 = body + number as f64 * self.row_h();
-                write_rule(out, (left, y), (right, y), &stroke);
+            for y in row_tops.iter().skip(from) {
+                write_rule(out, (left, *y), (right, *y), &stroke);
             }
         }
         if self.draws(self.table.vertical_borders) {

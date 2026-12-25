@@ -506,6 +506,7 @@ pub(super) fn scaled_chart(chart: &Chart, posed: Chart, along_x: bool) -> Chart 
             reach.plot_type = Some(ChartType::Line);
             // Not one more series of the stack.
             reach.drawn = Some(crate::ir::ChartDrawnValues {
+                bases: Vec::new(),
                 values: reach.values.clone(),
                 units: Vec::new(),
                 shares: false,

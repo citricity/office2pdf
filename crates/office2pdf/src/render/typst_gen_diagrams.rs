@@ -3740,8 +3740,8 @@ fn value_axis_labels_fit(
 ) -> bool {
     if run.horizontal && run.slide.is_some() {
         // The run is the chart area's here, before any label takes room.
-        run.len_pt
-            >= (EXCEL_HORIZONTAL_UNIT_EM * intervals + EXCEL_HORIZONTAL_UNIT_SLACK_EM) * size_pt
+        let (unit_em, slack_em): (f64, f64) = SLIDE_HORIZONTAL_UNITS;
+        run.len_pt >= (unit_em * intervals + slack_em) * size_pt
     } else if run.horizontal && run.windows {
         run.len_pt + end_labels_half_width_pt >= WINDOWS_HORIZONTAL_UNIT_EM * intervals * size_pt
     } else if run.horizontal {
@@ -3760,6 +3760,9 @@ const EXCEL_VERTICAL_UNIT_EM: f64 = 1.2;
 const EXCEL_VERTICAL_UNIT_SLACK_EM: f64 = 1.125;
 /// The same on a slide: ten intervals of 18pt labels keep 235.6pt.
 const SLIDE_VERTICAL_UNITS: (f64, f64) = (EXCEL_VERTICAL_UNIT_EM, 1.085);
+/// The same across a slide's chart, of all the width it has: measured with
+/// two to nine intervals of 12pt labels, and with 24pt ones.
+const SLIDE_HORIZONTAL_UNITS: (f64, f64) = (4.04, 0.0);
 /// The same along the axis of a 3-D plot.
 const SLIDE_3D_UNITS: (f64, f64) = (1.12, 2.0);
 const EXCEL_HORIZONTAL_UNIT_EM: f64 = 3.78;
