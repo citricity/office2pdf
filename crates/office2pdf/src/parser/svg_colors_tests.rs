@@ -182,6 +182,12 @@ fn a_picture_whose_masks_cannot_be_followed_stays() {
         .map(|at| format!(r##"<mask id="m{at}"><use href="#m{}"/></mask>"##, at + 1))
         .collect();
     assert!(whitened(&many).contains("m19999"));
+    // Long lists of rules, asked at each of many masks, take too long.
+    let sheet = format!("<style>{}b{{fill:red}}</style>", "a,".repeat(100_000));
+    let started = std::time::Instant::now();
+    let svg = format!("<svg {NS}>{sheet}{many}</svg>");
+    assert_eq!(map_colors(svg.as_bytes(), |_| Some(Color::white())), None);
+    assert!(started.elapsed().as_secs() < 30);
 }
 
 #[test]

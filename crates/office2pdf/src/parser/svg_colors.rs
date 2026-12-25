@@ -27,7 +27,7 @@ const PAINTS: [&str; 6] = [
 const INHERITED: [&str; 3] = ["fill", "stroke", "color"];
 /// Marks an element that keeps its colours, for the rules of style sheets.
 const KEPT: &str = "o2p-kept";
-/// Steps taken to find out what masks refer to and inherit.
+/// Characters read to find out what masks refer to and inherit.
 const MAX_STEPS: usize = 50_000_000;
 
 /// An SVG picture with the places of its root.
@@ -321,10 +321,13 @@ impl Rule<'_> {
             })
             .map(|part| part.to_string() + ";")
             .collect();
+        let mut start: char = '\n';
         for selector in self.selectors.split(',') {
-            let selector: &str = selector.trim();
-            out.push_str(&format!("\n{selector}[{KEPT}]{{{colors}}}"));
+            out.push(start);
+            out.push_str(&format!("{}[{KEPT}]", selector.trim()));
+            start = ',';
         }
+        out.push_str(&format!("{{{colors}}}"));
     }
 
     /// Whether the rule may hold for an element, by its name, classes and id.
@@ -382,10 +385,16 @@ impl Kept {
             steps = steps.saturating_add(count);
             (steps <= MAX_STEPS).then_some(())
         };
+        let selectors: usize = rules.iter().map(|rule| rule.selectors.len()).sum();
+        let length = |node: Node| {
+            (node.attributes())
+                .map(|attribute| attribute.value().len())
+                .sum::<usize>()
+        };
         // What it takes from around it has to be plain to see.
         for mask in &waiting {
             for around in mask.ancestors().skip(1).filter(Node::is_element) {
-                spend(1 + rules.len())?;
+                spend(1 + selectors + length(around))?;
                 let is_told = |rule: &Rule| !(rule.has_color && rule.may_match(around));
                 rules.iter().all(is_told).then_some(())?;
             }
@@ -399,7 +408,7 @@ impl Kept {
                 if !kept.elements.insert(node.id()) {
                     continue;
                 }
-                spend(rules.len())?;
+                spend(selectors + length(node))?;
                 let styles = (rules.iter())
                     .filter(|rule| rule.style.contains('#') && rule.may_match(node))
                     .map(|rule| rule.style);
