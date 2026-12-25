@@ -80,8 +80,10 @@ fn read_table(table: &[u8]) -> Option<Vec<Height>> {
             })
         })
         .collect();
+    // A damaged table holds sizes and heights of nothing.
+    heights.retain(|height| height.size > 0 && height.ascent.saturating_add(height.descent) > 0);
     heights.sort_by_key(|height| height.size);
-    Some(heights)
+    (!heights.is_empty()).then_some(heights)
 }
 
 #[cfg(test)]
@@ -126,5 +128,11 @@ mod tests {
             Some(expected[..1].to_vec())
         );
         assert_eq!(read_table(&table[..20]), None);
+        // Rows of no size or no height are passed over.
+        let last = table.len() - 6;
+        for damaged in [[0, 9, -2], [9, 0, 0], [9, 2, 2], [9, -5, 1]] {
+            table[last..].copy_from_slice(&damaged.map(i16::to_be_bytes).concat());
+            assert_eq!(read_table(&table), Some(expected[..1].to_vec()));
+        }
     }
 }
