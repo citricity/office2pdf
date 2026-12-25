@@ -15239,3 +15239,15 @@ fn a_translucent_chart_area_gradient_stays_translucent() {
     crate::render::pdf::compile_to_pdf(&source, &[], None, &[], false, false)
         .expect("the gradient compiles");
 }
+
+/// The spaces a number format keeps are measured as the plain ones they equal,
+/// also where the face at hand has no glyph for them.
+#[test]
+fn a_no_break_space_is_as_wide_as_a_plain_one() {
+    use super::diagrams::chart_text_advance_em;
+    for family in ["Calibri", "Segoe UI"] {
+        let kept = chart_text_advance_em(family, false, "\u{a0}10\u{a0}");
+        assert!(kept.is_some());
+        assert_eq!(kept, chart_text_advance_em(family, false, " 10 "));
+    }
+}
