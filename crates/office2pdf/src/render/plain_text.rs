@@ -17,7 +17,7 @@ use std::cell::{Cell, RefCell};
 use resvg::tiny_skia::{self, Mask, Pixmap};
 use typst::layout::{Frame, FrameItem, GroupItem, Point, Transform};
 use typst::text::TextItem;
-use typst::visualize::{Color, Paint};
+use typst::visualize::{Color, Geometry, Paint};
 use typst_layout::Page;
 
 use super::effects::{EFFECTS_TEXT_MARKER, TEXT_EFFECTS_MARKER, effects_in_note, marker};
@@ -161,9 +161,10 @@ const TOLD_APART: f64 = 20.0;
 const SEEN_SHARE: f64 = 0.1;
 /// The same for a text to be passed without a warning, which is for a reader.
 const READ_APART: f64 = 40.0;
-const READ_SHARE: f64 = 0.85;
-/// Places looked at along and down a text.
-const LOOKS: (usize, usize) = (24, 5);
+const READ_SHARE: f64 = 0.8;
+/// Places looked at along and down a text, close enough down it that a line
+/// through a text counts for no more than it covers.
+const LOOKS: (usize, usize) = (24, 15);
 
 /// How opaque what is painted over a text is, of 255, at each of those places.
 type Cover = [u8; LOOKS.0 * LOOKS.1];
@@ -325,6 +326,8 @@ impl Covering {
                     }
                     self.found.push(cover);
                 }
+                // An underline or a strike covers no text.
+                FrameItem::Shape(shape, _) if matches!(shape.geometry, Geometry::Line(_)) => {}
                 item => {
                     let on = skia(at.transform).post_concat(self.grid.to_samples());
                     draw_item(&mut self.above, *position, item, on, clip);

@@ -234,6 +234,23 @@ fn text_under_something_is_reported() {
 }
 
 #[test]
+fn lines_through_a_text_do_not_cover_it() {
+    for rules in [
+        r#"strike="sngStrike""#,
+        r#"strike="dblStrike""#,
+        r#"u="heavy" strike="dblStrike""#,
+        r#"u="wavyDbl""#,
+    ] {
+        for size in ["1200", "12000"] {
+            let run = format!(r#"sz="{size}" {rules}>"#);
+            let shapes = shape("", "", BLUE).replace(r#"sz="6000">"#, &run);
+            assert!(shapes.contains(rules));
+            assert_eq!(unseen_warnings(&convert(&shapes, true)), 0, "{run}");
+        }
+    }
+}
+
+#[test]
 fn text_barely_apart_from_its_ground_is_reported() {
     let run = |color: &str| shape("", "", &BLUE.replace("224488", color));
     assert_eq!(unseen_warnings(&convert(&run("E0E0E0"), true)), 1);
