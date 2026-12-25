@@ -88,7 +88,7 @@ fn a_page_without_a_background_takes_the_first_background_colour() {
         r#"<p:clrMapOvr><a:overrideClrMapping bg1="accent1" tx1="lt1" bg2="dk2" tx2="lt2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/></p:clrMapOvr></p:sldLayout>"#,
     );
     let theme = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name=""><a:accent1><a:srgbClr val="102030"/></a:accent1></a:clrScheme></a:themeElements></a:theme>"#;
-    let data = with_theme(
+    let data = theme_tests::with_theme(
         &build_test_pptx_with_bg_layers(&make_slide_xml("", ""), &layout, &make_master_xml("")),
         theme,
     );
@@ -96,28 +96,6 @@ fn a_page_without_a_background_takes_the_first_background_colour() {
         parse_first_page(&data).background_color,
         Some(Color::new(0x10, 0x20, 0x30))
     );
-}
-
-/// The deck with a theme for its presentation.
-fn with_theme(deck: &[u8], theme: &str) -> Vec<u8> {
-    use std::io::Read;
-    let mut from = zip::ZipArchive::new(Cursor::new(deck)).unwrap();
-    let mut to = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let options = FileOptions::default();
-    for index in 0..from.len() {
-        let mut part = from.by_index(index).unwrap();
-        let mut data = Vec::new();
-        part.read_to_end(&mut data).unwrap();
-        if part.name().unwrap() == "ppt/_rels/presentation.xml.rels" {
-            let relationships = String::from_utf8(data).unwrap();
-            data = relationships.replace("</Relationships>", r#"<Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/></Relationships>"#).into_bytes();
-        }
-        to.start_file(part.name().unwrap(), options).unwrap();
-        to.write_all(&data).unwrap();
-    }
-    to.start_file("ppt/theme/theme1.xml", options).unwrap();
-    to.write_all(theme.as_bytes()).unwrap();
-    to.finish().unwrap().into_inner()
 }
 
 fn group(fill: &str, children: &str) -> String {
@@ -287,7 +265,7 @@ fn a_picture_takes_what_its_style_says() {
             &make_layout_xml(""),
             &make_master_xml(""),
         );
-        parse_first_page(&with_theme(&deck, theme)).elements
+        parse_first_page(&theme_tests::with_theme(&deck, theme)).elements
     };
     let line = |element: &FixedElement| {
         let stroke = image(element).stroke.as_ref()?;

@@ -226,7 +226,7 @@ fn unpacked(data: &[u8]) -> Option<Cow<'_, [u8]>> {
 
 /// The text of a picture, in whatever encoding; owned if it had to be
 /// changed. Typst reads UTF-8 alone, and XML knows no control characters.
-fn text_of(data: &[u8]) -> Cow<'_, str> {
+pub(crate) fn text_of(data: &[u8]) -> Cow<'_, str> {
     let wide = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
         let units: Vec<u16> = rest.as_chunks::<2>().0.iter().copied().map(unit).collect();
         String::from_utf16_lossy(&units)
@@ -830,7 +830,7 @@ fn href_of<'a, 'input>(
 }
 
 /// `text` with each of the places in it replaced.
-fn replaced(text: &str, mut places: Vec<(Range<usize>, String)>) -> Option<String> {
+pub(crate) fn replaced(text: &str, mut places: Vec<(Range<usize>, String)>) -> Option<String> {
     places.sort_by_key(|(range, _)| range.start);
     let mut out = String::with_capacity(text.len());
     let mut done = 0;
@@ -984,7 +984,7 @@ impl Rules {
     }
 }
 
-fn without_comments(sheet: &str) -> Cow<'_, str> {
+pub(crate) fn without_comments(sheet: &str) -> Cow<'_, str> {
     if !sheet.contains("/*") {
         return sheet.into();
     }
@@ -999,7 +999,7 @@ fn without_comments(sheet: &str) -> Cow<'_, str> {
 }
 
 /// The names in every `url(#name)`, or the one in `#name`.
-fn names_in(value: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn names_in(value: &str) -> impl Iterator<Item = &str> {
     value.split('#').skip(1).map(|rest| {
         let end = rest.find([')', '"', '\'', ' ']).unwrap_or(rest.len());
         &rest[..end]
@@ -1249,7 +1249,7 @@ fn has_small_numbers(text: &str) -> bool {
     true
 }
 
-fn xml_options<'a>() -> roxmltree::ParsingOptions<'a> {
+pub(crate) fn xml_options<'a>() -> roxmltree::ParsingOptions<'a> {
     roxmltree::ParsingOptions {
         allow_dtd: true,
         nodes_limit: MAX_XML_NODES,

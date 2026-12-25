@@ -420,7 +420,8 @@ pub(crate) fn prst_to_shape_kind(
         // short side (100k units, OOXML default 16667); it was hardcoded to
         // 0.1, over-rounding nearly-square cards (issue #361).
         "roundRect" => ShapeKind::RoundedRectangle {
-            radius_fraction: adj_values.first().copied().unwrap_or(16_667.0) / 100_000.0,
+            radius_fraction: (adj_values.first().copied().unwrap_or(16_667.0) / 100_000.0)
+                .clamp(0.0, 0.5),
         },
         "pie" => pie_sector(width, height, adj_values).unwrap_or(ShapeKind::Rectangle),
         "wedgeRectCallout" => wedge_rect_callout(width, height, adj_values),
@@ -431,7 +432,7 @@ pub(crate) fn prst_to_shape_kind(
         "homePlate" => {
             let adj: f64 = adj_values.first().copied().unwrap_or(50_000.0);
             let ss: f64 = width.min(height);
-            let dx: f64 = (adj / 100_000.0 * ss).min(width);
+            let dx: f64 = (adj / 100_000.0 * ss).clamp(0.0, width.max(0.0));
             let notch_x: f64 = (width - dx) / width.max(LEAST_EXTENT_PT);
             ShapeKind::Polygon {
                 vertices: vec![
@@ -449,7 +450,7 @@ pub(crate) fn prst_to_shape_kind(
         "chevron" => {
             let adj: f64 = adj_values.first().copied().unwrap_or(50_000.0);
             let ss: f64 = width.min(height);
-            let dx: f64 = (adj / 100_000.0 * ss).min(width);
+            let dx: f64 = (adj / 100_000.0 * ss).clamp(0.0, width.max(0.0));
             let notch_x: f64 = dx / width.max(LEAST_EXTENT_PT);
             let shoulder_x: f64 = ((width - dx) / width.max(LEAST_EXTENT_PT)).max(0.0);
             ShapeKind::Polygon {
