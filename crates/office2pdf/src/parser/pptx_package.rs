@@ -343,6 +343,12 @@ pub(super) fn load_chart_data<R: Read + std::io::Seek>(
             chart_xml = shell;
             ex_plot = Some(plot);
         }
+        // Every reader has to find the points in the same places.
+        if let std::borrow::Cow::Owned(closed_up) =
+            crate::parser::chart_sparse::close_up_sparse_caches(&chart_xml)
+        {
+            chart_xml = closed_up;
+        }
         let (theme, map): (ThemeData, ColorMapData) =
             super::charts::chart_theme(archive, &chart_path, &chart_xml, slide_theme, slide_map);
         // Chart text resolves its face through the font scheme: that settles

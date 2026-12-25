@@ -146,7 +146,7 @@ pub(super) fn apply_style_look(
     }
     color_series_by_index(chart, chart_xml, style);
     let palette: Vec<Color> = crate::render::typst_gen::automatic_chart_palette(chart);
-    let marks: Vec<ChartMarkLook> = palette
+    let marks: Arc<[ChartMarkLook]> = palette
         .into_iter()
         .map(|color| ChartMarkLook {
             color,
@@ -179,13 +179,18 @@ pub(super) fn apply_style_look(
                 },
         ),
     });
+    // A scatter family laid over the chart is kept apart from its series.
+    let (apart_at, apart): (usize, usize) = (chart.axis_details.xy_group.as_ref())
+        .map_or((usize::MAX, 0), |group| (group.at, group.series.len()));
     let own_shadows: HashMap<usize, Option<Shadow>> =
-        own_shadows(chart_xml, chart.series.len(), theme, map);
+        own_shadows(chart_xml, chart.series.len() + apart, theme, map);
     for (series_index, series) in chart.series.iter_mut().enumerate() {
-        series.style_look = Some(match own_shadows.get(&series_index) {
+        let place: usize = series_index + if series_index < apart_at { 0 } else { apart };
+        series.style_look = Some(match own_shadows.get(&place) {
             Some(own) => Arc::new(ChartStyleLook {
                 shadow: own.clone(),
-                ..ChartStyleLook::clone(&look)
+                marks: look.marks.clone(),
+                line_pt: look.line_pt,
             }),
             None => look.clone(),
         });
@@ -677,9 +682,17 @@ pub(super) fn apply_slide_details(chart: &mut Chart, chart_xml: &str, absent_is_
         && chart.grouping != ChartGrouping::PercentStacked
         && (chart.series.iter())
             .filter(|series| series.value_axis == ChartValueAxisRole::Secondary)
-            .all(|series| series.plot_type == Some(ChartType::Line))
+            .all(|series| {
+                matches!(
+                    chart.plot_type_of(series),
+                    ChartType::Line | ChartType::Area
+                ) && (chart.grouping == ChartGrouping::Clustered
+                    || series.drawn.is_some()
+                    || *chart.plot_type_of(series) != chart.chart_type)
+            })
     {
-        // PowerPoint reads the lines of a deleted axis against the one left.
+        // PowerPoint reads what a deleted axis had against the one left. Bars
+        // stay a group of their own, which the layout sees to.
         chart.secondary_value_axis = None;
         for series in &mut chart.series {
             series.value_axis = ChartValueAxisRole::Primary;

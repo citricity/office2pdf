@@ -359,6 +359,7 @@ fn collect_chart_elements<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     theme: &ThemeData,
     color_map: &ColorMapData,
+    choices: SlideChoices,
 ) -> Vec<(String, Vec<FixedElement>)> {
     let chart_refs = scan_chart_refs(slide_xml);
     if chart_refs.is_empty() {
@@ -399,6 +400,7 @@ fn collect_chart_elements<R: Read + std::io::Seek>(
         let mut chart: Chart = chart.clone();
         chart.axis_details.windows_worksheet = true;
         chart.axis_details.absent_is_true = absent_is_true;
+        chart.axis_details.whole_names = choices.include_hidden_objects;
         elements.push(FixedElement {
             x,
             y,
@@ -791,6 +793,7 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
         archive,
         theme,
         &chain.color_map,
+        choices,
     );
     let mut slot_is_taken: Vec<bool> = vec![false; slide_part.frame_slots.len()];
     let mut frames: Vec<(usize, Vec<FixedElement>)> = diagrams

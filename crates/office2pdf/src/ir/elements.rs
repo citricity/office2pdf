@@ -731,6 +731,8 @@ pub struct ChartXyAxis {
 /// labels and gridlines, while the category family keeps its own scale.
 #[derive(Debug, Clone, Default)]
 pub struct ChartXyGroup {
+    /// How many of the chart's other series come before these in the file.
+    pub at: usize,
     /// The scatter family's series, each with its own `x_values`.
     pub series: Vec<ChartSeries>,
     /// The horizontal (X) value axis.
@@ -830,6 +832,9 @@ pub struct ChartAxisDetails {
     pub value_labels_hidden: bool,
     /// The same of the second value axis.
     pub secondary_value_labels_hidden: bool,
+    /// Print every name whole, also where PowerPoint cuts or drops it for want
+    /// of room (`ConvertOptions::include_hidden_objects`).
+    pub whole_names: bool,
     /// `<c:catAx><c:tickLblPos val="none"/>`: the category axis is drawn but
     /// prints no labels.
     pub category_labels_hidden: bool,
@@ -2082,7 +2087,7 @@ pub struct ChartBarGroup {
 #[derive(Debug, Clone, Default)]
 pub struct ChartStyleLook {
     /// One for each automatic colour, in the order the series take them.
-    pub marks: Vec<ChartMarkLook>,
+    pub marks: std::sync::Arc<[ChartMarkLook]>,
     /// The shadow every mark casts.
     pub shadow: Option<Shadow>,
     /// The weight of an automatic line, where the style has its own.
