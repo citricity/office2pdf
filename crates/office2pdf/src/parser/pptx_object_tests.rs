@@ -315,6 +315,18 @@ fn a_crop_to_a_preset_takes_all_its_adjustments() {
     assert_ne!(both, top);
 }
 
+/// The eyes of a smiley lie on its face: they are no holes in the picture.
+#[test]
+fn a_face_on_a_face_cuts_no_hole() {
+    let picture = preview(r#"<a:blip r:embed="rId3"/>"#, "")
+        .replace(r#"prst="rect""#, r#"prst="smileyFace""#);
+    let elements = parse(&picture, vec![image("rId3", "image1.wmf", green_wmf())]);
+    let svg = String::from_utf8_lossy(&get_image(&elements[0]).data).into_owned();
+    let start = svg.find("<clipPath").expect("a clip");
+    let clip = &svg[start..start + svg[start..].find("</clipPath>").unwrap()];
+    assert_eq!(clip.matches('M').count(), 1, "{clip}");
+}
+
 #[test]
 fn a_crop_past_the_edges_leaves_a_margin() {
     // The source rectangle is twice as wide as the picture.

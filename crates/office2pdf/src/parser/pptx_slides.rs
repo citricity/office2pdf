@@ -13,8 +13,8 @@ use super::package::{
 };
 use super::placeholders::PlaceholderGeometryMap;
 use super::preset_geometry::{
-    GeometrySource, ResolvedGeometry, evaluate_preset, flip_text_rect, paint_paths, resolve_paths,
-    resolve_preset,
+    GeometrySource, ResolvedGeometry, evaluate_preset, flip_subpaths, flip_text_rect, paint_paths,
+    resolve_paths, resolve_preset,
 };
 use super::scene3d::{Scene3d, SceneFrame, effect_style_scene, show_scene, show_text_scene};
 use super::style_picture::{add_theme_pictures, style_picture};
@@ -22,10 +22,10 @@ use super::text_paint::{cast_effects, fill_with_gradient, leave_unfilled, outlin
 use super::text_warp::{TextWarp, turn_text, warp_text};
 use super::theme::{keeps_to_page, resolve_effects_ref, resolve_theme_line_color};
 use super::tiled_fill::{PictureTile, multiply_picture, read_tile, repeat_picture};
-use super::turned_fill::{PlacedFill, keep_patterns_upright};
+use super::turned_fill::{PlacedFill, keep_patterns_upright, turned_box};
 use super::*;
 use crate::config::SlideMoment;
-use crate::ir::Effects;
+use crate::ir::{Effects, Subpath};
 use crate::parser::drawingml::ImageColorChange;
 use crate::parser::xml_util::OOXML_XML_VERSION;
 
@@ -1538,7 +1538,9 @@ fn finalize_shape(
         if picture.custom_geometry.is_empty() {
             picture.custom_geometry = preset_clip_path(&picture);
         }
-        if shape.blip_keeps_to_page && shape.rotation_deg.unwrap_or(0.0) == 0.0 {
+        if shape.blip_keeps_to_page && shape.rotation_deg.unwrap_or(0.0) != 0.0 {
+            set_picture_upright(&mut picture, shape);
+        } else if shape.blip_keeps_to_page {
             // The flip turns the outline over, not what fills it.
             let (flip_h, flip_v) = (
                 std::mem::take(&mut picture.flip_h),
@@ -1807,16 +1809,70 @@ fn finalize_shape(
     elements
 }
 
+/// A shape's outline in shares of its box, turned over by its flips.
+fn flipped_outline(shape: &ShapeState) -> Vec<Subpath> {
+    let mut outline: Vec<Subpath> = if !shape.custom_geometry.is_empty() {
+        shape.custom_geometry.clone()
+    } else {
+        (shape.prst_geom.as_deref())
+            .and_then(|preset| evaluate_preset(preset, shape.cx, shape.cy, &shape.adjustments))
+            .map(|geometry| geometry.subpaths)
+            .unwrap_or_default()
+    };
+    if outline.is_empty() {
+        outline.push(Subpath::closed_outline(vec![
+            (0.0, 0.0),
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (0.0, 1.0),
+        ]));
+    }
+    flip_subpaths(&mut outline, shape.flip_h, shape.flip_v);
+    outline
+}
+
+/// Set a shape's picture upright (`rotWithShape="0"`): PowerPoint fits it to
+/// the page's box round the turned outline, which then cuts it.
+fn set_picture_upright(picture: &mut PictureState, shape: &ShapeState) {
+    let mut outline: Vec<Subpath> = flipped_outline(shape);
+    let size: (f64, f64) = (picture.cx as f64, picture.cy as f64);
+    let rotation_deg: f64 = picture.rotation_deg.unwrap_or(0.0);
+    let Some([left, top, right, bottom]) = turned_box(&mut outline, size, rotation_deg) else {
+        return;
+    };
+    let (width, height) = (right - left, bottom - top);
+    for (x, y) in outline.iter_mut().flat_map(|path| &mut path.vertices) {
+        (*x, *y) = ((*x - left) / width, (*y - top) / height);
+    }
+    picture.x = picture
+        .x
+        .saturating_add((size.0 / 2.0 + left).round() as i64);
+    picture.y = picture
+        .y
+        .saturating_add((size.1 / 2.0 + top).round() as i64);
+    (picture.cx, picture.cy) = (width.round() as i64, height.round() as i64);
+    picture.custom_geometry = outline;
+    picture.prst_geom = None;
+    picture.rotation_deg = None;
+    (picture.flip_h, picture.flip_v) = (false, false);
+}
+
 /// The gradient as it lies on the shape, before the shape is turned.
 fn on_shape(gradient: GradientFill, shape: &ShapeState, not_powerpoint: bool) -> GradientFill {
     if not_powerpoint {
         return gradient.laid_out(shape.cx as f64, shape.cy as f64);
     }
+    let size: (f64, f64) = (shape.cx as f64, shape.cy as f64);
+    let rotation_deg: f64 = shape.rotation_deg.unwrap_or(0.0) - shape.camera_turn_deg;
+    let page_box: Option<[f64; 4]> = (gradient.axis.keeps_to_page && !shape.is_line())
+        .then(|| turned_box(&mut flipped_outline(shape), size, rotation_deg))
+        .flatten();
     let placed = PlacedFill {
-        size: (shape.cx as f64, shape.cy as f64),
-        rotation_deg: shape.rotation_deg.unwrap_or(0.0) - shape.camera_turn_deg,
+        size,
+        rotation_deg,
         flip_h: shape.flip_h,
         flip_v: shape.flip_v,
+        page_box,
     };
     // Points of a line are turned one by one and the box of its paint with them.
     placed.lay_out(gradient, shape.is_line())
@@ -2276,9 +2332,20 @@ fn preset_clip_path(pic: &PictureState) -> Vec<crate::ir::Subpath> {
     if geometry.painted_paths.is_empty() {
         return geometry.subpaths;
     }
-    let faces = (geometry.painted_paths.into_iter())
-        .filter(|path| path.paint.tone != super::custom_geometry::PathTone::Unfilled);
-    faces.flat_map(|path| path.subpaths).collect()
+    let mut outline: Vec<Subpath> = Vec::new();
+    for path in geometry.painted_paths {
+        // A face on another one, such as an eye, must not cut a hole in it.
+        let count: usize = path.subpaths.iter().map(|path| path.vertices.len()).sum();
+        let sum = (path.subpaths.iter().flat_map(|path| &path.vertices))
+            .fold((0.0, 0.0), |sum, at| (sum.0 + at.0, sum.1 + at.1));
+        let (x, y) = (sum.0 / count as f64, sum.1 / count as f64);
+        if path.paint.tone != super::custom_geometry::PathTone::Unfilled
+            && !point_is_inside_even_odd(&outline, x, y)
+        {
+            outline.extend(path.subpaths);
+        }
+    }
+    outline
 }
 
 /// Fill in from the picture's `<p:style>` what it does not say itself: a line,

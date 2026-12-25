@@ -17,6 +17,32 @@ pub(super) struct PlacedFill {
     pub(super) rotation_deg: f64,
     pub(super) flip_h: bool,
     pub(super) flip_v: bool,
+    /// The page's box round the turned outline ([`turned_box`]), where that is
+    /// not a rectangle.
+    pub(super) page_box: Option<[f64; 4]>,
+}
+
+/// An outline in shares of its box, turned about the middle of that box, and
+/// the left, top, right and bottom of what comes out, from that middle.
+pub(super) fn turned_box(
+    subpaths: &mut [Subpath],
+    (width, height): (f64, f64),
+    rotation_deg: f64,
+) -> Option<[f64; 4]> {
+    let (sin, cos) = rotation_deg.to_radians().sin_cos();
+    let mut edges: [f64; 4] = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    for (x, y) in subpaths.iter_mut().flat_map(|path| &mut path.vertices) {
+        let (dx, dy) = ((*x - 0.5) * width, (*y - 0.5) * height);
+        (*x, *y) = (dx * cos - dy * sin, dx * sin + dy * cos);
+        edges = [
+            edges[0].min(*x),
+            edges[1].min(*y),
+            edges[2].max(*x),
+            edges[3].max(*y),
+        ];
+    }
+    let [left, top, right, bottom] = edges;
+    (edges.iter().all(|edge| edge.is_finite()) && right > left && bottom > top).then_some(edges)
 }
 
 impl PlacedFill {
@@ -60,17 +86,26 @@ impl PlacedFill {
     fn kept_to_page(&self, gradient: GradientFill, is_line: bool) -> GradientFill {
         let (width, height) = self.size;
         let (sin, cos) = self.rotation_deg.to_radians().sin_cos();
-        let page: (f64, f64) = (
-            width * cos.abs() + height * sin.abs(),
-            width * sin.abs() + height * cos.abs(),
+        let half: (f64, f64) = (
+            (width * cos.abs() + height * sin.abs()) / 2.0,
+            (width * sin.abs() + height * cos.abs()) / 2.0,
         );
+        let [left, top, right, bottom] =
+            self.page_box.unwrap_or([-half.0, -half.1, half.0, half.1]);
+        let page: (f64, f64) = (right - left, bottom - top);
+        // From the shape's middle to that of the box.
+        let shift: (f64, f64) = ((left + right) / 2.0, (top + bottom) / 2.0);
         let is_turned: bool = self.rotation_deg.rem_euclid(360.0) != 0.0;
         if !is_turned || !(width > 0.0 && height > 0.0) && !is_line {
             return gradient.laid_out(width, height);
         }
         let mut gradient: GradientFill = gradient.laid_out(page.0, page.1);
         if let Some(path) = &mut gradient.path {
-            turn_path(path, (width, height), page, self.rotation_deg);
+            let shift: (f64, f64) = (
+                (shift.0 * cos + shift.1 * sin) / width,
+                (shift.1 * cos - shift.0 * sin) / height,
+            );
+            turn_path(path, (width, height), page, shift, self.rotation_deg);
             return gradient;
         }
         let reach = |(width, height): (f64, f64), degrees: f64| -> f64 {
@@ -78,12 +113,15 @@ impl PlacedFill {
             (width * cos).abs() + (height * sin).abs()
         };
         let on_page: f64 = reach(page, gradient.angle);
+        let (down, across) = gradient.angle.to_radians().sin_cos();
+        let before: f64 = shift.0 * across + shift.1 * down;
         gradient.angle = (gradient.angle - self.rotation_deg).rem_euclid(360.0);
         if !is_line && on_page > 0.0 {
             let share: f64 = reach((width, height), gradient.angle) / on_page;
             let (from, to) = gradient.window.unwrap_or((0.0, 1.0));
-            let (middle, half) = ((from + to) / 2.0, (to - from) / 2.0);
-            gradient.window = Some((middle - half * share, middle + half * share));
+            let middle: f64 = 0.5 - before / on_page;
+            let at = |part: f64| from + (to - from) * part;
+            gradient.window = Some((at(middle - share / 2.0), at(middle + share / 2.0)));
         }
         gradient
     }
@@ -92,10 +130,17 @@ impl PlacedFill {
 /// Fit a gradient that spreads from a focus to the page's box round the shape.
 /// A circle does so at any angle, a rectangle only at right angles: at others
 /// it turns with the shape.
-fn turn_path(path: &mut GradientPath, size: (f64, f64), page: (f64, f64), degrees: f64) {
+fn turn_path(
+    path: &mut GradientPath,
+    size: (f64, f64),
+    page: (f64, f64),
+    shift: (f64, f64),
+    degrees: f64,
+) {
     if path.shape == GradientPathShape::Circle {
         let (x, y) = (page.0 / size.0 / 2.0, page.1 / size.1 / 2.0);
-        path.bounds = [0.5 - x, 0.5 - y, 0.5 + x, 0.5 + y];
+        let (middle_x, middle_y) = (0.5 + shift.0, 0.5 + shift.1);
+        path.bounds = [middle_x - x, middle_y - y, middle_x + x, middle_y + y];
         return;
     }
     let quarters: f64 = degrees.rem_euclid(360.0) / 90.0;

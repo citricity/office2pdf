@@ -175,7 +175,7 @@ pub(super) fn resolve_paths(
 
 /// DrawingML applies `flipH`/`flipV` about the shape box's centre, and a path
 /// normalized to that box mirrors on each axis (issue #1418).
-fn flip_subpaths(subpaths: &mut [Subpath], flip_h: bool, flip_v: bool) {
+pub(super) fn flip_subpaths(subpaths: &mut [Subpath], flip_h: bool, flip_v: bool) {
     for vertex in subpaths
         .iter_mut()
         .flat_map(|subpath| &mut subpath.vertices)
