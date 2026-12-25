@@ -101,6 +101,7 @@ fn a_fraction_is_at_full_size_anywhere_but_in_a_script() {
     };
     assert!(nested("f", "den").contains("math.display"));
     assert!(!nested("sSup", "sup").contains("math.display"));
+    assert!(nested("borderBox", "e").contains("frame($#math.display("));
     // In a line of text every fraction is small.
     let inside = format!("<m:f><m:den>{fraction}</m:den></m:f>");
     assert!(!inline(&inside).concat().contains("math.display"));

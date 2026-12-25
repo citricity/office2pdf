@@ -688,7 +688,12 @@ fn write_node(out: &mut String, node: &Node, scope: Scope) {
             out.push_str("))");
         }
         b"borderBox" => {
-            let _ = write!(out, "#o2p-math-frame({})", part(b"e"));
+            // A frame is a box, which starts at the size of a line of text.
+            let _ = if scope.display {
+                write!(out, "#o2p-math-frame($#math.display({})$)", part(b"e"))
+            } else {
+                write!(out, "#o2p-math-frame({})", part(b"e"))
+            };
         }
         b"phant" if node.property(b"show").is_some() && !node.is_on(b"show") => {
             let _ = write!(out, "#hide({})", part(b"e"));
