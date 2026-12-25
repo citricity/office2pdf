@@ -374,7 +374,7 @@ pub(crate) fn parse_alpha_mod_fix(element: &BytesStart<'_>) -> Option<f64> {
 /// metafile already converted to one — leaving the caller on the original
 /// bytes.
 pub(crate) fn apply_image_alpha(data: &[u8], alpha: f64) -> Option<(Vec<u8>, ImageFormat)> {
-    let decoded = image::load_from_memory(data).ok()?;
+    let decoded = crate::render::load_picture(data)?;
     let mut rgba = decoded.into_rgba8();
     for pixel in rgba.pixels_mut() {
         pixel[3] = (f64::from(pixel[3]) * alpha).round().clamp(0.0, 255.0) as u8;
@@ -431,7 +431,7 @@ pub(crate) fn apply_image_color_change(
     data: &[u8],
     change: ImageColorChange,
 ) -> Option<(Vec<u8>, ImageFormat)> {
-    let decoded = image::load_from_memory(data).ok()?;
+    let decoded = crate::render::load_picture(data)?;
     let mut rgba = decoded.into_rgba8();
     let from = [change.from.r, change.from.g, change.from.b];
     for pixel in rgba.pixels_mut() {
@@ -452,7 +452,7 @@ pub(crate) fn apply_image_color_change(
 /// is baked into supported raster assets. Unsupported image data is left to
 /// the caller unchanged, matching the alpha-effect fallback above.
 pub(crate) fn apply_image_grayscale(data: &[u8]) -> Option<(Vec<u8>, ImageFormat)> {
-    let decoded = image::load_from_memory(data).ok()?;
+    let decoded = crate::render::load_picture(data)?;
     let mut rgba = decoded.into_rgba8();
     for pixel in rgba.pixels_mut() {
         let red = f64::from(pixel[0]);

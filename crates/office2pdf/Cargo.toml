@@ -55,6 +55,9 @@ unicode-normalization = "0.1"
 image = "0.25"
 # Access partial frames when damaged DOCX pictures cannot be fully decoded.
 png = "0.18"
+# Already in the tree through `image`, typst and krilla; declared directly for
+# the inks of a CMYK photograph, which `image` gives as RGB of its own making.
+zune-jpeg = "0.5"
 tracing = "0.1"
 # Draws blurred shadows and other effects ahead of the PDF writer, whose own
 # SVG conversion already builds this crate at this version (through krilla-svg).

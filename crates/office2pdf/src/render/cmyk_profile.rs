@@ -11,6 +11,30 @@ use std::sync::LazyLock;
 /// cyan changes slowest, black fastest. Read from its PDF of such a chart.
 const GRID: &[u8; 9 * 9 * 9 * 9 * 3] = include_bytes!("cmyk_grid.bin");
 
+/// What Office makes of four inks, 0 to 255 each: the grid's colours, mixed
+/// by how near they are.
+pub(super) fn office_color(inks: [u8; 4]) -> [u8; 3] {
+    // Eight steps of 255 to each ink.
+    let steps = inks.map(|ink| u32::from(ink) * 8);
+    let mut sum = [0.0_f32; 3];
+    for corner in 0..16_usize {
+        let (mut share, mut at) = (1.0_f32, 0);
+        for (ink, step) in steps.iter().enumerate() {
+            let is_next = corner >> ink & 1 == 1;
+            let past = (step % 255) as f32 / 255.0;
+            share *= if is_next { past } else { 1.0 - past };
+            at = at * 9 + (step / 255) as usize + usize::from(is_next);
+        }
+        // Nothing lies past the last step.
+        if share > 0.0 {
+            for (sum, value) in sum.iter_mut().zip(&GRID[at * 3..at * 3 + 3]) {
+                *sum += share * f32::from(*value);
+            }
+        }
+    }
+    sum.map(|value| value.round() as u8)
+}
+
 /// An input profile from CMYK to Lab, of the one table.
 pub(super) fn office_profile() -> &'static [u8] {
     static PROFILE: LazyLock<Vec<u8>> = LazyLock::new(build);
@@ -129,6 +153,15 @@ mod tests {
             assert!(at % 4 == 0 && at + length <= profile.len());
         }
         assert_eq!(table().len(), 52 + 4 * 4 + 9 * 9 * 9 * 9 * 6 + 3 * 4);
+    }
+
+    #[test]
+    fn inks_between_the_steps_are_mixed() {
+        assert_eq!(office_color([0; 4]), GRID[..3]);
+        assert_eq!(office_color([0, 0, 0, 255]), GRID[24..27]);
+        assert_eq!(office_color([255; 4]), GRID[GRID.len() - 3..]);
+        let half = office_color([0, 0, 0, 16]);
+        assert!(half[0] < GRID[0] && half[0] > GRID[3], "{half:?}");
     }
 
     #[test]

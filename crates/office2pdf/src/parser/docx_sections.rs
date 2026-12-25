@@ -383,15 +383,15 @@ fn build_part_image_map<R: Read + Seek>(
         .filter_map(|(id, path)| {
             let mut bytes: Vec<u8> = Vec::new();
             archive.by_name(&path).ok()?.read_to_end(&mut bytes).ok()?;
-            let image = match image::load_from_memory(&bytes) {
-                Ok(image) => image,
-                Err(_) if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => {
+            let image = match crate::render::load_picture(&bytes) {
+                Some(image) => image,
+                None if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => {
                     return Some((
                         id.clone(),
                         super::image_assets::normalize_png_preview(&bytes, &id, warnings),
                     ));
                 }
-                Err(_) => return None,
+                None => return None,
             };
             let mut png = Cursor::new(Vec::new());
             image.write_to(&mut png, image::ImageFormat::Png).ok()?;

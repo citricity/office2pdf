@@ -21,6 +21,8 @@ mod shadow_raster;
 mod sheet_blank_pages;
 pub(crate) mod sheet_stand_in_advances;
 pub(crate) mod svg_guard;
+
+pub(crate) use cmyk_pictures::{cmyk_as_png, load_picture};
 mod symbol_text;
 pub mod typst_gen;
 mod warp_outline;

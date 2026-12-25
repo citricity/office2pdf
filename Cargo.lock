@@ -2500,6 +2500,7 @@ dependencies = [
  "wasm-bindgen-test",
  "web-time",
  "zip",
+ "zune-jpeg",
 ]
 
 [[package]]
