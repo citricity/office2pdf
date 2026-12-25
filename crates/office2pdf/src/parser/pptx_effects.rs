@@ -201,13 +201,12 @@ fn take_colored(
         b"outerShdw" => effects.outer_shadow = Some(outer_shadow()),
         b"innerShdw" => effects.inner_shadow = Some(shadow()),
         b"prstShdw" => {
-            // Of the twenty, the ones that are only moved; `shdw13`'s fainter
-            // second shadow twice as far away is left out.
-            let is_moved: bool = matches!(
-                get_attr_str(e, b"prst").as_deref(),
-                Some("shdw1" | "shdw2" | "shdw5" | "shdw6" | "shdw13" | "shdw14")
-            );
-            effects.outer_shadow = effects.outer_shadow.or(is_moved.then(outer_shadow));
+            let preset: String = get_attr_str(e, b"prst").unwrap_or_default();
+            effects.outer_shadow = effects.outer_shadow.or_else(|| {
+                let mut shadow: EffectShadow = outer_shadow();
+                shadow.pose = preset_pose(&preset, shadow.pose)?;
+                Some(shadow)
+            });
         }
         _ => {
             effects.glow = Some(Glow {
@@ -218,6 +217,33 @@ fn take_colored(
             .filter(|glow| glow.radius > 0.0);
         }
     }
+}
+
+/// How an `a:prstShdw` lies, measured on PowerPoint's own. The fainter second shadow of `shdw13`,
+/// `shdw17` and `shdw18` is left out.
+fn preset_pose(preset: &str, stated: EffectPose) -> Option<EffectPose> {
+    const SLANT_DEG: f64 = 41.4;
+    const BOTTOM: (f64, f64) = (0.5, 1.0);
+    let (scale, slant_deg, anchor) = match preset {
+        "shdw1" | "shdw2" | "shdw5" | "shdw6" | "shdw13" | "shdw14" | "shdw17" | "shdw18" => {
+            ((1.0, 1.0), 0.0, BOTTOM)
+        }
+        "shdw3" | "shdw11" => ((1.0, 0.5), SLANT_DEG, BOTTOM),
+        "shdw4" | "shdw12" => ((1.0, 0.5), -SLANT_DEG, BOTTOM),
+        "shdw7" | "shdw15" => ((1.0, -0.5), SLANT_DEG, BOTTOM),
+        "shdw8" | "shdw16" => ((1.0, -0.5), -SLANT_DEG, BOTTOM),
+        "shdw9" => ((0.75, 0.75), 0.0, (0.0, 0.0)),
+        "shdw10" => ((1.25, 1.25), 0.0, (1.0, 1.0)),
+        "shdw19" => ((1.0, 0.5), 0.0, BOTTOM),
+        "shdw20" => ((1.0, -1.0), 0.0, BOTTOM),
+        _ => return None,
+    };
+    Some(EffectPose {
+        scale,
+        skew_deg: (slant_deg, 0.0),
+        anchor,
+        ..stated
+    })
 }
 
 fn soft_edge(e: &BytesStart<'_>) -> Option<f64> {

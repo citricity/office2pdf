@@ -158,7 +158,7 @@ fn a_group_has_its_effects_as_a_whole() {
 }
 
 #[test]
-fn a_preset_shadow_that_is_only_moved_is_an_outer_shadow() {
+fn a_preset_shadow_is_an_outer_shadow() {
     let preset = |name: &str| {
         effects(&format!(
             r#"<a:effectLst><a:prstShdw prst="{name}" dist="12700" dir="2700000"><a:srgbClr val="102030"/></a:prstShdw><a:softEdge rad="12700"/></a:effectLst>"#
@@ -167,7 +167,10 @@ fn a_preset_shadow_that_is_only_moved_is_an_outer_shadow() {
     };
     let shadow = preset("shdw1").unwrap();
     assert_eq!((shadow.pose.distance, shadow.color), (1.0, [16, 32, 48]));
-    assert!(preset("shdw9").is_none());
+    let slanted = preset("shdw7").unwrap().pose;
+    assert_eq!((slanted.scale, slanted.anchor), ((1.0, -0.5), (0.5, 1.0)));
+    assert!(slanted.skew_deg.0 > 0.0);
+    assert!(preset("shdw21").is_none());
 }
 
 /// Some writers close every element on its own.
