@@ -11,7 +11,7 @@ use super::package::{
     load_chart_data, load_slide_images, load_smartart_data, resolve_layout_master_paths,
     scan_chart_refs,
 };
-use super::placeholders::PlaceholderGeometryMap;
+use super::placeholders::{PlaceholderGeometryMap, PlaceholderPosition};
 use super::preset_geometry::{
     GeometrySource, ResolvedGeometry, evaluate_preset, flip_subpaths, flip_text_rect, paint_paths,
     resolve_paths, resolve_preset,
@@ -297,6 +297,7 @@ fn parse_drawing(
         links: None,
         groups: &[],
         diagram_view,
+        is_diagram: true,
         choices,
     };
     let parsed: ParsedSlidePart = parse_slide_xml_inner(&drawing_xml, &ctx, false, None)?;
@@ -550,6 +551,7 @@ fn build_background_image_element<R: Read + std::io::Seek>(
         links: None,
         groups: &[],
         diagram_view: None,
+        is_diagram: false,
         choices: SlideChoices::default(),
     };
     let emu = |length: f64| (length * 12_700.0).round() as i64;
@@ -717,6 +719,7 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
         links: Some(&slide_links),
         groups: &[],
         diagram_view: None,
+        is_diagram: false,
         choices,
     };
     let slide_part: ParsedSlidePart =
@@ -3434,6 +3437,8 @@ pub(super) struct SlideParseContext<'a> {
     pub(super) groups: &'a [super::group_frame::GroupFrame],
     /// How the diagram being parsed is seen as a whole.
     pub(super) diagram_view: Option<&'a DiagramView>,
+    /// The shapes are those of a SmartArt drawing.
+    pub(super) is_diagram: bool,
     pub(super) choices: SlideChoices,
 }
 
@@ -4655,6 +4660,13 @@ impl<'a> SlideXmlParser<'a> {
                 self.pic.ph_type = get_attr_str(e, b"type");
                 self.pic.ph_idx = get_attr_str(e, b"idx");
             }
+            // A position that states nothing is nought, not the layout's.
+            b"xfrm" if self.in_shape && self.shape.in_sp_pr => {
+                self.shape.has_explicit_xfrm = true;
+                if let Some(rot) = get_attr_i64(e, b"rot") {
+                    self.shape.rotation_deg = Some(rot as f64 / 60_000.0);
+                }
+            }
             // Handle self-closing <a:bodyPr anchor="ctr"/> (no child elements).
             b"bodyPr" if self.in_shape && self.in_txbody => {
                 extract_pptx_text_box_body_props(e, &mut self.text_box);
@@ -5073,6 +5085,26 @@ impl<'a> SlideXmlParser<'a> {
             || self.handle_end_picture_and_frame(local_name);
     }
 
+    /// Whether PowerPoint leaves out the shape at hand, with its text, for
+    /// having no place: nothing states one, or all that is stated is nought.
+    /// Measured on placeholders of every kind and on text boxes. A date, a
+    /// footer and a slide number print in the corner of the slide instead, and
+    /// so does what states nought in a group, in that of the group.
+    fn is_nowhere(&self, inherited: Option<PlaceholderPosition>) -> bool {
+        let shape = &self.shape;
+        let (x, y, cx, cy) = match inherited {
+            Some(PlaceholderPosition::Unknown) => return false,
+            Some(PlaceholderPosition::At(place)) => (place.x, place.y, place.cx, place.cy),
+            Some(PlaceholderPosition::Nowhere) | None => (shape.x, shape.y, shape.cx, shape.cy),
+        };
+        (x, y, cx, cy) == (0, 0, 0, 0)
+            && !self.ctx.choices.include_hidden_objects
+            && !self.ctx.choices.not_powerpoint
+            && !self.ctx.is_diagram
+            && (self.ctx.groups.is_empty() || !shape.has_explicit_xfrm)
+            && !matches!(shape.ph_type.as_deref(), Some("dt" | "ftr" | "sldNum"))
+    }
+
     /// Shape close (finalizes the accumulated shape) and shape scope flags.
     ///
     /// Returns `true` when the element was dispatched here (same contiguous
@@ -5086,12 +5118,19 @@ impl<'a> SlideXmlParser<'a> {
                     // Placeholder content is only visible when the slide itself
                     // overrides it; master/layout placeholder text (e.g.
                     // "마스터 제목 스타일 편집") should never be rendered.
-                    if self.shape.has_placeholder
-                        && !self.shape.has_explicit_xfrm
-                        && let Some(geometry) = self.placeholder_geometry.and_then(|map| {
-                            map.lookup(self.shape.ph_type.as_deref(), self.shape.ph_idx.as_deref())
-                        })
-                    {
+                    let inherited = (self.placeholder_geometry)
+                        .filter(|_| self.shape.has_placeholder && !self.shape.has_explicit_xfrm)
+                        .map(|map| {
+                            map.position(
+                                self.shape.ph_type.as_deref(),
+                                self.shape.ph_idx.as_deref(),
+                                self.ctx.choices.include_hidden_objects,
+                            )
+                        });
+                    if local_name == b"sp" && self.is_nowhere(inherited) {
+                        self.shape.hidden = true;
+                    }
+                    if let Some(PlaceholderPosition::At(geometry)) = inherited {
                         self.shape.x = geometry.x;
                         self.shape.y = geometry.y;
                         self.shape.cx = geometry.cx;
