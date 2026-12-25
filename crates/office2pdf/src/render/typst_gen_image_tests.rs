@@ -1758,6 +1758,27 @@ fn bitmaps_and_tiffs_become_pngs() {
     }
 }
 
+#[test]
+fn a_tiffs_colours_are_freed_of_their_alpha() {
+    let mut encoded = Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([100, 50, 0, 128]))
+        .write_to(&mut encoded, RasterImageFormat::Tiff)
+        .unwrap();
+    let plain = encoded.into_inner();
+    let color = |tiff: Vec<u8>| {
+        let (png, _) = preprocess_image_asset(&ImageData::plain(tiff.into(), ImageFormat::Tiff));
+        let picture = image::load_from_memory(&png).unwrap().to_rgba8();
+        picture.get_pixel(0, 0).0
+    };
+    assert_eq!(color(plain.clone()), [100, 50, 0, 128]);
+    // `ExtraSamples`, one short: turn any into 1, "multiplied".
+    let entry = [0x52, 0x01, 3, 0, 1, 0, 0, 0];
+    let at = plain.windows(8).position(|part| part == entry).unwrap();
+    let mut associated = plain;
+    associated[at + 8] = 1;
+    assert_eq!(color(associated), [199, 100, 0, 128]);
+}
+
 /// Office turns a photo as the document says, and prints its stored colours.
 #[test]
 fn a_photos_own_turn_and_profile_do_not_reach_typst() {

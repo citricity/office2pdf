@@ -723,6 +723,11 @@ fn readable_by_typst(image: &ImageData) -> (Vec<u8>, ImageFormat) {
     else {
         return unchanged();
     };
+    let decoded = if image.format == ImageFormat::Tiff && tiff_alpha_is_associated(&image.data) {
+        without_premultiplied_alpha(decoded)
+    } else {
+        decoded
+    };
     // PNG holds no floating-point samples.
     let decoded: DynamicImage = match decoded {
         DynamicImage::ImageRgb32F(_) => decoded.into_rgb8().into(),
@@ -734,6 +739,63 @@ fn readable_by_typst(image: &ImageData) -> (Vec<u8>, ImageFormat) {
         Ok(()) => (encoded.into_inner(), ImageFormat::Png),
         Err(_) => unchanged(),
     }
+}
+
+/// Whether a TIFF's colours are stored multiplied by its alpha: its first
+/// directory's `ExtraSamples` says so.
+fn tiff_alpha_is_associated(data: &[u8]) -> bool {
+    const EXTRA_SAMPLES: usize = 338;
+    const ASSOCIATED: usize = 1;
+    let is_little = data.starts_with(b"II");
+    let number = |at: usize, length: usize| -> Option<usize> {
+        let bytes = data.get(at..at.checked_add(length)?)?;
+        let join = |sum: usize, byte: &u8| sum << 8 | usize::from(*byte);
+        Some(if is_little {
+            bytes.iter().rev().fold(0, join)
+        } else {
+            bytes.iter().fold(0, join)
+        })
+    };
+    let find = || {
+        let directory = number(4, 4)?;
+        (0..number(directory, 2)?)
+            .map(|index| directory + 2 + index * 12)
+            .find(|&entry| number(entry, 2) == Some(EXTRA_SAMPLES))
+            .and_then(|entry| number(entry + 8, 2))
+    };
+    find() == Some(ASSOCIATED)
+}
+
+/// The picture with its colours as they are before the alpha is applied.
+fn without_premultiplied_alpha(picture: DynamicImage) -> DynamicImage {
+    let mut picture = picture;
+    match &mut picture {
+        DynamicImage::ImageRgba8(pixels) => {
+            for image::Rgba([red, green, blue, alpha]) in pixels.pixels_mut() {
+                for value in [red, green, blue] {
+                    let whole = u16::from(*value) * 255 + u16::from(*alpha) / 2;
+                    *value = whole.checked_div((*alpha).into()).unwrap_or(0).min(255) as u8;
+                }
+            }
+        }
+        DynamicImage::ImageRgba16(pixels) => {
+            for image::Rgba([red, green, blue, alpha]) in pixels.pixels_mut() {
+                for value in [red, green, blue] {
+                    let whole = u32::from(*value) * 65_535 + u32::from(*alpha) / 2;
+                    *value = whole.checked_div((*alpha).into()).unwrap_or(0).min(65_535) as u16;
+                }
+            }
+        }
+        DynamicImage::ImageRgba32F(pixels) => {
+            for image::Rgba([red, green, blue, alpha]) in pixels.pixels_mut() {
+                for value in [red, green, blue].into_iter().filter(|_| *alpha > 0.0) {
+                    *value /= *alpha;
+                }
+            }
+        }
+        _ => {}
+    }
+    picture
 }
 
 /// Resolve the effective page size, applying paper_size and landscape overrides.
