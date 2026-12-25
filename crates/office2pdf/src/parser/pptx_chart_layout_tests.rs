@@ -3161,13 +3161,11 @@ fn an_automatic_title_looks_as_the_style_part_has_it() {
             )
             .replace("<c:ser>", "<c:ser><c:tx><c:v>Only</c:v></c:tx>")
             .replace(r#"sz="1000""#, text);
-        let rels = format!(
-            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.microsoft.com/office/2011/relationships/chartStyle" Target="style1.xml"/></Relationships>"#
-        );
+        let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.microsoft.com/office/2011/relationships/chartStyle" Target="style1.xml"/></Relationships>"#;
         let deck: Vec<u8> = with_parts(
             &deck(&xml, None),
             &[
-                ("ppt/charts/_rels/chart1.xml.rels", &rels),
+                ("ppt/charts/_rels/chart1.xml.rels", rels),
                 ("ppt/charts/style1.xml", style),
             ],
         );
