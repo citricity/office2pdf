@@ -22,7 +22,6 @@ const STAND_INS: &[(&str, &[&str])] = &[
             "albany amt",
             "andalus",
             "arial unicode ms",
-            "arial,sans-serif",
             "geneva",
             "helv",
             "helvetica",
@@ -118,6 +117,7 @@ const STAND_INS: &[(&str, &[&str])] = &[
             "cavolini",
             "gautami",
             "hind",
+            "hind madurai",
             "hind siliguri",
             "kartika",
             "kokila",
@@ -415,6 +415,57 @@ fn stand_in(name: &str) -> Option<&'static str> {
         .iter()
         .find(|(_, names)| names.contains(&name))
         .map(|(stand_in, _)| *stand_in)
+        .or_else(|| family_of_face(name))
+}
+
+/// The fonts that PowerPoint prints for the PostScript name of one of their
+/// faces, or a name with a style after a comma, as files made from a PDF have
+/// them. It prints the regular face, whichever the name is of.
+const NAMED_BY_FACE: &[&str] = &[
+    "Aptos",
+    "Calibri",
+    "Cambria",
+    "Candara",
+    "Consolas",
+    "Constantia",
+    "Corbel",
+    "Garamond",
+    "Georgia",
+    "Impact",
+    "Tahoma",
+    "Verdana",
+];
+
+fn family_of_face(name: &str) -> Option<&'static str> {
+    // One word up to the style, unlike a family of its own such as Arial Black.
+    let runs_on = |rest: &str| rest.starts_with(|next: char| next != ' ');
+    let follows = |start: &str| name.strip_prefix(start).is_some_and(runs_on);
+    if follows("arial") || name == "arial mt" {
+        return Some("Arial");
+    }
+    if name.starts_with("helvetica-") || name.starts_with("helveticaneue") {
+        return Some("Arial");
+    }
+    if name.starts_with("timesnewroman")
+        || name.starts_with("times-")
+        || follows("times new roman")
+        || name.starts_with("times new roman ps")
+    {
+        return Some("Times New Roman");
+    }
+    if name.starts_with("couriernew") || name.starts_with("courier-") {
+        return Some("Courier New");
+    }
+    if name.starts_with("segoeui") {
+        return Some("Segoe UI");
+    }
+    if name.starts_with("palatinolinotype-") {
+        return Some("Palatino Linotype");
+    }
+    let (family, _) = name.split_once(['-', ','])?;
+    (NAMED_BY_FACE.iter())
+        .find(|known| known.eq_ignore_ascii_case(family))
+        .copied()
 }
 
 /// What prints instead of a Windows font that this machine lacks and has no
@@ -469,7 +520,7 @@ const SCRIPT_FONTS: &[(&[(u32, u32)], &[ScriptFont])] = &[
         &[
             script_font("Tahoma", "Noto Sans Arabic", 1.035, 1.095),
             script_font("Segoe UI", "Noto Sans Arabic", 1.045, 0.94),
-            script_font("Calibri", "Noto Naskh Arabic", 0.945, 0.94),
+            script_font("Calibri", "Noto Naskh Arabic", 0.912, 0.907),
             script_font("Arial", "Noto Naskh Arabic", 0.895, 0.88),
         ],
     ),
@@ -492,8 +543,8 @@ const SCRIPT_FONTS: &[(&[(u32, u32)], &[ScriptFont])] = &[
         &[script_font(
             "Leelawadee UI",
             "Noto Sans Khmer",
-            1.168,
-            1.111,
+            1.214,
+            1.156,
         )],
     ),
     (
@@ -501,8 +552,8 @@ const SCRIPT_FONTS: &[(&[(u32, u32)], &[ScriptFont])] = &[
         &[script_font(
             "Nirmala UI",
             "Noto Sans Devanagari",
-            1.057,
-            1.055,
+            1.064,
+            1.064,
         )],
     ),
     (
@@ -511,7 +562,7 @@ const SCRIPT_FONTS: &[(&[(u32, u32)], &[ScriptFont])] = &[
     ),
     (
         &[(0x0A00, 0x0A7F)],
-        &[script_font("Nirmala UI", "Noto Sans Gurmukhi", 1.08, 1.091)],
+        &[script_font("Nirmala UI", "Noto Sans Gurmukhi", 1.09, 1.099)],
     ),
     (
         &[(0x0A80, 0x0AFF)],
@@ -524,34 +575,54 @@ const SCRIPT_FONTS: &[(&[(u32, u32)], &[ScriptFont])] = &[
     ),
     (
         &[(0x0B80, 0x0BFF)],
-        &[script_font("Nirmala UI", "Noto Sans Tamil", 1.247, 1.247)],
+        &[script_font("Nirmala UI", "Noto Sans Tamil", 1.047, 1.008)],
     ),
     (
         &[(0x0C00, 0x0C7F)],
-        &[script_font("Nirmala UI", "Noto Sans Telugu", 1.128, 1.123)],
+        &[script_font("Nirmala UI", "Noto Sans Telugu", 1.187, 1.194)],
     ),
     (
         &[(0x0C80, 0x0CFF)],
-        &[script_font("Nirmala UI", "Noto Sans Kannada", 1.12, 1.131)],
+        &[script_font("Nirmala UI", "Noto Sans Kannada", 1.181, 1.191)],
     ),
     (
         &[(0x0D00, 0x0D7F)],
         &[script_font(
             "Nirmala UI",
             "Noto Sans Malayalam",
-            1.146,
-            1.096,
+            1.176,
+            1.174,
         )],
     ),
     (
         &[(0x0D80, 0x0DFF)],
-        &[script_font("Nirmala UI", "Noto Sans Sinhala", 0.991, 1.072)],
+        &[script_font("Nirmala UI", "Noto Sans Sinhala", 1.019, 1.101)],
+    ),
+    (
+        ARMENIAN,
+        &[
+            script_font("Calibri", "Noto Sans Armenian", 0.892, 0.848),
+            script_font("Tahoma", "Noto Sans Armenian", 0.959, 0.855),
+            script_font("Segoe UI", "Noto Sans Armenian", 1.169, 0.97),
+            script_font("Times New Roman", "Noto Serif Armenian", 0.916, 0.928),
+            script_font("Arial", "Noto Sans Armenian", 0.934, 0.96),
+        ],
+    ),
+    (
+        GEORGIAN,
+        &[
+            script_font("Calibri", "Noto Sans Georgian", 0.863, 0.86),
+            script_font("Segoe UI", "Noto Sans Georgian", 0.982, 1.049),
+            script_font("Sylfaen", "Noto Serif Georgian", 0.897, 0.865),
+        ],
     ),
     (
         &[(0x1200, 0x137F)],
-        &[script_font("Ebrima", "Noto Sans Ethiopic", 1.096, 1.126)],
+        &[script_font("Ebrima", "Noto Sans Ethiopic", 1.105, 1.135)],
     ),
 ];
+const ARMENIAN: &[(u32, u32)] = &[(0x0530, 0x058F)];
+const GEORGIAN: &[(u32, u32)] = &[(0x10A0, 0x10FF)];
 const ARABIC: &[(u32, u32)] = &[
     (0x0600, 0x06FF),
     (0x0750, 0x077F),

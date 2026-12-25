@@ -249,7 +249,7 @@ fn a_script_of_a_missing_font_is_drawn_in_noto_at_the_windows_fonts_width() {
         let arabic = "\u{645}\u{631}";
         assert_eq!(
             stand_in("Calibri", arabic),
-            Some(("Noto Naskh Arabic", "Calibri", [0.945, 0.94]))
+            Some(("Noto Naskh Arabic", "Calibri", [0.912, 0.907]))
         );
         // Times New Roman and any other font print Arabic as Arial does.
         for family in ["Arial", "Times New Roman", "", "Nobody Has This"] {
@@ -284,5 +284,47 @@ fn a_script_of_a_missing_font_is_drawn_in_noto_at_the_windows_fonts_width() {
         assert_eq!(stand_in("Arial", "\u{645}"), None);
         assert_eq!(stand_in("Arial", "\u{0E01}"), None);
         assert_eq!(stand_in("Arial", "\u{0915}"), None);
+    });
+}
+
+#[test]
+fn the_name_of_a_face_prints_its_family() {
+    let context = crate::render::font_context::FontSearchContext::for_test(
+        Vec::new(),
+        &["Arial", "Calibri", "Verdana", "Georgia"],
+        &[],
+        &[],
+    );
+    crate::render::font_subst::with_font_search_context(Some(&context), || {
+        for (name, printed) in [
+            ("Arial MT", "Arial"),
+            ("ArialMT", "Arial"),
+            ("Arial-BoldMT", "Arial"),
+            ("Arial,Bold", "Arial"),
+            ("Arial, sans-serif", "Arial"),
+            ("ArialNarrow", "Arial"),
+            ("HelveticaNeue-Light", "Arial"),
+            ("Helvetica-Bold", "Arial"),
+            ("TimesNewRomanPS-BoldMT", "Times New Roman"),
+            ("Times New Roman,Bold", "Times New Roman"),
+            ("Times-Roman", "Times New Roman"),
+            ("CourierNewPSMT", "Courier New"),
+            ("Verdana-Bold", "Verdana"),
+            ("Georgia-Bold", "Georgia"),
+            ("Calibri-Light", "Calibri"),
+            // Of these PowerPoint knows nothing.
+            ("TrebuchetMS-Bold", "Calibri"),
+            ("CenturyGothic", "Calibri"),
+            ("OpenSans-Regular", "Calibri"),
+            ("-", "Calibri"),
+            (",", "Calibri"),
+            ("", "Calibri"),
+        ] {
+            assert_eq!(printed_family(name), printed, "{name}");
+        }
+        // Families of their own.
+        for name in ["Arial Black", "Arial Narrow"] {
+            assert_ne!(printed_family(name), "Arial", "{name}");
+        }
     });
 }

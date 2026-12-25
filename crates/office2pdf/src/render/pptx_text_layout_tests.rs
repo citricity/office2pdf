@@ -856,24 +856,88 @@ fn hostile_numbers_still_give_a_page() {
     }
 }
 
-#[test]
-fn text_whose_breaks_need_a_dictionary_is_left_to_typst() {
-    let text = Text::new(&["\u{E01}\u{E02}"]);
+fn is_laid_out(content: &str) -> bool {
+    let text = Text::new(&[content]);
     let body = text
         .text_box
         .powerpoint
         .clone()
         .expect("a slide's text box");
     let mut out = String::new();
-    assert!(!write_text_body(
+    let is_laid_out = write_text_body(
         &mut out,
         &text.text_box,
         &body,
         100.0,
         100.0,
         &mut GenCtx::new(),
+    );
+    assert_eq!(out.is_empty(), !is_laid_out);
+    is_laid_out
+}
+
+#[test]
+fn text_whose_breaks_need_a_dictionary_is_left_to_typst() {
+    // Tibetan, and Thai too long to be a word or two.
+    assert!(!is_laid_out("\u{F40}\u{F41}"));
+    assert!(!is_laid_out(&"\u{E01}".repeat(17)));
+    assert!(!is_laid_out(&"\u{E01}".repeat(20_000)));
+}
+
+#[test]
+fn a_few_words_of_another_script_leave_the_text_to_powerpoints_rules() {
+    assert!(is_laid_out(
+        "abc \u{E01}\u{E02}\u{E49} \u{939}\u{93F}\u{928}\u{94D}\u{926}\u{940} \u{1780}"
     ));
-    assert!(out.is_empty());
+    let thai = format!("{0} {0}", "\u{E01}".repeat(16));
+    assert!(is_laid_out(&thai));
+    // The scripts of India break at spaces.
+    assert!(is_laid_out(&"\u{915}\u{93F} ".repeat(500)));
+}
+
+#[test]
+fn a_bullet_of_a_missing_symbol_font_is_drawn() {
+    let context =
+        crate::render::font_context::FontSearchContext::for_test(Vec::new(), &["Arial"], &[], &[]);
+    crate::render::font_subst::with_font_search_context(Some(&context), || {
+        let square = drawn_bullet("Wingdings 2", "\u{F0A0}").expect("a square");
+        assert!((square.width - 0.194).abs() < 1e-9 && (square.bottom - 0.266).abs() < 1e-9);
+        for (family, text) in [
+            ("Wingdings 2", "\u{F096}"),
+            ("wingdings 2", "\u{2013}"),
+            ("Wingdings 2", "\u{F09B}"),
+            ("Wingdings 2", "\u{F09E}"),
+            ("Wingdings 2", "\u{F0A4}"),
+            ("Wingdings 2", "\u{F0AE}"),
+            ("Wingdings 2", "\u{F0C9}"),
+            ("Wingdings 3", "\u{F075}"),
+            ("Webdings", "4"),
+        ] {
+            let bullet = drawn_bullet(family, text).expect(text);
+            // Huge and tiny text give Typst nothing it stops at.
+            for size in [0.1, 18.0, 4000.0] {
+                let drawn = format!(
+                    "#set page(width: auto, height: auto)\n#({})",
+                    bullet.typst(size, "black")
+                );
+                crate::render::pdf::compile_to_pdf(&drawn, &[], None, &[], false, false)
+                    .expect("a drawing");
+            }
+        }
+        assert!(drawn_bullet("Wingdings", "\u{F06C}").is_none());
+        assert!(drawn_bullet("Wingdings 2", "").is_none());
+        assert!(drawn_bullet("Wingdings 2", "ab").is_none());
+        assert!(drawn_bullet("Wingdings 2", "\u{F021}").is_none());
+    });
+    let context = crate::render::font_context::FontSearchContext::for_test(
+        Vec::new(),
+        &["Wingdings 2"],
+        &[],
+        &[],
+    );
+    crate::render::font_subst::with_font_search_context(Some(&context), || {
+        assert!(drawn_bullet("Wingdings 2", "\u{F0A0}").is_none());
+    });
 }
 
 #[test]

@@ -105,27 +105,45 @@ fn script(character: char) -> Script {
 /// Scripts whose shaping or line breaks need more than words laid side by
 /// side; Typst keeps laying those out.
 fn needs_complex_layout(text: &str) -> bool {
+    let mut unspaced = 0;
     text.chars().any(|character| {
-        matches!(
-            character as u32,
-            0x0700..=0x074F | 0x0780..=0x109F
-                | 0x1780..=0x17FF
-                | 0x1900..=0x1CFF
-                | 0xA800..=0xA95F
-                | 0xA980..=0xABFF
-                | 0x10800..=0x10FFF
-                | 0x11000..=0x11FFF
-                | 0x1E800..=0x1EFFF
-        )
+        unspaced = if breaks_by_dictionary(character) {
+            unspaced + 1
+        } else {
+            0
+        };
+        unspaced > MAX_UNSPACED
+            || matches!(
+                character as u32,
+                0x0700..=0x074F | 0x0780..=0x08FF | 0x0F00..=0x109F
+                    | 0x1900..=0x1CFF
+                    | 0xA800..=0xA95F
+                    | 0xA980..=0xABFF
+                    | 0x10800..=0x10FFF
+                    | 0x11000..=0x11FFF
+                    | 0x1E800..=0x1EFFF
+            )
     })
 }
 
-/// Whether a word's letters join, so that only the whole of it has a width.
+/// The longest stretch of Thai, Lao or Khmer laid out here. They put no spaces
+/// between words, so a longer one needs a dictionary to break a line in; a name
+/// or a few words among other text do not.
+const MAX_UNSPACED: usize = 16;
+
+fn breaks_by_dictionary(character: char) -> bool {
+    matches!(character as u32, 0x0E00..=0x0EFF | 0x1780..=0x17FF)
+}
+
+/// Whether a word's letters join or stack, so that only the whole of it has a
+/// width.
 fn is_joined(text: &str) -> bool {
     text.chars().any(|character| {
         matches!(
             character as u32,
-            0x0600..=0x06FF | 0x0750..=0x077F | 0xFB50..=0xFDFF | 0xFE70..=0xFEFE
+            0x0600..=0x06FF | 0x0750..=0x077F | 0x0900..=0x0EFF | 0x1780..=0x17FF
+                | 0xFB50..=0xFDFF
+                | 0xFE70..=0xFEFE
         )
     })
 }
@@ -420,6 +438,23 @@ impl<'a> Styles<'a> {
             self.source,
             "(i: it => {{ let g = image(\"{path}\", height: {}pt); box(width: measure(g).width, height: 0pt, place(bottom + left, g)) }}, o: it => it, z: {}, a: 0, d: 0, t: 0, k: false, u: false, r: 0, b: 0, x: 0, c: false, e: false, w: 1, v: none, ru: none, rs: none),",
             number(size * MARKER_PICTURE_EM),
+            number(size),
+        );
+        self.keys.push(None);
+        self.keys.len() - 1
+    }
+
+    /// The style that draws `bullet` for its text.
+    fn drawn_bullet(&mut self, bullet: &DrawnBullet, style: &TextStyle) -> usize {
+        let size = font_size(style);
+        let paint = style.color.as_ref().map_or("black".to_string(), rgb);
+        let _ = writeln!(
+            self.source,
+            "(i: it => box(width: {}pt, height: 0pt, place(bottom + left, dx: {}pt, dy: {}pt, {})), o: it => it, z: {}, a: 0, d: 0, t: 0, k: false, u: false, r: 0, b: 0, x: 0, c: false, e: false, w: 1, v: none, ru: none, rs: none),",
+            number(bullet.advance * size),
+            number(bullet.left * size),
+            number(-bullet.bottom * size),
+            bullet.typst(size, &paint),
             number(size),
         );
         self.keys.push(None);
@@ -1225,6 +1260,135 @@ fn is_symbol_family(family: &str) -> bool {
     .any(|symbol| family.trim().eq_ignore_ascii_case(symbol))
 }
 
+/// A bullet of a symbol font that no free font replaces, drawn as its glyph
+/// is: its advance and its box above the baseline, in em.
+struct DrawnBullet {
+    shape: BulletShape,
+    advance: f64,
+    left: f64,
+    bottom: f64,
+    width: f64,
+    height: f64,
+}
+
+#[derive(Clone, Copy)]
+enum BulletShape {
+    Disc,
+    Ring,
+    /// A ring around a disc.
+    Target,
+    Square,
+    Frame,
+    Diamond,
+    Plus,
+    /// A triangle that points to the right.
+    Triangle,
+}
+
+impl DrawnBullet {
+    fn typst(&self, size: f64, paint: &str) -> String {
+        let (width, height) = (number(self.width * size), number(self.height * size));
+        // A ring's line lies within its box.
+        let ring = |share: f64| {
+            let line = self.width * share;
+            format!(
+                "pad({}pt, circle(radius: {}pt, stroke: {}pt + {paint}))",
+                number(line * size / 2.0),
+                number((self.width - line) * size / 2.0),
+                number(line * size),
+            )
+        };
+        let polygon = |points: &[(f64, f64)]| {
+            let points: String = points
+                .iter()
+                .map(|(x, y)| {
+                    let (x, y) = (x * self.width * size, y * self.height * size);
+                    format!("({}pt, {}pt), ", number(x), number(y))
+                })
+                .collect();
+            format!("polygon(fill: {paint}, {points})")
+        };
+        match self.shape {
+            BulletShape::Disc => {
+                format!("ellipse(width: {width}pt, height: {height}pt, fill: {paint})")
+            }
+            BulletShape::Ring => ring(0.23),
+            BulletShape::Target => format!(
+                "box({{ {}; place(center + horizon, circle(radius: {}pt, fill: {paint})) }})",
+                ring(0.1),
+                number(self.width * size * 0.23),
+            ),
+            BulletShape::Square => {
+                format!("rect(width: {width}pt, height: {height}pt, fill: {paint})")
+            }
+            BulletShape::Frame => {
+                let line = self.width * size * 0.27;
+                format!(
+                    "pad({}pt, rect(width: {}pt, height: {}pt, stroke: {}pt + {paint}))",
+                    number(line / 2.0),
+                    number(self.width * size - line),
+                    number(self.height * size - line),
+                    number(line),
+                )
+            }
+            BulletShape::Diamond => polygon(&[(0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.5)]),
+            BulletShape::Plus => polygon(&[
+                (0.42, 0.0),
+                (0.58, 0.0),
+                (0.58, 0.42),
+                (1.0, 0.42),
+                (1.0, 0.58),
+                (0.58, 0.58),
+                (0.58, 1.0),
+                (0.42, 1.0),
+                (0.42, 0.58),
+                (0.0, 0.58),
+                (0.0, 0.42),
+                (0.42, 0.42),
+            ]),
+            BulletShape::Triangle => polygon(&[(0.0, 0.0), (1.0, 0.5), (0.0, 1.0)]),
+        }
+    }
+}
+
+/// How to draw the bullet `text` of a symbol font that this machine lacks; the
+/// ones that themes and slides are seen to use.
+fn drawn_bullet(family: &str, text: &str) -> Option<DrawnBullet> {
+    let mut characters = text.chars();
+    let (character, None) = (characters.next()?, characters.next()) else {
+        return None;
+    };
+    let family = family.trim().to_lowercase();
+    // The advance, then left, bottom, width and height, in thousandths of an em.
+    let (shape, [advance, left, bottom, width, height]) =
+        match (family.as_str(), symbol_code(character)) {
+            ("wingdings 2", 0x96) => (BulletShape::Disc, [361, 84, 266, 194, 191]),
+            ("wingdings 2", 0x97) => (BulletShape::Disc, [554, 84, 169, 386, 385]),
+            ("wingdings 2", 0x9B) => (BulletShape::Ring, [891, 84, 0, 724, 722]),
+            ("wingdings 2", 0x9E) => (BulletShape::Target, [891, 84, 0, 724, 722]),
+            ("wingdings 2", 0xA0) => (BulletShape::Square, [361, 84, 266, 194, 191]),
+            ("wingdings 2", 0xA1) => (BulletShape::Square, [554, 84, 169, 386, 385]),
+            ("wingdings 2", 0xA4) => (BulletShape::Frame, [891, 84, 0, 724, 722]),
+            ("wingdings 2", 0xAE) => (BulletShape::Diamond, [713, 84, 89, 546, 544]),
+            ("wingdings 2", 0xC9) => (BulletShape::Plus, [891, 84, 0, 724, 722]),
+            ("wingdings 3", 0x75) => (BulletShape::Triangle, [879, 84, -55, 724, 833]),
+            ("wingdings 3", 0x7D) => (BulletShape::Triangle, [530, 84, 0, 362, 722]),
+            ("wingdings 3", 0x84) => (BulletShape::Triangle, [891, 216, 49, 543, 625]),
+            ("wingdings 3", 0xAD) => (BulletShape::Square, [289, 48, 266, 193, 191]),
+            ("webdings", 0x34) => (BulletShape::Triangle, [1000, 375, 0, 313, 625]),
+            _ => return None,
+        };
+    let em = |thousandths: i32| f64::from(thousandths) / 1000.0;
+    (!font_subst::is_primary_font_available(&family)).then(|| DrawnBullet {
+        shape,
+        advance: em(advance),
+        left: em(left),
+        bottom: em(bottom),
+        width: em(width),
+        height: em(height),
+    })
+}
+
 /// The numbers from one to ten in an open circle, then in a filled one.
 const CIRCLED: [&str; 20] = [
     "\u{2460}", "\u{2461}", "\u{2462}", "\u{2463}", "\u{2464}", "\u{2465}", "\u{2466}", "\u{2467}",
@@ -1392,31 +1556,37 @@ pub(super) fn paragraphs_source(
             .as_ref()
             .filter(|marker| !marker.text.is_empty())
         {
-            let (text, style) = printable_marker(&marker.text, &marker.style);
-            let run = Run {
-                text,
-                style: TextStyle {
-                    small_caps: None,
-                    letter_spacing: None,
-                    ..style
-                },
-                href: None,
-                footnote: None,
-                inline_box: None,
-            };
-            let style = writer.styles.index(&run, &marker.text, body.upright);
-            // A number before text from right to left runs that way itself only
-            // where the text is centred or justified.
-            let is_number = run
-                .text
-                .contains(|character: char| character.is_ascii_digit());
-            let is_aligned_to_a_side = !matches!(
-                paragraph.style.alignment,
-                Some(Alignment::Center | Alignment::Justify)
-            );
-            writer.backwards = right_to_left && !(is_number && is_aligned_to_a_side);
-            writer.item(4, style, &run.text, Join::Free, false);
-            writer.backwards = right_to_left;
+            let family = marker.style.font_family.as_deref().unwrap_or_default();
+            if let Some(bullet) = drawn_bullet(family, &marker.text) {
+                let style = writer.styles.drawn_bullet(&bullet, &marker.style);
+                writer.item(4, style, "\u{2022}", Join::Free, false);
+            } else {
+                let (text, style) = printable_marker(&marker.text, &marker.style);
+                let run = Run {
+                    text,
+                    style: TextStyle {
+                        small_caps: None,
+                        letter_spacing: None,
+                        ..style
+                    },
+                    href: None,
+                    footnote: None,
+                    inline_box: None,
+                };
+                let style = writer.styles.index(&run, &marker.text, body.upright);
+                // A number before text from right to left runs that way itself only
+                // where the text is centred or justified.
+                let is_number = run
+                    .text
+                    .contains(|character: char| character.is_ascii_digit());
+                let is_aligned_to_a_side = !matches!(
+                    paragraph.style.alignment,
+                    Some(Alignment::Center | Alignment::Justify)
+                );
+                writer.backwards = right_to_left && !(is_number && is_aligned_to_a_side);
+                writer.item(4, style, &run.text, Join::Free, false);
+                writer.backwards = right_to_left;
+            }
         }
         if !blank {
             let runs: Vec<&Run> = paragraph
