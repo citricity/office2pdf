@@ -28,6 +28,8 @@
 //!   the hanging indent.
 //! - A right-to-left paragraph is laid out from the right edge, `marL` on the
 //!   right; `algn` still names the side of the page.
+//! - A line holds what is no wider than its room, which ends on the last whole
+//!   eighth of a point.
 //! - A decimal tab lines up the point (or the comma, in a language that writes
 //!   one) of the text up to the next tab, else the end of its first number,
 //!   else its end.

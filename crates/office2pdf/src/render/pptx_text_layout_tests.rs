@@ -877,6 +877,23 @@ fn a_decimal_tab_lines_up_the_point_or_the_end_of_the_number() {
 }
 
 #[test]
+fn a_lines_room_ends_on_an_eighth_of_a_point() {
+    let width = advance("mm", 20.0) + advance(" ", 20.0) + advance("mm", 20.0);
+    let count = |more: f64, margin: f64| {
+        Text::new(&["mm mm"])
+            .style(|style| style.indent_left = Some(margin))
+            .size(width + margin + more, 200.0)
+            .lines()
+            .len()
+    };
+    assert_eq!(count(0.0, 0.0), 1);
+    assert_eq!(count(-0.015, 0.0), 2);
+    // 7.2 more reach an eighth .05 further on.
+    assert_eq!(count(0.03, 7.2), 2);
+    assert_eq!(count(0.06, 7.2), 1);
+}
+
+#[test]
 fn hostile_numbers_still_give_a_page() {
     for value in [f64::NAN, f64::INFINITY, -1e300, 1e300, 0.0] {
         let glyphs = Text::new(&["ab cd\tef", "mmmmmmmmmmmmmmmm"])

@@ -138,7 +138,7 @@
 #let o2p-pptx-lines(styles, w, paras, wrap) = {
   // Letters keep to eighths of a point, spaced ones to the printer's dots.
   let snap(advance, st) = if st.t == 0 { calc.round(advance * 8) / 8 } else { calc.round(advance / o2p-dot) * o2p-dot }
-  let eps = 0.02
+  let eps = 0.004
   // Width of each item, and the tracking that sets its glyphs on the grid.
   let chars = (:)
   let widths = ()
@@ -267,6 +267,8 @@
     chains = chains.rev()
     related = related.rev()
     let limit = w - p.mr
+    // A line's room ends on an eighth of a point.
+    let edge = if wrap { calc.floor((limit + eps) * 8) / 8 + eps } else { limit }
     let natural = p.at("natural", default: false)
     // No indent starts a line outside its box.
     let first = calc.max(p.ml + p.ind, 0)
@@ -390,7 +392,7 @@
             j = end-of-chain
             let lead = if frags.len() > 0 { leads.at(pi).at(str(i), default: 0) } else { 0 }
             need += lead
-            let fits(width) = not wrap or seg-x(kind, pos, prev, cur + width) + cur + width <= limit + eps
+            let fits(width) = not wrap or seg-x(kind, pos, prev, cur + width) + cur + width <= edge
             let take = none
             if i < long-end or not fits(need) {
               if i >= long-end and not it.at(4) and (cur > 0 or segs.len() > int(marked)) {
