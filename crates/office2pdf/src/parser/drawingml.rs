@@ -608,7 +608,11 @@ pub(crate) fn part_typefaces_mut(
             .chain([&mut labels.typeface])
             .chain(points.filter_map(|point| Some(&mut point.look.as_mut()?.typeface)))
     });
-    let typefaces: &mut crate::ir::ChartTypefaces = &mut chart.axis_details.typefaces;
+    let details: &mut crate::ir::ChartAxisDetails = &mut chart.axis_details;
+    let unit_faces = (details.value_unit.iter_mut())
+        .chain(details.secondary_value_unit.iter_mut())
+        .map(|unit| &mut unit.label_typeface);
+    let typefaces: &mut crate::ir::ChartTypefaces = &mut details.typefaces;
     [
         &mut chart.category_axis_text_font_family,
         &mut chart.value_axis_text_font_family,
@@ -622,6 +626,7 @@ pub(crate) fn part_typefaces_mut(
     .into_iter()
     .chain(label_faces)
     .chain(secondary_axis_family)
+    .chain(unit_faces)
 }
 
 /// Parse just the `<a:fontScheme>` Latin typefaces out of a theme part

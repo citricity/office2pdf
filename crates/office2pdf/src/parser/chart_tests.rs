@@ -4550,6 +4550,7 @@ fn a_chart_space_gradient_keeps_its_end_stops_and_shape() {
             angle_deg: 0.0,
             stop_positions: (0.0, 1.0),
             stop_opacities: (1.0, 1.0),
+            middle: Default::default(),
         })
     );
 }

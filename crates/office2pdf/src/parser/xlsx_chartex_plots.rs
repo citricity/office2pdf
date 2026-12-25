@@ -702,6 +702,23 @@ fn hierarchy(
         insert(&mut roots, &path, size, &printed);
     }
     finish(&mut roots, None, show_name, show_value);
+    if series.attr("layoutId") == Some("treemap") {
+        // Office draws equal branches of a treemap in sheet order; those of a
+        // sunburst stay last first.
+        roots.sort_by(|a, b| (b.value.total_cmp(&a.value)).then(a.color_index.cmp(&b.color_index)));
+        let place = series
+            .path(&["layoutPr", "parentLabelLayout"])
+            .and_then(|layout| layout.attr("val"));
+        for branch in roots
+            .iter_mut()
+            .filter(|branch| !branch.children.is_empty())
+        {
+            branch.banner = place == Some("banner");
+            if place == Some("none") {
+                branch.label.clear();
+            }
+        }
+    }
     (!roots.is_empty()).then_some(roots)
 }
 
@@ -725,6 +742,7 @@ fn insert(nodes: &mut Vec<ChartTreeNode>, path: &[String], size: f64, printed: &
             },
             value: 0.0,
             color_index: 0,
+            banner: false,
             children: Vec::new(),
         });
     }
@@ -769,7 +787,8 @@ fn finish(nodes: &mut [ChartTreeNode], color: Option<usize>, show_name: bool, sh
         if show_name {
             parts.push(node.name.clone());
         }
-        if show_value {
+        // Only a leaf prints its value.
+        if show_value && node.children.is_empty() {
             parts.push(value_text);
         }
         node.label = parts.join(", ");

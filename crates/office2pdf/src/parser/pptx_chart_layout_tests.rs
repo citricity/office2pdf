@@ -111,6 +111,13 @@ fn with_parts(deck: &[u8], extra: &[(&str, &str)]) -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 
+fn part_text(deck: &[u8], name: &str) -> String {
+    let mut archive = zip::ZipArchive::new(Cursor::new(deck)).unwrap();
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name(name).unwrap(), &mut text).unwrap();
+    text
+}
+
 /// [`deck`] with shapes before and after the chart's frame.
 fn deck_with(chart: &str, theme_override: Option<&str>, (before, after): (&str, &str)) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -741,6 +748,207 @@ fn a_treemap_follows_its_style_and_its_legends_place() {
     };
     assert_eq!(corner(&bare).0, corner(&keyed).0);
     assert!(corner(&keyed).1 - corner(&bare).1 > 15.0);
+}
+
+/// A treemap's legend keeps the order of the sheet, and a branch's name stands
+/// in a band of its own only where the file asks for one.
+#[test]
+fn a_treemaps_legend_and_bands_are_as_stated() {
+    let row = r#"<cx:legend pos="t" align="ctr" overlay="0"/>"#;
+    let (_, keyed) = drawn_with(
+        &extended_deck_with("treemap", row, ""),
+        &ConvertOptions::default(),
+    );
+    let low: usize = keyed.find("[Low]").expect("Low is keyed");
+    assert!(low < keyed.find("[High]").unwrap(), "{keyed}");
+    let mut deck = extended_deck("treemap");
+    let band = "rgb(166, 166, 166)";
+    assert!(
+        !drawn_with(&deck, &ConvertOptions::default())
+            .1
+            .contains(band)
+    );
+    let chart: String = part_text(&deck, "ppt/charts/chart1.xml").replace(
+        "</cx:series>",
+        r#"<cx:layoutPr><cx:parentLabelLayout val="banner"/></cx:layoutPr></cx:series>"#,
+    );
+    deck = with_parts(&deck, &[("ppt/charts/chart1.xml", &chart)]);
+    assert!(
+        drawn_with(&deck, &ConvertOptions::default())
+            .1
+            .contains(band)
+    );
+}
+
+/// PowerPoint prints an axis' numbers, and the labels of its series, in the
+/// display unit it states, and names the unit beside the axis' end.
+#[test]
+fn an_axis_counts_in_its_display_unit() {
+    let xml: String = chart_xml(
+        2,
+        COLUMNS,
+        &names(&["A", "B"]),
+        &[1_250_000.0, 2_500_000.0],
+        10,
+    );
+    let axis = |unit: &str, label: &str| {
+        drawn(
+            &xml.replace(
+                "</c:valAx>",
+                &format!("<c:dispUnits>{unit}{label}</c:dispUnits></c:valAx>"),
+            ),
+            None,
+        )
+        .1
+    };
+    let millions = r#"<c:builtInUnit val="millions"/>"#;
+    let plain = axis(millions, "");
+    assert!(has_label(&plain, "2.5"), "{plain}");
+    assert!(!plain.contains("Millions"));
+    assert!(!has_label(&plain, "2500000"));
+    let named = axis(millions, "<c:dispUnitsLbl/>");
+    let word: &str = named
+        .lines()
+        .find(|line| line.contains("Millions"))
+        .expect("the unit is named");
+    assert!(word.contains("rotate(-90deg"), "{word}");
+    let own = axis(r#"<c:custUnit val="250000"/>"#, "<c:dispUnitsLbl/>");
+    assert!(own.contains("x 250000") && has_label(&own, "10"), "{own}");
+    // A unit of nothing is none.
+    assert!(has_label(&axis(r#"<c:custUnit val="0"/>"#, ""), "2500000"));
+    assert!(has_label(
+        &axis(r#"<c:custUnit val="NaN"/>"#, ""),
+        "2500000"
+    ));
+}
+
+/// A line that shows through does so in the legend as well.
+#[test]
+fn a_see_through_line_shows_through() {
+    let line = ("lineChart", r#"<c:grouping val="standard"/>"#);
+    let xml: String = chart_xml(2, line, &names(&["A", "B"]), &[30.0, 90.0], 10).replacen(
+        r#"<c:order val="0"/>"#,
+        r#"<c:order val="0"/><c:spPr><a:ln w="50800"><a:solidFill><a:srgbClr val="112233"><a:alpha val="30000"/></a:srgbClr></a:solidFill></a:ln></c:spPr>"#,
+        1,
+    );
+    let (_, source) = drawn(&xml, None);
+    assert!(source.contains("rgb(17, 34, 51, 77)"), "{source}");
+}
+
+/// A gradient keeps the stops between its ends, in the order of their places.
+#[test]
+fn a_gradient_keeps_its_middle_stops() {
+    let stop =
+        |at: u32, color: &str| format!(r#"<a:gs pos="{at}"><a:srgbClr val="{color}"/></a:gs>"#);
+    let fill: String = format!(
+        r#"<a:gradFill><a:gsLst>{}{}{}{}</a:gsLst><a:lin ang="5400000"/></a:gradFill>"#,
+        stop(0, "FF0000"),
+        stop(75_000, "0000FF"),
+        stop(50_000, "00FF00"),
+        stop(100_000, "FFFFFF"),
+    );
+    let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[30.0, 90.0], 10);
+    let bars: String = xml.replacen(
+        r#"<c:order val="0"/>"#,
+        &format!(r#"<c:order val="0"/><c:spPr>{fill}</c:spPr>"#),
+        1,
+    );
+    let (_, source) = drawn(&bars, None);
+    assert!(
+        source.contains(
+            "(rgb(255, 0, 0), 0%), (rgb(0, 255, 0), 50%), (rgb(0, 0, 255), 75%), (rgb(255, 255, 255), 100%)"
+        ),
+        "{source}"
+    );
+}
+
+/// A slice filled with a gradient or a pattern of its own is drawn with it,
+/// and so is its place in the legend.
+#[test]
+fn a_slice_keeps_its_own_gradient_or_pattern() {
+    let pie = |fill: &str| {
+        let xml: String = format!(
+            r#"<c:chartSpace {NS}><c:chart><c:autoTitleDeleted val="1"/><c:plotArea><c:layout/><c:pieChart><c:varyColors val="1"/><c:ser><c:idx val="0"/><c:order val="0"/><c:dPt><c:idx val="0"/><c:spPr>{fill}</c:spPr></c:dPt>{}{}</c:ser></c:pieChart></c:plotArea><c:legend><c:legendPos val="r"/></c:legend></c:chart></c:chartSpace>"#,
+            names(&["A", "B"]),
+            values("val", &[66.0, 33.0])
+        );
+        drawn(&xml, None).1
+    };
+    let shaded = pie(
+        r#"<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="112233"/></a:gs><a:gs pos="100000"><a:srgbClr val="445566"/></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill>"#,
+    );
+    let gradient = "gradient.linear(rgb(17, 34, 51), rgb(68, 85, 102)";
+    assert_eq!(shaded.matches(gradient).count(), 2, "{shaded}");
+    let hatched = pie(
+        r#"<a:pattFill prst="ltUpDiag"><a:fgClr><a:srgbClr val="112233"/></a:fgClr><a:bgClr><a:srgbClr val="FFFFFF"/></a:bgClr></a:pattFill>"#,
+    );
+    assert_eq!(hatched.matches("tiling(").count(), 2, "{hatched}");
+}
+
+/// A title without words of its own is the application's, in capitals where
+/// the chart's style wants them.
+#[test]
+fn an_automatic_title_is_set_in_capitals() {
+    let title = |cap: &str| {
+        let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[30.0, 90.0], 10).replace(
+            r#"<c:autoTitleDeleted val="1"/>"#,
+            &format!(
+                r#"<c:title><c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr{cap}/></a:pPr></a:p></c:txPr></c:title><c:autoTitleDeleted val="0"/>"#
+            ),
+        );
+        drawn(&xml, None).0.expect("the chart is drawn").title
+    };
+    assert_eq!(title(""), None);
+    assert_eq!(title(r#" cap="all""#).as_deref(), Some("CHART TITLE"));
+}
+
+/// PowerPoint's legend names the points of a lone series of bars once one of
+/// them states a look of its own.
+#[test]
+fn a_lone_series_with_a_point_of_its_own_is_keyed_by_point() {
+    let xml = |point: &str| -> String {
+        chart_xml(2, COLUMNS, &names(&["Mon", "Tue"]), &[30.0, 90.0], 10)
+            .replacen(
+                r#"<c:order val="0"/>"#,
+                &format!(r#"<c:order val="0"/>{point}"#),
+                1,
+            )
+            .replace(
+                "</c:plotArea>",
+                r#"</c:plotArea><c:legend><c:legendPos val="b"/></c:legend>"#,
+            )
+    };
+    let named = |point: &str| drawn(&xml(point), None).1.matches("Tue").count();
+    assert_eq!(named(""), 1);
+    assert_eq!(named(r#"<c:dPt><c:idx val="1"/></c:dPt>"#), 1);
+    assert_eq!(
+        named(
+            r#"<c:dPt><c:idx val="1"/><c:spPr><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></c:spPr></c:dPt>"#
+        ),
+        2
+    );
+}
+
+/// Gridlines and the chart area take the gradients and patterns of the chart
+/// styles.
+#[test]
+fn a_gridline_and_a_chart_area_keep_their_paint() {
+    let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[30.0, 90.0], 10);
+    let lines = r#"<c:majorGridlines><c:spPr><a:ln w="9525"><a:gradFill><a:gsLst><a:gs pos="100000"><a:srgbClr val="F2F2F2"/></a:gs><a:gs pos="0"><a:srgbClr val="BFBFBF"/></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill></a:ln></c:spPr></c:majorGridlines>"#;
+    let (start, rest) = xml.split_once("<c:valAx>").expect("a value axis");
+    let (axis, rest) = rest.split_once("</c:valAx>").unwrap();
+    let axis: String = axis.replace("<c:majorGridlines/>", "");
+    let xml: String = format!("{start}<c:valAx>{lines}{axis}</c:valAx>{rest}").replace(
+        "</c:chart>",
+        r#"</c:chart><c:spPr><a:pattFill prst="dkDnDiag"><a:fgClr><a:srgbClr val="FFFFFF"/></a:fgClr><a:bgClr><a:srgbClr val="E6E6E6"/></a:bgClr></a:pattFill></c:spPr>"#,
+    );
+    let (chart, source) = drawn(&xml, None);
+    assert!(matches!(
+        chart.expect("the chart is drawn").chart_area_fill,
+        crate::ir::ChartAreaFill::Pattern(_)
+    ));
+    assert!(source.contains("rgb(191, 191, 191)"), "{source}");
+    assert!(source.contains("tiling("), "{source}");
 }
 
 /// One of a kind this cannot draw leaves the picture kept beside it.

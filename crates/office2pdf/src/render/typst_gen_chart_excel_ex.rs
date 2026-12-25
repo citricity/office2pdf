@@ -25,6 +25,8 @@ const BAND_GAP_PT: f64 = 3.8;
 const TITLE_MARGIN_PT: f64 = 8.0;
 /// What a legend's box adds to its row, and to its widest entry.
 const LEGEND_PAD_PT: f64 = 14.0;
+/// The same on a slide, along a row.
+const SLIDE_LEGEND_PAD_PT: f64 = 10.3;
 const LEGEND_SIDE_PAD_PT: f64 = 14.4;
 /// From a side legend's box to its keys.
 const LEGEND_KEY_LEAD_PT: f64 = 8.95;
@@ -144,6 +146,8 @@ fn turned_height(texts: &mut [String], face: &Face, deg: f64, frame_h: f64) -> f
 struct ExLegend<'a> {
     entries: Vec<(String, String, String)>,
     face: Face<'a>,
+    /// What the band of its row takes beyond the line, gap aside.
+    row_pad: f64,
 }
 
 impl<'a> ExLegend<'a> {
@@ -187,7 +191,15 @@ impl<'a> ExLegend<'a> {
         for (name, _, _) in &mut entries {
             shorten(name, &face, longest.max(0.0));
         }
-        (!entries.is_empty()).then_some(ExLegend { entries, face })
+        (!entries.is_empty()).then_some(ExLegend {
+            entries,
+            face,
+            row_pad: if chart.axis_details.on_slide {
+                SLIDE_LEGEND_PAD_PT
+            } else {
+                LEGEND_PAD_PT
+            },
+        })
     }
 
     fn entry_width(&self, name: &str) -> f64 {
@@ -204,7 +216,7 @@ impl<'a> ExLegend<'a> {
     /// What the legend takes off the plot's `(left, top, right, bottom)`.
     fn bands(&self, position: LegendPosition) -> (f64, f64, f64, f64) {
         let side: f64 = self.widest() + LEGEND_SIDE_PAD_PT + BAND_GAP_PT;
-        let row: f64 = self.face.line + LEGEND_PAD_PT + BAND_GAP_PT;
+        let row: f64 = self.face.line + self.row_pad + BAND_GAP_PT;
         match position {
             LegendPosition::Left => (side, 0.0, 0.0, 0.0),
             LegendPosition::Right | LegendPosition::TopRight => (0.0, 0.0, side, 0.0),
@@ -219,7 +231,7 @@ impl<'a> ExLegend<'a> {
             chart,
             &chart.axis_details.typefaces.legend,
         );
-        let half_row: f64 = (self.face.line + LEGEND_PAD_PT) / 2.0;
+        let half_row: f64 = (self.face.line + self.row_pad) / 2.0;
         let mut entry = |x: f64, middle: f64, (name, fill, stroke): &(String, String, String)| {
             let _ = writeln!(
                 out,

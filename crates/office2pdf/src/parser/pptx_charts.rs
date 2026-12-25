@@ -402,6 +402,7 @@ fn end_stops(gradient: &GradientFill) -> Option<ChartAreaGradient> {
         angle_deg: gradient.angle,
         stop_positions: (first.position, settled),
         stop_opacities: (1.0, 1.0),
+        middle: Default::default(),
     })
 }
 

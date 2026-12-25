@@ -149,6 +149,7 @@ fn legend_items(chart: &Chart, series: &crate::ir::ChartSeries) -> Vec<AxisLegen
                 .map_or_else(|| (index + 1).to_string(), Clone::clone),
             color: slice_color(chart, series, index),
             by_point: true,
+            point: index,
         })
         .collect()
 }

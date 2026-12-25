@@ -63,10 +63,32 @@ pub(super) fn ex_color(chart: &Chart, color: &ChartColorRef) -> String {
                 .get(index % chart.theme_accent_colors.len().max(1))
                 .copied()
                 .unwrap_or_else(|| DEFAULT_ACCENTS[index % DEFAULT_ACCENTS.len()]);
-            rgb(&lum_modulated(base, *lum_mod))
+            // Past the accents each round of them is darker or paler.
+            let round: usize = index / chart.theme_accent_colors.len().max(1);
+            let (scale, paler) = ACCENT_ROUNDS[round % ACCENT_ROUNDS.len()];
+            let varied: Color = if paler {
+                lum_varied(base, scale, 1.0 - scale)
+            } else {
+                lum_modulated(base, scale)
+            };
+            rgb(&lum_modulated(varied, *lum_mod))
         }
     }
 }
+
+/// How Office's colour styles vary the accents from the second round on: the
+/// share of the luminance kept, and whether the rest is made up with white.
+const ACCENT_ROUNDS: [(f64, bool); 9] = [
+    (1.0, false),
+    (0.6, false),
+    (0.8, true),
+    (0.8, false),
+    (0.6, true),
+    (0.5, false),
+    (0.7, true),
+    (0.7, false),
+    (0.5, true),
+];
 
 /// The Office 2013+ default accents, for a chart whose theme supplied none.
 const DEFAULT_ACCENTS: [Color; 6] = [
@@ -104,7 +126,12 @@ const DEFAULT_ACCENTS: [Color; 6] = [
 
 /// `color` with its HSL luminance scaled by `lum_mod`, as `a:lumMod` does.
 fn lum_modulated(color: Color, lum_mod: f64) -> Color {
-    if (lum_mod - 1.0).abs() < f64::EPSILON {
+    lum_varied(color, lum_mod, 0.0)
+}
+
+/// `color` with its HSL luminance scaled by `lum_mod` and raised by `lum_off`.
+fn lum_varied(color: Color, lum_mod: f64, lum_off: f64) -> Color {
+    if (lum_mod - 1.0).abs() < f64::EPSILON && lum_off == 0.0 {
         return color;
     }
     let (r, g, b) = (
@@ -133,7 +160,7 @@ fn lum_modulated(color: Color, lum_mod: f64) -> Color {
         } / 6.0;
         (h, s)
     };
-    let l = (l * lum_mod).clamp(0.0, 1.0);
+    let l = (l * lum_mod + lum_off).clamp(0.0, 1.0);
     let hue = |p: f64, q: f64, mut t: f64| {
         if t < 0.0 {
             t += 1.0;
@@ -343,8 +370,11 @@ pub(super) fn generate_chart_ex_plot(out: &mut String, chart: &Chart, frame: Opt
 /// or a worksheet.
 fn write_tree_chart(out: &mut String, chart: &Chart, nodes: &[ChartTreeNode], frame: (f64, f64)) {
     let line: String = format!("{}pt + white", format_f64(separator_pt(chart)));
-    let entries: Vec<(String, String, String)> = nodes
-        .iter()
+    // The legend keeps the order of the sheet.
+    let mut keyed: Vec<&ChartTreeNode> = nodes.iter().collect();
+    keyed.sort_by_key(|node| node.color_index);
+    let entries: Vec<(String, String, String)> = keyed
+        .into_iter()
         .map(|node| {
             let color = ChartColorRef::Accent {
                 index: node.color_index,
@@ -409,9 +439,13 @@ fn reserve_tree_legend(
     }
 }
 
+/// What a row may lose in shape by taking another cell.
+const ROW_SLACK: f64 = 1.005;
+
 /// Squarified treemap layout (Bruls, Huizing and van Wijk): lay `values`,
 /// largest first, into `area` in rows along its shorter side, adding to a
-/// row while that improves its worst aspect ratio.
+/// row while that improves its cells' aspect ratios. Office weighs the ratios
+/// by the cells' sizes, where the paper takes the worst.
 pub(super) fn squarify(values: &[f64], area: Area) -> Vec<Area> {
     let total: f64 = values.iter().sum();
     let mut out: Vec<Area> = Vec::with_capacity(values.len());
@@ -431,19 +465,24 @@ pub(super) fn squarify(values: &[f64], area: Area) -> Vec<Area> {
     let mut start = 0;
     while start < areas.len() {
         let side: f64 = free.w.min(free.h);
-        let worst = |row: &[f64]| -> f64 {
+        let shape = |row: &[f64]| -> f64 {
             let sum: f64 = row.iter().sum();
-            let (max, min) = row
-                .iter()
-                .fold((f64::MIN, f64::MAX), |(hi, lo), a| (hi.max(*a), lo.min(*a)));
-            if sum <= 0.0 || min <= 0.0 {
+            if sum <= 0.0 || row.iter().any(|a| *a <= 0.0) {
                 return f64::INFINITY;
             }
-            let side2 = side * side;
-            (side2 * max / (sum * sum)).max(sum * sum / (side2 * min))
+            let across: f64 = sum / side;
+            row.iter()
+                .map(|a| {
+                    let along: f64 = a / across;
+                    a * (along / across).max(across / along)
+                })
+                .sum::<f64>()
+                / sum
         };
         let mut end = start + 1;
-        while end < areas.len() && worst(&areas[start..=end]) <= worst(&areas[start..end]) {
+        while end < areas.len()
+            && shape(&areas[start..=end]) <= shape(&areas[start..end]) * ROW_SLACK
+        {
             end += 1;
         }
         let row = &areas[start..end];
@@ -492,6 +531,10 @@ pub(super) fn squarify(values: &[f64], area: Area) -> Vec<Area> {
     out
 }
 
+/// How high the band of a branch's name is: a part of its own, and one that
+/// grows with the text.
+const BANNER_H: (f64, f64) = (7.6, 1.22);
+
 /// A label's rough printed width at `size_pt`, for deciding whether it fits.
 fn approx_text_w(text: &str, size_pt: f64) -> f64 {
     text.chars().count() as f64 * size_pt * 0.5
@@ -512,8 +555,23 @@ fn write_label(out: &mut String, chart: &Chart, (x, baseline): (f64, f64), text:
 fn write_treemap(out: &mut String, chart: &Chart, nodes: &[ChartTreeNode], plot: Area) {
     let values: Vec<f64> = nodes.iter().map(|node| node.value).collect();
     let cells: Vec<Area> = squarify(&values, plot);
+    let label_line: f64 = label_pt(chart) * BANNER_H.1 + BANNER_H.0;
     for (node, cell) in nodes.iter().zip(&cells) {
-        write_treemap_node(out, chart, node, *cell);
+        let mut cell: Area = *cell;
+        if node.banner && cell.h > label_line {
+            let _ = writeln!(
+                out,
+                "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, fill: rgb(166, 166, 166), stroke: {}pt + white))",
+                format_f64(cell.x),
+                format_f64(cell.y),
+                format_f64(cell.w),
+                format_f64(label_line),
+                format_f64(separator_pt(chart)),
+            );
+            cell.y += label_line;
+            cell.h -= label_line;
+        }
+        write_treemap_node(out, chart, node, cell);
     }
     // Excel lays each top-level branch's name over its top-left corner.
     for (node, cell) in nodes.iter().zip(&cells) {
@@ -971,5 +1029,43 @@ fn write_region_map(out: &mut String, chart: &Chart, map: &ChartRegionMap, plot:
             format_f64(plot.y + plot.h - credit_h + index as f64 * 6.0),
             escape_typst(credit),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A row is judged by all its cells, the large ones most.
+    #[test]
+    fn a_treemaps_rows_weigh_their_cells() {
+        let area = Area {
+            x: 0.0,
+            y: 0.0,
+            w: 300.0,
+            h: 200.0,
+        };
+        let cells: Vec<Area> = squarify(&[6.0, 6.0, 4.0, 3.0, 2.0, 2.0, 1.0], area);
+        let covered: f64 = cells.iter().map(|cell| cell.w * cell.h).sum();
+        assert!((covered - 60_000.0).abs() < 1e-6);
+        // The first two share a column, each half its height.
+        assert_eq!((cells[0].x, cells[1].x), (0.0, 0.0));
+        assert!((cells[0].h - 100.0).abs() < 1e-9 && (cells[0].w - 150.0).abs() < 1e-9);
+        assert!(squarify(&[0.0, 0.0], area).iter().all(|cell| cell.w == 0.0));
+    }
+
+    /// Past the accents a branch is a darker or a paler one, not the same
+    /// again.
+    #[test]
+    fn branches_past_the_accents_vary_them() {
+        let grey = Color {
+            r: 100,
+            g: 100,
+            b: 100,
+        };
+        assert_eq!(lum_modulated(grey, 0.6).r, 60);
+        let paler: u8 = lum_varied(grey, 0.8, 0.2).r;
+        assert!((130..=132).contains(&paler), "{paler}");
+        assert_eq!(lum_modulated(grey, 1.0), grey);
     }
 }
