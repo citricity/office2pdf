@@ -133,6 +133,8 @@ pub struct TypstOutput {
 #[derive(Debug, Clone)]
 struct SvgPlace {
     placed: Placed,
+    /// The sizes it is shown in.
+    sizes: std::collections::HashSet<[u64; 2]>,
     /// The bitmap kept beside it, cropped as it is.
     twin: Option<Box<ImageData>>,
 }
@@ -598,7 +600,12 @@ impl GenCtx {
         let path = self.path_of_image(image);
         if path.ends_with(".svg") {
             let place = (self.svg_places.entry(path.clone())).or_insert_with(|| SvgPlace {
-                placed: Placed { side: 0.0, uses: 0 },
+                placed: Placed {
+                    side: 0.0,
+                    uses: 0,
+                    sizes: 0,
+                },
+                sizes: Default::default(),
                 twin: None,
             });
             let side = image.width.unwrap_or(0.0).max(image.height.unwrap_or(0.0)) as f32;
@@ -609,6 +616,9 @@ impl GenCtx {
             };
             place.placed.side = place.placed.side.max(side);
             place.placed.uses += 1;
+            let size = [image.width, image.height].map(|side| side.unwrap_or(0.0).to_bits());
+            place.sizes.insert(size);
+            place.placed.sizes = place.sizes.len();
             if let (None, Some(twin)) = (&place.twin, image.data.twin())
                 && let Some(format) = crate::parser::drawingml::validated_raster_format(twin)
             {
@@ -636,7 +646,8 @@ impl GenCtx {
         let content = std::hash::Hasher::finish(&hasher);
         let alike = self.image_paths_by_content.entry(content).or_default();
         let known = (alike.iter())
-            .find(|(other, _)| other.data[..] == image.data[..] && is_same(other))
+            // The bitmap beside it counts: it may be cut out for one alone.
+            .find(|(other, _)| other.data == image.data && is_same(other))
             .map(|(_, path)| path.clone());
         let path = known.unwrap_or_else(|| {
             let (data, format) = preprocess_image_asset(image);
