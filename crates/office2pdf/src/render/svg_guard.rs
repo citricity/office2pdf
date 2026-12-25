@@ -16,7 +16,7 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use resvg::usvg::{
     self, Group, ImageKind, LinearGradient, Node, Paint, RadialGradient, Rect, SpreadMethod, Stop,
@@ -89,6 +89,12 @@ const TEXT_SPEED: f64 = 3.5e9;
 /// quarter of that, nine metafiles of 100,000 lines half.
 const DOCUMENT_BYTES: f64 = 2.5e9;
 const DOCUMENT_SECONDS: f64 = 180.0;
+/// Bitmaps inside pictures that the writer may hold unpacked at one time: one
+/// for each of its threads, on a large machine.
+const UNPACKED_AT_ONCE: usize = 16;
+/// What those may take together: sixteen photographs of an ordinary camera,
+/// or two of the largest.
+const MAX_UNPACKED_BYTES: usize = 2_500_000_000;
 /// Different unsafe gradients kept.
 const MAX_FAULTS: usize = 4096;
 const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
@@ -138,6 +144,7 @@ impl Default for Placed {
 pub(crate) struct Room {
     bytes: f64,
     seconds: f64,
+    unpacked: Unpacked,
 }
 
 impl Default for Room {
@@ -145,7 +152,25 @@ impl Default for Room {
         Self {
             bytes: DOCUMENT_BYTES,
             seconds: DOCUMENT_SECONDS,
+            unpacked: Unpacked::default(),
         }
+    }
+}
+
+/// The bytes of the largest bitmaps, which may all be unpacked at one time.
+#[derive(Debug, Clone, Default)]
+struct Unpacked(Vec<usize>);
+
+impl Unpacked {
+    /// Count a bitmap in, and tell whether there is memory for it.
+    fn admits(&mut self, bytes: usize) -> bool {
+        let place = self.0.partition_point(|other| *other >= bytes);
+        self.0.insert(place, bytes);
+        self.0.truncate(UNPACKED_AT_ONCE);
+        self.0
+            .iter()
+            .fold(0, |sum: usize, own| sum.saturating_add(*own))
+            <= MAX_UNPACKED_BYTES
     }
 }
 
@@ -169,7 +194,7 @@ pub(crate) fn check(
     font: impl Fn() -> Option<typst::text::Font>,
 ) -> Checked {
     // The SVG reader itself panics on some numbers.
-    let nested = Arc::new(Nested::new(room.seconds));
+    let nested = Arc::new(Nested::new(room));
     let checked = catch_unwind(AssertUnwindSafe(|| {
         check_or_panic(data, placed, room.bytes, &nested, font)
     }));
@@ -186,6 +211,7 @@ pub(crate) fn check(
     }
     room.bytes -= bytes;
     room.seconds -= seconds;
+    room.unpacked = nested.unpacked().clone();
     checked
 }
 
@@ -305,15 +331,20 @@ struct Nested {
     /// Whether one is a link, for which Typst looks in vain and gives up the
     /// whole document, or is damaged, with the same end.
     is_bad: AtomicBool,
+    /// Those of the document, before this picture and with it.
+    unpacked_before: Unpacked,
+    unpacked: Mutex<Unpacked>,
     /// Those looked at, by their hash: whether each is whole.
     known: Mutex<HashMap<u64, bool>>,
 }
 
 impl Nested {
-    fn new(seconds: f64) -> Self {
+    fn new(room: &Room) -> Self {
         Self {
             bytes: AtomicUsize::new(0),
-            seconds: Mutex::new(seconds),
+            seconds: Mutex::new(room.seconds),
+            unpacked_before: room.unpacked.clone(),
+            unpacked: Mutex::new(room.unpacked.clone()),
             is_too_much: AtomicBool::new(false),
             is_bad: AtomicBool::new(false),
             known: Mutex::default(),
@@ -322,6 +353,12 @@ impl Nested {
 
     fn seconds_left(&self) -> f64 {
         *self.seconds.lock().unwrap_or_else(|lock| lock.into_inner())
+    }
+
+    fn unpacked(&self) -> MutexGuard<'_, Unpacked> {
+        self.unpacked
+            .lock()
+            .unwrap_or_else(|lock| lock.into_inner())
     }
 
     /// Take time for reading, if there is as much.
@@ -336,6 +373,7 @@ impl Nested {
 
     fn start(&self) {
         self.bytes.store(0, Ordering::Relaxed);
+        *self.unpacked() = self.unpacked_before.clone();
         self.is_too_much.store(false, Ordering::Relaxed);
         self.is_bad.store(false, Ordering::Relaxed);
     }
@@ -351,11 +389,15 @@ impl Nested {
             let mut known = self.known.lock().unwrap_or_else(|lock| lock.into_inner());
             *known.entry(hasher.finish()).or_insert_with(look)
         };
+        let mut unpacked: usize = 0;
         let bytes = if data.starts_with(b"\x89PNG") {
             let left = most_bytes.saturating_sub(self.bytes.load(Ordering::Relaxed));
             match bytes_of_png(data) {
                 Some(bytes) if bytes > left => usize::MAX / 2,
-                Some(bytes) if known(&|| is_whole_png(data)) => bytes,
+                Some(bytes) if known(&|| is_whole_png(data)) => {
+                    unpacked = unpacked_png(data);
+                    bytes
+                }
                 _ => {
                     self.is_bad.store(true, Ordering::Relaxed);
                     return false;
@@ -366,7 +408,9 @@ impl Nested {
                 self.is_bad.store(true, Ordering::Relaxed);
                 return false;
             }
-            data.len() + pixels_of(data)
+            let pixels = pixels_of(data);
+            unpacked = pixels.saturating_mul(8);
+            data.len() + pixels
         } else if data.starts_with(&[0xFF, 0xD8]) || !matches!(kind, "image/svg+xml" | "text/plain")
         {
             data.len()
@@ -385,7 +429,8 @@ impl Nested {
             .bytes
             .fetch_add(bytes.min(most_bytes), Ordering::Relaxed);
         // Each step past the limit is the last, so the sum never overflows.
-        let is_admitted = before.saturating_add(bytes) <= most_bytes;
+        let is_admitted = before.saturating_add(bytes) <= most_bytes
+            && (unpacked == 0 || self.unpacked().admits(unpacked));
         if !is_admitted {
             self.is_too_much.store(true, Ordering::Relaxed);
         }
@@ -415,6 +460,16 @@ fn bytes_of_png(data: &[u8]) -> Option<usize> {
         _ => reader.info().width as usize * reader.info().height as usize,
     };
     data.len().checked_add(decoded)
+}
+
+/// What a PNG takes while the writer packs it: its pixels, and as much again
+/// to take them apart into colours and transparency.
+fn unpacked_png(data: &[u8]) -> usize {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
+    decoder.set_transformations(png::Transformations::EXPAND);
+    (decoder.read_info().ok())
+        .and_then(|reader| reader.output_buffer_size())
+        .map_or(0, |bytes| bytes.saturating_mul(2))
 }
 
 /// Whether the writer can read a PNG, told as it reads it.

@@ -563,4 +563,24 @@ fn a_photograph_of_sixteen_bits_is_weighed_as_it_is_read() {
     assert!((10_000..20_000).contains(&weight(png::BitDepth::Eight)));
     assert!((80_000..90_000).contains(&weight(png::BitDepth::Sixteen)));
     assert_eq!(bytes_of_png(b"\x89PNG"), None);
+    // Both hold all their channels, twice, while they are packed.
+    assert_eq!(unpacked_png(&png(100, png::BitDepth::Eight)), 80_000);
+    assert_eq!(unpacked_png(&png(100, png::BitDepth::Sixteen)), 160_000);
+}
+
+#[test]
+fn photographs_unpacked_at_one_time_have_a_limit() {
+    let admitted = |bytes: usize, count: usize| {
+        let mut unpacked = Unpacked::default();
+        (0..count).take_while(|_| unpacked.admits(bytes)).count()
+    };
+    // Twelve thousand pixels a side with transparency, and a camera's.
+    assert_eq!(admitted(12_200 * 12_200 * 8, 4), 2);
+    assert_eq!(admitted(6000 * 4000 * 6, 500), 500);
+    // Small ones between them take no room from the large.
+    let mut unpacked = Unpacked::default();
+    assert!((0..100).all(|_| unpacked.admits(1000)));
+    assert!(unpacked.admits(2_000_000_000));
+    assert!(!unpacked.admits(500_000_000));
+    assert!(!unpacked.admits(usize::MAX));
 }
