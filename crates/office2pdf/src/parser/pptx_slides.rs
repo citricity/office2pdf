@@ -1041,6 +1041,9 @@ struct ShapeState {
     /// one inherit geometry from the layout/master chain.
     has_explicit_xfrm: bool,
     rotation_deg: Option<f64>,
+    /// The part of the turn that its camera adds. PowerPoint turns the finished
+    /// drawing by it, with a fill that otherwise keeps to the page.
+    camera_turn_deg: f64,
     flip_h: bool,
     flip_v: bool,
     opacity: Option<f64>,
@@ -1178,6 +1181,7 @@ impl Default for ShapeState {
             style_effect_color: None,
             has_direct_effect_lst: false,
             rotation_deg: None,
+            camera_turn_deg: 0.0,
             flip_h: false,
             flip_v: false,
             opacity: None,
@@ -1765,7 +1769,9 @@ fn finalize_shape(
         super::shapes::separate_brace_pair_fill(&mut elements);
     }
     let mut elements = split_compound_lines(elements, compound, mirrored);
-    keep_patterns_upright(&mut elements);
+    if shape.camera_turn_deg == 0.0 {
+        keep_patterns_upright(&mut elements);
+    }
     elements
 }
 
@@ -1776,7 +1782,7 @@ fn on_shape(gradient: GradientFill, shape: &ShapeState, not_powerpoint: bool) ->
     }
     let placed = PlacedFill {
         size: (shape.cx as f64, shape.cy as f64),
-        rotation_deg: shape.rotation_deg.unwrap_or(0.0),
+        rotation_deg: shape.rotation_deg.unwrap_or(0.0) - shape.camera_turn_deg,
         flip_h: shape.flip_h,
         flip_v: shape.flip_v,
     };
@@ -4821,6 +4827,9 @@ impl<'a> SlideXmlParser<'a> {
                             &mut self.shape.rotation_deg,
                         );
                         if let Some((scene, _)) = &staged {
+                            if scene.faces_viewer() {
+                                self.shape.camera_turn_deg = scene.flat_turn();
+                            }
                             scene.limit(&mut effects);
                             effects.relief = if self.shape.blip_embed.is_some() {
                                 scene.picture_relief()

@@ -267,5 +267,5 @@ fn fills_and_lines_cast_the_tables_shadow() {
         scale: (1.0, 1.0),
         anchor: (0.0, 0.0),
     });
-    assert!(shadow.contains(r##"soft: "#0100ff""##), "{shadow}");
+    assert!(shadow.contains(r##"soft: "#ff0001""##), "{shadow}");
 }
