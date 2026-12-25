@@ -28,7 +28,6 @@ fn seen(svg: &[u8]) -> [[u8; 4]; 2] {
     })
 }
 
-const NOTHING: [u8; 4] = [0; 4];
 const WHITE: [u8; 4] = [255; 4];
 
 #[test]
