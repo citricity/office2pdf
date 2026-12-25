@@ -680,22 +680,28 @@ pub(super) fn parse_chart_xml_with_defaults(
         categories = (1..=point_count).map(|i| i.to_string()).collect();
     }
 
-    // A date axis spreads its points over time, one slot per base unit.
-    let date_axis: Option<crate::ir::ChartDateAxis> = (category_axis.is_date && !is_xy)
-        .then(|| {
-            super::chart_date_axis::spread_over_time(
-                super::chart_date_axis::DateAxisSpec {
-                    base: category_axis.base_time_unit,
-                    major_unit: category_axis.major_unit,
-                    major_time_unit: category_axis.major_time_unit,
-                    min: category_axis.min,
-                    max: category_axis.max,
-                },
-                &mut categories,
-                &mut series,
-            )
-        })
-        .flatten();
+    // A date axis spreads its points over time, one slot per base unit. Names
+    // held as texts are no dates, whatever numbers they look like.
+    let of_texts: bool = category_cache_format.as_deref() == Some(TEXT_FORMAT);
+    if of_texts {
+        category_cache_format = None;
+    }
+    let date_axis: Option<crate::ir::ChartDateAxis> =
+        (category_axis.is_date && !is_xy && !of_texts)
+            .then(|| {
+                super::chart_date_axis::spread_over_time(
+                    super::chart_date_axis::DateAxisSpec {
+                        base: category_axis.base_time_unit,
+                        major_unit: category_axis.major_unit,
+                        major_time_unit: category_axis.major_time_unit,
+                        min: category_axis.min,
+                        max: category_axis.max,
+                    },
+                    &mut categories,
+                    &mut series,
+                )
+            })
+            .flatten();
 
     let governing: ChartGrouping = grouping.unwrap_or_default();
     for (range, stack) in family_stacks {
@@ -5012,7 +5018,11 @@ fn parse_label_range(reader: &mut Reader<&[u8]>) -> Vec<Option<String>> {
     texts
 }
 
-/// Parse category labels or scatter x-values from `<c:cat>` / `<c:xVal>` caches.
+/// The format of cells that hold texts.
+const TEXT_FORMAT: &str = "@";
+
+/// Parse category labels or scatter x-values from `<c:cat>` / `<c:xVal>`
+/// caches, with the format their cells have.
 fn parse_category_data(reader: &mut Reader<&[u8]>) -> (Vec<String>, Option<String>) {
     let mut categories: Vec<String> = Vec::new();
     // A `<c:numCache>`'s `<c:formatCode>`: how the source cells print the
@@ -5031,6 +5041,7 @@ fn parse_category_data(reader: &mut Reader<&[u8]>) -> (Vec<String>, Option<Strin
         match reader.read_event() {
             Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
                 b"multiLvlStrCache" => in_multi_level_cache = true,
+                b"strCache" | b"strLit" => format_code = Some(TEXT_FORMAT.to_string()),
                 b"ptCount" if !in_multi_level_cache => {
                     point_count = chart_cache_point_count(e);
                 }

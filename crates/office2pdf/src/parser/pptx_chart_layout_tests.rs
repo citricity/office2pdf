@@ -2371,3 +2371,196 @@ fn a_style_without_a_look_draws_the_text_alone() {
     let own = extended_drawn(DARK_FUNNEL, &["30", "20"], &empty);
     assert_eq!(bars(&own), 2, "{own}");
 }
+
+/// The labels whose text `keep` accepts, with their places, top first.
+fn labels_where(source: &str, keep: impl Fn(&str) -> bool) -> Vec<(String, (f64, f64))> {
+    let mut found: Vec<(String, (f64, f64))> = source
+        .lines()
+        .filter(|line| line.contains("box(width: "))
+        .filter_map(|line| Some(line.rsplit_once('[')?.1.split(']').next()?.to_string()))
+        .filter(|text| keep(text))
+        .map(|text| {
+            let place: (f64, f64) = label_place(source, &text);
+            (text, place)
+        })
+        .collect();
+    found.sort_by(|a, b| a.1.1.total_cmp(&b.1.1));
+    found
+}
+
+const LONG_NAME: &str = "Marketing travel premises consultancy training";
+
+/// A name beside the bars takes the lines its slot is high, and is cut after
+/// a whole word.
+#[test]
+fn a_name_beside_bars_is_cut_after_a_word() {
+    let xml: String = chart_xml(2, BARS, &names(&[LONG_NAME; 9]), &[3.0; 9], 18);
+    let (_, source) = drawn(&xml, None);
+    let cut = labels_where(&source, |text| text.ends_with('…'));
+    assert_eq!(cut.len(), 9, "{source}");
+    let kept: &str = cut[0].0.trim_end_matches('…');
+    assert!(LONG_NAME.starts_with(&format!("{kept} ")), "{kept}");
+    // Two bars leave each name room for all its lines.
+    let xml: String = chart_xml(2, BARS, &names(&[LONG_NAME; 2]), &[3.0; 2], 18);
+    assert!(!drawn(&xml, None).1.contains('…'));
+}
+
+/// So is a leaning one under columns.
+#[test]
+fn a_leaning_name_is_cut_after_a_word() {
+    let xml: String = chart_xml(2, COLUMNS, &names(&[LONG_NAME; 8]), &[3.0; 8], 18);
+    let (_, source) = drawn(&xml, None);
+    let line: &str = source.lines().find(|line| line.contains('…')).expect("cut");
+    let cut: &str = line.rsplit_once('[').unwrap().1.split('…').next().unwrap();
+    assert!(LONG_NAME.starts_with(&format!("{cut} ")), "{cut}");
+}
+
+/// A legend under the plot takes no more than half of the chart.
+#[test]
+fn a_long_legend_under_a_plot_is_cut_at_half_the_chart() {
+    let all: Vec<String> = (0..60)
+        .map(|at| format!("Entry with a longer name {at}"))
+        .collect();
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    let xml: String =
+        chart_xml(2, PIE, &names(&all), &[1.0; 60], 14).replace("</c:plotArea>", &legend("b", ""));
+    let (_, source) = drawn(&xml, None);
+    let shown = labels_where(&source, |text| text.starts_with("Entry"));
+    assert!(!shown.is_empty() && shown.len() < 30, "{}", shown.len());
+    assert!(shown[0].1.1 > 150.0, "{:?}", shown[0]);
+}
+
+/// Names of a radar wrap at about a quarter of its width.
+#[test]
+fn the_names_round_a_radar_wrap() {
+    let radar = ("radarChart", r#"<c:radarStyle val="marker"/>"#);
+    let names_of = |first: &str| names(&[first, "Bb", "Communication with customers", "Dd"]);
+    let xml = |first: &str| chart_xml(2, radar, &names_of(first), &[3.0; 4], 18);
+    let (_, source) = drawn(&xml("Quality of service"), None);
+    assert!(!has_label(&source, "Communication with customers"));
+    let (top, below) = (
+        label_place(&source, "Quality of"),
+        label_place(&source, "service"),
+    );
+    assert!(below.1 > top.1 + 15.0, "{top:?} {below:?}");
+    // No name, and one that never ends, still draw a chart.
+    for name in ["", &"x".repeat(20_000)] {
+        assert!(drawn(&xml(name), None).1.contains("polygon(fill: none"));
+    }
+}
+
+/// Every series of a doughnut has a ring of its own, the first one inmost.
+#[test]
+fn a_doughnut_draws_a_ring_for_each_series() {
+    let ring = ("doughnutChart", "");
+    let rings = |others: &[&[f64]]| -> usize {
+        let xml: String = chart_xml(2, ring, &names(&["A", "B", "C"]), &[3.0, 4.0, 5.0], 10);
+        let more: String = (others.iter().enumerate())
+            .map(|(at, values)| series_beside(&xml, at + 1, values, ""))
+            .collect();
+        let (_, source) = drawn(&xml.replace("</c:ser>", &format!("</c:ser>{more}")), None);
+        source.matches("curve.move(").count()
+    };
+    assert_eq!(rings(&[]), 3);
+    assert_eq!(rings(&[&[1.0, 2.0, 3.0]]), 6);
+    // One without values leaves its ring empty.
+    assert_eq!(rings(&[&[0.0, 0.0, 0.0], &[1.0, 0.0, 3.0]]), 5);
+}
+
+/// A series' own shadow takes the place of its style's, and an empty list of
+/// effects takes that away.
+#[test]
+fn a_series_casts_the_shadow_it_states() {
+    let shadows = |style: u32, own: &str| -> usize {
+        let xml: String = chart_xml(style, COLUMNS, &names(&["A", "B"]), &[3.0, 9.0], 10).replace(
+            r#"<c:order val="0"/>"#,
+            &format!(r#"<c:order val="0"/><c:spPr>{own}</c:spPr>"#),
+        );
+        let (_, source) = drawn(&xml, None);
+        source.matches("radius: ").count()
+    };
+    let own = r#"<a:solidFill><a:srgbClr val="4080C0"/></a:solidFill><a:effectLst><a:outerShdw blurRad="57150" dist="19050" dir="5400000"><a:srgbClr val="FF0000"><a:alpha val="63000"/></a:srgbClr></a:outerShdw></a:effectLst>"#;
+    assert_eq!(shadows(2, ""), 0);
+    assert!(shadows(2, own) > 2);
+    assert!(shadows(26, "") > 2);
+    assert_eq!(shadows(26, "<a:effectLst/>"), 0);
+    assert_eq!(shadows(26, "<a:effectLst></a:effectLst>"), 0);
+}
+
+/// An area is labelled halfway between its top and its foot.
+#[test]
+fn an_area_is_labelled_halfway_down() {
+    let label = r#"<c:dLbls><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls><c:cat>"#;
+    let place = |tag: &str| -> f64 {
+        let family = (tag, r#"<c:grouping val="standard"/>"#);
+        let xml: String = chart_xml(2, family, &names(&["A", "B", "C"]), &[7.0, 7.5, 7.0], 10)
+            .replace("<c:cat>", label);
+        label_place(&drawn(&xml, None).1, "7.5").1
+    };
+    let lower: f64 = place("areaChart") - place("lineChart");
+    assert!((100.0..160.0).contains(&lower), "{lower}");
+}
+
+/// Long names wrap in a data table: the categories' inside their columns, and
+/// the series' at three eighths of the chart.
+#[test]
+fn long_names_wrap_in_a_data_table() {
+    let table = r#"<c:dTable><c:showHorzBorder val="1"/><c:showVertBorder val="1"/><c:showOutline val="1"/><c:showKeys val="1"/></c:dTable></c:plotArea>"#;
+    let xml: String = chart_xml(
+        2,
+        COLUMNS,
+        &names(&["Scotland and Wales", "B", "C", "D", "E"]),
+        &[31.0, 41.0, 21.0, 51.0, 11.0],
+        12,
+    )
+    .replace(
+        r#"<c:order val="0"/>"#,
+        r#"<c:order val="0"/><c:tx><c:v>Expenditure of the whole department</c:v></c:tx>"#,
+    )
+    .replace("</c:plotArea>", table);
+    let (_, source) = drawn(&xml, None);
+    assert!(!has_label(&source, "Expenditure of the whole department"));
+    let (first, last) = (
+        label_place(&source, "Scotland").1,
+        label_place(&source, "Wales").1,
+    );
+    // A name of one line stands level with the middle of the longer one.
+    let middle: f64 = label_place(&source, "B").1;
+    assert!(last > first && (middle - (first + last) / 2.0).abs() < 8.0);
+    assert!(label_place(&source, "31").1 > last);
+}
+
+/// The names under a 3-D plot have the turned box's width, and its gridlines
+/// are drawn nearly twice as wide as stated.
+#[test]
+fn a_3d_plot_leaves_its_names_less_room() {
+    let xml = |flat: bool| {
+        let view = r#"<c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:rAngAx val="1"/></c:view3D><c:plotArea>"#;
+        let family = if flat {
+            COLUMNS
+        } else {
+            ("bar3DChart", COLUMNS.1)
+        };
+        let xml: String = chart_xml(2, family, &names(&["North West"; 7]), &[3.0; 7], 12);
+        if flat {
+            xml
+        } else {
+            xml.replace("<c:plotArea>", view)
+        }
+    };
+    assert!(has_label(&drawn(&xml(true), None).1, "North West"));
+    let (_, source) = drawn(&xml(false), None);
+    assert!(has_label(&source, "North"), "{source}");
+}
+
+/// Names held as texts are no dates, whatever numbers they look like: they
+/// stand evenly.
+#[test]
+fn texts_on_a_date_axis_stay_as_they_are() {
+    let xml: String = chart_xml(2, COLUMNS, &names(&["2021", "2022", "2030"]), &[3.0; 3], 10)
+        .replace("c:catAx", "c:dateAx");
+    let (_, source) = drawn(&xml, None);
+    let x = |text: &str| label_place(&source, text).0;
+    let (one, two): (f64, f64) = (x("2022") - x("2021"), x("2030") - x("2022"));
+    assert!((one - two).abs() < 0.1, "{one} {two}");
+}

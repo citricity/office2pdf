@@ -40,7 +40,9 @@ pub(super) fn close_up_sparse_caches(xml: &str) -> Cow<'_, str> {
         let mut next: usize = 0;
         for (number, index) in held.iter().enumerate() {
             let still_to_come: usize = held.len() - number;
-            let place: usize = (index * slots / highest).max(next).min(slots - still_to_come);
+            let place: usize = (index * slots / highest)
+                .max(next)
+                .min(slots - still_to_come);
             next = place + 1;
             places.insert(*index, place);
         }
@@ -124,7 +126,9 @@ mod tests {
     fn cache(count: usize, points: &[usize]) -> String {
         let points: String = points
             .iter()
-            .map(|index| format!(r#"<c:pt idx="{index}" formatCode="0.0"><c:v>{index}</c:v></c:pt>"#))
+            .map(|index| {
+                format!(r#"<c:pt idx="{index}" formatCode="0.0"><c:v>{index}</c:v></c:pt>"#)
+            })
             .collect();
         format!(r#"<c:numCache><c:ptCount val="{count}"/>{points}</c:numCache>"#)
     }
