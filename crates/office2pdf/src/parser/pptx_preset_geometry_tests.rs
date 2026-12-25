@@ -181,3 +181,16 @@ fn a_preset_without_a_text_rectangle_starts_its_text_at_the_corner() {
         );
     }
 }
+
+/// The definitions stroke the cross first, under the box they then fill.
+#[test]
+fn a_charts_cross_is_painted_over_its_box() {
+    for preset in ["chartPlus", "chartStar", "chartX"] {
+        let tones: Vec<bool> = resolve_preset(&source(preset, &[]))
+            .painted_paths
+            .iter()
+            .map(|path| path.paint.tone == PathTone::Unfilled)
+            .collect();
+        assert_eq!(tones, [false, true], "{preset}");
+    }
+}

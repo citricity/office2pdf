@@ -366,6 +366,7 @@ pub(super) struct LineReader {
     width: Option<f64>,
     double: bool,
     dash: BorderLineStyle,
+    cap: LineCap,
     color: Option<Color>,
     alpha: Option<f64>,
     /// The theme's line style named by `<a:lnRef>`.
@@ -379,6 +380,11 @@ impl LineReader {
         }
         self.double = get_attr_str(element, b"cmpd")
             .is_some_and(|compound| !matches!(compound.as_str(), "sng" | ""));
+        self.cap = match get_attr_str(element, b"cap").as_deref() {
+            Some("rnd") => LineCap::Round,
+            Some("sq") => LineCap::Square,
+            _ => LineCap::Flat,
+        };
     }
 
     pub(super) fn dash(&mut self, element: &BytesStart<'_>) {
@@ -417,6 +423,7 @@ impl LineReader {
             } else {
                 self.dash
             },
+            cap: self.cap,
             ..line(width, color)
         };
         StatedLine::Drawn(side, self.alpha)

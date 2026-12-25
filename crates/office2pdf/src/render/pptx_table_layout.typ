@@ -126,6 +126,14 @@
     place(top + left, line(start: point(start), end: point(end), stroke: stroke))
   }
 
+  for c in cells {
+    let (x1, x2, y1, y2) = (xs.at(c.col), xs.at(c.col + c.cols), ys.at(c.row), ys.at(c.row + c.rows))
+    for (rises, stroke) in c.diagonals {
+      let (from, to) = if rises { (y2, y1) } else { (y1, y2) }
+      place(top + left, line(start: (x1 * 1pt, from * 1pt), end: (x2 * 1pt, to * 1pt), stroke: stroke))
+    }
+  }
+
   for (n, c) in cells.enumerate() {
     let x = xs.at(c.col)
     let y = ys.at(c.row)

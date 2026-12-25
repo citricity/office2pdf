@@ -60,6 +60,7 @@ fn cell(row: usize, column: usize, row_span: usize, text: TextBoxData) -> PowerP
         column_span: 1,
         text,
         fill: PowerPointTableFill::default(),
+        diagonals: [None, None],
     }
 }
 
@@ -270,4 +271,35 @@ fn fills_and_lines_cast_the_tables_shadow() {
         anchor: (0.0, 0.0),
     });
     assert!(shadow.contains(r##"soft: "#0100ff""##), "{shadow}");
+}
+
+#[test]
+fn a_cell_shows_its_diagonals_and_a_line_its_round_dots() {
+    let side = BorderSide {
+        width: 2.0,
+        color: Color::new(255, 0, 0),
+        style: BorderLineStyle::Dotted,
+        join: Default::default(),
+        cap: LineCap::Round,
+    };
+    // The cap's two halves lie within the dot, so the dash itself has no length.
+    let stroke = stroke_source(&side, None);
+    assert!(
+        stroke.contains("dash: (0pt,8pt,), cap: \"round\""),
+        "{stroke}"
+    );
+
+    let mut crossed = cell(0, 0, 1, text(1, 12.0));
+    crossed.diagonals = [Some((side.clone(), None)), Some((side, Some(0.5)))];
+    let table = PowerPointTable {
+        column_widths: vec![60.0],
+        row_heights: vec![40.0],
+        cells: vec![crossed],
+        ..PowerPointTable::default()
+    };
+    let mut source = String::new();
+    assert!(write_table(&mut source, &table, &mut GenCtx::new()));
+    assert!(source.contains("diagonals: ((false, (paint"), "{source}");
+    assert!(source.contains("(true, (paint"), "{source}");
+    printed(table);
 }

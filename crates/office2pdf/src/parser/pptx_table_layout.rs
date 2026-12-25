@@ -20,6 +20,10 @@ const MAX_GRID_CELLS: usize = 250_000;
 const DEFAULT_SIDE_MARGIN_EMU: i64 = 91_440;
 const DEFAULT_TOP_MARGIN_EMU: i64 = 45_720;
 
+/// Where a cell keeps its diagonals among its lines.
+const FALLING: usize = 4;
+const RISING: usize = 5;
+
 /// One `<a:tc>` as stated.
 #[derive(Default)]
 struct Cell<'a> {
@@ -35,7 +39,8 @@ struct Cell<'a> {
     fill: Option<StatedFill>,
     /// A gradient, pattern or picture fill, as written.
     other_fill: &'a str,
-    lines: [Option<StatedLine>; 4],
+    /// By side, then the falling and the rising diagonal.
+    lines: [Option<StatedLine>; 6],
 }
 
 #[derive(Default)]
@@ -313,6 +318,10 @@ fn lay_out_cell(
         column_span,
         text: text?,
         fill,
+        diagonals: [FALLING, RISING].map(|line| match &cell.lines[line] {
+            Some(StatedLine::Drawn(side, alpha)) => Some((side.clone(), *alpha)),
+            _ => None,
+        }),
     })
 }
 
@@ -504,7 +513,7 @@ fn read_table<'a>(xml: &'a str, ctx: &SlideParseContext<'_>) -> Option<Source<'a
     let mut source = Source::default();
     let mut reader = Reader::from_str(xml);
     let mut part = Part::Table;
-    let mut line: Option<(Side, LineReader)> = None;
+    let mut line: Option<(usize, LineReader)> = None;
     let mut in_solid_fill = false;
     loop {
         let start = reader.buffer_position() as usize;
@@ -556,17 +565,19 @@ fn read_table<'a>(xml: &'a str, ctx: &SlideParseContext<'_>) -> Option<Source<'a
                         continue;
                     }
                     match local {
-                        b"lnL" | b"lnR" | b"lnT" | b"lnB" => {
+                        b"lnL" | b"lnR" | b"lnT" | b"lnB" | b"lnTlToBr" | b"lnBlToTr" => {
                             let side = match local {
-                                b"lnL" => Side::Left,
-                                b"lnR" => Side::Right,
-                                b"lnT" => Side::Top,
-                                _ => Side::Bottom,
+                                b"lnL" => Side::Left as usize,
+                                b"lnR" => Side::Right as usize,
+                                b"lnT" => Side::Top as usize,
+                                b"lnB" => Side::Bottom as usize,
+                                b"lnTlToBr" => FALLING,
+                                _ => RISING,
                             };
                             let mut stated = LineReader::default();
                             stated.attributes(element);
                             if is_empty {
-                                cell.lines[side as usize] = Some(stated.finish());
+                                cell.lines[side] = Some(stated.finish());
                             } else {
                                 line = Some((side, stated));
                             }
@@ -582,7 +593,7 @@ fn read_table<'a>(xml: &'a str, ctx: &SlideParseContext<'_>) -> Option<Source<'a
                             reader.read_to_end(element.name()).ok()?;
                             cell.other_fill = xml.get(start..reader.buffer_position() as usize)?;
                         }
-                        b"extLst" | b"cell3D" | b"lnTlToBr" | b"lnBlToTr" if !is_empty => {
+                        b"extLst" | b"cell3D" if !is_empty => {
                             reader.read_to_end(element.name()).ok()?;
                         }
                         _ => {}
@@ -678,10 +689,9 @@ fn read_table<'a>(xml: &'a str, ctx: &SlideParseContext<'_>) -> Option<Source<'a
                 b"txBody" => part = Part::Table,
                 b"tcPr" => part = Part::Table,
                 b"solidFill" => in_solid_fill = false,
-                b"lnL" | b"lnR" | b"lnT" | b"lnB" => {
+                b"lnL" | b"lnR" | b"lnT" | b"lnB" | b"lnTlToBr" | b"lnBlToTr" => {
                     if let Some((side, line)) = line.take() {
-                        source.rows.last_mut()?.last_mut()?.lines[side as usize] =
-                            Some(line.finish());
+                        source.rows.last_mut()?.last_mut()?.lines[side] = Some(line.finish());
                     }
                 }
                 _ => {}

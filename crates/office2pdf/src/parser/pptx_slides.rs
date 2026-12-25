@@ -16,6 +16,7 @@ use super::preset_geometry::{
     GeometrySource, ResolvedGeometry, flip_text_rect, paint_paths, resolve_paths, resolve_preset,
 };
 use super::scene3d::{Scene3d, SceneFrame, effect_style_scene, show_scene, show_text_scene};
+use super::style_picture::{add_theme_pictures, style_picture};
 use super::text_paint::{cast_effects, fill_with_gradient, leave_unfilled, outline_glyphs};
 use super::text_warp::{TextWarp, turn_text, warp_text};
 use super::theme::{keeps_to_page, resolve_effects_ref, resolve_theme_line_color};
@@ -113,7 +114,8 @@ fn parse_layer_elements<R: Read + std::io::Seek>(
     slide: &SlideParseContext<'_>,
     archive: &mut ZipArchive<R>,
 ) -> ParsedSlidePart {
-    let images: SlideImageMap = load_slide_images(path, archive);
+    let mut images: SlideImageMap = load_slide_images(path, archive);
+    add_theme_pictures(&mut images, slide.theme, archive);
     let ctx = SlideParseContext {
         images: &images,
         warning_context: label,
@@ -648,7 +650,8 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
         .as_deref()
         .map(|path| part_links(path, archive));
 
-    let slide_images: SlideImageMap = load_slide_images(slide_path, archive);
+    let mut slide_images: SlideImageMap = load_slide_images(slide_path, archive);
+    add_theme_pictures(&mut slide_images, theme, archive);
     let mut warnings: Vec<ConvertWarning> = Vec::new();
 
     let mut placeholder_geometry: PlaceholderGeometryMap = PlaceholderGeometryMap::build(
@@ -1263,6 +1266,18 @@ impl Default for ShapeState {
 impl ShapeState {
     fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// Paint the shape with a picture of the theme's.
+    fn take_style_picture(&mut self, picture: super::style_picture::StylePicture) {
+        self.blip_embed = Some(picture.embed);
+        self.blip_alpha = picture.alpha;
+        self.blip_grayscale = picture.grayscale;
+        self.blip_duotone = picture.duotone;
+        self.blip_tones = picture.tones;
+        self.blip_crop = picture.crop;
+        self.blip_tile = picture.tile;
+        self.blip_keeps_to_page = picture.keeps_to_page;
     }
 
     /// Whether anything fills the shape.
@@ -4757,16 +4772,21 @@ impl<'a> SlideXmlParser<'a> {
                         && !self.shape.explicit_no_fill
                         && !self.shape.use_bg_fill
                         && let Some(fill_idx) = self.shape.style_fill_idx.take()
-                        && let Some((color, gradient)) = resolve_fill_ref(
-                            fill_idx,
-                            self.shape.style_fill_color,
-                            self.ctx.theme,
-                            self.ctx.color_map,
-                        )
                     {
-                        self.shape.style_fill_color = color.or(self.shape.style_fill_color);
-                        self.shape.gradient_fill_from_style = gradient.is_some();
-                        self.shape.gradient_fill = gradient;
+                        let base_color: Option<Color> = self.shape.style_fill_color;
+                        let (theme, color_map) = (self.ctx.theme, self.ctx.color_map);
+                        if let Some((color, gradient)) =
+                            resolve_fill_ref(fill_idx, base_color, theme, color_map)
+                        {
+                            self.shape.style_fill_color = color.or(base_color);
+                            self.shape.gradient_fill_from_style = gradient.is_some();
+                            self.shape.gradient_fill = gradient;
+                        } else if let Some(picture) =
+                            style_picture(fill_idx, base_color, theme, color_map)
+                                .filter(|picture| self.ctx.images.contains_key(&picture.embed))
+                        {
+                            self.shape.take_style_picture(picture);
+                        }
                     }
                     // A slide placeholder inherits its shape properties from
                     // the layout's matching copy, so a template's colour band

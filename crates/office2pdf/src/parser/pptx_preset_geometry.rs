@@ -63,6 +63,11 @@ pub(super) fn evaluate_preset(
         // finds no room there.
         geometry.text_rect = Some(GeometryTextRect::default());
     }
+    if preset.starts_with("chart") {
+        // The definition strokes the cross before it fills the box around it;
+        // PowerPoint shows the cross.
+        geometry.painted_paths.reverse();
+    }
     Some(geometry)
 }
 
