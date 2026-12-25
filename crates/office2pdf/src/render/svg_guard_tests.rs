@@ -389,8 +389,8 @@ fn the_bitmap_of_a_filter_is_kept_once_for_each_size() {
         };
         check(noisy.as_bytes(), placed, &mut Room::default(), || None)
     };
-    assert_eq!(shown(150, 1), Checked::Safe);
-    assert_eq!(shown(150, 150), Checked::Refused);
+    assert_eq!(shown(90, 1), Checked::Safe);
+    assert_eq!(shown(90, 90), Checked::Refused);
 }
 
 #[test]
