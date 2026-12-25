@@ -951,6 +951,25 @@ fn a_gridline_and_a_chart_area_keep_their_paint() {
     assert!(source.contains("tiling("), "{source}");
 }
 
+/// Only a waterfall's axis stands at the foot of the plot: plain columns below
+/// zero hang from it.
+#[test]
+fn plain_columns_of_an_extended_chart_start_at_zero() {
+    let crossing = |layout: &str| {
+        let deck = extended_deck(layout);
+        let chart: String = part_text(&deck, "ppt/charts/chart1.xml")
+            .replace(r#"type="size""#, r#"type="val""#)
+            .replace(">4</cx:pt>", ">-4</cx:pt>");
+        let deck = with_parts(&deck, &[("ppt/charts/chart1.xml", &chart)]);
+        let (chart, _) = drawn_with(&deck, &ConvertOptions::default());
+        let chart: Chart = chart.expect("the chart is drawn");
+        chart.axis_details.pose.category_crossing
+    };
+    use crate::ir::ChartAxisCrossing;
+    assert_eq!(crossing("waterfall"), ChartAxisCrossing::Minimum);
+    assert_eq!(crossing("clusteredColumn"), ChartAxisCrossing::Automatic);
+}
+
 /// One of a kind this cannot draw leaves the picture kept beside it.
 #[test]
 fn an_unknown_extended_chart_leaves_its_fallback() {

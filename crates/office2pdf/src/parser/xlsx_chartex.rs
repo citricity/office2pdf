@@ -1249,12 +1249,19 @@ fn chartex_as_chart_xml(
     }
     let _ = write!(
         out,
-        r#"<c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="{}"/><c:axPos val="{}"/>{}{}{}<c:crossAx val="2"/><c:crosses val="min"/></c:catAx>"#,
+        r#"<c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="{}"/><c:axPos val="{}"/>{}{}{}<c:crossAx val="2"/>{}</c:catAx>"#,
         u8::from(axes.category_deleted),
         if bar_dir == "bar" { "l" } else { "b" },
         axes.category_title,
         axes.category_number_format,
         axes.category_tail,
+        // A waterfall's names stand at the foot; the columns of a histogram
+        // still grow from zero.
+        if grouping == "stacked" {
+            r#"<c:crosses val="min"/>"#
+        } else {
+            ""
+        },
     );
     let _ = write!(
         out,
