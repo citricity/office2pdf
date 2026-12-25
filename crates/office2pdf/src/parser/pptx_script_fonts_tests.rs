@@ -187,3 +187,35 @@ fn underlined_latin_text_names_the_themes_east_asian_font() {
     }
     assert_eq!(named("ab", None), None);
 }
+
+/// A word whose letters state different languages is one run, or it would lose
+/// its kerning where they meet; only a tab goes by its language.
+#[test]
+fn a_word_in_two_languages_stays_whole() {
+    let joined = |parts: &[(&str, &str)]| {
+        let mut runs: Vec<Run> = Vec::new();
+        for (language, text) in parts {
+            let mut start = quick_xml::events::BytesStart::new("a:rPr");
+            start.push_attribute(("lang", *language));
+            let mut style = TextStyle::default();
+            extract_rpr_attributes(&start, &mut style);
+            let run = Run {
+                text: text.to_string(),
+                style,
+                href: None,
+                footnote: None,
+                inline_box: None,
+            };
+            push_pptx_run(&mut runs, run);
+        }
+        runs.into_iter()
+            .map(|run| (run.text, run.style.decimal_comma))
+            .collect::<Vec<_>>()
+    };
+    let words = joined(&[("fr-FR", "l"), ("en-US", "\u{2019}"), ("fr-FR", "eau")]);
+    assert_eq!(words.len(), 1);
+    let comma = joined(&[("en-US", "a"), ("fr-FR", "b\t1,5"), ("en-US", "0")]);
+    assert_eq!(comma, [("ab\t1,50".to_string(), Some(true))]);
+    let both = joined(&[("en-US", "\t1.5"), ("fr-FR", "\t1,5")]);
+    assert_eq!(both.len(), 2);
+}

@@ -1238,6 +1238,14 @@ pub(super) fn push_pptx_run_by_script(runs: &mut Vec<Run>, run: Run, theme: &The
 pub(super) fn push_pptx_run(runs: &mut Vec<Run>, mut run: Run) {
     // They have done their work, and tell apart runs that print alike.
     run.style.script_fonts = None;
+    // The decimal sign of a language matters to tabs alone.
+    if let Some(previous) = runs.last_mut() {
+        if !run.text.contains('\t') {
+            run.style.decimal_comma = previous.style.decimal_comma;
+        } else if !previous.text.contains('\t') {
+            previous.style.decimal_comma = run.style.decimal_comma;
+        }
+    }
     if let Some(previous) = runs.last_mut()
         && previous.style == run.style
         && previous.href == run.href
