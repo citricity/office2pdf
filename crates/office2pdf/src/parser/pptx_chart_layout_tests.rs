@@ -3059,3 +3059,192 @@ fn a_legend_under_a_plot_has_the_rows_powerpoint_counts() {
     };
     assert_eq!([90, 110, 130, 150, 170].map(shown), [3, 3, 4, 4, 5]);
 }
+
+/// Each word of names that print whole stands on the slide, wherever
+/// PowerPoint would cut it: upright, beside bars, in a legend.
+#[test]
+fn names_that_print_whole_stay_on_the_slide() {
+    let options = ConvertOptions {
+        include_hidden_objects: true,
+        ..ConvertOptions::default()
+    };
+    let long: Vec<String> = (0..12)
+        .map(|at| {
+            format!(
+                "w{at}a and so on with many more words as surveys have them w{at}b until w{at}z"
+            )
+        })
+        .collect();
+    let address: Vec<String> = (0..4)
+        .map(|at| format!("w{at}a{}w{at}z", "/folder".repeat(30)))
+        .collect();
+    let long: Vec<&str> = long.iter().map(String::as_str).collect();
+    let address: Vec<&str> = address.iter().map(String::as_str).collect();
+    let of = |family: (&str, &str), given: &[&str], pt: u32| {
+        chart_xml(2, family, &names(given), &vec![3.0; given.len()], pt)
+    };
+    let pie = |place: &str, layout: &str| {
+        of(PIE, &long, 14).replace("</c:plotArea>", &legend(place, layout))
+    };
+    let corner = r#"<c:layout><c:manualLayout><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="0.6"/><c:y val="0.5"/></c:manualLayout></c:layout>"#;
+    for (at, xml) in [
+        of(COLUMNS, &long, 14),
+        stated_at(&of(COLUMNS, &long, 14), [0.1, 0.1, 0.8, 0.7]),
+        of(BARS, &long, 14),
+        of(BARS, &address, 14),
+        stated_at(&of(BARS, &address, 14), [0.3, 0.1, 0.6, 0.8]),
+        pie("r", ""),
+        pie("b", ""),
+        pie("t", ""),
+        pie("tr", ""),
+        pie("r", corner),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (_, source) = drawn_with(&deck(&xml, None), &options);
+        let of_names = labels_where(&source, |text| {
+            text.contains('w') && text.contains(|letter: char| letter.is_ascii_digit())
+        });
+        let shown: String = of_names.iter().map(|(text, _)| text.as_str()).collect();
+        let count: usize = if xml.contains("w11a") { 12 } else { 4 };
+        for name in 0..count {
+            for end in ['a', 'z'] {
+                assert!(
+                    shown.contains(&format!("w{name}{end}")),
+                    "{at}: w{name}{end}"
+                );
+            }
+        }
+        if at < 2 {
+            // Upright ones reach down by their width, which half the chart
+            // holds, or the room under a stated plot.
+            let longest: f64 = [160.0, 85.0][at];
+            for line in source.lines().filter(|line| line.contains("rotate(-90")) {
+                let (_, rest) = line.split_once("box(width: ").unwrap();
+                let width: f64 = rest.split("pt").next().unwrap().parse().unwrap();
+                // The box is wider than the text by this much.
+                let width: f64 = (width - 4.0 * 14.0) / 1.3;
+                assert!(width <= longest, "{at}: {width}");
+            }
+            continue;
+        }
+        // The chart is 480pt wide and 320 high.
+        for (text, (x, y)) in of_names {
+            // The text's box is wider than the text.
+            let line: &str = printing(&source, &text).unwrap();
+            let (_, rest) = line.split_once("box(width: ").unwrap();
+            let width: f64 = rest.split("pt").next().unwrap().parse().unwrap();
+            let spare: f64 = width - (width - 4.0 * 14.0) / 1.3;
+            let x: f64 = match line {
+                _ if line.contains("align(right)") => x + spare,
+                _ if line.contains("align(center)") => x + spare / 2.0,
+                _ => x,
+            };
+            assert!(
+                (-1.0..480.0).contains(&x) && (-1.0..320.0).contains(&y),
+                "{at}: {text} at {x}, {y}"
+            );
+        }
+    }
+}
+
+/// A title the chart says nothing of, its lone series' name, looks as the
+/// chart's style part has titles.
+#[test]
+fn an_automatic_title_looks_as_the_style_part_has_it() {
+    let shown = |style: &str, text: &str| {
+        let xml: String = chart_xml(2, COLUMNS, &names(&["A"]), &[13.0], 10)
+            .replace(
+                r#"<c:autoTitleDeleted val="1"/>"#,
+                r#"<c:autoTitleDeleted val="0"/>"#,
+            )
+            .replace("<c:ser>", "<c:ser><c:tx><c:v>Only</c:v></c:tx>")
+            .replace(r#"sz="1000""#, text);
+        let rels = format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.microsoft.com/office/2011/relationships/chartStyle" Target="style1.xml"/></Relationships>"#
+        );
+        let deck: Vec<u8> = with_parts(
+            &deck(&xml, None),
+            &[
+                ("ppt/charts/_rels/chart1.xml.rels", &rels),
+                ("ppt/charts/style1.xml", style),
+            ],
+        );
+        drawn_with(&deck, &ConvertOptions::default())
+            .0
+            .unwrap()
+            .title_text_style
+    };
+    let style = r#"<cs:chartStyle><cs:title><cs:fontRef idx="minor"><a:srgbClr val="FF0000"/></cs:fontRef><cs:defRPr sz="2400"/></cs:title></cs:chartStyle>"#;
+    let look = shown(style, "");
+    assert_eq!((look.size_pt, look.bold), (Some(24.0), Some(false)));
+    assert_eq!(look.color, Some(crate::ir::Color::new(255, 0, 0)));
+    // The chart's own size stands over the style's.
+    let look = shown(style, r#"sz="1000""#);
+    assert_eq!((look.size_pt, look.bold), (None, Some(false)));
+    assert_eq!(shown("<cs:chartStyle/>", "").bold, None);
+}
+
+/// Text that states no colour is the slide's text colour, light on a dark one.
+#[test]
+fn chart_text_takes_the_text_colour_of_the_slide() {
+    let xml: String = chart_xml(2, COLUMNS, &names(&["A"]), &[13.0], 10);
+    let dark: String = theme().replacen("000000", "F0F0F0", 1);
+    let deck = with_parts(&deck(&xml, None), &[("ppt/theme/theme1.xml", &dark)]);
+    let (chart, _) = drawn_with(&deck, &ConvertOptions::default());
+    let color = chart.unwrap().text_style.color;
+    assert_eq!(color, Some(crate::ir::Color::new(240, 240, 240)));
+}
+
+/// Everything stands against the second value axis where the first is deleted,
+/// and columns on the second leave an area's points on the ticks.
+#[test]
+fn the_axes_of_mixed_charts_are_powerpoints() {
+    let axis = r#"<c:delete val="0"/><c:axPos val="r"/><c:tickLblPos val="nextTo"/>"#;
+    let xml: String = with_second_axis("lineChart", LINE, &[&[29.0, 18.0]], "clustered", axis);
+    let both: String = drawn(&xml, None).1;
+    let one: String = drawn(
+        &xml.replacen(r#"<c:delete val="0"/>"#, r#"<c:delete val="1"/>"#, 2),
+        None,
+    )
+    .1;
+    assert!(has_label(&both, "35") && has_label(&one, "60") && !has_label(&one, "35"));
+
+    let (first, second) = (
+        r#"<c:axId val="1"/><c:axId val="2"/></c:"#,
+        r#"<c:axId val="3"/><c:axId val="4"/></c:"#,
+    );
+    let xml: String = with_second_axis("areaChart", LINE, &[&[290.0, 180.0]], "clustered", axis)
+        .replace(first, "<swap/>")
+        .replace(second, first)
+        .replace("<swap/>", second);
+    let on_ticks: String = xml.replacen(
+        r#"<c:crossAx val="1"/>"#,
+        r#"<c:crossAx val="1"/><c:crossBetween val="midCat"/>"#,
+        1,
+    );
+    assert!(!drawn(&xml, None).1.contains("clip: true"));
+    assert!(drawn(&on_ticks, None).1.contains("clip: true"));
+}
+
+/// Dates that do not fit on one line are broken at their spaces like other
+/// names; PowerPoint leans neither.
+#[test]
+fn dates_under_a_plot_break_as_names_do() {
+    // The first of each month of 2025.
+    let months: [f64; 12] = [
+        45658.0, 45689.0, 45717.0, 45748.0, 45778.0, 45809.0, 45839.0, 45870.0, 45901.0, 45931.0,
+        45962.0, 45992.0,
+    ];
+    let cats: String = values("cat", &months).replace(
+        "<c:numCache>",
+        "<c:numCache><c:formatCode>mmm yyyy</c:formatCode>",
+    );
+    let xml: String = chart_xml(2, COLUMNS, &cats, &[3.0; 12], 10)
+        .replace("</c:catAx>", r#"<c:baseTimeUnit val="months"/></c:catAx>"#)
+        .replace("c:catAx", "c:dateAx");
+    let (chart, source) = drawn(&xml, None);
+    assert!(chart.unwrap().date_axis.is_some());
+    assert!(has_label(&source, "Jan") && !source.contains("rotate("));
+}

@@ -113,14 +113,17 @@ fn rewritten(xml: &str, slots: usize, places: &HashMap<usize, usize>) -> String 
         start.push_attribute((name, value.to_string().as_str()));
         Some(start)
     };
-    // `<c:idx>` comes first in what belongs to a point.
+    // `<c:idx>` comes first in what belongs to a point. An entry of a legend
+    // that lists the points belongs to one as well.
+    let lists_points: bool = lists_points(xml);
     let mut of_point = false;
     while let Ok(event) = reader.read_event() {
         let event = match event {
             Event::Eof => break,
             Event::Start(e) => {
                 let event = Event::Start(changed(&e, of_point).unwrap_or_else(|| e.to_owned()));
-                of_point = matches!(e.local_name().as_ref(), b"dLbl" | b"dPt");
+                of_point = matches!(e.local_name().as_ref(), b"dLbl" | b"dPt")
+                    || lists_points && e.local_name().as_ref() == b"legendEntry";
                 event
             }
             Event::Empty(e) => {
@@ -135,6 +138,28 @@ fn rewritten(xml: &str, slots: usize, places: &HashMap<usize, usize>) -> String 
         }
     }
     String::from_utf8_lossy(&writer.into_inner()).into_owned()
+}
+
+/// Whether the chart's legend names its points: a pie's does, and that of a
+/// lone series whose points each have a colour.
+fn lists_points(xml: &str) -> bool {
+    let mut reader = Reader::from_str(xml);
+    let (mut is_pie, mut varies): (bool, bool) = (false, false);
+    let mut series: usize = 0;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e) | Event::Empty(ref e)) => match e.local_name().as_ref() {
+                b"pieChart" | b"pie3DChart" | b"ofPieChart" | b"doughnutChart" => is_pie = true,
+                b"varyColors" => {
+                    varies |= !matches!(get_attr_str(e, b"val").as_deref(), Some("0" | "false"));
+                }
+                b"ser" => series += 1,
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => return is_pie || varies && series == 1,
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]
@@ -197,6 +222,25 @@ mod tests {
         );
         let closed = close_up_sparse_caches(&xml);
         assert!(closed.starts_with(&of(10_000, 20_000)), "{closed}");
+    }
+
+    #[test]
+    fn an_entry_of_a_legend_that_lists_points_moves_with_its_point() {
+        let of = |plot: &str, place: usize| {
+            format!(
+                r#"<c:x><c:{plot}><c:ser>{}</c:ser></c:{plot}><c:legendEntry><c:idx val="{place}"/></c:legendEntry></c:x>"#,
+                cache(1_000_000, &[0, 500_000, 999_999])
+            )
+        };
+        let entry = |xml: &str| {
+            let closed = close_up_sparse_caches(xml).into_owned();
+            let at = closed.find("<c:legendEntry>").unwrap();
+            closed[at..].to_string()
+        };
+        assert!(entry(&of("pieChart", 500_000)).contains(r#"val="10000""#));
+        // Elsewhere the number is a series'.
+        assert!(entry(&of("lineChart", 1)).contains(r#"val="1""#));
+        assert!(entry(&of("lineChart", 500_000)).contains(r#"val="500000""#));
     }
 
     #[test]

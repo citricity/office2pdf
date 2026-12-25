@@ -97,6 +97,9 @@ enum Setting {
     Rows(usize),
     /// Turned, by these degrees, to read upwards.
     Turned(f64),
+    /// Upright, on lines this far apart: whole names that none of the others
+    /// holds, given one after another with line breaks between.
+    Whole(f64),
 }
 
 /// `room` is what stands left of the plot for the first one to lean into.
@@ -143,9 +146,55 @@ fn turned_height(texts: &mut [String], face: &Face, deg: f64, frame_h: f64) -> f
     face.widest(texts) * turn.sin() + across
 }
 
+/// The widest of some lines.
+fn widest_line(lines: &[String], face: &Face) -> String {
+    let widest = lines
+        .iter()
+        .max_by(|a, b| face.width(a).total_cmp(&face.width(b)));
+    widest.cloned().unwrap_or_default()
+}
+
+/// How whole names stand under slots `slot` wide: as PowerPoint sets them
+/// where it cuts none, or else upright on several lines.
+fn set_whole(
+    texts: &[String],
+    face: &Face,
+    (setting, names): (Setting, Vec<String>),
+    slot: f64,
+    frame_h: f64,
+) -> (Setting, Vec<String>) {
+    let longest: f64 = (LABELS_HEIGHT_SHARE * frame_h).max(4.0 * face.size);
+    let fits: bool = match setting {
+        Setting::Turned(deg) => {
+            let turn: f64 = deg.to_radians();
+            slot >= SHOWN_SLOT_EM * face.size
+                && face.widest(texts) * turn.sin() + (face.ascent + face.descent) * turn.cos()
+                    <= longest
+        }
+        _ => names == texts,
+    };
+    if fits {
+        return (setting, names);
+    }
+    let names: Vec<String> = texts
+        .iter()
+        .map(|text| flowed_lines(text, longest, face).join("\n"))
+        .collect();
+    let most: usize = names
+        .iter()
+        .map(|name| name.lines().count())
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    (Setting::Whole(face.line.min(slot / most as f64)), names)
+}
+
 /// The legend: its entries' names and paints.
 struct ExLegend<'a> {
     entries: Vec<(String, String, String)>,
+    /// The lines of each name where names print whole; its entry holds the
+    /// widest of them then.
+    whole: Vec<Vec<String>>,
     face: Face<'a>,
     /// What the band of its row takes beyond the line, gap aside.
     row_pad: f64,
@@ -189,8 +238,15 @@ impl<'a> ExLegend<'a> {
             SIDE_LEGEND_SHARE * frame_w
         };
         let longest: f64 = room - LEGEND_KEY_PT - LEGEND_KEY_GAP_PT;
+        let mut whole: Vec<Vec<String>> = Vec::new();
         for (name, _, _) in &mut entries {
-            shorten(name, &face, longest.max(0.0));
+            if chart.axis_details.whole_names {
+                let lines: Vec<String> = flowed_lines(name, longest.max(2.0 * face.size), &face);
+                *name = widest_line(&lines, &face);
+                whole.push(lines);
+            } else {
+                shorten(name, &face, longest.max(0.0));
+            }
         }
         let row_pad: f64 = if chart.axis_details.on_slide {
             SLIDE_LEGEND_PAD_PT.max(SLIDE_LEGEND_ROW_PT - face.line)
@@ -199,6 +255,7 @@ impl<'a> ExLegend<'a> {
         };
         (!entries.is_empty()).then_some(ExLegend {
             entries,
+            whole,
             face,
             row_pad,
         })
@@ -218,7 +275,8 @@ impl<'a> ExLegend<'a> {
     /// What the legend takes off the plot's `(left, top, right, bottom)`.
     fn bands(&self, position: LegendPosition) -> (f64, f64, f64, f64) {
         let side: f64 = self.widest() + LEGEND_SIDE_PAD_PT + BAND_GAP_PT;
-        let row: f64 = self.face.line + self.row_pad + BAND_GAP_PT;
+        let more: usize = self.whole.iter().map(Vec::len).max().unwrap_or(1).max(1) - 1;
+        let row: f64 = (1 + more) as f64 * self.face.line + self.row_pad + BAND_GAP_PT;
         match position {
             LegendPosition::Left => (side, 0.0, 0.0, 0.0),
             LegendPosition::Right | LegendPosition::TopRight => (0.0, 0.0, side, 0.0),
@@ -234,31 +292,42 @@ impl<'a> ExLegend<'a> {
             &chart.axis_details.typefaces.legend,
         );
         let half_row: f64 = (self.face.line + self.row_pad) / 2.0;
-        let mut entry = |x: f64, middle: f64, (name, fill, stroke): &(String, String, String)| {
+        let mut entry = |index: usize, x: f64, middle: f64, line_h: f64| {
+            let (name, fill, stroke) = &self.entries[index];
             let _ = writeln!(
                 out,
                 "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {LEGEND_KEY_PT}pt, height: {LEGEND_KEY_PT}pt, fill: {fill}, stroke: {stroke}))",
                 format_f64(x),
                 format_f64(middle - LEGEND_KEY_PT / 2.0),
             );
-            write_text(
-                out,
-                (
-                    x + LEGEND_KEY_PT + LEGEND_KEY_GAP_PT,
-                    middle + self.face.seat(),
-                ),
-                Anchor::Left,
-                self.face.width(name),
-                self.face.size,
-                &attrs,
-                &escape_typst(name),
-            );
+            let lines: &[String] = match self.whole.get(index) {
+                Some(lines) => lines,
+                None => std::slice::from_ref(name),
+            };
+            for (number, line) in lines.iter().enumerate() {
+                write_text(
+                    out,
+                    (
+                        x + LEGEND_KEY_PT + LEGEND_KEY_GAP_PT,
+                        middle + self.face.seat() + number as f64 * line_h,
+                    ),
+                    Anchor::Left,
+                    self.face.width(line),
+                    self.face.size,
+                    &attrs,
+                    &escape_typst(line),
+                );
+            }
         };
+        let most_lines: usize = self.whole.iter().map(Vec::len).max().unwrap_or(1).max(1);
+        // The lines below the first, which stand at most over half the chart.
+        let line_h: f64 = self.face.line.min(h / 2.0 / most_lines as f64);
+        let below: f64 = (most_lines - 1) as f64 * line_h;
         if chart.legend_position.is_horizontal() {
             let middle: f64 = if chart.legend_position == LegendPosition::Top {
                 EDGE_PT + title_band + half_row
             } else {
-                h - EDGE_PT - half_row
+                h - EDGE_PT - half_row - below
             };
             let taken: f64 = self
                 .entries
@@ -267,9 +336,16 @@ impl<'a> ExLegend<'a> {
                 .sum::<f64>()
                 + (self.entries.len() - 1) as f64 * LEGEND_ENTRY_GAP_PT;
             let mut x: f64 = w / 2.0 + ROW_SHIFT_PT - taken / 2.0;
-            for item in &self.entries {
-                entry(x, middle, item);
-                x += self.entry_width(&item.0) + LEGEND_ENTRY_GAP_PT;
+            for (index, (name, _, _)) in self.entries.iter().enumerate() {
+                let width: f64 = self.entry_width(name);
+                // Entries of a row wider than the chart stand over one another.
+                let x_kept: f64 = if self.whole.is_empty() {
+                    x
+                } else {
+                    x.min(w - EDGE_PT - width).max(EDGE_PT)
+                };
+                entry(index, x_kept, middle, line_h);
+                x += width + LEGEND_ENTRY_GAP_PT;
             }
             return;
         }
@@ -279,9 +355,19 @@ impl<'a> ExLegend<'a> {
         } else {
             w - EDGE_PT - LEGEND_SIDE_PAD_PT - self.widest() + LEGEND_KEY_LEAD_PT
         };
-        let first: f64 = (title_band + h) / 2.0 - (self.entries.len() - 1) as f64 * pitch / 2.0;
-        for (index, item) in self.entries.iter().enumerate() {
-            entry(x, first + index as f64 * pitch, item);
+        // Whole names share the chart's height, however many there are.
+        let (pitch, line_h): (f64, f64) = if self.whole.is_empty() {
+            (pitch, line_h)
+        } else {
+            let pitch: f64 = pitch + (most_lines - 1) as f64 * self.face.line;
+            let pitch: f64 =
+                pitch.min((h - title_band).max(pitch / 2.0) / self.entries.len() as f64);
+            (pitch, self.face.line.min(pitch / most_lines as f64))
+        };
+        let first: f64 = (title_band + h) / 2.0
+            - ((self.entries.len() - 1) as f64 * pitch + (most_lines - 1) as f64 * line_h) / 2.0;
+        for index in 0..self.entries.len() {
+            entry(index, x, first + index as f64 * pitch, line_h);
         }
     }
 }
@@ -472,6 +558,9 @@ pub(super) fn generate(out: &mut String, chart: &Chart, plan: &ChartExClassic, f
         .iter()
         .map(|text| {
             let room: f64 = frame_w / 3.0 - BAND_GAP_PT;
+            if details.whole_names {
+                return flowed_lines(text, room, &category_face).join("\n");
+            }
             cut_at_words(text, room, &category_face).unwrap_or_else(|| {
                 let mut text: String = text.clone();
                 shorten(&mut text, &category_face, room);
@@ -511,10 +600,19 @@ pub(super) fn generate(out: &mut String, chart: &Chart, plan: &ChartExClassic, f
             slot_of(left, right),
             left - EDGE_PT - legend_l,
         );
+        if details.whole_names {
+            let slot: f64 = slot_of(left, right);
+            (setting, names) = set_whole(&texts, &category_face, (setting, names), slot, frame_h);
+        }
         foot = CLEARANCE_PT
             + match setting {
                 Setting::Rows(rows) => rows as f64 * category_face.line,
                 Setting::Turned(deg) => turned_height(&mut names, &category_face, deg, frame_h),
+                Setting::Whole(_) => names
+                    .iter()
+                    .flat_map(|name| name.lines())
+                    .map(|line| category_face.width(line))
+                    .fold(0.0, f64::max),
             };
         // The outermost labels stay clear of the chart area's edges.
         let half_slot: f64 = slot_of(left, right) / 2.0;
@@ -526,6 +624,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, plan: &ChartExClassic, f
                 let line: f64 = category_face.line / 2.0 * turn.sin();
                 (reach(names.first()) * turn.cos() + line, line)
             }
+            Setting::Whole(_) => (0.0, 0.0),
         };
         left = left.max(EDGE_PT + legend_l + over_l - half_slot);
         right = right.min(frame_w - EDGE_PT - legend_r - over_r + half_slot);
@@ -603,21 +702,36 @@ pub(super) fn generate(out: &mut String, chart: &Chart, plan: &ChartExClassic, f
     }
     let attrs: String = chart_category_text_attrs(chart);
     if funnel && category_labels {
-        let step: usize = (category_face.line / canvas.band()).ceil().max(1.0) as usize;
+        let step: usize = if details.whole_names {
+            1
+        } else {
+            (category_face.line / canvas.band()).ceil().max(1.0) as usize
+        };
         // The bars run upwards, so the first category is the last one here.
         for (from_top, name) in side_names.iter().rev().enumerate().step_by(step) {
-            write_text(
-                out,
-                (
-                    plot.x - CLEARANCE_PT - cut_shift(name, &category_face),
-                    plot.y + (from_top as f64 + 0.5) * canvas.band() + category_face.seat(),
-                ),
-                Anchor::Right,
-                category_face.width(name),
-                category_face.size,
-                &attrs,
-                &escape_category_axis_label(name),
-            );
+            // Whole names take as many lines as they need, over one another
+            // where a bar is lower than that.
+            let lines: Vec<&str> = name.lines().collect();
+            let pitch: f64 = category_face
+                .line
+                .min(canvas.band() / lines.len().max(1) as f64);
+            let above: f64 = lines.len().saturating_sub(1) as f64 * pitch / 2.0;
+            for (number, line) in lines.iter().enumerate() {
+                write_text(
+                    out,
+                    (
+                        plot.x - CLEARANCE_PT - cut_shift(line, &category_face),
+                        plot.y + (from_top as f64 + 0.5) * canvas.band() + category_face.seat()
+                            - above
+                            + number as f64 * pitch,
+                    ),
+                    Anchor::Right,
+                    category_face.width(line),
+                    category_face.size,
+                    &attrs,
+                    &escape_category_axis_label(line),
+                );
+            }
         }
     }
     write_names(out, &canvas, &category_face, &setting, &names, &attrs);
@@ -681,7 +795,7 @@ fn write_names(
 ) {
     let foot: f64 = canvas.plot.bottom() + CLEARANCE_PT;
     let step: usize = match setting {
-        Setting::Rows(_) => 1,
+        Setting::Rows(_) | Setting::Whole(_) => 1,
         Setting::Turned(_) => (SHOWN_SLOT_EM * face.size / canvas.band()).ceil().max(1.0) as usize,
     };
     for (index, name) in names.iter().enumerate().step_by(step) {
@@ -702,6 +816,20 @@ fn write_names(
                     attrs,
                     &escape_category_axis_label(name),
                 );
+            }
+            Setting::Whole(pitch) => {
+                let middle: f64 = name.lines().count().saturating_sub(1) as f64 / 2.0;
+                for (number, line) in name.lines().enumerate() {
+                    write_turned_text(
+                        out,
+                        (x + face.seat() + (number as f64 - middle) * pitch, foot),
+                        -90.0,
+                        Anchor::Right,
+                        (face.width(line), face.size),
+                        attrs,
+                        &escape_category_axis_label(line),
+                    );
+                }
             }
             Setting::Turned(deg) => {
                 let turn: f64 = deg.to_radians();

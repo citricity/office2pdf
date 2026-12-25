@@ -381,6 +381,11 @@ pub(super) fn load_chart_data<R: Read + std::io::Seek>(
             chart.ex_plot = ex_plot;
             theme_fonts.resolve_chart_text_fonts(&mut chart);
             super::charts::apply_slide_details(&mut chart, &chart_xml, absent_is_true);
+            if chart.ex_plot.is_none()
+                && let Some(style) = crate::parser::chart_style::related_style(archive, &chart_path)
+            {
+                super::charts::apply_style_title(&mut chart, &style, &scheme);
+            }
             super::charts::apply_style_look(&mut chart, &chart_xml, !absent_is_true, &theme, &map);
             // The shapes the chart's own drawing part lays over it, which the
             // chart XML can only name through a relationship (issue #1186).

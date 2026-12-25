@@ -95,7 +95,15 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let label_w: f64 = (LABEL_ROOM.0 * area.w - LABEL_ROOM.1).max(size);
     let texts: Vec<Vec<String>> = texts
         .iter()
-        .map(|text| name_lines(chart, text, label_w, most_lines, &category_face))
+        .map(|text| {
+            name_lines(
+                chart,
+                text,
+                (label_w, area.w / 2.0),
+                most_lines,
+                &category_face,
+            )
+        })
         .collect();
     let widest: f64 = (texts.iter())
         .map(|lines| category_face.widest(lines))
@@ -268,8 +276,14 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
             };
             // The lines stand centred on each other: over the topmost spoke,
             // under the lowest, and level with any other.
+            // Where names print whole, they keep to the chart.
+            let line_h: f64 = if details.whole_names {
+                (category_face.line).min(frame_h / 4.0 / lines.len().max(1) as f64)
+            } else {
+                category_face.line
+            };
             let (more, half_w): (f64, f64) = (
-                lines.len().saturating_sub(1) as f64 * category_face.line,
+                lines.len().saturating_sub(1) as f64 * line_h,
                 category_face.widest(lines) / 2.0,
             );
             let (lead, shift): (f64, f64) = match anchor {
@@ -289,7 +303,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
             {
                 write_text(
                     out,
-                    (first.0, first.1 + number as f64 * category_face.line),
+                    (first.0, first.1 + number as f64 * line_h),
                     Anchor::Center,
                     category_face.width(line),
                     size,
