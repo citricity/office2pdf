@@ -1687,3 +1687,45 @@ fn photographs_on_slides_are_smoothed() {
     assert!(!source(ImageFormat::Png, true).contains(SMOOTH));
     assert!(!source(ImageFormat::Jpeg, false).contains(SMOOTH));
 }
+
+/// PDF/A allows no picture that is interpolated: the whole export would fail.
+#[test]
+fn a_photograph_on_a_slide_can_be_archived() {
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(4, 4, image::Rgb([200, 100, 50]))
+        .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+        .unwrap();
+    let Block::Image(mut photograph) = make_image(ImageFormat::Jpeg, Some(100.0), Some(50.0))
+    else {
+        unreachable!()
+    };
+    photograph.data = jpeg.into_inner().into();
+    let doc = make_doc(vec![make_fixed_page(
+        200.0,
+        100.0,
+        vec![FixedElement {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 50.0,
+            kind: FixedElementKind::Image(photograph),
+        }],
+    )]);
+    use crate::config::PdfStandard;
+    for standard in [PdfStandard::PdfA1b, PdfStandard::PdfA2b, PdfStandard::PdfA4] {
+        let options = ConvertOptions {
+            pdf_standard: Some(standard),
+            ..ConvertOptions::default()
+        };
+        let output = generate_typst_with_options(&doc, &options).unwrap();
+        crate::render::pdf::compile_to_pdf(
+            &output.source,
+            &output.images,
+            Some(standard),
+            &[],
+            false,
+            false,
+        )
+        .expect("a valid archive");
+    }
+}

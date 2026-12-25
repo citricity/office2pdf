@@ -18,6 +18,10 @@ It bundles these fonts, whose licenses are in the crate's fonts folder:
   Emo, modified from Outfit, Sarero Black, modified from Archivo, Sarlite,
   modified from Carlito, Sarmond, modified from EB Garamond, and Sarklin,
   modified from Libre Franklin, under the SIL Open Font License 1.1
+- Sarbria, modified from Noto Serif, with kerning from Caladea, Sarsolas,
+  modified from Noto Sans Mono, Sarvrit and Sarvrit Text, modified from Open
+  Sans, and Sarvrit Serif, modified from Frank Ruhl Libre, under the SIL Open
+  Font License 1.1
 - Wine Tahoma, from Wine's Tahoma, under the GNU Lesser General Public License
   2.1 or later. Copyright 2004 Larry Snyder, based on Bitstream Vera Sans,
   copyright 2003 Bitstream, Inc. Renamed on 24 December 2026; its source is

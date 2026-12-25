@@ -960,7 +960,8 @@ fn generate_page_sequence(
                 ctx.flow_section_index += 1;
             }
             Page::Fixed(fixed) => {
-                ctx.smooths_photographs = true;
+                // PDF/A allows no picture that is smoothed.
+                ctx.smooths_photographs = options.pdf_standard.is_none();
                 generate_fixed_page(out, fixed, ctx, options)?;
             }
             Page::Sheet(sheet_page) => {

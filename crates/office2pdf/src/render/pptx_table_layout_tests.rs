@@ -217,6 +217,7 @@ fn fills_and_lines_cast_the_tables_shadow() {
             column_widths: vec![60.0],
             row_heights: vec![30.0],
             shadow: Some(PowerPointTableShadow {
+                picture_color: Color::new(255, 0, 0),
                 shadow: crate::ir::Shadow {
                     blur_radius,
                     distance: 10.0,
@@ -257,6 +258,7 @@ fn fills_and_lines_cast_the_tables_shadow() {
     assert!(!has_bitmap(&shadowed(0.0, 0.5)));
 
     let shadow = shadow_source(&PowerPointTableShadow {
+        picture_color: Color::new(1, 0, 255),
         shadow: crate::ir::Shadow {
             blur_radius: 0.0,
             distance: 10.0,
@@ -267,5 +269,5 @@ fn fills_and_lines_cast_the_tables_shadow() {
         scale: (1.0, 1.0),
         anchor: (0.0, 0.0),
     });
-    assert!(shadow.contains(r##"soft: "#ff0001""##), "{shadow}");
+    assert!(shadow.contains(r##"soft: "#0100ff""##), "{shadow}");
 }

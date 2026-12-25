@@ -153,3 +153,24 @@ fn a_styles_references_take_the_themes_paint() {
         (1.0, Color::new(0, 255, 0))
     );
 }
+
+/// PowerPoint writes red and blue exchanged in the pictures it prints shadows
+/// as, and a table's sharp shadow becomes one where a cell is see-through.
+#[test]
+fn a_sharp_shadow_of_a_table_is_exchanged_only_as_a_picture() {
+    let colors = |swaps_effect_colors: bool, blur: &str| {
+        let theme = ThemeData {
+            swaps_effect_colors,
+            ..ThemeData::default()
+        };
+        let effects = format!(
+            r#"<a:outerShdw dist="12700"{blur}><a:srgbClr val="FF0000"/></a:outerShdw></a:effectLst>"#
+        );
+        let shadow = table_shadow(&effects, &theme, &default_color_map()).unwrap();
+        (shadow.shadow.color, shadow.picture_color)
+    };
+    let (red, blue) = (Color::new(255, 0, 0), Color::new(0, 0, 255));
+    assert_eq!(colors(true, ""), (red, blue));
+    assert_eq!(colors(true, r#" blurRad="12700""#), (blue, blue));
+    assert_eq!(colors(false, ""), (red, red));
+}

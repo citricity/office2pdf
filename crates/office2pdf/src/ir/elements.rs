@@ -2657,6 +2657,8 @@ pub struct PowerPointTableFill {
 #[derive(Debug, Clone)]
 pub struct PowerPointTableShadow {
     pub shadow: Shadow,
+    /// Its colour where it is drawn as a picture.
+    pub picture_color: Color,
     /// Its size as a share of the table's, across and down.
     pub scale: (f64, f64),
     /// The point it is scaled about, as a share of the table's size.

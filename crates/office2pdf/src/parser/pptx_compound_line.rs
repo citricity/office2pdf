@@ -128,8 +128,24 @@ fn strokes_round_picture(
                         radius_fraction: *radius_fraction,
                     }
                 }
+                // The picture is mirrored as it is drawn, its outline with it.
                 ImageOutlineGeometry::Path { subpaths } => ShapeKind::Path {
-                    subpaths: subpaths.clone(),
+                    subpaths: subpaths
+                        .iter()
+                        .map(|path| Subpath {
+                            vertices: path
+                                .vertices
+                                .iter()
+                                .map(|&(x, y)| {
+                                    (
+                                        if image.flip_h { 1.0 - x } else { x },
+                                        if image.flip_v { 1.0 - y } else { y },
+                                    )
+                                })
+                                .collect(),
+                            ..path.clone()
+                        })
+                        .collect(),
                 },
             },
             fill: None,

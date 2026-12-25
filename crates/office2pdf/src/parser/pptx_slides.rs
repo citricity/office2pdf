@@ -1372,7 +1372,11 @@ fn finalize_shape(
         shape.style_fill_color
     };
     let effective_gradient_fill: Option<GradientFill> = if shape.use_bg_fill {
-        background.gradient.clone()
+        // The page's gradient does not turn with the shape that shows it.
+        background.gradient.clone().map(|mut gradient| {
+            gradient.axis.keeps_to_page = true;
+            gradient
+        })
     } else {
         shape.gradient_fill.clone()
     };

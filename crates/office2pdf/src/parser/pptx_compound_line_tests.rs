@@ -189,3 +189,52 @@ fn the_strokes_of_a_picture_lie_outside_it() {
         .collect();
     assert_eq!(edges, [21.0, 24.0, 27.0, 30.0]);
 }
+
+#[test]
+fn the_strokes_of_a_mirrored_picture_follow_what_it_shows() {
+    let triangle = Subpath::closed_outline(vec![(0.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
+    let picture = FixedElement {
+        kind: FixedElementKind::Image(crate::ir::ImageData {
+            data: vec![0u8].into(),
+            format: crate::ir::ImageFormat::Png,
+            rotation_deg: None,
+            flip_h: true,
+            flip_v: false,
+            width: None,
+            height: None,
+            crop: None,
+            stroke: Some(BorderSide {
+                width: 9.0,
+                color: Color::black(),
+                style: BorderLineStyle::Solid,
+                join: LineJoin::Miter,
+                cap: LineCap::Flat,
+            }),
+            stroke_outline: Some(crate::ir::ImageStrokeOutline {
+                geometry: ImageOutlineGeometry::Path {
+                    subpaths: vec![triangle],
+                },
+                opacity: None,
+                is_outside: true,
+            }),
+            alignment: None,
+            clip_shape: None,
+            fill_rect: None,
+            shadow: None,
+            paragraph_spacing: None,
+            paragraph_indent: None,
+        }),
+        ..element(ShapeKind::Rectangle, LineJoin::Miter, false)
+    };
+    let split = split_compound_lines(vec![picture], CompoundLine::Double, true);
+    assert_eq!(split.len(), 2);
+    let FixedElementKind::Image(image) = &split[0].kind else {
+        panic!("the picture comes first");
+    };
+    assert!(image.stroke.is_none());
+    // The upright side is on the right now, and the strokes outside it.
+    let right = |ring: &Vec<(f64, f64)>| ring.iter().map(|at| at.0).fold(f64::MIN, f64::max);
+    let furthest = rings(&split[1]).iter().map(right).fold(f64::MIN, f64::max);
+    let edge = split[0].x + split[0].width;
+    assert!((furthest - edge - 9.0).abs() < 0.1, "{furthest} {edge}");
+}

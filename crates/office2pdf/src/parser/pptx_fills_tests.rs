@@ -68,6 +68,19 @@ fn a_shape_showing_the_background_repeats_its_picture_in_place() {
 }
 
 #[test]
+fn a_mirrored_shape_shows_the_backgrounds_gradient_as_it_lies() {
+    let background = r#"<p:bg><p:bgPr><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill></p:bgPr></p:bg>"#;
+    let shape = shape_xml(r#" useBgFill="1""#, "").replace("<a:xfrm>", r#"<a:xfrm flipH="1">"#);
+    let page = page_of(
+        &make_slide_xml(background, &shape),
+        &make_layout_xml(""),
+        &make_master_xml(""),
+    );
+    let gradient = shapes(&page)[0].gradient_fill.as_ref().expect("a gradient");
+    assert_eq!(gradient.angle, 0.0);
+}
+
+#[test]
 fn a_page_without_a_background_takes_the_first_background_colour() {
     // A layout may turn the colours round for its slides.
     let layout = make_layout_xml("").replace(

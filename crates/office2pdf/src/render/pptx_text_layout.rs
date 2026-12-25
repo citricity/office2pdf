@@ -314,8 +314,15 @@ impl<'a> Styles<'a> {
             None if family == "Noto Sans CJK KR" => "Malgun Gothic",
             None => &family,
         };
-        let narrow_letters = pptx_fonts::missing_ascii_advances(named, &style);
-        if script == Script::EastAsian {
+        // An upright letter takes the height of its row, whatever its width.
+        let is_upright = match upright {
+            UprightCharacters::All => true,
+            UprightCharacters::EastAsian => script == Script::EastAsian,
+            _ => false,
+        };
+        let narrow_letters =
+            pptx_fonts::missing_ascii_advances(named, &style).filter(|_| !is_upright);
+        if script == Script::EastAsian && !is_upright {
             advance *= pptx_fonts::east_asian_advance(named, text);
         }
         let measured = if named == MATHS_FAMILY || windows_shares(named).is_some() {
@@ -360,7 +367,6 @@ impl<'a> Styles<'a> {
             }
             _ => None,
         };
-        let is_upright = cell.is_some();
         let cell = cell.unwrap_or_default();
         let _ = writeln!(
             self.source,

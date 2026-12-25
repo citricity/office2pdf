@@ -423,8 +423,16 @@ impl LineReader {
     }
 }
 
-fn unscaled(shadow: Shadow) -> PowerPointTableShadow {
+fn unscaled(shadow: Shadow, theme: &ThemeData) -> PowerPointTableShadow {
+    // Where a cell shows what is under it, a sharp shadow is a picture too.
+    let Color { r, g, b } = shadow.color;
+    let is_sharp: bool = shadow.blur_radius <= 0.0 && shadow.opacity >= 1.0;
     PowerPointTableShadow {
+        picture_color: if is_sharp && theme.swaps_effect_colors {
+            Color::new(b, g, r)
+        } else {
+            shadow.color
+        },
         shadow,
         scale: (1.0, 1.0),
         anchor: (0.0, 0.0),
@@ -439,7 +447,7 @@ pub(super) fn table_shadow(
 ) -> Option<PowerPointTableShadow> {
     let mut table_shadow = read_effects(&mut Reader::from_str(effects), theme, color_map)
         .unposed_shadow()
-        .map(unscaled)?;
+        .map(|shadow| unscaled(shadow, theme))?;
     let mut reader = Reader::from_str(effects);
     while let Ok(event) = reader.read_event() {
         match event {
@@ -705,7 +713,7 @@ impl<'a> FormatReader<'a> {
                 self.format.shadow =
                     resolve_effects_ref(self.style_index, Some(value), self.theme, self.color_map)
                         .and_then(|effects| effects.unposed_shadow())
-                        .map(unscaled);
+                        .map(|shadow| unscaled(shadow, self.theme));
             }
             return;
         };

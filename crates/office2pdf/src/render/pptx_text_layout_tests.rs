@@ -1350,3 +1350,20 @@ fn turned_text_keeps_off_the_exact_diagonal() {
         .glyphs();
     assert!((vertical[0].angle - 134.9).abs() < 0.02);
 }
+
+/// The widths of a font this machine lacks are those of level letters.
+#[test]
+fn stacked_letters_of_a_missing_font_are_a_row_high() {
+    let context =
+        crate::render::font_context::FontSearchContext::for_test(Vec::new(), &[], &[], &[]);
+    let source = |upright: UprightCharacters| {
+        let mut ctx = GenCtx::new();
+        let mut styles = Styles::new(&mut ctx);
+        crate::render::font_subst::with_font_search_context(Some(&context), || {
+            styles.index(&run("ab", "Verdana", 20.0), "ab", upright);
+        });
+        styles.source
+    };
+    assert!(source(UprightCharacters::None).contains("v: \"verdana\""));
+    assert!(source(UprightCharacters::All).contains("v: none"));
+}
