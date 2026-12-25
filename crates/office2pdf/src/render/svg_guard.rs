@@ -999,7 +999,7 @@ pub(crate) fn without_comments(sheet: &str) -> Cow<'_, str> {
 }
 
 /// The names in every `url(#name)`, or the one in `#name`.
-pub(crate) fn names_in(value: &str) -> impl Iterator<Item = &str> {
+fn names_in(value: &str) -> impl Iterator<Item = &str> {
     value.split('#').skip(1).map(|rest| {
         let end = rest.find([')', '"', '\'', ' ']).unwrap_or(rest.len());
         &rest[..end]

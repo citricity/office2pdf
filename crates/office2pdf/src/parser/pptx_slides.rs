@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use super::compound_line::{CompoundLine, compound_line, split_compound_lines};
 use super::custom_geometry::{GeometryTextRect, PaintedPath};
-use super::duotone::{PictureTones, read_duotone, recolor, recolor_svg};
+use super::duotone::{PictureTones, duotone, read_duotone, recolor};
 use super::effects::{mirror_effects, read_effects_and_overlay, wrap_in_effects};
 use super::group_frame::{GroupFrame, Placement, place_in_groups};
 use super::package::{
@@ -2414,62 +2414,80 @@ impl Drawn {
     }
 }
 
-/// The picture in the colours its blip asks for.
+/// The picture in the colours its blip asks for. An SVG that cannot be given
+/// them safely is drawn as the bitmap kept beside it, or, where that would
+/// lose words or there is none, in its own colours.
 fn recolored_picture(pic: &PictureState, asset: &SlideImageAsset, format: ImageFormat) -> Drawn {
-    recolored_bytes(pic, &asset.data, format).with_twin_of(&asset.data, |twin, format| {
-        recolored_bytes(pic, &twin, format)
-    })
-}
-
-fn recolored_bytes(pic: &PictureState, picture: &ImageBytes, format: ImageFormat) -> Drawn {
+    let own = Drawn {
+        data: asset.data.clone(),
+        format,
+        is_clipped: false,
+    };
+    let two_tone: Option<[Color; 2]> =
+        (pic.blip_duotone).or((pic.blip_grayscale).then(|| [Color::black(), Color::white()]));
     if pic.blip_color_change.is_none()
-        && pic.blip_duotone.is_none()
-        && !pic.blip_grayscale
+        && two_tone.is_none()
         && pic.blip_tones == PictureTones::default()
     {
-        return Drawn {
-            data: picture.clone(),
+        return own;
+    }
+    if format != ImageFormat::Svg {
+        return recolored_bitmap(pic, own);
+    }
+    let recolored = crate::parser::svg_colors::map_colors(&asset.data, |color| {
+        let color: Color = match pic.blip_color_change {
+            Some(change) if color == change.from && change.to_alpha == 0 => return None,
+            Some(change) if color == change.from => change.to,
+            _ => color,
+        };
+        let color: Color = two_tone.map_or(color, |colors| duotone(color, colors));
+        Some(pic.blip_tones.of_color(color))
+    });
+    let is_safe: bool = recolored.is_some();
+    let drawn = Drawn {
+        data: recolored.map_or_else(|| asset.data.clone(), Into::into),
+        ..own
+    };
+    let drawn = drawn.with_twin_of(&asset.data, |data, format| {
+        let twin = Drawn {
+            data,
             format,
             is_clipped: false,
         };
+        recolored_bitmap(pic, twin)
+    });
+    if is_safe || crate::parser::svg_colors::may_hold_text(&asset.data) {
+        return drawn;
     }
-    let (data, format) = match pic.blip_color_change {
-        Some(change) if format == ImageFormat::Svg => (
-            crate::parser::svg_colors::change_color(picture, change)
-                .unwrap_or_else(|| picture.to_vec()),
+    let twin = (drawn.data.twin()).and_then(|twin| {
+        let format = crate::parser::drawingml::validated_raster_format(twin)?;
+        Some((twin.clone(), format))
+    });
+    match twin {
+        Some((data, format)) => Drawn {
+            data,
             format,
-        ),
-        Some(change) => crate::parser::drawingml::apply_image_color_change(picture, change)
-            .unwrap_or_else(|| (picture.to_vec(), format)),
-        None => (picture.to_vec(), format),
-    };
-    let two_tone: Option<[Color; 2]> = pic
-        .blip_duotone
-        .or(pic.blip_grayscale.then(|| [Color::black(), Color::white()]));
-    let (data, format) = match two_tone {
-        Some(colors) if format == ImageFormat::Svg => {
-            (recolor_svg(&data, colors).unwrap_or(data), format)
-        }
-        _ => (data, format),
-    };
-    let (data, format) = match pic.blip_duotone {
-        Some(colors) if format != ImageFormat::Svg => match recolor(&data, colors) {
-            Some(recolored) => (recolored, ImageFormat::Png),
-            None => (data, format),
+            is_clipped: false,
         },
-        _ => (data, format),
-    };
+        None => drawn,
+    }
+}
+
+fn recolored_bitmap(pic: &PictureState, picture: Drawn) -> Drawn {
+    let (data, format) = (picture.data.to_vec(), picture.format);
+    let (data, format) = (pic.blip_color_change)
+        .and_then(|change| crate::parser::drawingml::apply_image_color_change(&data, change))
+        .unwrap_or((data, format));
+    let (data, format) = (pic.blip_duotone)
+        .and_then(|colors| recolor(&data, colors))
+        .map_or((data, format), |data| (data, ImageFormat::Png));
     let (data, format) = if pic.blip_grayscale {
         crate::parser::drawingml::apply_image_grayscale(&data).unwrap_or((data, format))
     } else {
         (data, format)
     };
-    let toned = if format == ImageFormat::Svg {
-        (pic.blip_tones.apply_to_svg(&data)).map(|toned| (toned, format))
-    } else {
-        (pic.blip_tones.apply(&data)).map(|toned| (toned, ImageFormat::Png))
-    };
-    let (data, format) = toned.unwrap_or((data, format));
+    let (data, format) =
+        (pic.blip_tones.apply(&data)).map_or((data, format), |toned| (toned, ImageFormat::Png));
     Drawn {
         data: data.into(),
         format,
@@ -3234,11 +3252,11 @@ fn clip_svg_to_path(
 
     let text = crate::render::svg_guard::text_of(data);
     let svg = crate::parser::svg_colors::SvgText::parse(&text)?;
-    let [x, y, width, height] = svg.view_box()?;
+    let (width, height) = svg.size()?;
     let (left, top, kept_width, kept_height) = picture_mask_source_frame(crop, fill_rect);
     let (frame_x, frame_y, frame_w, frame_h) = (
-        x + width * left,
-        y + height * top,
+        width * left,
+        height * top,
         width * kept_width,
         height * kept_height,
     );
@@ -3268,19 +3286,18 @@ fn clip_svg_to_path(
     if path.is_empty() && !faces.is_empty() {
         return None;
     }
-    svg.wrapped(
-        "clip-path=\"url(#o2pPicClip)\" clip-rule=\"evenodd\"",
-        |prefix| {
-            let clip: String = if path.is_empty() {
-                String::new()
-            } else {
-                format!("<{prefix}path clip-rule=\"evenodd\" d=\"{path}\"/>")
-            };
-            format!(
-                "<{prefix}clipPath id=\"o2pPicClip\" clipPathUnits=\"userSpaceOnUse\">{clip}</{prefix}clipPath>"
-            )
-        },
-    )
+    let clip: String = if path.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<path style=\"display:inline;transform:scale(1)\" clip-rule=\"evenodd\" d=\"{path}\"/>"
+        )
+    };
+    let clip: String = format!(
+        "<clipPath id=\"o2pPicClip\" style=\"transform:scale(1)\" \
+         clipPathUnits=\"userSpaceOnUse\">{clip}</clipPath>"
+    );
+    svg.within("clip-path:url(#o2pPicClip)", &clip)
 }
 
 /// Centre-crop an SVG viewport to `target_width / target_height`.
@@ -5617,7 +5634,15 @@ impl<'a> SlideXmlParser<'a> {
                             }
                         }
                         if let Some(scene) = text_scene.filter(|_| !is_turned) {
-                            elements = show_text_scene(elements, &scene);
+                            let shown = show_text_scene(
+                                elements,
+                                &scene,
+                                self.ctx.choices.include_hidden_objects,
+                            );
+                            elements = shown.elements;
+                            if shown.has_hidden_text {
+                                self.warn_of_text_turned_away();
+                            }
                         }
                         if self.shape.is_wrapped {
                             elements =

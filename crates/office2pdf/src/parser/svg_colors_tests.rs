@@ -28,7 +28,6 @@ fn seen(svg: &[u8]) -> [[u8; 4]; 2] {
     })
 }
 
-const NOTHING: [u8; 4] = [0; 4];
 const WHITE: [u8; 4] = [255; 4];
 
 #[test]
@@ -51,8 +50,8 @@ fn every_way_to_state_a_colour_is_read() {
         ),
         (r##"fill="url(#g) red""##, r##"fill="url(#g) #0000ff""##),
         (
-            r##"style="fill:#ff0000!important;stroke : blue""##,
-            r##"style="fill:#0000ff!important;stroke : #ff0000""##,
+            r##"style="fill:#ff0000;stroke : blue""##,
+            r##"style="fill:#0000ff;stroke :#ff0000""##,
         ),
     ] {
         assert_eq!(
@@ -72,12 +71,18 @@ fn what_is_no_colour_stays() {
         r##"<svg><a fill="none" b="#ff0000" xfill="red" stroke="currentColor"/></svg>"##,
         r##"<svg><a fill="url(#red)"/><text>fill="red" stroke: blue</text></svg>"##,
         r##"<!-- <svg fill="red"> --><svg><!-- <a fill="red"/> --></svg><!-- </svg> -->"##,
-        r##"<svg><a fill="#é" stroke="rgb(1,2" color="hsl()"/></svg>"##,
-        r##"<svg><a stroke="rgb(1e999,0,NaN)" fill="url("/></svg>"##,
     ] {
         assert_eq!(swapped(same), same);
     }
-    for broken in ["", "<svg", "<svg><a fill=", "<svg></a>", "<b/>"] {
+    for broken in [
+        "",
+        "<svg><a stroke='rgb(1e999,0,NaN)'/></svg>",
+        "<svg><a fill='#é'/></svg>",
+        "<svg",
+        "<svg><a fill=",
+        "<svg></a>",
+        "<b/>",
+    ] {
         assert_eq!(map_colors(broken.as_bytes(), Some), None);
         assert_eq!(with_opacity(broken.as_bytes(), 0.5), None);
     }
@@ -125,95 +130,84 @@ fn a_root_with_a_prefix_or_a_comment_before_it_is_read() {
 }
 
 #[test]
-fn a_mask_hides_what_it_hid() {
-    // The left half is hidden by black, stated or not, and by class.
-    let shape = r#"<rect width="100" height="50" fill="red" mask="url(#m)"/>"#;
-    let all = r#"<rect width="100" height="50" fill="white"/>"#;
-    let half = r#"width="50" height="50""#;
+fn a_picture_whose_colours_may_show_or_hide_stays() {
+    let deep = "data:image/svg+xml,%3Csvg/%3E";
     for content in [
-        format!(r#"<mask id="m">{all}<rect {half}/></mask>{shape}"#),
-        format!(r##"<mask id="m">{all}<rect {half} fill="#000"/></mask>{shape}"##),
-        format!(r#"<g fill="black"><mask id="m">{all}<rect {half}/></mask></g>{shape}"#),
-        format!(r#"<mask id="m">{all}<rect {half} fill="currentColor"/></mask>{shape}"#),
-        format!(
-            r##"<defs><rect id="r" {half} fill="black"/></defs><mask id="m">{all}<use href="#r"/></mask>{shape}"##
-        ),
-        format!(
-            r##"<linearGradient id="g"><stop offset="1"/></linearGradient><mask id="m">{all}<rect {half} fill="url(#g)"/></mask>{shape}"##
-        ),
-        format!(
-            r#"<style>.a,.b{{fill:black}}rect:first-child{{fill:white}}</style><mask id="m">{all}<rect {half} class="a"/></mask>{shape}"#
-        ),
-        format!(
-            r##"<filter id="f"><feFlood flood-color="#000"/></filter><mask id="m">{all}<rect {half} filter="url(#f)"/></mask>{shape}"##
-        ),
+        r#"<mask id="m"><rect width="9" height="9"/></mask>"#.to_string(),
+        r#"<g mask="url(#m)"/>"#.to_string(),
+        r#"<g style="mask:url(#m)"/>"#.to_string(),
+        "<style>.a{mask:url(#m)}</style>".to_string(),
+        r#"<g style="mix-blend-mode:multiply"/>"#.to_string(),
+        r##"<filter id="f"><feImage href="#a"/></filter>"##.to_string(),
+        format!(r#"<image href="{deep}"/>"#),
+        r#"<filter id="f"><feColorMatrix type="luminanceToAlpha"/></filter>"#.to_string(),
+        r#"<filter id="f"><feColorMatrix values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 .33.33.33 0 0"/></filter>"#
+            .to_string(),
+        // What cannot be told for certain.
+        r#"<g fill="inherit"/>"#.to_string(),
+        r#"<g fill="rgb(1,2"/>"#.to_string(),
+        r#"<g style="fill:red!important"/>"#.to_string(),
+        r#"<style>g[class="a b"]{fill:red}</style>"#.to_string(),
     ] {
-        let svg = format!(r#"<svg {NS} viewBox="0 0 100 50">{content}</svg>"#);
-        assert_eq!(seen(svg.as_bytes())[0], NOTHING, "{content}");
-        let white = mapped(&svg, |_| Some(Color::white()));
-        assert_eq!(seen(white.as_bytes()), [NOTHING, WHITE], "{white}");
+        let svg = format!(r#"<svg {NS}><a fill="red"/>{content}</svg>"#);
+        assert_eq!(map_colors(svg.as_bytes(), |_| Some(Color::white())), None, "{content}");
     }
-    // Nor does darkening hide what a white mask shows.
-    let svg = format!(
-        r#"<svg {NS} viewBox="0 0 100 50"><mask id="m" fill="white"><rect width="100" height="50"/></mask>{shape}</svg>"#
-    );
-    let black = mapped(&svg, |_| Some(Color::black()));
-    assert_eq!(seen(black.as_bytes()), [[0, 0, 0, 255]; 2]);
+    // The shadow a drawing program makes looks at the opacity alone, and a
+    // clip path at the outline.
+    let same = r#"<filter id="f"><feColorMatrix values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0"/></filter><clipPath id="c"><path d="M0 0" fill="none"/></clipPath>"#;
+    assert!(whitened(same).contains(same));
 }
 
+/// A sheet that tells elements apart by where they stand still does.
 #[test]
-fn a_picture_whose_masks_cannot_be_followed_stays() {
-    let mask = r#"<mask id="m"><rect width="9" height="9"/></mask>"#;
-    for content in [
-        format!(r#"<style>.a{{fill:white}}</style><g class="a">{mask}</g>"#),
-        format!(r#"<style>g.a b,svg *{{color:white}}</style><g>{mask}</g>"#),
-        r#"<filter id="f"><feColorMatrix type="luminanceToAlpha"/></filter>"#.to_string(),
-        r#"<filter id="f"><feColorMatrix values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 .2 0 0 0 0"/></filter>"#
-            .to_string(),
+fn a_picture_seen_through_keeps_its_sheets() {
+    for (sheet, second) in [
+        ("svg>rect", ""),
+        ("svg>rect:first-child", r#"<rect fill="none"/>"#),
     ] {
-        let svg = format!("<svg {NS}>{content}</svg>");
-        assert_eq!(map_colors(svg.as_bytes(), |_| Some(Color::white())), None);
+        let svg = format!(
+            r#"<!-- a --><svg {NS} x="9" width="100px" viewBox="0 0 200 100"><rect width="200" height="100" fill="blue"/>{second}<style>{sheet}{{fill:red}}svg{{opacity:1}}</style></svg>"#
+        );
+        let thin = with_opacity(svg.as_bytes(), 0.5).unwrap();
+        // The height is that of the box; the drawing lies in the middle.
+        let tree = resvg::usvg::Tree::from_data(&thin, &resvg::usvg::Options::default()).unwrap();
+        assert_eq!((tree.size().width(), tree.size().height()), (100.0, 100.0));
+        assert_eq!(
+            seen(
+                &svg.replace("width=\"100px\"", "width=\"100px\" height=\"50\"")
+                    .into_bytes()
+            ),
+            [[255, 0, 0, 255]; 2]
+        );
+        let half = svg.replace("width=\"100px\"", "width=\"100px\" height=\"50\"");
+        assert_eq!(
+            seen(&with_opacity(half.as_bytes(), 0.5).unwrap()),
+            [[255, 0, 0, 128]; 2]
+        );
     }
-    // The shadow a drawing program makes looks at the opacity alone.
-    let shadow = r#"<filter id="f"><feColorMatrix values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0"/></filter>"#;
-    assert!(whitened(shadow).contains("127 0"));
-    // Masks in masks in masks, each referring to the next.
-    let many: String = (0..20_000)
-        .map(|at| format!(r##"<mask id="m{at}"><use href="#m{}"/></mask>"##, at + 1))
-        .collect();
-    assert!(whitened(&many).contains("m19999"));
-    // Long lists of rules, asked at each of many masks, take too long.
-    let sheet = format!("<style>{}b{{fill:red}}</style>", "a,".repeat(100_000));
-    let started = std::time::Instant::now();
-    let svg = format!("<svg {NS}>{sheet}{many}</svg>");
-    assert_eq!(map_colors(svg.as_bytes(), |_| Some(Color::white())), None);
-    assert!(started.elapsed().as_secs() < 30);
 }
 
 #[test]
 fn a_colour_may_be_taken_out() {
-    let change = ImageColorChange {
-        from: Color::new(255, 0, 0),
-        to: Color::white(),
-        to_alpha: 0,
-    };
-    let svg = r##"<svg><a fill="#FF0000" stroke="blue"/><stop stop-color="red"/></svg>"##;
+    let red = Color::new(255, 0, 0);
+    let svg = r##"<svg fill="none"><a fill="#FF0000" stroke="blue" color="red"/><stop stop-color="red"/></svg>"##;
     assert_eq!(
-        String::from_utf8(change_color(svg.as_bytes(), change).unwrap()).unwrap(),
-        r##"<svg><a fill="none" stroke="blue"/><stop stop-color="red"/></svg>"##
+        mapped(svg, |color| (color != red).then_some(color)),
+        r##"<svg fill="none"><a fill="none" stroke="blue" color="rgba(0, 0, 0, 0)"/><stop stop-color="red"/></svg>"##
     );
 }
 
 #[test]
 fn a_picture_without_a_box_has_its_size() {
-    let sized = |root: &str| SvgText::parse(root).unwrap().view_box();
+    let sized = |root: &str| SvgText::parse(root).unwrap().size();
     assert_eq!(
         sized("<svg width='72pt' height='1in'/>"),
-        Some([0.0, 0.0, 96.0, 96.0])
+        Some((96.0, 96.0))
     );
+    assert_eq!(sized("<svg viewBox=' 1,2 3 4 '/>"), Some((3.0, 4.0)));
     assert_eq!(
-        sized("<svg viewBox=' 1,2 3 4 '/>"),
-        Some([1.0, 2.0, 3.0, 4.0])
+        sized("<svg viewBox='0 0 3 4' width='100%' height='8'/>"),
+        Some((3.0, 8.0))
     );
     for none in [
         "<svg/>",
@@ -223,5 +217,19 @@ fn a_picture_without_a_box_has_its_size() {
         "<svg width='é' height='9'/>",
     ] {
         assert_eq!(sized(none), None);
+    }
+}
+
+#[test]
+fn words_in_a_picture_are_found() {
+    for (content, holds) in [
+        ("<rect/>", false),
+        (r#"<image href="data:image/png;base64,AA"/>"#, false),
+        ("<g><text>a</text></g>", true),
+        (r#"<image href="data:image/svg+xml,a"/>"#, true),
+        ("<broken", true),
+    ] {
+        let svg = format!("<svg {NS}>{content}</svg>");
+        assert_eq!(may_hold_text(svg.as_bytes()), holds, "{content}");
     }
 }
