@@ -1314,3 +1314,29 @@ fn a_string_told_not_to_wrap_stays_on_its_line() {
     let line = draw(0x1000);
     assert!(line.contains(">One two three</text>"), "{line}");
 }
+
+/// GDI looks a font's ascent up by its size, and rounds nothing.
+#[test]
+fn text_hangs_by_the_fonts_table_of_heights() {
+    let baseline = |height: i16, charset: u8| {
+        let svg = svg(&wmf(
+            300,
+            200,
+            &[
+                wmf_font(height, charset, "Arial"),
+                wmf_select(0),
+                wmf_text(10, 0, b"AB", 12),
+            ],
+        ));
+        (
+            attribute(&svg, "text", "y")[0],
+            attribute(&svg, "text", "font-size")[0],
+        )
+    };
+    // The share of 0.905 gives 18.1, 21.7 and 90.5.
+    assert_eq!(baseline(-20, 0), (19.0, 20.0));
+    assert_eq!(baseline(-24, 0), (21.0, 24.0));
+    assert_eq!(baseline(-100, 0), (90.0, 100.0));
+    // A cell of 23 holds 19 and 4, the size 20.
+    assert_eq!(baseline(23, 0), (19.0, 20.0));
+}

@@ -11,6 +11,7 @@ pub(crate) mod font_index;
 pub mod font_kern;
 pub mod font_subst;
 mod frame_raster;
+pub(crate) mod gdi_heights;
 pub mod pdf;
 mod picture_metadata;
 mod powerpoint_line_paint;
