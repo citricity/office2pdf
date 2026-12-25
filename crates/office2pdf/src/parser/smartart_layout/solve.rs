@@ -135,6 +135,18 @@ impl<'a, 'm> Solver<'a, 'm> {
             }
             self.settle();
         }
+        // A tree whose shapes and gaps are stated as lengths, which nothing
+        // in the frame changes, is drawn as large as they say and then
+        // reduced as a whole, its text with it.
+        let zoom = if self.is_family(0) && !self.exhausted() {
+            let ratio = self.overflow(0);
+            ratio[0].min(ratio[1]).clamp(1.0e-3, 1.0)
+        } else {
+            1.0
+        };
+        if zoom < 1.0 - TOLERANCE {
+            self.frame = self.frame.map(|extent| extent / zoom);
+        }
         self.evaluate();
         self.arrange(0);
         let size = self.nodes[0].solve.size;
@@ -149,6 +161,40 @@ impl<'a, 'm> Solver<'a, 'm> {
             }
         }
         self.evaluate();
+        if zoom < 1.0 - TOLERANCE {
+            self.reduce(zoom);
+        }
+    }
+
+    /// Multiply every length and font size worked out so far.
+    fn reduce(&mut self, factor: f64) {
+        self.frame = self.frame.map(|extent| extent * factor);
+        for node in &mut self.nodes {
+            let state = &mut node.solve;
+            let maybe = (node.values.iter_mut())
+                .chain(&mut state.grown)
+                .chain(&mut state.ceiling)
+                .chain(&mut state.settled)
+                .chain([
+                    &mut state.spacing,
+                    &mut state.connector_gap,
+                    &mut state.ring,
+                ])
+                .flatten();
+            let known = (state.font_cap.iter_mut())
+                .chain(&mut state.size)
+                .chain(&mut state.natural)
+                .chain(&mut state.at)
+                .chain(&mut state.anchor)
+                .chain(&mut state.content);
+            for length in maybe.chain(known) {
+                *length *= factor;
+            }
+        }
+    }
+
+    fn is_family(&self, index: usize) -> bool {
+        matches!(self.nodes[index].algorithm.kind, "hierRoot" | "hierChild")
     }
 
     fn exhausted(&self) -> bool {
@@ -227,10 +273,11 @@ impl<'a, 'm> Solver<'a, 'm> {
         // A family is as large as its members, even where a size is stated for
         // every shape that stands for a point.
         let kind = self.nodes[index].algorithm.kind;
-        let is_family =
-            |index: usize| matches!(self.nodes[index].algorithm.kind, "hierRoot" | "hierChild");
         if own_extent(&self.nodes, index, axis).is_some()
-            && !(is_family(index) && self.nodes[index].parent.is_some_and(is_family))
+            && !(self.is_family(index)
+                && self.nodes[index]
+                    .parent
+                    .is_some_and(|parent| self.is_family(parent)))
         {
             return true;
         }

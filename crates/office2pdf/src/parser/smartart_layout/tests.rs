@@ -911,3 +911,26 @@ fn a_rule_between_entries_is_flat() {
     assert_at(&drawn[1], [0.0, 25.0, 100.0, 0.0]);
     assert_at(&drawn[2], [0.0, 25.0, 100.0, 25.0]);
 }
+
+/// A chart of people whose boxes and gaps are stated as lengths is reduced as
+/// a whole to its frame, its text with it.
+#[test]
+fn a_tree_of_stated_lengths_is_reduced_as_a_whole() {
+    let layout = definition(
+        "<dgm:alg type=\"hierChild\"/><dgm:shape/><dgm:constrLst>\
+         <dgm:constr type=\"sibSp\" val=\"30\"/></dgm:constrLst>\
+         <dgm:forEach axis=\"ch\" ptType=\"node\"><dgm:layoutNode name=\"root\">\
+         <dgm:alg type=\"hierRoot\"/><dgm:shape/>\
+         <dgm:layoutNode name=\"node\" styleLbl=\"node1\"><dgm:alg type=\"tx\"/>\
+         <dgm:shape type=\"rect\"/><dgm:presOf axis=\"self\"/><dgm:constrLst>\
+         <dgm:constr type=\"w\" val=\"60\"/><dgm:constr type=\"h\" val=\"30\"/>\
+         <dgm:constr type=\"primFontSz\" val=\"30\"/></dgm:constrLst>\
+         </dgm:layoutNode></dgm:layoutNode></dgm:forEach>",
+    );
+    let points = [("1", "doc", "One"), ("2", "doc", "Two")];
+    let drawing = draw(&data(&points, "", ""), &layout, None).unwrap();
+    let drawn = shapes(&drawing);
+    assert_at(&drawn[0], [0.0, 15.0, 40.0, 20.0]);
+    assert_at(&drawn[1], [60.0, 15.0, 40.0, 20.0]);
+    assert!(drawing.contains("sz=\"2000\""), "{drawing}");
+}
