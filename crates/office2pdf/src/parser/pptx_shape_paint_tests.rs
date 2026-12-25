@@ -474,3 +474,32 @@ fn the_references_alpha_is_the_plain_colours_only() {
         .expect("the plain colour");
     assert_eq!(shape.opacity, Some(0.3));
 }
+
+/// Two faces side by side in the left half of a freeform's box show the two
+/// halves of its gradient, not two quarters.
+#[test]
+fn a_freeforms_faces_share_the_gradient_over_what_is_drawn() {
+    let paint = r#"<a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:srgbClr val="FFFF00"/></a:gs><a:gs pos="100000"><a:srgbClr val="00B0F0"/></a:gs></a:gsLst><a:lin ang="0" scaled="0"/></a:gradFill>"#;
+    let face = |tone: &str, from: u32, to: u32| {
+        format!(
+            r#"<a:path w="100" h="100"{tone}><a:moveTo><a:pt x="{from}" y="0"/></a:moveTo><a:lnTo><a:pt x="{to}" y="0"/></a:lnTo><a:lnTo><a:pt x="{to}" y="50"/></a:lnTo><a:lnTo><a:pt x="{from}" y="50"/></a:lnTo><a:close/></a:path>"#
+        )
+    };
+    let faces = [face(r#" fill="lighten""#, 0, 25), face("", 25, 50)].concat();
+    let page = page(&[sp(
+        "",
+        &format!("{XFRM}<a:custGeom><a:pathLst>{faces}</a:pathLst></a:custGeom>{paint}"),
+        "",
+    )]);
+    let windows: Vec<(f64, f64)> = page
+        .elements
+        .iter()
+        .map(|element| get_shape(element).gradient_fill.as_ref().unwrap())
+        .map(|gradient| gradient.window.expect("a part of the gradient"))
+        .collect();
+    let expected = [(0.0, 0.5), (0.5, 1.0)];
+    assert_eq!(windows.len(), expected.len());
+    for ((from, to), (first, last)) in windows.iter().zip(expected) {
+        assert!((from - first).abs() < 1e-9 && (to - last).abs() < 1e-9);
+    }
+}
