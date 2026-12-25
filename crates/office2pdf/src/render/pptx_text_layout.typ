@@ -672,22 +672,31 @@
   let eps = 0.02
   let column-gap = gap
 
-  // Columns: filled one after another, or evenly when that needs too many.
+  // Columns are filled one after another. Where the box is too low for that,
+  // they become as high as it takes to share the lines, and higher by a share
+  // of those left over until none are.
   let col-lines = (lines,)
   if cols > 1 {
-    let split = ()
-    let col = ()
-    let y = 0
-    for l in lines {
-      if col.len() > 0 and y + l.before + l.adv > h + eps { split.push(col); col = (); y = 0 }
-      y += l.before + l.adv
-      col.push(l)
+    let split(height) = {
+      let first = 0
+      let y = 0
+      for (i, l) in lines.enumerate() {
+        let need = l.adv + if i > first or l.outer { l.before } else { 0 }
+        if i > first and y + need > height + eps { (lines.slice(first, i),); first = i; y = 0; need = l.adv + if l.outer { l.before } else { 0 } }
+        y += need
+      }
+      (lines.slice(first),)
     }
-    split.push(col)
-    if split.len() > cols {
-      split = lines.chunks(calc.ceil(lines.len() / cols))
+    col-lines = split(h)
+    let height = h
+    for turn in range(60) {
+      if col-lines.len() <= cols { break }
+      let share = o2p-pptx-height(lines) / cols
+      let left = o2p-pptx-height(col-lines.slice(cols).join()) / cols
+      height = if turn == 0 and share > h { share } else { height + left * calc.max(turn - 20, 1) }
+      col-lines = split(height)
     }
-    col-lines = split
+    if col-lines.len() > cols { col-lines = lines.chunks(calc.ceil(lines.len() / cols)) }
   }
   let total = calc.max(..col-lines.map(o2p-pptx-height))
   let head = if anchor == 1 { (h - total) / 2 } else if anchor == 2 { h - total } else { 0 }

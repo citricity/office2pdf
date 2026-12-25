@@ -807,6 +807,33 @@ fn text_continues_in_the_next_column() {
     assert_near(lines[2].y, lines[0].y);
 }
 
+/// As many lines as PowerPoint put into each column of boxes too low for them.
+#[test]
+fn columns_too_low_for_their_text_grow_until_they_hold_it() {
+    let columns = |count: u8, height: f64, sizes: &[f64]| {
+        let paragraphs = sizes.iter().map(|size| vec![run("x", FACE, *size)]);
+        let glyphs = Text::of(paragraphs.collect())
+            .size(300.0, height)
+            .body(|body| body.columns = count.into())
+            .glyphs();
+        let mut lines = vec![0; usize::from(count)];
+        for glyph in glyphs {
+            lines[((glyph.x - LEFT) / 300.0 * f64::from(count)).round() as usize] += 1;
+        }
+        lines
+    };
+    assert_eq!(columns(2, 60.0, &[12.0; 11]), [6, 5]);
+    let sizes = [
+        18.0, 28.0, 12.0, 12.0, 8.0, 12.0, 12.0, 12.0, 12.0, 18.0, 12.0, 12.0, 8.0, 8.0, 28.0,
+    ];
+    assert_eq!(columns(3, 40.0, &sizes), [5, 6, 4]);
+    assert_eq!(columns(2, 40.0, &[12.0, 12.0, 12.0, 12.0, 60.0]), [4, 1]);
+    // One line far higher than the rest still ends.
+    let mut sizes = vec![1.0; 300];
+    sizes.extend([90.0, 90.0, 90.0]);
+    assert_eq!(columns(3, 1.0, &sizes).iter().sum::<usize>(), 303);
+}
+
 #[test]
 fn vertical_text_reads_down_from_the_right_edge() {
     let glyphs = Text::new(&["ab", "cd"])
