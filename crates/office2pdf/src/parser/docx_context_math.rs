@@ -25,10 +25,11 @@ pub(in super::super) fn build_math_context_from_xml(doc_xml: Option<&str>) -> Ma
     if let Some(xml) = doc_xml {
         let raw = omml::scan_math_equations(xml);
         for (index, content, display) in raw {
-            equations
-                .entry(index)
-                .or_default()
-                .push(MathEquation { content, display });
+            equations.entry(index).or_default().push(MathEquation {
+                content,
+                display,
+                opens_with: crate::ir::EquationOperator::None,
+            });
         }
     }
 

@@ -81,13 +81,18 @@ pub(super) fn powerpoint_text_body(
                     mark_font_size_pt: entry
                         .paragraph_mark_font_size_pt
                         .unwrap_or(DEFAULT_TEXT_SIZE_PT),
+                    lines_start_together: entry.lines_start_together,
                 }
             })
             .collect(),
         anchor_center: settings.anchor_center,
+        keeps_outer_spacing: settings.keeps_outer_spacing,
         columns: settings.columns,
         column_gap_pt: settings.column_gap_pt,
-        upright_east_asian: settings.upright_east_asian,
+        upright: settings.upright,
+        natural_lines: false,
+        lines_from_left: settings.lines_from_left,
+        overflow: settings.overflow,
     }
 }
 
@@ -139,9 +144,17 @@ impl Numbering {
                     _ => auto_numbering.start_at.unwrap_or(1),
                 };
                 self.levels[level] = Some((auto_numbering.clone(), number));
+                let mut style = marker_style.clone().unwrap_or_default();
+                let text = match circled_code(&auto_numbering.scheme, number) {
+                    Some(code) => {
+                        style.font_family = Some("Wingdings".to_string());
+                        code.to_string()
+                    }
+                    None => format_auto_number(&auto_numbering.scheme, number),
+                };
                 Some(PowerPointMarker {
-                    text: format_auto_number(&auto_numbering.scheme, number),
-                    style: marker_style.clone().unwrap_or_default(),
+                    text,
+                    style,
                     picture: None,
                 })
             }
@@ -151,7 +164,24 @@ impl Numbering {
 
 /// A number in one of DrawingML's `ST_TextAutonumberScheme` forms.
 fn format_auto_number(scheme: &str, number: u32) -> String {
-    let (kind, form) = ["alphaLc", "alphaUc", "arabic", "romanLc", "romanUc"]
+    // The longer of two names that start alike goes first.
+    const KINDS: [&str; 14] = [
+        "alphaLc",
+        "alphaUc",
+        "arabic1",
+        "arabic2",
+        "arabic",
+        "hebrew2",
+        "hindiAlpha1",
+        "hindiAlpha",
+        "hindiNum",
+        "romanLc",
+        "romanUc",
+        "thaiAlpha",
+        "thaiNum",
+        "ea1",
+    ];
+    let (kind, form) = KINDS
         .iter()
         .find_map(|kind| scheme.strip_prefix(kind).map(|form| (*kind, form)))
         .unwrap_or(("", scheme));
@@ -161,18 +191,26 @@ fn format_auto_number(scheme: &str, number: u32) -> String {
         "romanLc" => roman(number).to_lowercase(),
         "romanUc" => roman(number),
         "arabic" => number.to_string(),
+        "arabic1" => nth_letter(number, ARABIC_BY_SHAPE),
+        "arabic2" => nth_letter(number, ARABIC_BY_VALUE),
+        "hebrew2" => hebrew(number),
+        "hindiAlpha" => nth_letter(number, HINDI_VOWELS),
+        "hindiAlpha1" => nth_letter(number, HINDI_CONSONANTS),
+        "hindiNum" => with_digits(number, '\u{0966}'),
+        "thaiAlpha" => nth_letter(number, THAI_CONSONANTS),
+        "thaiNum" => with_digits(number, '\u{0E50}'),
+        "ea1" => ideographic(number),
         _ if scheme.starts_with("circleNum") => return circled(number),
-        _ if scheme.starts_with("ea1") => ideographic(number),
         _ => number.to_string(),
     };
     match form {
         "ParenBoth" => format!("({digits})"),
         "ParenR" => format!("{digits})"),
-        "Plain" | "ea1ChsPlain" | "ea1ChtPlain" | "ea1JpnKorPlain" => digits,
-        "DbPlain" => full_width(&digits),
-        "DbPeriod" => format!("{}\u{FF0E}", full_width(&digits)),
-        "ea1JpnChsDbPeriod" => format!("{digits}\u{FF0E}"),
-        "1Minus" | "2Minus" => format!("{digits}-"),
+        "Plain" | "ChsPlain" | "ChtPlain" | "JpnKorPlain" => digits,
+        "DbPlain" => with_digits(number, '\u{FF10}'),
+        "DbPeriod" => format!("{}\u{FF0E}", with_digits(number, '\u{FF10}')),
+        "JpnChsDbPeriod" => format!("{digits}\u{FF0E}"),
+        "Minus" => format!("{digits}-"),
         _ => format!("{digits}."),
     }
 }
@@ -221,14 +259,73 @@ fn circled(number: u32) -> String {
     .unwrap_or_else(|| number.to_string())
 }
 
-fn full_width(digits: &str) -> String {
-    digits
+/// The Wingdings character of a number in a circle that comes from that font,
+/// which has them up to ten.
+fn circled_code(scheme: &str, number: u32) -> Option<char> {
+    let first = match scheme {
+        "circleNumWdWhitePlain" => 0x81,
+        "circleNumWdBlackPlain" => 0x8C,
+        _ => return None,
+    };
+    char::from_u32(first + number.checked_sub(1).filter(|index| *index < 10)?)
+}
+
+/// The Arabic letters by the numbers they stand for, and in alphabetical order.
+const ARABIC_BY_VALUE: &str = "أبجدهوزحطيكلمنسعفصقرشتثخذضظغ";
+const ARABIC_BY_SHAPE: &str = "أبتثجحخدذرزسشصضطظعغفقكلمنهوي";
+const HINDI_VOWELS: &str = "अआइईउऊऋएऐओऔ";
+const HINDI_CONSONANTS: &str = "कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसह";
+/// Without the two letters no longer written.
+const THAI_CONSONANTS: &str = "กขคงจฉชซฌญฎฏฐฑฒณดตถทธนบปผฝพฟภมยรลวศษสหฬอฮ";
+
+/// The letter of a number in an alphabet, which starts again after its last.
+fn nth_letter(number: u32, letters: &str) -> String {
+    let count = letters.chars().count().max(1);
+    let index = number.saturating_sub(1) as usize % count;
+    letters
         .chars()
-        .map(|digit| match digit {
-            '0'..='9' => char::from_u32(digit as u32 - '0' as u32 + 0xFF10).unwrap_or(digit),
-            other => other,
-        })
+        .nth(index)
+        .map(String::from)
+        .unwrap_or_default()
+}
+
+/// A number in the ten digits that start with `zero`.
+fn with_digits(number: u32, zero: char) -> String {
+    number
+        .to_string()
+        .chars()
+        .filter_map(|digit| char::from_u32(zero as u32 + digit.to_digit(10)?))
         .collect()
+}
+
+/// A number in Hebrew letters, which add up to it.
+fn hebrew(number: u32) -> String {
+    const UNITS: [char; 9] = ['א', 'ב', 'ג', 'ד', 'ה', 'ו', 'ז', 'ח', 'ט'];
+    const TENS: [char; 9] = ['י', 'כ', 'ל', 'מ', 'נ', 'ס', 'ע', 'פ', 'צ'];
+    const HUNDREDS: [char; 4] = ['ק', 'ר', 'ש', 'ת'];
+    let mut rest = number;
+    if !(1..=999).contains(&rest) {
+        return number.to_string();
+    }
+    let mut text = String::new();
+    while rest >= 100 {
+        let hundreds = (rest / 100).min(4);
+        text.push(HUNDREDS[hundreds as usize - 1]);
+        rest -= hundreds * 100;
+    }
+    // Fifteen and sixteen are nine and six or seven, not ten and five or six.
+    if matches!(rest, 15 | 16) {
+        text.push('ט');
+        rest -= 9;
+    }
+    if rest >= 10 {
+        text.push(TENS[rest as usize / 10 - 1]);
+        rest %= 10;
+    }
+    if rest > 0 {
+        text.push(UNITS[rest as usize - 1]);
+    }
+    text
 }
 
 fn ideographic(number: u32) -> String {

@@ -413,8 +413,8 @@ fn test_generate_shape_shadow_all_kinds() {
                     stroke: None,
                     opacity: None,
                     stroke_opacity: None,
+                    stroke_gradient: None,
                     shadow: Some(shadow.clone()),
-                    top_bevel: None,
                     rotation_deg: None,
                 }),
             }],
@@ -510,9 +510,12 @@ fn test_gradient_single_stop_fallback_to_solid() {
             stops: vec![GradientStop {
                 position: 0.5,
                 color: Color::new(255, 128, 0),
+                alpha: None,
             }],
             angle: 0.0,
             path: None,
+            eased: false,
+            ..GradientFill::default()
         }),
         links: Vec::new(),
     });
@@ -544,14 +547,18 @@ fn test_gradient_two_stops_still_works() {
                 GradientStop {
                     position: 0.0,
                     color: Color::new(255, 0, 0),
+                    alpha: None,
                 },
                 GradientStop {
                     position: 1.0,
                     color: Color::new(0, 0, 255),
+                    alpha: None,
                 },
             ],
             angle: 90.0,
             path: None,
+            eased: false,
+            ..GradientFill::default()
         }),
         links: Vec::new(),
     });
@@ -2220,6 +2227,34 @@ fn test_unkerned_run_states_the_decision_on_itself_not_document_wide() {
     );
 }
 
+/// Typst mixes up the glyphs of text set from right to left without kerning,
+/// and the export then loses the whole document. A mark alone turns the spaces
+/// before a number around, and so do the scripts beyond the basic plane.
+#[test]
+fn marks_that_turn_text_around_keep_kerning_on() {
+    let source = |text: &str| {
+        let style = TextStyle {
+            font_family: Some("Arial".to_string()),
+            pair_kerning: Some(PairKerning::Never),
+            ..TextStyle::default()
+        };
+        let page = make_flow_page(vec![styled_paragraph(text, style)]);
+        generate_typst(&make_doc(vec![page])).unwrap().source
+    };
+    for text in [
+        "a \u{200F}   5",
+        "a \u{202B}   b",
+        "a \u{202E}   b",
+        "a \u{2067}   b",
+        "\u{1E900}   \u{1E901}",
+        "\u{10900}   \u{10901}",
+    ] {
+        let source = source(text);
+        assert!(!source.contains("kerning: false"), "{text:?}: {source}");
+    }
+    assert!(source("a \u{200E}   5").contains("kerning: false"));
+}
+
 #[test]
 fn test_run_without_kern_element_emits_kerning_false() {
     // The masthead of 08_newsletter_en: 22pt Arial Bold, centred, which Word
@@ -3219,6 +3254,20 @@ fn test_tracked_run_in_a_substituted_face_stays_unkerned() {
         source.contains("kerning: false"),
         "a tracked run whose face is substituted stays unkerned: {source}"
     );
+}
+
+#[test]
+fn a_spaced_run_on_a_slide_is_kerned_in_a_stand_in_with_the_same_pairs() {
+    use crate::render::font_context::FontSearchContext;
+    let context = FontSearchContext::for_test(Vec::new(), &["Carlito"], &[], &[]);
+    let kerns = |family: &str| {
+        crate::render::font_subst::with_font_search_context(Some(&context), || {
+            crate::render::font_subst::has_kerning_twin(family)
+        })
+    };
+    assert!(kerns("Calibri"));
+    assert!(!kerns("Arial"));
+    assert!(!kerns("Posterama"));
 }
 
 // ── Excel's whole-point advance grid (issue #1088) ───────────────
@@ -4619,4 +4668,27 @@ fn turned_text_takes_no_height_in_its_row() {
         source.contains("#place(bottom + left)[#rotate(90deg, reflow: true)[#box["),
         "text turned down is placed at the cell's bottom left: {source}"
     );
+}
+
+/// What the sheet's grid cannot correct, such as a line of two scripts, is
+/// kerned no more than the rest of the sheet.
+#[test]
+fn text_on_a_sheet_that_the_grid_leaves_alone_is_not_kerned() {
+    // Without a size there is no grid to keep to.
+    let style = TextStyle::default();
+    let written = |style: &TextStyle| {
+        let mut params = String::new();
+        super::text::write_text_params_for_text(&mut params, style, "AV");
+        params
+    };
+    assert!(!written(&style).contains("kerning"));
+    super::text::with_sheet_advance_grid(Some(1.0), || {
+        assert!(written(&style).contains("kerning: false"));
+        // A shape on the sheet may ask for it.
+        let asks = TextStyle {
+            pair_kerning: Some(PairKerning::AtOrAbovePt(0.0)),
+            ..TextStyle::default()
+        };
+        assert!(written(&asks).contains("kerning: true"));
+    });
 }

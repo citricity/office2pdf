@@ -6,7 +6,8 @@ use std::fmt::Write as _;
 use super::dom::Element;
 use super::model::DataModel;
 use super::tree::Node;
-use crate::render::pdf::{powerpoint_line_box_em, text_advance_em};
+use crate::render::pdf::text_advance_em;
+use crate::render::typst_gen::natural_line_shares;
 
 /// Diagram paragraphs are set at 90% line spacing, whatever the theme.
 const LINE_SPACING: f64 = 0.9;
@@ -296,16 +297,18 @@ impl TextBlock {
     }
 }
 
+/// In a diagram a line is as high as its font is.
 fn line_height(family: &str) -> f64 {
-    powerpoint_line_box_em(family).map_or(1.2, |(above, below)| above + below)
+    let (ascent, descent) = natural_line_shares(family);
+    ascent + descent
 }
 
 /// Bullets step in by whole sixteenths of an inch, more for larger text.
 fn bullet_step(size: f64) -> u32 {
     BULLET_STEP_EMU
         * match size as u32 {
-            0..=11 => 1,
-            12..=15 => 2,
+            0..=10 => 1,
+            11..=15 => 2,
             16..=19 => 3,
             20..=26 => 4,
             _ => 5,
@@ -518,4 +521,19 @@ fn text_content(element: &Element, source: &str) -> String {
     quick_xml::escape::unescape(inner)
         .map(|text| text.into_owned())
         .unwrap_or_else(|_| inner.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bullet_step;
+
+    /// The indent of a bullet grows by a step at 11, 16, 20 and 27 points.
+    #[test]
+    fn a_bullets_indent_grows_in_steps() {
+        let steps = |size: f64| bullet_step(size) / bullet_step(8.0);
+        assert_eq!(
+            [10.0, 11.0, 15.0, 16.0, 20.0, 27.0].map(steps),
+            [1, 2, 2, 3, 4, 5]
+        );
+    }
 }

@@ -25,6 +25,13 @@ fn emu(millimetres: f64) -> i64 {
 /// Adjust values as DrawingML counts them. Layouts give fractions, and
 /// degrees for the shapes whose adjustments are angles.
 fn adjustments(node: &Node<'_>) -> Vec<Option<f64>> {
+    let [width, height] = node.solve.size;
+    if let Some(slant) = node.solve.slant
+        && node.outline() == Some("trapezoid")
+        && width.min(height) > 0.0
+    {
+        return vec![Some((slant / width.min(height) * 100_000.0).round())];
+    }
     let Some(list) = node.shape.and_then(|shape| shape.child("adjLst")) else {
         return Vec::new();
     };
@@ -247,6 +254,7 @@ fn write_shape(
     // Outline rectangle before its own turn, and that turn.
     let mut outline = [x, y, width, height];
     let mut turn = node.rotation_deg() + node.solve.angle_deg + node.custom.angle_deg;
+    let mut flip = "";
     if node.is_connector() {
         match connector(solver, index) {
             Some(Connector::Arrow {
@@ -269,6 +277,38 @@ fn write_shape(
                      <a:gd name=\"adj1\" fmla=\"val 60000\"/><a:gd name=\"adj2\" fmla=\"val 50000\"/>\
                      </a:avLst></a:prstGeom>"
                 );
+            }
+            Some(Connector::Arc {
+                frame,
+                breadth,
+                head_deg,
+                start_deg,
+                tip_deg,
+                reversed,
+            }) => {
+                outline = frame;
+                turn = 0.0;
+                flip = if reversed { " flipH=\"1\"" } else { "" };
+                let share = |part: f64| (part * breadth / frame[2] * 100_000.0).round() as i64;
+                let angle = |degrees: f64| (degrees * 60_000.0).round() as i64;
+                let _ = write!(geometry, "<a:prstGeom prst=\"circularArrow\"><a:avLst>");
+                for (index, value) in [
+                    share(0.6),
+                    angle(head_deg),
+                    angle((tip_deg - head_deg).rem_euclid(360.0)),
+                    angle(start_deg),
+                    share(0.7),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let _ = write!(
+                        geometry,
+                        "<a:gd name=\"adj{}\" fmla=\"val {value}\"/>",
+                        index + 1
+                    );
+                }
+                geometry.push_str("</a:avLst></a:prstGeom>");
             }
             Some(Connector::Path(points)) => {
                 turn = 0.0;
@@ -325,7 +365,7 @@ fn write_shape(
     let _ = write!(
         out,
         "<dsp:sp modelId=\"{}\"><dsp:nvSpPr><dsp:cNvPr id=\"0\" name=\"\"/><dsp:cNvSpPr/>\
-         </dsp:nvSpPr><dsp:spPr><a:xfrm rot=\"{}\"><a:off x=\"{}\" y=\"{}\"/>\
+         </dsp:nvSpPr><dsp:spPr><a:xfrm rot=\"{}\"{flip}><a:off x=\"{}\" y=\"{}\"/>\
          <a:ext cx=\"{}\" cy=\"{}\"/></a:xfrm>{geometry}",
         quick_xml::escape::escape(model_id),
         (turn * 60_000.0).round() as i64,

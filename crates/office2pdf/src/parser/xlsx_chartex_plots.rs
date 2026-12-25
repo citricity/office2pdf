@@ -32,11 +32,10 @@ const LABEL_GAP_PT: f64 = 1.0;
 
 /// The plot and shell of a chartEx part whose layout is one of those this
 /// module draws, or `None` for any other.
-pub(crate) fn chartex_ex_plot(
-    xml: &str,
+pub(super) fn chartex_ex_plot(
+    root: &Node,
     book: &umya_spreadsheet::Spreadsheet,
 ) -> Option<(String, ChartExPlot)> {
-    let root = parse_tree(xml)?;
     if root.name != "chartSpace" {
         return None;
     }
@@ -76,7 +75,7 @@ pub(crate) fn chartex_ex_plot(
             .child("legend")
             .map(legend_text_xml)
             .unwrap_or_default(),
-        chart_area: chart_area_xml(&root),
+        chart_area: chart_area_xml(root),
     };
     match layout {
         "boxWhisker" => {
@@ -133,7 +132,7 @@ fn shell_xml(frame: &ShellFrame<'_>, plot_xml: &str, hidden_legend: &[usize]) ->
     let title: &str = &frame.title;
     let mut out = String::new();
     out.push_str(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><c:chart>"#,
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><c:roundedCorners val="0"/><c:chart>"#,
     );
     out.push_str(title);
     let _ = write!(
@@ -630,6 +629,10 @@ fn category_levels(dim: &Node, book: &umya_spreadsheet::Spreadsheet) -> Vec<Vec<
     levels
 }
 
+/// The most one row of a treemap or a sunburst counts for, and one over the
+/// least.
+const LARGEST_TREE_SIZE: f64 = 1e60;
+
 /// The tree a treemap or sunburst draws, largest node first at every level.
 ///
 /// Each row is a path from the outermost level to its deepest non-blank
@@ -669,7 +672,13 @@ fn hierarchy(
     let mut roots: Vec<ChartTreeNode> = Vec::new();
     let mut last_seen: Vec<String> = vec![String::new(); levels.len()];
     for row in 0..rows {
-        let Some(size) = sizes.number(row).filter(|size| *size > 0.0) else {
+        // Sizes are added up, squared and divided, so none may be near the
+        // largest or the smallest number there is.
+        let Some(size) = sizes
+            .number(row)
+            .filter(|size| *size > 0.0)
+            .map(|size| size.clamp(1.0 / LARGEST_TREE_SIZE, LARGEST_TREE_SIZE))
+        else {
             continue;
         };
         let cell = |level: usize| -> String {
@@ -703,6 +712,23 @@ fn hierarchy(
         insert(&mut roots, &path, size, &printed);
     }
     finish(&mut roots, None, show_name, show_value);
+    if series.attr("layoutId") == Some("treemap") {
+        // Office draws equal branches of a treemap in sheet order; those of a
+        // sunburst stay last first.
+        roots.sort_by(|a, b| (b.value.total_cmp(&a.value)).then(a.color_index.cmp(&b.color_index)));
+        let place = series
+            .path(&["layoutPr", "parentLabelLayout"])
+            .and_then(|layout| layout.attr("val"));
+        for branch in roots
+            .iter_mut()
+            .filter(|branch| !branch.children.is_empty())
+        {
+            branch.banner = place == Some("banner");
+            if place == Some("none") {
+                branch.label.clear();
+            }
+        }
+    }
     (!roots.is_empty()).then_some(roots)
 }
 
@@ -726,6 +752,7 @@ fn insert(nodes: &mut Vec<ChartTreeNode>, path: &[String], size: f64, printed: &
             },
             value: 0.0,
             color_index: 0,
+            banner: false,
             children: Vec::new(),
         });
     }
@@ -740,7 +767,10 @@ fn insert(nodes: &mut Vec<ChartTreeNode>, path: &[String], size: f64, printed: &
 /// Sum each parent's size, sort every level largest first, colour every
 /// branch by its top-level node and compose the labels.
 fn finish(nodes: &mut [ChartTreeNode], color: Option<usize>, show_name: bool, show_value: bool) {
-    for node in nodes.iter_mut() {
+    for (index, node) in nodes.iter_mut().enumerate() {
+        // A top-level branch keeps the colour of its place in the sheet,
+        // wherever its size puts it.
+        node.color_index = color.unwrap_or(index);
         if !node.children.is_empty() {
             finish(&mut node.children, color, show_name, show_value);
             node.value = node.children.iter().map(|child| child.value).sum();
@@ -751,10 +781,9 @@ fn finish(nodes: &mut [ChartTreeNode], color: Option<usize>, show_name: bool, sh
     // siblings last first.
     nodes.sort_by(|a, b| a.value.total_cmp(&b.value));
     nodes.reverse();
-    for (index, node) in nodes.iter_mut().enumerate() {
-        let branch = color.unwrap_or(index);
-        node.color_index = branch;
+    for node in nodes.iter_mut() {
         if color.is_none() {
+            let branch: usize = node.color_index;
             for child in node.children.iter_mut() {
                 recolor(child, branch);
             }
@@ -768,7 +797,8 @@ fn finish(nodes: &mut [ChartTreeNode], color: Option<usize>, show_name: bool, sh
         if show_name {
             parts.push(node.name.clone());
         }
-        if show_value {
+        // Only a leaf prints its value.
+        if show_value && node.children.is_empty() {
             parts.push(value_text);
         }
         node.label = parts.join(", ");

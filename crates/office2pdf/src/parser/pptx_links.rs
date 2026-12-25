@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use crate::ir::{Block, FixedElementKind, FixedPage, LinkTarget, Table};
+use crate::ir::{Block, FixedElement, FixedElementKind, FixedPage, LinkTarget, Table};
 use crate::parser::xml_util::{RelationshipEntry, parse_relationships, resolve_relative_path};
 
 const HYPERLINK_RELATIONSHIP_SUFFIX: &str = "/hyperlink";
@@ -110,7 +110,11 @@ impl<'a> PartLinks<'a> {
 pub(super) fn remap_page_links(page: &mut FixedPage, remap: &dyn Fn(usize) -> Option<usize>) {
     page.links
         .retain_mut(|area| remap_target(&mut area.target, remap));
-    for element in &mut page.elements {
+    remap_elements(&mut page.elements, remap);
+}
+
+fn remap_elements(elements: &mut [FixedElement], remap: &dyn Fn(usize) -> Option<usize>) {
+    for element in elements {
         let mut kind: &mut FixedElementKind = &mut element.kind;
         if let FixedElementKind::Projected(projected) = kind {
             kind = &mut projected.element.kind;
@@ -121,6 +125,10 @@ pub(super) fn remap_page_links(page: &mut FixedPage, remap: &dyn Fn(usize) -> Op
         match kind {
             FixedElementKind::TextBox(text_box) => remap_blocks(&mut text_box.content, remap),
             FixedElementKind::Table(table) => remap_table(table, remap),
+            FixedElementKind::Effected(effected) => {
+                remap_elements(&mut effected.body, remap);
+                remap_elements(&mut effected.text, remap);
+            }
             _ => {}
         }
     }

@@ -268,9 +268,8 @@ fn a_picture_without_an_image_of_its_own_leaves_a_blank_frame() {
         let elements = parse(&preview(blip, ""), Vec::new());
         assert_eq!(elements.len(), 1);
         assert_eq!(bounds(&elements[0]), [100.0, 50.0, 200.0, 100.0]);
-        let frame = get_shape(&elements[0]);
-        assert_eq!(frame.fill, Some(Color::white()));
-        assert_eq!(frame.stroke.as_ref().unwrap().color, Color::black());
+        let frame = String::from_utf8_lossy(&get_image(&elements[0]).data).into_owned();
+        assert!(frame.contains(r##"stroke="#000""##), "{frame}");
     }
 }
 
@@ -288,6 +287,210 @@ fn a_preset_outline_crops_the_picture() {
     let elements = parse(&picture, vec![image("rId3", "image1.wmf", green_wmf())]);
     let svg = String::from_utf8_lossy(&get_image(&elements[0]).data).into_owned();
     assert!(svg.contains("<clipPath"), "{svg}");
+}
+
+/// The first two corners round by the first adjustment, the others by the
+/// second.
+#[test]
+fn a_crop_to_a_preset_takes_all_its_adjustments() {
+    let clip = |preset: &str, adjustments: &str| {
+        let picture = preview(r#"<a:blip r:embed="rId3"/>"#, "")
+            .replace(r#"prst="rect""#, &format!(r#"prst="{preset}""#))
+            .replacen(
+                "<a:avLst/>",
+                &format!("<a:avLst>{adjustments}</a:avLst>"),
+                1,
+            );
+        let elements = parse(&picture, vec![image("rId3", "image1.wmf", green_wmf())]);
+        let svg = String::from_utf8_lossy(&get_image(&elements[0]).data).into_owned();
+        let start = svg.find("<clipPath").expect("a clip");
+        svg[start..start + svg[start..].find("</clipPath>").unwrap()].to_string()
+    };
+    let gd = |name: &str, value: u32| format!(r#"<a:gd name="{name}" fmla="val {value}"/>"#);
+    let top = clip("round2SameRect", &(gd("adj1", 40_000) + &gd("adj2", 0)));
+    let both = clip(
+        "round2SameRect",
+        &(gd("adj1", 40_000) + &gd("adj2", 40_000)),
+    );
+    assert_ne!(both, top);
+}
+
+/// Whether the clip of a converted picture shows the point, each of its paths
+/// even-odd on its own. The WMF's window is 100 by 50.
+fn shows(svg: &[u8], x: f64, y: f64) -> bool {
+    let svg = String::from_utf8_lossy(svg);
+    let start = svg.find("<clipPath").expect("a clip");
+    let clip = &svg[start..start + svg[start..].find("</clipPath>").unwrap()];
+    clip.split("<path").skip(1).any(|path| {
+        let path = path.split(" d=\"").nth(1).unwrap();
+        let mut crossings = 0;
+        for outline in path.split('"').next().unwrap().split('Z') {
+            let numbers: Vec<f64> = outline
+                .split([' ', 'M', 'L'])
+                .filter_map(|word| word.parse().ok())
+                .collect();
+            let points: Vec<(f64, f64)> = numbers.chunks(2).map(|at| (at[0], at[1])).collect();
+            for (at, &(x1, y1)) in points.iter().enumerate() {
+                let (x2, y2) = points[(at + 1) % points.len()];
+                if (y1 > y) != (y2 > y) && x < x1 + (y - y1) / (y2 - y1) * (x2 - x1) {
+                    crossings += 1;
+                }
+            }
+        }
+        crossings % 2 == 1
+    })
+}
+
+/// The eyes of a smiley lie on its face, and icons on their buttons: they are
+/// no holes in the picture.
+#[test]
+fn a_face_on_a_face_cuts_no_hole() {
+    for preset in [
+        "smileyFace",
+        "actionButtonHome",
+        "actionButtonReturn",
+        "foldedCorner",
+        "cube",
+    ] {
+        let picture = preview(r#"<a:blip r:embed="rId3"/>"#, "")
+            .replace(r#"prst="rect""#, &format!(r#"prst="{preset}""#));
+        let elements = parse(&picture, vec![image("rId3", "image1.wmf", green_wmf())]);
+        let svg = &get_image(&elements[0]).data;
+        for step in 0..60 {
+            let share = f64::from(step) / 59.0;
+            // A little off the middle, where no edge runs along the scan.
+            for y in [19.3, 24.7] {
+                let x = 22.3 + 55.0 * share;
+                assert!(shows(svg, x, y), "{preset} has a hole at {x} {y}");
+            }
+            let (x, y) = (50.3, 12.6 + 25.0 * share);
+            assert!(shows(svg, x, y), "{preset} has a hole at {x} {y}");
+        }
+    }
+}
+
+/// PDF/A-1b knows no soft mask, which the PDF writer takes for a clip of
+/// several paths, and other output shows seams where they meet.
+#[test]
+fn a_picture_on_several_faces_is_cut_by_one_path() {
+    use crate::config::PdfStandard;
+    let picture = preview(r#"<a:blip r:embed="rId3"/>"#, "").replace(r#""rect""#, r#""cube""#);
+    let slide = make_slide_xml(&[picture]);
+    let data = build_test_pptx_with_images(
+        SLIDE_CX,
+        SLIDE_CY,
+        &[(slide, vec![image("rId3", "image1.wmf", green_wmf())])],
+    );
+    for standard in [None, Some(PdfStandard::PdfA1b)] {
+        let options = ConvertOptions {
+            pdf_standard: standard,
+            ..ConvertOptions::default()
+        };
+        let (doc, _warnings) = PptxParser.parse(&data, &options).unwrap();
+        let output = crate::render::typst_gen::generate_typst_with_options(&doc, &options).unwrap();
+        let pdf = crate::render::pdf::compile_to_pdf(
+            &output.source,
+            &output.images,
+            standard,
+            &[],
+            false,
+            false,
+        )
+        .expect("a document");
+        let has_mask = pdf.windows(6).any(|part| part == b"/SMask");
+        assert!(!has_mask, "{standard:?}");
+    }
+}
+
+/// What fills the box of a transparent picture lies under all of its faces.
+#[test]
+fn the_fill_behind_a_picture_has_no_holes() {
+    for preset in ["smileyFace", "foldedCorner"] {
+        let fill = r#"<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>"#;
+        let picture = preview(r#"<a:blip r:embed="rId3"/>"#, fill)
+            .replace(r#""rect""#, &format!(r#""{preset}""#));
+        let elements = parse(&picture, vec![image("rId3", "image1.wmf", green_wmf())]);
+        let FixedElementKind::Shape(shape) = &elements[0].kind else {
+            panic!("no fill behind {preset}");
+        };
+        let ShapeKind::Path { subpaths } = &shape.kind else {
+            panic!("no outline: {:?}", shape.kind);
+        };
+        assert_eq!(subpaths.len(), 1, "{preset}");
+    }
+}
+
+/// Neither do they when the picture stays upright on the turned shape.
+#[test]
+fn an_upright_picture_shows_on_every_face_of_a_turned_shape() {
+    for geometry in [
+        r#"<a:prstGeom prst="foldedCorner"><a:avLst/></a:prstGeom>"#,
+        r#"<a:prstGeom prst="cube"><a:avLst/></a:prstGeom>"#,
+        r#"<a:prstGeom prst="can"><a:avLst/></a:prstGeom>"#,
+        r#"<a:prstGeom prst="leftBracket"><a:avLst/></a:prstGeom>"#,
+        r#"<a:custGeom><a:pathLst><a:path w="9" h="9" fill="lighten"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="9" y="0"/></a:lnTo><a:lnTo><a:pt x="9" y="9"/></a:lnTo><a:lnTo><a:pt x="0" y="9"/></a:lnTo></a:path><a:path w="9" h="9"><a:moveTo><a:pt x="2" y="2"/></a:moveTo><a:lnTo><a:pt x="7" y="2"/></a:lnTo><a:lnTo><a:pt x="7" y="7"/></a:lnTo><a:lnTo><a:pt x="2" y="7"/></a:lnTo></a:path></a:pathLst></a:custGeom>"#,
+    ] {
+        let shape = format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="s"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm rot="5400000"><a:off x="1270000" y="635000"/><a:ext cx="2540000" cy="1270000"/></a:xfrm>{geometry}<a:blipFill rotWithShape="0"><a:blip r:embed="rId3"/><a:stretch><a:fillRect/></a:stretch></a:blipFill><a:ln><a:noFill/></a:ln></p:spPr></p:sp>"#
+        );
+        let elements = parse(&shape, vec![image("rId3", "image1.wmf", green_wmf())]);
+        let svg = &get_image(&elements[0]).data;
+        for step in 0..60 {
+            let x = 22.3 + 55.0 * f64::from(step) / 59.0;
+            assert!(shows(svg, x, 24.7), "{geometry} has a hole at {x}");
+        }
+    }
+}
+
+/// A shape with a picture fill that keeps to the page or not.
+fn filled(attributes: &str, geometry: &str, with_shape: bool) -> Vec<FixedElement> {
+    let shape = format!(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="s"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm{attributes}><a:off x="1270000" y="635000"/><a:ext cx="2540000" cy="1270000"/></a:xfrm>{geometry}<a:blipFill rotWithShape="{}"><a:blip r:embed="rId3"/><a:stretch><a:fillRect/></a:stretch></a:blipFill><a:ln><a:noFill/></a:ln></p:spPr></p:sp>"#,
+        u8::from(with_shape)
+    );
+    parse(&shape, vec![image("rId3", "image1.wmf", green_wmf())])
+}
+
+#[test]
+fn an_upright_picture_is_cut_to_a_turned_ellipse_too() {
+    let ellipse = r#"<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom>"#;
+    let elements = filled(r#" rot="1800000""#, ellipse, false);
+    let svg = &get_image(&elements[0]).data;
+    assert!(shows(svg, 50.3, 24.7));
+    assert!(!shows(svg, 2.0, 2.0) && !shows(svg, 98.0, 48.0));
+}
+
+/// PowerPoint fills no part of a connector, whatever its box.
+#[test]
+fn a_connector_shows_nothing_of_its_picture() {
+    let picture = preview(r#"<a:blip r:embed="rId3"/>"#, "")
+        .replace(r#"prst="rect""#, r#"prst="bentConnector3""#);
+    let elements = parse(&picture, vec![image("rId3", "image1.wmf", green_wmf())]);
+    let svg = &get_image(&elements[0]).data;
+    assert!(!shows(svg, 50.3, 24.7) && !shows(svg, 10.0, 10.0));
+}
+
+/// The picture is stretched over what is drawn, on a turned shape as well.
+#[test]
+fn a_freeforms_picture_fits_what_is_drawn() {
+    let quarter = r#"<a:custGeom><a:pathLst><a:path w="10" h="10"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="5" y="0"/></a:lnTo><a:lnTo><a:pt x="5" y="5"/></a:lnTo><a:lnTo><a:pt x="0" y="5"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>"#;
+    let near = |actual: [f64; 4], expected: [f64; 4]| {
+        let far = |(a, b): (&f64, &f64)| (a - b).abs() > 0.01;
+        assert!(!actual.iter().zip(&expected).any(far), "{actual:?}");
+    };
+    near(
+        bounds(&filled("", quarter, true)[0]),
+        [100.0, 50.0, 100.0, 50.0],
+    );
+    near(
+        bounds(&filled(r#" flipH="1""#, quarter, true)[0]),
+        [200.0, 50.0, 100.0, 50.0],
+    );
+    // Turned by a quarter about (200, 100), its middle comes to (225, 50).
+    near(
+        bounds(&filled(r#" rot="5400000""#, quarter, true)[0]),
+        [175.0, 25.0, 100.0, 50.0],
+    );
 }
 
 #[test]

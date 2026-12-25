@@ -383,15 +383,15 @@ fn build_part_image_map<R: Read + Seek>(
         .filter_map(|(id, path)| {
             let mut bytes: Vec<u8> = Vec::new();
             archive.by_name(&path).ok()?.read_to_end(&mut bytes).ok()?;
-            let image = match image::load_from_memory(&bytes) {
-                Ok(image) => image,
-                Err(_) if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => {
+            let image = match crate::render::load_picture(&bytes) {
+                Some(image) => image,
+                None if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => {
                     return Some((
                         id.clone(),
                         super::image_assets::normalize_png_preview(&bytes, &id, warnings),
                     ));
                 }
-                Err(_) => return None,
+                None => return None,
             };
             let mut png = Cursor::new(Vec::new());
             image.write_to(&mut png, image::ImageFormat::Png).ok()?;
@@ -2145,8 +2145,8 @@ fn default_anchor_shape() -> crate::ir::Shape {
         rotation_deg: None,
         opacity: None,
         stroke_opacity: None,
+        stroke_gradient: None,
         shadow: None,
-        top_bevel: None,
     }
 }
 
@@ -2193,7 +2193,11 @@ pub(in crate::parser) fn parse_docx_shape_gradient(
                     crate::parser::drawingml::parse_color_from_start(reader, element, &scheme)
                 };
                 if let (Some(position), Some(color)) = (pending_position, parsed.color) {
-                    stops.push(crate::ir::GradientStop { position, color });
+                    stops.push(crate::ir::GradientStop {
+                        position,
+                        color,
+                        alpha: None,
+                    });
                     pending_position = None;
                 }
             }
@@ -2211,6 +2215,8 @@ pub(in crate::parser) fn parse_docx_shape_gradient(
         stops,
         angle,
         path: None,
+        eased: false,
+        ..crate::ir::GradientFill::default()
     })
 }
 

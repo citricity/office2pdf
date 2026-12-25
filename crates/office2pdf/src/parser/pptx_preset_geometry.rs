@@ -6,7 +6,12 @@
 //! primitive of their own (rectangle, ellipse, line, …) keep it; the rest come
 //! from those definitions, as does every preset's text rectangle.
 
-use crate::ir::{ArrowHead, FixedElement, FixedElementKind, Shape, ShapeKind, Subpath};
+use std::borrow::Cow;
+
+use crate::ir::{
+    ArrowHead, BorderLineStyle, BorderSide, Color, FixedElement, FixedElementKind, GradientFill,
+    LineCap, LineJoin, Shape, ShapeKind, Subpath,
+};
 use crate::parser::units::emu_to_pt;
 
 use super::custom_geometry::{
@@ -46,12 +51,27 @@ pub(super) fn evaluate_preset(
     if width < 0 || height < 0 || (width == 0 && height == 0) {
         return None;
     }
-    let definition: &str = super::cached_presets::definition(preset)?;
-    Some(parse_preset_geometry(
-        definition,
+    let mut definition = Cow::Borrowed(super::cached_presets::definition(preset)?);
+    if preset == "pie" {
+        // The standard's file swaps two sides of this one text rectangle.
+        definition = Cow::Owned(definition.replacen(r#"t="ir" r="it""#, r#"t="it" r="ir""#, 1));
+    }
+    let mut geometry = parse_preset_geometry(
+        &definition,
         ShapeExtent::new(width as f64, height as f64),
         adjustments,
-    ))
+    );
+    if !definition.contains("<rect ") {
+        // A line, or a chart's cross: text starts at its top left corner and
+        // finds no room there.
+        geometry.text_rect = Some(GeometryTextRect::default());
+    }
+    if preset.starts_with("chart") {
+        // The definition strokes the cross before it fills the box around it;
+        // PowerPoint shows the cross.
+        geometry.painted_paths.reverse();
+    }
+    Some(geometry)
 }
 
 fn is_connector(preset: &str) -> bool {
@@ -156,7 +176,7 @@ pub(super) fn resolve_paths(
 
 /// DrawingML applies `flipH`/`flipV` about the shape box's centre, and a path
 /// normalized to that box mirrors on each axis (issue #1418).
-fn flip_subpaths(subpaths: &mut [Subpath], flip_h: bool, flip_v: bool) {
+pub(super) fn flip_subpaths(subpaths: &mut [Subpath], flip_h: bool, flip_v: bool) {
     for vertex in subpaths
         .iter_mut()
         .flat_map(|subpath| &mut subpath.vertices)
@@ -196,6 +216,48 @@ fn is_full_box(rect: &GeometryTextRect) -> bool {
         && (rect.bottom - 1.0).abs() < SLACK
 }
 
+/// The left, top, right and bottom that subpaths reach.
+pub(super) fn reach<'a>(subpaths: impl IntoIterator<Item = &'a Subpath>) -> [f64; 4] {
+    subpaths
+        .into_iter()
+        .flat_map(|subpath| &subpath.vertices)
+        .fold(
+            [f64::MAX, f64::MAX, f64::MIN, f64::MIN],
+            |[left, top, right, bottom], &(x, y)| {
+                [left.min(x), top.min(y), right.max(x), bottom.max(y)]
+            },
+        )
+}
+
+/// The part of its shape's linear gradient that one of several paths shows:
+/// the gradient lies on all it paints, not on each face of it.
+fn shown_part(
+    gradient: &GradientFill,
+    face: [f64; 4],
+    drawn: [f64; 4],
+    (width, height): (f64, f64),
+) -> Option<(f64, f64)> {
+    let (sin, cos) = gradient.angle.to_radians().sin_cos();
+    // A box's middle along the gradient, and how long the gradient is on it.
+    let along = |[left, top, right, bottom]: [f64; 4]| {
+        (
+            ((left + right) * width * cos + (top + bottom) * height * sin) / 2.0,
+            (right - left) * width * cos.abs() + (bottom - top) * height * sin.abs(),
+        )
+    };
+    let ((middle, length), (whole_middle, whole_length)) = (along(face), along(drawn));
+    let middle: f64 = 0.5 + (middle - whole_middle) / whole_length;
+    let reach: f64 = length / whole_length;
+    if !middle.is_finite() || !reach.is_finite() || reach < 0.0 {
+        return gradient.window;
+    }
+    // A line across the gradient has one of its colours all along.
+    let reach: f64 = reach.max(1e-4);
+    let (from, to) = gradient.window.unwrap_or((0.0, 1.0));
+    let at = |share: f64| from + (to - from) * share;
+    Some((at(middle - reach / 2.0), at(middle + reach / 2.0)))
+}
+
 /// Split a shape into one element per painted path, in the order the geometry
 /// lists them, or keep it whole where it has just the one paint.
 pub(super) fn paint_paths(
@@ -220,6 +282,23 @@ pub(super) fn paint_paths(
             height: element.height,
             kind: FixedElementKind::Shape(shape),
         });
+    };
+    // PowerPoint lays a fill on the filled paths alone, and a line's gradient
+    // on all of them, painted or not.
+    let filled_box: [f64; 4] = reach(
+        (painted_paths.iter())
+            .filter(|path| path.paint.tone != PathTone::Unfilled)
+            .flat_map(|path| &path.subpaths),
+    );
+    let whole_box: [f64; 4] = reach(painted_paths.iter().flat_map(|path| &path.subpaths));
+    let size: (f64, f64) = (element.width, element.height);
+    let line_on = |part: [f64; 4]| {
+        shape.stroke_gradient.clone().map(|mut gradient| {
+            if painted_paths.len() > 1 && gradient.path.is_none() {
+                gradient.window = shown_part(&gradient, part, whole_box, size);
+            }
+            gradient
+        })
     };
     for path in painted_paths {
         let filled: bool = path.paint.tone != PathTone::Unfilled
@@ -247,6 +326,9 @@ pub(super) fn paint_paths(
         if filled {
             toned.fill = shape.fill.map(|color| path.paint.tone.apply(color));
             if let Some(gradient) = &mut toned.gradient_fill {
+                if painted_paths.len() > 1 && gradient.path.is_none() {
+                    gradient.window = shown_part(gradient, reach(&path.subpaths), filled_box, size);
+                }
                 for stop in &mut gradient.stops {
                     stop.color = path.paint.tone.apply(stop.color);
                 }
@@ -256,8 +338,19 @@ pub(super) fn paint_paths(
             toned.gradient_fill = None;
             toned.pattern_fill = None;
         }
+        toned.stroke_gradient = line_on(reach(&path.subpaths));
         if !stroked || !ended.is_empty() {
-            toned.stroke = None;
+            // The renderer lays a gradient that spreads from a focus down on its
+            // own and would give the outline left a line of its choice.
+            let spreads: bool =
+                (toned.gradient_fill.as_ref()).is_some_and(|gradient| gradient.path.is_some());
+            toned.stroke = spreads.then_some(BorderSide {
+                width: 0.0,
+                color: Color::black(),
+                style: BorderLineStyle::None,
+                join: LineJoin::default(),
+                cap: LineCap::default(),
+            });
         }
         if toned.stroke.is_some() || filled {
             push(toned.clone());
@@ -270,15 +363,12 @@ pub(super) fn paint_paths(
             outline.gradient_fill = None;
             outline.pattern_fill = None;
             outline.shadow = None;
-            outline.top_bevel = None;
-            outline.kind = ShapeKind::Path {
-                subpaths: path
-                    .subpaths
-                    .iter()
-                    .filter(|subpath| subpath.closed)
-                    .cloned()
-                    .collect(),
-            };
+            let closed: Vec<Subpath> = (path.subpaths.iter())
+                .filter(|subpath| subpath.closed)
+                .cloned()
+                .collect();
+            outline.stroke_gradient = line_on(reach(&closed));
+            outline.kind = ShapeKind::Path { subpaths: closed };
             push(outline);
         }
         for subpath in ended {
@@ -287,7 +377,7 @@ pub(super) fn paint_paths(
             line.gradient_fill = None;
             line.pattern_fill = None;
             line.shadow = None;
-            line.top_bevel = None;
+            line.stroke_gradient = line_on(reach([subpath]));
             line.kind = ShapeKind::Polyline {
                 points: subpath
                     .vertices

@@ -4,10 +4,13 @@
 use std::collections::HashMap;
 use std::io::Read;
 
+use quick_xml::events::Event;
 use zip::ZipArchive;
 
 use super::package::{load_slide_images, parse_rels_xml, rels_path_for, resolve_relative_path};
+use super::scene3d::DiagramView;
 use super::slides::{SlideChoices, parse_smartart_drawing};
+use super::style_picture::add_theme_pictures;
 use super::{ColorMapData, ThemeData, emu_to_pt, read_zip_entry};
 use crate::ir::FixedElement;
 use crate::parser::smartart::SmartArtRef;
@@ -18,8 +21,9 @@ use crate::parser::smartart_layout::{
 /// The shapes of one diagram, or none when it can neither be read from the
 /// package nor laid out.
 ///
-/// PowerPoint caches a diagram's shapes in a drawing part. Without one, or
-/// with an empty one, it lays the diagram out again, and so do we.
+/// PowerPoint caches a diagram's shapes in a drawing part. Without one, with
+/// an empty one or with one that no longer shows the diagram's data, it lays
+/// the diagram out again, and so do we.
 pub(super) fn diagram_elements<R: Read + std::io::Seek>(
     slide_path: &str,
     archive: &mut ZipArchive<R>,
@@ -70,23 +74,71 @@ pub(super) fn diagram_elements<R: Read + std::io::Seek>(
             .collect(),
     };
     let frame_emu = (diagram.cx, diagram.cy);
+    let size = (emu_to_pt(diagram.cx), emu_to_pt(diagram.cy));
+    let view: Option<DiagramView> = quick_style
+        .as_deref()
+        .and_then(|style| DiagramView::read(style, size));
     let origin = (emu_to_pt(diagram.x), emu_to_pt(diagram.y));
 
-    if let (Some(cached), Some(path)) = (cached, drawing_path) {
+    let shows_lost_text: bool = cached
+        .as_deref()
+        .is_some_and(|cached| holds_text(cached) && !holds_text(&data));
+    // Its text is lost for PowerPoint too, but that beats no diagram at all.
+    let generated: Option<String> = shows_lost_text
+        .then(|| generate_drawing(&parts, &diagram_theme, frame_emu))
+        .flatten();
+    if generated.is_none()
+        && let (Some(cached), Some(path)) = (cached, drawing_path)
+    {
         let completed = complete_drawing(&cached, &parts, &diagram_theme, frame_emu);
-        let images = load_slide_images(&path, archive);
+        let mut images = load_slide_images(&path, archive);
+        add_theme_pictures(&mut images, theme, archive);
         let drawing = completed.as_deref().unwrap_or(&cached);
-        let elements = parse_smartart_drawing(drawing, theme, color_map, &images, origin, choices);
+        let elements = parse_smartart_drawing(
+            drawing,
+            theme,
+            color_map,
+            &images,
+            origin,
+            view.as_ref(),
+            choices,
+        );
         if !elements.is_empty() {
             return elements;
         }
     }
-    let Some(drawing) = generate_drawing(&parts, &diagram_theme, frame_emu) else {
+    let Some(drawing) = generated.or_else(|| generate_drawing(&parts, &diagram_theme, frame_emu))
+    else {
         return Vec::new();
     };
     // Pictures a user put in a shape belong to the data part.
-    let images = data_path
+    let mut images = data_path
         .map(|path| load_slide_images(&path, archive))
         .unwrap_or_default();
-    parse_smartart_drawing(&drawing, theme, color_map, &images, origin, choices)
+    add_theme_pictures(&mut images, theme, archive);
+    parse_smartart_drawing(
+        &drawing,
+        theme,
+        color_map,
+        &images,
+        origin,
+        view.as_ref(),
+        choices,
+    )
+}
+
+/// Whether a drawing or a diagram's data holds text in an `<a:t>`, whatever its
+/// prefix. Another program that rewrites the package may drop that of the data.
+fn holds_text(xml: &str) -> bool {
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut in_text: bool = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref element)) => in_text = element.local_name().as_ref() == b"t",
+            Ok(Event::Text(_) | Event::GeneralRef(_) | Event::CData(_)) if in_text => return true,
+            Ok(Event::End(_)) => in_text = false,
+            Ok(Event::Eof) | Err(_) => return false,
+            _ => {}
+        }
+    }
 }

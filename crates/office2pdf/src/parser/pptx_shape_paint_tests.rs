@@ -326,3 +326,228 @@ fn a_bulleted_body_turns_about_the_middle_of_its_text() {
     let bulleted: f64 = top(r#"<a:buChar char="-"/>"#);
     assert!((plain - bulleted).abs() < 2.0, "{plain} {bulleted}");
 }
+
+/// The camera turns the finished drawing, with a gradient that keeps to the
+/// page when the shape itself is turned.
+#[test]
+fn a_revolving_camera_turns_a_gradient_that_keeps_to_the_page() {
+    let gradient = |xfrm: &str, camera: &str| {
+        let fill = r#"<a:gradFill rotWithShape="0"><a:gsLst><a:gs pos="0"><a:srgbClr val="FFFF00"/></a:gs><a:gs pos="100000"><a:srgbClr val="00B0F0"/></a:gs></a:gsLst><a:lin ang="0" scaled="0"/></a:gradFill>"#;
+        let page = page(&[sp("", &format!("{xfrm}{RECT}{fill}{camera}"), "")]);
+        let shape = get_shape(&page.elements[0]);
+        let angle = shape.gradient_fill.as_ref().expect("a gradient").angle;
+        (shape.rotation_deg, angle)
+    };
+    let camera = scene(r#"orthographicFront"><a:rot lat="0" lon="0" rev="5400000"/>"#);
+    assert_eq!(gradient(XFRM, &camera), (Some(270.0), 0.0));
+    let turned = XFRM.replace("<a:xfrm>", r#"<a:xfrm rot="5400000">"#);
+    assert_eq!(gradient(&turned, ""), (Some(90.0), 270.0));
+}
+
+/// A gradient that keeps to the page runs over what the turned outline
+/// reaches. A freeform's is laid on what is drawn, however little of the box.
+#[test]
+fn a_turned_freeforms_gradient_runs_over_what_is_drawn() {
+    let window = |geometry: &str| {
+        let fill = r#"<a:gradFill rotWithShape="0"><a:gsLst><a:gs pos="0"><a:srgbClr val="FFFF00"/></a:gs><a:gs pos="100000"><a:srgbClr val="00B0F0"/></a:gs></a:gsLst><a:lin ang="0" scaled="0"/></a:gradFill>"#;
+        let xfrm = XFRM.replace("<a:xfrm>", r#"<a:xfrm rot="5400000">"#);
+        let page = page(&[sp("", &format!("{xfrm}{geometry}{fill}"), "")]);
+        let shape = get_shape(&page.elements[0]);
+        shape.gradient_fill.as_ref().expect("a gradient").window
+    };
+    let half = r#"<a:custGeom><a:pathLst><a:path w="10" h="10"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="10" y="0"/></a:lnTo><a:lnTo><a:pt x="10" y="5"/></a:lnTo><a:lnTo><a:pt x="0" y="5"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>"#;
+    let near = |window: Option<(f64, f64)>| {
+        let (from, to) = window.unwrap_or((0.0, 1.0));
+        from.abs() < 1e-6 && (to - 1.0).abs() < 1e-6
+    };
+    assert!(near(window(RECT)));
+    assert!(near(window(half)));
+    assert!(!near(window(&RECT.replace("rect", "wave"))));
+}
+
+/// A freeform that is a mere line in a box with height has no box of its own
+/// for its gradient to lie on.
+#[test]
+fn a_flat_freeforms_gradient_line_shows_both_its_colours() {
+    let paint = r#"<a:gradFill rotWithShape="0"><a:gsLst><a:gs pos="0"><a:srgbClr val="FFFF00"/></a:gs><a:gs pos="100000"><a:srgbClr val="00B0F0"/></a:gs></a:gsLst><a:lin ang="0" scaled="0"/></a:gradFill>"#;
+    let flat = r#"<a:custGeom><a:pathLst><a:path w="10" h="10"><a:moveTo><a:pt x="0" y="5"/></a:moveTo><a:lnTo><a:pt x="5" y="5"/></a:lnTo><a:lnTo><a:pt x="10" y="5"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>"#;
+    let xfrm = XFRM.replace("<a:xfrm>", r#"<a:xfrm rot="1800000">"#);
+    let page = page(&[sp(
+        "",
+        &format!(r#"{xfrm}{flat}{paint}<a:ln w="38100">{paint}</a:ln>"#),
+        "",
+    )]);
+    let shape = get_shape(&page.elements[0]);
+    let gradient = shape.stroke_gradient.as_ref().expect("a gradient line");
+    let (from, to) = gradient.window.unwrap_or((0.0, 1.0));
+    assert!(from < 0.3 && to > 0.7 && to - from < 3.0, "{from} {to}");
+}
+
+/// A circle spreads from the middle of what is drawn of a freeform.
+#[test]
+fn a_freeforms_round_gradient_starts_in_the_middle_of_what_is_drawn() {
+    let paint = r#"<a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:srgbClr val="FFFF00"/></a:gs><a:gs pos="100000"><a:srgbClr val="00B0F0"/></a:gs></a:gsLst><a:path path="circle"><a:fillToRect l="50000" t="50000" r="50000" b="50000"/></a:path></a:gradFill>"#;
+    let half = r#"<a:custGeom><a:pathLst><a:path w="10" h="10"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="10" y="0"/></a:lnTo><a:lnTo><a:pt x="10" y="5"/></a:lnTo><a:lnTo><a:pt x="0" y="5"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>"#;
+    let page = page(&[sp("", &format!("{XFRM}{half}{paint}"), "")]);
+    let gradient = get_shape(&page.elements[0]).gradient_fill.as_ref().unwrap();
+    let path = gradient.path.as_ref().expect("a path gradient");
+    assert_eq!(path.focus, [0.5, 0.25, 0.5, 0.25]);
+    assert_eq!(path.bounds, [0.0, 0.0, 1.0, 0.5]);
+}
+
+/// A deck of `slides` alike whose theme paints shapes with `media`.
+fn deck(slides: usize, shapes: &str, media: &[u8]) -> Vec<u8> {
+    let slide = make_slide_xml(&[shapes.to_string()]);
+    let theme = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><a:themeElements><a:clrScheme name="T"><a:accent1><a:srgbClr val="336699"/></a:accent1></a:clrScheme><a:fmtScheme name="T"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:blipFill><a:blip r:embed="rId7"><a:duotone><a:schemeClr val="phClr"/><a:prstClr val="white"/></a:duotone></a:blip><a:stretch><a:fillRect/></a:stretch></a:blipFill></a:fillStyleLst></a:fmtScheme></a:themeElements></a:theme>"#;
+    let data = super::theme_tests::build_test_pptx_with_theme(
+        9_144_000,
+        6_858_000,
+        &vec![slide; slides],
+        theme,
+    );
+    let mut file = zip::ZipWriter::new_append(std::io::Cursor::new(data)).unwrap();
+    let options = zip::write::SimpleFileOptions::default();
+    file.start_file("ppt/theme/_rels/theme1.xml.rels", options)
+        .unwrap();
+    file.write_all(br#"<Relationships><Relationship Id="rId7" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/theme.bmp"/></Relationships>"#).unwrap();
+    file.start_file("ppt/media/theme.bmp", options).unwrap();
+    file.write_all(media).unwrap();
+    file.finish().unwrap().into_inner()
+}
+
+fn styled(geometry: &str) -> String {
+    format!(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="s"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm><a:prstGeom prst="{geometry}"><a:avLst/></a:prstGeom></p:spPr><p:style><a:lnRef idx="0"><a:schemeClr val="accent1"/></a:lnRef><a:fillRef idx="2"><a:schemeClr val="accent1"><a:alpha val="30000"/></a:schemeClr></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></p:style></p:sp>"#
+    )
+}
+
+fn deck_elements(data: &[u8]) -> Vec<crate::ir::FixedElement> {
+    let (document, _warnings) = PptxParser
+        .parse(data, &crate::config::ConvertOptions::default())
+        .unwrap();
+    (document.pages.into_iter())
+        .flat_map(|page| match page {
+            crate::ir::Page::Fixed(page) => page.elements,
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+/// The theme's picture is coloured once, and all shapes share its bytes.
+#[test]
+fn shapes_alike_share_one_picture_across_slides() {
+    use crate::ir::FixedElementKind;
+    let shapes = [styled("rect"), styled("rect"), styled("star5")].concat();
+    let media = super::image_tests::make_test_bmp();
+    let images: Vec<_> = deck_elements(&deck(2, &shapes, &media))
+        .into_iter()
+        .map(|element| match element.kind {
+            FixedElementKind::Image(image) => image.data,
+            kind => panic!("no picture: {kind:?}"),
+        })
+        .collect();
+    assert_eq!(images.len(), 6);
+    let same = [(0, 1), (0, 3), (0, 4), (2, 5)];
+    assert!(same.iter().all(|&(a, b)| images[a].is_same(&images[b])));
+    assert!(!images[0].is_same(&images[2]), "a star is cut out");
+}
+
+/// PowerPoint prints the theme's picture opaque whatever the reference's alpha;
+/// the plain colour in place of one that cannot be read keeps it.
+#[test]
+fn the_references_alpha_is_the_plain_colours_only() {
+    use crate::ir::FixedElementKind;
+    let media = super::image_tests::make_test_bmp();
+    let FixedElementKind::Image(shown) = &deck_elements(&deck(1, &styled("rect"), &media))[0].kind
+    else {
+        panic!("no picture");
+    };
+    let shown = image::load_from_memory(&shown.data).unwrap().to_rgba8();
+    assert!(shown.pixels().all(|pixel| pixel[3] == 255));
+    let plain = deck_elements(&deck(1, &styled("rect"), b"II\xbc\x01 no picture"));
+    let shape = plain
+        .iter()
+        .find_map(|element| match &element.kind {
+            FixedElementKind::Shape(shape) => Some(shape),
+            _ => None,
+        })
+        .expect("the plain colour");
+    assert_eq!(shape.opacity, Some(0.3));
+}
+
+/// Two faces side by side in the left half of a freeform's box show the two
+/// halves of its gradient, not two quarters.
+#[test]
+fn a_freeforms_faces_share_the_gradient_over_what_is_drawn() {
+    let paint = r#"<a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:srgbClr val="FFFF00"/></a:gs><a:gs pos="100000"><a:srgbClr val="00B0F0"/></a:gs></a:gsLst><a:lin ang="0" scaled="0"/></a:gradFill>"#;
+    let face = |tone: &str, from: u32, to: u32| {
+        format!(
+            r#"<a:path w="100" h="100"{tone}><a:moveTo><a:pt x="{from}" y="0"/></a:moveTo><a:lnTo><a:pt x="{to}" y="0"/></a:lnTo><a:lnTo><a:pt x="{to}" y="50"/></a:lnTo><a:lnTo><a:pt x="{from}" y="50"/></a:lnTo><a:close/></a:path>"#
+        )
+    };
+    let faces = [face(r#" fill="lighten""#, 0, 25), face("", 25, 50)].concat();
+    let page = page(&[sp(
+        "",
+        &format!("{XFRM}<a:custGeom><a:pathLst>{faces}</a:pathLst></a:custGeom>{paint}"),
+        "",
+    )]);
+    let windows: Vec<(f64, f64)> = page
+        .elements
+        .iter()
+        .map(|element| get_shape(element).gradient_fill.as_ref().unwrap())
+        .map(|gradient| gradient.window.expect("a part of the gradient"))
+        .collect();
+    let expected = [(0.0, 0.5), (0.5, 1.0)];
+    assert_eq!(windows.len(), expected.len());
+    for ((from, to), (first, last)) in windows.iter().zip(expected) {
+        assert!((from - first).abs() < 1e-9 && (to - last).abs() < 1e-9);
+    }
+}
+
+/// PowerPoint lays a callout's fill on its box, however far the leader runs,
+/// and the gradient of its line on box and leader together.
+#[test]
+fn a_callouts_leader_widens_its_lines_gradient_only() {
+    let paint = r#"<a:gradFill rotWithShape="KEEPS"><a:gsLst><a:gs pos="0"><a:srgbClr val="FFFF00"/></a:gs><a:gs pos="100000"><a:srgbClr val="00B0F0"/></a:gs></a:gsLst><a:lin ang="0" scaled="0"/></a:gradFill>"#;
+    let freeform = r#"<a:custGeom><a:pathLst><a:path w="100" h="100"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="50" y="0"/></a:lnTo><a:lnTo><a:pt x="50" y="50"/></a:lnTo><a:lnTo><a:pt x="0" y="50"/></a:lnTo><a:close/></a:path><a:path w="100" h="100" fill="none"><a:moveTo><a:pt x="50" y="50"/></a:moveTo><a:lnTo><a:pt x="100" y="100"/></a:lnTo></a:path></a:pathLst></a:custGeom>"#;
+    let callout = r#"<a:prstGeom prst="borderCallout1"><a:avLst/></a:prstGeom>"#;
+    // The leader starts at -8333 and ends at -38333 of the width.
+    let far = 0.38333 / 1.38333;
+    let of_callout = [(far, 1.0), (0.0, 0.3 / 1.38333)];
+    for (geometry, lines) in [(freeform, [(0.0, 0.5), (0.5, 1.0)]), (callout, of_callout)] {
+        for keeps in ["1", "0"] {
+            let paint = paint.replace("KEEPS", keeps);
+            let xfrm = XFRM.to_string();
+            let page = page(&[sp(
+                "",
+                &format!(r#"{xfrm}{geometry}{paint}<a:ln w="38100">{paint}</a:ln>"#),
+                "",
+            )]);
+            let near = |window: Option<(f64, f64)>, (from, to): (f64, f64)| {
+                let (start, end) = window.unwrap_or((0.0, 1.0));
+                assert!(
+                    (start - from).abs() < 1e-3 && (end - to).abs() < 1e-3,
+                    "{geometry} {keeps}: {start} {end}, not {from} {to}"
+                );
+            };
+            let shapes: Vec<&Shape> = page.elements.iter().map(get_shape).collect();
+            assert_eq!(shapes.len(), 2);
+            near(shapes[0].gradient_fill.as_ref().unwrap().window, (0.0, 1.0));
+            for (shape, line) in shapes.iter().zip(lines) {
+                near(shape.stroke_gradient.as_ref().unwrap().window, line);
+            }
+        }
+    }
+}
+
+/// A face without a line stays without one under a gradient that spreads.
+#[test]
+fn a_round_gradient_brings_no_line_of_its_own() {
+    let paint = r#"<a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:srgbClr val="FFFF00"/></a:gs><a:gs pos="100000"><a:srgbClr val="00B0F0"/></a:gs></a:gsLst><a:path path="circle"><a:fillToRect l="50000" t="50000" r="50000" b="50000"/></a:path></a:gradFill><a:ln w="12700"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln>"#;
+    let callout = r#"<a:prstGeom prst="callout1"><a:avLst/></a:prstGeom>"#;
+    let page = page(&[sp("", &format!("{XFRM}{callout}{paint}"), "")]);
+    let face = get_shape(&page.elements[0]);
+    assert!(face.gradient_fill.is_some());
+    let line = face.stroke.as_ref().expect("a word on the line");
+    assert_eq!(line.style, BorderLineStyle::None);
+}

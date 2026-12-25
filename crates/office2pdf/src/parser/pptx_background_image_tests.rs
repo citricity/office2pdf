@@ -182,3 +182,6 @@ fn test_slide_solid_background_wins_over_master_picture_fill() {
         "no background image element expected when the slide overrides with a solid fill"
     );
 }
+
+#[path = "pptx_fills_tests.rs"]
+mod fills_tests;

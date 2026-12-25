@@ -240,6 +240,22 @@ fn tint_endpoints_preserve_input_or_produce_white() {
     }
 }
 
+/// Saturation goes past full and the channels are clipped instead. PowerPoint
+/// printed this colour as (0, 189, 251), and a clipped saturation leaves the
+/// shaded (0, 168, 214) as it is.
+#[test]
+fn saturation_is_not_clipped_at_full() {
+    let out = apply_color_transforms(
+        Color::new(0x00, 0xAD, 0xDC),
+        &[ColorTransform::Shade(0.94), ColorTransform::SatMod(1.35)],
+    );
+    assert_eq!(out.r, 0);
+    assert!(
+        out.g.abs_diff(189) <= 1 && out.b.abs_diff(251) <= 1,
+        "{out:?}"
+    );
+}
+
 #[test]
 fn shade_scales_in_linear_light_not_on_srgb_bytes() {
     // accent1 #4472C4 shaded 50% is #2F528F in PowerPoint (issue #667). Scaling
@@ -570,4 +586,39 @@ fn the_font_class_sweep_skips_theme_slots() {
     assert!(!out.contains_key("+mj-lt"));
     // First declaration wins, so a later contradictory one cannot flip it.
     assert_eq!(out.len(), 1);
+}
+
+/// The fill Office's own theme gives a gradient stop states its tint last, and
+/// a tint after a `lumMod` is not one before it. Both are what PowerPoint and
+/// Excel painted.
+#[test]
+fn transforms_apply_in_the_order_they_are_written() {
+    use ColorTransform::{LumMod, LumOff, SatMod, Shade, Tint};
+    let blue = Color::new(0x5B, 0x9B, 0xD5);
+    let brick = Color::new(0xC0, 0x50, 0x20);
+    let cases: [(Color, &[ColorTransform], [u8; 3]); 8] = [
+        (
+            blue,
+            &[LumMod(1.1), SatMod(1.05), Tint(0.67)],
+            [176, 202, 233],
+        ),
+        (
+            blue,
+            &[Tint(0.67), SatMod(1.05), LumMod(1.1)],
+            [198, 217, 237],
+        ),
+        (blue, &[LumMod(0.75), Tint(0.5)], [189, 201, 222]),
+        (blue, &[Tint(0.5), LumMod(0.75)], [115, 155, 208]),
+        (blue, &[LumOff(0.4), LumMod(0.6)], [92, 155, 212]),
+        (brick, &[SatMod(1.5), Shade(0.6)], [184, 48, 0]),
+        (brick, &[Tint(0.5), Shade(0.5)], [166, 142, 137]),
+        (brick, &[SatMod(3.0), Tint(0.37)], [255, 208, 208]),
+    ];
+    for (color, transforms, [red, green, blue]) in cases {
+        let out = apply_color_transforms(color, transforms);
+        assert!(
+            out.r.abs_diff(red) <= 1 && out.g.abs_diff(green) <= 1 && out.b.abs_diff(blue) <= 1,
+            "{transforms:?}: {out:?}"
+        );
+    }
 }

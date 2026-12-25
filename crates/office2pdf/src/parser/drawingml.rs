@@ -185,78 +185,48 @@ fn linear_to_srgb_channel(linear: f64) -> f64 {
     encoded * 255.0
 }
 
+/// Apply colour transforms one after another, as Office does: a tint before
+/// `lumMod` is not a tint after it. Only the result is rounded to whole
+/// channels, and every step leaves them within their range.
 pub(crate) fn apply_color_transforms(color: Color, transforms: &[ColorTransform]) -> Color {
-    // Native Word and PowerPoint tint operate in linear light. Blending
-    // encoded sRGB bytes makes tints too dark; the rectangle probe covers both
-    // theme and direct colors. Native PowerPoint shade uses this curve (#667).
-    let mut r: f64 = color.r as f64;
-    let mut g: f64 = color.g as f64;
-    let mut b: f64 = color.b as f64;
-
+    let mut rgb: [f64; 3] = [color.r, color.g, color.b].map(f64::from);
     for transform in transforms {
-        match transform {
+        rgb = match *transform {
+            // Tint and shade work in linear light. Blending encoded sRGB bytes
+            // makes tints too dark; the rectangle probe covers both theme and
+            // direct colors, and PowerPoint's shade uses this curve (#667).
             ColorTransform::Tint(t) => {
-                r = linear_to_srgb_channel(1.0 - t + srgb_channel_to_linear(r) * t);
-                g = linear_to_srgb_channel(1.0 - t + srgb_channel_to_linear(g) * t);
-                b = linear_to_srgb_channel(1.0 - t + srgb_channel_to_linear(b) * t);
+                rgb.map(|c| linear_to_srgb_channel(1.0 - t + srgb_channel_to_linear(c) * t))
             }
             ColorTransform::Shade(s) => {
-                r = linear_to_srgb_channel(srgb_channel_to_linear(r) * s);
-                g = linear_to_srgb_channel(srgb_channel_to_linear(g) * s);
-                b = linear_to_srgb_channel(srgb_channel_to_linear(b) * s);
+                rgb.map(|c| linear_to_srgb_channel(srgb_channel_to_linear(c) * s))
             }
-            _ => {}
+            _ => {
+                let [red, green, blue] = rgb;
+                let (mut hue, mut saturation, mut lightness) =
+                    channels_to_hsl(red / 255.0, green / 255.0, blue / 255.0);
+                match *transform {
+                    ColorTransform::HueOff(value) => hue = (hue + value).rem_euclid(360.0),
+                    // Saturation may pass full: PowerPoint paints #00ADDC with
+                    // `shade` 94% and `satMod` 135% as #00BDFB, clipping the
+                    // channels and not the saturation.
+                    ColorTransform::SatMod(value) => saturation = (saturation * value).max(0.0),
+                    ColorTransform::SatOff(value) => saturation = (saturation + value).max(0.0),
+                    ColorTransform::LumMod(value) => {
+                        lightness = (lightness * value).clamp(0.0, 1.0)
+                    }
+                    ColorTransform::LumOff(value) => {
+                        lightness = (lightness + value).clamp(0.0, 1.0)
+                    }
+                    ColorTransform::Tint(_) | ColorTransform::Shade(_) => {}
+                }
+                hsl_to_channels(hue, saturation, lightness)
+            }
         }
+        .map(|c| c.clamp(0.0, 255.0));
     }
-
-    let tinted = Color::new(
-        r.round().clamp(0.0, 255.0) as u8,
-        g.round().clamp(0.0, 255.0) as u8,
-        b.round().clamp(0.0, 255.0) as u8,
-    );
-
-    // Then apply the hue, saturation, and luminance transforms in HSL space.
-    let has_hsl_transforms: bool = transforms.iter().any(|t| {
-        matches!(
-            t,
-            ColorTransform::HueOff(_)
-                | ColorTransform::SatMod(_)
-                | ColorTransform::SatOff(_)
-                | ColorTransform::LumMod(_)
-                | ColorTransform::LumOff(_)
-        )
-    });
-
-    if !has_hsl_transforms {
-        return tinted;
-    }
-
-    let (mut hue, mut saturation, mut lightness) = rgb_to_hsl(tinted);
-
-    for transform in transforms {
-        match transform {
-            ColorTransform::HueOff(value) => {
-                hue += value;
-            }
-            ColorTransform::SatMod(value) => {
-                saturation = (saturation * value).clamp(0.0, 1.0);
-            }
-            ColorTransform::SatOff(value) => {
-                saturation = (saturation + value).clamp(0.0, 1.0);
-            }
-            ColorTransform::LumMod(value) => {
-                lightness = (lightness * value).clamp(0.0, 1.0);
-            }
-            ColorTransform::LumOff(value) => {
-                lightness = (lightness + value).clamp(0.0, 1.0);
-            }
-            _ => {}
-        }
-    }
-
-    saturation = saturation.clamp(0.0, 1.0);
-    hue = hue.rem_euclid(360.0);
-    hsl_to_rgb(hue, saturation, lightness)
+    let [red, green, blue] = rgb.map(|c| c.round() as u8);
+    Color::new(red, green, blue)
 }
 
 /// Parse a self-closing color element (no transform children possible).
@@ -313,11 +283,8 @@ pub(crate) fn parse_color_from_start(
     ParsedColor { color, alpha }
 }
 
-fn rgb_to_hsl(color: Color) -> (f64, f64, f64) {
-    let red = color.r as f64 / 255.0;
-    let green = color.g as f64 / 255.0;
-    let blue = color.b as f64 / 255.0;
-
+/// Hue in degrees, saturation and lightness of channels from 0 to 1.
+fn channels_to_hsl(red: f64, green: f64, blue: f64) -> (f64, f64, f64) {
     let max = red.max(green.max(blue));
     let min = red.min(green.min(blue));
     let delta = max - min;
@@ -340,9 +307,15 @@ fn rgb_to_hsl(color: Color) -> (f64, f64, f64) {
 }
 
 fn hsl_to_rgb(hue: f64, saturation: f64, lightness: f64) -> Color {
+    let [red, green, blue] =
+        hsl_to_channels(hue, saturation, lightness).map(|c| c.clamp(0.0, 255.0).round() as u8);
+    Color::new(red, green, blue)
+}
+
+/// The channels from 0 to 255, out of range where the saturation is.
+fn hsl_to_channels(hue: f64, saturation: f64, lightness: f64) -> [f64; 3] {
     if saturation == 0.0 {
-        let channel = (lightness * 255.0).round() as u8;
-        return Color::new(channel, channel, channel);
+        return [lightness * 255.0; 3];
     }
 
     let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
@@ -359,9 +332,7 @@ fn hsl_to_rgb(hue: f64, saturation: f64, lightness: f64) -> Color {
         _ => (chroma, 0.0, secondary),
     };
 
-    let to_u8 = |value: f64| ((value + match_lightness).clamp(0.0, 1.0) * 255.0).round() as u8;
-
-    Color::new(to_u8(red), to_u8(green), to_u8(blue))
+    [red, green, blue].map(|value| (value + match_lightness) * 255.0)
 }
 
 /// Scheme slot names defined by `<a:clrScheme>`.
@@ -403,7 +374,7 @@ pub(crate) fn parse_alpha_mod_fix(element: &BytesStart<'_>) -> Option<f64> {
 /// metafile already converted to one — leaving the caller on the original
 /// bytes.
 pub(crate) fn apply_image_alpha(data: &[u8], alpha: f64) -> Option<(Vec<u8>, ImageFormat)> {
-    let decoded = image::load_from_memory(data).ok()?;
+    let decoded = crate::render::load_picture(data)?;
     let mut rgba = decoded.into_rgba8();
     for pixel in rgba.pixels_mut() {
         pixel[3] = (f64::from(pixel[3]) * alpha).round().clamp(0.0, 255.0) as u8;
@@ -460,7 +431,7 @@ pub(crate) fn apply_image_color_change(
     data: &[u8],
     change: ImageColorChange,
 ) -> Option<(Vec<u8>, ImageFormat)> {
-    let decoded = image::load_from_memory(data).ok()?;
+    let decoded = crate::render::load_picture(data)?;
     let mut rgba = decoded.into_rgba8();
     let from = [change.from.r, change.from.g, change.from.b];
     for pixel in rgba.pixels_mut() {
@@ -481,13 +452,14 @@ pub(crate) fn apply_image_color_change(
 /// is baked into supported raster assets. Unsupported image data is left to
 /// the caller unchanged, matching the alpha-effect fallback above.
 pub(crate) fn apply_image_grayscale(data: &[u8]) -> Option<(Vec<u8>, ImageFormat)> {
-    let decoded = image::load_from_memory(data).ok()?;
+    let decoded = crate::render::load_picture(data)?;
     let mut rgba = decoded.into_rgba8();
     for pixel in rgba.pixels_mut() {
         let red = f64::from(pixel[0]);
         let green = f64::from(pixel[1]);
         let blue = f64::from(pixel[2]);
-        let luma = (0.299 * red + 0.587 * green + 0.114 * blue).round() as u8;
+        // As PowerPoint weighs the stored channels: pure red becomes 54.
+        let luma = (0.2126 * red + 0.7152 * green + 0.0722 * blue).round() as u8;
         pixel[0] = luma;
         pixel[1] = luma;
         pixel[2] = luma;
@@ -584,32 +556,7 @@ impl ThemeFontScheme {
     pub(crate) fn resolve_chart_text_fonts(&self, chart: &mut crate::ir::Chart) {
         chart.text_font_family =
             self.resolve_chart_text_typeface(chart.text_font_family.as_deref());
-        let secondary_axis_family: Option<&mut Option<String>> = chart
-            .secondary_value_axis
-            .as_mut()
-            .map(|axis| &mut axis.text_font_family);
-        let label_faces = chart.series.iter_mut().flat_map(|series| {
-            series
-                .trendlines
-                .iter_mut()
-                .map(|trend| &mut trend.label.typeface)
-                .chain([&mut series.data_labels.typeface])
-        });
-        let typefaces: &mut crate::ir::ChartTypefaces = &mut chart.axis_details.typefaces;
-        for family in [
-            &mut chart.category_axis_text_font_family,
-            &mut chart.value_axis_text_font_family,
-            &mut typefaces.title,
-            &mut typefaces.category_title,
-            &mut typefaces.value_title,
-            &mut typefaces.secondary_value_title,
-            &mut typefaces.legend,
-            &mut typefaces.data_table,
-        ]
-        .into_iter()
-        .chain(label_faces)
-        .chain(secondary_axis_family)
-        {
+        for family in part_typefaces_mut(chart) {
             *family = family
                 .as_deref()
                 .and_then(|declared| self.resolve_typeface(declared));
@@ -641,6 +588,46 @@ impl ThemeFontScheme {
             None => self.minor_latin.clone(),
         }
     }
+}
+
+/// The typefaces the parts of a chart state for themselves.
+pub(crate) fn part_typefaces_mut(
+    chart: &mut crate::ir::Chart,
+) -> impl Iterator<Item = &mut Option<String>> {
+    let secondary_axis_family: Option<&mut Option<String>> = chart
+        .secondary_value_axis
+        .as_mut()
+        .map(|axis| &mut axis.text_font_family);
+    let label_faces = chart.series.iter_mut().flat_map(|series| {
+        let labels = &mut series.data_labels;
+        let points = labels.points.iter_mut();
+        series
+            .trendlines
+            .iter_mut()
+            .map(|trend| &mut trend.label.typeface)
+            .chain([&mut labels.typeface])
+            .chain(points.filter_map(|point| Some(&mut point.look.as_mut()?.typeface)))
+    });
+    let details: &mut crate::ir::ChartAxisDetails = &mut chart.axis_details;
+    let unit_faces = (details.value_unit.iter_mut())
+        .chain(details.x_axis_unit.iter_mut())
+        .chain(details.secondary_value_unit.iter_mut())
+        .map(|unit| &mut unit.label_typeface);
+    let typefaces: &mut crate::ir::ChartTypefaces = &mut details.typefaces;
+    [
+        &mut chart.category_axis_text_font_family,
+        &mut chart.value_axis_text_font_family,
+        &mut typefaces.title,
+        &mut typefaces.category_title,
+        &mut typefaces.value_title,
+        &mut typefaces.secondary_value_title,
+        &mut typefaces.legend,
+        &mut typefaces.data_table,
+    ]
+    .into_iter()
+    .chain(label_faces)
+    .chain(secondary_axis_family)
+    .chain(unit_faces)
 }
 
 /// Parse just the `<a:fontScheme>` Latin typefaces out of a theme part
