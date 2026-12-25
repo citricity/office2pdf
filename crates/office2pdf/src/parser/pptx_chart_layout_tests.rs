@@ -3290,6 +3290,11 @@ fn a_second_axis_takes_over_whole() {
         x("Gone"),
         x("Kept")
     );
+    // The title stays at the axis when its labels go to the other side.
+    let low = deleted.replace(r#"val="high"/>"#, r#"val="low"/>"#);
+    assert_ne!(low, deleted);
+    let source = drawn(&low, None).1;
+    assert!(label_place(&source, "Kept").0 > 200.0);
 }
 
 /// No size DrawingML allows is as large as this one of a style part.
