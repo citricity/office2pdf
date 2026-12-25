@@ -193,14 +193,15 @@ impl<'a> PptxParagraphMark<'a> {
 /// whole point PowerPoint rounds the story position to.
 ///
 /// A paragraph with no runs has no such face, so its absent mark keeps the
-/// inherited resolution — the blank line still has to be set in something.
+/// inherited resolution — the blank line still has to be set in something. So
+/// does the mark after an equation, whose font is not text's.
 pub(super) fn pptx_paragraph_mark_font_family(
     end_run_style: &TextStyle,
     theme: &ThemeData,
     mark: PptxParagraphMark<'_>,
 ) -> Option<Box<str>> {
     if let PptxParagraphMark::Undeclared { runs } = mark
-        && !runs.is_empty()
+        && runs.last().is_some_and(|run| run.inline_box.is_none())
     {
         return runs
             .iter()

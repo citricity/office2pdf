@@ -24,6 +24,16 @@
   (size.width, size.height - below, below)
 }
 
+// A formula in a frame.
+#let o2p-math-frame(it) = context {
+  let (width, up, down) = o2p-math-extent(it)
+  let room = 0.2 * text.size
+  box(width: width + 2 * room, height: up + down + 2 * room, baseline: down + room, stroke: 0.065em, {
+    set text(top-edge: 0pt, bottom-edge: 0pt)
+    place(top + std.left, dx: room, dy: room, it)
+  })
+}
+
 // A matrix, or the rows of an equation array, which line up at their marks.
 // A matrix keeps no more room than it fills, an array a little around it.
 #let o2p-math-grid(align: center, rows) = context {

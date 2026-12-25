@@ -1181,6 +1181,21 @@ fn an_equation_stands_on_the_line_and_makes_room_for_itself() {
     assert!(below.1 - tall.1 > 24.0 + 5.0, "{below:?}");
 }
 
+/// The frame has a fifth of an em of room, and what is in it keeps its line.
+#[test]
+fn a_framed_part_of_an_equation_stays_on_the_line() {
+    let glyphs = Text::of(vec![vec![equation(
+        &["\\u{78}#o2p-math-frame($\\u{79}$)\\u{7a}"],
+        false,
+    )]])
+    .glyphs();
+    let bare = Text::of(vec![vec![equation(&["\\u{78}\\u{79}\\u{7a}"], false)]]).glyphs();
+    assert_eq!((glyphs.len(), bare.len()), (3, 3));
+    assert_near(glyphs[0].y, glyphs[1].y);
+    assert_near(glyphs[1].y, glyphs[2].y);
+    assert!((glyphs[1].x - bare[1].x - 0.2 * 20.0).abs() < 0.8);
+}
+
 /// Measured with six wrapped equations, each at five alignments.
 #[test]
 fn a_long_equation_breaks_at_its_relations_and_its_lines_start_together() {
