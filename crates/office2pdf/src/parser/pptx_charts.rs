@@ -2,6 +2,7 @@
 //! for itself, and the paints, outlines and shadows its `c:style` picks from
 //! that theme.
 
+use std::collections::HashMap;
 use std::io::{Read, Seek};
 use std::sync::Arc;
 
@@ -18,7 +19,7 @@ use super::theme::{
 };
 use crate::ir::{
     Chart, ChartAreaFill, ChartAreaGradient, ChartAreaOutline, ChartLine, ChartMarkLook,
-    ChartStyleLook, Color, GradientFill,
+    ChartStyleLook, Color, GradientFill, Shadow,
 };
 
 /// The weight of an automatic series line in weights of the theme's first
@@ -178,8 +179,18 @@ pub(super) fn apply_style_look(
                 },
         ),
     });
+    let own_shadows: HashMap<usize, Option<Shadow>> =
+        own_shadows(chart_xml, chart.series.len(), theme, map);
+    let mut series_index: usize = 0;
     for series in &mut chart.series {
-        series.style_look = Some(look.clone());
+        series.style_look = Some(match own_shadows.get(&series_index) {
+            Some(own) => Arc::new(ChartStyleLook {
+                shadow: own.clone(),
+                ..ChartStyleLook::clone(&look)
+            }),
+            None => look.clone(),
+        });
+        series_index += 1;
         if shaded {
             // Only plain automatic fills turn white below the axis.
             series.invert_if_negative.get_or_insert(false);
@@ -204,6 +215,62 @@ pub(super) fn apply_style_look(
     };
     apply_style_chrome(chart, style, &lines, light);
     apply_theme_line_width(chart, theme_line_pt);
+}
+
+/// The shadow each of the chart's `count` series states for its marks, by its
+/// place in the file. One that states a list of effects without a shadow has
+/// none, whatever the chart's style gives the others.
+fn own_shadows(
+    chart_xml: &str,
+    count: usize,
+    theme: &ThemeData,
+    map: &ColorMapData,
+) -> HashMap<usize, Option<Shadow>> {
+    let mut found: HashMap<usize, Option<Shadow>> = HashMap::new();
+    if !chart_xml.contains("effectLst") {
+        return found;
+    }
+    let mut reader = Reader::from_str(chart_xml);
+    let mut seen: usize = 0;
+    // How deep the reader stands in a series, and whether in its own shape
+    // properties.
+    let mut depth: usize = 0;
+    let mut in_shape: bool = false;
+    while let Ok(event) = reader.read_event() {
+        match event {
+            Event::Start(ref e) => match (depth, e.local_name().as_ref()) {
+                (0, b"ser") => {
+                    seen += 1;
+                    depth = 1;
+                }
+                (0, _) => {}
+                (2, b"effectLst") if in_shape => {
+                    // Reads the list's end too.
+                    let effects = super::effects::read_effects(&mut reader, theme, map);
+                    found.insert(seen - 1, effects.unposed_shadow());
+                }
+                (_, name) => {
+                    in_shape = in_shape || (depth == 1 && name == b"spPr");
+                    depth += 1;
+                }
+            },
+            Event::Empty(ref e)
+                if in_shape && depth == 2 && e.local_name().as_ref() == b"effectLst" =>
+            {
+                found.insert(seen - 1, None);
+            }
+            Event::End(_) if depth > 0 => {
+                depth -= 1;
+                in_shape = in_shape && depth > 1;
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    if seen != count {
+        found.clear();
+    }
+    found
 }
 
 /// The automatic lines of a chart style.
