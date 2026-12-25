@@ -395,7 +395,8 @@ fn paint_characters(dc: &mut DeviceContext, record: TextRecord, matrix: &Matrix)
         if font.face.eq_ignore_ascii_case("Arial") {
             length.ceil()
         } else {
-            length.round()
+            // A stand-in's half of a unit may fall just short of one.
+            (length + 0.05).round()
         }
     };
     let ascent = whole(ascent_em * em) * scale_y;

@@ -245,9 +245,9 @@ impl Plus {
         for (kind, flags, data) in records(comment) {
             const GET_DC: u16 = 0x4004;
             const END_OF_FILE: u16 = 0x4002;
-            if matches!(kind, GET_DC | END_OF_FILE) {
-                gdi_draws = true;
-            } else if self.record(dc, kind, flags, data) == Some(false) {
+            if matches!(kind, GET_DC | END_OF_FILE)
+                || self.record(dc, kind, flags, data) == Some(false)
+            {
                 gdi_draws = true;
             } else if matches!(kind, 0x4009..=0x401C) {
                 gdi_draws = false;
@@ -486,9 +486,11 @@ impl Plus {
                 let bounds = rect(data, 12, false)?;
                 let bytes = data.get(28..)?;
                 let units: Vec<u16> = bytes
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .take(count.min(text::MAX_CHARS))
-                    .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+                    .map(|unit| u16::from_le_bytes(*unit))
                     .collect();
                 return self.string(dc, id, color, layout, bounds, &units);
             }
@@ -1009,23 +1011,23 @@ fn clip(dc: &mut DeviceContext, region: Region, flags: u16, matrix: &Matrix) {
     match flags >> 8 & 0xF {
         0 => {
             dc.clear_clip();
-            intersect(dc, &region, matrix, 0);
+            intersect(dc, &region, matrix);
         }
-        1 => intersect(dc, &region, matrix, 0),
+        1 => intersect(dc, &region, matrix),
         4 => exclude(dc, &region, matrix),
         // A union or complement: rather too much than too little.
         _ => dc.clear_clip(),
     }
 }
 
-fn intersect(dc: &mut DeviceContext, region: &Region, matrix: &Matrix, depth: usize) {
+fn intersect(dc: &mut DeviceContext, region: &Region, matrix: &Matrix) {
     const AND: u32 = 1;
     const OR: u32 = 2;
     const EXCLUDE: u32 = 4;
     match region {
         Region::Pair(AND, first, second) => {
-            intersect(dc, first, matrix, depth + 1);
-            intersect(dc, second, matrix, depth + 1);
+            intersect(dc, first, matrix);
+            intersect(dc, second, matrix);
         }
         Region::Pair(OR, ..) => {
             let mut path = Path::default();
@@ -1034,7 +1036,7 @@ fn intersect(dc: &mut DeviceContext, region: &Region, matrix: &Matrix, depth: us
             }
         }
         Region::Pair(EXCLUDE, first, second) => {
-            intersect(dc, first, matrix, depth + 1);
+            intersect(dc, first, matrix);
             exclude(dc, second, matrix);
         }
         Region::Pair(..) | Region::Everything => {}
