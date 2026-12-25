@@ -104,8 +104,11 @@ fn read_i32(data: &[u8], offset: usize) -> Option<i32> {
     read_u32(data, offset).map(|value| value as i32)
 }
 
+/// A number; what is none, or endless, is as good as missing.
 fn read_f32(data: &[u8], offset: usize) -> Option<f64> {
-    read_u32(data, offset).map(|value| f64::from(f32::from_bits(value)))
+    read_u32(data, offset)
+        .map(|value| f64::from(f32::from_bits(value)))
+        .filter(|value| value.is_finite())
 }
 
 #[cfg(test)]

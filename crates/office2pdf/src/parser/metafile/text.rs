@@ -530,8 +530,10 @@ fn escape(value: &str) -> String {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
-            // Not characters XML allows.
+            // Not characters XML allows: one would lose the whole picture,
+            // and the presentation with it.
             '\u{FFFE}' | '\u{FFFF}' => out.push('\u{FFFD}'),
+            '\0'..='\u{8}' | '\u{B}' | '\u{C}' | '\u{E}'..='\u{1F}' => {}
             other => out.push(other),
         }
     }

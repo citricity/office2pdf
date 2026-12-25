@@ -5,7 +5,7 @@ use super::emf::{average, box_figure};
 use super::shapes::{ArcClosing, Path};
 use super::text::{Font, TextRecord, decode_ansi, paint};
 use super::{read_i16, read_u16, read_u32};
-use crate::parser::emf::bitmap::{DibSource, decode_dib};
+use crate::parser::emf::bitmap::DibSource;
 
 const PLACEABLE_KEY: u32 = 0x9AC6_CDD7;
 const PLACEABLE_SIZE: usize = 22;
@@ -66,7 +66,7 @@ pub(super) fn play(data: &[u8]) -> Option<Vec<u8>> {
         let size = (words as usize).saturating_mul(2);
         // The last record of a truncated file is still played.
         let end = offset.saturating_add(size).min(data.len());
-        if size < 6 || kind == 0 {
+        if size < 6 || kind == 0 || player.dc.is_full() {
             break;
         }
         let _ = player.record(kind, data.get(offset + 6..end)?);
@@ -260,7 +260,7 @@ impl Player {
             }
             0x0142 => {
                 let dib = body.get(4..)?;
-                let image = packed_dib(dib, None);
+                let image = packed_dib(&mut self.dc, dib, None);
                 // `BS_DIBPATTERN` keeps to the bitmap's own two colours.
                 const BS_DIBPATTERN: u16 = 5;
                 let monochrome = read_u16(dib, 14)? == 1 && read_u16(body, 0)? != BS_DIBPATTERN;
@@ -414,14 +414,18 @@ impl Player {
         if from_bottom && rows > 0 {
             y = rows.saturating_sub(y).saturating_sub(height);
         }
-        let image = packed_dib(dib, Some((x, y, width, height)))?;
+        let image = packed_dib(&mut self.dc, dib, Some((x, y, width, height)))?;
         self.dc.blit(destination, image, rop);
         Some(())
     }
 }
 
 /// A bitmap whose bits follow its header and colour table directly.
-fn packed_dib(dib: &[u8], source: Option<(i32, i32, i32, i32)>) -> Option<image::RgbaImage> {
+fn packed_dib(
+    dc: &mut DeviceContext,
+    dib: &[u8],
+    source: Option<(i32, i32, i32, i32)>,
+) -> Option<image::RgbaImage> {
     const BI_BITFIELDS: u32 = 3;
     let header = read_u32(dib, 0)? as usize;
     let depth = read_u16(dib, 14)?;
@@ -437,7 +441,7 @@ fn packed_dib(dib: &[u8], source: Option<(i32, i32, i32, i32)>) -> Option<image:
         0
     };
     let bits = header.checked_add(masks)?.checked_add(colors * 4)?;
-    decode_dib(
+    dc.decode_dib(
         dib,
         &DibSource {
             bmi_offset: 0,

@@ -7,7 +7,7 @@ use super::plus::{self, Plus};
 use super::shapes::{ArcClosing, Path};
 use super::text::{ETO_GLYPH_INDEX, Font, TextRecord};
 use super::{read_f32, read_i16, read_i32, read_u16, read_u32, text};
-use crate::parser::emf::bitmap::{DibSource, decode_dib};
+use crate::parser::emf::bitmap::DibSource;
 
 const ROP_SRCCOPY: u32 = 0x00CC_0020;
 const STOCK_OBJECT: u32 = 0x8000_0000;
@@ -44,6 +44,9 @@ pub(super) fn play(data: &[u8]) -> Option<Vec<u8>> {
         player.plus = Some(Plus::new(&player.dc));
     }
     for (kind, record) in records(data) {
+        if player.dc.is_full() {
+            break;
+        }
         // A record too short for its own fields is left out.
         let _ = player.record(kind, record);
     }
@@ -406,12 +409,12 @@ impl Player {
     /// The bitmap whose place the record gives at `fields`: offset and size
     /// of its header, then of its bits.
     fn dib(
-        &self,
+        &mut self,
         record: &[u8],
         fields: usize,
         source: Option<(i32, i32, i32, i32)>,
     ) -> Option<image::RgbaImage> {
-        decode_dib(
+        self.dc.decode_dib(
             record,
             &DibSource {
                 bmi_offset: read_u32(record, fields)? as usize,
@@ -434,6 +437,9 @@ impl Player {
             self.dc.pattern_blit([x, y, width, height], rop);
             return Some(());
         }
+        if self.dc.muted {
+            return Some(());
+        }
         let source_at = (read_i32(record, 44)?, read_i32(record, 48)?);
         let source_size = if matches!(kind, 76 | 78) {
             (read_i32(record, 32)?, read_i32(record, 36)?)
@@ -441,7 +447,7 @@ impl Player {
             (read_i32(record, 100)?, read_i32(record, 104)?)
         };
         let blend = rop.to_le_bytes();
-        let mut image = decode_dib(
+        let mut image = self.dc.decode_dib(
             record,
             &DibSource {
                 bmi_offset: read_u32(record, 84)? as usize,
@@ -489,6 +495,9 @@ impl Player {
         } else {
             source[1]
         };
+        if self.dc.muted {
+            return Some(());
+        }
         let image = self.dib(record, 48, Some((source[0], top, source[2], source[3])))?;
         self.dc.blit([x, y, width, height], image, rop);
         Some(())
@@ -746,8 +755,5 @@ fn xform(record: &[u8], offset: usize) -> Option<Matrix> {
     for (index, value) in matrix.iter_mut().enumerate() {
         *value = read_f32(record, offset + index * 4)?;
     }
-    matrix
-        .iter()
-        .all(|value| value.is_finite())
-        .then_some(matrix)
+    Some(matrix)
 }
