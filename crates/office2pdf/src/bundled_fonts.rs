@@ -121,7 +121,50 @@ impl OfficeStandIn {
 
 /// More of them, for slides alone: the ones a sheet or a letter takes are
 /// left as they are until they are measured there.
-pub(crate) static SLIDE_STAND_INS: [OfficeStandIn; 7] = [
+pub(crate) static SLIDE_STAND_INS: [OfficeStandIn; 12] = [
+    OfficeStandIn::new(
+        "cambria",
+        "Sarbria",
+        &[
+            include_bytes!("../fonts/Sarbria-Regular.ttf"),
+            include_bytes!("../fonts/Sarbria-Bold.ttf"),
+            include_bytes!("../fonts/Sarbria-Italic.ttf"),
+            include_bytes!("../fonts/Sarbria-BoldItalic.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "consolas",
+        "Sarsolas",
+        &[
+            include_bytes!("../fonts/Sarsolas-Regular.ttf"),
+            include_bytes!("../fonts/Sarsolas-Bold.ttf"),
+        ],
+    ),
+    // The Hebrew letters of three fonts whose Latin ones have stand-ins.
+    OfficeStandIn::new(
+        "arial",
+        "Sarvrit",
+        &[
+            include_bytes!("../fonts/Sarvrit-Regular.ttf"),
+            include_bytes!("../fonts/Sarvrit-Bold.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "calibri",
+        "Sarvrit Text",
+        &[
+            include_bytes!("../fonts/SarvritText-Regular.ttf"),
+            include_bytes!("../fonts/SarvritText-Bold.ttf"),
+        ],
+    ),
+    OfficeStandIn::new(
+        "times new roman",
+        "Sarvrit Serif",
+        &[
+            include_bytes!("../fonts/SarvritSerif-Regular.ttf"),
+            include_bytes!("../fonts/SarvritSerif-Bold.ttf"),
+        ],
+    ),
     OfficeStandIn::new(
         "calibri light",
         "Sarlite",
@@ -359,6 +402,11 @@ mod tests {
             ("Sarklin", &[400]),
             ("Sarcida", &[400]),
             ("Selawik", &[300]),
+            ("Sarbria", &[400, 700, 400, 700]),
+            ("Sarsolas", &[400, 700]),
+            ("Sarvrit", &[400, 700]),
+            ("Sarvrit Text", &[400, 700]),
+            ("Sarvrit Serif", &[400, 700]),
             ("Wine Symbol", &[400]),
             ("Wine Wingdings", &[400]),
         ] {
@@ -469,6 +517,28 @@ mod tests {
                 491,
             ),
             ("lucida sans unicode", &["lucida-sans-unicode-regular"], 996),
+            (
+                "cambria",
+                &[
+                    "cambria-regular",
+                    "cambria-bold",
+                    "cambria-italic",
+                    "cambria-bold-italic",
+                ],
+                733,
+            ),
+            ("consolas", &["consolas-regular", "consolas-bold"], 746),
+            ("arial", &["arial-hebrew-regular", "arial-hebrew-bold"], 58),
+            (
+                "calibri",
+                &["calibri-hebrew-regular", "calibri-hebrew-bold"],
+                58,
+            ),
+            (
+                "times new roman",
+                &["times-hebrew-regular", "times-hebrew-bold"],
+                79,
+            ),
         ] {
             let stand_in = OFFICE_STAND_INS
                 .iter()

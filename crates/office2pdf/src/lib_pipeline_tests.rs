@@ -343,7 +343,8 @@ fn bundled_sans_families_are_loaded_only_for_their_document_requests() {
         background_gradient: None,
         links: Vec::new(),
     }));
-    assert_eq!(loaded(&slides), 1);
+    // Its own, and two faces each for Arial's and Calibri's Hebrew.
+    assert_eq!(loaded(&slides), 5);
 
     // Aptos and Aptos Narrow have stand-ins of one family; both must load.
     let mut both = load_additional_fonts(&options).expect("load default fonts");
