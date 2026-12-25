@@ -481,6 +481,7 @@ fn an_empty_last_line_of_smartart_has_a_height() {
 fn a_line_of_the_maths_font_in_smartart_is_as_high_as_cambrias() {
     // As PowerPoint printed three lines of 29.04pt at 90%, 30.6pt apart.
     let (above, below) = natural_line_shares("Cambria Math");
+    assert_eq!(natural_line_shares(" cambria math"), (above, below));
     assert!((0.9 * 29.04 * (above + below) - 30.6).abs() < 0.12);
 }
 

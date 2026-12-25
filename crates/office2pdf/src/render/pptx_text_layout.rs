@@ -61,6 +61,10 @@ const DEFAULT_TAB_PT: f64 = 72.0;
 
 const MATHS_FAMILY: &str = "Cambria Math";
 
+fn is_maths_family(family: &str) -> bool {
+    family.trim().eq_ignore_ascii_case(MATHS_FAMILY)
+}
+
 pub(super) fn write_layout_function(out: &mut String) {
     out.push_str(LAYOUT_FUNCTION);
 }
@@ -241,7 +245,7 @@ impl<'a> Styles<'a> {
         });
         // A font whose measures are known keeps them, whatever stands in for it.
         let asked = run.style.font_family.as_deref().filter(|asked| {
-            (*asked == MATHS_FAMILY || windows_shares(asked).is_some())
+            (is_maths_family(asked) || windows_shares(asked).is_some())
                 && !pptx_fonts::has_stand_in(asked)
                 && family == Some(pptx_fonts::printed_family(asked))
         });
@@ -325,7 +329,7 @@ impl<'a> Styles<'a> {
         if script == Script::EastAsian && !is_upright {
             advance *= pptx_fonts::east_asian_advance(named, text);
         }
-        let measured = if named == MATHS_FAMILY || windows_shares(named).is_some() {
+        let measured = if is_maths_family(named) || windows_shares(named).is_some() {
             named
         } else {
             &family
@@ -600,7 +604,7 @@ pub(super) fn line_shares(family: &str) -> (f64, f64) {
     }
     // The font states room for the tallest formula; a line of text in it takes
     // no more than this.
-    if family == MATHS_FAMILY {
+    if is_maths_family(family) {
         return (0.9744, 0.2183);
     }
     crate::render::pdf::powerpoint_line_box_em_for_families(&[family])

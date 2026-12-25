@@ -213,5 +213,7 @@ fn korean_text_that_names_a_font_without_it_prints_in_malgun_gothic() {
     let printed = |named| korean_family(named, "\u{D55C}\u{AE00}");
     assert_eq!(printed("Cambria"), Some("Malgun Gothic"));
     assert_eq!(printed("Batang"), None);
+    let mixed = korean_family("Cambria", "\u{97D3}\u{D55C}");
+    assert_eq!(mixed, Some("Malgun Gothic"));
     assert_eq!(korean_family("Cambria", "Hello"), None);
 }

@@ -1686,6 +1686,11 @@ fn photographs_on_slides_are_smoothed() {
     assert!(source(ImageFormat::Jpeg, true).contains(SMOOTH));
     assert!(!source(ImageFormat::Png, true).contains(SMOOTH));
     assert!(!source(ImageFormat::Jpeg, false).contains(SMOOTH));
+    // Nor is one on a page of another kind after a slide.
+    let jpeg = || make_image(ImageFormat::Jpeg, Some(100.0), Some(50.0));
+    let slide = make_fixed_page(200.0, 100.0, Vec::new());
+    let doc = make_doc(vec![slide, make_flow_page(vec![jpeg()])]);
+    assert!(!generate_typst(&doc).unwrap().source.contains(SMOOTH));
 }
 
 /// PDF/A allows no picture that is interpolated: the whole export would fail.

@@ -386,7 +386,7 @@ pub(super) fn has_stand_in(family: &str) -> bool {
 /// The font PowerPoint prints the Korean syllables of `text` in where `named`,
 /// the font it names for them, has none: Malgun Gothic.
 pub(super) fn korean_family(named: &str, text: &str) -> Option<&'static str> {
-    let is_korean = text.starts_with(|character| matches!(character, '\u{AC00}'..='\u{D7A3}'));
+    let is_korean = text.contains(|character| matches!(character, '\u{AC00}'..='\u{D7A3}'));
     let lacks_them = !is_east_asian_family(named) && !is_supplied_font(named);
     (is_korean && lacks_them && named.is_ascii()).then_some("Malgun Gothic")
 }

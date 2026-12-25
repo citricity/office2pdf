@@ -963,6 +963,7 @@ fn generate_page_sequence(
                 // PDF/A allows no picture that is smoothed.
                 ctx.smooths_photographs = options.pdf_standard.is_none();
                 generate_fixed_page(out, fixed, ctx, options)?;
+                ctx.smooths_photographs = false;
             }
             Page::Sheet(sheet_page) => {
                 generate_table_page(out, sheet_page, ctx, options)?;
