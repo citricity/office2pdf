@@ -759,7 +759,7 @@ fn table_entry(normalized_family: &str) -> Option<(FamilyClass, &'static [&'stat
         "carlito" => (SansSerif, &["Calibri", "Liberation Sans", "Arimo", "Arial"]),
         "cambria" => (Serif, &["Caladea", "Liberation Serif"]),
         // Bundled for slides, for the characters they lack.
-        "sarbria" => (Serif, &["Caladea", "Liberation Serif"]),
+        "sarbria" | "sarbria math" => (Serif, &["Caladea", "Liberation Serif"]),
         "sarsolas" => (Monospace, &[]),
         "sarvrit" => (SansSerif, &["Liberation Sans"]),
         "sarvrit text" => (SansSerif, &["Carlito", "Liberation Sans"]),
@@ -1399,6 +1399,7 @@ pub(crate) fn family_is_serif(font_family: &str) -> bool {
             | "century schoolbook"
             | "caladea"
             | "sarbria"
+            | "sarbria math"
             | "sarentury"
             | "sarlatino"
             | "sarmond"
@@ -2392,7 +2393,7 @@ pub(crate) fn requested_family_keys(doc: &Document) -> BTreeSet<String> {
             .collect();
         keys.extend(printed.into_iter().map(normalized_lookup_key));
         // What prints for a font that PowerPoint lacks, or that has no Hebrew.
-        keys.extend(["arial", "calibri"].map(str::to_string));
+        keys.extend(["arial", "calibri", "cambria math"].map(str::to_string));
     }
     keys
 }

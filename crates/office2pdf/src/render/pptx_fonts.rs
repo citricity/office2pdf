@@ -286,7 +286,7 @@ const INSTALLED: &[(&str, &str)] = &[
     ("wingdings", "Wine Wingdings"),
     ("book antiqua", "Sarqua"),
     ("bookman old style", "Sarokman"),
-    ("cambria math", "Cambria"),
+    ("cambria math", "Sarbria Math"),
     ("century", "Sarentury"),
     ("century schoolbook", "Times New Roman"),
     ("constantia", "Sarstantia"),
@@ -788,6 +788,10 @@ pub(super) fn family_for_missing_glyphs(family: &str, text: &str) -> Option<&'st
     let has = |family: &str, character: char| {
         crate::render::pdf::glyph_advances_em(family, false, character.encode_utf8(&mut [0; 4]))
             .is_some()
+    };
+    let stand_in = match stand_in {
+        "Cambria Math" => missing_stand_in(stand_in).unwrap_or(stand_in),
+        _ => stand_in,
     };
     (!text.chars().any(|character| has(family, character))
         && is_primary_font_available(stand_in)

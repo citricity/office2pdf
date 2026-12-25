@@ -121,7 +121,7 @@ impl OfficeStandIn {
 
 /// More of them, for slides alone: the ones a sheet or a letter takes are
 /// left as they are until they are measured there.
-pub(crate) static SLIDE_STAND_INS: [OfficeStandIn; 27] = [
+pub(crate) static SLIDE_STAND_INS: [OfficeStandIn; 28] = [
     OfficeStandIn::new(
         "cambria",
         "Sarbria",
@@ -295,6 +295,11 @@ pub(crate) static SLIDE_STAND_INS: [OfficeStandIn; 27] = [
         "haettenschweiler",
         "Sarschweiler",
         &[include_bytes!("../fonts/Sarschweiler-Regular.ttf")],
+    ),
+    OfficeStandIn::new(
+        "cambria math",
+        "Sarbria Math",
+        &[include_bytes!("../fonts/SarbriaMath-Regular.ttf")],
     ),
     // Filed as `Selawik` at weight 300, beside the regular and the bold.
     OfficeStandIn::new(
@@ -539,6 +544,7 @@ mod tests {
             ("Sarvrit", &[400, 700]),
             ("Sarvrit Text", &[400, 700]),
             ("Sarvrit Serif", &[400, 700]),
+            ("Sarbria Math", &[400]),
             ("Wine Symbol", &[400]),
             ("Wine Wingdings", &[400]),
         ] {

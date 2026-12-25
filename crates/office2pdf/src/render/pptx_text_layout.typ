@@ -4,7 +4,7 @@
 // An equation, in Cambria Math where it is installed.
 #let o2p-pptx-math(it) = {
   set text(top-edge: 0pt, bottom-edge: 0pt)
-  show math.equation: set text(font: ("Cambria Math", "New Computer Modern Math"))
+  show math.equation: set text(font: ("Cambria Math", "Sarbria Math", "New Computer Modern Math"))
   it
 }
 

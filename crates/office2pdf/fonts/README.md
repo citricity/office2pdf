@@ -225,6 +225,7 @@ Office font:
 | Sarklin | Franklin Gothic Medium | Libre Franklin | 491 |
 | Sarcida | Lucida Sans Unicode | Noto Sans | 996 |
 | Sarbria | Cambria | Noto Serif | 733 |
+| Sarbria Math | Cambria Math | STIX Two Math | 2161 |
 | Sarsolas | Consolas | Noto Sans Mono | 746 |
 | Sarorgia | Georgia | Gelasio | 509 |
 | Sarrow | Arial Narrow | Arimo | 563 |
@@ -249,6 +250,8 @@ narrowed, where the font has none) and spaced so that its advance is the Office
 font's, to the unit. Of the Office font only those numbers and its line metrics are used; no
 outline or other table is. Sartos Narrow is scaled to the x-height
 alone. A character that a stand-in lacks comes from the next font in the chain.
+Sarbria Math is STIX Two Math 3% larger, with only what equations
+hold and no letter spaced anew.
 Carlito has no light weight, so Sarlite's outlines are drawn in by 14
 thousandths of an em. It has Carlito's kerning, which is made to follow
 Calibri's, and Sarbria has Caladea's, which is made to follow Cambria's. Sartos,
@@ -296,6 +299,7 @@ weight, as their originals do.
 - `Sarbria-Bold.ttf` SHA-256: `42c655874624406a4103609eb06d4faee792722941c6e70ab960986408e327ef`
 - `Sarbria-Italic.ttf` SHA-256: `598bafe8eb8062d5dfd518ff1f51f109060c68d3f7a99404ae1c0ca4e1865aa0`
 - `Sarbria-BoldItalic.ttf` SHA-256: `75472cefff88f5c360c650142e6373133681f976bf97382287a49c96bd5b8f4c`
+- `SarbriaMath-Regular.ttf` SHA-256: `449b0d117de8c6540a7f170a5d06f3468a1b485d9a4e8a7a1a849b6587da1e25`
 - `Sarsolas-Regular.ttf` SHA-256: `7cb250ce1fec896cc82ec59023cc2b633c673ce35cde72bcfef0961f28339aa2`
 - `Sarsolas-Bold.ttf` SHA-256: `7fc6948f0bea0001651afe5d5c6aeceea017562898ebe4abb8964543bb9285f2`
 - `Sarorgia-Regular.ttf` SHA-256: `a40bb8b554a10bf74238103243e8c1dd138c0c340060228f8f954baa1e0a97fa`
@@ -345,7 +349,7 @@ weight, as their originals do.
 - License: SIL Open Font License 1.1; see `SartosNarrow-LICENSE.txt` (Sartos,
   Sartos Narrow, Sarchet and Sarcida), `SarturyEmo-LICENSE.txt`,
   `SareroBlack-LICENSE.txt`, `Sarlite-LICENSE.txt`, `Sarmond-LICENSE.txt`,
-  `Sarklin-LICENSE.txt`, `Sarbria-LICENSE.txt`, `Sarsolas-LICENSE.txt`,
+  `Sarklin-LICENSE.txt`, `Sarbria-LICENSE.txt`, `SarbriaMath-LICENSE.txt`, `Sarsolas-LICENSE.txt`,
   `Sarorgia-LICENSE.txt`, `Sarrow-LICENSE.txt` (also Sarsans),
   `Sarqua-LICENSE.txt` (also Sarlatino), `Sarokman-LICENSE.txt` (also
   Sarentury), `Sarstantia-LICENSE.txt`, `Sarndara-LICENSE.txt`,
@@ -417,6 +421,8 @@ Rebuild with HarfBuzz 15.0.0's `hb-subset` and `hb-shape` and these files in one
   SHA-256 `866b403dd8ab4168858e1e8fca6485eea5c3ea7b99f7342039d083f28d561912`
 - `Anton-Regular.ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/anton>,
   SHA-256 `a4ba3a92350ebb031da0cb47630ac49eb265082ca1bc0450442f4a83ab947cab`
+- `STIXTwoMath-Regular.ttf` from <https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/stixtwomath>,
+  SHA-256 `562551b15b836e6e01d1b7350909baf3c8c8d83260c1190fbf4544333e6936de`
 - `Selawik-Regular.ttf` and `Selawik-Bold.ttf` of this folder
 
 ```sh

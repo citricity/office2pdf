@@ -14,6 +14,7 @@ fn a_font_nobody_has_prints_in_calibri() {
         assert_eq!(printed_family("Arial"), "Arial");
         // Missing here, but a Windows font: its own substitutes stand in.
         assert_eq!(printed_family("Cambria"), "Sarbria");
+        assert_eq!(printed_family("Cambria Math"), "Sarbria Math");
         assert_eq!(printed_family("Constantia"), "Sarstantia");
         assert_eq!(printed_family("Garamond"), "Sarmond");
         assert_eq!(printed_family("Georgia"), "Sarorgia");

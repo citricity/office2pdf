@@ -896,6 +896,21 @@ fn a_few_words_of_another_script_leave_the_text_to_powerpoints_rules() {
 }
 
 #[test]
+fn a_character_the_font_lacks_does_not_choose_the_font_of_the_run() {
+    let styles = |content: &str| {
+        let text = Text::new(&[content]);
+        let body = text.text_box.powerpoint.clone().expect("a text box");
+        let mut out = String::new();
+        let mut context = GenCtx::new();
+        write_text_body(&mut out, &text.text_box, &body, 400.0, 100.0, &mut context);
+        out.matches("(i: it =>").count()
+    };
+    // No font has the second one, a private use character.
+    assert_eq!(styles("aa bb"), 1);
+    assert_eq!(styles("\u{E000} bb"), 2);
+}
+
+#[test]
 fn a_bullet_of_a_missing_symbol_font_is_drawn() {
     let context =
         crate::render::font_context::FontSearchContext::for_test(Vec::new(), &["Arial"], &[], &[]);

@@ -60,9 +60,12 @@ const DOT_PT: f64 = 0.12;
 const DEFAULT_TAB_PT: f64 = 72.0;
 
 const MATHS_FAMILY: &str = "Cambria Math";
+/// The free font that stands in for it, see `fonts/README.md`.
+const MATHS_STAND_IN: &str = "Sarbria Math";
 
 fn is_maths_family(family: &str) -> bool {
-    family.trim().eq_ignore_ascii_case(MATHS_FAMILY)
+    let family = family.trim();
+    family.eq_ignore_ascii_case(MATHS_FAMILY) || family == MATHS_STAND_IN
 }
 
 pub(super) fn write_layout_function(out: &mut String) {
@@ -399,6 +402,7 @@ type StyleKey = (
     Script,
     font_subst::TextScript,
     bool,
+    bool,
 );
 
 type RuleKey = (
@@ -508,6 +512,12 @@ impl<'a> Styles<'a> {
             script,
             font_subst::text_script(text),
             is_joined(text),
+            // A character the font lacks is drawn by another, first in its
+            // list; the rest of the run keeps its own.
+            !text.is_ascii()
+                && family.is_some_and(|family| {
+                    crate::render::pdf::glyph_advances_em(family, false, text).is_none()
+                }),
         );
         if let Some(index) = self
             .keys
@@ -922,7 +932,7 @@ pub(crate) fn natural_line_shares(family: &str) -> (f64, f64) {
         return shares;
     }
     // A line of it is as high as one of Cambria.
-    if family.trim().eq_ignore_ascii_case("Cambria Math") {
+    if is_maths_family(family) {
         return (0.95, 0.2223);
     }
     crate::render::pdf::font_chart_band_metrics_em(family)

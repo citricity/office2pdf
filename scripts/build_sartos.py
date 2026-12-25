@@ -1100,7 +1100,56 @@ def assemble(tables, drawn, numbers, heights, target, family, style, kerning):
     )
 
 
+MATHS = Family(
+    "Sarbria Math",
+    "Cambria Math",
+    Source(
+        "STIX Two Math",
+        "STIXTwoMath-Regular.ttf",
+        "Copyright 2001-2021 The STIX Fonts Project Authors "
+        "(https://github.com/stipub/stixfonts), with Reserved Font Name \"TM Math\". "
+        "STIX Fonts\u2122 is a trademark of The Institute of Electrical and Electronics "
+        "Engineers, Inc.",
+    ),
+    (Style("Regular", 400, None, ""),),
+)
+# What an equation holds: letters, accents, operators, arrows, brackets, shapes.
+MATHS_CHARACTERS = (
+    "20-7E,A0-FF,300-338,391-3F6,2010-206F,2070-209F,20D0-20F0,2100-214F,2190-22FF,"
+    "2308-230B,2320-2321,23B0-23E1,25A0-25FF,27E6-27EF,27F5-27FF,2A00-2A2F,2A7D-2AB0,"
+    "1D400-1D7FF"
+)
+# How much larger its letters are drawn, to be as wide as Cambria Math's.
+MATHS_SCALE = 1.03
+
+
+def build_maths(sources, output):
+    """Cut the maths font down and scale the whole of it, by its em alone."""
+    with tempfile.TemporaryDirectory() as folder:
+        small = Path(folder) / "maths.ttf"
+        subprocess.run(
+            [
+                "hb-subset",
+                str(Path(sources) / MATHS.source.file),
+                f"--output-file={small}",
+                f"--unicodes={MATHS_CHARACTERS}",
+                "--no-hinting",
+            ],
+            check=True,
+        )
+        tables = read_tables(small.read_bytes())
+    head = bytearray(tables[b"head"])
+    em = struct.unpack_from(">H", head, 18)[0]
+    head[8:12] = b"\0" * 4
+    struct.pack_into(">H", head, 18, round(em / MATHS_SCALE))
+    names = encode_names(MATHS, MATHS.styles[0])
+    font = write_font(b"\0\1\0\0", {**tables, b"head": bytes(head), b"name": names})
+    (Path(output) / "SarbriaMath-Regular.ttf").write_bytes(font)
+    print(f"SarbriaMath-Regular.ttf: {len(font)} bytes")
+
+
 def main(sources, output):
+    build_maths(sources, output)
     targets = read_targets()
     for family in FAMILIES:
         for style in family.styles:
