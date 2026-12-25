@@ -374,7 +374,7 @@ pub(super) fn number_format_sections(format: &str) -> Option<Vec<&str>> {
 /// The ordinary positive/negative/zero section Excel uses for `value`.
 /// Conditional formats are left to the dependency because selecting their
 /// first matching predicate needs a complete number-format evaluator.
-pub(super) fn selected_number_format_section(format: &str, value: f64) -> Option<&str> {
+pub(crate) fn selected_number_format_section(format: &str, value: f64) -> Option<&str> {
     let sections = number_format_sections(format)?;
     if sections
         .iter()

@@ -2104,6 +2104,7 @@ fn sales_bar_chart() -> crate::ir::Chart {
         categories: vec!["Q1".to_string(), "Q2".to_string()],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -2423,6 +2424,7 @@ fn sheet_page_with_chart_print_scale(print_scale: f64) -> SheetPage {
         categories: vec!["Q1".to_string(), "Q2".to_string()],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,
@@ -2537,6 +2539,7 @@ fn test_table_page_with_chart_at_end() {
         categories: vec!["A".to_string()],
         series: vec![ChartSeries {
             style_look: None,
+            drawn: None,
             x_values: Vec::new(),
             bubble_sizes: Vec::new(),
             line_hidden: false,

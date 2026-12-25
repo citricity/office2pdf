@@ -1321,6 +1321,43 @@ fn a_titles_runs_keep_their_looks() {
     let small: &str = run("small").unwrap();
     assert!(small.contains("9pt") && small.contains("italic"), "{small}");
     assert!(has_label(&titled(r#"sz="2000" b="1""#), "Largesmall"));
+
+    // PowerPoint kerns the pieces of a title as it does a plain one.
+    assert!(small.contains("kerning: true"), "{small}");
+
+    // A field prints the text the file keeps for it, in its line's look
+    // whatever its own paragraph properties say.
+    let field = r#"<a:rPr sz="900"/><a:t>small</a:t></a:r><a:fld id="{1}" type="CELLRANGE"><a:rPr i="1"/><a:pPr><a:defRPr sz="700"/></a:pPr><a:t>Q&amp;A</a:t></a:fld><a:r><a:rPr/><a:t>last</a:t></a:r></a:p>"#;
+    let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[3.0, 9.0], 10).replace(
+        r#"<c:autoTitleDeleted val="1"/>"#,
+        &format!(
+            r#"<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:pPr><a:defRPr sz="2200"/></a:pPr><a:r>{field}</c:rich></c:tx><c:overlay val="0"/></c:title>"#
+        ),
+    );
+    let source: String = drawn(&xml, None).1;
+    for text in ["Q&A", "last"] {
+        let line: Option<&str> = source.lines().find(|line| has_label(line, text));
+        assert!(line.is_some_and(|line| line.contains("22pt")), "{source}");
+    }
+}
+
+/// A title is kerned from the size its `kern` gives, and never at zero.
+#[test]
+fn a_title_is_kerned_from_its_stated_size() {
+    let titled = |kern: &str| {
+        let title: String = format!(
+            r#"<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:pPr><a:defRPr sz="2000" {kern}/></a:pPr><a:r><a:t>Wave</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>"#
+        );
+        let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[3.0, 9.0], 10)
+            .replace(r#"<c:autoTitleDeleted val="1"/>"#, &title);
+        drawn(&xml, None).1
+    };
+    for kern in ["", r#"kern="1200""#] {
+        assert!(titled(kern).contains("kerning: true)[Wave]"));
+    }
+    for kern in [r#"kern="0""#, r#"kern="4800""#] {
+        assert!(titled(kern).contains("kerning: false)[Wave]"));
+    }
 }
 
 /// Labels print the texts of the cells the file names for them.
@@ -1333,6 +1370,16 @@ fn labels_print_the_cells_they_name() {
         .replace("</c:ser>", range);
     let source: String = drawn(&xml, None).1;
     assert!(has_label(&source, "First") && has_label(&source, "Second"));
+
+    // So does a field that names one cell, with every character of its text.
+    let field = r#"<c:dLbls><c:dLbl><c:idx val="0"/><c:tx><c:rich><a:bodyPr/><a:p><a:fld id="{AB}" type="CELLREF"><a:rPr/><a:t>[CELLREF]</a:t></a:fld></a:p></c:rich></c:tx><c:showVal val="1"/><c:extLst><c:ext uri="{CE6537A1-D6FC-4f65-9D91-7224C49458BB}" xmlns:c15="http://schemas.microsoft.com/office/drawing/2012/chart"><c15:dlblFieldTable><c15:dlblFTEntry><c15:txfldGUID>{AB}</c15:txfldGUID><c15:f>S!$A$1</c15:f><c15:dlblFieldTableCache><c:ptCount val="1"/><c:pt idx="0"><c:v>R&amp;D &lt; &#50;5</c:v></c:pt></c15:dlblFieldTableCache></c15:dlblFTEntry></c15:dlblFieldTable></c:ext></c:extLst></c:dLbl><c:showVal val="1"/></c:dLbls><c:cat>"#;
+    let xml: String =
+        chart_xml(2, COLUMNS, &names(&["A", "B"]), &[3.0, 9.0], 10).replacen("<c:cat>", field, 1);
+    let source: String = drawn(&xml, None).1;
+    assert!(
+        has_label(&source, "R&D < 25") || has_label(&source, "R&D \\< 25"),
+        "{source}"
+    );
 }
 
 /// The spaces a number format keeps beside a value are printed.
@@ -1353,6 +1400,45 @@ fn a_formats_padding_is_printed() {
     assert!(has_label(&plain, "10"));
     // The plot begins further right by the space.
     assert!(right(&padded) > right(&plain) + 0.5);
+
+    // Each `?` holds a place for a digit, and is a space where there is none.
+    let labelled = |code: &str, value: f64| {
+        let labels = format!(
+            r#"<c:dLbls><c:numFmt formatCode="{code}" sourceLinked="0"/><c:showVal val="1"/></c:dLbls><c:cat>"#
+        );
+        let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[value, 9.0], 10)
+            .replace("<c:cat>", &labels);
+        drawn(&xml, None).1
+    };
+    for (code, value, printed) in [
+        ("??0_)", 123.0, "123"),
+        ("??0_)", 45.0, "\u{a0}45"),
+        ("???0", 6.0, "\u{a0}\u{a0}\u{a0}6"),
+        ("?,??0_)", 62.0, "\u{a0}\u{a0}\u{a0}62"),
+        ("?,??0_)", 1234.0, "1,234"),
+        ("?,??0_)", -450.0, "-\u{a0}\u{a0}450"),
+        ("$??0", 45.0, "$\u{a0}45"),
+        ("0.0??", 4.5, "4.5"),
+        ("0.0??", 0.125, "0.125"),
+        ("_-£* #,##0_-", 1234.0, "\u{a0}£1,234"),
+        (
+            "_(* #,##0_);_(* \\(#,##0\\);_(* &quot;-&quot;??_);_(@_)",
+            0.0,
+            "\u{a0}-",
+        ),
+        (
+            "_(* #,##0_);_(* \\(#,##0\\);_(* &quot;-&quot;??_);_(@_)",
+            -450.0,
+            "\u{a0}(450)",
+        ),
+    ] {
+        let source: String = labelled(code, value);
+        let escaped: String = printed.replace('$', "\\$");
+        assert!(
+            has_label(&source, printed) || has_label(&source, &escaped),
+            "{code}, {value}: {source}"
+        );
+    }
 }
 
 /// Values below zero do not add to what a stack reaches above it.
@@ -1392,7 +1478,10 @@ fn lines_stacked_over_columns_add_up() {
         );
         let (chart, source) = drawn(&xml.replace("</c:barChart>", &lines), None);
         assert!(has_label(&source, "0"), "{source}");
-        chart.unwrap().series[2].values.clone()
+        let line = chart.unwrap().series[2].clone();
+        // What tables, labels and error bars print stays as stated.
+        assert_eq!(line.values, [40.0, 20.0]);
+        line.drawn_values().collect::<Vec<f64>>()
     };
     assert_eq!(line("standard"), [40.0, 20.0]);
     assert_eq!(line("stacked"), [80.0, 40.0]);
@@ -1419,6 +1508,254 @@ fn lines_stacked_over_columns_add_up() {
         &drawn(&level.replace("</c:barChart>", &over), None).1,
         "0"
     ));
+}
+
+/// The series of [`chart_xml`] again as series `at`, with other values.
+fn series_beside(xml: &str, at: usize, replaced: &[f64], extra: &str) -> String {
+    let from: usize = xml.find("<c:ser>").unwrap();
+    let to: usize = xml.find("</c:ser>").unwrap() + "</c:ser>".len();
+    let of: usize = xml[from..to].find("<c:val>").unwrap();
+    xml[from..from + of]
+        .replace(r#"val="0"/>"#, &format!(r#"val="{at}"/>"#))
+        .replace("<c:cat>", &format!("{extra}<c:cat>"))
+        + &values("val", replaced)
+        + "</c:ser>"
+}
+
+/// Two series of a family that stacks by `grouping`.
+fn stacked_pair(tag: &str, grouping: &str, one: &[f64], two: &[f64]) -> String {
+    let direction: &str = if tag == "barChart" {
+        r#"<c:barDir val="col"/>"#
+    } else {
+        ""
+    };
+    let head: String = format!(r#"{direction}<c:grouping val="{grouping}"/>"#);
+    let xml: String = chart_xml(2, (tag, &head), &names(&["A", "B", "C", "D"]), one, 10);
+    let second: String = series_beside(&xml, 1, two, "");
+    xml.replacen("</c:ser>", &format!("</c:ser>{second}"), 1)
+}
+
+/// The ends of the value axis, by the labels it prints: `high` and `low`, and
+/// not the next ones.
+fn axis_ends(source: &str, printed: [&str; 2], beyond: [&str; 2]) {
+    for tick in printed {
+        assert!(has_label(source, tick), "no {tick}: {source}");
+    }
+    for tick in beyond {
+        assert!(!has_label(source, tick), "{tick}: {source}");
+    }
+}
+
+/// Stacked lines and areas reach as far as their running sums do, up and
+/// down, while bars pile what is below zero apart. As PowerPoint and Excel
+/// draw them.
+#[test]
+fn stacked_lines_reach_their_running_sums() {
+    let (one, two) = ([20.0, -30.0, 40.0, 10.0], [20.0, 70.0, -60.0, 30.0]);
+    for tag in ["lineChart", "areaChart"] {
+        // The sums are 20..40 above zero and -20 and -30 below it.
+        let source = drawn(&stacked_pair(tag, "stacked", &one, &two), None).1;
+        axis_ends(&source, ["50", "-40"], ["60", "-60"]);
+    }
+    let source = drawn(&stacked_pair("barChart", "stacked", &one, &two), None).1;
+    axis_ends(&source, ["80", "-80"], ["100", "-100"]);
+}
+
+/// A 100% axis goes no further than its data does, and below zero with it.
+#[test]
+fn a_share_axis_reaches_below_zero() {
+    let xml = stacked_pair(
+        "barChart",
+        "percentStacked",
+        &[60.0, 30.0, 40.0, 30.0],
+        &[-40.0, 70.0, 60.0, 30.0],
+    );
+    let source = drawn(&xml, None).1;
+    axis_ends(&source, ["100%", "-40%"], ["120%", "-60%"]);
+}
+
+/// The bounds a 100% stacked chart's axis states are fractions of a whole.
+#[test]
+fn a_share_axis_takes_its_stated_bounds_as_fractions() {
+    let bounded = |bounds: &str| {
+        let xml = stacked_pair("barChart", "percentStacked", &[3.0; 4], &[1.0; 4]);
+        let at: usize = xml.find("<c:valAx>").unwrap();
+        let axis: String = xml[at..].replacen(
+            r#"<c:orientation val="minMax"/>"#,
+            &format!(r#"<c:orientation val="minMax"/>{bounds}"#),
+            1,
+        );
+        drawn(&format!("{}{axis}", &xml[..at]), None).1
+    };
+    axis_ends(
+        &bounded(r#"<c:max val="1"/>"#),
+        ["100%", "10%"],
+        ["1%", "110%"],
+    );
+    axis_ends(
+        &bounded(r#"<c:max val="0.6"/>"#),
+        ["60%", "10%"],
+        ["1%", "70%"],
+    );
+}
+
+/// What is laid over 100% stacked columns counts a whole as they do: shares
+/// run up to 100%, and a line's own numbers stand on a scale of theirs.
+#[test]
+fn lines_over_a_100_percent_stack_share_its_scale() {
+    let over = |grouping: &str, second: bool| {
+        let xml = stacked_pair("barChart", "percentStacked", &[3.0; 4], &[1.0; 4]);
+        let ids: [u8; 2] = if second { [3, 4] } else { [1, 2] };
+        let lines: String = format!(
+            r#"</c:barChart><c:lineChart><c:grouping val="{grouping}"/>{}{}<c:axId val="{}"/><c:axId val="{}"/></c:lineChart>"#,
+            series_beside(&xml, 2, &[25.0, 10.0, 35.0, 20.0], ""),
+            series_beside(&xml, 3, &[15.0, 30.0, 5.0, 20.0], ""),
+            ids[0],
+            ids[1],
+        );
+        let axes: String = if second {
+            let at: usize = xml.find("<c:catAx>").unwrap();
+            let to: usize = xml.find("</c:plotArea>").unwrap();
+            xml[at..to]
+                .replace(r#"<c:axId val="1"/>"#, r#"<c:axId val="3"/>"#)
+                .replace(r#"<c:axId val="2"/>"#, r#"<c:axId val="4"/>"#)
+                .replace(r#"<c:crossAx val="2"/>"#, r#"<c:crossAx val="4"/>"#)
+                .replace(r#"<c:crossAx val="1"/>"#, r#"<c:crossAx val="3"/>"#)
+                .replacen(r#"<c:delete val="0"/>"#, r#"<c:delete val="1"/>"#, 1)
+                .replace(r#"<c:axPos val="l"/>"#, r#"<c:axPos val="r"/>"#)
+                + "</c:plotArea>"
+        } else {
+            "</c:plotArea>".to_string()
+        };
+        let (chart, source) = drawn(
+            &xml.replace("</c:barChart>", &lines)
+                .replace("</c:plotArea>", &axes),
+            None,
+        );
+        let top: Vec<f64> = chart.unwrap().series[3].drawn_values().collect();
+        (top, source)
+    };
+    for second in [false, true] {
+        let (top, source) = over("percentStacked", second);
+        assert_eq!(top, [100.0; 4]);
+        axis_ends(&source, ["100%", "0%"], ["1%", "120%"]);
+    }
+    // The columns' axis runs on to the line, with no more room above it.
+    let (_, source) = over("standard", false);
+    axis_ends(&source, ["3500%", "500%"], ["4000%", "100%"]);
+    let (_, source) = over("stacked", true);
+    axis_ends(&source, ["45", "100%"], ["50", "4500%"]);
+}
+
+/// The table under a chart prints the numbers of lines that stack, and lists
+/// a stack from its top down.
+#[test]
+fn a_data_table_prints_the_stated_numbers() {
+    let xml = chart_xml(
+        2,
+        COLUMNS,
+        &names(&["A", "B", "C", "D"]),
+        &[31.0, 41.0, 21.0, 51.0],
+        10,
+    );
+    let lines: String = format!(
+        r#"</c:barChart><c:lineChart><c:grouping val="stacked"/>{}{}<c:axId val="1"/><c:axId val="2"/></c:lineChart>"#,
+        series_beside(&xml, 1, &[25.0, 11.0, 35.0, 22.0], ""),
+        series_beside(&xml, 2, &[16.0, 29.0, 6.0, 19.0], ""),
+    );
+    let table = r#"<c:dTable><c:showHorzBorder val="1"/><c:showVertBorder val="1"/><c:showOutline val="1"/><c:showKeys val="1"/></c:dTable></c:plotArea>"#;
+    let source = drawn(
+        &xml.replace("</c:barChart>", &lines)
+            .replace("</c:plotArea>", table),
+        None,
+    )
+    .1;
+    let row = |text: &str| label_place(&source, text).1;
+    assert!(!has_label(&source, "41") || row("41") < row("29"));
+    assert!(row("16") < row("25") && row("29") < row("11"), "{source}");
+}
+
+/// A trendline follows the heights stacked lines are drawn at, and error bars
+/// hang from them by amounts of the series' own numbers.
+#[test]
+fn what_hangs_from_a_stacked_line_starts_at_its_height() {
+    let extra = r#"<c:trendline><c:trendlineType val="linear"/><c:dispRSqr val="0"/><c:dispEq val="1"/></c:trendline><c:errBars><c:errDir val="y"/><c:errBarType val="both"/><c:errValType val="percentage"/><c:noEndCap val="1"/><c:val val="20"/></c:errBars>"#;
+    let xml = chart_xml(
+        2,
+        ("lineChart", r#"<c:grouping val="stacked"/>"#),
+        &names(&["A", "B", "C", "D"]),
+        &[25.0, 10.0, 35.0, 20.0],
+        10,
+    );
+    let second: String = series_beside(&xml, 1, &[15.0, 30.0, 5.0, 20.0], extra);
+    let source = drawn(
+        &xml.replacen("</c:ser>", &format!("</c:ser>{second}"), 1),
+        None,
+    )
+    .1;
+    // The sums are all 40, and the tallest bar a fifth of 30 more.
+    axis_ends(&source, ["50", "5"], ["55", "60"]);
+    assert!(
+        has_label(&source, "y \\= 40") || has_label(&source, "y = 40"),
+        "{source}"
+    );
+}
+
+/// Data far above zero starts its axis half its own span below it.
+#[test]
+fn a_narrow_band_starts_half_its_span_lower() {
+    let band = |family: (&str, &str)| {
+        let xml = chart_xml(
+            2,
+            family,
+            &names(&["A", "B", "C", "D"]),
+            &[100.0, 103.0, 101.0, 106.0],
+            10,
+        );
+        drawn(&xml, None).1
+    };
+    for family in [COLUMNS, ("lineChart", r#"<c:grouping val="standard"/>"#)] {
+        axis_ends(&band(family), ["107", "97"], ["108", "96"]);
+    }
+    // A stack counts from its first series.
+    let source = drawn(
+        &stacked_pair(
+            "barChart",
+            "stacked",
+            &[100.0, 101.0, 102.0, 103.0],
+            &[10.0; 4],
+        ),
+        None,
+    )
+    .1;
+    axis_ends(&source, ["115", "90"], ["120", "85"]);
+    let source = drawn(
+        &stacked_pair(
+            "barChart",
+            "stacked",
+            &[2.0; 4],
+            &[100.0, 101.0, 102.0, 103.0],
+        ),
+        None,
+    )
+    .1;
+    axis_ends(&source, ["120", "0"], ["140", "101"]);
+}
+
+/// Labels a chart family states stand for its series without any.
+#[test]
+fn a_familys_labels_are_its_series_labels() {
+    let labels = r#"</c:ser><c:dLbls><c:showVal val="1"/></c:dLbls>"#;
+    let xml = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[3.25, 9.5], 10);
+    let shown = drawn(&xml.replace("</c:ser>", labels), None).1;
+    assert!(has_label(&shown, "3.25") && has_label(&shown, "9.5"));
+    let own = r#"<c:dLbls><c:showVal val="0"/></c:dLbls><c:cat>"#;
+    let kept = drawn(
+        &xml.replace("</c:ser>", labels).replace("<c:cat>", own),
+        None,
+    )
+    .1;
+    assert!(!has_label(&kept, "3.25"));
 }
 
 /// A legend below the plot spreads its entries over a fifth more than they

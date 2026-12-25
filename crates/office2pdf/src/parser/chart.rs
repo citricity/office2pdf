@@ -142,37 +142,70 @@ fn legend_position_for(value: &str) -> LegendPosition {
     }
 }
 
-/// Put the values a group of its own grouping is drawn at in place of its
-/// numbers, where another family governs the chart: its lines stack on one
-/// another, and shares of the whole run to one on an axis that counts numbers.
-/// Labels print the numbers, so a labelled group is left alone, and so are
-/// stacked areas, which would hide one another.
-fn stack_laid_over_group(group: &mut [ChartSeries], stack: ChartGrouping) {
+/// Say where a group of a family other than the chart's is drawn, when not at
+/// its own numbers: its lines stack on one another by its own grouping, and on
+/// the axes of a 100% stacked chart one counts as a hundred percent.
+fn place_laid_over_group(group: &mut [ChartSeries], stack: ChartGrouping, chart: ChartGrouping) {
     let lines: bool = (group.iter()).all(|entry| entry.plot_type == Some(ChartType::Line));
-    if stack == ChartGrouping::Clustered
-        || !(lines || group.len() == 1)
-        || group.iter().any(|entry| !entry.data_labels.is_empty())
-    {
+    // Stacked areas would hide one another.
+    let stack: ChartGrouping = if lines || group.len() == 1 {
+        stack
+    } else {
+        ChartGrouping::Clustered
+    };
+    let one: f64 = match chart {
+        ChartGrouping::PercentStacked => 100.0,
+        _ => 1.0,
+    };
+    if stack == ChartGrouping::Clustered && one == 1.0 {
         return;
     }
     let points: usize = (group.iter().map(|entry| entry.values.len()).max()).unwrap_or(0);
+    let shares: bool = stack == ChartGrouping::PercentStacked;
+    for entry in group.iter_mut() {
+        entry.drawn = Some(crate::ir::ChartDrawnValues {
+            values: vec![f64::NAN; entry.values.len()],
+            units: vec![one; entry.values.len()],
+            shares,
+        });
+    }
     for index in 0..points {
-        let whole: f64 = match stack {
-            ChartGrouping::PercentStacked => (group.iter())
-                .filter_map(|entry| entry.value_at_point(index))
-                .map(f64::abs)
-                .sum(),
-            _ => 1.0,
+        let whole: f64 = (group.iter())
+            .filter_map(|entry| entry.value_at_point(index))
+            .map(f64::abs)
+            .sum();
+        let unit: f64 = match shares {
+            true if whole > 0.0 => one / whole,
+            true => 0.0,
+            false => one,
         };
         let mut sum: f64 = 0.0;
         for entry in group.iter_mut() {
-            if let Some(value) = entry.value_at_point(index)
-                && whole > 0.0
-            {
-                sum += value / whole;
-                entry.values[index] = sum;
+            let Some(value) = entry.value_at_point(index) else {
+                continue;
+            };
+            if stack == ChartGrouping::Clustered {
+                sum = 0.0;
+            }
+            sum += value;
+            if let Some(drawn) = &mut entry.drawn {
+                drawn.values[index] = sum * unit;
+                drawn.units[index] = unit;
             }
         }
+    }
+}
+
+/// Put what a value axis of a 100% stacked chart states in percent, which its
+/// renderers lay the axis out in; the file counts a whole as one.
+fn state_in_percent(axis: &mut Axis) {
+    for stated in [
+        &mut axis.min,
+        &mut axis.max,
+        &mut axis.major_unit,
+        &mut axis.minor_unit,
+    ] {
+        *stated = stated.map(|value| value * 100.0);
     }
 }
 
@@ -561,14 +594,6 @@ pub(super) fn parse_chart_xml_with_defaults(
         }
     }
 
-    for (range, stack) in family_stacks {
-        if let Some(group) = series.get_mut(range)
-            && group.iter().all(|entry| entry.plot_type.is_some())
-        {
-            stack_laid_over_group(group, stack);
-        }
-    }
-
     // A scatter or bubble plot has two value axes and no category axis: the
     // horizontal one (`axPos` `b` or `t`, else the first the family names)
     // is its X axis, and stands in the category axis' place so its title
@@ -655,6 +680,29 @@ pub(super) fn parse_chart_xml_with_defaults(
         })
         .flatten();
 
+    let governing: ChartGrouping = grouping.unwrap_or_default();
+    for (range, stack) in family_stacks {
+        if let Some(group) = series.get_mut(range)
+            && group.iter().all(|entry| {
+                matches!(
+                    entry.plot_type,
+                    Some(ChartType::Line | ChartType::Area | ChartType::Bar | ChartType::Column)
+                )
+            })
+        {
+            place_laid_over_group(group, stack, governing);
+        }
+    }
+    let (mut category_axis, mut value_axis) = (category_axis, value_axis);
+    let mut secondary_value_axis: Option<Axis> = secondary_value_axis;
+    if governing == ChartGrouping::PercentStacked {
+        state_in_percent(&mut value_axis);
+        secondary_value_axis.iter_mut().for_each(state_in_percent);
+        if let crate::ir::ChartAxisCrossing::At(value) = &mut category_axis.crossing {
+            *value *= 100.0;
+        }
+    }
+
     // A label position the part left out is settled by the grouping, which is
     // only known once the whole plot has been read: a clustered bar puts its
     // labels beyond the bar's end, a stacked one centres them because an
@@ -700,8 +748,22 @@ pub(super) fn parse_chart_xml_with_defaults(
         );
     }
 
-    let value_axis_number_format: Option<String> =
-        resolved_value_axis_number_format(grouping, &value_axis, series.first());
+    let value_axis_number_format: Option<String> = resolved_value_axis_number_format(
+        grouping,
+        &value_axis,
+        series.first(),
+        &series,
+        ChartValueAxisRole::Primary,
+    );
+    let secondary_number_format: Option<String> = secondary_value_axis.as_ref().and_then(|axis| {
+        resolved_value_axis_number_format(
+            grouping,
+            axis,
+            None,
+            &series,
+            ChartValueAxisRole::Secondary,
+        )
+    });
     let mut chart = Chart {
         chart_type,
         hole_size_percent,
@@ -882,7 +944,7 @@ pub(super) fn parse_chart_xml_with_defaults(
                 _ => ValueAxisSide::Right,
             },
             deleted: axis.deleted,
-            number_format: resolved_value_axis_number_format(grouping, &axis, None),
+            number_format: secondary_number_format,
             major_unit: axis.major_unit,
             min: axis.min,
             max: axis.max,
@@ -1253,6 +1315,11 @@ fn read_def_rpr_into(element: &quick_xml::events::BytesStart<'_>, style: &mut Ch
     }
     if style.all_caps.is_none() {
         style.all_caps = xml_util::get_attr_str(element, b"cap").map(|raw| raw.trim() == "all");
+    }
+    if style.kerned_from_pt.is_none() {
+        style.kerned_from_pt = xml_util::get_attr_str(element, b"kern")
+            .and_then(|raw| parse_finite(&raw))
+            .map(|hundredths| hundredths / 100.0);
     }
     if style.italic.is_none() {
         style.italic =
@@ -1694,26 +1761,48 @@ fn labels_keep_to_edge(position: Option<&str>) -> bool {
 ///
 /// Elsewhere a linked axis prints the format its first series' values carry:
 /// the code the axis itself states is only a copy, which may be stale.
+///
+/// Beside a 100% stacked chart, an axis with only laid-over series is an
+/// ordinary one, which must say so where nothing gives it a format.
 fn resolved_value_axis_number_format(
     grouping: ChartGrouping,
     axis: &Axis,
     first_series: Option<&ChartSeries>,
+    series: &[ChartSeries],
+    role: ChartValueAxisRole,
 ) -> Option<String> {
-    if !matches!(grouping, ChartGrouping::PercentStacked) {
-        let source: Option<&String> = first_series
-            .and_then(|series| series.number_format.as_ref())
-            .filter(|_| axis.unlinked_number_format.is_none());
-        return source
-            .filter(|_| axis.number_format.is_some())
-            .or(axis.number_format.as_ref())
-            .or(axis.unlinked_number_format.as_ref())
-            .cloned();
+    let percent: bool = grouping == ChartGrouping::PercentStacked;
+    let mut on_axis = series
+        .iter()
+        .filter(|entry| entry.value_axis == role)
+        .peekable();
+    let of_shares = |entry: &ChartSeries| match &entry.drawn {
+        Some(drawn) => drawn.shares,
+        None => percent,
+    };
+    let shares: bool = match on_axis.peek() {
+        None => percent,
+        Some(_) if percent => on_axis.any(of_shares),
+        Some(_) => on_axis.all(of_shares),
+    };
+    if shares {
+        return Some(
+            axis.unlinked_number_format
+                .clone()
+                .unwrap_or_else(|| "0%".to_string()),
+        );
     }
-    Some(
-        axis.unlinked_number_format
-            .clone()
-            .unwrap_or_else(|| "0%".to_string()),
-    )
+    let first_series = first_series.or_else(|| on_axis.next().filter(|_| percent));
+    let source: Option<&String> = first_series
+        .and_then(|series| series.number_format.as_ref())
+        .filter(|_| axis.unlinked_number_format.is_none());
+    source
+        .filter(|_| axis.number_format.is_some())
+        .or(axis.number_format.as_ref())
+        .or(axis.unlinked_number_format.as_ref())
+        .or(source.filter(|_| percent))
+        .cloned()
+        .or_else(|| percent.then(|| "General".to_string()))
 }
 
 /// The `formatCode` a `<c:numFmt>` states, when it states one that is not
@@ -2279,13 +2368,14 @@ fn read_rich_runs(
     // The look being read, and whether it is the paragraph's.
     let mut open: Option<bool> = None;
     let mut field: Option<String> = None;
-    let mut text = String::new();
+    let (mut text, mut cached) = (String::new(), String::new());
     let mut in_t: bool = false;
     let mut paragraphs: usize = 0;
     let push = |runs: &mut Vec<ChartRichRun>, content: DataLabelRun, over: &Look, run: &Look| {
         if runs.len() < MAX_RICH_RUNS {
             runs.push(ChartRichRun {
                 content,
+                cached: String::new(),
                 style: over.style.overridden_by(run.style),
                 typeface: run.typeface.clone().or_else(|| over.typeface.clone()),
                 underline: run.underline.or(over.underline).unwrap_or(false),
@@ -2321,7 +2411,8 @@ fn read_rich_runs(
                             });
                         }
                     }
-                    b"defRPr" => {
+                    // A field's own paragraph properties are not the line's.
+                    b"defRPr" if field.is_none() => {
                         paragraph = read(e);
                         open = is_start.then_some(true);
                     }
@@ -2375,16 +2466,23 @@ fn read_rich_runs(
                 b"t" => {
                     in_t = false;
                     let mut read: String = std::mem::take(&mut text);
-                    if field.is_none() && !read.is_empty() {
-                        if paragraph.style.overridden_by(run.style).all_caps == Some(true) {
-                            read = read.to_uppercase();
-                        }
+                    if paragraph.style.overridden_by(run.style).all_caps == Some(true) {
+                        read = read.to_uppercase();
+                    }
+                    if field.is_some() {
+                        cached.push_str(&read);
+                    } else if !read.is_empty() {
                         push(&mut runs, DataLabelRun::Text(read), &paragraph, &run);
                     }
                 }
                 b"fld" => {
                     if let Some(kind) = field.take() {
+                        let read: usize = runs.len();
                         push(&mut runs, DataLabelRun::Field(kind), &paragraph, &run);
+                        let cached: String = std::mem::take(&mut cached);
+                        if let Some(entry) = runs.get_mut(read) {
+                            entry.cached = cached;
+                        }
                     }
                 }
                 b"rich" => break,
@@ -2872,19 +2970,32 @@ fn parse_chart_series(
     plot: &mut PlotAreaProps,
     scheme: &SchemeColors<'_>,
 ) {
+    // The series without labels of their own, which take the group's.
+    let mut unlabelled: Vec<usize> = Vec::new();
     loop {
         match reader.read_event() {
             Ok(Event::Start(ref e)) => {
                 if e.local_name().as_ref() == b"ser" {
                     // CT_PieChart places varyColors before the first series.
                     let pie = plot.classic_pie.then_some(plot.vary_colors.unwrap_or(true));
-                    let (ser, (cats, cats_format)) = parse_single_series(reader, scheme, pie);
+                    let (ser, (cats, cats_format), labelled) =
+                        parse_single_series(reader, scheme, pie);
+                    if !labelled {
+                        unlabelled.push(series.len());
+                    }
                     // Use categories from first series that has them
                     if categories.is_empty() && !cats.is_empty() {
                         *categories = cats;
                         plot.category_format = cats_format;
                     }
                     series.push(ser);
+                } else if e.local_name().as_ref() == b"dLbls" {
+                    let labels: DataLabels = parse_data_labels(reader, scheme);
+                    for index in unlabelled.drain(..) {
+                        if let Some(entry) = series.get_mut(index) {
+                            entry.data_labels = labels.clone();
+                        }
+                    }
                 } else if e.local_name().as_ref() == b"hiLowLines" {
                     plot.high_low_lines = Some(parse_chart_line(reader, b"hiLowLines", scheme));
                 } else {
@@ -2909,8 +3020,9 @@ fn parse_single_series(
     reader: &mut Reader<&[u8]>,
     scheme: &SchemeColors<'_>,
     pie_vary_colors: Option<bool>,
-) -> (ChartSeries, (Vec<String>, Option<String>)) {
+) -> (ChartSeries, (Vec<String>, Option<String>), bool) {
     let mut name = None;
+    let mut labelled: bool = false;
     let mut values = Vec::new();
     let mut categories = Vec::new();
     let mut category_format: Option<String> = None;
@@ -2995,7 +3107,10 @@ fn parse_single_series(
                 // Consumed whole: `<c:dLbls>` carries an `<c:spPr>` of its
                 // own for the label box, which would otherwise be read as the
                 // series fill.
-                b"dLbls" => data_labels = parse_data_labels(reader, scheme),
+                b"dLbls" => {
+                    data_labels = parse_data_labels(reader, scheme);
+                    labelled = true;
+                }
                 // So do these, for their own lines.
                 b"trendline" => trendlines.push(parse_trendline(reader, scheme)),
                 b"errBars" => error_bars.extend(parse_error_bars(reader, scheme)),
@@ -3123,8 +3238,10 @@ fn parse_single_series(
             line_geometry,
             explosion,
             style_look: None,
+            drawn: None,
         },
         (categories, category_format),
+        labelled,
     )
 }
 
@@ -3423,7 +3540,7 @@ impl LabelExtension {
 }
 
 /// Which text of a field's cell is being read.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum LabelCellPart {
     None,
     Id,
@@ -3474,6 +3591,11 @@ fn parse_label_extension(reader: &mut Reader<&[u8]>) -> LabelExtension {
                         LabelCellPart::Text => cell.1.push_str(&value),
                         LabelCellPart::None => {}
                     }
+                }
+            }
+            Ok(Event::GeneralRef(ref reference)) if part == LabelCellPart::Text => {
+                if let Some(cell) = extension.cells.last_mut() {
+                    cell.1.extend(xml_util::decode_general_ref(reference));
                 }
             }
             Ok(Event::End(ref e)) if matches!(e.local_name().as_ref(), b"txfldGUID" | b"v") => {
