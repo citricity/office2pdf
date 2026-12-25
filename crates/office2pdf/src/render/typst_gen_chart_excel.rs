@@ -2732,16 +2732,17 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let on_right: bool = {
         let mut posed = ValueScale::plain(0.0, 1.0, 1.0);
         posed.reversed = pose.value_reversed;
-        if details.secondary_value_title_alone && !horizontal {
-            // PowerPoint keeps the title at the axis that stands in for a
-            // deleted one, wherever its labels are.
-            pose.category_reversed != (pose.value_crossing == ChartAxisCrossing::Maximum)
-        } else {
-            side_seat(posed).beyond
-        }
+        side_seat(posed).beyond
+    };
+    // PowerPoint keeps the title at the axis that stands in for a deleted
+    // one, wherever its labels are.
+    let title_on_right: bool = if details.secondary_value_title_alone && !horizontal {
+        pose.category_reversed != (pose.value_crossing == ChartAxisCrossing::Maximum)
+    } else {
+        on_right
     };
     // A second value axis takes the other side.
-    let (left_title, right_title) = if on_right {
+    let (left_title, right_title) = if title_on_right {
         (&secondary_title, side_title)
     } else {
         (side_title, &secondary_title)

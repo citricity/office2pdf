@@ -3295,6 +3295,13 @@ fn a_second_axis_takes_over_whole() {
     assert_ne!(low, deleted);
     let source = drawn(&low, None).1;
     assert!(label_place(&source, "Kept").0 > 200.0);
+    // They have room there, beside the title that stays on that side.
+    let gone = label_place(&source, "Gone").0;
+    let line = source.lines().find(|line| has_label(line, "0")).unwrap();
+    let width = &line[line.find("box(width: ").unwrap() + 11..];
+    let width: f64 = width[..width.find("pt").unwrap()].parse().unwrap();
+    let end = label_place(&source, "0").0 + width;
+    assert!(end > gone + 10.0, "{gone} {end} {width}");
 }
 
 /// No size DrawingML allows is as large as this one of a style part.
